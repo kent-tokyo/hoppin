@@ -9,15 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- Business number formats: thousands separators, accounting negatives `(1,234)`, `▲` / `△`, trailing minus and currency signs are recognized as exact integers / decimals (`hoppin_core::number::parse_number`); `inspect` shows `decimal(p,s)` and how many values were formatted ([#20])
-- `hoppin inspect --type COL=TYPE`: fix a column's type and count the values that do not fit, with the first line ([#20])
-- `--empty-is-text`: empty fields are empty strings, not NULL ([#20])
-- Encoding confidence (`high` / `medium` / `low`) in `inspect`, with a warning when low ([#20])
-- `inspect` warnings for duplicate or empty column names (renamed to `金額_2`, `column_4`) ([#20])
+- Business number formats: thousands separators, accounting negatives `(1,234)`, `▲` / `△`, trailing minus and currency signs are recognized as exact integers / decimals (`hoppin_core::number::parse_number`); `inspect` shows `decimal(p,s)` and how many values were formatted ([#22])
+- `hoppin inspect --type COL=TYPE`: fix a column's type and count the values that do not fit, with the first line ([#22])
+- `--empty-is-text`: empty fields are empty strings, not NULL ([#22])
+- Encoding confidence (`high` / `medium` / `low`) in `inspect`, with a warning when low ([#22])
+- `inspect` warnings for duplicate or empty column names (renamed to `金額_2`, `column_4`) ([#22])
 
 ### Changed
 
-- `replace-plan`: duplicate-file check uses a hash set, linear instead of quadratic in the number of files ([#20])
+- `replace-plan`: duplicate-file check uses a hash set, linear instead of quadratic in the number of files ([#22])
 
 ### Added
 
@@ -122,7 +122,7 @@ First published release (`hoppin` (CLI, `cargo install hoppin`), `hoppin-core`, 
 [#17]: https://github.com/kent-tokyo/hoppin/pull/17
 [#18]: https://github.com/kent-tokyo/hoppin/pull/18
 [#11]: https://github.com/kent-tokyo/hoppin/pull/11
-[#20]: https://github.com/kent-tokyo/hoppin/pull/20
+[#22]: https://github.com/kent-tokyo/hoppin/pull/22
 [#12]: https://github.com/kent-tokyo/hoppin/pull/12
 [#14]: https://github.com/kent-tokyo/hoppin/pull/14
 [#15]: https://github.com/kent-tokyo/hoppin/pull/15
