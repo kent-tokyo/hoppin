@@ -1,6 +1,7 @@
 //! Re-encoding a CSV stream (`hoppin convert`), with unmappable rows and
 //! isolated rows written to a reject file instead of being dropped.
 
+use std::borrow::Cow;
 use std::cell::RefCell;
 use std::io::{self, Write};
 use std::rc::Rc;
@@ -8,7 +9,7 @@ use std::rc::Rc;
 use hoppin_encoding::normalize::cp932_compat;
 use hoppin_encoding::{TextEncoding, encode_strict};
 
-use crate::{CsvReader, Row};
+use crate::CsvReader;
 
 /// Output settings for [`convert`].
 #[derive(Debug, Clone)]
@@ -80,32 +81,53 @@ impl LineEncoder {
     /// The encoded line (without BOM), or `Ok(Err(reason))` when a
     /// character cannot be written in the target encoding.
     pub fn encode<S: AsRef<str>>(&mut self, fields: &[S]) -> io::Result<Result<Vec<u8>, String>> {
+        let mut line = Vec::new();
+        Ok(self.write_line(fields, &mut line)?.map(|()| line))
+    }
+
+    /// Writes the encoded line (without BOM) to `out`, or returns
+    /// `Ok(Err(reason))` without writing anything when a character cannot be
+    /// written in the target encoding.
+    pub fn write_line<S: AsRef<str>>(
+        &mut self,
+        fields: &[S],
+        out: &mut dyn Write,
+    ) -> io::Result<Result<(), String>> {
         self.writer
             .write_record(fields.iter().map(|f| f.as_ref().as_bytes()))?;
         self.writer.flush()?;
-        let bytes = std::mem::take(&mut *self.buf.0.borrow_mut());
-        let text = String::from_utf8(bytes).expect("fields are UTF-8");
-        let text = if self.compat {
-            cp932_compat(&text).into_owned()
+        let mut buf = self.buf.0.borrow_mut();
+        let result = if matches!(self.encoding, TextEncoding::Utf8 | TextEncoding::Utf8Bom) {
+            // The fields are UTF-8 already: no conversion, no copy.
+            out.write_all(&buf)?;
+            Ok(())
         } else {
-            text
+            let text = std::str::from_utf8(&buf).expect("fields are UTF-8");
+            let text = if self.compat {
+                cp932_compat(text)
+            } else {
+                Cow::Borrowed(text)
+            };
+            match encode_strict(&text, self.encoding) {
+                Ok(bytes) => {
+                    out.write_all(&bytes[self.encoding.bom().len()..])?;
+                    Ok(())
+                }
+                Err(e) => {
+                    let col = fields
+                        .iter()
+                        .position(|f| f.as_ref().contains(e.ch))
+                        .map_or(0, |i| i + 1);
+                    Err(format!(
+                        "field {col}: `{}` (U+{:04X}) cannot be written in {}",
+                        e.ch, e.ch as u32, self.encoding
+                    ))
+                }
+            }
         };
-        Ok(match encode_strict(&text, self.encoding) {
-            Ok(mut bytes) => {
-                bytes.drain(..self.encoding.bom().len());
-                Ok(bytes)
-            }
-            Err(e) => {
-                let col = fields
-                    .iter()
-                    .position(|f| f.as_ref().contains(e.ch))
-                    .map_or(0, |i| i + 1);
-                Err(format!(
-                    "field {col}: `{}` (U+{:04X}) cannot be written in {}",
-                    e.ch, e.ch as u32, self.encoding
-                ))
-            }
-        })
+        // Keep the allocation for the next line.
+        buf.clear();
+        Ok(result)
     }
 }
 
@@ -132,43 +154,38 @@ pub fn convert(
     }
     let mut encoder = LineEncoder::new(options);
     out.write_all(options.encoding.bom())?;
-    let mut emit = |fields: &[String], out: &mut dyn Write| -> io::Result<Result<(), String>> {
-        Ok(match encoder.encode(fields)? {
-            Ok(bytes) => {
-                out.write_all(&bytes)?;
-                Ok(())
-            }
-            Err(reason) => Err(reason),
-        })
-    };
-
     if reader.has_header() {
         let headers = reader.headers().to_vec();
-        if let Err(reason) = emit(&headers, out)? {
+        if let Err(reason) = encoder.write_line(&headers, out)? {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 format!("header: {reason}"),
             ));
         }
     }
-    for row in reader.by_ref() {
-        let (line, reason, fields) = match row? {
-            Row::Good(rec) => match emit(&rec.fields, out)? {
+    // Borrowed rows: no allocation per field.
+    reader.for_each_borrowed(|row| {
+        let reason = match &row.bad {
+            None => match encoder.write_line(row.fields, out)? {
                 Ok(()) => {
                     summary.written += 1;
-                    continue;
+                    return Ok(());
                 }
-                Err(reason) => (rec.line, reason, rec.fields),
+                Err(reason) => reason,
             },
-            Row::Bad(bad) => (bad.line, bad.reason.to_string(), bad.fields),
+            Some(bad) => bad.to_string(),
         };
         summary.rejected += 1;
         if let Some(r) = rejects.as_mut() {
-            let mut rec = vec![line.to_string(), reason];
-            rec.extend(fields);
-            r.write_record(&rec)?;
+            r.write_field(row.line.to_string())?;
+            r.write_field(reason)?;
+            for f in row.fields {
+                r.write_field(f)?;
+            }
+            r.write_record(None::<&[u8]>)?;
         }
-    }
+        Ok(())
+    })?;
     if let Some(r) = rejects.as_mut() {
         r.flush()?;
     }

@@ -83,6 +83,26 @@ its start-up stops dominating. The *read* rows still compare `hoppin inspect`
 (detection, type inference, mojibake check) with a Hop pipeline that only
 parses strings.
 
+#### Faster read path (after 0.1.2)
+
+Decoding, parsing and processing now run on three threads, and `inspect` /
+`convert` stopped allocating each field. Same 4-CPU Linux cloud VM for both
+builds (not the baseline machine), 10,000,000 rows, wall time and peak RSS
+of the process (`fork` + `wait4`; `measure.py` reports Python's own RSS when
+it is larger):
+
+| Task | Input | 0.1.2 | Now | Speed-up | RSS 0.1.2 | RSS now |
+|---|---|---:|---:|---:|---:|---:|
+| inspect | utf-8 (800 MB) | 14.72 s | 5.23 s | 2.8× | 5.4 MB | 6.7 MB |
+| inspect | cp932 (660 MB) | 14.97 s | 5.42 s | 2.8× | 5.7 MB | 7.1 MB |
+| convert → utf-8 | utf-8 | 11.66 s | 5.63 s | 2.1× | 5.8 MB | 7.2 MB |
+| convert → utf-8 | cp932 | 12.09 s | 4.97 s | 2.4× | 6.0 MB | 7.2 MB |
+
+The converted files are byte-identical to the generated UTF-8 file, and
+every output, reject file and `inspect --json` report on the fixtures,
+damaged files and four target encodings is identical to 0.1.2's. The Mac M4
+comparison with Hop above has not been re-run yet.
+
 #### Targets
 
 | Target | Result |
