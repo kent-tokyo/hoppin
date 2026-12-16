@@ -72,6 +72,32 @@ Windows では、[GitHub Release](https://github.com/kent-tokyo/hoppin/releases)
 
 UI の開発方法は [web/README.md](web/README.md) を参照してください。
 
+## AI クライアント（MCP）
+
+`hoppin mcp` は標準入出力で動く [Model Context Protocol](https://modelcontextprotocol.io/) サーバーです。Claude などの AI クライアントから、ファイルの検査、変換、ロードの計画を Hoppin で実行できます。Claude Desktop の設定（`claude_desktop_config.json`）:
+
+```json
+{
+  "mcpServers": {
+    "hoppin": { "command": "hoppin", "args": ["mcp", "--root", "/Users/me/data"] }
+  }
+}
+```
+
+Claude Code: `claude mcp add hoppin -- hoppin mcp --root ~/data`
+
+| ツール | 内容 |
+| --- | --- |
+| `doctor` | バージョン、文字コード、接続先 |
+| `inspect` | CSV / TSV / Excel ファイルの読み取り結果（JSON） |
+| `convert` | 新しい CSV / .xlsx ファイルを書き出す（上書きしない） |
+| `replace_plan` | Snowflake の期間洗い替えのドライラン |
+| `db_check` | CJK の文字が失われるデータベース設定の確認 |
+| `db_load_plan` | データベースへのロードのドライラン |
+| `replace_execute`、`db_load_execute` | ロードを実行（`--allow-execute` を付けたときだけ） |
+
+既定は安全側です。データを変更するツールは、`--allow-execute` を付けて起動しない限り提供しません。オプションはツールごとの許可リストで確認するため、クライアントが `--execute` を足すことはできません。`convert` は新しいファイルだけを書きます。`--root DIR` を指定すると、すべてのパスをそのフォルダー内に限定します。接続設定はクライアントがサーバーを起動するときの環境変数（`env` に設定する `HOPPIN_DB_URL`、`HOPPIN_SNOWFLAKE_*`）からだけ読むため、パスワードが会話に入ることはありません。
+
 ## リポジトリ構成
 
 | パス | 役割 |

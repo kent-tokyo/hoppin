@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `hoppin mcp`: a Model Context Protocol server (standard input / output) so Claude and other AI clients can call Hoppin. Tools: `doctor`, `inspect` (JSON), `convert`, `replace_plan`, `db_check`, `db_load_plan`; `replace_execute` and `db_load_execute` only when started with `--allow-execute`. Each call runs the `hoppin` command with options checked against a list per tool (no `--execute`, `--url` or unknown options), patterns are expanded and every file checked against `--root DIR`, `convert` refuses existing output and reject files, and connection settings come only from the server's environment ([#45])
+
 ### Changed
 
 - `.xlsx` output (elixcee 1.0.21): dates and timestamps are real date cells instead of ISO text; the header row is bold, frozen and filtered; columns are sized to their names (CJK characters count double); the sheet keeps its source name; `--lang` or kana / Hangul in the column names picks the workbook font (Yu Gothic, DengXian, Microsoft JhengHei, Malgun Gothic). `hoppin_excel::XlsxOptions` and `XlsxSink::create_with` ([#42])
@@ -234,3 +238,4 @@ First published release (`hoppin` (CLI, `cargo install hoppin`), `hoppin-core`, 
 [#40]: https://github.com/kent-tokyo/hoppin/pull/40
 [#41]: https://github.com/kent-tokyo/hoppin/pull/41
 [#42]: https://github.com/kent-tokyo/hoppin/pull/42
+[#45]: https://github.com/kent-tokyo/hoppin/pull/45
