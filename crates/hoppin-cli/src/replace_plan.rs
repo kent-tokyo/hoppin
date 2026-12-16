@@ -1,9 +1,10 @@
 //! `hoppin replace-plan`: pick monthly files for a period and print the
 //! Snowflake replace ("洗い替え") SQL without running it.
 
+use hoppin_core::MonthSet;
 use hoppin_core::period::{current_month, missing_months, select_files};
 use hoppin_core::{Period, PeriodSpec};
-use hoppin_snowflake::{PeriodColumn, ReplaceTarget, plan_replace};
+use hoppin_snowflake::{LoadMeta, PeriodColumn, ReplaceTarget, plan_replace};
 
 pub const HELP: &str = "\
 hoppin replace-plan: show what a period replace load would do (dry run)
@@ -24,8 +25,19 @@ Options:
   --tz-offset +09:00      time zone for relative periods (default: +00:00, or HOPPIN_TZ_OFFSET)
   --today YYYYMM          pretend this is the current month (for testing schedules)
   --load-id ID            id recorded in the history table (default: hoppin-<period>)
-  --allow-missing         replace months even if no file covers them (deletes their rows)
+  --on-missing MODE       what to do with a month that has no file:
+                            skip   (default) leave that month as it is, load the others
+                            error  stop without loading anything
+                            delete delete that month's rows (--allow-missing is the same)
 ";
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+enum OnMissing {
+    #[default]
+    Skip,
+    Error,
+    Delete,
+}
 
 #[derive(Default)]
 struct Args {
@@ -38,7 +50,7 @@ struct Args {
     tz_offset: Option<String>,
     today: Option<String>,
     load_id: Option<String>,
-    allow_missing: bool,
+    on_missing: OnMissing,
     files: Vec<String>,
 }
 
@@ -68,7 +80,19 @@ fn parse_args(raw: &[String]) -> Result<Option<Args>, String> {
             "--tz-offset" => a.tz_offset = Some(val(arg)?),
             "--today" => a.today = Some(val(arg)?),
             "--load-id" => a.load_id = Some(val(arg)?),
-            "--allow-missing" => a.allow_missing = true,
+            "--allow-missing" => a.on_missing = OnMissing::Delete,
+            "--on-missing" => {
+                a.on_missing = match val(arg)?.as_str() {
+                    "skip" => OnMissing::Skip,
+                    "error" => OnMissing::Error,
+                    "delete" => OnMissing::Delete,
+                    v => {
+                        return Err(format!(
+                            "--on-missing must be skip, error or delete (got {v})"
+                        ));
+                    }
+                }
+            }
             s if s.starts_with("--") => return Err(format!("unknown option {s}")),
             _ => a.files.push(arg.clone()),
         }
@@ -124,13 +148,57 @@ pub fn run(raw: &[String]) -> Result<String, String> {
 
     let (picked, unknown) = select_files(a.files.iter().map(String::as_str), &months);
     let missing = missing_months(&months, &picked);
-    if !missing.is_empty() && !a.allow_missing {
-        let list: Vec<String> = missing.iter().map(|m| m.key()).collect();
-        return Err(format!(
-            "no file for month(s) {} — replacing them would delete their rows. \
-             Add the files or pass --allow-missing.",
-            list.join(", ")
+    let list = |ms: &[Period]| ms.iter().map(|m| m.key()).collect::<Vec<_>>().join(", ");
+    let (load_months, skipped) = match a.on_missing {
+        _ if missing.is_empty() => (months.clone(), Vec::new()),
+        OnMissing::Error => {
+            return Err(format!(
+                "no file for month(s) {} — stopping without loading. \
+                 Use --on-missing skip to load the other months.",
+                list(&missing)
+            ));
+        }
+        OnMissing::Skip => (
+            MonthSet::new(
+                months
+                    .months()
+                    .iter()
+                    .copied()
+                    .filter(|m| !missing.contains(m)),
+            ),
+            missing.clone(),
+        ),
+        OnMissing::Delete => (months.clone(), Vec::new()),
+    };
+
+    let mut out = format!(
+        "-- months: {} (run month {:04}{:02})\n",
+        months.label(),
+        today.0,
+        today.1
+    );
+    for f in &picked {
+        out.push_str(&format!("-- file: {} ({})\n", f.path, f.month));
+    }
+    for f in &unknown {
+        out.push_str(&format!("-- skipped (no YYYYMM in name): {f}\n"));
+    }
+    if !skipped.is_empty() {
+        out.push_str(&format!(
+            "-- skipped month(s) with no file, left unchanged: {}\n",
+            list(&skipped)
         ));
+    }
+    if a.on_missing == OnMissing::Delete {
+        for m in &missing {
+            out.push_str(&format!(
+                "-- WARNING: no file for {m}; its rows will be deleted\n"
+            ));
+        }
+    }
+    if load_months.is_empty() {
+        out.push_str("-- nothing to load: no file for any selected month\n");
+        return Ok(out);
     }
 
     let history_table = a
@@ -148,26 +216,12 @@ pub fn run(raw: &[String]) -> Result<String, String> {
     let load_id = a
         .load_id
         .unwrap_or_else(|| format!("hoppin-{}", months.label()));
-    let files: Vec<String> = picked.iter().map(|f| f.path.clone()).collect();
-    let plan = plan_replace(&target, &months, &load_id, &files).map_err(|e| e.to_string())?;
-
-    let mut out = format!(
-        "-- months: {} (run month {:04}{:02})\n",
-        months.label(),
-        today.0,
-        today.1
-    );
-    for f in &picked {
-        out.push_str(&format!("-- file: {} ({})\n", f.path, f.month));
-    }
-    for f in &unknown {
-        out.push_str(&format!("-- skipped (no YYYYMM in name): {f}\n"));
-    }
-    for m in &missing {
-        out.push_str(&format!(
-            "-- WARNING: no file for {m}; its rows will be deleted\n"
-        ));
-    }
+    let meta = LoadMeta {
+        load_id,
+        source_files: picked.iter().map(|f| f.path.clone()).collect(),
+        skipped,
+    };
+    let plan = plan_replace(&target, &load_months, &meta).map_err(|e| e.to_string())?;
     out.push_str(&plan.to_sql_script());
     Ok(out)
 }
@@ -209,13 +263,39 @@ mod tests {
     }
 
     #[test]
-    fn missing_month_is_an_error_unless_allowed() {
+    fn missing_months_skip_error_or_delete() {
         let mut a = args(&BASE);
-        a.extend(args(&["--period", "2026", "売上明細表_202611.xlsx"]));
-        let err = run(&a).unwrap_err();
-        assert!(err.contains("202601"), "{err}");
-        a.push("--allow-missing".into());
-        assert!(run(&a).unwrap().contains("WARNING: no file for 202601"));
+        a.extend(args(&[
+            "--period",
+            "this-month,last-month",
+            "--today",
+            "202612",
+            "売上明細表_202611.xlsx",
+        ]));
+        // Default: skip this month (no file yet), still load last month.
+        let out = run(&a).unwrap();
+        assert!(out.contains("left unchanged: 202612"), "{out}");
+        assert!(out.contains(r#"DELETE FROM "DB"."S"."売上明細" WHERE "対象月" = '202611'"#));
+        assert!(!out.contains("'202612')"));
+
+        let mut e = a.clone();
+        e.extend(args(&["--on-missing", "error"]));
+        assert!(run(&e).unwrap_err().contains("202612"));
+
+        let mut d = a.clone();
+        d.push("--allow-missing".into());
+        let out = run(&d).unwrap();
+        assert!(out.contains("WARNING: no file for 202612"));
+        assert!(out.contains(r#"IN ('202611', '202612')"#));
+    }
+
+    #[test]
+    fn no_files_at_all_loads_nothing() {
+        let mut a = args(&BASE);
+        a.extend(args(&["--period", "202611"]));
+        let out = run(&a).unwrap();
+        assert!(out.contains("nothing to load"));
+        assert!(!out.contains("DELETE"));
     }
 
     #[test]

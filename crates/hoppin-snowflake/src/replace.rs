@@ -74,6 +74,26 @@ impl ReplacePlan {
     }
 }
 
+/// What a load records in the history table.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LoadMeta {
+    /// Identifies this run.
+    pub load_id: String,
+    /// Source files loaded.
+    pub source_files: Vec<String>,
+    /// Requested months left untouched because no file covered them.
+    pub skipped: Vec<Period>,
+}
+
+impl LoadMeta {
+    pub fn new(load_id: impl Into<String>) -> LoadMeta {
+        LoadMeta {
+            load_id: load_id.into(),
+            ..LoadMeta::default()
+        }
+    }
+}
+
 /// Error building a plan.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PlanError {
@@ -94,14 +114,13 @@ impl std::error::Error for PlanError {}
 
 /// Build the replace plan for `months`.
 ///
-/// `load_id` identifies this run in the history table; `source_files` are
-/// recorded there too.
+/// `meta` is recorded in the load history table.
 pub fn plan_replace(
     target: &ReplaceTarget,
     months: &MonthSet,
-    load_id: &str,
-    source_files: &[String],
+    meta: &LoadMeta,
 ) -> Result<ReplacePlan, PlanError> {
+    let load_id = meta.load_id.as_str();
     if months.is_empty() {
         return Err(PlanError::NoMonths);
     }
@@ -132,7 +151,12 @@ pub fn plan_replace(
         .collect::<Vec<_>>()
         .join(", ");
     let label = quote_str(&months.label());
-    let files = quote_str(&source_files.join("\n"));
+    let files = quote_str(&meta.source_files.join("\n"));
+    let skipped = if meta.skipped.is_empty() {
+        "NULL".to_string()
+    } else {
+        quote_str(&MonthSet::new(meta.skipped.iter().copied()).label())
+    };
     let load_id_lit = quote_str(load_id);
     let table_lit = quote_str(&target.table);
 
@@ -142,6 +166,7 @@ pub fn plan_replace(
              load_id VARCHAR NOT NULL,\n  \
              target_table VARCHAR NOT NULL,\n  \
              periods VARCHAR NOT NULL,\n  \
+             skipped_periods VARCHAR,\n  \
              source_files VARCHAR,\n  \
              row_count NUMBER NOT NULL,\n  \
              loaded_at TIMESTAMP_TZ NOT NULL DEFAULT CURRENT_TIMESTAMP()\n)"
@@ -169,8 +194,8 @@ pub fn plan_replace(
             "INSERT INTO {table} ({cols})\n  SELECT {cols} FROM {stage}"
         )),
         Step::Sql(format!(
-            "INSERT INTO {history} (load_id, target_table, periods, source_files, row_count)\n  \
-             SELECT {load_id_lit}, {table_lit}, {label}, {files}, COUNT(*) FROM {stage}"
+            "INSERT INTO {history} (load_id, target_table, periods, skipped_periods, source_files, row_count)\n  \
+             SELECT {load_id_lit}, {table_lit}, {label}, {skipped}, {files}, COUNT(*) FROM {stage}"
         )),
         Step::Sql("COMMIT".into()),
         Step::Sql(format!("DROP TABLE IF EXISTS {stage}")),
@@ -249,10 +274,9 @@ pub fn quote_str(s: &str) -> String {
 pub fn plan_replace_period(
     target: &ReplaceTarget,
     period: Period,
-    load_id: &str,
-    source_files: &[String],
+    meta: &LoadMeta,
 ) -> Result<ReplacePlan, PlanError> {
-    plan_replace(target, &period.into(), load_id, source_files)
+    plan_replace(target, &period.into(), meta)
 }
 
 #[cfg(test)]
@@ -283,7 +307,16 @@ mod tests {
     fn single_month_text_column() {
         let t = target(PeriodColumn::YearMonthText("対象月".into()));
         let p = Period::parse("202611").unwrap();
-        let plan = plan_replace_period(&t, p, "run-1", &["売上明細表_202611.xlsx".into()]).unwrap();
+        let plan = plan_replace_period(
+            &t,
+            p,
+            &LoadMeta {
+                load_id: "run-1".into(),
+                source_files: vec!["売上明細表_202611.xlsx".into()],
+                skipped: vec![],
+            },
+        )
+        .unwrap();
         let sql = sql_steps(&plan);
         assert!(
             sql.contains(&r#"DELETE FROM "SALES"."PUBLIC"."売上明細" WHERE "対象月" = '202611'"#)
@@ -322,14 +355,14 @@ mod tests {
     #[test]
     fn year_and_relative_months() {
         let t = target(PeriodColumn::YearMonthText("対象月".into()));
-        let year = plan_replace_period(&t, Period::Year(2026), "r", &[]).unwrap();
+        let year = plan_replace_period(&t, Period::Year(2026), &LoadMeta::new("r")).unwrap();
         assert!(year.to_sql_script().contains("'202601', '202602'"));
         assert!(year.to_sql_script().contains("'202612')"));
 
         let months = PeriodSpec::parse("this-month,last-month")
             .unwrap()
             .resolve((2027, 1));
-        let plan = plan_replace(&t, &months, "r", &[]).unwrap();
+        let plan = plan_replace(&t, &months, &LoadMeta::new("r")).unwrap();
         assert!(
             sql_steps(&plan)
                 .iter()
@@ -343,14 +376,14 @@ mod tests {
         let months = PeriodSpec::parse("202611,202612,202603")
             .unwrap()
             .resolve((2026, 1));
-        let plan = plan_replace(&t, &months, "r", &[]).unwrap();
+        let plan = plan_replace(&t, &months, &LoadMeta::new("r")).unwrap();
         let script = plan.to_sql_script();
         assert!(script.contains(
             r#"("売上日" >= '2026-03-01' AND "売上日" < '2026-04-01') OR ("売上日" >= '2026-11-01' AND "売上日" < '2027-01-01')"#
         ));
         assert!(script.contains(r#"TO_CHAR("売上日", 'YYYYMM')"#));
 
-        let one = plan_replace_period(&t, Period::Year(2026), "r", &[]).unwrap();
+        let one = plan_replace_period(&t, Period::Year(2026), &LoadMeta::new("r")).unwrap();
         assert!(
             sql_steps(&one)
                 .iter()
@@ -371,16 +404,37 @@ mod tests {
     }
 
     #[test]
+    fn records_skipped_months() {
+        let t = target(PeriodColumn::YearMonthText("対象月".into()));
+        let meta = LoadMeta {
+            load_id: "r".into(),
+            source_files: vec!["売上明細表_202611.xlsx".into()],
+            skipped: vec![Period::month(2026, 12).unwrap()],
+        };
+        let plan = plan_replace_period(&t, Period::month(2026, 11).unwrap(), &meta).unwrap();
+        let script = plan.to_sql_script();
+        assert!(
+            script.contains("'202611', '202612', '売上明細表_202611.xlsx'"),
+            "{script}"
+        );
+        // Skipped months are never deleted.
+        assert!(script.contains(r#"WHERE "対象月" = '202611'"#));
+        assert!(!script.contains(r#"DELETE FROM "SALES"."PUBLIC"."売上明細" WHERE "対象月" IN"#));
+        let none = plan_replace_period(&t, Period::Year(2026), &LoadMeta::new("r")).unwrap();
+        assert!(none.to_sql_script().contains("'202601-202612', NULL, ''"));
+    }
+
+    #[test]
     fn rejects_empty_input() {
         let t = target(PeriodColumn::YearMonthText("対象月".into()));
         assert_eq!(
-            plan_replace(&t, &MonthSet::new([]), "r", &[]),
+            plan_replace(&t, &MonthSet::new([]), &LoadMeta::new("r")),
             Err(PlanError::NoMonths)
         );
         let mut t2 = t.clone();
         t2.columns.clear();
         assert_eq!(
-            plan_replace_period(&t2, Period::Year(2026), "r", &[]),
+            plan_replace_period(&t2, Period::Year(2026), &LoadMeta::new("r")),
             Err(PlanError::NoColumns)
         );
     }
