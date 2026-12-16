@@ -336,8 +336,29 @@ fn xlsx_from<RS: Read + Seek>(
 }
 
 fn xlsb(path: &Path, options: &ExcelOptions, tx: &SyncSender<Msg>) -> Result<(), ExcelError> {
-    let wb: Xlsb<BufReader<File>> = open_workbook(path).map_err(read_err)?;
-    xlsb_from(wb, options, tx)
+    match open_workbook::<Xlsb<BufReader<File>>, _>(path) {
+        Ok(wb) => xlsb_from(wb, options, tx),
+        Err(e) => {
+            // Sheet records in a layout Calamine doesn't expect: repair a
+            // copy in memory and read that.
+            let repaired = e
+                .to_string()
+                .contains("sheet relationship id")
+                .then(|| repair_xlsb(path))
+                .flatten();
+            match repaired {
+                Some(bytes) => {
+                    let wb = Xlsb::new(Cursor::new(bytes)).map_err(read_err)?;
+                    xlsb_from(wb, options, tx)
+                }
+                None => Err(read_err(e)),
+            }
+        }
+    }
+}
+
+fn repair_xlsb(path: &Path) -> Option<Vec<u8>> {
+    crate::xlsbfix::repair(BufReader::new(File::open(path).ok()?))
 }
 
 fn xlsb_from<RS: Read + Seek>(

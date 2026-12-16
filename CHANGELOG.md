@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `.xlsb` files from Excel 2007 Beta 2 (an extra field in the sheet records, which Calamine rejects with "Unrecognized sheet relationship id") are repaired in memory and read ([#35])
 - `.xlsx` output: `hoppin_excel::XlsxSink` (a `RecordSink` for the engine, streamed with elixcee's writer, written to a temporary file and renamed) and `hoppin convert book.xls out.xlsx`; numbers stay numbers, decimals beyond 15 digits are kept exactly as text, dates are ISO text for now ([#33])
 - Password-protected `.xls` workbooks: RC4 (Excel 97/2000, LibreOffice) and RC4 CryptoAPI (Excel 2002 and later), with `--password-env VAR`; files protected with Excel's default password open without one; XOR obfuscation gives a clear error ([#33])
 
@@ -192,5 +193,6 @@ First published release (`hoppin` (CLI, `cargo install hoppin`), `hoppin-core`, 
 [#28]: https://github.com/kent-tokyo/hoppin/pull/28
 [#30]: https://github.com/kent-tokyo/hoppin/pull/30
 [#33]: https://github.com/kent-tokyo/hoppin/pull/33
+[#35]: https://github.com/kent-tokyo/hoppin/pull/35
 [#31]: https://github.com/kent-tokyo/hoppin/pull/31
 [#34]: https://github.com/kent-tokyo/hoppin/pull/34

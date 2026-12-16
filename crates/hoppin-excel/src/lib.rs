@@ -26,6 +26,7 @@ pub mod ssml;
 mod layout;
 mod produce;
 mod sink;
+mod xlsbfix;
 mod xlscrypt;
 mod xlsfmt;
 
