@@ -8,6 +8,7 @@
 use std::fmt;
 
 use hoppin_core::date::{parse_date, parse_timestamp};
+use hoppin_core::number::parse_number;
 use serde::Serialize;
 
 use crate::CsvOptions;
@@ -40,6 +41,41 @@ impl fmt::Display for ColumnType {
     }
 }
 
+impl std::str::FromStr for ColumnType {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        Ok(match s.to_ascii_lowercase().as_str() {
+            "boolean" | "bool" => ColumnType::Boolean,
+            "integer" | "int" => ColumnType::Integer,
+            "decimal" | "number" | "numeric" => ColumnType::Decimal,
+            "date" => ColumnType::Date,
+            "timestamp" | "datetime" => ColumnType::Timestamp,
+            "string" | "text" => ColumnType::String,
+            _ => {
+                return Err(format!(
+                    "unknown type `{s}` (use string, integer, decimal, date, timestamp or boolean)"
+                ));
+            }
+        })
+    }
+}
+
+/// Whether a (trimmed, non-NULL) value can be read as `ty`.
+pub fn fits(v: &str, ty: ColumnType) -> bool {
+    match ty {
+        ColumnType::String | ColumnType::Empty => true,
+        ColumnType::Integer => classify(v) == ColumnType::Integer,
+        ColumnType::Decimal => {
+            matches!(classify(v), ColumnType::Integer | ColumnType::Decimal)
+                || parse_number(v).is_some()
+        }
+        ColumnType::Date => parse_date(v).is_some(),
+        ColumnType::Timestamp => parse_timestamp(v).is_some() || parse_date(v).is_some(),
+        ColumnType::Boolean => classify(v) == ColumnType::Boolean,
+    }
+}
+
 impl ColumnType {
     /// The narrowest type that holds values of both types.
     pub fn merge(self, other: ColumnType) -> ColumnType {
@@ -67,6 +103,16 @@ pub fn classify(v: &str) -> ColumnType {
         if is_decimal(v) {
             return ColumnType::Decimal;
         }
+    }
+    if let Some(n) = parse_number(v) {
+        // Business formats: 1,234 / (1,234) / ▲1,234 / ¥1,234.
+        return if n.contains('.') {
+            ColumnType::Decimal
+        } else if n.trim_start_matches('-').len() <= 18 {
+            ColumnType::Integer
+        } else {
+            ColumnType::String
+        };
     }
     if matches!(v, "true" | "false" | "TRUE" | "FALSE" | "True" | "False") {
         return ColumnType::Boolean;
@@ -118,6 +164,15 @@ pub struct ColumnStats {
     pub max_scale: usize,
     /// Whether any value has non-ASCII characters.
     pub non_ascii: bool,
+    /// Numbers written with separators, accounting negatives or currency
+    /// signs (`1,234`, `(1,234)`, `▲1,234`, `¥1,234`); converted exactly on load.
+    pub formatted_numbers: u64,
+    /// The type was given by the user (`--type`) instead of inferred.
+    pub overridden: bool,
+    /// Values that do not fit an overridden type.
+    pub type_errors: u64,
+    /// Line of the first value that does not fit an overridden type.
+    pub first_type_error_line: Option<u64>,
 }
 
 /// Accumulates column types over a stream of records.
@@ -140,12 +195,34 @@ impl ColumnInference {
                     max_precision: 0,
                     max_scale: 0,
                     non_ascii: false,
+                    formatted_numbers: 0,
+                    overridden: false,
+                    type_errors: 0,
+                    first_type_error_line: None,
                 })
                 .collect(),
         }
     }
 
+    /// Fixes the type of a column instead of inferring it; values that do
+    /// not fit are counted in `type_errors`. Fails for an unknown column.
+    pub fn set_type(&mut self, name: &str, ty: ColumnType) -> Result<(), String> {
+        let col = self
+            .columns
+            .iter_mut()
+            .find(|c| c.name == name)
+            .ok_or_else(|| format!("no column `{name}`"))?;
+        col.ty = ty;
+        col.overridden = true;
+        Ok(())
+    }
+
     pub fn add(&mut self, fields: &[String], options: &CsvOptions) {
+        self.add_at(0, fields, options);
+    }
+
+    /// Like [`add`](Self::add), with the row's line for error reports.
+    pub fn add_at(&mut self, line: u64, fields: &[String], options: &CsvOptions) {
         for (col, v) in self.columns.iter_mut().zip(fields) {
             if options.is_null(v) {
                 col.nulls += 1;
@@ -156,20 +233,34 @@ impl ColumnInference {
             col.non_ascii |= !ascii;
             let chars = if ascii { v.len() } else { v.chars().count() };
             col.max_chars = col.max_chars.max(chars);
-            if col.ty == ColumnType::String {
+            let t = v.trim();
+            if col.overridden {
+                if !fits(t, col.ty) {
+                    col.type_errors += 1;
+                    col.first_type_error_line.get_or_insert(line);
+                }
+                if !matches!(col.ty, ColumnType::Integer | ColumnType::Decimal) {
+                    continue;
+                }
+            } else if col.ty == ColumnType::String {
                 continue;
             }
-            let t = v.trim();
             let ty = classify(t);
             if matches!(ty, ColumnType::Integer | ColumnType::Decimal) {
-                let digits = t.trim_start_matches(['-', '+']);
+                let normalized = parse_number(t).unwrap_or_else(|| t.to_string());
+                if normalized != t.strip_prefix('+').unwrap_or(t) {
+                    col.formatted_numbers += 1;
+                }
+                let digits = normalized.trim_start_matches('-');
                 let scale = digits.split_once('.').map_or(0, |(_, f)| f.len());
                 let int = digits.split_once('.').map_or(digits, |(i, _)| i);
                 let int_digits = if int == "0" { 0 } else { int.len() };
                 col.max_scale = col.max_scale.max(scale);
                 col.max_precision = col.max_precision.max(int_digits + scale).max(1);
             }
-            col.ty = col.ty.merge(ty);
+            if !col.overridden {
+                col.ty = col.ty.merge(ty);
+            }
         }
     }
 
@@ -195,7 +286,11 @@ mod tests {
             ("3.50", Decimal),
             ("-0.5", Decimal),
             ("1.", String),
-            ("1,234", String),
+            ("1,234", Integer),
+            ("(1,234.5)", Decimal),
+            ("▲500", Integer),
+            ("¥1,234", Integer),
+            ("12,34", String),
             ("true", Boolean),
             ("2026/11/01", Date),
             ("20261101", Integer),
@@ -229,5 +324,28 @@ mod tests {
         assert_eq!(c[2].ty, ColumnType::String);
         assert_eq!(c[3].ty, ColumnType::Empty);
         assert_eq!(c[3].nulls, 3);
+    }
+
+    #[test]
+    fn formatted_numbers_and_overrides() {
+        let o = CsvOptions::default();
+        let names: Vec<String> = ["金額", "コード", "日付"].map(String::from).to_vec();
+        let mut inf = ColumnInference::new(&names);
+        inf.set_type("コード", ColumnType::String).unwrap();
+        inf.set_type("日付", ColumnType::Date).unwrap();
+        assert!(inf.set_type("なし", ColumnType::Date).is_err());
+        let rows = [["1,234", "100", "2026/11/01"], ["▲1,000.5", "200", "不明"]];
+        for (i, r) in rows.into_iter().enumerate() {
+            inf.add_at(i as u64 + 2, &r.map(String::from), &o);
+        }
+        let c = inf.columns();
+        assert_eq!(c[0].ty, ColumnType::Decimal);
+        assert_eq!(
+            (c[0].formatted_numbers, c[0].max_precision, c[0].max_scale),
+            (2, 5, 1)
+        );
+        assert_eq!(c[1].ty, ColumnType::String);
+        assert!(c[1].overridden);
+        assert_eq!((c[2].type_errors, c[2].first_type_error_line), (1, Some(3)));
     }
 }

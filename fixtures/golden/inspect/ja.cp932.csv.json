@@ -3,6 +3,7 @@
   "bytes": 425,
   "encoding": "cp932",
   "encoding_reason": "character statistics",
+  "encoding_confidence": "medium",
   "encoding_alternatives": [],
   "delimiter": "comma (,)",
   "header": true,
@@ -21,7 +22,11 @@
       "max_chars": 6,
       "max_precision": 0,
       "max_scale": 0,
-      "non_ascii": false
+      "non_ascii": false,
+      "formatted_numbers": 0,
+      "overridden": false,
+      "type_errors": 0,
+      "first_type_error_line": null
     },
     {
       "name": "売上日",
@@ -31,7 +36,11 @@
       "max_chars": 10,
       "max_precision": 0,
       "max_scale": 0,
-      "non_ascii": true
+      "non_ascii": true,
+      "formatted_numbers": 0,
+      "overridden": false,
+      "type_errors": 0,
+      "first_type_error_line": null
     },
     {
       "name": "店舗",
@@ -41,7 +50,11 @@
       "max_chars": 5,
       "max_precision": 0,
       "max_scale": 0,
-      "non_ascii": true
+      "non_ascii": true,
+      "formatted_numbers": 0,
+      "overridden": false,
+      "type_errors": 0,
+      "first_type_error_line": null
     },
     {
       "name": "商品名",
@@ -51,7 +64,11 @@
       "max_chars": 14,
       "max_precision": 0,
       "max_scale": 0,
-      "non_ascii": true
+      "non_ascii": true,
+      "formatted_numbers": 0,
+      "overridden": false,
+      "type_errors": 0,
+      "first_type_error_line": null
     },
     {
       "name": "数量",
@@ -61,7 +78,11 @@
       "max_chars": 2,
       "max_precision": 2,
       "max_scale": 0,
-      "non_ascii": false
+      "non_ascii": false,
+      "formatted_numbers": 0,
+      "overridden": false,
+      "type_errors": 0,
+      "first_type_error_line": null
     },
     {
       "name": "単価",
@@ -71,7 +92,11 @@
       "max_chars": 4,
       "max_precision": 4,
       "max_scale": 0,
-      "non_ascii": false
+      "non_ascii": false,
+      "formatted_numbers": 0,
+      "overridden": false,
+      "type_errors": 0,
+      "first_type_error_line": null
     },
     {
       "name": "金額",
@@ -81,7 +106,11 @@
       "max_chars": 4,
       "max_precision": 4,
       "max_scale": 0,
-      "non_ascii": false
+      "non_ascii": false,
+      "formatted_numbers": 0,
+      "overridden": false,
+      "type_errors": 0,
+      "first_type_error_line": null
     },
     {
       "name": "備考",
@@ -91,8 +120,13 @@
       "max_chars": 14,
       "max_precision": 0,
       "max_scale": 0,
-      "non_ascii": true
+      "non_ascii": true,
+      "formatted_numbers": 0,
+      "overridden": false,
+      "type_errors": 0,
+      "first_type_error_line": null
     }
   ],
+  "warnings": [],
   "elapsed_ms": 0
 }

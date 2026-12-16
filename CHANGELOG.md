@@ -11,6 +11,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `--period-from-name strict|first|last|pattern:<name>` for file names with more than one month (`売上_202610_修正202611.csv`). The default `strict` stops and lists those files; `pattern:売上_{YYYYMM}_*.csv` reads the month from a fixed place. `hoppin-core`: `NameRule`, `month_from_name`, `months_in_name`, `select_files_by` ([#23])
 - Dry runs that exclude files (`--skip-unrecognized`) and delete months without new data (`--on-missing delete`) print a "CHECK BEFORE RUNNING" summary of both lists; `--execute` then also needs `--allow-delete-all` ([#23])
+- Business number formats: thousands separators, accounting negatives `(1,234)`, `▲` / `△`, trailing minus and currency signs are recognized as exact integers / decimals (`hoppin_core::number::parse_number`); `inspect` shows `decimal(p,s)` and how many values were formatted ([#22])
+- `hoppin inspect --type COL=TYPE`: fix a column's type and count the values that do not fit, with the first line ([#22])
+- `--empty-is-text`: empty fields are empty strings, not NULL ([#22])
+- Encoding confidence (`high` / `medium` / `low`) in `inspect`, with a warning when low ([#22])
+- `inspect` warnings for duplicate or empty column names (renamed to `金額_2`, `column_4`) ([#22])
+
+### Changed
+
+- `replace-plan`: duplicate-file check uses a hash set, linear instead of quadratic in the number of files ([#22])
+
+### Added
+
 - Load history records the SHA-256 of each source file (`source_hashes`). `hoppin replace --execute --skip-unchanged` does nothing when the newest successful load into the table replaced the same months from files with the same contents; the webhook result says `unchanged` ([#18])
 
 - `hoppin replace --execute`: run the period replace plan on Snowflake. Reads CSV files (columns matched by header name), loads them into the temporary stage table in batches, stops on any failed check, rolls back on any error inside the transaction, and records failed runs in the load history (`status`, `error` columns). Sends the result to `--notify` webhooks ([#17])
@@ -22,6 +34,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `hoppin doctor`: version, OS, supported encodings, readers and connectors ([#15])
 - Exact numeric sizes: `max_precision` next to `max_scale` for integer and decimal columns; numbers are never parsed as floats ([#15])
 - Golden-file regression tests for `inspect` reports (text and JSON) and `convert` output, including a damaged CP932 file ([#15])
+- `hoppin_core::data`: shared record model for readers, transforms and writers (`Value` with exact `Decimal`, `DataType`, `Schema`, `Row`, `Rejected`, `Location` naming file / sheet / row / column, `RecordSource` / `RecordSink` traits) ([#16])
 
 ### Fixed
 
@@ -29,7 +42,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- Duplicate input detection uses a hash set instead of a linear scan: 10,000 files are planned in about 50 ms (release build), down from about 200 ms ([#23])
 - `--execute` runs compute file hashes; dry runs no longer read every file ([#23])
 - CI: the macOS / Windows test matrix runs nightly and on demand instead of on every push to `main`, so it no longer holds runners that pull requests are waiting for; releases still test on all 3 OS ([#19])
 - Rows with invalid bytes now name the column that contains them ([#15])
@@ -114,13 +126,13 @@ First published release (`hoppin` (CLI, `cargo install hoppin`), `hoppin-core`, 
 [#7]: https://github.com/kent-tokyo/hoppin/pull/7
 [#9]: https://github.com/kent-tokyo/hoppin/pull/9
 [#10]: https://github.com/kent-tokyo/hoppin/pull/10
-[#15]: https://github.com/kent-tokyo/hoppin/pull/15
-[#17]: https://github.com/kent-tokyo/hoppin/pull/17
-[#18]: https://github.com/kent-tokyo/hoppin/pull/18
-[#23]: https://github.com/kent-tokyo/hoppin/pull/23
 [#11]: https://github.com/kent-tokyo/hoppin/pull/11
 [#12]: https://github.com/kent-tokyo/hoppin/pull/12
 [#14]: https://github.com/kent-tokyo/hoppin/pull/14
 [#15]: https://github.com/kent-tokyo/hoppin/pull/15
+[#16]: https://github.com/kent-tokyo/hoppin/pull/16
 [#17]: https://github.com/kent-tokyo/hoppin/pull/17
+[#18]: https://github.com/kent-tokyo/hoppin/pull/18
 [#19]: https://github.com/kent-tokyo/hoppin/pull/19
+[#22]: https://github.com/kent-tokyo/hoppin/pull/22
+[#23]: https://github.com/kent-tokyo/hoppin/pull/23

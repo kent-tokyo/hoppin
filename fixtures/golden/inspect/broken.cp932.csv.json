@@ -3,6 +3,7 @@
   "bytes": 51,
   "encoding": "cp932",
   "encoding_reason": "fewest invalid bytes (file may be damaged)",
+  "encoding_confidence": "low",
   "encoding_alternatives": [],
   "delimiter": "comma (,)",
   "header": true,
@@ -30,7 +31,11 @@
       "max_chars": 4,
       "max_precision": 0,
       "max_scale": 0,
-      "non_ascii": true
+      "non_ascii": true,
+      "formatted_numbers": 0,
+      "overridden": false,
+      "type_errors": 0,
+      "first_type_error_line": null
     },
     {
       "name": "金額",
@@ -40,8 +45,15 @@
       "max_chars": 4,
       "max_precision": 4,
       "max_scale": 0,
-      "non_ascii": false
+      "non_ascii": false,
+      "formatted_numbers": 0,
+      "overridden": false,
+      "type_errors": 0,
+      "first_type_error_line": null
     }
+  ],
+  "warnings": [
+    "encoding guess `cp932` is uncertain; pass --encoding (or --lang) to be sure"
   ],
   "elapsed_ms": 0
 }
