@@ -51,6 +51,14 @@ pub enum Step {
     /// Run a `SELECT` that returns one number; anything but 0 aborts the
     /// load (with `ROLLBACK` if a transaction is open).
     ExpectZero { sql: String, reason: String },
+    /// Compare `sum_sql` (a `SUM` over the stage) with the exact total of
+    /// `column` computed while reading the source files; a difference
+    /// aborts the load.
+    ExpectSourceTotal {
+        column: String,
+        sum_sql: String,
+        reason: String,
+    },
     /// Record the load in the history table ([`ReplacePlan::record`]). Run
     /// after the files are read, so content hashes computed while reading
     /// can be recorded.
@@ -177,6 +185,14 @@ impl ReplacePlan {
                 )),
                 Step::ExpectZero { sql, reason } => out.push_str(&format!(
                     "-- [check] must return 0, otherwise abort: {reason}\n{sql};\n"
+                )),
+                Step::ExpectSourceTotal {
+                    column,
+                    sum_sql,
+                    reason,
+                } => out.push_str(&format!(
+                    "-- [check] must equal the total of {column} computed from the source files, \
+                     otherwise abort: {reason}\n{sum_sql};\n"
                 )),
                 Step::RecordLoad => {
                     if self.record.hashes(None).is_none() {
@@ -451,6 +467,11 @@ pub fn plan_replace(
                 reason: "a month being loaded has no rows in the source files".into(),
             },
         ]);
+        steps.extend(target.sum_columns.iter().map(|c| Step::ExpectSourceTotal {
+            column: c.clone(),
+            sum_sql: format!("SELECT SUM({}) FROM {stage}", quote_ident(c)),
+            reason: format!("total of {c} in the stage does not match the source files"),
+        }));
     }
     steps.push(Step::Sql("BEGIN TRANSACTION".into()));
     steps.push(Step::Sql(format!("DELETE FROM {table} WHERE {in_deleted}")));

@@ -107,6 +107,15 @@ pub enum Step {
     /// Run a `SELECT` returning one number; anything but 0 stops the run
     /// (with `ROLLBACK` if a transaction is open).
     ExpectZero { sql: String, reason: String },
+    /// Compare `sum_sql` (a `SUM` over the stage) with the exact total of
+    /// `column` that [`super::run_plan`] computed while reading the source;
+    /// a difference stops the run. Catches values the database stored
+    /// differently from the file (text read as `1`, rounded decimals).
+    ExpectSourceTotal {
+        column: String,
+        sum_sql: String,
+        reason: String,
+    },
     /// Open the transaction.
     Begin(String),
     /// Commit the transaction.
@@ -178,6 +187,14 @@ impl Plan {
                 )),
                 Step::ExpectZero { sql, reason } => out.push_str(&format!(
                     "-- [check] must return 0, otherwise abort: {reason}\n{sql};\n"
+                )),
+                Step::ExpectSourceTotal {
+                    column,
+                    sum_sql,
+                    reason,
+                } => out.push_str(&format!(
+                    "-- [check] must equal the total of {column} computed from the source files, \
+                     otherwise abort: {reason}\n{sum_sql};\n"
                 )),
             }
         }
@@ -293,6 +310,19 @@ fn common(d: Dialect, target: &Target, meta: &LoadMeta) -> Result<Common, PlanEr
             }
         ),
     })
+}
+
+/// Source total checks for the stage, one per sum column.
+fn source_total_checks(d: Dialect, target: &Target, stage: &str) -> Vec<Step> {
+    target
+        .sum_columns
+        .iter()
+        .map(|c| Step::ExpectSourceTotal {
+            column: c.clone(),
+            sum_sql: format!("SELECT SUM({}) FROM {stage}", d.quote_ident(c)),
+            reason: format!("total of {c} in the stage does not match the source files"),
+        })
+        .collect()
 }
 
 /// Checks that only MySQL / MariaDB need: the target must be InnoDB, or
@@ -429,6 +459,7 @@ pub fn plan_replace(
                 reason: "a month being loaded has no rows in the source".into(),
             },
         ]);
+        steps.extend(source_total_checks(d, target, stage));
     }
     steps.push(Step::Begin(d.begin().to_string()));
     steps.push(Step::Sql(format!("DELETE FROM {table} WHERE {in_deleted}")));
@@ -515,6 +546,9 @@ pub fn plan_append(dialect: Dialect, target: &Target, meta: &LoadMeta) -> Result
             stage: stage.clone(),
             columns: target.columns.clone(),
         },
+    ]);
+    steps.extend(source_total_checks(d, target, stage));
+    steps.extend([
         Step::Begin(d.begin().to_string()),
         Step::Sql(format!(
             "INSERT INTO {table} ({cols})\n  SELECT {cols} FROM {stage}"

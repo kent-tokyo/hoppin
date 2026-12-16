@@ -21,6 +21,8 @@ SELECT COUNT(*) FROM "資料庫"."銷售"."HOPPIN_STAGE_銷售明細_year_2026" 
 -- [check] must return 0, otherwise abort: a month being loaded has no rows in the source files
 SELECT COUNT(*) FROM (VALUES ('202601'), ('202602'), ('202603'), ('202604'), ('202605'), ('202606'), ('202607'), ('202608'), ('202609'), ('202610')) AS m(ym)
   WHERE m.ym NOT IN (SELECT DISTINCT "年月" FROM "資料庫"."銷售"."HOPPIN_STAGE_銷售明細_year_2026");
+-- [check] must equal the total of 金額 computed from the source files, otherwise abort: total of 金額 in the stage does not match the source files
+SELECT SUM("金額") FROM "資料庫"."銷售"."HOPPIN_STAGE_銷售明細_year_2026";
 BEGIN TRANSACTION;
 DELETE FROM "資料庫"."銷售"."銷售明細" WHERE "年月" IN ('202601', '202602', '202603', '202604', '202605', '202606', '202607', '202608', '202609', '202610', '202611', '202612');
 INSERT INTO "資料庫"."銷售"."銷售明細" ("年月", "客戶名稱", "金額")

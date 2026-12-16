@@ -79,6 +79,104 @@ pub fn is_formatted(s: &str) -> bool {
     parse_number(t).is_some_and(|n| n != t.strip_prefix('+').unwrap_or(t))
 }
 
+/// Exact total of plain decimal numbers (`-1234.50`, as [`parse_number`]
+/// returns them), for reconciling a load against its source files.
+///
+/// Kept as a scaled 128-bit integer: about 38 significant digits, far more
+/// than any `DECIMAL` amount column. Overflow is an error, never a rounded
+/// result.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DecimalTotal {
+    units: i128,
+    scale: u32,
+    count: u64,
+}
+
+/// Most digits after the point a [`DecimalTotal`] keeps.
+const MAX_SCALE: u32 = 30;
+
+impl DecimalTotal {
+    pub fn new() -> DecimalTotal {
+        DecimalTotal::default()
+    }
+
+    /// Add a plain decimal (`-12.50`, `1234`). Errors on other text and on
+    /// overflow.
+    pub fn add(&mut self, plain: &str) -> Result<(), String> {
+        let (negative, digits) = match plain.strip_prefix('-') {
+            Some(rest) => (true, rest),
+            None => (false, plain),
+        };
+        let (int, frac) = digits.split_once('.').unwrap_or((digits, ""));
+        let frac = frac.trim_end_matches('0');
+        if int.is_empty()
+            || !int.bytes().all(|b| b.is_ascii_digit())
+            || !frac.bytes().all(|b| b.is_ascii_digit())
+        {
+            return Err(format!("{plain:?} is not a plain decimal number"));
+        }
+        let scale = frac.len() as u32;
+        if scale > MAX_SCALE {
+            return Err(format!(
+                "{plain:?} has more than {MAX_SCALE} decimal places"
+            ));
+        }
+        let overflow = || format!("the total overflows at {plain:?}");
+        if scale > self.scale {
+            self.units = self
+                .units
+                .checked_mul(10i128.pow(scale - self.scale))
+                .ok_or_else(overflow)?;
+            self.scale = scale;
+        }
+        let mut n: i128 = 0;
+        for b in int.bytes().chain(frac.bytes()) {
+            n = n
+                .checked_mul(10)
+                .and_then(|n| n.checked_add(i128::from(b - b'0')))
+                .ok_or_else(overflow)?;
+        }
+        n = n
+            .checked_mul(10i128.pow(self.scale - scale))
+            .ok_or_else(overflow)?;
+        if negative {
+            n = -n;
+        }
+        self.units = self.units.checked_add(n).ok_or_else(overflow)?;
+        self.count += 1;
+        Ok(())
+    }
+
+    /// Numbers added so far.
+    pub fn count(&self) -> u64 {
+        self.count
+    }
+
+    /// The total as plain decimal text (`-233.5`), or `None` if nothing was
+    /// added (SQL's `SUM` of no values is `NULL`).
+    pub fn total(&self) -> Option<String> {
+        if self.count == 0 {
+            return None;
+        }
+        let digits = self.units.unsigned_abs().to_string();
+        let scale = self.scale as usize;
+        let mut out = String::new();
+        if self.units < 0 {
+            out.push('-');
+        }
+        if scale == 0 {
+            out.push_str(&digits);
+        } else {
+            let padded = format!("{digits:0>width$}", width = scale + 1);
+            let (i, f) = padded.split_at(padded.len() - scale);
+            out.push_str(i);
+            out.push('.');
+            out.push_str(f);
+        }
+        Some(out)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -120,6 +218,27 @@ mod tests {
         ] {
             assert_eq!(parse_number(bad), None, "{bad}");
         }
+    }
+
+    #[test]
+    fn totals() {
+        let mut t = DecimalTotal::new();
+        assert_eq!(t.total(), None);
+        for v in ["1234.00", "-234", "0.09", "-34.55"] {
+            t.add(v).unwrap();
+        }
+        assert_eq!(t.total().as_deref(), Some("965.54"));
+        assert_eq!(t.count(), 4);
+        let mut t = DecimalTotal::new();
+        t.add("-0.5").unwrap();
+        assert_eq!(t.total().as_deref(), Some("-0.5"));
+        t.add("0.5").unwrap();
+        assert_eq!(t.total().as_deref(), Some("0.0"));
+        let mut t = DecimalTotal::new();
+        t.add("99999999999999999999999999999999999999").unwrap();
+        assert!(t.add("99999999999999999999999999999999999999").is_err());
+        assert!(DecimalTotal::new().add("1,234").is_err());
+        assert!(DecimalTotal::new().add("").is_err());
     }
 
     #[test]

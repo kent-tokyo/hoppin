@@ -3,6 +3,9 @@
 //! Safety rules enforced here, the same for every database:
 //!
 //! * every `ExpectZero` check must return 0, or the run stops;
+//! * the stage total of each sum column must equal the exact total read
+//!   from the source (amounts such as `1,234` or `▲5` in a sum column are
+//!   loaded as plain numbers, and anything else there is an error);
 //! * rejected source rows stop the run before the target is touched
 //!   (unless allowed with [`RunOptions::max_rejected`]);
 //! * once the transaction is open, any failure is followed by `ROLLBACK`,
@@ -13,6 +16,7 @@ use std::fmt;
 
 use super::{Dialect, Plan, Step};
 use crate::data::{DataError, Item, RecordSource, Value};
+use crate::number::{DecimalTotal, parse_number};
 
 /// A database connection that runs statements in order.
 ///
@@ -139,6 +143,15 @@ pub async fn run_plan<S: Session>(
     options: RunOptions,
 ) -> Result<RunReport, RunError> {
     let mut in_tx = false;
+    // Exact totals of the sum columns, computed while loading the stage.
+    let mut totals: Vec<(String, DecimalTotal)> = Vec::new();
+    for step in &plan.steps {
+        if let Step::ExpectSourceTotal { column, .. } = step
+            && !totals.iter().any(|(c, _)| c == column)
+        {
+            totals.push((column.clone(), DecimalTotal::new()));
+        }
+    }
     let mut report = RunReport {
         rows: 0,
         rejected: 0,
@@ -168,7 +181,41 @@ pub async fn run_plan<S: Session>(
                 Err(e) => Err(RunErrorKind::Sql(e)),
             },
             Step::LoadStage { stage, columns } => {
-                load_stage(session, stage, columns, source, options, &mut report).await
+                load_stage(
+                    session,
+                    stage,
+                    columns,
+                    source,
+                    options,
+                    &mut totals,
+                    &mut report,
+                )
+                .await
+            }
+            Step::ExpectSourceTotal {
+                column,
+                sum_sql,
+                reason,
+            } => {
+                let expected = totals
+                    .iter()
+                    .find(|(c, _)| c == column)
+                    .and_then(|(_, t)| t.total());
+                let sql = plan.dialect.zero_if_equal(
+                    &format!("({sum_sql})"),
+                    expected.as_deref().unwrap_or("NULL"),
+                );
+                match session.query_i64(&sql).await {
+                    Ok(0) => Ok(()),
+                    Ok(value) => Err(RunErrorKind::Check {
+                        reason: format!(
+                            "{reason} (source total {})",
+                            expected.as_deref().unwrap_or("NULL")
+                        ),
+                        value,
+                    }),
+                    Err(e) => Err(RunErrorKind::Sql(e)),
+                }
             }
         };
         report.steps += 1;
@@ -202,6 +249,7 @@ async fn load_stage<S: Session>(
     columns: &[String],
     source: &mut dyn RecordSource,
     options: RunOptions,
+    totals: &mut [(String, DecimalTotal)],
     report: &mut RunReport,
 ) -> Result<(), RunErrorKind> {
     let schema = source.schema().clone();
@@ -217,6 +265,12 @@ async fn load_stage<S: Session>(
             })
         })
         .collect::<Result<_, _>>()?;
+    // Position in `columns` of each sum column, with its total.
+    let sums: Vec<(usize, usize)> = totals
+        .iter()
+        .enumerate()
+        .filter_map(|(t, (c, _))| columns.iter().position(|x| x == c).map(|i| (i, t)))
+        .collect();
     let per_batch = options
         .batch_rows
         .min(options.batch_values / columns.len().max(1))
@@ -229,10 +283,41 @@ async fn load_stage<S: Session>(
         let done = item.is_none();
         match item {
             Some(Item::Row(row)) => {
-                let values = index
+                let mut values: Vec<Value> = index
                     .iter()
                     .map(|&i| row.values.get(i).cloned().unwrap_or(Value::Null))
                     .collect();
+                for &(i, t) in &sums {
+                    let (column, total) = &mut totals[t];
+                    let bad = |why: String| {
+                        RunErrorKind::BadSource(format!(
+                            "{}, row {}, column {column}: {why}",
+                            source.name(),
+                            row.row
+                        ))
+                    };
+                    let plain = match &values[i] {
+                        Value::Null => continue,
+                        Value::Int(n) => n.to_string(),
+                        Value::Decimal(d) => d.clone(),
+                        Value::Float(f) if f.is_finite() => parse_number(&f.to_string())
+                            .ok_or_else(|| bad(format!("{f} is not a decimal number")))?,
+                        Value::Text(t) => {
+                            let n = parse_number(t).ok_or_else(|| {
+                                bad(format!("{t:?} is not a number, so it cannot be totalled"))
+                            })?;
+                            // Load the number, not the formatted text.
+                            values[i] = Value::Decimal(n.clone());
+                            n
+                        }
+                        other => {
+                            return Err(bad(format!(
+                                "{other} is not a number, so it cannot be totalled"
+                            )));
+                        }
+                    };
+                    total.add(&plain).map_err(bad)?;
+                }
                 batch.push(values);
             }
             Some(Item::Rejected(r)) => {
@@ -299,8 +384,7 @@ mod tests {
             }
         }
         async fn query_i64(&mut self, sql: &str) -> Result<i64, String> {
-            self.log
-                .push(format!("check {}", sql.lines().next().unwrap()));
+            self.log.push(format!("check {}", sql.replace('\n', " ")));
             Ok(if self.checks.is_empty() {
                 0
             } else {
@@ -400,9 +484,9 @@ mod tests {
 
     #[test]
     fn failed_check_inside_transaction_rolls_back() {
-        // Two stage checks pass, the row count reconciliation fails.
+        // Three stage checks pass, the row count reconciliation fails.
         let mut s = Fake {
-            checks: vec![0, 0, 3],
+            checks: vec![0, 0, 0, 3],
             ..Fake::default()
         };
         let e = block_on(run_plan(
@@ -450,6 +534,137 @@ mod tests {
         ))
         .unwrap();
         assert_eq!((r.rows, r.rejected), (1, 1));
+    }
+
+    fn amounts(values: &[&str]) -> Rows {
+        Rows {
+            schema: Schema::new(vec![
+                Field::new("金額", DataType::String),
+                Field::new("対象月", DataType::String),
+            ]),
+            items: values
+                .iter()
+                .enumerate()
+                .map(|(i, v)| {
+                    Item::Row(Row {
+                        row: i as u64 + 2,
+                        values: vec![
+                            if v.is_empty() {
+                                Value::Null
+                            } else {
+                                Value::Text(v.to_string())
+                            },
+                            Value::Text("202611".into()),
+                        ],
+                    })
+                })
+                .collect::<Vec<_>>()
+                .into_iter(),
+        }
+    }
+
+    #[test]
+    fn source_totals_are_exact_and_formatted_amounts_load_as_numbers() {
+        #[derive(Default)]
+        struct Capture(Fake, Vec<Vec<Value>>);
+        impl Session for Capture {
+            fn dialect(&self) -> Dialect {
+                Dialect::Postgres
+            }
+            async fn execute(&mut self, sql: &str) -> Result<(), String> {
+                self.0.execute(sql).await
+            }
+            async fn query_i64(&mut self, sql: &str) -> Result<i64, String> {
+                self.0.query_i64(sql).await
+            }
+            async fn insert_rows(
+                &mut self,
+                _: &str,
+                _: &[String],
+                rows: &[Vec<Value>],
+            ) -> Result<(), String> {
+                self.1.extend(rows.iter().cloned());
+                Ok(())
+            }
+        }
+        let mut s = Capture::default();
+        block_on(run_plan(
+            &mut s,
+            &replace_plan(),
+            &mut amounts(&["1,234.00", "▲234", "", "(0.50)"]),
+            RunOptions::default(),
+        ))
+        .unwrap();
+        let check =
+            s.0.log
+                .iter()
+                .find(|l| l.contains("SELECT SUM(\"金額\") FROM \"hoppin_stage_"))
+                .unwrap();
+        assert!(
+            check.ends_with("IS NOT DISTINCT FROM 999.5 THEN 0 ELSE 1 END"),
+            "{check}"
+        );
+        let loaded: Vec<&Value> = s.1.iter().map(|r| &r[1]).collect();
+        assert_eq!(
+            loaded,
+            [
+                &Value::Decimal("1234.00".into()),
+                &Value::Decimal("-234".into()),
+                &Value::Null,
+                &Value::Decimal("-0.50".into()),
+            ]
+        );
+
+        // A stage total that differs from the source stops the run before
+        // the transaction.
+        let mut s = Fake {
+            checks: vec![0, 0, 1],
+            ..Fake::default()
+        };
+        let e = block_on(run_plan(
+            &mut s,
+            &replace_plan(),
+            &mut amounts(&["1,234.00", "-234"]),
+            RunOptions::default(),
+        ))
+        .unwrap_err();
+        assert!(!e.rolled_back);
+        assert!(
+            e.to_string().contains(
+                "total of 金額 in the stage does not match the source files (source total 1000)"
+            ),
+            "{e}"
+        );
+        assert!(!s.log.iter().any(|l| l == "BEGIN"));
+
+        // Text that is not a number in a sum column is an error.
+        let e = block_on(run_plan(
+            &mut Fake::default(),
+            &replace_plan(),
+            &mut amounts(&["1,234", "12円"]),
+            RunOptions::default(),
+        ))
+        .unwrap_err();
+        assert!(
+            e.to_string()
+                .contains("売上.csv, row 3, column 金額: \"12円\" is not a number"),
+            "{e}"
+        );
+
+        // No values at all: the source total is NULL, like SQL's SUM.
+        let mut s = Fake::default();
+        block_on(run_plan(
+            &mut s,
+            &replace_plan(),
+            &mut amounts(&[""]),
+            RunOptions::default(),
+        ))
+        .unwrap();
+        assert!(
+            s.log
+                .iter()
+                .any(|l| l.contains("IS NOT DISTINCT FROM NULL"))
+        );
     }
 
     #[test]

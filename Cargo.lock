@@ -1047,7 +1047,7 @@ dependencies = [
 
 [[package]]
 name = "hoppin"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "chrono",
  "csv",
@@ -1068,7 +1068,7 @@ dependencies = [
 
 [[package]]
 name = "hoppin-core"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "serde",
  "serde_json",
@@ -1077,7 +1077,7 @@ dependencies = [
 
 [[package]]
 name = "hoppin-csv"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "csv",
  "flate2",
@@ -1089,7 +1089,7 @@ dependencies = [
 
 [[package]]
 name = "hoppin-db"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "chrono",
  "futures-util",
@@ -1101,7 +1101,7 @@ dependencies = [
 
 [[package]]
 name = "hoppin-encoding"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "chardetng",
  "encoding_rs",
@@ -1109,7 +1109,7 @@ dependencies = [
 
 [[package]]
 name = "hoppin-engine"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "hoppin-core",
  "hoppin-csv",
@@ -1118,7 +1118,7 @@ dependencies = [
 
 [[package]]
 name = "hoppin-excel"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "calamine",
  "cfb",
@@ -1140,15 +1140,15 @@ dependencies = [
 
 [[package]]
 name = "hoppin-hop"
-version = "0.1.1"
+version = "0.1.2"
 
 [[package]]
 name = "hoppin-python"
-version = "0.1.1"
+version = "0.1.2"
 
 [[package]]
 name = "hoppin-server"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "axum",
  "encoding_rs",
@@ -1166,7 +1166,7 @@ dependencies = [
 
 [[package]]
 name = "hoppin-snowflake"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "hoppin-core",
  "snowflake-connector-rs",

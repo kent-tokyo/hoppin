@@ -4,6 +4,7 @@
 
 use std::collections::HashSet;
 
+use hoppin_csv::CsvOptions;
 use hoppin_excel::ExcelOptions;
 use std::path::Path;
 
@@ -37,6 +38,11 @@ Run it (hoppin replace … --execute):
   --notify URL / --notify-success URL / --notify-failure URL
                           webhook for the result (Slack / Teams compatible)
 
+CSV / TSV files (plain or .gz):
+  --encoding ENC          utf-8, cp932, gb18030, big5, cp949, ... (default: detect)
+  --null VALUE            text read as NULL; repeat for several
+                          (default: empty, NULL, null, \\N)
+
 Excel files (.xlsx, .xlsm, .xlsb, .xls, .ods) are read like `hoppin inspect`:
   --sheet NAME|N          sheet to read (default: the first)
   --header-row auto|none|N  row with the column names (default auto: skips title rows)
@@ -49,8 +55,11 @@ Excel files (.xlsx, .xlsm, .xlsb, .xls, .ods) are read like `hoppin inspect`:
   --max-cells N / --max-memory SIZE   limits for very large workbooks
 
 Options:
-  --sum-columns A,B       numeric columns whose totals must match after the load
-                          (row counts are always checked)
+  --sum-columns A,B       numeric columns whose totals must match: the exact total
+                          read from the files = the stage = the target after the
+                          load (row counts are always checked). Amounts written as
+                          1,234 / ▲234 / (234) / ¥1,234 load as numbers; any
+                          other text in these columns stops the load
   --history-table NAME    load history table (default: <DB.SCHEMA>.HOPPIN_LOAD_HISTORY)
   --tz-offset +09:00      time zone for relative periods
                           (default: HOPPIN_TZ_OFFSET, else this computer's time zone)
@@ -93,6 +102,10 @@ enum SameMonth {
 struct Args {
     /// How to read Excel source files (`--sheet`, `--header-row`, ...).
     excel: ExcelOptions,
+    /// How to read CSV / TSV source files (`--encoding`, `--null`).
+    csv: CsvOptions,
+    /// `--null` was given (it replaces the default NULL markers).
+    nulls_given: bool,
     execute: bool,
     skip_unchanged: bool,
     job: Option<String>,
@@ -118,6 +131,7 @@ struct Args {
 fn parse_args(raw: &[String]) -> Result<Option<Args>, String> {
     let mut a = Args {
         excel: crate::excel_cmd::default_options(),
+        csv: crate::replace_exec::read_options(),
         ..Args::default()
     };
     let mut it = raw.iter();
@@ -142,6 +156,22 @@ fn parse_args(raw: &[String]) -> Result<Option<Args>, String> {
             }
             s if crate::excel_cmd::is_excel_value_option(s) => {
                 crate::excel_cmd::parse_excel_option(s, &val(arg)?, &mut a.excel)?;
+            }
+            "--encoding" => {
+                let v = val(arg)?;
+                a.csv.encoding = if v == "auto" {
+                    None
+                } else {
+                    Some(v.parse().map_err(|e| format!("{arg}: {e}"))?)
+                };
+            }
+            "--null" => {
+                let v = val(arg)?;
+                if !a.nulls_given {
+                    a.csv.null_values.clear();
+                    a.nulls_given = true;
+                }
+                a.csv.null_values.push(v);
             }
             "--job" => a.job = Some(val(arg)?),
             "--table" => a.table = Some(val(arg)?),
@@ -271,6 +301,8 @@ pub struct Prepared {
     pub notify: NotifyConfig,
     /// How to read Excel source files.
     pub excel: ExcelOptions,
+    /// How to read CSV / TSV source files.
+    pub csv: CsvOptions,
     /// The plan's inputs, so other databases can build their own plan
     /// (`hoppin db load`). `None` when there is nothing to do.
     pub inputs: Option<PlanInputs>,
@@ -309,6 +341,7 @@ pub fn prepare(raw: &[String]) -> Result<Prepared, String> {
             job: None,
             notify: NotifyConfig::default(),
             excel: ExcelOptions::default(),
+            csv: CsvOptions::default(),
             inputs: None,
             header: HELP.to_string(),
         });
@@ -526,6 +559,7 @@ pub fn prepare(raw: &[String]) -> Result<Prepared, String> {
             job: a.job,
             notify: a.notify,
             excel: a.excel.clone(),
+            csv: a.csv.clone(),
         });
     }
     if load_months.is_empty() && !a.allow_delete_all {
@@ -564,7 +598,7 @@ pub fn prepare(raw: &[String]) -> Result<Prepared, String> {
         load_id,
         source_hashes,
         source_files,
-        read_options: crate::replace_exec::read_options_label(&a.excel),
+        read_options: crate::replace_exec::read_options_label(&a.csv, &a.excel),
         skipped,
         cleared,
     };
@@ -591,6 +625,7 @@ pub fn prepare(raw: &[String]) -> Result<Prepared, String> {
         job: a.job,
         notify: a.notify,
         excel: a.excel,
+        csv: a.csv,
     })
 }
 
