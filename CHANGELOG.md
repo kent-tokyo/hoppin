@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `--period-from-name strict|first|last|pattern:<name>` for file names with more than one month (`売上_202610_修正202611.csv`). The default `strict` stops and lists those files; `pattern:売上_{YYYYMM}_*.csv` reads the month from a fixed place. `hoppin-core`: `NameRule`, `month_from_name`, `months_in_name`, `select_files_by` ([#23])
+- Dry runs that exclude files (`--skip-unrecognized`) and delete months without new data (`--on-missing delete`) print a "CHECK BEFORE RUNNING" summary of both lists; `--execute` then also needs `--allow-delete-all` ([#23])
+
+### Fixed
+
+- A column listed twice in `--columns` or `--sum-columns` is rejected instead of producing `INSERT INTO t ("金額", "金額")`. The Snowflake planner checks this too (`PlanError::DuplicateColumn`) ([#23])
+
+### Changed
+
+- `--execute` runs compute file hashes; dry runs no longer read every file ([#23])
+
 ## [0.1.0] - 2026-12-16
 
 CSV files and CJK encodings: read, inspect and re-encode Japanese, Chinese and Korean CSV files without mojibake, with exact numbers and clear reports of anything that cannot be read. New crates on crates.io: `hoppin-encoding`, `hoppin-csv`. Also includes a first version of Snowflake execution for the period replace (`hoppin replace --execute`); Excel input follows in 0.2.0.
@@ -123,3 +136,4 @@ First published release (`hoppin` (CLI, `cargo install hoppin`), `hoppin-core`, 
 [#18]: https://github.com/kent-tokyo/hoppin/pull/18
 [#19]: https://github.com/kent-tokyo/hoppin/pull/19
 [#22]: https://github.com/kent-tokyo/hoppin/pull/22
+[#23]: https://github.com/kent-tokyo/hoppin/pull/23
