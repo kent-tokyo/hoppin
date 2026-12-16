@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- `--skip-unchanged` could skip a run that had to delete data: the same files with `--on-missing skip` and then `--on-missing delete` looked unchanged. The check now compares a load fingerprint (`fingerprint` column in the load history) of the target, period column, columns, sum columns, months loaded, months deleted, file paths and hashes, and read settings. `hoppin-core`: `fingerprint::LoadFingerprint` for every planner. Load history tables created by 0.1.0 get the new column automatically ([#28])
+
+### Added
+
+- `hoppin replace --execute` reads gzip files (`.csv.gz`, `.tsv.gz`), like `inspect` and `convert` ([#28])
+
+### Changed
+
+- File hashes are computed while the files are read for loading, so a load reads each file once; only `--skip-unchanged` hashes them beforehand ([#28])
+- Stage `INSERT` batches are limited by bound values (16,000) and Snowflake's 16,384-row `VALUES` limit instead of 1,000 rows: 8 columns now load 2,000 rows per statement ([#28])
+
 ### Added
 
 - `hoppin-engine`: pipelines of one reader, transforms and one writer, row by row in constant memory; every row is counted as written, skipped or rejected, rejected rows keep file / row / column and can go to a reject handler ([#24])
@@ -145,3 +158,4 @@ First published release (`hoppin` (CLI, `cargo install hoppin`), `hoppin-core`, 
 [#23]: https://github.com/kent-tokyo/hoppin/pull/23
 [#24]: https://github.com/kent-tokyo/hoppin/pull/24
 [#25]: https://github.com/kent-tokyo/hoppin/pull/25
+[#28]: https://github.com/kent-tokyo/hoppin/pull/28
