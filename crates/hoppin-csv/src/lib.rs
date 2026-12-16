@@ -354,7 +354,7 @@ fn prepare<R: Read, S: TextSource>(
     };
     let parser = Parser {
         inner,
-        record,
+        record: csv::ByteRecord::new(),
         expected: (!headers.is_empty()).then_some(headers.len()),
         encoding,
         normalize_width: options.normalize_width,
@@ -382,7 +382,7 @@ const BATCHES_AHEAD: usize = 4;
 /// Turns the decoded text into rows.
 struct Parser<S: TextSource> {
     inner: csv::Reader<S>,
-    record: csv::StringRecord,
+    record: csv::ByteRecord,
     /// Fields per row: from the header, or from the first row of a
     /// headerless file whose sample was empty.
     expected: Option<usize>,
@@ -412,7 +412,8 @@ struct RawRow {
 /// `String`s of a [`Row`] (allocating on one thread and freeing on another
 /// is slow with some allocators), and the buffers are reused.
 struct RawBatch {
-    text: String,
+    /// UTF-8 (the decoder's output), checked by whoever reads it as text.
+    text: Vec<u8>,
     ends: Vec<usize>,
     rows: Vec<RawRow>,
     /// The error that ended the input, after the rows.
@@ -426,7 +427,7 @@ struct RawBatch {
 impl Default for RawBatch {
     fn default() -> Self {
         RawBatch {
-            text: String::with_capacity(BATCH_BYTES + 4096),
+            text: Vec::with_capacity(BATCH_BYTES + 4096),
             ends: Vec::new(),
             rows: Vec::with_capacity(BATCH_ROWS),
             error: None,
@@ -466,7 +467,10 @@ impl RawBatch {
             self.ends[raw.first_field - 1]
         };
         for &end in &self.ends[raw.first_field..raw.first_field + raw.fields] {
-            fields.push(self.text[start..end].to_string());
+            match utf8(&self.text[start..end]) {
+                Ok(f) => fields.push(f.to_string()),
+                Err(e) => return Some(Err(e)),
+            }
             start = end;
         }
         let line = raw.line;
@@ -498,7 +502,9 @@ impl<S: TextSource> Parser<S> {
     fn fill(&mut self, batch: &mut RawBatch) -> bool {
         batch.rows_encoding = self.encoding;
         while !batch.is_full() {
-            match self.inner.read_record(&mut self.record) {
+            // Bytes, not `StringRecord`: the decoder's output is UTF-8
+            // already, and the reader checks it once per batch (SIMD).
+            match self.inner.read_byte_record(&mut self.record) {
                 Ok(false) => return false,
                 Err(e) => {
                     batch.error = Some(csv_err(e));
@@ -511,22 +517,27 @@ impl<S: TextSource> Parser<S> {
             let row_start = batch.text.len();
             for f in self.record.iter() {
                 if self.normalize_width {
-                    batch.text.push_str(&normalize_width(f));
+                    match utf8(f) {
+                        Ok(f) => batch.text.extend_from_slice(normalize_width(f).as_bytes()),
+                        Err(e) => {
+                            batch.error = Some(e);
+                            return false;
+                        }
+                    }
                 } else {
-                    batch.text.push_str(f);
+                    batch.text.extend_from_slice(f);
                 }
                 batch.ends.push(batch.text.len());
             }
             // Search the row once; only a row with U+FFFD is searched field
             // by field. (`str::contains(char)` is slow on CJK text: the last
             // byte of U+FFFD, 0xBD, is a common continuation byte.)
-            let column = memchr::memmem::find(&batch.text.as_bytes()[row_start..], REPLACEMENT)
+            let column = memchr::memmem::find(&batch.text[row_start..], REPLACEMENT)
                 .and_then(|_| {
                     let mut start = row_start;
                     batch.ends[first_field..].iter().position(|&end| {
                         let found =
-                            memchr::memmem::find(&batch.text.as_bytes()[start..end], REPLACEMENT)
-                                .is_some();
+                            memchr::memmem::find(&batch.text[start..end], REPLACEMENT).is_some();
                         start = end;
                         found
                     })
@@ -886,6 +897,13 @@ impl CsvReader {
                 next,
                 rows_encoding,
             } = rows.current();
+            let text = match utf8(text) {
+                Ok(t) => t,
+                Err(e) => {
+                    *done = true;
+                    return Err(e);
+                }
+            };
             let mut fields: Vec<&str> = Vec::new();
             while let Some(raw) = raw_rows.get(*next).copied() {
                 *next += 1;
@@ -962,6 +980,13 @@ impl Iterator for CsvReader {
             }
         }
     }
+}
+
+/// `bytes` as text. The decoder only writes UTF-8 and CSV fields are split
+/// at ASCII bytes, so this fails only on a bug.
+fn utf8(bytes: &[u8]) -> io::Result<&str> {
+    simdutf8::basic::from_utf8(bytes)
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "decoded text is not UTF-8"))
 }
 
 /// U+FFFD in UTF-8.

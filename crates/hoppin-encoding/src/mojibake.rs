@@ -27,6 +27,10 @@ impl fmt::Display for Mojibake {
 
 /// Returns the most likely kind of mojibake in `s`, if any.
 pub fn check(s: &str) -> Option<Mojibake> {
+    // Every kind needs one of these bytes: 縺 繧 繝 start with E7, U+FFFD
+    // with EF, and a Latin-1 lead (U+00C2..U+00EF) with C3. Most CJK text
+    // has none of them, and one SIMD search rules it out.
+    memchr::memchr3(0xE7, 0xEF, 0xC3, s.as_bytes())?;
     // One pass over the characters; the checks keep their order of
     // precedence below.
     //

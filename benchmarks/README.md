@@ -103,6 +103,19 @@ every output, reject file and `inspect --json` report on the fixtures,
 damaged files and four target encodings is identical to 0.1.2's. The Mac M4
 comparison with Hop is below.
 
+Second pass (batch UTF-8 validation with SIMD, cheaper number, mojibake and
+trim checks), same VM, best of 2 runs:
+
+| Task | Input | Before | Now | Speed-up | RSS before → now |
+|---|---|---:|---:|---:|---:|
+| inspect | utf-8 | 6.33 s | 5.55 s | 1.14× | 6.1 → 7.3 MB |
+| inspect | cp932 | 6.24 s | 5.09 s | 1.23× | 6.3 → 7.7 MB |
+| convert → utf-8 | utf-8 | 4.62 s | 3.16 s | 1.46× | 6.6 → 7.4 MB |
+| convert → utf-8 | cp932 | 4.48 s | 2.98 s | 1.50× | 6.7 → 7.6 MB |
+
+CPU time drops by about 20% for both commands; `inspect` is still bound by
+type inference on the calling thread.
+
 Mac M4 (baseline machine), main at cd14b53, 10,000,000 rows, median of 3
 runs after one warm-up, `/usr/bin/time -l`. Hop numbers are the 10M-row
 run above (not re-run).

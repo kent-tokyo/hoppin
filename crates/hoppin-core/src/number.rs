@@ -12,6 +12,15 @@
 ///
 /// Leading zeros (`007`) are rejected so codes stay text.
 pub fn parse_number(s: &str) -> Option<String> {
+    // Fast rejection of dates, codes and names: every ASCII character of a
+    // number is a digit, a separator, a sign, a parenthesis, `$` or
+    // whitespace; any other one would end up in the digits and fail below.
+    if s.bytes().any(|b| {
+        b.is_ascii()
+            && !matches!(b, b'0'..=b'9' | b',' | b'.' | b'-' | b'+' | b'(' | b')' | b'$' | b'\t'..=b'\r' | b' ')
+    }) {
+        return None;
+    }
     let mut t = s.trim();
     let mut negative = false;
     if let Some(inner) = t.strip_prefix('(').and_then(|x| x.strip_suffix(')')) {

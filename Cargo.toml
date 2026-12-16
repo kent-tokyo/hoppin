@@ -27,6 +27,7 @@ cfb = "0.17"
 elixcee = { version = "1.0.21", default-features = false }
 md-5 = "0.10"
 memchr = "2"
+simdutf8 = "0.1"
 sha1 = "0.10"
 chardetng = "1"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }

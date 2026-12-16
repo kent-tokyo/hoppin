@@ -147,6 +147,22 @@ fn is_decimal(v: &str) -> bool {
 }
 
 /// Statistics for one column.
+/// `str::trim`, without decoding the first and last characters when they
+/// are ASCII (the usual case). ASCII whitespace for `char::is_whitespace` is
+/// U+0009..U+000D and the space.
+fn trim(v: &str) -> &str {
+    let ws = |b: u8| matches!(b, b'\t' | b'\n' | 0x0B | 0x0C | b'\r' | b' ');
+    match v.as_bytes() {
+        [] => v,
+        [first, .., last] | [first @ last]
+            if first.is_ascii() && last.is_ascii() && !ws(*first) && !ws(*last) =>
+        {
+            v
+        }
+        _ => v.trim(),
+    }
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct ColumnStats {
     pub name: String,
@@ -226,7 +242,7 @@ impl ColumnInference {
         for (col, v) in self.columns.iter_mut().zip(fields) {
             let v = v.as_ref();
             // Trimmed once, for the NULL rule and the type checks.
-            let t = v.trim();
+            let t = trim(v);
             if options.null_values.iter().any(|n| n == t) {
                 col.nulls += 1;
                 continue;
