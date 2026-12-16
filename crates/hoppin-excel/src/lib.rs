@@ -25,6 +25,8 @@ pub mod ssml;
 
 mod layout;
 mod produce;
+mod sink;
+mod xlscrypt;
 mod xlsfmt;
 
 use std::collections::VecDeque;
@@ -40,6 +42,7 @@ use serde::Serialize;
 pub use cell::Cell;
 pub use inspect::{ExcelInspection, inspect};
 pub use layout::MergedCells;
+pub use sink::XlsxSink;
 pub use sniff::{FileFormat, sniff_path};
 pub use source::{ExcelSource, SheetSelection};
 
@@ -331,7 +334,11 @@ impl ExcelReader {
             }
             _ => {}
         }
-        let encrypted = decrypted.is_some();
+        let encrypted = decrypted.is_some()
+            || format == FileFormat::Xls
+                && std::fs::File::open(&path)
+                    .map(|f| xlscrypt::is_encrypted(std::io::BufReader::new(f)))
+                    .unwrap_or(false);
         // Bounded: the producer runs at most this many rows ahead.
         let (tx, rx) = sync_channel::<Msg>(256);
         let (p, o) = (path.clone(), options.clone());

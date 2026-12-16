@@ -124,7 +124,22 @@ pub(crate) fn read(
     index: usize,
     force_codepage: Option<u16>,
 ) -> Option<XlsFormats> {
-    let mut cf = cfb::open(path).ok()?;
+    read_from(
+        std::fs::File::open(path).ok()?,
+        sheet,
+        index,
+        force_codepage,
+    )
+}
+
+/// [`read`] from a compound file in memory or on disk.
+pub(crate) fn read_from<R: Read + std::io::Seek>(
+    file: R,
+    sheet: &str,
+    index: usize,
+    force_codepage: Option<u16>,
+) -> Option<XlsFormats> {
+    let mut cf = cfb::CompoundFile::open(file).ok()?;
     let name = ["/Workbook", "/Book", "/WORKBOOK", "/BOOK"]
         .into_iter()
         .find(|n| cf.is_stream(n))?;

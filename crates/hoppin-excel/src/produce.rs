@@ -18,7 +18,7 @@ use crate::cell::{Cell, is_midnight, serial_to_timestamp, time_text};
 use crate::layout::{self, Layout};
 use crate::numfmt::{FormatKind, builtin_kind, classify};
 use crate::{
-    ExcelError, ExcelOptions, FileFormat, Msg, SheetRef, html, ssml, wants_layout, xlsfmt,
+    ExcelError, ExcelOptions, FileFormat, Msg, SheetRef, html, ssml, wants_layout, xlscrypt, xlsfmt,
 };
 
 /// Fails when `needed` bytes are over the memory limit.
@@ -387,13 +387,20 @@ fn xls(path: &Path, options: &ExcelOptions, tx: &SyncSender<Msg>) -> Result<(), 
     check_memory(options, fs::metadata(path)?.len().saturating_mul(4))?;
     let mut opts = XlsOptions::default();
     opts.force_codepage = options.xls_codepage;
-    let file = BufReader::new(File::open(path)?);
-    let mut wb = Xls::new_with_options(file, opts).map_err(read_err)?;
+    let raw = fs::read(path)?;
+    let password = options.password.as_ref().map(|p| p.0.as_str());
+    let bytes = xlscrypt::decrypt(raw.clone(), password)?.unwrap_or(raw);
+    let mut wb = Xls::new_with_options(Cursor::new(bytes.as_slice()), opts).map_err(read_err)?;
     let names = wb.sheet_names();
     let sheet = pick_sheet(&names, options.sheet.as_ref())?;
     let date1904 = wb.has_1904_epoch();
     let index = names_index(&names, &sheet);
-    let mut fmts = xlsfmt::read(path, &sheet, index, options.xls_codepage);
+    let mut fmts = xlsfmt::read_from(
+        Cursor::new(bytes.as_slice()),
+        &sheet,
+        index,
+        options.xls_codepage,
+    );
     if let Some((rows, cols)) = fmts.as_ref().and_then(|f| f.dims) {
         // The sheet's range is a dense rows x columns grid.
         let grid = u64::from(rows) * u64::from(cols) * size_of::<Data>() as u64;

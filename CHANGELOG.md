@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `.xlsx` output: `hoppin_excel::XlsxSink` (a `RecordSink` for the engine, streamed with elixcee's writer, written to a temporary file and renamed) and `hoppin convert book.xls out.xlsx`; numbers stay numbers, decimals beyond 15 digits are kept exactly as text, dates are ISO text for now ([#33])
+- Password-protected `.xls` workbooks: RC4 (Excel 97/2000, LibreOffice) and RC4 CryptoAPI (Excel 2002 and later), with `--password-env VAR`; files protected with Excel's default password open without one; XOR obfuscation gives a clear error ([#33])
+
 ## [0.1.1] - 2026-12-16
 
 Safety fixes for period replace and `convert`, plus Excel input and PostgreSQL / MySQL / MariaDB / SQLite loads. `hoppin convert` can no longer overwrite its input; `--skip-unchanged` compares a fingerprint of the whole load, so a run that must delete data is never skipped. Excel workbooks (including files Apache POI cannot read) can be inspected, converted and loaded into Snowflake or a database, and `hoppin serve` opens a first local web UI. New crates on crates.io: `hoppin-excel`, `hoppin-db`, `hoppin-engine`, `hoppin-server`.
@@ -186,5 +191,6 @@ First published release (`hoppin` (CLI, `cargo install hoppin`), `hoppin-core`, 
 [#27]: https://github.com/kent-tokyo/hoppin/pull/27
 [#28]: https://github.com/kent-tokyo/hoppin/pull/28
 [#30]: https://github.com/kent-tokyo/hoppin/pull/30
+[#33]: https://github.com/kent-tokyo/hoppin/pull/33
 [#31]: https://github.com/kent-tokyo/hoppin/pull/31
 [#34]: https://github.com/kent-tokyo/hoppin/pull/34

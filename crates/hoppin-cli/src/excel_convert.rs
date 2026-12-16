@@ -6,20 +6,26 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
+use hoppin_core::data::RecordSink;
 use hoppin_core::data::{Item, RecordSource};
 use hoppin_csv::inspect::thousands;
 use hoppin_encoding::normalize::cp932_compat;
 use hoppin_encoding::{TextEncoding, encode_strict};
-use hoppin_excel::{ExcelOptions, ExcelSource, SheetSelection};
+use hoppin_excel::{ExcelOptions, ExcelSource, SheetSelection, XlsxSink};
 
 use crate::excel_cmd::{default_options, parse_excel_option, password_from};
 use hoppin_core::output::{OutputFile, check_paths};
 
 pub const HELP: &str = "\
-hoppin convert (Excel): write worksheets as a CSV file
+hoppin convert (Excel): write worksheets as a CSV file or an .xlsx workbook
 
 Usage:
-  hoppin convert [options] <book.xlsx|.xlsm|.xlsb|.xls|.ods> <output.csv>
+  hoppin convert [options] <book.xlsx|.xlsm|.xlsb|.xls|.ods> <output.csv|.xlsx>
+
+An output ending in .xlsx is written as one worksheet with the column names
+in the first row (streamed, flat memory). Numbers stay numbers; decimals with
+more digits than Excel holds (15) are written as text so no digit is lost;
+dates are written as ISO text (YYYY-MM-DD) for now.
 
 Column types come from the first 1,000 rows. Dates are written as
 YYYY-MM-DD (or YYYY-MM-DD HH:MM:SS), numbers exactly as Excel shows them in
@@ -59,6 +65,8 @@ struct Args {
     /// Several sheets, read one after another.
     sheets: Option<SheetSelection>,
     sheet_column: Option<String>,
+    /// Write an `.xlsx` workbook instead of CSV (from the output's extension).
+    xlsx: bool,
     to: TextEncoding,
     delimiter: u8,
     reject: Option<PathBuf>,
@@ -71,7 +79,7 @@ fn parse_args(args: &[String]) -> Result<Args, String> {
     let (mut sheets, mut sheet_column) = (None, None);
     let mut files = Vec::new();
     let (mut to, mut delimiter, mut reject) = (TextEncoding::Utf8, b',', None);
-    let (mut cp932, mut crlf) = (false, false);
+    let (mut cp932, mut crlf, mut csv_only) = (false, false, false);
     let mut it = args.iter();
     while let Some(a) = it.next() {
         let mut value = || {
@@ -81,11 +89,13 @@ fn parse_args(args: &[String]) -> Result<Args, String> {
         };
         match a.as_str() {
             "--to" => {
+                csv_only = true;
                 to = value()?
                     .parse::<TextEncoding>()
                     .map_err(|e| e.to_string())?
             }
             "--out-delimiter" => {
+                csv_only = true;
                 delimiter = match value()?.as_str() {
                     "comma" | "," => b',',
                     "tab" | "\\t" => b'\t',
@@ -96,7 +106,7 @@ fn parse_args(args: &[String]) -> Result<Args, String> {
                 }
             }
             "--reject" => reject = Some(PathBuf::from(value()?)),
-            "--cp932-compat" => cp932 = true,
+            "--cp932-compat" => (cp932, csv_only) = (true, true),
             "--skip-hidden" => options.skip_hidden = true,
             "--sheet" => {
                 let v = value()?;
@@ -106,7 +116,7 @@ fn parse_args(args: &[String]) -> Result<Args, String> {
                 }
             }
             "--sheet-column" => sheet_column = Some(value()?),
-            "--crlf" => crlf = true,
+            "--crlf" => (crlf, csv_only) = (true, true),
             "--password-env" => {
                 options.password = Some(password_from(&value()?, |v| std::env::var(v).ok())?);
             }
@@ -131,7 +141,16 @@ fn parse_args(args: &[String]) -> Result<Args, String> {
     if sheet_column.is_some() && sheets.is_none() {
         return Err("--sheet-column needs several sheets (--sheet all, or --sheet A,B)".into());
     }
+    let xlsx = Path::new(&output)
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("xlsx"));
+    if xlsx && csv_only {
+        return Err(
+            "--to, --out-delimiter, --cp932-compat and --crlf are for CSV output, not .xlsx".into(),
+        );
+    }
     Ok(Args {
+        xlsx,
         input,
         output,
         options,
@@ -219,6 +238,12 @@ impl LineEncoder {
     }
 }
 
+/// Where the rows go.
+enum Out {
+    Csv(OutputFile),
+    Xlsx(XlsxSink),
+}
+
 /// Returns the exit status.
 pub fn run_convert(args: &[String]) -> Result<u8, String> {
     let a = parse_args(args)?;
@@ -231,7 +256,11 @@ pub fn run_convert(args: &[String]) -> Result<u8, String> {
     };
     let mut src = opened.map_err(|e| format!("{input}: {e}"))?;
     let out_err = |e: std::io::Error| format!("{}: {e}", a.output);
-    let mut out = OutputFile::create(Path::new(&a.output)).map_err(out_err)?;
+    let mut out = if a.xlsx {
+        Out::Xlsx(XlsxSink::create(&a.output).map_err(|e| e.to_string())?)
+    } else {
+        Out::Csv(OutputFile::create(Path::new(&a.output)).map_err(out_err)?)
+    };
     let mut rejects = match &a.reject {
         Some(p) => {
             let f = OutputFile::create(p).map_err(|e| format!("{}: {e}", p.display()))?;
@@ -243,24 +272,45 @@ pub fn run_convert(args: &[String]) -> Result<u8, String> {
         None => None,
     };
     let mut enc = LineEncoder::new(&a);
-    out.write_all(a.to.bom()).map_err(out_err)?;
-    let headers: Vec<String> = src.schema().names().map(str::to_string).collect();
-    match enc.encode(&headers)? {
-        Ok(bytes) => out.write_all(&bytes).map_err(out_err)?,
-        Err(reason) => return Err(format!("{input}: header: {reason}")),
+    match &mut out {
+        Out::Csv(f) => {
+            f.write_all(a.to.bom()).map_err(out_err)?;
+            let headers: Vec<String> = src.schema().names().map(str::to_string).collect();
+            match enc.encode(&headers)? {
+                Ok(bytes) => f.write_all(&bytes).map_err(out_err)?,
+                Err(reason) => return Err(format!("{input}: header: {reason}")),
+            }
+        }
+        Out::Xlsx(sink) => sink.begin(src.schema()).map_err(|e| e.to_string())?,
     }
     let (mut written, mut rejected) = (0u64, 0u64);
     while let Some(item) = src.next_item().map_err(|e| e.to_string())? {
         let (row, reason, raw) = match item {
             Item::Row(r) => {
-                let fields: Vec<String> = r.values.iter().map(ToString::to_string).collect();
-                match enc.encode(&fields)? {
-                    Ok(bytes) => {
-                        out.write_all(&bytes).map_err(out_err)?;
+                let refused = match &mut out {
+                    Out::Csv(f) => {
+                        let fields: Vec<String> =
+                            r.values.iter().map(ToString::to_string).collect();
+                        match enc.encode(&fields)? {
+                            Ok(bytes) => {
+                                f.write_all(&bytes).map_err(out_err)?;
+                                None
+                            }
+                            Err(reason) => Some(reason),
+                        }
+                    }
+                    Out::Xlsx(sink) => sink.write(&r).map_err(|e| e.to_string())?,
+                };
+                match refused {
+                    None => {
                         written += 1;
                         continue;
                     }
-                    Err(reason) => (r.row, reason, fields),
+                    Some(reason) => (
+                        r.row,
+                        reason,
+                        r.values.iter().map(ToString::to_string).collect(),
+                    ),
                 }
             }
             Item::Rejected(r) => (r.location.row.unwrap_or(0), r.reason, r.raw),
@@ -272,7 +322,10 @@ pub fn run_convert(args: &[String]) -> Result<u8, String> {
             w.write_record(&rec).map_err(|e| e.to_string())?;
         }
     }
-    out.commit().map_err(out_err)?;
+    match out {
+        Out::Csv(f) => f.commit().map_err(out_err)?,
+        Out::Xlsx(mut sink) => sink.finish().map_err(|e| e.to_string())?,
+    }
     if let Some(w) = rejects {
         let f = w.into_inner().map_err(|e| e.to_string())?;
         f.commit().map_err(|e| e.to_string())?;
@@ -286,7 +339,11 @@ pub fn run_convert(args: &[String]) -> Result<u8, String> {
             many => format!("{} sheets", many.len()),
         },
         a.output,
-        a.to,
+        if a.xlsx {
+            "xlsx".to_string()
+        } else {
+            a.to.to_string()
+        },
         thousands(written),
         thousands(rejected),
         match (&a.reject, rejected) {
@@ -395,6 +452,27 @@ mod tests {
             out.starts_with("地域,支店,売上_数量,売上_金額,予算\n関東,東京,10,1000,1200\n"),
             "{out}"
         );
+    }
+
+    #[test]
+    fn writes_xlsx() {
+        let dir = std::env::temp_dir().join(format!("hoppin-xc-{}-xlsx", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let out = dir.join("out.xlsx").display().to_string();
+        let code = run_convert(&[fixture("report_layout.xlsx"), out.clone()]).unwrap();
+        assert_eq!(code, 0);
+        let r = hoppin_excel::ExcelReader::open(&out, ExcelOptions::default()).unwrap();
+        assert_eq!(r.headers()[0], "伝票番号");
+        assert!(
+            parse_args(&[
+                fixture("report_layout.xlsx"),
+                out,
+                "--to".into(),
+                "cp932".into()
+            ])
+            .is_err()
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

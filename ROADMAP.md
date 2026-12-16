@@ -76,7 +76,7 @@ Carried over: speed comparison with Apache Hop on the baseline machine (Mac M4);
   - [x] Large sheets without running out of memory; own size limits instead of POI's zip-bomb ratio check
   - [x] Japanese era and CJK date formats detected as dates (`ggge"年"`, `[$-411]`, `[$-1030411]`, `[DBNum1]`)
   - [x] `.xls` files that are really HTML, SpreadsheetML 2003 or CSV (detected from the content)
-- [x] Password-protected workbooks (Hop parity): `.xlsx` / `.xlsm` / `.xlsb`; `.xls` later
+- [x] Password-protected workbooks (Hop parity): `.xlsx` / `.xlsm` / `.xlsb`, and `.xls` (RC4 and RC4 CryptoAPI, Excel's default `VelvetSweatshop` password without asking)
 - [x] Furigana kept out of cell values; 1904 date system; ODS dates
 - [x] Excel compatibility fixtures and tests (`fixtures/excel/`)
 - [x] Sheet and header-row selection
@@ -84,6 +84,7 @@ Carried over: speed comparison with Apache Hop on the baseline machine (Mac M4);
 - [x] Merged-cell fill, skipping hidden rows and columns, formula values as saved (and a warning when a tool saved none)
 - [x] `hoppin convert` from Excel to CSV; outputs never overwrite the input, written to a temporary file and renamed
 - [x] Memory limit for formats read whole (`.xls`, `.ods`, encrypted workbooks)
+- [ ] `.xlsx` output (on elixcee's streaming writer): engine sink and `hoppin convert … out.xlsx` done; date cells, column widths, header style and CJK default fonts wait on [elixcee#119](https://github.com/kent-tokyo/elixcee/issues/119) / [#120](https://github.com/kent-tokyo/elixcee/issues/120)
 - [x] Keep Japanese / Chinese / Korean column names
 - [ ] Snowflake authentication and connection
 - [ ] Upload to stage
