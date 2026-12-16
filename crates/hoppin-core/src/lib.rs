@@ -2,10 +2,12 @@
 
 pub mod data;
 pub mod date;
+pub mod fingerprint;
 pub mod notify;
 pub mod number;
 pub mod output;
 pub mod period;
+pub mod sql;
 
 pub use period::{MonthSet, Period, PeriodSpec};
 

@@ -1,0 +1,283 @@
+//! `hoppin db check`: settings that lose or confuse CJK text.
+
+use std::fmt;
+
+use hoppin_core::sql::Dialect;
+
+use crate::{Db, DbError};
+
+/// How serious a finding is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Level {
+    Ok,
+    Info,
+    Warn,
+    /// Loads would fail or lose data.
+    Error,
+}
+
+/// One result of [`Db::check`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Finding {
+    pub level: Level,
+    pub message: String,
+}
+
+impl Finding {
+    fn new(level: Level, message: impl Into<String>) -> Finding {
+        Finding {
+            level,
+            message: message.into(),
+        }
+    }
+}
+
+impl fmt::Display for Finding {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let tag = match self.level {
+            Level::Ok => "ok   ",
+            Level::Info => "info ",
+            Level::Warn => "warn ",
+            Level::Error => "ERROR",
+        };
+        write!(f, "{tag} {}", self.message)
+    }
+}
+
+pub async fn run(db: &mut Db, table: Option<&str>) -> Result<Vec<Finding>, DbError> {
+    let mut out = vec![Finding::new(
+        Level::Ok,
+        format!("connected: {} {}", db.dialect(), db.version()),
+    )];
+    if db.dialect() == Dialect::Sqlite {
+        sqlite(db, table, &mut out).await?;
+    } else if db.dialect() == Dialect::Postgres {
+        postgres(db, table, &mut out).await?;
+    } else {
+        mysql(db, table, &mut out).await?;
+    }
+    Ok(out)
+}
+
+fn one(rows: &[Vec<Option<String>>]) -> Vec<String> {
+    rows.first()
+        .map(|r| r.iter().map(|v| v.clone().unwrap_or_default()).collect())
+        .unwrap_or_default()
+}
+
+async fn sqlite(db: &mut Db, table: Option<&str>, out: &mut Vec<Finding>) -> Result<(), DbError> {
+    let r = db.query_text("PRAGMA encoding").await?;
+    let enc = one(&r).first().cloned().unwrap_or_default();
+    out.push(if enc == "UTF-8" {
+        Finding::new(Level::Ok, "database encoding UTF-8")
+    } else {
+        Finding::new(
+            Level::Info,
+            format!("database encoding {enc}: CJK text is kept, but other tools may expect UTF-8"),
+        )
+    });
+    out.push(Finding::new(
+        Level::Info,
+        "SQLite stores DECIMAL / NUMERIC as 64-bit floating point: amounts beyond 15 \
+         significant digits lose precision; totals are compared to 6 decimal places",
+    ));
+    if let Some(t) = table {
+        let name = Dialect::Sqlite.quote_str(t.rsplit('.').next().unwrap_or(t));
+        let n = db
+            .first_i64(&format!("SELECT COUNT(*) FROM pragma_table_info({name})"))
+            .await?;
+        out.push(if n == 0 {
+            Finding::new(Level::Error, format!("table {t} not found"))
+        } else {
+            Finding::new(Level::Ok, format!("table {t}: {n} columns"))
+        });
+    }
+    Ok(())
+}
+
+async fn postgres(db: &mut Db, table: Option<&str>, out: &mut Vec<Finding>) -> Result<(), DbError> {
+    let r = db
+        .query_text(
+            "SELECT pg_encoding_to_char(encoding), datcollate, datctype \
+             FROM pg_database WHERE datname = current_database()",
+        )
+        .await?;
+    let r = one(&r);
+    let (enc, collate) = (r[0].as_str(), r[1].as_str());
+    out.push(match enc {
+        "UTF8" => Finding::new(Level::Ok, "database encoding UTF8"),
+        "SQL_ASCII" => Finding::new(
+            Level::Warn,
+            "database encoding SQL_ASCII: bytes are stored without checking, so \
+             mixed Shift_JIS / UTF-8 data (mojibake) goes in unnoticed; use UTF8",
+        ),
+        other => Finding::new(
+            Level::Warn,
+            format!(
+                "database encoding {other}: characters outside {other} cannot be stored \
+                 (e.g. 𠮷 or Korean in EUC_JP, Japanese kana in EUC_KR); use UTF8"
+            ),
+        ),
+    });
+    out.push(Finding::new(
+        Level::Info,
+        format!(
+            "collation {collate}: equality on CJK text is exact; ORDER BY on kanji / hanzi \
+             does not follow reading order (sort by a furigana / pinyin column for that)"
+        ),
+    ));
+    if let Some(t) = table {
+        let (schema, name) = match t.rsplit_once('.') {
+            Some((s, n)) => (
+                Dialect::Postgres.quote_str(s),
+                Dialect::Postgres.quote_str(n),
+            ),
+            None => ("current_schema()".into(), Dialect::Postgres.quote_str(t)),
+        };
+        let n = db
+            .first_i64(&format!(
+                "SELECT COUNT(*) FROM information_schema.columns \
+                 WHERE table_schema = {schema} AND table_name = {name}"
+            ))
+            .await?;
+        out.push(if n == 0 {
+            Finding::new(
+                Level::Error,
+                format!("table {t} not found (names are case-sensitive when quoted)"),
+            )
+        } else {
+            Finding::new(Level::Ok, format!("table {t}: {n} columns"))
+        });
+    }
+    Ok(())
+}
+
+async fn mysql(db: &mut Db, table: Option<&str>, out: &mut Vec<Finding>) -> Result<(), DbError> {
+    let d = db.dialect();
+    let r = db
+        .query_text(
+            "SELECT @@character_set_database, @@collation_database, \
+             @@character_set_connection, DATABASE()",
+        )
+        .await?;
+    let r = one(&r);
+    let (cs, coll, conn_cs) = (r[0].clone(), r[1].clone(), r[2].clone());
+    let (cs, coll, conn_cs) = (cs.as_str(), coll.as_str(), conn_cs.as_str());
+    out.push(if conn_cs == "utf8mb4" {
+        Finding::new(Level::Ok, "connection character set utf8mb4")
+    } else {
+        Finding::new(
+            Level::Error,
+            format!("connection character set {conn_cs}: expected utf8mb4"),
+        )
+    });
+    out.push(if cs == "utf8mb4" {
+        Finding::new(
+            Level::Ok,
+            format!("database character set utf8mb4 ({coll})"),
+        )
+    } else {
+        Finding::new(
+            Level::Warn,
+            format!(
+                "database character set {cs}: new tables cannot hold 4-byte characters \
+                 such as 𠮷, 𩸽 or emoji; use utf8mb4"
+            ),
+        )
+    });
+    collation_note(&mut *out, coll, "database default");
+    let Some(t) = table else {
+        return Ok(());
+    };
+    let (schema, name) = match t.rsplit_once('.') {
+        Some((s, n)) => (d.quote_str(s), d.quote_str(n)),
+        None => ("DATABASE()".into(), d.quote_str(t)),
+    };
+    let r = db
+        .query_text(&format!(
+            "SELECT ENGINE, TABLE_COLLATION FROM information_schema.TABLES \
+             WHERE TABLE_SCHEMA = {schema} AND TABLE_NAME = {name}"
+        ))
+        .await?;
+    let Some(row) = r.first() else {
+        out.push(Finding::new(Level::Error, format!("table {t} not found")));
+        return Ok(());
+    };
+    let engine = row[0].clone().unwrap_or_default();
+    let tcoll = row[1].clone().unwrap_or_default();
+    out.push(if engine == "InnoDB" {
+        Finding::new(Level::Ok, format!("table {t}: InnoDB ({tcoll})"))
+    } else {
+        Finding::new(
+            Level::Error,
+            format!(
+                "table {t}: engine {engine} has no transactions, so a failed period replace \
+                 could not be rolled back (Hoppin refuses to load it); \
+                 ALTER TABLE ... ENGINE=InnoDB"
+            ),
+        )
+    });
+    let cols = db
+        .query_text(&format!(
+            "SELECT COLUMN_NAME, CHARACTER_SET_NAME, COLLATION_NAME \
+             FROM information_schema.COLUMNS \
+             WHERE TABLE_SCHEMA = {schema} AND TABLE_NAME = {name} \
+             AND CHARACTER_SET_NAME IS NOT NULL ORDER BY ORDINAL_POSITION"
+        ))
+        .await?;
+    let narrow: Vec<String> = cols
+        .iter()
+        .filter(|c| c[1].as_deref() != Some("utf8mb4") && c[1].as_deref() != Some("binary"))
+        .map(|c| {
+            format!(
+                "{} ({})",
+                c[0].clone().unwrap_or_default(),
+                c[1].clone().unwrap_or_default()
+            )
+        })
+        .collect();
+    if narrow.is_empty() {
+        out.push(Finding::new(
+            Level::Ok,
+            format!("table {t}: all {} text columns are utf8mb4", cols.len()),
+        ));
+    } else {
+        out.push(Finding::new(
+            Level::Warn,
+            format!(
+                "table {t}: columns not in utf8mb4: {}. They cannot hold 𠮷, 𩸽 or emoji \
+                 (the load stops with an error in strict mode); \
+                 ALTER TABLE ... CONVERT TO CHARACTER SET utf8mb4",
+                narrow.join(", ")
+            ),
+        ));
+    }
+    let mut colls: Vec<String> = cols.iter().filter_map(|c| c[2].clone()).collect();
+    colls.sort();
+    colls.dedup();
+    for c in colls.iter().filter(|c| c.as_str() != coll) {
+        collation_note(out, c, &format!("table {t}"));
+    }
+    Ok(())
+}
+
+/// Collations that treat different CJK characters as equal (checked on
+/// MySQL 8.4 and MariaDB 11.8): `_ai_ci` and `unicode_ci` make ハ = パ,
+/// あ = ア and ｱ = ア; `general_ci` / `unicode_ci` on MySQL also make
+/// 🍣 = 🍺. Period replace compares `YYYYMM` digits and is not affected.
+fn collation_note(out: &mut Vec<Finding>, coll: &str, what: &str) {
+    if coll.ends_with("_bin") || coll.contains("_as_cs") {
+        return;
+    }
+    if coll.ends_with("_ci") {
+        out.push(Finding::new(
+            Level::Info,
+            format!(
+                "{what} collation {coll} compares loosely: ハ = パ, あ = ア, ｱ = ア \
+                 (and 🍣 = 🍺 with general_ci / unicode_ci), so UNIQUE keys and \
+                 WHERE lookups on Japanese text can match other values; use utf8mb4_bin \
+                 (or utf8mb4_ja_0900_as_cs_ks on MySQL) where exact matches matter"
+            ),
+        ));
+    }
+}

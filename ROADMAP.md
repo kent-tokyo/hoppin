@@ -93,6 +93,21 @@ Carried over: speed comparison with Apache Hop on the baseline machine (Mac M4);
 - [ ] Close connections and roll back on every error path (Hop pain point)
 - [ ] Secrets from environment variables, key-pair file or OS keychain; never written to files, history or logs (Hop pain point)
 
+## 0.2.x — PostgreSQL / MySQL / MariaDB
+
+Runs in parallel with 0.2.0 and does not block it: the plans and safety rules are shared with Snowflake, so other databases come almost for free. See [Databases](docs/databases.md).
+
+- [x] Load plans shared by every connector, per SQL dialect (`hoppin_core::sql`): period replace and append, stage checks, row count / total reconciliation, rollback, load history
+- [x] Connections: `postgres://`, `mysql://`, `mariadb://` (TLS; MariaDB detected from the server version)
+- [x] Destination: append and period replace (DELETE → INSERT in one transaction)
+- [x] Source: table or query to any writer, exact decimals (`hoppin db export` to UTF-8 CSV)
+- [x] CJK safety: UTF-8 / `utf8mb4` on the wire, MySQL strict mode (no silent truncation), `hoppin db check` (non-UTF-8 encodings, `utf8mb3` columns that cannot hold 𠮷 or emoji, collations where ハ = パ, non-InnoDB tables)
+- [x] SQLite as a fourth backend (`sqlite:` URLs): local files, and the shared load scenarios run on every PR without a server
+- [x] Tests against real PostgreSQL 17, MySQL 8.4 and MariaDB 11 in CI (service containers); the same 10 scenarios (replace, re-run, out-of-period abort, empty month abort, constraint and total-mismatch rollback, append, delete only, ...) on every backend
+- [x] `hoppin db load` from CSV files (append and period replace), sharing the Snowflake command options incl. `--skip-unchanged` and webhooks (Excel files with the 0.2.0 reader)
+- [ ] Faster bulk paths: PostgreSQL `COPY`, MySQL `LOAD DATA LOCAL INFILE`
+- [ ] Later candidates: SQL Server, Oracle
+
 ## 0.3.0 — Python and automation
 
 - [ ] PyO3 + maturin

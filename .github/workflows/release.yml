@@ -135,38 +135,12 @@ jobs:
             gh release create "v$VERSION" --title "Hoppin $VERSION" --notes-file notes.md --verify-tag
           fi
 
-  # Windows zip for people without Rust: hoppin.exe + start-hoppin.bat.
+  # Windows zip for people without Rust: hoppin.exe + start-hoppin.bat,
+  # smoke-tested on Windows before it is attached to the release.
   windows-zip:
     name: Windows zip
     needs: [check, publish]
     if: needs.check.outputs.release == 'true'
-    runs-on: windows-latest
-    timeout-minutes: 30
-    env:
-      VERSION: ${{ needs.check.outputs.version }}
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: npm
-          cache-dependency-path: web/package-lock.json
-      - name: Build web UI
-        working-directory: web
-        run: npm ci --no-audit --no-fund && npm run build
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-      - run: cargo build --release --locked -p hoppin
-      - name: Package
-        shell: pwsh
-        run: |
-          $dir = "hoppin-$env:VERSION-windows-x64"
-          New-Item -ItemType Directory $dir | Out-Null
-          Copy-Item target/release/hoppin.exe, packaging/windows/start-hoppin.bat, LICENSE $dir
-          Copy-Item packaging/windows/README.txt $dir
-          Compress-Archive -Path $dir -DestinationPath "$dir.zip"
-      - name: Upload to the GitHub Release
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: gh release upload "v$VERSION" "hoppin-$VERSION-windows-x64.zip" --clobber
+    uses: ./.github/workflows/windows-package.yml
+    with:
+      release_tag: v${{ needs.check.outputs.version }}

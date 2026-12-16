@@ -1,0 +1,72 @@
+name: Windows package
+
+# Builds hoppin-<version>-windows-x64.zip (hoppin.exe with the web UI,
+# start-hoppin.bat, README.txt, LICENSE), runs the smoke test on it and
+# keeps it as a workflow artifact. Called by the release workflow with
+# `release_tag` to attach the zip to the GitHub Release; can also be run by
+# hand from the Actions tab to get a zip of any branch.
+
+on:
+  workflow_dispatch:
+  # Only pull requests that change the Windows package itself, since Windows
+  # runners are slow to start.
+  pull_request:
+    paths:
+      - "packaging/windows/**"
+      - ".github/workflows/windows-package.yml"
+  workflow_call:
+    inputs:
+      release_tag:
+        description: "Upload the zip to this GitHub Release (e.g. v0.1.1)"
+        type: string
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  zip:
+    name: Windows zip
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: Build web UI
+        working-directory: web
+        run: npm ci --no-audit --no-fund && npm run build
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --release --locked -p hoppin
+      - name: Package
+        id: pkg
+        shell: pwsh
+        run: |
+          $version = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"' | Select-Object -First 1).Matches.Groups[1].Value
+          $dir = "hoppin-$version-windows-x64"
+          New-Item -ItemType Directory $dir | Out-Null
+          Copy-Item target/release/hoppin.exe, packaging/windows/start-hoppin.bat, packaging/windows/README.txt, LICENSE $dir
+          Compress-Archive -Path $dir -DestinationPath "$dir.zip"
+          "zip=$dir.zip" >> $env:GITHUB_OUTPUT
+      - name: Smoke test
+        shell: pwsh
+        run: ./packaging/windows/smoke-test.ps1 -Zip "${{ steps.pkg.outputs.zip }}" -Fixture fixtures/cjk/encoded/ja.cp932.csv
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.pkg.outputs.zip }}
+          path: ${{ steps.pkg.outputs.zip }}
+          retention-days: 14
+      - name: Upload to the GitHub Release
+        if: inputs.release_tag != ''
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "${{ inputs.release_tag }}" "${{ steps.pkg.outputs.zip }}" --clobber

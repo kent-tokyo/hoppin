@@ -12,6 +12,7 @@
 //! Re-running the same load gives the same result (no double registration),
 //! and a failure before `COMMIT` leaves the target as it was.
 
+use hoppin_core::fingerprint::LoadFingerprint;
 use hoppin_core::{MonthSet, Period};
 
 /// How the target table records which month a row belongs to.
@@ -50,6 +51,10 @@ pub enum Step {
     /// Run a `SELECT` that returns one number; anything but 0 aborts the
     /// load (with `ROLLBACK` if a transaction is open).
     ExpectZero { sql: String, reason: String },
+    /// Record the load in the history table ([`ReplacePlan::record`]). Run
+    /// after the files are read, so content hashes computed while reading
+    /// can be recorded.
+    RecordLoad,
 }
 
 /// A full replace plan.
@@ -60,43 +65,101 @@ pub struct ReplacePlan {
     /// Months deleted from the target: `months` plus cleared months.
     pub deleted: MonthSet,
     pub steps: Vec<Step>,
-    /// Records a failed run in the load history (run after `ROLLBACK`).
-    pub failure_record: FailureRecord,
-    /// Creates the load history table if missing (also the plan's first step).
-    pub history_ddl: String,
-    /// Returns 1 when the latest successful load into the target replaced the
-    /// same periods from files with the same content hashes, 0 otherwise.
-    /// Used by `--skip-unchanged`; never true when no hashes are known.
-    pub unchanged_check: String,
+    /// The load history row (success or failure).
+    pub record: HistoryRecord,
+    /// Creates the load history table if missing, and adds columns that
+    /// older Hoppin versions did not create (also the plan's first steps).
+    pub history_setup: Vec<String>,
+    /// For `--skip-unchanged`: returns 1 when the newest successful load into
+    /// the target has the same fingerprint as this plan, 0 otherwise. `None`
+    /// when the file hashes are not known before the run.
+    pub unchanged_check: Option<String>,
 }
 
-/// The load history row written when a run fails.
+/// The load history row of a plan, with its fingerprint.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct FailureRecord {
+pub struct HistoryRecord {
     history: String,
+    /// `load_id, target_table, periods, skipped_periods, cleared_periods, source_files`.
     values: String,
+    /// `FROM <stage>` for the row count, or `None` (count 0).
+    stage: Option<String>,
     load_id: String,
+    /// Hashes known when planning (`LoadMeta::source_hashes`).
+    known_hashes: Vec<String>,
+    /// Fingerprint inputs; `files` hashes are filled in when known.
+    fingerprint: LoadFingerprint,
 }
 
-impl FailureRecord {
-    /// `INSERT` for the history table with this run's error message.
-    pub fn sql(&self, error: &str) -> String {
+impl HistoryRecord {
+    /// The file hashes to record: given ones, else those known when planning.
+    fn hashes<'a>(&'a self, hashes: Option<&'a [String]>) -> Option<&'a [String]> {
+        if self.fingerprint.files.is_empty() {
+            return Some(&[]);
+        }
+        hashes
+            .filter(|h| !h.is_empty())
+            .or_else(|| (!self.known_hashes.is_empty()).then_some(self.known_hashes.as_slice()))
+    }
+
+    /// The plan's fingerprint, once the file hashes are known.
+    pub fn fingerprint(&self, hashes: Option<&[String]>) -> Option<String> {
+        let hashes = self.hashes(hashes)?;
+        let mut fp = self.fingerprint.clone();
+        if hashes.len() != fp.files.len() {
+            return None;
+        }
+        for (f, h) in fp.files.iter_mut().zip(hashes) {
+            f.1 = h.clone();
+        }
+        Some(fp.digest())
+    }
+
+    fn hash_values(&self, hashes: Option<&[String]>) -> String {
+        let h = match self.hashes(hashes) {
+            Some(h) => quote_str(&h.join("\n")),
+            None => "NULL".into(),
+        };
+        let fp = self
+            .fingerprint(hashes)
+            .map_or_else(|| "NULL".to_string(), |f| quote_str(&f));
+        format!("{h}, {fp}")
+    }
+
+    /// `INSERT` for a successful load (inside the transaction).
+    pub fn success_sql(&self, hashes: Option<&[String]>) -> String {
+        let hv = self.hash_values(hashes);
+        match &self.stage {
+            Some(stage) => format!(
+                "INSERT INTO {} ({HISTORY_COLS})\n  SELECT {}, {hv}, COUNT(*) FROM {stage}",
+                self.history, self.values
+            ),
+            None => format!(
+                "INSERT INTO {} ({HISTORY_COLS})\n  VALUES ({}, {hv}, 0)",
+                self.history, self.values
+            ),
+        }
+    }
+
+    /// `INSERT` for a failed run with its error message (after `ROLLBACK`).
+    pub fn failure_sql(&self, error: &str, hashes: Option<&[String]>) -> String {
         format!(
-            "INSERT INTO {} ({HISTORY_COLS}, status, error)\n  VALUES ({}, 0, 'failed', {})",
+            "INSERT INTO {} ({HISTORY_COLS}, status, error)\n  VALUES ({}, {}, 0, 'failed', {})",
             self.history,
             self.values,
+            self.hash_values(hashes),
             quote_str(error)
         )
     }
 }
 
 const HISTORY_COLS: &str = "load_id, target_table, periods, skipped_periods, cleared_periods, \
-     source_files, source_hashes, row_count";
+     source_files, source_hashes, fingerprint, row_count";
 
 impl ReplacePlan {
     /// The run id recorded in the load history.
     pub fn load_id(&self) -> &str {
-        &self.failure_record.load_id
+        &self.record.load_id
     }
 
     /// The plan as an annotated SQL script, for dry runs and review.
@@ -115,6 +178,14 @@ impl ReplacePlan {
                 Step::ExpectZero { sql, reason } => out.push_str(&format!(
                     "-- [check] must return 0, otherwise abort: {reason}\n{sql};\n"
                 )),
+                Step::RecordLoad => {
+                    if self.record.hashes(None).is_none() {
+                        out.push_str(
+                            "-- [record] file hashes and fingerprint are computed while loading\n",
+                        );
+                    }
+                    out.push_str(&format!("{};\n", self.record.success_sql(None)));
+                }
             }
         }
         out
@@ -136,6 +207,9 @@ pub struct LoadMeta {
     /// Requested months with no file whose rows are deleted anyway
     /// (`--on-missing delete`). They are deleted but not required as input.
     pub cleared: Vec<Period>,
+    /// Settings used to read the source files (encoding, header, NULL
+    /// rules, …), part of the load fingerprint.
+    pub read_options: String,
 }
 
 impl LoadMeta {
@@ -288,11 +362,6 @@ pub fn plan_replace(
         }
     };
     let files = quote_str(&meta.source_files.join("\n"));
-    let hashes = if meta.source_hashes.is_empty() {
-        "NULL".to_string()
-    } else {
-        quote_str(&meta.source_hashes.join("\n"))
-    };
     let skipped = label_set(&meta.skipped);
     let cleared = label_set(&meta.cleared);
     let load_id_lit = quote_str(load_id);
@@ -308,22 +377,58 @@ pub fn plan_replace(
          cleared_periods VARCHAR,\n  \
          source_files VARCHAR,\n  \
          source_hashes VARCHAR,\n  \
+         fingerprint VARCHAR,\n  \
          row_count NUMBER NOT NULL,\n  \
          status VARCHAR NOT NULL DEFAULT 'success',\n  \
          error VARCHAR,\n  \
          loaded_at TIMESTAMP_TZ NOT NULL DEFAULT CURRENT_TIMESTAMP()\n)"
     );
-    // The newest successful load into the target must have replaced the same
-    // periods from the same file contents. Any other load since then (even of
-    // other periods) makes the check fail, so a re-run is never skipped wrongly.
-    let unchanged_check = format!(
-        "SELECT COUNT(*) FROM (\n  \
-         SELECT periods, source_hashes FROM {history}\n  \
-         WHERE target_table = {table_lit} AND status = 'success'\n  \
-         ORDER BY loaded_at DESC LIMIT 1\n) \
-         WHERE periods = {label} AND source_hashes = {hashes}"
-    );
-    let mut steps = vec![Step::Sql(history_ddl.clone())];
+    // Tables created by Hoppin 0.1.0 have no fingerprint column.
+    let history_setup = vec![
+        history_ddl,
+        format!("ALTER TABLE {history} ADD COLUMN IF NOT EXISTS fingerprint VARCHAR"),
+    ];
+    let key = |ms: &MonthSet| ms.months().iter().map(|m| m.key()).collect::<Vec<_>>();
+    let record = HistoryRecord {
+        history: history.clone(),
+        values: format!("{load_id_lit}, {table_lit}, {label}, {skipped}, {cleared}, {files}"),
+        stage: has_input.then(|| stage.clone()),
+        load_id: load_id.to_string(),
+        known_hashes: meta.source_hashes.clone(),
+        fingerprint: LoadFingerprint {
+            table: target.table.clone(),
+            strategy: "period-replace".into(),
+            period_column: match &target.period_column {
+                PeriodColumn::YearMonthText(c) => format!("month-text:{c}"),
+                PeriodColumn::Date(c) => format!("date:{c}"),
+            },
+            columns: target.columns.clone(),
+            sum_columns: target.sum_columns.clone(),
+            loaded: key(months),
+            deleted: key(&deleted),
+            files: meta
+                .source_files
+                .iter()
+                .map(|f| (f.clone(), String::new()))
+                .collect(),
+            read_options: meta.read_options.clone(),
+        },
+    };
+    // Skip only when the newest successful load into the target had exactly
+    // this fingerprint: same months loaded and deleted, same columns, same
+    // file contents and read settings. Any other load since then (even of
+    // other months) makes the check fail, so a needed run is never skipped.
+    let unchanged_check = record.fingerprint(None).map(|fp| {
+        format!(
+            "SELECT COUNT(*) FROM (\n  \
+             SELECT fingerprint FROM {history}\n  \
+             WHERE target_table = {table_lit} AND status = 'success'\n  \
+             ORDER BY loaded_at DESC LIMIT 1\n) \
+             WHERE fingerprint = {}",
+            quote_str(&fp)
+        )
+    });
+    let mut steps: Vec<Step> = history_setup.iter().cloned().map(Step::Sql).collect();
     if has_input {
         steps.extend([
             Step::Sql(format!(
@@ -349,7 +454,6 @@ pub fn plan_replace(
     }
     steps.push(Step::Sql("BEGIN TRANSACTION".into()));
     steps.push(Step::Sql(format!("DELETE FROM {table} WHERE {in_deleted}")));
-    let history_cols = HISTORY_COLS;
     if has_input {
         steps.push(Step::Sql(format!(
             "INSERT INTO {table} ({cols})\n  SELECT {cols} FROM {stage}"
@@ -372,33 +476,18 @@ pub fn plan_replace(
                 reason: format!("total of {c} in the target does not match the source files"),
             });
         }
-        steps.push(Step::Sql(format!(
-            "INSERT INTO {history} ({history_cols})\n  \
-             SELECT {load_id_lit}, {table_lit}, {label}, {skipped}, {cleared}, {files}, {hashes}, COUNT(*) FROM {stage}"
-        )));
-    } else {
-        steps.push(Step::Sql(format!(
-            "INSERT INTO {history} ({history_cols})\n  \
-             VALUES ({load_id_lit}, {table_lit}, {label}, {skipped}, {cleared}, {files}, {hashes}, 0)"
-        )));
     }
+    steps.push(Step::RecordLoad);
     steps.push(Step::Sql("COMMIT".into()));
     if has_input {
         steps.push(Step::Sql(format!("DROP TABLE IF EXISTS {stage}")));
     }
-    let failure_record = FailureRecord {
-        history: history.clone(),
-        values: format!(
-            "{load_id_lit}, {table_lit}, {label}, {skipped}, {cleared}, {files}, {hashes}"
-        ),
-        load_id: load_id.to_string(),
-    };
     Ok(ReplacePlan {
         months: months.clone(),
         deleted,
         steps,
-        failure_record,
-        history_ddl,
+        record,
+        history_setup,
         unchanged_check,
     })
 }
@@ -514,6 +603,7 @@ mod tests {
                 source_hashes: vec!["sha256:ab12".into()],
                 skipped: vec![],
                 cleared: vec![],
+                read_options: String::new(),
             },
         )
         .unwrap();
@@ -624,6 +714,7 @@ mod tests {
             source_hashes: vec![],
             skipped: vec![Period::month(2026, 12).unwrap()],
             cleared: vec![],
+            read_options: String::new(),
         };
         let plan = plan_replace_period(&t, Period::month(2026, 11).unwrap(), &meta).unwrap();
         let script = plan.to_sql_script();
@@ -652,6 +743,7 @@ mod tests {
             source_hashes: vec![],
             skipped: vec![],
             cleared: vec![Period::month(2026, 10).unwrap()],
+            read_options: String::new(),
         };
         let plan = plan_replace_period(&t, Period::month(2026, 11).unwrap(), &meta).unwrap();
         assert_eq!(plan.deleted.label(), "202610-202611");
@@ -688,7 +780,7 @@ mod tests {
         let script = plan.to_sql_script();
         assert!(!script.contains("HOPPIN_STAGE"));
         assert!(script.contains(r#"WHERE "売上日" >= '2026-10-01' AND "売上日" < '2026-11-01'"#));
-        assert!(script.contains("'(none)', NULL, '202610', '', NULL, 0)"));
+        assert!(script.contains("'(none)', NULL, '202610', '', '', 'sha256:"));
     }
 
     #[test]
@@ -732,5 +824,53 @@ mod tests {
             plan_replace_period(&t, Period::Year(2026), &LoadMeta::new("r")),
             Err(PlanError::DuplicateSumColumn("金額".into()))
         );
+    }
+
+    #[test]
+    fn fingerprint_covers_months_deleted_without_files() {
+        // Review 0.1.0 P0-2: the same November file, first with October
+        // skipped, then with October deleted (--on-missing delete). The
+        // second run must not be skipped as "unchanged".
+        let t = target(PeriodColumn::YearMonthText("対象月".into()));
+        let nov: MonthSet = Period::month(2026, 11).unwrap().into();
+        let meta = |cleared: Vec<Period>| LoadMeta {
+            source_files: vec!["売上_202611.csv".into()],
+            source_hashes: vec!["sha256:ab".into()],
+            cleared,
+            ..LoadMeta::new("r")
+        };
+        let skip = plan_replace(&t, &nov, &meta(vec![])).unwrap();
+        let delete = plan_replace(&t, &nov, &meta(vec![Period::month(2026, 10).unwrap()])).unwrap();
+        assert_ne!(skip.unchanged_check, delete.unchanged_check);
+        assert_ne!(
+            skip.record.fingerprint(None),
+            delete.record.fingerprint(None)
+        );
+        // Same inputs → same fingerprint, whatever the run id.
+        let again = plan_replace(
+            &t,
+            &nov,
+            &LoadMeta {
+                load_id: "other".into(),
+                ..meta(vec![])
+            },
+        )
+        .unwrap();
+        assert_eq!(skip.unchanged_check, again.unchanged_check);
+        // Read settings and columns count too.
+        let opts = plan_replace(
+            &t,
+            &nov,
+            &LoadMeta {
+                read_options: "encoding=cp932".into(),
+                ..meta(vec![])
+            },
+        )
+        .unwrap();
+        assert_ne!(skip.unchanged_check, opts.unchanged_check);
+        let mut t2 = t.clone();
+        t2.columns.push("得意先".into());
+        let cols = plan_replace(&t2, &nov, &meta(vec![])).unwrap();
+        assert_ne!(skip.unchanged_check, cols.unchanged_check);
     }
 }

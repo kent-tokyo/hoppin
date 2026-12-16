@@ -12,6 +12,8 @@
 //!   with the file as the request body: what `hoppin inspect` reports,
 //!   plus the column names and the first rows for a preview
 
+pub mod messages;
+
 use std::fs::File;
 use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
@@ -88,6 +90,8 @@ pub struct Preview {
     pub headers: Vec<String>,
     /// First rows with the expected number of fields.
     pub sample: Vec<SampleRow>,
+    /// Warnings, isolated rows and suspected mojibake as codes for the UI.
+    pub issues: Vec<messages::Issue>,
 }
 
 #[derive(Debug, Serialize)]
@@ -229,6 +233,7 @@ pub fn preview_file(path: &Path, options: CsvOptions, display_name: &str) -> io:
         }
     }
     Ok(Preview {
+        issues: messages::issues(&inspection),
         inspection,
         delimiter_char,
         headers,

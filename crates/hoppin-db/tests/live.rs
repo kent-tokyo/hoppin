@@ -1,0 +1,644 @@
+//! The same load scenarios on every backend.
+//!
+//! SQLite (in memory) always runs, so the main CI job catches regressions
+//! without a server. PostgreSQL / MySQL / MariaDB run when their URL is set
+//! (the Databases workflow starts them as service containers):
+//!
+//! ```text
+//! HOPPIN_TEST_POSTGRES_URL=postgres://postgres:hoppin@localhost:5432/hoppin
+//! HOPPIN_TEST_MYSQL_URL=mysql://root:hoppin@localhost:3306/hoppin
+//! HOPPIN_TEST_MARIADB_URL=mariadb://root:hoppin@localhost:3307/hoppin
+//! ```
+
+use hoppin_core::data::{
+    DataError, DataType, Field, Item, Location, RecordSink, RecordSource, Rejected, Row, Schema,
+    Value,
+};
+use hoppin_core::date::Date;
+use hoppin_core::sql::{
+    Dialect, LoadMeta, PeriodColumn, RunErrorKind, RunOptions, Target, plan_append, plan_replace,
+    run_plan,
+};
+use hoppin_core::{MonthSet, Period};
+use hoppin_db::{Db, Level};
+
+/// The tests share tables, so they run one at a time.
+static LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+fn urls() -> Vec<(&'static str, String)> {
+    let mut all = vec![("sqlite", "sqlite::memory:".to_string())];
+    all.extend(
+        [
+            ("postgres", "HOPPIN_TEST_POSTGRES_URL"),
+            ("mysql", "HOPPIN_TEST_MYSQL_URL"),
+            ("mariadb", "HOPPIN_TEST_MARIADB_URL"),
+        ]
+        .into_iter()
+        .filter_map(|(name, var)| match std::env::var(var) {
+            Ok(url) if !url.is_empty() => Some((name, url)),
+            _ => {
+                eprintln!("skipping {name}: {var} is not set");
+                None
+            }
+        }),
+    );
+    all
+}
+
+struct Rows {
+    schema: Schema,
+    items: std::vec::IntoIter<Item>,
+}
+
+impl RecordSource for Rows {
+    fn schema(&self) -> &Schema {
+        &self.schema
+    }
+    fn next_item(&mut self) -> Result<Option<Item>, DataError> {
+        Ok(self.items.next())
+    }
+    fn name(&self) -> String {
+        "売上明細表_202611.csv".into()
+    }
+}
+
+/// A source row: (対象月, 売上日, 店舗, 金額).
+type SourceRow<'a> = (&'a str, (u16, u8, u8), &'a str, &'a str);
+
+fn source(rows: &[SourceRow]) -> Rows {
+    let items = rows
+        .iter()
+        .enumerate()
+        .map(|(i, (ym, (y, m, d), shop, amount))| {
+            Item::Row(Row {
+                row: i as u64 + 2,
+                values: vec![
+                    Value::Text(ym.to_string()),
+                    Value::Date(Date::new(*y, *m, *d).unwrap()),
+                    Value::Text(shop.to_string()),
+                    Value::decimal(amount).unwrap(),
+                ],
+            })
+        })
+        .collect::<Vec<_>>();
+    Rows {
+        schema: Schema::new(vec![
+            Field::new("対象月", DataType::String),
+            Field::new("売上日", DataType::Date),
+            Field::new("店舗", DataType::String),
+            Field::new(
+                "金額",
+                DataType::Decimal {
+                    precision: 14,
+                    scale: 2,
+                },
+            ),
+        ]),
+        items: items.into_iter(),
+    }
+}
+
+#[derive(Default)]
+struct Collect {
+    schema: Schema,
+    rows: Vec<Vec<Value>>,
+}
+
+impl RecordSink for Collect {
+    fn begin(&mut self, schema: &Schema) -> Result<(), DataError> {
+        self.schema = schema.clone();
+        Ok(())
+    }
+    fn write(&mut self, row: &Row) -> Result<Option<String>, DataError> {
+        self.rows.push(row.values.clone());
+        Ok(None)
+    }
+    fn finish(&mut self) -> Result<(), DataError> {
+        Ok(())
+    }
+}
+
+const TABLE: &str = "売上明細";
+const HISTORY: &str = "hoppin_load_history";
+
+fn create_table(d: Dialect, table: &str, extra: &str) -> String {
+    let t = d.quote_name(table);
+    let tail = if d.is_mysql_family() {
+        " ENGINE=InnoDB DEFAULT CHARSET=utf8mb4"
+    } else {
+        ""
+    };
+    format!(
+        "CREATE TABLE {t} (\
+           {} VARCHAR(6) NOT NULL, {} DATE NOT NULL, {} VARCHAR(20) NOT NULL, \
+           {} DECIMAL(14,2) NOT NULL{extra}){tail}",
+        d.quote_ident("対象月"),
+        d.quote_ident("売上日"),
+        d.quote_ident("店舗"),
+        d.quote_ident("金額"),
+    )
+}
+
+async fn reset(db: &mut Db, extra: &str) {
+    let d = db.dialect();
+    for t in [TABLE, HISTORY] {
+        db.execute(&format!("DROP TABLE IF EXISTS {}", d.quote_name(t)))
+            .await
+            .unwrap();
+    }
+    db.execute(&create_table(d, TABLE, extra)).await.unwrap();
+    let t = d.quote_name(TABLE);
+    db.execute(&format!(
+        "INSERT INTO {t} VALUES \
+         ('202610', '2026-10-31', '本店', 100.00), \
+         ('202611', '2026-11-01', '支店A', 999.99), \
+         ('202611', '2026-11-02', '支店B', 1.00)"
+    ))
+    .await
+    .unwrap();
+}
+
+fn target() -> Target {
+    Target {
+        table: TABLE.into(),
+        columns: vec![
+            "対象月".into(),
+            "売上日".into(),
+            "店舗".into(),
+            "金額".into(),
+        ],
+        history_table: HISTORY.into(),
+        sum_columns: vec!["金額".into()],
+    }
+}
+
+fn meta(id: &str) -> LoadMeta {
+    LoadMeta {
+        load_id: id.into(),
+        source_files: vec![r"C:\data\売上明細表_202611.csv".into()],
+        ..LoadMeta::default()
+    }
+}
+
+fn november() -> MonthSet {
+    Period::month(2026, 11).unwrap().into()
+}
+
+async fn table_rows(db: &mut Db) -> Vec<Vec<Option<String>>> {
+    let d = db.dialect();
+    db.query_text(&format!(
+        "SELECT {}, {}, {}, {} FROM {} ORDER BY 2, 3",
+        d.quote_ident("対象月"),
+        d.quote_ident("売上日"),
+        d.quote_ident("店舗"),
+        amount_text(d, &d.quote_ident("金額")),
+        d.quote_name(TABLE)
+    ))
+    .await
+    .unwrap()
+}
+
+/// An amount as text with two decimals (SQLite keeps DECIMAL as REAL).
+fn amount_text(d: Dialect, col: &str) -> String {
+    if d == Dialect::Sqlite {
+        format!("printf('%.2f', {col})")
+    } else {
+        d.year_month_of_text(col)
+    }
+}
+
+async fn history(db: &mut Db) -> Vec<Vec<Option<String>>> {
+    db.query_text(&format!(
+        "SELECT load_id, periods, status, {}, source_files, error \
+         FROM {} ORDER BY loaded_at",
+        db.dialect().year_month_of_text("row_count"),
+        db.dialect().quote_name(HISTORY)
+    ))
+    .await
+    .unwrap()
+}
+
+fn s(v: &Option<String>) -> &str {
+    v.as_deref().unwrap_or("NULL")
+}
+
+#[tokio::test]
+async fn period_replace_with_cjk_text() {
+    let _guard = LOCK.lock().await;
+    for (name, url) in urls() {
+        let mut db = Db::connect(&url).await.unwrap();
+        assert_eq!(
+            db.dialect().to_string().to_lowercase(),
+            name.replace("postgres", "postgresql")
+        );
+        reset(&mut db, "").await;
+        let plan = plan_replace(
+            db.dialect(),
+            &target(),
+            &PeriodColumn::YearMonthText("対象月".into()),
+            &november(),
+            &meta("run-1"),
+        )
+        .unwrap();
+        // 𠮷 (4 bytes in UTF-8), Korean and Traditional Chinese.
+        let mut src = source(&[
+            ("202611", (2026, 11, 3), "𠮷野家 新宿店", "12345678.90"),
+            ("202611", (2026, 11, 4), "서울 지점", "0.01"),
+            ("202611", (2026, 11, 30), "臺北門市", "-5.00"),
+        ]);
+        let opts = RunOptions {
+            batch_rows: 2,
+            ..RunOptions::default()
+        };
+        let report = run_plan(&mut db, &plan, &mut src, opts).await.unwrap();
+        assert_eq!(report.rows, 3, "{name}");
+
+        let rows = table_rows(&mut db).await;
+        let got: Vec<(&str, &str, &str)> = rows
+            .iter()
+            .map(|r| (s(&r[0]), s(&r[2]), s(&r[3])))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                ("202610", "本店", "100.00"),
+                ("202611", "𠮷野家 新宿店", "12345678.90"),
+                ("202611", "서울 지점", "0.01"),
+                ("202611", "臺北門市", "-5.00"),
+            ],
+            "{name}"
+        );
+        let h = history(&mut db).await;
+        assert_eq!(h.len(), 1, "{name}");
+        assert_eq!(
+            (s(&h[0][0]), s(&h[0][1]), s(&h[0][2]), s(&h[0][3])),
+            ("run-1", "202611", "success", "3")
+        );
+        // Windows paths survive each database's literal rules.
+        assert_eq!(s(&h[0][4]), r"C:\data\売上明細表_202611.csv", "{name}");
+
+        // Running the same load again gives the same table (no doubles).
+        let plan = plan_replace(
+            db.dialect(),
+            &target(),
+            &PeriodColumn::Date("売上日".into()),
+            &november(),
+            &meta("run-2"),
+        )
+        .unwrap();
+        let mut src = source(&[
+            ("202611", (2026, 11, 3), "𠮷野家 新宿店", "12345678.90"),
+            ("202611", (2026, 11, 4), "서울 지점", "0.01"),
+            ("202611", (2026, 11, 30), "臺北門市", "-5.00"),
+        ]);
+        run_plan(&mut db, &plan, &mut src, RunOptions::default())
+            .await
+            .unwrap();
+        assert_eq!(table_rows(&mut db).await, rows, "{name}");
+    }
+}
+
+#[tokio::test]
+async fn failed_checks_leave_the_target_unchanged() {
+    let _guard = LOCK.lock().await;
+    for (name, url) in urls() {
+        let mut db = Db::connect(&url).await.unwrap();
+        reset(&mut db, "").await;
+        let before = table_rows(&mut db).await;
+        let plan = plan_replace(
+            db.dialect(),
+            &target(),
+            &PeriodColumn::YearMonthText("対象月".into()),
+            &november(),
+            &meta("run-bad"),
+        )
+        .unwrap();
+        // A December row in the November file.
+        let mut src = source(&[
+            ("202611", (2026, 11, 3), "本店", "1"),
+            ("202612", (2026, 12, 1), "本店", "2"),
+        ]);
+        let e = run_plan(&mut db, &plan, &mut src, RunOptions::default())
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(e.kind, RunErrorKind::Check { value: 1, .. }),
+            "{name}: {e}"
+        );
+        assert!(!e.rolled_back);
+        assert_eq!(table_rows(&mut db).await, before, "{name}");
+        let h = history(&mut db).await;
+        assert_eq!(s(&h[0][2]), "failed", "{name}");
+        assert!(s(&h[0][5]).contains("outside the months"), "{name}");
+    }
+}
+
+#[tokio::test]
+async fn error_inside_the_transaction_rolls_back_the_delete() {
+    let _guard = LOCK.lock().await;
+    for (name, url) in urls() {
+        let mut db = Db::connect(&url).await.unwrap();
+        let d = db.dialect();
+        // A unique key across months: the new November row collides with
+        // October, after November has already been deleted.
+        reset(&mut db, &format!(", UNIQUE ({})", d.quote_ident("店舗"))).await;
+        let before = table_rows(&mut db).await;
+        let plan = plan_replace(
+            d,
+            &target(),
+            &PeriodColumn::YearMonthText("対象月".into()),
+            &november(),
+            &meta("run-dup"),
+        )
+        .unwrap();
+        let mut src = source(&[("202611", (2026, 11, 3), "本店", "1")]);
+        let e = run_plan(&mut db, &plan, &mut src, RunOptions::default())
+            .await
+            .unwrap_err();
+        assert!(matches!(e.kind, RunErrorKind::Sql(_)), "{name}: {e}");
+        assert!(e.rolled_back, "{name}: {e}");
+        assert_eq!(table_rows(&mut db).await, before, "{name}");
+    }
+}
+
+#[tokio::test]
+async fn append_and_read_back() {
+    let _guard = LOCK.lock().await;
+    for (name, url) in urls() {
+        let mut db = Db::connect(&url).await.unwrap();
+        reset(&mut db, "").await;
+        let plan = plan_append(db.dialect(), &target(), &meta("run-a")).unwrap();
+        let mut src = source(&[("202612", (2026, 12, 24), "한국 매장 🎄", "9999999.99")]);
+        run_plan(&mut db, &plan, &mut src, RunOptions::default())
+            .await
+            .unwrap();
+
+        let mut sink = Collect::default();
+        let sql = format!(
+            "{} WHERE {} = '202612'",
+            db.select_all(TABLE),
+            db.dialect().quote_ident("対象月")
+        );
+        let r = db.copy_query(&sql, &mut sink).await.unwrap();
+        assert_eq!(r.rows, 1, "{name}");
+        assert_eq!(
+            sink.schema.names().collect::<Vec<_>>(),
+            ["対象月", "売上日", "店舗", "金額"]
+        );
+        assert_eq!(
+            sink.rows[0],
+            vec![
+                Value::Text("202612".into()),
+                Value::Date(Date::new(2026, 12, 24).unwrap()),
+                Value::Text("한국 매장 🎄".into()),
+                Value::Decimal("9999999.99".into()),
+            ],
+            "{name}"
+        );
+        assert_eq!(s(&history(&mut db).await[0][1]), "(append)");
+    }
+}
+
+#[tokio::test]
+async fn check_reports_cjk_settings() {
+    let _guard = LOCK.lock().await;
+    for (name, url) in urls() {
+        let mut db = Db::connect(&url).await.unwrap();
+        reset(&mut db, "").await;
+        let f = db.check(Some(TABLE)).await.unwrap();
+        let text = f
+            .iter()
+            .map(|x| x.to_string())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(f.iter().all(|x| x.level < Level::Warn), "{name}:\n{text}");
+        let missing = db.check(Some("存在しない表")).await.unwrap();
+        assert!(missing.iter().any(|x| x.level == Level::Error), "{name}");
+
+        if db.dialect().is_mysql_family() {
+            let d = db.dialect();
+            let t = d.quote_name("旧表");
+            db.execute(&format!("DROP TABLE IF EXISTS {t}"))
+                .await
+                .unwrap();
+            db.execute(&format!(
+                "CREATE TABLE {t} (name VARCHAR(10)) ENGINE=MyISAM DEFAULT CHARSET=utf8mb3"
+            ))
+            .await
+            .unwrap();
+            let f = db.check(Some("旧表")).await.unwrap();
+            let text = f
+                .iter()
+                .map(|x| x.to_string())
+                .collect::<Vec<_>>()
+                .join("\n");
+            assert!(text.contains("engine MyISAM"), "{name}:\n{text}");
+            assert!(text.contains("name (utf8mb3)"), "{name}:\n{text}");
+            // Strict mode: 𠮷 in a utf8mb3 column is an error, not '?'.
+            let e = db
+                .execute(&format!("INSERT INTO {t} VALUES ('𠮷野家')"))
+                .await
+                .unwrap_err();
+            assert!(e.0.contains("Incorrect string value"), "{name}: {e}");
+            // Period replace refuses a table without transactions.
+            let tgt = Target {
+                table: "旧表".into(),
+                columns: vec!["name".into()],
+                history_table: HISTORY.into(),
+                sum_columns: vec![],
+            };
+            let plan = plan_append(d, &tgt, &meta("run-m")).unwrap();
+            let mut src = Rows {
+                schema: Schema::new(vec![Field::new("name", DataType::String)]),
+                items: vec![Item::Row(Row {
+                    row: 2,
+                    values: vec![Value::Text("x".into())],
+                })]
+                .into_iter(),
+            };
+            let e = run_plan(&mut db, &plan, &mut src, RunOptions::default())
+                .await
+                .unwrap_err();
+            assert!(e.to_string().contains("not InnoDB"), "{name}: {e}");
+            db.execute(&format!("DROP TABLE {t}")).await.unwrap();
+        }
+    }
+}
+
+#[tokio::test]
+async fn rejected_rows_and_bad_values_stop_before_loading() {
+    let _guard = LOCK.lock().await;
+    for (name, url) in urls() {
+        let mut db = Db::connect(&url).await.unwrap();
+        reset(&mut db, "").await;
+        let before = table_rows(&mut db).await;
+        let plan = plan_append(db.dialect(), &target(), &meta("run-r")).unwrap();
+        // 21 characters do not fit VARCHAR(20): an error, never a silent cut.
+        // (SQLite does not enforce VARCHAR lengths.)
+        if db.dialect() != Dialect::Sqlite {
+            let mut src = source(&[("202612", (2026, 12, 1), &"あ".repeat(21), "1")]);
+            let e = run_plan(&mut db, &plan, &mut src, RunOptions::default())
+                .await
+                .unwrap_err();
+            assert!(!e.rolled_back, "{name}");
+            assert_eq!(table_rows(&mut db).await, before, "{name}");
+        }
+
+        let mut src = source(&[("202612", (2026, 12, 1), "本店", "1")]);
+        let mut items: Vec<Item> = src.items.by_ref().collect();
+        items.push(Item::Rejected(Rejected {
+            location: Location::file("売上.csv").with_row(3),
+            reason: "金額 is not a number".into(),
+            raw: vec![],
+        }));
+        src.items = items.into_iter();
+        let e = run_plan(&mut db, &plan, &mut src, RunOptions::default())
+            .await
+            .unwrap_err();
+        assert!(
+            e.to_string().contains("金額 is not a number"),
+            "{name}: {e}"
+        );
+        assert_eq!(table_rows(&mut db).await, before, "{name}");
+    }
+}
+
+#[tokio::test]
+async fn postgres_numeric_and_types_are_exact() {
+    let _guard = LOCK.lock().await;
+    for (name, url) in urls() {
+        if name != "postgres" {
+            continue;
+        }
+        let mut db = Db::connect(&url).await.unwrap();
+        let mut sink = Collect::default();
+        db.copy_query(
+            "SELECT 123456789012345678901234567890.123456789::numeric AS n, \
+             true AS b, '2026-11-04 09:30:00.5'::timestamp AS ts, \
+             NULL::text AS z, '令和'::text AS era, 'infinity'::date AS inf",
+            &mut sink,
+        )
+        .await
+        .unwrap();
+        let r = &sink.rows[0];
+        assert_eq!(
+            r[0],
+            Value::Decimal("123456789012345678901234567890.123456789".into())
+        );
+        assert_eq!(r[1], Value::Bool(true));
+        assert!(matches!(r[2], Value::Timestamp(t) if t.nanos == 500_000_000));
+        assert_eq!(r[3], Value::Null);
+        assert_eq!(r[4], Value::Text("令和".into()));
+        assert_eq!(r[5], Value::Text("infinity".into()));
+    }
+}
+
+#[tokio::test]
+async fn month_without_source_rows_aborts() {
+    let _guard = LOCK.lock().await;
+    for (name, url) in urls() {
+        let mut db = Db::connect(&url).await.unwrap();
+        reset(&mut db, "").await;
+        let before = table_rows(&mut db).await;
+        let plan = plan_replace(
+            db.dialect(),
+            &target(),
+            &PeriodColumn::YearMonthText("対象月".into()),
+            &november(),
+            &meta("run-empty"),
+        )
+        .unwrap();
+        let e = run_plan(&mut db, &plan, &mut source(&[]), RunOptions::default())
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(&e.kind, RunErrorKind::Check { reason, .. } if reason.contains("no rows")),
+            "{name}: {e}"
+        );
+        assert!(!e.rolled_back);
+        assert_eq!(table_rows(&mut db).await, before, "{name}");
+    }
+}
+
+/// A trigger doubles amounts on insert, so the target's total no longer
+/// matches the source: the reconciliation fails after DELETE and INSERT,
+/// and the rollback restores the old November rows.
+#[tokio::test]
+async fn total_mismatch_rolls_back() {
+    let _guard = LOCK.lock().await;
+    for (name, url) in urls() {
+        let mut db = Db::connect(&url).await.unwrap();
+        let d = db.dialect();
+        reset(&mut db, "").await;
+        let t = d.quote_name(TABLE);
+        let amount = d.quote_ident("金額");
+        let trigger = match d {
+            Dialect::Postgres => format!(
+                "CREATE OR REPLACE FUNCTION hoppin_double() RETURNS trigger AS $$ \
+                 BEGIN NEW.{amount} := NEW.{amount} * 2; RETURN NEW; END $$ LANGUAGE plpgsql; \
+                 CREATE TRIGGER hoppin_double BEFORE INSERT ON {t} \
+                 FOR EACH ROW EXECUTE FUNCTION hoppin_double()"
+            ),
+            Dialect::Sqlite => format!(
+                "CREATE TRIGGER hoppin_double AFTER INSERT ON {t} BEGIN \
+                 UPDATE {t} SET {amount} = {amount} * 2 WHERE rowid = NEW.rowid; END"
+            ),
+            _ => format!(
+                "CREATE TRIGGER hoppin_double BEFORE INSERT ON {t} \
+                 FOR EACH ROW SET NEW.{amount} = NEW.{amount} * 2"
+            ),
+        };
+        db.execute(&trigger).await.unwrap();
+        let before = table_rows(&mut db).await;
+        let plan = plan_replace(
+            d,
+            &target(),
+            &PeriodColumn::YearMonthText("対象月".into()),
+            &november(),
+            &meta("run-sum"),
+        )
+        .unwrap();
+        let mut src = source(&[("202611", (2026, 11, 3), "𠮷野家", "10.00")]);
+        let e = run_plan(&mut db, &plan, &mut src, RunOptions::default())
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(&e.kind, RunErrorKind::Check { reason, .. } if reason.contains("total of 金額")),
+            "{name}: {e}"
+        );
+        assert!(e.rolled_back, "{name}");
+        assert_eq!(table_rows(&mut db).await, before, "{name}");
+        let h = history(&mut db).await;
+        assert_eq!(s(&h[0][2]), "failed", "{name}");
+    }
+}
+
+/// `--on-missing delete` with no file at all: the month is only deleted.
+#[tokio::test]
+async fn delete_only() {
+    let _guard = LOCK.lock().await;
+    for (name, url) in urls() {
+        let mut db = Db::connect(&url).await.unwrap();
+        reset(&mut db, "").await;
+        let m = LoadMeta {
+            cleared: vec![Period::month(2026, 11).unwrap()],
+            ..meta("run-del")
+        };
+        let plan = plan_replace(
+            db.dialect(),
+            &target(),
+            &PeriodColumn::Date("売上日".into()),
+            &MonthSet::new([]),
+            &m,
+        )
+        .unwrap();
+        run_plan(&mut db, &plan, &mut source(&[]), RunOptions::default())
+            .await
+            .unwrap();
+        let rows = table_rows(&mut db).await;
+        assert_eq!(rows.len(), 1, "{name}");
+        assert_eq!((s(&rows[0][0]), s(&rows[0][3])), ("202610", "100.00"));
+        let h = history(&mut db).await;
+        assert_eq!((s(&h[0][2]), s(&h[0][3])), ("success", "0"), "{name}");
+    }
+}
