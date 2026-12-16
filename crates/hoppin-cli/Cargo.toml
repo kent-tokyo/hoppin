@@ -13,11 +13,10 @@ publish = false
 workspace = true
 
 [dependencies]
+chrono = { workspace = true }
 serde_json.workspace = true
 ureq.workspace = true
 hoppin-core.workspace = true
-hoppin-engine.workspace = true
-hoppin-hop.workspace = true
 hoppin-snowflake.workspace = true
 
 [[bin]]

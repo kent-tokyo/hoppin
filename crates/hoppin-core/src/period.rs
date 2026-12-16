@@ -351,7 +351,12 @@ pub fn current_month(utc_offset_minutes: i32) -> (u16, u8) {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs() as i64)
         .unwrap_or(0);
-    let days = (secs + i64::from(utc_offset_minutes) * 60).div_euclid(86_400);
+    month_at(secs, utc_offset_minutes)
+}
+
+/// The `(year, month)` of a Unix time (seconds) at a fixed UTC offset.
+pub fn month_at(unix_secs: i64, utc_offset_minutes: i32) -> (u16, u8) {
+    let days = (unix_secs + i64::from(utc_offset_minutes) * 60).div_euclid(86_400);
     let (y, m, _) = civil_from_days(days);
     (y as u16, m as u8)
 }
@@ -539,6 +544,36 @@ mod tests {
         ] {
             assert!(PeriodSpec::parse(bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn month_boundaries_depend_on_time_zone() {
+        // 2026-11-30T15:00:00Z = 2026-12-01 00:00 in Japan.
+        let t = 1_796_050_800;
+        assert_eq!(month_at(t, 0), (2026, 11));
+        assert_eq!(month_at(t, 540), (2026, 12));
+        assert_eq!(month_at(t - 1, 540), (2026, 11));
+        // New Year: 2026-12-31T16:00:00Z = 2027-01-01 00:00 in China/Taiwan (+08:00).
+        let ny = 1_798_732_800;
+        assert_eq!(month_at(ny, 480), (2027, 1));
+        assert_eq!(month_at(ny - 1, 480), (2026, 12));
+        // Negative offsets roll back.
+        assert_eq!(month_at(1_798_761_600, -300), (2026, 12)); // 2027-01-01T00:00Z
+        // Relative spec at the boundary.
+        let spec = PeriodSpec::parse("this-month,last-month").unwrap();
+        assert_eq!(spec.resolve(month_at(ny, 480)).label(), "202612-202701");
+        assert_eq!(spec.resolve(month_at(ny, 0)).label(), "202611-202612");
+    }
+
+    #[test]
+    fn chinese_file_names() {
+        let m = Some(Period::month(2026, 11).unwrap());
+        assert_eq!(Period::from_file_name("销售明细_202611.xlsx"), m);
+        assert_eq!(Period::from_file_name("銷售明細表-202611.xlsx"), m);
+        assert_eq!(
+            Period::from_file_name("D:\\报表\\2026年\\销售202611.xlsx"),
+            m
+        );
     }
 
     #[test]

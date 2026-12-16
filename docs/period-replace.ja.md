@@ -12,7 +12,7 @@
 | `last-N-months` | 今月を含む直近 N か月 |
 | `this-year` / `last-year` | 今年 / 去年 |
 
-相対指定は `--tz-offset +09:00`（または環境変数 `HOPPIN_TZ_OFFSET`）のタイムゾーンで今月を決める。既定は UTC なので、日本で定期実行する場合は `+09:00` を指定する。
+相対指定は、実行するコンピューターのタイムゾーンで今月を決める。サーバーが UTC で動いている場合などは `--tz-offset +09:00`（または環境変数 `HOPPIN_TZ_OFFSET`）で指定する。
 
 ## ファイルの選び方
 
@@ -21,8 +21,9 @@
 - ファイルが無い月の扱いは `--on-missing` で選ぶ。
   - `skip`（既定）: その月は連携せず、既存データもそのまま残す。他の月は連携する。スキップした月は取込履歴の `skipped_periods` に記録する。毎日の `this-month,last-month` 実行で今月分のファイルがまだ無い場合など。
   - `error`: 何も連携せずに止める。
-  - `delete`: その月のデータを削除する（`--allow-missing` と同じ）。
-- 対象のファイルが 1 つも無ければ何もしない。
+  - `delete`: その月のデータを削除する（`--allow-missing` と同じ）。削除する月はファイルの検査対象にならない。削除した月は取込履歴の `cleared_periods` に記録する。
+- 対象のファイルが 1 つも無ければ何もしない（`delete` の場合は削除だけ行う）。
+- 同じ月のファイルが複数ある場合（店舗別など）は、既定でまとめて 1 か月分として取り込む。`--same-month error` で止めることもできる。
 
 ## 実行内容
 
@@ -39,7 +40,7 @@
 
 ```sh
 hoppin replace-plan --table SALES.PUBLIC.売上明細 --month-column 対象月 \
-  --columns 対象月,売上日,金額 --period this-month,last-month --tz-offset +09:00 \
+  --columns 対象月,売上日,金額 --period this-month,last-month \
   data/売上明細表_*.xlsx
 ```
 

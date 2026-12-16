@@ -51,14 +51,21 @@ pub enum Step {
 /// A full replace plan.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReplacePlan {
+    /// Months loaded from the source files (required as input).
     pub months: MonthSet,
+    /// Months deleted from the target: `months` plus cleared months.
+    pub deleted: MonthSet,
     pub steps: Vec<Step>,
 }
 
 impl ReplacePlan {
     /// The plan as an annotated SQL script, for dry runs and review.
     pub fn to_sql_script(&self) -> String {
-        let mut out = format!("-- Hoppin period replace: {}\n", self.months.label());
+        let mut out = format!(
+            "-- Hoppin period replace: load {}, delete {}\n",
+            or_none(&self.months),
+            or_none(&self.deleted)
+        );
         for step in &self.steps {
             match step {
                 Step::Sql(sql) => out.push_str(&format!("{sql};\n")),
@@ -83,6 +90,9 @@ pub struct LoadMeta {
     pub source_files: Vec<String>,
     /// Requested months left untouched because no file covered them.
     pub skipped: Vec<Period>,
+    /// Requested months with no file whose rows are deleted anyway
+    /// (`--on-missing delete`). They are deleted but not required as input.
+    pub cleared: Vec<Period>,
 }
 
 impl LoadMeta {
@@ -112,16 +122,34 @@ impl std::fmt::Display for PlanError {
 
 impl std::error::Error for PlanError {}
 
-/// Build the replace plan for `months`.
+fn or_none(m: &MonthSet) -> String {
+    if m.is_empty() {
+        "(none)".into()
+    } else {
+        m.label()
+    }
+}
+
+/// Build the replace plan: load `months` from the source files and delete
+/// `months` plus `meta.cleared` from the target.
 ///
-/// `meta` is recorded in the load history table.
+/// Only `months` are required to have rows in the source files; cleared
+/// months are deleted without replacement. `meta` is recorded in the load
+/// history table.
 pub fn plan_replace(
     target: &ReplaceTarget,
     months: &MonthSet,
     meta: &LoadMeta,
 ) -> Result<ReplacePlan, PlanError> {
     let load_id = meta.load_id.as_str();
-    if months.is_empty() {
+    let deleted = MonthSet::new(
+        months
+            .months()
+            .iter()
+            .copied()
+            .chain(meta.cleared.iter().copied()),
+    );
+    if deleted.is_empty() {
         return Err(PlanError::NoMonths);
     }
     if target.columns.is_empty() {
@@ -144,64 +172,87 @@ pub fn plan_replace(
         }
     };
     let in_months = months_predicate(&target.period_column, &col, months);
+    let in_deleted = months_predicate(&target.period_column, &col, &deleted);
     let month_list = months
         .months()
         .iter()
         .map(|m| format!("('{m}')"))
         .collect::<Vec<_>>()
         .join(", ");
-    let label = quote_str(&months.label());
-    let files = quote_str(&meta.source_files.join("\n"));
-    let skipped = if meta.skipped.is_empty() {
-        "NULL".to_string()
-    } else {
-        quote_str(&MonthSet::new(meta.skipped.iter().copied()).label())
+    let label = quote_str(&or_none(months));
+    let label_set = |ps: &[Period]| {
+        if ps.is_empty() {
+            "NULL".to_string()
+        } else {
+            quote_str(&MonthSet::new(ps.iter().copied()).label())
+        }
     };
+    let files = quote_str(&meta.source_files.join("\n"));
+    let skipped = label_set(&meta.skipped);
+    let cleared = label_set(&meta.cleared);
     let load_id_lit = quote_str(load_id);
     let table_lit = quote_str(&target.table);
 
-    let steps = vec![
-        Step::Sql(format!(
-            "CREATE TABLE IF NOT EXISTS {history} (\n  \
-             load_id VARCHAR NOT NULL,\n  \
-             target_table VARCHAR NOT NULL,\n  \
-             periods VARCHAR NOT NULL,\n  \
-             skipped_periods VARCHAR,\n  \
-             source_files VARCHAR,\n  \
-             row_count NUMBER NOT NULL,\n  \
-             loaded_at TIMESTAMP_TZ NOT NULL DEFAULT CURRENT_TIMESTAMP()\n)"
-        )),
-        Step::Sql(format!(
-            "CREATE OR REPLACE TEMPORARY TABLE {stage} LIKE {table}"
-        )),
-        Step::LoadStage {
-            stage_table: stage.clone(),
-        },
-        Step::ExpectZero {
-            sql: format!("SELECT COUNT(*) FROM {stage} WHERE {col} IS NULL OR NOT ({in_months})"),
-            reason: "stage has rows outside the selected months".into(),
-        },
-        Step::ExpectZero {
-            sql: format!(
-                "SELECT COUNT(*) FROM (VALUES {month_list}) AS m(ym)\n  \
-                 WHERE m.ym NOT IN (SELECT DISTINCT {month_expr} FROM {stage})"
-            ),
-            reason: "a selected month has no rows in the source files".into(),
-        },
-        Step::Sql("BEGIN TRANSACTION".into()),
-        Step::Sql(format!("DELETE FROM {table} WHERE {in_months}")),
-        Step::Sql(format!(
+    let has_input = !months.is_empty();
+    let mut steps = vec![Step::Sql(format!(
+        "CREATE TABLE IF NOT EXISTS {history} (\n  \
+         load_id VARCHAR NOT NULL,\n  \
+         target_table VARCHAR NOT NULL,\n  \
+         periods VARCHAR NOT NULL,\n  \
+         skipped_periods VARCHAR,\n  \
+         cleared_periods VARCHAR,\n  \
+         source_files VARCHAR,\n  \
+         row_count NUMBER NOT NULL,\n  \
+         loaded_at TIMESTAMP_TZ NOT NULL DEFAULT CURRENT_TIMESTAMP()\n)"
+    ))];
+    if has_input {
+        steps.extend([
+            Step::Sql(format!(
+                "CREATE OR REPLACE TEMPORARY TABLE {stage} LIKE {table}"
+            )),
+            Step::LoadStage {
+                stage_table: stage.clone(),
+            },
+            Step::ExpectZero {
+                sql: format!(
+                    "SELECT COUNT(*) FROM {stage} WHERE {col} IS NULL OR NOT ({in_months})"
+                ),
+                reason: "stage has rows outside the months being loaded".into(),
+            },
+            Step::ExpectZero {
+                sql: format!(
+                    "SELECT COUNT(*) FROM (VALUES {month_list}) AS m(ym)\n  \
+                     WHERE m.ym NOT IN (SELECT DISTINCT {month_expr} FROM {stage})"
+                ),
+                reason: "a month being loaded has no rows in the source files".into(),
+            },
+        ]);
+    }
+    steps.push(Step::Sql("BEGIN TRANSACTION".into()));
+    steps.push(Step::Sql(format!("DELETE FROM {table} WHERE {in_deleted}")));
+    let history_cols =
+        "load_id, target_table, periods, skipped_periods, cleared_periods, source_files, row_count";
+    if has_input {
+        steps.push(Step::Sql(format!(
             "INSERT INTO {table} ({cols})\n  SELECT {cols} FROM {stage}"
-        )),
-        Step::Sql(format!(
-            "INSERT INTO {history} (load_id, target_table, periods, skipped_periods, source_files, row_count)\n  \
-             SELECT {load_id_lit}, {table_lit}, {label}, {skipped}, {files}, COUNT(*) FROM {stage}"
-        )),
-        Step::Sql("COMMIT".into()),
-        Step::Sql(format!("DROP TABLE IF EXISTS {stage}")),
-    ];
+        )));
+        steps.push(Step::Sql(format!(
+            "INSERT INTO {history} ({history_cols})\n  \
+             SELECT {load_id_lit}, {table_lit}, {label}, {skipped}, {cleared}, {files}, COUNT(*) FROM {stage}"
+        )));
+    } else {
+        steps.push(Step::Sql(format!(
+            "INSERT INTO {history} ({history_cols})\n  \
+             VALUES ({load_id_lit}, {table_lit}, {label}, {skipped}, {cleared}, {files}, 0)"
+        )));
+    }
+    steps.push(Step::Sql("COMMIT".into()));
+    if has_input {
+        steps.push(Step::Sql(format!("DROP TABLE IF EXISTS {stage}")));
+    }
     Ok(ReplacePlan {
         months: months.clone(),
+        deleted,
         steps,
     })
 }
@@ -314,6 +365,7 @@ mod tests {
                 load_id: "run-1".into(),
                 source_files: vec!["売上明細表_202611.xlsx".into()],
                 skipped: vec![],
+                cleared: vec![],
             },
         )
         .unwrap();
@@ -410,18 +462,71 @@ mod tests {
             load_id: "r".into(),
             source_files: vec!["売上明細表_202611.xlsx".into()],
             skipped: vec![Period::month(2026, 12).unwrap()],
+            cleared: vec![],
         };
         let plan = plan_replace_period(&t, Period::month(2026, 11).unwrap(), &meta).unwrap();
         let script = plan.to_sql_script();
         assert!(
-            script.contains("'202611', '202612', '売上明細表_202611.xlsx'"),
+            script.contains("'202611', '202612', NULL, '売上明細表_202611.xlsx'"),
             "{script}"
         );
         // Skipped months are never deleted.
         assert!(script.contains(r#"WHERE "対象月" = '202611'"#));
         assert!(!script.contains(r#"DELETE FROM "SALES"."PUBLIC"."売上明細" WHERE "対象月" IN"#));
         let none = plan_replace_period(&t, Period::Year(2026), &LoadMeta::new("r")).unwrap();
-        assert!(none.to_sql_script().contains("'202601-202612', NULL, ''"));
+        assert!(
+            none.to_sql_script()
+                .contains("'202601-202612', NULL, NULL, ''")
+        );
+    }
+
+    /// `--on-missing delete`: a month with no file is deleted but must not be
+    /// required in the stage checks (regression for the 0.0.1 plan).
+    #[test]
+    fn cleared_months_are_deleted_but_not_required() {
+        let t = target(PeriodColumn::YearMonthText("対象月".into()));
+        let meta = LoadMeta {
+            load_id: "r".into(),
+            source_files: vec!["売上明細表_202611.xlsx".into()],
+            skipped: vec![],
+            cleared: vec![Period::month(2026, 10).unwrap()],
+        };
+        let plan = plan_replace_period(&t, Period::month(2026, 11).unwrap(), &meta).unwrap();
+        assert_eq!(plan.deleted.label(), "202610-202611");
+        let script = plan.to_sql_script();
+        assert!(script.contains(
+            r#"DELETE FROM "SALES"."PUBLIC"."売上明細" WHERE "対象月" IN ('202610', '202611')"#
+        ));
+        for step in &plan.steps {
+            if let Step::ExpectZero { sql, .. } = step {
+                assert!(
+                    !sql.contains("202610"),
+                    "cleared month required by check: {sql}"
+                );
+                assert!(sql.contains("202611"));
+            }
+        }
+        assert!(script.contains("'202611', NULL, '202610', '売上明細表_202611.xlsx'"));
+    }
+
+    #[test]
+    fn only_cleared_months_skip_the_stage() {
+        let t = target(PeriodColumn::Date("売上日".into()));
+        let meta = LoadMeta {
+            cleared: vec![Period::month(2026, 10).unwrap()],
+            ..LoadMeta::new("r")
+        };
+        let plan = plan_replace(&t, &MonthSet::new([]), &meta).unwrap();
+        assert!(
+            !plan
+                .steps
+                .iter()
+                .any(|s| matches!(s, Step::LoadStage { .. } | Step::ExpectZero { .. }))
+        );
+        let script = plan.to_sql_script();
+        assert!(!script.contains("HOPPIN_STAGE"));
+        assert!(script.contains(r#"WHERE "売上日" >= '2026-10-01' AND "売上日" < '2026-11-01'"#));
+        assert!(script.contains("'(none)', NULL, '202610', '', 0)"));
     }
 
     #[test]
