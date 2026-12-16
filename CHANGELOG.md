@@ -9,9 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- `hoppin-engine`: pipelines of one reader, transforms and one writer, row by row in constant memory; every row is counted as written, skipped or rejected, rejected rows keep file / row / column and can go to a reject handler ([#23])
-- Transforms: `Cast` (exact, no rounding; business number formats and Japanese era dates accepted), `Select`, `Rename`, `AddConstant` (e.g. the `年月` period column), `Filter`, `NormalizeWidth` ([#23])
-- `hoppin_csv::CsvSource` / `CsvSink`: CSV files in any supported encoding as pipeline reader and writer ([#23])
+- `hoppin-engine`: pipelines of one reader, transforms and one writer, row by row in constant memory; every row is counted as written, skipped or rejected, rejected rows keep file / row / column and can go to a reject handler ([#24])
+- Transforms: `Cast` (exact, no rounding; business number formats and Japanese era dates accepted), `Select`, `Rename`, `AddConstant` (e.g. the `年月` period column), `Filter`, `NormalizeWidth` ([#24])
+- `hoppin_csv::CsvSource` / `CsvSink`: CSV files in any supported encoding as pipeline reader and writer ([#24])
 
 ### Added
 
@@ -134,4 +134,4 @@ First published release (`hoppin` (CLI, `cargo install hoppin`), `hoppin-core`, 
 [#18]: https://github.com/kent-tokyo/hoppin/pull/18
 [#19]: https://github.com/kent-tokyo/hoppin/pull/19
 [#22]: https://github.com/kent-tokyo/hoppin/pull/22
-[#23]: https://github.com/kent-tokyo/hoppin/pull/23
+[#24]: https://github.com/kent-tokyo/hoppin/pull/24
