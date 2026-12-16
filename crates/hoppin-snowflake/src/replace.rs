@@ -156,6 +156,10 @@ pub enum PlanError {
     PeriodColumnNotLoaded(String),
     /// A column to reconcile totals for is not among the loaded columns.
     SumColumnNotLoaded(String),
+    /// The same column is listed twice in the columns to load.
+    DuplicateColumn(String),
+    /// The same column is listed twice in the sum columns.
+    DuplicateSumColumn(String),
 }
 
 impl std::fmt::Display for PlanError {
@@ -171,11 +175,33 @@ impl std::fmt::Display for PlanError {
                 f,
                 "period column {c:?} is not in the columns to load; add it to the columns"
             ),
+            PlanError::DuplicateColumn(c) => {
+                write!(
+                    f,
+                    "column {c:?} is listed more than once in the columns to load"
+                )
+            }
+            PlanError::DuplicateSumColumn(c) => {
+                write!(
+                    f,
+                    "column {c:?} is listed more than once in the sum columns"
+                )
+            }
         }
     }
 }
 
 impl std::error::Error for PlanError {}
+
+/// The first name that appears twice. Quoted Snowflake identifiers are
+/// case-sensitive, so names are compared exactly.
+fn first_duplicate(names: &[String]) -> Option<&str> {
+    let mut seen = std::collections::HashSet::new();
+    names
+        .iter()
+        .find(|n| !seen.insert(n.as_str()))
+        .map(String::as_str)
+}
 
 fn or_none(m: &MonthSet) -> String {
     if m.is_empty() {
@@ -209,6 +235,12 @@ pub fn plan_replace(
     }
     if target.columns.is_empty() {
         return Err(PlanError::NoColumns);
+    }
+    if let Some(c) = first_duplicate(&target.columns) {
+        return Err(PlanError::DuplicateColumn(c.to_string()));
+    }
+    if let Some(c) = first_duplicate(&target.sum_columns) {
+        return Err(PlanError::DuplicateSumColumn(c.to_string()));
     }
     let period_name = match &target.period_column {
         PeriodColumn::YearMonthText(c) | PeriodColumn::Date(c) => c,
@@ -683,6 +715,22 @@ mod tests {
         assert_eq!(
             plan_replace_period(&t2, Period::Year(2026), &LoadMeta::new("r")),
             Err(PlanError::NoColumns)
+        );
+    }
+
+    #[test]
+    fn duplicate_columns_are_rejected() {
+        let mut t = target(PeriodColumn::YearMonthText("対象月".into()));
+        t.columns.push("金額".into());
+        assert_eq!(
+            plan_replace_period(&t, Period::Year(2026), &LoadMeta::new("r")),
+            Err(PlanError::DuplicateColumn("金額".into()))
+        );
+        let mut t = target(PeriodColumn::YearMonthText("対象月".into()));
+        t.sum_columns = vec!["金額".into(), "金額".into()];
+        assert_eq!(
+            plan_replace_period(&t, Period::Year(2026), &LoadMeta::new("r")),
+            Err(PlanError::DuplicateSumColumn("金額".into()))
         );
     }
 }
