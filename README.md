@@ -13,10 +13,10 @@ English | [Japanese](README_ja.md) | [Simplified Chinese](README_zh-Hans.md)
 
 - **Legacy encodings, detected and converted**: Shift_JIS / CP932, EUC-JP, GBK / GB18030, Big5, EUC-KR / CP949, UTF-16 and UTF-8 with or without BOM, read as a stream in constant memory (0.1.0).
 - **No mojibake, no silent data loss**: invalid bytes and characters the target encoding cannot hold are reported with their line, never dropped or replaced with `?`; values that look like mojibake (text decoded with the wrong encoding) are flagged (0.1.0).
-- **CJK identifiers in Snowflake**: Japanese / Chinese / Korean table and column names are quoted and kept as-is (SQL generation implemented; execution planned for 0.2.0).
+- **CJK identifiers in Snowflake**: Japanese / Chinese / Korean table and column names are quoted and kept as-is (`hoppin replace --execute`).
 - **Full-width / half-width normalization**: optional conversion of full-width letters and digits to ASCII and of half-width katakana to full-width; the CP932 "wave dash" problem (U+301C vs U+FF5E) handled on output (0.1.0).
 - **Japanese era dates**: Reiwa-era dates, written out in full or abbreviated as `R8.11.4`, are recognized as dates (0.1.0).
-- **UI in Japanese, English, Simplified Chinese, Traditional Chinese and Korean** (planned for 0.4.0).
+- **UI in Japanese, English, Simplified Chinese, Traditional Chinese and Korean** (web UI preview).
 
 ## Quick start: CSV files (0.1.0)
 
@@ -60,6 +60,29 @@ Options: `--encoding` (default: auto-detect), `--lang ja|zh-Hans|zh-Hant|ko` (he
 
 Codes with leading zeros (`007`, `0120…`) stay text, so postal codes and product codes are never turned into numbers. Amounts written as `1,234`, `(1,234)`, `▲1,234`, `△1,234` or `¥1,234` are recognized as exact decimals (never floating point). `--type amount=decimal` fixes a column's type and counts values that do not fit; `--empty-is-text` keeps empty fields as empty strings instead of NULL.
 
+## Excel files
+
+`hoppin inspect` and `hoppin convert` read Excel files too (`.xlsx`, `.xlsm`, `.xlsb`, `.xls`, `.ods`), including files Apache POI cannot open: Strict OOXML, Excel 95 `.xls` with a code page, `.xls` files that are really HTML or CSV, password-protected workbooks, and Japanese era date formats. `hoppin convert old.xls out.xlsx` writes `.xlsx` with date cells, a frozen header and CJK fonts. See [Excel compatibility](docs/excel-compat.md).
+
+## Loading into Snowflake and databases
+
+Reload only the chosen months of monthly files, safely: the files are loaded into a stage table and checked first (rows outside the period, empty months, exact totals), then the months are deleted and inserted in one transaction, with a load history and webhook notifications.
+
+```sh
+# Dry run: print the SQL
+hoppin replace-plan --table SALES.PUBLIC.SALES_DETAIL --month-column TARGET_MONTH \
+  --columns TARGET_MONTH,SALE_DATE,AMOUNT --sum-columns AMOUNT \
+  --period this-month,last-month 'data/sales_detail_*.xlsx'
+
+# Run it on Snowflake (connection settings from HOPPIN_SNOWFLAKE_* variables)
+hoppin replace --execute ...same options... --skip-unchanged --notify-failure https://hooks.slack.com/...
+
+# PostgreSQL / MySQL / MariaDB / SQLite (URL in HOPPIN_DB_URL)
+hoppin db load --mode replace ...same options...
+```
+
+See [Period replace](docs/period-replace.md), [Snowflake](docs/snowflake.md), [Databases](docs/databases.md) and [Notifications](docs/notifications.md).
+
 ## Web UI (preview)
 
 ```sh
@@ -79,10 +102,11 @@ Developing the UI: see [web/README.md](web/README.md).
 | `crates/hoppin-core` | Shared data model |
 | `crates/hoppin-engine` | Execution engine |
 | `crates/hoppin-hop` | Apache Hop (`.hpl` / `.hwf`) compatibility |
-| `crates/hoppin-excel` | Excel input |
+| `crates/hoppin-excel` | Excel input and `.xlsx` output |
 | `crates/hoppin-csv` | CSV / text files |
 | `crates/hoppin-encoding` | Multilingual text and encodings |
 | `crates/hoppin-snowflake` | Snowflake connector |
+| `crates/hoppin-db` | PostgreSQL / MySQL / MariaDB / SQLite connector |
 | `crates/hoppin-server` | Web UI server and API (Axum, UI embedded) |
 | `crates/hoppin-cli` | CLI (`hoppin` package and binary) |
 | `crates/hoppin-python` | Python bindings (PyO3) |

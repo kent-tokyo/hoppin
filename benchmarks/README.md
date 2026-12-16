@@ -17,7 +17,7 @@ CP932 and GB18030 with `crates/hoppin-csv/examples/gen_sales.rs`, then times
 committed).
 
 Indicative numbers from a 4-CPU Linux cloud VM (not the baseline machine),
-1,000,000 rows:
+1,000,000 rows, Hoppin 0.1.0 (before the faster read path described below):
 
 | Task | Time | Peak memory |
 |---|---:|---:|
