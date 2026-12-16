@@ -10,7 +10,7 @@ use hoppin_core::data::{
 };
 
 use crate::write::{ConvertOptions, LineEncoder};
-use crate::{CsvOptions, CsvReader, Row};
+use crate::{BadReason, CsvOptions, CsvReader, Row};
 
 /// Reads a CSV file as records. Every column is `string`; values matching
 /// the NULL rule are [`Value::Null`]. Use a `Cast` transform for types.
@@ -77,11 +77,17 @@ impl RecordSource for CsvSource {
                     values,
                 })
             }
-            Row::Bad(bad) => Item::Rejected(Rejected {
-                location: Location::file(&self.name).with_row(bad.line),
-                reason: bad.reason.to_string(),
-                raw: bad.fields,
-            }),
+            Row::Bad(bad) => {
+                let mut location = Location::file(&self.name).with_row(bad.line);
+                if let BadReason::InvalidBytes { column, .. } = bad.reason {
+                    location.column = self.schema.fields.get(column - 1).map(|f| f.name.clone());
+                }
+                Item::Rejected(Rejected {
+                    location,
+                    reason: bad.reason.to_string(),
+                    raw: bad.fields,
+                })
+            }
         }))
     }
 
@@ -168,12 +174,15 @@ mod tests {
 
     #[test]
     fn source_maps_rows_nulls_and_rejects() {
-        let input = "店舗,金額\n東京,100\n大阪,NULL\n名古屋\n";
-        let reader = CsvReader::from_reader(
-            Cursor::new(input.as_bytes().to_vec()),
-            CsvOptions::default(),
-        )
-        .unwrap();
+        let mut input = "店舗,金額\n東京,100\n大阪,NULL\n名古屋\n"
+            .as_bytes()
+            .to_vec();
+        input.extend_from_slice(b"x,\xFF\n");
+        let options = CsvOptions {
+            encoding: Some(TextEncoding::Utf8),
+            ..Default::default()
+        };
+        let reader = CsvReader::from_reader(Cursor::new(input), options).unwrap();
         let mut src = CsvSource::from_reader(reader, "売上.csv");
         assert_eq!(src.schema().names().collect::<Vec<_>>(), ["店舗", "金額"]);
         let mut items = Vec::new();
@@ -191,6 +200,11 @@ mod tests {
             panic!("{items:?}")
         };
         assert_eq!(r.location.to_string(), "売上.csv, row 4");
+        assert_eq!(items.len(), 4, "{items:?}");
+        let Item::Rejected(r) = &items[3] else {
+            panic!("{items:?}")
+        };
+        assert_eq!(r.location.to_string(), "売上.csv, row 5, column 金額");
     }
 
     #[test]
