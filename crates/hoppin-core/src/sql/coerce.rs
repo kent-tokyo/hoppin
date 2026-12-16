@@ -131,9 +131,16 @@ pub fn coerce(ty: ColumnType, raw: &str) -> Result<Value, String> {
         }
         ColumnType::Decimal { precision, scale } => {
             let n = number()?;
-            fit_decimal(&n, precision, scale)
-                .map(Value::Decimal)
-                .map_err(|why| format!("{raw:?} {why} (the column is {ty})"))
+            let fitted = fit_decimal(&n, precision, scale)
+                .map_err(|why| format!("{raw:?} {why} (the column is {ty})"))?;
+            // The value loaded must be the value read: only zeros may be
+            // dropped. Checked here so no later change can round silently.
+            if canonical(&fitted) != canonical(&n) {
+                return Err(format!(
+                    "{raw:?} would be loaded as {fitted} (the column is {ty})"
+                ));
+            }
+            Ok(Value::Decimal(fitted))
         }
         ColumnType::Float => match parse_number(raw) {
             Some(n) => Ok(Value::Decimal(n)),
@@ -170,46 +177,49 @@ pub fn coerce(ty: ColumnType, raw: &str) -> Result<Value, String> {
     }
 }
 
-/// Significant digits Excel keeps for a number.
-const EXCEL_DIGITS: usize = 15;
-
-/// Round `int.frac` half up to `digits` significant digits, keeping the
-/// integer part whole (only the fraction is shortened) and dropping
-/// trailing zeros of the fraction.
-fn round_significant(int: &str, frac: &str, digits: usize) -> (String, String) {
-    let int = if int.is_empty() { "0" } else { int };
-    let lead_int = int.trim_start_matches('0').len();
-    // Digits of the fraction to keep.
-    let keep = if lead_int > 0 {
-        digits.saturating_sub(lead_int)
-    } else {
-        let zeros = frac.len() - frac.trim_start_matches('0').len();
-        zeros + digits
+/// A plain decimal (`-0012.300`) without its insignificant zeros
+/// (`-12.3`), so equal numbers have equal text. Zero has no sign.
+pub fn canonical(n: &str) -> String {
+    let (negative, digits) = match n.strip_prefix('-') {
+        Some(d) => (true, d),
+        None => (false, n.strip_prefix('+').unwrap_or(n)),
     };
-    if keep >= frac.len() {
-        return (int.to_string(), frac.to_string());
+    let (int, frac) = digits.split_once('.').unwrap_or((digits, ""));
+    let int = int.trim_start_matches('0');
+    let frac = frac.trim_end_matches('0');
+    let mut out = String::with_capacity(n.len());
+    if negative && !(int.is_empty() && frac.is_empty()) {
+        out.push('-');
     }
-    let mut all: Vec<u8> = int.bytes().chain(frac.bytes().take(keep)).collect();
-    if frac.as_bytes()[keep] >= b'5' {
-        let mut i = all.len();
-        loop {
-            if i == 0 {
-                all.insert(0, b'1');
-                break;
-            }
-            i -= 1;
-            if all[i] == b'9' {
-                all[i] = b'0';
-            } else {
-                all[i] += 1;
-                break;
-            }
-        }
+    out.push_str(if int.is_empty() { "0" } else { int });
+    if !frac.is_empty() {
+        out.push('.');
+        out.push_str(frac);
     }
-    let int_len = all.len() - keep;
-    let int = String::from_utf8(all[..int_len].to_vec()).expect("ascii digits");
-    let frac = String::from_utf8(all[int_len..].to_vec()).expect("ascii digits");
-    (int, frac.trim_end_matches('0').to_string())
+    out
+}
+
+/// Check that a plain decimal survives being stored as a binary double,
+/// which is how SQLite keeps `DECIMAL` / `NUMERIC` values (REAL affinity).
+/// A double keeps every decimal of up to 15 significant digits, and many
+/// (not all) of 16 or 17, so the value is checked digit by digit: it must
+/// read back the same. `9007199254740993` would become `9007199254740992`,
+/// so it is refused instead of stored changed.
+pub fn check_binary_float(n: &str) -> Result<(), String> {
+    let want = canonical(n);
+    let stored = want
+        .parse::<f64>()
+        .ok()
+        .filter(|f| f.is_finite())
+        .map(|f| canonical(&format!("{f}")));
+    match stored {
+        Some(got) if got == want => Ok(()),
+        Some(got) => Err(format!(
+            "{n} cannot be stored exactly as a binary floating-point number \
+             (it would become {got})"
+        )),
+        None => Err(format!("{n} is too large for a floating-point number")),
+    }
 }
 
 /// Fit a plain decimal (`-1234.50`) to `DECIMAL(precision, scale)`: drop
@@ -221,15 +231,14 @@ fn fit_decimal(n: &str, precision: Option<u32>, scale: Option<u32>) -> Result<St
         None => ("", n),
     };
     let (int, frac) = digits.split_once('.').unwrap_or((digits, ""));
-    let (mut int, mut frac) = (int.to_string(), frac.to_string());
+    let (int, mut frac) = (int.to_string(), frac.to_string());
     if let Some(s) = scale {
         let s = s as usize;
-        // Spreadsheets store binary floating point and show 15 significant
-        // digits, so 0.1 + 0.2 arrives as 0.30000000000000004. Such noise
-        // is rounded away like Excel does; a real extra digit is not.
-        if frac.len() > s && int.trim_start_matches('0').len() + frac.len() > EXCEL_DIGITS {
-            (int, frac) = round_significant(&int, &frac, EXCEL_DIGITS);
-        }
+        // Every digit of the source is significant: `12345678901234.567`
+        // is refused, never rounded, however many digits it has. (Excel
+        // cells arrive already shown with Excel's 15 digits, so binary
+        // noise such as 0.30000000000000004 never reaches this point from
+        // a spreadsheet; in a CSV file it is a value with 17 decimals.)
         if frac.len() > s {
             if frac[s..].bytes().any(|b| b != b'0') {
                 return Err(format!(
@@ -318,12 +327,27 @@ mod tests {
         assert_eq!(ok("1.500"), "1.50");
         assert_eq!(ok("-0.00"), "0.00");
         assert_eq!(ok("99999999999999.99"), "99999999999999.99");
-        // Floating point noise from spreadsheets is rounded like Excel shows it.
-        assert_eq!(ok("0.30000000000000004"), "0.3");
-        assert_eq!(ok("1234.5600000000001"), "1234.56");
-        assert_eq!(ok("-34.549999999999997"), "-34.55");
-        assert_eq!(ok("9.9999999999999999"), "10");
         let err = |raw: &str| coerce(d, raw).unwrap_err();
+        // Every digit counts: trailing zeros are dropped, nothing is rounded,
+        // however many significant digits the value has.
+        assert_eq!(ok("12345678901234.56"), "12345678901234.56");
+        assert_eq!(ok("12345678901234.560"), "12345678901234.56");
+        assert_eq!(ok("10000000000000.01"), "10000000000000.01");
+        assert_eq!(ok("10000000000000.010"), "10000000000000.01");
+        assert_eq!(ok("10000000000000.0100000"), "10000000000000.01");
+        assert!(err("12345678901234.567").contains("would be rounded"));
+        assert!(err("0.30000000000000004").contains("would be rounded"));
+        assert!(err("1234.5600000000001").contains("would be rounded"));
+        assert!(err("9.9999999999999999").contains("would be rounded"));
+        // Unlimited precision keeps every digit.
+        let any = ColumnType::Decimal {
+            precision: None,
+            scale: None,
+        };
+        assert_eq!(
+            coerce(any, "12345678901234.5678901").unwrap(),
+            Value::Decimal("12345678901234.5678901".into())
+        );
         assert!(
             err("1.005").contains("would be rounded"),
             "{}",
@@ -380,5 +404,21 @@ mod tests {
             coerce(ColumnType::Other, "0001").unwrap(),
             Value::Text("0001".into())
         );
+    }
+
+    #[test]
+    fn canonical_and_binary_float() {
+        assert_eq!(canonical("-0012.300"), "-12.3");
+        assert_eq!(canonical("-0.00"), "0");
+        assert_eq!(canonical("1234"), "1234");
+        assert_eq!(canonical("+.50"), "0.5");
+        assert!(check_binary_float("12345678901234.56").is_ok());
+        assert!(check_binary_float("12345678901234.560").is_ok());
+        assert!(check_binary_float("0.1").is_ok());
+        assert!(check_binary_float("-1234.5").is_ok());
+        assert!(check_binary_float("99999999999999.99").is_err());
+        let e = check_binary_float("9007199254740993").unwrap_err();
+        assert!(e.contains("9007199254740992"), "{e}");
+        assert!(check_binary_float("12345678901234.5678").is_err());
     }
 }

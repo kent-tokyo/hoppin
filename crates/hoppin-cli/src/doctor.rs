@@ -56,9 +56,15 @@ pub fn report() -> String {
     kv("Web UI", "`hoppin serve` (http://127.0.0.1:4580)".into());
     kv(
         "Time zone",
-        match std::env::var("HOPPIN_TZ_OFFSET") {
-            Ok(v) => format!("HOPPIN_TZ_OFFSET={v}"),
-            Err(_) => "this computer's (set HOPPIN_TZ_OFFSET to override)".into(),
+        match ["HOPPIN_TZ", "HOPPIN_TZ_OFFSET"]
+            .into_iter()
+            .find_map(|k| std::env::var(k).ok().map(|v| (k, v)))
+        {
+            Some((k, v)) => match crate::tz::parse_zone(&v) {
+                Ok(_) => format!("{k}={v}"),
+                Err(e) => format!("{k}={v} — {e}"),
+            },
+            None => "this computer's (set HOPPIN_TZ, e.g. Asia/Tokyo, to override)".into(),
         },
     );
     s

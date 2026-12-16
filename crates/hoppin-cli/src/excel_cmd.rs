@@ -109,6 +109,34 @@ fn parse_size(v: &str) -> Result<Option<u64>, String> {
     Ok(Some(n.saturating_mul(mult)))
 }
 
+/// What `hoppin convert` writes for an output file name.
+pub(crate) enum OutputKind {
+    /// CSV / TSV text in the chosen encoding.
+    Text,
+    /// An .xlsx workbook.
+    Xlsx,
+}
+
+/// The kind of file to write for `output`, by its extension. Spreadsheet
+/// formats Hoppin cannot write (.xls, .xlsb, .ods, ...) are an error
+/// rather than a CSV file with a spreadsheet's name.
+pub(crate) fn output_kind(output: &str) -> Result<OutputKind, String> {
+    let ext = Path::new(output)
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("");
+    if ext.eq_ignore_ascii_case("xlsx") {
+        Ok(OutputKind::Xlsx)
+    } else if is_excel_name(output) {
+        Err(format!(
+            "{output}: Hoppin writes spreadsheets as .xlsx only (not .{ext}); \
+             use an .xlsx or .csv output"
+        ))
+    } else {
+        Ok(OutputKind::Text)
+    }
+}
+
 pub(crate) fn is_excel_name(name: &str) -> bool {
     Path::new(name)
         .extension()

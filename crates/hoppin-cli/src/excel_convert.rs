@@ -144,9 +144,10 @@ fn parse_args(args: &[String]) -> Result<Args, String> {
     if sheet_column.is_some() && sheets.is_none() {
         return Err("--sheet-column needs several sheets (--sheet all, or --sheet A,B)".into());
     }
-    let xlsx = Path::new(&output)
-        .extension()
-        .is_some_and(|e| e.eq_ignore_ascii_case("xlsx"));
+    let xlsx = matches!(
+        crate::excel_cmd::output_kind(&output)?,
+        crate::excel_cmd::OutputKind::Xlsx
+    );
     if xlsx && csv_only {
         return Err(
             "--to, --out-delimiter, --cp932-compat and --crlf are for CSV output, not .xlsx".into(),
