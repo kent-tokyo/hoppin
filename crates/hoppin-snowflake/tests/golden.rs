@@ -77,6 +77,7 @@ fn relative_months_with_skip_date_zh_hans() {
         source_hashes: vec![],
         skipped: vec![month("202701")],
         cleared: vec![],
+        read_options: String::new(),
     };
     let plan = plan_replace(&t, &month("202612").into(), &meta).unwrap();
     check(
@@ -102,6 +103,7 @@ fn year_with_cleared_months_zh_hant() {
         source_hashes: vec![],
         skipped: vec![],
         cleared: vec![month("202611"), month("202612")],
+        read_options: String::new(),
     };
     let plan = plan_replace(&t, &loaded, &meta).unwrap();
     check("year_with_cleared_months_zh_hant", &plan.to_sql_script());

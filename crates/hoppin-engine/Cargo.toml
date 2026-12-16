@@ -7,7 +7,16 @@ rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 authors.workspace = true
-publish = false
+keywords = ["etl", "pipeline", "cjk", "data"]
+categories = ["database"]
+readme = "../../README.md"
+
+[dependencies]
+hoppin-core.workspace = true
+hoppin-encoding.workspace = true
+
+[dev-dependencies]
+hoppin-csv.workspace = true
 
 [lints]
 workspace = true
