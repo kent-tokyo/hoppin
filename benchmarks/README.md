@@ -29,9 +29,39 @@ Indicative numbers from a 4-CPU Linux cloud VM (not the baseline machine),
 
 Memory stays constant as the file grows (streaming decode and parse).
 
-### Apache Hop comparison
+### Apache Hop comparison (Mac M4, 2026-12-16)
 
-To do on the baseline machine: run the same generated files through a Hop
-pipeline (CSV file input with the matching encoding → Text file output in
-UTF-8) and record time and peak memory next to the Hoppin numbers. Targets:
-2× Hop's speed at 1M rows, 3× at 10M rows, at most 50 % of Hop's memory.
+Baseline machine: Mac16,12 (M4, 16 GB), macOS 27.2.1. Hoppin 0.1.0 (be50f9c),
+Apache Hop 2.20.0 (default `-Xmx2048m`, run config `local`), OpenJDK 21.0.13.
+Same generated files, 1,000,000 rows, 8 columns. Median of 3 runs after one
+warm-up, wall time and peak RSS from `/usr/bin/time -l`.
+
+Hop pipelines: *read* = CSV file input (all 8 columns as String, encoding
+`UTF-8` / `MS932` / `GB18030`) → Dummy; *convert* = the same input → Text file
+output (UTF-8, Unix line endings). Hop's fixed start-up cost, measured with a
+pipeline holding one Dummy transform, is 1.29 s and 410 MB.
+
+| Task | Input | Size | Hoppin | Hoppin RSS | Hop | Hop RSS | Hop / Hoppin | Same, without Hop start-up | Hoppin memory vs Hop |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| read | utf-8 | 80.0 MB | 0.86 s | 7.5 MB | 2.23 s | 408 MB | 2.6× | 1.1× | 1.8 % |
+| read | cp932 | 66.0 MB | 0.87 s | 7.7 MB | 2.22 s | 481 MB | 2.6× | 1.1× | 1.6 % |
+| read | gb18030 | 69.3 MB | 0.88 s | 7.8 MB | 2.50 s | 485 MB | 2.8× | 1.4× | 1.6 % |
+| convert → utf-8 | utf-8 | 80.0 MB | 0.71 s | 7.6 MB | 2.30 s | 459 MB | 3.2× | 1.4× | 1.7 % |
+| convert → utf-8 | cp932 | 66.0 MB | 0.72 s | 7.9 MB | 2.33 s | 469 MB | 3.2× | 1.4× | 1.7 % |
+| convert → utf-8 | gb18030 | 69.3 MB | 0.72 s | 7.9 MB | 2.61 s | 510 MB | 3.6× | 1.8× | 1.6 % |
+
+All six UTF-8 outputs (Hoppin and Hop, three input encodings) are byte-identical
+to each other and to the generated UTF-8 file.
+
+Caveats:
+
+- Hoppin's *read* is `hoppin inspect`, which also detects the encoding, infers
+  column types and checks for mojibake; Hop only reads strings. Hoppin's
+  `convert` detects the encoding; Hop is given it.
+- Hop's memory is mostly the JVM heap setting; a lower `-Xmx` was not tried.
+- At 1M rows most of Hop's time is start-up. The 10M-row target (3× Hop) is not
+  measured yet.
+- One laptop with other apps running, 3 runs per case.
+
+Targets: 2× Hop's speed at 1M rows (met: 2.6–3.6×), 3× at 10M rows (to
+measure), at most 50 % of Hop's memory (met: under 2 %).
