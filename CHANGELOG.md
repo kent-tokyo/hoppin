@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [0.1.3] - 2026-12-17
 
-Exact high-precision amounts. 0.1.2 rounded decimals of more than 15 significant digits to 15 when they had more decimal places than the column keeps, so `12345678901234.560` was loaded as `12345678901234.6` and `12345678901234.567` was loaded instead of refused, and `--sum-columns` still passed (its total was taken after the rounding). Also: `hoppin convert a.csv b.xlsx` writes a real workbook, and reading is faster (CSV 2–2.8×, Excel 2.3–2.8×).
+Exact high-precision amounts. 0.1.2 rounded decimals of more than 15 significant digits to 15 when they had more decimal places than the column keeps, so `12345678901234.560` was loaded as `12345678901234.6` and `12345678901234.567` was loaded instead of refused, and `--sum-columns` still passed (its total was taken after the rounding). Also: `hoppin convert a.csv b.xlsx` writes a real workbook, period replace by day (`today`, `yesterday`, `last-N-days`), `hoppin mcp` for AI clients, real date cells in `.xlsx` output, and faster reading (CSV 2–2.8×, Excel 2.3–2.8×).
 
 ### Fixed
 
@@ -21,6 +21,9 @@ Exact high-precision amounts. 0.1.2 rounded decimals of more than 15 significant
 
 - `hoppin_core::sql::canonical` (a decimal without insignificant zeros) and `check_binary_float` (whether a decimal survives a binary double) ([#43])
 - Regression tests from the 0.1.2 review: high-precision amounts with trailing zeros, extra digits and float noise on SQLite (CLI) and on PostgreSQL 17 / MySQL 8.4 / MariaDB 11 (Databases workflow); CSV → XLSX → CSV round trip ([#43])
+- Period replace by day: `--period 20261216`, `2026-12-16`, `today`, `yesterday` or `last-N-days` replaces single days from daily files named with `YYYYMMDD` (for example `売上_20261216.csv`), with `hoppin replace` / `replace-plan` on Snowflake and `hoppin db load` on PostgreSQL / MySQL / MariaDB / SQLite. The safety rules are the same as for months: a day with no file is left unchanged (`--on-missing skip`), a file name with no day or with several days stops the run, and the delete and insert run in one transaction after the stage checks. Days need `--date-column` (a `YYYYMM` text column cannot tell days apart), cannot be mixed with months in one `--period`, and `--period-from-name pattern:` takes `{YYYYMMDD}`. `--today` also accepts `YYYYMMDD` ([#44])
+- `hoppin_core::period`: `Period::Day`, `Granularity`, `PeriodSpec::resolve_on`, `current_date`, `period_from_name`, `days_in_name` ([#44])
+- `hoppin mcp`: a Model Context Protocol server (standard input / output) so Claude and other AI clients can call Hoppin. Tools: `doctor`, `inspect` (JSON), `convert`, `replace_plan`, `db_check`, `db_load_plan`; `replace_execute` and `db_load_execute` only when started with `--allow-execute`. Each call runs the `hoppin` command with options checked against a list per tool (no `--execute`, `--url` or unknown options), patterns are expanded and every file checked against `--root DIR`, `convert` refuses existing output and reject files, and connection settings come only from the server's environment ([#45])
 
 ### Changed
 
@@ -251,3 +254,5 @@ First published release (`hoppin` (CLI, `cargo install hoppin`), `hoppin-core`, 
 [#41]: https://github.com/kent-tokyo/hoppin/pull/41
 [#42]: https://github.com/kent-tokyo/hoppin/pull/42
 [#43]: https://github.com/kent-tokyo/hoppin/pull/43
+[#44]: https://github.com/kent-tokyo/hoppin/pull/44
+[#45]: https://github.com/kent-tokyo/hoppin/pull/45

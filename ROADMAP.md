@@ -89,7 +89,7 @@ Carried over: speed comparison with Apache Hop on the baseline machine (Mac M4);
 - [ ] Snowflake authentication and connection
 - [ ] Upload to stage
 - [ ] `COPY INTO`
-- [ ] Execute monthly replace ([period replace](docs/period-replace.ja.md): months, years, `this-month,last-month`, `last-N-months`, `--on-missing skip|error|delete`)
+- [ ] Execute monthly replace ([period replace](docs/period-replace.ja.md): months, years, `this-month,last-month`, `last-N-months`, days (`today,yesterday`, `last-N-days`), `--on-missing skip|error|delete`)
 - [ ] Abort on failed checks, rollback, load history (file hash, run ID)
 - [ ] Success / failure webhook notifications (Slack / Teams; in progress)
 - [ ] Always quote identifiers and keep their case (CJK and lowercase names) (Hop pain point)
@@ -119,6 +119,7 @@ Runs in parallel with 0.2.0 and does not block it: the plans and safety rules ar
 - [ ] Python API
 - [ ] DataFrame integration
 - [ ] Scheduled runs
+- [x] MCP server for AI clients (`hoppin mcp`): inspect, convert, dry runs; loads only with `--allow-execute`
 - [ ] JSON output of run results
 - [ ] Retry and re-run
 - [ ] One documented variable precedence (CLI > env var > environment file > project > default) and `${VAR:-default}`; undefined variables are errors (Hop pain point)

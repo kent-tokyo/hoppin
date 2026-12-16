@@ -89,7 +89,7 @@
 - [ ] Snowflake 認証・接続
 - [ ] ステージへのアップロード
 - [ ] `COPY INTO`
-- [ ] 月次洗い替えの実行（[期間指定の洗い替え](docs/period-replace.ja.md): 月・年・`this-month,last-month`・`last-N-months`・`--on-missing skip|error|delete`）
+- [ ] 月次洗い替えの実行（[期間指定の洗い替え](docs/period-replace.ja.md): 月・年・`this-month,last-month`・`last-N-months`・日単位（`today,yesterday`・`last-N-days`）・`--on-missing skip|error|delete`）
 - [ ] 検証失敗時の中止・ロールバック・履歴管理（ファイルハッシュ・実行 ID）
 - [ ] 成功／失敗の Webhook 通知（Slack / Teams。作業中）
 - [ ] 識別子を常に引用し、大文字小文字を保つ（CJK や小文字の名前）（Hop の不満点）
@@ -119,6 +119,7 @@
 - [ ] Python API
 - [ ] DataFrame 連携
 - [ ] 定期実行
+- [x] AI クライアント向け MCP サーバー（`hoppin mcp`）: 検査、変換、ドライラン。ロードは `--allow-execute` のときだけ
 - [ ] 実行結果の JSON 出力
 - [ ] リトライ・再実行
 - [ ] 変数の優先順位を 1 つに明文化（CLI > 環境変数 > 環境ファイル > プロジェクト > 既定値）し、`${VAR:-default}` に対応。未定義の変数はエラー（Hop の不満点）
