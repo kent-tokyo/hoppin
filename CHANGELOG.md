@@ -13,20 +13,20 @@ Safety fixes for the period replace plan, ahead of real Snowflake execution.
 
 ### Added
 
-- `--allow-delete-all`: a run that would only delete data (every selected month has no file, with `--on-missing delete`) now requires this flag ([#PR])
-- `--skip-unrecognized`: ignore input files whose name has no `YYYYMM` month ([#PR])
-- `0.6.0` on the roadmap: load strategies (Append, Replace, Period Replace, Upsert, Merge), incremental sync and schema evolution ([#PR])
+- `--allow-delete-all`: a run that would only delete data (every selected month has no file, with `--on-missing delete`) now requires this flag ([#9])
+- `--skip-unrecognized`: ignore input files whose name has no `YYYYMM` month ([#9])
+- `0.6.0` on the roadmap: load strategies (Append, Replace, Period Replace, Upsert, Merge), incremental sync and schema evolution ([#9])
 
 ### Changed
 
-- The default run id (`--load-id`) is now unique per run (`hoppin-<periods>-<UTC time>-<random>`), so the stage table and load history never collide between runs ([#PR])
-- `ROADMAP.md` / `ROADMAP_ja.md` updated to the released state ([#PR])
+- The default run id (`--load-id`) is now unique per run (`hoppin-<periods>-<UTC time>-<random>`), so the stage table and load history never collide between runs ([#9])
+- `ROADMAP.md` / `ROADMAP_ja.md` updated to the released state ([#9])
 
 ### Fixed
 
-- A file whose month can't be read from its name is no longer treated like a missing month, which could have deleted that month's rows; the run stops instead, and always stops when no input file has a readable month ([#PR])
-- The same file given twice (including different spellings of the same path) is loaded once instead of being counted twice ([#PR])
-- Plan generation fails when the period column is not among the loaded columns ([#PR])
+- A file whose month can't be read from its name is no longer treated like a missing month, which could have deleted that month's rows; the run stops instead, and always stops when no input file has a readable month ([#9])
+- The same file given twice (including different spellings of the same path) is loaded once instead of being counted twice ([#9])
+- Plan generation fails when the period column is not among the loaded columns ([#9])
 
 ## [0.0.2] - 2026-12-16
 
@@ -66,3 +66,4 @@ First published release (`hoppin` (CLI, `cargo install hoppin`), `hoppin-core`, 
 [#5]: https://github.com/kent-tokyo/hoppin/pull/5
 [#6]: https://github.com/kent-tokyo/hoppin/pull/6
 [#7]: https://github.com/kent-tokyo/hoppin/pull/7
+[#9]: https://github.com/kent-tokyo/hoppin/pull/9
