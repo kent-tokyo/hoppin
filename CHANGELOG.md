@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.3] - 2026-12-17
+
+Exact high-precision amounts. 0.1.2 rounded decimals of more than 15 significant digits to 15 when they had more decimal places than the column keeps, so `12345678901234.560` was loaded as `12345678901234.6` and `12345678901234.567` was loaded instead of refused, and `--sum-columns` still passed (its total was taken after the rounding). Also: `hoppin convert a.csv b.xlsx` writes a real workbook, and reading is faster (CSV 2–2.8×, Excel 2.3–2.8×).
+
+### Fixed
+
+- `hoppin db load`: amounts from CSV / TSV files keep every digit. Only trailing zeros past the column's scale are dropped (`12345678901234.560` and `10000000000000.010` load as `.56` and `.01` into `DECIMAL(16,2)`); a value with more significant decimals is refused, however many digits it has (`12345678901234.567`, and `0.30000000000000004` in a CSV file). Excel number cells are unchanged: they are read as Excel shows them (15 significant digits) before conversion. The converted value is also compared with the value read, so a later change cannot round silently ([#42])
+- `hoppin db load` into SQLite: SQLite keeps `DECIMAL` / `NUMERIC` columns as binary doubles (REAL), which change some values (`99999999999999.99` is read back as `99999999999999.98`). Such values are now refused with the row and column, instead of stored changed ([#42])
+- `hoppin convert a.csv b.xlsx` exited successfully but wrote CSV text into `b.xlsx`. A CSV / TSV input with an `.xlsx` output is now written as a workbook: plain numbers (`1234.50`, `-234`) become number cells when Excel holds them exactly, codes with leading zeros, formatted amounts and longer numbers stay text; `--all-text` keeps every value as text. Spreadsheet outputs Hoppin cannot write (`.xls`, `.xlsb`, `.ods`, ...) are an error for CSV and Excel inputs alike, instead of a CSV file with a spreadsheet's name ([#42])
+
+### Added
+
+- `hoppin_core::sql::canonical` (a decimal without insignificant zeros) and `check_binary_float` (whether a decimal survives a binary double) ([#42])
+- Regression tests from the 0.1.2 review: high-precision amounts with trailing zeros, extra digits and float noise on SQLite (CLI) and on PostgreSQL 17 / MySQL 8.4 / MariaDB 11 (Databases workflow); CSV → XLSX → CSV round trip ([#42])
+
 ### Changed
 
 - Benchmarks: on the Mac M4 baseline, 10M-row CSV reading is now 4.0–5.8× and converting 5.0–5.3× faster than Apache Hop 2.20 (the 3× target is met), at about 9 MiB ([#41])
@@ -189,7 +204,8 @@ First published release (`hoppin` (CLI, `cargo install hoppin`), `hoppin-core`, 
 
 - `--on-missing delete`: months with no file are now deleted without being required in the stage checks, so the run no longer aborts; a run where every month is cleared skips the stage entirely. Cleared months are recorded in the new `cleared_periods` history column ([#7])
 
-[Unreleased]: https://github.com/kent-tokyo/hoppin/compare/v0.1.2...HEAD
+[Unreleased]: https://github.com/kent-tokyo/hoppin/compare/v0.1.3...HEAD
+[0.1.3]: https://github.com/kent-tokyo/hoppin/compare/v0.1.2...v0.1.3
 [0.1.2]: https://github.com/kent-tokyo/hoppin/compare/v0.1.1...v0.1.2
 [0.1.1]: https://github.com/kent-tokyo/hoppin/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/kent-tokyo/hoppin/releases/tag/v0.1.0
@@ -232,3 +248,4 @@ First published release (`hoppin` (CLI, `cargo install hoppin`), `hoppin-core`, 
 [#39]: https://github.com/kent-tokyo/hoppin/pull/39
 [#40]: https://github.com/kent-tokyo/hoppin/pull/40
 [#41]: https://github.com/kent-tokyo/hoppin/pull/41
+[#42]: https://github.com/kent-tokyo/hoppin/pull/42
