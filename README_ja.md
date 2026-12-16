@@ -23,6 +23,7 @@ Apache Hop から乗り換えられる、軽量・高速・多言語対応の Ru
 | `fixtures/` | Hop 互換性テスト |
 | `docs/` | 仕様・設計メモ |
 | `ROADMAP_ja.md` | [ロードマップ](ROADMAP_ja.md) |
+| `CHANGELOG.md` | [変更履歴](CHANGELOG.md)（英語） |
 | `context.md` | 開発状況・設計判断・残課題 |
 
 ## ビルド

@@ -23,6 +23,7 @@ A lightweight, fast, multilingual ETL tool written in Rust, designed as a migrat
 | `fixtures/` | Hop compatibility fixtures |
 | `docs/` | Specs and design notes |
 | `ROADMAP.md` | [Roadmap](ROADMAP.md) |
+| `CHANGELOG.md` | [Changelog](CHANGELOG.md) |
 | `context.md` | Status, design decisions, open issues |
 
 ## Build
