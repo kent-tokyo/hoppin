@@ -9,8 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- Password-protected `.xlsx` / `.xlsm` / `.xlsb` workbooks (agile and standard encryption): `hoppin inspect --password-env VAR`; a wrong password gives a clear error ([#PRNUM])
-- `hoppin_excel::ExcelSource`: a worksheet as a `RecordSource`, with column types inferred from the first 1,000 rows; numbers become integers or exact decimals, never floats; values that don't fit their column are rejected rows, not dropped ([#PRNUM])
+- Password-protected `.xlsx` / `.xlsm` / `.xlsb` workbooks (agile and standard encryption): `hoppin inspect --password-env VAR`; a wrong password gives a clear error ([#20])
+- `hoppin_excel::ExcelSource`: a worksheet as a `RecordSource`, with column types inferred from the first 1,000 rows; numbers become integers or exact decimals, never floats; values that don't fit their column are rejected rows, not dropped ([#20])
 - `hoppin-excel`: Excel reader on Calamine for `.xlsx` / `.xlsm` / `.xlsb` / `.xls` / `.ods`, streaming for `.xlsx` and `.xlsb`; reads Strict OOXML, Excel 95 (BIFF5) and files POI rejects as zip bombs ([#20])
 - `.xls` files that are really HTML tables, SpreadsheetML 2003 or CSV (any CJK encoding) are detected from their content and read; password-protected and Excel 2–4 files give a clear error ([#20])
 - Date detection for Japanese era (`ggge`, `[$-411]`, `[$-1030411]`), `[DBNum]`, Chinese and Korean number formats, the 1904 date system, and per-cell formats of `.xls` files ([#20])
