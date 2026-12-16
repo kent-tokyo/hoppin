@@ -68,38 +68,50 @@ pub fn inspect(path: &Path, options: ExcelOptions) -> Result<ExcelInspection, Ex
         null_values: vec![String::new()],
         ..CsvOptions::default()
     };
-    let (mut rows, mut errors, mut wide) = (0u64, 0u64, 0u64);
-    let (mut first, mut last) = (None, None);
-    let mut fields = Vec::with_capacity(headers.len());
-    for row in reader.by_ref() {
-        let row = row?;
-        rows += 1;
-        first.get_or_insert(row.row);
-        last = Some(row.row);
-        if row.cells.len() > headers.len() {
-            wide += 1;
-        }
-        fields.clear();
-        for c in &row.cells {
-            if matches!(c, Cell::Error(_)) {
-                errors += 1;
+    // The layout scan reads the sheet a second time; run it alongside.
+    let scan_layout = !reader.was_encrypted();
+    let (format, sheet) = (reader.info().format, reader.info().sheet.clone());
+    let (counts, layout) = std::thread::scope(|scope| {
+        let layout = scope.spawn(|| {
+            if !scan_layout {
+                return None;
             }
-            fields.push(c.to_text());
-        }
-        fields.resize(headers.len(), String::new());
-        inference.add(&fields[..headers.len()], &csv_options);
-    }
+            crate::layout::scan(path, format, &sheet, codepage).map(|l| LayoutSummary {
+                merged_ranges: l.merged.len() as u64,
+                hidden_rows: l.hidden_rows.len() as u64,
+                hidden_columns: l.hidden_cols.len() as u64,
+                formulas_without_value: l.formulas_without_value,
+            })
+        });
+        let counts = (|| -> Result<_, ExcelError> {
+            let (mut rows, mut errors, mut wide) = (0u64, 0u64, 0u64);
+            let (mut first, mut last) = (None, None);
+            let mut fields = Vec::with_capacity(headers.len());
+            for row in reader.by_ref() {
+                let row = row?;
+                rows += 1;
+                first.get_or_insert(row.row);
+                last = Some(row.row);
+                if row.cells.len() > headers.len() {
+                    wide += 1;
+                }
+                fields.clear();
+                for c in &row.cells {
+                    if matches!(c, Cell::Error(_)) {
+                        errors += 1;
+                    }
+                    fields.push(c.to_text());
+                }
+                fields.resize(headers.len(), String::new());
+                inference.add(&fields[..headers.len()], &csv_options);
+            }
+            Ok((rows, errors, wide, first, last))
+        })();
+        // A panic in the scan is a bug; let it surface.
+        (counts, layout.join().expect("layout scan"))
+    });
+    let (rows, errors, wide, first, last) = counts?;
     let info = reader.info().clone();
-    let layout = if reader.was_encrypted() {
-        None
-    } else {
-        crate::layout::scan(path, info.format, &info.sheet, codepage).map(|l| LayoutSummary {
-            merged_ranges: l.merged.len() as u64,
-            hidden_rows: l.hidden_rows.len() as u64,
-            hidden_columns: l.hidden_cols.len() as u64,
-            formulas_without_value: l.formulas_without_value,
-        })
-    };
     let file = path.to_string_lossy().into_owned();
     Ok(ExcelInspection {
         period: Period::from_file_name(&file).map(Period::key),
