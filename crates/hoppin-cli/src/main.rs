@@ -6,6 +6,7 @@ mod doctor;
 mod notify;
 mod replace_exec;
 mod replace_plan;
+mod serve;
 
 use std::process::ExitCode;
 
@@ -18,7 +19,8 @@ Usage:
   hoppin replace [options] <files...>        (see `hoppin replace-plan --help`)
   hoppin replace-plan [options] <files...>   (see `hoppin replace-plan --help`)
   hoppin notify-test [options]               (see `hoppin notify-test --help`)
-  hoppin db check|export [options]           PostgreSQL / MySQL / MariaDB (see `hoppin db --help`)";
+  hoppin serve [--port N] [--open]           web UI in a browser (see `hoppin serve --help`)
+  hoppin db check|export [options]           PostgreSQL / MySQL / MariaDB / SQLite (see `hoppin db --help`)";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -56,6 +58,13 @@ fn main() -> ExitCode {
                 }
             }
         }
+        Some("serve") => match serve::run(&args[1..]) {
+            Ok(code) => ExitCode::from(code),
+            Err(e) => {
+                eprintln!("error: {e}");
+                ExitCode::FAILURE
+            }
+        },
         Some("db") => match db_cmd::run(&args[1..]) {
             Ok(code) => ExitCode::from(code),
             Err(e) => {

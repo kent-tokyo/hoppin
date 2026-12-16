@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Web UI (first screen): `hoppin serve [--port N] [--open]` serves a local UI on `127.0.0.1:4580`. Drop a CSV / TSV file to see the detected encoding with its confidence and reason, the delimiter, column types, rows set aside, suspected mojibake and the first 200 rows, and change the encoding or delimiter on the page. UI in ja / en / zh-Hans / zh-Hant / ko; data is shown with the glyphs of its language ([#25])
+- `hoppin-server`: Axum API (`GET /api/health`, `POST /api/inspect`) over `hoppin-csv`, with the Svelte 5 UI from `web/` embedded in the binary ([#25])
+- Windows: `start-hoppin.bat` launcher and a `hoppin-<version>-windows-x64.zip` asset on each GitHub Release ([#25])
 - `--period-from-name strict|first|last|pattern:<name>` for file names with more than one month (`売上_202610_修正202611.csv`). The default `strict` stops and lists those files; `pattern:売上_{YYYYMM}_*.csv` reads the month from a fixed place. `hoppin-core`: `NameRule`, `month_from_name`, `months_in_name`, `select_files_by` ([#23])
 - Dry runs that exclude files (`--skip-unrecognized`) and delete months without new data (`--on-missing delete`) print a "CHECK BEFORE RUNNING" summary of both lists; `--execute` then also needs `--allow-delete-all` ([#23])
 - PostgreSQL / MySQL / MariaDB / SQLite support ([#21]): `hoppin_core::sql` builds period replace and append plans for each SQL dialect (quoting, temporary stage tables, month expressions, reconciliation, load history) and runs them with one set of safety rules; new `hoppin-db` crate connects with `postgres://`, `mysql://`, `mariadb://` or `sqlite:`, loads through those plans and streams tables or queries into any writer with exact decimals; `hoppin db check` reports CJK pitfalls (non-UTF-8 encodings, `utf8mb3` columns, loose collations, non-InnoDB tables) and `hoppin db export` writes UTF-8 CSV. The same 10 load scenarios run on SQLite in every PR and on real PostgreSQL 17 / MySQL 8.4 / MariaDB 11 in the Databases workflow
@@ -139,3 +142,4 @@ First published release (`hoppin` (CLI, `cargo install hoppin`), `hoppin-core`, 
 [#21]: https://github.com/kent-tokyo/hoppin/pull/21
 [#22]: https://github.com/kent-tokyo/hoppin/pull/22
 [#23]: https://github.com/kent-tokyo/hoppin/pull/23
+[#25]: https://github.com/kent-tokyo/hoppin/pull/25

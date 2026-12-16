@@ -60,6 +60,18 @@ Options: `--encoding` (default: auto-detect), `--lang ja|zh-Hans|zh-Hant|ko` (he
 
 Codes with leading zeros (`007`, `0120…`) stay text, so postal codes and product codes are never turned into numbers. Amounts written as `1,234`, `(1,234)`, `▲1,234`, `△1,234` or `¥1,234` are recognized as exact decimals (never floating point). `--type 金額=decimal` fixes a column's type and counts values that do not fit; `--empty-is-text` keeps empty fields as empty strings instead of NULL.
 
+## Web UI (preview)
+
+```sh
+hoppin serve --open        # http://localhost:4580/
+```
+
+Drop a CSV / TSV file to see how Hoppin reads it: the detected encoding and how sure the guess is, the delimiter, column types, rows set aside, suspected mojibake and the first 200 rows. The encoding and delimiter can be changed on the page. Text in the data is shown with the glyphs of its language (Japanese, Simplified / Traditional Chinese, Korean), and the UI is available in ja / en / zh-Hans / zh-Hant / ko. The server listens on `127.0.0.1` only; files never leave the computer.
+
+On Windows, unzip `hoppin-<version>-windows-x64.zip` from the [GitHub Release](https://github.com/kent-tokyo/hoppin/releases) and double-click `start-hoppin.bat`. It opens the browser, and closing the console window stops Hoppin. `start-hoppin.bat 4581` uses another port.
+
+Developing the UI: see [web/README.md](web/README.md).
+
 ## Repository layout
 
 | Path | Role |
@@ -71,10 +83,11 @@ Codes with leading zeros (`007`, `0120…`) stay text, so postal codes and produ
 | `crates/hoppin-csv` | CSV / text files |
 | `crates/hoppin-encoding` | Multilingual text and encodings |
 | `crates/hoppin-snowflake` | Snowflake connector |
-| `crates/hoppin-server` | Web API (Axum) |
+| `crates/hoppin-server` | Web UI server and API (Axum, UI embedded) |
 | `crates/hoppin-cli` | CLI (`hoppin` package and binary) |
 | `crates/hoppin-python` | Python bindings (PyO3) |
 | `web/` | Web UI (Svelte 5 + TypeScript) |
+| `packaging/windows/` | `start-hoppin.bat` and the Windows zip readme |
 | `benchmarks/` | Performance comparison with Apache Hop |
 | `fixtures/` | CJK test files per encoding, Hop compatibility fixtures |
 | `docs/` | Specs and design notes |
