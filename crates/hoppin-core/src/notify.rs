@@ -64,6 +64,10 @@ pub struct JobReport {
     /// Run time in milliseconds, if known.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub duration_ms: Option<u64>,
+    /// The run found nothing to do (`--skip-unchanged`: same files as the
+    /// last successful load) and changed nothing.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub unchanged: bool,
 }
 
 impl JobReport {
@@ -79,6 +83,7 @@ impl JobReport {
             rows: None,
             error: None,
             duration_ms: None,
+            unchanged: false,
         }
     }
 
@@ -97,7 +102,9 @@ impl JobReport {
         if !self.skipped_periods.is_empty() {
             s.push_str(&format!(" | skipped {}", self.skipped_periods.join(",")));
         }
-        if let Some(r) = self.rows {
+        if self.unchanged {
+            s.push_str(" | unchanged since the last load, nothing done");
+        } else if let Some(r) = self.rows {
             s.push_str(&format!(" | {r} rows"));
         }
         if let Some(e) = &self.error {
@@ -214,5 +221,16 @@ mod tests {
             "https://example.com/…"
         );
         assert_eq!(JobStatus::parse("FAILED"), Some(JobStatus::Failure));
+    }
+
+    #[test]
+    fn unchanged_runs_say_so() {
+        let mut r = JobReport::new("daily", JobStatus::Success);
+        assert!(r.to_payload()["hoppin"].get("unchanged").is_none());
+        r.unchanged = true;
+        r.rows = Some(0);
+        assert!(r.summary().contains("unchanged since the last load"));
+        assert!(!r.summary().contains("0 rows"));
+        assert_eq!(r.to_payload()["hoppin"]["unchanged"], true);
     }
 }

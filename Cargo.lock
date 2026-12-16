@@ -769,6 +769,7 @@ dependencies = [
  "hoppin-encoding",
  "hoppin-snowflake",
  "serde_json",
+ "sha2",
  "tokio",
  "ureq",
 ]
