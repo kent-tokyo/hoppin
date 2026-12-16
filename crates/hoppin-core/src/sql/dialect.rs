@@ -73,6 +73,16 @@ impl Dialect {
         }
     }
 
+    /// Expression giving the `YYYYMMDD` text of a date column.
+    pub fn date_text_of_date(self, col: &str) -> String {
+        match self {
+            Dialect::Snowflake => format!("TO_CHAR({col}, 'YYYYMMDD')"),
+            Dialect::Postgres => format!("to_char({col}, 'YYYYMMDD')"),
+            Dialect::MySql | Dialect::MariaDb => format!("DATE_FORMAT({col}, '%Y%m%d')"),
+            Dialect::Sqlite => format!("strftime('%Y%m%d', {col})"),
+        }
+    }
+
     /// Expression giving the text of a `YYYYMM` column (which may be stored
     /// as a number, e.g. `INTEGER 202611`).
     pub fn year_month_of_text(self, col: &str) -> String {

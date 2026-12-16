@@ -13,7 +13,7 @@
 //! and a failure before `COMMIT` leaves the target as it was.
 
 use hoppin_core::fingerprint::LoadFingerprint;
-use hoppin_core::{MonthSet, Period};
+use hoppin_core::{Granularity, MonthSet, Period};
 
 /// How the target table records which month a row belongs to.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -242,6 +242,8 @@ impl LoadMeta {
 pub enum PlanError {
     NoMonths,
     NoColumns,
+    /// Days were selected but the period column holds `YYYYMM` months.
+    DaysNeedDateColumn(String),
     /// The period column is not among the columns loaded into the target.
     PeriodColumnNotLoaded(String),
     /// A column to reconcile totals for is not among the loaded columns.
@@ -256,6 +258,11 @@ impl std::fmt::Display for PlanError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             PlanError::NoMonths => f.write_str("no months selected"),
+            PlanError::DaysNeedDateColumn(c) => write!(
+                f,
+                "replacing single days needs a date column (--date-column); \
+                 {c:?} holds YYYYMM months"
+            ),
             PlanError::NoColumns => f.write_str("no columns to load"),
             PlanError::SumColumnNotLoaded(c) => write!(
                 f,
@@ -354,11 +361,16 @@ pub fn plan_replace(
         .map(|c| quote_ident(c))
         .collect::<Vec<_>>()
         .join(", ");
+    let days = deleted.granularity() == Some(Granularity::Day);
     let (col, month_expr) = match &target.period_column {
+        PeriodColumn::YearMonthText(c) if days => {
+            return Err(PlanError::DaysNeedDateColumn(c.clone()));
+        }
         PeriodColumn::YearMonthText(c) => (quote_ident(c), quote_ident(c)),
         PeriodColumn::Date(c) => {
             let q = quote_ident(c);
-            (q.clone(), format!("TO_CHAR({q}, 'YYYYMM')"))
+            let fmt = if days { "YYYYMMDD" } else { "YYYYMM" };
+            (q.clone(), format!("TO_CHAR({q}, '{fmt}')"))
         }
     };
     let in_months = months_predicate(&target.period_column, &col, months);
@@ -530,9 +542,11 @@ fn months_predicate(kind: &PeriodColumn, col: &str, months: &MonthSet) -> String
                 .ranges()
                 .iter()
                 .map(|(first, last)| {
-                    let (y0, m0) = first.first_month();
-                    let (y1, m1) = last.end_exclusive_month();
-                    format!("({col} >= '{y0:04}-{m0:02}-01' AND {col} < '{y1:04}-{m1:02}-01')")
+                    let (y0, m0, d0) = first.start_date();
+                    let (y1, m1, d1) = last.end_exclusive_date();
+                    format!(
+                        "({col} >= '{y0:04}-{m0:02}-{d0:02}' AND {col} < '{y1:04}-{m1:02}-{d1:02}')"
+                    )
                 })
                 .collect();
             if parts.len() == 1 {
@@ -724,6 +738,24 @@ mod tests {
             stage_table_name("db.s.t", "2026-12-16T00:00"),
             "db.s.HOPPIN_STAGE_t_2026_12_16T00_00"
         );
+    }
+
+    #[test]
+    fn single_days_on_a_date_column() {
+        let t = target(PeriodColumn::Date("売上日".into()));
+        let days = PeriodSpec::parse("20261216,20261214")
+            .unwrap()
+            .resolve_on((2000, 1, 1));
+        let plan = plan_replace(&t, &days, &LoadMeta::new("r")).unwrap();
+        let sql = plan.to_sql_script();
+        assert!(sql.contains(
+            r#"WHERE ("売上日" >= '2026-12-14' AND "売上日" < '2026-12-15') OR ("売上日" >= '2026-12-16' AND "売上日" < '2026-12-17')"#
+        ), "{sql}");
+        assert!(sql.contains(r#"TO_CHAR("売上日", 'YYYYMMDD')"#), "{sql}");
+        assert!(sql.contains("('20261214'), ('20261216')"), "{sql}");
+        let text = target(PeriodColumn::YearMonthText("対象月".into()));
+        let e = plan_replace(&text, &days, &LoadMeta::new("r")).unwrap_err();
+        assert!(matches!(e, PlanError::DaysNeedDateColumn(_)));
     }
 
     #[test]
