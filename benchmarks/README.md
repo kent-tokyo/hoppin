@@ -108,12 +108,12 @@ trim checks), same VM, best of 2 runs:
 
 | Task | Input | Before | Now | Speed-up | RSS before → now |
 |---|---|---:|---:|---:|---:|
-| inspect | utf-8 | 6.33 s | 5.55 s | 1.14× | 6.1 → 7.3 MB |
-| inspect | cp932 | 6.24 s | 5.09 s | 1.23× | 6.3 → 7.7 MB |
+| inspect | utf-8 | 6.33 s | 4.96 s | 1.28× | 6.1 → 7.1 MB |
+| inspect | cp932 | 6.24 s | 5.10 s | 1.22× | 6.3 → 7.4 MB |
 | convert → utf-8 | utf-8 | 4.62 s | 3.16 s | 1.46× | 6.6 → 7.4 MB |
 | convert → utf-8 | cp932 | 4.48 s | 2.98 s | 1.50× | 6.7 → 7.6 MB |
 
-CPU time drops by about 20% for both commands; `inspect` is still bound by
+CPU time drops by about 20–30% for both commands; `inspect` is still bound by
 type inference on the calling thread.
 
 Mac M4 (baseline machine), main at cd14b53, 10,000,000 rows, median of 3

@@ -147,19 +147,14 @@ fn is_decimal(v: &str) -> bool {
 }
 
 /// Statistics for one column.
-/// `str::trim`, without decoding the first and last characters when they
-/// are ASCII (the usual case). ASCII whitespace for `char::is_whitespace` is
-/// U+0009..U+000D and the space.
+/// `str::trim`, decoding only the first and last characters: values
+/// rarely start or end with whitespace.
 fn trim(v: &str) -> &str {
-    let ws = |b: u8| matches!(b, b'\t' | b'\n' | 0x0B | 0x0C | b'\r' | b' ');
-    match v.as_bytes() {
-        [] => v,
-        [first, .., last] | [first @ last]
-            if first.is_ascii() && last.is_ascii() && !ws(*first) && !ws(*last) =>
-        {
-            v
-        }
-        _ => v.trim(),
+    let mut chars = v.chars();
+    match (chars.next(), chars.next_back()) {
+        (Some(a), Some(b)) if a.is_whitespace() || b.is_whitespace() => v.trim(),
+        (Some(a), None) if a.is_whitespace() => "",
+        _ => v,
     }
 }
 

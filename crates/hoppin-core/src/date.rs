@@ -125,7 +125,7 @@ const ERAS: [(&str, char, Date); 5] = [
 /// Era dates must fall on or after the era's first day (`平成31年5月1日` is
 /// rejected: that day is `令和元年5月1日`).
 pub fn parse_date(s: &str) -> Option<Date> {
-    let s = s.trim();
+    let s = trim(s);
     if let Some(d) = parse_era_date(s) {
         return Some(d);
     }
@@ -193,7 +193,7 @@ fn parse_era_date(s: &str) -> Option<Date> {
 /// and time. Also accepts a date written as `2026年11月4日` followed by a
 /// time. A trailing `Z` or zone offset is not accepted.
 pub fn parse_timestamp(s: &str) -> Option<Timestamp> {
-    let s = s.trim();
+    let s = trim(s);
     let split = s.rfind([' ', 'T'])?;
     let (d, t) = (&s[..split], &s[split + 1..]);
     let date = parse_date(d)?;
@@ -229,9 +229,21 @@ pub fn parse_timestamp(s: &str) -> Option<Timestamp> {
 }
 
 /// ASCII digits only, with a length between `min` and `max`.
+/// `str::trim`, decoding only the first and last characters.
+fn trim(s: &str) -> &str {
+    let mut chars = s.chars();
+    match (chars.next(), chars.next_back()) {
+        (Some(a), Some(b)) if a.is_whitespace() || b.is_whitespace() => s.trim(),
+        (Some(a), None) if a.is_whitespace() => "",
+        _ => s,
+    }
+}
+
 fn num(s: &str, min: usize, max: usize) -> Option<u16> {
+    // At most 4 digits here, so the value always fits in a u16.
+    debug_assert!(max <= 4);
     if (min..=max).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_digit()) {
-        s.parse().ok()
+        Some(s.bytes().fold(0u16, |n, b| n * 10 + u16::from(b - b'0')))
     } else {
         None
     }
