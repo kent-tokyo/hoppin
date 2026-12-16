@@ -9,6 +9,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- gzip input (`.csv.gz`, detected by content) for `hoppin inspect` / `hoppin convert` ([#14])
+- File patterns (`'data/*.csv'`) expanded by Hoppin on every OS; a pattern that matches no file is an error unless `--allow-no-match` ([#14])
+- `hoppin doctor`: version, OS, supported encodings, readers and connectors ([#14])
+- Exact numeric sizes: `max_precision` next to `max_scale` for integer and decimal columns; numbers are never parsed as floats ([#14])
+- Golden-file regression tests for `inspect` reports (text and JSON) and `convert` output, including a damaged CP932 file ([#14])
+
+### Changed
+
+- Rows with invalid bytes now name the column that contains them ([#14])
+
+### Added
+
 - `hoppin-encoding`: UTF-8 (with / without BOM), UTF-16 LE / BE, CP932 (Shift_JIS), EUC-JP, GBK, GB18030, Big5, CP949 (EUC-KR) with common aliases; streaming decoder that reports the line and byte offset of invalid bytes; strict encoder that reports unmappable characters with line and column ([#10])
 - Encoding auto-detection: BOM, UTF-16 pattern, UTF-8, then legacy CJK encodings checked for invalid bytes and ranked by character statistics; `--lang ja|zh-Hans|zh-Hant|ko` hint for short or ambiguous files ([#10])
 - Mojibake check for values such as `縺ゅ≠` (UTF-8 read as CP932) and `Ã©` (UTF-8 read as Latin-1) ([#10])
@@ -84,4 +96,5 @@ First published release (`hoppin` (CLI, `cargo install hoppin`), `hoppin-core`, 
 [#7]: https://github.com/kent-tokyo/hoppin/pull/7
 [#9]: https://github.com/kent-tokyo/hoppin/pull/9
 [#10]: https://github.com/kent-tokyo/hoppin/pull/10
+[#14]: https://github.com/kent-tokyo/hoppin/pull/14
 [#12]: https://github.com/kent-tokyo/hoppin/pull/12

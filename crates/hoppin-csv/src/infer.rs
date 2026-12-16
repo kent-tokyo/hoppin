@@ -110,6 +110,10 @@ pub struct ColumnStats {
     pub values: u64,
     /// Longest value, in characters.
     pub max_chars: usize,
+    /// Most significant digits in a number (integer and decimal columns),
+    /// e.g. 5 for `-123.45`. With `max_scale`, gives an exact
+    /// `NUMBER(precision, scale)`; values are never parsed as floats.
+    pub max_precision: usize,
     /// Largest number of digits after the decimal point (decimal columns).
     pub max_scale: usize,
     /// Whether any value has non-ASCII characters.
@@ -133,6 +137,7 @@ impl ColumnInference {
                     nulls: 0,
                     values: 0,
                     max_chars: 0,
+                    max_precision: 0,
                     max_scale: 0,
                     non_ascii: false,
                 })
@@ -156,9 +161,13 @@ impl ColumnInference {
             }
             let t = v.trim();
             let ty = classify(t);
-            if ty == ColumnType::Decimal {
-                let scale = t.split_once('.').map_or(0, |(_, f)| f.len());
+            if matches!(ty, ColumnType::Integer | ColumnType::Decimal) {
+                let digits = t.trim_start_matches(['-', '+']);
+                let scale = digits.split_once('.').map_or(0, |(_, f)| f.len());
+                let int = digits.split_once('.').map_or(digits, |(i, _)| i);
+                let int_digits = if int == "0" { 0 } else { int.len() };
                 col.max_scale = col.max_scale.max(scale);
+                col.max_precision = col.max_precision.max(int_digits + scale).max(1);
             }
             col.ty = col.ty.merge(ty);
         }
@@ -214,7 +223,7 @@ mod tests {
         }
         let c = inf.columns();
         assert_eq!(c[0].ty, ColumnType::Decimal);
-        assert_eq!((c[0].nulls, c[0].max_scale), (1, 2));
+        assert_eq!((c[0].nulls, c[0].max_scale, c[0].max_precision), (1, 2, 3));
         assert_eq!(c[1].ty, ColumnType::Timestamp);
         assert!(c[1].non_ascii);
         assert_eq!(c[2].ty, ColumnType::String);

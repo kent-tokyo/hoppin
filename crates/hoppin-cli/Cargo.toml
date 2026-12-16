@@ -16,6 +16,7 @@ workspace = true
 
 [dependencies]
 chrono = { workspace = true }
+glob.workspace = true
 serde_json.workspace = true
 ureq.workspace = true
 hoppin-core.workspace = true
