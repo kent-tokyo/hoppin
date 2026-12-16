@@ -10,6 +10,8 @@ Hoppin's core value, in priority order:
 4. Fast, low-memory processing in Rust
 5. Compatibility that carries over existing Apache Hop assets
 
+Items marked “(Hop pain point)” come from recurring problems in Apache Hop's issue tracker; see [docs/hop-pain-points.md](docs/hop-pain-points.md).
+
 **0.2.0 is the first usable release**: read a Japanese Excel file, safely replace only the selected months in a Japanese-named Snowflake table, and check the result and load history.
 
 ## Status
@@ -50,6 +52,15 @@ Current version: 0.0.3 ([releases](https://github.com/kent-tokyo/hoppin/releases
 - [ ] Isolate and report malformed rows
 - [ ] Speed comparison with Apache Hop
 - [ ] Start Hop compatibility in parallel: internal data model design and `.hpl` / `.hwf` sample collection
+- [ ] Quoted fields with line breaks (RFC 4180); type inference never yields an unknown type (Hop pain point)
+- [ ] A file pattern that matches no file is an error by default; gzip input (Hop pain point)
+- [ ] Every reader (CSV, SQL files, later JSON / XML / HTTP) uses the same encoding setting; no platform-default encoding on any OS (Hop pain point)
+- [ ] Locale-independent parsing and output: UI language and OS locale never change number or date formats (Hop pain point)
+- [ ] Exact decimals (no floats, no scientific notation) (Hop pain point)
+- [ ] One null / empty-string rule, identical on every OS (Hop pain point)
+- [ ] Errors name the file, sheet, row and column (Hop pain point)
+- [ ] Golden-file regression tests for outputs and generated SQL (Hop pain point)
+- [ ] `hoppin doctor`: version, OS, available connectors (Hop pain point)
 
 ## 0.2.0 — Excel and Snowflake execution (first usable release)
 
@@ -62,6 +73,11 @@ Current version: 0.0.3 ([releases](https://github.com/kent-tokyo/hoppin/releases
 - [ ] Execute monthly replace ([period replace](docs/period-replace.ja.md): months, years, `this-month,last-month`, `last-N-months`, `--on-missing skip|error|delete`)
 - [ ] Abort on failed checks, rollback, load history (file hash, run ID)
 - [ ] Success / failure webhook notifications (Slack / Teams; in progress)
+- [ ] Always quote identifiers and keep their case (CJK and lowercase names) (Hop pain point)
+- [ ] Compress before upload to stage; remove stage files on success, keep them on failure (configurable) (Hop pain point)
+- [ ] Round-trip tests for `DATE`, `TIMESTAMP_NTZ / LTZ / TZ`, `BOOLEAN` and null (Hop pain point)
+- [ ] Close connections and roll back on every error path (Hop pain point)
+- [ ] Secrets from environment variables, key-pair file or OS keychain; never written to files, history or logs (Hop pain point)
 
 ## 0.3.0 — Python and automation
 
@@ -71,6 +87,9 @@ Current version: 0.0.3 ([releases](https://github.com/kent-tokyo/hoppin/releases
 - [ ] Scheduled runs
 - [ ] JSON output of run results
 - [ ] Retry and re-run
+- [ ] One documented variable precedence (CLI > env var > environment file > project > default) and `${VAR:-default}`; undefined variables are errors (Hop pain point)
+- [ ] `hoppin vars`: show every resolved value and its source, secrets masked (Hop pain point)
+- [ ] Exit codes for success / partial failure / failure; no silent failures (load history or webhook errors are reported) (Hop pain point)
 
 ## 0.4.0 — Web UI
 
@@ -82,6 +101,8 @@ Current version: 0.0.3 ([releases](https://github.com/kent-tokyo/hoppin/releases
 - [ ] Confirmation screen for replace targets
 - [ ] Run history and errors
 - [ ] Japanese, English, Simplified Chinese, Traditional Chinese, Korean
+- [ ] Preview, file listing and git status run in the background with progress and cancel; preview row limit pushed to the source (Hop pain point)
+- [ ] Validation errors shown inline, never blocking the UI (Hop pain point)
 
 ## 0.5.0+ — Apache Hop compatibility
 
@@ -92,6 +113,7 @@ Current version: 0.0.3 ([releases](https://github.com/kent-tokyo/hoppin/releases
 - [ ] List unsupported features (migration report)
 - [ ] Compare results before and after migration
 - [ ] Measure compatibility rate automatically
+- [ ] Test against `.hpl` / `.hwf` samples from several Hop 2.x versions, including sub-pipeline parameter passing (Hop pain point)
 
 ## 0.6.0 — Incremental sync and schema evolution
 
@@ -102,6 +124,12 @@ Current version: 0.0.3 ([releases](https://github.com/kent-tokyo/hoppin/releases
 ## 1.0.0 — Production readiness
 
 Production operation, performance tuning, failure recovery and distribution (single binary, Docker).
+
+- [ ] Minimal non-root Docker image, scanned in CI (Hop pain point)
+- [ ] Graceful shutdown on SIGTERM (finish or roll back the current load), health and readiness endpoints (Hop pain point)
+- [ ] Structured JSON logs with a per-run level; OpenTelemetry export (Hop pain point)
+- [ ] Deadlock-free lookups and joins by design (Hop pain point)
+- [ ] Behaviour changes only in minor releases, always in the CHANGELOG (Hop pain point)
 
 ## Benchmark targets
 
