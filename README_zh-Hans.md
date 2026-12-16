@@ -1,0 +1,108 @@
+# Hoppin
+
+[![CI](https://github.com/kent-tokyo/hoppin/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/kent-tokyo/hoppin/actions/workflows/ci.yml)
+[![codecov](https://codecov.io/gh/kent-tokyo/hoppin/graph/badge.svg)](https://codecov.io/gh/kent-tokyo/hoppin)
+
+[English](README.md) | [日本語](README_ja.md) | 简体中文
+
+**面向中日韩（CJK）数据的 ETL 工具。** Hoppin 是一款用 Rust 编写的轻量、高速 ETL 工具，专为中文、日文和韩文业务数据而设计，同时可作为 Apache Hop 的迁移目标。
+
+> Hoppin 仍处于早期开发阶段（0.x）。以下为设计目标，具体计划和时间请参阅 [ROADMAP.md](ROADMAP.md)（英文）。
+
+## 为什么用 Hoppin 处理 CJK 数据
+
+- **识别并转换传统编码**：支持 GBK / GB18030、Big5、Shift_JIS / CP932、EUC-JP、EUC-KR / CP949、UTF-16 以及带或不带 BOM 的 UTF-8。以流式方式读取，内存占用与文件大小无关（0.1.0）。
+- **不产生乱码，不悄悄丢数据**：非法字节以及目标编码无法表示的字符都会连同行号一起报告，绝不会被丢弃或替换成 `?`；疑似乱码的值（例如把 UTF-8 日文按 CP932 读出的 `縺ゅ≠`）也会被标记（0.1.0）。
+- **Snowflake 中的 CJK 标识符**：中文、日文、韩文的表名和列名会加引号原样保留（SQL 生成已实现，执行计划于 0.2.0）。
+- **全角 / 半角规范化**：可选将 `ＡＢＣ１２３` 转为 `ABC123`、`ｶﾞｲﾄﾞ` 转为 `ガイド`；输出 CP932 时处理“波浪线”问题（`〜` 与 `～`）（0.1.0）。
+- **日本年号日期**：`令和8年11月4日`、`令和元年5月1日`、`R8.11.4` 可被识别为日期（0.1.0）。
+- **界面支持日文、英文、简体中文、繁体中文和韩文**（计划于 0.4.0）。
+
+## 快速上手：CSV 文件（0.1.0）
+
+```sh
+cargo install hoppin
+
+# 查看文件内容：编码、分隔符、行数、非法行、列类型
+hoppin inspect 销售明细_202611.csv
+```
+
+```text
+File           销售明细_202611.csv (63.0 MB)
+Encoding       gb18030 (confidence medium: character statistics)
+Delimiter      comma (,)
+Header         yes
+Rows           1,000,000
+Columns        8
+Invalid rows   0
+Mojibake rows  0
+Period         202611
+
+Columns:
+  name      type            nulls  max chars
+  单据编号  string              0         10
+  销售日期  date                0         10
+  数量      integer             0          2
+  ...
+```
+
+```sh
+# 为 Snowflake 将 GB18030 转为 UTF-8；无法转换的行写入 rejects.csv
+hoppin convert 销售明细_202611.csv out.csv --to utf-8 --reject rejects.csv
+
+# 为 Windows 版 Excel（简体中文）将 UTF-8 转为 GBK
+hoppin convert data.csv for_excel.csv --to gbk --crlf
+```
+
+可以直接读取 gzip 压缩文件（`.csv.gz`）。`'data/*.csv'` 这样的通配符在所有操作系统上都由 Hoppin 自行展开，没有匹配到任何文件时会报错。`hoppin doctor` 会输出版本、操作系统和支持的编码，便于提交问题报告。
+
+选项：`--encoding`（默认自动检测）、`--lang ja|zh-Hans|zh-Hant|ko`（帮助区分传统编码）、`--delimiter`、`--header auto|yes|no`、`--null`、`--normalize-width`、`--json`、`--fail-on-invalid`。详见 `hoppin inspect --help` 和 `hoppin convert --help`。
+
+带前导零的代码（`007`、`0120…`）保持为文本，邮政编码和商品编码不会被转成数字。`1,234`、`(1,234)`、`▲1,234`、`△1,234`、`¥1,234` 这类金额写法会被识别为精确小数（不使用浮点数）。`--type 金额=decimal` 可指定列的类型，并统计不符合该类型的值；`--empty-is-text` 会把空字段当作空字符串而不是 NULL。
+
+## Web 界面（预览版）
+
+```sh
+hoppin serve --open        # http://localhost:4580/
+```
+
+拖入 CSV / TSV 文件，即可查看 Hoppin 的读取结果：检测到的编码及其可信度、分隔符、列类型、被剔除的行、疑似乱码以及前 200 行。编码和分隔符可以在页面上修改。数据中的文字会按其语言的字形显示（日文、简体中文、繁体中文、韩文），界面支持 ja / en / zh-Hans / zh-Hant / ko。服务器只监听 `127.0.0.1`，文件不会离开本机。
+
+在 Windows 上，从 [GitHub Release](https://github.com/kent-tokyo/hoppin/releases) 下载并解压 `hoppin-<version>-windows-x64.zip`，双击 `start-hoppin.bat` 即可。它会打开浏览器，关闭控制台窗口即停止 Hoppin。`start-hoppin.bat 4581` 可使用其他端口。
+
+界面开发方法见 [web/README.md](web/README.md)（英文）。
+
+## 仓库结构
+
+| 路径 | 作用 |
+|---|---|
+| `crates/hoppin-core` | 公共数据模型 |
+| `crates/hoppin-engine` | 执行引擎 |
+| `crates/hoppin-hop` | Apache Hop（`.hpl` / `.hwf`）兼容 |
+| `crates/hoppin-excel` | Excel 输入 |
+| `crates/hoppin-csv` | CSV / 文本文件 |
+| `crates/hoppin-encoding` | 多语言文本与编码 |
+| `crates/hoppin-snowflake` | Snowflake 连接 |
+| `crates/hoppin-server` | Web 界面服务器与 API（Axum，内嵌界面） |
+| `crates/hoppin-cli` | 命令行工具（包名和可执行文件名均为 `hoppin`） |
+| `crates/hoppin-python` | Python 绑定（PyO3） |
+| `web/` | Web 界面（Svelte 5 + TypeScript） |
+| `packaging/windows/` | `start-hoppin.bat` 及 Windows 版 zip 说明 |
+| `benchmarks/` | 与 Apache Hop 的性能对比 |
+| `fixtures/` | 按编码分类的 CJK 测试文件、Hop 兼容性测试文件 |
+| `docs/` | 规格与设计说明 |
+| `ROADMAP.md` | [路线图](ROADMAP.md)（英文） |
+| `CHANGELOG.md` | [更新日志](CHANGELOG.md)（英文） |
+| `context.md` | 开发状态、设计决策、待解决问题 |
+
+## 构建
+
+```sh
+cargo build --workspace
+cargo test --workspace
+cargo run -p hoppin -- --version
+```
+
+## 许可证
+
+Apache License 2.0。详见 [LICENSE](LICENSE)。

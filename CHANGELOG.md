@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Simplified Chinese `README_zh-Hans.md`; the English `README.md` no longer uses Japanese text in its examples
+
 ### Changed
 
 - `.xlsx` output (elixcee 1.0.21): dates and timestamps are real date cells instead of ISO text; the header row is bold, frozen and filtered; columns are sized to their names (CJK characters count double); the sheet keeps its source name; `--lang` or kana / Hangul in the column names picks the workbook font (Yu Gothic, DengXian, Microsoft JhengHei, Malgun Gothic). `hoppin_excel::XlsxOptions` and `XlsxSink::create_with` ([#42])
