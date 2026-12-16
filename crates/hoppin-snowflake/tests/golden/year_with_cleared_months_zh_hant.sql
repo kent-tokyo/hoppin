@@ -6,6 +6,7 @@ CREATE TABLE IF NOT EXISTS "資料庫"."銷售"."HOPPIN_LOAD_HISTORY" (
   skipped_periods VARCHAR,
   cleared_periods VARCHAR,
   source_files VARCHAR,
+  source_hashes VARCHAR,
   row_count NUMBER NOT NULL,
   status VARCHAR NOT NULL DEFAULT 'success',
   error VARCHAR,
@@ -28,7 +29,7 @@ SELECT (SELECT COUNT(*) FROM "資料庫"."銷售"."銷售明細" WHERE "年月" 
 -- [check] must return 0, otherwise abort: total of 金額 in the target does not match the source files
 SELECT IFF(EQUAL_NULL((SELECT SUM("金額") FROM "資料庫"."銷售"."銷售明細" WHERE "年月" IN ('202601', '202602', '202603', '202604', '202605', '202606', '202607', '202608', '202609', '202610')),
   (SELECT SUM("金額") FROM "資料庫"."銷售"."HOPPIN_STAGE_銷售明細_year_2026")), 0, 1);
-INSERT INTO "資料庫"."銷售"."HOPPIN_LOAD_HISTORY" (load_id, target_table, periods, skipped_periods, cleared_periods, source_files, row_count)
+INSERT INTO "資料庫"."銷售"."HOPPIN_LOAD_HISTORY" (load_id, target_table, periods, skipped_periods, cleared_periods, source_files, source_hashes, row_count)
   SELECT 'year-2026', '資料庫.銷售.銷售明細', '202601-202610', NULL, '202611-202612', '銷售明細_202601.xlsx
 銷售明細_202602.xlsx
 銷售明細_202603.xlsx
@@ -38,6 +39,6 @@ INSERT INTO "資料庫"."銷售"."HOPPIN_LOAD_HISTORY" (load_id, target_table, p
 銷售明細_202607.xlsx
 銷售明細_202608.xlsx
 銷售明細_202609.xlsx
-銷售明細_202610.xlsx', COUNT(*) FROM "資料庫"."銷售"."HOPPIN_STAGE_銷售明細_year_2026";
+銷售明細_202610.xlsx', NULL, COUNT(*) FROM "資料庫"."銷售"."HOPPIN_STAGE_銷售明細_year_2026";
 COMMIT;
 DROP TABLE IF EXISTS "資料庫"."銷售"."HOPPIN_STAGE_銷售明細_year_2026";

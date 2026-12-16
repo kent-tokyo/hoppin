@@ -155,6 +155,18 @@ impl fmt::Display for RunError {
 
 impl std::error::Error for RunError {}
 
+/// Whether the target already holds exactly this load: the newest successful
+/// load into the target replaced the same periods from files with the same
+/// content hashes. Creates the history table if it is missing. Nothing else
+/// is changed.
+pub async fn is_unchanged<E: Executor>(
+    exec: &mut E,
+    plan: &ReplacePlan,
+) -> Result<bool, ExecError> {
+    exec.execute(&plan.history_ddl).await?;
+    Ok(exec.query_i64(&plan.unchanged_check).await? > 0)
+}
+
 /// Run every step of `plan` on `exec`, loading `source` into the stage table.
 pub async fn run_plan<E: Executor, S: RowSource>(
     exec: &mut E,
@@ -350,6 +362,21 @@ mod tests {
             .build()
             .unwrap()
             .block_on(f)
+    }
+
+    #[test]
+    fn unchanged_check_reads_history_only() {
+        let mut m = Mock {
+            check_values: vec![1],
+            ..Mock::default()
+        };
+        let p = plan();
+        assert!(block_on(is_unchanged(&mut m, &p)).unwrap());
+        assert_eq!(m.log.len(), 2);
+        assert!(m.log[0].starts_with("CREATE TABLE IF NOT EXISTS"));
+        assert!(m.log[1].contains("ORDER BY loaded_at DESC LIMIT 1"));
+        let mut m = Mock::default();
+        assert!(!block_on(is_unchanged(&mut m, &p)).unwrap());
     }
 
     #[test]

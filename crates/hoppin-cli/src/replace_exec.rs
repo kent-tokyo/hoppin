@@ -6,7 +6,7 @@ use std::time::Instant;
 
 use hoppin_core::notify::{JobReport, JobStatus};
 use hoppin_csv::{CsvOptions, CsvReader, Row};
-use hoppin_snowflake::{RowSource, RunOptions, SnowflakeConfig, connect, run_plan};
+use hoppin_snowflake::{RowSource, RunOptions, SnowflakeConfig, connect, is_unchanged, run_plan};
 
 use crate::replace_plan::{Prepared, prepare};
 
@@ -49,8 +49,9 @@ pub fn run(raw: &[String]) -> u8 {
     }
     report.duration_ms = Some(started.elapsed().as_millis() as u64);
     let code = match &result {
-        Ok(rows) => {
-            report.rows = Some(*rows);
+        Ok(outcome) => {
+            report.rows = Some(outcome.rows);
+            report.unchanged = outcome.unchanged;
             println!("{}", report.summary());
             0
         }
@@ -65,12 +66,23 @@ pub fn run(raw: &[String]) -> u8 {
     code
 }
 
-/// Connect and run the plan. Returns the rows loaded.
-fn execute(p: &Prepared) -> Result<u64, String> {
+/// What an executed run did.
+#[derive(Debug, Default)]
+struct Outcome {
+    rows: u64,
+    /// `--skip-unchanged` found the same load already in place.
+    unchanged: bool,
+}
+
+/// Connect and run the plan.
+fn execute(p: &Prepared) -> Result<Outcome, String> {
     let Some(plan) = &p.plan else {
         println!("{}", p.text.trim_end());
-        return Ok(0);
+        return Ok(Outcome::default());
     };
+    if p.skip_unchanged && p.files.is_empty() {
+        return Err("--skip-unchanged needs source files to compare".into());
+    }
     for f in &p.files {
         if !is_csv(f) {
             return Err(format!(
@@ -88,9 +100,22 @@ fn execute(p: &Prepared) -> Result<u64, String> {
         let mut session = connect(&config)
             .await
             .map_err(|e| format!("cannot connect to Snowflake: {e}"))?;
+        if p.skip_unchanged
+            && is_unchanged(&mut session, plan)
+                .await
+                .map_err(|e| format!("cannot read the load history: {e}"))?
+        {
+            return Ok(Outcome {
+                rows: 0,
+                unchanged: true,
+            });
+        }
         run_plan(&mut session, plan, &mut source, RunOptions::default())
             .await
-            .map(|r| r.rows)
+            .map(|r| Outcome {
+                rows: r.rows,
+                unchanged: false,
+            })
             .map_err(|e| e.to_string())
     })
 }
@@ -243,6 +268,45 @@ mod tests {
         let mut src = CsvFiles::new(vec![b], vec!["年月".into(), "金額".into()]);
         assert!(src.next_row().unwrap().is_some());
         assert!(src.next_row().unwrap_err().contains("line 3"));
+    }
+
+    #[test]
+    fn history_records_file_hashes() {
+        let d = tempdir("hash");
+        let f = write(&d, "売上_202611.csv", "年月,金額\n202611,100\n".as_bytes());
+        let args: Vec<String> = [
+            "--table",
+            "DB.S.売上",
+            "--month-column",
+            "年月",
+            "--columns",
+            "年月,金額",
+            "--period",
+            "202611",
+            "--skip-unchanged",
+            &f,
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        let p = prepare(&args).unwrap();
+        assert!(p.skip_unchanged);
+        let plan = p.plan.unwrap();
+        // SHA-256 of the file contents, recorded with the load.
+        let hash = "sha256:c15a4411f8ea48345bc5ac6cbb19dac81a0eb8e1362ad9dfee9911c7ddaf1fae";
+        assert!(p.text.contains(hash), "{}", p.text);
+        assert!(
+            plan.unchanged_check.contains("source_hashes = 'sha256:"),
+            "{}",
+            plan.unchanged_check
+        );
+        assert!(plan.unchanged_check.contains("periods = '202611'"));
+        // Same contents → same hash; changed contents → different hash.
+        let again = prepare(&args).unwrap().plan.unwrap();
+        assert_eq!(again.unchanged_check, plan.unchanged_check);
+        write(&d, "売上_202611.csv", "年月,金額\n202611,101\n".as_bytes());
+        let changed = prepare(&args).unwrap().plan.unwrap();
+        assert_ne!(changed.unchanged_check, plan.unchanged_check);
     }
 
     #[test]

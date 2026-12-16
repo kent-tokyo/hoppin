@@ -52,6 +52,7 @@ fn month_text_ja() {
     let meta = LoadMeta {
         load_id: "hoppin-202611".into(),
         source_files: vec!["売上明細表_202611.xlsx".into()],
+        source_hashes: vec!["sha256:0f1e2d3c".into()],
         ..LoadMeta::default()
     };
     let plan = plan_replace(&t, &month("202611").into(), &meta).unwrap();
@@ -73,6 +74,7 @@ fn relative_months_with_skip_date_zh_hans() {
     let meta = LoadMeta {
         load_id: "daily-20270105".into(),
         source_files: vec!["销售明细_202612.xlsx".into()],
+        source_hashes: vec![],
         skipped: vec![month("202701")],
         cleared: vec![],
     };
@@ -97,6 +99,7 @@ fn year_with_cleared_months_zh_hant() {
         source_files: (1..=10)
             .map(|m| format!("銷售明細_2026{m:02}.xlsx"))
             .collect(),
+        source_hashes: vec![],
         skipped: vec![],
         cleared: vec![month("202611"), month("202612")],
     };

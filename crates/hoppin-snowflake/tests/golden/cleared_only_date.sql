@@ -6,6 +6,7 @@ CREATE TABLE IF NOT EXISTS "SALES"."PUBLIC"."HOPPIN_LOAD_HISTORY" (
   skipped_periods VARCHAR,
   cleared_periods VARCHAR,
   source_files VARCHAR,
+  source_hashes VARCHAR,
   row_count NUMBER NOT NULL,
   status VARCHAR NOT NULL DEFAULT 'success',
   error VARCHAR,
@@ -13,6 +14,6 @@ CREATE TABLE IF NOT EXISTS "SALES"."PUBLIC"."HOPPIN_LOAD_HISTORY" (
 );
 BEGIN TRANSACTION;
 DELETE FROM "SALES"."PUBLIC"."SALES_LINES" WHERE "SALES_DATE" >= '2026-10-01' AND "SALES_DATE" < '2026-11-01';
-INSERT INTO "SALES"."PUBLIC"."HOPPIN_LOAD_HISTORY" (load_id, target_table, periods, skipped_periods, cleared_periods, source_files, row_count)
-  VALUES ('clear-202610', 'SALES.PUBLIC.SALES_LINES', '(none)', NULL, '202610', '', 0);
+INSERT INTO "SALES"."PUBLIC"."HOPPIN_LOAD_HISTORY" (load_id, target_table, periods, skipped_periods, cleared_periods, source_files, source_hashes, row_count)
+  VALUES ('clear-202610', 'SALES.PUBLIC.SALES_LINES', '(none)', NULL, '202610', '', NULL, 0);
 COMMIT;

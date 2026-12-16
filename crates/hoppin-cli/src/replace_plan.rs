@@ -2,6 +2,8 @@
 //! and build the Snowflake replace ("洗い替え") plan. `replace-plan` prints it;
 //! `replace --execute` runs it (see `replace_exec`).
 
+use std::path::Path;
+
 use hoppin_core::MonthSet;
 use hoppin_core::notify::NotifyConfig;
 use hoppin_core::period::{current_month, missing_months, select_files};
@@ -26,6 +28,9 @@ Run it (hoppin replace … --execute):
   --execute               connect to Snowflake and run the plan (default: print it).
                           Connection settings come from HOPPIN_SNOWFLAKE_* variables.
   --job NAME              job name used in notifications
+  --skip-unchanged        do nothing if the last successful load into the table
+                          replaced the same months from files with the same content
+                          (SHA-256, recorded in the load history)
   --notify URL / --notify-success URL / --notify-failure URL
                           webhook for the result (Slack / Teams compatible)
 
@@ -68,6 +73,7 @@ enum SameMonth {
 #[derive(Default)]
 struct Args {
     execute: bool,
+    skip_unchanged: bool,
     job: Option<String>,
     notify: NotifyConfig,
     table: Option<String>,
@@ -102,6 +108,7 @@ fn parse_args(raw: &[String]) -> Result<Option<Args>, String> {
         match arg.as_str() {
             "-h" | "--help" => return Ok(None),
             "--execute" => a.execute = true,
+            "--skip-unchanged" => a.skip_unchanged = true,
             "--job" => a.job = Some(val(arg)?),
             "--table" => a.table = Some(val(arg)?),
             "--month-column" => a.month_column = Some(val(arg)?),
@@ -222,6 +229,7 @@ pub struct Prepared {
     pub files: Vec<String>,
     pub skipped: Vec<String>,
     pub execute: bool,
+    pub skip_unchanged: bool,
     pub job: Option<String>,
     pub notify: NotifyConfig,
 }
@@ -242,6 +250,7 @@ pub fn prepare(raw: &[String]) -> Result<Prepared, String> {
             files: Vec::new(),
             skipped: Vec::new(),
             execute: false,
+            skip_unchanged: false,
             job: None,
             notify: NotifyConfig::default(),
         });
@@ -408,6 +417,7 @@ pub fn prepare(raw: &[String]) -> Result<Prepared, String> {
             files: Vec::new(),
             skipped: skipped_keys,
             execute: a.execute,
+            skip_unchanged: a.skip_unchanged,
             job: a.job,
             notify: a.notify,
         });
@@ -434,9 +444,12 @@ pub fn prepare(raw: &[String]) -> Result<Prepared, String> {
         sum_columns: a.sum_columns,
     };
     let load_id = a.load_id.unwrap_or_else(|| new_run_id(&months.label()));
+    let source_files: Vec<String> = picked.iter().map(|f| f.path.clone()).collect();
+    let source_hashes = hash_files(&source_files)?;
     let meta = LoadMeta {
         load_id,
-        source_files: picked.iter().map(|f| f.path.clone()).collect(),
+        source_hashes,
+        source_files,
         skipped,
         cleared,
     };
@@ -450,9 +463,43 @@ pub fn prepare(raw: &[String]) -> Result<Prepared, String> {
         files: meta.source_files,
         skipped: skipped_keys,
         execute: a.execute,
+        skip_unchanged: a.skip_unchanged,
         job: a.job,
         notify: a.notify,
     })
+}
+
+/// SHA-256 of each file (`sha256:<hex>`), for the load history and
+/// `--skip-unchanged`. Empty when any file does not exist (dry runs of
+/// planned file names); a file that exists but can't be read is an error.
+fn hash_files(files: &[String]) -> Result<Vec<String>, String> {
+    if !files.iter().all(|f| Path::new(f).is_file()) {
+        return Ok(Vec::new());
+    }
+    files
+        .iter()
+        .map(|f| sha256_file(Path::new(f)).map_err(|e| format!("{f}: {e}")))
+        .collect()
+}
+
+fn sha256_file(path: &Path) -> std::io::Result<String> {
+    use sha2::{Digest, Sha256};
+    use std::io::Read;
+    let mut file = std::fs::File::open(path)?;
+    let mut hasher = Sha256::new();
+    let mut buf = vec![0u8; 64 * 1024];
+    loop {
+        let n = file.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    let mut out = String::from("sha256:");
+    for b in hasher.finalize().iter() {
+        out.push_str(&format!("{b:02x}"));
+    }
+    Ok(out)
 }
 
 #[cfg(test)]

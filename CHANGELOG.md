@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Load history records the SHA-256 of each source file (`source_hashes`). `hoppin replace --execute --skip-unchanged` does nothing when the newest successful load into the table replaced the same months from files with the same contents; the webhook result says `unchanged` ([#18])
+
 - `hoppin replace --execute`: run the period replace plan on Snowflake. Reads CSV files (columns matched by header name), loads them into the temporary stage table in batches, stops on any failed check, rolls back on any error inside the transaction, and records failed runs in the load history (`status`, `error` columns). Sends the result to `--notify` webhooks ([#17])
 - Snowflake connection through `snowflake-connector-rs`: key-pair (recommended), OAuth or password auth, configured with `HOPPIN_SNOWFLAKE_*` environment variables ([#17])
 - Reconciliation inside the transaction: the target's row count for the loaded months must equal the source's, and `--sum-columns` totals must match, or the load is rolled back ([#17])
@@ -104,6 +106,9 @@ First published release (`hoppin` (CLI, `cargo install hoppin`), `hoppin-core`, 
 [#7]: https://github.com/kent-tokyo/hoppin/pull/7
 [#9]: https://github.com/kent-tokyo/hoppin/pull/9
 [#10]: https://github.com/kent-tokyo/hoppin/pull/10
+[#15]: https://github.com/kent-tokyo/hoppin/pull/15
+[#17]: https://github.com/kent-tokyo/hoppin/pull/17
+[#18]: https://github.com/kent-tokyo/hoppin/pull/18
 [#11]: https://github.com/kent-tokyo/hoppin/pull/11
 [#12]: https://github.com/kent-tokyo/hoppin/pull/12
 [#14]: https://github.com/kent-tokyo/hoppin/pull/14
