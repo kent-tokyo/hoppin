@@ -7,7 +7,7 @@ English | [日本語](README_ja.md)
 
 **The CJK-first ETL tool.** Hoppin is a lightweight, fast ETL tool written in Rust, built for Chinese, Japanese and Korean business data and designed as a migration target for Apache Hop.
 
-> Hoppin is in early development (0.0.x). The features below are the design goals; see [ROADMAP.md](ROADMAP.md) for what is planned and when.
+> Hoppin is in early development (0.x). The features below are the design goals; see [ROADMAP.md](ROADMAP.md) for what is planned and when.
 
 ## Why Hoppin for CJK data
 
