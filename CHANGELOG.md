@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- Roadmap reordered to catch up with Apache Hop first: Phase 0 Hop file analysis (`hoppin hop analyze / import / compare`), Phase 1 shared pipeline definition and `.hpl` execution, Phase 2 graph engine, Phase 3 standard transforms (joins, aggregation, sort, dedup, lookups, validation), Phase 4 workflows and `.hwf`, Phase 5 connectors and incremental loads, Phase 6 Web GUI and pipeline tests, Phase 7 migration validation. Snowflake bulk loading continues as a parallel track; advanced Python bindings, more MCP features, distributed execution and streaming are deferred. Gap analysis and parity criteria in `docs/hop-parity.md` ([#PR])
+- Roadmap reordered to catch up with Apache Hop first: Phase 0 Hop file analysis (`hoppin hop analyze / import / compare`), Phase 1 shared pipeline definition and `.hpl` execution, Phase 2 graph engine, Phase 3 standard transforms (joins, aggregation, sort, dedup, lookups, validation), Phase 4 workflows and `.hwf`, Phase 5 connectors and incremental loads, Phase 6 Web GUI and pipeline tests, Phase 7 migration validation. Snowflake bulk loading continues as a parallel track; advanced Python bindings, more MCP features, distributed execution and streaming are deferred. Gap analysis and parity criteria in `docs/hop-parity.md` ([#52])
 
 ## [0.1.3] - 2026-12-17
 
@@ -262,3 +262,4 @@ First published release (`hoppin` (CLI, `cargo install hoppin`), `hoppin-core`, 
 [#44]: https://github.com/kent-tokyo/hoppin/pull/44
 [#45]: https://github.com/kent-tokyo/hoppin/pull/45
 [#49]: https://github.com/kent-tokyo/hoppin/pull/49
+[#52]: https://github.com/kent-tokyo/hoppin/pull/52
