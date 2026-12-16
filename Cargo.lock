@@ -675,6 +675,11 @@ dependencies = [
 [[package]]
 name = "hoppin-engine"
 version = "0.1.0"
+dependencies = [
+ "hoppin-core",
+ "hoppin-csv",
+ "hoppin-encoding",
+]
 
 [[package]]
 name = "hoppin-excel"
