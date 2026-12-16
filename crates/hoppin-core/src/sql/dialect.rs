@@ -207,6 +207,7 @@ impl Dialect {
              cleared_periods {text},\n  \
              source_files {text},\n  \
              source_hashes {text},\n  \
+             fingerprint {short},\n  \
              row_count {count} NOT NULL,\n  \
              status {short} NOT NULL DEFAULT 'success',\n  \
              error {text},\n  \

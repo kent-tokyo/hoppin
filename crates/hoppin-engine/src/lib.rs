@@ -1,3 +1,295 @@
-//! Hoppin execution engine.
+//! Hoppin execution engine: a pipeline of one reader
+//! ([`RecordSource`]), transforms ([`Transform`]) and one writer
+//! ([`RecordSink`]), processed row by row in constant memory.
+//!
+//! Rows that a reader, a transform or the writer cannot accept are counted
+//! and kept in the [`RunReport`] (and passed to an optional reject handler),
+//! never silently dropped.
 
-// Implementation starts in 0.1.0.
+pub mod memory;
+pub mod transform;
+
+use std::time::{Duration, Instant};
+
+use hoppin_core::data::{
+    DataError, Item, Location, RecordSink, RecordSource, Rejected, Row, Schema,
+};
+
+pub use transform::{Outcome, Transform};
+
+/// Counts and samples from a pipeline run.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct RunReport {
+    /// Rows read from the source (good and rejected).
+    pub read: u64,
+    pub written: u64,
+    /// Rows a transform chose to skip (filters).
+    pub skipped: u64,
+    pub rejected: u64,
+    /// The first rejected rows (at most [`Pipeline::keep_rejects`]).
+    pub rejects: Vec<Rejected>,
+    pub elapsed: Duration,
+    /// Schema written to the sink.
+    pub schema: Schema,
+}
+
+impl RunReport {
+    /// Every row read is accounted for.
+    pub fn is_balanced(&self) -> bool {
+        self.read == self.written + self.skipped + self.rejected
+    }
+}
+
+/// Called for every rejected row.
+pub type RejectHandler<'a> = Box<dyn FnMut(&Rejected) -> Result<(), DataError> + 'a>;
+
+/// Reader → transforms → writer.
+pub struct Pipeline<'a> {
+    source: Box<dyn RecordSource + 'a>,
+    transforms: Vec<Box<dyn Transform + 'a>>,
+    on_reject: Option<RejectHandler<'a>>,
+    keep_rejects: usize,
+}
+
+impl<'a> Pipeline<'a> {
+    pub fn new(source: impl RecordSource + 'a) -> Pipeline<'a> {
+        Pipeline {
+            source: Box::new(source),
+            transforms: Vec::new(),
+            on_reject: None,
+            keep_rejects: 100,
+        }
+    }
+
+    /// Appends a transform.
+    pub fn transform(mut self, t: impl Transform + 'a) -> Pipeline<'a> {
+        self.transforms.push(Box::new(t));
+        self
+    }
+
+    /// Called for every rejected row (e.g. to write a reject file).
+    pub fn on_reject(
+        mut self,
+        f: impl FnMut(&Rejected) -> Result<(), DataError> + 'a,
+    ) -> Pipeline<'a> {
+        self.on_reject = Some(Box::new(f));
+        self
+    }
+
+    /// How many rejected rows to keep in the report (default 100).
+    pub fn keep_rejects(mut self, n: usize) -> Pipeline<'a> {
+        self.keep_rejects = n;
+        self
+    }
+
+    /// Schema after all transforms, without reading any row.
+    pub fn output_schema(&mut self) -> Result<Schema, DataError> {
+        let mut schema = self.source.schema().clone();
+        for t in &mut self.transforms {
+            schema = t.output_schema(&schema)?;
+        }
+        Ok(schema)
+    }
+
+    /// Runs to the end of the source. A [`DataError`] (I/O, broken file,
+    /// writer failure) stops the run; the sink is not finished then, so a
+    /// transactional sink can roll back.
+    pub fn run(mut self, sink: &mut dyn RecordSink) -> Result<RunReport, DataError> {
+        let started = Instant::now();
+        let schema = self.output_schema()?;
+        sink.begin(&schema)?;
+        let name = self.source.name();
+        let mut report = RunReport {
+            schema,
+            ..RunReport::default()
+        };
+        let mut reject = |report: &mut RunReport, r: Rejected| -> Result<(), DataError> {
+            report.rejected += 1;
+            if let Some(f) = self.on_reject.as_mut() {
+                f(&r)?;
+            }
+            if report.rejects.len() < self.keep_rejects {
+                report.rejects.push(r);
+            }
+            Ok(())
+        };
+        'rows: while let Some(item) = self.source.next_item()? {
+            report.read += 1;
+            let mut row = match item {
+                Item::Row(row) => row,
+                Item::Rejected(r) => {
+                    reject(&mut report, r)?;
+                    continue;
+                }
+            };
+            for t in &mut self.transforms {
+                match t.apply(row)? {
+                    Outcome::Keep(r) => row = r,
+                    Outcome::Skip => {
+                        report.skipped += 1;
+                        continue 'rows;
+                    }
+                    Outcome::Reject {
+                        row: r,
+                        reason,
+                        column,
+                    } => {
+                        let rej = rejected(&name, &r, reason, column);
+                        reject(&mut report, rej)?;
+                        continue 'rows;
+                    }
+                }
+            }
+            match sink.write(&row)? {
+                None => report.written += 1,
+                Some(reason) => {
+                    let rej = rejected(&name, &row, reason, None);
+                    reject(&mut report, rej)?;
+                }
+            }
+        }
+        sink.finish()?;
+        report.elapsed = started.elapsed();
+        Ok(report)
+    }
+}
+
+fn rejected(source: &str, row: &Row, reason: String, column: Option<String>) -> Rejected {
+    let mut location = Location::file(source).with_row(row.row);
+    location.column = column;
+    Rejected {
+        location,
+        reason,
+        raw: row.values.iter().map(ToString::to_string).collect(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::memory::{MemorySink, MemorySource};
+    use crate::transform::{AddConstant, Cast, Filter, Select};
+    use hoppin_core::data::{DataType, Field, Value};
+
+    fn text(s: &str) -> Value {
+        Value::Text(s.into())
+    }
+
+    fn source() -> MemorySource {
+        let schema = Schema::new(vec![
+            Field::new("店舗", DataType::String),
+            Field::new("売上日", DataType::String),
+            Field::new("金額", DataType::String),
+        ]);
+        MemorySource::new(
+            "売上_202611.csv",
+            schema,
+            vec![
+                Item::Row(Row {
+                    row: 2,
+                    values: vec![text("東京"), text("令和8年11月1日"), text("1200")],
+                }),
+                Item::Row(Row {
+                    row: 3,
+                    values: vec![text("大阪"), text("2026/11/02"), text("abc")],
+                }),
+                Item::Rejected(Rejected {
+                    location: Location::file("売上_202611.csv").with_row(4),
+                    reason: "expected 3 fields, found 1".into(),
+                    raw: vec!["名古屋".into()],
+                }),
+                Item::Row(Row {
+                    row: 5,
+                    values: vec![text("福岡"), text("2026-11-03"), text("-350.50")],
+                }),
+                Item::Row(Row {
+                    row: 6,
+                    values: vec![text("札幌"), text("2026-11-04"), Value::Null],
+                }),
+            ],
+        )
+    }
+
+    #[test]
+    fn end_to_end() {
+        let mut sink = MemorySink::default();
+        let report = Pipeline::new(source())
+            .transform(Cast::new([
+                ("売上日", DataType::Date),
+                (
+                    "金額",
+                    DataType::Decimal {
+                        precision: 12,
+                        scale: 2,
+                    },
+                ),
+            ]))
+            .transform(AddConstant::new("年月", text("202611")))
+            .transform(Filter::new(|row: &Row| row.values[0] != text("札幌")))
+            .transform(Select::new(["年月", "店舗", "売上日", "金額"]))
+            .run(&mut sink)
+            .unwrap();
+
+        assert_eq!(
+            (report.read, report.written, report.skipped, report.rejected),
+            (5, 2, 1, 2)
+        );
+        assert!(report.is_balanced());
+        assert_eq!(
+            report.schema.names().collect::<Vec<_>>(),
+            ["年月", "店舗", "売上日", "金額"]
+        );
+        let out: Vec<Vec<String>> = sink
+            .rows
+            .iter()
+            .map(|r| r.values.iter().map(ToString::to_string).collect())
+            .collect();
+        assert_eq!(
+            out,
+            [
+                ["202611", "東京", "2026-11-01", "1200"],
+                ["202611", "福岡", "2026-11-03", "-350.50"],
+            ]
+        );
+        assert_eq!(
+            report.rejects[0].location.to_string(),
+            "売上_202611.csv, row 3, column 金額"
+        );
+        assert!(
+            report.rejects[0].reason.contains("abc"),
+            "{}",
+            report.rejects[0].reason
+        );
+        assert_eq!(report.rejects[1].location.row, Some(4));
+    }
+
+    #[test]
+    fn reject_handler_sees_every_reject() {
+        let mut seen = Vec::new();
+        let mut sink = MemorySink::default();
+        let report = Pipeline::new(source())
+            .transform(Cast::new([("金額", DataType::Integer)]))
+            .on_reject(|r| {
+                seen.push(r.location.row);
+                Ok(())
+            })
+            .keep_rejects(1)
+            .run(&mut sink)
+            .unwrap();
+        // "abc" and "-350.50" are not integers; row 4 was rejected by the reader.
+        assert_eq!(seen, [Some(3), Some(4), Some(5)]);
+        assert_eq!(report.rejects.len(), 1);
+        assert_eq!(report.rejected, 3);
+    }
+
+    #[test]
+    fn unknown_column_fails_before_reading() {
+        let mut sink = MemorySink::default();
+        let err = Pipeline::new(source())
+            .transform(Select::new(["年月"]))
+            .run(&mut sink)
+            .unwrap_err();
+        assert!(err.to_string().contains("年月"), "{err}");
+        assert!(!sink.begun);
+    }
+}

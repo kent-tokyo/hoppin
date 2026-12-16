@@ -521,8 +521,10 @@ pub fn prepare(raw: &[String]) -> Result<Prepared, String> {
     };
     let load_id = a.load_id.unwrap_or_else(|| new_run_id(&months.label()));
     let source_files: Vec<String> = picked.iter().map(|f| f.path.clone()).collect();
-    // Hashing reads every file, so only do it for a real run.
-    let source_hashes = if a.execute {
+    // --skip-unchanged must know the hashes before the run. Otherwise they
+    // are computed while the files are read for loading (one read, not two),
+    // and dry runs don't read the files at all.
+    let source_hashes = if a.execute && a.skip_unchanged {
         hash_files(&source_files)?
     } else {
         Vec::new()
@@ -531,6 +533,7 @@ pub fn prepare(raw: &[String]) -> Result<Prepared, String> {
         load_id,
         source_hashes,
         source_files,
+        read_options: crate::replace_exec::read_options_label(),
         skipped,
         cleared,
     };
@@ -572,7 +575,7 @@ fn hash_files(files: &[String]) -> Result<Vec<String>, String> {
         .collect()
 }
 
-fn sha256_file(path: &Path) -> std::io::Result<String> {
+pub fn sha256_file(path: &Path) -> std::io::Result<String> {
     use sha2::{Digest, Sha256};
     use std::io::Read;
     let mut file = std::fs::File::open(path)?;

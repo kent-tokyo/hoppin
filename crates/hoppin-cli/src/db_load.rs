@@ -13,8 +13,17 @@ use hoppin_core::sql::{
 use hoppin_db::{Db, dialect_of_url, redact_url};
 use hoppin_snowflake::RowSource;
 
-use crate::replace_exec::{CsvFiles, is_csv};
-use crate::replace_plan::prepare;
+use crate::replace_exec::{CsvFiles, is_csv, read_options_label};
+use crate::replace_plan::{prepare, sha256_file};
+
+/// SHA-256 of each file, recorded in the load history and part of the load
+/// fingerprint (`--skip-unchanged`).
+fn hash_files(files: &[String]) -> Result<Vec<String>, String> {
+    files
+        .iter()
+        .map(|f| sha256_file(std::path::Path::new(f)).map_err(|e| format!("{f}: {e}")))
+        .collect()
+}
 
 pub const HELP: &str = "\
 hoppin db load: load CSV files into PostgreSQL / MySQL / MariaDB / SQLite
@@ -156,7 +165,13 @@ fn append_job(url: String, d: Dialect, raw: &[String]) -> Result<Option<Job>, St
     };
     let meta = LoadMeta {
         load_id: load_id.unwrap_or_else(new_load_id),
+        source_hashes: if execute {
+            hash_files(&files)?
+        } else {
+            Vec::new()
+        },
         source_files: files.clone(),
+        read_options: read_options_label(),
         ..LoadMeta::default()
     };
     let plan = plan_append(d, &target, &meta).map_err(|e| e.to_string())?;
@@ -205,12 +220,18 @@ fn replace_job(url: String, d: Dialect, raw: &[String]) -> Result<Option<Job>, S
                 }
                 hoppin_snowflake::PeriodColumn::Date(c) => PeriodColumn::Date(c.clone()),
             };
+            let source_hashes = if p.execute && i.meta.source_hashes.is_empty() {
+                hash_files(&i.meta.source_files)?
+            } else {
+                i.meta.source_hashes.clone()
+            };
             let meta = LoadMeta {
                 load_id: i.meta.load_id.clone(),
                 source_files: i.meta.source_files.clone(),
-                source_hashes: i.meta.source_hashes.clone(),
+                source_hashes,
                 skipped: i.meta.skipped.clone(),
                 cleared: i.meta.cleared.clone(),
+                read_options: i.meta.read_options.clone(),
             };
             Some(
                 plan_replace(d, &target, &period_column, &i.months, &meta)

@@ -1,7 +1,42 @@
 //! Load plans: period replace ("洗い替え") and append.
 
 use super::Dialect;
+use crate::fingerprint::LoadFingerprint;
 use crate::{MonthSet, Period};
+
+/// The load fingerprint (`--skip-unchanged`), when every file hash is known.
+fn fingerprint(
+    target: &Target,
+    strategy: &str,
+    period_column: String,
+    loaded: &MonthSet,
+    deleted: &MonthSet,
+    meta: &LoadMeta,
+) -> Option<String> {
+    if !meta.source_files.is_empty() && meta.source_hashes.len() != meta.source_files.len() {
+        return None;
+    }
+    let key = |m: &MonthSet| m.months().iter().map(|p| p.key()).collect::<Vec<_>>();
+    Some(
+        LoadFingerprint {
+            table: target.table.clone(),
+            strategy: strategy.into(),
+            period_column,
+            columns: target.columns.clone(),
+            sum_columns: target.sum_columns.clone(),
+            loaded: key(loaded),
+            deleted: key(deleted),
+            files: meta
+                .source_files
+                .iter()
+                .cloned()
+                .zip(meta.source_hashes.iter().cloned())
+                .collect(),
+            read_options: meta.read_options.clone(),
+        }
+        .digest(),
+    )
+}
 
 /// How the target table records which month a row belongs to.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -49,6 +84,8 @@ pub struct LoadMeta {
     pub skipped: Vec<Period>,
     /// Requested months with no file whose rows are deleted anyway.
     pub cleared: Vec<Period>,
+    /// Settings used to read the files, part of the load fingerprint.
+    pub read_options: String,
 }
 
 impl LoadMeta {
@@ -97,7 +134,7 @@ impl FailureRecord {
 }
 
 const HISTORY_COLS: &str = "load_id, target_table, periods, skipped_periods, cleared_periods, source_files, source_hashes, \
-     row_count";
+     fingerprint, row_count";
 
 /// A load plan.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -336,16 +373,36 @@ pub fn plan_replace(
     } = &c;
 
     let has_input = !months.is_empty();
-    let unchanged_check = (!meta.source_hashes.is_empty()).then(|| {
-        let hashes = d.quote_str(&meta.source_hashes.join("\n"));
-        format!(
-            "SELECT COUNT(*) FROM (\n  \
-             SELECT periods, source_hashes FROM {history}\n  \
+    let fp = fingerprint(
+        target,
+        "period-replace",
+        match period_column {
+            PeriodColumn::YearMonthText(c) => format!("month-text:{c}"),
+            PeriodColumn::Date(c) => format!("date:{c}"),
+        },
+        months,
+        &deleted,
+        meta,
+    );
+    // Any other load since (even of other months) changes the newest row, so
+    // a needed run is never skipped.
+    let unchanged_check = fp
+        .as_ref()
+        .filter(|_| !meta.source_files.is_empty())
+        .map(|fp| {
+            format!(
+                "SELECT COUNT(*) FROM (\n  \
+             SELECT fingerprint FROM {history}\n  \
              WHERE target_table = {table_lit} AND status = 'success'\n  \
              ORDER BY loaded_at DESC LIMIT 1\n) AS last_load \
-             WHERE periods = {label} AND source_hashes = {hashes}"
-        )
-    });
+             WHERE fingerprint = {}",
+                d.quote_str(fp)
+            )
+        });
+    let files = &format!(
+        "{files}, {}",
+        fp.as_ref().map_or("NULL".into(), |f| d.quote_str(f))
+    );
     let mut steps = vec![Step::Sql(d.create_history(history))];
     steps.extend(engine_check(d, &target.table));
     if has_input {
@@ -443,6 +500,12 @@ pub fn plan_append(dialect: Dialect, target: &Target, meta: &LoadMeta) -> Result
         files,
         ..
     } = &c;
+    let empty = MonthSet::new([]);
+    let fp = fingerprint(target, "append", String::new(), &empty, &empty, meta);
+    let files = &format!(
+        "{files}, {}",
+        fp.as_ref().map_or("NULL".into(), |f| d.quote_str(f))
+    );
     let mut steps = vec![Step::Sql(d.create_history(history))];
     steps.extend(engine_check(d, &target.table));
     steps.extend([
@@ -696,7 +759,7 @@ mod tests {
         );
         let script = plan.to_sql_script();
         assert!(script.contains(r#"WHERE "売上日" >= '2026-10-01' AND "売上日" < '2026-11-01'"#));
-        assert!(script.contains("'(none)', NULL, '202610', '', NULL, 0)"));
+        assert!(script.contains("'(none)', NULL, '202610', '', NULL, 'sha256:"));
     }
 
     #[test]
@@ -712,12 +775,15 @@ mod tests {
         let p = plan_replace(Dialect::Postgres, &target("t"), &col, &nov, &m).unwrap();
         let check = p.unchanged_check.clone().unwrap();
         // PostgreSQL and MySQL need an alias on the derived table.
-        assert!(
-            check.contains(
-                ") AS last_load WHERE periods = '202611' AND source_hashes = 'sha256:ab'"
-            )
-        );
-        assert!(p.to_sql_script().contains("'sha256:ab', COUNT(*)"));
+        assert!(check.contains(") AS last_load WHERE fingerprint = 'sha256:"));
+        assert!(p.to_sql_script().contains("'sha256:ab', 'sha256:"));
+        // A different read setting changes the fingerprint.
+        let m2 = LoadMeta {
+            read_options: "csv cp932".into(),
+            ..m.clone()
+        };
+        let p2 = plan_replace(Dialect::Postgres, &target("t"), &col, &nov, &m2).unwrap();
+        assert_ne!(p2.unchanged_check.unwrap(), check);
         assert!(p.history_ddl.contains("source_hashes TEXT"));
     }
 
@@ -732,7 +798,7 @@ mod tests {
         assert!(
             plan.failure_record
                 .sql("boom 'x'")
-                .ends_with("'(append)', NULL, NULL, 'C:\\\\data\\\\売上明細表_202611.xlsx', NULL, 0, 'failed', 'boom ''x''')")
+                .ends_with("'(append)', NULL, NULL, 'C:\\\\data\\\\売上明細表_202611.xlsx', NULL, NULL, 0, 'failed', 'boom ''x''')")
         );
     }
 

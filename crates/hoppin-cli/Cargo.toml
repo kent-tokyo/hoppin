@@ -19,7 +19,8 @@ chrono = { workspace = true }
 csv.workspace = true
 glob.workspace = true
 serde_json.workspace = true
-sha2 = "0.11"
+sha2.workspace = true
+flate2.workspace = true
 tokio = { version = "1", features = ["rt", "rt-multi-thread", "net"] }
 ureq.workspace = true
 hoppin-core.workspace = true

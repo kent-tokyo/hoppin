@@ -5,6 +5,9 @@ use std::path::Path;
 use std::time::Instant;
 
 use hoppin_core::notify::{JobReport, JobStatus};
+use std::io::{BufRead, BufReader, Read};
+
+use hoppin_core::fingerprint::Sha256Hasher;
 use hoppin_csv::{CsvOptions, CsvReader, Row};
 use hoppin_snowflake::{RowSource, RunOptions, SnowflakeConfig, connect, is_unchanged, run_plan};
 
@@ -86,7 +89,7 @@ fn execute(p: &Prepared) -> Result<Outcome, String> {
     for f in &p.files {
         if !is_csv(f) {
             return Err(format!(
-                "{f}: only CSV / TSV / TXT files can be loaded yet (Excel support is coming in 0.2.0)"
+                "{f}: only CSV / TSV / TXT files (plain or .gz) can be loaded yet (Excel support is coming in 0.2.0)"
             ));
         }
     }
@@ -120,10 +123,13 @@ fn execute(p: &Prepared) -> Result<Outcome, String> {
     })
 }
 
+/// CSV / TSV / TXT, plain or gzip (`.csv.gz`).
 pub fn is_csv(path: &str) -> bool {
-    let ext = Path::new(path)
+    let lower = path.to_lowercase();
+    let name = lower.strip_suffix(".gz").unwrap_or(&lower);
+    let ext = Path::new(name)
         .extension()
-        .map(|e| e.to_string_lossy().to_ascii_lowercase());
+        .map(|e| e.to_string_lossy().into_owned());
     matches!(ext.as_deref(), Some("csv" | "tsv" | "txt"))
 }
 
@@ -135,7 +141,65 @@ pub fn is_csv(path: &str) -> bool {
 pub struct CsvFiles {
     files: std::vec::IntoIter<String>,
     columns: Vec<String>,
-    current: Option<(String, CsvReader, Vec<usize>)>,
+    current: Option<(String, CsvReader, Vec<usize>, SharedHasher)>,
+    /// SHA-256 of each finished file, in order.
+    hashes: Vec<String>,
+}
+
+/// How replace reads its source files. Changing this changes the load
+/// fingerprint (`--skip-unchanged`), so a file read differently is reloaded.
+pub fn read_options() -> CsvOptions {
+    CsvOptions {
+        header: hoppin_csv::HeaderMode::Yes,
+        ..CsvOptions::default()
+    }
+}
+
+/// [`read_options`] as text, for the load fingerprint.
+pub fn read_options_label() -> String {
+    format!("csv {:?}", read_options())
+}
+
+/// Hash of the bytes read so far, and how many there were.
+type SharedHasher = std::rc::Rc<std::cell::RefCell<Option<(Sha256Hasher, u64)>>>;
+
+/// Passes bytes through and hashes them (the raw file, before gzip).
+struct HashingReader<R> {
+    inner: R,
+    hasher: SharedHasher,
+}
+
+impl<R: Read> Read for HashingReader<R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let n = self.inner.read(buf)?;
+        if let Some((h, len)) = self.hasher.borrow_mut().as_mut() {
+            h.update(&buf[..n]);
+            *len += n as u64;
+        }
+        Ok(n)
+    }
+}
+
+/// Open a CSV / TSV file, plain or gzip (by content, like `inspect`),
+/// hashing the file's bytes as they are read.
+fn open_hashed(path: &str) -> std::io::Result<(CsvReader, SharedHasher)> {
+    let hasher: SharedHasher =
+        std::rc::Rc::new(std::cell::RefCell::new(Some((Sha256Hasher::new(), 0))));
+    let raw = HashingReader {
+        inner: std::fs::File::open(path)?,
+        hasher: hasher.clone(),
+    };
+    let mut buffered = BufReader::new(raw);
+    let gzip = buffered.fill_buf()?.starts_with(&[0x1F, 0x8B]);
+    let reader = if gzip {
+        CsvReader::from_reader(
+            flate2::bufread::MultiGzDecoder::new(buffered),
+            read_options(),
+        )?
+    } else {
+        CsvReader::from_reader(buffered, read_options())?
+    };
+    Ok((reader, hasher))
 }
 
 impl CsvFiles {
@@ -144,6 +208,7 @@ impl CsvFiles {
             files: files.into_iter(),
             columns,
             current: None,
+            hashes: Vec::new(),
         }
     }
 
@@ -151,11 +216,7 @@ impl CsvFiles {
         let Some(path) = self.files.next() else {
             return Ok(false);
         };
-        let options = CsvOptions {
-            header: hoppin_csv::HeaderMode::Yes,
-            ..CsvOptions::default()
-        };
-        let reader = CsvReader::open(&path, options).map_err(|e| format!("{path}: {e}"))?;
+        let (reader, hasher) = open_hashed(&path).map_err(|e| format!("{path}: {e}"))?;
         let headers = reader.headers();
         let mut index = Vec::with_capacity(self.columns.len());
         for c in &self.columns {
@@ -169,8 +230,19 @@ impl CsvFiles {
                 }
             }
         }
-        self.current = Some((path, reader, index));
+        self.current = Some((path, reader, index, hasher));
         Ok(true)
+    }
+}
+
+/// The hash of the whole file. The reader normally consumes every byte; if
+/// it stopped short (or the file changed size meanwhile), hash the file
+/// again from disk so the result always matches `sha256_file`.
+fn finish_hash(path: &str, h: Sha256Hasher, len: u64) -> std::io::Result<String> {
+    if std::fs::metadata(path)?.len() == len {
+        Ok(h.finish())
+    } else {
+        crate::replace_plan::sha256_file(Path::new(path))
     }
 }
 
@@ -179,14 +251,24 @@ impl RowSource for CsvFiles {
         &self.columns
     }
 
+    fn source_hashes(&self) -> Option<Vec<String>> {
+        (self.current.is_none() && self.files.len() == 0).then(|| self.hashes.clone())
+    }
+
     fn next_row(&mut self) -> Result<Option<Vec<Option<String>>>, String> {
         loop {
             if self.current.is_none() && !self.open_next()? {
                 return Ok(None);
             }
-            let (path, reader, index) = self.current.as_mut().expect("opened above");
+            let (path, reader, index, hasher) = self.current.as_mut().expect("opened above");
             match reader.next() {
-                None => self.current = None,
+                None => {
+                    let hasher = hasher.clone();
+                    let (path, ..) = self.current.take().expect("opened above");
+                    let (h, len) = hasher.borrow_mut().take().expect("hashed once");
+                    let hash = finish_hash(&path, h, len).map_err(|e| format!("{path}: {e}"))?;
+                    self.hashes.push(hash);
+                }
                 Some(Err(e)) => return Err(format!("{path}: {e}")),
                 Some(Ok(Row::Bad(bad))) => {
                     return Err(format!("{path} line {}: {}", bad.line, bad.reason));
@@ -296,23 +378,58 @@ mod tests {
         // SHA-256 of the file contents, recorded with the load.
         let hash = "sha256:c15a4411f8ea48345bc5ac6cbb19dac81a0eb8e1362ad9dfee9911c7ddaf1fae";
         assert!(p.text.contains(hash), "{}", p.text);
-        assert!(
-            plan.unchanged_check.contains("source_hashes = 'sha256:"),
-            "{}",
-            plan.unchanged_check
-        );
-        assert!(plan.unchanged_check.contains("periods = '202611'"));
-        // Same contents → same hash; changed contents → different hash.
+        let check = plan.unchanged_check.clone().unwrap();
+        assert!(check.contains("WHERE fingerprint = 'sha256:"), "{check}");
+        // Same contents → same fingerprint; changed contents → different.
         let again = prepare(&args).unwrap().plan.unwrap();
         assert_eq!(again.unchanged_check, plan.unchanged_check);
         write(&d, "売上_202611.csv", "年月,金額\n202611,101\n".as_bytes());
         let changed = prepare(&args).unwrap().plan.unwrap();
         assert_ne!(changed.unchanged_check, plan.unchanged_check);
+
+        // Without --skip-unchanged the files are not read up front: the
+        // hashes are computed while loading. Dry runs never read them.
+        let no_skip: Vec<String> = args
+            .iter()
+            .filter(|a| *a != "--skip-unchanged")
+            .cloned()
+            .collect();
+        let p = prepare(&no_skip).unwrap();
+        assert!(p.plan.unwrap().unchanged_check.is_none());
+        assert!(p.text.contains("computed while loading"), "{}", p.text);
+    }
+
+    #[test]
+    fn hashes_while_reading_match_a_separate_hash() {
+        let d = tempdir("readhash");
+        let body = "年月,金額\n202611,100\n202611,200\n";
+        let plain = write(&d, "売上_202611.csv", body.as_bytes());
+        let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+        std::io::Write::write_all(&mut gz, body.as_bytes()).unwrap();
+        let gz = write(&d, "売上_202612.csv.gz", &gz.finish().unwrap());
+        let mut src = CsvFiles::new(
+            vec![plain.clone(), gz.clone()],
+            vec!["年月".into(), "金額".into()],
+        );
+        assert_eq!(src.source_hashes(), None);
+        let mut n = 0;
+        while src.next_row().unwrap().is_some() {
+            n += 1;
+        }
+        assert_eq!(n, 4, "the .gz file is read too");
+        let expected: Vec<String> = [&plain, &gz]
+            .iter()
+            .map(|f| crate::replace_plan::sha256_file(Path::new(f)).unwrap())
+            .collect();
+        assert_eq!(src.source_hashes(), Some(expected));
     }
 
     #[test]
     fn excel_is_not_loaded_yet() {
         assert!(is_csv("a/売上_202611.CSV"));
+        assert!(is_csv("a/売上_202611.csv.gz"));
+        assert!(is_csv("a/売上_202611.TSV.GZ"));
+        assert!(!is_csv("売上_202611.gz"));
         assert!(!is_csv("売上_202611.xlsx"));
     }
 }
