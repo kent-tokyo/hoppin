@@ -65,8 +65,11 @@ Options:
                           1,234 / ▲234 / (234) / ¥1,234 load as numbers; any
                           other text in these columns stops the load
   --history-table NAME    load history table (default: <DB.SCHEMA>.HOPPIN_LOAD_HISTORY)
-  --tz-offset +09:00      time zone for relative periods
-                          (default: HOPPIN_TZ_OFFSET, else this computer's time zone)
+  --tz ZONE               time zone for relative periods (today, this-month, ...):
+                          Asia/Tokyo, Asia/Shanghai, Asia/Taipei, Asia/Seoul, JST,
+                          日本時間, 北京时间, or an offset like +09:00
+                          (default: HOPPIN_TZ, else this computer's time zone;
+                          --tz-offset / HOPPIN_TZ_OFFSET are the same)
   --today YYYYMM[DD]      pretend this is the current month or day (for testing schedules)
   --load-id ID            id recorded in the history table
                           (default: unique per run, e.g. hoppin-202611-20261216T073500Z-1a2b3c4d)
@@ -199,7 +202,7 @@ fn parse_args(raw: &[String]) -> Result<Option<Args>, String> {
                     .collect()
             }
             "--history-table" => a.history_table = Some(val(arg)?),
-            "--tz-offset" => a.tz_offset = Some(val(arg)?),
+            "--tz" | "--tz-offset" => a.tz_offset = Some(val(arg)?),
             "--today" => a.today = Some(val(arg)?),
             "--load-id" => a.load_id = Some(val(arg)?),
             "--allow-missing" => a.on_missing = OnMissing::Delete,
@@ -232,23 +235,6 @@ fn parse_args(raw: &[String]) -> Result<Option<Args>, String> {
         }
     }
     Ok(Some(a))
-}
-
-/// Parse `+09:00`, `-05:30`, `+9` into minutes.
-fn parse_offset(s: &str) -> Result<i32, String> {
-    let err = || format!("invalid --tz-offset {s:?} (expected like +09:00)");
-    let (sign, rest) = match s.as_bytes().first() {
-        Some(b'+') => (1, &s[1..]),
-        Some(b'-') => (-1, &s[1..]),
-        _ => (1, s),
-    };
-    let (h, m) = rest.split_once(':').unwrap_or((rest, "0"));
-    let h: i32 = h.parse().map_err(|_| err())?;
-    let m: i32 = m.parse().map_err(|_| err())?;
-    if !(0..=14).contains(&h) || !(0..60).contains(&m) {
-        return Err(err());
-    }
-    Ok(sign * (h * 60 + m))
 }
 
 /// Unique id for one run: `hoppin-<periods>-<UTC time>-<random>`.
@@ -389,12 +375,18 @@ pub fn prepare(raw: &[String]) -> Result<Prepared, String> {
             }
         },
         None => {
-            let off = a
-                .tz_offset
-                .or_else(|| std::env::var("HOPPIN_TZ_OFFSET").ok())
-                .map(|s| parse_offset(&s))
-                .transpose()?
-                .unwrap_or_else(local_offset_minutes);
+            let given = match a.tz_offset {
+                Some(v) => Some(("--tz", v)),
+                None => ["HOPPIN_TZ", "HOPPIN_TZ_OFFSET"]
+                    .into_iter()
+                    .find_map(|k| std::env::var(k).ok().map(|v| (k, v))),
+            };
+            let off = match given {
+                Some((from, v)) => crate::tz::parse_zone(&v)
+                    .map_err(|e| format!("{from}: {e}"))?
+                    .offset_minutes_now(),
+                None => local_offset_minutes(),
+            };
             current_date(off)
         }
     };
@@ -1079,11 +1071,37 @@ mod tests {
     }
 
     #[test]
-    fn offsets() {
-        assert_eq!(parse_offset("+09:00"), Ok(540));
-        assert_eq!(parse_offset("-05:30"), Ok(-330));
-        assert_eq!(parse_offset("9"), Ok(540));
-        assert!(parse_offset("+25:00").is_err());
+    fn time_zone_names() {
+        for tz in ["Asia/Tokyo", "JST", "日本時間", "Asia/Shanghai", "+08:00"] {
+            let mut a = args(&BASE);
+            a.extend(args(&[
+                "--period",
+                "this-month",
+                "--tz",
+                tz,
+                "売上明細表_202611.xlsx",
+            ]));
+            assert!(run(&a).is_ok(), "{tz}");
+        }
+        let mut a = args(&BASE);
+        a.extend(args(&[
+            "--period",
+            "this-month",
+            "--tz-offset",
+            "CST",
+            "売上明細表_202611.xlsx",
+        ]));
+        let e = run(&a).unwrap_err();
+        assert!(e.contains("--tz") && e.contains("ambiguous"), "{e}");
+        let mut b = args(&BASE);
+        b.extend(args(&[
+            "--period",
+            "this-month",
+            "--tz",
+            "+25:00",
+            "売上明細表_202611.xlsx",
+        ]));
+        assert!(run(&b).is_err());
     }
 
     #[test]
