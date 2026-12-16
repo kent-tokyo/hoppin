@@ -26,6 +26,8 @@ First published release (`hoppin` (CLI, `cargo install hoppin`), `hoppin-core`, 
 
 ### Changed
 
+- Roadmap reordered: 0.0.2 fixes → 0.1.0 CSV and encodings → 0.2.0 Excel and Snowflake execution (first usable release) → 0.3.0 Python → 0.4.0 Web UI → 0.5.0+ Hop compatibility; benchmark targets added ([#6])
+- README and roadmap now position Hoppin as a CJK-first ETL tool; Korean encodings (EUC-KR / CP949) added to the 0.1.0 plan; Korean added as a UI language (`Locale::Ko`) ([#6])
 - Relative periods (`this-month`, …) now use this computer's time zone by default instead of UTC; `--tz-offset` / `HOPPIN_TZ_OFFSET` still override it ([#7])
 - Removed unused dependencies between stub crates ([#7])
 
@@ -40,4 +42,5 @@ First published release (`hoppin` (CLI, `cargo install hoppin`), `hoppin-core`, 
 [#3]: https://github.com/kent-tokyo/hoppin/pull/3
 [#4]: https://github.com/kent-tokyo/hoppin/pull/4
 [#5]: https://github.com/kent-tokyo/hoppin/pull/5
+[#6]: https://github.com/kent-tokyo/hoppin/pull/6
 [#7]: https://github.com/kent-tokyo/hoppin/pull/7
