@@ -1,4 +1,35 @@
-# Adding columns while loading (`--add-column`)
+# Columns: matching, renaming and adding
+
+## Matching file columns (`--columns`, `--match-columns`)
+
+`--columns` lists the target columns, in the target's names. Each is read
+from a file column:
+
+| `--columns` entry | Read from |
+|---|---|
+| `売上番号` | the file column named `売上番号` (default: by header name) |
+| `sales_no=売上番号` | the file column `売上番号`, loaded into `sales_no` |
+| `sales_no=#2` | the file's 2nd column, whatever its name |
+
+By default columns are matched by header name, so files whose columns are
+in a different order (or have extra columns) load the same way.
+`--match-columns position` matches by order instead: the N-th entry of
+`--columns` is read from the file's N-th column (entries written
+`TARGET=FILE_COLUMN` still match by name). The header row is still read
+and skipped.
+
+```sh
+# 売上番号 → sales_no, 金額 → amount, any column order in the files
+hoppin replace ... --columns 'YM=年月,sales_no=売上番号,amount=金額' --month-column YM --sum-columns amount ...
+# By position: 1st column → YM, 2nd → sales_no, 3rd → amount
+hoppin replace ... --columns YM,sales_no,amount --match-columns position ...
+```
+
+`--sum-columns`, `--month-column` and `--date-column` use the target's
+names. A changed mapping changes the load fingerprint, so
+`--skip-unchanged` reloads.
+
+## Adding columns (`--add-column`)
 
 `hoppin replace`, `hoppin replace-plan` and `hoppin db load` (replace and
 append) can load columns that are not in the source files. Each

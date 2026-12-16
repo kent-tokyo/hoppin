@@ -96,6 +96,7 @@ fn execute(p: &Prepared) -> Result<Outcome, String> {
     }
     let config = SnowflakeConfig::from_env().map_err(|e| e.to_string())?;
     let mut source = CsvFiles::new(p.files.clone(), p.columns.clone())
+        .with_source_names(p.sources.clone())
         .with_added(p.added.clone())
         .with_excel_options(p.excel.clone())
         .with_csv_options(p.csv.clone());
@@ -144,12 +145,14 @@ pub fn is_csv(path: &str) -> bool {
 /// Any row that can't be read cleanly stops the load.
 pub struct CsvFiles {
     files: std::vec::IntoIter<String>,
-    /// Columns read from the files.
+    /// File columns (header names) to read.
     read: Vec<String>,
-    /// `read`, then the added columns: what each row holds.
+    /// Target names of the `read` columns.
+    targets: Vec<String>,
+    /// `targets`, then the added columns: what each row holds.
     columns: Vec<String>,
     /// Columns added to every row (`--add-column`).
-    added: Vec<crate::add_column::Resolved>,
+    added: Vec<crate::load_columns::Resolved>,
     current: Option<Current>,
     /// SHA-256 of each finished file, in order.
     hashes: Vec<String>,
@@ -252,6 +255,7 @@ impl CsvFiles {
         CsvFiles {
             files: files.into_iter(),
             read: columns.clone(),
+            targets: columns.clone(),
             columns,
             added: Vec::new(),
             current: None,
@@ -262,10 +266,19 @@ impl CsvFiles {
         }
     }
 
+    /// Read the columns from file columns with other names
+    /// (`--columns sales_no=売上番号`): one header name per column given to
+    /// `new`, in the same order.
+    pub fn with_source_names(mut self, sources: Vec<String>) -> CsvFiles {
+        assert_eq!(sources.len(), self.targets.len(), "one source per column");
+        self.read = sources;
+        self
+    }
+
     /// Columns added after the file's columns to every row (`--add-column`).
-    pub fn with_added(mut self, added: Vec<crate::add_column::Resolved>) -> CsvFiles {
+    pub fn with_added(mut self, added: Vec<crate::load_columns::Resolved>) -> CsvFiles {
         self.columns = self
-            .read
+            .targets
             .iter()
             .cloned()
             .chain(added.iter().map(|a| a.name.clone()))
@@ -300,7 +313,7 @@ impl CsvFiles {
                 .map_err(|e| format!("{path}: {e}"))?;
             let reader =
                 ExcelReader::open(&path, self.excel.clone()).map_err(|e| format!("{path}: {e}"))?;
-            let index = column_index(&path, reader.headers(), &self.read)?;
+            let index = crate::load_columns::column_index(&path, reader.headers(), &self.read)?;
             self.current = Some(Current::Excel {
                 path,
                 reader: Box::new(reader),
@@ -310,7 +323,7 @@ impl CsvFiles {
         } else {
             let (reader, hasher) =
                 open_hashed(&path, &self.csv).map_err(|e| format!("{path}: {e}"))?;
-            let index = column_index(&path, reader.headers(), &self.read)?;
+            let index = crate::load_columns::column_index(&path, reader.headers(), &self.read)?;
             self.current = Some(Current::Csv {
                 path,
                 reader: Box::new(reader),
@@ -320,22 +333,6 @@ impl CsvFiles {
         }
         Ok(true)
     }
-}
-
-/// Position of each column to load in the file's header (matched by name,
-/// ignoring surrounding spaces).
-fn column_index(path: &str, headers: &[String], columns: &[String]) -> Result<Vec<usize>, String> {
-    columns
-        .iter()
-        .map(|c| {
-            headers.iter().position(|h| h.trim() == c).ok_or_else(|| {
-                format!(
-                    "{path}: column {c:?} not found in the header ({})",
-                    headers.join(", ")
-                )
-            })
-        })
-        .collect()
 }
 
 /// The hash of the whole file. The reader normally consumes every byte; if
@@ -638,11 +635,11 @@ mod tests {
             "日付,金額\n2026-12-01,10\n".as_bytes(),
         );
         let added = vec![
-            crate::add_column::parse("LOADED_AT=text:2026-12-17 07:30:05").unwrap(),
-            crate::add_column::parse("SRC=file").unwrap(),
-            crate::add_column::parse("SHEET=sheet").unwrap(),
+            crate::load_columns::parse("LOADED_AT=text:2026-12-17 07:30:05").unwrap(),
+            crate::load_columns::parse("SRC=file").unwrap(),
+            crate::load_columns::parse("SHEET=sheet").unwrap(),
         ];
-        let added = crate::add_column::resolve(&added, chrono::Utc::now(), None, "id");
+        let added = crate::load_columns::resolve(&added, chrono::Utc::now(), None, "id");
         let mut src =
             CsvFiles::new(vec![x, c], vec!["日付".into(), "金額".into()]).with_added(added);
         assert_eq!(src.columns(), ["日付", "金額", "LOADED_AT", "SRC", "SHEET"]);

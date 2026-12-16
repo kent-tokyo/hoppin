@@ -1,3 +1,10 @@
+//! Which columns a load writes.
+//!
+//! `--columns sales_no=売上番号,年月`: each target column, read from the file
+//! column of the same name or, after `=`, from a file column with another
+//! name, or by position (`sales_no=#1`, or `--match-columns position` for
+//! every column).
+//!
 //! `--add-column NAME=VALUE`: columns that are not in the source files but
 //! are loaded with every row, such as the time of the load in a chosen time
 //! zone (`LOADED_AT=now(Asia/Shanghai)`) or the source file name.
@@ -10,6 +17,130 @@
 use chrono::{DateTime, Local, Utc};
 
 use crate::tz::{Zone, parse_zone};
+
+/// `--columns`: target names and the file column each is read from.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ColumnMap {
+    /// Target column names, in load order.
+    pub targets: Vec<String>,
+    /// File column (header) names, one per target.
+    pub sources: Vec<String>,
+}
+
+impl ColumnMap {
+    /// Parse `A,B,target=source`. Spaces around names are ignored.
+    pub fn parse(list: &str) -> Result<ColumnMap, String> {
+        let mut map = ColumnMap::default();
+        for item in list.split(',') {
+            let item = item.trim();
+            if item.is_empty() {
+                continue;
+            }
+            let (target, source) = match item.split_once('=') {
+                Some((t, s)) => (t.trim(), s.trim()),
+                None => (item, item),
+            };
+            if target.is_empty() || source.is_empty() {
+                return Err(format!(
+                    "--columns {item:?}: expected TARGET=FILE_COLUMN, e.g. sales_no=売上番号"
+                ));
+            }
+            if let Some(n) = source.strip_prefix('#')
+                && !matches!(n.parse::<usize>(), Ok(1..))
+            {
+                return Err(format!(
+                    "--columns {item:?}: #N is a column position from 1, e.g. sales_no=#1"
+                ));
+            }
+            map.targets.push(target.to_string());
+            map.sources.push(source.to_string());
+        }
+        Ok(map)
+    }
+
+    /// `--match-columns position`: a column without `=` is read from the
+    /// file column at its own position (`#1`, `#2`, ...).
+    pub fn by_position(mut self) -> ColumnMap {
+        for (i, (t, s)) in self.targets.iter().zip(self.sources.iter_mut()).enumerate() {
+            if t == s {
+                *s = format!("#{}", i + 1);
+            }
+        }
+        self
+    }
+
+    /// Whether any column is read from a file column with another name.
+    pub fn renames(&self) -> bool {
+        self.targets != self.sources
+    }
+
+    /// Dry-run lines for renamed columns: `-- column: sales_no <- 売上番号`.
+    pub fn report(&self) -> String {
+        self.targets
+            .iter()
+            .zip(&self.sources)
+            .filter(|(t, s)| t != s)
+            .map(|(t, s)| format!("-- column: {t} <- {s} (file column)\n"))
+            .collect()
+    }
+
+    /// The mapping for the load fingerprint (empty without renames).
+    pub fn label(&self) -> String {
+        if !self.renames() {
+            return String::new();
+        }
+        let pairs: Vec<String> = self
+            .targets
+            .iter()
+            .zip(&self.sources)
+            .filter(|(t, s)| t != s)
+            .map(|(t, s)| format!("{t}={s}"))
+            .collect();
+        format!("; columns {}", pairs.join(", "))
+    }
+}
+
+/// `--match-columns name|position`: `true` for position.
+pub fn parse_match(v: &str) -> Result<bool, String> {
+    match v {
+        "name" => Ok(false),
+        "position" => Ok(true),
+        _ => Err(format!(
+            "--match-columns must be name or position (got {v})"
+        )),
+    }
+}
+
+/// Position (0-based) of each file column to read in `headers`: by name
+/// (ignoring surrounding spaces) or by position for `#N`.
+pub fn column_index(
+    path: &str,
+    headers: &[String],
+    sources: &[String],
+) -> Result<Vec<usize>, String> {
+    sources
+        .iter()
+        .map(|c| {
+            if let Some(n) = c.strip_prefix('#').and_then(|n| n.parse::<usize>().ok()) {
+                return if (1..=headers.len()).contains(&n) {
+                    Ok(n - 1)
+                } else {
+                    Err(format!(
+                        "{path}: column {c} not found: the file has {} columns ({})",
+                        headers.len(),
+                        headers.join(", ")
+                    ))
+                };
+            }
+            headers.iter().position(|h| h.trim() == c).ok_or_else(|| {
+                format!(
+                    "{path}: column {c:?} not found in the header ({})",
+                    headers.join(", ")
+                )
+            })
+        })
+        .collect()
+}
 
 /// What an added column holds.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -363,6 +494,59 @@ mod tests {
             let e = check(&added, &cols, &sums, Some("P")).unwrap_err();
             assert!(e.contains(want), "{e}");
         }
+    }
+
+    #[test]
+    fn column_maps() {
+        let m = ColumnMap::parse("年月, sales_no = 売上番号 ,amount=金額,").unwrap();
+        assert_eq!(m.targets, ["年月", "sales_no", "amount"]);
+        assert_eq!(m.sources, ["年月", "売上番号", "金額"]);
+        assert!(m.renames());
+        assert_eq!(
+            m.report(),
+            "-- column: sales_no <- 売上番号 (file column)\n\
+             -- column: amount <- 金額 (file column)\n"
+        );
+        assert_eq!(m.label(), "; columns sales_no=売上番号, amount=金額");
+        let plain = ColumnMap::parse("a,b").unwrap();
+        assert!(!plain.renames());
+        assert_eq!(plain.label(), "");
+        for bad in ["=売上番号", "sales_no=", "a,="] {
+            assert!(
+                ColumnMap::parse(bad)
+                    .unwrap_err()
+                    .contains("TARGET=FILE_COLUMN")
+            );
+        }
+        for bad in ["a=#0", "a=#x", "a=#"] {
+            assert!(
+                ColumnMap::parse(bad).unwrap_err().contains("position"),
+                "{bad}"
+            );
+        }
+        let p = ColumnMap::parse("年月,amount=金額,x")
+            .unwrap()
+            .by_position();
+        assert_eq!(p.sources, ["#1", "金額", "#3"]);
+        assert_eq!(p.label(), "; columns 年月=#1, amount=金額, x=#3");
+        assert!(parse_match("position").unwrap());
+        assert!(!parse_match("name").unwrap());
+        assert!(parse_match("order").is_err());
+    }
+
+    #[test]
+    fn columns_by_name_or_position() {
+        let h: Vec<String> = ["金額", " 年月 ", "メモ"].map(String::from).to_vec();
+        let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            column_index("f", &h, &s(&["年月", "金額"])).unwrap(),
+            [1, 0]
+        );
+        assert_eq!(column_index("f", &h, &s(&["#3", "#1"])).unwrap(), [2, 0]);
+        let e = column_index("f", &h, &s(&["#4"])).unwrap_err();
+        assert!(e.contains("has 3 columns"), "{e}");
+        let e = column_index("f", &h, &s(&["売上"])).unwrap_err();
+        assert!(e.contains("not found in the header"), "{e}");
     }
 
     #[test]
