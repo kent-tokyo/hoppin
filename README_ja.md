@@ -1,5 +1,8 @@
 # Hoppin
 
+[![CI](https://github.com/kent-tokyo/hoppin/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/kent-tokyo/hoppin/actions/workflows/ci.yml)
+[![codecov](https://codecov.io/gh/kent-tokyo/hoppin/graph/badge.svg)](https://codecov.io/gh/kent-tokyo/hoppin)
+
 [English](README.md) | 日本語
 
 **CJK に強い ETL ツール。** Hoppin は、日本語・中国語・韓国語の業務データを前提に作った、軽量・高速な Rust 製 ETL ツールです。Apache Hop からの乗り換え先として設計しています。

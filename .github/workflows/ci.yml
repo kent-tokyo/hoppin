@@ -10,6 +10,10 @@ concurrency:
   group: ci-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
+permissions:
+  contents: read
+  id-token: write # Codecov upload via OIDC (no token secret)
+
 env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: 0
@@ -44,7 +48,7 @@ jobs:
       - if: steps.changes.outputs.rust == 'true'
         uses: dtolnay/rust-toolchain@stable
         with:
-          components: rustfmt, clippy
+          components: rustfmt, clippy, llvm-tools-preview
       - if: steps.changes.outputs.rust == 'true'
         uses: Swatinem/rust-cache@v2
       - if: steps.changes.outputs.rust == 'true'
@@ -52,7 +56,18 @@ jobs:
       - if: steps.changes.outputs.rust == 'true'
         run: cargo clippy --workspace --all-targets --locked
       - if: steps.changes.outputs.rust == 'true'
-        run: cargo test --workspace --locked
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-llvm-cov
+      # Runs the test suite once, with coverage instrumentation.
+      - if: steps.changes.outputs.rust == 'true'
+        run: cargo llvm-cov --workspace --locked --lcov --output-path lcov.info
+      - if: steps.changes.outputs.rust == 'true' && !github.event.pull_request.head.repo.fork
+        uses: codecov/codecov-action@v7
+        with:
+          files: lcov.info
+          use_oidc: true
+          fail_ci_if_error: false
 
   # macOS / Windows run on pushes to main (and on demand), not on every PR.
   cross:
