@@ -9,8 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- Faster CSV / TSV reading, with the same results: `hoppin inspect` is about 2.8× and `hoppin convert` about 2.1–2.4× faster on 10 million rows (4-CPU Linux VM, UTF-8 and CP932). Files are decoded, parsed and processed on three threads with bounded buffers, so memory stays flat (about 7 MB instead of 5.5 MB). `inspect` and `convert` no longer allocate every field, numbers are measured without copies, and U+FFFD is found with one search per row. All outputs, reject files and reports were compared byte for byte with 0.1.2 on the CJK fixtures, damaged and invalid rows, and four target encodings ([#PR])
-- `CsvReader::open` reads on background threads; `CsvReader::from_reader` still reads on the calling thread, `CsvReader::from_reader_threaded` is new. `CsvReader::for_each_borrowed` hands out rows without allocating their fields ([#PR])
+- Faster CSV / TSV reading, with the same results: `hoppin inspect` is about 2.8× and `hoppin convert` about 2.1–2.4× faster on 10 million rows (4-CPU Linux VM, UTF-8 and CP932). Files are decoded, parsed and processed on three threads with bounded buffers, so memory stays flat (about 7 MB instead of 5.5 MB). `inspect` and `convert` no longer allocate every field, numbers are measured without copies, and U+FFFD is found with one search per row. All outputs, reject files and reports were compared byte for byte with 0.1.2 on the CJK fixtures, damaged and invalid rows, and four target encodings ([#39])
+- `CsvReader::open` reads on background threads; `CsvReader::from_reader` still reads on the calling thread, `CsvReader::from_reader_threaded` is new. `CsvReader::for_each_borrowed` hands out rows without allocating their fields ([#39])
 
 ## [0.1.2] - 2026-12-17
 
@@ -225,4 +225,5 @@ First published release (`hoppin` (CLI, `cargo install hoppin`), `hoppin-core`, 
 [#35]: https://github.com/kent-tokyo/hoppin/pull/35
 [#36]: https://github.com/kent-tokyo/hoppin/pull/36
 [#37]: https://github.com/kent-tokyo/hoppin/pull/37
+[#39]: https://github.com/kent-tokyo/hoppin/pull/39
 [#38]: https://github.com/kent-tokyo/hoppin/pull/38
