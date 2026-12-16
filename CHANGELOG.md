@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Web UI: period replace review screen (`#/replace`). Pick a folder and file name pattern, the Snowflake table, period column, columns and period; Hoppin shows, month by month, what is replaced, left unchanged or deleted, the excluded files, the SQL, and the `hoppin replace` commands for the dry run and the load. Running the load from the UI comes later ([#PR])
+- `hoppin-server`: `POST /api/replace/files` and `POST /api/replace/plan` (the plan comes from the `hoppin` CLI's `replace-plan`, passed in as a planner) ([#PR])
+
+### Security
+
+- `hoppin serve` on `127.0.0.1` answers only requests addressed to `localhost` or a loopback address, so web pages cannot reach the local API through DNS rebinding ([#PR])
+
 ### Fixed
 
 - `--skip-unchanged` could skip a run that had to delete data: the same files with `--on-missing skip` and then `--on-missing delete` looked unchanged. The check now compares a load fingerprint (`fingerprint` column in the load history) of the target, period column, columns, sum columns, months loaded, months deleted, file paths and hashes, and read settings. `hoppin-core`: `fingerprint::LoadFingerprint` for every planner. Load history tables created by 0.1.0 get the new column automatically ([#28])

@@ -66,7 +66,7 @@ Codes with leading zeros (`007`, `0120…`) stay text, so postal codes and produ
 hoppin serve --open        # http://localhost:4580/
 ```
 
-Drop a CSV / TSV file to see how Hoppin reads it: the detected encoding and how sure the guess is, the delimiter, column types, rows set aside, suspected mojibake and the first 200 rows. The encoding and delimiter can be changed on the page. Text in the data is shown with the glyphs of its language (Japanese, Simplified / Traditional Chinese, Korean), and the UI is available in ja / en / zh-Hans / zh-Hant / ko. The server listens on `127.0.0.1` only; files never leave the computer.
+Drop a CSV / TSV file to see how Hoppin reads it: the detected encoding and how sure the guess is, the delimiter, column types, rows set aside, suspected mojibake and the first 200 rows. The encoding and delimiter can be changed on the page. The **Period replace** tab reviews a monthly replace load before it runs: which months are replaced, left unchanged or deleted, and the exact `hoppin replace` command. Text in the data is shown with the glyphs of its language (Japanese, Simplified / Traditional Chinese, Korean), and the UI is available in ja / en / zh-Hans / zh-Hant / ko. The server listens on `127.0.0.1` only; files never leave the computer.
 
 On Windows, unzip `hoppin-<version>-windows-x64.zip` from the [GitHub Release](https://github.com/kent-tokyo/hoppin/releases) and double-click `start-hoppin.bat`. It opens the browser, and closing the console window stops Hoppin. `start-hoppin.bat 4581` uses another port.
 

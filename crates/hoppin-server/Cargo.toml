@@ -22,6 +22,7 @@ axum = { version = "0.8", default-features = false, features = ["http1", "json",
 hoppin-core.workspace = true
 hoppin-csv.workspace = true
 hoppin-encoding.workspace = true
+glob.workspace = true
 http-body-util = "0.1"
 rust-embed = { version = "8", features = ["mime-guess"] }
 serde.workspace = true

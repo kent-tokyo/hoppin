@@ -226,8 +226,27 @@ fn local_offset_minutes() -> i32 {
     chrono::Local::now().offset().local_minus_utc() / 60
 }
 
+/// What the plan decided, for screens that show it (the web UI).
+#[derive(Debug, Default, Clone)]
+pub struct Review {
+    /// Every selected month (`YYYYMM`), oldest first.
+    pub months: Vec<String>,
+    /// `YYYYMM` of the run.
+    pub run_month: String,
+    /// Files to load with their month.
+    pub picked: Vec<(String, String)>,
+    /// Files without a month in the name, excluded.
+    pub unknown: Vec<String>,
+    /// Months deleted without new data (`--on-missing delete`).
+    pub cleared: Vec<String>,
+    /// The same file given twice, ignored.
+    pub duplicates: Vec<String>,
+}
+
 /// Everything needed to print or execute a replace load.
 pub struct Prepared {
+    /// What was decided, structured.
+    pub review: Review,
     /// Dry-run report and SQL.
     pub text: String,
     /// `None` when there is nothing to do.
@@ -253,6 +272,7 @@ pub fn run(raw: &[String]) -> Result<String, String> {
 pub fn prepare(raw: &[String]) -> Result<Prepared, String> {
     let Some(a) = parse_args(raw)? else {
         return Ok(Prepared {
+            review: Review::default(),
             text: HELP.to_string(),
             plan: None,
             table: String::new(),
@@ -404,6 +424,18 @@ pub fn prepare(raw: &[String]) -> Result<Prepared, String> {
         ));
     }
 
+    let review = Review {
+        months: months.months().iter().map(|m| m.key()).collect(),
+        run_month: format!("{:04}{:02}", today.0, today.1),
+        picked: picked
+            .iter()
+            .map(|f| (f.path.clone(), f.month.key()))
+            .collect(),
+        unknown: unknown.clone(),
+        cleared: cleared.iter().map(|m| m.key()).collect(),
+        duplicates: duplicates.clone(),
+    };
+
     let mut out = format!(
         "-- months: {} (run month {:04}{:02})\n",
         months.label(),
@@ -465,6 +497,7 @@ pub fn prepare(raw: &[String]) -> Result<Prepared, String> {
     if load_months.is_empty() && cleared.is_empty() {
         out.push_str("-- nothing to load: no file for any selected month\n");
         return Ok(Prepared {
+            review,
             text: out,
             plan: None,
             table,
@@ -519,6 +552,7 @@ pub fn prepare(raw: &[String]) -> Result<Prepared, String> {
     let plan = plan_replace(&target, &load_months, &meta).map_err(|e| e.to_string())?;
     out.push_str(&plan.to_sql_script());
     Ok(Prepared {
+        review,
         text: out,
         plan: Some(plan),
         table,

@@ -4,6 +4,11 @@
   import { ApiError, health, inspectFile, type Preview, type ReadOptions } from './lib/api';
   import DropZone from './lib/DropZone.svelte';
   import Result from './lib/Result.svelte';
+  import ReplaceReview from './lib/ReplaceReview.svelte';
+
+  type Screen = 'inspect' | 'replace';
+  const screenFromHash = (): Screen => (location.hash === '#/replace' ? 'replace' : 'inspect');
+  let screen = $state<Screen>(screenFromHash());
 
   const t = i18n.t;
 
@@ -21,8 +26,11 @@
     document.documentElement.lang = i18n.locale;
   });
 
-  onMount(async () => {
-    version = (await health())?.version ?? '';
+  onMount(() => {
+    health().then((h) => (version = h?.version ?? ''));
+    const onHash = () => (screen = screenFromHash());
+    window.addEventListener('hashchange', onHash);
+    return () => window.removeEventListener('hashchange', onHash);
   });
 
   async function read(f: File, opts: ReadOptions) {
@@ -69,15 +77,16 @@
 
 <div class="shell">
   <header class="bar">
-    <a class="brand" href="/" onclick={(e) => { e.preventDefault(); reset(); }}>
+    <a class="brand" href="/" onclick={(e) => { e.preventDefault(); reset(); location.hash = '#/'; }}>
       <svg class="mark" viewBox="0 0 32 32" aria-hidden="true">
         <rect x="3" y="3" width="26" height="26" rx="6" />
         <path d="M11 9v14M21 9v14M11 16h10" />
       </svg>
       <span>Hoppin</span>
     </a>
-    <nav class="crumbs" aria-label="Hoppin">
-      <span aria-current="page">{t('nav.inspect')}</span>
+    <nav class="tabs" aria-label="Hoppin">
+      <a href="#/" aria-current={screen === 'inspect' ? 'page' : undefined}>{t('nav.inspect')}</a>
+      <a href="#/replace" aria-current={screen === 'replace' ? 'page' : undefined}>{t('nav.replace')}</a>
     </nav>
     <div class="bar-end">
       <label class="lang">
@@ -97,7 +106,9 @@
   </header>
 
   <main>
-    {#if file && (preview || loading || error)}
+    {#if screen === 'replace'}
+      <ReplaceReview />
+    {:else if file && (preview || loading || error)}
       <Result {file} {preview} {loading} {error} {options} onreread={reread} onreset={reset} onchoose={choose} />
     {:else}
       <DropZone onchoose={choose} {notice} />
@@ -141,11 +152,34 @@
     stroke-linecap: round;
   }
 
-  .crumbs {
-    color: var(--text-2);
+  .tabs {
+    display: flex;
+    gap: 4px;
     padding-left: 24px;
     border-left: 1px solid var(--line);
-    line-height: 24px;
+  }
+
+  .tabs a {
+    height: 32px;
+    padding: 0 12px;
+    display: inline-flex;
+    align-items: center;
+    border-radius: var(--r-control);
+    color: var(--text-2);
+    text-decoration: none;
+    transition:
+      background-color var(--fast) var(--ease),
+      color var(--fast) var(--ease);
+  }
+  .tabs a:hover {
+    background: var(--raised);
+    color: var(--text);
+  }
+  .tabs a[aria-current='page'] {
+    background: var(--raised);
+    color: var(--text);
+    font-weight: 500;
+    box-shadow: inset 0 -2px 0 var(--accent);
   }
 
   .bar-end {
@@ -179,7 +213,10 @@
       padding: 0 16px;
       gap: 16px;
     }
-    .crumbs,
+    .tabs {
+      padding-left: 0;
+      border-left: 0;
+    }
     .version {
       display: none;
     }

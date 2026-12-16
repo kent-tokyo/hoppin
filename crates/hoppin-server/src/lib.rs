@@ -11,8 +11,17 @@
 //! - `POST /api/inspect?name=<file name>[&encoding=..][&lang=..][&delimiter=..]`
 //!   with the file as the request body: what `hoppin inspect` reports,
 //!   plus the column names and the first rows for a preview
+//! - `POST /api/replace/files` `{folder, pattern}`: monthly files in a folder,
+//!   with the months in their names and the first file's columns
+//! - `POST /api/replace/plan` [`replace::ReplaceForm`]: the period replace
+//!   dry run and the command that runs it
+//!
+//! When the server listens on this computer only, requests must name
+//! `localhost` (or a loopback address) as their host, so a web page on
+//! another site cannot reach the API through DNS rebinding.
 
 pub mod messages;
+pub mod replace;
 
 use std::fs::File;
 use std::io::{self, Write as _};
@@ -20,8 +29,9 @@ use std::path::{Path, PathBuf};
 
 use axum::Router;
 use axum::body::Body;
-use axum::extract::Query;
+use axum::extract::{Query, Request, State};
 use axum::http::{StatusCode, Uri, header};
+use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Json, Response};
 use axum::routing::{get, post};
 use hoppin_csv::{CsvOptions, CsvReader, Inspection, Row};
@@ -38,17 +48,70 @@ pub const PREVIEW_ROWS: usize = 200;
 #[allow_missing = true]
 struct Ui;
 
-/// The router with the API and the embedded UI.
+/// Server settings.
+#[derive(Clone, Default)]
+pub struct Options {
+    /// Builds period replace plans (from the `hoppin` command line package).
+    pub planner: Option<replace::Planner>,
+    /// Accept requests for any host name (the server listens on a network
+    /// address). Otherwise only `localhost` and loopback addresses.
+    pub any_host: bool,
+}
+
+/// The router with the API and the embedded UI, without a replace planner.
 pub fn router() -> Router {
+    router_with(Options::default())
+}
+
+pub fn router_with(options: Options) -> Router {
+    let any_host = options.any_host;
     Router::new()
         .route("/api/health", get(health))
         .route("/api/inspect", post(inspect))
+        .route("/api/replace/files", post(replace_files))
+        .route("/api/replace/plan", post(replace_plan))
         .fallback(static_file)
+        .with_state(options)
+        .layer(middleware::from_fn_with_state(any_host, check_host))
 }
 
 /// Serves until the process ends.
 pub async fn serve(listener: tokio::net::TcpListener) -> io::Result<()> {
-    axum::serve(listener, router()).await
+    serve_with(listener, Options::default()).await
+}
+
+pub async fn serve_with(listener: tokio::net::TcpListener, options: Options) -> io::Result<()> {
+    axum::serve(listener, router_with(options)).await
+}
+
+/// Whether `host` (a Host header, with or without port) names this computer.
+pub fn is_local_host(host: &str) -> bool {
+    if let Ok(ip) = host.parse::<std::net::IpAddr>() {
+        return ip.is_loopback();
+    }
+    let name = if let Some(rest) = host.strip_prefix('[') {
+        rest.split(']').next().unwrap_or_default()
+    } else {
+        host.rsplit_once(':').map_or(host, |(h, _)| h)
+    };
+    name.eq_ignore_ascii_case("localhost")
+        || name
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback())
+}
+
+async fn check_host(State(any_host): State<bool>, req: Request, next: Next) -> Response {
+    if !any_host {
+        let host = req
+            .headers()
+            .get(header::HOST)
+            .and_then(|h| h.to_str().ok())
+            .unwrap_or_default();
+        if !is_local_host(host) {
+            return (StatusCode::FORBIDDEN, "Hoppin answers to localhost only").into_response();
+        }
+    }
+    next.run(req).await
 }
 
 /// Whether the UI was built and embedded.
@@ -199,6 +262,85 @@ async fn inspect(Query(q): Query<InspectQuery>, body: Body) -> Response {
     }
 }
 
+#[derive(Deserialize)]
+struct FilesQuery {
+    #[serde(default)]
+    folder: String,
+    #[serde(default)]
+    pattern: String,
+}
+
+#[derive(Serialize)]
+struct FilesAnswer {
+    files: Vec<replace::FoundFile>,
+    /// Column names of the first CSV / TSV file, to pick columns from.
+    headers: Vec<String>,
+}
+
+async fn replace_files(Json(q): Json<FilesQuery>) -> Response {
+    let result = tokio::task::spawn_blocking(move || {
+        let files = replace::find_files(&q.folder, &q.pattern)?;
+        let headers = files
+            .iter()
+            .find(|f| {
+                let n = f.name.to_ascii_lowercase();
+                [".csv", ".tsv", ".txt", ".csv.gz", ".tsv.gz"]
+                    .iter()
+                    .any(|e| n.ends_with(e))
+            })
+            .and_then(|f| CsvReader::open(&f.path, CsvOptions::default()).ok())
+            .map(|r| r.headers().to_vec())
+            .unwrap_or_default();
+        Ok::<_, String>(FilesAnswer { files, headers })
+    })
+    .await;
+    match result {
+        Ok(Ok(a)) => Json(a).into_response(),
+        Ok(Err(e)) => bad_request(e),
+        Err(e) => server_error(e.to_string()),
+    }
+}
+
+#[derive(Serialize)]
+struct PlanAnswer {
+    plan: replace::PlanView,
+    /// Runs the same dry run from a terminal.
+    command: String,
+    /// Runs the load.
+    command_execute: String,
+}
+
+async fn replace_plan(
+    State(o): State<Options>,
+    Json(form): Json<replace::ReplaceForm>,
+) -> Response {
+    let Some(planner) = o.planner.clone() else {
+        return (
+            StatusCode::NOT_IMPLEMENTED,
+            Json(ApiError {
+                error: "this server cannot plan period replaces".into(),
+            }),
+        )
+            .into_response();
+    };
+    let result = tokio::task::spawn_blocking(move || {
+        let files = replace::find_files(&form.folder, &form.pattern)?;
+        let args = replace::args(&form, &files)?;
+        let plan = planner(&args)?;
+        Ok::<_, String>(PlanAnswer {
+            plan,
+            command: replace::command_line(&args, false),
+            command_execute: replace::command_line(&args, true),
+        })
+    })
+    .await;
+    match result {
+        Ok(Ok(a)) => Json(a).into_response(),
+        Ok(Err(e)) => bad_request(e),
+        Err(e) => server_error(e.to_string()),
+    }
+}
+
 /// Streams the request body to `path` (files can be larger than memory).
 async fn save_body(body: Body, path: &Path) -> io::Result<()> {
     let mut file = File::create(path)?;
@@ -291,6 +433,57 @@ async fn static_file(uri: Uri) -> Response {
 mod tests {
     use super::*;
     use axum::http::Request;
+
+    #[test]
+    fn local_hosts() {
+        for h in [
+            "localhost",
+            "localhost:4580",
+            "LOCALHOST:1",
+            "127.0.0.1:4580",
+            "[::1]:4580",
+            "::1",
+        ] {
+            assert!(is_local_host(h), "{h}");
+        }
+        for h in [
+            "",
+            "evil.example:4580",
+            "192.168.1.5:4580",
+            "localhost.evil.example",
+        ] {
+            assert!(!is_local_host(h), "{h}");
+        }
+    }
+
+    #[tokio::test]
+    async fn other_hosts_are_refused() {
+        let req = Request::get("/api/health")
+            .header(header::HOST, "evil.example:4580")
+            .body(Body::empty())
+            .unwrap();
+        let res = router().oneshot(req).await.unwrap();
+        assert_eq!(res.status(), StatusCode::FORBIDDEN);
+        let open = router_with(Options {
+            any_host: true,
+            ..Options::default()
+        });
+        let req = Request::get("/api/health")
+            .header(header::HOST, "192.168.1.5:4580")
+            .body(Body::empty())
+            .unwrap();
+        assert_eq!(open.oneshot(req).await.unwrap().status(), StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn plan_needs_a_planner() {
+        let req = Request::post("/api/replace/plan")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from("{}"))
+            .unwrap();
+        let (status, _) = call(req).await;
+        assert_eq!(status, StatusCode::NOT_IMPLEMENTED);
+    }
     use tower::ServiceExt as _;
 
     #[test]
@@ -334,7 +527,9 @@ mod tests {
         assert!(options_from_query(&bad).is_err());
     }
 
-    async fn call(req: Request<Body>) -> (StatusCode, serde_json::Value) {
+    async fn call(mut req: Request<Body>) -> (StatusCode, serde_json::Value) {
+        req.headers_mut()
+            .insert(header::HOST, "localhost:4580".parse().unwrap());
         let res = router().oneshot(req).await.unwrap();
         let status = res.status();
         let bytes = res.into_body().collect().await.unwrap().to_bytes();
@@ -389,7 +584,12 @@ mod tests {
     #[tokio::test]
     async fn root_serves_html() {
         let res = router()
-            .oneshot(Request::get("/").body(Body::empty()).unwrap())
+            .oneshot(
+                Request::get("/")
+                    .header(header::HOST, "127.0.0.1:4580")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
             .await
             .unwrap();
         assert_eq!(res.status(), StatusCode::OK);
