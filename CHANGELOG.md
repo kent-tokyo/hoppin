@@ -19,6 +19,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `hoppin convert`: re-encode a CSV file; invalid and unconvertible rows go to a `--reject` file, never silently dropped ([#10])
 - CJK correctness suite: ja / zh-Hans / zh-Hant / ko fixtures in 7 encodings written by Python's codecs, checked for 100 % value match, detection and round trip ([#10])
 - CSV benchmark harness `benchmarks/run.sh` ([#10])
+- `docs/excel-compat.md` / `docs/excel-compat.ja.md`: Excel files Apache POI (and so Hop) can't read or reads wrongly, tested with POI 6.0.0 and Calamine 0.40.0, what Hoppin adds on top of Calamine, and a fixtures plan ([#12])
+- `ROADMAP.md` / `ROADMAP_ja.md`: Excel compatibility targets under 0.2.0 ([#12])
 
 ## [0.0.3] - 2026-12-16
 
@@ -82,3 +84,4 @@ First published release (`hoppin` (CLI, `cargo install hoppin`), `hoppin-core`, 
 [#7]: https://github.com/kent-tokyo/hoppin/pull/7
 [#9]: https://github.com/kent-tokyo/hoppin/pull/9
 [#10]: https://github.com/kent-tokyo/hoppin/pull/10
+[#12]: https://github.com/kent-tokyo/hoppin/pull/12
