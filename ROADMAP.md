@@ -2,23 +2,189 @@
 
 English | [日本語](ROADMAP_ja.md)
 
-Hoppin's core value, in priority order:
+**First goal: catch up with Apache Hop.** Hoppin is already ahead in file reading, CJK support and safe loads, but a general ETL tool also needs data transforms, multi-step pipelines and workflow management, which it lacks today. Development therefore moves to the ETL core: Hop file compatibility, a shared pipeline definition and a graph engine. The gap analysis, transform list and acceptance criteria are in [Apache Hop parity plan](docs/hop-parity.md).
 
-1. Easy Excel / CSV → Snowflake loads
-2. Safe monthly / yearly replace of data
-3. **CJK-first**: first-class support for Japanese, Chinese and Korean business data
-4. Fast, low-memory processing in Rust
-5. Compatibility that carries over existing Apache Hop assets
+Hoppin's goals, in three stages:
+
+| Stage | Goal |
+|---|---|
+| 1 | Common jobs that run on Apache Hop today can be moved to Hoppin |
+| 2 | Faster, lighter and easier to use than Apache Hop |
+| 3 | Its own edge: CJK, Snowflake, Python and AI integration |
+
+Parts of stages 2 and 3 are already done (fast CSV, CJK encodings, period replace, MCP). They are kept, but new work goes to stage 1 first.
 
 Items marked “(Hop pain point)” come from recurring problems in Apache Hop's issue tracker; see [docs/hop-pain-points.md](docs/hop-pain-points.md).
 
-**0.2.0 is the first usable release**: read a Japanese Excel file, safely replace only the selected months in a Japanese-named Snowflake table, and check the result and load history.
-
 ## Status
 
-Current version: 0.1.3 ([releases](https://github.com/kent-tokyo/hoppin/releases); crates.io: `hoppin`, `hoppin-core`, `hoppin-encoding`, `hoppin-csv`, `hoppin-excel`, `hoppin-db`, `hoppin-engine`, `hoppin-server`, `hoppin-snowflake`). Implemented: CSV reading in CJK encodings with detection, exact business number formats and type inference, Excel reading (including files Apache POI cannot read), `hoppin inspect` / `convert` / `doctor` / `serve`, period replace from CSV or Excel into Snowflake (`hoppin replace --execute`) and PostgreSQL / MySQL / MariaDB / SQLite (`hoppin db load`) with load fingerprints for `--skip-unchanged`, webhook notifications. Next for 0.2.0: bulk Snowflake loads (PUT + COPY INTO).
+Current version: 0.1.3 ([releases](https://github.com/kent-tokyo/hoppin/releases); crates.io: `hoppin`, `hoppin-core`, `hoppin-encoding`, `hoppin-csv`, `hoppin-excel`, `hoppin-db`, `hoppin-engine`, `hoppin-server`, `hoppin-snowflake`). Implemented: CSV reading in CJK encodings with detection, exact business number formats and type inference, Excel reading (including files Apache POI cannot read) and `.xlsx` writing, `hoppin inspect` / `convert` / `doctor` / `serve` / `mcp`, period replace from CSV or Excel into Snowflake (`hoppin replace --execute`) and PostgreSQL / MySQL / MariaDB / SQLite (`hoppin db load`), webhook notifications.
 
-## 0.0.2 — Fix the current implementation (released)
+Not yet: the engine runs one input → a chain of row transforms → one output; it has six transforms (select, rename, add constant, filter, width normalization, cast); `hoppin-hop` is an empty crate; there is no workflow runner. Next: Phase 0 and Phase 1.
+
+## Plan
+
+| Phase | Work | Release | Estimate |
+|---|---|---|---|
+| 0 | Apache Hop file analysis and comparison harness | 0.2.0 | 1–2 weeks |
+| 1 | Shared pipeline definition, running `.hpl` | 0.2.0 | 2–3 weeks |
+| 2 | Graph engine: branches, merges, error routes | 0.3.0 | 3–4 weeks |
+| 3 | Joins, aggregation and the standard transforms | 0.4.0 | 4–6 weeks |
+| 4 | Workflows, running `.hwf`, variables | 0.5.0 | 3–4 weeks |
+| 5 | Databases, external connectors, incremental loads | 0.6.0 | 4–6 weeks |
+| 6 | Web GUI, pipeline tests, operations | 0.7.0 | 4–6 weeks |
+| 7 | Hop migration validation, performance | 0.8.0 → 1.0.0 | 2–4 weeks |
+| | Total | | 23–35 person-weeks |
+
+Estimates assume one full-time developer reusing the existing code, and cover typical batch ETL jobs, not every Hop plugin. Snowflake bulk loading runs as a parallel track (below) and ships in whichever release it is ready for.
+
+## Phase 0 — Apache Hop compatibility analysis (0.2.0)
+
+- [ ] Parse `.hpl` (transforms, hops, fields, error handling)
+- [ ] Parse `.hwf` (actions, success / failure / unconditional hops)
+- [ ] Parse connections, variables, parameters and project dependencies (`project-config.json`, environment files, metadata)
+- [ ] Detect unsupported transforms, actions and options automatically
+- [ ] `hoppin hop analyze ./hop-project/`: compatibility report (pipelines, workflows, transforms used, transforms supported, support rate, pipelines that run unchanged, pipelines that need changes)
+- [ ] `hoppin hop import sales.hpl`: convert to the Hoppin pipeline definition
+- [ ] `hoppin hop compare sales.hpl`: run on Hop and Hoppin and compare outputs
+- [ ] `.hpl` / `.hwf` samples from several Hop 2.x versions, including sub-pipeline parameter passing (Hop pain point)
+
+## Phase 1 — Shared pipeline definition and `.hpl` execution (0.2.0)
+
+One definition for everything: pipelines imported from Hop, built in the Web GUI, written by hand or created from Python all run on the same Rust engine.
+
+- [ ] Pipeline definition file (saved, versioned, reusable); grows out of the job file (`hoppin run job.toml`)
+- [ ] Validation and execution plan (types per step, unknown fields, cycles) with friendly errors that name the step and field
+- [ ] `hoppin run` for definition files and for imported `.hpl`
+- [ ] First `.hpl` transforms: CSV / Excel input, text / Excel output, Select Values, Filter Rows, Add Constants, table input / output
+- [ ] Keep the fast CSV path: simple conversions must not slow down because the engine got more general
+
+## Phase 2 — Graph engine (0.3.0)
+
+- [ ] Several inputs and outputs per pipeline (a directed acyclic graph of steps)
+- [ ] Steps run in parallel, connected by bounded queues (back pressure)
+- [ ] Branch (copy and distribute), merge (append streams), conditional routes
+- [ ] Error routes per step (bad rows to a reject output instead of stopping the run)
+- [ ] Memory limit with spill to temporary disk for sorts, joins and aggregation
+- [ ] Deadlock-free lookups and joins by design (Hop pain point)
+
+## Phase 3 — Standard transforms (0.4.0)
+
+P0:
+
+- [ ] Columns: Select Values, Rename, Add Constants (column mapping and added columns already exist for loads)
+- [ ] Calculator, arithmetic, conditional expressions
+- [ ] Strings: trim, replace, substring, regular expressions
+- [ ] If Null, default values
+- [ ] Value Mapper, code conversion
+- [ ] Dates: date arithmetic, year / month extraction, formatting
+- [ ] Filter Rows (including dropping total / subtotal / blank rows), Switch / Case
+- [ ] Append Streams, Union
+- [ ] Sort Rows
+- [ ] Unique Rows
+- [ ] Group By: sum, count, average, min, max
+- [ ] Merge Join: inner, left, full
+- [ ] Stream Lookup, Database Lookup
+- [ ] Data Validator: required, range, format
+
+P1:
+
+- [ ] Add Sequence, row numbers
+- [ ] Pivot, Unpivot (month columns to rows)
+- [ ] Split a column, split into several rows
+- [ ] Lag, Lead
+- [ ] Merge Rows (diff), change detection
+
+P2:
+
+- [ ] SCD Type 2
+
+## Phase 4 — Workflows and `.hwf` (0.5.0)
+
+- [ ] Workflow engine separate from the pipeline engine, like Hop's pipeline / workflow split
+- [ ] Success / failure / unconditional hops
+- [ ] Actions: file exists, move / copy files, run SQL, run pipeline, run child workflow, notify (webhook)
+- [ ] Parameters passed to child pipelines and workflows
+- [ ] Retry, parallel branches and waiting for them to finish
+- [ ] Run imported `.hwf`
+- [ ] One documented variable precedence (CLI > env var > environment file > project > default) and `${VAR:-default}`; undefined variables are errors (Hop pain point)
+- [ ] `hoppin vars`: show every resolved value and its source, secrets masked (Hop pain point)
+- [ ] Exit codes for success / partial failure / failure; no silent failures (Hop pain point)
+- [ ] JSON output of run results
+
+## Phase 5 — Connectors and incremental loads (0.6.0)
+
+| Connector / format | Priority |
+|---|---|
+| Snowflake PUT + COPY INTO | P0 (parallel track) |
+| PostgreSQL `COPY` | P0 |
+| MySQL bulk load (`LOAD DATA LOCAL INFILE`) | P0 |
+| Database-to-database transfer | P0 |
+| JSON, JSON Lines | P0 |
+| REST API | P0 |
+| SQL Server, Oracle | P1 |
+| SFTP, Amazon S3 | P1 |
+| Parquet, XML | P1 |
+| Google Sheets, BigQuery, Azure Blob Storage | P2 |
+| Kafka | P3 |
+
+- [ ] Load strategies: Append, Replace, Period Replace (done), Upsert, Merge
+- [ ] Incremental sync (only new or changed files / rows)
+- [ ] Schema evolution (new columns, type changes) with a confirmation step
+
+## Phase 6 — Web GUI, tests and operations (0.7.0)
+
+The GUI is built step by step from Phase 1 and completed here. Goal: easier to use than Hop's GUI.
+
+- [ ] Canvas: build pipelines and workflows by drag and drop
+- [ ] Step search in Japanese, English and Chinese
+- [ ] Data preview at any step; preview row limit pushed to the source (Hop pain point)
+- [ ] Column mapping: automatic with manual fixes
+- [ ] Run monitor: rows, speed and errors per step
+- [ ] Debugging: show where an error happened and the rows involved
+- [ ] Undo / redo
+- [ ] Diff of definitions and outputs before and after a change
+- [ ] Environments: development, staging, production
+- [ ] Pipeline unit tests: input data and expected results at any step (Hop has this)
+- [ ] Open and edit `.hpl` / `.hwf`
+- [ ] Japanese, English, Simplified Chinese, Traditional Chinese, Korean
+- [ ] Long tasks (preview, file listing, git status) run in the background with progress and cancel; validation errors shown inline (Hop pain point)
+- [ ] Existing screens kept: mojibake detection, Snowflake settings, replace confirmation, run history
+- [ ] Graceful shutdown on SIGTERM, health and readiness endpoints; structured JSON logs, OpenTelemetry (Hop pain point)
+
+## Phase 7 — Migration validation and performance (0.8.0 → 1.0.0)
+
+- [ ] Run representative Hop projects through `hoppin hop analyze` / `compare`; fix the gaps they show
+- [ ] Measure the parity criteria below
+- [ ] Performance work for joins, aggregation and Excel
+- [ ] Minimal non-root Docker image, scanned in CI (Hop pain point)
+- [ ] Behaviour changes only in minor releases, always in the CHANGELOG (Hop pain point)
+
+## Parallel track — Snowflake bulk load and safety
+
+Not blocked by the phases above.
+
+- [ ] Key-pair and OS keychain authentication; secrets never written to files, history or logs (Hop pain point)
+- [ ] Compress and upload to stage (PUT), `COPY INTO`; remove stage files on success, keep them on failure (configurable) (Hop pain point)
+- [ ] Always quote identifiers and keep their case (CJK and lowercase names) (Hop pain point)
+- [ ] Round-trip tests for `DATE`, `TIMESTAMP_NTZ / LTZ / TZ`, `BOOLEAN` and null (Hop pain point)
+- [ ] Close connections and roll back on every error path (Hop pain point)
+
+## Deferred
+
+Lower priority until stage 1 is reached:
+
+- Advanced Python bindings (PyO3 + maturin, Python API, DataFrame integration); a basic binding may still come earlier
+- More MCP features
+- AI-generated pipelines
+- Distributed execution, Spark / Flink integration
+- Real-time streaming
+- An advanced built-in scheduler (scheduled runs use cron / Task Scheduler and workflows)
+- Full compatibility with Java plugins
+
+## Released
+
+### 0.0.2 — Fix the current implementation
 
 - [x] Resolve the `--on-missing delete` conflict (separate the periods to delete from the periods that require input)
 - [x] Define how multiple files for the same month are handled
@@ -27,7 +193,7 @@ Current version: 0.1.3 ([releases](https://github.com/kent-tokyo/hoppin/releases
 - [x] Regression tests for SQL generation
 - [x] Clean up Cargo warnings
 
-## 0.0.3 — Safety fixes (released)
+### 0.0.3 — Safety fixes
 
 - [x] A file whose month can't be read is not treated as a missing month; stop if every input is unreadable
 - [x] A run that would only delete data needs `--allow-delete-all`
@@ -35,10 +201,9 @@ Current version: 0.1.3 ([releases](https://github.com/kent-tokyo/hoppin/releases
 - [x] Plan generation fails if the period column is not loaded
 - [x] Unique run id per execution
 
-## 0.1.0 — CSV and multilingual engine (released)
+### 0.1.0 — CSV and multilingual engine
 
 Carried over: speed comparison with Apache Hop on the baseline machine (Mac M4); `.hpl` / `.hwf` sample collection. The shared record model (`hoppin_core::data`) is in place.
-
 
 - [x] Streaming CSV reader
 - [x] UTF-8 and BOM
@@ -56,8 +221,8 @@ Carried over: speed comparison with Apache Hop on the baseline machine (Mac M4);
 - [x] Header detection and NULL handling
 - [x] `hoppin inspect` (encoding, delimiter, rows, invalid rows, period, column types) and `hoppin convert` (re-encode with a reject file)
 - [x] Benchmark harness (`benchmarks/run.sh`): 1M rows in about 1 s with 13 MB of memory on a cloud VM
-- [ ] Speed comparison with Apache Hop
-- [ ] Start Hop compatibility in parallel: internal data model design and `.hpl` / `.hwf` sample collection
+- [x] Speed comparison with Apache Hop (see the benchmark section)
+- [ ] `.hpl` / `.hwf` sample collection (moved to Phase 0)
 - [x] Quoted fields with line breaks (RFC 4180); type inference never yields an unknown type (Hop pain point)
 - [x] A file pattern that matches no file is an error by default; gzip input (Hop pain point)
 - [x] Every reader (CSV, SQL files, later JSON / XML / HTTP) uses the same encoding setting; no platform-default encoding on any OS (Hop pain point)
@@ -68,10 +233,10 @@ Carried over: speed comparison with Apache Hop on the baseline machine (Mac M4);
 - [x] Golden-file regression tests for outputs and generated SQL (Hop pain point)
 - [x] `hoppin doctor`: version, OS, available connectors (Hop pain point)
 
-## 0.2.0 — Excel and Snowflake execution (first usable release)
+### 0.1.1 – 0.1.3 — Excel, period replace, databases
 
 - [x] Excel reader on Calamine, streaming with bounded memory (xlsx / xlsm / xlsb / xls / ods)
-- [ ] Read Excel files Apache POI (and so Hop) can't ([Excel compatibility](docs/excel-compat.md)):
+- [x] Read Excel files Apache POI (and so Hop) can't ([Excel compatibility](docs/excel-compat.md)):
   - [x] Strict OOXML `.xlsx`, `.xlsb`, Excel 95 (BIFF5) `.xls` with a code page option (CP932 / CP936 / CP949 / CP950)
   - [x] Large sheets without running out of memory; own size limits instead of POI's zip-bomb ratio check
   - [x] Japanese era and CJK date formats detected as dates (`ggge"年"`, `[$-411]`, `[$-1030411]`, `[DBNum1]`)
@@ -86,22 +251,6 @@ Carried over: speed comparison with Apache Hop on the baseline machine (Mac M4);
 - [x] Memory limit for formats read whole (`.xls`, `.ods`, encrypted workbooks)
 - [x] `.xlsx` output (on elixcee's streaming writer): engine sink and `hoppin convert … out.xlsx`, with date cells, column widths, a bold frozen header with a filter, and CJK default fonts
 - [x] Keep Japanese / Chinese / Korean column names
-- [ ] Snowflake authentication and connection
-- [ ] Upload to stage
-- [ ] `COPY INTO`
-- [ ] Execute monthly replace ([period replace](docs/period-replace.ja.md): months, years, `this-month,last-month`, `last-N-months`, days (`today,yesterday`, `last-N-days`), `--on-missing skip|error|delete`)
-- [ ] Abort on failed checks, rollback, load history (file hash, run ID)
-- [ ] Success / failure webhook notifications (Slack / Teams; in progress)
-- [ ] Always quote identifiers and keep their case (CJK and lowercase names) (Hop pain point)
-- [ ] Compress before upload to stage; remove stage files on success, keep them on failure (configurable) (Hop pain point)
-- [ ] Round-trip tests for `DATE`, `TIMESTAMP_NTZ / LTZ / TZ`, `BOOLEAN` and null (Hop pain point)
-- [ ] Close connections and roll back on every error path (Hop pain point)
-- [ ] Secrets from environment variables, key-pair file or OS keychain; never written to files, history or logs (Hop pain point)
-
-## 0.2.x — PostgreSQL / MySQL / MariaDB
-
-Runs in parallel with 0.2.0 and does not block it: the plans and safety rules are shared with Snowflake, so other databases come almost for free. See [Databases](docs/databases.md).
-
 - [x] Load plans shared by every connector, per SQL dialect (`hoppin_core::sql`): period replace and append, stage checks, row count / total reconciliation, rollback, load history
 - [x] Connections: `postgres://`, `mysql://`, `mariadb://` (TLS; MariaDB detected from the server version)
 - [x] Destination: append and period replace (DELETE → INSERT in one transaction)
@@ -109,62 +258,22 @@ Runs in parallel with 0.2.0 and does not block it: the plans and safety rules ar
 - [x] CJK safety: UTF-8 / `utf8mb4` on the wire, MySQL strict mode (no silent truncation), `hoppin db check` (non-UTF-8 encodings, `utf8mb3` columns that cannot hold 𠮷 or emoji, collations where ハ = パ, non-InnoDB tables)
 - [x] SQLite as a fourth backend (`sqlite:` URLs): local files, and the shared load scenarios run on every PR without a server
 - [x] Tests against real PostgreSQL 17, MySQL 8.4 and MariaDB 11 in CI (service containers); the same 10 scenarios (replace, re-run, out-of-period abort, empty month abort, constraint and total-mismatch rollback, append, delete only, ...) on every backend
-- [x] `hoppin db load` from CSV files (append and period replace), sharing the Snowflake command options incl. `--skip-unchanged` and webhooks (Excel files with the 0.2.0 reader)
-- [ ] Faster bulk paths: PostgreSQL `COPY`, MySQL `LOAD DATA LOCAL INFILE`
-- [ ] Later candidates: SQL Server, Oracle
-
-## 0.3.0 — Python and automation
-
-- [ ] PyO3 + maturin
-- [ ] Python API
-- [ ] DataFrame integration
-- [ ] Scheduled runs
+- [x] `hoppin db load` from CSV files (append and period replace), sharing the Snowflake command options incl. `--skip-unchanged` and webhooks
+- [x] Period replace into Snowflake (`hoppin replace --execute`; batch INSERT into a temporary table, checks, rollback, load history)
+- [x] Success / failure webhook notifications (generic, Slack / Teams)
 - [x] MCP server for AI clients (`hoppin mcp`): inspect, convert, dry runs; loads only with `--allow-execute`
-- [ ] JSON output of run results
-- [ ] Retry and re-run
-- [ ] One documented variable precedence (CLI > env var > environment file > project > default) and `${VAR:-default}`; undefined variables are errors (Hop pain point)
-- [ ] `hoppin vars`: show every resolved value and its source, secrets masked (Hop pain point)
-- [ ] Exit codes for success / partial failure / failure; no silent failures (load history or webhook errors are reported) (Hop pain point)
 
-## 0.4.0 — Web UI
+## Parity criteria
 
-- [ ] Drag and drop
-- [ ] Data preview
-- [ ] Detect and fix mojibake
-- [ ] Column mapping
-- [ ] Snowflake connection settings
-- [ ] Confirmation screen for replace targets
-- [ ] Run history and errors
-- [ ] Japanese, English, Simplified Chinese, Traditional Chinese, Korean
-- [ ] Preview, file listing and git status run in the background with progress and cancel; preview row limit pushed to the source (Hop pain point)
-- [ ] Validation errors shown inline, never blocking the UI (Hop pain point)
+Feature counts alone do not show whether Hoppin can replace Hop in real work. These targets decide it (not measured yet):
 
-## 0.5.0+ — Apache Hop compatibility
-
-- [ ] Read `.hpl`
-- [ ] Read `.hwf`
-- [ ] Convert standard transforms
-- [ ] Migrate variables and parameters
-- [ ] List unsupported features (migration report)
-- [ ] Compare results before and after migration
-- [ ] Measure compatibility rate automatically
-- [ ] Test against `.hpl` / `.hwf` samples from several Hop 2.x versions, including sub-pipeline parameter passing (Hop pain point)
-
-## 0.6.0 — Incremental sync and schema evolution
-
-- [ ] Load strategies: Append, Replace, Period Replace, Upsert, Merge
-- [ ] Incremental sync (only new or changed files / rows)
-- [ ] Schema evolution (new columns, type changes) with a confirmation step
-
-## 1.0.0 — Production readiness
-
-Production operation, performance tuning, failure recovery and distribution (single binary, Docker).
-
-- [ ] Minimal non-root Docker image, scanned in CI (Hop pain point)
-- [ ] Graceful shutdown on SIGTERM (finish or roll back the current load), health and readiness endpoints (Hop pain point)
-- [ ] Structured JSON logs with a per-run level; OpenTelemetry export (Hop pain point)
-- [ ] Deadlock-free lookups and joins by design (Hop pain point)
-- [ ] Behaviour changes only in minor releases, always in the CHANGELOG (Hop pain point)
+| Criterion | First target | Final target |
+|---|---|---|
+| Representative Hop jobs that run unchanged | 80% | ≥ 95% |
+| Result match for features declared supported | 100% | 100% |
+| Required business jobs migrated successfully | 100% | 100% |
+| Lost CJK characters | 0 | 0 |
+| Unintended duplicates on re-run | 0 | 0 |
 
 ## Benchmark targets
 
@@ -176,9 +285,11 @@ Targets, not measurements. Tracked continuously from early development; baseline
 | Server startup | ≤ 1 s |
 | Idle server memory | ≤ 80 MB |
 | CSV, 1M rows | ≥ 2× Apache Hop |
-| CSV, 10M rows | ≥ 3× Apache Hop |
-| Excel, 100k rows | ≥ 1.5× Apache Hop |
-| Peak memory | ≤ 50% of Apache Hop |
+| CSV, 10M rows | ≥ 3× Apache Hop (final: 5×) |
+| Excel, 100k rows | ≥ 1.5× Apache Hop (final: 3×) |
+| Peak memory | ≤ 50% of Apache Hop (final: 25%) |
+| Joins and aggregation | Same as Apache Hop (final: 2×) |
+| GUI startup | ≤ 2 s (final: 1 s) |
 | Memory for a simple 10 GB CSV conversion | ≤ 512 MB |
 | CJK correctness: value match (ja / zh / ko) | 100% |
 | CJK correctness: mojibake or dropped characters | 0 |

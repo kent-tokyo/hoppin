@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Roadmap reordered to catch up with Apache Hop first: Phase 0 Hop file analysis (`hoppin hop analyze / import / compare`), Phase 1 shared pipeline definition and `.hpl` execution, Phase 2 graph engine, Phase 3 standard transforms (joins, aggregation, sort, dedup, lookups, validation), Phase 4 workflows and `.hwf`, Phase 5 connectors and incremental loads, Phase 6 Web GUI and pipeline tests, Phase 7 migration validation. Snowflake bulk loading continues as a parallel track; advanced Python bindings, more MCP features, distributed execution and streaming are deferred. Gap analysis and parity criteria in `docs/hop-parity.md` ([#PR])
+
 ## [0.1.3] - 2026-12-17
 
 Exact high-precision amounts. 0.1.2 rounded decimals of more than 15 significant digits to 15 when they had more decimal places than the column keeps, so `12345678901234.560` was loaded as `12345678901234.6` and `12345678901234.567` was loaded instead of refused, and `--sum-columns` still passed (its total was taken after the rounding). Also: `hoppin convert a.csv b.xlsx` writes a real workbook, period replace by day (`today`, `yesterday`, `last-N-days`), `hoppin mcp` for AI clients, real date cells in `.xlsx` output, and faster reading (CSV 2–2.8×, Excel 2.3–2.8×).

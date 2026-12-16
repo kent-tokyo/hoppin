@@ -4,6 +4,8 @@ English | [日本語](hop-pain-points.ja.md)
 
 Research notes from the public Apache Hop issue tracker, used to decide what Hoppin must do better and when. Every item below ends up as a concrete line in [ROADMAP.md](../ROADMAP.md).
 
+> The “Version” column and the version numbers below come from the roadmap before it was reordered to catch up with Apache Hop (2026-12-16). The items are unchanged; [ROADMAP.md](../ROADMAP.md) shows the phase each one now belongs to.
+
 ## Method
 
 - Source: [github.com/apache/hop/issues](https://github.com/apache/hop/issues), read on 2026-12-16 through the public GitHub search API. At that date the repository had **4,019 issues** (233 open, 565 labelled `bug`) and **5,599 pull requests**. Issues before the end of 2022 lived in the Apache JIRA (`HOP-` keys); they are not counted here.
