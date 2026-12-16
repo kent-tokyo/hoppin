@@ -17,6 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `hoppin convert` no longer destroys its input when `--reject` (or the output) names the input file. Input, output and reject paths are checked against each other, including relative / absolute spellings, symlinks, hard links and letter case, and outputs are written to a temporary file that replaces the target only when the run succeeds. New `hoppin_core::output` (`check_paths`, `OutputFile`) for other writers ([#27])
 - A column listed twice in `--columns` or `--sum-columns` is rejected instead of producing `INSERT INTO t ("金額", "金額")`. The Snowflake planner checks this too (`PlanError::DuplicateColumn`) ([#23])
 
 ### Changed
@@ -141,3 +142,4 @@ First published release (`hoppin` (CLI, `cargo install hoppin`), `hoppin-core`, 
 [#22]: https://github.com/kent-tokyo/hoppin/pull/22
 [#23]: https://github.com/kent-tokyo/hoppin/pull/23
 [#25]: https://github.com/kent-tokyo/hoppin/pull/25
+[#27]: https://github.com/kent-tokyo/hoppin/pull/27

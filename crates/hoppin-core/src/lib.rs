@@ -4,6 +4,7 @@ pub mod data;
 pub mod date;
 pub mod notify;
 pub mod number;
+pub mod output;
 pub mod period;
 
 pub use period::{MonthSet, Period, PeriodSpec};
