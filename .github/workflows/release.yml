@@ -29,6 +29,7 @@ jobs:
     outputs:
       release: ${{ steps.v.outputs.release }}
       version: ${{ steps.v.outputs.version }}
+      ref: ${{ steps.v.outputs.ref }}
     steps:
       - uses: actions/checkout@v4
       - id: v
@@ -41,12 +42,24 @@ jobs:
               exit 1
             fi
             echo "release=true" >> "$GITHUB_OUTPUT"
+            echo "ref=$GITHUB_SHA" >> "$GITHUB_OUTPUT"
           elif git ls-remote --exit-code --tags origin "refs/tags/v$version" >/dev/null; then
-            echo "v$version already tagged; nothing to release"
-            echo "release=false" >> "$GITHUB_OUTPUT"
+            # Tagged already. If an earlier run stopped before crates.io,
+            # finish that release from the tagged commit (not from main).
+            code=$(curl -s -o /dev/null -w '%{http_code}' -A 'hoppin-release (github.com/kent-tokyo/hoppin)' \
+              "https://crates.io/api/v1/crates/hoppin/$version")
+            if [ "$code" = "200" ]; then
+              echo "v$version already released; nothing to do"
+              echo "release=false" >> "$GITHUB_OUTPUT"
+            else
+              echo "v$version is tagged but not on crates.io; finishing the release"
+              echo "release=true" >> "$GITHUB_OUTPUT"
+              echo "ref=refs/tags/v$version" >> "$GITHUB_OUTPUT"
+            fi
           else
             echo "v$version is not tagged yet; releasing"
             echo "release=true" >> "$GITHUB_OUTPUT"
+            echo "ref=$GITHUB_SHA" >> "$GITHUB_OUTPUT"
           fi
 
   test:
@@ -61,6 +74,8 @@ jobs:
         os: [ubuntu-latest, macos-latest, windows-latest]
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.check.outputs.ref }}
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - run: cargo test --workspace --locked
@@ -75,6 +90,8 @@ jobs:
       VERSION: ${{ needs.check.outputs.version }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.check.outputs.ref }}
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
 
@@ -91,9 +108,13 @@ jobs:
       - name: Create tag
         if: github.ref_type != 'tag'
         run: |
+          if git ls-remote --exit-code --tags origin "refs/tags/v$VERSION" >/dev/null; then
+            echo "v$VERSION already tagged"
+            exit 0
+          fi
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git tag -a "v$VERSION" -m "Hoppin $VERSION" "$GITHUB_SHA"
+          git tag -a "v$VERSION" -m "Hoppin $VERSION" HEAD
           git push origin "v$VERSION"
 
       # Publishes every crate without `publish = false`, in dependency order.
@@ -115,8 +136,16 @@ jobs:
               args+=(-p "$p")
             fi
           done
+          # ui-dist/ (built above, git-ignored) is part of the hoppin-server
+          # package, so cargo sees a dirty tree. Allow that, but only when
+          # git itself sees no other change.
+          if [ -n "$(git status --porcelain)" ]; then
+            git status --porcelain
+            echo "::error::unexpected changes in the working tree"
+            exit 1
+          fi
           if [ ${#args[@]} -gt 0 ]; then
-            cargo publish --locked "${args[@]}"
+            cargo publish --locked --allow-dirty "${args[@]}"
           fi
 
       - name: Create GitHub Release
