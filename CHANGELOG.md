@@ -12,6 +12,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `hoppin-engine`: pipelines of one reader, transforms and one writer, row by row in constant memory; every row is counted as written, skipped or rejected, rejected rows keep file / row / column and can go to a reject handler ([#24])
 - Transforms: `Cast` (exact, no rounding; business number formats and Japanese era dates accepted), `Select`, `Rename`, `AddConstant` (e.g. the `年月` period column), `Filter`, `NormalizeWidth` ([#24])
 - `hoppin_csv::CsvSource` / `CsvSink`: CSV files in any supported encoding as pipeline reader and writer ([#24])
+- Web UI (first screen): `hoppin serve [--port N] [--open]` serves a local UI on `127.0.0.1:4580`. Drop a CSV / TSV file to see the detected encoding with its confidence and reason, the delimiter, column types, rows set aside, suspected mojibake and the first 200 rows, and change the encoding or delimiter on the page. UI in ja / en / zh-Hans / zh-Hant / ko; data is shown with the glyphs of its language ([#25])
+- `hoppin-server`: Axum API (`GET /api/health`, `POST /api/inspect`) over `hoppin-csv`, with the Svelte 5 UI from `web/` embedded in the binary ([#25])
+- Windows: `start-hoppin.bat` launcher and a `hoppin-<version>-windows-x64.zip` asset on each GitHub Release ([#25])
 - `--period-from-name strict|first|last|pattern:<name>` for file names with more than one month (`売上_202610_修正202611.csv`). The default `strict` stops and lists those files; `pattern:売上_{YYYYMM}_*.csv` reads the month from a fixed place. `hoppin-core`: `NameRule`, `month_from_name`, `months_in_name`, `select_files_by` ([#23])
 - Dry runs that exclude files (`--skip-unrecognized`) and delete months without new data (`--on-missing delete`) print a "CHECK BEFORE RUNNING" summary of both lists; `--execute` then also needs `--allow-delete-all` ([#23])
 
@@ -141,3 +144,4 @@ First published release (`hoppin` (CLI, `cargo install hoppin`), `hoppin-core`, 
 [#22]: https://github.com/kent-tokyo/hoppin/pull/22
 [#23]: https://github.com/kent-tokyo/hoppin/pull/23
 [#24]: https://github.com/kent-tokyo/hoppin/pull/24
+[#25]: https://github.com/kent-tokyo/hoppin/pull/25

@@ -5,3 +5,4 @@
 __pycache__/
 lcov.info
 benchmarks/results/
+/crates/hoppin-server/ui-dist

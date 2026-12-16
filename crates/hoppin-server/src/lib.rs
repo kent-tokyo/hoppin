@@ -1,3 +1,394 @@
-//! Web API server (Axum).
+//! Local web UI and HTTP API (Axum).
+//!
+//! The UI is built from `web/` into `ui-dist/` and embedded in the binary,
+//! so `hoppin serve` needs nothing else on disk. Without a built UI the
+//! server still answers the API and shows a short page saying how to
+//! build it.
+//!
+//! The API is a thin layer over the other crates:
+//!
+//! - `GET  /api/health`: version
+//! - `POST /api/inspect?name=<file name>[&encoding=..][&lang=..][&delimiter=..]`
+//!   with the file as the request body: what `hoppin inspect` reports,
+//!   plus the column names and the first rows for a preview
 
-// Implementation starts in 0.1.0.
+use std::fs::File;
+use std::io::{self, Write as _};
+use std::path::{Path, PathBuf};
+
+use axum::Router;
+use axum::body::Body;
+use axum::extract::Query;
+use axum::http::{StatusCode, Uri, header};
+use axum::response::{IntoResponse, Json, Response};
+use axum::routing::{get, post};
+use hoppin_csv::{CsvOptions, CsvReader, Inspection, Row};
+use hoppin_encoding::{LangHint, TextEncoding};
+use http_body_util::BodyExt as _;
+use rust_embed::RustEmbed;
+use serde::{Deserialize, Serialize};
+
+/// Rows returned for the preview table.
+pub const PREVIEW_ROWS: usize = 200;
+
+#[derive(RustEmbed)]
+#[folder = "ui-dist/"]
+#[allow_missing = true]
+struct Ui;
+
+/// The router with the API and the embedded UI.
+pub fn router() -> Router {
+    Router::new()
+        .route("/api/health", get(health))
+        .route("/api/inspect", post(inspect))
+        .fallback(static_file)
+}
+
+/// Serves until the process ends.
+pub async fn serve(listener: tokio::net::TcpListener) -> io::Result<()> {
+    axum::serve(listener, router()).await
+}
+
+/// Whether the UI was built and embedded.
+pub fn has_ui() -> bool {
+    Ui::get("index.html").is_some()
+}
+
+#[derive(Serialize)]
+struct Health {
+    name: &'static str,
+    version: &'static str,
+    ui: bool,
+}
+
+async fn health() -> Json<Health> {
+    Json(Health {
+        name: "hoppin",
+        version: hoppin_core::VERSION,
+        ui: has_ui(),
+    })
+}
+
+/// Query of `POST /api/inspect`. Empty or `auto` values mean "detect".
+#[derive(Debug, Default, Deserialize)]
+pub struct InspectQuery {
+    pub name: Option<String>,
+    pub encoding: Option<String>,
+    pub lang: Option<String>,
+    pub delimiter: Option<String>,
+}
+
+/// Answer of `POST /api/inspect`.
+#[derive(Debug, Serialize)]
+pub struct Preview {
+    #[serde(flatten)]
+    pub inspection: Inspection,
+    /// The delimiter itself (`delimiter` is a description).
+    pub delimiter_char: String,
+    pub headers: Vec<String>,
+    /// First rows with the expected number of fields.
+    pub sample: Vec<SampleRow>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct SampleRow {
+    pub line: u64,
+    pub fields: Vec<String>,
+}
+
+#[derive(Serialize)]
+struct ApiError {
+    error: String,
+}
+
+fn bad_request(msg: impl Into<String>) -> Response {
+    (
+        StatusCode::BAD_REQUEST,
+        Json(ApiError { error: msg.into() }),
+    )
+        .into_response()
+}
+
+fn server_error(msg: impl Into<String>) -> Response {
+    (
+        StatusCode::INTERNAL_SERVER_ERROR,
+        Json(ApiError { error: msg.into() }),
+    )
+        .into_response()
+}
+
+/// Builds reader options from the query.
+pub fn options_from_query(q: &InspectQuery) -> Result<CsvOptions, String> {
+    fn given(v: &Option<String>) -> Option<&str> {
+        v.as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && *s != "auto")
+    }
+    let mut o = CsvOptions::default();
+    if let Some(e) = given(&q.encoding) {
+        o.encoding = Some(e.parse::<TextEncoding>().map_err(|e| e.to_string())?);
+    }
+    if let Some(l) = given(&q.lang) {
+        // The UI sends its own language; `en` carries no hint.
+        if l != "en" {
+            o.lang = Some(l.parse::<LangHint>()?);
+        }
+    }
+    if let Some(d) = given(&q.delimiter) {
+        o.delimiter = Some(match d {
+            "comma" | "," => b',',
+            "tab" | "\\t" | "\t" => b'\t',
+            "semicolon" | ";" => b';',
+            "pipe" | "|" => b'|',
+            _ => return Err(format!("invalid delimiter `{d}`")),
+        });
+    }
+    Ok(o)
+}
+
+/// Keeps only the last path component, so the name cannot leave the
+/// temporary directory. The name is kept because the period
+/// (`売上_202611.csv` → `202611`) is read from it.
+pub fn safe_file_name(name: Option<&str>) -> String {
+    let base = name
+        .unwrap_or_default()
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or_default()
+        .trim()
+        .trim_start_matches('.');
+    let cleaned: String = base
+        .chars()
+        .filter(|c| !c.is_control() && !matches!(c, ':' | '*' | '?' | '"' | '<' | '>' | '|'))
+        .collect();
+    if cleaned.is_empty() {
+        "upload.csv".into()
+    } else {
+        cleaned
+    }
+}
+
+async fn inspect(Query(q): Query<InspectQuery>, body: Body) -> Response {
+    let options = match options_from_query(&q) {
+        Ok(o) => o,
+        Err(e) => return bad_request(e),
+    };
+    let name = safe_file_name(q.name.as_deref());
+    let dir = match tempfile::tempdir() {
+        Ok(d) => d,
+        Err(e) => return server_error(format!("cannot create a temporary folder: {e}")),
+    };
+    let path = dir.path().join(&name);
+    if let Err(e) = save_body(body, &path).await {
+        return bad_request(format!("upload failed: {e}"));
+    }
+    let result = tokio::task::spawn_blocking(move || {
+        let r = preview_file(&path, options, &name);
+        drop(dir);
+        r
+    })
+    .await;
+    match result {
+        Ok(Ok(p)) => Json(p).into_response(),
+        Ok(Err(e)) => bad_request(e.to_string()),
+        Err(e) => server_error(e.to_string()),
+    }
+}
+
+/// Streams the request body to `path` (files can be larger than memory).
+async fn save_body(body: Body, path: &Path) -> io::Result<()> {
+    let mut file = File::create(path)?;
+    let mut body = body;
+    while let Some(frame) = body.frame().await {
+        let frame = frame.map_err(io::Error::other)?;
+        if let Some(data) = frame.data_ref() {
+            file.write_all(data)?;
+        }
+    }
+    file.flush()
+}
+
+/// Inspects a whole file and reads the first [`PREVIEW_ROWS`] rows.
+/// `display_name` replaces the temporary path in the answer.
+pub fn preview_file(path: &Path, options: CsvOptions, display_name: &str) -> io::Result<Preview> {
+    let mut inspection = hoppin_csv::inspect(path, options.clone())?;
+    inspection.file = display_name.to_string();
+    let mut reader = CsvReader::open(path, options)?;
+    let headers = reader.headers().to_vec();
+    let delimiter_char = (reader.delimiter() as char).to_string();
+    let mut sample = Vec::new();
+    for row in reader.by_ref() {
+        if let Row::Good(rec) = row? {
+            sample.push(SampleRow {
+                line: rec.line,
+                fields: rec.fields,
+            });
+            if sample.len() >= PREVIEW_ROWS {
+                break;
+            }
+        }
+    }
+    Ok(Preview {
+        inspection,
+        delimiter_char,
+        headers,
+        sample,
+    })
+}
+
+const NO_UI: &str = "<!doctype html><meta charset=utf-8><title>Hoppin</title>\
+<body style=\"font-family:system-ui,sans-serif;max-width:40rem;margin:4rem auto;line-height:1.6\">\
+<h1>Hoppin</h1><p>The web UI was not built into this binary.</p>\
+<p>Build it with <code>cd web &amp;&amp; npm ci &amp;&amp; npm run build</code>, then rebuild Hoppin. \
+The API is available at <code>/api/</code>.</p></body>";
+
+async fn static_file(uri: Uri) -> Response {
+    let path = uri.path().trim_start_matches('/');
+    if path.starts_with("api/") {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(ApiError {
+                error: "not found".into(),
+            }),
+        )
+            .into_response();
+    }
+    let path = if path.is_empty() { "index.html" } else { path };
+    // Unknown paths get index.html, so client-side routes work.
+    let (file, name) = match Ui::get(path) {
+        Some(f) => (f, PathBuf::from(path)),
+        None => match Ui::get("index.html") {
+            Some(f) => (f, PathBuf::from("index.html")),
+            None => {
+                return ([(header::CONTENT_TYPE, "text/html; charset=utf-8")], NO_UI)
+                    .into_response();
+            }
+        },
+    };
+    let mime = file.metadata.mimetype().to_string();
+    // Vite puts a content hash in asset names, so they never change.
+    let cache = if name.starts_with("assets") {
+        "public, max-age=31536000, immutable"
+    } else {
+        "no-cache"
+    };
+    (
+        [
+            (header::CONTENT_TYPE, mime),
+            (header::CACHE_CONTROL, cache.into()),
+        ],
+        file.data.into_owned(),
+    )
+        .into_response()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::http::Request;
+    use tower::ServiceExt as _;
+
+    #[test]
+    fn file_names_stay_in_the_folder() {
+        assert_eq!(safe_file_name(Some("../../etc/passwd")), "passwd");
+        assert_eq!(
+            safe_file_name(Some("C:\\data\\売上_202611.csv")),
+            "売上_202611.csv"
+        );
+        assert_eq!(safe_file_name(Some("..")), "upload.csv");
+        assert_eq!(safe_file_name(None), "upload.csv");
+        assert_eq!(safe_file_name(Some("a<b>.csv")), "ab.csv");
+    }
+
+    #[test]
+    fn query_options() {
+        let q = InspectQuery {
+            encoding: Some("cp932".into()),
+            lang: Some("ja".into()),
+            delimiter: Some("tab".into()),
+            ..Default::default()
+        };
+        let o = options_from_query(&q).unwrap();
+        assert_eq!(o.encoding, Some(TextEncoding::ShiftJis));
+        assert_eq!(o.lang, Some(LangHint::Ja));
+        assert_eq!(o.delimiter, Some(b'\t'));
+
+        let auto = InspectQuery {
+            encoding: Some("auto".into()),
+            lang: Some("en".into()),
+            ..Default::default()
+        };
+        let o = options_from_query(&auto).unwrap();
+        assert_eq!(o.encoding, None);
+        assert_eq!(o.lang, None);
+
+        let bad = InspectQuery {
+            encoding: Some("latin-9".into()),
+            ..Default::default()
+        };
+        assert!(options_from_query(&bad).is_err());
+    }
+
+    async fn call(req: Request<Body>) -> (StatusCode, serde_json::Value) {
+        let res = router().oneshot(req).await.unwrap();
+        let status = res.status();
+        let bytes = res.into_body().collect().await.unwrap().to_bytes();
+        (status, serde_json::from_slice(&bytes).unwrap_or_default())
+    }
+
+    #[tokio::test]
+    async fn health_reports_version() {
+        let (status, v) = call(Request::get("/api/health").body(Body::empty()).unwrap()).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(v["version"], hoppin_core::VERSION);
+    }
+
+    #[tokio::test]
+    async fn inspect_shift_jis_upload() {
+        // 「店舗,売上\n渋谷,1200\n新宿,980\n」 in Shift_JIS.
+        let (bytes, _, _) = encoding_rs::SHIFT_JIS.encode("店舗,売上\n渋谷,1200\n新宿,980\n");
+        let req = Request::post("/api/inspect?name=%E5%A3%B2%E4%B8%8A_202611.csv&lang=ja")
+            .body(Body::from(bytes.into_owned()))
+            .unwrap();
+        let (status, v) = call(req).await;
+        assert_eq!(status, StatusCode::OK, "{v}");
+        assert_eq!(v["file"], "売上_202611.csv");
+        assert_eq!(v["encoding"], "cp932");
+        assert_eq!(v["delimiter_char"], ",");
+        assert_eq!(v["period"], "202611");
+        assert_eq!(v["rows"], 2);
+        assert_eq!(v["headers"], serde_json::json!(["店舗", "売上"]));
+        assert_eq!(
+            v["sample"][0]["fields"],
+            serde_json::json!(["渋谷", "1200"])
+        );
+        assert_eq!(v["columns"][1]["type"], "integer");
+    }
+
+    #[tokio::test]
+    async fn inspect_rejects_unknown_encoding() {
+        let req = Request::post("/api/inspect?name=a.csv&encoding=nope")
+            .body(Body::from("a,b\n1,2\n"))
+            .unwrap();
+        let (status, v) = call(req).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert!(v["error"].as_str().unwrap().contains("unknown encoding"));
+    }
+
+    #[tokio::test]
+    async fn unknown_api_path_is_json_404() {
+        let (status, _) = call(Request::get("/api/nope").body(Body::empty()).unwrap()).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn root_serves_html() {
+        let res = router()
+            .oneshot(Request::get("/").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let ct = res.headers()[header::CONTENT_TYPE].to_str().unwrap();
+        assert!(ct.starts_with("text/html"), "{ct}");
+    }
+}
