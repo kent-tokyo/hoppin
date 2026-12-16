@@ -194,7 +194,8 @@ pub fn is_loadable(path: &str) -> bool {
 }
 
 /// Hash of the bytes read so far, and how many there were.
-type SharedHasher = std::rc::Rc<std::cell::RefCell<Option<(Sha256Hasher, u64)>>>;
+/// Shared with the reader's decoding thread.
+type SharedHasher = std::sync::Arc<std::sync::Mutex<Option<(Sha256Hasher, u64)>>>;
 
 /// Passes bytes through and hashes them (the raw file, before gzip).
 struct HashingReader<R> {
@@ -205,7 +206,12 @@ struct HashingReader<R> {
 impl<R: Read> Read for HashingReader<R> {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
         let n = self.inner.read(buf)?;
-        if let Some((h, len)) = self.hasher.borrow_mut().as_mut() {
+        if let Some((h, len)) = self
+            .hasher
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_mut()
+        {
             h.update(&buf[..n]);
             *len += n as u64;
         }
@@ -217,7 +223,7 @@ impl<R: Read> Read for HashingReader<R> {
 /// hashing the file's bytes as they are read.
 fn open_hashed(path: &str, options: &CsvOptions) -> std::io::Result<(CsvReader, SharedHasher)> {
     let hasher: SharedHasher =
-        std::rc::Rc::new(std::cell::RefCell::new(Some((Sha256Hasher::new(), 0))));
+        std::sync::Arc::new(std::sync::Mutex::new(Some((Sha256Hasher::new(), 0))));
     let raw = HashingReader {
         inner: std::fs::File::open(path)?,
         hasher: hasher.clone(),
@@ -225,12 +231,12 @@ fn open_hashed(path: &str, options: &CsvOptions) -> std::io::Result<(CsvReader, 
     let mut buffered = BufReader::new(raw);
     let gzip = buffered.fill_buf()?.starts_with(&[0x1F, 0x8B]);
     let reader = if gzip {
-        CsvReader::from_reader(
+        CsvReader::from_reader_threaded(
             flate2::bufread::MultiGzDecoder::new(buffered),
             options.clone(),
         )?
     } else {
-        CsvReader::from_reader(buffered, options.clone())?
+        CsvReader::from_reader_threaded(buffered, options.clone())?
     };
     Ok((reader, hasher))
 }
@@ -348,7 +354,13 @@ impl RowSource for CsvFiles {
                         let hasher = hasher.clone();
                         let path = path.clone();
                         self.current = None;
-                        let (h, len) = hasher.borrow_mut().take().expect("hashed once");
+                        // The reader is at the end, so its decoding thread
+                        // has read (and hashed) the whole file.
+                        let (h, len) = hasher
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner)
+                            .take()
+                            .expect("hashed once");
                         let hash =
                             finish_hash(&path, h, len).map_err(|e| format!("{path}: {e}"))?;
                         self.hashes.push(hash);

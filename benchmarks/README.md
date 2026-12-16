@@ -103,6 +103,32 @@ every output, reject file and `inspect --json` report on the fixtures,
 damaged files and four target encodings is identical to 0.1.2's. The Mac M4
 comparison with Hop above has not been re-run yet.
 
+#### Excel and database loads (after 0.1.2)
+
+Same VM. A 300,000-row `.xlsx` of the same sales data written by
+XlsxWriter, once with shared strings (as Excel writes it) and once with
+inline strings:
+
+| Task | File | 0.1.2 | Now | Speed-up | RSS 0.1.2 → now |
+|---|---|---:|---:|---:|---:|
+| convert → csv | shared strings | 4.39 s | 1.89 s | 2.3× | 23.5 → 24.3 MB |
+| convert → csv | inline strings | 5.28 s | 2.19 s | 2.4× | 8.1 → 9.0 MB |
+| inspect | shared strings | 5.44 s | 2.16 s | 2.5× | 22.4 → 23.6 MB |
+| inspect | inline strings | 6.31 s | 2.25 s | 2.8× | 7.1 → 8.0 MB |
+
+Calamine's own cell reader takes about 1.2 s for this file, so most of the
+remaining time is Calamine; the shared string table (about 15 MB here) is
+what makes those files use more memory.
+
+`hoppin db load --mode append --sum-columns 金額` into SQLite, 200,000-row
+CSV + the same as gzip + the 300,000-row `.xlsx` (700,000 rows): 7.56 s →
+5.05 s. The loaded rows, the source hashes and the fingerprint in the load
+history are identical.
+
+Every `inspect --json` report, converted file and exit code for the Excel
+fixtures (with `--sheet all`, `--merged fill --skip-hidden`,
+`--header-row none` and passwords) is identical to 0.1.2's.
+
 #### Targets
 
 | Target | Result |

@@ -3,6 +3,7 @@
 //! the reader pull-based while Calamine's streaming cell readers borrow the
 //! workbook.
 
+use std::cell::RefCell;
 use std::fs::{self, File};
 use std::io::{BufReader, Cursor, Read, Seek};
 use std::path::Path;
@@ -22,6 +23,59 @@ use crate::{
 };
 
 /// Fails when `needed` bytes are over the memory limit.
+/// Rows sent to the reader at a time. One message per row made the two
+/// threads wake each other for every row.
+pub(crate) const BATCH_ROWS: usize = 128;
+
+/// The producer's end of the channel: rows are sent in batches of
+/// [`BATCH_ROWS`]; `Meta` and `Err` go out at once, after the rows before
+/// them. Whatever is left is sent when it is dropped.
+pub(crate) struct Tx {
+    inner: SyncSender<Msg>,
+    rows: RefCell<Vec<(u32, Vec<Cell>)>>,
+}
+
+impl Tx {
+    pub(crate) fn new(inner: SyncSender<Msg>) -> Tx {
+        Tx {
+            inner,
+            rows: RefCell::new(Vec::new()),
+        }
+    }
+
+    /// `Err` when the reader is gone.
+    pub(crate) fn send(&self, msg: Msg) -> Result<(), ()> {
+        match msg {
+            Msg::Row(r, cells) => {
+                let full = {
+                    let mut rows = self.rows.borrow_mut();
+                    rows.push((r, cells));
+                    rows.len() >= BATCH_ROWS
+                };
+                if full { self.flush() } else { Ok(()) }
+            }
+            other => {
+                self.flush()?;
+                self.inner.send(other).map_err(|_| ())
+            }
+        }
+    }
+
+    fn flush(&self) -> Result<(), ()> {
+        let rows = std::mem::take(&mut *self.rows.borrow_mut());
+        if rows.is_empty() {
+            return Ok(());
+        }
+        self.inner.send(Msg::Rows(rows)).map_err(|_| ())
+    }
+}
+
+impl Drop for Tx {
+    fn drop(&mut self) {
+        let _ = self.flush();
+    }
+}
+
 pub(crate) fn check_memory(options: &ExcelOptions, needed: u64) -> Result<(), ExcelError> {
     match options.max_memory {
         Some(limit) if needed > limit => Err(ExcelError::TooLarge { needed, limit }),
@@ -38,7 +92,7 @@ fn layout_unsupported(options: &ExcelOptions, format: &str) -> Result<(), ExcelE
     Ok(())
 }
 
-pub(crate) fn run(path: &Path, format: FileFormat, options: &ExcelOptions, tx: &SyncSender<Msg>) {
+pub(crate) fn run(path: &Path, format: FileFormat, options: &ExcelOptions, tx: &Tx) {
     let result = match format {
         FileFormat::Xlsx => xlsx(path, options, tx),
         FileFormat::Xlsb => xlsb(path, options, tx),
@@ -97,13 +151,7 @@ pub(crate) fn pick_sheet(
 }
 
 /// Sends `Meta`. Returns false when the reader is gone.
-fn meta(
-    tx: &SyncSender<Msg>,
-    sheets: Vec<String>,
-    sheet: &str,
-    date1904: bool,
-    layout: Option<Layout>,
-) -> bool {
+fn meta(tx: &Tx, sheets: Vec<String>, sheet: &str, date1904: bool, layout: Option<Layout>) -> bool {
     tx.send(Msg::Meta {
         sheets,
         sheet: sheet.to_string(),
@@ -115,13 +163,13 @@ fn meta(
 
 /// Collects cells arriving in row order into rows.
 struct RowBuilder<'a> {
-    tx: &'a SyncSender<Msg>,
+    tx: &'a Tx,
     row: Option<u32>,
     cells: Vec<Cell>,
 }
 
 impl<'a> RowBuilder<'a> {
-    fn new(tx: &'a SyncSender<Msg>) -> Self {
+    fn new(tx: &'a Tx) -> Self {
         RowBuilder {
             tx,
             row: None,
@@ -267,12 +315,7 @@ fn format_kind(nf: Option<&calamine::NumberFormat>) -> FormatKind {
 }
 
 /// Reads a workbook decrypted in memory (`.xlsx` or `.xlsb`).
-pub(crate) fn run_decrypted(
-    bytes: Vec<u8>,
-    format: FileFormat,
-    options: &ExcelOptions,
-    tx: &SyncSender<Msg>,
-) {
+pub(crate) fn run_decrypted(bytes: Vec<u8>, format: FileFormat, options: &ExcelOptions, tx: &Tx) {
     let cursor = Cursor::new(bytes.as_slice());
     let result = match format {
         FileFormat::Xlsx => Xlsx::new(cursor).map_err(read_err).and_then(|wb| {
@@ -290,7 +333,7 @@ pub(crate) fn run_decrypted(
     }
 }
 
-fn xlsx(path: &Path, options: &ExcelOptions, tx: &SyncSender<Msg>) -> Result<(), ExcelError> {
+fn xlsx(path: &Path, options: &ExcelOptions, tx: &Tx) -> Result<(), ExcelError> {
     let wb: Xlsx<BufReader<File>> = open_workbook(path).map_err(read_err)?;
     xlsx_from(wb, options, tx, &|sheet| {
         layout::xlsx_layout(BufReader::new(File::open(path).ok()?), sheet)
@@ -300,7 +343,7 @@ fn xlsx(path: &Path, options: &ExcelOptions, tx: &SyncSender<Msg>) -> Result<(),
 fn xlsx_from<RS: Read + Seek>(
     mut wb: Xlsx<RS>,
     options: &ExcelOptions,
-    tx: &SyncSender<Msg>,
+    tx: &Tx,
     scan: &dyn Fn(&str) -> Option<Layout>,
 ) -> Result<(), ExcelError> {
     let names = wb.sheet_names();
@@ -335,7 +378,7 @@ fn xlsx_from<RS: Read + Seek>(
     Ok(())
 }
 
-fn xlsb(path: &Path, options: &ExcelOptions, tx: &SyncSender<Msg>) -> Result<(), ExcelError> {
+fn xlsb(path: &Path, options: &ExcelOptions, tx: &Tx) -> Result<(), ExcelError> {
     match open_workbook::<Xlsb<BufReader<File>>, _>(path) {
         Ok(wb) => xlsb_from(wb, options, tx),
         Err(e) => {
@@ -364,7 +407,7 @@ fn repair_xlsb(path: &Path) -> Option<Vec<u8>> {
 fn xlsb_from<RS: Read + Seek>(
     mut wb: Xlsb<RS>,
     options: &ExcelOptions,
-    tx: &SyncSender<Msg>,
+    tx: &Tx,
 ) -> Result<(), ExcelError> {
     layout_unsupported(options, ".xlsb")?;
     let names = wb.sheet_names();
@@ -385,11 +428,7 @@ fn xlsb_from<RS: Read + Seek>(
     Ok(())
 }
 
-fn send_range(
-    tx: &SyncSender<Msg>,
-    range: &calamine::Range<Data>,
-    date1904: bool,
-) -> Result<(), ExcelError> {
+fn send_range(tx: &Tx, range: &calamine::Range<Data>, date1904: bool) -> Result<(), ExcelError> {
     let Some((r0, c0)) = range.start() else {
         return Ok(());
     };
@@ -403,7 +442,7 @@ fn send_range(
     Ok(())
 }
 
-fn xls(path: &Path, options: &ExcelOptions, tx: &SyncSender<Msg>) -> Result<(), ExcelError> {
+fn xls(path: &Path, options: &ExcelOptions, tx: &Tx) -> Result<(), ExcelError> {
     // Calamine reads every sheet's cells when it opens the file.
     check_memory(options, fs::metadata(path)?.len().saturating_mul(4))?;
     let mut opts = XlsOptions::default();
@@ -480,7 +519,7 @@ fn xls_cell(v: &Data, kind: Option<FormatKind>, date1904: bool) -> Cell {
     }
 }
 
-fn ods(path: &Path, options: &ExcelOptions, tx: &SyncSender<Msg>) -> Result<(), ExcelError> {
+fn ods(path: &Path, options: &ExcelOptions, tx: &Tx) -> Result<(), ExcelError> {
     layout_unsupported(options, ".ods")?;
     check_memory(options, ods_estimate(path)?)?;
     let mut wb: Ods<BufReader<File>> = open_workbook(path).map_err(read_err)?;
@@ -501,7 +540,7 @@ fn ods_estimate(path: &Path) -> Result<u64, ExcelError> {
     Ok(size.saturating_mul(3))
 }
 
-fn html_file(path: &Path, options: &ExcelOptions, tx: &SyncSender<Msg>) -> Result<(), ExcelError> {
+fn html_file(path: &Path, options: &ExcelOptions, tx: &Tx) -> Result<(), ExcelError> {
     let bytes = fs::read(path)?;
     let (text, _) = html::decode_html(&bytes, options.lang);
     let names = vec!["table".to_string()];
@@ -517,7 +556,7 @@ fn html_file(path: &Path, options: &ExcelOptions, tx: &SyncSender<Msg>) -> Resul
     Ok(())
 }
 
-fn ssml_file(path: &Path, options: &ExcelOptions, tx: &SyncSender<Msg>) -> Result<(), ExcelError> {
+fn ssml_file(path: &Path, options: &ExcelOptions, tx: &Tx) -> Result<(), ExcelError> {
     let bytes = fs::read(path)?;
     let text = decode_xml(&bytes);
     let sheets = ssml::parse(&text).map_err(ExcelError::Read)?;
@@ -554,7 +593,7 @@ fn decode_xml(bytes: &[u8]) -> String {
     enc.decode(bytes).0.into_owned()
 }
 
-fn text_file(path: &Path, options: &ExcelOptions, tx: &SyncSender<Msg>) -> Result<(), ExcelError> {
+fn text_file(path: &Path, options: &ExcelOptions, tx: &Tx) -> Result<(), ExcelError> {
     let csv_options = CsvOptions {
         lang: options.lang,
         header: HeaderMode::No,

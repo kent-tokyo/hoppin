@@ -257,8 +257,11 @@ pub(crate) enum Msg {
         date1904: bool,
         layout: Option<layout::Layout>,
     },
-    /// 0-based row, cells from column 0.
+    /// 0-based row, cells from column 0. Only between the producer's
+    /// functions and [`produce::Tx`], which sends them as `Rows`.
     Row(u32, Vec<Cell>),
+    /// Rows in order, as [`Msg::Row`].
+    Rows(Vec<(u32, Vec<Cell>)>),
     Err(ExcelError),
 }
 
@@ -271,6 +274,8 @@ pub struct ExcelReader {
     info: SheetInfo,
     rx: Receiver<Msg>,
     pending: VecDeque<Row>,
+    /// Rows received from the producer and not pulled yet.
+    incoming: std::vec::IntoIter<(u32, Vec<Cell>)>,
     done: bool,
     cells: u64,
     max_cells: Option<u64>,
@@ -340,14 +345,17 @@ impl ExcelReader {
                 && std::fs::File::open(&path)
                     .map(|f| xlscrypt::is_encrypted(std::io::BufReader::new(f)))
                     .unwrap_or(false);
-        // Bounded: the producer runs at most this many rows ahead.
-        let (tx, rx) = sync_channel::<Msg>(256);
+        // Bounded: the producer runs at most two batches (256 rows) ahead.
+        let (tx, rx) = sync_channel::<Msg>(2);
         let (p, o) = (path.clone(), options.clone());
         thread::Builder::new()
             .name("hoppin-excel".into())
-            .spawn(move || match decrypted {
-                Some(bytes) => produce::run_decrypted(bytes, format, &o, &tx),
-                None => produce::run(&p, format, &o, &tx),
+            .spawn(move || {
+                let tx = produce::Tx::new(tx);
+                match decrypted {
+                    Some(bytes) => produce::run_decrypted(bytes, format, &o, &tx),
+                    None => produce::run(&p, format, &o, &tx),
+                }
             })
             .map_err(ExcelError::Io)?;
         let (sheets, sheet, date1904, layout) = match rx.recv() {
@@ -358,7 +366,7 @@ impl ExcelReader {
                 layout,
             }) => (sheets, sheet, date1904, layout.unwrap_or_default()),
             Ok(Msg::Err(e)) => return Err(e),
-            Ok(Msg::Row(..)) | Err(_) => {
+            Ok(Msg::Row(..) | Msg::Rows(_)) | Err(_) => {
                 return Err(ExcelError::Read("the reader stopped unexpectedly".into()));
             }
         };
@@ -378,6 +386,7 @@ impl ExcelReader {
             },
             rx,
             pending: VecDeque::new(),
+            incoming: Vec::new().into_iter(),
             done: false,
             cells: 0,
             max_cells: options.max_cells,
@@ -420,7 +429,12 @@ impl ExcelReader {
     /// Next non-empty row from the producer.
     fn pull(&mut self) -> Result<Option<Row>, ExcelError> {
         while !self.done {
-            match self.rx.recv() {
+            let msg = match self.incoming.next() {
+                Some((r, cells)) => Ok(Msg::Row(r, cells)),
+                None => self.rx.recv(),
+            };
+            match msg {
+                Ok(Msg::Rows(rows)) => self.incoming = rows.into_iter(),
                 Ok(Msg::Row(r, mut cells)) => {
                     if let Some(fill) = self.merge_fill.as_mut() {
                         fill.apply(r, &mut cells);
