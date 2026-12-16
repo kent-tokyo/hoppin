@@ -74,6 +74,20 @@
 - [ ] 検証失敗時の中止・ロールバック・履歴管理（ファイルハッシュ・実行 ID）
 - [ ] 成功／失敗の Webhook 通知（Slack / Teams。作業中）
 
+## 0.2.x — PostgreSQL / MySQL / MariaDB
+
+0.2.0 と並行して進め、0.2.0 を遅らせない。実行計画と安全ルールは Snowflake と共通なので、追加の DB は小さなコストで対応できる。[データベース](docs/databases.ja.md) を参照。
+
+- [x] 全コネクタ共通の実行計画を SQL 方言ごとに生成（`hoppin_core::sql`）: 期間指定の洗い替えと追記、ステージの検証、件数・合計の照合、ロールバック、取込履歴
+- [x] 接続: `postgres://`、`mysql://`、`mariadb://`（TLS 対応。MariaDB はサーバーのバージョンで判定）
+- [x] 書き込み先: 追記と期間指定の洗い替え（1 トランザクションで DELETE → INSERT）
+- [x] 読み込み元: テーブルまたはクエリを任意の出力へ。小数は正確なまま（`hoppin db export` で UTF-8 CSV）
+- [x] CJK の安全性: 通信は UTF-8 / `utf8mb4`、MySQL は strict モード（黙って切り捨てない）、`hoppin db check`（UTF-8 以外のエンコーディング、𠮷 や絵文字が入らない `utf8mb3` 列、ハ = パ となる照合順序、InnoDB 以外のテーブル）
+- [x] 実際の PostgreSQL 17・MySQL 8.4・MariaDB 11 を使うテストを CI で実行（サービスコンテナ）
+- [ ] CSV / Excel ファイルからの `hoppin db load`（追記・期間指定の洗い替え。Snowflake と同じオプション）
+- [ ] 高速な一括投入: PostgreSQL の `COPY`、MySQL の `LOAD DATA LOCAL INFILE`
+- [ ] 今後の候補: SQL Server、Oracle
+
 ## 0.3.0 — Python・自動化
 
 - [ ] PyO3・maturin

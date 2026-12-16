@@ -15,6 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Exact numeric sizes: `max_precision` next to `max_scale` for integer and decimal columns; numbers are never parsed as floats ([#15])
 - Golden-file regression tests for `inspect` reports (text and JSON) and `convert` output, including a damaged CP932 file ([#15])
 - `hoppin_core::data`: shared record model for readers, transforms and writers (`Value` with exact `Decimal`, `DataType`, `Schema`, `Row`, `Rejected`, `Location` naming file / sheet / row / column, `RecordSource` / `RecordSink` traits) ([#16])
+- PostgreSQL / MySQL / MariaDB support ([#18]): `hoppin_core::sql` builds period replace and append plans for each SQL dialect (quoting, temporary stage tables, month expressions, reconciliation, load history) and runs them with one set of safety rules; new `hoppin-db` crate connects with `postgres://`, `mysql://` or `mariadb://`, loads through those plans and streams tables or queries into any writer with exact decimals; `hoppin db check` reports CJK pitfalls (non-UTF-8 encodings, `utf8mb3` columns, loose collations, non-InnoDB tables) and `hoppin db export` writes UTF-8 CSV
 
 ### Changed
 

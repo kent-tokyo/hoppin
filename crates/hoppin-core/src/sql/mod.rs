@@ -1,0 +1,26 @@
+//! SQL generation shared by every database connector.
+//!
+//! [`Dialect`] knows how each database quotes names and strings and spells
+//! the few statements that differ (temporary tables, transactions, month
+//! expressions). [`plan_replace`] and [`plan_append`] build load plans that
+//! any connector runs with [`run_plan`] through its [`Session`].
+//!
+//! The plans are the same on every database:
+//!
+//! 1. Create the load history table if it is missing.
+//! 2. Create a temporary stage table shaped like the target and load the
+//!    source rows into it.
+//! 3. Check the stage before touching the target.
+//! 4. In one transaction: delete the selected months (period replace only),
+//!    insert from the stage, reconcile row counts and totals, record the
+//!    load in the history table, then commit.
+
+mod dialect;
+mod plan;
+mod run;
+
+pub use dialect::Dialect;
+pub use plan::{
+    FailureRecord, LoadMeta, PeriodColumn, Plan, PlanError, Step, Target, plan_append, plan_replace,
+};
+pub use run::{RunError, RunErrorKind, RunOptions, RunReport, Session, run_plan};

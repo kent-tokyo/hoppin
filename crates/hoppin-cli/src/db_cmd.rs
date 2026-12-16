@@ -1,0 +1,178 @@
+//! `hoppin db`: PostgreSQL / MySQL / MariaDB.
+
+use std::fs::File;
+use std::io::{self, BufWriter, Write};
+
+use hoppin_core::data::{DataError, Location, RecordSink, Row, Schema};
+use hoppin_db::{Db, Level, redact_url};
+
+pub const HELP: &str = "\
+hoppin db: PostgreSQL / MySQL / MariaDB
+
+Usage:
+  hoppin db check  [--url URL] [--table NAME]
+  hoppin db export [--url URL] (--table NAME | --query SQL) [-o FILE] [--bom]
+
+URL (or the HOPPIN_DB_URL environment variable, which keeps the password
+out of your shell history):
+  postgres://user:password@host:5432/database
+  mysql://user:password@host:3306/database
+  mariadb://user:password@host:3306/database
+
+check   connects and reports settings that lose or confuse Japanese, Chinese
+        and Korean text: non-UTF-8 database encodings, MySQL utf8mb3 columns
+        (no 𠮷 or emoji), loose collations (ハ = パ), non-InnoDB tables.
+        Exits with 1 if anything would make a load fail or lose data.
+export  writes a table or query as UTF-8 CSV (standard output by default).
+        --bom adds a byte order mark so Excel opens it as UTF-8.
+";
+
+#[derive(Default)]
+struct Args {
+    url: Option<String>,
+    table: Option<String>,
+    query: Option<String>,
+    output: Option<String>,
+    bom: bool,
+}
+
+fn parse(raw: &[String]) -> Result<Option<Args>, String> {
+    let mut a = Args::default();
+    let mut it = raw.iter();
+    while let Some(arg) = it.next() {
+        let mut val = |name: &str| {
+            it.next()
+                .cloned()
+                .ok_or_else(|| format!("{name} needs a value"))
+        };
+        match arg.as_str() {
+            "-h" | "--help" => return Ok(None),
+            "--url" => a.url = Some(val(arg)?),
+            "--table" => a.table = Some(val(arg)?),
+            "--query" => a.query = Some(val(arg)?),
+            "-o" | "--output" => a.output = Some(val(arg)?),
+            "--bom" => a.bom = true,
+            s => return Err(format!("unknown argument {s}")),
+        }
+    }
+    Ok(Some(a))
+}
+
+fn url(a: &Args) -> Result<String, String> {
+    a.url
+        .clone()
+        .or_else(|| {
+            std::env::var("HOPPIN_DB_URL")
+                .ok()
+                .filter(|u| !u.is_empty())
+        })
+        .ok_or_else(|| "give --url or set HOPPIN_DB_URL".to_string())
+}
+
+fn runtime() -> Result<tokio::runtime::Runtime, String> {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|e| e.to_string())
+}
+
+/// Runs `hoppin db ...`; returns the exit code.
+pub fn run(raw: &[String]) -> Result<u8, String> {
+    let (cmd, rest) = match raw.split_first() {
+        Some((c, rest)) => (c.as_str(), rest),
+        None => {
+            print!("{HELP}");
+            return Ok(0);
+        }
+    };
+    let Some(a) = parse(rest)? else {
+        print!("{HELP}");
+        return Ok(0);
+    };
+    match cmd {
+        "check" => check(&a),
+        "export" => export(&a),
+        "-h" | "--help" | "help" => {
+            print!("{HELP}");
+            Ok(0)
+        }
+        other => Err(format!("unknown db command {other} (check, export)")),
+    }
+}
+
+async fn connect(url: &str) -> Result<Db, String> {
+    Db::connect(url)
+        .await
+        .map_err(|e| format!("cannot connect to {}: {e}", redact_url(url)))
+}
+
+fn check(a: &Args) -> Result<u8, String> {
+    let url = url(a)?;
+    runtime()?.block_on(async {
+        let mut db = connect(&url).await?;
+        let findings = db
+            .check(a.table.as_deref())
+            .await
+            .map_err(|e| e.to_string())?;
+        for f in &findings {
+            println!("{f}");
+        }
+        Ok(u8::from(findings.iter().any(|f| f.level == Level::Error)))
+    })
+}
+
+fn export(a: &Args) -> Result<u8, String> {
+    let url = url(a)?;
+    let mut out: Box<dyn Write> = match &a.output {
+        Some(p) => Box::new(File::create(p).map_err(|e| format!("{p}: {e}"))?),
+        None => Box::new(io::stdout().lock()),
+    };
+    if a.bom {
+        out.write_all(b"\xEF\xBB\xBF").map_err(|e| e.to_string())?;
+    }
+    let mut sink = CsvSink {
+        out: csv::Writer::from_writer(BufWriter::new(out)),
+    };
+    runtime()?.block_on(async {
+        let mut db = connect(&url).await?;
+        let sql = match (&a.table, &a.query) {
+            (Some(t), None) => db.select_all(t),
+            (None, Some(q)) => q.clone(),
+            _ => return Err("give one of --table or --query".to_string()),
+        };
+        let report = db
+            .copy_query(&sql, &mut sink)
+            .await
+            .map_err(|e| e.to_string())?;
+        if a.output.is_some() {
+            eprintln!("{} rows", report.rows);
+        }
+        Ok(0)
+    })
+}
+
+/// UTF-8 CSV with a header row; NULL is an empty field.
+struct CsvSink {
+    out: csv::Writer<BufWriter<Box<dyn Write>>>,
+}
+
+fn io_err(e: impl std::fmt::Display) -> DataError {
+    DataError::new(Location::default(), e.to_string())
+}
+
+impl RecordSink for CsvSink {
+    fn begin(&mut self, schema: &Schema) -> Result<(), DataError> {
+        self.out.write_record(schema.names()).map_err(io_err)
+    }
+
+    fn write(&mut self, row: &Row) -> Result<Option<String>, DataError> {
+        self.out
+            .write_record(row.values.iter().map(|v| v.to_string()))
+            .map_err(io_err)?;
+        Ok(None)
+    }
+
+    fn finish(&mut self) -> Result<(), DataError> {
+        self.out.flush().map_err(io_err)
+    }
+}

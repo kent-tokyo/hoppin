@@ -1,6 +1,7 @@
 //! `hoppin` command line interface.
 
 mod csv_cmd;
+mod db_cmd;
 mod doctor;
 mod notify;
 mod replace_plan;
@@ -14,7 +15,8 @@ Usage:
   hoppin inspect [options] <files...>        (see `hoppin inspect --help`)
   hoppin convert [options] <input> <output>  (see `hoppin convert --help`)
   hoppin replace-plan [options] <files...>   (see `hoppin replace-plan --help`)
-  hoppin notify-test [options]               (see `hoppin notify-test --help`)";
+  hoppin notify-test [options]               (see `hoppin notify-test --help`)
+  hoppin db check|export [options]           PostgreSQL / MySQL / MariaDB (see `hoppin db --help`)";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -51,6 +53,13 @@ fn main() -> ExitCode {
                 }
             }
         }
+        Some("db") => match db_cmd::run(&args[1..]) {
+            Ok(code) => ExitCode::from(code),
+            Err(e) => {
+                eprintln!("error: {e}");
+                ExitCode::FAILURE
+            }
+        },
         Some("notify-test") => match notify::notify_test(&args[1..]) {
             Ok(true) => ExitCode::SUCCESS,
             Ok(false) => ExitCode::FAILURE,

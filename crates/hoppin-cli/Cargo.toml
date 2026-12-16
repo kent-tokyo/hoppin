@@ -16,11 +16,14 @@ workspace = true
 
 [dependencies]
 chrono = { workspace = true }
+csv.workspace = true
 glob.workspace = true
 serde_json.workspace = true
+tokio = { version = "1", features = ["rt"] }
 ureq.workspace = true
 hoppin-core.workspace = true
 hoppin-csv.workspace = true
+hoppin-db.workspace = true
 hoppin-encoding.workspace = true
 hoppin-snowflake.workspace = true
 
