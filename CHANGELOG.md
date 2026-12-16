@@ -13,14 +13,14 @@ Exact high-precision amounts. 0.1.2 rounded decimals of more than 15 significant
 
 ### Fixed
 
-- `hoppin db load`: amounts from CSV / TSV files keep every digit. Only trailing zeros past the column's scale are dropped (`12345678901234.560` and `10000000000000.010` load as `.56` and `.01` into `DECIMAL(16,2)`); a value with more significant decimals is refused, however many digits it has (`12345678901234.567`, and `0.30000000000000004` in a CSV file). Excel number cells are unchanged: they are read as Excel shows them (15 significant digits) before conversion. The converted value is also compared with the value read, so a later change cannot round silently ([#42])
-- `hoppin db load` into SQLite: SQLite keeps `DECIMAL` / `NUMERIC` columns as binary doubles (REAL), which change some values (`99999999999999.99` is read back as `99999999999999.98`). Such values are now refused with the row and column, instead of stored changed ([#42])
-- `hoppin convert a.csv b.xlsx` exited successfully but wrote CSV text into `b.xlsx`. A CSV / TSV input with an `.xlsx` output is now written as a workbook: plain numbers (`1234.50`, `-234`) become number cells when Excel holds them exactly, codes with leading zeros, formatted amounts and longer numbers stay text; `--all-text` keeps every value as text. Spreadsheet outputs Hoppin cannot write (`.xls`, `.xlsb`, `.ods`, ...) are an error for CSV and Excel inputs alike, instead of a CSV file with a spreadsheet's name ([#42])
+- `hoppin db load`: amounts from CSV / TSV files keep every digit. Only trailing zeros past the column's scale are dropped (`12345678901234.560` and `10000000000000.010` load as `.56` and `.01` into `DECIMAL(16,2)`); a value with more significant decimals is refused, however many digits it has (`12345678901234.567`, and `0.30000000000000004` in a CSV file). Excel number cells are unchanged: they are read as Excel shows them (15 significant digits) before conversion. The converted value is also compared with the value read, so a later change cannot round silently ([#43])
+- `hoppin db load` into SQLite: SQLite keeps `DECIMAL` / `NUMERIC` columns as binary doubles (REAL), which change some values (`99999999999999.99` is read back as `99999999999999.98`). Such values are now refused with the row and column, instead of stored changed ([#43])
+- `hoppin convert a.csv b.xlsx` exited successfully but wrote CSV text into `b.xlsx`. A CSV / TSV input with an `.xlsx` output is now written as a workbook: plain numbers (`1234.50`, `-234`) become number cells when Excel holds them exactly, codes with leading zeros, formatted amounts and longer numbers stay text; `--all-text` keeps every value as text. Spreadsheet outputs Hoppin cannot write (`.xls`, `.xlsb`, `.ods`, ...) are an error for CSV and Excel inputs alike, instead of a CSV file with a spreadsheet's name ([#43])
 
 ### Added
 
-- `hoppin_core::sql::canonical` (a decimal without insignificant zeros) and `check_binary_float` (whether a decimal survives a binary double) ([#42])
-- Regression tests from the 0.1.2 review: high-precision amounts with trailing zeros, extra digits and float noise on SQLite (CLI) and on PostgreSQL 17 / MySQL 8.4 / MariaDB 11 (Databases workflow); CSV → XLSX → CSV round trip ([#42])
+- `hoppin_core::sql::canonical` (a decimal without insignificant zeros) and `check_binary_float` (whether a decimal survives a binary double) ([#43])
+- Regression tests from the 0.1.2 review: high-precision amounts with trailing zeros, extra digits and float noise on SQLite (CLI) and on PostgreSQL 17 / MySQL 8.4 / MariaDB 11 (Databases workflow); CSV → XLSX → CSV round trip ([#43])
 
 ### Changed
 
@@ -248,4 +248,4 @@ First published release (`hoppin` (CLI, `cargo install hoppin`), `hoppin-core`, 
 [#39]: https://github.com/kent-tokyo/hoppin/pull/39
 [#40]: https://github.com/kent-tokyo/hoppin/pull/40
 [#41]: https://github.com/kent-tokyo/hoppin/pull/41
-[#42]: https://github.com/kent-tokyo/hoppin/pull/42
+[#43]: https://github.com/kent-tokyo/hoppin/pull/43
