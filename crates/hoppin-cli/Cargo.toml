@@ -1,23 +1,24 @@
 [package]
-name = "hoppin-cli"
-description = "Hoppin: command line interface"
+name = "hoppin"
+description = "Hoppin: lightweight ETL for Excel/CSV to Snowflake (command line)"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 authors.workspace = true
-publish = false
+keywords = ["etl", "snowflake", "excel", "apache-hop", "data"]
+categories = ["command-line-utilities", "database"]
+readme = "../../README.md"
 
 [lints]
 workspace = true
 
 [dependencies]
+chrono = { workspace = true }
 serde_json.workspace = true
 ureq.workspace = true
 hoppin-core.workspace = true
-hoppin-engine.workspace = true
-hoppin-hop.workspace = true
 hoppin-snowflake.workspace = true
 
 [[bin]]

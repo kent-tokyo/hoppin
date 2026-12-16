@@ -1,0 +1,26 @@
+-- Hoppin period replace: load 202611, delete 202611
+CREATE TABLE IF NOT EXISTS "SALES"."PUBLIC"."HOPPIN_LOAD_HISTORY" (
+  load_id VARCHAR NOT NULL,
+  target_table VARCHAR NOT NULL,
+  periods VARCHAR NOT NULL,
+  skipped_periods VARCHAR,
+  cleared_periods VARCHAR,
+  source_files VARCHAR,
+  row_count NUMBER NOT NULL,
+  loaded_at TIMESTAMP_TZ NOT NULL DEFAULT CURRENT_TIMESTAMP()
+);
+CREATE OR REPLACE TEMPORARY TABLE "SALES"."PUBLIC"."HOPPIN_STAGE_売上明細_hoppin_202611" LIKE "SALES"."PUBLIC"."売上明細";
+-- [load] source files are loaded into "SALES"."PUBLIC"."HOPPIN_STAGE_売上明細_hoppin_202611" here (COPY INTO)
+-- [check] must return 0, otherwise abort: stage has rows outside the months being loaded
+SELECT COUNT(*) FROM "SALES"."PUBLIC"."HOPPIN_STAGE_売上明細_hoppin_202611" WHERE "対象月" IS NULL OR NOT ("対象月" = '202611');
+-- [check] must return 0, otherwise abort: a month being loaded has no rows in the source files
+SELECT COUNT(*) FROM (VALUES ('202611')) AS m(ym)
+  WHERE m.ym NOT IN (SELECT DISTINCT "対象月" FROM "SALES"."PUBLIC"."HOPPIN_STAGE_売上明細_hoppin_202611");
+BEGIN TRANSACTION;
+DELETE FROM "SALES"."PUBLIC"."売上明細" WHERE "対象月" = '202611';
+INSERT INTO "SALES"."PUBLIC"."売上明細" ("対象月", "売上日", "得意先名", "金額")
+  SELECT "対象月", "売上日", "得意先名", "金額" FROM "SALES"."PUBLIC"."HOPPIN_STAGE_売上明細_hoppin_202611";
+INSERT INTO "SALES"."PUBLIC"."HOPPIN_LOAD_HISTORY" (load_id, target_table, periods, skipped_periods, cleared_periods, source_files, row_count)
+  SELECT 'hoppin-202611', 'SALES.PUBLIC.売上明細', '202611', NULL, NULL, '売上明細表_202611.xlsx', COUNT(*) FROM "SALES"."PUBLIC"."HOPPIN_STAGE_売上明細_hoppin_202611";
+COMMIT;
+DROP TABLE IF EXISTS "SALES"."PUBLIC"."HOPPIN_STAGE_売上明細_hoppin_202611";

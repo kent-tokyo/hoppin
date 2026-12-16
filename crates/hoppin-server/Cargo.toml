@@ -12,6 +12,3 @@ publish = false
 [lints]
 workspace = true
 
-[dependencies]
-hoppin-core.workspace = true
-hoppin-engine.workspace = true

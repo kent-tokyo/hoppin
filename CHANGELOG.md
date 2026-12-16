@@ -7,8 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.0.2] - 2026-12-16
+
+First published release (`hoppin` (CLI, `cargo install hoppin`), `hoppin-core`, `hoppin-snowflake` on crates.io). Early development: the period replace plan is a dry run only; CSV / Excel reading and Snowflake execution are not implemented yet.
+
 ### Added
 
+- Release workflow: pushing a `v*` tag runs the tests on Linux / macOS / Windows, then publishes the crates to crates.io and creates a GitHub Release ([#7])
 - Rust workspace with stub crates: `hoppin-core`, `-engine`, `-hop`, `-excel`, `-csv`, `-encoding`, `-snowflake`, `-server`, `-cli` (`hoppin` binary), `-python` ([#1])
 - Repository layout: `web/`, `benchmarks/`, `fixtures/`, `docs/`, `context.md`; Apache-2.0 license ([#1])
 - GitHub Actions CI: fmt + clippy on Linux, tests on Linux / macOS / Windows ([#1])
@@ -16,15 +21,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - English `README.md` and Japanese `README_ja.md` ([#3])
 - `ROADMAP.md` (English) and `ROADMAP_ja.md` ([#5])
 - Success / failure webhook notifications: `--notify`, `--notify-success`, `--notify-failure`; JSON payload with a Slack / Teams compatible `text` field; up to 3 retries, URL redacted in logs, never affects the job result; `hoppin notify-test` ([#4])
+- `--same-month all|error`: several files for one month (e.g. one per store) are loaded together by default, or stop the run ([#7])
+- SQL generation regression tests (golden files) with Japanese, Simplified and Traditional Chinese identifiers; time-zone month-boundary tests ([#7])
 
 ### Changed
 
-- Roadmap reordered: 0.0.2 fixes → 0.1.0 CSV and encodings → 0.2.0 Excel and Snowflake execution (first usable release) → 0.3.0 Python → 0.4.0 Web UI → 0.5.0+ Hop compatibility; benchmark targets added
-- README and roadmap now position Hoppin as a CJK-first ETL tool; Korean encodings (EUC-KR / CP949) added to the 0.1.0 plan; Korean added as a UI language (`Locale::Ko`)
+- Roadmap reordered: 0.0.2 fixes → 0.1.0 CSV and encodings → 0.2.0 Excel and Snowflake execution (first usable release) → 0.3.0 Python → 0.4.0 Web UI → 0.5.0+ Hop compatibility; benchmark targets added ([#6])
+- README and roadmap now position Hoppin as a CJK-first ETL tool; Korean encodings (EUC-KR / CP949) added to the 0.1.0 plan; Korean added as a UI language (`Locale::Ko`) ([#6])
+- Relative periods (`this-month`, …) now use this computer's time zone by default instead of UTC; `--tz-offset` / `HOPPIN_TZ_OFFSET` still override it ([#7])
+- Removed unused dependencies between stub crates ([#7])
 
-[Unreleased]: https://github.com/kent-tokyo/hoppin/commits/main
+### Fixed
+
+- `--on-missing delete`: months with no file are now deleted without being required in the stage checks, so the run no longer aborts; a run where every month is cleared skips the stage entirely. Cleared months are recorded in the new `cleared_periods` history column ([#7])
+
+[Unreleased]: https://github.com/kent-tokyo/hoppin/compare/v0.0.2...HEAD
+[0.0.2]: https://github.com/kent-tokyo/hoppin/releases/tag/v0.0.2
 [#1]: https://github.com/kent-tokyo/hoppin/pull/1
 [#2]: https://github.com/kent-tokyo/hoppin/pull/2
 [#3]: https://github.com/kent-tokyo/hoppin/pull/3
 [#4]: https://github.com/kent-tokyo/hoppin/pull/4
 [#5]: https://github.com/kent-tokyo/hoppin/pull/5
+[#6]: https://github.com/kent-tokyo/hoppin/pull/6
+[#7]: https://github.com/kent-tokyo/hoppin/pull/7

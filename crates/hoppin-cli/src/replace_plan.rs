@@ -22,13 +22,17 @@ Period SPEC (comma-separated):
 
 Options:
   --history-table NAME    load history table (default: <DB.SCHEMA>.HOPPIN_LOAD_HISTORY)
-  --tz-offset +09:00      time zone for relative periods (default: +00:00, or HOPPIN_TZ_OFFSET)
+  --tz-offset +09:00      time zone for relative periods
+                          (default: HOPPIN_TZ_OFFSET, else this computer's time zone)
   --today YYYYMM          pretend this is the current month (for testing schedules)
   --load-id ID            id recorded in the history table (default: hoppin-<period>)
   --on-missing MODE       what to do with a month that has no file:
                             skip   (default) leave that month as it is, load the others
                             error  stop without loading anything
                             delete delete that month's rows (--allow-missing is the same)
+  --same-month MODE       several files for one month (e.g. one per store):
+                            all    (default) load them together
+                            error  stop
 ";
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -37,6 +41,13 @@ enum OnMissing {
     Skip,
     Error,
     Delete,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+enum SameMonth {
+    #[default]
+    All,
+    Error,
 }
 
 #[derive(Default)]
@@ -51,6 +62,7 @@ struct Args {
     today: Option<String>,
     load_id: Option<String>,
     on_missing: OnMissing,
+    same_month: SameMonth,
     files: Vec<String>,
 }
 
@@ -81,6 +93,13 @@ fn parse_args(raw: &[String]) -> Result<Option<Args>, String> {
             "--today" => a.today = Some(val(arg)?),
             "--load-id" => a.load_id = Some(val(arg)?),
             "--allow-missing" => a.on_missing = OnMissing::Delete,
+            "--same-month" => {
+                a.same_month = match val(arg)?.as_str() {
+                    "all" => SameMonth::All,
+                    "error" => SameMonth::Error,
+                    v => return Err(format!("--same-month must be all or error (got {v})")),
+                }
+            }
             "--on-missing" => {
                 a.on_missing = match val(arg)?.as_str() {
                     "skip" => OnMissing::Skip,
@@ -117,6 +136,11 @@ fn parse_offset(s: &str) -> Result<i32, String> {
     Ok(sign * (h * 60 + m))
 }
 
+/// This computer's current UTC offset in minutes.
+fn local_offset_minutes() -> i32 {
+    chrono::Local::now().offset().local_minus_utc() / 60
+}
+
 pub fn run(raw: &[String]) -> Result<String, String> {
     let Some(a) = parse_args(raw)? else {
         return Ok(HELP.to_string());
@@ -140,7 +164,7 @@ pub fn run(raw: &[String]) -> Result<String, String> {
                 .or_else(|| std::env::var("HOPPIN_TZ_OFFSET").ok())
                 .map(|s| parse_offset(&s))
                 .transpose()?
-                .unwrap_or(0);
+                .unwrap_or_else(local_offset_minutes);
             current_month(off)
         }
     };
@@ -168,8 +192,44 @@ pub fn run(raw: &[String]) -> Result<String, String> {
             ),
             missing.clone(),
         ),
-        OnMissing::Delete => (months.clone(), Vec::new()),
+        OnMissing::Delete => (
+            MonthSet::new(
+                months
+                    .months()
+                    .iter()
+                    .copied()
+                    .filter(|m| !missing.contains(m)),
+            ),
+            Vec::new(),
+        ),
     };
+    let cleared = if a.on_missing == OnMissing::Delete {
+        missing.clone()
+    } else {
+        Vec::new()
+    };
+
+    // Several files for one month (for example one per store) are loaded
+    // together, unless --same-month error asks to stop.
+    let mut per_month: Vec<(Period, Vec<&str>)> = Vec::new();
+    for f in &picked {
+        match per_month.iter_mut().find(|(m, _)| *m == f.month) {
+            Some((_, v)) => v.push(&f.path),
+            None => per_month.push((f.month, vec![&f.path])),
+        }
+    }
+    let multi: Vec<&(Period, Vec<&str>)> = per_month.iter().filter(|(_, v)| v.len() > 1).collect();
+    if a.same_month == SameMonth::Error && !multi.is_empty() {
+        let detail: Vec<String> = multi
+            .iter()
+            .map(|(m, v)| format!("{m}: {}", v.join(", ")))
+            .collect();
+        return Err(format!(
+            "several files for the same month ({}) — stopping. \
+             Use --same-month all to load them together.",
+            detail.join("; ")
+        ));
+    }
 
     let mut out = format!(
         "-- months: {} (run month {:04}{:02})\n",
@@ -196,7 +256,10 @@ pub fn run(raw: &[String]) -> Result<String, String> {
             ));
         }
     }
-    if load_months.is_empty() {
+    for (m, v) in &multi {
+        out.push_str(&format!("-- {m}: {} files loaded together\n", v.len()));
+    }
+    if load_months.is_empty() && cleared.is_empty() {
         out.push_str("-- nothing to load: no file for any selected month\n");
         return Ok(out);
     }
@@ -220,6 +283,7 @@ pub fn run(raw: &[String]) -> Result<String, String> {
         load_id,
         source_files: picked.iter().map(|f| f.path.clone()).collect(),
         skipped,
+        cleared,
     };
     let plan = plan_replace(&target, &load_months, &meta).map_err(|e| e.to_string())?;
     out.push_str(&plan.to_sql_script());
@@ -286,7 +350,65 @@ mod tests {
         d.push("--allow-missing".into());
         let out = run(&d).unwrap();
         assert!(out.contains("WARNING: no file for 202612"));
-        assert!(out.contains(r#"IN ('202611', '202612')"#));
+        assert!(
+            out.contains(
+                r#"DELETE FROM "DB"."S"."売上明細" WHERE "対象月" IN ('202611', '202612')"#
+            )
+        );
+        // The cleared month is not required in the stage checks.
+        assert!(out.contains(r#"NOT ("対象月" = '202611')"#), "{out}");
+        assert!(out.contains("(VALUES ('202611'))"));
+
+        // Only a cleared month: delete without a stage.
+        let mut only = args(&BASE);
+        only.extend(args(&["--period", "202610", "--on-missing", "delete"]));
+        let out = run(&only).unwrap();
+        assert!(out.contains(r#"WHERE "対象月" = '202610'"#));
+        assert!(!out.contains("HOPPIN_STAGE"));
+    }
+
+    #[test]
+    fn several_files_for_one_month() {
+        let mut a = args(&BASE);
+        a.extend(args(&[
+            "--period",
+            "202611",
+            "本店_売上_202611.xlsx",
+            "支店_売上_202611.xlsx",
+        ]));
+        let out = run(&a).unwrap();
+        assert!(out.contains("202611: 2 files loaded together"));
+        assert!(out.contains("支店_売上_202611.xlsx\n本店_売上_202611.xlsx"));
+        a.extend(args(&["--same-month", "error"]));
+        let err = run(&a).unwrap_err();
+        assert!(
+            err.contains("支店_売上_202611.xlsx, 本店_売上_202611.xlsx"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn chinese_names() {
+        let a = args(&[
+            "--table",
+            "数据库.销售.銷售明細",
+            "--date-column",
+            "销售日期",
+            "--columns",
+            "销售日期,金額",
+            "--period",
+            "202611",
+            "销售明细_202611.xlsx",
+        ]);
+        let out = run(&a).unwrap();
+        assert!(out.contains(r#"DELETE FROM "数据库"."销售"."銷售明細" WHERE "销售日期" >= '2026-11-01' AND "销售日期" < '2026-12-01'"#), "{out}");
+        assert!(out.contains(r#""数据库"."销售"."HOPPIN_STAGE_銷售明細_hoppin_202611""#));
+        assert!(out.contains(r#""数据库"."销售"."HOPPIN_LOAD_HISTORY""#));
+    }
+
+    #[test]
+    fn local_offset_is_sane() {
+        assert!((-12 * 60..=14 * 60).contains(&local_offset_minutes()));
     }
 
     #[test]
