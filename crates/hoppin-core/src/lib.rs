@@ -1,0 +1,54 @@
+//! Shared data model for Hoppin.
+
+/// Hoppin version, taken from the workspace manifest.
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// Languages supported by Hoppin's UI and messages.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Locale {
+    Ja,
+    En,
+    ZhHans,
+    ZhHant,
+}
+
+impl Locale {
+    /// All supported locales.
+    pub const ALL: [Locale; 4] = [Locale::Ja, Locale::En, Locale::ZhHans, Locale::ZhHant];
+
+    /// BCP 47 language tag.
+    pub fn tag(self) -> &'static str {
+        match self {
+            Locale::Ja => "ja",
+            Locale::En => "en",
+            Locale::ZhHans => "zh-Hans",
+            Locale::ZhHant => "zh-Hant",
+        }
+    }
+
+    /// Parse a BCP 47 language tag (case-insensitive).
+    pub fn from_tag(tag: &str) -> Option<Locale> {
+        Locale::ALL
+            .into_iter()
+            .find(|l| l.tag().eq_ignore_ascii_case(tag))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn locale_tags_round_trip() {
+        for l in Locale::ALL {
+            assert_eq!(Locale::from_tag(l.tag()), Some(l));
+        }
+        assert_eq!(Locale::from_tag("ZH-hant"), Some(Locale::ZhHant));
+        assert_eq!(Locale::from_tag("fr"), None);
+    }
+
+    #[test]
+    fn version_is_set() {
+        assert!(!VERSION.is_empty());
+    }
+}
