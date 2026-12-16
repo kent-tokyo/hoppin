@@ -76,7 +76,7 @@
   - [x] 大きなシートをメモリ不足にならずに読む。POI の zip bomb 判定の代わりに独自の上限
   - [x] 和暦・CJK の日付書式を日付として判定（`ggge"年"`、`[$-411]`、`[$-1030411]`、`[DBNum1]`）
   - [x] 中身が HTML・SpreadsheetML 2003・CSV の `.xls`（中身で判定）
-- [x] パスワード付きブック（Hop と同等）: `.xlsx` / `.xlsm` / `.xlsb`。`.xls` は後で
+- [x] パスワード付きブック（Hop と同等）: `.xlsx` / `.xlsm` / `.xlsb`、`.xls`（RC4 と RC4 CryptoAPI。Excel 既定のパスワード `VelvetSweatshop` は指定なしで開く）
 - [x] ふりがなを値に混ぜない、1904 年日付システム、ODS の日付
 - [x] Excel 互換性のフィクスチャとテスト（`fixtures/excel/`）
 - [x] シート・ヘッダー行指定

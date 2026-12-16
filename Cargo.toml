@@ -24,6 +24,8 @@ hoppin-server = { path = "crates/hoppin-server", version = "0.1.0" }
 calamine = "0.40"
 office-crypto = "0.4"
 cfb = "0.17"
+md-5 = "0.10"
+sha1 = "0.10"
 chardetng = "1"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 csv = "1"

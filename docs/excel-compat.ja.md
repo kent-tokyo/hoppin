@@ -70,7 +70,7 @@ Hop と同等にするために Hoppin が足す必要があるもの: **パス�
 
 ### 実装状況
 
-`hoppin-excel` に実装済み（`hoppin inspect` でスプレッドシートを読める）: 1（出力は行単位で、Arrow のバッチはまだ。`.xls` と `.ods` は範囲全体で読む）、3、4、5、6（セル数の上限 `--max-cells`）、7。2 は `.xlsx` / `.xlsm` / `.xlsb` に対応（Agile / Standard 暗号化。`office-crypto` クレートを使う。パスワードは `--password-env 変数名` で渡す。復号したパッケージはメモリに置く）。`.xls`（RC4 / CryptoAPI）は未対応。未実装: 8。
+`hoppin-excel` に実装済み（`hoppin inspect` でスプレッドシートを読める）: 1（出力は行単位で、Arrow のバッチはまだ。`.xls` と `.ods` は範囲全体で読む）、3、4、5、6（セル数の上限 `--max-cells`）、7。2 は `.xlsx` / `.xlsm` / `.xlsb` に対応（Agile / Standard 暗号化。`office-crypto` クレートを使う。パスワードは `--password-env 変数名` で渡す。復号したパッケージはメモリに置く）。`.xls`（RC4 と RC4 CryptoAPI。Hoppin 自身のコード `xlscrypt.rs` で復号する。Excel 既定のパスワード `VelvetSweatshop` で保護されたファイルはパスワードなしで開く。XOR 難読化は分かりやすいエラーにする）にも対応。未実装: 8。
 
 レイアウトの指定（特記のない限り全形式）: `--header-rows N` は複数のヘッダー行を 1 つの列名にまとめる（`売上_数量`）。`--data-start N` はデータより上の行を飛ばす。`--merged fill` は結合範囲の値を範囲内の全セルに入れる。`--skip-hidden` は非表示の行・列を除く。結合範囲と非表示行は、`.xlsx` ではワークシートの XML から（セル値を除いてもう一度読む）、`.xls` では `MERGEDCELLS`・`ROW`・`COLINFO` レコードから取る。`.xlsb` と `.ods` では、この 2 つの指定は分かりやすいエラーになる。数式セルは POI と同じく、ファイルに保存された値を読む。`hoppin inspect` は値が保存されていない数式セル（openpyxl など計算しないツールが書いたファイル）の数を表示する。これらは空として読まれる。`.xls`・`.ods`・暗号化ブックは全体を読むので、推定メモリが `--max-memory`（既定 2 GB）を超えると分かりやすいメッセージで止める。`.xlsx` と `.xlsb` はストリーミングで読むので制限しない。
 

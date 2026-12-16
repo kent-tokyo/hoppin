@@ -39,7 +39,7 @@ Options:
   --max-cells N         stop with an error after N non-empty cells
   --max-memory SIZE     memory limit for formats read whole (.xls, .ods,
                         encrypted workbooks), e.g. 512M, 4G, none (default 2G)
-  --password-env VAR    read the password of an encrypted .xlsx / .xlsb from
+  --password-env VAR    read the password of an encrypted .xlsx / .xlsb / .xls from
                         the environment variable VAR (never on the command line)
   --allow-no-match      a pattern that matches no file is not an error
   --json                print JSON (one object per file, in an array)

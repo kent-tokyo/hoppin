@@ -469,3 +469,32 @@ fn several_sheets_as_one_source() {
     };
     assert!(err.contains("集計"), "{err}");
 }
+
+#[test]
+fn password_protected_xls() {
+    let with = |pw: &str| ExcelOptions {
+        password: Some(Password(pw.into())),
+        ..ExcelOptions::default()
+    };
+    // RC4 (LibreOffice), Japanese content: the same rows as ja_basic.xls.
+    let r = ExcelReader::open(fixture("encrypted_rc4.xls"), with("hoppin")).unwrap();
+    assert!(r.was_encrypted());
+    assert_eq!(r.headers(), SALES_HEADERS);
+    let plain = rows(open("ja_basic.xls"));
+    assert_eq!(rows(r), plain);
+    let e = ExcelReader::open(fixture("encrypted_rc4.xls"), with("nope")).err();
+    assert!(matches!(e, Some(ExcelError::WrongPassword)), "{e:?}");
+    let e = ExcelReader::open(fixture("encrypted_rc4.xls"), ExcelOptions::default()).err();
+    assert!(matches!(e, Some(ExcelError::Encrypted)), "{e:?}");
+
+    // RC4 CryptoAPI (POI 35897-type4.xls) and RC4 with Cyrillic sheet names.
+    let r = ExcelReader::open(fixture("poi_35897-type4.xls"), with("freedom")).unwrap();
+    assert_eq!(r.headers(), ["column_1"]);
+    assert_eq!(rows(r)[0].cells, [text("hello there!")]);
+    let r = ExcelReader::open(fixture("poi_password.xls"), with("password")).unwrap();
+    assert_eq!(r.info().sheets, ["Лист1", "Лист2", "Лист3"]);
+
+    // XOR obfuscation is not supported, and says so.
+    let e = ExcelReader::open(fixture("poi_xor-encryption-abc.xls"), with("abc")).err();
+    assert!(matches!(e, Some(ExcelError::Unsupported(_))), "{e:?}");
+}

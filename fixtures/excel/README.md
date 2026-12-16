@@ -18,6 +18,10 @@ The cases are numbered as in [docs/excel-compat.md](../../docs/excel-compat.md).
 | `high_ratio.xlsx` | #7: compression ratio above POI's zip-bomb limit | `generate.py` |
 | `fake_html.xls`, `fake_spreadsheetml.xls`, `fake_csv_sjis.xls` | #13-15: `.xls` files that are HTML, SpreadsheetML 2003 and Shift_JIS CSV | `generate.py` |
 | `encrypted_agile.xlsx` | #8: password `hoppin` (agile encryption) | `msoffcrypto-tool -e -p hoppin ja_basic.xlsx encrypted_agile.xlsx` |
+| `encrypted_rc4.xls` | `.xls` encrypted with RC4, password `hoppin` (Japanese content of `ja_basic.xls`) | LibreOffice 7 through UNO: `storeToURL` with `FilterName=MS Excel 97`, `Password=hoppin` |
+| `poi_password.xls` | RC4, password `password` | Apache POI `password.xls` |
+| `poi_35897-type4.xls` | RC4 CryptoAPI, password `freedom` | Apache POI `35897-type4.xls` |
+| `poi_xor-encryption-abc.xls` | XOR obfuscation (not supported; must give a clear error) | Apache POI `xor-encryption-abc.xls` |
 | `poi_testEXCEL_95.xls` | #1: Excel 95 (BIFF5) | Apache POI `test-data/spreadsheet/testEXCEL_95.xls` |
 | `poi_testEXCEL_4.xls` | #2: Excel 4 (BIFF4), must give a clear error | Apache POI `testEXCEL_4.xls` |
 | `poi_testVarious.xlsb` | #4: binary workbook | Apache POI `testVarious.xlsb` |

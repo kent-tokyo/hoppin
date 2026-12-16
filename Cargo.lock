@@ -1099,9 +1099,11 @@ dependencies = [
  "hoppin-core",
  "hoppin-csv",
  "hoppin-encoding",
+ "md-5 0.10.6",
  "office-crypto",
  "quick-xml 0.42.0",
  "serde",
+ "sha1 0.10.7",
  "zip",
 ]
 
