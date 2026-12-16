@@ -10,6 +10,7 @@
     encodingLabel,
     formatPeriod,
     humanBytes,
+    type Issue,
     type Preview,
     type ReadOptions,
   } from './api';
@@ -44,10 +45,18 @@
   const mojibakeLines = $derived(new Set(p?.mojibake_examples.map((m) => m.line) ?? []));
   // The CLI's own hint about an uncertain guess is replaced by one that points at the picker.
   const lowConfidence = $derived(p?.encoding_confidence === 'low' && !options.encoding);
-  const warnings = $derived(p?.warnings.filter((w) => !w.startsWith('encoding guess')) ?? []);
-  const issueCount = $derived(
-    p ? p.invalid_examples.length + p.mojibake_examples.length + warnings.length + (lowConfidence ? 1 : 0) : 0,
-  );
+  const issues = $derived(p?.issues.filter((i) => i.code !== 'encoding_uncertain') ?? []);
+  const issueCount = $derived(issues.length + (lowConfidence ? 1 : 0));
+
+  /** The issue in the UI language, or its English text when the code is new. */
+  function issueText(i: Issue): string {
+    const key = `msg.${i.code}`;
+    if (!i18n.has(key)) return i.text;
+    const params: Record<string, string> = { ...i.params };
+    if (params.type) params.type = t(`type.${params.type}`);
+    if (params.encoding) params.encoding = encodingLabel(params.encoding);
+    return t(key, params);
+  }
 
   function reason(r: string): string {
     const key = `reason.${r}`;
@@ -213,14 +222,8 @@
               {#if lowConfidence}
                 <li class="caution">{t('issues.lowconf')}</li>
               {/if}
-              {#each warnings as w, i (i)}
-                <li class="mono">{w}</li>
-              {/each}
-              {#each p.invalid_examples as b (b.line)}
-                <li>{t('issues.invalid', { line: b.line, reason: b.reason })}</li>
-              {/each}
-              {#each p.mojibake_examples as m (m.line)}
-                <li>{t('issues.mojibake', { line: m.line, column: m.column, kind: m.kind })}</li>
+              {#each issues as issue, i (i)}
+                <li class:mono={!i18n.has(`msg.${issue.code}`)}>{issueText(issue)}</li>
               {/each}
             </ul>
           {/if}
