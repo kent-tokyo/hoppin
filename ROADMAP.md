@@ -2,80 +2,103 @@
 
 English | [日本語](ROADMAP_ja.md)
 
-Goal: open existing Apache Hop files in Hoppin, read Japanese Excel files, and load them quickly into Japanese-named Snowflake tables.
-The first milestone is **0.2.0**, which should be usable for real business trials.
+Hoppin's core value, in priority order:
 
-## Phases
+1. Easy Excel / CSV → Snowflake loads
+2. Safe monthly / yearly replace of data
+3. First-class support for Japanese and Chinese business data
+4. Fast, low-memory processing in Rust
+5. Compatibility that carries over existing Apache Hop assets
 
-| Phase | Version | Scope | Estimate |
-|---|---|---|---:|
-| 0 | Prep | Hop analysis, performance baselines, Snowflake connection check | 2 weeks |
-| 1 | 0.1.0 | Rust engine, CSV, basic HPL compatibility, web foundation | 3–4 weeks |
-| 2 | 0.2.0 | Excel, i18n, Snowflake, Quick Import | 4–5 weeks |
-| 3 | 0.3.0 | Python bindings, data transforms, saved jobs | 3–4 weeks |
-| 4 | 0.4.0 | Hop project migration, HWF compatibility | 5–7 weeks |
-| 5 | 0.5.0 | Visual editor, preview | 4–5 weeks |
-| 6 | 0.9.0 | Performance, footprint, failure recovery, distribution | 4–6 weeks |
-| 7 | **1.0.0** | Business migration validation, GA release | 3–5 weeks |
+**0.2.0 is the first usable release**: read a Japanese Excel file, safely replace only the selected months in a Japanese-named Snowflake table, and check the result and load history.
 
-Estimates assume one full-time developer (28–38 weeks), without AI-assisted speedups.
+## Status
 
-### 0.2.0 Quick Import
+Current version: 0.0.1 (no release yet). Implemented: workspace and CI, period parsing and the period-replace SQL plan (dry run, `hoppin replace-plan`).
 
-- Excel / CSV to Snowflake with minimal setup
-- **Period replace** (monthly / yearly / relative periods such as `this-month,last-month`): reload only the selected months in one transaction, with checks before touching the target table. Months without a file are skipped by default (`--on-missing skip|error|delete`). See [docs/period-replace.ja.md](docs/period-replace.ja.md). Period detection and SQL planning (dry run) are implemented; the Snowflake connection is pending.
-- **Success / failure webhook notifications** (Slack / Teams incoming webhooks, retries, URL masked in logs), shared by all jobs. In progress.
+## 0.0.2 — Fix the current implementation
 
-## Apache Hop compatibility
+- [ ] Resolve the `--on-missing delete` conflict (separate the periods to delete from the periods that require input)
+- [ ] Define how multiple files for the same month are handled
+- [ ] Time-zone boundary tests
+- [ ] More tests for Japanese / Chinese identifiers
+- [ ] Regression tests for SQL generation
+- [ ] Clean up Cargo warnings
 
-| Priority | Hop feature | Target |
-|---|---|---|
-| S | HPL file parsing | Phase 0–1 |
-| S | CSV File Input | Phase 1 |
-| S | Text File Input | Phase 1 |
-| S | Microsoft Excel Input | Phase 2 |
-| S | Snowflake Bulk Loader | Phase 1–2 |
-| S | Select Values | Phase 1–3 |
-| S | Filter Rows | Phase 3 |
-| A | String Operations | Phase 3 |
-| A | Variables / parameters | Phase 1–4 |
-| A | HWF workflows | Phase 4 |
-| A | DB connection metadata | Phase 4 |
-| A | Error handling / branching | Phase 4 |
-| A | Node layout / notes | Phase 5 |
-| B | Saving back to Hop format | After 1.0 |
+## 0.1.0 — CSV and multilingual engine
 
-Unsupported steps are detected automatically and listed in a migration report.
+- [ ] Streaming CSV reader
+- [ ] UTF-8 and BOM
+- [ ] Shift_JIS / CP932
+- [ ] GBK / GB18030 / Big5
+- [ ] Delimiter detection
+- [ ] Type inference
+- [ ] Isolate and report malformed rows
+- [ ] Speed comparison with Apache Hop
+- [ ] Start Hop compatibility in parallel: internal data model design and `.hpl` / `.hwf` sample collection
 
-## Performance targets
+## 0.2.0 — Excel and Snowflake execution (first usable release)
 
-Targets before measurement; they will be adjusted after measuring Apache Hop in Phase 0. Baseline machine: Mac M4 / 16 GB.
+- [ ] Excel reader
+- [ ] Sheet and header-row selection
+- [ ] Keep Japanese / Chinese column names
+- [ ] Snowflake authentication and connection
+- [ ] Upload to stage
+- [ ] `COPY INTO`
+- [ ] Execute monthly replace ([period replace](docs/period-replace.ja.md): months, years, `this-month,last-month`, `last-N-months`, `--on-missing skip|error|delete`)
+- [ ] Abort on failed checks, rollback, load history (file hash, run ID)
+- [ ] Success / failure webhook notifications (Slack / Teams; in progress)
+
+## 0.3.0 — Python and automation
+
+- [ ] PyO3 + maturin
+- [ ] Python API
+- [ ] DataFrame integration
+- [ ] Scheduled runs
+- [ ] JSON output of run results
+- [ ] Retry and re-run
+
+## 0.4.0 — Web UI
+
+- [ ] Drag and drop
+- [ ] Data preview
+- [ ] Detect and fix mojibake
+- [ ] Column mapping
+- [ ] Snowflake connection settings
+- [ ] Confirmation screen for replace targets
+- [ ] Run history and errors
+- [ ] Japanese, English, Simplified Chinese, Traditional Chinese
+
+## 0.5.0+ — Apache Hop compatibility
+
+- [ ] Read `.hpl`
+- [ ] Read `.hwf`
+- [ ] Convert standard transforms
+- [ ] Migrate variables and parameters
+- [ ] List unsupported features (migration report)
+- [ ] Compare results before and after migration
+- [ ] Measure compatibility rate automatically
+
+## 1.0.0 — Production readiness
+
+Production operation, performance tuning, failure recovery and distribution (single binary, Docker).
+
+## Benchmark targets
+
+Targets, not measurements. Tracked continuously from early development; baseline machine: Mac M4 / 16 GB.
 
 | Metric | Target |
-|---|---:|
+|---|---|
+| CLI startup | ≤ 100 ms |
 | Server startup | ≤ 1 s |
-| Idle memory | ≤ 80 MB |
-| CSV throughput | ≥ 3× Hop |
-| Excel throughput | ≥ 2× Hop |
-| Snowflake bulk load | ≥ 1.3× Hop |
+| Idle server memory | ≤ 80 MB |
+| CSV, 1M rows | ≥ 2× Apache Hop |
+| CSV, 10M rows | ≥ 3× Apache Hop |
+| Excel, 100k rows | ≥ 1.5× Apache Hop |
+| Peak memory | ≤ 50% of Apache Hop |
 | Memory for a simple 10 GB CSV conversion | ≤ 512 MB |
-| Time to start a routine file import | ≤ 30 s |
-| Representative Hop jobs running unmodified | ≥ 80% |
-| Result match for supported steps | 100% |
-| Unintended character loss | 0 |
-| Duplicate rows on re-run | 0 |
+| Japanese / Chinese value match | 100% |
+| Row-count match after Snowflake load | 100% |
+| Unintended duplicates on re-run | 0 |
 
-## First 10 working days
-
-| Day | Task | Status |
-|---|---|---|
-| 1 | GitHub repository, Rust workspace, CI | Done |
-| 2 | ja / en / zh test data, Hop samples | |
-| 3 | Apache Hop benchmarks | |
-| 4 | HPL parser prototype | |
-| 5 | CSV, Excel and encoding prototypes | |
-| 6 | Compare Snowflake connection methods | |
-| 7 | Real loads into Japanese / Chinese tables | |
-| 8 | Network failure and duplicate-load prevention | |
-| 9 | Web UI prototype | |
-| 10 | Finalize technology choices and the 0.1.0 plan | |
+For Snowflake, measure local conversion, transfer and Snowflake-side processing time separately.

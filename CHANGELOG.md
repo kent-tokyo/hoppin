@@ -16,6 +16,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - English `README.md` and Japanese `README_ja.md` ([#3])
 - `ROADMAP.md` (English) and `ROADMAP_ja.md` ([#5])
 
+### Changed
+
+- Roadmap reordered: 0.0.2 fixes → 0.1.0 CSV and encodings → 0.2.0 Excel and Snowflake execution (first usable release) → 0.3.0 Python → 0.4.0 Web UI → 0.5.0+ Hop compatibility; benchmark targets added
+
 [Unreleased]: https://github.com/kent-tokyo/hoppin/commits/main
 [#1]: https://github.com/kent-tokyo/hoppin/pull/1
 [#2]: https://github.com/kent-tokyo/hoppin/pull/2
