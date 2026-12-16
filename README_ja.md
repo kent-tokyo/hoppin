@@ -21,7 +21,8 @@ Apache Hop から乗り換えられる、軽量・高速・多言語対応の Ru
 | `web/` | Web UI（Svelte 5 + TypeScript） |
 | `benchmarks/` | Apache Hop との性能比較 |
 | `fixtures/` | Hop 互換性テスト |
-| `docs/` | 仕様・開発計画（[ロードマップ](docs/roadmap.ja.md)） |
+| `docs/` | 仕様・設計メモ |
+| `ROADMAP_ja.md` | [ロードマップ](ROADMAP_ja.md) |
 | `context.md` | 開発状況・設計判断・残課題 |
 
 ## ビルド

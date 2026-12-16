@@ -1,5 +1,7 @@
 # Hoppin 開発ロードマップ
 
+[English](ROADMAP.md) | 日本語
+
 | Phase | Version | 開発内容 | 期間目安 |
 |---|---|---|---:|
 | 0 | 開発準備 | Hop解析・性能測定・Snowflake接続検証 | 2週 |
@@ -12,6 +14,12 @@
 | 7 | 1.0.0 | 業務移行検証・正式リリース | 3〜5週 |
 
 まずは 0.2.0 で実際の業務に試用できる状態を目指す。
+
+### 0.2.0 Quick Import
+
+- Excel / CSV から Snowflake への取込を最小限の設定で行う
+- **期間指定の洗い替え**（月・年・`this-month,last-month` などの相対指定）: 指定月だけを 1 トランザクションで入れ替え、本テーブルに触る前にチェックする。ファイルが無い月は既定でスキップ（`--on-missing skip|error|delete`）。詳細は [docs/period-replace.ja.md](docs/period-replace.ja.md)。期間判定と SQL 計画（ドライラン）は実装済み、Snowflake 接続は未実装
+- **成功／失敗の Webhook 通知**（Slack / Teams の Incoming Webhook、再送あり、ログでは URL を伏せる）。全ジョブ共通。作業中
 
 ## Apache Hop 互換性の優先度
 
@@ -54,7 +62,7 @@
 
 | 日程 | タスク |
 |---|---|
-| Day 1 | GitHubリポジトリ・Rust Workspace・CI構築 |
+| Day 1 | GitHubリポジトリ・Rust Workspace・CI構築（完了） |
 | Day 2 | 日英中のテストデータ・Hopサンプル作成 |
 | Day 3 | Apache Hopベンチマーク |
 | Day 4 | HPL解析エンジン試作 |
