@@ -21,7 +21,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- CI: the macOS / Windows test matrix runs nightly and on demand instead of on every push to `main`, so it no longer holds runners that pull requests are waiting for; releases still test on all 3 OS ([#PR])
+- CI: the macOS / Windows test matrix runs nightly and on demand instead of on every push to `main`, so it no longer holds runners that pull requests are waiting for; releases still test on all 3 OS ([#19])
 - Rows with invalid bytes now name the column that contains them ([#15])
 
 ### Added
@@ -106,3 +106,4 @@ First published release (`hoppin` (CLI, `cargo install hoppin`), `hoppin-core`, 
 [#17]: https://github.com/kent-tokyo/hoppin/pull/17
 [#12]: https://github.com/kent-tokyo/hoppin/pull/12
 [#14]: https://github.com/kent-tokyo/hoppin/pull/14
+[#19]: https://github.com/kent-tokyo/hoppin/pull/19
