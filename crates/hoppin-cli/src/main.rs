@@ -1,5 +1,6 @@
 //! `hoppin` command line interface.
 
+mod notify;
 mod replace_plan;
 
 use std::process::ExitCode;
@@ -7,7 +8,8 @@ use std::process::ExitCode;
 const USAGE: &str = "\
 Usage:
   hoppin --version
-  hoppin replace-plan [options] <files...>   (see `hoppin replace-plan --help`)";
+  hoppin replace-plan [options] <files...>   (see `hoppin replace-plan --help`)
+  hoppin notify-test [options]               (see `hoppin notify-test --help`)";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -21,6 +23,14 @@ fn main() -> ExitCode {
                 print!("{out}");
                 ExitCode::SUCCESS
             }
+            Err(e) => {
+                eprintln!("error: {e}");
+                ExitCode::FAILURE
+            }
+        },
+        Some("notify-test") => match notify::notify_test(&args[1..]) {
+            Ok(true) => ExitCode::SUCCESS,
+            Ok(false) => ExitCode::FAILURE,
             Err(e) => {
                 eprintln!("error: {e}");
                 ExitCode::FAILURE
