@@ -119,6 +119,7 @@ Runs in parallel with 0.2.0 and does not block it: the plans and safety rules ar
 - [ ] Python API
 - [ ] DataFrame integration
 - [ ] Scheduled runs
+- [x] MCP server for AI clients (`hoppin mcp`): inspect, convert, dry runs; loads only with `--allow-execute`
 - [ ] JSON output of run results
 - [ ] Retry and re-run
 - [ ] One documented variable precedence (CLI > env var > environment file > project > default) and `${VAR:-default}`; undefined variables are errors (Hop pain point)
