@@ -27,9 +27,10 @@ Options:
                         (default), a 1-based row number, or no header
   --xls-codepage N      code page of an old .xls file whose text comes out
                         garbled (932 Japanese, 936 Simplified Chinese,
-                        949 Korean, 950 Traditional Chinese)
+                        949 Korean, 950 Traditional Chinese, 1250 Central
+                        European / Hungarian, 1251 Cyrillic, 1252 Western)
   --lang LANG           expected language of HTML / CSV files saved as .xls:
-                        ja, zh-Hans, zh-Hant, ko
+                        ja, zh-Hans, zh-Hant, ko, hu, pl, de, fr, ru, ...
   --header-rows N       the header has N rows (default 1); names are joined
                         with _ (売上_数量)
   --data-start N        first data row (1-based); rows above it are skipped

@@ -6,10 +6,11 @@ use std::time::Instant;
 use hoppin_core::data::{
     DataError, DataType, Field, Item, Location, RecordSource, Rejected, Row, Schema, Value,
 };
+use hoppin_core::locale::ValueFormat;
 use hoppin_core::notify::{JobReport, JobStatus, NotifyConfig};
 use hoppin_core::sql::{
-    self, ColumnType, Dialect, LoadMeta, PeriodColumn, Plan, RunOptions, Target, coerce,
-    plan_append, plan_replace,
+    self, ColumnType, Dialect, LoadMeta, PeriodColumn, Plan, RunOptions, Target, plan_append,
+    plan_replace,
 };
 use hoppin_csv::CsvOptions;
 use hoppin_db::{Db, dialect_of_url, redact_url};
@@ -46,6 +47,11 @@ transaction, with the same checks, reconciliation and load history.
 
 Append inserts every row of the files in one transaction (nothing is
 deleted). It takes --sum-columns, --encoding and --null too.
+
+CSV numbers and dates in European formats are read with --decimal comma,
+--date-order dmy or --locale hu|de|fr|... (see `hoppin inspect --help`):
+1.234,56 / 1 234,56 Ft become numbers, 16.12.2026 a date. Hungarian
+dates (2026.12.16., 2026. 12. 16.) are always read.
 
 Values are converted to the target's column types before loading: amounts
 such as 1,234.00, ▲234, (234) or ¥1,234 become numbers; dates such as
@@ -187,6 +193,9 @@ fn append_job(url: String, d: Dialect, raw: &[String]) -> Result<Option<Job>, St
                     nulls_given = true;
                 }
                 csv.null_values.push(v);
+            }
+            s if crate::format_opts::is_format_option(s) => {
+                crate::format_opts::apply(s, &val(arg)?, &mut csv.format)?;
             }
             "--history-table" => history = Some(val(arg)?),
             "--load-id" => load_id = Some(val(arg)?),
@@ -442,8 +451,8 @@ fn execute(job: &Job) -> Result<(u64, bool), String> {
         if types.is_empty() {
             return Err(format!("table {} not found", job.table));
         }
-        let mut source =
-            CsvRecords::new(files, &types).binary_decimals(db.dialect() == Dialect::Sqlite);
+        let mut source = CsvRecords::new(files, &types, job.csv.format)
+            .binary_decimals(db.dialect() == Dialect::Sqlite);
         sql::run_plan(&mut db, plan, &mut source, RunOptions::default())
             .await
             .map(|r| {
@@ -474,6 +483,8 @@ struct CsvRecords {
     files: CsvFiles,
     schema: Schema,
     types: Vec<ColumnType>,
+    /// How numbers and dates are written in CSV files (`--locale`, ...).
+    format: ValueFormat,
     row: u64,
     /// The database keeps DECIMAL values as binary doubles (SQLite), so a
     /// decimal it cannot hold exactly is refused.
@@ -483,7 +494,7 @@ struct CsvRecords {
 impl CsvRecords {
     /// `table` lists the target's columns and types; a loaded column it
     /// does not name is passed as text.
-    fn new(files: CsvFiles, table: &[(String, ColumnType)]) -> CsvRecords {
+    fn new(files: CsvFiles, table: &[(String, ColumnType)], format: ValueFormat) -> CsvRecords {
         let types = files
             .columns()
             .iter()
@@ -506,6 +517,7 @@ impl CsvRecords {
             files,
             schema,
             types,
+            format,
             row: 0,
             binary_decimals: false,
         }
@@ -540,20 +552,29 @@ impl RecordSource for CsvRecords {
                 values.push(Value::Null);
                 continue;
             };
-            let coerced = coerce(self.types[i], text).and_then(|value| match &value {
-                Value::Decimal(d)
-                    if self.binary_decimals
-                        && matches!(self.types[i], ColumnType::Decimal { .. }) =>
-                {
-                    sql::check_binary_float(d).map(|()| value).map_err(|why| {
-                        format!(
-                            "{text:?}: {why}; SQLite keeps DECIMAL columns as binary \
+            // Spreadsheet cells come as plain numbers and ISO dates, so the
+            // CSV format does not apply to them.
+            let format = if self.files.reading_spreadsheet() {
+                ValueFormat::default()
+            } else {
+                self.format
+            };
+            let coerced = format
+                .coerce(self.types[i], text)
+                .and_then(|value| match &value {
+                    Value::Decimal(d)
+                        if self.binary_decimals
+                            && matches!(self.types[i], ColumnType::Decimal { .. }) =>
+                    {
+                        sql::check_binary_float(d).map(|()| value).map_err(|why| {
+                            format!(
+                                "{text:?}: {why}; SQLite keeps DECIMAL columns as binary \
                                  floating point (REAL)"
-                        )
-                    })
-                }
-                _ => Ok(value),
-            });
+                            )
+                        })
+                    }
+                    _ => Ok(value),
+                });
             match coerced {
                 Ok(value) => values.push(value),
                 Err(why) => {

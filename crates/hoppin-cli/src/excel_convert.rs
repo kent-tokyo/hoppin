@@ -52,7 +52,8 @@ Options:
   --max-cells N, --max-memory SIZE, --password-env VAR
                         as for `hoppin inspect`
   --to NAME             output encoding (default utf-8): utf-8, utf-8-bom,
-                        cp932, euc-jp, gbk, gb18030, big5, cp949, utf-16le ...
+                        cp932, euc-jp, gbk, gb18030, big5, cp949, utf-16le,
+                        windows-1250, windows-1252, iso-8859-2 ...
   --out-delimiter D     comma (default), tab, semicolon, pipe or one character
   --reject FILE         write rejected rows here
   --cp932-compat        when writing cp932, replace 〜 − ‖ — ¢ £ ¬ ¦ with the
