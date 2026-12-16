@@ -1,0 +1,136 @@
+// Types and calls for the hoppin-server API.
+
+export type ColumnType = 'empty' | 'boolean' | 'integer' | 'decimal' | 'date' | 'timestamp' | 'string';
+
+export interface ColumnStats {
+  name: string;
+  type: ColumnType;
+  nulls: number;
+  values: number;
+  max_chars: number;
+  max_precision: number;
+  max_scale: number;
+  non_ascii: boolean;
+  formatted_numbers: number;
+  overridden: boolean;
+  type_errors: number;
+  first_type_error_line: number | null;
+}
+
+export interface Preview {
+  file: string;
+  bytes: number;
+  encoding: string;
+  encoding_reason: string;
+  encoding_confidence: 'high' | 'medium' | 'low';
+  encoding_alternatives: string[];
+  delimiter: string;
+  delimiter_char: string;
+  header: boolean;
+  rows: number;
+  invalid_rows: number;
+  invalid_examples: { line: number; reason: string }[];
+  mojibake_rows: number;
+  mojibake_examples: { line: number; column: string; kind: string }[];
+  period: string | null;
+  columns: ColumnStats[];
+  warnings: string[];
+  elapsed_ms: number;
+  headers: string[];
+  sample: { line: number; fields: string[] }[];
+}
+
+export interface ReadOptions {
+  encoding: string; // '' = detect
+  delimiter: string; // '' = detect
+}
+
+/** Encodings the server accepts, in the order the picker shows them. */
+export const ENCODINGS = [
+  ['utf-8', 'UTF-8'],
+  ['utf-8-bom', 'UTF-8 (BOM)'],
+  ['utf-16le', 'UTF-16 LE'],
+  ['utf-16be', 'UTF-16 BE'],
+  ['cp932', 'Shift_JIS (CP932)'],
+  ['euc-jp', 'EUC-JP'],
+  ['gbk', 'GBK'],
+  ['gb18030', 'GB18030'],
+  ['big5', 'Big5'],
+  ['cp949', 'EUC-KR (CP949)'],
+] as const;
+
+export function encodingLabel(name: string): string {
+  return ENCODINGS.find(([v]) => v === name)?.[1] ?? name;
+}
+
+/** The language a legacy encoding is written in, so CJK text in the data gets its own glyph shapes. */
+export function dataLang(encoding: string, fallback: string): string {
+  switch (encoding) {
+    case 'cp932':
+    case 'euc-jp':
+      return 'ja';
+    case 'gbk':
+    case 'gb18030':
+      return 'zh-Hans';
+    case 'big5':
+      return 'zh-Hant';
+    case 'cp949':
+      return 'ko';
+    default:
+      return fallback;
+  }
+}
+
+export const DELIMITERS = [',', '\t', ';', '|'] as const;
+
+const DELIMITER_PARAM: Record<string, string> = { ',': 'comma', '\t': 'tab', ';': 'semicolon', '|': 'pipe' };
+
+export class ApiError extends Error {
+  constructor(
+    message: string,
+    readonly offline = false,
+  ) {
+    super(message);
+  }
+}
+
+export async function inspectFile(file: File, opts: ReadOptions, lang: string): Promise<Preview> {
+  const q = new URLSearchParams({ name: file.name, lang });
+  if (opts.encoding) q.set('encoding', opts.encoding);
+  if (opts.delimiter) q.set('delimiter', DELIMITER_PARAM[opts.delimiter] ?? opts.delimiter);
+  let res: Response;
+  try {
+    res = await fetch(`/api/inspect?${q}`, { method: 'POST', body: file });
+  } catch {
+    throw new ApiError('offline', true);
+  }
+  const body = await res.json().catch(() => null);
+  if (!res.ok) throw new ApiError(body?.error ?? `HTTP ${res.status}`);
+  return body as Preview;
+}
+
+export async function health(): Promise<{ version: string } | null> {
+  try {
+    const res = await fetch('/api/health');
+    return res.ok ? await res.json() : null;
+  } catch {
+    return null;
+  }
+}
+
+export function humanBytes(n: number, locale: string): string {
+  const units = ['B', 'KB', 'MB', 'GB'];
+  let v = n;
+  let u = 0;
+  while (v >= 1024 && u < units.length - 1) {
+    v /= 1024;
+    u++;
+  }
+  const num = new Intl.NumberFormat(locale, { maximumFractionDigits: u === 0 ? 0 : 1 }).format(v);
+  return `${num} ${units[u]}`;
+}
+
+/** `202611` → `2026-11`, `2026` stays. */
+export function formatPeriod(p: string): string {
+  return p.length === 6 ? `${p.slice(0, 4)}-${p.slice(4)}` : p;
+}

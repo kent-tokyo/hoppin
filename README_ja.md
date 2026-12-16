@@ -60,6 +60,18 @@ gzip 圧縮（`.csv.gz`）のまま読めます。`'data/*.csv'` のようなパ
 
 先頭ゼロのコード（`007`、`0120…`）は文字列のまま扱うため、郵便番号や商品コードが数値に変わることはありません。`1,234`、`(1,234)`、`▲1,234`、`△1,234`、`¥1,234` のような金額表記は正確な小数として認識します（浮動小数点は使いません）。`--type 金額=decimal` で列の型を指定すると、合わない値の件数を表示します。`--empty-is-text` を付けると空欄を NULL ではなく空文字として扱います。
 
+## Web UI（プレビュー版）
+
+```sh
+hoppin serve --open        # http://localhost:4580/
+```
+
+CSV / TSV ファイルをドロップすると、Hoppin がどう読むかを表示します。判定した文字コードとその確度、区切り文字、列の型、取り分けた行、文字化けの疑い、先頭 200 行です。文字コードと区切り文字は画面で変更できます。データ中の文字はその言語の字形（日本語・簡体字・繁体字・韓国語）で表示し、画面は ja / en / zh-Hans / zh-Hant / ko に対応しています。サーバーは `127.0.0.1` だけで待ち受け、ファイルがコンピューターの外に出ることはありません。
+
+Windows では、[GitHub Release](https://github.com/kent-tokyo/hoppin/releases) の `hoppin-<version>-windows-x64.zip` を展開し、`start-hoppin.bat` をダブルクリックします。ブラウザーが開き、コンソール画面を閉じると Hoppin が終了します。`start-hoppin.bat 4581` で別のポートを使えます。
+
+UI の開発方法は [web/README.md](web/README.md) を参照してください。
+
 ## リポジトリ構成
 
 | パス | 役割 |
@@ -71,10 +83,11 @@ gzip 圧縮（`.csv.gz`）のまま読めます。`'data/*.csv'` のようなパ
 | `crates/hoppin-csv` | CSV・テキストファイル処理 |
 | `crates/hoppin-encoding` | 多言語・文字コード |
 | `crates/hoppin-snowflake` | Snowflake 連携 |
-| `crates/hoppin-server` | Web API（Axum） |
+| `crates/hoppin-server` | Web UI サーバーと API（Axum、UI を同梱） |
 | `crates/hoppin-cli` | CLI（パッケージ・バイナリ名 `hoppin`） |
 | `crates/hoppin-python` | Python Binding（PyO3） |
 | `web/` | Web UI（Svelte 5 + TypeScript） |
+| `packaging/windows/` | `start-hoppin.bat` と Windows 版 zip の説明 |
 | `benchmarks/` | Apache Hop との性能比較 |
 | `fixtures/` | 文字コード別の CJK テストファイル、Hop 互換性テスト |
 | `docs/` | 仕様・設計メモ |

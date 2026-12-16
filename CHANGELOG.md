@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Web UI (first screen): `hoppin serve [--port N] [--open]` serves a local UI on `127.0.0.1:4580`. Drop a CSV / TSV file to see the detected encoding with its confidence and reason, the delimiter, column types, rows set aside, suspected mojibake and the first 200 rows, and change the encoding or delimiter on the page. UI in ja / en / zh-Hans / zh-Hant / ko; data is shown with the glyphs of its language ([#PR])
+- `hoppin-server`: Axum API (`GET /api/health`, `POST /api/inspect`) over `hoppin-csv`, with the Svelte 5 UI from `web/` embedded in the binary ([#PR])
+- Windows: `start-hoppin.bat` launcher and a `hoppin-<version>-windows-x64.zip` asset on each GitHub Release ([#PR])
+
 - Business number formats: thousands separators, accounting negatives `(1,234)`, `▲` / `△`, trailing minus and currency signs are recognized as exact integers / decimals (`hoppin_core::number::parse_number`); `inspect` shows `decimal(p,s)` and how many values were formatted ([#22])
 - `hoppin inspect --type COL=TYPE`: fix a column's type and count the values that do not fit, with the first line ([#22])
 - `--empty-is-text`: empty fields are empty strings, not NULL ([#22])
