@@ -850,6 +850,7 @@ name = "hoppin"
 version = "0.1.0"
 dependencies = [
  "chrono",
+ "csv",
  "glob",
  "hoppin-core",
  "hoppin-csv",

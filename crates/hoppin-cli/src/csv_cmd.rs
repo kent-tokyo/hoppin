@@ -222,7 +222,7 @@ pub fn run_inspect(args: &[String]) -> Result<u8, String> {
 /// Returns the exit status.
 pub fn run_convert(args: &[String]) -> Result<u8, String> {
     if args.iter().any(|a| a == "--help" || a == "-h") {
-        print!("{CONVERT_HELP}");
+        print!("{CONVERT_HELP}\n{}", crate::excel_convert::HELP);
         return Ok(0);
     }
     let c = parse_args(args, true)?;

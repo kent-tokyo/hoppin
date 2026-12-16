@@ -70,6 +70,12 @@ pub fn wants(args: &[String]) -> bool {
     !files.is_empty() && files.iter().all(|f| is_excel_name(f))
 }
 
+/// Whether `hoppin convert` was called with a spreadsheet as input.
+pub fn wants_convert(args: &[String]) -> bool {
+    args.iter().any(|a| EXCEL_OPTIONS.contains(&a.as_str()))
+        || positional(args).first().is_some_and(|f| is_excel_name(f))
+}
+
 /// Arguments that are not options or option values, as far as this
 /// command's options go.
 fn positional(args: &[String]) -> Vec<&String> {
@@ -90,7 +96,16 @@ fn positional(args: &[String]) -> Vec<&String> {
 
 /// CSV options that take a value, so that their values aren't taken for files.
 fn is_csv_value_option(a: &str) -> bool {
-    matches!(a, "--encoding" | "--delimiter" | "--header" | "--null")
+    matches!(
+        a,
+        "--encoding"
+            | "--delimiter"
+            | "--header"
+            | "--null"
+            | "--to"
+            | "--out-delimiter"
+            | "--reject"
+    )
 }
 
 struct Args {
@@ -115,29 +130,15 @@ fn parse_args(args: &[String]) -> Result<Args, String> {
                 .ok_or_else(|| format!("{a} needs a value"))
         };
         match a.as_str() {
-            "--sheet" => out.options.sheet = Some(value()?.parse()?),
-            "--header-row" => out.options.header = value()?.parse()?,
-            "--xls-codepage" => {
-                let v = value()?;
-                out.options.xls_codepage = Some(
-                    v.parse()
-                        .map_err(|_| format!("--xls-codepage: not a number: {v}"))?,
-                );
-            }
-            "--lang" => out.options.lang = Some(value()?.parse::<LangHint>()?),
-            "--max-cells" => {
-                let v = value()?;
-                out.options.max_cells = Some(
-                    v.parse()
-                        .map_err(|_| format!("--max-cells: not a number: {v}"))?,
-                );
-            }
             "--password-env" => {
                 let var = value()?;
                 out.options.password = Some(password_from(&var, |v| std::env::var(v).ok())?);
             }
             "--json" => out.json = true,
             "--allow-no-match" => out.allow_no_match = true,
+            s if s.starts_with('-') && s.len() > 1 && is_excel_value_option(s) => {
+                parse_excel_option(s, &value()?, &mut out.options)?;
+            }
             s if s.starts_with('-') && s.len() > 1 => {
                 return Err(format!(
                     "{s} is not an option for spreadsheets (see `hoppin inspect --help`)"
@@ -149,8 +150,37 @@ fn parse_args(args: &[String]) -> Result<Args, String> {
     Ok(out)
 }
 
+fn is_excel_value_option(name: &str) -> bool {
+    matches!(
+        name,
+        "--sheet" | "--header-row" | "--xls-codepage" | "--lang" | "--max-cells"
+    )
+}
+
+/// Applies one read option that takes a value. Returns `false` for a name
+/// that is not one of them.
+pub(crate) fn parse_excel_option(
+    name: &str,
+    v: &str,
+    options: &mut ExcelOptions,
+) -> Result<bool, String> {
+    let number = |what: &str| format!("{name}: not a number: {what}");
+    match name {
+        "--sheet" => options.sheet = Some(v.parse()?),
+        "--header-row" => options.header = v.parse()?,
+        "--xls-codepage" => options.xls_codepage = Some(v.parse().map_err(|_| number(v))?),
+        "--lang" => options.lang = Some(v.parse::<LangHint>()?),
+        "--max-cells" => options.max_cells = Some(v.parse().map_err(|_| number(v))?),
+        _ => return Ok(false),
+    }
+    Ok(true)
+}
+
 /// The password held by the environment variable `var`.
-fn password_from(var: &str, env: impl Fn(&str) -> Option<String>) -> Result<Password, String> {
+pub(crate) fn password_from(
+    var: &str,
+    env: impl Fn(&str) -> Option<String>,
+) -> Result<Password, String> {
     env(var)
         .map(Password)
         .ok_or_else(|| format!("--password-env: environment variable {var} is not set"))
