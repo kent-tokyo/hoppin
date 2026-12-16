@@ -3,7 +3,7 @@
 [![CI](https://github.com/kent-tokyo/hoppin/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/kent-tokyo/hoppin/actions/workflows/ci.yml)
 [![codecov](https://codecov.io/gh/kent-tokyo/hoppin/graph/badge.svg)](https://codecov.io/gh/kent-tokyo/hoppin)
 
-[English](README.md) | 日本語
+[English](README.md) | 日本語 | [简体中文](README_zh-Hans.md)
 
 **CJK に強い ETL ツール。** Hoppin は、日本語・中国語・韓国語の業務データを前提に作った、軽量・高速な Rust 製 ETL ツールです。Apache Hop からの乗り換え先として設計しています。
 
@@ -13,10 +13,10 @@
 
 - **レガシー文字コードの判定と変換**: Shift_JIS / CP932、EUC-JP、GBK / GB18030、Big5、EUC-KR / CP949、欧州のコードページ（ハンガリー語・ポーランド語・チェコ語の Windows-1250、Windows-1252 / Latin-1、ISO-8859-2、キリル文字、ギリシャ語、トルコ語、バルト語）、UTF-16、UTF-8（BOM 有無）に対応。ストリーミングで読み、メモリ使用量はファイルサイズに依存しない（0.1.0）
 - **文字化け・データ欠損を出さない**: 不正なバイトや出力先の文字コードにない文字は行番号付きで報告し、黙って落としたり `?` に置き換えたりしない。`縺ゅ≠` のような文字化けらしき値も検出（0.1.0）
-- **Snowflake の CJK 識別子**: 日本語・中国語・韓国語のテーブル名・列名をそのまま引用符付きで扱う（SQL 生成は実装済み、実行は 0.2.0 予定）
+- **Snowflake の CJK 識別子**: 日本語・中国語・韓国語のテーブル名・列名をそのまま引用符付きで扱う（`hoppin replace --execute`）
 - **全角・半角の正規化**: `ＡＢＣ１２３` → `ABC123`、`ｶﾞｲﾄﾞ` → `ガイド` を選択可能。CP932 出力時の波ダッシュ問題（`〜` と `～`）にも対応（0.1.0）
 - **和暦の日付**: `令和8年11月4日`、`令和元年5月1日`、`R8.11.4` を日付として認識（0.1.0）
-- **UI は日本語・英語・簡体字・繁体字・韓国語**（0.4.0 予定）
+- **UI は日本語・英語・簡体字・繁体字・韓国語**（Web UI プレビュー版）
 
 ## クイックスタート: CSV ファイル（0.1.0）
 
@@ -59,6 +59,29 @@ gzip 圧縮（`.csv.gz`）のまま読めます。`'data/*.csv'` のようなパ
 オプション: `--encoding`（既定は自動判定）、`--lang ja|zh-Hans|zh-Hant|ko|hu|de|...`（レガシー文字コードの判別を補助）、`--locale hu|de|en-US|...` または `--decimal comma` / `--date-order dmy`（`1.234,56` や `16.12.2026` など欧州式の数値・日付。ハンガリー式の `2026.12.16.` は常に読める）、`--delimiter`、`--header auto|yes|no`、`--null`、`--normalize-width`、`--json`、`--fail-on-invalid`。詳細は `hoppin inspect --help`、`hoppin convert --help`。
 
 先頭ゼロのコード（`007`、`0120…`）は文字列のまま扱うため、郵便番号や商品コードが数値に変わることはありません。`1,234`、`(1,234)`、`▲1,234`、`△1,234`、`¥1,234` のような金額表記は正確な小数として認識します（浮動小数点は使いません）。`--type 金額=decimal` で列の型を指定すると、合わない値の件数を表示します。`--empty-is-text` を付けると空欄を NULL ではなく空文字として扱います。
+
+## Excel ファイル
+
+`hoppin inspect` と `hoppin convert` は Excel ファイル（`.xlsx`・`.xlsm`・`.xlsb`・`.xls`・`.ods`）も読めます。Apache POI で開けないファイルにも対応しています: Strict OOXML、コードページ指定の Excel 95 `.xls`、中身が HTML や CSV の `.xls`、パスワード付きブック、和暦の日付書式。`hoppin convert old.xls out.xlsx` は日付セル・固定した見出し行・CJK フォント付きの `.xlsx` を書き出します。詳細は [Excel 互換性](docs/excel-compat.ja.md)。
+
+## Snowflake・データベースへの取り込み
+
+月次ファイルのうち指定した月だけを安全に洗い替えます。ファイルをいったん一時テーブルに入れて検査し（期間外の行、空の月、正確な合計）、1 トランザクションでその月を削除・登録します。取込履歴と Webhook 通知にも対応しています。
+
+```sh
+# ドライラン: SQL を表示
+hoppin replace-plan --table SALES.PUBLIC.売上明細 --month-column 対象月 \
+  --columns 対象月,売上日,金額 --sum-columns 金額 \
+  --period this-month,last-month 'data/売上明細表_*.xlsx'
+
+# Snowflake で実行（接続設定は HOPPIN_SNOWFLAKE_* 環境変数）
+hoppin replace --execute …同じオプション… --skip-unchanged --notify-failure https://hooks.slack.com/…
+
+# PostgreSQL / MySQL / MariaDB / SQLite（URL は HOPPIN_DB_URL）
+hoppin db load --mode replace …同じオプション…
+```
+
+詳細は [期間指定の洗い替え](docs/period-replace.ja.md)、[Snowflake](docs/snowflake.ja.md)、[データベース](docs/databases.ja.md)、[通知](docs/notifications.ja.md)。
 
 ## Web UI（プレビュー版）
 
@@ -105,10 +128,11 @@ Claude Code: `claude mcp add hoppin -- hoppin mcp --root ~/data`
 | `crates/hoppin-core` | 共通データモデル |
 | `crates/hoppin-engine` | 実行エンジン |
 | `crates/hoppin-hop` | Apache Hop（`.hpl` / `.hwf`）互換 |
-| `crates/hoppin-excel` | Excel 処理 |
+| `crates/hoppin-excel` | Excel の読み込みと `.xlsx` 出力 |
 | `crates/hoppin-csv` | CSV・テキストファイル処理 |
 | `crates/hoppin-encoding` | 多言語・文字コード |
 | `crates/hoppin-snowflake` | Snowflake 連携 |
+| `crates/hoppin-db` | PostgreSQL / MySQL / MariaDB / SQLite 連携 |
 | `crates/hoppin-server` | Web UI サーバーと API（Axum、UI を同梱） |
 | `crates/hoppin-cli` | CLI（パッケージ・バイナリ名 `hoppin`） |
 | `crates/hoppin-python` | Python Binding（PyO3） |

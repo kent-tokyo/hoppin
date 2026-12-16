@@ -11,6 +11,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - European number and date formats: `--decimal comma` reads `1.234,56`, `1 234,56` and `12 500 Ft` (`.`, space, no-break space or `'` between thousands; `€`, `Ft`, `zł`, `Kč` after the amount), `--date-order dmy|mdy` reads `16.12.2026` / `16/12/2026` / `12/16/2026`, and `--locale hu|de|fr|pl|en-GB|en-US|...` sets both. Used by `hoppin inspect` (column types, `--type` checks) and `hoppin db load` (values converted by target column type, with the same exactness checks: more decimals than the column keeps is an error, never rounded). Never guessed: without these options `1.234,56` stays text and a load into a number column stops. Hungarian dates `2026.12.16.` and `2026. 12. 16.` (year first, unambiguous) are read in every format. `hoppin replace` (Snowflake) refuses these options for now, since it does not read the target's column types yet. `hoppin_core::locale::ValueFormat`, `number::parse_number_with`, `date::parse_date_with` ([#51])
 - European encodings: Windows-1250 (Hungarian, Polish, Czech, Slovak, Slovenian, Croatian, Romanian), ISO-8859-2, Windows-1252 (`latin1` / `iso-8859-1` read as Windows-1252, as browsers and Excel do), ISO-8859-15, Windows-1251 (Cyrillic), Windows-1253 (Greek), Windows-1254 (Turkish) and Windows-1257 (Baltic), for reading (`--encoding`) and writing (`convert --to`). Auto-detection picks them from character statistics when no CJK hint is given, and `--lang` accepts European languages (`hu`, `pl`, `cs`, `de`, `fr`, `ru`, `el`, `tr`, `lt`, ...) or regions (`central-eu`, `western-eu`, `cyrillic`, `baltic`). Hungarian `ő` / `ű`, which Windows-1252 would read as `õ` / `û`, select Windows-1250 even in short samples. Detection of CJK files is unchanged: all CJK fixtures and 645 short / truncated CJK samples give the same result as before ([#48])
+- Simplified Chinese `README_zh-Hans.md`; the English `README.md` no longer uses Japanese text in its examples
+- English versions of the period replace, Snowflake and notification docs (`docs/period-replace.md`, `docs/snowflake.md`, `docs/notifications.md`)
+
+### Changed
+
+- Docs brought up to date with 0.1.3: README (Excel, Snowflake and database loads), ROADMAP status and checkboxes (Snowflake execution, webhooks, web UI preview), `docs/` (period replace, notifications, Excel output), `context.md`
 
 ## [0.1.3] - 2026-12-17
 
