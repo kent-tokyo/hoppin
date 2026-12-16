@@ -1,0 +1,135 @@
+//! Heuristics for text that has already been decoded with the wrong
+//! encoding ("文字化け"). Used to warn about values such as `縺ゅ≠` (UTF-8
+//! read as CP932) before they reach the warehouse.
+
+use std::fmt;
+
+/// A kind of mojibake.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mojibake {
+    /// U+FFFD: bytes that could not be decoded.
+    ReplacementChar,
+    /// UTF-8 Japanese text decoded as CP932 / Shift_JIS (`縺`, `繧`, `繝` ...).
+    Utf8AsShiftJis,
+    /// UTF-8 text decoded as Latin-1 / Windows-1252 (`ã‚`, `Ã©` ...).
+    Utf8AsLatin1,
+}
+
+impl fmt::Display for Mojibake {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Mojibake::ReplacementChar => "contains U+FFFD (undecodable bytes)",
+            Mojibake::Utf8AsShiftJis => "looks like UTF-8 text read as Shift_JIS",
+            Mojibake::Utf8AsLatin1 => "looks like UTF-8 text read as Latin-1",
+        })
+    }
+}
+
+/// Returns the most likely kind of mojibake in `s`, if any.
+pub fn check(s: &str) -> Option<Mojibake> {
+    // UTF-8 hiragana / katakana start with E3 81..E3 83, which CP932 reads as
+    // 縺 / 繧 / 繝. Real text almost never contains two of these.
+    let sjis = s
+        .chars()
+        .filter(|c| matches!(c, '縺' | '繧' | '繝'))
+        .count();
+    if sjis >= 2 {
+        return Some(Mojibake::Utf8AsShiftJis);
+    }
+    if s.contains('\u{FFFD}') {
+        return Some(Mojibake::ReplacementChar);
+    }
+    let mut latin = 0;
+    let mut prev = '\0';
+    for c in s.chars() {
+        if is_utf8_lead_as_latin1(prev) && is_continuation_as_latin1(c) {
+            latin += 1;
+        }
+        prev = c;
+    }
+    if latin >= 1 {
+        return Some(Mojibake::Utf8AsLatin1);
+    }
+    None
+}
+
+fn is_utf8_lead_as_latin1(c: char) -> bool {
+    // Bytes C2..EF as Latin-1.
+    matches!(c, '\u{C2}'..='\u{EF}')
+}
+
+fn is_continuation_as_latin1(c: char) -> bool {
+    // Bytes 80..BF as Latin-1 (C1 controls and U+00A0..U+00BF) or as the
+    // characters Windows-1252 puts in 80..9F.
+    matches!(c, '\u{80}'..='\u{BF}')
+        || matches!(
+            c,
+            '€' | '‚'
+                | 'ƒ'
+                | '„'
+                | '…'
+                | '†'
+                | '‡'
+                | 'ˆ'
+                | '‰'
+                | 'Š'
+                | '‹'
+                | 'Œ'
+                | 'Ž'
+                | '‘'
+                | '’'
+                | '“'
+                | '”'
+                | '•'
+                | '–'
+                | '—'
+                | '˜'
+                | '™'
+                | 'š'
+                | '›'
+                | 'œ'
+                | 'ž'
+                | 'Ÿ'
+        )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clean_text() {
+        for s in [
+            "売上明細表",
+            "销售明细",
+            "銷售明細",
+            "매출 명세",
+            "Café",
+            "naïve",
+            "abc",
+            "繝",
+        ] {
+            assert_eq!(check(s), None, "{s}");
+        }
+    }
+
+    #[test]
+    fn utf8_read_as_cp932() {
+        let utf8 = "あいうえお、カタカナ".as_bytes();
+        let (wrong, _, _) = encoding_rs::SHIFT_JIS.decode(utf8);
+        assert_eq!(check(&wrong), Some(Mojibake::Utf8AsShiftJis), "{wrong}");
+    }
+
+    #[test]
+    fn utf8_read_as_latin1() {
+        let utf8 = "売上".as_bytes();
+        let (wrong, _, _) = encoding_rs::WINDOWS_1252.decode(utf8);
+        assert_eq!(check(&wrong), Some(Mojibake::Utf8AsLatin1), "{wrong}");
+        assert_eq!(check("CafÃ©"), Some(Mojibake::Utf8AsLatin1));
+    }
+
+    #[test]
+    fn replacement() {
+        assert_eq!(check("a\u{FFFD}b"), Some(Mojibake::ReplacementChar));
+    }
+}

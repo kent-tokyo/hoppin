@@ -7,8 +7,14 @@ rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 authors.workspace = true
-publish = false
+keywords = ["encoding", "shift-jis", "gb18030", "big5", "cjk"]
+categories = ["encoding", "text-processing"]
+readme = "../../README.md"
 
 [lints]
 workspace = true
+
+[dependencies]
+chardetng.workspace = true
+encoding_rs.workspace = true
 
