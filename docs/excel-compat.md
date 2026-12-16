@@ -68,9 +68,15 @@ In priority order for 0.2.0:
 
 Later (not 0.2.0): BIFF2–4 worksheets (#2), furigana as a separate column (useful for sorting Japanese names), writing Excel.
 
+### Status
+
+Implemented in `hoppin-excel` (`hoppin inspect` reads spreadsheets): items 1 (rows, not Arrow batches yet; `.xls` and `.ods` are read as whole ranges), 3, 4, 5, 6 (cell-count limit `--max-cells`) and 7. Not yet: 2 (password-protected workbooks) and 8.
+
+Found while implementing: Calamine 0.40 reads the `FORMAT` records of Excel 95 (BIFF5) files with a 16-bit length where BIFF5 uses an 8-bit one, so the format string is cut and plain numbers come back as dates (POI's `testEXCEL_95.xls`: 1, 2, 3 read as 1900-01-01, 1900-01-02, ...). Calamine also doesn't say which format a `.xls` cell uses. Hoppin therefore reads the `FORMAT`, `XF` and cell records of `.xls` files itself and decides date or number per cell with its own classifier, which also makes Japanese era formats in `.xls` files read as dates. To report upstream.
+
 ## Fixtures plan
 
-Directory: `fixtures/excel/`. Each fixture has the values the test expects in a `.expected.json` file next to it (sheet names, the first rows, and column types).
+Directory: `fixtures/excel/`. The expected values (sheet names, headers, cell values and errors) are in `crates/hoppin-excel/tests/fixtures.rs`; `fixtures/excel/README.md` says how each file was made.
 
 | Fixture | Case | Source |
 |---|---|---|

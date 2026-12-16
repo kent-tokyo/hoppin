@@ -2,6 +2,7 @@
 
 mod csv_cmd;
 mod doctor;
+mod excel_cmd;
 mod notify;
 mod replace_exec;
 mod replace_plan;
@@ -41,7 +42,9 @@ fn main() -> ExitCode {
             ExitCode::SUCCESS
         }
         Some(cmd @ ("inspect" | "convert")) => {
-            let result = if cmd == "inspect" {
+            let result = if cmd == "inspect" && excel_cmd::wants(&args[1..]) {
+                excel_cmd::run_inspect(&args[1..])
+            } else if cmd == "inspect" {
                 csv_cmd::run_inspect(&args[1..])
             } else {
                 csv_cmd::run_convert(&args[1..])

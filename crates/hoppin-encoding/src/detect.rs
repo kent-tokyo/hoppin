@@ -252,10 +252,10 @@ fn best_by_score(
     clean: &[TextEncoding],
     hint: Option<LangHint>,
 ) -> Option<TextEncoding> {
-    if let Some(h) = hint {
-        if let Some(&e) = h.candidates().iter().find(|e| clean.contains(e)) {
-            return Some(e);
-        }
+    if let Some(h) = hint
+        && let Some(&e) = h.candidates().iter().find(|e| clean.contains(e))
+    {
+        return Some(e);
     }
     // Ask the statistical detector again with each region's bias.
     [
@@ -284,10 +284,10 @@ fn count_errors(sample: &[u8], encoding: TextEncoding, complete: bool) -> usize 
     let mut n = r.error_count() as usize;
     if !complete {
         // A character cut by the end of the sample is not an error.
-        if let Some(last) = r.errors().last() {
-            if last.offset + 4 > sample.len() as u64 {
-                n -= 1;
-            }
+        if let Some(last) = r.errors().last()
+            && last.offset + 4 > sample.len() as u64
+        {
+            n -= 1;
         }
     }
     n

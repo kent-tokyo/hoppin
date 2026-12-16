@@ -1,3 +1,465 @@
-//! Excel input (Calamine).
+//! Excel input for Hoppin.
+//!
+//! Reads `.xlsx` / `.xlsm` (Strict OOXML too), `.xlsb`, `.xls` (Excel 97–2003
+//! and Excel 5.0/95), `.ods`, and the files that business systems save with
+//! an `.xls` extension although they are something else: HTML tables,
+//! SpreadsheetML 2003 XML and CSV / TSV. See `docs/excel-compat.md` for the
+//! files Apache POI (and so Apache Hop) can't read.
+//!
+//! - The real format is found from the content ([`sniff`]), not the extension.
+//! - `.xlsx` and `.xlsb` sheets are streamed cell by cell, so memory stays flat
+//!   on sheets with millions of cells.
+//! - Dates are recognised from the cell's number format, including Japanese
+//!   era formats that Calamine and POI miss ([`numfmt`]); the 1904 date
+//!   system is honoured; furigana (phonetic runs) never ends up in values.
+//! - The header row is found automatically (title rows above the table are
+//!   skipped) or given; CJK column names are kept as they are.
 
-// Implementation starts in 0.2.0.
+pub mod cell;
+pub mod html;
+pub mod inspect;
+pub mod numfmt;
+pub mod sniff;
+pub mod ssml;
+
+mod produce;
+mod xlsfmt;
+
+use std::collections::VecDeque;
+use std::fmt;
+use std::path::{Path, PathBuf};
+use std::str::FromStr;
+use std::sync::mpsc::{Receiver, sync_channel};
+use std::thread;
+
+use hoppin_encoding::LangHint;
+use serde::Serialize;
+
+pub use cell::Cell;
+pub use inspect::{ExcelInspection, inspect};
+pub use sniff::{FileFormat, sniff_path};
+
+/// Which worksheet to read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SheetRef {
+    Name(String),
+    /// 1-based position.
+    Index(usize),
+}
+
+impl FromStr for SheetRef {
+    type Err = String;
+
+    /// A number is a 1-based position, anything else a sheet name.
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        if s.is_empty() {
+            return Err("empty sheet name".into());
+        }
+        Ok(match s.parse::<usize>() {
+            Ok(0) => return Err("sheet positions start at 1".into()),
+            Ok(i) => SheetRef::Index(i),
+            Err(_) => SheetRef::Name(s.to_string()),
+        })
+    }
+}
+
+/// Where the column names are.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum HeaderRow {
+    /// The first row that looks like a header (all text, at least half as
+    /// wide as the table); title rows above it are skipped. When no row
+    /// qualifies, there is no header.
+    #[default]
+    Auto,
+    /// This 1-based row; rows above it are skipped.
+    Row(u32),
+    /// No header: columns are named `column_1`, `column_2`, ...
+    None,
+}
+
+impl FromStr for HeaderRow {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s {
+            "auto" => Ok(HeaderRow::Auto),
+            "none" | "no" => Ok(HeaderRow::None),
+            _ => match s.parse::<u32>() {
+                Ok(0) | Err(_) => Err(format!(
+                    "header row must be auto, none or a row number (1, 2, ...), not `{s}`"
+                )),
+                Ok(n) => Ok(HeaderRow::Row(n)),
+            },
+        }
+    }
+}
+
+/// Options for [`ExcelReader`].
+#[derive(Debug, Clone, Default)]
+pub struct ExcelOptions {
+    /// `None`: the first sheet.
+    pub sheet: Option<SheetRef>,
+    pub header: HeaderRow,
+    /// Code page for old `.xls` files whose `CODEPAGE` record is missing or
+    /// wrong (e.g. 932 for Japanese, 936 Simplified Chinese, 949 Korean,
+    /// 950 Traditional Chinese).
+    pub xls_codepage: Option<u16>,
+    /// Expected language, for HTML / CSV files without a declared encoding.
+    pub lang: Option<LangHint>,
+    /// Stop with an error after this many non-empty cells (protects against
+    /// files that expand to far more data than expected).
+    pub max_cells: Option<u64>,
+}
+
+/// Errors while reading a workbook.
+#[derive(Debug)]
+pub enum ExcelError {
+    Io(std::io::Error),
+    /// The workbook is password-protected.
+    Encrypted,
+    /// A format Hoppin can't read (yet).
+    Unsupported(String),
+    SheetNotFound {
+        wanted: String,
+        available: Vec<String>,
+    },
+    TooManyCells(u64),
+    /// Any other read error, with the reader's message.
+    Read(String),
+}
+
+impl fmt::Display for ExcelError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            ExcelError::Io(e) => write!(f, "{e}"),
+            ExcelError::Encrypted => f.write_str(
+                "the workbook is password-protected; password-protected files are not supported yet \
+                 (save a copy without a password)",
+            ),
+            ExcelError::Unsupported(what) => write!(f, "unsupported file: {what}"),
+            ExcelError::SheetNotFound { wanted, available } => write!(
+                f,
+                "sheet {wanted} not found; sheets: {}",
+                available.join(", ")
+            ),
+            ExcelError::TooManyCells(n) => write!(
+                f,
+                "more than {n} non-empty cells; raise the limit if the file is expected to be this large"
+            ),
+            ExcelError::Read(e) => f.write_str(e),
+        }
+    }
+}
+
+impl std::error::Error for ExcelError {}
+
+impl From<std::io::Error> for ExcelError {
+    fn from(e: std::io::Error) -> Self {
+        ExcelError::Io(e)
+    }
+}
+
+/// What the reader found out about the file and the sheet.
+#[derive(Debug, Clone, Serialize)]
+pub struct SheetInfo {
+    pub file: PathBuf,
+    pub format: FileFormat,
+    /// The file's extension, when it claims a different format (an `.xls`
+    /// file that is really HTML).
+    pub disguised_as: Option<String>,
+    pub sheets: Vec<String>,
+    pub sheet: String,
+    /// The workbook uses the 1904 date system (old Mac Excel).
+    pub date1904: bool,
+    /// 1-based row of the header, if any.
+    pub header_row: Option<u32>,
+    pub headers: Vec<String>,
+}
+
+/// A data row.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Row {
+    /// 1-based row in the sheet.
+    pub row: u32,
+    /// One cell per column. A row can be wider than the header when cells
+    /// lie to the right of the header's last column.
+    pub cells: Vec<Cell>,
+}
+
+pub(crate) enum Msg {
+    Meta {
+        sheets: Vec<String>,
+        sheet: String,
+        date1904: bool,
+    },
+    /// 0-based row, cells from column 0.
+    Row(u32, Vec<Cell>),
+    Err(ExcelError),
+}
+
+/// Rows read before deciding where the header is.
+const HEADER_SAMPLE_ROWS: usize = 30;
+
+/// Streaming reader for one worksheet. Iterate it to get data rows; fully
+/// empty rows are skipped.
+pub struct ExcelReader {
+    info: SheetInfo,
+    rx: Receiver<Msg>,
+    pending: VecDeque<Row>,
+    done: bool,
+    cells: u64,
+    max_cells: Option<u64>,
+}
+
+impl ExcelReader {
+    pub fn open(path: impl AsRef<Path>, options: ExcelOptions) -> Result<ExcelReader, ExcelError> {
+        let path = path.as_ref().to_path_buf();
+        let format = sniff_path(&path)?;
+        match format {
+            FileFormat::EncryptedOoxml => return Err(ExcelError::Encrypted),
+            FileFormat::OldBiff => {
+                return Err(ExcelError::Unsupported(
+                    "Excel 2.x-4.0 worksheet (BIFF2-4); open it in Excel or LibreOffice and save as .xlsx"
+                        .into(),
+                ));
+            }
+            FileFormat::Unknown => {
+                return Err(ExcelError::Unsupported(
+                    "not a spreadsheet, HTML table or delimited text file".into(),
+                ));
+            }
+            _ => {}
+        }
+        // Bounded: the producer runs at most this many rows ahead.
+        let (tx, rx) = sync_channel::<Msg>(256);
+        let (p, o) = (path.clone(), options.clone());
+        thread::Builder::new()
+            .name("hoppin-excel".into())
+            .spawn(move || produce::run(&p, format, &o, &tx))
+            .map_err(ExcelError::Io)?;
+        let (sheets, sheet, date1904) = match rx.recv() {
+            Ok(Msg::Meta {
+                sheets,
+                sheet,
+                date1904,
+            }) => (sheets, sheet, date1904),
+            Ok(Msg::Err(e)) => return Err(e),
+            Ok(Msg::Row(..)) | Err(_) => {
+                return Err(ExcelError::Read("the reader stopped unexpectedly".into()));
+            }
+        };
+        let mut reader = ExcelReader {
+            info: SheetInfo {
+                disguised_as: format.disguised_as(&path),
+                file: path,
+                format,
+                sheets,
+                sheet,
+                date1904,
+                header_row: None,
+                headers: Vec::new(),
+            },
+            rx,
+            pending: VecDeque::new(),
+            done: false,
+            cells: 0,
+            max_cells: options.max_cells,
+        };
+        reader.find_header(options.header)?;
+        Ok(reader)
+    }
+
+    pub fn info(&self) -> &SheetInfo {
+        &self.info
+    }
+
+    pub fn headers(&self) -> &[String] {
+        &self.info.headers
+    }
+
+    /// Next non-empty row from the producer.
+    fn pull(&mut self) -> Result<Option<Row>, ExcelError> {
+        while !self.done {
+            match self.rx.recv() {
+                Ok(Msg::Row(r, mut cells)) => {
+                    while cells.last().is_some_and(Cell::is_null) {
+                        cells.pop();
+                    }
+                    if cells.is_empty() {
+                        continue;
+                    }
+                    self.cells += cells.iter().filter(|c| !c.is_null()).count() as u64;
+                    if let Some(max) = self.max_cells
+                        && self.cells > max
+                    {
+                        self.done = true;
+                        return Err(ExcelError::TooManyCells(max));
+                    }
+                    return Ok(Some(Row { row: r + 1, cells }));
+                }
+                Ok(Msg::Err(e)) => {
+                    self.done = true;
+                    return Err(e);
+                }
+                Ok(Msg::Meta { .. }) => {}
+                Err(_) => self.done = true,
+            }
+        }
+        Ok(None)
+    }
+
+    fn find_header(&mut self, mode: HeaderRow) -> Result<(), ExcelError> {
+        let mut sample = Vec::new();
+        match mode {
+            HeaderRow::Row(n) => {
+                self.info.header_row = Some(n);
+                let mut header_cells = Vec::new();
+                while let Some(r) = self.pull()? {
+                    if r.row < n {
+                        continue;
+                    }
+                    if r.row == n {
+                        header_cells = r.cells;
+                    } else {
+                        // The header row itself is empty.
+                        sample.push(r);
+                    }
+                    break;
+                }
+                while sample.len() < HEADER_SAMPLE_ROWS {
+                    match self.pull()? {
+                        Some(r) => sample.push(r),
+                        None => break,
+                    }
+                }
+                let width = sample.iter().map(|r| r.cells.len()).max().unwrap_or(0);
+                self.info.headers = make_names(&header_cells, width);
+            }
+            HeaderRow::None => {
+                while sample.len() < HEADER_SAMPLE_ROWS {
+                    match self.pull()? {
+                        Some(r) => sample.push(r),
+                        None => break,
+                    }
+                }
+                let width = sample.iter().map(|r| r.cells.len()).max().unwrap_or(0);
+                self.info.headers = make_names(&[], width);
+            }
+            HeaderRow::Auto => {
+                while sample.len() < HEADER_SAMPLE_ROWS {
+                    match self.pull()? {
+                        Some(r) => sample.push(r),
+                        None => break,
+                    }
+                }
+                let width = sample.iter().map(non_null).max().unwrap_or(0);
+                let need = if width >= 2 {
+                    width.div_ceil(2).max(2)
+                } else {
+                    1
+                };
+                let pos = sample.iter().position(|r| {
+                    non_null(r) >= need
+                        && r.cells
+                            .iter()
+                            .all(|c| matches!(c, Cell::Null | Cell::Text(_)))
+                });
+                match pos {
+                    // A lone text row with nothing below it is data, not a header.
+                    Some(i) if i + 1 < sample.len() || width >= 2 => {
+                        let header = sample.remove(i);
+                        sample.drain(..i);
+                        let cols = sample
+                            .iter()
+                            .map(|r| r.cells.len())
+                            .max()
+                            .unwrap_or(0)
+                            .max(header.cells.len());
+                        self.info.header_row = Some(header.row);
+                        self.info.headers = make_names(&header.cells, cols);
+                    }
+                    _ => {
+                        let cols = sample.iter().map(|r| r.cells.len()).max().unwrap_or(0);
+                        self.info.headers = make_names(&[], cols);
+                    }
+                }
+            }
+        }
+        self.pending.extend(sample);
+        Ok(())
+    }
+
+    /// The next data row, or `None` at the end of the sheet.
+    pub fn next_row(&mut self) -> Result<Option<Row>, ExcelError> {
+        if let Some(r) = self.pending.pop_front() {
+            return Ok(Some(r));
+        }
+        self.pull()
+    }
+}
+
+impl Iterator for ExcelReader {
+    type Item = Result<Row, ExcelError>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        self.next_row().transpose()
+    }
+}
+
+fn non_null(r: &Row) -> usize {
+    r.cells.iter().filter(|c| !c.is_null()).count()
+}
+
+/// Column names from header cells: trimmed, line breaks and runs of spaces
+/// become one space, empty names become `column_N`, duplicates get `_2`,
+/// `_3`, ... CJK names are kept as they are.
+fn make_names(cells: &[Cell], width: usize) -> Vec<String> {
+    let mut names: Vec<String> = Vec::with_capacity(width);
+    for i in 0..width.max(cells.len()) {
+        let raw = cells.get(i).map(Cell::to_text).unwrap_or_default();
+        let mut name = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+        if name.is_empty() {
+            name = format!("column_{}", i + 1);
+        }
+        let mut candidate = name.clone();
+        let mut n = 2;
+        while names.contains(&candidate) {
+            candidate = format!("{name}_{n}");
+            n += 1;
+        }
+        names.push(candidate);
+    }
+    names
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn names() {
+        let cells = vec![
+            Cell::Text(" 売上\n金額 ".into()),
+            Cell::Null,
+            Cell::Text("得意先".into()),
+            Cell::Text("得意先".into()),
+        ];
+        assert_eq!(
+            make_names(&cells, 5),
+            vec!["売上 金額", "column_2", "得意先", "得意先_2", "column_5"]
+        );
+    }
+
+    #[test]
+    fn options() {
+        assert_eq!("2".parse::<SheetRef>(), Ok(SheetRef::Index(2)));
+        assert_eq!(
+            "売上".parse::<SheetRef>(),
+            Ok(SheetRef::Name("売上".into()))
+        );
+        assert!("0".parse::<SheetRef>().is_err());
+        assert_eq!("3".parse::<HeaderRow>(), Ok(HeaderRow::Row(3)));
+        assert_eq!("none".parse::<HeaderRow>(), Ok(HeaderRow::None));
+        assert!("0".parse::<HeaderRow>().is_err());
+    }
+}

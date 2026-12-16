@@ -56,17 +56,17 @@
 
 ## 0.2.0 — Excel・Snowflake 実行（最初の実用版）
 
-- [ ] Calamine による Excel 読み込み。ストリーミングでメモリを抑える（xlsx / xlsm / xlsb / xls / ods）
+- [x] Calamine による Excel 読み込み。ストリーミングでメモリを抑える（xlsx / xlsm / xlsb / xls / ods）
 - [ ] Apache POI（つまり Hop）で読めない Excel への対応（[Excel 互換性](docs/excel-compat.ja.md)）:
-  - [ ] Strict OOXML の `.xlsx`、`.xlsb`、Excel 95（BIFF5）の `.xls`（コードページ指定 CP932 / CP936 / CP949 / CP950）
-  - [ ] 大きなシートをメモリ不足にならずに読む。POI の zip bomb 判定の代わりに独自の上限
-  - [ ] 和暦・CJK の日付書式を日付として判定（`ggge"年"`、`[$-411]`、`[$-1030411]`、`[DBNum1]`）
-  - [ ] 中身が HTML・SpreadsheetML 2003・CSV の `.xls`（中身で判定）
+  - [x] Strict OOXML の `.xlsx`、`.xlsb`、Excel 95（BIFF5）の `.xls`（コードページ指定 CP932 / CP936 / CP949 / CP950）
+  - [x] 大きなシートをメモリ不足にならずに読む。POI の zip bomb 判定の代わりに独自の上限
+  - [x] 和暦・CJK の日付書式を日付として判定（`ggge"年"`、`[$-411]`、`[$-1030411]`、`[DBNum1]`）
+  - [x] 中身が HTML・SpreadsheetML 2003・CSV の `.xls`（中身で判定）
 - [ ] パスワード付きブック（Hop と同等）
-- [ ] ふりがなを値に混ぜない、1904 年日付システム、ODS の日付
-- [ ] Excel 互換性のフィクスチャとテスト（`fixtures/excel/`）
-- [ ] シート・ヘッダー行指定
-- [ ] 日本語・中国語・韓国語列名の維持
+- [x] ふりがなを値に混ぜない、1904 年日付システム、ODS の日付
+- [x] Excel 互換性のフィクスチャとテスト（`fixtures/excel/`）
+- [x] シート・ヘッダー行指定
+- [x] 日本語・中国語・韓国語列名の維持
 - [ ] Snowflake 認証・接続
 - [ ] ステージへのアップロード
 - [ ] `COPY INTO`
