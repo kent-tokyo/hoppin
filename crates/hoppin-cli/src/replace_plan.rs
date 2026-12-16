@@ -3,6 +3,8 @@
 //! `replace --execute` runs it (see `replace_exec`).
 
 use std::collections::HashSet;
+
+use hoppin_excel::ExcelOptions;
 use std::path::Path;
 
 use hoppin_core::MonthSet;
@@ -34,6 +36,17 @@ Run it (hoppin replace … --execute):
                           (SHA-256, recorded in the load history)
   --notify URL / --notify-success URL / --notify-failure URL
                           webhook for the result (Slack / Teams compatible)
+
+Excel files (.xlsx, .xlsm, .xlsb, .xls, .ods) are read like `hoppin inspect`:
+  --sheet NAME|N          sheet to read (default: the first)
+  --header-row auto|none|N  row with the column names (default auto: skips title rows)
+  --header-rows N         the header has N rows; names are joined with _
+  --data-start N          first data row
+  --merged keep|fill      fill merged cells with their value
+  --skip-hidden           leave out hidden rows and columns
+  --xls-codepage N        code page of old .xls files (932, 936, 949, 950)
+  --password-env VAR      password of an encrypted workbook, from the environment
+  --max-cells N / --max-memory SIZE   limits for very large workbooks
 
 Options:
   --sum-columns A,B       numeric columns whose totals must match after the load
@@ -78,6 +91,8 @@ enum SameMonth {
 
 #[derive(Default)]
 struct Args {
+    /// How to read Excel source files (`--sheet`, `--header-row`, ...).
+    excel: ExcelOptions,
     execute: bool,
     skip_unchanged: bool,
     job: Option<String>,
@@ -101,7 +116,10 @@ struct Args {
 }
 
 fn parse_args(raw: &[String]) -> Result<Option<Args>, String> {
-    let mut a = Args::default();
+    let mut a = Args {
+        excel: crate::excel_cmd::default_options(),
+        ..Args::default()
+    };
     let mut it = raw.iter();
     while let Some(arg) = it.next() {
         let mut val = |name: &str| {
@@ -116,6 +134,15 @@ fn parse_args(raw: &[String]) -> Result<Option<Args>, String> {
             "-h" | "--help" => return Ok(None),
             "--execute" => a.execute = true,
             "--skip-unchanged" => a.skip_unchanged = true,
+            "--skip-hidden" => a.excel.skip_hidden = true,
+            "--password-env" => {
+                a.excel.password = Some(crate::excel_cmd::password_from(&val(arg)?, |v| {
+                    std::env::var(v).ok()
+                })?)
+            }
+            s if crate::excel_cmd::is_excel_value_option(s) => {
+                crate::excel_cmd::parse_excel_option(s, &val(arg)?, &mut a.excel)?;
+            }
             "--job" => a.job = Some(val(arg)?),
             "--table" => a.table = Some(val(arg)?),
             "--month-column" => a.month_column = Some(val(arg)?),
@@ -242,6 +269,8 @@ pub struct Prepared {
     pub skip_unchanged: bool,
     pub job: Option<String>,
     pub notify: NotifyConfig,
+    /// How to read Excel source files.
+    pub excel: ExcelOptions,
     /// The plan's inputs, so other databases can build their own plan
     /// (`hoppin db load`). `None` when there is nothing to do.
     pub inputs: Option<PlanInputs>,
@@ -279,6 +308,7 @@ pub fn prepare(raw: &[String]) -> Result<Prepared, String> {
             skip_unchanged: false,
             job: None,
             notify: NotifyConfig::default(),
+            excel: ExcelOptions::default(),
             inputs: None,
             header: HELP.to_string(),
         });
@@ -495,6 +525,7 @@ pub fn prepare(raw: &[String]) -> Result<Prepared, String> {
             skip_unchanged: a.skip_unchanged,
             job: a.job,
             notify: a.notify,
+            excel: a.excel.clone(),
         });
     }
     if load_months.is_empty() && !a.allow_delete_all {
@@ -533,7 +564,7 @@ pub fn prepare(raw: &[String]) -> Result<Prepared, String> {
         load_id,
         source_hashes,
         source_files,
-        read_options: crate::replace_exec::read_options_label(),
+        read_options: crate::replace_exec::read_options_label(&a.excel),
         skipped,
         cleared,
     };
@@ -559,6 +590,7 @@ pub fn prepare(raw: &[String]) -> Result<Prepared, String> {
         skip_unchanged: a.skip_unchanged,
         job: a.job,
         notify: a.notify,
+        excel: a.excel,
     })
 }
 

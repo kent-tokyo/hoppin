@@ -38,6 +38,8 @@
 
 CSV はヘッダー行の列名で `--columns` と対応づける（列の順序は問わない）。読めない行が 1 行でもあれば中止する。
 
+Excel ファイルも同じく列名で対応づける。読み方は `hoppin inspect` と同じオプションで指定する: `--sheet`（シート名か番号、既定は先頭）、`--header-row`（既定 `auto` はタイトル行を飛ばして見出し行を探す）、`--header-rows`、`--data-start`、`--merged fill`、`--skip-hidden`、`--password-env` など。日付セルは `YYYY-MM-DD`（時刻があれば `YYYY-MM-DD HH:MM:SS`）、`#N/A` などのエラーセルがあれば中止する。CSV と Excel を混ぜて指定してもよい。これらの設定は取込のフィンガープリントに含まれるので、シートや見出し行を変えると `--skip-unchanged` でも取り込み直す。
+
 ## 再実行の管理（`--skip-unchanged`）
 
 取込履歴には、読み込んだ各ファイルの SHA-256（`source_hashes`）と、取込内容全体のフィンガープリント（`fingerprint`）を記録する。フィンガープリントは次のすべてから作る:
@@ -73,5 +75,5 @@ hoppin replace --execute --table SALES.PUBLIC.売上明細 --month-column 対象
 
 ## 現時点の制限
 
-- 入力は CSV / TSV / TXT（gzip 圧縮の `.csv.gz` なども可）のみ（Excel は 0.2.0 で対応予定）
+- 入力は CSV / TSV / TXT（gzip 圧縮の `.csv.gz` なども可）と Excel（`.xlsx` / `.xlsm` / `.xlsb` / `.xls` / `.ods`）
 - ステージは一時テーブルへのバッチ `INSERT`。1 回の `INSERT` はバインド値 16,000 個まで（8 列なら 2,000 行、50 列なら 320 行）、行数は Snowflake の上限 16,384 行まで。大容量向けの `PUT` + `COPY INTO` 経路は今後追加
