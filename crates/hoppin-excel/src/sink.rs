@@ -189,6 +189,9 @@ fn language_tag(lang: LangHint) -> &'static str {
         LangHint::ZhHans => "zh-Hans",
         LangHint::ZhHant => "zh-Hant",
         LangHint::Ko => "ko",
+        // European text needs no special font: Excel's default (Aptos /
+        // Calibri) has every Latin, Cyrillic and Greek letter.
+        _ => "",
     }
 }
 

@@ -328,7 +328,7 @@ mod tests {
         assert_eq!(o.lang, None);
 
         let bad = InspectQuery {
-            encoding: Some("latin-9".into()),
+            encoding: Some("koi8-r".into()),
             ..Default::default()
         };
         assert!(options_from_query(&bad).is_err());

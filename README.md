@@ -11,7 +11,7 @@ English | [Japanese](README_ja.md) | [Simplified Chinese](README_zh-Hans.md)
 
 ## Why Hoppin for CJK data
 
-- **Legacy encodings, detected and converted**: Shift_JIS / CP932, EUC-JP, GBK / GB18030, Big5, EUC-KR / CP949, UTF-16 and UTF-8 with or without BOM, read as a stream in constant memory (0.1.0).
+- **Legacy encodings, detected and converted**: Shift_JIS / CP932, EUC-JP, GBK / GB18030, Big5, EUC-KR / CP949, European code pages (Windows-1250 for Hungarian / Polish / Czech, Windows-1252 / Latin-1, ISO-8859-2, Cyrillic, Greek, Turkish, Baltic), UTF-16 and UTF-8 with or without BOM, read as a stream in constant memory (0.1.0).
 - **No mojibake, no silent data loss**: invalid bytes and characters the target encoding cannot hold are reported with their line, never dropped or replaced with `?`; values that look like mojibake (text decoded with the wrong encoding) are flagged (0.1.0).
 - **CJK identifiers in Snowflake**: Japanese / Chinese / Korean table and column names are quoted and kept as-is (`hoppin replace --execute`).
 - **Full-width / half-width normalization**: optional conversion of full-width letters and digits to ASCII and of half-width katakana to full-width; the CP932 "wave dash" problem (U+301C vs U+FF5E) handled on output (0.1.0).
@@ -56,7 +56,7 @@ hoppin convert data.csv for_excel.csv --to cp932 --cp932-compat --crlf
 
 Inputs may be gzip-compressed (`.csv.gz`), and patterns such as `'data/*.csv'` are expanded by Hoppin on every OS (a pattern that matches nothing is an error). `hoppin doctor` prints the version, OS and supported encodings for bug reports.
 
-Options: `--encoding` (default: auto-detect), `--lang ja|zh-Hans|zh-Hant|ko` (helps tell legacy encodings apart), `--delimiter`, `--header auto|yes|no`, `--null`, `--normalize-width`, `--json`, `--fail-on-invalid`. See `hoppin inspect --help` and `hoppin convert --help`.
+Options: `--encoding` (default: auto-detect), `--lang ja|zh-Hans|zh-Hant|ko|hu|de|...` (helps tell legacy encodings apart), `--locale hu|de|en-US|...` or `--decimal comma` / `--date-order dmy` (European numbers and dates such as `1.234,56` and `16.12.2026`; Hungarian `2026.12.16.` is always read), `--delimiter`, `--header auto|yes|no`, `--null`, `--normalize-width`, `--json`, `--fail-on-invalid`. See `hoppin inspect --help` and `hoppin convert --help`.
 
 Codes with leading zeros (`007`, `0120…`) stay text, so postal codes and product codes are never turned into numbers. Amounts written as `1,234`, `(1,234)`, `▲1,234`, `△1,234` or `¥1,234` are recognized as exact decimals (never floating point). `--type amount=decimal` fixes a column's type and counts values that do not fit; `--empty-is-text` keeps empty fields as empty strings instead of NULL.
 

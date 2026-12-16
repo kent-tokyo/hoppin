@@ -11,7 +11,7 @@
 
 ## 为什么用 Hoppin 处理 CJK 数据
 
-- **识别并转换传统编码**：支持 GBK / GB18030、Big5、Shift_JIS / CP932、EUC-JP、EUC-KR / CP949、UTF-16 以及带或不带 BOM 的 UTF-8。以流式方式读取，内存占用与文件大小无关（0.1.0）。
+- **识别并转换传统编码**：支持 GBK / GB18030、Big5、Shift_JIS / CP932、EUC-JP、EUC-KR / CP949、欧洲代码页（匈牙利语、波兰语、捷克语的 Windows-1250，Windows-1252 / Latin-1，ISO-8859-2，西里尔文、希腊语、土耳其语、波罗的语）、UTF-16 以及带或不带 BOM 的 UTF-8。以流式方式读取，内存占用与文件大小无关（0.1.0）。
 - **不产生乱码，不悄悄丢数据**：非法字节以及目标编码无法表示的字符都会连同行号一起报告，绝不会被丢弃或替换成 `?`；疑似乱码的值（例如把 UTF-8 日文按 CP932 读出的 `縺ゅ≠`）也会被标记（0.1.0）。
 - **Snowflake 中的 CJK 标识符**：中文、日文、韩文的表名和列名会加引号原样保留（`hoppin replace --execute`）。
 - **全角 / 半角规范化**：可选将 `ＡＢＣ１２３` 转为 `ABC123`、`ｶﾞｲﾄﾞ` 转为 `ガイド`；输出 CP932 时处理“波浪线”问题（`〜` 与 `～`）（0.1.0）。
@@ -56,7 +56,7 @@ hoppin convert data.csv for_excel.csv --to gbk --crlf
 
 可以直接读取 gzip 压缩文件（`.csv.gz`）。`'data/*.csv'` 这样的通配符在所有操作系统上都由 Hoppin 自行展开，没有匹配到任何文件时会报错。`hoppin doctor` 会输出版本、操作系统和支持的编码，便于提交问题报告。
 
-选项：`--encoding`（默认自动检测）、`--lang ja|zh-Hans|zh-Hant|ko`（帮助区分传统编码）、`--delimiter`、`--header auto|yes|no`、`--null`、`--normalize-width`、`--json`、`--fail-on-invalid`。详见 `hoppin inspect --help` 和 `hoppin convert --help`。
+选项：`--encoding`（默认自动检测）、`--lang ja|zh-Hans|zh-Hant|ko|hu|de|...`（帮助区分传统编码）、`--locale hu|de|en-US|...` 或 `--decimal comma` / `--date-order dmy`（`1.234,56`、`16.12.2026` 等欧洲格式的数字和日期；匈牙利式 `2026.12.16.` 始终可以读取）、`--delimiter`、`--header auto|yes|no`、`--null`、`--normalize-width`、`--json`、`--fail-on-invalid`。详见 `hoppin inspect --help` 和 `hoppin convert --help`。
 
 带前导零的代码（`007`、`0120…`）保持为文本，邮政编码和商品编码不会被转成数字。`1,234`、`(1,234)`、`▲1,234`、`△1,234`、`¥1,234` 这类金额写法会被识别为精确小数（不使用浮点数）。`--type 金额=decimal` 可指定列的类型，并统计不符合该类型的值；`--empty-is-text` 会把空字段当作空字符串而不是 NULL。
 
