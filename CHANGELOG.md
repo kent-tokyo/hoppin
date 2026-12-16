@@ -9,24 +9,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- Load history records the SHA-256 of each source file (`source_hashes`). `hoppin replace --execute --skip-unchanged` does nothing when the newest successful load into the table replaced the same months from files with the same contents; the webhook result says `unchanged` ([#18])
+- `--period-from-name strict|first|last|pattern:<name>` for file names with more than one month (`売上_202610_修正202611.csv`). The default `strict` stops and lists those files; `pattern:売上_{YYYYMM}_*.csv` reads the month from a fixed place. `hoppin-core`: `NameRule`, `month_from_name`, `months_in_name`, `select_files_by` ([#23])
+- Dry runs that exclude files (`--skip-unrecognized`) and delete months without new data (`--on-missing delete`) print a "CHECK BEFORE RUNNING" summary of both lists; `--execute` then also needs `--allow-delete-all` ([#23])
+- PostgreSQL / MySQL / MariaDB / SQLite support ([#21]): `hoppin_core::sql` builds period replace and append plans for each SQL dialect (quoting, temporary stage tables, month expressions, reconciliation, load history) and runs them with one set of safety rules; new `hoppin-db` crate connects with `postgres://`, `mysql://`, `mariadb://` or `sqlite:`, loads through those plans and streams tables or queries into any writer with exact decimals; `hoppin db check` reports CJK pitfalls (non-UTF-8 encodings, `utf8mb3` columns, loose collations, non-InnoDB tables) and `hoppin db export` writes UTF-8 CSV. The same 10 load scenarios run on SQLite in every PR and on real PostgreSQL 17 / MySQL 8.4 / MariaDB 11 in the Databases workflow
 
-- `hoppin replace --execute`: run the period replace plan on Snowflake. Reads CSV files (columns matched by header name), loads them into the temporary stage table in batches, stops on any failed check, rolls back on any error inside the transaction, and records failed runs in the load history (`status`, `error` columns). Sends the result to `--notify` webhooks ([#17])
-- Snowflake connection through `snowflake-connector-rs`: key-pair (recommended), OAuth or password auth, configured with `HOPPIN_SNOWFLAKE_*` environment variables ([#17])
-- Reconciliation inside the transaction: the target's row count for the loaded months must equal the source's, and `--sum-columns` totals must match, or the load is rolled back ([#17])
-- `docs/snowflake.ja.md`: connection settings, required privileges and the execution flow ([#17])
-- gzip input (`.csv.gz`, detected by content) for `hoppin inspect` / `hoppin convert` ([#15])
-- File patterns (`'data/*.csv'`) expanded by Hoppin on every OS; a pattern that matches no file is an error unless `--allow-no-match` ([#15])
-- `hoppin doctor`: version, OS, supported encodings, readers and connectors ([#15])
-- Exact numeric sizes: `max_precision` next to `max_scale` for integer and decimal columns; numbers are never parsed as floats ([#15])
-- Golden-file regression tests for `inspect` reports (text and JSON) and `convert` output, including a damaged CP932 file ([#15])
-- `hoppin_core::data`: shared record model for readers, transforms and writers (`Value` with exact `Decimal`, `DataType`, `Schema`, `Row`, `Rejected`, `Location` naming file / sheet / row / column, `RecordSource` / `RecordSink` traits) ([#16])
-- PostgreSQL / MySQL / MariaDB support ([#21]): `hoppin_core::sql` builds period replace and append plans for each SQL dialect (quoting, temporary stage tables, month expressions, reconciliation, load history) and runs them with one set of safety rules; new `hoppin-db` crate connects with `postgres://`, `mysql://` or `mariadb://`, loads through those plans and streams tables or queries into any writer with exact decimals; `hoppin db check` reports CJK pitfalls (non-UTF-8 encodings, `utf8mb3` columns, loose collations, non-InnoDB tables) and `hoppin db export` writes UTF-8 CSV; SQLite (`sqlite:`) as a fourth backend, so the same 10 load scenarios run on every PR without a server
+### Fixed
+
+- A column listed twice in `--columns` or `--sum-columns` is rejected instead of producing `INSERT INTO t ("金額", "金額")`. The Snowflake planner checks this too (`PlanError::DuplicateColumn`) ([#23])
 
 ### Changed
 
-- CI: the macOS / Windows test matrix runs nightly and on demand instead of on every push to `main`, so it no longer holds runners that pull requests are waiting for; releases still test on all 3 OS ([#19])
-- Rows with invalid bytes now name the column that contains them ([#15])
+- `--execute` runs compute file hashes; dry runs no longer read every file ([#23])
+
+## [0.1.0] - 2026-12-16
+
+CSV files and CJK encodings: read, inspect and re-encode Japanese, Chinese and Korean CSV files without mojibake, with exact numbers and clear reports of anything that cannot be read. New crates on crates.io: `hoppin-encoding`, `hoppin-csv`. Also includes a first version of Snowflake execution for the period replace (`hoppin replace --execute`); Excel input follows in 0.2.0.
 
 ### Added
 
@@ -40,11 +37,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `hoppin convert`: re-encode a CSV file; invalid and unconvertible rows go to a `--reject` file, never silently dropped ([#10])
 - CJK correctness suite: ja / zh-Hans / zh-Hant / ko fixtures in 7 encodings written by Python's codecs, checked for 100 % value match, detection and round trip ([#10])
 - CSV benchmark harness `benchmarks/run.sh` ([#10])
+- `docs/hop-pain-points.md` / `docs/hop-pain-points.ja.md`: recurring problems in Apache Hop's issue tracker (4,019 issues, 13 categories, with links) and how Hoppin addresses each ([#11])
+- Roadmap items marked “(Hop pain point)” across 0.1.0–1.0.0: locale-independent data and exact decimals, one null rule, encoding honoured by every reader, quoted identifiers and stage handling for Snowflake, secrets handling, variable precedence and `hoppin vars`, exit codes, Docker and logging for production ([#11])
 - `docs/excel-compat.md` / `docs/excel-compat.ja.md`: Excel files Apache POI (and so Hop) can't read or reads wrongly, tested with POI 6.0.0 and Calamine 0.40.0, what Hoppin adds on top of Calamine, and a fixtures plan ([#12])
 - `ROADMAP.md` / `ROADMAP_ja.md`: Excel compatibility targets under 0.2.0 ([#12])
 - `fixtures/excel/real-world.toml`: public real-world Excel files for the compatibility tests (URL, SHA-256, license), starting with a Japanese Excel 95 (BIFF5, CP932) file from the Ministry of Health, Labour and Welfare ([#14])
-- `docs/hop-pain-points.md` / `docs/hop-pain-points.ja.md`: recurring problems in Apache Hop's issue tracker (4,019 issues, 13 categories, with links) and how Hoppin addresses each ([#11])
-- Roadmap items marked “(Hop pain point)” across 0.1.0–1.0.0: locale-independent data and exact decimals, one null rule, encoding honoured by every reader, quoted identifiers and stage handling for Snowflake, secrets handling, variable precedence and `hoppin vars`, exit codes, Docker and logging for production ([#11])
+- gzip input (`.csv.gz`, detected by content) for `hoppin inspect` / `hoppin convert` ([#15])
+- File patterns (`'data/*.csv'`) expanded by Hoppin on every OS; a pattern that matches no file is an error unless `--allow-no-match` ([#15])
+- `hoppin doctor`: version, OS, supported encodings, readers and connectors ([#15])
+- Exact numeric sizes: `max_precision` next to `max_scale` for integer and decimal columns; numbers are never parsed as floats ([#15])
+- Golden-file regression tests for `inspect` reports (text and JSON) and `convert` output, including a damaged CP932 file ([#15])
+- `hoppin_core::data`: shared record model for readers, transforms and writers (`Value` with exact `Decimal`, `DataType`, `Schema`, `Row`, `Rejected`, `Location` naming file / sheet / row / column, `RecordSource` / `RecordSink` traits) ([#16])
+- `hoppin replace --execute`: run the period replace plan on Snowflake. Reads CSV files (columns matched by header name), loads them into the temporary stage table in batches, stops on any failed check, rolls back on any error inside the transaction, and records failed runs in the load history (`status`, `error` columns). Sends the result to `--notify` webhooks ([#17])
+- Snowflake connection through `snowflake-connector-rs`: key-pair (recommended), OAuth or password auth, configured with `HOPPIN_SNOWFLAKE_*` environment variables ([#17])
+- Reconciliation inside the transaction: the target's row count for the loaded months must equal the source's, and `--sum-columns` totals must match, or the load is rolled back ([#17])
+- `docs/snowflake.ja.md`: connection settings, required privileges and the execution flow ([#17])
+- Load history records the SHA-256 of each source file (`source_hashes`). `hoppin replace --execute --skip-unchanged` does nothing when the newest successful load into the table replaced the same months from files with the same contents; the webhook result says `unchanged` ([#18])
+- Business number formats: thousands separators, accounting negatives `(1,234)`, `▲` / `△`, trailing minus and currency signs are recognized as exact integers / decimals (`hoppin_core::number::parse_number`); `inspect` shows `decimal(p,s)` and how many values were formatted ([#22])
+- `hoppin inspect --type COL=TYPE`: fix a column's type and count the values that do not fit, with the first line ([#22])
+- `--empty-is-text`: empty fields are empty strings, not NULL ([#22])
+- Encoding confidence (`high` / `medium` / `low`) in `inspect`, with a warning when low ([#22])
+- `inspect` warnings for duplicate or empty column names (renamed to `金額_2`, `column_4`) ([#22])
+
+### Changed
+
+- Rows with invalid bytes now name the column that contains them ([#15])
+- CI: the macOS / Windows test matrix runs nightly and on demand instead of on every push to `main`, so it no longer holds runners that pull requests are waiting for; releases still test on all 3 OS ([#19])
+- `replace-plan`: duplicate-file check uses a hash set, linear instead of quadratic in the number of files ([#22])
 
 ## [0.0.3] - 2026-12-16
 
@@ -96,7 +115,8 @@ First published release (`hoppin` (CLI, `cargo install hoppin`), `hoppin-core`, 
 
 - `--on-missing delete`: months with no file are now deleted without being required in the stage checks, so the run no longer aborts; a run where every month is cleared skips the stage entirely. Cleared months are recorded in the new `cleared_periods` history column ([#7])
 
-[Unreleased]: https://github.com/kent-tokyo/hoppin/compare/v0.0.3...HEAD
+[Unreleased]: https://github.com/kent-tokyo/hoppin/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/kent-tokyo/hoppin/releases/tag/v0.1.0
 [0.0.3]: https://github.com/kent-tokyo/hoppin/releases/tag/v0.0.3
 [0.0.2]: https://github.com/kent-tokyo/hoppin/releases/tag/v0.0.2
 [#1]: https://github.com/kent-tokyo/hoppin/pull/1
@@ -108,16 +128,14 @@ First published release (`hoppin` (CLI, `cargo install hoppin`), `hoppin-core`, 
 [#7]: https://github.com/kent-tokyo/hoppin/pull/7
 [#9]: https://github.com/kent-tokyo/hoppin/pull/9
 [#10]: https://github.com/kent-tokyo/hoppin/pull/10
-[#15]: https://github.com/kent-tokyo/hoppin/pull/15
-[#17]: https://github.com/kent-tokyo/hoppin/pull/17
-[#18]: https://github.com/kent-tokyo/hoppin/pull/18
 [#11]: https://github.com/kent-tokyo/hoppin/pull/11
-[#15]: https://github.com/kent-tokyo/hoppin/pull/15
-[#16]: https://github.com/kent-tokyo/hoppin/pull/16
-[#17]: https://github.com/kent-tokyo/hoppin/pull/17
 [#12]: https://github.com/kent-tokyo/hoppin/pull/12
 [#14]: https://github.com/kent-tokyo/hoppin/pull/14
 [#15]: https://github.com/kent-tokyo/hoppin/pull/15
+[#16]: https://github.com/kent-tokyo/hoppin/pull/16
 [#17]: https://github.com/kent-tokyo/hoppin/pull/17
+[#18]: https://github.com/kent-tokyo/hoppin/pull/18
 [#19]: https://github.com/kent-tokyo/hoppin/pull/19
 [#21]: https://github.com/kent-tokyo/hoppin/pull/21
+[#22]: https://github.com/kent-tokyo/hoppin/pull/22
+[#23]: https://github.com/kent-tokyo/hoppin/pull/23

@@ -2,11 +2,12 @@
 //! and build the Snowflake replace ("洗い替え") plan. `replace-plan` prints it;
 //! `replace --execute` runs it (see `replace_exec`).
 
+use std::collections::HashSet;
 use std::path::Path;
 
 use hoppin_core::MonthSet;
 use hoppin_core::notify::NotifyConfig;
-use hoppin_core::period::{current_month, missing_months, select_files};
+use hoppin_core::period::{NameRule, current_month, missing_months, select_files_by};
 use hoppin_core::{Period, PeriodSpec};
 use hoppin_snowflake::{LoadMeta, PeriodColumn, ReplacePlan, ReplaceTarget, plan_replace};
 
@@ -43,9 +44,14 @@ Options:
   --today YYYYMM          pretend this is the current month (for testing schedules)
   --load-id ID            id recorded in the history table
                           (default: unique per run, e.g. hoppin-202611-20261216T073500Z-1a2b3c4d)
+  --period-from-name RULE file names with several months (売上_202610_修正202611.csv):
+                          strict (default: stop), first, last, or
+                          pattern:<name>, e.g. pattern:売上_{YYYYMM}_*.csv
   --skip-unrecognized     ignore files with no YYYYMM in their name (default: stop)
   --allow-delete-all      allow a run that only deletes (every selected month has no file;
-                          needed with --on-missing delete)
+                          needed with --on-missing delete), and an --execute run that
+                          deletes months with no file after --skip-unrecognized
+                          excluded files
   --on-missing MODE       what to do with a month that has no file:
                             skip   (default) leave that month as it is, load the others
                             error  stop without loading anything
@@ -87,6 +93,7 @@ struct Args {
     today: Option<String>,
     load_id: Option<String>,
     skip_unrecognized: bool,
+    name_rule: NameRule,
     allow_delete_all: bool,
     on_missing: OnMissing,
     same_month: SameMonth,
@@ -134,6 +141,9 @@ fn parse_args(raw: &[String]) -> Result<Option<Args>, String> {
             "--load-id" => a.load_id = Some(val(arg)?),
             "--allow-missing" => a.on_missing = OnMissing::Delete,
             "--skip-unrecognized" => a.skip_unrecognized = true,
+            "--period-from-name" => {
+                a.name_rule = NameRule::parse(&val(arg)?).map_err(|e| format!("{arg}: {e}"))?
+            }
             "--allow-delete-all" => a.allow_delete_all = true,
             "--same-month" => {
                 a.same_month = match val(arg)?.as_str() {
@@ -280,21 +290,42 @@ pub fn prepare(raw: &[String]) -> Result<Prepared, String> {
     };
     let months = spec.resolve(today);
 
-    // The same file given twice (e.g. by overlapping globs) is loaded once.
-    let mut files: Vec<String> = Vec::new();
-    let mut seen: Vec<String> = Vec::new();
-    let mut duplicates: Vec<String> = Vec::new();
-    for f in &a.files {
-        let key = normalize_path(f);
-        if seen.contains(&key) {
-            duplicates.push(f.clone());
-        } else {
-            seen.push(key);
-            files.push(f.clone());
+    for (flag, list) in [("--columns", &a.columns), ("--sum-columns", &a.sum_columns)] {
+        let mut seen = HashSet::new();
+        if let Some(c) = list.iter().find(|c| !seen.insert(c.as_str())) {
+            return Err(format!("{flag}: column {c:?} is listed more than once"));
         }
     }
 
-    let (picked, unknown) = select_files(files.iter().map(String::as_str), &months);
+    // The same file given twice (e.g. by overlapping globs) is loaded once.
+    let mut files: Vec<String> = Vec::new();
+    let mut seen: HashSet<String> = HashSet::with_capacity(a.files.len());
+    let mut duplicates: Vec<String> = Vec::new();
+    for f in &a.files {
+        if seen.insert(normalize_path(f)) {
+            files.push(f.clone());
+        } else {
+            duplicates.push(f.clone());
+        }
+    }
+
+    let sel = select_files_by(files.iter().map(String::as_str), &months, &a.name_rule);
+    if !sel.ambiguous.is_empty() {
+        let detail: Vec<String> = sel
+            .ambiguous
+            .iter()
+            .map(|(f, ms)| {
+                let ms: Vec<String> = ms.iter().map(|m| m.key()).collect();
+                format!("{f} ({})", ms.join(", "))
+            })
+            .collect();
+        return Err(format!(
+            "file name(s) with more than one month: {} — stopping. Choose how to read them \
+             with --period-from-name first | last | pattern:<name with {{YYYYMM}}>.",
+            detail.join("; ")
+        ));
+    }
+    let (picked, unknown) = (sel.picked, sel.unknown);
     // A file whose month can't be read is not the same as a missing file:
     // treating it as missing could delete that month's rows.
     if !unknown.is_empty() {
@@ -406,6 +437,30 @@ pub fn prepare(raw: &[String]) -> Result<Prepared, String> {
     for (m, v) in &multi {
         out.push_str(&format!("-- {m}: {} files loaded together\n", v.len()));
     }
+    // An excluded file may be the missing month's file: deleting that month
+    // could then remove data the user meant to load.
+    if !unknown.is_empty() && !cleared.is_empty() {
+        out.push_str(&format!(
+            "-- CHECK BEFORE RUNNING:\n\
+             --   excluded (no month in the name): {}\n\
+             --   deleted without new data: {}\n\
+             --   If an excluded file holds data for a deleted month, rename it or use \
+             --period-from-name.\n",
+            unknown.join(", "),
+            list(&cleared)
+        ));
+        if a.execute && !a.allow_delete_all {
+            return Err(format!(
+                "files were excluded ({}) and month(s) {} would be deleted without new data \
+                 — stopping. Check the dry run, then pass --allow-delete-all to run it.",
+                unknown.join(", "),
+                list(&cleared)
+            ));
+        }
+        if !a.execute {
+            out.push_str("--   --execute will require --allow-delete-all for this run.\n");
+        }
+    }
     let skipped_keys: Vec<String> = skipped.iter().map(|m| m.key()).collect();
     if load_months.is_empty() && cleared.is_empty() {
         out.push_str("-- nothing to load: no file for any selected month\n");
@@ -445,7 +500,12 @@ pub fn prepare(raw: &[String]) -> Result<Prepared, String> {
     };
     let load_id = a.load_id.unwrap_or_else(|| new_run_id(&months.label()));
     let source_files: Vec<String> = picked.iter().map(|f| f.path.clone()).collect();
-    let source_hashes = hash_files(&source_files)?;
+    // Hashing reads every file, so only do it for a real run.
+    let source_hashes = if a.execute {
+        hash_files(&source_files)?
+    } else {
+        Vec::new()
+    };
     let meta = LoadMeta {
         load_id,
         source_hashes,
@@ -722,5 +782,120 @@ mod tests {
     fn help_and_errors() {
         assert!(run(&args(&["--help"])).unwrap().contains("Period SPEC"));
         assert!(run(&args(&["--table", "T"])).is_err());
+    }
+
+    #[test]
+    fn duplicate_column_names_are_rejected() {
+        let mut a = args(&[
+            "--table",
+            "DB.S.売上",
+            "--month-column",
+            "年月",
+            "--columns",
+            "年月,金額,金額",
+            "--period",
+            "202611",
+            "売上_202611.csv",
+        ]);
+        assert!(
+            run(&a)
+                .unwrap_err()
+                .contains(r#"column "金額" is listed more than once"#)
+        );
+        a[5] = "年月,金額".into();
+        a.splice(6..6, args(&["--sum-columns", "金額,金額"]));
+        assert!(run(&a).unwrap_err().contains("--sum-columns"));
+    }
+
+    #[test]
+    fn several_months_in_a_name_stop_unless_a_rule_is_given() {
+        let mut a = args(&BASE);
+        a.extend(args(&[
+            "--period",
+            "202610,202611",
+            "売上_202610_修正202611.csv",
+        ]));
+        let err = run(&a).unwrap_err();
+        assert!(
+            err.contains("売上_202610_修正202611.csv (202610, 202611)"),
+            "{err}"
+        );
+        assert!(err.contains("--period-from-name"));
+
+        let mut first = a.clone();
+        first.extend(args(&["--period-from-name", "first"]));
+        assert!(
+            run(&first)
+                .unwrap()
+                .contains("-- file: 売上_202610_修正202611.csv (202610)")
+        );
+        let mut last = a.clone();
+        last.extend(args(&["--period-from-name", "last"]));
+        assert!(run(&last).unwrap().contains("(202611)"));
+        let mut pat = a.clone();
+        pat.extend(args(&["--period-from-name", "pattern:売上_{YYYYMM}_*.csv"]));
+        assert!(run(&pat).unwrap().contains("(202610)"));
+        let mut bad = a.clone();
+        bad.extend(args(&["--period-from-name", "newest"]));
+        assert!(run(&bad).unwrap_err().contains("--period-from-name"));
+    }
+
+    #[test]
+    fn excluded_files_and_deleted_months_need_a_second_look() {
+        let mut a = args(&BASE);
+        a.extend(args(&[
+            "--period",
+            "202610,202611",
+            "--skip-unrecognized",
+            "--on-missing",
+            "delete",
+            "売上_202611.csv",
+            "不明.csv",
+        ]));
+        let out = run(&a).unwrap();
+        assert!(out.contains("-- CHECK BEFORE RUNNING:"), "{out}");
+        assert!(out.contains("excluded (no month in the name): 不明.csv"));
+        assert!(out.contains("deleted without new data: 202610"));
+        assert!(out.contains("--execute will require --allow-delete-all"));
+
+        let mut exec = a.clone();
+        exec.push("--execute".into());
+        let err = prepare(&exec).err().unwrap();
+        assert!(err.contains("--allow-delete-all"), "{err}");
+        exec.push("--allow-delete-all".into());
+        assert!(prepare(&exec).is_ok());
+
+        // Without excluded files the existing rules apply unchanged.
+        let mut plain = args(&BASE);
+        plain.extend(args(&[
+            "--period",
+            "202610,202611",
+            "--on-missing",
+            "delete",
+            "--execute",
+            "売上_202611.csv",
+        ]));
+        assert!(prepare(&plain).is_ok());
+    }
+
+    #[test]
+    fn ten_thousand_files_plan_quickly() {
+        // Duplicate detection used to be quadratic (about 200 ms for 10,000
+        // files in a release build). Generous limit: debug build, shared CI.
+        let mut a = args(&BASE);
+        a.extend(args(&["--period", "2026"]));
+        for i in 0..10_000 {
+            a.push(format!("in/店{i}_売上_2026{:02}.csv", i % 12 + 1));
+        }
+        a.push("./in/店0_売上_202601.csv".into());
+        let started = std::time::Instant::now();
+        let out = run(&a).unwrap();
+        let took = started.elapsed();
+        assert!(
+            out.contains(
+                "duplicate input ignored (same file given twice): ./in/店0_売上_202601.csv"
+            )
+        );
+        assert!(took < std::time::Duration::from_secs(2), "{took:?}");
     }
 }

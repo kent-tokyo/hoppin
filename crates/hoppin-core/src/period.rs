@@ -75,29 +75,7 @@ impl Period {
     /// (longer digit runs such as `20261130` are ignored). If several match,
     /// the last one wins, since prefixes are often fixed codes.
     pub fn from_file_name(name: &str) -> Option<Period> {
-        // Only look at the final path component, without its extension.
-        let base = name.rsplit(['/', '\\']).next().unwrap_or(name);
-        let stem = base.rsplit_once('.').map_or(base, |(s, _)| s);
-        let bytes = stem.as_bytes();
-        let mut found = None;
-        let mut i = 0;
-        while i < bytes.len() {
-            if bytes[i].is_ascii_digit() {
-                let start = i;
-                while i < bytes.len() && bytes[i].is_ascii_digit() {
-                    i += 1;
-                }
-                if i - start == 6 {
-                    let run = &stem[start..i];
-                    if let Ok(p @ Period::Month { .. }) = Period::parse(run) {
-                        found = Some(p);
-                    }
-                }
-            } else {
-                i += 1;
-            }
-        }
-        found
+        months_in_name(name).last().copied()
     }
 
     /// First month of the period as `(year, month)`.
@@ -158,6 +136,207 @@ fn valid_year(year: u16) -> bool {
 pub struct PeriodFile {
     pub path: String,
     pub month: Period,
+}
+
+/// Every valid `YYYYMM` in a file name, in order of appearance: runs of
+/// exactly six ASCII digits in the last path component, without extension.
+pub fn months_in_name(name: &str) -> Vec<Period> {
+    let stem = name_stem(name);
+    let bytes = stem.as_bytes();
+    let mut found = Vec::new();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i].is_ascii_digit() {
+            let start = i;
+            while i < bytes.len() && bytes[i].is_ascii_digit() {
+                i += 1;
+            }
+            if i - start == 6
+                && let Ok(p @ Period::Month { .. }) = Period::parse(&stem[start..i])
+            {
+                found.push(p);
+            }
+        } else {
+            i += 1;
+        }
+    }
+    found
+}
+
+fn base_name(name: &str) -> &str {
+    name.rsplit(['/', '\\']).next().unwrap_or(name)
+}
+
+fn name_stem(name: &str) -> &str {
+    let base = base_name(name);
+    base.rsplit_once('.').map_or(base, |(s, _)| s)
+}
+
+/// How to read the month from a file name that may contain several
+/// `YYYYMM` runs, such as `売上_202610_修正202611.csv`.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum NameRule {
+    /// Several different months in one name is an error (the safe default).
+    #[default]
+    Strict,
+    /// Use the first month in the name.
+    First,
+    /// Use the last month in the name.
+    Last,
+    /// Match the whole file name (with extension) against a pattern where
+    /// `{YYYYMM}` is the month and `*` is any text, for example
+    /// `売上_{YYYYMM}_*.csv`. Names that don't match have no month.
+    Pattern(String),
+}
+
+/// Error for an invalid [`NameRule`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NameRuleError(String);
+
+impl fmt::Display for NameRuleError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for NameRuleError {}
+
+impl NameRule {
+    /// Parse `strict`, `first`, `last` or `pattern:<pattern>`.
+    pub fn parse(s: &str) -> Result<NameRule, NameRuleError> {
+        match s.trim() {
+            "strict" => Ok(NameRule::Strict),
+            "first" => Ok(NameRule::First),
+            "last" => Ok(NameRule::Last),
+            t => match t.strip_prefix("pattern:") {
+                Some(p) if p.matches("{YYYYMM}").count() == 1 => {
+                    Ok(NameRule::Pattern(p.to_string()))
+                }
+                Some(p) => Err(NameRuleError(format!(
+                    "pattern {p:?} must contain {{YYYYMM}} exactly once"
+                ))),
+                None => Err(NameRuleError(format!(
+                    "invalid rule {t:?}: expected strict, first, last or pattern:<pattern>"
+                ))),
+            },
+        }
+    }
+}
+
+/// The month read from one file name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NameMonth {
+    Found(Period),
+    /// No month in the name (or the pattern did not match).
+    None,
+    /// Several different months, with [`NameRule::Strict`].
+    Ambiguous(Vec<Period>),
+}
+
+/// Read the month from a file name with `rule`.
+pub fn month_from_name(name: &str, rule: &NameRule) -> NameMonth {
+    let pick = |p: Option<&Period>| p.map_or(NameMonth::None, |p| NameMonth::Found(*p));
+    match rule {
+        NameRule::First => pick(months_in_name(name).first()),
+        NameRule::Last => pick(months_in_name(name).last()),
+        NameRule::Strict => {
+            let mut all = months_in_name(name);
+            all.dedup();
+            all.sort();
+            all.dedup();
+            match all.len() {
+                0 => NameMonth::None,
+                1 => NameMonth::Found(all[0]),
+                _ => NameMonth::Ambiguous(all),
+            }
+        }
+        NameRule::Pattern(p) => match match_pattern(p, base_name(name)) {
+            Some(ym) => match Period::parse(ym) {
+                Ok(m @ Period::Month { .. }) => NameMonth::Found(m),
+                _ => NameMonth::None,
+            },
+            None => NameMonth::None,
+        },
+    }
+}
+
+/// Match `name` against `pattern` (`*` = any text, `{YYYYMM}` = six digits)
+/// and return the six digits.
+fn match_pattern<'a>(pattern: &str, name: &'a str) -> Option<&'a str> {
+    let (before, after) = pattern.split_once("{YYYYMM}")?;
+    // Try every position of the six digits; patterns and names are short.
+    let idx: Vec<usize> = name.char_indices().map(|(i, _)| i).collect();
+    for &start in &idx {
+        let end = start + 6;
+        let Some(digits) = name.get(start..end) else {
+            continue;
+        };
+        if digits.bytes().all(|b| b.is_ascii_digit())
+            && wildcard(before, &name[..start])
+            && wildcard(after, &name[end..])
+        {
+            return Some(digits);
+        }
+    }
+    None
+}
+
+/// Whole-string match where `*` is any text (possibly empty).
+fn wildcard(pattern: &str, text: &str) -> bool {
+    let p: Vec<char> = pattern.chars().collect();
+    let t: Vec<char> = text.chars().collect();
+    let (mut pi, mut ti) = (0, 0);
+    let (mut star, mut mark) = (None, 0);
+    while ti < t.len() {
+        if pi < p.len() && p[pi] != '*' && p[pi] == t[ti] {
+            pi += 1;
+            ti += 1;
+        } else if pi < p.len() && p[pi] == '*' {
+            star = Some(pi);
+            mark = ti;
+            pi += 1;
+        } else if let Some(s) = star {
+            pi = s + 1;
+            mark += 1;
+            ti = mark;
+        } else {
+            return false;
+        }
+    }
+    p[pi..].iter().all(|c| *c == '*')
+}
+
+/// Files picked for a period import, with the reasons others were left out.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct FileSelection {
+    /// Files whose month is in the requested months, sorted by month, path.
+    pub picked: Vec<PeriodFile>,
+    /// Files with no month in the name.
+    pub unknown: Vec<String>,
+    /// Files whose name has several different months (strict rule).
+    pub ambiguous: Vec<(String, Vec<Period>)>,
+}
+
+/// Like [`select_files`], reading each name's month with `rule`.
+pub fn select_files_by<'a, I>(paths: I, months: &MonthSet, rule: &NameRule) -> FileSelection
+where
+    I: IntoIterator<Item = &'a str>,
+{
+    let mut sel = FileSelection::default();
+    for path in paths {
+        match month_from_name(path, rule) {
+            NameMonth::Found(month) if months.contains(month) => sel.picked.push(PeriodFile {
+                path: path.to_string(),
+                month,
+            }),
+            NameMonth::Found(_) => {}
+            NameMonth::None => sel.unknown.push(path.to_string()),
+            NameMonth::Ambiguous(all) => sel.ambiguous.push((path.to_string(), all)),
+        }
+    }
+    sel.picked
+        .sort_by(|a, b| a.month.cmp(&b.month).then_with(|| a.path.cmp(&b.path)));
+    sel
 }
 
 /// Pick the files whose name month falls inside `months`, sorted by month.
@@ -583,5 +762,86 @@ mod tests {
         assert_eq!(civil_from_days(20_818), (2026, 12, 31));
         let (y, m) = current_month(540);
         assert!(y >= 2024 && (1..=12).contains(&m));
+    }
+
+    #[test]
+    fn several_months_in_a_name() {
+        let name = "data/売上_202610_修正202611.csv";
+        let (oct, nov) = (
+            Period::month(2026, 10).unwrap(),
+            Period::month(2026, 11).unwrap(),
+        );
+        assert_eq!(months_in_name(name), vec![oct, nov]);
+        assert_eq!(
+            month_from_name(name, &NameRule::Strict),
+            NameMonth::Ambiguous(vec![oct, nov])
+        );
+        assert_eq!(
+            month_from_name(name, &NameRule::First),
+            NameMonth::Found(oct)
+        );
+        assert_eq!(
+            month_from_name(name, &NameRule::Last),
+            NameMonth::Found(nov)
+        );
+        // The same month twice is not ambiguous.
+        assert_eq!(
+            month_from_name("202611_売上_202611.csv", &NameRule::Strict),
+            NameMonth::Found(nov)
+        );
+        assert_eq!(
+            month_from_name("売上.csv", &NameRule::Strict),
+            NameMonth::None
+        );
+        // 8-digit dates are not months.
+        assert_eq!(
+            month_from_name("売上_202611_20261205.csv", &NameRule::Strict),
+            NameMonth::Found(nov)
+        );
+    }
+
+    #[test]
+    fn name_patterns() {
+        let r = NameRule::parse("pattern:売上_{YYYYMM}_修正*.csv").unwrap();
+        let oct = Period::month(2026, 10).unwrap();
+        assert_eq!(
+            month_from_name("in/売上_202610_修正202611.csv", &r),
+            NameMonth::Found(oct)
+        );
+        assert_eq!(
+            month_from_name("売上_202610_修正.csv", &r),
+            NameMonth::Found(oct)
+        );
+        assert_eq!(month_from_name("売上_202610.csv", &r), NameMonth::None);
+        assert_eq!(month_from_name("売上_202613_修正.csv", &r), NameMonth::None);
+        let star = NameRule::parse("pattern:*_{YYYYMM}.xlsx").unwrap();
+        assert_eq!(
+            month_from_name("销售_202610_202611.xlsx", &star),
+            NameMonth::Found(Period::month(2026, 11).unwrap())
+        );
+        assert!(NameRule::parse("pattern:売上.csv").is_err());
+        assert!(NameRule::parse("pattern:{YYYYMM}{YYYYMM}").is_err());
+        assert!(NameRule::parse("newest").is_err());
+        assert_eq!(NameRule::parse("first").unwrap(), NameRule::First);
+        assert_eq!(NameRule::default(), NameRule::Strict);
+    }
+
+    #[test]
+    fn selection_reports_ambiguous_names() {
+        let months: MonthSet = Period::year(2026).unwrap().into();
+        let files = [
+            "売上_202611.csv",
+            "売上_202610_修正202611.csv",
+            "不明.csv",
+            "売上_202511.csv",
+        ];
+        let sel = select_files_by(files, &months, &NameRule::Strict);
+        assert_eq!(sel.picked.len(), 1);
+        assert_eq!(sel.unknown, vec!["不明.csv".to_string()]);
+        assert_eq!(sel.ambiguous.len(), 1);
+        assert_eq!(sel.ambiguous[0].0, "売上_202610_修正202611.csv");
+        let sel = select_files_by(files, &months, &NameRule::First);
+        assert_eq!(sel.picked.len(), 2);
+        assert!(sel.ambiguous.is_empty());
     }
 }

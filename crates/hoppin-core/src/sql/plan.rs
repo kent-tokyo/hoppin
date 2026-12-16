@@ -151,6 +151,8 @@ pub enum PlanError {
     SumColumnNotLoaded(String),
     /// A name with a character the database cannot hold in an identifier.
     BadName(String),
+    /// A column listed twice in the columns or the sum columns.
+    DuplicateColumn(String),
 }
 
 impl std::fmt::Display for PlanError {
@@ -167,6 +169,7 @@ impl std::fmt::Display for PlanError {
                 "sum column {c:?} is not in the columns to load; add it to the columns"
             ),
             PlanError::BadName(n) => write!(f, "invalid table or column name {n:?}"),
+            PlanError::DuplicateColumn(c) => write!(f, "column {c:?} is listed twice"),
         }
     }
 }
@@ -204,6 +207,15 @@ fn common(d: Dialect, target: &Target, meta: &LoadMeta) -> Result<Common, PlanEr
     {
         if name.is_empty() || name.contains('\0') {
             return Err(PlanError::BadName(name.clone()));
+        }
+    }
+    for list in [&target.columns, &target.sum_columns] {
+        if let Some((_, c)) = list
+            .iter()
+            .enumerate()
+            .find(|(i, c)| list[..*i].contains(c))
+        {
+            return Err(PlanError::DuplicateColumn(c.clone()));
         }
     }
     if let Some(c) = target
@@ -703,6 +715,12 @@ mod tests {
         assert_eq!(
             plan_append(Dialect::MySql, &t, &meta()),
             Err(PlanError::NoColumns)
+        );
+        let mut t = target("t");
+        t.columns.push("金額".into());
+        assert_eq!(
+            plan_append(Dialect::Postgres, &t, &meta()),
+            Err(PlanError::DuplicateColumn("金額".into()))
         );
         let mut t = target("t");
         t.columns.push("a\0b".into());
