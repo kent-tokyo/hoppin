@@ -1,0 +1,209 @@
+/*
+ * Hoppin web UI tokens.
+ * Direction (see web/DESIGN.md): exact, calm, ledger-like. Graphite neutrals,
+ * one vermilion accent taken from the seal ink on business forms.
+ * Values follow unslop by Damir Sokolovsky (@heydamir), CC BY 4.0.
+ */
+
+:root {
+  --bg: #fafafa;
+  --card: #ffffff;
+  --raised: #f4f4f5;
+  --line: rgb(23 23 23 / 0.08);
+  --line-strong: rgb(23 23 23 / 0.14);
+  --text: #171717;
+  --text-2: #525252;
+  --muted: #737373;
+  --accent: #b5412a; /* 朱: 5.6:1 on white */
+  --accent-soft: rgb(181 65 42 / 0.08);
+  --on-accent: #ffffff;
+  --negative: #b42318;
+  --negative-soft: rgb(180 35 24 / 0.07);
+  --caution: #8a5a00;
+  --positive: #15803d;
+  --shadow-sm: 0 1px 2px rgb(0 0 0 / 0.05);
+
+  --font-latin: 'IBM Plex Sans';
+  --font-cjk: 'Hiragino Sans', 'Hiragino Kaku Gothic ProN', 'Yu Gothic UI', 'Yu Gothic', Meiryo, 'Noto Sans JP',
+    'Noto Sans CJK JP';
+
+  --ease: cubic-bezier(0.22, 1, 0.36, 1);
+  --fast: 150ms;
+
+  --r-control: 8px;
+  --r-card: 12px;
+  --r-panel: 16px;
+
+  color-scheme: light;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #141415;
+    --card: #19191b;
+    --raised: #232325;
+    --line: rgb(237 237 237 / 0.08);
+    --line-strong: rgb(237 237 237 / 0.14);
+    --text: #ededed;
+    --text-2: #a1a1a6;
+    --muted: #85858b;
+    --accent: #e07a5f;
+    --accent-soft: rgb(224 122 95 / 0.1);
+    --on-accent: #141415;
+    --negative: #e5484d;
+    --negative-soft: rgb(229 72 77 / 0.1);
+    --caution: #d6a243;
+    --positive: #4cc38a;
+    --shadow-sm: none;
+    color-scheme: dark;
+  }
+}
+
+/* Each script gets a family drawn for it; `lang` also picks the Han glyph shapes. */
+:lang(zh-Hans) {
+  --font-cjk: 'PingFang SC', 'Microsoft YaHei UI', 'Microsoft YaHei', 'Noto Sans SC', 'Noto Sans CJK SC';
+}
+:lang(zh-Hant) {
+  --font-cjk: 'PingFang TC', 'Microsoft JhengHei UI', 'Microsoft JhengHei', 'Noto Sans TC', 'Noto Sans CJK TC';
+}
+:lang(ko) {
+  --font-cjk: 'Apple SD Gothic Neo', 'Malgun Gothic', 'Noto Sans KR', 'Noto Sans CJK KR';
+}
+:lang(ja) {
+  --font-cjk: 'Hiragino Sans', 'Hiragino Kaku Gothic ProN', 'Yu Gothic UI', 'Yu Gothic', Meiryo, 'Noto Sans JP',
+    'Noto Sans CJK JP';
+}
+/* Custom properties resolve where they are declared, so the stacks are
+   written out again wherever `lang` changes inside the page. */
+[lang] {
+  font-family: var(--font-latin), var(--font-cjk), system-ui, sans-serif;
+}
+code,
+.mono {
+  font-family: 'IBM Plex Mono', ui-monospace, var(--font-cjk), monospace;
+}
+
+:lang(ja),
+:lang(zh-Hans),
+:lang(zh-Hant) {
+  line-break: strict;
+}
+:lang(ko) {
+  word-break: keep-all;
+  overflow-wrap: anywhere;
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  font-size: 14px;
+  line-height: 1.6;
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+
+h1,
+h2,
+h3,
+p {
+  margin: 0;
+}
+
+h1,
+h2,
+h3 {
+  text-wrap: balance;
+}
+
+button,
+select,
+input {
+  font: inherit;
+  color: inherit;
+}
+
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.tabular {
+  font-variant-numeric: tabular-nums;
+}
+
+.btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  height: 36px;
+  padding: 0 16px;
+  border-radius: var(--r-control);
+  border: 1px solid var(--line-strong);
+  background: var(--card);
+  color: var(--text);
+  font-weight: 500;
+  cursor: pointer;
+  box-shadow: var(--shadow-sm);
+  transition:
+    background-color var(--fast) var(--ease),
+    border-color var(--fast) var(--ease),
+    transform var(--fast) var(--ease);
+}
+.btn:hover {
+  background: var(--raised);
+}
+.btn:active {
+  transform: scale(0.98);
+}
+.btn.primary {
+  height: 44px;
+  padding: 0 20px;
+  background: var(--accent);
+  border-color: transparent;
+  color: var(--on-accent);
+}
+.btn.primary:hover {
+  background: color-mix(in srgb, var(--accent) 88%, black);
+}
+
+.select {
+  height: 36px;
+  padding: 0 32px 0 12px;
+  border-radius: var(--r-control);
+  border: 1px solid var(--line-strong);
+  background: var(--card)
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' fill='none' stroke='%23737373' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m4 6 4 4 4-4'/%3E%3C/svg%3E")
+    no-repeat right 10px center;
+  appearance: none;
+  cursor: pointer;
+  transition: border-color var(--fast) var(--ease);
+}
+.select:hover {
+  border-color: var(--muted);
+}
+
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    transition-duration: 0ms !important;
+    animation-duration: 0ms !important;
+  }
+}

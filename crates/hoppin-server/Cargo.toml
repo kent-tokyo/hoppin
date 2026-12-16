@@ -1,14 +1,34 @@
 [package]
 name = "hoppin-server"
-description = "Hoppin: Web API server"
+description = "Hoppin: local web UI and HTTP API (Axum)"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 authors.workspace = true
-publish = false
+keywords = ["etl", "csv", "cjk", "web-ui"]
+categories = ["web-programming::http-server"]
+readme = "../../README.md"
+# `ui-dist/` is built from `web/` (`npm run build`) and is not in git;
+# listing it here packages it when present.
+include = ["src/**", "ui-dist/**", "Cargo.toml"]
 
 [lints]
 workspace = true
 
+[dependencies]
+axum = { version = "0.8", default-features = false, features = ["http1", "json", "query", "tokio"] }
+hoppin-core.workspace = true
+hoppin-csv.workspace = true
+hoppin-encoding.workspace = true
+http-body-util = "0.1"
+rust-embed = { version = "8", features = ["mime-guess"] }
+serde.workspace = true
+serde_json.workspace = true
+tempfile = "3"
+tokio = { version = "1", features = ["rt-multi-thread", "net", "macros"] }
+
+[dev-dependencies]
+encoding_rs.workspace = true
+tower = { version = "0.5", features = ["util"] }
