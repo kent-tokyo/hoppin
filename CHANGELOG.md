@@ -21,6 +21,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - CSV benchmark harness `benchmarks/run.sh` ([#10])
 - `docs/excel-compat.md` / `docs/excel-compat.ja.md`: Excel files Apache POI (and so Hop) can't read or reads wrongly, tested with POI 6.0.0 and Calamine 0.40.0, what Hoppin adds on top of Calamine, and a fixtures plan ([#12])
 - `ROADMAP.md` / `ROADMAP_ja.md`: Excel compatibility targets under 0.2.0 ([#12])
+- `fixtures/excel/real-world.toml`: public real-world Excel files for the compatibility tests (URL, SHA-256, license), starting with a Japanese Excel 95 (BIFF5, CP932) file from the Ministry of Health, Labour and Welfare ([#13])
 
 ## [0.0.3] - 2026-12-16
 

@@ -96,7 +96,17 @@ Hop と同等にするために Hoppin が足す必要があるもの: **パス�
 - 実際の業務ファイルは、持ち主の許可を得て匿名化したものだけを使う。
 - 大きなファイルのテストは `main` の CI の別ジョブで実行し（PR ごとには実行しない）、ピークメモリが決めた上限を超えたら失敗にする。
 
-実データで欲しいもの: 日本語の Excel 95 ファイル、日本の業務システムが出力する中身が HTML や CSV の `.xls`。手元にあれば匿名化して共有してほしい。
+### 実際のファイル
+
+ネット上で見つけた公開ファイルは、URL・SHA-256・ライセンス・出典表記とともに [`fixtures/excel/real-world.toml`](../fixtures/excel/real-world.toml) に記録する。リポジトリには入れず、テストは `HOPPIN_REAL_FIXTURES=1` のときにダウンロードしてハッシュを確認し、`target/real-fixtures/` にキャッシュする。再利用を認めるライセンスのファイルだけを載せる。
+
+| ファイル | 実際の形式 | ケース | ライセンス |
+|---|---|---|---|
+| 厚生労働省「平成10年 人口動態統計（確定数）の概況」（[ページ](https://www.mhlw.go.jp/www1/toukei/10nenfix_8/mokuji-k.html)、`dl.xls`、157 KB） | Excel 5.0/95（BIFF5）、`CODEPAGE` = 932 | #1 | 公共データ利用規約（PDL1.0、CC BY 4.0 互換） |
+
+1998〜2000 年ごろの官公庁の統計ページには BIFF5 のファイルが多い。形式はファイルのバイト列で確認した（OLE のストリーム名が `Workbook` ではなく `Book`）。
+
+中身が HTML の `.xls` で公開されているものはまだ見つかっていない。主に社内の業務システムが出力するため。他のツールの利用者からも報告がある（例: [KNIME のどのリーダーでも読めなかったファイル](https://forum.knime.com/t/html-file-to-be-read-on-excel-reader/89481)、[xlrd の "Expected BOF record" エラー](https://www.python.org/pipermail/python-list/2021-September/903932.html)）。再利用できるライセンスの実ファイルが見つかるまで、#13〜15 は作成したファイルで試す。
 
 ## 出典
 
