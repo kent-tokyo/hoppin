@@ -16,6 +16,7 @@ use std::fmt;
 
 use crate::replace::{ReplacePlan, Step};
 use hoppin_core::number::{DecimalTotal, parse_number};
+use hoppin_core::sql::{ChangeCheck, Comparison, enforce_max_change};
 
 /// Error from the database or the driver.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -115,6 +116,9 @@ pub struct RunReport {
     pub rows: u64,
     /// Statements and checks executed.
     pub steps: usize,
+    /// Each month compared with the rows the target held before
+    /// (`--max-change`), empty without it.
+    pub comparisons: Vec<Comparison>,
 }
 
 /// Why a run failed.
@@ -122,6 +126,9 @@ pub struct RunReport {
 pub enum RunErrorKind {
     /// A safety check returned a non-zero value.
     Check { reason: String, value: i64 },
+    /// The new rows differ from the existing ones by more than
+    /// `--max-change` (the message lists the periods).
+    TooMuchChange(String),
     /// The database rejected a statement.
     Sql(String),
     /// Reading the source rows failed.
@@ -151,6 +158,13 @@ impl fmt::Display for RunError {
             RunErrorKind::Sql(e) => write!(f, "Snowflake error: {e}")?,
             RunErrorKind::Source(e) => write!(f, "reading the source failed: {e}")?,
             RunErrorKind::BadSource(e) => write!(f, "bad source data: {e}")?,
+            RunErrorKind::TooMuchChange(e) => f.write_str(e.trim_end())?,
+        }
+        if let RunErrorKind::TooMuchChange(_) = &self.kind
+            && !self.rolled_back
+        {
+            // The message already says that nothing was changed.
+            return Ok(());
         }
         if self.rolled_back {
             f.write_str("; changes were rolled back")?;
@@ -192,6 +206,7 @@ pub async fn run_plan<E: Executor, S: RowSource>(
 ) -> Result<RunReport, RunError> {
     let mut in_tx = false;
     let mut rows = 0u64;
+    let mut comparisons: Vec<Comparison> = Vec::new();
     // Exact totals of the sum columns, computed while loading the stage.
     let mut totals: Vec<(String, DecimalTotal)> = Vec::new();
     for step in &plan.steps {
@@ -242,6 +257,16 @@ pub async fn run_plan<E: Executor, S: RowSource>(
                     Err(e) => Err(RunErrorKind::Sql(e.0)),
                 }
             }
+            Step::CompareExisting(check) => match compare(exec, check).await {
+                Ok(c) => {
+                    comparisons.push(c);
+                    Ok(())
+                }
+                Err(e) => Err(RunErrorKind::Sql(e.0)),
+            },
+            Step::EnforceMaxChange { max_percent } => {
+                enforce_max_change(&comparisons, *max_percent).map_err(RunErrorKind::TooMuchChange)
+            }
             Step::RecordLoad => exec
                 .execute(&plan.record.success_sql(source.source_hashes().as_deref()))
                 .await
@@ -283,7 +308,19 @@ pub async fn run_plan<E: Executor, S: RowSource>(
     Ok(RunReport {
         rows,
         steps: plan.steps.len(),
+        comparisons,
     })
+}
+
+/// Run the queries of one comparison.
+async fn compare<E: Executor>(exec: &mut E, check: &ChangeCheck) -> Result<Comparison, ExecError> {
+    let old = exec.query_i64(&check.old_sql).await?;
+    let new = exec.query_i64(&check.new_sql).await?;
+    let change = match &check.change_sql {
+        Some(sql) => Some(exec.query_i64(sql).await?),
+        None => None,
+    };
+    Ok(Comparison::new(check, old, new, change))
 }
 
 async fn load_stage<E: Executor, S: RowSource>(
@@ -425,6 +462,7 @@ mod tests {
             columns: vec!["年月".into(), "金額".into()],
             history_table: "DB.S.HOPPIN_LOAD_HISTORY".into(),
             sum_columns: vec!["金額".into()],
+            max_change: None,
         };
         plan_replace_period(&t, Period::parse("202611").unwrap(), &meta).unwrap()
     }
@@ -561,6 +599,71 @@ mod tests {
         assert!(!m.log.contains(&"BEGIN TRANSACTION".to_string()));
         assert!(m.log.last().unwrap().contains("'failed'"));
         assert!(err.to_string().contains("not changed"));
+    }
+
+    fn guarded_plan(max_percent: u32) -> ReplacePlan {
+        let t = ReplaceTarget {
+            table: "DB.S.売上".into(),
+            period_column: PeriodColumn::YearMonthText("年月".into()),
+            columns: vec!["年月".into(), "金額".into()],
+            history_table: "DB.S.HOPPIN_LOAD_HISTORY".into(),
+            sum_columns: vec!["金額".into()],
+            max_change: Some(max_percent),
+        };
+        let meta = LoadMeta {
+            source_files: vec!["売上_202611.csv".into()],
+            ..LoadMeta::new("run-1")
+        };
+        plan_replace_period(&t, Period::parse("202611").unwrap(), &meta).unwrap()
+    }
+
+    #[test]
+    fn max_change_stops_before_the_transaction() {
+        // Stage checks (2) and the source total pass; then rows 100 → 10,
+        // 金額 5,000 → 500 (-90.00%).
+        let mut m = Mock {
+            check_values: vec![0, 0, 0, 100, 10, 5000, 500, -9000],
+            ..Mock::default()
+        };
+        let err = block_on(run_plan(
+            &mut m,
+            &guarded_plan(30),
+            &mut source(10),
+            RunOptions::default(),
+        ))
+        .unwrap_err();
+        assert!(matches!(err.kind, RunErrorKind::TooMuchChange(_)), "{err}");
+        let msg = err.to_string();
+        assert!(msg.contains("202611  rows  100 → 10  (-90.0%)"), "{msg}");
+        assert!(msg.contains("202611  金額  5,000 → 500  (-90.0%)"), "{msg}");
+        assert!(msg.contains("Nothing was deleted or loaded"), "{msg}");
+        assert!(!m.log.contains(&"BEGIN TRANSACTION".to_string()));
+        assert!(m.log.last().unwrap().contains("'failed'"));
+    }
+
+    #[test]
+    fn max_change_within_the_limit_commits_and_reports() {
+        let mut m = Mock {
+            check_values: vec![0, 0, 0, 100, 110, 5000, 5500, 1000],
+            ..Mock::default()
+        };
+        let report = block_on(run_plan(
+            &mut m,
+            &guarded_plan(30),
+            &mut source(10),
+            RunOptions::default(),
+        ))
+        .unwrap();
+        assert_eq!(report.comparisons.len(), 2);
+        assert_eq!(report.comparisons[1].change_bp, Some(1000));
+        assert!(m.log.contains(&"COMMIT".to_string()));
+        let compare = m
+            .log
+            .iter()
+            .position(|s| s.starts_with("SELECT COUNT(*) FROM \"DB\".\"S\".\"売上\" WHERE"))
+            .unwrap();
+        let begin = m.log.iter().position(|s| s == "BEGIN TRANSACTION").unwrap();
+        assert!(compare < begin);
     }
 
     #[test]

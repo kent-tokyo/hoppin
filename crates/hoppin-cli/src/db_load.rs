@@ -39,7 +39,8 @@ Usage:
 
 Period replace (default) takes the same options as `hoppin replace`
 (see `hoppin replace-plan --help`): --period, --on-missing, --same-month,
---sum-columns, --skip-unchanged, --period-from-name, --notify, ...
+--sum-columns, --max-change, --skip-unchanged, --period-from-name,
+--notify, ...
 It deletes the selected months and inserts the files' rows in one
 transaction, with the same checks, reconciliation and load history.
 
@@ -191,6 +192,15 @@ fn append_job(url: String, d: Dialect, raw: &[String]) -> Result<Option<Job>, St
             "--load-id" => load_id = Some(val(arg)?),
             "--job" => job = Some(val(arg)?),
             "--execute" => execute = true,
+            "--max-change" => {
+                return Err(
+                    "--max-change compares the months a period replace deletes with \
+                     the new files; --mode append deletes nothing, so there is nothing to \
+                     compare. Leave out --max-change, or load with period replace \
+                     (--period ...) instead of --mode append"
+                        .into(),
+                );
+            }
             s if s.starts_with("--") => {
                 return Err(format!("unknown option {s} for --mode append"));
             }
@@ -206,6 +216,7 @@ fn append_job(url: String, d: Dialect, raw: &[String]) -> Result<Option<Job>, St
         table: table.clone(),
         columns: columns.clone(),
         sum_columns,
+        max_change: None,
     };
     let meta = LoadMeta {
         load_id: load_id.unwrap_or_else(new_load_id),
@@ -259,6 +270,7 @@ fn replace_job(url: String, d: Dialect, raw: &[String]) -> Result<Option<Job>, S
                     default_history(&t.table)
                 },
                 sum_columns: t.sum_columns.clone(),
+                max_change: t.max_change,
             };
             let period_column = match &t.period_column {
                 hoppin_snowflake::PeriodColumn::YearMonthText(c) => {
@@ -434,9 +446,22 @@ fn execute(job: &Job) -> Result<(u64, bool), String> {
             CsvRecords::new(files, &types).binary_decimals(db.dialect() == Dialect::Sqlite);
         sql::run_plan(&mut db, plan, &mut source, RunOptions::default())
             .await
-            .map(|r| (r.rows, false))
+            .map(|r| {
+                print_comparisons(&r.comparisons);
+                (r.rows, false)
+            })
             .map_err(|e| e.to_string())
     })
+}
+
+/// `--max-change`: how each period compared with the rows already there.
+pub(crate) fn print_comparisons(comparisons: &[hoppin_core::sql::Comparison]) {
+    if !comparisons.is_empty() {
+        print!(
+            "compared with the rows the table held before (old → new):\n{}",
+            hoppin_core::sql::format_comparisons(comparisons)
+        );
+    }
 }
 
 /// Source rows converted to the target's column types: amounts such as

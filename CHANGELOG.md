@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Change guard for period replace: `--max-change PCT` on `hoppin replace` and `hoppin db load` compares each month (or day) being replaced with the rows already in the target, before anything is deleted, and stops when its row count or a `--sum-columns` total changes by more than PCT percent. A truncated monthly file, a file from another month or a test export has the right month in its name, so every other check passes; this one catches it. The error lists each period with old → new values and the change, says nothing was changed, and gives the `--max-change` value that would let the run through. Periods not in the target yet are not compared. Successful runs print the comparison too. Works on Snowflake, PostgreSQL, MySQL, MariaDB and SQLite (`hoppin_core::sql::change`)
+
 ## [0.1.3] - 2026-12-17
 
 Exact high-precision amounts. 0.1.2 rounded decimals of more than 15 significant digits to 15 when they had more decimal places than the column keeps, so `12345678901234.560` was loaded as `12345678901234.6` and `12345678901234.567` was loaded instead of refused, and `--sum-columns` still passed (its total was taken after the rounding). Also: `hoppin convert a.csv b.xlsx` writes a real workbook, period replace by day (`today`, `yesterday`, `last-N-days`), `hoppin mcp` for AI clients, real date cells in `.xlsx` output, and faster reading (CSV 2–2.8×, Excel 2.3–2.8×).
