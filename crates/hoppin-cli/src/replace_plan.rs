@@ -1,10 +1,12 @@
-//! `hoppin replace-plan`: pick monthly files for a period and print the
-//! Snowflake replace ("洗い替え") SQL without running it.
+//! `hoppin replace-plan` / `hoppin replace`: pick monthly files for a period
+//! and build the Snowflake replace ("洗い替え") plan. `replace-plan` prints it;
+//! `replace --execute` runs it (see `replace_exec`).
 
 use hoppin_core::MonthSet;
+use hoppin_core::notify::NotifyConfig;
 use hoppin_core::period::{current_month, missing_months, select_files};
 use hoppin_core::{Period, PeriodSpec};
-use hoppin_snowflake::{LoadMeta, PeriodColumn, ReplaceTarget, plan_replace};
+use hoppin_snowflake::{LoadMeta, PeriodColumn, ReplacePlan, ReplaceTarget, plan_replace};
 
 pub const HELP: &str = "\
 hoppin replace-plan: show what a period replace load would do (dry run)
@@ -20,7 +22,16 @@ Period SPEC (comma-separated):
   this-year, last-year
   last-N-months           this month and the N-1 months before it
 
+Run it (hoppin replace … --execute):
+  --execute               connect to Snowflake and run the plan (default: print it).
+                          Connection settings come from HOPPIN_SNOWFLAKE_* variables.
+  --job NAME              job name used in notifications
+  --notify URL / --notify-success URL / --notify-failure URL
+                          webhook for the result (Slack / Teams compatible)
+
 Options:
+  --sum-columns A,B       numeric columns whose totals must match after the load
+                          (row counts are always checked)
   --history-table NAME    load history table (default: <DB.SCHEMA>.HOPPIN_LOAD_HISTORY)
   --tz-offset +09:00      time zone for relative periods
                           (default: HOPPIN_TZ_OFFSET, else this computer's time zone)
@@ -56,10 +67,14 @@ enum SameMonth {
 
 #[derive(Default)]
 struct Args {
+    execute: bool,
+    job: Option<String>,
+    notify: NotifyConfig,
     table: Option<String>,
     month_column: Option<String>,
     date_column: Option<String>,
     columns: Vec<String>,
+    sum_columns: Vec<String>,
     period: Option<String>,
     history_table: Option<String>,
     tz_offset: Option<String>,
@@ -81,8 +96,13 @@ fn parse_args(raw: &[String]) -> Result<Option<Args>, String> {
                 .cloned()
                 .ok_or_else(|| format!("{name} needs a value"))
         };
+        if crate::notify::parse_flag(&mut a.notify, arg, || val(arg))? {
+            continue;
+        }
         match arg.as_str() {
             "-h" | "--help" => return Ok(None),
+            "--execute" => a.execute = true,
+            "--job" => a.job = Some(val(arg)?),
             "--table" => a.table = Some(val(arg)?),
             "--month-column" => a.month_column = Some(val(arg)?),
             "--date-column" => a.date_column = Some(val(arg)?),
@@ -94,6 +114,13 @@ fn parse_args(raw: &[String]) -> Result<Option<Args>, String> {
                     .collect()
             }
             "--period" => a.period = Some(val(arg)?),
+            "--sum-columns" => {
+                a.sum_columns = val(arg)?
+                    .split(',')
+                    .map(|c| c.trim().to_string())
+                    .filter(|c| !c.is_empty())
+                    .collect()
+            }
             "--history-table" => a.history_table = Some(val(arg)?),
             "--tz-offset" => a.tz_offset = Some(val(arg)?),
             "--today" => a.today = Some(val(arg)?),
@@ -182,9 +209,42 @@ fn local_offset_minutes() -> i32 {
     chrono::Local::now().offset().local_minus_utc() / 60
 }
 
+/// Everything needed to print or execute a replace load.
+pub struct Prepared {
+    /// Dry-run report and SQL.
+    pub text: String,
+    /// `None` when there is nothing to do.
+    pub plan: Option<ReplacePlan>,
+    pub table: String,
+    /// Columns to read from each file, in load order.
+    pub columns: Vec<String>,
+    /// Source files to load, oldest month first.
+    pub files: Vec<String>,
+    pub skipped: Vec<String>,
+    pub execute: bool,
+    pub job: Option<String>,
+    pub notify: NotifyConfig,
+}
+
+/// `hoppin replace-plan`: the dry-run text.
 pub fn run(raw: &[String]) -> Result<String, String> {
+    prepare(raw).map(|p| p.text)
+}
+
+/// Parse arguments, pick files and build the plan. `Ok(None)` for `--help`.
+pub fn prepare(raw: &[String]) -> Result<Prepared, String> {
     let Some(a) = parse_args(raw)? else {
-        return Ok(HELP.to_string());
+        return Ok(Prepared {
+            text: HELP.to_string(),
+            plan: None,
+            table: String::new(),
+            columns: Vec::new(),
+            files: Vec::new(),
+            skipped: Vec::new(),
+            execute: false,
+            job: None,
+            notify: NotifyConfig::default(),
+        });
     };
     let table = a.table.ok_or("--table is required")?;
     let period_column = match (a.month_column, a.date_column) {
@@ -337,9 +397,20 @@ pub fn run(raw: &[String]) -> Result<String, String> {
     for (m, v) in &multi {
         out.push_str(&format!("-- {m}: {} files loaded together\n", v.len()));
     }
+    let skipped_keys: Vec<String> = skipped.iter().map(|m| m.key()).collect();
     if load_months.is_empty() && cleared.is_empty() {
         out.push_str("-- nothing to load: no file for any selected month\n");
-        return Ok(out);
+        return Ok(Prepared {
+            text: out,
+            plan: None,
+            table,
+            columns: a.columns,
+            files: Vec::new(),
+            skipped: skipped_keys,
+            execute: a.execute,
+            job: a.job,
+            notify: a.notify,
+        });
     }
     if load_months.is_empty() && !a.allow_delete_all {
         return Err(format!(
@@ -356,10 +427,11 @@ pub fn run(raw: &[String]) -> Result<String, String> {
             None => "HOPPIN_LOAD_HISTORY".into(),
         });
     let target = ReplaceTarget {
-        table,
+        table: table.clone(),
         period_column,
-        columns: a.columns,
+        columns: a.columns.clone(),
         history_table,
+        sum_columns: a.sum_columns,
     };
     let load_id = a.load_id.unwrap_or_else(|| new_run_id(&months.label()));
     let meta = LoadMeta {
@@ -370,7 +442,17 @@ pub fn run(raw: &[String]) -> Result<String, String> {
     };
     let plan = plan_replace(&target, &load_months, &meta).map_err(|e| e.to_string())?;
     out.push_str(&plan.to_sql_script());
-    Ok(out)
+    Ok(Prepared {
+        text: out,
+        plan: Some(plan),
+        table,
+        columns: a.columns,
+        files: meta.source_files,
+        skipped: skipped_keys,
+        execute: a.execute,
+        job: a.job,
+        notify: a.notify,
+    })
 }
 
 #[cfg(test)]

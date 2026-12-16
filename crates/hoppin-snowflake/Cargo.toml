@@ -16,3 +16,7 @@ workspace = true
 
 [dependencies]
 hoppin-core.workspace = true
+snowflake-connector-rs = "1.2"
+
+[dev-dependencies]
+tokio = { version = "1", features = ["rt"] }
