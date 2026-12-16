@@ -16,7 +16,7 @@ Items marked “(Hop pain point)” come from recurring problems in Apache Hop's
 
 ## Status
 
-Current version: 0.0.3 ([releases](https://github.com/kent-tokyo/hoppin/releases); crates.io: `hoppin`, `hoppin-core`, `hoppin-snowflake`). Implemented: workspace and CI, period parsing and the period-replace SQL plan (dry run, `hoppin replace-plan`) with its safety checks, webhook notifications. Loading data (CSV / Excel / Snowflake execution) is not implemented yet.
+Current version: 0.1.0 ([releases](https://github.com/kent-tokyo/hoppin/releases); crates.io: `hoppin`, `hoppin-core`, `hoppin-encoding`, `hoppin-csv`, `hoppin-snowflake`). Implemented: CSV reading in CJK encodings with detection, exact business number formats and type inference, `hoppin inspect` / `convert` / `doctor`, the period replace plan and its first Snowflake execution (`hoppin replace --execute`), webhook notifications. Excel input comes in 0.2.0.
 
 ## 0.0.2 — Fix the current implementation (released)
 
@@ -35,7 +35,10 @@ Current version: 0.0.3 ([releases](https://github.com/kent-tokyo/hoppin/releases
 - [x] Plan generation fails if the period column is not loaded
 - [x] Unique run id per execution
 
-## 0.1.0 — CSV and multilingual engine
+## 0.1.0 — CSV and multilingual engine (released)
+
+Carried over: speed comparison with Apache Hop on the baseline machine (Mac M4); `.hpl` / `.hwf` sample collection. The shared record model (`hoppin_core::data`) is in place.
+
 
 - [x] Streaming CSV reader
 - [x] UTF-8 and BOM
@@ -55,13 +58,13 @@ Current version: 0.0.3 ([releases](https://github.com/kent-tokyo/hoppin/releases
 - [x] Benchmark harness (`benchmarks/run.sh`): 1M rows in about 1 s with 13 MB of memory on a cloud VM
 - [ ] Speed comparison with Apache Hop
 - [ ] Start Hop compatibility in parallel: internal data model design and `.hpl` / `.hwf` sample collection
-- [ ] Quoted fields with line breaks (RFC 4180); type inference never yields an unknown type (Hop pain point)
+- [x] Quoted fields with line breaks (RFC 4180); type inference never yields an unknown type (Hop pain point)
 - [x] A file pattern that matches no file is an error by default; gzip input (Hop pain point)
-- [ ] Every reader (CSV, SQL files, later JSON / XML / HTTP) uses the same encoding setting; no platform-default encoding on any OS (Hop pain point)
-- [ ] Locale-independent parsing and output: UI language and OS locale never change number or date formats (Hop pain point)
-- [ ] Exact decimals (no floats, no scientific notation) (Hop pain point)
-- [ ] One null / empty-string rule, identical on every OS (Hop pain point)
-- [ ] Errors name the file, sheet, row and column (Hop pain point)
+- [x] Every reader (CSV, SQL files, later JSON / XML / HTTP) uses the same encoding setting; no platform-default encoding on any OS (Hop pain point)
+- [x] Locale-independent parsing and output: UI language and OS locale never change number or date formats (Hop pain point)
+- [x] Exact decimals (no floats, no scientific notation) (Hop pain point)
+- [x] One null / empty-string rule, identical on every OS (Hop pain point)
+- [x] Errors name the file, sheet, row and column (Hop pain point)
 - [x] Golden-file regression tests for outputs and generated SQL (Hop pain point)
 - [x] `hoppin doctor`: version, OS, available connectors (Hop pain point)
 
