@@ -30,7 +30,15 @@ Options:
                         949 Korean, 950 Traditional Chinese)
   --lang LANG           expected language of HTML / CSV files saved as .xls:
                         ja, zh-Hans, zh-Hant, ko
+  --header-rows N       the header has N rows (default 1); names are joined
+                        with _ (売上_数量)
+  --data-start N        first data row (1-based); rows above it are skipped
+  --merged keep|fill    fill each merged range with its value (default keep:
+                        only the top-left cell has it)
+  --skip-hidden         leave out hidden rows and columns (.xlsx, .xls)
   --max-cells N         stop with an error after N non-empty cells
+  --max-memory SIZE     memory limit for formats read whole (.xls, .ods,
+                        encrypted workbooks), e.g. 512M, 4G, none (default 2G)
   --password-env VAR    read the password of an encrypted .xlsx / .xlsb from
                         the environment variable VAR (never on the command line)
   --allow-no-match      a pattern that matches no file is not an error
@@ -38,20 +46,67 @@ Options:
 ";
 
 const EXTENSIONS: [&str; 7] = ["xlsx", "xlsm", "xltx", "xltm", "xlsb", "xls", "ods"];
-const EXCEL_OPTIONS: [&str; 4] = [
+const EXCEL_OPTIONS: [&str; 10] = [
     "--sheet",
     "--header-row",
+    "--header-rows",
+    "--data-start",
+    "--merged",
+    "--skip-hidden",
     "--xls-codepage",
     "--password-env",
+    "--max-memory",
+    "--sheet-column",
 ];
-const VALUE_OPTIONS: [&str; 6] = [
+const VALUE_OPTIONS: [&str; 11] = [
     "--password-env",
     "--sheet",
     "--header-row",
+    "--header-rows",
+    "--data-start",
+    "--merged",
     "--xls-codepage",
     "--lang",
     "--max-cells",
+    "--max-memory",
+    "--sheet-column",
 ];
+
+/// Default memory limit for formats read whole (`.xls`, `.ods`, encrypted).
+pub(crate) const DEFAULT_MAX_MEMORY: u64 = 2 << 30;
+
+/// Read options with the command-line defaults.
+pub(crate) fn default_options() -> ExcelOptions {
+    ExcelOptions {
+        max_memory: Some(DEFAULT_MAX_MEMORY),
+        ..ExcelOptions::default()
+    }
+}
+
+/// `512M`, `2G`, `1500000000`, or `none`.
+fn parse_size(v: &str) -> Result<Option<u64>, String> {
+    let t = v.trim();
+    if t.eq_ignore_ascii_case("none") {
+        return Ok(None);
+    }
+    let (num, mult) = match t.char_indices().last() {
+        Some((i, c)) if c.is_ascii_alphabetic() => {
+            let unit: u64 = match c.to_ascii_uppercase() {
+                'K' => 1 << 10,
+                'M' => 1 << 20,
+                'G' => 1 << 30,
+                _ => return Err(format!("--max-memory: unknown unit in {v} (K, M or G)")),
+            };
+            (&t[..i], unit)
+        }
+        _ => (t, 1),
+    };
+    let n: u64 = num
+        .trim()
+        .parse()
+        .map_err(|_| format!("--max-memory: not a size: {v} (e.g. 512M, 2G, none)"))?;
+    Ok(Some(n.saturating_mul(mult)))
+}
 
 fn is_excel_name(name: &str) -> bool {
     Path::new(name)
@@ -118,7 +173,7 @@ struct Args {
 fn parse_args(args: &[String]) -> Result<Args, String> {
     let mut out = Args {
         files: Vec::new(),
-        options: ExcelOptions::default(),
+        options: default_options(),
         json: false,
         allow_no_match: false,
     };
@@ -135,6 +190,7 @@ fn parse_args(args: &[String]) -> Result<Args, String> {
                 out.options.password = Some(password_from(&var, |v| std::env::var(v).ok())?);
             }
             "--json" => out.json = true,
+            "--skip-hidden" => out.options.skip_hidden = true,
             "--allow-no-match" => out.allow_no_match = true,
             s if s.starts_with('-') && s.len() > 1 && is_excel_value_option(s) => {
                 parse_excel_option(s, &value()?, &mut out.options)?;
@@ -153,7 +209,15 @@ fn parse_args(args: &[String]) -> Result<Args, String> {
 fn is_excel_value_option(name: &str) -> bool {
     matches!(
         name,
-        "--sheet" | "--header-row" | "--xls-codepage" | "--lang" | "--max-cells"
+        "--sheet"
+            | "--header-row"
+            | "--header-rows"
+            | "--data-start"
+            | "--merged"
+            | "--xls-codepage"
+            | "--lang"
+            | "--max-cells"
+            | "--max-memory"
     )
 }
 
@@ -168,6 +232,20 @@ pub(crate) fn parse_excel_option(
     match name {
         "--sheet" => options.sheet = Some(v.parse()?),
         "--header-row" => options.header = v.parse()?,
+        "--header-rows" => {
+            options.header_rows = match v.parse() {
+                Ok(n @ 1..=20) => n,
+                _ => return Err(format!("{name}: a number of rows from 1 to 20, not {v}")),
+            }
+        }
+        "--data-start" => {
+            options.data_start = match v.parse() {
+                Ok(n @ 1..) => Some(n),
+                _ => return Err(format!("{name}: a 1-based row number, not {v}")),
+            }
+        }
+        "--merged" => options.merged = v.parse()?,
+        "--max-memory" => options.max_memory = parse_size(v)?,
         "--xls-codepage" => options.xls_codepage = Some(v.parse().map_err(|_| number(v))?),
         "--lang" => options.lang = Some(v.parse::<LangHint>()?),
         "--max-cells" => options.max_cells = Some(v.parse().map_err(|_| number(v))?),
@@ -242,6 +320,32 @@ mod tests {
         assert_eq!(a.files, ["a.xls"]);
         assert_eq!(a.options.xls_codepage, Some(932));
         assert!(parse_args(&args("--delimiter tab a.xlsx")).is_err());
+        assert_eq!(a.options.max_memory, Some(DEFAULT_MAX_MEMORY));
+
+        let a = parse_args(&args(
+            "--header-rows 2 --data-start 6 --merged fill --skip-hidden --max-memory 512M a.xlsx",
+        ))
+        .unwrap();
+        assert_eq!(a.options.header_rows, 2);
+        assert_eq!(a.options.data_start, Some(6));
+        assert_eq!(a.options.merged, hoppin_excel::MergedCells::Fill);
+        assert!(a.options.skip_hidden);
+        assert_eq!(a.options.max_memory, Some(512 << 20));
+        for bad in [
+            "--header-rows 0",
+            "--data-start 0",
+            "--merged all",
+            "--max-memory 2X",
+        ] {
+            assert!(
+                parse_args(&args(&format!("{bad} a.xlsx"))).is_err(),
+                "{bad}"
+            );
+        }
+        assert_eq!(parse_size("none"), Ok(None));
+        assert_eq!(parse_size("4g"), Ok(Some(4 << 30)));
+        assert_eq!(parse_size("1000"), Ok(Some(1000)));
+        assert!(wants_convert(&args("--skip-hidden a.bin out.csv")));
     }
 
     #[test]

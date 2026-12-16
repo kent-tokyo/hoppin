@@ -14,12 +14,16 @@ use std::path::Path;
 
 use encoding_rs::Encoding;
 
+use crate::layout::{Layout, Merge};
 use crate::numfmt::{FormatKind, builtin_kind, classify};
 
-/// Format kinds of the numeric cells of one sheet.
+/// Format kinds of the numeric cells of one sheet, and its layout.
 #[derive(Debug, Default)]
 pub(crate) struct XlsFormats {
     cells: HashMap<(u32, u32), FormatKind>,
+    pub layout: Layout,
+    /// Rows and columns of the used area (`DIMENSIONS`).
+    pub dims: Option<(u32, u32)>,
 }
 
 impl XlsFormats {
@@ -194,14 +198,53 @@ pub(crate) fn read(
         .map(|(p, _)| *p as usize)?;
 
     let mut out = XlsFormats::default();
+    let mut cells = HashMap::new();
     let mut put = |row: u16, col: u16, xf: u16| {
         if let Some(&k) = kinds.get(xf as usize) {
-            out.cells.insert((row as u32, col as u32), k);
+            cells.insert((row as u32, col as u32), k);
         }
     };
     for r in records(&stream, start).skip(1) {
         let d = r.data;
         match r.typ {
+            // DIMENSIONS: first row, last row + 1, first col, last col + 1
+            0x0200 => {
+                out.dims = match biff {
+                    Biff::V8 => Some((
+                        u32_at(d, 4)?.saturating_sub(u32_at(d, 0)?),
+                        u32::from(u16_at(d, 10)?.saturating_sub(u16_at(d, 8)?)),
+                    )),
+                    Biff::V5 => Some((
+                        u32::from(u16_at(d, 2)?.saturating_sub(u16_at(d, 0)?)),
+                        u32::from(u16_at(d, 6)?.saturating_sub(u16_at(d, 4)?)),
+                    )),
+                };
+            }
+            // ROW: flags at 12, bit 5 = hidden (zero height)
+            0x0208 => {
+                if u16_at(d, 12)? & 0x0020 != 0 {
+                    out.layout.hidden_rows.insert(u32::from(u16_at(d, 0)?));
+                }
+            }
+            // COLINFO: first col, last col, width, xf, flags (bit 0 = hidden)
+            0x007D => {
+                if u16_at(d, 8)? & 1 != 0 {
+                    let (first, last) = (u16_at(d, 0)?, u16_at(d, 2)?.min(255));
+                    out.layout.hidden_cols.extend((first..=last).map(u32::from));
+                }
+            }
+            // MERGEDCELLS (BIFF8): count, then (first row, last row, first col, last col)*
+            0x00E5 => {
+                for c in d.get(2..)?.as_chunks::<8>().0 {
+                    let w = |i: usize| u32::from(u16::from_le_bytes([c[i], c[i + 1]]));
+                    out.layout.merged.push(Merge {
+                        first_row: w(0),
+                        last_row: w(2),
+                        first_col: w(4),
+                        last_col: w(6),
+                    });
+                }
+            }
             // NUMBER, RK, FORMULA (BIFF5 and BIFF8)
             0x0203 | 0x027E | 0x0006 => put(u16_at(d, 0)?, u16_at(d, 2)?, u16_at(d, 4)?),
             // MULRK: row, first column, (xf, rk)*, last column
@@ -221,6 +264,9 @@ pub(crate) fn read(
             _ => {}
         }
     }
+    out.cells = cells;
+    out.layout.hidden_cols.sort_unstable();
+    out.layout.hidden_cols.dedup();
     Some(out)
 }
 

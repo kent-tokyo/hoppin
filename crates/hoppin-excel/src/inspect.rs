@@ -38,7 +38,21 @@ pub struct ExcelInspection {
     /// Month or year found in the file name (`売上_202611.xlsx` → `202611`).
     pub period: Option<String>,
     pub columns: Vec<ColumnStats>,
+    /// Merged ranges, hidden rows and columns, and formula cells saved
+    /// without a value; `None` when not known for this format.
+    pub layout: Option<LayoutSummary>,
     pub elapsed_ms: u128,
+}
+
+/// Counts from the sheet layout (`.xlsx` and `.xls`).
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct LayoutSummary {
+    pub merged_ranges: u64,
+    pub hidden_rows: u64,
+    pub hidden_columns: u64,
+    /// Formula cells with no saved value (the file was written by a tool
+    /// that doesn't calculate); they read as empty. `.xlsx` only.
+    pub formulas_without_value: u64,
 }
 
 /// Reads the selected sheet of the file at `path` and reports its format,
@@ -46,6 +60,7 @@ pub struct ExcelInspection {
 pub fn inspect(path: &Path, options: ExcelOptions) -> Result<ExcelInspection, ExcelError> {
     let started = Instant::now();
     let bytes = std::fs::metadata(path)?.len();
+    let codepage = options.xls_codepage;
     let mut reader = ExcelReader::open(path, options)?;
     let headers = reader.headers().to_vec();
     let mut inference = ColumnInference::new(&headers);
@@ -75,6 +90,16 @@ pub fn inspect(path: &Path, options: ExcelOptions) -> Result<ExcelInspection, Ex
         inference.add(&fields[..headers.len()], &csv_options);
     }
     let info = reader.info().clone();
+    let layout = if reader.was_encrypted() {
+        None
+    } else {
+        crate::layout::scan(path, info.format, &info.sheet, codepage).map(|l| LayoutSummary {
+            merged_ranges: l.merged.len() as u64,
+            hidden_rows: l.hidden_rows.len() as u64,
+            hidden_columns: l.hidden_cols.len() as u64,
+            formulas_without_value: l.formulas_without_value,
+        })
+    };
     let file = path.to_string_lossy().into_owned();
     Ok(ExcelInspection {
         period: Period::from_file_name(&file).map(Period::key),
@@ -92,6 +117,7 @@ pub fn inspect(path: &Path, options: ExcelOptions) -> Result<ExcelInspection, Ex
         error_cells: errors,
         wide_rows: wide,
         columns: inference.columns().to_vec(),
+        layout,
         elapsed_ms: started.elapsed().as_millis(),
     })
 }
@@ -191,6 +217,35 @@ impl ExcelInspection {
                     thousands(self.wide_rows)
                 ),
             );
+        }
+        if let Some(l) = &self.layout {
+            let mut parts = Vec::new();
+            if l.merged_ranges > 0 {
+                parts.push(format!(
+                    "{} merged ranges (--merged fill)",
+                    thousands(l.merged_ranges)
+                ));
+            }
+            if l.hidden_rows + l.hidden_columns > 0 {
+                parts.push(format!(
+                    "{} hidden rows, {} hidden columns (--skip-hidden)",
+                    thousands(l.hidden_rows),
+                    thousands(l.hidden_columns)
+                ));
+            }
+            if !parts.is_empty() {
+                kv("Layout", parts.join("; "));
+            }
+            if l.formulas_without_value > 0 {
+                kv(
+                    "Formulas",
+                    format!(
+                        "{} formula cells have no saved value and read as empty; \
+                         open and save the file in Excel or LibreOffice to calculate them",
+                        thousands(l.formulas_without_value)
+                    ),
+                );
+            }
         }
         kv(
             "Period",

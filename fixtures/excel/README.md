@@ -13,6 +13,8 @@ The cases are numbered as in [docs/excel-compat.md](../../docs/excel-compat.md).
 | `strict.xlsx` | #3: Strict OOXML namespaces | `generate.py` (rewrite of `ja_basic.xlsx`) |
 | `phonetic.xlsx` | #10: furigana in shared strings | `generate.py` (rewrite) |
 | `tool_quirks_*.xlsx` | #12: no cell references, absolute part paths, part name case | `generate.py` (rewrites) |
+| `merged_layout.xlsx` / `.xls` | Two-row header with merged headings, merged region names, a hidden row and column, formulas saved with values | `merged_layout()` in `generate.py` (xlsxwriter); `.xls` by `soffice --headless --convert-to xls` |
+| `monthly_sheets.xlsx` | One sheet per month with the same columns, an empty sheet, a sheet with other columns | `generate.py` |
 | `high_ratio.xlsx` | #7: compression ratio above POI's zip-bomb limit | `generate.py` |
 | `fake_html.xls`, `fake_spreadsheetml.xls`, `fake_csv_sjis.xls` | #13-15: `.xls` files that are HTML, SpreadsheetML 2003 and Shift_JIS CSV | `generate.py` |
 | `encrypted_agile.xlsx` | #8: password `hoppin` (agile encryption) | `msoffcrypto-tool -e -p hoppin ja_basic.xlsx encrypted_agile.xlsx` |
@@ -27,4 +29,4 @@ Files named `poi_*` come from the Apache POI test data under the Apache
 License 2.0; see [NOTICE](NOTICE).
 
 To rebuild the generated files: `cd fixtures/excel && python3 generate.py`
-(needs openpyxl). It starts from the committed `ja_basic.xlsx`.
+(needs openpyxl and xlsxwriter). It starts from the committed `ja_basic.xlsx`.

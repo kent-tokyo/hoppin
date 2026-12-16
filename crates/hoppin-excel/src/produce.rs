@@ -15,8 +15,28 @@ use hoppin_core::date::{parse_date, parse_timestamp};
 use hoppin_csv::{CsvOptions, CsvReader, HeaderMode};
 
 use crate::cell::{Cell, is_midnight, serial_to_timestamp, time_text};
+use crate::layout::{self, Layout};
 use crate::numfmt::{FormatKind, builtin_kind, classify};
-use crate::{ExcelError, ExcelOptions, FileFormat, Msg, SheetRef, html, ssml, xlsfmt};
+use crate::{
+    ExcelError, ExcelOptions, FileFormat, Msg, SheetRef, html, ssml, wants_layout, xlsfmt,
+};
+
+/// Fails when `needed` bytes are over the memory limit.
+pub(crate) fn check_memory(options: &ExcelOptions, needed: u64) -> Result<(), ExcelError> {
+    match options.max_memory {
+        Some(limit) if needed > limit => Err(ExcelError::TooLarge { needed, limit }),
+        _ => Ok(()),
+    }
+}
+
+fn layout_unsupported(options: &ExcelOptions, format: &str) -> Result<(), ExcelError> {
+    if wants_layout(options) {
+        return Err(ExcelError::OptionUnsupported(format!(
+            "merged-cell fill and skipping hidden rows/columns are not supported for {format} files yet"
+        )));
+    }
+    Ok(())
+}
 
 pub(crate) fn run(path: &Path, format: FileFormat, options: &ExcelOptions, tx: &SyncSender<Msg>) {
     let result = match format {
@@ -46,7 +66,10 @@ fn read_err(e: impl std::fmt::Display) -> ExcelError {
     }
 }
 
-fn pick_sheet(names: &[String], wanted: Option<&SheetRef>) -> Result<String, ExcelError> {
+pub(crate) fn pick_sheet(
+    names: &[String],
+    wanted: Option<&SheetRef>,
+) -> Result<String, ExcelError> {
     let not_found = |w: String| ExcelError::SheetNotFound {
         wanted: w,
         available: names.to_vec(),
@@ -74,11 +97,18 @@ fn pick_sheet(names: &[String], wanted: Option<&SheetRef>) -> Result<String, Exc
 }
 
 /// Sends `Meta`. Returns false when the reader is gone.
-fn meta(tx: &SyncSender<Msg>, sheets: Vec<String>, sheet: &str, date1904: bool) -> bool {
+fn meta(
+    tx: &SyncSender<Msg>,
+    sheets: Vec<String>,
+    sheet: &str,
+    date1904: bool,
+    layout: Option<Layout>,
+) -> bool {
     tx.send(Msg::Meta {
         sheets,
         sheet: sheet.to_string(),
         date1904,
+        layout,
     })
     .is_ok()
 }
@@ -243,11 +273,13 @@ pub(crate) fn run_decrypted(
     options: &ExcelOptions,
     tx: &SyncSender<Msg>,
 ) {
-    let cursor = Cursor::new(bytes);
+    let cursor = Cursor::new(bytes.as_slice());
     let result = match format {
-        FileFormat::Xlsx => Xlsx::new(cursor)
-            .map_err(read_err)
-            .and_then(|wb| xlsx_from(wb, options, tx)),
+        FileFormat::Xlsx => Xlsx::new(cursor).map_err(read_err).and_then(|wb| {
+            xlsx_from(wb, options, tx, &|sheet| {
+                layout::xlsx_layout(Cursor::new(bytes.as_slice()), sheet)
+            })
+        }),
         FileFormat::Xlsb => Xlsb::new(cursor)
             .map_err(read_err)
             .and_then(|wb| xlsb_from(wb, options, tx)),
@@ -260,18 +292,29 @@ pub(crate) fn run_decrypted(
 
 fn xlsx(path: &Path, options: &ExcelOptions, tx: &SyncSender<Msg>) -> Result<(), ExcelError> {
     let wb: Xlsx<BufReader<File>> = open_workbook(path).map_err(read_err)?;
-    xlsx_from(wb, options, tx)
+    xlsx_from(wb, options, tx, &|sheet| {
+        layout::xlsx_layout(BufReader::new(File::open(path).ok()?), sheet)
+    })
 }
 
 fn xlsx_from<RS: Read + Seek>(
     mut wb: Xlsx<RS>,
     options: &ExcelOptions,
     tx: &SyncSender<Msg>,
+    scan: &dyn Fn(&str) -> Option<Layout>,
 ) -> Result<(), ExcelError> {
     let names = wb.sheet_names();
     let sheet = pick_sheet(&names, options.sheet.as_ref())?;
     let date1904 = wb.has_1904_epoch();
-    if !meta(tx, names, &sheet, date1904) {
+    let layout =
+        if wants_layout(options) {
+            Some(scan(&sheet).ok_or_else(|| {
+                ExcelError::Read(format!("can't read the layout of sheet `{sheet}`"))
+            })?)
+        } else {
+            None
+        };
+    if !meta(tx, names, &sheet, date1904, layout) {
         return Ok(());
     }
     let mut cells = wb.worksheet_cells_reader(&sheet).map_err(read_err)?;
@@ -302,10 +345,11 @@ fn xlsb_from<RS: Read + Seek>(
     options: &ExcelOptions,
     tx: &SyncSender<Msg>,
 ) -> Result<(), ExcelError> {
+    layout_unsupported(options, ".xlsb")?;
     let names = wb.sheet_names();
     let sheet = pick_sheet(&names, options.sheet.as_ref())?;
     let date1904 = wb.has_1904_epoch();
-    if !meta(tx, names, &sheet, date1904) {
+    if !meta(tx, names, &sheet, date1904, None) {
         return Ok(());
     }
     let mut cells = wb.worksheet_cells_reader(&sheet).map_err(read_err)?;
@@ -339,6 +383,8 @@ fn send_range(
 }
 
 fn xls(path: &Path, options: &ExcelOptions, tx: &SyncSender<Msg>) -> Result<(), ExcelError> {
+    // Calamine reads every sheet's cells when it opens the file.
+    check_memory(options, fs::metadata(path)?.len().saturating_mul(4))?;
     let mut opts = XlsOptions::default();
     opts.force_codepage = options.xls_codepage;
     let file = BufReader::new(File::open(path)?);
@@ -346,12 +392,27 @@ fn xls(path: &Path, options: &ExcelOptions, tx: &SyncSender<Msg>) -> Result<(), 
     let names = wb.sheet_names();
     let sheet = pick_sheet(&names, options.sheet.as_ref())?;
     let date1904 = wb.has_1904_epoch();
-    if !meta(tx, names, &sheet, date1904) {
+    let index = names_index(&names, &sheet);
+    let mut fmts = xlsfmt::read(path, &sheet, index, options.xls_codepage);
+    if let Some((rows, cols)) = fmts.as_ref().and_then(|f| f.dims) {
+        // The sheet's range is a dense rows x columns grid.
+        let grid = u64::from(rows) * u64::from(cols) * size_of::<Data>() as u64;
+        check_memory(options, fs::metadata(path)?.len().saturating_mul(4) + grid)?;
+    }
+    let layout = match fmts.as_mut() {
+        Some(f) if wants_layout(options) => Some(std::mem::take(&mut f.layout)),
+        None if wants_layout(options) => {
+            return Err(ExcelError::OptionUnsupported(
+                "can't read merged cells or hidden rows of this .xls file".into(),
+            ));
+        }
+        _ => None,
+    };
+    if !meta(tx, names, &sheet, date1904, layout) {
         return Ok(());
     }
     let range = wb.worksheet_range(&sheet).map_err(read_err)?;
-    let index = names_index(&wb.sheet_names(), &sheet);
-    let Some(fmts) = xlsfmt::read(path, &sheet, index, options.xls_codepage) else {
+    let Some(fmts) = fmts else {
         return send_range(tx, &range, date1904);
     };
     let Some((r0, c0)) = range.start() else {
@@ -392,14 +453,24 @@ fn xls_cell(v: &Data, kind: Option<FormatKind>, date1904: bool) -> Cell {
 }
 
 fn ods(path: &Path, options: &ExcelOptions, tx: &SyncSender<Msg>) -> Result<(), ExcelError> {
+    layout_unsupported(options, ".ods")?;
+    check_memory(options, ods_estimate(path)?)?;
     let mut wb: Ods<BufReader<File>> = open_workbook(path).map_err(read_err)?;
     let names = wb.sheet_names();
     let sheet = pick_sheet(&names, options.sheet.as_ref())?;
-    if !meta(tx, names, &sheet, false) {
+    if !meta(tx, names, &sheet, false, None) {
         return Ok(());
     }
     let range = wb.worksheet_range(&sheet).map_err(read_err)?;
     send_range(tx, &range, false)
+}
+
+/// Memory to read an `.ods` file: its XML, parsed whole.
+fn ods_estimate(path: &Path) -> Result<u64, ExcelError> {
+    let mut zip = zip::ZipArchive::new(BufReader::new(File::open(path)?))
+        .map_err(|e| ExcelError::Read(e.to_string()))?;
+    let size = zip.by_name("content.xml").map(|f| f.size()).unwrap_or(0);
+    Ok(size.saturating_mul(3))
 }
 
 fn html_file(path: &Path, options: &ExcelOptions, tx: &SyncSender<Msg>) -> Result<(), ExcelError> {
@@ -407,7 +478,7 @@ fn html_file(path: &Path, options: &ExcelOptions, tx: &SyncSender<Msg>) -> Resul
     let (text, _) = html::decode_html(&bytes, options.lang);
     let names = vec!["table".to_string()];
     let sheet = pick_sheet(&names, options.sheet.as_ref())?;
-    if !meta(tx, names, &sheet, false) {
+    if !meta(tx, names, &sheet, false, None) {
         return Ok(());
     }
     for (i, row) in html::main_table(&text).into_iter().enumerate() {
@@ -424,7 +495,7 @@ fn ssml_file(path: &Path, options: &ExcelOptions, tx: &SyncSender<Msg>) -> Resul
     let sheets = ssml::parse(&text).map_err(ExcelError::Read)?;
     let names: Vec<String> = sheets.iter().map(|s| s.name.clone()).collect();
     let sheet = pick_sheet(&names, options.sheet.as_ref())?;
-    if !meta(tx, names, &sheet, false) {
+    if !meta(tx, names, &sheet, false, None) {
         return Ok(());
     }
     if let Some(s) = sheets.into_iter().find(|s| s.name == sheet) {
@@ -465,7 +536,7 @@ fn text_file(path: &Path, options: &ExcelOptions, tx: &SyncSender<Msg>) -> Resul
     let reader = CsvReader::open(path, csv_options)?;
     let names = vec!["text".to_string()];
     let sheet = pick_sheet(&names, options.sheet.as_ref())?;
-    if !meta(tx, names, &sheet, false) {
+    if !meta(tx, names, &sheet, false, None) {
         return Ok(());
     }
     for (i, row) in reader.enumerate() {

@@ -9,42 +9,134 @@
 //! column, is yielded as [`Item::Rejected`], not dropped.
 
 use std::collections::VecDeque;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use hoppin_core::data::{
     DataError, DataType, Field, Item, Location, Rejected, Row as DataRow, Schema, Value,
 };
 
 use crate::cell::format_float;
-use crate::{Cell, ExcelError, ExcelOptions, ExcelReader, Row};
+use crate::{Cell, ExcelError, ExcelOptions, ExcelReader, Row, SheetRef};
 
-/// An Excel sheet as a [`RecordSource`](hoppin_core::data::RecordSource).
+/// Which sheets [`ExcelSource::open_sheets`] reads, one after another.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SheetSelection {
+    /// Every sheet of the workbook, in order.
+    All,
+    /// These sheets, in this order.
+    List(Vec<SheetRef>),
+}
+
+impl std::str::FromStr for SheetSelection {
+    type Err = String;
+
+    /// `all`, or sheet names / 1-based positions separated by commas.
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        if s.trim().eq_ignore_ascii_case("all") || s.trim() == "*" {
+            return Ok(SheetSelection::All);
+        }
+        s.split(',')
+            .map(|p| p.trim().parse::<SheetRef>())
+            .collect::<Result<Vec<_>, _>>()
+            .map(SheetSelection::List)
+    }
+}
+
+/// One or more Excel sheets as a [`RecordSource`](hoppin_core::data::RecordSource).
+/// Several sheets must have the same columns; their rows follow each other.
 pub struct ExcelSource {
+    path: PathBuf,
+    options: ExcelOptions,
     reader: ExcelReader,
+    /// Sheets to read, and the position of the current one.
+    sheets: Vec<String>,
+    current: usize,
+    headers: Vec<String>,
     schema: Schema,
-    buffered: VecDeque<Row>,
+    /// (sheet position, row)
+    buffered: VecDeque<(usize, Row)>,
     file: String,
-    sheet: String,
+    /// Name of the added column holding the sheet name.
+    sheet_column: Option<String>,
 }
 
 impl ExcelSource {
     /// Rows read to infer the column types.
     pub const SAMPLE_ROWS: usize = 1000;
 
+    /// The sheet chosen by `options.sheet` (default: the first).
     pub fn open(path: impl AsRef<Path>, options: ExcelOptions) -> Result<ExcelSource, ExcelError> {
+        let reader = ExcelReader::open(path.as_ref(), options.clone())?;
+        let sheets = vec![reader.info().sheet.clone()];
+        Self::start(path.as_ref(), options, reader, sheets, None)
+    }
+
+    /// Several sheets read one after another. With `sheet_column`, a first
+    /// column of that name holds each row's sheet name. Sheets with nothing
+    /// on them are skipped; a sheet with other columns than the first is an
+    /// error.
+    pub fn open_sheets(
+        path: impl AsRef<Path>,
+        options: ExcelOptions,
+        selection: &SheetSelection,
+        sheet_column: Option<String>,
+    ) -> Result<ExcelSource, ExcelError> {
         let path = path.as_ref();
-        let mut reader = ExcelReader::open(path, options)?;
-        let mut buffered = VecDeque::new();
-        while buffered.len() < Self::SAMPLE_ROWS {
-            match reader.next_row()? {
-                Some(row) => buffered.push_back(row),
+        let first_ref = match selection {
+            SheetSelection::All => SheetRef::Index(1),
+            SheetSelection::List(l) => l
+                .first()
+                .cloned()
+                .ok_or_else(|| ExcelError::Read("no sheet given".into()))?,
+        };
+        let reader = ExcelReader::open(
+            path,
+            ExcelOptions {
+                sheet: Some(first_ref),
+                ..options.clone()
+            },
+        )?;
+        let all = reader.info().sheets.clone();
+        let sheets = match selection {
+            SheetSelection::All => all,
+            SheetSelection::List(l) => l
+                .iter()
+                .map(|r| crate::produce::pick_sheet(&all, Some(r)))
+                .collect::<Result<_, _>>()?,
+        };
+        Self::start(path, options, reader, sheets, sheet_column)
+    }
+
+    fn start(
+        path: &Path,
+        options: ExcelOptions,
+        reader: ExcelReader,
+        sheets: Vec<String>,
+        sheet_column: Option<String>,
+    ) -> Result<ExcelSource, ExcelError> {
+        let headers = reader.headers().to_vec();
+        let mut src = ExcelSource {
+            path: path.to_path_buf(),
+            options,
+            reader,
+            sheets,
+            current: 0,
+            headers,
+            schema: Schema::new(Vec::new()),
+            buffered: VecDeque::new(),
+            file: path.display().to_string(),
+            sheet_column,
+        };
+        while src.buffered.len() < Self::SAMPLE_ROWS {
+            match src.next_row()? {
+                Some(r) => src.buffered.push_back(r),
                 None => break,
             }
         }
-        let headers = reader.headers().to_vec();
-        let mut kinds: Vec<Option<Kind>> = vec![None; headers.len()];
-        let mut nullable = vec![false; headers.len()];
-        for row in &buffered {
+        let width = src.headers.len();
+        let mut kinds: Vec<Option<Kind>> = vec![None; width];
+        let mut nullable = vec![false; width];
+        for (_, row) in &src.buffered {
             for (i, kind) in kinds.iter_mut().enumerate() {
                 match row.cells.get(i).and_then(kind_of) {
                     Some(k) => *kind = Some(kind.map_or(k, |old| old.merge(k))),
@@ -52,42 +144,89 @@ impl ExcelSource {
                 }
             }
         }
-        let fields = headers
+        let mut fields: Vec<Field> = src
+            .sheet_column
             .iter()
-            .zip(kinds)
-            .zip(nullable)
-            .map(|((name, kind), nullable)| Field {
+            .map(|n| Field::new(n.clone(), DataType::String))
+            .collect();
+        fields.extend(src.headers.iter().zip(kinds).zip(nullable).map(
+            |((name, kind), nullable)| Field {
                 nullable: nullable || kind.is_none(),
                 ..Field::new(name.clone(), kind.map_or(DataType::String, Kind::data_type))
-            })
-            .collect();
-        let sheet = reader.info().sheet.clone();
-        Ok(ExcelSource {
-            reader,
-            schema: Schema::new(fields),
-            buffered,
-            file: path.display().to_string(),
-            sheet,
-        })
+            },
+        ));
+        src.schema = Schema::new(fields);
+        Ok(src)
     }
 
+    /// The reader of the sheet being read.
     pub fn reader(&self) -> &ExcelReader {
         &self.reader
     }
 
-    fn location(&self, row: u32) -> Location {
+    /// The sheets this source reads.
+    pub fn sheets(&self) -> &[String] {
+        &self.sheets
+    }
+
+    /// Next row of the current sheet, moving on to the next sheets.
+    fn next_row(&mut self) -> Result<Option<(usize, Row)>, ExcelError> {
+        loop {
+            if let Some(row) = self.reader.next_row()? {
+                return Ok(Some((self.current, row)));
+            }
+            if self.current + 1 >= self.sheets.len() {
+                return Ok(None);
+            }
+            self.current += 1;
+            let name = self.sheets[self.current].clone();
+            self.reader = ExcelReader::open(
+                &self.path,
+                ExcelOptions {
+                    sheet: Some(SheetRef::Name(name.clone())),
+                    ..self.options.clone()
+                },
+            )?;
+            let headers = self.reader.headers();
+            if headers.is_empty() {
+                continue;
+            }
+            if self.headers.is_empty() {
+                // The sheets so far were empty.
+                self.headers = headers.to_vec();
+            } else if headers != self.headers.as_slice() {
+                return Err(ExcelError::Read(format!(
+                    "sheet `{name}` has other columns than `{}`: [{}] vs [{}]; \
+                     choose sheets with the same layout",
+                    self.sheets[0],
+                    headers.join(", "),
+                    self.headers.join(", ")
+                )));
+            }
+        }
+    }
+
+    fn location(&self, sheet: usize, row: u32) -> Location {
         Location::file(self.file.clone())
-            .with_sheet(self.sheet.clone())
+            .with_sheet(self.sheets[sheet].clone())
             .with_row(u64::from(row))
     }
 
-    fn convert(&self, row: Row) -> Item {
-        let width = self.schema.len();
+    fn convert(&self, sheet: usize, row: Row) -> Item {
+        let width = self.headers.len();
         if row.cells.iter().skip(width).any(|c| !c.is_null()) {
-            return self.reject(&row, "cells to the right of the last header column".into());
+            return self.reject(
+                sheet,
+                &row,
+                "cells to the right of the last header column".into(),
+            );
         }
-        let mut values = Vec::with_capacity(width);
-        for (i, field) in self.schema.fields.iter().enumerate() {
+        let mut values = Vec::with_capacity(self.schema.len());
+        if self.sheet_column.is_some() {
+            values.push(Value::Text(self.sheets[sheet].clone()));
+        }
+        let skip = usize::from(self.sheet_column.is_some());
+        for (i, field) in self.schema.fields.iter().skip(skip).enumerate() {
             let cell = row.cells.get(i).unwrap_or(&Cell::Null);
             match to_value(cell, field.ty) {
                 Some(v) => values.push(v),
@@ -98,7 +237,7 @@ impl ExcelSource {
                         cell.to_text(),
                         field.ty
                     );
-                    return self.reject(&row, reason);
+                    return self.reject(sheet, &row, reason);
                 }
             }
         }
@@ -108,9 +247,9 @@ impl ExcelSource {
         })
     }
 
-    fn reject(&self, row: &Row, reason: String) -> Item {
+    fn reject(&self, sheet: usize, row: &Row, reason: String) -> Item {
         Item::Rejected(Rejected {
-            location: self.location(row.row),
+            location: self.location(sheet, row.row),
             reason,
             raw: row.cells.iter().map(Cell::to_text).collect(),
         })
@@ -123,24 +262,29 @@ impl hoppin_core::data::RecordSource for ExcelSource {
     }
 
     fn next_item(&mut self) -> Result<Option<Item>, DataError> {
-        let row = match self.buffered.pop_front() {
-            Some(row) => row,
-            None => match self.reader.next_row() {
-                Ok(Some(row)) => row,
+        let (sheet, row) = match self.buffered.pop_front() {
+            Some(r) => r,
+            None => match self.next_row() {
+                Ok(Some(r)) => r,
                 Ok(None) => return Ok(None),
                 Err(e) => {
                     return Err(DataError::new(
-                        Location::file(self.file.clone()).with_sheet(self.sheet.clone()),
+                        Location::file(self.file.clone())
+                            .with_sheet(self.sheets[self.current].clone()),
                         e.to_string(),
                     ));
                 }
             },
         };
-        Ok(Some(self.convert(row)))
+        Ok(Some(self.convert(sheet, row)))
     }
 
     fn name(&self) -> String {
-        format!("{} [{}]", self.file, self.sheet)
+        if self.sheets.len() == 1 {
+            format!("{} [{}]", self.file, self.sheets[0])
+        } else {
+            format!("{} [{} sheets]", self.file, self.sheets.len())
+        }
     }
 }
 

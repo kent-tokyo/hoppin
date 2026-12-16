@@ -2,7 +2,7 @@
 
     python3 generate.py
 
-Needs openpyxl. `ja_basic.*` and `encrypted_agile.xlsx` need LibreOffice and
+Needs openpyxl and xlsxwriter. `ja_basic.*`, `merged_layout.xls` and `encrypted_agile.xlsx` need LibreOffice and
 msoffcrypto-tool; see README.md. Files from Apache POI are not generated.
 """
 import datetime
@@ -10,6 +10,7 @@ import re
 import zipfile
 
 import openpyxl
+import xlsxwriter
 from openpyxl.styles import Font
 from openpyxl.utils.datetime import CALENDAR_MAC_1904
 
@@ -189,7 +190,64 @@ def cjk_dates(path):
     wb.save(path)
 
 
+def merged_layout(path):
+    # A report with a two-row header (merged headings), merged region names,
+    # a hidden row and column, and formulas saved with their values.
+    wb = xlsxwriter.Workbook(path)
+    ws = wb.add_worksheet("支店別")
+    ws.merge_range("A1:F1", "支店別売上（2026年11月）")
+    for rng, text in [("A3:A4", "地域"), ("B3:B4", "支店"), ("C3:D3", "売上"),
+                      ("E3:E4", "予算"), ("F3:F4", "内部メモ")]:
+        ws.merge_range(rng, text)
+    ws.write("C4", "数量")
+    ws.write("D4", "金額")
+    data = [("東京", 10, 1000), ("横浜", 5, 500), ("千葉", 2, 200),
+            ("大阪", 8, 800), ("京都", 3, 300)]
+    for i, (branch, qty, amount) in enumerate(data):
+        r = 5 + i
+        ws.write(f"B{r}", branch)
+        ws.write(f"C{r}", qty)
+        ws.write(f"D{r}", amount)
+        ws.write_formula(f"E{r}", f"=D{r}*1.2", None, amount * 1.2)
+        ws.write(f"F{r}", f"memo{i + 1}")
+    ws.merge_range("A5:A7", "関東")
+    ws.merge_range("A8:A9", "関西")
+    ws.set_row(6, None, None, {"hidden": True})  # row 7: 千葉
+    ws.set_column("F:F", None, None, {"hidden": True})
+    ws.write("A10", "合計")
+    ws.write_formula("C10", "=SUM(C5:C9)", None, 28)
+    ws.write_formula("D10", "=SUM(D5:D9)", None, 2800)
+    wb.close()
+
+
+def monthly_sheets(path):
+    # One sheet per month with the same columns, an empty sheet, and a
+    # summary sheet with other columns.
+    wb = openpyxl.Workbook()
+    first = True
+    for name, rows in [
+        ("2026-10", [(datetime.datetime(2026, 10, 1), "りんご", 120),
+                     (datetime.datetime(2026, 10, 31), "みかん", 80)]),
+        ("空", []),
+        ("2026-11", [(datetime.datetime(2026, 11, 2), "ぶどう", 300.5)]),
+    ]:
+        ws = wb.active if first else wb.create_sheet()
+        first = False
+        ws.title = name
+        if rows:
+            ws.append(["日付", "商品", "金額"])
+        for r in rows:
+            ws.append(list(r))
+            ws.cell(row=ws.max_row, column=1).number_format = "yyyy/m/d"
+    ws = wb.create_sheet("集計")
+    ws.append(["月", "合計"])
+    ws.append(["2026-10", 200])
+    wb.save(path)
+
+
 if __name__ == "__main__":
+    merged_layout("merged_layout.xlsx")
+    monthly_sheets("monthly_sheets.xlsx")
     report_layout("report_layout.xlsx")
     cjk_dates("cjk_dates.xlsx")
     sales("date1904.xlsx", CALENDAR_MAC_1904)
@@ -201,3 +259,4 @@ if __name__ == "__main__":
     rewrite("ja_basic.xlsx", "tool_quirks_part_case.xlsx", part_case)
     high_ratio("ja_basic.xlsx", "high_ratio.xlsx")
     disguised()
+    # merged_layout.xls: soffice --headless --convert-to xls merged_layout.xlsx

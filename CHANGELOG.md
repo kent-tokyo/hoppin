@@ -17,6 +17,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Sheet (`--sheet`) and header-row (`--header-row auto|N|none`) selection; the header is found below title rows; CJK column names kept, blanks and duplicates renamed ([#20])
 - `hoppin inspect` for spreadsheets: format, sheets, header row, rows and inferred column types; `--xls-codepage` for old `.xls` files and `--max-cells` limit ([#20])
 - Excel fixtures (`fixtures/excel/`) with their provenance, and tests for every file ([#20])
+- `hoppin convert` from Excel to CSV: typed values (ISO dates, exact decimals), any output encoding, rejected rows to `--reject FILE`; the output and reject files can never be the input (also through `..`, symlinks or hard links) and are written to a temporary file that is renamed into place only when the run succeeds ([#28])
+- Several sheets in one run: `--sheet all` or `--sheet 2026-10,2026-11` (same columns required) with `--sheet-column NAME` to add each row's sheet name; `hoppin_excel::ExcelSource::open_sheets` ([#28])
+- Excel layout options: `--header-rows N` (multi-row headers joined as `売上_数量`), `--data-start N`, `--merged fill` (fill merged ranges), `--skip-hidden` (hidden rows and columns of `.xlsx` / `.xls`) ([#28])
+- `hoppin inspect` shows merged ranges, hidden rows and columns, and formula cells saved without a value ([#28])
+- `--max-memory SIZE` (default 2G): `.xls`, `.ods` and encrypted workbooks, which are read whole, are refused with a clear message when they would need more ([#28])
 
 ### Changed
 
@@ -152,6 +157,7 @@ First published release (`hoppin` (CLI, `cargo install hoppin`), `hoppin-core`, 
 [#18]: https://github.com/kent-tokyo/hoppin/pull/18
 [#19]: https://github.com/kent-tokyo/hoppin/pull/19
 [#22]: https://github.com/kent-tokyo/hoppin/pull/22
+[#28]: https://github.com/kent-tokyo/hoppin/pull/28
 [#20]: https://github.com/kent-tokyo/hoppin/pull/20
 [#23]: https://github.com/kent-tokyo/hoppin/pull/23
 [#25]: https://github.com/kent-tokyo/hoppin/pull/25

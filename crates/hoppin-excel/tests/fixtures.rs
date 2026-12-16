@@ -4,8 +4,8 @@ use std::path::PathBuf;
 
 use hoppin_core::date::Date;
 use hoppin_excel::{
-    Cell, ExcelError, ExcelOptions, ExcelReader, FileFormat, HeaderRow, Password, Row, SheetRef,
-    inspect,
+    Cell, ExcelError, ExcelOptions, ExcelReader, FileFormat, HeaderRow, MergedCells, Password, Row,
+    SheetRef, inspect,
 };
 
 fn fixture(name: &str) -> PathBuf {
@@ -294,4 +294,178 @@ fn password_protected_workbook() {
     );
     // A password for a file that isn't encrypted is ignored.
     assert!(ExcelReader::open(fixture("ja_basic.xlsx"), with("x")).is_ok());
+}
+
+fn texts(r: &Row) -> Vec<String> {
+    r.cells.iter().map(Cell::to_text).collect()
+}
+
+#[test]
+fn merged_cells_hidden_rows_and_two_row_header() {
+    let opts = ExcelOptions {
+        header_rows: 2,
+        merged: MergedCells::Fill,
+        skip_hidden: true,
+        ..ExcelOptions::default()
+    };
+    for name in ["merged_layout.xlsx", "merged_layout.xls"] {
+        let r = ExcelReader::open(fixture(name), opts.clone()).unwrap();
+        assert_eq!(r.info().header_row, Some(3), "{name}");
+        assert_eq!(
+            r.headers(),
+            ["地域", "支店", "売上_数量", "売上_金額", "予算"],
+            "{name}"
+        );
+        let got = rows(r);
+        // Row 7 (千葉) is hidden; column F (内部メモ) is hidden.
+        assert_eq!(
+            got.iter().map(|r| r.row).collect::<Vec<_>>(),
+            [5, 6, 8, 9, 10],
+            "{name}"
+        );
+        assert_eq!(
+            texts(&got[1]),
+            ["関東", "横浜", "5", "500", "600"],
+            "{name}"
+        );
+        assert_eq!(texts(&got[3])[0], "関西", "{name}");
+        // Formulas come with the values they were saved with.
+        assert_eq!(texts(&got[4]), ["合計", "", "28", "2800"], "{name}");
+    }
+
+    // Without the options: the merged heading spreads over its columns from
+    // the left, hidden rows and columns stay.
+    let plain = ExcelOptions {
+        header_rows: 2,
+        ..ExcelOptions::default()
+    };
+    let r = ExcelReader::open(fixture("merged_layout.xlsx"), plain).unwrap();
+    assert_eq!(
+        r.headers(),
+        ["地域", "支店", "売上_数量", "売上_金額", "予算", "内部メモ"]
+    );
+    let got = rows(r);
+    assert_eq!(got.len(), 6);
+    assert_eq!(texts(&got[1])[0], "");
+
+    // A data start row skips the rows above it.
+    let from8 = ExcelOptions {
+        header_rows: 2,
+        data_start: Some(8),
+        ..ExcelOptions::default()
+    };
+    let r = ExcelReader::open(fixture("merged_layout.xls"), from8).unwrap();
+    assert_eq!(rows(r).first().map(|r| r.row), Some(8));
+}
+
+#[test]
+fn layout_in_inspect() {
+    let report = inspect(&fixture("merged_layout.xlsx"), ExcelOptions::default()).unwrap();
+    let l = report.layout.unwrap();
+    assert_eq!(
+        (l.merged_ranges, l.hidden_rows, l.hidden_columns),
+        (8, 1, 1)
+    );
+    assert_eq!(l.formulas_without_value, 0);
+    // openpyxl writes formulas without values.
+    let report = inspect(&fixture("report_layout.xlsx"), ExcelOptions::default()).unwrap();
+    assert_eq!(report.layout.as_ref().unwrap().formulas_without_value, 1);
+    assert!(report.to_text().contains("no saved value"));
+}
+
+#[test]
+fn layout_options_on_formats_without_layout() {
+    let opts = ExcelOptions {
+        merged: MergedCells::Fill,
+        ..ExcelOptions::default()
+    };
+    for name in ["ja_basic.ods", "poi_testVarious.xlsb"] {
+        let e = ExcelReader::open(fixture(name), opts.clone()).err();
+        assert!(
+            matches!(e, Some(ExcelError::OptionUnsupported(_))),
+            "{name}: {e:?}"
+        );
+    }
+}
+
+#[test]
+fn memory_limit_for_formats_read_whole() {
+    let opts = ExcelOptions {
+        max_memory: Some(1024),
+        ..ExcelOptions::default()
+    };
+    for name in ["ja_basic.xls", "ja_basic.ods"] {
+        let e = ExcelReader::open(fixture(name), opts.clone()).err();
+        assert!(
+            matches!(e, Some(ExcelError::TooLarge { .. })),
+            "{name}: {e:?}"
+        );
+    }
+    // Streamed formats are not limited.
+    assert!(ExcelReader::open(fixture("ja_basic.xlsx"), opts).is_ok());
+}
+
+#[test]
+fn several_sheets_as_one_source() {
+    use hoppin_core::data::{Item, RecordSource, Value};
+    use hoppin_excel::{ExcelSource, SheetSelection};
+
+    let months = "2026-10,空,2026-11".parse::<SheetSelection>().unwrap();
+    let mut src = ExcelSource::open_sheets(
+        fixture("monthly_sheets.xlsx"),
+        ExcelOptions::default(),
+        &months,
+        Some("月".into()),
+    )
+    .unwrap();
+    assert_eq!(
+        src.schema().names().collect::<Vec<_>>(),
+        ["月", "日付", "商品", "金額"]
+    );
+    let mut got = Vec::new();
+    while let Some(item) = src.next_item().unwrap() {
+        let Item::Row(r) = item else {
+            panic!("{item:?}")
+        };
+        got.push((r.values[0].clone(), r.values[2].clone()));
+    }
+    assert_eq!(
+        got,
+        [
+            (Value::Text("2026-10".into()), Value::Text("りんご".into())),
+            (Value::Text("2026-10".into()), Value::Text("みかん".into())),
+            (Value::Text("2026-11".into()), Value::Text("ぶどう".into())),
+        ]
+    );
+
+    // In the order given, by name or position.
+    let list = "2026-11, 1".parse::<SheetSelection>().unwrap();
+    let src = ExcelSource::open_sheets(
+        fixture("monthly_sheets.xlsx"),
+        ExcelOptions::default(),
+        &list,
+        None,
+    )
+    .unwrap();
+    assert_eq!(src.sheets(), ["2026-11", "2026-10"]);
+
+    // Every sheet: 集計 has other columns, which is an error once reached.
+    let opened = ExcelSource::open_sheets(
+        fixture("monthly_sheets.xlsx"),
+        ExcelOptions::default(),
+        &SheetSelection::All,
+        None,
+    );
+    // Small sheets are all read while sampling the column types.
+    let err = match opened {
+        Err(e) => e.to_string(),
+        Ok(mut src) => loop {
+            match src.next_item() {
+                Ok(Some(_)) => {}
+                Ok(None) => panic!("no error"),
+                Err(e) => break e.to_string(),
+            }
+        },
+    };
+    assert!(err.contains("集計"), "{err}");
 }

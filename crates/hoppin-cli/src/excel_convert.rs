@@ -10,13 +10,13 @@ use hoppin_core::data::{Item, RecordSource};
 use hoppin_csv::inspect::thousands;
 use hoppin_encoding::normalize::cp932_compat;
 use hoppin_encoding::{TextEncoding, encode_strict};
-use hoppin_excel::{ExcelOptions, ExcelSource};
+use hoppin_excel::{ExcelOptions, ExcelSource, SheetSelection};
 
-use crate::excel_cmd::{parse_excel_option, password_from};
+use crate::excel_cmd::{default_options, parse_excel_option, password_from};
 use crate::out_files::{self, StagedFile};
 
 pub const HELP: &str = "\
-hoppin convert (Excel): write one worksheet as a CSV file
+hoppin convert (Excel): write worksheets as a CSV file
 
 Usage:
   hoppin convert [options] <book.xlsx|.xlsm|.xlsb|.xls|.ods> <output.csv>
@@ -29,9 +29,20 @@ of the last header column, or with characters the output encoding can't
 hold, goes to the reject file (UTF-8 CSV: row, reason, cells...) and the
 exit status is 2.
 
+The output and reject files never overwrite the input (also through other
+paths to it), and are written under a temporary name and renamed into
+place at the end, so a failed run leaves no half-written file.
+
 Options:
-  --sheet NAME|N, --header-row auto|N|none, --xls-codepage N, --lang LANG,
-  --max-cells N, --password-env VAR     as for `hoppin inspect`
+  --sheet NAME|N|all|A,B  one sheet (default: the first), every sheet, or a
+                        list of names / positions; several sheets must have
+                        the same columns, their rows follow each other
+  --sheet-column NAME   with several sheets: add a first column NAME holding
+                        each row's sheet name
+  --header-row auto|N|none, --header-rows N, --data-start N,
+  --merged keep|fill, --skip-hidden, --xls-codepage N, --lang LANG,
+  --max-cells N, --max-memory SIZE, --password-env VAR
+                        as for `hoppin inspect`
   --to NAME             output encoding (default utf-8): utf-8, utf-8-bom,
                         cp932, euc-jp, gbk, gb18030, big5, cp949, utf-16le ...
   --out-delimiter D     comma (default), tab, semicolon, pipe or one character
@@ -45,6 +56,9 @@ struct Args {
     input: String,
     output: String,
     options: ExcelOptions,
+    /// Several sheets, read one after another.
+    sheets: Option<SheetSelection>,
+    sheet_column: Option<String>,
     to: TextEncoding,
     delimiter: u8,
     reject: Option<PathBuf>,
@@ -53,7 +67,8 @@ struct Args {
 }
 
 fn parse_args(args: &[String]) -> Result<Args, String> {
-    let mut options = ExcelOptions::default();
+    let mut options = default_options();
+    let (mut sheets, mut sheet_column) = (None, None);
     let mut files = Vec::new();
     let (mut to, mut delimiter, mut reject) = (TextEncoding::Utf8, b',', None);
     let (mut cp932, mut crlf) = (false, false);
@@ -82,6 +97,15 @@ fn parse_args(args: &[String]) -> Result<Args, String> {
             }
             "--reject" => reject = Some(PathBuf::from(value()?)),
             "--cp932-compat" => cp932 = true,
+            "--skip-hidden" => options.skip_hidden = true,
+            "--sheet" => {
+                let v = value()?;
+                match v.parse::<SheetSelection>()? {
+                    SheetSelection::List(mut l) if l.len() == 1 => options.sheet = l.pop(),
+                    sel => sheets = Some(sel),
+                }
+            }
+            "--sheet-column" => sheet_column = Some(value()?),
             "--crlf" => crlf = true,
             "--password-env" => {
                 options.password = Some(password_from(&value()?, |v| std::env::var(v).ok())?);
@@ -104,10 +128,15 @@ fn parse_args(args: &[String]) -> Result<Args, String> {
         outs.push(("reject file", r.as_path()));
     }
     out_files::check_distinct(Path::new(&input), &outs)?;
+    if sheet_column.is_some() && sheets.is_none() {
+        return Err("--sheet-column needs several sheets (--sheet all, or --sheet A,B)".into());
+    }
     Ok(Args {
         input,
         output,
         options,
+        sheets,
+        sheet_column,
         to,
         delimiter,
         reject,
@@ -194,8 +223,13 @@ impl LineEncoder {
 pub fn run_convert(args: &[String]) -> Result<u8, String> {
     let a = parse_args(args)?;
     let input = a.input.clone();
-    let mut src =
-        ExcelSource::open(&input, a.options.clone()).map_err(|e| format!("{input}: {e}"))?;
+    let opened = match &a.sheets {
+        Some(sel) => {
+            ExcelSource::open_sheets(&input, a.options.clone(), sel, a.sheet_column.clone())
+        }
+        None => ExcelSource::open(&input, a.options.clone()),
+    };
+    let mut src = opened.map_err(|e| format!("{input}: {e}"))?;
     let out_err = |e: std::io::Error| format!("{}: {e}", a.output);
     let mut out = StagedFile::create(Path::new(&a.output)).map_err(out_err)?;
     let mut rejects = match &a.reject {
@@ -245,9 +279,12 @@ pub fn run_convert(args: &[String]) -> Result<u8, String> {
     }
     let info = src.reader().info();
     eprintln!(
-        "{input} ({}, sheet {}) -> {} ({}): {} rows written, {} rejected{}",
+        "{input} ({}, {}) -> {} ({}): {} rows written, {} rejected{}",
         info.format.name(),
-        info.sheet,
+        match src.sheets() {
+            [one] => format!("sheet {one}"),
+            many => format!("{} sheets", many.len()),
+        },
         a.output,
         a.to,
         thousands(written),
@@ -322,6 +359,42 @@ mod tests {
         assert!(a.options.sheet.is_some());
         assert!(parse_args(&["a.xlsx".into()]).is_err());
         assert!(parse_args(&["a.xlsx".into(), "a.xlsx".into()]).is_err());
+    }
+
+    #[test]
+    fn several_sheets_with_a_sheet_column() {
+        let (code, out) = run(
+            "monthly_sheets.xlsx",
+            &["--sheet", "2026-10,2026-11", "--sheet-column", "月"],
+        );
+        assert_eq!(code, 0);
+        assert_eq!(
+            String::from_utf8(out).unwrap(),
+            "月,日付,商品,金額\n2026-10,2026-10-01,りんご,120\n2026-10,2026-10-31,みかん,80\n2026-11,2026-11-02,ぶどう,300.5\n"
+        );
+        assert!(
+            parse_args(&[
+                "a.xlsx".into(),
+                "b.csv".into(),
+                "--sheet-column".into(),
+                "x".into()
+            ])
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn merged_layout_with_options() {
+        let (code, out) = run(
+            "merged_layout.xlsx",
+            &["--header-rows", "2", "--merged", "fill", "--skip-hidden"],
+        );
+        assert_eq!(code, 0);
+        let out = String::from_utf8(out).unwrap();
+        assert!(
+            out.starts_with("地域,支店,売上_数量,売上_金額,予算\n関東,東京,10,1000,1200\n"),
+            "{out}"
+        );
     }
 
     #[test]

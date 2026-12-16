@@ -23,6 +23,7 @@ pub mod sniff;
 mod source;
 pub mod ssml;
 
+mod layout;
 mod produce;
 mod xlsfmt;
 
@@ -38,8 +39,9 @@ use serde::Serialize;
 
 pub use cell::Cell;
 pub use inspect::{ExcelInspection, inspect};
+pub use layout::MergedCells;
 pub use sniff::{FileFormat, sniff_path};
-pub use source::ExcelSource;
+pub use source::{ExcelSource, SheetSelection};
 
 /// Which worksheet to read.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -113,6 +115,20 @@ pub struct ExcelOptions {
     pub max_cells: Option<u64>,
     /// Password of an encrypted `.xlsx` / `.xlsm` / `.xlsb` workbook.
     pub password: Option<Password>,
+    /// Rows making up the header (default 1). With more, the names are
+    /// joined with `_`, and a blank cell in an upper row takes the text to
+    /// its left (a heading over several columns), e.g. `売上_数量`.
+    pub header_rows: u32,
+    /// First data row (1-based); rows between the header and this row are
+    /// skipped.
+    pub data_start: Option<u32>,
+    pub merged: MergedCells,
+    /// Leave out hidden rows and columns (`.xlsx`, `.xlsm`, `.xls`).
+    pub skip_hidden: bool,
+    /// Refuse sheets whose format must be read whole (`.xls`, `.ods`,
+    /// encrypted workbooks) when that is estimated to need more memory than
+    /// this many bytes. `.xlsx` and `.xlsb` are streamed and not limited.
+    pub max_memory: Option<u64>,
 }
 
 /// A workbook password. Its `Debug` output hides the text.
@@ -140,6 +156,14 @@ pub enum ExcelError {
         available: Vec<String>,
     },
     TooManyCells(u64),
+    /// Reading the sheet would need more memory than allowed.
+    TooLarge {
+        /// Estimated bytes.
+        needed: u64,
+        limit: u64,
+    },
+    /// An option this format doesn't support.
+    OptionUnsupported(String),
     /// Any other read error, with the reader's message.
     Read(String),
 }
@@ -162,12 +186,28 @@ impl fmt::Display for ExcelError {
                 f,
                 "more than {n} non-empty cells; raise the limit if the file is expected to be this large"
             ),
+            ExcelError::TooLarge { needed, limit } => write!(
+                f,
+                "reading this sheet needs about {} of memory (this format is read whole), over the limit of {}; \
+                 raise the limit (hoppin: --max-memory) or save the file as .xlsx, which is streamed",
+                mem_size(*needed),
+                mem_size(*limit)
+            ),
+            ExcelError::OptionUnsupported(what) => f.write_str(what),
             ExcelError::Read(e) => f.write_str(e),
         }
     }
 }
 
 impl std::error::Error for ExcelError {}
+
+fn mem_size(n: u64) -> String {
+    match n {
+        n if n >= 1 << 30 => format!("{:.1} GB", n as f64 / f64::from(1u32 << 30)),
+        n if n >= 1 << 20 => format!("{} MB", n.div_ceil(1 << 20)),
+        n => format!("{} KB", n.div_ceil(1 << 10)),
+    }
+}
 
 impl From<std::io::Error> for ExcelError {
     fn from(e: std::io::Error) -> Self {
@@ -187,8 +227,12 @@ pub struct SheetInfo {
     pub sheet: String,
     /// The workbook uses the 1904 date system (old Mac Excel).
     pub date1904: bool,
-    /// 1-based row of the header, if any.
+    /// 1-based row of the header, if any (the first one when the header has
+    /// several rows).
     pub header_row: Option<u32>,
+    /// Formula cells saved without a calculated value: they read as empty.
+    /// Known for `.xlsx` when layout options are used, and in `inspect`.
+    pub formulas_without_value: Option<u64>,
     pub headers: Vec<String>,
 }
 
@@ -207,6 +251,7 @@ pub(crate) enum Msg {
         sheets: Vec<String>,
         sheet: String,
         date1904: bool,
+        layout: Option<layout::Layout>,
     },
     /// 0-based row, cells from column 0.
     Row(u32, Vec<Cell>),
@@ -226,6 +271,11 @@ pub struct ExcelReader {
     cells: u64,
     max_cells: Option<u64>,
     encrypted: bool,
+    merge_fill: Option<layout::MergeFill>,
+    hidden_rows: std::collections::HashSet<u32>,
+    hidden_cols: Vec<u32>,
+    /// 1-based; earlier rows are skipped once the header is found.
+    data_start: u32,
 }
 
 /// Decrypts an encrypted OOXML workbook in memory and tells what it holds.
@@ -261,6 +311,9 @@ impl ExcelReader {
         let mut decrypted = None;
         match format {
             FileFormat::EncryptedOoxml => {
+                // The encrypted file, the decrypted package and Calamine's
+                // reading of it are in memory together.
+                produce::check_memory(&options, std::fs::metadata(&path)?.len().saturating_mul(3))?;
                 let (inner, bytes) = decrypt(&path, options.password.as_ref())?;
                 format = inner;
                 decrypted = Some(bytes);
@@ -289,12 +342,13 @@ impl ExcelReader {
                 None => produce::run(&p, format, &o, &tx),
             })
             .map_err(ExcelError::Io)?;
-        let (sheets, sheet, date1904) = match rx.recv() {
+        let (sheets, sheet, date1904, layout) = match rx.recv() {
             Ok(Msg::Meta {
                 sheets,
                 sheet,
                 date1904,
-            }) => (sheets, sheet, date1904),
+                layout,
+            }) => (sheets, sheet, date1904, layout.unwrap_or_default()),
             Ok(Msg::Err(e)) => return Err(e),
             Ok(Msg::Row(..)) | Err(_) => {
                 return Err(ExcelError::Read("the reader stopped unexpectedly".into()));
@@ -309,6 +363,9 @@ impl ExcelReader {
                 sheet,
                 date1904,
                 header_row: None,
+                formulas_without_value: (layout.formulas_without_value > 0
+                    || format == FileFormat::Xlsx && wants_layout(&options))
+                .then_some(layout.formulas_without_value),
                 headers: Vec::new(),
             },
             rx,
@@ -317,8 +374,25 @@ impl ExcelReader {
             cells: 0,
             max_cells: options.max_cells,
             encrypted,
+            merge_fill: (options.merged == MergedCells::Fill)
+                .then(|| layout::MergeFill::new(layout.merged)),
+            hidden_rows: if options.skip_hidden {
+                layout.hidden_rows
+            } else {
+                Default::default()
+            },
+            hidden_cols: if options.skip_hidden {
+                layout.hidden_cols
+            } else {
+                Vec::new()
+            },
+            data_start: 0,
         };
-        reader.find_header(options.header)?;
+        reader.find_header(options.header, options.header_rows.max(1))?;
+        if let Some(start) = options.data_start {
+            reader.data_start = start;
+            reader.pending.retain(|r| r.row >= start);
+        }
         Ok(reader)
     }
 
@@ -340,6 +414,13 @@ impl ExcelReader {
         while !self.done {
             match self.rx.recv() {
                 Ok(Msg::Row(r, mut cells)) => {
+                    if let Some(fill) = self.merge_fill.as_mut() {
+                        fill.apply(r, &mut cells);
+                    }
+                    if r + 1 < self.data_start || self.hidden_rows.contains(&r) {
+                        continue;
+                    }
+                    layout::drop_columns(&mut cells, &self.hidden_cols);
                     while cells.last().is_some_and(Cell::is_null) {
                         cells.pop();
                     }
@@ -366,50 +447,43 @@ impl ExcelReader {
         Ok(None)
     }
 
-    fn find_header(&mut self, mode: HeaderRow) -> Result<(), ExcelError> {
+    fn fill_sample(&mut self, sample: &mut Vec<Row>) -> Result<(), ExcelError> {
+        while sample.len() < HEADER_SAMPLE_ROWS {
+            match self.pull()? {
+                Some(r) => sample.push(r),
+                None => break,
+            }
+        }
+        Ok(())
+    }
+
+    fn find_header(&mut self, mode: HeaderRow, rows: u32) -> Result<(), ExcelError> {
         let mut sample = Vec::new();
-        match mode {
+        // (1-based row, cells) of the header's first row.
+        let first: Option<(u32, Vec<Cell>)> = match mode {
             HeaderRow::Row(n) => {
-                self.info.header_row = Some(n);
-                let mut header_cells = Vec::new();
+                let mut cells = Vec::new();
                 while let Some(r) = self.pull()? {
                     if r.row < n {
                         continue;
                     }
                     if r.row == n {
-                        header_cells = r.cells;
+                        cells = r.cells;
                     } else {
                         // The header row itself is empty.
                         sample.push(r);
                     }
                     break;
                 }
-                while sample.len() < HEADER_SAMPLE_ROWS {
-                    match self.pull()? {
-                        Some(r) => sample.push(r),
-                        None => break,
-                    }
-                }
-                let width = sample.iter().map(|r| r.cells.len()).max().unwrap_or(0);
-                self.info.headers = make_names(&header_cells, width);
+                self.fill_sample(&mut sample)?;
+                Some((n, cells))
             }
             HeaderRow::None => {
-                while sample.len() < HEADER_SAMPLE_ROWS {
-                    match self.pull()? {
-                        Some(r) => sample.push(r),
-                        None => break,
-                    }
-                }
-                let width = sample.iter().map(|r| r.cells.len()).max().unwrap_or(0);
-                self.info.headers = make_names(&[], width);
+                self.fill_sample(&mut sample)?;
+                None
             }
             HeaderRow::Auto => {
-                while sample.len() < HEADER_SAMPLE_ROWS {
-                    match self.pull()? {
-                        Some(r) => sample.push(r),
-                        None => break,
-                    }
-                }
+                self.fill_sample(&mut sample)?;
                 let width = sample.iter().map(non_null).max().unwrap_or(0);
                 let need = if width >= 2 {
                     width.div_ceil(2).max(2)
@@ -421,26 +495,42 @@ impl ExcelReader {
                         && r.cells
                             .iter()
                             .all(|c| matches!(c, Cell::Null | Cell::Text(_)))
+                        && !one_text_repeated(r)
                 });
                 match pos {
                     // A lone text row with nothing below it is data, not a header.
                     Some(i) if i + 1 < sample.len() || width >= 2 => {
                         let header = sample.remove(i);
                         sample.drain(..i);
-                        let cols = sample
-                            .iter()
-                            .map(|r| r.cells.len())
-                            .max()
-                            .unwrap_or(0)
-                            .max(header.cells.len());
-                        self.info.header_row = Some(header.row);
-                        self.info.headers = make_names(&header.cells, cols);
+                        Some((header.row, header.cells))
                     }
-                    _ => {
-                        let cols = sample.iter().map(|r| r.cells.len()).max().unwrap_or(0);
-                        self.info.headers = make_names(&[], cols);
-                    }
+                    _ => None,
                 }
+            }
+        };
+        match first {
+            Some((n, cells)) => {
+                let mut parts = vec![cells];
+                let last = n + rows - 1;
+                while sample.first().is_some_and(|r| r.row <= last) {
+                    let r = sample.remove(0);
+                    // Rows in between that are empty never arrive.
+                    parts.resize((r.row - n) as usize, Vec::new());
+                    parts.push(r.cells);
+                }
+                let cols = sample
+                    .iter()
+                    .map(|r| r.cells.len())
+                    .chain(parts.iter().map(Vec::len))
+                    .max()
+                    .unwrap_or(0);
+                self.info.header_row = Some(n);
+                let fill_left = self.merge_fill.is_none();
+                self.info.headers = make_names(&combine_header(parts, fill_left), cols);
+            }
+            None => {
+                let cols = sample.iter().map(|r| r.cells.len()).max().unwrap_or(0);
+                self.info.headers = make_names(&[], cols);
             }
         }
         self.pending.extend(sample);
@@ -462,6 +552,67 @@ impl Iterator for ExcelReader {
     fn next(&mut self) -> Option<Self::Item> {
         self.next_row().transpose()
     }
+}
+
+/// Whether the options need the sheet layout (merged ranges, hidden rows).
+pub(crate) fn wants_layout(o: &ExcelOptions) -> bool {
+    o.merged == MergedCells::Fill || o.skip_hidden
+}
+
+/// One header from several header rows: per column, the texts of the rows
+/// joined with `_` (repeats and blanks left out). With `fill_left`, a blank
+/// cell in an upper row takes the text to its left, for a heading written
+/// once over several columns.
+fn combine_header(mut parts: Vec<Vec<Cell>>, fill_left: bool) -> Vec<Cell> {
+    if parts.len() == 1 {
+        return parts.pop().unwrap_or_default();
+    }
+    let width = parts.iter().map(Vec::len).max().unwrap_or(0);
+    let upper = parts.len() - 1;
+    for row in parts.iter_mut().take(upper) {
+        row.resize(width, Cell::Null);
+        if fill_left {
+            for i in 1..width {
+                if row[i].is_null() {
+                    row[i] = row[i - 1].clone();
+                }
+            }
+        }
+    }
+    (0..width)
+        .map(|i| {
+            let mut names: Vec<String> = Vec::new();
+            for row in &parts {
+                let t = row.get(i).map(Cell::to_text).unwrap_or_default();
+                let t = t.split_whitespace().collect::<Vec<_>>().join(" ");
+                if !t.is_empty() && names.last() != Some(&t) {
+                    names.push(t);
+                }
+            }
+            if names.is_empty() {
+                Cell::Null
+            } else {
+                Cell::Text(names.join("_"))
+            }
+        })
+        .collect()
+}
+
+/// A row whose cells all hold the same text, like a merged title filled
+/// across the table: not a header.
+fn one_text_repeated(r: &Row) -> bool {
+    let mut texts = r.cells.iter().filter(|c| !c.is_null());
+    let Some(first) = texts.next() else {
+        return false;
+    };
+    let mut n = 1;
+    for t in texts {
+        if t != first {
+            return false;
+        }
+        n += 1;
+    }
+    n >= 2
 }
 
 fn non_null(r: &Row) -> usize {

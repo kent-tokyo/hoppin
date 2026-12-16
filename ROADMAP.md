@@ -80,6 +80,10 @@ Carried over: speed comparison with Apache Hop on the baseline machine (Mac M4);
 - [x] Furigana kept out of cell values; 1904 date system; ODS dates
 - [x] Excel compatibility fixtures and tests (`fixtures/excel/`)
 - [x] Sheet and header-row selection
+- [x] Several sheets in one run (`--sheet all` or a list, with an optional sheet-name column), data start row, multi-row headers (`売上_数量`)
+- [x] Merged-cell fill, skipping hidden rows and columns, formula values as saved (and a warning when a tool saved none)
+- [x] `hoppin convert` from Excel to CSV; outputs never overwrite the input, written to a temporary file and renamed
+- [x] Memory limit for formats read whole (`.xls`, `.ods`, encrypted workbooks)
 - [x] Keep Japanese / Chinese / Korean column names
 - [ ] Snowflake authentication and connection
 - [ ] Upload to stage
