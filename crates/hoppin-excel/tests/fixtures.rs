@@ -238,3 +238,38 @@ fn inspect_report() {
     let text = report.to_text();
     assert!(text.contains("伝票番号"), "{text}");
 }
+
+#[test]
+fn record_source() {
+    use hoppin_core::data::{DataType, Item, RecordSource, Value};
+    use hoppin_excel::ExcelSource;
+
+    let mut src =
+        ExcelSource::open(fixture("report_layout.xlsx"), ExcelOptions::default()).unwrap();
+    let types: Vec<DataType> = src.schema().fields.iter().map(|f| f.ty).collect();
+    assert_eq!(
+        types,
+        [
+            DataType::String,
+            DataType::Date,
+            DataType::String,
+            DataType::Integer,
+            DataType::Decimal {
+                precision: 6,
+                scale: 1
+            },
+        ]
+    );
+    let Some(Item::Row(first)) = src.next_item().unwrap() else {
+        panic!("no row");
+    };
+    assert_eq!(first.row, 5);
+    assert_eq!(first.values[0], Value::Text("0001".into()));
+    assert_eq!(first.values[4], Value::Decimal("1650".into()));
+    let mut rows = 1;
+    while let Some(item) = src.next_item().unwrap() {
+        assert!(matches!(item, Item::Row(_)), "{item:?}");
+        rows += 1;
+    }
+    assert_eq!(rows, 4);
+}

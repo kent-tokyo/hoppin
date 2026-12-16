@@ -20,6 +20,7 @@ pub mod html;
 pub mod inspect;
 pub mod numfmt;
 pub mod sniff;
+mod source;
 pub mod ssml;
 
 mod produce;
@@ -38,6 +39,7 @@ use serde::Serialize;
 pub use cell::Cell;
 pub use inspect::{ExcelInspection, inspect};
 pub use sniff::{FileFormat, sniff_path};
+pub use source::ExcelSource;
 
 /// Which worksheet to read.
 #[derive(Debug, Clone, PartialEq, Eq)]
