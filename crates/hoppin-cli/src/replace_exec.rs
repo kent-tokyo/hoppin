@@ -94,6 +94,15 @@ fn execute(p: &Prepared) -> Result<Outcome, String> {
             ));
         }
     }
+    if !p.csv.format.is_default() {
+        // Snowflake would read 1.234 as one point two three four: numbers
+        // need the target's column types, which this path does not read yet.
+        return Err(format!(
+            "--decimal / --date-order / --locale ({}) are not supported for Snowflake yet; \
+             convert the files first, or load them with `hoppin db load`",
+            p.csv.format
+        ));
+    }
     let config = SnowflakeConfig::from_env().map_err(|e| e.to_string())?;
     let mut source = CsvFiles::new(p.files.clone(), p.columns.clone())
         .with_excel_options(p.excel.clone())
@@ -255,6 +264,12 @@ impl CsvFiles {
     }
 
     /// How to read CSV / TSV files (`--encoding`, `--null`).
+    /// Whether the current row comes from a spreadsheet (whose numbers and
+    /// dates are already plain), not from a CSV / TSV file.
+    pub fn reading_spreadsheet(&self) -> bool {
+        matches!(self.current, Some(Current::Excel { .. }))
+    }
+
     pub fn with_csv_options(mut self, csv: CsvOptions) -> CsvFiles {
         self.csv = csv;
         self

@@ -11,7 +11,7 @@
 
 ## CJK データに Hoppin を選ぶ理由
 
-- **レガシー文字コードの判定と変換**: Shift_JIS / CP932、EUC-JP、GBK / GB18030、Big5、EUC-KR / CP949、UTF-16、UTF-8（BOM 有無）に対応。ストリーミングで読み、メモリ使用量はファイルサイズに依存しない（0.1.0）
+- **レガシー文字コードの判定と変換**: Shift_JIS / CP932、EUC-JP、GBK / GB18030、Big5、EUC-KR / CP949、欧州のコードページ（ハンガリー語・ポーランド語・チェコ語の Windows-1250、Windows-1252 / Latin-1、ISO-8859-2、キリル文字、ギリシャ語、トルコ語、バルト語）、UTF-16、UTF-8（BOM 有無）に対応。ストリーミングで読み、メモリ使用量はファイルサイズに依存しない（0.1.0）
 - **文字化け・データ欠損を出さない**: 不正なバイトや出力先の文字コードにない文字は行番号付きで報告し、黙って落としたり `?` に置き換えたりしない。`縺ゅ≠` のような文字化けらしき値も検出（0.1.0）
 - **Snowflake の CJK 識別子**: 日本語・中国語・韓国語のテーブル名・列名をそのまま引用符付きで扱う（SQL 生成は実装済み、実行は 0.2.0 予定）
 - **全角・半角の正規化**: `ＡＢＣ１２３` → `ABC123`、`ｶﾞｲﾄﾞ` → `ガイド` を選択可能。CP932 出力時の波ダッシュ問題（`〜` と `～`）にも対応（0.1.0）
@@ -56,7 +56,7 @@ hoppin convert data.csv for_excel.csv --to cp932 --cp932-compat --crlf
 
 gzip 圧縮（`.csv.gz`）のまま読めます。`'data/*.csv'` のようなパターンは OS を問わず Hoppin が展開し、1 件も一致しなければエラーにします。`hoppin doctor` でバージョン・OS・対応文字コードを表示できます（不具合報告用）。
 
-オプション: `--encoding`（既定は自動判定）、`--lang ja|zh-Hans|zh-Hant|ko`（レガシー文字コードの判別を補助）、`--delimiter`、`--header auto|yes|no`、`--null`、`--normalize-width`、`--json`、`--fail-on-invalid`。詳細は `hoppin inspect --help`、`hoppin convert --help`。
+オプション: `--encoding`（既定は自動判定）、`--lang ja|zh-Hans|zh-Hant|ko|hu|de|...`（レガシー文字コードの判別を補助）、`--locale hu|de|en-US|...` または `--decimal comma` / `--date-order dmy`（`1.234,56` や `16.12.2026` など欧州式の数値・日付。ハンガリー式の `2026.12.16.` は常に読める）、`--delimiter`、`--header auto|yes|no`、`--null`、`--normalize-width`、`--json`、`--fail-on-invalid`。詳細は `hoppin inspect --help`、`hoppin convert --help`。
 
 先頭ゼロのコード（`007`、`0120…`）は文字列のまま扱うため、郵便番号や商品コードが数値に変わることはありません。`1,234`、`(1,234)`、`▲1,234`、`△1,234`、`¥1,234` のような金額表記は正確な小数として認識します（浮動小数点は使いません）。`--type 金額=decimal` で列の型を指定すると、合わない値の件数を表示します。`--empty-is-text` を付けると空欄を NULL ではなく空文字として扱います。
 
