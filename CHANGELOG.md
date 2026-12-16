@@ -9,6 +9,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Business number formats: thousands separators, accounting negatives `(1,234)`, `▲` / `△`, trailing minus and currency signs are recognized as exact integers / decimals (`hoppin_core::number::parse_number`); `inspect` shows `decimal(p,s)` and how many values were formatted ([#22])
+- `hoppin inspect --type COL=TYPE`: fix a column's type and count the values that do not fit, with the first line ([#22])
+- `--empty-is-text`: empty fields are empty strings, not NULL ([#22])
+- Encoding confidence (`high` / `medium` / `low`) in `inspect`, with a warning when low ([#22])
+- `inspect` warnings for duplicate or empty column names (renamed to `金額_2`, `column_4`) ([#22])
+
+### Changed
+
+- `replace-plan`: duplicate-file check uses a hash set, linear instead of quadratic in the number of files ([#22])
+
+### Added
+
 - Load history records the SHA-256 of each source file (`source_hashes`). `hoppin replace --execute --skip-unchanged` does nothing when the newest successful load into the table replaced the same months from files with the same contents; the webhook result says `unchanged` ([#18])
 
 - `hoppin replace --execute`: run the period replace plan on Snowflake. Reads CSV files (columns matched by header name), loads them into the temporary stage table in batches, stops on any failed check, rolls back on any error inside the transaction, and records failed runs in the load history (`status`, `error` columns). Sends the result to `--notify` webhooks ([#17])
@@ -107,15 +119,12 @@ First published release (`hoppin` (CLI, `cargo install hoppin`), `hoppin-core`, 
 [#7]: https://github.com/kent-tokyo/hoppin/pull/7
 [#9]: https://github.com/kent-tokyo/hoppin/pull/9
 [#10]: https://github.com/kent-tokyo/hoppin/pull/10
-[#15]: https://github.com/kent-tokyo/hoppin/pull/15
-[#17]: https://github.com/kent-tokyo/hoppin/pull/17
-[#18]: https://github.com/kent-tokyo/hoppin/pull/18
 [#11]: https://github.com/kent-tokyo/hoppin/pull/11
-[#15]: https://github.com/kent-tokyo/hoppin/pull/15
-[#16]: https://github.com/kent-tokyo/hoppin/pull/16
-[#17]: https://github.com/kent-tokyo/hoppin/pull/17
 [#12]: https://github.com/kent-tokyo/hoppin/pull/12
 [#14]: https://github.com/kent-tokyo/hoppin/pull/14
 [#15]: https://github.com/kent-tokyo/hoppin/pull/15
+[#16]: https://github.com/kent-tokyo/hoppin/pull/16
 [#17]: https://github.com/kent-tokyo/hoppin/pull/17
+[#18]: https://github.com/kent-tokyo/hoppin/pull/18
 [#19]: https://github.com/kent-tokyo/hoppin/pull/19
+[#22]: https://github.com/kent-tokyo/hoppin/pull/22

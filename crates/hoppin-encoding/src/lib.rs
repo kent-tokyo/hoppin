@@ -25,7 +25,7 @@ use std::fmt;
 use std::str::FromStr;
 
 pub use decode::{DecodeError, DecodeReader, ErrorMode, decode_strict};
-pub use detect::{Detection, DetectionReason, LangHint, detect};
+pub use detect::{Confidence, Detection, DetectionReason, LangHint, detect};
 pub use encode::{EncodeError, encode_strict};
 
 /// A character encoding Hoppin can read (and write).

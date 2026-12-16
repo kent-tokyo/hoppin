@@ -1,5 +1,5 @@
 File           ko.cp949.csv (261 B)
-Encoding       cp949 (character statistics)
+Encoding       cp949 (confidence medium: character statistics)
 Delimiter      comma (,)
 Header         yes
 Rows           3
@@ -10,12 +10,12 @@ Period         (not in file name)
 Time           0 ms
 
 Columns:
-  name      type            nulls  max chars
-  전표번호  string              0          6
-  판매일    date                0         10
-  매장      string              0          7
-  상품명    string              0          8
-  수량      integer             0          1
-  단가      integer             0          5
-  금액      integer             0          5
-  비고      string              0         11
+  name      type                 nulls  max chars  notes
+  전표번호  string                   0          6
+  판매일    date                     0         10
+  매장      string                   0          7
+  상품명    string                   0          8
+  수량      integer                  0          1
+  단가      integer                  0          5
+  금액      integer                  0          5
+  비고      string                   0         11
