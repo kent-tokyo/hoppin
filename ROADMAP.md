@@ -35,19 +35,22 @@ Current version: 0.0.3 ([releases](https://github.com/kent-tokyo/hoppin/releases
 
 ## 0.1.0 — CSV and multilingual engine
 
-- [ ] Streaming CSV reader
-- [ ] UTF-8 and BOM
-- [ ] Shift_JIS / CP932, EUC-JP
-- [ ] GBK / GB18030 / Big5
-- [ ] EUC-KR / CP949
-- [ ] Encoding auto-detection
-- [ ] Report unmappable characters instead of dropping them
-- [ ] Optional full-width / half-width normalization
-- [ ] Japanese era date parsing (e.g. 令和8年11月)
-- [ ] CJK correctness test suite (ja / zh-Hans / zh-Hant / ko fixtures, round-trip per encoding)
-- [ ] Delimiter detection
-- [ ] Type inference
-- [ ] Isolate and report malformed rows
+- [x] Streaming CSV reader
+- [x] UTF-8 and BOM
+- [x] Shift_JIS / CP932, EUC-JP
+- [x] GBK / GB18030 / Big5
+- [x] EUC-KR / CP949
+- [x] Encoding auto-detection
+- [x] Report unmappable characters instead of dropping them
+- [x] Optional full-width / half-width normalization
+- [x] Japanese era date parsing (e.g. 令和8年11月)
+- [x] CJK correctness test suite (ja / zh-Hans / zh-Hant / ko fixtures, round-trip per encoding)
+- [x] Delimiter detection
+- [x] Type inference
+- [x] Isolate and report malformed rows
+- [x] Header detection and NULL handling
+- [x] `hoppin inspect` (encoding, delimiter, rows, invalid rows, period, column types) and `hoppin convert` (re-encode with a reject file)
+- [x] Benchmark harness (`benchmarks/run.sh`): 1M rows in about 1 s with 13 MB of memory on a cloud VM
 - [ ] Speed comparison with Apache Hop
 - [ ] Start Hop compatibility in parallel: internal data model design and `.hpl` / `.hwf` sample collection
 

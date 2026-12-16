@@ -11,12 +11,52 @@ English | [日本語](README_ja.md)
 
 ## Why Hoppin for CJK data
 
-- **Legacy encodings, detected and converted**: Shift_JIS / CP932, EUC-JP, GBK / GB18030, Big5, EUC-KR / CP949 and UTF-8 with or without BOM (planned for 0.1.0).
-- **No mojibake, no silent data loss**: every conversion is verified; unmappable characters are reported, never dropped (planned).
+- **Legacy encodings, detected and converted**: Shift_JIS / CP932, EUC-JP, GBK / GB18030, Big5, EUC-KR / CP949, UTF-16 and UTF-8 with or without BOM, read as a stream in constant memory (0.1.0).
+- **No mojibake, no silent data loss**: invalid bytes and characters the target encoding cannot hold are reported with their line, never dropped or replaced with `?`; values that look like mojibake (`縺ゅ≠`) are flagged (0.1.0).
 - **CJK identifiers in Snowflake**: Japanese / Chinese / Korean table and column names are quoted and kept as-is (SQL generation implemented; execution planned for 0.2.0).
-- **Full-width / half-width normalization**: optional normalization of digits, letters and katakana (planned).
-- **Japanese era dates**: parse dates such as 令和8年11月 (planned).
+- **Full-width / half-width normalization**: optional `ＡＢＣ１２３` → `ABC123`, `ｶﾞｲﾄﾞ` → `ガイド`; the CP932 "wave dash" problem (`〜` vs `～`) handled on output (0.1.0).
+- **Japanese era dates**: `令和8年11月4日`, `令和元年5月1日`, `R8.11.4` are recognized as dates (0.1.0).
 - **UI in Japanese, English, Simplified Chinese, Traditional Chinese and Korean** (planned for 0.4.0).
+
+## Quick start: CSV files (0.1.0)
+
+```sh
+cargo install hoppin
+
+# What is in this file? Encoding, delimiter, rows, invalid rows, column types.
+hoppin inspect 売上明細表_202611.csv
+```
+
+```text
+File           売上明細表_202611.csv (63.0 MB)
+Encoding       cp932 (only encoding without invalid bytes)
+Delimiter      comma (,)
+Header         yes
+Rows           1,000,000
+Columns        8
+Invalid rows   0
+Mojibake rows  0
+Period         202611
+
+Columns:
+  name      type            nulls  max chars
+  伝票番号  string              0         10
+  売上日    date                0         10
+  数量      integer             0          2
+  ...
+```
+
+```sh
+# CP932 → UTF-8 for Snowflake; rows that cannot be converted go to rejects.csv
+hoppin convert 売上明細表_202611.csv out.csv --to utf-8 --reject rejects.csv
+
+# UTF-8 → CP932 for Excel on Windows, mapping 〜 − to ～ －
+hoppin convert data.csv for_excel.csv --to cp932 --cp932-compat --crlf
+```
+
+Options: `--encoding` (default: auto-detect), `--lang ja|zh-Hans|zh-Hant|ko` (helps tell legacy encodings apart), `--delimiter`, `--header auto|yes|no`, `--null`, `--normalize-width`, `--json`, `--fail-on-invalid`. See `hoppin inspect --help` and `hoppin convert --help`.
+
+Codes with leading zeros (`007`, `0120…`) stay text, so postal codes and product codes are never turned into numbers.
 
 ## Repository layout
 
@@ -34,7 +74,7 @@ English | [日本語](README_ja.md)
 | `crates/hoppin-python` | Python bindings (PyO3) |
 | `web/` | Web UI (Svelte 5 + TypeScript) |
 | `benchmarks/` | Performance comparison with Apache Hop |
-| `fixtures/` | Hop compatibility fixtures |
+| `fixtures/` | CJK test files per encoding, Hop compatibility fixtures |
 | `docs/` | Specs and design notes |
 | `ROADMAP.md` | [Roadmap](ROADMAP.md) |
 | `CHANGELOG.md` | [Changelog](CHANGELOG.md) |

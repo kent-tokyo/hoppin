@@ -7,7 +7,15 @@ rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 authors.workspace = true
-publish = false
+keywords = ["csv", "encoding", "shift-jis", "cjk", "etl"]
+categories = ["encoding", "parser-implementations"]
+readme = "../../README.md"
+
+[dependencies]
+csv.workspace = true
+hoppin-core.workspace = true
+hoppin-encoding.workspace = true
+serde.workspace = true
 
 [lints]
 workspace = true
