@@ -1,0 +1,156 @@
+//! `hoppin serve`: the web UI on this computer.
+
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+
+pub const DEFAULT_PORT: u16 = 4580;
+
+const HELP: &str = "\
+hoppin serve: open the Hoppin web UI in a browser
+
+Usage:
+  hoppin serve [--port N] [--host ADDR] [--open]
+
+Options:
+  --port N      port to listen on (default 4580)
+  --host ADDR   address to listen on (default 127.0.0.1, this computer only;
+                0.0.0.0 makes the UI reachable from other computers)
+  --open        open the UI in the default browser
+
+Exit status 3: the port is already in use.";
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct Args {
+    pub host: IpAddr,
+    pub port: u16,
+    pub open: bool,
+}
+
+pub fn parse(args: &[String]) -> Result<Option<Args>, String> {
+    let mut a = Args {
+        host: IpAddr::V4(Ipv4Addr::LOCALHOST),
+        port: DEFAULT_PORT,
+        open: false,
+    };
+    let mut it = args.iter();
+    while let Some(arg) = it.next() {
+        let mut value = |name: &str| {
+            it.next()
+                .cloned()
+                .ok_or_else(|| format!("{name} needs a value"))
+        };
+        match arg.as_str() {
+            "-h" | "--help" => return Ok(None),
+            "--port" => {
+                let v = value(arg)?;
+                a.port = v.parse().map_err(|_| format!("invalid port `{v}`"))?;
+            }
+            "--host" => {
+                let v = value(arg)?;
+                a.host = v.parse().map_err(|_| format!("invalid address `{v}`"))?;
+            }
+            "--open" => a.open = true,
+            other => return Err(format!("unknown option `{other}`")),
+        }
+    }
+    Ok(Some(a))
+}
+
+/// Returns the exit status.
+pub fn run(args: &[String]) -> Result<u8, String> {
+    let Some(a) = parse(args)? else {
+        println!("{HELP}");
+        return Ok(0);
+    };
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_io()
+        .build()
+        .map_err(|e| e.to_string())?;
+    rt.block_on(async move {
+        let addr = SocketAddr::new(a.host, a.port);
+        let listener = match tokio::net::TcpListener::bind(addr).await {
+            Ok(l) => l,
+            Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => {
+                eprintln!(
+                    "error: port {} is already in use. Hoppin may already be running: \
+                     open http://localhost:{}/ or use --port with another number.",
+                    a.port, a.port
+                );
+                return Ok(3);
+            }
+            Err(e) => return Err(format!("cannot listen on {addr}: {e}")),
+        };
+        let shown = if a.host.is_unspecified() || a.host.is_loopback() {
+            format!("http://localhost:{}/", a.port)
+        } else {
+            format!("http://{addr}/")
+        };
+        println!("Hoppin {} web UI: {shown}", hoppin_core::VERSION);
+        if !hoppin_server::has_ui() {
+            println!("(this build has no web UI, only the API; see web/README.md)");
+        }
+        println!("Press Ctrl+C to stop.");
+        if a.open {
+            open_browser(&shown);
+        }
+        hoppin_server::serve(listener)
+            .await
+            .map_err(|e| e.to_string())?;
+        Ok(0)
+    })
+}
+
+fn open_browser(url: &str) {
+    use std::process::{Command, Stdio};
+    let mut cmd = if cfg!(windows) {
+        let mut c = Command::new("cmd");
+        // The empty "" is the window title `start` expects first.
+        c.args(["/C", "start", "", url]);
+        c
+    } else if cfg!(target_os = "macos") {
+        let mut c = Command::new("open");
+        c.arg(url);
+        c
+    } else {
+        let mut c = Command::new("xdg-open");
+        c.arg(url);
+        c
+    };
+    let spawned = cmd
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn();
+    if spawned.is_err() {
+        println!("Open {url} in a browser.");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn s(v: &[&str]) -> Vec<String> {
+        v.iter().map(|x| x.to_string()).collect()
+    }
+
+    #[test]
+    fn defaults_to_localhost() {
+        let a = parse(&[]).unwrap().unwrap();
+        assert_eq!(a.host, IpAddr::V4(Ipv4Addr::LOCALHOST));
+        assert_eq!(a.port, DEFAULT_PORT);
+        assert!(!a.open);
+    }
+
+    #[test]
+    fn options() {
+        let a = parse(&s(&["--port", "8080", "--host", "0.0.0.0", "--open"]))
+            .unwrap()
+            .unwrap();
+        assert_eq!(a.port, 8080);
+        assert!(a.host.is_unspecified());
+        assert!(a.open);
+        assert!(parse(&s(&["--help"])).unwrap().is_none());
+        assert!(parse(&s(&["--port", "x"])).is_err());
+        assert!(parse(&s(&["--bogus"])).is_err());
+    }
+}
