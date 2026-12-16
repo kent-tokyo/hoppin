@@ -1,0 +1,98 @@
+{
+  "file": "ja.cp932.csv",
+  "bytes": 425,
+  "encoding": "cp932",
+  "encoding_reason": "character statistics",
+  "encoding_alternatives": [],
+  "delimiter": "comma (,)",
+  "header": true,
+  "rows": 5,
+  "invalid_rows": 0,
+  "invalid_examples": [],
+  "mojibake_rows": 0,
+  "mojibake_examples": [],
+  "period": null,
+  "columns": [
+    {
+      "name": "伝票番号",
+      "type": "string",
+      "nulls": 0,
+      "values": 5,
+      "max_chars": 6,
+      "max_precision": 0,
+      "max_scale": 0,
+      "non_ascii": false
+    },
+    {
+      "name": "売上日",
+      "type": "date",
+      "nulls": 0,
+      "values": 5,
+      "max_chars": 10,
+      "max_precision": 0,
+      "max_scale": 0,
+      "non_ascii": true
+    },
+    {
+      "name": "店舗",
+      "type": "string",
+      "nulls": 0,
+      "values": 5,
+      "max_chars": 5,
+      "max_precision": 0,
+      "max_scale": 0,
+      "non_ascii": true
+    },
+    {
+      "name": "商品名",
+      "type": "string",
+      "nulls": 0,
+      "values": 5,
+      "max_chars": 14,
+      "max_precision": 0,
+      "max_scale": 0,
+      "non_ascii": true
+    },
+    {
+      "name": "数量",
+      "type": "integer",
+      "nulls": 0,
+      "values": 5,
+      "max_chars": 2,
+      "max_precision": 2,
+      "max_scale": 0,
+      "non_ascii": false
+    },
+    {
+      "name": "単価",
+      "type": "integer",
+      "nulls": 0,
+      "values": 5,
+      "max_chars": 4,
+      "max_precision": 4,
+      "max_scale": 0,
+      "non_ascii": false
+    },
+    {
+      "name": "金額",
+      "type": "integer",
+      "nulls": 0,
+      "values": 5,
+      "max_chars": 4,
+      "max_precision": 4,
+      "max_scale": 0,
+      "non_ascii": false
+    },
+    {
+      "name": "備考",
+      "type": "string",
+      "nulls": 0,
+      "values": 5,
+      "max_chars": 14,
+      "max_precision": 0,
+      "max_scale": 0,
+      "non_ascii": true
+    }
+  ],
+  "elapsed_ms": 0
+}

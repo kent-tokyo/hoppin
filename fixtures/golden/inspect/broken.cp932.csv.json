@@ -1,0 +1,47 @@
+{
+  "file": "broken.cp932.csv",
+  "bytes": 51,
+  "encoding": "cp932",
+  "encoding_reason": "fewest invalid bytes (file may be damaged)",
+  "encoding_alternatives": [],
+  "delimiter": "comma (,)",
+  "header": true,
+  "rows": 2,
+  "invalid_rows": 2,
+  "invalid_examples": [
+    {
+      "line": 3,
+      "reason": "expected 2 fields, found 1"
+    },
+    {
+      "line": 4,
+      "reason": "column 2: bytes not valid in cp932 (shown as U+FFFD)"
+    }
+  ],
+  "mojibake_rows": 0,
+  "mojibake_examples": [],
+  "period": null,
+  "columns": [
+    {
+      "name": "店舗",
+      "type": "string",
+      "nulls": 0,
+      "values": 2,
+      "max_chars": 4,
+      "max_precision": 0,
+      "max_scale": 0,
+      "non_ascii": true
+    },
+    {
+      "name": "金額",
+      "type": "integer",
+      "nulls": 0,
+      "values": 2,
+      "max_chars": 4,
+      "max_precision": 4,
+      "max_scale": 0,
+      "non_ascii": false
+    }
+  ],
+  "elapsed_ms": 0
+}

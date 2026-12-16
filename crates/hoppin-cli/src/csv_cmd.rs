@@ -30,7 +30,12 @@ Read options (also for `hoppin convert`):
   --normalize-width     full-width ASCII to half-width, half-width katakana to
                         full-width (ＡＢＣ１ → ABC1, ｶﾞｲﾄﾞ → ガイド)
 
+Files may be gzip-compressed (`.csv.gz`). A pattern such as `data/*.csv` is
+expanded by Hoppin on every OS; a pattern that matches no file is an error
+unless --allow-no-match is given.
+
 Inspect options:
+  --allow-no-match      a pattern that matches no file is not an error
   --json                print JSON (one object per file, in an array)
   --fail-on-invalid     exit with status 2 if any row is invalid or looks like mojibake
 ";
@@ -67,7 +72,32 @@ struct Common {
     reject: Option<PathBuf>,
     cp932_compat: bool,
     crlf: bool,
+    allow_no_match: bool,
     files: Vec<String>,
+}
+
+/// Expands `*`, `?` and `[...]` patterns (the shell does not on Windows).
+/// A pattern without matches is an error unless `allow_no_match`.
+pub fn expand_patterns(args: &[String], allow_no_match: bool) -> Result<Vec<String>, String> {
+    let mut out = Vec::new();
+    for a in args {
+        if !a.contains(['*', '?', '[']) {
+            out.push(a.clone());
+            continue;
+        }
+        let mut matched: Vec<String> = glob::glob(a)
+            .map_err(|e| format!("invalid pattern `{a}`: {e}"))?
+            .filter_map(Result::ok)
+            .filter(|p| p.is_file())
+            .map(|p| p.to_string_lossy().into_owned())
+            .collect();
+        if matched.is_empty() && !allow_no_match {
+            return Err(format!("pattern `{a}` matched no file"));
+        }
+        matched.sort();
+        out.extend(matched);
+    }
+    Ok(out)
 }
 
 fn parse_delimiter(s: &str) -> Result<Option<u8>, String> {
@@ -120,6 +150,7 @@ fn parse_args(args: &[String], convert: bool) -> Result<Common, String> {
             }
             "--normalize-width" => c.options.normalize_width = true,
             "--json" if !convert => c.json = true,
+            "--allow-no-match" if !convert => c.allow_no_match = true,
             "--fail-on-invalid" if !convert => c.fail_on_invalid = true,
             "--to" if convert => c.to = Some(value(a)?.parse().map_err(|e| format!("{e}"))?),
             "--out-delimiter" if convert => c.out_delimiter = parse_delimiter(&value(a)?)?,
@@ -139,10 +170,11 @@ pub fn run_inspect(args: &[String]) -> Result<u8, String> {
         print!("{INSPECT_HELP}");
         return Ok(0);
     }
-    let c = parse_args(args, false)?;
+    let mut c = parse_args(args, false)?;
     if c.files.is_empty() {
         return Err("no input file (see `hoppin inspect --help`)".into());
     }
+    c.files = expand_patterns(&c.files, c.allow_no_match)?;
     let mut reports = Vec::new();
     let mut problems = false;
     for (i, f) in c.files.iter().enumerate() {
@@ -248,6 +280,28 @@ mod tests {
         assert_eq!(c.options.delimiter, Some(b'\t'));
         assert_eq!(c.options.null_values, vec!["-".to_string()]);
         assert_eq!(c.files, vec!["a.csv".to_string()]);
+    }
+
+    #[test]
+    fn patterns() {
+        let dir = std::env::temp_dir().join(format!("hoppin-glob-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for f in ["売上_202610.csv", "売上_202611.csv", "memo.txt"] {
+            std::fs::write(dir.join(f), "a\n").unwrap();
+        }
+        let pat = dir.join("売上_*.csv").to_string_lossy().into_owned();
+        let files = expand_patterns(&[pat], false).unwrap();
+        assert_eq!(files.len(), 2);
+        assert!(files[0].ends_with("売上_202610.csv"));
+        let none = dir.join("*.xlsx").to_string_lossy().into_owned();
+        let err = expand_patterns(std::slice::from_ref(&none), false).unwrap_err();
+        assert!(err.contains("matched no file"), "{err}");
+        assert!(expand_patterns(&[none], true).unwrap().is_empty());
+        assert_eq!(
+            expand_patterns(&args(&["plain.csv"]), false).unwrap(),
+            ["plain.csv"]
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
