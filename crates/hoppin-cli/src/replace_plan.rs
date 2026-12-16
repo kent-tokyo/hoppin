@@ -45,9 +45,12 @@ Run it (hoppin replace … --execute):
                           webhook for the result (Slack / Teams compatible)
 
 CSV / TSV files (plain or .gz):
-  --encoding ENC          utf-8, cp932, gb18030, big5, cp949, ... (default: detect)
+  --encoding ENC          utf-8, cp932, gb18030, big5, cp949, windows-1250, ... (default: detect)
   --null VALUE            text read as NULL; repeat for several
                           (default: empty, NULL, null, \\N)
+  --decimal, --date-order, --locale
+                          European number and date formats (1.234,56,
+                          16.12.2026; `hoppin db load` only, see `hoppin inspect --help`)
 
 Excel files (.xlsx, .xlsm, .xlsb, .xls, .ods) are read like `hoppin inspect`:
   --sheet NAME|N          sheet to read (default: the first)
@@ -214,6 +217,9 @@ fn parse_args(raw: &[String]) -> Result<Option<Args>, String> {
                     a.nulls_given = true;
                 }
                 a.csv.null_values.push(v);
+            }
+            s if crate::format_opts::is_format_option(s) => {
+                crate::format_opts::apply(s, &val(arg)?, &mut a.csv.format)?;
             }
             "--job" => a.job = Some(val(arg)?),
             "--table" => a.table = Some(val(arg)?),
