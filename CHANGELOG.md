@@ -64,6 +64,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `--execute` runs compute file hashes; dry runs no longer read every file ([#23])
 
+### Documentation
+
+- Apache Hop comparison on the Mac M4 baseline: 1M-row CSV read / convert to UTF-8 (UTF-8, CP932, GB18030) is 2.6–3.6× faster than Hop 2.20 with under 2 % of its memory, outputs byte-identical (`benchmarks/README.md`) ([#34])
+
 ## [0.1.0] - 2026-12-16
 
 CSV files and CJK encodings: read, inspect and re-encode Japanese, Chinese and Korean CSV files without mojibake, with exact numbers and clear reports of anything that cannot be read. New crates on crates.io: `hoppin-encoding`, `hoppin-csv`. Also includes a first version of Snowflake execution for the period replace (`hoppin replace --execute`); Excel input follows in 0.2.0.
@@ -162,7 +166,6 @@ First published release (`hoppin` (CLI, `cargo install hoppin`), `hoppin-core`, 
 [0.1.0]: https://github.com/kent-tokyo/hoppin/releases/tag/v0.1.0
 [0.0.3]: https://github.com/kent-tokyo/hoppin/releases/tag/v0.0.3
 [0.0.2]: https://github.com/kent-tokyo/hoppin/releases/tag/v0.0.2
-[#31]: https://github.com/kent-tokyo/hoppin/pull/31
 [#1]: https://github.com/kent-tokyo/hoppin/pull/1
 [#2]: https://github.com/kent-tokyo/hoppin/pull/2
 [#3]: https://github.com/kent-tokyo/hoppin/pull/3
@@ -180,9 +183,9 @@ First published release (`hoppin` (CLI, `cargo install hoppin`), `hoppin-core`, 
 [#17]: https://github.com/kent-tokyo/hoppin/pull/17
 [#18]: https://github.com/kent-tokyo/hoppin/pull/18
 [#19]: https://github.com/kent-tokyo/hoppin/pull/19
+[#20]: https://github.com/kent-tokyo/hoppin/pull/20
 [#21]: https://github.com/kent-tokyo/hoppin/pull/21
 [#22]: https://github.com/kent-tokyo/hoppin/pull/22
-[#20]: https://github.com/kent-tokyo/hoppin/pull/20
 [#23]: https://github.com/kent-tokyo/hoppin/pull/23
 [#24]: https://github.com/kent-tokyo/hoppin/pull/24
 [#25]: https://github.com/kent-tokyo/hoppin/pull/25
@@ -190,3 +193,5 @@ First published release (`hoppin` (CLI, `cargo install hoppin`), `hoppin-core`, 
 [#27]: https://github.com/kent-tokyo/hoppin/pull/27
 [#28]: https://github.com/kent-tokyo/hoppin/pull/28
 [#30]: https://github.com/kent-tokyo/hoppin/pull/30
+[#31]: https://github.com/kent-tokyo/hoppin/pull/31
+[#34]: https://github.com/kent-tokyo/hoppin/pull/34
