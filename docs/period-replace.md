@@ -19,7 +19,18 @@ Reloads only the selected months or years of monthly Excel / CSV files (such as 
 
 Days cannot be mixed with months or years (`today,this-month` is an error): one run replaces either days or months.
 
-Relative periods use the time zone of the computer running Hoppin. When a server runs in UTC, set `--tz-offset +09:00` (or the `HOPPIN_TZ_OFFSET` environment variable).
+Relative periods decide today and this month in the time zone of the computer running Hoppin. When a server runs in UTC, set `--tz` (or the `HOPPIN_TZ` environment variable):
+
+| Form | Examples |
+|---|---|
+| IANA name (any case) | `Asia/Tokyo`, `Asia/Shanghai`, `Asia/Taipei`, `Asia/Hong_Kong`, `Asia/Seoul`, `America/New_York` |
+| Abbreviation | `JST`, `KST`, `HKT`, `SGT`, `UTC` |
+| Name in Japanese, Chinese or Korean | the local names for Japan, China, Taiwan, Hong Kong and Korea time |
+| Offset | `+09:00`, `+08:00`, `-05:00` |
+
+- Regions with daylight saving time (such as `America/New_York`) use the offset in effect at the time of the run.
+- Ambiguous abbreviations such as `CST` (China or US Central) and `IST` stop the run so they are never mistaken; use an IANA name such as `Asia/Shanghai`.
+- The older `--tz-offset` / `HOPPIN_TZ_OFFSET` accept the same values.
 
 ## Replacing by day
 

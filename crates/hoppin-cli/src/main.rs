@@ -11,6 +11,7 @@ mod notify;
 mod replace_exec;
 mod replace_plan;
 mod serve;
+mod tz;
 
 use std::process::ExitCode;
 
