@@ -1,5 +1,6 @@
 //! Shared data model for Hoppin.
 
+pub mod notify;
 pub mod period;
 
 pub use period::{MonthSet, Period, PeriodSpec};

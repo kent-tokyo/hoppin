@@ -1,0 +1,45 @@
+# 成功・失敗時の Webhook 通知
+
+ジョブ（取込など）の終了時に、結果を Webhook に JSON で POST する。取込以外のジョブでも共通で使う仕組み。
+
+## 指定方法
+
+| オプション | 送るタイミング |
+|---|---|
+| `--notify URL` | 成功・失敗の両方 |
+| `--notify-success URL` | 成功時のみ（複数指定可） |
+| `--notify-failure URL` | 失敗時のみ（複数指定可） |
+
+設定の確認には `hoppin notify-test --notify URL --status failure` を使う（サンプルの通知を送る）。
+
+## 送る内容
+
+```json
+{
+  "text": "✅ Hoppin: 売上明細 月次取込 succeeded | target SALES.PUBLIC.売上明細 | periods 202611 | skipped 202612 | 1234 rows",
+  "hoppin": {
+    "job": "売上明細 月次取込",
+    "status": "success",
+    "load_id": "...",
+    "target": "SALES.PUBLIC.売上明細",
+    "periods": "202611",
+    "skipped_periods": ["202612"],
+    "files": ["売上明細表_202611.xlsx"],
+    "rows": 1234,
+    "duration_ms": 5321
+  }
+}
+```
+
+- `text` があるので、Slack / Microsoft Teams の Incoming Webhook にそのまま送れる。
+- 失敗時は `status: "failure"` と `error` が入る。
+- 接続情報やパスワードは含めない。ログには URL のホスト名だけを出す（Webhook URL 内のトークンを隠すため）。
+
+## 送信の動き
+
+- タイムアウト 10 秒、最大 3 回まで再送（4xx は 429 以外は再送しない）。
+- 通知に失敗しても、ジョブ自体の結果（終了コード）は変えない。失敗は標準エラーに出す。
+
+## 未実装（今後）
+
+- ジョブ実行（Snowflake への実ロード）との接続。実行エンジンができた時点で、取込コマンドに上記オプションを付ける。
