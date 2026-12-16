@@ -284,6 +284,7 @@ mod tests {
             "--period",
             "202611",
             "--skip-unchanged",
+            "--execute",
             &f,
         ]
         .iter()
