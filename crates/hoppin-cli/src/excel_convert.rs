@@ -13,7 +13,7 @@ use hoppin_encoding::{TextEncoding, encode_strict};
 use hoppin_excel::{ExcelOptions, ExcelSource, SheetSelection};
 
 use crate::excel_cmd::{default_options, parse_excel_option, password_from};
-use crate::out_files::{self, StagedFile};
+use hoppin_core::output::{OutputFile, check_paths};
 
 pub const HELP: &str = "\
 hoppin convert (Excel): write worksheets as a CSV file
@@ -123,11 +123,11 @@ fn parse_args(args: &[String]) -> Result<Args, String> {
     }
     let [input, output] = <[String; 2]>::try_from(files)
         .map_err(|_| "give one input and one output file (see `hoppin convert --help`)")?;
-    let mut outs: Vec<(&str, &Path)> = vec![("output", Path::new(&output))];
+    let mut outs: Vec<&Path> = vec![Path::new(&output)];
     if let Some(r) = &reject {
-        outs.push(("reject file", r.as_path()));
+        outs.push(r.as_path());
     }
-    out_files::check_distinct(Path::new(&input), &outs)?;
+    check_paths(&[Path::new(&input)], &outs).map_err(|e| e.to_string())?;
     if sheet_column.is_some() && sheets.is_none() {
         return Err("--sheet-column needs several sheets (--sheet all, or --sheet A,B)".into());
     }
@@ -231,10 +231,10 @@ pub fn run_convert(args: &[String]) -> Result<u8, String> {
     };
     let mut src = opened.map_err(|e| format!("{input}: {e}"))?;
     let out_err = |e: std::io::Error| format!("{}: {e}", a.output);
-    let mut out = StagedFile::create(Path::new(&a.output)).map_err(out_err)?;
+    let mut out = OutputFile::create(Path::new(&a.output)).map_err(out_err)?;
     let mut rejects = match &a.reject {
         Some(p) => {
-            let f = StagedFile::create(p).map_err(|e| format!("{}: {e}", p.display()))?;
+            let f = OutputFile::create(p).map_err(|e| format!("{}: {e}", p.display()))?;
             let mut w = csv::WriterBuilder::new().flexible(true).from_writer(f);
             w.write_record(["row", "reason", "cells..."])
                 .map_err(|e| e.to_string())?;

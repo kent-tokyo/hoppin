@@ -34,6 +34,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `hoppin convert` from Excel uses the shared `hoppin_core::output` path check and temporary-file writer, like CSV `convert` ([#31])
 - Minimum supported Rust version is now 1.89 (required by Calamine 0.40) ([#20])
 - `hoppin-excel` is now published to crates.io ([#20])
 - File hashes are computed while the files are read for loading, so a load reads each file once; only `--skip-unchanged` hashes them beforehand ([#28])
@@ -161,6 +162,7 @@ First published release (`hoppin` (CLI, `cargo install hoppin`), `hoppin-core`, 
 [0.1.0]: https://github.com/kent-tokyo/hoppin/releases/tag/v0.1.0
 [0.0.3]: https://github.com/kent-tokyo/hoppin/releases/tag/v0.0.3
 [0.0.2]: https://github.com/kent-tokyo/hoppin/releases/tag/v0.0.2
+[#31]: https://github.com/kent-tokyo/hoppin/pull/31
 [#1]: https://github.com/kent-tokyo/hoppin/pull/1
 [#2]: https://github.com/kent-tokyo/hoppin/pull/2
 [#3]: https://github.com/kent-tokyo/hoppin/pull/3

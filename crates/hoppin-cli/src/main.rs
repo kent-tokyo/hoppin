@@ -7,7 +7,6 @@ mod doctor;
 mod excel_cmd;
 mod excel_convert;
 mod notify;
-mod out_files;
 mod replace_exec;
 mod replace_plan;
 mod serve;
