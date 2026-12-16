@@ -9,8 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- `docs/excel-compat.md` / `docs/excel-compat.ja.md`: Excel files Apache POI (and so Hop) can't read or reads wrongly, tested with POI 6.0.0 and Calamine 0.40.0, what Hoppin adds on top of Calamine, and a fixtures plan
-- `ROADMAP.md` / `ROADMAP_ja.md`: Excel compatibility targets under 0.2.0
+- `docs/excel-compat.md` / `docs/excel-compat.ja.md`: Excel files Apache POI (and so Hop) can't read or reads wrongly, tested with POI 6.0.0 and Calamine 0.40.0, what Hoppin adds on top of Calamine, and a fixtures plan ([#12])
+- `ROADMAP.md` / `ROADMAP_ja.md`: Excel compatibility targets under 0.2.0 ([#12])
 
 ## [0.0.3] - 2026-12-16
 
@@ -73,3 +73,4 @@ First published release (`hoppin` (CLI, `cargo install hoppin`), `hoppin-core`, 
 [#6]: https://github.com/kent-tokyo/hoppin/pull/6
 [#7]: https://github.com/kent-tokyo/hoppin/pull/7
 [#9]: https://github.com/kent-tokyo/hoppin/pull/9
+[#12]: https://github.com/kent-tokyo/hoppin/pull/12
