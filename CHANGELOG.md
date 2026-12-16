@@ -7,6 +7,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.0.3] - 2026-12-16
+
+Safety fixes for the period replace plan, ahead of real Snowflake execution.
+
+### Added
+
+- `--allow-delete-all`: a run that would only delete data (every selected month has no file, with `--on-missing delete`) now requires this flag ([#PR])
+- `--skip-unrecognized`: ignore input files whose name has no `YYYYMM` month ([#PR])
+- `0.6.0` on the roadmap: load strategies (Append, Replace, Period Replace, Upsert, Merge), incremental sync and schema evolution ([#PR])
+
+### Changed
+
+- The default run id (`--load-id`) is now unique per run (`hoppin-<periods>-<UTC time>-<random>`), so the stage table and load history never collide between runs ([#PR])
+- `ROADMAP.md` / `ROADMAP_ja.md` updated to the released state ([#PR])
+
+### Fixed
+
+- A file whose month can't be read from its name is no longer treated like a missing month, which could have deleted that month's rows; the run stops instead, and always stops when no input file has a readable month ([#PR])
+- The same file given twice (including different spellings of the same path) is loaded once instead of being counted twice ([#PR])
+- Plan generation fails when the period column is not among the loaded columns ([#PR])
+
 ## [0.0.2] - 2026-12-16
 
 First published release (`hoppin` (CLI, `cargo install hoppin`), `hoppin-core`, `hoppin-snowflake` on crates.io). Early development: the period replace plan is a dry run only; CSV / Excel reading and Snowflake execution are not implemented yet.
@@ -35,7 +56,8 @@ First published release (`hoppin` (CLI, `cargo install hoppin`), `hoppin-core`, 
 
 - `--on-missing delete`: months with no file are now deleted without being required in the stage checks, so the run no longer aborts; a run where every month is cleared skips the stage entirely. Cleared months are recorded in the new `cleared_periods` history column ([#7])
 
-[Unreleased]: https://github.com/kent-tokyo/hoppin/compare/v0.0.2...HEAD
+[Unreleased]: https://github.com/kent-tokyo/hoppin/compare/v0.0.3...HEAD
+[0.0.3]: https://github.com/kent-tokyo/hoppin/releases/tag/v0.0.3
 [0.0.2]: https://github.com/kent-tokyo/hoppin/releases/tag/v0.0.2
 [#1]: https://github.com/kent-tokyo/hoppin/pull/1
 [#2]: https://github.com/kent-tokyo/hoppin/pull/2
