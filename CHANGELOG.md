@@ -11,6 +11,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `--add-column NAME=VALUE` for `hoppin replace` / `replace-plan` and `hoppin db load` (replace and append): load columns that are not in the source files, such as the time of the run in a chosen time zone (`LOADED_AT=now(Asia/Shanghai)`, `now(北京时间)`, `now-tz(+08:00)` with the offset, `today`), the source file name, path or sheet name, the run's load id, or a fixed text (`text:東京支店`). The time is taken once per run, so every row of one run has the same value; `--skip-unchanged` compares the definitions, not the values. Also accepted by `hoppin mcp`. See `docs/columns.md` ([#50])
 - Column names and order: `--columns sales_no=売上番号` loads a file column into a target column with another name, `sales_no=#2` reads the file's 2nd column, and `--match-columns position` matches every column by order instead of by header name (the default, which already accepts files with columns in any order). `--sum-columns` and the period column use the target's names. For `hoppin replace` / `replace-plan`, `hoppin db load` and `hoppin mcp` ([#50])
+
+## [0.1.3] - 2026-12-17
+
+Exact high-precision amounts. 0.1.2 rounded decimals of more than 15 significant digits to 15 when they had more decimal places than the column keeps, so `12345678901234.560` was loaded as `12345678901234.6` and `12345678901234.567` was loaded instead of refused, and `--sum-columns` still passed (its total was taken after the rounding). Also: `hoppin convert a.csv b.xlsx` writes a real workbook, period replace by day (`today`, `yesterday`, `last-N-days`), `hoppin mcp` for AI clients, real date cells in `.xlsx` output, and faster reading (CSV 2–2.8×, Excel 2.3–2.8×).
+
+### Fixed
+
+- `hoppin db load`: amounts from CSV / TSV files keep every digit. Only trailing zeros past the column's scale are dropped (`12345678901234.560` and `10000000000000.010` load as `.56` and `.01` into `DECIMAL(16,2)`); a value with more significant decimals is refused, however many digits it has (`12345678901234.567`, and `0.30000000000000004` in a CSV file). Excel number cells are unchanged: they are read as Excel shows them (15 significant digits) before conversion. The converted value is also compared with the value read, so a later change cannot round silently ([#43])
+- `hoppin db load` into SQLite: SQLite keeps `DECIMAL` / `NUMERIC` columns as binary doubles (REAL), which change some values (`99999999999999.99` is read back as `99999999999999.98`). Such values are now refused with the row and column, instead of stored changed ([#43])
+- `hoppin convert a.csv b.xlsx` exited successfully but wrote CSV text into `b.xlsx`. A CSV / TSV input with an `.xlsx` output is now written as a workbook: plain numbers (`1234.50`, `-234`) become number cells when Excel holds them exactly, codes with leading zeros, formatted amounts and longer numbers stay text; `--all-text` keeps every value as text. Spreadsheet outputs Hoppin cannot write (`.xls`, `.xlsb`, `.ods`, ...) are an error for CSV and Excel inputs alike, instead of a CSV file with a spreadsheet's name ([#43])
+
+### Added
+
+- `hoppin_core::sql::canonical` (a decimal without insignificant zeros) and `check_binary_float` (whether a decimal survives a binary double) ([#43])
+- Regression tests from the 0.1.2 review: high-precision amounts with trailing zeros, extra digits and float noise on SQLite (CLI) and on PostgreSQL 17 / MySQL 8.4 / MariaDB 11 (Databases workflow); CSV → XLSX → CSV round trip ([#43])
 - Period replace by day: `--period 20261216`, `2026-12-16`, `today`, `yesterday` or `last-N-days` replaces single days from daily files named with `YYYYMMDD` (for example `売上_20261216.csv`), with `hoppin replace` / `replace-plan` on Snowflake and `hoppin db load` on PostgreSQL / MySQL / MariaDB / SQLite. The safety rules are the same as for months: a day with no file is left unchanged (`--on-missing skip`), a file name with no day or with several days stops the run, and the delete and insert run in one transaction after the stage checks. Days need `--date-column` (a `YYYYMM` text column cannot tell days apart), cannot be mixed with months in one `--period`, and `--period-from-name pattern:` takes `{YYYYMMDD}`. `--today` also accepts `YYYYMMDD` ([#44])
 - Time zones by name for relative periods: `--tz Asia/Tokyo` (or `HOPPIN_TZ`) accepts IANA names (any case), unambiguous abbreviations (`JST`, `KST`, `HKT`, `SGT`, `UTC`) and Japanese / Chinese / Korean names (`日本時間`, `北京时间`, `台灣`, `한국`), as well as offsets (`+09:00`). Zones with daylight saving time use the offset at the run time. Ambiguous abbreviations (`CST`, `IST`, `BST`) stop with a hint. `--tz-offset` / `HOPPIN_TZ_OFFSET` accept the same values, and `hoppin doctor` checks the setting ([#49])
 - `hoppin_core::period`: `Period::Day`, `Granularity`, `PeriodSpec::resolve_on`, `current_date`, `period_from_name`, `days_in_name` ([#44])
@@ -199,7 +214,8 @@ First published release (`hoppin` (CLI, `cargo install hoppin`), `hoppin-core`, 
 
 - `--on-missing delete`: months with no file are now deleted without being required in the stage checks, so the run no longer aborts; a run where every month is cleared skips the stage entirely. Cleared months are recorded in the new `cleared_periods` history column ([#7])
 
-[Unreleased]: https://github.com/kent-tokyo/hoppin/compare/v0.1.2...HEAD
+[Unreleased]: https://github.com/kent-tokyo/hoppin/compare/v0.1.3...HEAD
+[0.1.3]: https://github.com/kent-tokyo/hoppin/compare/v0.1.2...v0.1.3
 [0.1.2]: https://github.com/kent-tokyo/hoppin/compare/v0.1.1...v0.1.2
 [0.1.1]: https://github.com/kent-tokyo/hoppin/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/kent-tokyo/hoppin/releases/tag/v0.1.0
@@ -243,6 +259,7 @@ First published release (`hoppin` (CLI, `cargo install hoppin`), `hoppin-core`, 
 [#40]: https://github.com/kent-tokyo/hoppin/pull/40
 [#41]: https://github.com/kent-tokyo/hoppin/pull/41
 [#42]: https://github.com/kent-tokyo/hoppin/pull/42
+[#43]: https://github.com/kent-tokyo/hoppin/pull/43
 [#44]: https://github.com/kent-tokyo/hoppin/pull/44
 [#45]: https://github.com/kent-tokyo/hoppin/pull/45
 [#49]: https://github.com/kent-tokyo/hoppin/pull/49

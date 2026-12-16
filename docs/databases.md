@@ -11,7 +11,7 @@ Hoppin reads from and loads into PostgreSQL, MySQL, MariaDB and SQLite with the 
 | Identifiers | `"売上明細"` | `` `売上明細` `` | `` `売上明細` `` |
 | Stage table | `TEMPORARY`, not schema-qualified | `TEMPORARY`, same database | same as MySQL |
 
-SQLite: `sqlite://売上.db` (or `sqlite://売上.db?mode=rwc` to create it), tested on every PR. It keeps `DECIMAL` as floating point, so totals are compared to 6 decimal places and amounts beyond 15 significant digits lose precision; it does not enforce `VARCHAR` lengths.
+SQLite: `sqlite://売上.db` (or `sqlite://売上.db?mode=rwc` to create it), tested on every PR. It keeps `DECIMAL` as floating point, so totals are compared to 6 decimal places, and an amount that a binary double would change (`99999999999999.99` reads back as `…98`) is refused; it does not enforce `VARCHAR` lengths.
 
 Put the URL in `HOPPIN_DB_URL` to keep the password out of your shell history.
 
@@ -43,7 +43,7 @@ Values are converted to the target's column types before they are loaded (types 
 | `DATE` / `DATETIME` / `TIMESTAMP` | `2026-11-04`, `2026/11/04`, `20261104`, `2026年11月4日`, `令和8年11月4日`, `R8.11.4` | anything else |
 | text and other types | loaded as is (`0001` keeps its zeros) | — |
 
-The error names the file, row and column, and nothing has been changed yet. Floating point noise from spreadsheets (`0.30000000000000004`) is rounded to 15 significant digits, as Excel shows it. `--encoding ENC` and `--null VALUE` (repeatable) set how CSV files are read.
+The error names the file, row and column, and nothing has been changed yet. Every digit of a CSV value counts: trailing zeros past the scale are dropped (`12345678901234.560` → `12345678901234.56`), anything else that would be rounded is refused (`12345678901234.567`, `0.30000000000000004`). Excel number cells are read as Excel shows them (15 significant digits). `--encoding ENC` and `--null VALUE` (repeatable) set how CSV files are read.
 
 ## Period replace
 
