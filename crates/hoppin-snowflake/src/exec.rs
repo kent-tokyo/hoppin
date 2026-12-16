@@ -52,6 +52,11 @@ pub trait RowSource {
     fn columns(&self) -> &[String];
     /// The next row, or `None` at the end.
     fn next_row(&mut self) -> Result<Option<Vec<Option<String>>>, String>;
+    /// Content hash of each source file (`sha256:…`, in file order), when
+    /// computed while reading. Asked after the last row.
+    fn source_hashes(&self) -> Option<Vec<String>> {
+        None
+    }
 }
 
 /// A [`RowSource`] over rows already in memory.
@@ -79,19 +84,24 @@ impl RowSource for VecSource {
     }
 }
 
+/// Snowflake's limit on rows in one `VALUES` list.
+pub const MAX_VALUES_ROWS: usize = 16_384;
+
 /// Options for [`run_plan`].
 #[derive(Debug, Clone, Copy)]
 pub struct RunOptions {
-    /// Most rows per `INSERT` into the stage table.
+    /// Most rows per `INSERT` into the stage table (Snowflake allows at
+    /// most 16,384 rows in one `VALUES` list).
     pub batch_rows: usize,
-    /// Most bound values per `INSERT` (rows × columns).
+    /// Most bound values per `INSERT` (rows × columns). This usually decides
+    /// the batch size: 8 columns → 2,000 rows, 50 columns → 320 rows.
     pub batch_values: usize,
 }
 
 impl Default for RunOptions {
     fn default() -> Self {
         RunOptions {
-            batch_rows: 1_000,
+            batch_rows: MAX_VALUES_ROWS,
             batch_values: 16_000,
         }
     }
@@ -163,8 +173,13 @@ pub async fn is_unchanged<E: Executor>(
     exec: &mut E,
     plan: &ReplacePlan,
 ) -> Result<bool, ExecError> {
-    exec.execute(&plan.history_ddl).await?;
-    Ok(exec.query_i64(&plan.unchanged_check).await? > 0)
+    let Some(check) = &plan.unchanged_check else {
+        return Ok(false);
+    };
+    for sql in &plan.history_setup {
+        exec.execute(sql).await?;
+    }
+    Ok(exec.query_i64(check).await? > 0)
 }
 
 /// Run every step of `plan` on `exec`, loading `source` into the stage table.
@@ -197,6 +212,10 @@ pub async fn run_plan<E: Executor, S: RowSource>(
                 }),
                 Err(e) => Err(RunErrorKind::Sql(e.0)),
             },
+            Step::RecordLoad => exec
+                .execute(&plan.record.success_sql(source.source_hashes().as_deref()))
+                .await
+                .map_err(|e| RunErrorKind::Sql(e.0)),
             Step::LoadStage { stage_table } => {
                 match load_stage(exec, stage_table, source, options).await {
                     Ok(n) => {
@@ -222,7 +241,11 @@ pub async fn run_plan<E: Executor, S: RowSource>(
             }
             // Best effort: the failure itself must not be hidden by this.
             let _ = exec
-                .execute(&plan.failure_record.sql(&err.to_string()))
+                .execute(
+                    &plan
+                        .record
+                        .failure_sql(&err.to_string(), source.source_hashes().as_deref()),
+                )
                 .await;
             return Err(err);
         }
@@ -250,7 +273,11 @@ async fn load_stage<E: Executor, S: RowSource>(
         .collect::<Vec<_>>()
         .join(", ");
     let placeholders = format!("({})", vec!["?"; width].join(", "));
-    let per_batch = options.batch_rows.min(options.batch_values / width).max(1);
+    let per_batch = options
+        .batch_rows
+        .min(MAX_VALUES_ROWS)
+        .min(options.batch_values / width)
+        .max(1);
 
     let mut total = 0u64;
     let mut batch: Vec<Option<String>> = Vec::with_capacity(per_batch * width);
@@ -333,6 +360,13 @@ mod tests {
     }
 
     fn plan() -> ReplacePlan {
+        plan_with(LoadMeta {
+            source_files: vec!["売上_202611.csv".into()],
+            ..LoadMeta::new("run-1")
+        })
+    }
+
+    fn plan_with(meta: LoadMeta) -> ReplacePlan {
         let t = ReplaceTarget {
             table: "DB.S.売上".into(),
             period_column: PeriodColumn::YearMonthText("年月".into()),
@@ -340,12 +374,22 @@ mod tests {
             history_table: "DB.S.HOPPIN_LOAD_HISTORY".into(),
             sum_columns: vec!["金額".into()],
         };
-        plan_replace_period(
-            &t,
-            Period::parse("202611").unwrap(),
-            &LoadMeta::new("run-1"),
-        )
-        .unwrap()
+        plan_replace_period(&t, Period::parse("202611").unwrap(), &meta).unwrap()
+    }
+
+    /// A source that reports file hashes computed while reading.
+    struct HashedSource(VecSource, Vec<String>);
+
+    impl RowSource for HashedSource {
+        fn columns(&self) -> &[String] {
+            self.0.columns()
+        }
+        fn next_row(&mut self) -> Result<Option<Vec<Option<String>>>, String> {
+            self.0.next_row()
+        }
+        fn source_hashes(&self) -> Option<Vec<String>> {
+            Some(self.1.clone())
+        }
     }
 
     fn source(n: usize) -> VecSource {
@@ -370,13 +414,51 @@ mod tests {
             check_values: vec![1],
             ..Mock::default()
         };
-        let p = plan();
+        let p = plan_with(LoadMeta {
+            source_files: vec!["売上_202611.csv".into()],
+            source_hashes: vec!["sha256:ab".into()],
+            ..LoadMeta::new("run-1")
+        });
         assert!(block_on(is_unchanged(&mut m, &p)).unwrap());
-        assert_eq!(m.log.len(), 2);
+        assert_eq!(m.log.len(), 3);
         assert!(m.log[0].starts_with("CREATE TABLE IF NOT EXISTS"));
-        assert!(m.log[1].contains("ORDER BY loaded_at DESC LIMIT 1"));
+        assert!(m.log[1].contains("ADD COLUMN IF NOT EXISTS fingerprint"));
+        assert!(m.log[2].contains("WHERE fingerprint = 'sha256:"));
         let mut m = Mock::default();
         assert!(!block_on(is_unchanged(&mut m, &p)).unwrap());
+        // Hashes not known before the run: never unchanged, nothing queried.
+        let mut m = Mock::default();
+        assert!(!block_on(is_unchanged(&mut m, &plan())).unwrap());
+        assert!(m.log.is_empty());
+    }
+
+    #[test]
+    fn hashes_read_while_loading_are_recorded() {
+        let mut m = Mock::default();
+        let p = plan();
+        let mut src = HashedSource(source(2), vec!["sha256:ab".into()]);
+        block_on(run_plan(&mut m, &p, &mut src, RunOptions::default())).unwrap();
+        let rec = m
+            .log
+            .iter()
+            .find(|s| s.contains("HOPPIN_LOAD_HISTORY\" (load_id"))
+            .unwrap();
+        let fp = p
+            .record
+            .fingerprint(Some(&["sha256:ab".to_string()]))
+            .unwrap();
+        assert!(
+            rec.contains(&format!("'sha256:ab', '{fp}', COUNT(*)")),
+            "{rec}"
+        );
+        // The same fingerprint as a plan made with the hash known up front,
+        // so a later --skip-unchanged run recognizes this load.
+        let pre = plan_with(LoadMeta {
+            source_files: vec!["売上_202611.csv".into()],
+            source_hashes: vec!["sha256:ab".into()],
+            ..LoadMeta::new("run-2")
+        });
+        assert!(pre.unchanged_check.unwrap().contains(&fp));
     }
 
     #[test]

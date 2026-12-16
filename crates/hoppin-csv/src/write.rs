@@ -48,6 +48,67 @@ impl Write for SharedBuf {
     }
 }
 
+/// Serializes one record as a CSV line in the target encoding.
+pub struct LineEncoder {
+    writer: csv::Writer<SharedBuf>,
+    buf: SharedBuf,
+    encoding: TextEncoding,
+    compat: bool,
+}
+
+impl LineEncoder {
+    pub fn new(options: &ConvertOptions) -> LineEncoder {
+        let terminator = if options.crlf {
+            csv::Terminator::CRLF
+        } else {
+            csv::Terminator::Any(b'\n')
+        };
+        let writer = csv::WriterBuilder::new()
+            .delimiter(options.delimiter)
+            .terminator(terminator)
+            .flexible(true)
+            .from_writer(SharedBuf::default());
+        let buf = writer.get_ref().clone();
+        LineEncoder {
+            writer,
+            buf,
+            encoding: options.encoding,
+            compat: options.cp932_compat && options.encoding == TextEncoding::ShiftJis,
+        }
+    }
+
+    /// The encoded line (without BOM), or `Ok(Err(reason))` when a
+    /// character cannot be written in the target encoding.
+    pub fn encode<S: AsRef<str>>(&mut self, fields: &[S]) -> io::Result<Result<Vec<u8>, String>> {
+        self.writer
+            .write_record(fields.iter().map(|f| f.as_ref().as_bytes()))?;
+        self.writer.flush()?;
+        let bytes = std::mem::take(&mut *self.buf.0.borrow_mut());
+        let text = String::from_utf8(bytes).expect("fields are UTF-8");
+        let text = if self.compat {
+            cp932_compat(&text).into_owned()
+        } else {
+            text
+        };
+        Ok(match encode_strict(&text, self.encoding) {
+            Ok(mut bytes) => {
+                bytes.drain(..self.encoding.bom().len());
+                Ok(bytes)
+            }
+            Err(e) => {
+                let col = fields
+                    .iter()
+                    .position(|f| f.as_ref().contains(e.ch))
+                    .map_or(0, |i| i + 1);
+                Err(format!(
+                    "field {col}: `{}` (U+{:04X}) cannot be written in {}",
+                    e.ch, e.ch as u32, self.encoding
+                ))
+            }
+        })
+    }
+}
+
 /// Counts from [`convert`].
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ConvertSummary {
@@ -65,52 +126,20 @@ pub fn convert(
     options: &ConvertOptions,
 ) -> io::Result<ConvertSummary> {
     let mut summary = ConvertSummary::default();
-    let terminator = if options.crlf {
-        csv::Terminator::CRLF
-    } else {
-        csv::Terminator::Any(b'\n')
-    };
-    let mut line_writer = csv::WriterBuilder::new()
-        .delimiter(options.delimiter)
-        .terminator(terminator)
-        .flexible(true)
-        .from_writer(SharedBuf::default());
-    let line_buf = line_writer.get_ref().clone();
     let mut rejects = rejects.map(|w| csv::WriterBuilder::new().flexible(true).from_writer(w));
     if let Some(r) = rejects.as_mut() {
         r.write_record(["line", "reason", "fields..."])?;
     }
-
-    let compat = options.cp932_compat && options.encoding == TextEncoding::ShiftJis;
-    let bom = options.encoding.bom();
-    out.write_all(bom)?;
-    // Ok(Err(reason)): the row cannot be written in the target encoding.
+    let mut encoder = LineEncoder::new(options);
+    out.write_all(options.encoding.bom())?;
     let mut emit = |fields: &[String], out: &mut dyn Write| -> io::Result<Result<(), String>> {
-        line_writer.write_record(fields)?;
-        line_writer.flush()?;
-        let buf = std::mem::take(&mut *line_buf.0.borrow_mut());
-        let text = String::from_utf8(buf).expect("fields are UTF-8");
-        let text = if compat {
-            cp932_compat(&text).into_owned()
-        } else {
-            text
-        };
-        match encode_strict(&text, options.encoding) {
+        Ok(match encoder.encode(fields)? {
             Ok(bytes) => {
-                out.write_all(&bytes[bom.len()..])?;
-                Ok(Ok(()))
+                out.write_all(&bytes)?;
+                Ok(())
             }
-            Err(e) => {
-                let col = fields
-                    .iter()
-                    .position(|f| f.contains(e.ch))
-                    .map_or(0, |i| i + 1);
-                Ok(Err(format!(
-                    "field {col}: `{}` (U+{:04X}) cannot be written in {}",
-                    e.ch, e.ch as u32, options.encoding
-                )))
-            }
-        }
+            Err(reason) => Err(reason),
+        })
     };
 
     if reader.has_header() {

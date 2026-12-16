@@ -7,8 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- `--skip-unchanged` could skip a run that had to delete data: the same files with `--on-missing skip` and then `--on-missing delete` looked unchanged. The check now compares a load fingerprint (`fingerprint` column in the load history) of the target, period column, columns, sum columns, months loaded, months deleted, file paths and hashes, and read settings. `hoppin-core`: `fingerprint::LoadFingerprint` for every planner. Load history tables created by 0.1.0 get the new column automatically ([#28])
+
 ### Added
 
+- `hoppin replace --execute` reads gzip files (`.csv.gz`, `.tsv.gz`), like `inspect` and `convert` ([#28])
+
+### Changed
+
+- File hashes are computed while the files are read for loading, so a load reads each file once; only `--skip-unchanged` hashes them beforehand ([#28])
+- Stage `INSERT` batches are limited by bound values (16,000) and Snowflake's 16,384-row `VALUES` limit instead of 1,000 rows: 8 columns now load 2,000 rows per statement ([#28])
+
+### Added
+
+- `hoppin-engine`: pipelines of one reader, transforms and one writer, row by row in constant memory; every row is counted as written, skipped or rejected, rejected rows keep file / row / column and can go to a reject handler ([#24])
+- Transforms: `Cast` (exact, no rounding; business number formats and Japanese era dates accepted), `Select`, `Rename`, `AddConstant` (e.g. the `年月` period column), `Filter`, `NormalizeWidth` ([#24])
+- `hoppin_csv::CsvSource` / `CsvSink`: CSV files in any supported encoding as pipeline reader and writer ([#24])
 - Web UI (first screen): `hoppin serve [--port N] [--open]` serves a local UI on `127.0.0.1:4580`. Drop a CSV / TSV file to see the detected encoding with its confidence and reason, the delimiter, column types, rows set aside, suspected mojibake and the first 200 rows, and change the encoding or delimiter on the page. UI in ja / en / zh-Hans / zh-Hant / ko; data is shown with the glyphs of its language ([#25])
 - `hoppin-server`: Axum API (`GET /api/health`, `POST /api/inspect`) over `hoppin-csv`, with the Svelte 5 UI from `web/` embedded in the binary ([#25])
 - Windows: `start-hoppin.bat` launcher and a `hoppin-<version>-windows-x64.zip` asset on each GitHub Release ([#25])
@@ -142,5 +158,7 @@ First published release (`hoppin` (CLI, `cargo install hoppin`), `hoppin-core`, 
 [#19]: https://github.com/kent-tokyo/hoppin/pull/19
 [#22]: https://github.com/kent-tokyo/hoppin/pull/22
 [#23]: https://github.com/kent-tokyo/hoppin/pull/23
+[#24]: https://github.com/kent-tokyo/hoppin/pull/24
 [#25]: https://github.com/kent-tokyo/hoppin/pull/25
 [#26]: https://github.com/kent-tokyo/hoppin/pull/26
+[#28]: https://github.com/kent-tokyo/hoppin/pull/28
