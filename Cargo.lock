@@ -228,7 +228,7 @@ dependencies = [
 
 [[package]]
 name = "hoppin"
-version = "0.0.3"
+version = "0.1.0"
 dependencies = [
  "chrono",
  "hoppin-core",
@@ -241,7 +241,7 @@ dependencies = [
 
 [[package]]
 name = "hoppin-core"
-version = "0.0.3"
+version = "0.1.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -249,7 +249,7 @@ dependencies = [
 
 [[package]]
 name = "hoppin-csv"
-version = "0.0.3"
+version = "0.1.0"
 dependencies = [
  "csv",
  "hoppin-core",
@@ -259,7 +259,7 @@ dependencies = [
 
 [[package]]
 name = "hoppin-encoding"
-version = "0.0.3"
+version = "0.1.0"
 dependencies = [
  "chardetng",
  "encoding_rs",
@@ -267,27 +267,27 @@ dependencies = [
 
 [[package]]
 name = "hoppin-engine"
-version = "0.0.3"
+version = "0.1.0"
 
 [[package]]
 name = "hoppin-excel"
-version = "0.0.3"
+version = "0.1.0"
 
 [[package]]
 name = "hoppin-hop"
-version = "0.0.3"
+version = "0.1.0"
 
 [[package]]
 name = "hoppin-python"
-version = "0.0.3"
+version = "0.1.0"
 
 [[package]]
 name = "hoppin-server"
-version = "0.0.3"
+version = "0.1.0"
 
 [[package]]
 name = "hoppin-snowflake"
-version = "0.0.3"
+version = "0.1.0"
 dependencies = [
  "hoppin-core",
 ]

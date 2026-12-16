@@ -14,7 +14,7 @@ Hoppin's core value, in priority order:
 
 ## Status
 
-Current version: 0.0.3 ([releases](https://github.com/kent-tokyo/hoppin/releases); crates.io: `hoppin`, `hoppin-core`, `hoppin-snowflake`). Implemented: workspace and CI, period parsing and the period-replace SQL plan (dry run, `hoppin replace-plan`) with its safety checks, webhook notifications. Loading data (CSV / Excel / Snowflake execution) is not implemented yet.
+Current version: 0.1.0 ([releases](https://github.com/kent-tokyo/hoppin/releases); crates.io: `hoppin`, `hoppin-core`, `hoppin-encoding`, `hoppin-csv`, `hoppin-snowflake`). Implemented: CSV reading in CJK encodings with detection, `hoppin inspect` / `hoppin convert`, period parsing and the period-replace SQL plan (dry run, `hoppin replace-plan`) with its safety checks, webhook notifications. Excel input and Snowflake execution come in 0.2.0.
 
 ## 0.0.2 — Fix the current implementation (released)
 
@@ -33,7 +33,9 @@ Current version: 0.0.3 ([releases](https://github.com/kent-tokyo/hoppin/releases
 - [x] Plan generation fails if the period column is not loaded
 - [x] Unique run id per execution
 
-## 0.1.0 — CSV and multilingual engine
+## 0.1.0 — CSV and multilingual engine (released)
+
+Still open, carried over: speed comparison with Apache Hop on the baseline machine, Hop compatibility groundwork.
 
 - [x] Streaming CSV reader
 - [x] UTF-8 and BOM

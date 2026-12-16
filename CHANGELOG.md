@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-12-16
+
+CSV files and CJK encodings: read, inspect and re-encode Japanese, Chinese and Korean CSV files without mojibake. New crates on crates.io: `hoppin-encoding`, `hoppin-csv`. Loading into Snowflake is still planned for 0.2.0.
+
 ### Added
 
 - `hoppin-encoding`: UTF-8 (with / without BOM), UTF-16 LE / BE, CP932 (Shift_JIS), EUC-JP, GBK, GB18030, Big5, CP949 (EUC-KR) with common aliases; streaming decoder that reports the line and byte offset of invalid bytes; strict encoder that reports unmappable characters with line and column ([#10])
@@ -70,7 +74,8 @@ First published release (`hoppin` (CLI, `cargo install hoppin`), `hoppin-core`, 
 
 - `--on-missing delete`: months with no file are now deleted without being required in the stage checks, so the run no longer aborts; a run where every month is cleared skips the stage entirely. Cleared months are recorded in the new `cleared_periods` history column ([#7])
 
-[Unreleased]: https://github.com/kent-tokyo/hoppin/compare/v0.0.3...HEAD
+[Unreleased]: https://github.com/kent-tokyo/hoppin/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/kent-tokyo/hoppin/releases/tag/v0.1.0
 [0.0.3]: https://github.com/kent-tokyo/hoppin/releases/tag/v0.0.3
 [0.0.2]: https://github.com/kent-tokyo/hoppin/releases/tag/v0.0.2
 [#1]: https://github.com/kent-tokyo/hoppin/pull/1
