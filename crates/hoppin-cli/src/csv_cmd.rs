@@ -1,9 +1,9 @@
 //! `hoppin inspect` and `hoppin convert`: CSV files in any CJK encoding.
 
-use std::fs::File;
-use std::io::{BufWriter, Write};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 
+use hoppin_core::output::OutputFile;
 use hoppin_csv::write::{ConvertOptions, convert};
 use hoppin_csv::{ColumnType, CsvOptions, CsvReader, HeaderMode, inspect_with_types};
 use hoppin_encoding::{LangHint, TextEncoding};
@@ -229,16 +229,16 @@ pub fn run_convert(args: &[String]) -> Result<u8, String> {
     let [input, output] = c.files.as_slice() else {
         return Err("give one input and one output file (see `hoppin convert --help`)".into());
     };
-    if Path::new(input) == Path::new(output) {
-        return Err("input and output must be different files".into());
+    let mut outputs = vec![Path::new(output)];
+    if let Some(p) = &c.reject {
+        outputs.push(p.as_path());
     }
+    hoppin_core::output::check_paths(&[Path::new(input)], &outputs).map_err(|e| e.to_string())?;
     let mut reader =
         CsvReader::open(input, c.options.clone()).map_err(|e| format!("{input}: {e}"))?;
-    let mut out = BufWriter::new(File::create(output).map_err(|e| format!("{output}: {e}"))?);
+    let mut out = OutputFile::create(output).map_err(|e| format!("{output}: {e}"))?;
     let mut reject_file = match &c.reject {
-        Some(p) => Some(BufWriter::new(
-            File::create(p).map_err(|e| format!("{}: {e}", p.display()))?,
-        )),
+        Some(p) => Some(OutputFile::create(p).map_err(|e| format!("{}: {e}", p.display()))?),
         None => None,
     };
     let options = ConvertOptions {
@@ -254,6 +254,11 @@ pub fn run_convert(args: &[String]) -> Result<u8, String> {
         &options,
     )
     .map_err(|e| format!("{input}: {e}"))?;
+    // Outputs replace their targets only once everything was written.
+    out.commit().map_err(|e| format!("{output}: {e}"))?;
+    if let (Some(w), Some(p)) = (reject_file, &c.reject) {
+        w.commit().map_err(|e| format!("{}: {e}", p.display()))?;
+    }
     let d = reader.detection();
     eprintln!(
         "{input} ({}, {}) -> {output} ({}): {} rows written, {} rejected{}",
@@ -346,5 +351,96 @@ mod tests {
         assert!(parse_args(&args(&["--to", "utf-8"]), false).is_err());
         assert!(parse_args(&args(&["--header", "maybe"]), false).is_err());
         assert!(parse_args(&args(&["--delimiter", "ab"]), false).is_err());
+    }
+
+    fn sandbox(tag: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("hoppin-convert-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    const SALES: &str = "年月,店舗,金額\n202611,東京,1000\n202611,大阪,2000\n";
+
+    fn convert_in(d: &Path, extra: &[&str]) -> Result<u8, String> {
+        let mut a: Vec<String> = extra.iter().map(|s| s.to_string()).collect();
+        a.iter_mut()
+            .for_each(|s| *s = s.replace("{d}", &d.display().to_string()));
+        run_convert(&a)
+    }
+
+    #[test]
+    fn reject_file_cannot_be_the_input() {
+        let d = sandbox("reject-input");
+        let input = d.join("sales_202611.csv");
+        std::fs::write(&input, SALES).unwrap();
+        for reject in [
+            "{d}/sales_202611.csv",
+            "{d}/./sales_202611.csv",
+            "{d}/SALES_202611.CSV",
+        ] {
+            let err = convert_in(
+                &d,
+                &["--reject", reject, "{d}/sales_202611.csv", "{d}/out.csv"],
+            )
+            .unwrap_err();
+            assert!(err.contains("is the input file"), "{err}");
+            assert_eq!(std::fs::read_to_string(&input).unwrap(), SALES);
+        }
+        assert!(!d.join("out.csv").exists());
+    }
+
+    #[test]
+    fn output_cannot_be_the_input_or_the_reject_file() {
+        let d = sandbox("out-input");
+        let input = d.join("in.csv");
+        std::fs::write(&input, SALES).unwrap();
+        std::fs::create_dir_all(d.join("sub")).unwrap();
+        let err = convert_in(&d, &["{d}/in.csv", "{d}/sub/../in.csv"]).unwrap_err();
+        assert!(err.contains("is the input file"), "{err}");
+        let err = convert_in(
+            &d,
+            &["--reject", "{d}/out.csv", "{d}/in.csv", "{d}/out.csv"],
+        )
+        .unwrap_err();
+        assert!(err.contains("same file"), "{err}");
+        assert_eq!(std::fs::read_to_string(&input).unwrap(), SALES);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlinked_input_is_detected() {
+        let d = sandbox("symlink");
+        let input = d.join("in.csv");
+        std::fs::write(&input, SALES).unwrap();
+        std::os::unix::fs::symlink(&input, d.join("link.csv")).unwrap();
+        let err = convert_in(
+            &d,
+            &["--reject", "{d}/link.csv", "{d}/in.csv", "{d}/out.csv"],
+        )
+        .unwrap_err();
+        assert!(err.contains("is the input file"), "{err}");
+        assert_eq!(std::fs::read_to_string(&input).unwrap(), SALES);
+    }
+
+    #[test]
+    fn failed_convert_keeps_existing_output() {
+        let d = sandbox("failed");
+        std::fs::write(d.join("out.csv"), "previous").unwrap();
+        // The input does not exist: nothing is replaced, no temp file is left.
+        assert!(convert_in(&d, &["{d}/missing.csv", "{d}/out.csv"]).is_err());
+        assert_eq!(
+            std::fs::read_to_string(d.join("out.csv")).unwrap(),
+            "previous"
+        );
+        // A successful run replaces it.
+        std::fs::write(d.join("in.csv"), SALES).unwrap();
+        assert_eq!(convert_in(&d, &["{d}/in.csv", "{d}/out.csv"]).unwrap(), 0);
+        assert_eq!(std::fs::read_to_string(d.join("out.csv")).unwrap(), SALES);
+        assert_eq!(
+            std::fs::read_dir(&d).unwrap().count(),
+            2,
+            "no temp files left"
+        );
     }
 }

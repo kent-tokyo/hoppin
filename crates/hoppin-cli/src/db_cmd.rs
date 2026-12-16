@@ -1,9 +1,9 @@
 //! `hoppin db`: PostgreSQL / MySQL / MariaDB.
 
-use std::fs::File;
 use std::io::{self, BufWriter, Write};
 
 use hoppin_core::data::{DataError, Location, RecordSink, Row, Schema};
+use hoppin_core::output::OutputFile;
 use hoppin_db::{Db, Level, redact_url};
 
 pub const HELP: &str = "\
@@ -131,9 +131,10 @@ fn check(a: &Args) -> Result<u8, String> {
 
 fn export(a: &Args) -> Result<u8, String> {
     let url = url(a)?;
-    let mut out: Box<dyn Write> = match &a.output {
-        Some(p) => Box::new(File::create(p).map_err(|e| format!("{p}: {e}"))?),
-        None => Box::new(io::stdout().lock()),
+    // A file output replaces its target only after the whole export worked.
+    let mut out = match &a.output {
+        Some(p) => Out::File(OutputFile::create(p).map_err(|e| format!("{p}: {e}"))?),
+        None => Out::Stdout(io::stdout().lock()),
     };
     if a.bom {
         out.write_all(b"\xEF\xBB\xBF").map_err(|e| e.to_string())?;
@@ -141,27 +142,59 @@ fn export(a: &Args) -> Result<u8, String> {
     let mut sink = CsvSink {
         out: csv::Writer::from_writer(BufWriter::new(out)),
     };
-    runtime()?.block_on(async {
-        let mut db = connect(&url).await?;
-        let sql = match (&a.table, &a.query) {
-            (Some(t), None) => db.select_all(t),
-            (None, Some(q)) => q.clone(),
-            _ => return Err("give one of --table or --query".to_string()),
-        };
-        let report = db
-            .copy_query(&sql, &mut sink)
-            .await
-            .map_err(|e| e.to_string())?;
-        if a.output.is_some() {
-            eprintln!("{} rows", report.rows);
+    runtime()?
+        .block_on(async {
+            let mut db = connect(&url).await?;
+            let sql = match (&a.table, &a.query) {
+                (Some(t), None) => db.select_all(t),
+                (None, Some(q)) => q.clone(),
+                _ => return Err("give one of --table or --query".to_string()),
+            };
+            let report = db
+                .copy_query(&sql, &mut sink)
+                .await
+                .map_err(|e| e.to_string())?;
+            Ok(report.rows)
+        })
+        .and_then(|rows| {
+            let out = sink
+                .out
+                .into_inner()
+                .map_err(|e| e.to_string())?
+                .into_inner()
+                .map_err(|e| e.to_string())?;
+            if let (Out::File(f), Some(p)) = (out, &a.output) {
+                f.commit().map_err(|e| format!("{p}: {e}"))?;
+                eprintln!("{rows} rows");
+            }
+            Ok(0)
+        })
+}
+
+enum Out {
+    File(OutputFile),
+    Stdout(io::StdoutLock<'static>),
+}
+
+impl Write for Out {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        match self {
+            Out::File(f) => f.write(buf),
+            Out::Stdout(s) => s.write(buf),
         }
-        Ok(0)
-    })
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        match self {
+            Out::File(f) => f.flush(),
+            Out::Stdout(s) => s.flush(),
+        }
+    }
 }
 
 /// UTF-8 CSV with a header row; NULL is an empty field.
 struct CsvSink {
-    out: csv::Writer<BufWriter<Box<dyn Write>>>,
+    out: csv::Writer<BufWriter<Out>>,
 }
 
 fn io_err(e: impl std::fmt::Display) -> DataError {

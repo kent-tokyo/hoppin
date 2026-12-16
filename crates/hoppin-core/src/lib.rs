@@ -5,6 +5,7 @@ pub mod date;
 pub mod fingerprint;
 pub mod notify;
 pub mod number;
+pub mod output;
 pub mod period;
 pub mod sql;
 
