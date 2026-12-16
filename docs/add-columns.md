@@ -1,0 +1,41 @@
+# Adding columns while loading (`--add-column`)
+
+`hoppin replace`, `hoppin replace-plan` and `hoppin db load` (replace and
+append) can load columns that are not in the source files. Each
+`--add-column NAME=VALUE` adds one column after the `--columns` read from
+the files; repeat it for several.
+
+| VALUE | Value of every row | Example |
+|---|---|---|
+| `now` / `now(ZONE)` | time of the run | `2026-12-17 07:30:05` |
+| `now-tz` / `now-tz(ZONE)` | the same with its UTC offset (for `TIMESTAMP_TZ` / `timestamptz`) | `2026-12-17 07:30:05 +08:00` |
+| `today` / `today(ZONE)` | date of the run | `2026-12-17` |
+| `file` | source file name | `売上明細表_202611.xlsx` |
+| `path` | source file path as given | `data/売上明細表_202611.xlsx` |
+| `sheet` | sheet name (NULL for CSV files) | `明細` |
+| `load-id` | the run's load id (`--load-id`, also in the load history) | `hoppin-202611-…` |
+| `text:VALUE` | a fixed text | `text:東京支店` |
+
+`ZONE` takes the same names as `--tz`: IANA names (`Asia/Shanghai`),
+`JST`, `UTC`, Japanese / Chinese / Korean names (`北京时间`, `日本時間`) or
+an offset (`+08:00`). Without a zone, `now` and `today` use `--tz` /
+`HOPPIN_TZ`, else the computer's time zone.
+
+```sh
+# Load the time of the run in China time and the source file name
+hoppin replace --table DB.SALES.MONTHLY --month-column 年月 \
+  --columns 年月,店舗,金額 --period this-month \
+  --add-column 'LOADED_AT=now(Asia/Shanghai)' \
+  --add-column SRC=file \
+  --execute 売上明細表_*.xlsx
+```
+
+Rules:
+
+- The time is taken once per run: every row of one run has the same value.
+- An added column cannot also be in `--columns`, a `--sum-columns` column
+  or the period column (those come from the files).
+- `--skip-unchanged` compares the column definitions, not their values: a
+  new run time alone does not reload, a changed definition does.
+- Calculations on other columns are planned with the transform steps
+  (0.3.0).

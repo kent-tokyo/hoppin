@@ -1,5 +1,6 @@
 //! `hoppin` command line interface.
 
+mod add_column;
 mod csv_cmd;
 mod db_cmd;
 mod db_load;

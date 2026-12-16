@@ -35,7 +35,8 @@ Usage:
                  --columns A,B,C --period SPEC [replace options] [--execute] <files...>
   hoppin db load [--url URL] --mode append --table NAME --columns A,B,C
                  [--sum-columns A,B] [--history-table NAME] [--load-id ID]
-                 [--encoding ENC] [--null VALUE] [--execute] <files...>
+                 [--encoding ENC] [--null VALUE] [--add-column NAME=VALUE]
+                 [--execute] <files...>
 
 Period replace (default) takes the same options as `hoppin replace`
 (see `hoppin replace-plan --help`): --period, --on-missing, --same-month,
@@ -44,7 +45,11 @@ It deletes the selected months and inserts the files' rows in one
 transaction, with the same checks, reconciliation and load history.
 
 Append inserts every row of the files in one transaction (nothing is
-deleted). It takes --sum-columns, --encoding and --null too.
+deleted). It takes --sum-columns, --encoding, --null and --add-column too.
+
+--add-column NAME=VALUE loads a column that is not in the files, e.g.
+LOADED_AT=now(Asia/Shanghai) (time of the run in China time), SRC=file
+(source file name) or 店舗=text:東京支店 (see `hoppin replace-plan --help`).
 
 Values are converted to the target's column types before loading: amounts
 such as 1,234.00, ▲234, (234) or ¥1,234 become numbers; dates such as
@@ -66,6 +71,8 @@ struct Job {
     header: String,
     table: String,
     columns: Vec<String>,
+    /// Columns added to every row (`--add-column`).
+    added: Vec<crate::add_column::Resolved>,
     files: Vec<String>,
     skipped: Vec<String>,
     execute: bool,
@@ -141,6 +148,7 @@ fn append_job(url: String, d: Dialect, raw: &[String]) -> Result<Option<Job>, St
     let mut job = None;
     let mut notify = NotifyConfig::default();
     let mut files = Vec::new();
+    let mut add_columns = Vec::new();
     let mut it = raw.iter();
     while let Some(arg) = it.next() {
         let mut val = |name: &str| {
@@ -186,6 +194,7 @@ fn append_job(url: String, d: Dialect, raw: &[String]) -> Result<Option<Job>, St
             }
             "--history-table" => history = Some(val(arg)?),
             "--load-id" => load_id = Some(val(arg)?),
+            "--add-column" => add_columns.push(crate::add_column::parse(&val(arg)?)?),
             "--job" => job = Some(val(arg)?),
             "--execute" => execute = true,
             s if s.starts_with("--") => {
@@ -198,10 +207,15 @@ fn append_job(url: String, d: Dialect, raw: &[String]) -> Result<Option<Job>, St
     if files.is_empty() {
         return Err("no input files".into());
     }
+    crate::add_column::check(&add_columns, &columns, &sum_columns, None)?;
     let target = Target {
         history_table: history.unwrap_or_else(|| default_history(&table)),
         table: table.clone(),
-        columns: columns.clone(),
+        columns: columns
+            .iter()
+            .cloned()
+            .chain(add_columns.iter().map(|c| c.name.clone()))
+            .collect(),
         sum_columns,
     };
     let meta = LoadMeta {
@@ -212,20 +226,29 @@ fn append_job(url: String, d: Dialect, raw: &[String]) -> Result<Option<Job>, St
             Vec::new()
         },
         source_files: files.clone(),
-        read_options: read_options_label(&csv, &crate::excel_cmd::default_options()),
+        read_options: read_options_label(&csv, &crate::excel_cmd::default_options())
+            + &crate::add_column::label(&add_columns),
         ..LoadMeta::default()
     };
     let plan = plan_append(d, &target, &meta).map_err(|e| e.to_string())?;
-    let header = files
+    // `now` without a zone: HOPPIN_TZ, else this computer's time zone.
+    let zone = match std::env::var("HOPPIN_TZ").or_else(|_| std::env::var("HOPPIN_TZ_OFFSET")) {
+        Ok(v) => Some(crate::tz::parse_zone(&v).map_err(|e| format!("HOPPIN_TZ: {e}"))?),
+        Err(_) => None,
+    };
+    let added = crate::add_column::resolve(&add_columns, chrono::Utc::now(), zone, &meta.load_id);
+    let mut header = files
         .iter()
         .map(|f| format!("-- file: {f}\n"))
         .collect::<String>();
+    header.push_str(&crate::add_column::report(&added));
     Ok(Some(Job {
         url,
         plan: Some(plan),
         header,
         table,
         columns,
+        added,
         files,
         skipped: Vec::new(),
         execute,
@@ -288,6 +311,7 @@ fn replace_job(url: String, d: Dialect, raw: &[String]) -> Result<Option<Job>, S
         header: p.header,
         table: p.table,
         columns: p.columns,
+        added: p.added,
         files: p.files,
         skipped: p.skipped,
         execute: p.execute,
@@ -393,6 +417,7 @@ fn execute(job: &Job) -> Result<(u64, bool), String> {
         }
     }
     let files = CsvFiles::new(job.files.clone(), job.columns.clone())
+        .with_added(job.added.clone())
         .with_excel_options(job.excel.clone())
         .with_csv_options(job.csv.clone());
     let runtime = tokio::runtime::Builder::new_current_thread()
@@ -606,6 +631,66 @@ mod tests {
 
     /// The amounts of the 0.1.1 review: SQLite used to store `1,234.00`
     /// and `▲234` as text and sum them as 1, and the load still succeeded.
+    #[test]
+    fn added_columns_are_loaded_on_sqlite() {
+        let dir = std::env::temp_dir().join(format!("hoppin-dbadd-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db_path = dir.join("売上.db");
+        let _ = std::fs::remove_file(&db_path);
+        let url = format!("sqlite://{}?mode=rwc", db_path.display());
+        sqlite_rows(
+            &url,
+            "CREATE TABLE \"売上\" (\"年月\" TEXT, \"金額\" DECIMAL(16,2), \
+             \"LOADED_AT\" TIMESTAMP, \"SRC\" TEXT, \"店舗\" TEXT)",
+        );
+        let csv = dir.join("売上明細表_202611.csv");
+        std::fs::write(&csv, "年月,金額\n202611,100\n202611,200\n").unwrap();
+        let common = [
+            "--url",
+            &url,
+            "--table",
+            "売上",
+            "--columns",
+            "年月,金額",
+            "--sum-columns",
+            "金額",
+            "--add-column",
+            "LOADED_AT=now(Asia/Shanghai)",
+            "--add-column",
+            "SRC=file",
+            "--add-column",
+            "店舗=text:北京店",
+            "--execute",
+        ];
+        let mut replace = args(&common);
+        replace.extend(args(&[
+            "--month-column",
+            "年月",
+            "--period",
+            "202611",
+            "--today",
+            "202612",
+            csv.to_str().unwrap(),
+        ]));
+        assert_eq!(run(&replace).unwrap(), 0);
+        let mut append = args(&["--mode", "append"]);
+        append.extend(args(&common));
+        append.push(csv.to_str().unwrap().into());
+        assert_eq!(run(&append).unwrap(), 0);
+        let rows = sqlite_rows(
+            &url,
+            "SELECT COUNT(*), COUNT(DISTINCT \"LOADED_AT\"), MIN(\"SRC\"), MIN(\"店舗\"), \
+             MIN(length(\"LOADED_AT\")) FROM \"売上\"",
+        );
+        assert_eq!(rows[0][0].as_deref(), Some("4"));
+        // One time per run (two runs, unless they fell in the same second).
+        assert!(matches!(rows[0][1].as_deref(), Some("1" | "2")), "{rows:?}");
+        assert_eq!(rows[0][2].as_deref(), Some("売上明細表_202611.csv"));
+        assert_eq!(rows[0][3].as_deref(), Some("北京店"));
+        assert_eq!(rows[0][4].as_deref(), Some("19"), "{rows:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn amounts_and_dates_are_converted_on_sqlite() {
         let dir = std::env::temp_dir().join(format!("hoppin-dbload-{}", std::process::id()));
