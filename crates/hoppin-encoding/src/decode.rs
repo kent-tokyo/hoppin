@@ -165,7 +165,7 @@ impl<R: Read> DecodeReader<R> {
                 self.eof,
             );
             let new = &self.outbuf[self.out_end..self.out_end + written];
-            self.newlines += new.iter().filter(|&&b| b == b'\n').count() as u64;
+            self.newlines += memchr::memchr_iter(b'\n', new).count() as u64;
             self.in_start += read;
             self.consumed += read as u64;
             self.out_end += written;

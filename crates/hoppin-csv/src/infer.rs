@@ -217,14 +217,17 @@ impl ColumnInference {
         Ok(())
     }
 
-    pub fn add(&mut self, fields: &[String], options: &CsvOptions) {
+    pub fn add<S: AsRef<str>>(&mut self, fields: &[S], options: &CsvOptions) {
         self.add_at(0, fields, options);
     }
 
     /// Like [`add`](Self::add), with the row's line for error reports.
-    pub fn add_at(&mut self, line: u64, fields: &[String], options: &CsvOptions) {
+    pub fn add_at<S: AsRef<str>>(&mut self, line: u64, fields: &[S], options: &CsvOptions) {
         for (col, v) in self.columns.iter_mut().zip(fields) {
-            if options.is_null(v) {
+            let v = v.as_ref();
+            // Trimmed once, for the NULL rule and the type checks.
+            let t = v.trim();
+            if options.null_values.iter().any(|n| n == t) {
                 col.nulls += 1;
                 continue;
             }
@@ -233,7 +236,6 @@ impl ColumnInference {
             col.non_ascii |= !ascii;
             let chars = if ascii { v.len() } else { v.chars().count() };
             col.max_chars = col.max_chars.max(chars);
-            let t = v.trim();
             if col.overridden {
                 if !fits(t, col.ty) {
                     col.type_errors += 1;
@@ -247,11 +249,23 @@ impl ColumnInference {
             }
             let ty = classify(t);
             if matches!(ty, ColumnType::Integer | ColumnType::Decimal) {
-                let normalized = parse_number(t).unwrap_or_else(|| t.to_string());
-                if normalized != t.strip_prefix('+').unwrap_or(t) {
-                    col.formatted_numbers += 1;
-                }
-                let digits = normalized.trim_start_matches('-');
+                // Plain numbers (the common case) are measured in place;
+                // parse_number would return them unchanged, except that a
+                // negative zero loses its sign.
+                let owned;
+                let digits = if is_integer(t) || is_decimal(t) {
+                    let d = t.strip_prefix(['-', '+']).unwrap_or(t);
+                    if t.starts_with('-') && d.bytes().all(|b| matches!(b, b'0' | b'.')) {
+                        col.formatted_numbers += 1;
+                    }
+                    d
+                } else {
+                    owned = parse_number(t).unwrap_or_else(|| t.to_string());
+                    if owned != t.strip_prefix('+').unwrap_or(t) {
+                        col.formatted_numbers += 1;
+                    }
+                    owned.trim_start_matches('-')
+                };
                 let scale = digits.split_once('.').map_or(0, |(_, f)| f.len());
                 let int = digits.split_once('.').map_or(digits, |(i, _)| i);
                 let int_digits = if int == "0" { 0 } else { int.len() };

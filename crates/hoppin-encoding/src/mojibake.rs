@@ -27,25 +27,31 @@ impl fmt::Display for Mojibake {
 
 /// Returns the most likely kind of mojibake in `s`, if any.
 pub fn check(s: &str) -> Option<Mojibake> {
+    // One pass over the characters; the checks keep their order of
+    // precedence below.
+    //
     // UTF-8 hiragana / katakana start with E3 81..E3 83, which CP932 reads as
     // 縺 / 繧 / 繝. Real text almost never contains two of these.
-    let sjis = s
-        .chars()
-        .filter(|c| matches!(c, '縺' | '繧' | '繝'))
-        .count();
-    if sjis >= 2 {
-        return Some(Mojibake::Utf8AsShiftJis);
-    }
-    if s.contains('\u{FFFD}') {
-        return Some(Mojibake::ReplacementChar);
-    }
+    let mut sjis = 0;
+    let mut replacement = false;
     let mut latin = 0;
     let mut prev = '\0';
     for c in s.chars() {
+        match c {
+            '縺' | '繧' | '繝' => sjis += 1,
+            '\u{FFFD}' => replacement = true,
+            _ => {}
+        }
         if is_utf8_lead_as_latin1(prev) && is_continuation_as_latin1(c) {
             latin += 1;
         }
         prev = c;
+    }
+    if sjis >= 2 {
+        return Some(Mojibake::Utf8AsShiftJis);
+    }
+    if replacement {
+        return Some(Mojibake::ReplacementChar);
     }
     if latin >= 1 {
         return Some(Mojibake::Utf8AsLatin1);

@@ -33,7 +33,10 @@ pub fn parse_number(s: &str) -> Option<String> {
         Some((i, f)) => (i, Some(f)),
         None => (t, None),
     };
-    let int = if int.contains(',') {
+    // Check before allocating: most values that reach here (dates, codes,
+    // names) are not numbers.
+    let joined;
+    let int: &str = if int.contains(',') {
         let mut groups = int.split(',');
         let first = groups.next()?;
         if first.is_empty() || first.len() > 3 {
@@ -43,11 +46,12 @@ pub fn parse_number(s: &str) -> Option<String> {
         if rest.iter().any(|g| g.len() != 3) {
             return None;
         }
-        let mut joined = first.to_string();
-        rest.iter().for_each(|g| joined.push_str(g));
-        joined
+        let mut j = first.to_string();
+        rest.iter().for_each(|g| j.push_str(g));
+        joined = j;
+        &joined
     } else {
-        int.to_string()
+        int
     };
     if int.is_empty() || !int.bytes().all(|b| b.is_ascii_digit()) {
         return None;
@@ -55,16 +59,18 @@ pub fn parse_number(s: &str) -> Option<String> {
     if int.len() > 1 && int.starts_with('0') {
         return None;
     }
+    if let Some(f) = frac
+        && (f.is_empty() || !f.bytes().all(|b| b.is_ascii_digit()))
+    {
+        return None;
+    }
     let mut out = String::with_capacity(int.len() + 4);
     let zero = int.bytes().all(|b| b == b'0') && frac.is_none_or(|f| f.bytes().all(|b| b == b'0'));
     if negative && !zero {
         out.push('-');
     }
-    out.push_str(&int);
+    out.push_str(int);
     if let Some(f) = frac {
-        if f.is_empty() || !f.bytes().all(|b| b.is_ascii_digit()) {
-            return None;
-        }
         out.push('.');
         out.push_str(f);
     }

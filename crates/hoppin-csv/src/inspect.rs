@@ -10,7 +10,7 @@ use hoppin_encoding::mojibake::{self, Mojibake};
 use serde::Serialize;
 
 use crate::infer::{ColumnInference, ColumnStats, ColumnType};
-use crate::{CsvOptions, CsvReader, Row, delimiter_name};
+use crate::{CsvOptions, CsvReader, delimiter_name};
 
 const KEEP_EXAMPLES: usize = 20;
 
@@ -82,13 +82,14 @@ pub fn inspect_with_types(
     let mut mojibake_examples = Vec::new();
     let options = reader.options().clone();
     let headers = reader.headers().to_vec();
-    for row in reader.by_ref() {
-        match row? {
-            Row::Good(rec) => {
+    // Borrowed rows: no allocation per field.
+    reader.for_each_borrowed(|row| {
+        match &row.bad {
+            None => {
                 rows += 1;
-                inference.add_at(rec.line, &rec.fields, &options);
+                inference.add_at(row.line, row.fields, &options);
                 let mut found: Option<(usize, Mojibake)> = None;
-                for (i, f) in rec.fields.iter().enumerate() {
+                for (i, f) in row.fields.iter().enumerate() {
                     if !f.is_ascii()
                         && let Some(kind) = mojibake::check(f)
                     {
@@ -100,24 +101,25 @@ pub fn inspect_with_types(
                     moji_rows += 1;
                     if mojibake_examples.len() < KEEP_EXAMPLES {
                         mojibake_examples.push(MojibakeReport {
-                            line: rec.line,
+                            line: row.line,
                             column: headers.get(i).cloned().unwrap_or_default(),
                             kind: kind.to_string(),
                         });
                     }
                 }
             }
-            Row::Bad(bad) => {
+            Some(reason) => {
                 invalid += 1;
                 if invalid_examples.len() < KEEP_EXAMPLES {
                     invalid_examples.push(BadRowReport {
-                        line: bad.line,
-                        reason: bad.reason.to_string(),
+                        line: row.line,
+                        reason: reason.to_string(),
                     });
                 }
             }
         }
-    }
+        Ok(())
+    })?;
     let d = reader.detection();
     let file = path.to_string_lossy().into_owned();
     let mut warnings: Vec<String> = reader

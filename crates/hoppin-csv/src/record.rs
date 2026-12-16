@@ -137,8 +137,12 @@ impl<W: Write> RecordSink for CsvSink<W> {
         self.out.write_all(self.bom).map_err(|e| self.io(e))?;
         if self.header {
             let names: Vec<&str> = schema.names().collect();
-            match self.encoder.encode(&names).map_err(|e| self.io(e))? {
-                Ok(bytes) => self.out.write_all(&bytes).map_err(|e| self.io(e))?,
+            match self
+                .encoder
+                .write_line(&names, &mut self.out)
+                .map_err(|e| self.io(e))?
+            {
+                Ok(()) => {}
                 Err(reason) => {
                     return Err(DataError::new(
                         Location::file(&self.name).with_row(1),
@@ -152,11 +156,12 @@ impl<W: Write> RecordSink for CsvSink<W> {
 
     fn write(&mut self, row: &DataRow) -> Result<Option<String>, DataError> {
         let fields: Vec<String> = row.values.iter().map(ToString::to_string).collect();
-        match self.encoder.encode(&fields).map_err(|e| self.io(e))? {
-            Ok(bytes) => {
-                self.out.write_all(&bytes).map_err(|e| self.io(e))?;
-                Ok(None)
-            }
+        match self
+            .encoder
+            .write_line(&fields, &mut self.out)
+            .map_err(|e| self.io(e))?
+        {
+            Ok(()) => Ok(None),
             Err(reason) => Ok(Some(reason)),
         }
     }

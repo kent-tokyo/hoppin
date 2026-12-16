@@ -16,6 +16,7 @@ csv.workspace = true
 flate2.workspace = true
 hoppin-core.workspace = true
 hoppin-encoding.workspace = true
+memchr.workspace = true
 serde.workspace = true
 
 [dev-dependencies]
