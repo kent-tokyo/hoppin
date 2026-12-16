@@ -1,6 +1,7 @@
 //! `hoppin` command line interface.
 
 mod csv_cmd;
+mod doctor;
 mod notify;
 mod replace_plan;
 
@@ -9,6 +10,7 @@ use std::process::ExitCode;
 const USAGE: &str = "\
 Usage:
   hoppin --version
+  hoppin doctor                              version, OS, encodings, connectors
   hoppin inspect [options] <files...>        (see `hoppin inspect --help`)
   hoppin convert [options] <input> <output>  (see `hoppin convert --help`)
   hoppin replace-plan [options] <files...>   (see `hoppin replace-plan --help`)
@@ -31,6 +33,10 @@ fn main() -> ExitCode {
                 ExitCode::FAILURE
             }
         },
+        Some("doctor") => {
+            print!("{}", doctor::report());
+            ExitCode::SUCCESS
+        }
         Some(cmd @ ("inspect" | "convert")) => {
             let result = if cmd == "inspect" {
                 csv_cmd::run_inspect(&args[1..])

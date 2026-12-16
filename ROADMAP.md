@@ -56,14 +56,14 @@ Current version: 0.0.3 ([releases](https://github.com/kent-tokyo/hoppin/releases
 - [ ] Speed comparison with Apache Hop
 - [ ] Start Hop compatibility in parallel: internal data model design and `.hpl` / `.hwf` sample collection
 - [ ] Quoted fields with line breaks (RFC 4180); type inference never yields an unknown type (Hop pain point)
-- [ ] A file pattern that matches no file is an error by default; gzip input (Hop pain point)
+- [x] A file pattern that matches no file is an error by default; gzip input (Hop pain point)
 - [ ] Every reader (CSV, SQL files, later JSON / XML / HTTP) uses the same encoding setting; no platform-default encoding on any OS (Hop pain point)
 - [ ] Locale-independent parsing and output: UI language and OS locale never change number or date formats (Hop pain point)
 - [ ] Exact decimals (no floats, no scientific notation) (Hop pain point)
 - [ ] One null / empty-string rule, identical on every OS (Hop pain point)
 - [ ] Errors name the file, sheet, row and column (Hop pain point)
-- [ ] Golden-file regression tests for outputs and generated SQL (Hop pain point)
-- [ ] `hoppin doctor`: version, OS, available connectors (Hop pain point)
+- [x] Golden-file regression tests for outputs and generated SQL (Hop pain point)
+- [x] `hoppin doctor`: version, OS, available connectors (Hop pain point)
 
 ## 0.2.0 — Excel and Snowflake execution (first usable release)
 
