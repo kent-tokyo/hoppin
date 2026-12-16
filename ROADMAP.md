@@ -187,3 +187,5 @@ Targets, not measurements. Tracked continuously from early development; baseline
 For Snowflake, measure local conversion, transfer and Snowflake-side processing time separately.
 
 First measurement (2026-12-16, Hoppin 0.1.0 vs Hop 2.20, `benchmarks/README.md`): CSV 1M rows 2.6–3.6× (met), CSV 10M rows 1.0–1.8× (**not met**; needs a faster read path and parallel decode), peak memory under 2 % of Hop (met).
+
+Second measurement (2026-12-16, after the three-thread read path, #39 / #40; Mac M4): CSV 10M rows 4.0–5.8× read and 5.0–5.3× convert (met), about 9 MiB peak memory, converted files byte-identical.

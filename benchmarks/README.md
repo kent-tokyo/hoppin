@@ -101,7 +101,23 @@ it is larger):
 The converted files are byte-identical to the generated UTF-8 file, and
 every output, reject file and `inspect --json` report on the fixtures,
 damaged files and four target encodings is identical to 0.1.2's. The Mac M4
-comparison with Hop above has not been re-run yet.
+comparison with Hop is below.
+
+Mac M4 (baseline machine), main at cd14b53, 10,000,000 rows, median of 3
+runs after one warm-up, `/usr/bin/time -l`. Hop numbers are the 10M-row
+run above (not re-run).
+
+| Task | Input | Hoppin | Hoppin RSS | Hop | Hop / Hoppin |
+|---|---|---:|---:|---:|---:|
+| read | utf-8 | 2.15 s | 8.6 MiB | 9.44 s | 4.4× |
+| read | cp932 | 2.18 s | 8.9 MiB | 8.71 s | 4.0× |
+| read | gb18030 | 2.07 s | 8.9 MiB | 11.95 s | 5.8× |
+| convert → utf-8 | utf-8 | 2.00 s | 8.9 MiB | 9.96 s | 5.0× |
+| convert → utf-8 | cp932 | 1.97 s | 9.1 MiB | 10.49 s | 5.3× |
+| convert → utf-8 | gb18030 | 2.46 s | 9.0 MiB | 13.15 s | 5.3× |
+
+All three converted files are byte-identical to the generated UTF-8 file.
+The gb18030 convert runs were 1.98 s, 2.46 s and 2.48 s.
 
 #### Excel and database loads (after 0.1.2)
 
@@ -134,8 +150,7 @@ fixtures (with `--sheet all`, `--merged fill --skip-hidden`,
 | Target | Result |
 |---|---|
 | 2× Hop's speed at 1M rows | Met: 2.6–3.6× |
-| 3× Hop's speed at 10M rows | **Not met**: 1.0–1.4× read, 1.5–1.8× convert |
+| 3× Hop's speed at 10M rows | Met after 0.1.2: 4.0–5.8× read, 5.0–5.3× convert (was 1.0–1.4× / 1.5–1.8×) |
 | At most 50 % of Hop's memory | Met: under 2 % at 1M and 10M rows |
 
-The 10M-row target needs a faster single-threaded read path (and parallel
-decode for large files); tracked in the roadmap.
+The 10M-row target was met by the three-thread read path (#39).
