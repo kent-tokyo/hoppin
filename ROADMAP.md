@@ -53,7 +53,15 @@ Current version: 0.0.3 ([releases](https://github.com/kent-tokyo/hoppin/releases
 
 ## 0.2.0 — Excel and Snowflake execution (first usable release)
 
-- [ ] Excel reader
+- [ ] Excel reader on Calamine, streaming with bounded memory (xlsx / xlsm / xlsb / xls / ods)
+- [ ] Read Excel files Apache POI (and so Hop) can't ([Excel compatibility](docs/excel-compat.md)):
+  - [ ] Strict OOXML `.xlsx`, `.xlsb`, Excel 95 (BIFF5) `.xls` with a code page option (CP932 / CP936 / CP949 / CP950)
+  - [ ] Large sheets without running out of memory; own size limits instead of POI's zip-bomb ratio check
+  - [ ] Japanese era and CJK date formats detected as dates (`ggge"年"`, `[$-411]`, `[$-1030411]`, `[DBNum1]`)
+  - [ ] `.xls` files that are really HTML, SpreadsheetML 2003 or CSV (detected from the content)
+- [ ] Password-protected workbooks (Hop parity)
+- [ ] Furigana kept out of cell values; 1904 date system; ODS dates
+- [ ] Excel compatibility fixtures and tests (`fixtures/excel/`)
 - [ ] Sheet and header-row selection
 - [ ] Keep Japanese / Chinese / Korean column names
 - [ ] Snowflake authentication and connection

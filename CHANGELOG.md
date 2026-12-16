@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `docs/excel-compat.md` / `docs/excel-compat.ja.md`: Excel files Apache POI (and so Hop) can't read or reads wrongly, tested with POI 6.0.0 and Calamine 0.40.0, what Hoppin adds on top of Calamine, and a fixtures plan
+- `ROADMAP.md` / `ROADMAP_ja.md`: Excel compatibility targets under 0.2.0
+
 ## [0.0.3] - 2026-12-16
 
 Safety fixes for the period replace plan, ahead of real Snowflake execution.
