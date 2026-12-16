@@ -505,7 +505,8 @@ fn xlsx_output_round_trip() {
     use hoppin_engine::Pipeline;
     use hoppin_engine::memory::MemorySource;
     use hoppin_engine::transform::AddConstant;
-    use hoppin_excel::XlsxSink;
+    use hoppin_excel::{XlsxOptions, XlsxSink};
+    use std::io::Read;
 
     let schema = Schema::new(vec![
         Field::new("伝票番号", DataType::String),
@@ -537,7 +538,11 @@ fn xlsx_output_round_trip() {
     let dir = std::env::temp_dir().join(format!("hoppin-xlsx-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("出力.xlsx");
-    let mut sink = XlsxSink::create(&path).unwrap();
+    let options = XlsxOptions {
+        sheet_name: Some("2026/11 売上".into()),
+        lang: Some(hoppin_encoding::LangHint::Ja),
+    };
+    let mut sink = XlsxSink::create_with(&path, options).unwrap();
     let report = Pipeline::new(MemorySource::new("mem", schema, items))
         .transform(AddConstant::new("年月", Value::Text("202611".into())))
         .run(&mut sink)
@@ -545,15 +550,31 @@ fn xlsx_output_round_trip() {
     assert_eq!((report.written, report.rejected), (2, 0));
 
     let r = ExcelReader::open(&path, ExcelOptions::default()).unwrap();
+    assert_eq!(r.info().sheets, ["2026_11 売上"]);
     assert_eq!(r.headers(), ["伝票番号", "日付", "金額", "数量", "年月"]);
     let got = rows(r);
     assert_eq!(got[0].cells[0], text("0001"));
+    assert_eq!(got[0].cells[1], date(2026, 11, 1));
+    assert_eq!(got[1].cells[1], date(2026, 11, 2));
     assert_eq!(got[0].cells[2], Cell::Float(1650.5));
     assert_eq!(got[0].cells[3], Cell::Float(3.0));
     // Too many digits for a double: kept exactly, as text.
     assert_eq!(got[1].cells[2], text("123456789012345678.90"));
     assert_eq!(got[1].cells[0], text("髙橋①"));
     assert!(got[1].cells[3].is_null());
+
+    // Japanese font, bold frozen header with a filter, columns sized to the names.
+    let mut zip = zip::ZipArchive::new(std::fs::File::open(&path).unwrap()).unwrap();
+    let mut part = |name: &str| {
+        let mut s = String::new();
+        zip.by_name(name).unwrap().read_to_string(&mut s).unwrap();
+        s
+    };
+    assert!(part("xl/styles.xml").contains("Yu Gothic"));
+    let sheet = part("xl/worksheets/sheet1.xml");
+    assert!(sheet.contains("state=\"frozen\""), "{sheet}");
+    assert!(sheet.contains("<cols>"), "{sheet}");
+    assert!(part("xl/workbook.xml").contains("_xlnm._FilterDatabase"));
     let _ = std::fs::remove_dir_all(&dir);
 }
 

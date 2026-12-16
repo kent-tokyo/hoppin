@@ -24,7 +24,7 @@ hoppin-server = { path = "crates/hoppin-server", version = "0.1.2" }
 calamine = "0.40"
 office-crypto = "0.4"
 cfb = "0.17"
-elixcee = { version = "1.0.19", default-features = false }
+elixcee = { version = "1.0.21", default-features = false }
 md-5 = "0.10"
 memchr = "2"
 sha1 = "0.10"

@@ -43,7 +43,7 @@ use serde::Serialize;
 pub use cell::Cell;
 pub use inspect::{ExcelInspection, inspect};
 pub use layout::MergedCells;
-pub use sink::XlsxSink;
+pub use sink::{XlsxOptions, XlsxSink};
 pub use sniff::{FileFormat, sniff_path};
 pub use source::{ExcelSource, SheetSelection};
 

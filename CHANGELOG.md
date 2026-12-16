@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `.xlsx` output (elixcee 1.0.21): dates and timestamps are real date cells instead of ISO text; the header row is bold, frozen and filtered; columns are sized to their names (CJK characters count double); the sheet keeps its source name; `--lang` or kana / Hangul in the column names picks the workbook font (Yu Gothic, DengXian, Microsoft JhengHei, Malgun Gothic). `hoppin_excel::XlsxOptions` and `XlsxSink::create_with` ([#42])
 - Benchmarks: on the Mac M4 baseline, 10M-row CSV reading is now 4.0–5.8× and converting 5.0–5.3× faster than Apache Hop 2.20 (the 3× target is met), at about 9 MiB ([#41])
 - Faster Excel reading, with the same results: on a 300,000-row `.xlsx`, `hoppin convert` is about 2.3–2.4× and `hoppin inspect` about 2.5× faster. The worksheet thread now hands rows over in batches of 128 instead of one at a time (the two threads woke each other for every row), and `inspect` scans the sheet layout alongside the rows instead of afterwards. Memory is unchanged: the reader stays at most 256 rows ahead ([#40])
 - `hoppin db load` / `hoppin replace` read CSV files on background threads too (decoding and the source hash included): about 1.5× faster on a 700,000-row SQLite load of CSV, gzip and `.xlsx` files, with the same rows, totals, source hashes and fingerprint ([#40])
@@ -232,3 +233,4 @@ First published release (`hoppin` (CLI, `cargo install hoppin`), `hoppin-core`, 
 [#39]: https://github.com/kent-tokyo/hoppin/pull/39
 [#40]: https://github.com/kent-tokyo/hoppin/pull/40
 [#41]: https://github.com/kent-tokyo/hoppin/pull/41
+[#42]: https://github.com/kent-tokyo/hoppin/pull/42
