@@ -20,6 +20,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `hoppin doctor`: version, OS, supported encodings, readers and connectors ([#15])
 - Exact numeric sizes: `max_precision` next to `max_scale` for integer and decimal columns; numbers are never parsed as floats ([#15])
 - Golden-file regression tests for `inspect` reports (text and JSON) and `convert` output, including a damaged CP932 file ([#15])
+- `hoppin_core::data`: shared record model for readers, transforms and writers (`Value` with exact `Decimal`, `DataType`, `Schema`, `Row`, `Rejected`, `Location` naming file / sheet / row / column, `RecordSource` / `RecordSink` traits) ([#16])
 
 ### Changed
 
@@ -110,6 +111,9 @@ First published release (`hoppin` (CLI, `cargo install hoppin`), `hoppin-core`, 
 [#17]: https://github.com/kent-tokyo/hoppin/pull/17
 [#18]: https://github.com/kent-tokyo/hoppin/pull/18
 [#11]: https://github.com/kent-tokyo/hoppin/pull/11
+[#15]: https://github.com/kent-tokyo/hoppin/pull/15
+[#16]: https://github.com/kent-tokyo/hoppin/pull/16
+[#17]: https://github.com/kent-tokyo/hoppin/pull/17
 [#12]: https://github.com/kent-tokyo/hoppin/pull/12
 [#14]: https://github.com/kent-tokyo/hoppin/pull/14
 [#15]: https://github.com/kent-tokyo/hoppin/pull/15
