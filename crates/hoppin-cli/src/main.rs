@@ -6,6 +6,7 @@ mod db_load;
 mod doctor;
 mod excel_cmd;
 mod excel_convert;
+mod mcp;
 mod notify;
 mod replace_exec;
 mod replace_plan;
@@ -23,6 +24,7 @@ Usage:
   hoppin replace-plan [options] <files...>   (see `hoppin replace-plan --help`)
   hoppin notify-test [options]               (see `hoppin notify-test --help`)
   hoppin serve [--port N] [--open]           web UI in a browser (see `hoppin serve --help`)
+  hoppin mcp [--root DIR] [--allow-execute]  MCP server for AI clients (see `hoppin mcp --help`)
   hoppin db check|export|load [options]      PostgreSQL / MySQL / MariaDB / SQLite (see `hoppin db --help`)";
 
 fn main() -> ExitCode {
@@ -71,6 +73,13 @@ fn main() -> ExitCode {
             }
         }
         Some("serve") => match serve::run(&args[1..]) {
+            Ok(code) => ExitCode::from(code),
+            Err(e) => {
+                eprintln!("error: {e}");
+                ExitCode::FAILURE
+            }
+        },
+        Some("mcp") => match mcp::run(&args[1..]) {
             Ok(code) => ExitCode::from(code),
             Err(e) => {
                 eprintln!("error: {e}");
