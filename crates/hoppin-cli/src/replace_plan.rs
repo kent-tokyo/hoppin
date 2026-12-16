@@ -43,7 +43,7 @@ Run it (hoppin replace … --execute):
                           webhook for the result (Slack / Teams compatible)
 
 CSV / TSV files (plain or .gz):
-  --encoding ENC          utf-8, cp932, gb18030, big5, cp949, ... (default: detect)
+  --encoding ENC          utf-8, cp932, gb18030, big5, cp949, windows-1250, ... (default: detect)
   --null VALUE            text read as NULL; repeat for several
                           (default: empty, NULL, null, \\N)
 
