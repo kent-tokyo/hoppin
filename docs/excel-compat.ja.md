@@ -64,7 +64,7 @@ Hop と同等にするために Hoppin が足す必要があるもの: **パス�
 5. **古い `.xls` のコードページ指定**（#1）: `--xls-codepage 932` を Calamine の `force_codepage` に渡す。
 6. **独自の安全上限**（#7）: 展開後サイズとセル数の上限（設定可）。エラーには上限と設定名を出す。
 7. **形式ごとの値の正規化**: ODS の ISO 日付（#5）、1904 年日付システム（#11）、ふりがなを値に混ぜない（#10）。
-8. **本体への還元**: Calamine が `Simple.xlsb` を読めない問題を報告・修正（#4）。
+8. **本体への還元**: Calamine が `Simple.xlsb` を読めない問題を報告・修正（#4）。Hoppin では対応済み: このファイルは Excel 2007 Beta 2 で作られ、`BrtBundleSh` レコードのリレーションシップ ID の前に 4 バイト余分な欄がある。Calamine が "Unrecognized sheet relationship id" を返したとき、Hoppin はパッケージの複製をメモリ上で作り、そのレコードを書き直して読む（`xlsbfix.rs`）。本体へはまだ報告していない。
 
 0.2.0 の後: BIFF2〜4 のワークシート（#2）、ふりがなを別の列として出す機能（日本語の名前の並べ替えに使える）、Excel への書き出し。
 
@@ -106,7 +106,7 @@ Hop と同等にするために Hoppin が足す必要があるもの: **パス�
 
 ### 実際のファイル
 
-ネット上で見つけた公開ファイルは、URL・SHA-256・ライセンス・出典表記とともに [`fixtures/excel/real-world.toml`](../fixtures/excel/real-world.toml) に記録する。リポジトリには入れず、テストは `HOPPIN_REAL_FIXTURES=1` のときにダウンロードしてハッシュを確認し、`target/real-fixtures/` にキャッシュする。再利用を認めるライセンスのファイルだけを載せる。
+ネット上で見つけた公開ファイルは、URL・SHA-256・ライセンス・出典表記とともに [`fixtures/excel/real-world.toml`](../fixtures/excel/real-world.toml) に記録する。リポジトリには入れず、テストは `HOPPIN_REAL_FIXTURES=1` のときにダウンロードしてハッシュを確認し、`target/real-fixtures/` にキャッシュする。再利用を認めるライセンスのファイルだけを載せる。実行は `HOPPIN_REAL_FIXTURES=1 cargo test -p hoppin-excel --test real_world`。
 
 | ファイル | 実際の形式 | ケース | ライセンス |
 |---|---|---|---|

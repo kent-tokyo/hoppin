@@ -64,7 +64,7 @@ In priority order for 0.2.0:
 5. **Code page option for old `.xls`** (#1): `--xls-codepage 932`, passed to Calamine's `force_codepage`.
 6. **Own safety limits** (#7): maximum uncompressed size and cell count, configurable, with an error message that names the limit and the setting.
 7. **Normalize values from every format**: ODS ISO dates (#5), the 1904 date system (#11), furigana kept out of values (#10).
-8. **Upstream**: report and fix Calamine's failure on `Simple.xlsb` (#4).
+8. **Upstream**: report and fix Calamine's failure on `Simple.xlsb` (#4). Done in Hoppin: the file was written by Excel 2007 Beta 2, whose `BrtBundleSh` records have an extra 4-byte field before the relationship id; Hoppin rewrites those records in a copy of the package in memory (`xlsbfix.rs`) when Calamine reports "Unrecognized sheet relationship id". Not reported upstream yet.
 
 Later (not 0.2.0): BIFF2–4 worksheets (#2), furigana as a separate column (useful for sorting Japanese names), writing Excel.
 
@@ -106,7 +106,7 @@ Rules:
 
 ### Real-world files
 
-Public files found on the web are listed in [`fixtures/excel/real-world.toml`](../fixtures/excel/real-world.toml) with their URL, SHA-256, license and attribution. They are not committed: tests download them on demand with `HOPPIN_REAL_FIXTURES=1`, check the hash, and cache them under `target/real-fixtures/`. Only files whose license allows reuse are listed.
+Public files found on the web are listed in [`fixtures/excel/real-world.toml`](../fixtures/excel/real-world.toml) with their URL, SHA-256, license and attribution. They are not committed: tests download them on demand with `HOPPIN_REAL_FIXTURES=1`, check the hash, and cache them under `target/real-fixtures/`. Only files whose license allows reuse are listed. Run them with `HOPPIN_REAL_FIXTURES=1 cargo test -p hoppin-excel --test real_world`.
 
 | File | Real format | Case | License |
 |---|---|---|---|

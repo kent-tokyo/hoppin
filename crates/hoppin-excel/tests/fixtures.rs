@@ -556,3 +556,24 @@ fn xlsx_output_round_trip() {
     assert!(got[1].cells[3].is_null());
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn xlsb_from_excel_2007_beta() {
+    // Sheet records with an extra field (Excel 2007 Beta 2): Calamine stops
+    // with "Unrecognized sheet relationship id"; Hoppin repairs a copy.
+    let r = ExcelReader::open(
+        fixture("poi_Simple.xlsb"),
+        ExcelOptions {
+            header: HeaderRow::None,
+            ..ExcelOptions::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(r.info().sheets, ["Sheet1", "Sheet2", "Sheet3"]);
+    assert_eq!(
+        rows(r)[0].cells,
+        [text(
+            "This is an example spreadsheet created with Microsoft Excel 2007 Beta 2."
+        )]
+    );
+}

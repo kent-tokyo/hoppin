@@ -25,6 +25,7 @@ The cases are numbered as in [docs/excel-compat.md](../../docs/excel-compat.md).
 | `poi_testEXCEL_95.xls` | #1: Excel 95 (BIFF5) | Apache POI `test-data/spreadsheet/testEXCEL_95.xls` |
 | `poi_testEXCEL_4.xls` | #2: Excel 4 (BIFF4), must give a clear error | Apache POI `testEXCEL_4.xls` |
 | `poi_testVarious.xlsb` | #4: binary workbook | Apache POI `testVarious.xlsb` |
+| `poi_Simple.xlsb` | #4: `.xlsb` from Excel 2007 Beta 2 with an extra field in its sheet records (Calamine fails) | Apache POI `Simple.xlsb` |
 | `poi_sample.strict.xlsx` | #3: Strict OOXML saved by Excel | Apache POI `sample.strict.xlsx` |
 | `poi_51519.xlsx` | #10: Japanese text with furigana | Apache POI `51519.xlsx` |
 | `real-world.toml` | Public files from the web, not committed | Downloaded on demand; see the file |
