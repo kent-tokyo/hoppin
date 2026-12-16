@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- Benchmarks: on the Mac M4 baseline, 10M-row CSV reading is now 4.0–5.8× and converting 5.0–5.3× faster than Apache Hop 2.20 (the 3× target is met), at about 9 MiB ([#PR])
+- Benchmarks: on the Mac M4 baseline, 10M-row CSV reading is now 4.0–5.8× and converting 5.0–5.3× faster than Apache Hop 2.20 (the 3× target is met), at about 9 MiB ([#41])
 - Faster Excel reading, with the same results: on a 300,000-row `.xlsx`, `hoppin convert` is about 2.3–2.4× and `hoppin inspect` about 2.5× faster. The worksheet thread now hands rows over in batches of 128 instead of one at a time (the two threads woke each other for every row), and `inspect` scans the sheet layout alongside the rows instead of afterwards. Memory is unchanged: the reader stays at most 256 rows ahead ([#40])
 - `hoppin db load` / `hoppin replace` read CSV files on background threads too (decoding and the source hash included): about 1.5× faster on a 700,000-row SQLite load of CSV, gzip and `.xlsx` files, with the same rows, totals, source hashes and fingerprint ([#40])
 - Faster CSV / TSV reading, with the same results: `hoppin inspect` is about 2.8× and `hoppin convert` about 2.1–2.4× faster on 10 million rows (4-CPU Linux VM, UTF-8 and CP932). Files are decoded, parsed and processed on three threads with bounded buffers, so memory stays flat (about 7 MB instead of 5.5 MB). `inspect` and `convert` no longer allocate every field, numbers are measured without copies, and U+FFFD is found with one search per row. All outputs, reject files and reports were compared byte for byte with 0.1.2 on the CJK fixtures, damaged and invalid rows, and four target encodings ([#39])
@@ -231,3 +231,4 @@ First published release (`hoppin` (CLI, `cargo install hoppin`), `hoppin-core`, 
 [#38]: https://github.com/kent-tokyo/hoppin/pull/38
 [#39]: https://github.com/kent-tokyo/hoppin/pull/39
 [#40]: https://github.com/kent-tokyo/hoppin/pull/40
+[#41]: https://github.com/kent-tokyo/hoppin/pull/41
