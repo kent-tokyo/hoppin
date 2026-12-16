@@ -1,0 +1,387 @@
+//! Period replace ("洗い替え") plans for Snowflake.
+//!
+//! A replace load swaps out exactly the selected months of a target table:
+//!
+//! 1. Create a temporary stage table shaped like the target.
+//! 2. Load the source files into the stage table (`COPY INTO`).
+//! 3. Check the stage: every row must fall in the selected months, and every
+//!    selected month must have rows. Otherwise stop before touching the target.
+//! 4. In one transaction: `DELETE` the selected months, `INSERT` from the
+//!    stage, and record the load in a history table, then `COMMIT`.
+//!
+//! Re-running the same load gives the same result (no double registration),
+//! and a failure before `COMMIT` leaves the target as it was.
+
+use hoppin_core::{MonthSet, Period};
+
+/// How the target table records which month a row belongs to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PeriodColumn {
+    /// A text column holding `YYYYMM` (for example `対象月 = '202611'`).
+    YearMonthText(String),
+    /// A `DATE` / `TIMESTAMP` column (for example `売上日`).
+    Date(String),
+}
+
+/// Settings for a period replace load.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReplaceTarget {
+    /// Target table, optionally qualified (`DB.SCHEMA.TABLE`). Each part is quoted.
+    pub table: String,
+    /// Column that decides the month of each row.
+    pub period_column: PeriodColumn,
+    /// Columns to copy from the stage into the target.
+    pub columns: Vec<String>,
+    /// Load history table, optionally qualified. Created if missing.
+    pub history_table: String,
+}
+
+/// One step of a replace plan, run in order by the executor.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Step {
+    /// Run a statement.
+    Sql(String),
+    /// Load the source files into the stage table (done by the loader).
+    LoadStage { stage_table: String },
+    /// Run a `SELECT` that returns one number; anything but 0 aborts the
+    /// load (with `ROLLBACK` if a transaction is open).
+    ExpectZero { sql: String, reason: String },
+}
+
+/// A full replace plan.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReplacePlan {
+    pub months: MonthSet,
+    pub steps: Vec<Step>,
+}
+
+impl ReplacePlan {
+    /// The plan as an annotated SQL script, for dry runs and review.
+    pub fn to_sql_script(&self) -> String {
+        let mut out = format!("-- Hoppin period replace: {}\n", self.months.label());
+        for step in &self.steps {
+            match step {
+                Step::Sql(sql) => out.push_str(&format!("{sql};\n")),
+                Step::LoadStage { stage_table } => out.push_str(&format!(
+                    "-- [load] source files are loaded into {stage_table} here (COPY INTO)\n"
+                )),
+                Step::ExpectZero { sql, reason } => out.push_str(&format!(
+                    "-- [check] must return 0, otherwise abort: {reason}\n{sql};\n"
+                )),
+            }
+        }
+        out
+    }
+}
+
+/// Error building a plan.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PlanError {
+    NoMonths,
+    NoColumns,
+}
+
+impl std::fmt::Display for PlanError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            PlanError::NoMonths => f.write_str("no months selected"),
+            PlanError::NoColumns => f.write_str("no columns to load"),
+        }
+    }
+}
+
+impl std::error::Error for PlanError {}
+
+/// Build the replace plan for `months`.
+///
+/// `load_id` identifies this run in the history table; `source_files` are
+/// recorded there too.
+pub fn plan_replace(
+    target: &ReplaceTarget,
+    months: &MonthSet,
+    load_id: &str,
+    source_files: &[String],
+) -> Result<ReplacePlan, PlanError> {
+    if months.is_empty() {
+        return Err(PlanError::NoMonths);
+    }
+    if target.columns.is_empty() {
+        return Err(PlanError::NoColumns);
+    }
+    let table = quote_name(&target.table);
+    let stage = quote_name(&stage_table_name(&target.table, load_id));
+    let history = quote_name(&target.history_table);
+    let cols = target
+        .columns
+        .iter()
+        .map(|c| quote_ident(c))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let (col, month_expr) = match &target.period_column {
+        PeriodColumn::YearMonthText(c) => (quote_ident(c), quote_ident(c)),
+        PeriodColumn::Date(c) => {
+            let q = quote_ident(c);
+            (q.clone(), format!("TO_CHAR({q}, 'YYYYMM')"))
+        }
+    };
+    let in_months = months_predicate(&target.period_column, &col, months);
+    let month_list = months
+        .months()
+        .iter()
+        .map(|m| format!("('{m}')"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let label = quote_str(&months.label());
+    let files = quote_str(&source_files.join("\n"));
+    let load_id_lit = quote_str(load_id);
+    let table_lit = quote_str(&target.table);
+
+    let steps = vec![
+        Step::Sql(format!(
+            "CREATE TABLE IF NOT EXISTS {history} (\n  \
+             load_id VARCHAR NOT NULL,\n  \
+             target_table VARCHAR NOT NULL,\n  \
+             periods VARCHAR NOT NULL,\n  \
+             source_files VARCHAR,\n  \
+             row_count NUMBER NOT NULL,\n  \
+             loaded_at TIMESTAMP_TZ NOT NULL DEFAULT CURRENT_TIMESTAMP()\n)"
+        )),
+        Step::Sql(format!(
+            "CREATE OR REPLACE TEMPORARY TABLE {stage} LIKE {table}"
+        )),
+        Step::LoadStage {
+            stage_table: stage.clone(),
+        },
+        Step::ExpectZero {
+            sql: format!("SELECT COUNT(*) FROM {stage} WHERE {col} IS NULL OR NOT ({in_months})"),
+            reason: "stage has rows outside the selected months".into(),
+        },
+        Step::ExpectZero {
+            sql: format!(
+                "SELECT COUNT(*) FROM (VALUES {month_list}) AS m(ym)\n  \
+                 WHERE m.ym NOT IN (SELECT DISTINCT {month_expr} FROM {stage})"
+            ),
+            reason: "a selected month has no rows in the source files".into(),
+        },
+        Step::Sql("BEGIN TRANSACTION".into()),
+        Step::Sql(format!("DELETE FROM {table} WHERE {in_months}")),
+        Step::Sql(format!(
+            "INSERT INTO {table} ({cols})\n  SELECT {cols} FROM {stage}"
+        )),
+        Step::Sql(format!(
+            "INSERT INTO {history} (load_id, target_table, periods, source_files, row_count)\n  \
+             SELECT {load_id_lit}, {table_lit}, {label}, {files}, COUNT(*) FROM {stage}"
+        )),
+        Step::Sql("COMMIT".into()),
+        Step::Sql(format!("DROP TABLE IF EXISTS {stage}")),
+    ];
+    Ok(ReplacePlan {
+        months: months.clone(),
+        steps,
+    })
+}
+
+/// `WHERE` predicate matching the selected months.
+fn months_predicate(kind: &PeriodColumn, col: &str, months: &MonthSet) -> String {
+    match kind {
+        PeriodColumn::YearMonthText(_) => {
+            let list: Vec<String> = months.months().iter().map(|m| format!("'{m}'")).collect();
+            if list.len() == 1 {
+                format!("{col} = {}", list[0])
+            } else {
+                format!("{col} IN ({})", list.join(", "))
+            }
+        }
+        PeriodColumn::Date(_) => {
+            // Half-open date ranges keep partition pruning working.
+            let parts: Vec<String> = months
+                .ranges()
+                .iter()
+                .map(|(first, last)| {
+                    let (y0, m0) = first.first_month();
+                    let (y1, m1) = last.end_exclusive_month();
+                    format!("({col} >= '{y0:04}-{m0:02}-01' AND {col} < '{y1:04}-{m1:02}-01')")
+                })
+                .collect();
+            if parts.len() == 1 {
+                parts[0]
+                    .trim_start_matches('(')
+                    .trim_end_matches(')')
+                    .to_string()
+            } else {
+                parts.join(" OR ")
+            }
+        }
+    }
+}
+
+/// Stage table name: same database and schema as the target.
+fn stage_table_name(table: &str, load_id: &str) -> String {
+    let safe: String = load_id
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+        .collect();
+    match table.rsplit_once('.') {
+        Some((prefix, name)) => format!("{prefix}.HOPPIN_STAGE_{name}_{safe}"),
+        None => format!("HOPPIN_STAGE_{table}_{safe}"),
+    }
+}
+
+/// Quote one identifier (`売上明細` -> `"売上明細"`).
+pub fn quote_ident(name: &str) -> String {
+    format!("\"{}\"", name.replace('"', "\"\""))
+}
+
+/// Quote a possibly qualified name, part by part.
+pub fn quote_name(name: &str) -> String {
+    name.split('.')
+        .map(quote_ident)
+        .collect::<Vec<_>>()
+        .join(".")
+}
+
+/// Quote a string literal.
+pub fn quote_str(s: &str) -> String {
+    format!("'{}'", s.replace('\\', "\\\\").replace('\'', "''"))
+}
+
+/// Convenience: a single month or year.
+pub fn plan_replace_period(
+    target: &ReplaceTarget,
+    period: Period,
+    load_id: &str,
+    source_files: &[String],
+) -> Result<ReplacePlan, PlanError> {
+    plan_replace(target, &period.into(), load_id, source_files)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use hoppin_core::PeriodSpec;
+
+    fn target(col: PeriodColumn) -> ReplaceTarget {
+        ReplaceTarget {
+            table: "SALES.PUBLIC.売上明細".into(),
+            period_column: col,
+            columns: vec!["対象月".into(), "売上日".into(), "金額".into()],
+            history_table: "SALES.PUBLIC.HOPPIN_LOAD_HISTORY".into(),
+        }
+    }
+
+    fn sql_steps(plan: &ReplacePlan) -> Vec<&str> {
+        plan.steps
+            .iter()
+            .filter_map(|s| match s {
+                Step::Sql(q) => Some(q.as_str()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn single_month_text_column() {
+        let t = target(PeriodColumn::YearMonthText("対象月".into()));
+        let p = Period::parse("202611").unwrap();
+        let plan = plan_replace_period(&t, p, "run-1", &["売上明細表_202611.xlsx".into()]).unwrap();
+        let sql = sql_steps(&plan);
+        assert!(
+            sql.contains(&r#"DELETE FROM "SALES"."PUBLIC"."売上明細" WHERE "対象月" = '202611'"#)
+        );
+        // Delete and insert are inside one transaction.
+        let begin = sql.iter().position(|s| *s == "BEGIN TRANSACTION").unwrap();
+        let commit = sql.iter().position(|s| *s == "COMMIT").unwrap();
+        let delete = sql.iter().position(|s| s.starts_with("DELETE")).unwrap();
+        let insert = sql
+            .iter()
+            .position(|s| s.starts_with("INSERT INTO \"SALES\".\"PUBLIC\".\"売上明細\""))
+            .unwrap();
+        assert!(begin < delete && delete < insert && insert < commit);
+        // Checks and the stage load come before the transaction.
+        let load = plan
+            .steps
+            .iter()
+            .position(|s| matches!(s, Step::LoadStage { .. }))
+            .unwrap();
+        let checks: Vec<usize> = plan
+            .steps
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| matches!(s, Step::ExpectZero { .. }))
+            .map(|(i, _)| i)
+            .collect();
+        let begin_step = plan
+            .steps
+            .iter()
+            .position(|s| *s == Step::Sql("BEGIN TRANSACTION".into()))
+            .unwrap();
+        assert_eq!(checks.len(), 2);
+        assert!(checks.iter().all(|&i| load < i && i < begin_step));
+    }
+
+    #[test]
+    fn year_and_relative_months() {
+        let t = target(PeriodColumn::YearMonthText("対象月".into()));
+        let year = plan_replace_period(&t, Period::Year(2026), "r", &[]).unwrap();
+        assert!(year.to_sql_script().contains("'202601', '202602'"));
+        assert!(year.to_sql_script().contains("'202612')"));
+
+        let months = PeriodSpec::parse("this-month,last-month")
+            .unwrap()
+            .resolve((2027, 1));
+        let plan = plan_replace(&t, &months, "r", &[]).unwrap();
+        assert!(
+            sql_steps(&plan)
+                .iter()
+                .any(|s| s.ends_with(r#"WHERE "対象月" IN ('202612', '202701')"#))
+        );
+    }
+
+    #[test]
+    fn date_column_uses_ranges() {
+        let t = target(PeriodColumn::Date("売上日".into()));
+        let months = PeriodSpec::parse("202611,202612,202603")
+            .unwrap()
+            .resolve((2026, 1));
+        let plan = plan_replace(&t, &months, "r", &[]).unwrap();
+        let script = plan.to_sql_script();
+        assert!(script.contains(
+            r#"("売上日" >= '2026-03-01' AND "売上日" < '2026-04-01') OR ("売上日" >= '2026-11-01' AND "売上日" < '2027-01-01')"#
+        ));
+        assert!(script.contains(r#"TO_CHAR("売上日", 'YYYYMM')"#));
+
+        let one = plan_replace_period(&t, Period::Year(2026), "r", &[]).unwrap();
+        assert!(
+            sql_steps(&one)
+                .iter()
+                .any(|s| s
+                    .ends_with(r#"WHERE "売上日" >= '2026-01-01' AND "売上日" < '2027-01-01'"#))
+        );
+    }
+
+    #[test]
+    fn quoting() {
+        assert_eq!(quote_ident(r#"a"b"#), r#""a""b""#);
+        assert_eq!(quote_name("db.sch.表"), r#""db"."sch"."表""#);
+        assert_eq!(quote_str("O'Brien\\x"), r"'O''Brien\\x'");
+        assert_eq!(
+            stage_table_name("db.s.t", "2026-12-16T00:00"),
+            "db.s.HOPPIN_STAGE_t_2026_12_16T00_00"
+        );
+    }
+
+    #[test]
+    fn rejects_empty_input() {
+        let t = target(PeriodColumn::YearMonthText("対象月".into()));
+        assert_eq!(
+            plan_replace(&t, &MonthSet::new([]), "r", &[]),
+            Err(PlanError::NoMonths)
+        );
+        let mut t2 = t.clone();
+        t2.columns.clear();
+        assert_eq!(
+            plan_replace_period(&t2, Period::Year(2026), "r", &[]),
+            Err(PlanError::NoColumns)
+        );
+    }
+}

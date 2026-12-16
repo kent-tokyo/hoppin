@@ -9,6 +9,7 @@ dependencies = [
  "hoppin-core",
  "hoppin-engine",
  "hoppin-hop",
+ "hoppin-snowflake",
 ]
 
 [[package]]
