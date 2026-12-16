@@ -1,8 +1,8 @@
-# Databases: PostgreSQL, MySQL, MariaDB
+# Databases: PostgreSQL, MySQL, MariaDB, SQLite
 
 English | [日本語](databases.ja.md)
 
-Hoppin reads from and loads into PostgreSQL, MySQL and MariaDB with the same plans and safety rules as Snowflake (`hoppin_core::sql`).
+Hoppin reads from and loads into PostgreSQL, MySQL, MariaDB and SQLite with the same plans and safety rules as Snowflake (`hoppin_core::sql`).
 
 | | PostgreSQL | MySQL | MariaDB |
 |---|---|---|---|
@@ -10,6 +10,8 @@ Hoppin reads from and loads into PostgreSQL, MySQL and MariaDB with the same pla
 | Tested in CI | 17 | 8.4 | 11 |
 | Identifiers | `"売上明細"` | `` `売上明細` `` | `` `売上明細` `` |
 | Stage table | `TEMPORARY`, not schema-qualified | `TEMPORARY`, same database | same as MySQL |
+
+SQLite: `sqlite://売上.db` (or `sqlite://売上.db?mode=rwc` to create it), tested on every PR. It keeps `DECIMAL` as floating point, so totals are compared to 6 decimal places and amounts beyond 15 significant digits lose precision; it does not enforce `VARCHAR` lengths.
 
 Put the URL in `HOPPIN_DB_URL` to keep the password out of your shell history.
 

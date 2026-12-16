@@ -1,7 +1,8 @@
-//! Tests against real PostgreSQL / MySQL / MariaDB servers.
+//! The same load scenarios on every backend.
 //!
-//! Each test runs for every database whose URL is set and is skipped
-//! otherwise (CI starts the servers as service containers):
+//! SQLite (in memory) always runs, so the main CI job catches regressions
+//! without a server. PostgreSQL / MySQL / MariaDB run when their URL is set
+//! (the Databases workflow starts them as service containers):
 //!
 //! ```text
 //! HOPPIN_TEST_POSTGRES_URL=postgres://postgres:hoppin@localhost:5432/hoppin
@@ -25,20 +26,23 @@ use hoppin_db::{Db, Level};
 static LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 fn urls() -> Vec<(&'static str, String)> {
-    [
-        ("postgres", "HOPPIN_TEST_POSTGRES_URL"),
-        ("mysql", "HOPPIN_TEST_MYSQL_URL"),
-        ("mariadb", "HOPPIN_TEST_MARIADB_URL"),
-    ]
-    .into_iter()
-    .filter_map(|(name, var)| match std::env::var(var) {
-        Ok(url) if !url.is_empty() => Some((name, url)),
-        _ => {
-            eprintln!("skipping {name}: {var} is not set");
-            None
-        }
-    })
-    .collect()
+    let mut all = vec![("sqlite", "sqlite::memory:".to_string())];
+    all.extend(
+        [
+            ("postgres", "HOPPIN_TEST_POSTGRES_URL"),
+            ("mysql", "HOPPIN_TEST_MYSQL_URL"),
+            ("mariadb", "HOPPIN_TEST_MARIADB_URL"),
+        ]
+        .into_iter()
+        .filter_map(|(name, var)| match std::env::var(var) {
+            Ok(url) if !url.is_empty() => Some((name, url)),
+            _ => {
+                eprintln!("skipping {name}: {var} is not set");
+                None
+            }
+        }),
+    );
+    all
 }
 
 struct Rows {
@@ -187,11 +191,20 @@ async fn table_rows(db: &mut Db) -> Vec<Vec<Option<String>>> {
         d.quote_ident("対象月"),
         d.quote_ident("売上日"),
         d.quote_ident("店舗"),
-        d.year_month_of_text(&d.quote_ident("金額")),
+        amount_text(d, &d.quote_ident("金額")),
         d.quote_name(TABLE)
     ))
     .await
     .unwrap()
+}
+
+/// An amount as text with two decimals (SQLite keeps DECIMAL as REAL).
+fn amount_text(d: Dialect, col: &str) -> String {
+    if d == Dialect::Sqlite {
+        format!("printf('%.2f', {col})")
+    } else {
+        d.year_month_of_text(col)
+    }
 }
 
 async fn history(db: &mut Db) -> Vec<Vec<Option<String>>> {
@@ -461,12 +474,15 @@ async fn rejected_rows_and_bad_values_stop_before_loading() {
         let before = table_rows(&mut db).await;
         let plan = plan_append(db.dialect(), &target(), &meta("run-r")).unwrap();
         // 21 characters do not fit VARCHAR(20): an error, never a silent cut.
-        let mut src = source(&[("202612", (2026, 12, 1), &"あ".repeat(21), "1")]);
-        let e = run_plan(&mut db, &plan, &mut src, RunOptions::default())
-            .await
-            .unwrap_err();
-        assert!(!e.rolled_back, "{name}");
-        assert_eq!(table_rows(&mut db).await, before, "{name}");
+        // (SQLite does not enforce VARCHAR lengths.)
+        if db.dialect() != Dialect::Sqlite {
+            let mut src = source(&[("202612", (2026, 12, 1), &"あ".repeat(21), "1")]);
+            let e = run_plan(&mut db, &plan, &mut src, RunOptions::default())
+                .await
+                .unwrap_err();
+            assert!(!e.rolled_back, "{name}");
+            assert_eq!(table_rows(&mut db).await, before, "{name}");
+        }
 
         let mut src = source(&[("202612", (2026, 12, 1), "本店", "1")]);
         let mut items: Vec<Item> = src.items.by_ref().collect();
@@ -514,5 +530,115 @@ async fn postgres_numeric_and_types_are_exact() {
         assert_eq!(r[3], Value::Null);
         assert_eq!(r[4], Value::Text("令和".into()));
         assert_eq!(r[5], Value::Text("infinity".into()));
+    }
+}
+
+#[tokio::test]
+async fn month_without_source_rows_aborts() {
+    let _guard = LOCK.lock().await;
+    for (name, url) in urls() {
+        let mut db = Db::connect(&url).await.unwrap();
+        reset(&mut db, "").await;
+        let before = table_rows(&mut db).await;
+        let plan = plan_replace(
+            db.dialect(),
+            &target(),
+            &PeriodColumn::YearMonthText("対象月".into()),
+            &november(),
+            &meta("run-empty"),
+        )
+        .unwrap();
+        let e = run_plan(&mut db, &plan, &mut source(&[]), RunOptions::default())
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(&e.kind, RunErrorKind::Check { reason, .. } if reason.contains("no rows")),
+            "{name}: {e}"
+        );
+        assert!(!e.rolled_back);
+        assert_eq!(table_rows(&mut db).await, before, "{name}");
+    }
+}
+
+/// A trigger doubles amounts on insert, so the target's total no longer
+/// matches the source: the reconciliation fails after DELETE and INSERT,
+/// and the rollback restores the old November rows.
+#[tokio::test]
+async fn total_mismatch_rolls_back() {
+    let _guard = LOCK.lock().await;
+    for (name, url) in urls() {
+        let mut db = Db::connect(&url).await.unwrap();
+        let d = db.dialect();
+        reset(&mut db, "").await;
+        let t = d.quote_name(TABLE);
+        let amount = d.quote_ident("金額");
+        let trigger = match d {
+            Dialect::Postgres => format!(
+                "CREATE OR REPLACE FUNCTION hoppin_double() RETURNS trigger AS $$ \
+                 BEGIN NEW.{amount} := NEW.{amount} * 2; RETURN NEW; END $$ LANGUAGE plpgsql; \
+                 CREATE TRIGGER hoppin_double BEFORE INSERT ON {t} \
+                 FOR EACH ROW EXECUTE FUNCTION hoppin_double()"
+            ),
+            Dialect::Sqlite => format!(
+                "CREATE TRIGGER hoppin_double AFTER INSERT ON {t} BEGIN \
+                 UPDATE {t} SET {amount} = {amount} * 2 WHERE rowid = NEW.rowid; END"
+            ),
+            _ => format!(
+                "CREATE TRIGGER hoppin_double BEFORE INSERT ON {t} \
+                 FOR EACH ROW SET NEW.{amount} = NEW.{amount} * 2"
+            ),
+        };
+        db.execute(&trigger).await.unwrap();
+        let before = table_rows(&mut db).await;
+        let plan = plan_replace(
+            d,
+            &target(),
+            &PeriodColumn::YearMonthText("対象月".into()),
+            &november(),
+            &meta("run-sum"),
+        )
+        .unwrap();
+        let mut src = source(&[("202611", (2026, 11, 3), "𠮷野家", "10.00")]);
+        let e = run_plan(&mut db, &plan, &mut src, RunOptions::default())
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(&e.kind, RunErrorKind::Check { reason, .. } if reason.contains("total of 金額")),
+            "{name}: {e}"
+        );
+        assert!(e.rolled_back, "{name}");
+        assert_eq!(table_rows(&mut db).await, before, "{name}");
+        let h = history(&mut db).await;
+        assert_eq!(s(&h[0][2]), "failed", "{name}");
+    }
+}
+
+/// `--on-missing delete` with no file at all: the month is only deleted.
+#[tokio::test]
+async fn delete_only() {
+    let _guard = LOCK.lock().await;
+    for (name, url) in urls() {
+        let mut db = Db::connect(&url).await.unwrap();
+        reset(&mut db, "").await;
+        let m = LoadMeta {
+            cleared: vec![Period::month(2026, 11).unwrap()],
+            ..meta("run-del")
+        };
+        let plan = plan_replace(
+            db.dialect(),
+            &target(),
+            &PeriodColumn::Date("売上日".into()),
+            &MonthSet::new([]),
+            &m,
+        )
+        .unwrap();
+        run_plan(&mut db, &plan, &mut source(&[]), RunOptions::default())
+            .await
+            .unwrap();
+        let rows = table_rows(&mut db).await;
+        assert_eq!(rows.len(), 1, "{name}");
+        assert_eq!((s(&rows[0][0]), s(&rows[0][3])), ("202610", "100.00"));
+        let h = history(&mut db).await;
+        assert_eq!((s(&h[0][2]), s(&h[0][3])), ("success", "0"), "{name}");
     }
 }

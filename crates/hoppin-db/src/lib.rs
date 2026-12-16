@@ -20,11 +20,11 @@ mod value;
 use std::fmt;
 
 use futures_util::TryStreamExt;
-use hoppin_core::data::{DataError, Field, RecordSink, Row, Schema, Value};
+use hoppin_core::data::{DataError, DataType, Field, RecordSink, Row, Schema, Value};
 use hoppin_core::sql::{Dialect, Session};
 use sqlx::{
     AssertSqlSafe, Column, Connection, Executor, MySqlConnection, PgConnection, Row as _,
-    SqlSafeStr, Statement, TypeInfo,
+    SqlSafeStr, SqliteConnection, Statement, TypeInfo, ValueRef,
 };
 
 pub use check::{Finding, Level};
@@ -50,6 +50,7 @@ impl From<sqlx::Error> for DbError {
 enum Conn {
     Pg(PgConnection),
     My(MySqlConnection),
+    Lite(SqliteConnection),
 }
 
 /// An open database connection.
@@ -64,11 +65,12 @@ pub struct Db {
 /// `mysql://` may turn out to be MariaDB; [`Db::dialect`] tells after
 /// connecting.
 pub fn dialect_of_url(url: &str) -> Option<Dialect> {
-    let scheme = url.split_once("://")?.0.to_ascii_lowercase();
+    let scheme = url.split_once(':')?.0.to_ascii_lowercase();
     match scheme.as_str() {
         "postgres" | "postgresql" => Some(Dialect::Postgres),
         "mysql" => Some(Dialect::MySql),
         "mariadb" => Some(Dialect::MariaDb),
+        "sqlite" => Some(Dialect::Sqlite),
         _ => None,
     }
 }
@@ -93,6 +95,7 @@ async fn run(conn: &mut Conn, sql: &str) -> Result<(), DbError> {
     match conn {
         Conn::Pg(c) => q.execute(c).await.map(|_| ()),
         Conn::My(c) => q.execute(c).await.map(|_| ()),
+        Conn::Lite(c) => q.execute(c).await.map(|_| ()),
     }
     .map_err(DbError::from)
 }
@@ -102,6 +105,16 @@ async fn query_texts(conn: &mut Conn, sql: &str) -> Result<Vec<Vec<Option<String
     let q = sqlx::raw_sql(AssertSqlSafe(sql.to_string()));
     Ok(match conn {
         Conn::Pg(c) => q
+            .fetch_all(c)
+            .await?
+            .iter()
+            .map(|r| {
+                (0..r.len())
+                    .map(|i| r.try_get_unchecked::<Option<String>, _>(i))
+                    .collect::<Result<Vec<_>, _>>()
+            })
+            .collect::<Result<_, _>>()?,
+        Conn::Lite(c) => q
             .fetch_all(c)
             .await?
             .iter()
@@ -133,11 +146,17 @@ impl Db {
     pub async fn connect(url: &str) -> Result<Db, DbError> {
         let dialect = dialect_of_url(url).ok_or_else(|| {
             DbError(format!(
-                "unsupported database URL {}: use postgres://, mysql:// or mariadb://",
+                "unsupported database URL {}: use postgres://, mysql://, mariadb:// or sqlite:",
                 redact_url(url)
             ))
         })?;
-        let mut db = if dialect == Dialect::Postgres {
+        let mut db = if dialect == Dialect::Sqlite {
+            Db {
+                conn: Conn::Lite(SqliteConnection::connect(url).await?),
+                dialect,
+                version: String::new(),
+            }
+        } else if dialect == Dialect::Postgres {
             let conn = PgConnection::connect(url).await?;
             let mut db = Db {
                 conn: Conn::Pg(conn),
@@ -174,6 +193,8 @@ impl Db {
             &mut db.conn,
             if dialect == Dialect::Postgres {
                 "SHOW server_version"
+            } else if dialect == Dialect::Sqlite {
+                "SELECT sqlite_version()"
             } else {
                 "SELECT VERSION()"
             },
@@ -265,6 +286,18 @@ impl Db {
                     )
                 })
                 .collect(),
+            Conn::Lite(c) => c
+                .prepare(sql.clone())
+                .await?
+                .columns()
+                .iter()
+                .map(|col| {
+                    Field::new(
+                        col.name(),
+                        value::data_type(Dialect::Sqlite, col.type_info().name()),
+                    )
+                })
+                .collect(),
         };
         Ok(Schema::new(fields))
     }
@@ -291,22 +324,31 @@ impl Db {
         sink.begin(&schema).map_err(data_err)?;
         let mut report = CopyReport::default();
         let q = sqlx::raw_sql(AssertSqlSafe(sql.to_string()));
-        let mut emit = |texts: Vec<Option<Vec<u8>>>, report: &mut CopyReport| {
-            report.rows += 1;
-            let values = texts
-                .into_iter()
-                .zip(&types)
-                .map(|(t, ty)| value::from_text(*ty, t))
-                .collect();
-            let row = Row {
-                row: report.rows,
-                values,
+        // `seen`: the storage class of each value, for SQLite columns whose
+        // declared type the driver does not map (e.g. `DECIMAL(14,2)`).
+        let mut emit =
+            |texts: Vec<Option<Vec<u8>>>, seen: Option<Vec<DataType>>, report: &mut CopyReport| {
+                report.rows += 1;
+                let values = texts
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, t)| {
+                        let ty = match (&seen, types[i]) {
+                            (Some(seen), DataType::String) => seen[i],
+                            (_, ty) => ty,
+                        };
+                        value::from_text(ty, t)
+                    })
+                    .collect();
+                let row = Row {
+                    row: report.rows,
+                    values,
+                };
+                if let Some(reason) = sink.write(&row).map_err(data_err)? {
+                    report.rejected.push((report.rows, reason));
+                }
+                Ok::<_, DbError>(())
             };
-            if let Some(reason) = sink.write(&row).map_err(data_err)? {
-                report.rejected.push((report.rows, reason));
-            }
-            Ok::<_, DbError>(())
-        };
         match &mut self.conn {
             Conn::Pg(c) => {
                 let mut s = q.fetch(c);
@@ -317,7 +359,7 @@ impl Db {
                                 .map(|v| v.map(String::into_bytes))
                         })
                         .collect::<Result<Vec<_>, _>>()?;
-                    emit(texts, &mut report)?;
+                    emit(texts, None, &mut report)?;
                 }
             }
             Conn::My(c) => {
@@ -326,7 +368,32 @@ impl Db {
                     let texts = (0..r.len())
                         .map(|i| r.try_get_unchecked::<Option<Vec<u8>>, _>(i))
                         .collect::<Result<Vec<_>, _>>()?;
-                    emit(texts, &mut report)?;
+                    emit(texts, None, &mut report)?;
+                }
+            }
+            Conn::Lite(c) => {
+                let mut s = q.fetch(c);
+                while let Some(r) = s.try_next().await? {
+                    let texts = (0..r.len())
+                        .map(|i| {
+                            r.try_get_unchecked::<Option<String>, _>(i)
+                                .map(|v| v.map(String::into_bytes))
+                        })
+                        .collect::<Result<Vec<_>, _>>()?;
+                    let seen = (0..r.len())
+                        .map(|i| {
+                            Ok(match r.try_get_raw(i)?.type_info().name() {
+                                "INTEGER" => DataType::Integer,
+                                // DECIMAL columns are stored as REAL.
+                                "REAL" => DataType::Decimal {
+                                    precision: 38,
+                                    scale: 0,
+                                },
+                                _ => DataType::String,
+                            })
+                        })
+                        .collect::<Result<Vec<_>, sqlx::Error>>()?;
+                    emit(texts, Some(seen), &mut report)?;
                 }
             }
         }
@@ -432,6 +499,22 @@ impl Session for Db {
                 }
                 q.execute(c).await.map(|_| ()).map_err(|e| e.to_string())
             }
+            Conn::Lite(c) => {
+                // Text values; SQLite's column affinity turns numbers into
+                // INTEGER / REAL and keeps dates as ISO text.
+                let one = format!("({})", vec!["?"; columns.len()].join(", "));
+                let sql = format!(
+                    "INSERT INTO {table} ({cols}) VALUES {}",
+                    vec![one.as_str(); rows.len()].join(", ")
+                );
+                let mut q = sqlx::query(AssertSqlSafe(sql));
+                for row in rows {
+                    for v in row {
+                        q = q.bind(value::to_mysql_text(v));
+                    }
+                }
+                q.execute(c).await.map(|_| ()).map_err(|e| e.to_string())
+            }
         }
     }
 }
@@ -445,6 +528,8 @@ mod tests {
         assert_eq!(dialect_of_url("postgresql://h/db"), Some(Dialect::Postgres));
         assert_eq!(dialect_of_url("MARIADB://h/db"), Some(Dialect::MariaDb));
         assert_eq!(dialect_of_url("sqlserver://h"), None);
+        assert_eq!(dialect_of_url("sqlite::memory:"), Some(Dialect::Sqlite));
+        assert_eq!(dialect_of_url("sqlite://売上.db"), Some(Dialect::Sqlite));
         assert_eq!(
             redact_url("mysql://root:p@ss:w@rd@db:3306/売上"),
             "mysql://root:***@db:3306/売上"

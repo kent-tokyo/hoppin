@@ -49,7 +49,9 @@ pub async fn run(db: &mut Db, table: Option<&str>) -> Result<Vec<Finding>, DbErr
         Level::Ok,
         format!("connected: {} {}", db.dialect(), db.version()),
     )];
-    if db.dialect() == Dialect::Postgres {
+    if db.dialect() == Dialect::Sqlite {
+        sqlite(db, table, &mut out).await?;
+    } else if db.dialect() == Dialect::Postgres {
         postgres(db, table, &mut out).await?;
     } else {
         mysql(db, table, &mut out).await?;
@@ -61,6 +63,36 @@ fn one(rows: &[Vec<Option<String>>]) -> Vec<String> {
     rows.first()
         .map(|r| r.iter().map(|v| v.clone().unwrap_or_default()).collect())
         .unwrap_or_default()
+}
+
+async fn sqlite(db: &mut Db, table: Option<&str>, out: &mut Vec<Finding>) -> Result<(), DbError> {
+    let r = db.query_text("PRAGMA encoding").await?;
+    let enc = one(&r).first().cloned().unwrap_or_default();
+    out.push(if enc == "UTF-8" {
+        Finding::new(Level::Ok, "database encoding UTF-8")
+    } else {
+        Finding::new(
+            Level::Info,
+            format!("database encoding {enc}: CJK text is kept, but other tools may expect UTF-8"),
+        )
+    });
+    out.push(Finding::new(
+        Level::Info,
+        "SQLite stores DECIMAL / NUMERIC as 64-bit floating point: amounts beyond 15 \
+         significant digits lose precision; totals are compared to 6 decimal places",
+    ));
+    if let Some(t) = table {
+        let name = Dialect::Sqlite.quote_str(t.rsplit('.').next().unwrap_or(t));
+        let n = db
+            .first_i64(&format!("SELECT COUNT(*) FROM pragma_table_info({name})"))
+            .await?;
+        out.push(if n == 0 {
+            Finding::new(Level::Error, format!("table {t} not found"))
+        } else {
+            Finding::new(Level::Ok, format!("table {t}: {n} columns"))
+        });
+    }
+    Ok(())
 }
 
 async fn postgres(db: &mut Db, table: Option<&str>, out: &mut Vec<Finding>) -> Result<(), DbError> {

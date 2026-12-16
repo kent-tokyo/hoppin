@@ -1,8 +1,8 @@
-# データベース: PostgreSQL・MySQL・MariaDB
+# データベース: PostgreSQL・MySQL・MariaDB・SQLite
 
 [English](databases.md) | 日本語
 
-Hoppin は PostgreSQL・MySQL・MariaDB からの読み込みと、これらへの取り込みに対応する。実行計画と安全ルールは Snowflake と共通（`hoppin_core::sql`）。
+Hoppin は PostgreSQL・MySQL・MariaDB・SQLite からの読み込みと、これらへの取り込みに対応する。実行計画と安全ルールは Snowflake と共通（`hoppin_core::sql`）。
 
 | | PostgreSQL | MySQL | MariaDB |
 |---|---|---|---|
@@ -10,6 +10,8 @@ Hoppin は PostgreSQL・MySQL・MariaDB からの読み込みと、これらへ�
 | CI でテストする版 | 17 | 8.4 | 11 |
 | 識別子 | `"売上明細"` | `` `売上明細` `` | `` `売上明細` `` |
 | ステージ表 | `TEMPORARY`（スキーマ修飾なし） | `TEMPORARY`（同じデータベース） | MySQL と同じ |
+
+SQLite: `sqlite://売上.db`（新規作成は `sqlite://売上.db?mode=rwc`）。毎 PR でテストする。`DECIMAL` を浮動小数点で保持するため、合計は小数 6 桁で照合し、有効桁 15 桁を超える金額は精度が落ちる。`VARCHAR` の長さは強制しない。
 
 パスワードをシェル履歴に残さないよう、URL は `HOPPIN_DB_URL` に入れられる。
 

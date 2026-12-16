@@ -99,7 +99,8 @@ Runs in parallel with 0.2.0 and does not block it: the plans and safety rules ar
 - [x] Destination: append and period replace (DELETE → INSERT in one transaction)
 - [x] Source: table or query to any writer, exact decimals (`hoppin db export` to UTF-8 CSV)
 - [x] CJK safety: UTF-8 / `utf8mb4` on the wire, MySQL strict mode (no silent truncation), `hoppin db check` (non-UTF-8 encodings, `utf8mb3` columns that cannot hold 𠮷 or emoji, collations where ハ = パ, non-InnoDB tables)
-- [x] Tests against real PostgreSQL 17, MySQL 8.4 and MariaDB 11 in CI (service containers)
+- [x] SQLite as a fourth backend (`sqlite:` URLs): local files, and the shared load scenarios run on every PR without a server
+- [x] Tests against real PostgreSQL 17, MySQL 8.4 and MariaDB 11 in CI (service containers); the same 10 scenarios (replace, re-run, out-of-period abort, empty month abort, constraint and total-mismatch rollback, append, delete only, ...) on every backend
 - [ ] `hoppin db load` from CSV / Excel files (append and period replace), sharing the Snowflake command options
 - [ ] Faster bulk paths: PostgreSQL `COPY`, MySQL `LOAD DATA LOCAL INFILE`
 - [ ] Later candidates: SQL Server, Oracle

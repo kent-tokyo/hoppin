@@ -9,6 +9,8 @@ pub enum Dialect {
     Postgres,
     MySql,
     MariaDb,
+    /// SQLite 3 (local files; fast regression tests without a server).
+    Sqlite,
 }
 
 impl Dialect {
@@ -20,6 +22,7 @@ impl Dialect {
             "postgres" | "postgresql" | "pg" => Some(Dialect::Postgres),
             "mysql" => Some(Dialect::MySql),
             "mariadb" => Some(Dialect::MariaDb),
+            "sqlite" | "sqlite3" => Some(Dialect::Sqlite),
             _ => None,
         }
     }
@@ -55,7 +58,7 @@ impl Dialect {
     /// connector turns MySQL's `NO_BACKSLASH_ESCAPES` off).
     pub fn quote_str(self, s: &str) -> String {
         match self {
-            Dialect::Postgres => format!("'{}'", s.replace('\'', "''")),
+            Dialect::Postgres | Dialect::Sqlite => format!("'{}'", s.replace('\'', "''")),
             _ => format!("'{}'", s.replace('\\', "\\\\").replace('\'', "''")),
         }
     }
@@ -66,6 +69,7 @@ impl Dialect {
             Dialect::Snowflake => format!("TO_CHAR({col}, 'YYYYMM')"),
             Dialect::Postgres => format!("to_char({col}, 'YYYYMM')"),
             Dialect::MySql | Dialect::MariaDb => format!("DATE_FORMAT({col}, '%Y%m')"),
+            Dialect::Sqlite => format!("strftime('%Y%m', {col})"),
         }
     }
 
@@ -74,14 +78,14 @@ impl Dialect {
     pub fn year_month_of_text(self, col: &str) -> String {
         match self {
             Dialect::Snowflake => col.to_string(),
-            Dialect::Postgres => format!("CAST({col} AS TEXT)"),
+            Dialect::Postgres | Dialect::Sqlite => format!("CAST({col} AS TEXT)"),
             Dialect::MySql | Dialect::MariaDb => format!("CAST({col} AS CHAR)"),
         }
     }
 
     /// A one-column derived table `m(ym)` holding the given texts.
     pub fn text_list_table(self, values: &[String]) -> String {
-        if self.is_mysql_family() {
+        if self.is_mysql_family() || self == Dialect::Sqlite {
             // Portable across MySQL 5.7 / 8.x and MariaDB, which spell
             // table value constructors differently.
             let rows = values
@@ -116,6 +120,10 @@ impl Dialect {
             Dialect::MySql | Dialect::MariaDb => {
                 format!("CREATE TEMPORARY TABLE {stage} LIKE {table}")
             }
+            // No LIKE: copies column names and types, not constraints.
+            Dialect::Sqlite => {
+                format!("CREATE TEMP TABLE {stage} AS SELECT * FROM {table} WHERE 0")
+            }
         }
     }
 
@@ -132,7 +140,7 @@ impl Dialect {
     pub fn begin(self) -> &'static str {
         match self {
             Dialect::Snowflake => "BEGIN TRANSACTION",
-            Dialect::Postgres => "BEGIN",
+            Dialect::Postgres | Dialect::Sqlite => "BEGIN",
             Dialect::MySql | Dialect::MariaDb => "START TRANSACTION",
         }
     }
@@ -147,6 +155,11 @@ impl Dialect {
             }
             Dialect::MySql | Dialect::MariaDb => {
                 format!("SELECT CASE WHEN {a}\n  <=> {b} THEN 0 ELSE 1 END")
+            }
+            // SQLite keeps DECIMAL as floating point, so sums of the same
+            // values in another order can differ in the last bits.
+            Dialect::Sqlite => {
+                format!("SELECT CASE WHEN ROUND({a}, 6)\n  IS ROUND({b}, 6) THEN 0 ELSE 1 END")
             }
         }
     }
@@ -177,6 +190,13 @@ impl Dialect {
                 "TIMESTAMP(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6)",
                 " ENGINE=InnoDB DEFAULT CHARSET=utf8mb4",
             ),
+            Dialect::Sqlite => (
+                "TEXT",
+                "TEXT",
+                "INTEGER",
+                "TEXT NOT NULL DEFAULT (strftime('%Y-%m-%d %H:%M:%f', 'now'))",
+                "",
+            ),
         };
         format!(
             "CREATE TABLE IF NOT EXISTS {history} (\n  \
@@ -200,6 +220,7 @@ impl Dialect {
             Dialect::Snowflake => 255,
             Dialect::Postgres => 63,
             Dialect::MySql | Dialect::MariaDb => 64,
+            Dialect::Sqlite => 255,
         }
     }
 }
@@ -211,6 +232,7 @@ impl fmt::Display for Dialect {
             Dialect::Postgres => "PostgreSQL",
             Dialect::MySql => "MySQL",
             Dialect::MariaDb => "MariaDB",
+            Dialect::Sqlite => "SQLite",
         })
     }
 }

@@ -99,7 +99,8 @@
 - [x] 書き込み先: 追記と期間指定の洗い替え（1 トランザクションで DELETE → INSERT）
 - [x] 読み込み元: テーブルまたはクエリを任意の出力へ。小数は正確なまま（`hoppin db export` で UTF-8 CSV）
 - [x] CJK の安全性: 通信は UTF-8 / `utf8mb4`、MySQL は strict モード（黙って切り捨てない）、`hoppin db check`（UTF-8 以外のエンコーディング、𠮷 や絵文字が入らない `utf8mb3` 列、ハ = パ となる照合順序、InnoDB 以外のテーブル）
-- [x] 実際の PostgreSQL 17・MySQL 8.4・MariaDB 11 を使うテストを CI で実行（サービスコンテナ）
+- [x] 4 つ目のバックエンドとして SQLite（`sqlite:` URL）。ローカルファイル用で、共通の取込シナリオをサーバーなしで毎 PR 実行
+- [x] 実際の PostgreSQL 17・MySQL 8.4・MariaDB 11 を使うテストを CI で実行（サービスコンテナ）。同じ 10 シナリオ（洗い替え、再実行、期間外で中止、空の月で中止、制約違反・金額不一致のロールバック、追記、削除のみ など）を全バックエンドで確認
 - [ ] CSV / Excel ファイルからの `hoppin db load`（追記・期間指定の洗い替え。Snowflake と同じオプション）
 - [ ] 高速な一括投入: PostgreSQL の `COPY`、MySQL の `LOAD DATA LOCAL INFILE`
 - [ ] 今後の候補: SQL Server、Oracle

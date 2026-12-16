@@ -7,7 +7,7 @@ use hoppin_core::data::{DataError, Location, RecordSink, Row, Schema};
 use hoppin_db::{Db, Level, redact_url};
 
 pub const HELP: &str = "\
-hoppin db: PostgreSQL / MySQL / MariaDB
+hoppin db: PostgreSQL / MySQL / MariaDB / SQLite
 
 Usage:
   hoppin db check  [--url URL] [--table NAME]
@@ -18,6 +18,7 @@ out of your shell history):
   postgres://user:password@host:5432/database
   mysql://user:password@host:3306/database
   mariadb://user:password@host:3306/database
+  sqlite://file.db
 
 check   connects and reports settings that lose or confuse Japanese, Chinese
         and Korean text: non-UTF-8 database encodings, MySQL utf8mb3 columns

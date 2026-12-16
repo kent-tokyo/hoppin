@@ -19,6 +19,24 @@ pub fn data_type(d: Dialect, name: &str) -> DataType {
         precision: 38,
         scale: 0,
     };
+    if d == Dialect::Sqlite {
+        // Declared types, by SQLite's affinity rules.
+        return if n.contains("INT") {
+            DataType::Integer
+        } else if n.starts_with("DEC") || n.starts_with("NUM") {
+            decimal
+        } else if n.contains("REAL") || n.contains("FLOA") || n.contains("DOUB") {
+            DataType::Float
+        } else if n.starts_with("BOOL") {
+            DataType::Boolean
+        } else if base == "DATE" {
+            DataType::Date
+        } else if base == "DATETIME" || base == "TIMESTAMP" {
+            DataType::Timestamp
+        } else {
+            DataType::String
+        };
+    }
     if d == Dialect::Postgres {
         match base {
             "BOOL" => DataType::Boolean,
