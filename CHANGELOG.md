@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- European encodings: Windows-1250 (Hungarian, Polish, Czech, Slovak, Slovenian, Croatian, Romanian), ISO-8859-2, Windows-1252 (`latin1` / `iso-8859-1` read as Windows-1252, as browsers and Excel do), ISO-8859-15, Windows-1251 (Cyrillic), Windows-1253 (Greek), Windows-1254 (Turkish) and Windows-1257 (Baltic), for reading (`--encoding`) and writing (`convert --to`). Auto-detection picks them from character statistics when no CJK hint is given, and `--lang` accepts European languages (`hu`, `pl`, `cs`, `de`, `fr`, `ru`, `el`, `tr`, `lt`, ...) or regions (`central-eu`, `western-eu`, `cyrillic`, `baltic`). Hungarian `ő` / `ű`, which Windows-1252 would read as `õ` / `û`, select Windows-1250 even in short samples. Detection of CJK files is unchanged: all CJK fixtures and 645 short / truncated CJK samples give the same result as before ([#48])
+
 ### Changed
 
 - Roadmap reordered to catch up with Apache Hop first: Phase 0 Hop file analysis (`hoppin hop analyze / import / compare`), Phase 1 shared pipeline definition and `.hpl` execution, Phase 2 graph engine, Phase 3 standard transforms (joins, aggregation, sort, dedup, lookups, validation), Phase 4 workflows and `.hwf`, Phase 5 connectors and incremental loads, Phase 6 Web GUI and pipeline tests, Phase 7 migration validation. Snowflake bulk loading continues as a parallel track; advanced Python bindings, more MCP features, distributed execution and streaming are deferred. Gap analysis and parity criteria in `docs/hop-parity.md` ([#52])
@@ -261,5 +265,6 @@ First published release (`hoppin` (CLI, `cargo install hoppin`), `hoppin-core`, 
 [#43]: https://github.com/kent-tokyo/hoppin/pull/43
 [#44]: https://github.com/kent-tokyo/hoppin/pull/44
 [#45]: https://github.com/kent-tokyo/hoppin/pull/45
+[#48]: https://github.com/kent-tokyo/hoppin/pull/48
 [#49]: https://github.com/kent-tokyo/hoppin/pull/49
 [#52]: https://github.com/kent-tokyo/hoppin/pull/52

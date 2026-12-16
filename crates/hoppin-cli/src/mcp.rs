@@ -737,10 +737,10 @@ pub const TOOLS: &[Tool] = &[
         name: "inspect",
         title: "Inspect files",
         description: "Show how Hoppin reads CSV / TSV / Excel files, as JSON: encoding (CP932, \
-            EUC-JP, GBK, GB18030, Big5, CP949 detected), delimiter, header, row and column \
+            EUC-JP, GBK, GB18030, Big5, CP949 and European Windows / ISO code pages detected), delimiter, header, row and column \
             counts, invalid rows, suspected mojibake, the period in the file name and each \
             column's inferred type. Excel: real format, sheets, header row, error cells. \
-            Options: --encoding, --lang (ja, zh-Hans, zh-Hant, ko), --delimiter, --header, \
+            Options: --encoding, --lang (ja, zh-Hans, zh-Hant, ko, hu, pl, de, fr, ru, ...), --delimiter, --header, \
             --null, --empty-is-text, --normalize-width, --type COL=TYPE, --allow-no-match, \
             --fail-on-invalid, --sheet, --header-row, --header-rows, --data-start, --merged, \
             --skip-hidden, --xls-codepage, --max-cells, --max-memory, --password-env VAR.",
