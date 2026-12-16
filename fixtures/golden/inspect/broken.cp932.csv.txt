@@ -1,5 +1,5 @@
 File           broken.cp932.csv (51 B)
-Encoding       cp932 (fewest invalid bytes (file may be damaged))
+Encoding       cp932 (confidence low: fewest invalid bytes (file may be damaged))
 Delimiter      comma (,)
 Header         yes
 Rows           2
@@ -10,9 +10,12 @@ Period         (not in file name)
 Time           0 ms
 
 Columns:
-  name  type            nulls  max chars
-  店舗  string              0          4
-  金額  integer             0          4
+  name  type                 nulls  max chars  notes
+  店舗  string                   0          4
+  金額  integer                  0          4
+
+Warnings:
+  encoding guess `cp932` is uncertain; pass --encoding (or --lang) to be sure
 
 Invalid rows:
   line 3: expected 2 fields, found 1

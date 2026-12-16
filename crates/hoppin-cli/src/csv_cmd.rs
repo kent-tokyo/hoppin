@@ -5,7 +5,7 @@ use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 
 use hoppin_csv::write::{ConvertOptions, convert};
-use hoppin_csv::{CsvOptions, CsvReader, HeaderMode, inspect};
+use hoppin_csv::{ColumnType, CsvOptions, CsvReader, HeaderMode, inspect_with_types};
 use hoppin_encoding::{LangHint, TextEncoding};
 
 pub const INSPECT_HELP: &str = "\
@@ -27,6 +27,7 @@ Read options (also for `hoppin convert`):
   --delimiter D         auto (default), comma, tab, semicolon, pipe or one character
   --header MODE         auto (default), yes, no
   --null VALUE          treat VALUE as NULL (repeatable; default: empty, NULL, null, \\N)
+  --empty-is-text       an empty field is an empty string, not NULL
   --normalize-width     full-width ASCII to half-width, half-width katakana to
                         full-width (ＡＢＣ１ → ABC1, ｶﾞｲﾄﾞ → ガイド)
 
@@ -34,7 +35,13 @@ Files may be gzip-compressed (`.csv.gz`). A pattern such as `data/*.csv` is
 expanded by Hoppin on every OS; a pattern that matches no file is an error
 unless --allow-no-match is given.
 
+Numbers in business formats are recognized and converted exactly (no
+floating point): 1,234  (1,234)  ▲1,234  △1,234  ¥1,234  1234-
+
 Inspect options:
+  --type COL=TYPE       use TYPE for column COL instead of inferring it, and count
+                        values that do not fit (repeatable or comma-separated;
+                        string, integer, decimal, date, timestamp, boolean)
   --allow-no-match      a pattern that matches no file is not an error
   --json                print JSON (one object per file, in an array)
   --fail-on-invalid     exit with status 2 if any row is invalid or looks like mojibake
@@ -76,6 +83,7 @@ struct Common {
     cp932_compat: bool,
     crlf: bool,
     allow_no_match: bool,
+    types: Vec<(String, ColumnType)>,
     files: Vec<String>,
 }
 
@@ -152,6 +160,15 @@ fn parse_args(args: &[String], convert: bool) -> Result<Common, String> {
                 c.options.null_values.push(v);
             }
             "--normalize-width" => c.options.normalize_width = true,
+            "--empty-is-text" => c.options.null_values.retain(|v| !v.is_empty()),
+            "--type" if !convert => {
+                for pair in value(a)?.split(',') {
+                    let (col, ty) = pair
+                        .rsplit_once('=')
+                        .ok_or_else(|| format!("--type expects COL=TYPE, not `{pair}`"))?;
+                    c.types.push((col.trim().to_string(), ty.trim().parse()?));
+                }
+            }
             "--json" if !convert => c.json = true,
             "--allow-no-match" if !convert => c.allow_no_match = true,
             "--fail-on-invalid" if !convert => c.fail_on_invalid = true,
@@ -181,7 +198,8 @@ pub fn run_inspect(args: &[String]) -> Result<u8, String> {
     let mut reports = Vec::new();
     let mut problems = false;
     for (i, f) in c.files.iter().enumerate() {
-        let report = inspect(Path::new(f), c.options.clone()).map_err(|e| format!("{f}: {e}"))?;
+        let report = inspect_with_types(Path::new(f), c.options.clone(), &c.types)
+            .map_err(|e| format!("{f}: {e}"))?;
         problems |= report.invalid_rows > 0 || report.mojibake_rows > 0;
         if c.json {
             reports.push(report);
@@ -283,6 +301,21 @@ mod tests {
         assert_eq!(c.options.delimiter, Some(b'\t'));
         assert_eq!(c.options.null_values, vec!["-".to_string()]);
         assert_eq!(c.files, vec!["a.csv".to_string()]);
+        let c = parse_args(
+            &args(&["--type", "金額=decimal,コード=string", "--empty-is-text"]),
+            false,
+        )
+        .unwrap();
+        assert_eq!(
+            c.types,
+            vec![
+                ("金額".to_string(), ColumnType::Decimal),
+                ("コード".to_string(), ColumnType::String)
+            ]
+        );
+        assert!(!c.options.null_values.contains(&String::new()));
+        assert!(parse_args(&args(&["--type", "金額"]), false).is_err());
+        assert!(parse_args(&args(&["--type", "金額=money"]), false).is_err());
     }
 
     #[test]

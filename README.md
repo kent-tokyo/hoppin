@@ -58,7 +58,7 @@ Inputs may be gzip-compressed (`.csv.gz`), and patterns such as `'data/*.csv'` a
 
 Options: `--encoding` (default: auto-detect), `--lang ja|zh-Hans|zh-Hant|ko` (helps tell legacy encodings apart), `--delimiter`, `--header auto|yes|no`, `--null`, `--normalize-width`, `--json`, `--fail-on-invalid`. See `hoppin inspect --help` and `hoppin convert --help`.
 
-Codes with leading zeros (`007`, `0120…`) stay text, so postal codes and product codes are never turned into numbers.
+Codes with leading zeros (`007`, `0120…`) stay text, so postal codes and product codes are never turned into numbers. Amounts written as `1,234`, `(1,234)`, `▲1,234`, `△1,234` or `¥1,234` are recognized as exact decimals (never floating point). `--type 金額=decimal` fixes a column's type and counts values that do not fit; `--empty-is-text` keeps empty fields as empty strings instead of NULL.
 
 ## Repository layout
 

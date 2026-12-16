@@ -282,15 +282,14 @@ pub fn prepare(raw: &[String]) -> Result<Prepared, String> {
 
     // The same file given twice (e.g. by overlapping globs) is loaded once.
     let mut files: Vec<String> = Vec::new();
-    let mut seen: Vec<String> = Vec::new();
+    // HashSet: O(n) for many files (a Vec was O(n²)).
+    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
     let mut duplicates: Vec<String> = Vec::new();
     for f in &a.files {
-        let key = normalize_path(f);
-        if seen.contains(&key) {
-            duplicates.push(f.clone());
-        } else {
-            seen.push(key);
+        if seen.insert(normalize_path(f)) {
             files.push(f.clone());
+        } else {
+            duplicates.push(f.clone());
         }
     }
 
