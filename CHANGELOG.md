@@ -13,7 +13,7 @@ First published release (`hoppin` (CLI, `cargo install hoppin`), `hoppin-core`, 
 
 ### Added
 
-- Release workflow: pushing a `v*` tag publishes the crates to crates.io and creates a GitHub Release ([#7])
+- Release workflow: pushing a `v*` tag runs the tests on Linux / macOS / Windows, then publishes the crates to crates.io and creates a GitHub Release ([#7])
 - Rust workspace with stub crates: `hoppin-core`, `-engine`, `-hop`, `-excel`, `-csv`, `-encoding`, `-snowflake`, `-server`, `-cli` (`hoppin` binary), `-python` ([#1])
 - Repository layout: `web/`, `benchmarks/`, `fixtures/`, `docs/`, `context.md`; Apache-2.0 license ([#1])
 - GitHub Actions CI: fmt + clippy on Linux, tests on Linux / macOS / Windows ([#1])

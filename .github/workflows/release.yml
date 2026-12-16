@@ -16,8 +16,23 @@ env:
   RUSTFLAGS: -D warnings
 
 jobs:
+  test:
+    name: test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: true
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test --workspace --locked
+
   publish:
     name: crates.io + GitHub Release
+    needs: test
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -34,9 +49,6 @@ jobs:
             exit 1
           fi
           echo "VERSION=$version" >> "$GITHUB_ENV"
-
-      - name: Test
-        run: cargo test --workspace --locked
 
       # Publishes every crate without `publish = false`, in dependency order.
       # Crates already on crates.io at this version are skipped, so a re-run
