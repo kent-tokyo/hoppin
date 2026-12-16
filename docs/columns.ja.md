@@ -22,6 +22,14 @@ hoppin replace ... --columns 'YM=年月,sales_no=売上番号,amount=金額' --m
 hoppin replace ... --columns YM,sales_no,amount --match-columns position ...
 ```
 
+Hoppin は SQL の中でテーブル名・列名をすべてダブルクォートで囲むため、
+日本語・中国語・韓国語の列名を自分で囲む必要はありません。ただし囲んだ名前は
+Snowflake と PostgreSQL では大文字・小文字を区別します。引用符なしで作った
+Snowflake のテーブルの列は大文字（`SALES_NO`）なので、`sales_no=売上番号` では
+なく `SALES_NO=売上番号` と書きます。`--execute` は取込の前に登録先の列を
+テーブルと照合し、大文字・小文字だけが違う場合はテーブル側の綴りを示して
+止まります（`"sales_no" (did you mean SALES_NO?)`）。
+
 `--sum-columns`・`--month-column`・`--date-column` は登録先の列名で書きます。
 対応付けを変えると取込の指紋が変わり、`--skip-unchanged` でも再取込します。
 

@@ -118,6 +118,7 @@ fn execute(p: &Prepared) -> Result<Outcome, String> {
                 unchanged: true,
             });
         }
+        hoppin_snowflake::check_target_columns(&mut session, &p.table, source.columns()).await?;
         run_plan(&mut session, plan, &mut source, RunOptions::default())
             .await
             .map(|r| Outcome {

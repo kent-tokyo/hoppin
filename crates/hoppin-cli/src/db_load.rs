@@ -467,6 +467,14 @@ fn execute(job: &Job) -> Result<(u64, bool), String> {
         if types.is_empty() {
             return Err(format!("table {} not found", job.table));
         }
+        // Quoted names keep their case in PostgreSQL: "Amount" is not amount.
+        let names: Vec<String> = types.iter().map(|(n, _)| n.clone()).collect();
+        sql::check_columns(
+            &job.table,
+            files.columns(),
+            &names,
+            db.dialect() == Dialect::Postgres,
+        )?;
         let mut source =
             CsvRecords::new(files, &types).binary_decimals(db.dialect() == Dialect::Sqlite);
         sql::run_plan(&mut db, plan, &mut source, RunOptions::default())

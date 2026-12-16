@@ -25,6 +25,14 @@ hoppin replace ... --columns 'YM=年月,sales_no=売上番号,amount=金額' --m
 hoppin replace ... --columns YM,sales_no,amount --match-columns position ...
 ```
 
+Hoppin quotes every table and column name in its SQL, so Japanese, Chinese
+or Korean names need no quoting of your own. Quoted names are
+case-sensitive on Snowflake and PostgreSQL: a Snowflake table created
+without quotes has upper-case columns (`SALES_NO`), so write
+`SALES_NO=売上番号`, not `sales_no=売上番号`. Before loading, `--execute`
+checks every target column against the table and stops with the table's
+spelling when only the case differs (`"sales_no" (did you mean SALES_NO?)`).
+
 `--sum-columns`, `--month-column` and `--date-column` use the target's
 names. A changed mapping changes the load fingerprint, so
 `--skip-unchanged` reloads.
