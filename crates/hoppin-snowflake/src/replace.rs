@@ -62,6 +62,12 @@ pub struct ReplacePlan {
     pub steps: Vec<Step>,
     /// Records a failed run in the load history (run after `ROLLBACK`).
     pub failure_record: FailureRecord,
+    /// Creates the load history table if missing (also the plan's first step).
+    pub history_ddl: String,
+    /// Returns 1 when the latest successful load into the target replaced the
+    /// same periods from files with the same content hashes, 0 otherwise.
+    /// Used by `--skip-unchanged`; never true when no hashes are known.
+    pub unchanged_check: String,
 }
 
 /// The load history row written when a run fails.
@@ -84,8 +90,8 @@ impl FailureRecord {
     }
 }
 
-const HISTORY_COLS: &str =
-    "load_id, target_table, periods, skipped_periods, cleared_periods, source_files, row_count";
+const HISTORY_COLS: &str = "load_id, target_table, periods, skipped_periods, cleared_periods, \
+     source_files, source_hashes, row_count";
 
 impl ReplacePlan {
     /// The run id recorded in the load history.
@@ -122,6 +128,9 @@ pub struct LoadMeta {
     pub load_id: String,
     /// Source files loaded.
     pub source_files: Vec<String>,
+    /// Content hash of each source file (same order as `source_files`), for
+    /// example `sha256:…`. Empty when unknown (dry runs of missing files).
+    pub source_hashes: Vec<String>,
     /// Requested months left untouched because no file covered them.
     pub skipped: Vec<Period>,
     /// Requested months with no file whose rows are deleted anyway
@@ -247,13 +256,18 @@ pub fn plan_replace(
         }
     };
     let files = quote_str(&meta.source_files.join("\n"));
+    let hashes = if meta.source_hashes.is_empty() {
+        "NULL".to_string()
+    } else {
+        quote_str(&meta.source_hashes.join("\n"))
+    };
     let skipped = label_set(&meta.skipped);
     let cleared = label_set(&meta.cleared);
     let load_id_lit = quote_str(load_id);
     let table_lit = quote_str(&target.table);
 
     let has_input = !months.is_empty();
-    let mut steps = vec![Step::Sql(format!(
+    let history_ddl = format!(
         "CREATE TABLE IF NOT EXISTS {history} (\n  \
          load_id VARCHAR NOT NULL,\n  \
          target_table VARCHAR NOT NULL,\n  \
@@ -261,11 +275,23 @@ pub fn plan_replace(
          skipped_periods VARCHAR,\n  \
          cleared_periods VARCHAR,\n  \
          source_files VARCHAR,\n  \
+         source_hashes VARCHAR,\n  \
          row_count NUMBER NOT NULL,\n  \
          status VARCHAR NOT NULL DEFAULT 'success',\n  \
          error VARCHAR,\n  \
          loaded_at TIMESTAMP_TZ NOT NULL DEFAULT CURRENT_TIMESTAMP()\n)"
-    ))];
+    );
+    // The newest successful load into the target must have replaced the same
+    // periods from the same file contents. Any other load since then (even of
+    // other periods) makes the check fail, so a re-run is never skipped wrongly.
+    let unchanged_check = format!(
+        "SELECT COUNT(*) FROM (\n  \
+         SELECT periods, source_hashes FROM {history}\n  \
+         WHERE target_table = {table_lit} AND status = 'success'\n  \
+         ORDER BY loaded_at DESC LIMIT 1\n) \
+         WHERE periods = {label} AND source_hashes = {hashes}"
+    );
+    let mut steps = vec![Step::Sql(history_ddl.clone())];
     if has_input {
         steps.extend([
             Step::Sql(format!(
@@ -316,12 +342,12 @@ pub fn plan_replace(
         }
         steps.push(Step::Sql(format!(
             "INSERT INTO {history} ({history_cols})\n  \
-             SELECT {load_id_lit}, {table_lit}, {label}, {skipped}, {cleared}, {files}, COUNT(*) FROM {stage}"
+             SELECT {load_id_lit}, {table_lit}, {label}, {skipped}, {cleared}, {files}, {hashes}, COUNT(*) FROM {stage}"
         )));
     } else {
         steps.push(Step::Sql(format!(
             "INSERT INTO {history} ({history_cols})\n  \
-             VALUES ({load_id_lit}, {table_lit}, {label}, {skipped}, {cleared}, {files}, 0)"
+             VALUES ({load_id_lit}, {table_lit}, {label}, {skipped}, {cleared}, {files}, {hashes}, 0)"
         )));
     }
     steps.push(Step::Sql("COMMIT".into()));
@@ -330,7 +356,9 @@ pub fn plan_replace(
     }
     let failure_record = FailureRecord {
         history: history.clone(),
-        values: format!("{load_id_lit}, {table_lit}, {label}, {skipped}, {cleared}, {files}"),
+        values: format!(
+            "{load_id_lit}, {table_lit}, {label}, {skipped}, {cleared}, {files}, {hashes}"
+        ),
         load_id: load_id.to_string(),
     };
     Ok(ReplacePlan {
@@ -338,6 +366,8 @@ pub fn plan_replace(
         deleted,
         steps,
         failure_record,
+        history_ddl,
+        unchanged_check,
     })
 }
 
@@ -449,6 +479,7 @@ mod tests {
             &LoadMeta {
                 load_id: "run-1".into(),
                 source_files: vec!["売上明細表_202611.xlsx".into()],
+                source_hashes: vec!["sha256:ab12".into()],
                 skipped: vec![],
                 cleared: vec![],
             },
@@ -558,6 +589,7 @@ mod tests {
         let meta = LoadMeta {
             load_id: "r".into(),
             source_files: vec!["売上明細表_202611.xlsx".into()],
+            source_hashes: vec![],
             skipped: vec![Period::month(2026, 12).unwrap()],
             cleared: vec![],
         };
@@ -585,6 +617,7 @@ mod tests {
         let meta = LoadMeta {
             load_id: "r".into(),
             source_files: vec!["売上明細表_202611.xlsx".into()],
+            source_hashes: vec![],
             skipped: vec![],
             cleared: vec![Period::month(2026, 10).unwrap()],
         };
@@ -623,7 +656,7 @@ mod tests {
         let script = plan.to_sql_script();
         assert!(!script.contains("HOPPIN_STAGE"));
         assert!(script.contains(r#"WHERE "売上日" >= '2026-10-01' AND "売上日" < '2026-11-01'"#));
-        assert!(script.contains("'(none)', NULL, '202610', '', 0)"));
+        assert!(script.contains("'(none)', NULL, '202610', '', NULL, 0)"));
     }
 
     #[test]

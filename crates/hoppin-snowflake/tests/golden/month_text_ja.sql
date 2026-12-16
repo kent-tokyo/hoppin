@@ -6,6 +6,7 @@ CREATE TABLE IF NOT EXISTS "SALES"."PUBLIC"."HOPPIN_LOAD_HISTORY" (
   skipped_periods VARCHAR,
   cleared_periods VARCHAR,
   source_files VARCHAR,
+  source_hashes VARCHAR,
   row_count NUMBER NOT NULL,
   status VARCHAR NOT NULL DEFAULT 'success',
   error VARCHAR,
@@ -28,7 +29,7 @@ SELECT (SELECT COUNT(*) FROM "SALES"."PUBLIC"."売上明細" WHERE "対象月" =
 -- [check] must return 0, otherwise abort: total of 金額 in the target does not match the source files
 SELECT IFF(EQUAL_NULL((SELECT SUM("金額") FROM "SALES"."PUBLIC"."売上明細" WHERE "対象月" = '202611'),
   (SELECT SUM("金額") FROM "SALES"."PUBLIC"."HOPPIN_STAGE_売上明細_hoppin_202611")), 0, 1);
-INSERT INTO "SALES"."PUBLIC"."HOPPIN_LOAD_HISTORY" (load_id, target_table, periods, skipped_periods, cleared_periods, source_files, row_count)
-  SELECT 'hoppin-202611', 'SALES.PUBLIC.売上明細', '202611', NULL, NULL, '売上明細表_202611.xlsx', COUNT(*) FROM "SALES"."PUBLIC"."HOPPIN_STAGE_売上明細_hoppin_202611";
+INSERT INTO "SALES"."PUBLIC"."HOPPIN_LOAD_HISTORY" (load_id, target_table, periods, skipped_periods, cleared_periods, source_files, source_hashes, row_count)
+  SELECT 'hoppin-202611', 'SALES.PUBLIC.売上明細', '202611', NULL, NULL, '売上明細表_202611.xlsx', 'sha256:0f1e2d3c', COUNT(*) FROM "SALES"."PUBLIC"."HOPPIN_STAGE_売上明細_hoppin_202611";
 COMMIT;
 DROP TABLE IF EXISTS "SALES"."PUBLIC"."HOPPIN_STAGE_売上明細_hoppin_202611";
