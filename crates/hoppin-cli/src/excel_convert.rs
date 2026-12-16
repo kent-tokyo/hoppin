@@ -11,7 +11,7 @@ use hoppin_core::data::{Item, RecordSource};
 use hoppin_csv::inspect::thousands;
 use hoppin_encoding::normalize::cp932_compat;
 use hoppin_encoding::{TextEncoding, encode_strict};
-use hoppin_excel::{ExcelOptions, ExcelSource, SheetSelection, XlsxSink};
+use hoppin_excel::{ExcelOptions, ExcelSource, SheetSelection, XlsxOptions, XlsxSink};
 
 use crate::excel_cmd::{default_options, parse_excel_option, password_from};
 use hoppin_core::output::{OutputFile, check_paths};
@@ -23,9 +23,11 @@ Usage:
   hoppin convert [options] <book.xlsx|.xlsm|.xlsb|.xls|.ods> <output.csv|.xlsx>
 
 An output ending in .xlsx is written as one worksheet with the column names
-in the first row (streamed, flat memory). Numbers stay numbers; decimals with
-more digits than Excel holds (15) are written as text so no digit is lost;
-dates are written as ISO text (YYYY-MM-DD) for now.
+in the first row (bold, frozen, with a filter; streamed, flat memory). Numbers
+stay numbers; decimals with more digits than Excel holds (15) are written as
+text so no digit is lost; dates and timestamps are date cells. The sheet keeps
+its name, columns are sized to their names, and --lang (or kana / Hangul in
+the column names) picks a CJK font.
 
 Column types come from the first 1,000 rows. Dates are written as
 YYYY-MM-DD (or YYYY-MM-DD HH:MM:SS), numbers exactly as Excel shows them in
@@ -241,7 +243,7 @@ impl LineEncoder {
 /// Where the rows go.
 enum Out {
     Csv(OutputFile),
-    Xlsx(XlsxSink),
+    Xlsx(Box<XlsxSink>),
 }
 
 /// Returns the exit status.
@@ -257,7 +259,17 @@ pub fn run_convert(args: &[String]) -> Result<u8, String> {
     let mut src = opened.map_err(|e| format!("{input}: {e}"))?;
     let out_err = |e: std::io::Error| format!("{}: {e}", a.output);
     let mut out = if a.xlsx {
-        Out::Xlsx(XlsxSink::create(&a.output).map_err(|e| e.to_string())?)
+        // One sheet keeps its name; several sheets go into one `Sheet1`.
+        let options = XlsxOptions {
+            sheet_name: match src.sheets() {
+                [one] => Some(one.clone()),
+                _ => None,
+            },
+            lang: a.options.lang,
+        };
+        Out::Xlsx(Box::new(
+            XlsxSink::create_with(&a.output, options).map_err(|e| e.to_string())?,
+        ))
     } else {
         Out::Csv(OutputFile::create(Path::new(&a.output)).map_err(out_err)?)
     };

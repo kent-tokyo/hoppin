@@ -738,9 +738,9 @@ dependencies = [
 
 [[package]]
 name = "elixcee"
-version = "1.0.19"
+version = "1.0.21"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7898bb23c811ce1e07a178166254169c8b483b7a3465195e180e7666b49186df"
+checksum = "f0057e3719ea1a47a3cca77045f18be75bb7de37c69806bbd1aa875115d3cc58"
 dependencies = [
  "elixcee-types",
  "libc",
@@ -750,9 +750,9 @@ dependencies = [
 
 [[package]]
 name = "elixcee-types"
-version = "0.4.2"
+version = "0.4.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "86f8b8a431d43e0d09aeb75dc23ae34a166ce54f65dc17ba401d90c04b74010a"
+checksum = "8fdd5f4a2cd9efb3145d885694a33acd5aa919c7b98b878862625318bf763da9"
 
 [[package]]
 name = "encoding_rs"
