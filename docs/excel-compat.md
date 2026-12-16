@@ -96,7 +96,17 @@ Rules:
 - Real business files are used only after anonymization, with the owner's permission.
 - The large-file test runs in its own CI job on `main` (not on every PR) and fails if peak memory goes over a set limit.
 
-Still needed from real use: a Japanese Excel 95 file, and `.xls` exports from Japanese business systems that are really HTML or CSV. If you have any, share them anonymized.
+### Real-world files
+
+Public files found on the web are listed in [`fixtures/excel/real-world.toml`](../fixtures/excel/real-world.toml) with their URL, SHA-256, license and attribution. They are not committed: tests download them on demand with `HOPPIN_REAL_FIXTURES=1`, check the hash, and cache them under `target/real-fixtures/`. Only files whose license allows reuse are listed.
+
+| File | Real format | Case | License |
+|---|---|---|---|
+| Ministry of Health, Labour and Welfare, 1998 vital statistics ([page](https://www.mhlw.go.jp/www1/toukei/10nenfix_8/mokuji-k.html), `dl.xls`, 157 KB) | Excel 5.0/95 (BIFF5), `CODEPAGE` = 932 | #1 | PDL1.0 (compatible with CC BY 4.0) |
+
+Old Japanese government statistics pages (around 1998–2000) are a good source of BIFF5 files. The format was checked from the file's bytes (OLE stream named `Book`, not `Workbook`).
+
+No public `.xls` that is really HTML was found yet; those come mostly from internal business systems. Such files are reported by users of other tools too, for example [a file no KNIME reader could read](https://forum.knime.com/t/html-file-to-be-read-on-excel-reader/89481) and [xlrd's "Expected BOF record" error](https://www.python.org/pipermail/python-list/2021-September/903932.html). Cases #13–15 use generated files until a real one with a reusable license turns up.
 
 ## Sources
 

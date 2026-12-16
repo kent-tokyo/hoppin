@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `hoppin replace --execute`: run the period replace plan on Snowflake. Reads CSV files (columns matched by header name), loads them into the temporary stage table in batches, stops on any failed check, rolls back on any error inside the transaction, and records failed runs in the load history (`status`, `error` columns). Sends the result to `--notify` webhooks ([#17])
+- Snowflake connection through `snowflake-connector-rs`: key-pair (recommended), OAuth or password auth, configured with `HOPPIN_SNOWFLAKE_*` environment variables ([#17])
+- Reconciliation inside the transaction: the target's row count for the loaded months must equal the source's, and `--sum-columns` totals must match, or the load is rolled back ([#17])
+- `docs/snowflake.ja.md`: connection settings, required privileges and the execution flow ([#17])
 - gzip input (`.csv.gz`, detected by content) for `hoppin inspect` / `hoppin convert` ([#15])
 - File patterns (`'data/*.csv'`) expanded by Hoppin on every OS; a pattern that matches no file is an error unless `--allow-no-match` ([#15])
 - `hoppin doctor`: version, OS, supported encodings, readers and connectors ([#15])
@@ -33,6 +37,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - CSV benchmark harness `benchmarks/run.sh` ([#10])
 - `docs/excel-compat.md` / `docs/excel-compat.ja.md`: Excel files Apache POI (and so Hop) can't read or reads wrongly, tested with POI 6.0.0 and Calamine 0.40.0, what Hoppin adds on top of Calamine, and a fixtures plan ([#12])
 - `ROADMAP.md` / `ROADMAP_ja.md`: Excel compatibility targets under 0.2.0 ([#12])
+- `fixtures/excel/real-world.toml`: public real-world Excel files for the compatibility tests (URL, SHA-256, license), starting with a Japanese Excel 95 (BIFF5, CP932) file from the Ministry of Health, Labour and Welfare ([#14])
 - `docs/hop-pain-points.md` / `docs/hop-pain-points.ja.md`: recurring problems in Apache Hop's issue tracker (4,019 issues, 13 categories, with links) and how Hoppin addresses each ([#11])
 - Roadmap items marked “(Hop pain point)” across 0.1.0–1.0.0: locale-independent data and exact decimals, one null rule, encoding honoured by every reader, quoted identifiers and stage handling for Snowflake, secrets handling, variable precedence and `hoppin vars`, exit codes, Docker and logging for production ([#11])
 
@@ -98,6 +103,8 @@ First published release (`hoppin` (CLI, `cargo install hoppin`), `hoppin-core`, 
 [#7]: https://github.com/kent-tokyo/hoppin/pull/7
 [#9]: https://github.com/kent-tokyo/hoppin/pull/9
 [#10]: https://github.com/kent-tokyo/hoppin/pull/10
-[#15]: https://github.com/kent-tokyo/hoppin/pull/15
 [#11]: https://github.com/kent-tokyo/hoppin/pull/11
 [#12]: https://github.com/kent-tokyo/hoppin/pull/12
+[#14]: https://github.com/kent-tokyo/hoppin/pull/14
+[#15]: https://github.com/kent-tokyo/hoppin/pull/15
+[#17]: https://github.com/kent-tokyo/hoppin/pull/17
