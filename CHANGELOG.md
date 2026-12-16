@@ -225,5 +225,5 @@ First published release (`hoppin` (CLI, `cargo install hoppin`), `hoppin-core`, 
 [#35]: https://github.com/kent-tokyo/hoppin/pull/35
 [#36]: https://github.com/kent-tokyo/hoppin/pull/36
 [#37]: https://github.com/kent-tokyo/hoppin/pull/37
-[#39]: https://github.com/kent-tokyo/hoppin/pull/39
 [#38]: https://github.com/kent-tokyo/hoppin/pull/38
+[#39]: https://github.com/kent-tokyo/hoppin/pull/39
