@@ -38,6 +38,14 @@ export interface Preview {
   elapsed_ms: number;
   headers: string[];
   sample: { line: number; fields: string[] }[];
+  issues: Issue[];
+}
+
+/** A warning, isolated row or suspected mojibake. `text` is the English original. */
+export interface Issue {
+  code: string;
+  params?: Record<string, string>;
+  text: string;
 }
 
 export interface ReadOptions {
