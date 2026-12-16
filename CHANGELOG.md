@@ -64,6 +64,7 @@ Safety fixes for period replace and `convert`, plus Excel input and PostgreSQL /
 ### Documentation
 
 - Apache Hop comparison on the Mac M4 baseline: 1M-row CSV read / convert to UTF-8 (UTF-8, CP932, GB18030) is 2.6–3.6× faster than Hop 2.20 with under 2 % of its memory, outputs byte-identical (`benchmarks/README.md`) ([#34])
+- 10M-row Apache Hop comparison: convert 1.5–1.8× faster, read 1.0–1.4×, so the 3× target at 10M rows is not met yet; memory stays under 2 % of Hop. Results and target status in `benchmarks/README.md` and the roadmap ([#36])
 
 ## [0.1.0] - 2026-12-16
 
@@ -191,6 +192,7 @@ First published release (`hoppin` (CLI, `cargo install hoppin`), `hoppin-core`, 
 [#27]: https://github.com/kent-tokyo/hoppin/pull/27
 [#28]: https://github.com/kent-tokyo/hoppin/pull/28
 [#30]: https://github.com/kent-tokyo/hoppin/pull/30
-[#33]: https://github.com/kent-tokyo/hoppin/pull/33
 [#31]: https://github.com/kent-tokyo/hoppin/pull/31
+[#33]: https://github.com/kent-tokyo/hoppin/pull/33
 [#34]: https://github.com/kent-tokyo/hoppin/pull/34
+[#36]: https://github.com/kent-tokyo/hoppin/pull/36
