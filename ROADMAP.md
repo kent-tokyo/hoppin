@@ -6,7 +6,7 @@ Hoppin's core value, in priority order:
 
 1. Easy Excel / CSV → Snowflake loads
 2. Safe monthly / yearly replace of data
-3. First-class support for Japanese and Chinese business data
+3. **CJK-first**: first-class support for Japanese, Chinese and Korean business data
 4. Fast, low-memory processing in Rust
 5. Compatibility that carries over existing Apache Hop assets
 
@@ -29,8 +29,14 @@ Current version: 0.0.1 (no release yet). Implemented: workspace and CI, period p
 
 - [ ] Streaming CSV reader
 - [ ] UTF-8 and BOM
-- [ ] Shift_JIS / CP932
+- [ ] Shift_JIS / CP932, EUC-JP
 - [ ] GBK / GB18030 / Big5
+- [ ] EUC-KR / CP949
+- [ ] Encoding auto-detection
+- [ ] Report unmappable characters instead of dropping them
+- [ ] Optional full-width / half-width normalization
+- [ ] Japanese era date parsing (e.g. 令和8年11月)
+- [ ] CJK correctness test suite (ja / zh-Hans / zh-Hant / ko fixtures, round-trip per encoding)
 - [ ] Delimiter detection
 - [ ] Type inference
 - [ ] Isolate and report malformed rows
@@ -41,7 +47,7 @@ Current version: 0.0.1 (no release yet). Implemented: workspace and CI, period p
 
 - [ ] Excel reader
 - [ ] Sheet and header-row selection
-- [ ] Keep Japanese / Chinese column names
+- [ ] Keep Japanese / Chinese / Korean column names
 - [ ] Snowflake authentication and connection
 - [ ] Upload to stage
 - [ ] `COPY INTO`
@@ -97,7 +103,8 @@ Targets, not measurements. Tracked continuously from early development; baseline
 | Excel, 100k rows | ≥ 1.5× Apache Hop |
 | Peak memory | ≤ 50% of Apache Hop |
 | Memory for a simple 10 GB CSV conversion | ≤ 512 MB |
-| Japanese / Chinese value match | 100% |
+| CJK correctness: value match (ja / zh / ko) | 100% |
+| CJK correctness: mojibake or dropped characters | 0 |
 | Row-count match after Snowflake load | 100% |
 | Unintended duplicates on re-run | 0 |
 
