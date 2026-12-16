@@ -1,0 +1,20 @@
+# Real-world Excel files used by the Excel compatibility tests (docs/excel-compat.md).
+#
+# These files are not committed. Tests download them on demand when
+# HOPPIN_REAL_FIXTURES=1 is set, check the SHA-256, and cache them under
+# target/real-fixtures/. Each entry records where the file comes from, its license
+# and what it tests. Add a file only if its license allows redistribution and use.
+
+[[file]]
+id = "mhlw_h10_jinko_dotai_biff5"
+url = "https://www.mhlw.go.jp/www1/toukei/10nenfix_8/xls/dl.xls"
+page = "https://www.mhlw.go.jp/www1/toukei/10nenfix_8/mokuji-k.html"
+sha256 = "b11271712ecd23a71bbc9298fc0cfd05c3a584b15544f67c1a23dc05d38c5e1a"
+bytes = 160768
+format = "xls BIFF5 (Excel 5.0/95), OLE stream \"Book\""
+codepage = 932
+cases = ["#1 Excel 95 (BIFF5) with CP932 text"]
+expect = "POI: OldExcelFormatException (as with every BIFF5 file). Calamine: expected to read it and decode the text from CP932; checked when hoppin-excel lands."
+license = "公共データ利用規約（第1.0版）(PDL1.0), compatible with CC BY 4.0"
+attribution = "出典：「平成10年 人口動態統計（確定数）の概況」（厚生労働省）（https://www.mhlw.go.jp/www1/toukei/10nenfix_8/mokuji-k.html）"
+checked = "2026-12-16"

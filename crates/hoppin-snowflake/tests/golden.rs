@@ -16,6 +16,11 @@ fn target(table: &str, col: PeriodColumn, cols: &[&str]) -> ReplaceTarget {
         period_column: col,
         columns: cols.iter().map(|c| c.to_string()).collect(),
         history_table: format!("{prefix}.HOPPIN_LOAD_HISTORY"),
+        sum_columns: cols
+            .iter()
+            .filter(|c| ["金額", "AMOUNT"].contains(c))
+            .map(|c| c.to_string())
+            .collect(),
     }
 }
 
