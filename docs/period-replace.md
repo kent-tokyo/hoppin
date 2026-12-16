@@ -13,12 +13,35 @@ Reloads only the selected months or years of monthly Excel / CSV files (such as 
 | `this-month,last-month` | this month and last month on the day of the run (for daily schedules) |
 | `last-N-months` | this month and the N-1 months before it |
 | `this-year` / `last-year` | this year / last year |
+| `20261216` / `2026-12-16` | that day |
+| `today` / `yesterday` | today / yesterday on the day of the run |
+| `last-N-days` | today and the N-1 days before it (at most 366) |
+
+Days cannot be mixed with months or years (`today,this-month` is an error): one run replaces either days or months.
 
 Relative periods use the time zone of the computer running Hoppin. When a server runs in UTC, set `--tz-offset +09:00` (or the `HOPPIN_TZ_OFFSET` environment variable).
 
+## Replacing by day
+
+Daily files (such as `sales_20261216.csv`) are replaced day by day.
+
+- The period column must be a date, `--date-column`. `--month-column` (text such as `'202611'`) cannot tell days apart, so the run stops.
+- A file's day is the 8-digit `YYYYMMDD` in its name (6-digit `YYYYMM` values are ignored). A monthly name such as `sales_202612.csv` stops the run as a file whose day cannot be read, so a monthly file is never mistaken for missing days.
+- The same safety rules as for months: a day with no file is left alone by default (`--on-missing skip`), unreadable names and names with several days stop the run, and the stage table is checked before one `DELETE` → `INSERT` transaction.
+- Days are deleted with a half-open range (`SALE_DATE >= '2026-12-15' AND SALE_DATE < '2026-12-17'`).
+- `--period-from-name pattern:sales_{YYYYMMDD}_*.csv` sets where the day is.
+- `--today 20261216` sets the run date for testing.
+
+```sh
+# Every day, replace today and yesterday from daily files (today is left alone until its file exists)
+hoppin replace --table SALES.PUBLIC.SALES_DETAIL --date-column SALE_DATE \
+  --columns SALE_DATE,STORE,AMOUNT --sum-columns AMOUNT --period today,yesterday \
+  'data/sales_*.csv'
+```
+
 ## How files are picked
 
-- A file's month is the 6-digit `YYYYMM` in its name (8-digit values such as `20261130` are ignored).
+- A file's month is the 6-digit `YYYYMM` in its name (8-digit values such as `20261130` are ignored; replacing by day uses only the 8-digit ones).
 - A name with **several different months**, such as `sales_202610_fix202611.csv`, stops the run by default (`--period-from-name strict`) and lists the files, because which month is meant depends on the business. Choose with:
   - `first` / `last`: the first / last month in the name
   - `pattern:sales_{YYYYMM}_*.csv`: the whole name is matched against the pattern and the month at `{YYYYMM}` is used (`*` matches anything). A file that does not match is treated as a file whose month cannot be read

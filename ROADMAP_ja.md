@@ -89,7 +89,7 @@
 - [x] Snowflake 認証・接続（キーペア・OAuth・パスワード。環境変数で指定。[Snowflake](docs/snowflake.ja.md)）
 - [ ] ステージへのアップロード
 - [ ] `COPY INTO`
-- [x] 月次洗い替えの実行（`hoppin replace --execute`。[期間指定の洗い替え](docs/period-replace.ja.md): 月・年・`this-month,last-month`・`last-N-months`・`--on-missing skip|error|delete`）
+- [x] 月次洗い替えの実行（`hoppin replace --execute`。[期間指定の洗い替え](docs/period-replace.ja.md): 月・年・`this-month,last-month`・`last-N-months`・日単位（`today,yesterday`・`last-N-days`）・`--on-missing skip|error|delete`）
 - [x] 検証失敗時の中止・ロールバック・履歴管理（ファイルハッシュ・実行 ID・`--skip-unchanged`）
 - [x] 成功／失敗の Webhook 通知（Slack / Teams。[通知](docs/notifications.ja.md)）
 - [x] 識別子を常に引用し、大文字小文字を保つ（CJK や小文字の名前）（Hop の不満点）

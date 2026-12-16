@@ -89,7 +89,7 @@ Carried over: speed comparison with Apache Hop on the baseline machine (Mac M4);
 - [x] Snowflake authentication and connection (key pair, OAuth or password, from environment variables; [Snowflake](docs/snowflake.md))
 - [ ] Upload to stage
 - [ ] `COPY INTO`
-- [x] Execute monthly replace (`hoppin replace --execute`; [period replace](docs/period-replace.md): months, years, `this-month,last-month`, `last-N-months`, `--on-missing skip|error|delete`)
+- [x] Execute monthly replace (`hoppin replace --execute`; [period replace](docs/period-replace.md): months, years, `this-month,last-month`, `last-N-months`, days (`today,yesterday`, `last-N-days`), `--on-missing skip|error|delete`)
 - [x] Abort on failed checks, rollback, load history (file hash, run ID, `--skip-unchanged`)
 - [x] Success / failure webhook notifications (Slack / Teams; [notifications](docs/notifications.md))
 - [x] Always quote identifiers and keep their case (CJK and lowercase names) (Hop pain point)
