@@ -11,6 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Period replace by day: `--period 20261216`, `2026-12-16`, `today`, `yesterday` or `last-N-days` replaces single days from daily files named with `YYYYMMDD` (for example `売上_20261216.csv`), with `hoppin replace` / `replace-plan` on Snowflake and `hoppin db load` on PostgreSQL / MySQL / MariaDB / SQLite. The safety rules are the same as for months: a day with no file is left unchanged (`--on-missing skip`), a file name with no day or with several days stops the run, and the delete and insert run in one transaction after the stage checks. Days need `--date-column` (a `YYYYMM` text column cannot tell days apart), cannot be mixed with months in one `--period`, and `--period-from-name pattern:` takes `{YYYYMMDD}`. `--today` also accepts `YYYYMMDD` ([#44])
 - `hoppin_core::period`: `Period::Day`, `Granularity`, `PeriodSpec::resolve_on`, `current_date`, `period_from_name`, `days_in_name` ([#44])
+- `hoppin mcp`: a Model Context Protocol server (standard input / output) so Claude and other AI clients can call Hoppin. Tools: `doctor`, `inspect` (JSON), `convert`, `replace_plan`, `db_check`, `db_load_plan`; `replace_execute` and `db_load_execute` only when started with `--allow-execute`. Each call runs the `hoppin` command with options checked against a list per tool (no `--execute`, `--url` or unknown options), patterns are expanded and every file checked against `--root DIR`, `convert` refuses existing output and reject files, and connection settings come only from the server's environment ([#45])
 
 ### Changed
 
@@ -240,3 +241,4 @@ First published release (`hoppin` (CLI, `cargo install hoppin`), `hoppin-core`, 
 [#41]: https://github.com/kent-tokyo/hoppin/pull/41
 [#42]: https://github.com/kent-tokyo/hoppin/pull/42
 [#44]: https://github.com/kent-tokyo/hoppin/pull/44
+[#45]: https://github.com/kent-tokyo/hoppin/pull/45
