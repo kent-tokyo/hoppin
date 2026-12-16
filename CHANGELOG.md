@@ -9,12 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- Web UI: period replace review screen (`#/replace`). Pick a folder and file name pattern, the Snowflake table, period column, columns and period; Hoppin shows, month by month, what is replaced, left unchanged or deleted, the excluded files, the SQL, and the `hoppin replace` commands for the dry run and the load. Running the load from the UI comes later ([#PR])
-- `hoppin-server`: `POST /api/replace/files` and `POST /api/replace/plan` (the plan comes from the `hoppin` CLI's `replace-plan`, passed in as a planner) ([#PR])
+- Web UI: period replace review screen (`#/replace`). Pick a folder and file name pattern, the Snowflake table, period column, columns and period; Hoppin shows, month by month, what is replaced, left unchanged or deleted, the excluded files, the SQL, and the `hoppin replace` commands for the dry run and the load. Running the load from the UI comes later ([#29])
+- `hoppin-server`: `POST /api/replace/files` and `POST /api/replace/plan` (the plan comes from the `hoppin` CLI's `replace-plan`, passed in as a planner) ([#29])
 
 ### Security
 
-- `hoppin serve` on `127.0.0.1` answers only requests addressed to `localhost` or a loopback address, so web pages cannot reach the local API through DNS rebinding ([#PR])
+- `hoppin serve` on `127.0.0.1` answers only requests addressed to `localhost` or a loopback address, so web pages cannot reach the local API through DNS rebinding ([#29])
 
 ### Fixed
 
@@ -170,4 +170,5 @@ First published release (`hoppin` (CLI, `cargo install hoppin`), `hoppin-core`, 
 [#24]: https://github.com/kent-tokyo/hoppin/pull/24
 [#25]: https://github.com/kent-tokyo/hoppin/pull/25
 [#26]: https://github.com/kent-tokyo/hoppin/pull/26
+[#29]: https://github.com/kent-tokyo/hoppin/pull/29
 [#28]: https://github.com/kent-tokyo/hoppin/pull/28
