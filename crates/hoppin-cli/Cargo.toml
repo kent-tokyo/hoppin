@@ -1,6 +1,6 @@
 [package]
-name = "hoppin-cli"
-description = "Hoppin: command line interface"
+name = "hoppin"
+description = "Hoppin: lightweight ETL for Excel/CSV to Snowflake (command line)"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

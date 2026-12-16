@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [0.0.2] - 2026-12-16
 
-First published release (`hoppin-core`, `hoppin-snowflake`, `hoppin-cli` on crates.io). Early development: the period replace plan is a dry run only; CSV / Excel reading and Snowflake execution are not implemented yet.
+First published release (`hoppin` (CLI, `cargo install hoppin`), `hoppin-core`, `hoppin-snowflake` on crates.io). Early development: the period replace plan is a dry run only; CSV / Excel reading and Snowflake execution are not implemented yet.
 
 ### Added
 

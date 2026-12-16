@@ -16,7 +16,7 @@ A lightweight, fast, multilingual ETL tool written in Rust, designed as a migrat
 | `crates/hoppin-encoding` | Multilingual text and encodings |
 | `crates/hoppin-snowflake` | Snowflake connector |
 | `crates/hoppin-server` | Web API (Axum) |
-| `crates/hoppin-cli` | CLI (`hoppin` binary) |
+| `crates/hoppin-cli` | CLI (`hoppin` package and binary) |
 | `crates/hoppin-python` | Python bindings (PyO3) |
 | `web/` | Web UI (Svelte 5 + TypeScript) |
 | `benchmarks/` | Performance comparison with Apache Hop |
@@ -31,7 +31,7 @@ A lightweight, fast, multilingual ETL tool written in Rust, designed as a migrat
 ```sh
 cargo build --workspace
 cargo test --workspace
-cargo run -p hoppin-cli -- --version
+cargo run -p hoppin -- --version
 ```
 
 ## License

@@ -186,7 +186,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "hoppin-cli"
+name = "hoppin"
 version = "0.0.2"
 dependencies = [
  "chrono",

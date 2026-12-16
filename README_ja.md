@@ -16,7 +16,7 @@ Apache Hop から乗り換えられる、軽量・高速・多言語対応の Ru
 | `crates/hoppin-encoding` | 多言語・文字コード |
 | `crates/hoppin-snowflake` | Snowflake 連携 |
 | `crates/hoppin-server` | Web API（Axum） |
-| `crates/hoppin-cli` | CLI（`hoppin` バイナリ） |
+| `crates/hoppin-cli` | CLI（パッケージ・バイナリ名 `hoppin`） |
 | `crates/hoppin-python` | Python Binding（PyO3） |
 | `web/` | Web UI（Svelte 5 + TypeScript） |
 | `benchmarks/` | Apache Hop との性能比較 |
@@ -31,7 +31,7 @@ Apache Hop から乗り換えられる、軽量・高速・多言語対応の Ru
 ```sh
 cargo build --workspace
 cargo test --workspace
-cargo run -p hoppin-cli -- --version
+cargo run -p hoppin -- --version
 ```
 
 ## ライセンス
