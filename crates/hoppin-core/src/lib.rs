@@ -9,7 +9,7 @@ pub mod output;
 pub mod period;
 pub mod sql;
 
-pub use period::{MonthSet, Period, PeriodSpec};
+pub use period::{Granularity, MonthSet, Period, PeriodSpec};
 
 /// Hoppin version, taken from the workspace manifest.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

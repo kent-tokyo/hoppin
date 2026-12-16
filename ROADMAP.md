@@ -89,7 +89,7 @@ Carried over: speed comparison with Apache Hop on the baseline machine (Mac M4);
 - [ ] Snowflake authentication and connection
 - [ ] Upload to stage
 - [ ] `COPY INTO`
-- [ ] Execute monthly replace ([period replace](docs/period-replace.ja.md): months, years, `this-month,last-month`, `last-N-months`, `--on-missing skip|error|delete`)
+- [ ] Execute monthly replace ([period replace](docs/period-replace.ja.md): months, years, `this-month,last-month`, `last-N-months`, days (`today,yesterday`, `last-N-days`), `--on-missing skip|error|delete`)
 - [ ] Abort on failed checks, rollback, load history (file hash, run ID)
 - [ ] Success / failure webhook notifications (Slack / Teams; in progress)
 - [ ] Always quote identifiers and keep their case (CJK and lowercase names) (Hop pain point)
