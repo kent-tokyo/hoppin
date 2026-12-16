@@ -94,7 +94,9 @@ fn biff8_string(d: &[u8], long_len: bool) -> Option<String> {
         Some(chars.iter().take(cch).map(|&b| b as char).collect())
     } else {
         let units: Vec<u16> = chars
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .take(cch)
             .map(|c| u16::from_le_bytes([c[0], c[1]]))
             .collect();
@@ -207,7 +209,7 @@ pub(crate) fn read(
                 let row = u16_at(d, 0)?;
                 let first = u16_at(d, 2)?;
                 let body = d.get(4..d.len().saturating_sub(2))?;
-                for (i, chunk) in body.chunks_exact(6).enumerate() {
+                for (i, chunk) in body.as_chunks::<6>().0.iter().enumerate() {
                     put(
                         row,
                         first + i as u16,

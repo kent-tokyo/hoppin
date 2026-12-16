@@ -299,7 +299,7 @@ fn utf16_pattern(sample: &[u8]) -> Option<TextEncoding> {
         return None;
     }
     let (mut even_zero, mut odd_zero) = (0usize, 0usize);
-    for pair in sample[..n].chunks_exact(2) {
+    for pair in sample[..n].as_chunks::<2>().0 {
         even_zero += usize::from(pair[0] == 0);
         odd_zero += usize::from(pair[1] == 0);
     }
