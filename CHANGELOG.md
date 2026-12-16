@@ -11,6 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Simplified Chinese `README_zh-Hans.md`; the English `README.md` no longer uses Japanese text in its examples
 - English versions of the period replace, Snowflake and notification docs (`docs/period-replace.md`, `docs/snowflake.md`, `docs/notifications.md`)
+- `hoppin mcp`: a Model Context Protocol server (standard input / output) so Claude and other AI clients can call Hoppin. Tools: `doctor`, `inspect` (JSON), `convert`, `replace_plan`, `db_check`, `db_load_plan`; `replace_execute` and `db_load_execute` only when started with `--allow-execute`. Each call runs the `hoppin` command with options checked against a list per tool (no `--execute`, `--url` or unknown options), patterns are expanded and every file checked against `--root DIR`, `convert` refuses existing output and reject files, and connection settings come only from the server's environment ([#45])
 
 ### Changed
 
@@ -240,3 +241,4 @@ First published release (`hoppin` (CLI, `cargo install hoppin`), `hoppin-core`, 
 [#40]: https://github.com/kent-tokyo/hoppin/pull/40
 [#41]: https://github.com/kent-tokyo/hoppin/pull/41
 [#42]: https://github.com/kent-tokyo/hoppin/pull/42
+[#45]: https://github.com/kent-tokyo/hoppin/pull/45

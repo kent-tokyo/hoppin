@@ -9,6 +9,7 @@
 - Excel: Calamine ＋独自処理で Apache POI が読めないファイルにも対応（[docs/excel-compat.ja.md](docs/excel-compat.ja.md)）。`.xlsx` 出力は elixcee
 - 取り込み: 期間指定の洗い替え（[docs/period-replace.ja.md](docs/period-replace.ja.md)）を Snowflake（`hoppin replace --execute`、[docs/snowflake.ja.md](docs/snowflake.ja.md)）と PostgreSQL / MySQL / MariaDB / SQLite（`hoppin db load`、[docs/databases.ja.md](docs/databases.ja.md)）で実行。値は列の型に変換し、合計はファイルから正確に計算した値と照合。Webhook 通知（[docs/notifications.ja.md](docs/notifications.ja.md)）
 - Web UI: `hoppin serve` のプレビュー版（CSV / TSV の確認、5 言語）。Windows は `start-hoppin.bat`
+- AI クライアント: `hoppin mcp`（MCP サーバー。既定はドライランのみ、ロードは `--allow-execute` のときだけ）
 - 未着手: Python Binding（0.3.0）、Apache Hop の `.hpl` / `.hwf` 互換（0.5.0 以降）
 
 ## 設計判断

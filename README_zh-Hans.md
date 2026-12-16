@@ -95,6 +95,32 @@ hoppin serve --open        # http://localhost:4580/
 
 界面开发方法见 [web/README.md](web/README.md)（英文）。
 
+## AI 客户端（MCP）
+
+`hoppin mcp` 是一个通过标准输入 / 输出运行的 [Model Context Protocol](https://modelcontextprotocol.io/) 服务器，Claude 等 AI 客户端可以借助 Hoppin 检查文件、转换文件并规划导入。Claude Desktop 配置（`claude_desktop_config.json`）：
+
+```json
+{
+  "mcpServers": {
+    "hoppin": { "command": "hoppin", "args": ["mcp", "--root", "/Users/me/data"] }
+  }
+}
+```
+
+Claude Code：`claude mcp add hoppin -- hoppin mcp --root ~/data`
+
+| 工具 | 作用 |
+| --- | --- |
+| `doctor` | 版本、编码、连接器 |
+| `inspect` | CSV / TSV / Excel 文件的读取结果（JSON） |
+| `convert` | 写出新的 CSV / .xlsx 文件（绝不覆盖） |
+| `replace_plan` | Snowflake 按期间替换的试运行 |
+| `db_check` | 检查会丢失 CJK 文字的数据库设置 |
+| `db_load_plan` | 数据库导入的试运行 |
+| `replace_execute`、`db_load_execute` | 执行导入（仅在使用 `--allow-execute` 启动时提供） |
+
+默认偏向安全：除非以 `--allow-execute` 启动，否则不提供会修改数据的工具；每个选项都按工具的允许列表检查（客户端无法自行加上 `--execute`）；`convert` 只写新文件；`--root DIR` 把所有路径限制在指定文件夹内。连接设置只来自客户端启动服务器时的环境变量（在 `env` 中设置 `HOPPIN_DB_URL`、`HOPPIN_SNOWFLAKE_*`），因此密码不会进入对话。
+
 ## 仓库结构
 
 | 路径 | 作用 |
