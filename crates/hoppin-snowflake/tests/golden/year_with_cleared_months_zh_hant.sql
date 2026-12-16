@@ -7,6 +7,8 @@ CREATE TABLE IF NOT EXISTS "資料庫"."銷售"."HOPPIN_LOAD_HISTORY" (
   cleared_periods VARCHAR,
   source_files VARCHAR,
   row_count NUMBER NOT NULL,
+  status VARCHAR NOT NULL DEFAULT 'success',
+  error VARCHAR,
   loaded_at TIMESTAMP_TZ NOT NULL DEFAULT CURRENT_TIMESTAMP()
 );
 CREATE OR REPLACE TEMPORARY TABLE "資料庫"."銷售"."HOPPIN_STAGE_銷售明細_year_2026" LIKE "資料庫"."銷售"."銷售明細";
@@ -20,6 +22,12 @@ BEGIN TRANSACTION;
 DELETE FROM "資料庫"."銷售"."銷售明細" WHERE "年月" IN ('202601', '202602', '202603', '202604', '202605', '202606', '202607', '202608', '202609', '202610', '202611', '202612');
 INSERT INTO "資料庫"."銷售"."銷售明細" ("年月", "客戶名稱", "金額")
   SELECT "年月", "客戶名稱", "金額" FROM "資料庫"."銷售"."HOPPIN_STAGE_銷售明細_year_2026";
+-- [check] must return 0, otherwise abort: row count in the target does not match the source files
+SELECT (SELECT COUNT(*) FROM "資料庫"."銷售"."銷售明細" WHERE "年月" IN ('202601', '202602', '202603', '202604', '202605', '202606', '202607', '202608', '202609', '202610'))
+  - (SELECT COUNT(*) FROM "資料庫"."銷售"."HOPPIN_STAGE_銷售明細_year_2026");
+-- [check] must return 0, otherwise abort: total of 金額 in the target does not match the source files
+SELECT IFF(EQUAL_NULL((SELECT SUM("金額") FROM "資料庫"."銷售"."銷售明細" WHERE "年月" IN ('202601', '202602', '202603', '202604', '202605', '202606', '202607', '202608', '202609', '202610')),
+  (SELECT SUM("金額") FROM "資料庫"."銷售"."HOPPIN_STAGE_銷售明細_year_2026")), 0, 1);
 INSERT INTO "資料庫"."銷售"."HOPPIN_LOAD_HISTORY" (load_id, target_table, periods, skipped_periods, cleared_periods, source_files, row_count)
   SELECT 'year-2026', '資料庫.銷售.銷售明細', '202601-202610', NULL, '202611-202612', '銷售明細_202601.xlsx
 銷售明細_202602.xlsx
