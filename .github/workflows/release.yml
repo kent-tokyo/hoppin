@@ -1,0 +1,78 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  RUSTFLAGS: -D warnings
+
+jobs:
+  publish:
+    name: crates.io + GitHub Release
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Check tag matches workspace version
+        run: |
+          version=$(cargo metadata --no-deps --format-version 1 \
+            | jq -r '.packages[] | select(.name == "hoppin-core") | .version')
+          if [ "v$version" != "$GITHUB_REF_NAME" ]; then
+            echo "::error::tag $GITHUB_REF_NAME does not match workspace version $version"
+            exit 1
+          fi
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+
+      - name: Test
+        run: cargo test --workspace --locked
+
+      # Publishes every crate without `publish = false`, in dependency order.
+      # Crates already on crates.io at this version are skipped, so a re-run
+      # after a partial failure is safe.
+      - name: Publish to crates.io
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+        run: |
+          pkgs=$(cargo metadata --no-deps --format-version 1 \
+            | jq -r '.packages[] | select(.publish == null) | .name')
+          args=()
+          for p in $pkgs; do
+            code=$(curl -s -o /dev/null -w '%{http_code}' -A 'hoppin-release (github.com/kent-tokyo/hoppin)' \
+              "https://crates.io/api/v1/crates/$p/$VERSION")
+            if [ "$code" = "200" ]; then
+              echo "$p $VERSION is already published, skipping"
+            else
+              args+=(-p "$p")
+            fi
+          done
+          if [ ${#args[@]} -gt 0 ]; then
+            cargo publish --locked "${args[@]}"
+          fi
+
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          awk -v v="$VERSION" '
+            $0 ~ "^## \\[" v "\\]" { on = 1; next }
+            on && /^## \[/ { exit }
+            on { print }
+          ' CHANGELOG.md > notes.md
+          grep -E '^\[#[0-9]+\]: ' CHANGELOG.md >> notes.md || true
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            echo "release exists, skipping"
+          else
+            gh release create "$GITHUB_REF_NAME" --title "Hoppin $VERSION" --notes-file notes.md --verify-tag
+          fi

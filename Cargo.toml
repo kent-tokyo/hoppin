@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/*"]
 
 [workspace.package]
-version = "0.0.1"
+version = "0.0.2"
 edition = "2024"
 rust-version = "1.85"
 license = "Apache-2.0"
@@ -11,14 +11,14 @@ repository = "https://github.com/kent-tokyo/hoppin"
 authors = ["Hoppin contributors"]
 
 [workspace.dependencies]
-hoppin-core = { path = "crates/hoppin-core", version = "0.0.1" }
-hoppin-engine = { path = "crates/hoppin-engine", version = "0.0.1" }
-hoppin-hop = { path = "crates/hoppin-hop", version = "0.0.1" }
-hoppin-excel = { path = "crates/hoppin-excel", version = "0.0.1" }
-hoppin-csv = { path = "crates/hoppin-csv", version = "0.0.1" }
-hoppin-encoding = { path = "crates/hoppin-encoding", version = "0.0.1" }
-hoppin-snowflake = { path = "crates/hoppin-snowflake", version = "0.0.1" }
-hoppin-server = { path = "crates/hoppin-server", version = "0.0.1" }
+hoppin-core = { path = "crates/hoppin-core", version = "0.0.2" }
+hoppin-engine = { path = "crates/hoppin-engine", version = "0.0.2" }
+hoppin-hop = { path = "crates/hoppin-hop", version = "0.0.2" }
+hoppin-excel = { path = "crates/hoppin-excel", version = "0.0.2" }
+hoppin-csv = { path = "crates/hoppin-csv", version = "0.0.2" }
+hoppin-encoding = { path = "crates/hoppin-encoding", version = "0.0.2" }
+hoppin-snowflake = { path = "crates/hoppin-snowflake", version = "0.0.2" }
+hoppin-server = { path = "crates/hoppin-server", version = "0.0.2" }
 
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 serde = { version = "1", features = ["derive"] }

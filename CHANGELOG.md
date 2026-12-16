@@ -7,8 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.0.2] - 2026-12-16
+
+First published release (`hoppin-core`, `hoppin-snowflake`, `hoppin-cli` on crates.io). Early development: the period replace plan is a dry run only; CSV / Excel reading and Snowflake execution are not implemented yet.
+
 ### Added
 
+- Release workflow: pushing a `v*` tag publishes the crates to crates.io and creates a GitHub Release ([#6])
 - Rust workspace with stub crates: `hoppin-core`, `-engine`, `-hop`, `-excel`, `-csv`, `-encoding`, `-snowflake`, `-server`, `-cli` (`hoppin` binary), `-python` ([#1])
 - Repository layout: `web/`, `benchmarks/`, `fixtures/`, `docs/`, `context.md`; Apache-2.0 license ([#1])
 - GitHub Actions CI: fmt + clippy on Linux, tests on Linux / macOS / Windows ([#1])
@@ -28,7 +33,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `--on-missing delete`: months with no file are now deleted without being required in the stage checks, so the run no longer aborts; a run where every month is cleared skips the stage entirely. Cleared months are recorded in the new `cleared_periods` history column ([#6])
 
-[Unreleased]: https://github.com/kent-tokyo/hoppin/commits/main
+[Unreleased]: https://github.com/kent-tokyo/hoppin/compare/v0.0.2...HEAD
+[0.0.2]: https://github.com/kent-tokyo/hoppin/releases/tag/v0.0.2
 [#1]: https://github.com/kent-tokyo/hoppin/pull/1
 [#2]: https://github.com/kent-tokyo/hoppin/pull/2
 [#3]: https://github.com/kent-tokyo/hoppin/pull/3
