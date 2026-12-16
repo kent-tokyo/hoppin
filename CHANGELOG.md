@@ -9,10 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- `hoppin replace --execute`: run the period replace plan on Snowflake. Reads CSV files (columns matched by header name), loads them into the temporary stage table in batches, stops on any failed check, rolls back on any error inside the transaction, and records failed runs in the load history (`status`, `error` columns). Sends the result to `--notify` webhooks ([#PR])
-- Snowflake connection through `snowflake-connector-rs`: key-pair (recommended), OAuth or password auth, configured with `HOPPIN_SNOWFLAKE_*` environment variables ([#PR])
-- Reconciliation inside the transaction: the target's row count for the loaded months must equal the source's, and `--sum-columns` totals must match, or the load is rolled back ([#PR])
-- `docs/snowflake.ja.md`: connection settings, required privileges and the execution flow ([#PR])
+- `hoppin replace --execute`: run the period replace plan on Snowflake. Reads CSV files (columns matched by header name), loads them into the temporary stage table in batches, stops on any failed check, rolls back on any error inside the transaction, and records failed runs in the load history (`status`, `error` columns). Sends the result to `--notify` webhooks ([#17])
+- Snowflake connection through `snowflake-connector-rs`: key-pair (recommended), OAuth or password auth, configured with `HOPPIN_SNOWFLAKE_*` environment variables ([#17])
+- Reconciliation inside the transaction: the target's row count for the loaded months must equal the source's, and `--sum-columns` totals must match, or the load is rolled back ([#17])
+- `docs/snowflake.ja.md`: connection settings, required privileges and the execution flow ([#17])
 - gzip input (`.csv.gz`, detected by content) for `hoppin inspect` / `hoppin convert` ([#15])
 - File patterns (`'data/*.csv'`) expanded by Hoppin on every OS; a pattern that matches no file is an error unless `--allow-no-match` ([#15])
 - `hoppin doctor`: version, OS, supported encodings, readers and connectors ([#15])
@@ -101,4 +101,5 @@ First published release (`hoppin` (CLI, `cargo install hoppin`), `hoppin-core`, 
 [#9]: https://github.com/kent-tokyo/hoppin/pull/9
 [#10]: https://github.com/kent-tokyo/hoppin/pull/10
 [#15]: https://github.com/kent-tokyo/hoppin/pull/15
+[#17]: https://github.com/kent-tokyo/hoppin/pull/17
 [#12]: https://github.com/kent-tokyo/hoppin/pull/12
