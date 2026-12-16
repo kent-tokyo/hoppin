@@ -36,7 +36,8 @@ pub fn report() -> String {
     kv("Writers", "csv / tsv".into());
     kv(
         "Connectors",
-        "snowflake: period replace (`hoppin replace --execute`; dry run with `replace-plan`)".into(),
+        "snowflake: period replace (`hoppin replace --execute`; dry run with `replace-plan`)"
+            .into(),
     );
     kv(
         "Time zone",
