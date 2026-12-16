@@ -84,6 +84,7 @@
 - [x] 結合セルの補完、非表示の行・列の除外、数式は保存済みの値を読む（値が保存されていなければ警告）
 - [x] Excel から CSV への `hoppin convert`。出力が入力を上書きしない。一時ファイルに書いて最後に置き換える
 - [x] 全体を読む形式（`.xls`・`.ods`・暗号化ブック）のメモリ上限
+- [ ] `.xlsx` 出力（elixcee のストリーミング書き出しを使用）: エンジンのシンクと `hoppin convert … out.xlsx` は実装済み。日付セル、列幅、ヘッダーの書式、CJK の既定フォントは [elixcee#119](https://github.com/kent-tokyo/elixcee/issues/119) / [#120](https://github.com/kent-tokyo/elixcee/issues/120) 待ち
 - [x] 日本語・中国語・韓国語列名の維持
 - [ ] Snowflake 認証・接続
 - [ ] ステージへのアップロード

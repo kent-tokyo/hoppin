@@ -25,6 +25,7 @@ pub mod ssml;
 
 mod layout;
 mod produce;
+mod sink;
 mod xlscrypt;
 mod xlsfmt;
 
@@ -41,6 +42,7 @@ use serde::Serialize;
 pub use cell::Cell;
 pub use inspect::{ExcelInspection, inspect};
 pub use layout::MergedCells;
+pub use sink::XlsxSink;
 pub use sniff::{FileFormat, sniff_path};
 pub use source::{ExcelSource, SheetSelection};
 

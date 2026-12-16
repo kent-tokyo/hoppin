@@ -498,3 +498,61 @@ fn password_protected_xls() {
     let e = ExcelReader::open(fixture("poi_xor-encryption-abc.xls"), with("abc")).err();
     assert!(matches!(e, Some(ExcelError::Unsupported(_))), "{e:?}");
 }
+
+#[test]
+fn xlsx_output_round_trip() {
+    use hoppin_core::data::{DataType, Field, Item, Row as DataRow, Schema, Value};
+    use hoppin_engine::Pipeline;
+    use hoppin_engine::memory::MemorySource;
+    use hoppin_engine::transform::AddConstant;
+    use hoppin_excel::XlsxSink;
+
+    let schema = Schema::new(vec![
+        Field::new("伝票番号", DataType::String),
+        Field::new("日付", DataType::Date),
+        Field::new(
+            "金額",
+            DataType::Decimal {
+                precision: 20,
+                scale: 2,
+            },
+        ),
+        Field::new("数量", DataType::Integer),
+    ]);
+    let row = |n: u64, id: &str, amount: &str, qty: Option<i64>| {
+        Item::Row(DataRow {
+            row: n,
+            values: vec![
+                Value::Text(id.into()),
+                Value::Date(Date::new(2026, 11, n as u8).unwrap()),
+                Value::decimal(amount).unwrap(),
+                qty.map_or(Value::Null, Value::Int),
+            ],
+        })
+    };
+    let items = vec![
+        row(1, "0001", "1650.50", Some(3)),
+        row(2, "髙橋①", "123456789012345678.90", None),
+    ];
+    let dir = std::env::temp_dir().join(format!("hoppin-xlsx-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("出力.xlsx");
+    let mut sink = XlsxSink::create(&path).unwrap();
+    let report = Pipeline::new(MemorySource::new("mem", schema, items))
+        .transform(AddConstant::new("年月", Value::Text("202611".into())))
+        .run(&mut sink)
+        .unwrap();
+    assert_eq!((report.written, report.rejected), (2, 0));
+
+    let r = ExcelReader::open(&path, ExcelOptions::default()).unwrap();
+    assert_eq!(r.headers(), ["伝票番号", "日付", "金額", "数量", "年月"]);
+    let got = rows(r);
+    assert_eq!(got[0].cells[0], text("0001"));
+    assert_eq!(got[0].cells[2], Cell::Float(1650.5));
+    assert_eq!(got[0].cells[3], Cell::Float(3.0));
+    // Too many digits for a double: kept exactly, as text.
+    assert_eq!(got[1].cells[2], text("123456789012345678.90"));
+    assert_eq!(got[1].cells[0], text("髙橋①"));
+    assert!(got[1].cells[3].is_null());
+    let _ = std::fs::remove_dir_all(&dir);
+}

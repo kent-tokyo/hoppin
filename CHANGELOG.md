@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `.xlsx` output: `hoppin_excel::XlsxSink` (a `RecordSink` for the engine, streamed with elixcee's writer, written to a temporary file and renamed) and `hoppin convert book.xls out.xlsx`; numbers stay numbers, decimals beyond 15 digits are kept exactly as text, dates are ISO text for now ([#34])
 - Password-protected `.xls` workbooks: RC4 (Excel 97/2000, LibreOffice) and RC4 CryptoAPI (Excel 2002 and later), with `--password-env VAR`; files protected with Excel's default password open without one; XOR obfuscation gives a clear error ([#33])
 - Excel input for `hoppin replace --execute` and `hoppin db load`: `.xlsx`, `.xlsm`, `.xlsb`, `.xls`, `.ods`, also mixed with CSV files. Columns are matched by header name; `--sheet`, `--header-row`, `--header-rows`, `--data-start`, `--merged`, `--skip-hidden`, `--xls-codepage`, `--password-env` work as in `hoppin inspect` and are part of the load fingerprint. Date cells load as `YYYY-MM-DD`; an Excel error cell (`#N/A`) stops the load ([#30])
 
@@ -163,6 +164,7 @@ First published release (`hoppin` (CLI, `cargo install hoppin`), `hoppin-core`, 
 [0.1.0]: https://github.com/kent-tokyo/hoppin/releases/tag/v0.1.0
 [0.0.3]: https://github.com/kent-tokyo/hoppin/releases/tag/v0.0.3
 [0.0.2]: https://github.com/kent-tokyo/hoppin/releases/tag/v0.0.2
+[#34]: https://github.com/kent-tokyo/hoppin/pull/34
 [#33]: https://github.com/kent-tokyo/hoppin/pull/33
 [#31]: https://github.com/kent-tokyo/hoppin/pull/31
 [#1]: https://github.com/kent-tokyo/hoppin/pull/1
