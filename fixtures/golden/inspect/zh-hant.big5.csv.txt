@@ -1,0 +1,21 @@
+File           zh-hant.big5.csv (241 B)
+Encoding       big5 (character statistics)
+Delimiter      comma (,)
+Header         yes
+Rows           3
+Columns        8
+Invalid rows   0
+Mojibake rows  0
+Period         (not in file name)
+Time           0 ms
+
+Columns:
+  name      type            nulls  max chars
+  單號      string              0          6
+  銷售日期  date                0         10
+  門市      string              0          6
+  商品名稱  string              0          8
+  數量      integer             0          2
+  單價      integer             0          3
+  金額      integer             0          4
+  備註      string              0          6
