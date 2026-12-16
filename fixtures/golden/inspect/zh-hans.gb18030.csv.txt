@@ -1,0 +1,21 @@
+File           zh-hans.gb18030.csv (295 B)
+Encoding       gb18030 (only encoding without invalid bytes)
+Delimiter      comma (,)
+Header         yes
+Rows           4
+Columns        8
+Invalid rows   0
+Mojibake rows  0
+Period         (not in file name)
+Time           0 ms
+
+Columns:
+  name      type            nulls  max chars
+  单号      string              0          6
+  销售日期  date                0         10
+  门店      string              0          6
+  商品名称  string              0          8
+  数量      integer             0          2
+  单价      decimal             0          3
+  金额      integer             0          3
+  备注      string              0         10

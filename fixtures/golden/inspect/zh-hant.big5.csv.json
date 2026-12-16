@@ -1,0 +1,98 @@
+{
+  "file": "zh-hant.big5.csv",
+  "bytes": 241,
+  "encoding": "big5",
+  "encoding_reason": "character statistics",
+  "encoding_alternatives": [],
+  "delimiter": "comma (,)",
+  "header": true,
+  "rows": 3,
+  "invalid_rows": 0,
+  "invalid_examples": [],
+  "mojibake_rows": 0,
+  "mojibake_examples": [],
+  "period": null,
+  "columns": [
+    {
+      "name": "單號",
+      "type": "string",
+      "nulls": 0,
+      "values": 3,
+      "max_chars": 6,
+      "max_precision": 0,
+      "max_scale": 0,
+      "non_ascii": false
+    },
+    {
+      "name": "銷售日期",
+      "type": "date",
+      "nulls": 0,
+      "values": 3,
+      "max_chars": 10,
+      "max_precision": 0,
+      "max_scale": 0,
+      "non_ascii": false
+    },
+    {
+      "name": "門市",
+      "type": "string",
+      "nulls": 0,
+      "values": 3,
+      "max_chars": 6,
+      "max_precision": 0,
+      "max_scale": 0,
+      "non_ascii": true
+    },
+    {
+      "name": "商品名稱",
+      "type": "string",
+      "nulls": 0,
+      "values": 3,
+      "max_chars": 8,
+      "max_precision": 0,
+      "max_scale": 0,
+      "non_ascii": true
+    },
+    {
+      "name": "數量",
+      "type": "integer",
+      "nulls": 0,
+      "values": 3,
+      "max_chars": 2,
+      "max_precision": 2,
+      "max_scale": 0,
+      "non_ascii": false
+    },
+    {
+      "name": "單價",
+      "type": "integer",
+      "nulls": 0,
+      "values": 3,
+      "max_chars": 3,
+      "max_precision": 3,
+      "max_scale": 0,
+      "non_ascii": false
+    },
+    {
+      "name": "金額",
+      "type": "integer",
+      "nulls": 0,
+      "values": 3,
+      "max_chars": 4,
+      "max_precision": 4,
+      "max_scale": 0,
+      "non_ascii": false
+    },
+    {
+      "name": "備註",
+      "type": "string",
+      "nulls": 0,
+      "values": 3,
+      "max_chars": 6,
+      "max_precision": 0,
+      "max_scale": 0,
+      "non_ascii": true
+    }
+  ],
+  "elapsed_ms": 0
+}
