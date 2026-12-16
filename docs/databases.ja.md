@@ -24,7 +24,15 @@ hoppin db export --table 売上明細 -o 売上明細.csv --bom   # Excel で文
 hoppin db export --query 'SELECT * FROM 売上明細 WHERE 対象月 = 202611'
 ```
 
-コマンドラインからのファイル取り込み（`hoppin db load`、追記・期間指定の洗い替え）は Snowflake の実行機能の後に、`hoppin replace-plan` と同じオプションで追加する。ライブラリ API（`hoppin_core::sql::plan_replace` / `plan_append` と `hoppin_db::Db` での `run_plan`）は利用できる。
+CSV ファイルの取り込みは `hoppin db load`。期間指定の洗い替えは `hoppin replace` と同じオプション（`--period`、`--on-missing`、`--sum-columns`、`--skip-unchanged`、`--notify` など）を使い、`--mode append` はすべての行を追記する。`--execute` なしでは、その DB の SQL で実行計画を表示するだけ:
+
+```sh
+hoppin db load --table 売上明細 --month-column 対象月 --columns 対象月,売上日,店舗,金額 \
+  --sum-columns 金額 --period this-month,last-month --execute 売上明細表_*.csv
+hoppin db load --mode append --table 売上明細 --columns 対象月,売上日,店舗,金額 --execute 追加分.csv
+```
+
+取込履歴テーブルは既定で対象と同じ場所の `hoppin_load_history`。ファイル名、SHA-256、対象月、件数、結果を記録する。
 
 ## 期間指定の洗い替え
 

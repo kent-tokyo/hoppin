@@ -43,6 +43,8 @@ pub struct LoadMeta {
     pub load_id: String,
     /// Source files (or queries) loaded.
     pub source_files: Vec<String>,
+    /// `sha256:<hex>` of each source file, in the same order (may be empty).
+    pub source_hashes: Vec<String>,
     /// Requested months left untouched because no file covered them.
     pub skipped: Vec<Period>,
     /// Requested months with no file whose rows are deleted anyway.
@@ -94,8 +96,8 @@ impl FailureRecord {
     }
 }
 
-const HISTORY_COLS: &str =
-    "load_id, target_table, periods, skipped_periods, cleared_periods, source_files, row_count";
+const HISTORY_COLS: &str = "load_id, target_table, periods, skipped_periods, cleared_periods, source_files, source_hashes, \
+     row_count";
 
 /// A load plan.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -109,6 +111,12 @@ pub struct Plan {
     pub steps: Vec<Step>,
     /// Records a failed run in the load history.
     pub failure_record: FailureRecord,
+    /// `CREATE TABLE IF NOT EXISTS` for the history table.
+    pub history_ddl: String,
+    /// Period replace with file hashes: returns 1 when the newest successful
+    /// load into the target replaced the same months from files with the
+    /// same contents (`--skip-unchanged`).
+    pub unchanged_check: Option<String>,
 }
 
 impl Plan {
@@ -237,7 +245,16 @@ fn common(d: Dialect, target: &Target, meta: &LoadMeta) -> Result<Common, PlanEr
             .join(", "),
         table_lit: d.quote_str(&target.table),
         load_id_lit: d.quote_str(&meta.load_id),
-        files: d.quote_str(&meta.source_files.join("\n")),
+        // Two values: file names, then their hashes (NULL when unknown).
+        files: format!(
+            "{}, {}",
+            d.quote_str(&meta.source_files.join("\n")),
+            if meta.source_hashes.is_empty() {
+                "NULL".to_string()
+            } else {
+                d.quote_str(&meta.source_hashes.join("\n"))
+            }
+        ),
     })
 }
 
@@ -319,6 +336,16 @@ pub fn plan_replace(
     } = &c;
 
     let has_input = !months.is_empty();
+    let unchanged_check = (!meta.source_hashes.is_empty()).then(|| {
+        let hashes = d.quote_str(&meta.source_hashes.join("\n"));
+        format!(
+            "SELECT COUNT(*) FROM (\n  \
+             SELECT periods, source_hashes FROM {history}\n  \
+             WHERE target_table = {table_lit} AND status = 'success'\n  \
+             ORDER BY loaded_at DESC LIMIT 1\n) AS last_load \
+             WHERE periods = {label} AND source_hashes = {hashes}"
+        )
+    });
     let mut steps = vec![Step::Sql(d.create_history(history))];
     steps.extend(engine_check(d, &target.table));
     if has_input {
@@ -396,6 +423,8 @@ pub fn plan_replace(
         deleted,
         steps,
         failure_record,
+        history_ddl: d.create_history(history),
+        unchanged_check,
     })
 }
 
@@ -446,6 +475,8 @@ pub fn plan_append(dialect: Dialect, target: &Target, meta: &LoadMeta) -> Result
         deleted: MonthSet::new([]),
         steps,
         failure_record,
+        history_ddl: d.create_history(history),
+        unchanged_check: None,
     })
 }
 
@@ -538,8 +569,7 @@ mod tests {
         LoadMeta {
             load_id: "run-1".into(),
             source_files: vec![r"C:\data\売上明細表_202611.xlsx".into()],
-            skipped: vec![],
-            cleared: vec![],
+            ..LoadMeta::default()
         }
     }
 
@@ -666,7 +696,29 @@ mod tests {
         );
         let script = plan.to_sql_script();
         assert!(script.contains(r#"WHERE "売上日" >= '2026-10-01' AND "売上日" < '2026-11-01'"#));
-        assert!(script.contains("'(none)', NULL, '202610', '', 0)"));
+        assert!(script.contains("'(none)', NULL, '202610', '', NULL, 0)"));
+    }
+
+    #[test]
+    fn unchanged_check_needs_hashes() {
+        let col = PeriodColumn::YearMonthText("対象月".into());
+        let nov: MonthSet = Period::month(2026, 11).unwrap().into();
+        let plain = plan_replace(Dialect::MySql, &target("t"), &col, &nov, &meta()).unwrap();
+        assert_eq!(plain.unchanged_check, None);
+        let m = LoadMeta {
+            source_hashes: vec!["sha256:ab".into()],
+            ..meta()
+        };
+        let p = plan_replace(Dialect::Postgres, &target("t"), &col, &nov, &m).unwrap();
+        let check = p.unchanged_check.clone().unwrap();
+        // PostgreSQL and MySQL need an alias on the derived table.
+        assert!(
+            check.contains(
+                ") AS last_load WHERE periods = '202611' AND source_hashes = 'sha256:ab'"
+            )
+        );
+        assert!(p.to_sql_script().contains("'sha256:ab', COUNT(*)"));
+        assert!(p.history_ddl.contains("source_hashes TEXT"));
     }
 
     #[test]
@@ -680,7 +732,7 @@ mod tests {
         assert!(
             plan.failure_record
                 .sql("boom 'x'")
-                .ends_with("'(append)', NULL, NULL, 'C:\\\\data\\\\売上明細表_202611.xlsx', 0, 'failed', 'boom ''x''')")
+                .ends_with("'(append)', NULL, NULL, 'C:\\\\data\\\\売上明細表_202611.xlsx', NULL, 0, 'failed', 'boom ''x''')")
         );
     }
 

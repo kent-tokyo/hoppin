@@ -23,4 +23,4 @@ pub use dialect::Dialect;
 pub use plan::{
     FailureRecord, LoadMeta, PeriodColumn, Plan, PlanError, Step, Target, plan_append, plan_replace,
 };
-pub use run::{RunError, RunErrorKind, RunOptions, RunReport, Session, run_plan};
+pub use run::{RunError, RunErrorKind, RunOptions, RunReport, Session, is_unchanged, run_plan};

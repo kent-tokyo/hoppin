@@ -12,6 +12,8 @@ hoppin db: PostgreSQL / MySQL / MariaDB / SQLite
 Usage:
   hoppin db check  [--url URL] [--table NAME]
   hoppin db export [--url URL] (--table NAME | --query SQL) [-o FILE] [--bom]
+  hoppin db load   [--url URL] [--mode replace|append] ... <files...>
+                   (see `hoppin db load --help`)
 
 URL (or the HOPPIN_DB_URL environment variable, which keeps the password
 out of your shell history):
@@ -26,6 +28,8 @@ check   connects and reports settings that lose or confuse Japanese, Chinese
         Exits with 1 if anything would make a load fail or lose data.
 export  writes a table or query as UTF-8 CSV (standard output by default).
         --bom adds a byte order mark so Excel opens it as UTF-8.
+load    loads CSV files: period replace (same options as `hoppin replace`)
+        or append, in one transaction with checks and load history.
 ";
 
 #[derive(Default)]
@@ -86,6 +90,9 @@ pub fn run(raw: &[String]) -> Result<u8, String> {
             return Ok(0);
         }
     };
+    if cmd == "load" {
+        return crate::db_load::run(rest);
+    }
     let Some(a) = parse(rest)? else {
         print!("{HELP}");
         return Ok(0);
@@ -97,7 +104,7 @@ pub fn run(raw: &[String]) -> Result<u8, String> {
             print!("{HELP}");
             Ok(0)
         }
-        other => Err(format!("unknown db command {other} (check, export)")),
+        other => Err(format!("unknown db command {other} (check, export, load)")),
     }
 }
 

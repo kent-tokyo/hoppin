@@ -120,7 +120,7 @@ fn execute(p: &Prepared) -> Result<Outcome, String> {
     })
 }
 
-fn is_csv(path: &str) -> bool {
+pub fn is_csv(path: &str) -> bool {
     let ext = Path::new(path)
         .extension()
         .map(|e| e.to_string_lossy().to_ascii_lowercase());

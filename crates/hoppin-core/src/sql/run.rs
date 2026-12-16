@@ -117,6 +117,17 @@ impl fmt::Display for RunError {
 
 impl std::error::Error for RunError {}
 
+/// `--skip-unchanged`: whether the newest successful load into the target
+/// replaced the same months from files with the same contents. Always
+/// `false` for plans without file hashes.
+pub async fn is_unchanged<S: Session>(session: &mut S, plan: &Plan) -> Result<bool, String> {
+    let Some(check) = &plan.unchanged_check else {
+        return Ok(false);
+    };
+    session.execute(&plan.history_ddl).await?;
+    Ok(session.query_i64(check).await? > 0)
+}
+
 /// Run `plan` on `session`, loading the stage from `source`.
 ///
 /// On failure the open transaction is rolled back and the failure is

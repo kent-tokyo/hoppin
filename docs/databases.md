@@ -24,7 +24,15 @@ hoppin db export --table 売上明細 -o 売上明細.csv --bom   # UTF-8 CSV th
 hoppin db export --query 'SELECT * FROM 売上明細 WHERE 対象月 = 202611'
 ```
 
-Loading files from the command line (`hoppin db load`, append and period replace) follows once Snowflake execution lands, with the same options as `hoppin replace-plan`. The library API (`hoppin_core::sql::plan_replace` / `plan_append` + `run_plan` on `hoppin_db::Db`) is available now.
+Load CSV files with `hoppin db load`. Period replace takes the same options as `hoppin replace` (`--period`, `--on-missing`, `--sum-columns`, `--skip-unchanged`, `--notify`, ...); `--mode append` inserts every row. Without `--execute` it prints the plan in the database's own SQL:
+
+```sh
+hoppin db load --table 売上明細 --month-column 対象月 --columns 対象月,売上日,店舗,金額 \
+  --sum-columns 金額 --period this-month,last-month --execute 売上明細表_*.csv
+hoppin db load --mode append --table 売上明細 --columns 対象月,売上日,店舗,金額 --execute 追加分.csv
+```
+
+The load history table defaults to `hoppin_load_history` next to the target and records file names, SHA-256 hashes, months, row count and status.
 
 ## Period replace
 
