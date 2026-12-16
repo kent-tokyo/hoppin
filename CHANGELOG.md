@@ -9,12 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- `hoppin-excel`: Excel reader on Calamine for `.xlsx` / `.xlsm` / `.xlsb` / `.xls` / `.ods`, streaming for `.xlsx` and `.xlsb`; reads Strict OOXML, Excel 95 (BIFF5) and files POI rejects as zip bombs ([#18])
-- `.xls` files that are really HTML tables, SpreadsheetML 2003 or CSV (any CJK encoding) are detected from their content and read; password-protected and Excel 2–4 files give a clear error ([#18])
-- Date detection for Japanese era (`ggge`, `[$-411]`, `[$-1030411]`), `[DBNum]`, Chinese and Korean number formats, the 1904 date system, and per-cell formats of `.xls` files ([#18])
-- Sheet (`--sheet`) and header-row (`--header-row auto|N|none`) selection; the header is found below title rows; CJK column names kept, blanks and duplicates renamed ([#18])
-- `hoppin inspect` for spreadsheets: format, sheets, header row, rows and inferred column types; `--xls-codepage` for old `.xls` files and `--max-cells` limit ([#18])
-- Excel fixtures (`fixtures/excel/`) with their provenance, and tests for every file ([#18])
+- `hoppin-excel`: Excel reader on Calamine for `.xlsx` / `.xlsm` / `.xlsb` / `.xls` / `.ods`, streaming for `.xlsx` and `.xlsb`; reads Strict OOXML, Excel 95 (BIFF5) and files POI rejects as zip bombs ([#20])
+- `.xls` files that are really HTML tables, SpreadsheetML 2003 or CSV (any CJK encoding) are detected from their content and read; password-protected and Excel 2–4 files give a clear error ([#20])
+- Date detection for Japanese era (`ggge`, `[$-411]`, `[$-1030411]`), `[DBNum]`, Chinese and Korean number formats, the 1904 date system, and per-cell formats of `.xls` files ([#20])
+- Sheet (`--sheet`) and header-row (`--header-row auto|N|none`) selection; the header is found below title rows; CJK column names kept, blanks and duplicates renamed ([#20])
+- `hoppin inspect` for spreadsheets: format, sheets, header row, rows and inferred column types; `--xls-codepage` for old `.xls` files and `--max-cells` limit ([#20])
+- Excel fixtures (`fixtures/excel/`) with their provenance, and tests for every file ([#20])
 - `hoppin replace --execute`: run the period replace plan on Snowflake. Reads CSV files (columns matched by header name), loads them into the temporary stage table in batches, stops on any failed check, rolls back on any error inside the transaction, and records failed runs in the load history (`status`, `error` columns). Sends the result to `--notify` webhooks ([#17])
 - Snowflake connection through `snowflake-connector-rs`: key-pair (recommended), OAuth or password auth, configured with `HOPPIN_SNOWFLAKE_*` environment variables ([#17])
 - Reconciliation inside the transaction: the target's row count for the loaded months must equal the source's, and `--sum-columns` totals must match, or the load is rolled back ([#17])
@@ -27,8 +27,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- Minimum supported Rust version is now 1.89 (required by Calamine 0.40) ([#18])
-- `hoppin-excel` is now published to crates.io ([#18])
+- Minimum supported Rust version is now 1.89 (required by Calamine 0.40) ([#20])
+- `hoppin-excel` is now published to crates.io ([#20])
 - Rows with invalid bytes now name the column that contains them ([#15])
 
 ### Added
@@ -113,4 +113,4 @@ First published release (`hoppin` (CLI, `cargo install hoppin`), `hoppin-core`, 
 [#17]: https://github.com/kent-tokyo/hoppin/pull/17
 [#12]: https://github.com/kent-tokyo/hoppin/pull/12
 [#14]: https://github.com/kent-tokyo/hoppin/pull/14
-[#18]: https://github.com/kent-tokyo/hoppin/pull/18
+[#20]: https://github.com/kent-tokyo/hoppin/pull/20
