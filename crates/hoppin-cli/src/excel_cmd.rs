@@ -108,7 +108,7 @@ fn parse_size(v: &str) -> Result<Option<u64>, String> {
     Ok(Some(n.saturating_mul(mult)))
 }
 
-fn is_excel_name(name: &str) -> bool {
+pub(crate) fn is_excel_name(name: &str) -> bool {
     Path::new(name)
         .extension()
         .and_then(|e| e.to_str())
@@ -206,7 +206,7 @@ fn parse_args(args: &[String]) -> Result<Args, String> {
     Ok(out)
 }
 
-fn is_excel_value_option(name: &str) -> bool {
+pub(crate) fn is_excel_value_option(name: &str) -> bool {
     matches!(
         name,
         "--sheet"

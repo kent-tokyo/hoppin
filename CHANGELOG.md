@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Excel input for `hoppin replace --execute` and `hoppin db load`: `.xlsx`, `.xlsm`, `.xlsb`, `.xls`, `.ods`, also mixed with CSV files. Columns are matched by header name; `--sheet`, `--header-row`, `--header-rows`, `--data-start`, `--merged`, `--skip-hidden`, `--xls-codepage`, `--password-env` work as in `hoppin inspect` and are part of the load fingerprint. Date cells load as `YYYY-MM-DD`; an Excel error cell (`#N/A`) stops the load ([#30])
+
 ### Fixed
 
 - `--skip-unchanged` could skip a run that had to delete data: the same files with `--on-missing skip` and then `--on-missing delete` looked unchanged. The check now compares a load fingerprint (`fingerprint` column in the load history) of the target, period column, columns, sum columns, months loaded, months deleted, file paths and hashes, and read settings. `hoppin-core`: `fingerprint::LoadFingerprint` for every planner. Load history tables created by 0.1.0 get the new column automatically ([#28])
@@ -181,3 +185,4 @@ First published release (`hoppin` (CLI, `cargo install hoppin`), `hoppin-core`, 
 [#25]: https://github.com/kent-tokyo/hoppin/pull/25
 [#26]: https://github.com/kent-tokyo/hoppin/pull/26
 [#28]: https://github.com/kent-tokyo/hoppin/pull/28
+[#30]: https://github.com/kent-tokyo/hoppin/pull/30

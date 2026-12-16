@@ -13,7 +13,7 @@ use hoppin_core::sql::{
 use hoppin_db::{Db, dialect_of_url, redact_url};
 use hoppin_snowflake::RowSource;
 
-use crate::replace_exec::{CsvFiles, is_csv, read_options_label};
+use crate::replace_exec::{CsvFiles, is_loadable, read_options_label};
 use crate::replace_plan::{prepare, sha256_file};
 
 /// SHA-256 of each file, recorded in the load history and part of the load
@@ -26,7 +26,7 @@ fn hash_files(files: &[String]) -> Result<Vec<String>, String> {
 }
 
 pub const HELP: &str = "\
-hoppin db load: load CSV files into PostgreSQL / MySQL / MariaDB / SQLite
+hoppin db load: load CSV or Excel files into PostgreSQL / MySQL / MariaDB / SQLite
 
 Usage:
   hoppin db load [--url URL] --table NAME (--month-column COL | --date-column COL)
@@ -61,6 +61,8 @@ struct Job {
     skip_unchanged: bool,
     job: Option<String>,
     notify: NotifyConfig,
+    /// How to read spreadsheet files.
+    excel: hoppin_excel::ExcelOptions,
 }
 
 /// Splits off the arguments only `db load` knows.
@@ -171,7 +173,7 @@ fn append_job(url: String, d: Dialect, raw: &[String]) -> Result<Option<Job>, St
             Vec::new()
         },
         source_files: files.clone(),
-        read_options: read_options_label(),
+        read_options: read_options_label(&crate::excel_cmd::default_options()),
         ..LoadMeta::default()
     };
     let plan = plan_append(d, &target, &meta).map_err(|e| e.to_string())?;
@@ -191,6 +193,7 @@ fn append_job(url: String, d: Dialect, raw: &[String]) -> Result<Option<Job>, St
         skip_unchanged: false,
         job,
         notify,
+        excel: crate::excel_cmd::default_options(),
     }))
 }
 
@@ -251,6 +254,7 @@ fn replace_job(url: String, d: Dialect, raw: &[String]) -> Result<Option<Job>, S
         skip_unchanged: p.skip_unchanged,
         job: p.job,
         notify: p.notify,
+        excel: p.excel,
     }))
 }
 
@@ -341,13 +345,15 @@ fn execute(job: &Job) -> Result<(u64, bool), String> {
         return Err("--skip-unchanged needs source files to compare".into());
     }
     for f in &job.files {
-        if !is_csv(f) {
+        if !is_loadable(f) {
             return Err(format!(
-                "{f}: only CSV / TSV / TXT files can be loaded yet (Excel support is coming in 0.2.0)"
+                "{f}: not a file type db load can read (CSV / TSV / TXT, plain or .gz, or a spreadsheet)"
             ));
         }
     }
-    let mut source = CsvRecords::new(CsvFiles::new(job.files.clone(), job.columns.clone()));
+    let mut source = CsvRecords::new(
+        CsvFiles::new(job.files.clone(), job.columns.clone()).with_excel_options(job.excel.clone()),
+    );
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
