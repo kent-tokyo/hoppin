@@ -73,7 +73,7 @@ Current version: 0.0.1 (no release yet). Implemented: workspace and CI, period p
 - [ ] Snowflake connection settings
 - [ ] Confirmation screen for replace targets
 - [ ] Run history and errors
-- [ ] Japanese, English, Simplified Chinese, Traditional Chinese
+- [ ] Japanese, English, Simplified Chinese, Traditional Chinese, Korean
 
 ## 0.5.0+ — Apache Hop compatibility
 

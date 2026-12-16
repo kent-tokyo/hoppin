@@ -13,7 +13,7 @@ English | [日本語](README_ja.md)
 - **CJK identifiers in Snowflake**: Japanese / Chinese / Korean table and column names are quoted and kept as-is (SQL generation implemented; execution planned for 0.2.0).
 - **Full-width / half-width normalization**: optional normalization of digits, letters and katakana (planned).
 - **Japanese era dates**: parse dates such as 令和8年11月 (planned).
-- **UI in Japanese, English, Simplified and Traditional Chinese** (planned for 0.4.0).
+- **UI in Japanese, English, Simplified Chinese, Traditional Chinese and Korean** (planned for 0.4.0).
 
 ## Repository layout
 

@@ -14,11 +14,18 @@ pub enum Locale {
     En,
     ZhHans,
     ZhHant,
+    Ko,
 }
 
 impl Locale {
     /// All supported locales.
-    pub const ALL: [Locale; 4] = [Locale::Ja, Locale::En, Locale::ZhHans, Locale::ZhHant];
+    pub const ALL: [Locale; 5] = [
+        Locale::Ja,
+        Locale::En,
+        Locale::ZhHans,
+        Locale::ZhHant,
+        Locale::Ko,
+    ];
 
     /// BCP 47 language tag.
     pub fn tag(self) -> &'static str {
@@ -27,6 +34,7 @@ impl Locale {
             Locale::En => "en",
             Locale::ZhHans => "zh-Hans",
             Locale::ZhHant => "zh-Hant",
+            Locale::Ko => "ko",
         }
     }
 
@@ -48,6 +56,7 @@ mod tests {
             assert_eq!(Locale::from_tag(l.tag()), Some(l));
         }
         assert_eq!(Locale::from_tag("ZH-hant"), Some(Locale::ZhHant));
+        assert_eq!(Locale::from_tag("KO"), Some(Locale::Ko));
         assert_eq!(Locale::from_tag("fr"), None);
     }
 
