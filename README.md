@@ -1,6 +1,6 @@
 # Hoppin
 
-Apache Hop から乗り換えられる、軽量・高速・多言語対応の Rust 製 ETL ツール。
+English | [日本語](README_ja.md)
 
 A lightweight, fast, multilingual ETL tool written in Rust, designed as a migration target for Apache Hop.
 
@@ -21,7 +21,7 @@ A lightweight, fast, multilingual ETL tool written in Rust, designed as a migrat
 | `web/` | Web UI (Svelte 5 + TypeScript) |
 | `benchmarks/` | Performance comparison with Apache Hop |
 | `fixtures/` | Hop compatibility fixtures |
-| `docs/` | Specs and plans ([roadmap](docs/roadmap.ja.md)) |
+| `docs/` | Specs and plans ([roadmap, Japanese](docs/roadmap.ja.md)) |
 | `context.md` | Status, design decisions, open issues |
 
 ## Build
