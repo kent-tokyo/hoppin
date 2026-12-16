@@ -9,7 +9,7 @@ use hoppin_core::Period;
 use hoppin_encoding::mojibake::{self, Mojibake};
 use serde::Serialize;
 
-use crate::infer::{ColumnInference, ColumnStats};
+use crate::infer::{ColumnInference, ColumnStats, ColumnType};
 use crate::{CsvOptions, CsvReader, Row, delimiter_name};
 
 const KEEP_EXAMPLES: usize = 20;
@@ -36,6 +36,8 @@ pub struct Inspection {
     pub bytes: u64,
     pub encoding: String,
     pub encoding_reason: String,
+    /// `high`, `medium` or `low`.
+    pub encoding_confidence: String,
     /// Other encodings that would also read the file without errors.
     pub encoding_alternatives: Vec<String>,
     pub delimiter: String,
@@ -49,15 +51,32 @@ pub struct Inspection {
     /// Month or year found in the file name (`売上_202611.csv` → `202611`).
     pub period: Option<String>,
     pub columns: Vec<ColumnStats>,
+    /// Things to check: renamed duplicate / empty column names, values
+    /// that do not fit a given type, uncertain encoding.
+    pub warnings: Vec<String>,
     pub elapsed_ms: u128,
 }
 
 /// Reads the file at `path` and reports encoding, layout, row counts,
 /// isolated rows, suspected mojibake and column types.
 pub fn inspect(path: &Path, options: CsvOptions) -> io::Result<Inspection> {
+    inspect_with_types(path, options, &[])
+}
+
+/// [`inspect`] with column types given instead of inferred (`--type`).
+pub fn inspect_with_types(
+    path: &Path,
+    options: CsvOptions,
+    types: &[(String, ColumnType)],
+) -> io::Result<Inspection> {
     let started = Instant::now();
     let mut reader = CsvReader::open(path, options)?;
     let mut inference = ColumnInference::new(reader.headers());
+    for (name, ty) in types {
+        inference
+            .set_type(name, *ty)
+            .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
+    }
     let (mut rows, mut invalid, mut moji_rows) = (0u64, 0u64, 0u64);
     let mut invalid_examples = Vec::new();
     let mut mojibake_examples = Vec::new();
@@ -67,7 +86,7 @@ pub fn inspect(path: &Path, options: CsvOptions) -> io::Result<Inspection> {
         match row? {
             Row::Good(rec) => {
                 rows += 1;
-                inference.add(&rec.fields, &options);
+                inference.add_at(rec.line, &rec.fields, &options);
                 let mut found: Option<(usize, Mojibake)> = None;
                 for (i, f) in rec.fields.iter().enumerate() {
                     if !f.is_ascii() {
@@ -101,12 +120,41 @@ pub fn inspect(path: &Path, options: CsvOptions) -> io::Result<Inspection> {
     }
     let d = reader.detection();
     let file = path.to_string_lossy().into_owned();
+    let mut warnings: Vec<String> = reader
+        .renamed_headers()
+        .iter()
+        .map(|(from, to)| {
+            if from.trim().is_empty() {
+                format!("empty column name renamed to `{to}`")
+            } else {
+                format!("duplicate column name `{from}` renamed to `{to}`")
+            }
+        })
+        .collect();
+    if d.confidence() == hoppin_encoding::Confidence::Low {
+        warnings.push(format!(
+            "encoding guess `{}` is uncertain; pass --encoding (or --lang) to be sure",
+            d.encoding
+        ));
+    }
+    for c in inference.columns() {
+        if c.type_errors > 0 {
+            warnings.push(format!(
+                "column `{}`: {} values are not {} (first at line {})",
+                c.name,
+                c.type_errors,
+                c.ty,
+                c.first_type_error_line.unwrap_or(0)
+            ));
+        }
+    }
     Ok(Inspection {
         period: Period::from_file_name(&file).map(Period::key),
         file,
         bytes: reader.bytes_read(),
         encoding: d.encoding.to_string(),
         encoding_reason: d.reason.to_string(),
+        encoding_confidence: d.confidence().to_string(),
         encoding_alternatives: d.alternatives.iter().map(ToString::to_string).collect(),
         delimiter: delimiter_name(reader.delimiter()),
         header: reader.has_header(),
@@ -116,6 +164,7 @@ pub fn inspect(path: &Path, options: CsvOptions) -> io::Result<Inspection> {
         mojibake_rows: moji_rows,
         mojibake_examples,
         columns: inference.columns().to_vec(),
+        warnings,
         elapsed_ms: started.elapsed().as_millis(),
     })
 }
@@ -159,7 +208,10 @@ impl Inspection {
             "File",
             format!("{} ({})", self.file, human_bytes(self.bytes)),
         );
-        let mut enc = format!("{} ({})", self.encoding, self.encoding_reason);
+        let mut enc = format!(
+            "{} (confidence {}: {})",
+            self.encoding, self.encoding_confidence, self.encoding_reason
+        );
         if !self.encoding_alternatives.is_empty() {
             let _ = write!(
                 enc,
@@ -192,21 +244,46 @@ impl Inspection {
             .max(4);
         let _ = writeln!(
             s,
-            "  {}  {:<9}  {:>10}  {:>9}",
+            "  {}  {:<14}  {:>10}  {:>9}  notes",
             pad("name", width),
             "type",
             "nulls",
             "max chars"
         );
         for c in &self.columns {
-            let _ = writeln!(
-                s,
-                "  {}  {:<9}  {:>10}  {:>9}",
+            let ty = match c.ty {
+                ColumnType::Decimal => format!("decimal({},{})", c.max_precision, c.max_scale),
+                t => t.to_string(),
+            };
+            let mut notes = Vec::new();
+            if c.overridden {
+                notes.push("type given".to_string());
+            }
+            if c.formatted_numbers > 0 {
+                notes.push(format!(
+                    "{} formatted numbers",
+                    thousands(c.formatted_numbers)
+                ));
+            }
+            if c.type_errors > 0 {
+                notes.push(format!("{} not {}", thousands(c.type_errors), c.ty));
+            }
+            let line = format!(
+                "  {}  {:<14}  {:>10}  {:>9}  {}",
                 pad(&c.name, width),
-                c.ty.to_string(),
+                ty,
                 thousands(c.nulls),
-                c.max_chars
+                c.max_chars,
+                notes.join(", ")
             );
+            s.push_str(line.trim_end());
+            s.push('\n');
+        }
+        if !self.warnings.is_empty() {
+            s.push_str("\nWarnings:\n");
+            for w in &self.warnings {
+                let _ = writeln!(s, "  {w}");
+            }
         }
         if !self.invalid_examples.is_empty() {
             s.push_str("\nInvalid rows:\n");

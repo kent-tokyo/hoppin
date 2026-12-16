@@ -1,5 +1,5 @@
 File           ja.cp932.csv (425 B)
-Encoding       cp932 (character statistics)
+Encoding       cp932 (confidence medium: character statistics)
 Delimiter      comma (,)
 Header         yes
 Rows           5
@@ -10,12 +10,12 @@ Period         (not in file name)
 Time           0 ms
 
 Columns:
-  name      type            nulls  max chars
-  伝票番号  string              0          6
-  売上日    date                0         10
-  店舗      string              0          5
-  商品名    string              0         14
-  数量      integer             0          2
-  単価      integer             0          4
-  金額      integer             0          4
-  備考      string              0         14
+  name      type                 nulls  max chars  notes
+  伝票番号  string                   0          6
+  売上日    date                     0         10
+  店舗      string                   0          5
+  商品名    string                   0         14
+  数量      integer                  0          2
+  単価      integer                  0          4
+  金額      integer                  0          4
+  備考      string                   0         14

@@ -12,6 +12,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `hoppin-engine`: pipelines of one reader, transforms and one writer, row by row in constant memory; every row is counted as written, skipped or rejected, rejected rows keep file / row / column and can go to a reject handler ([#23])
 - Transforms: `Cast` (exact, no rounding; business number formats and Japanese era dates accepted), `Select`, `Rename`, `AddConstant` (e.g. the `年月` period column), `Filter`, `NormalizeWidth` ([#23])
 - `hoppin_csv::CsvSource` / `CsvSink`: CSV files in any supported encoding as pipeline reader and writer ([#23])
+- Business number formats: thousands separators, accounting negatives `(1,234)`, `▲` / `△`, trailing minus and currency signs are recognized as exact integers / decimals (`hoppin_core::number::parse_number`); `inspect` shows `decimal(p,s)` and how many values were formatted ([#22])
+- `hoppin inspect --type COL=TYPE`: fix a column's type and count the values that do not fit, with the first line ([#22])
+- `--empty-is-text`: empty fields are empty strings, not NULL ([#22])
+- Encoding confidence (`high` / `medium` / `low`) in `inspect`, with a warning when low ([#22])
+- `inspect` warnings for duplicate or empty column names (renamed to `金額_2`, `column_4`) ([#22])
+
+### Changed
+
+- `replace-plan`: duplicate-file check uses a hash set, linear instead of quadratic in the number of files ([#22])
 
 ### Added
 
@@ -121,4 +130,5 @@ First published release (`hoppin` (CLI, `cargo install hoppin`), `hoppin-core`, 
 [#17]: https://github.com/kent-tokyo/hoppin/pull/17
 [#18]: https://github.com/kent-tokyo/hoppin/pull/18
 [#19]: https://github.com/kent-tokyo/hoppin/pull/19
+[#22]: https://github.com/kent-tokyo/hoppin/pull/22
 [#23]: https://github.com/kent-tokyo/hoppin/pull/23

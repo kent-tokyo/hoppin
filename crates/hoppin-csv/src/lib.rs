@@ -26,7 +26,7 @@ use hoppin_encoding::{
 };
 
 pub use infer::{ColumnInference, ColumnType};
-pub use inspect::{Inspection, inspect};
+pub use inspect::{Inspection, inspect, inspect_with_types};
 pub use record::{CsvSink, CsvSource};
 
 /// Whether the first row holds column names.
@@ -139,6 +139,7 @@ pub struct CsvReader {
     delimiter: u8,
     has_header: bool,
     headers: Vec<String>,
+    renamed: Vec<(String, String)>,
     options: CsvOptions,
     inner: csv::Reader<DecodeReader<Box<dyn Read>>>,
     record: csv::StringRecord,
@@ -208,14 +209,25 @@ impl CsvReader {
         let mut record = csv::StringRecord::new();
 
         let width = sample_rows.first().map_or(0, Vec::len);
-        let headers = if has_header {
+        let (headers, renamed) = if has_header {
             if inner.read_record(&mut record).map_err(csv_err)? {
-                unique_names(record.iter().map(str::to_string).collect())
+                let raw: Vec<String> = record.iter().map(str::to_string).collect();
+                let names = unique_names(raw.clone());
+                let renamed = raw
+                    .into_iter()
+                    .zip(&names)
+                    .filter(|(r, n)| r.trim() != n.as_str())
+                    .map(|(r, n)| (r, n.clone()))
+                    .collect();
+                (names, renamed)
             } else {
-                Vec::new()
+                (Vec::new(), Vec::new())
             }
         } else {
-            (1..=width).map(|i| format!("column_{i}")).collect()
+            (
+                (1..=width).map(|i| format!("column_{i}")).collect(),
+                Vec::new(),
+            )
         };
 
         Ok(CsvReader {
@@ -223,6 +235,7 @@ impl CsvReader {
             delimiter,
             has_header,
             headers,
+            renamed,
             options,
             inner,
             record,
@@ -250,6 +263,12 @@ impl CsvReader {
     /// duplicates get `_2`, `_3`, ...) or `column_1`, `column_2`, ...
     pub fn headers(&self) -> &[String] {
         &self.headers
+    }
+
+    /// Header names that were empty or duplicated and got a new name:
+    /// `(as in the file, as used)`.
+    pub fn renamed_headers(&self) -> &[(String, String)] {
+        &self.renamed
     }
 
     pub fn options(&self) -> &CsvOptions {
@@ -436,6 +455,13 @@ mod tests {
             },
         );
         assert_eq!(r.headers(), ["amount", "column_2", "amount_2"]);
+        assert_eq!(
+            r.renamed_headers(),
+            [
+                (String::new(), "column_2".to_string()),
+                ("amount".to_string(), "amount_2".to_string())
+            ]
+        );
     }
 
     #[test]

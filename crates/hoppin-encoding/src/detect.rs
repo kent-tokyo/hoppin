@@ -125,7 +125,39 @@ pub struct Detection {
     pub errors_in_sample: usize,
 }
 
+/// How sure the detection is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Confidence {
+    /// BOM, valid UTF-8, given by the user, or the only encoding that
+    /// decodes the file.
+    High,
+    /// Chosen by character statistics among several valid encodings.
+    Medium,
+    /// Statistics disagree with the choice, or the file has invalid bytes
+    /// in every candidate encoding.
+    Low,
+}
+
+impl fmt::Display for Confidence {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Confidence::High => "high",
+            Confidence::Medium => "medium",
+            Confidence::Low => "low",
+        })
+    }
+}
+
 impl Detection {
+    pub fn confidence(&self) -> Confidence {
+        match self.reason {
+            DetectionReason::BestEffort => Confidence::Low,
+            _ if !self.alternatives.is_empty() => Confidence::Low,
+            DetectionReason::Statistics => Confidence::Medium,
+            _ => Confidence::High,
+        }
+    }
+
     /// Whether the guess could reasonably be wrong.
     pub fn is_ambiguous(&self) -> bool {
         !self.alternatives.is_empty() || self.reason == DetectionReason::BestEffort
@@ -386,5 +418,6 @@ mod tests {
         let d = detect(&bytes, true, Some(LangHint::Ja));
         assert_eq!(d.encoding, TextEncoding::ShiftJis);
         assert!(d.is_ambiguous());
+        assert_eq!(d.confidence(), Confidence::Low);
     }
 }
