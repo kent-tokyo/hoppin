@@ -106,7 +106,7 @@ Hop と同等にするために Hoppin が足す必要があるもの: **パス�
 
 ### 実際のファイル
 
-ネット上で見つけた公開ファイルは、URL・SHA-256・ライセンス・出典表記とともに [`fixtures/excel/real-world.toml`](../fixtures/excel/real-world.toml) に記録する。リポジトリには入れず、テストは `HOPPIN_REAL_FIXTURES=1` のときにダウンロードしてハッシュを確認し、`target/real-fixtures/` にキャッシュする。再利用を認めるライセンスのファイルだけを載せる。
+ネット上で見つけた公開ファイルは、URL・SHA-256・ライセンス・出典表記とともに [`fixtures/excel/real-world.toml`](../fixtures/excel/real-world.toml) に記録する。リポジトリには入れず、テストは `HOPPIN_REAL_FIXTURES=1` のときにダウンロードしてハッシュを確認し、`target/real-fixtures/` にキャッシュする。再利用を認めるライセンスのファイルだけを載せる。実行は `HOPPIN_REAL_FIXTURES=1 cargo test -p hoppin-excel --test real_world`。
 
 | ファイル | 実際の形式 | ケース | ライセンス |
 |---|---|---|---|

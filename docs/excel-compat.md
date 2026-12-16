@@ -106,7 +106,7 @@ Rules:
 
 ### Real-world files
 
-Public files found on the web are listed in [`fixtures/excel/real-world.toml`](../fixtures/excel/real-world.toml) with their URL, SHA-256, license and attribution. They are not committed: tests download them on demand with `HOPPIN_REAL_FIXTURES=1`, check the hash, and cache them under `target/real-fixtures/`. Only files whose license allows reuse are listed.
+Public files found on the web are listed in [`fixtures/excel/real-world.toml`](../fixtures/excel/real-world.toml) with their URL, SHA-256, license and attribution. They are not committed: tests download them on demand with `HOPPIN_REAL_FIXTURES=1`, check the hash, and cache them under `target/real-fixtures/`. Only files whose license allows reuse are listed. Run them with `HOPPIN_REAL_FIXTURES=1 cargo test -p hoppin-excel --test real_world`.
 
 | File | Real format | Case | License |
 |---|---|---|---|

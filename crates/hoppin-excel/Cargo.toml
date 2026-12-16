@@ -28,3 +28,5 @@ hoppin-encoding.workspace = true
 
 [dev-dependencies]
 hoppin-engine.workspace = true
+sha2.workspace = true
+ureq.workspace = true
