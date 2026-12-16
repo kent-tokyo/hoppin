@@ -7,7 +7,7 @@
 
 **CJK に強い ETL ツール。** Hoppin は、日本語・中国語・韓国語の業務データを前提に作った、軽量・高速な Rust 製 ETL ツールです。Apache Hop からの乗り換え先として設計しています。
 
-> Hoppin は開発初期（0.0.x）です。以下は設計上の目標で、時期は [ROADMAP_ja.md](ROADMAP_ja.md) を参照してください。
+> Hoppin は開発初期（0.x）です。以下は設計上の目標で、時期は [ROADMAP_ja.md](ROADMAP_ja.md) を参照してください。
 
 ## CJK データに Hoppin を選ぶ理由
 

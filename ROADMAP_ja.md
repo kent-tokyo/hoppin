@@ -16,7 +16,7 @@
 
 ## 現状
 
-現行バージョンは 0.0.3（[リリース](https://github.com/kent-tokyo/hoppin/releases)。crates.io: `hoppin`・`hoppin-core`・`hoppin-snowflake`）。実装済み: Workspace と CI、期間解析と洗い替え SQL 計画（ドライラン、`hoppin replace-plan`）とその安全チェック、Webhook 通知。データの読み込み（CSV・Excel・Snowflake 実行）は未実装。
+現行バージョンは 0.1.0（[リリース](https://github.com/kent-tokyo/hoppin/releases)。crates.io: `hoppin`・`hoppin-core`・`hoppin-encoding`・`hoppin-csv`・`hoppin-snowflake`）。実装済み: CJK 文字コードの CSV 読み込みと自動判定、業務の数値表記を含む正確な型推論、`hoppin inspect` / `convert` / `doctor`、洗い替え計画と Snowflake での初期実行（`hoppin replace --execute`）、Webhook 通知。Excel 入力は 0.2.0。
 
 ## 0.0.2 — 現行実装の修正（リリース済み）
 
@@ -35,7 +35,10 @@
 - [x] 期間カラムが登録列に無ければ計画生成を停止
 - [x] 実行ごとに一意の実行 ID
 
-## 0.1.0 — CSV・多言語エンジン
+## 0.1.0 — CSV・多言語エンジン（リリース済み）
+
+持ち越し: 基準機（Mac M4）での Apache Hop との速度比較、`.hpl` / `.hwf` サンプル収集。共通レコードモデル（`hoppin_core::data`）は実装済み。
+
 
 - [x] CSV ストリーミング読み込み
 - [x] UTF-8・BOM 対応
@@ -55,13 +58,13 @@
 - [x] ベンチマーク環境（`benchmarks/run.sh`）: クラウド VM で 100 万行を約 1 秒、メモリ 13 MB
 - [ ] Apache Hop との速度比較
 - [ ] Hop 互換性の準備を並行して開始（内部データモデル設計、`.hpl` / `.hwf` サンプル収集）
-- [ ] 引用符内の改行（RFC 4180）に対応。型推論で「不明」な型を出さない（Hop の不満点）
+- [x] 引用符内の改行（RFC 4180）に対応。型推論で「不明」な型を出さない（Hop の不満点）
 - [x] ファイルパターンに一致するファイルがなければ既定でエラー。gzip 入力（Hop の不満点）
-- [ ] すべての読み込み（CSV、SQL ファイル、後の JSON / XML / HTTP）が同じ文字コード設定を使う。どの OS でもプラットフォーム既定の文字コードを使わない（Hop の不満点）
-- [ ] ロケールに依存しない読み込みと出力: UI 言語や OS のロケールで数値・日付の書式が変わらない（Hop の不満点）
-- [ ] 正確な小数（浮動小数点・指数表記にしない）（Hop の不満点）
-- [ ] null と空文字のルールを 1 つにし、どの OS でも同じ挙動（Hop の不満点）
-- [ ] エラーにファイル・シート・行・列を表示（Hop の不満点）
+- [x] すべての読み込み（CSV、SQL ファイル、後の JSON / XML / HTTP）が同じ文字コード設定を使う。どの OS でもプラットフォーム既定の文字コードを使わない（Hop の不満点）
+- [x] ロケールに依存しない読み込みと出力: UI 言語や OS のロケールで数値・日付の書式が変わらない（Hop の不満点）
+- [x] 正確な小数（浮動小数点・指数表記にしない）（Hop の不満点）
+- [x] null と空文字のルールを 1 つにし、どの OS でも同じ挙動（Hop の不満点）
+- [x] エラーにファイル・シート・行・列を表示（Hop の不満点）
 - [x] 出力と生成 SQL のゴールデンファイル回帰テスト（Hop の不満点）
 - [x] `hoppin doctor`: バージョン、OS、使えるコネクタを表示（Hop の不満点）
 
