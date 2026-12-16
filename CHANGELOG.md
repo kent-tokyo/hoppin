@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `hoppin replace --execute`: run the period replace plan on Snowflake. Reads CSV files (columns matched by header name), loads them into the temporary stage table in batches, stops on any failed check, rolls back on any error inside the transaction, and records failed runs in the load history (`status`, `error` columns). Sends the result to `--notify` webhooks ([#PR])
+- Snowflake connection through `snowflake-connector-rs`: key-pair (recommended), OAuth or password auth, configured with `HOPPIN_SNOWFLAKE_*` environment variables ([#PR])
+- Reconciliation inside the transaction: the target's row count for the loaded months must equal the source's, and `--sum-columns` totals must match, or the load is rolled back ([#PR])
+- `docs/snowflake.ja.md`: connection settings, required privileges and the execution flow ([#PR])
 - `hoppin-encoding`: UTF-8 (with / without BOM), UTF-16 LE / BE, CP932 (Shift_JIS), EUC-JP, GBK, GB18030, Big5, CP949 (EUC-KR) with common aliases; streaming decoder that reports the line and byte offset of invalid bytes; strict encoder that reports unmappable characters with line and column ([#10])
 - Encoding auto-detection: BOM, UTF-16 pattern, UTF-8, then legacy CJK encodings checked for invalid bytes and ranked by character statistics; `--lang ja|zh-Hans|zh-Hant|ko` hint for short or ambiguous files ([#10])
 - Mojibake check for values such as `縺ゅ≠` (UTF-8 read as CP932) and `Ã©` (UTF-8 read as Latin-1) ([#10])
