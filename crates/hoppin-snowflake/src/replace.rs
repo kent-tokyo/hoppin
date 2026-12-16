@@ -34,6 +34,10 @@ pub struct ReplaceTarget {
     pub columns: Vec<String>,
     /// Load history table, optionally qualified. Created if missing.
     pub history_table: String,
+    /// Numeric columns whose totals must match between the source files and
+    /// the target after the load (for example `金額`). Row counts are always
+    /// checked.
+    pub sum_columns: Vec<String>,
 }
 
 /// One step of a replace plan, run in order by the executor.
@@ -56,9 +60,45 @@ pub struct ReplacePlan {
     /// Months deleted from the target: `months` plus cleared months.
     pub deleted: MonthSet,
     pub steps: Vec<Step>,
+    /// Records a failed run in the load history (run after `ROLLBACK`).
+    pub failure_record: FailureRecord,
+    /// Creates the load history table if missing (also the plan's first step).
+    pub history_ddl: String,
+    /// Returns 1 when the latest successful load into the target replaced the
+    /// same periods from files with the same content hashes, 0 otherwise.
+    /// Used by `--skip-unchanged`; never true when no hashes are known.
+    pub unchanged_check: String,
 }
 
+/// The load history row written when a run fails.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FailureRecord {
+    history: String,
+    values: String,
+    load_id: String,
+}
+
+impl FailureRecord {
+    /// `INSERT` for the history table with this run's error message.
+    pub fn sql(&self, error: &str) -> String {
+        format!(
+            "INSERT INTO {} ({HISTORY_COLS}, status, error)\n  VALUES ({}, 0, 'failed', {})",
+            self.history,
+            self.values,
+            quote_str(error)
+        )
+    }
+}
+
+const HISTORY_COLS: &str = "load_id, target_table, periods, skipped_periods, cleared_periods, \
+     source_files, source_hashes, row_count";
+
 impl ReplacePlan {
+    /// The run id recorded in the load history.
+    pub fn load_id(&self) -> &str {
+        &self.failure_record.load_id
+    }
+
     /// The plan as an annotated SQL script, for dry runs and review.
     pub fn to_sql_script(&self) -> String {
         let mut out = format!(
@@ -88,6 +128,9 @@ pub struct LoadMeta {
     pub load_id: String,
     /// Source files loaded.
     pub source_files: Vec<String>,
+    /// Content hash of each source file (same order as `source_files`), for
+    /// example `sha256:…`. Empty when unknown (dry runs of missing files).
+    pub source_hashes: Vec<String>,
     /// Requested months left untouched because no file covered them.
     pub skipped: Vec<Period>,
     /// Requested months with no file whose rows are deleted anyway
@@ -111,6 +154,8 @@ pub enum PlanError {
     NoColumns,
     /// The period column is not among the columns loaded into the target.
     PeriodColumnNotLoaded(String),
+    /// A column to reconcile totals for is not among the loaded columns.
+    SumColumnNotLoaded(String),
 }
 
 impl std::fmt::Display for PlanError {
@@ -118,6 +163,10 @@ impl std::fmt::Display for PlanError {
         match self {
             PlanError::NoMonths => f.write_str("no months selected"),
             PlanError::NoColumns => f.write_str("no columns to load"),
+            PlanError::SumColumnNotLoaded(c) => write!(
+                f,
+                "sum column {c:?} is not in the columns to load; add it to the columns"
+            ),
             PlanError::PeriodColumnNotLoaded(c) => write!(
                 f,
                 "period column {c:?} is not in the columns to load; add it to the columns"
@@ -167,6 +216,13 @@ pub fn plan_replace(
     if !target.columns.iter().any(|c| c == period_name) {
         return Err(PlanError::PeriodColumnNotLoaded(period_name.clone()));
     }
+    if let Some(c) = target
+        .sum_columns
+        .iter()
+        .find(|c| !target.columns.contains(c))
+    {
+        return Err(PlanError::SumColumnNotLoaded(c.clone()));
+    }
     let table = quote_name(&target.table);
     let stage = quote_name(&stage_table_name(&target.table, load_id));
     let history = quote_name(&target.history_table);
@@ -200,13 +256,18 @@ pub fn plan_replace(
         }
     };
     let files = quote_str(&meta.source_files.join("\n"));
+    let hashes = if meta.source_hashes.is_empty() {
+        "NULL".to_string()
+    } else {
+        quote_str(&meta.source_hashes.join("\n"))
+    };
     let skipped = label_set(&meta.skipped);
     let cleared = label_set(&meta.cleared);
     let load_id_lit = quote_str(load_id);
     let table_lit = quote_str(&target.table);
 
     let has_input = !months.is_empty();
-    let mut steps = vec![Step::Sql(format!(
+    let history_ddl = format!(
         "CREATE TABLE IF NOT EXISTS {history} (\n  \
          load_id VARCHAR NOT NULL,\n  \
          target_table VARCHAR NOT NULL,\n  \
@@ -214,9 +275,23 @@ pub fn plan_replace(
          skipped_periods VARCHAR,\n  \
          cleared_periods VARCHAR,\n  \
          source_files VARCHAR,\n  \
+         source_hashes VARCHAR,\n  \
          row_count NUMBER NOT NULL,\n  \
+         status VARCHAR NOT NULL DEFAULT 'success',\n  \
+         error VARCHAR,\n  \
          loaded_at TIMESTAMP_TZ NOT NULL DEFAULT CURRENT_TIMESTAMP()\n)"
-    ))];
+    );
+    // The newest successful load into the target must have replaced the same
+    // periods from the same file contents. Any other load since then (even of
+    // other periods) makes the check fail, so a re-run is never skipped wrongly.
+    let unchanged_check = format!(
+        "SELECT COUNT(*) FROM (\n  \
+         SELECT periods, source_hashes FROM {history}\n  \
+         WHERE target_table = {table_lit} AND status = 'success'\n  \
+         ORDER BY loaded_at DESC LIMIT 1\n) \
+         WHERE periods = {label} AND source_hashes = {hashes}"
+    );
+    let mut steps = vec![Step::Sql(history_ddl.clone())];
     if has_input {
         steps.extend([
             Step::Sql(format!(
@@ -242,30 +317,57 @@ pub fn plan_replace(
     }
     steps.push(Step::Sql("BEGIN TRANSACTION".into()));
     steps.push(Step::Sql(format!("DELETE FROM {table} WHERE {in_deleted}")));
-    let history_cols =
-        "load_id, target_table, periods, skipped_periods, cleared_periods, source_files, row_count";
+    let history_cols = HISTORY_COLS;
     if has_input {
         steps.push(Step::Sql(format!(
             "INSERT INTO {table} ({cols})\n  SELECT {cols} FROM {stage}"
         )));
+        // Reconcile inside the transaction, so a mismatch rolls back.
+        steps.push(Step::ExpectZero {
+            sql: format!(
+                "SELECT (SELECT COUNT(*) FROM {table} WHERE {in_months})\n  \
+                 - (SELECT COUNT(*) FROM {stage})"
+            ),
+            reason: "row count in the target does not match the source files".into(),
+        });
+        for c in &target.sum_columns {
+            let q = quote_ident(c);
+            steps.push(Step::ExpectZero {
+                sql: format!(
+                    "SELECT IFF(EQUAL_NULL((SELECT SUM({q}) FROM {table} WHERE {in_months}),\n  \
+                     (SELECT SUM({q}) FROM {stage})), 0, 1)"
+                ),
+                reason: format!("total of {c} in the target does not match the source files"),
+            });
+        }
         steps.push(Step::Sql(format!(
             "INSERT INTO {history} ({history_cols})\n  \
-             SELECT {load_id_lit}, {table_lit}, {label}, {skipped}, {cleared}, {files}, COUNT(*) FROM {stage}"
+             SELECT {load_id_lit}, {table_lit}, {label}, {skipped}, {cleared}, {files}, {hashes}, COUNT(*) FROM {stage}"
         )));
     } else {
         steps.push(Step::Sql(format!(
             "INSERT INTO {history} ({history_cols})\n  \
-             VALUES ({load_id_lit}, {table_lit}, {label}, {skipped}, {cleared}, {files}, 0)"
+             VALUES ({load_id_lit}, {table_lit}, {label}, {skipped}, {cleared}, {files}, {hashes}, 0)"
         )));
     }
     steps.push(Step::Sql("COMMIT".into()));
     if has_input {
         steps.push(Step::Sql(format!("DROP TABLE IF EXISTS {stage}")));
     }
+    let failure_record = FailureRecord {
+        history: history.clone(),
+        values: format!(
+            "{load_id_lit}, {table_lit}, {label}, {skipped}, {cleared}, {files}, {hashes}"
+        ),
+        load_id: load_id.to_string(),
+    };
     Ok(ReplacePlan {
         months: months.clone(),
         deleted,
         steps,
+        failure_record,
+        history_ddl,
+        unchanged_check,
     })
 }
 
@@ -353,6 +455,7 @@ mod tests {
             period_column: col,
             columns: vec!["対象月".into(), "売上日".into(), "金額".into()],
             history_table: "SALES.PUBLIC.HOPPIN_LOAD_HISTORY".into(),
+            sum_columns: vec!["金額".into()],
         }
     }
 
@@ -376,6 +479,7 @@ mod tests {
             &LoadMeta {
                 load_id: "run-1".into(),
                 source_files: vec!["売上明細表_202611.xlsx".into()],
+                source_hashes: vec!["sha256:ab12".into()],
                 skipped: vec![],
                 cleared: vec![],
             },
@@ -412,8 +516,20 @@ mod tests {
             .iter()
             .position(|s| *s == Step::Sql("BEGIN TRANSACTION".into()))
             .unwrap();
-        assert_eq!(checks.len(), 2);
-        assert!(checks.iter().all(|&i| load < i && i < begin_step));
+        let commit_step = plan
+            .steps
+            .iter()
+            .position(|s| *s == Step::Sql("COMMIT".into()))
+            .unwrap();
+        // Two stage checks before the transaction, then count + sum
+        // reconciliation inside it.
+        assert_eq!(checks.len(), 4);
+        assert!(checks[..2].iter().all(|&i| load < i && i < begin_step));
+        assert!(
+            checks[2..]
+                .iter()
+                .all(|&i| begin_step < i && i < commit_step)
+        );
     }
 
     #[test]
@@ -473,6 +589,7 @@ mod tests {
         let meta = LoadMeta {
             load_id: "r".into(),
             source_files: vec!["売上明細表_202611.xlsx".into()],
+            source_hashes: vec![],
             skipped: vec![Period::month(2026, 12).unwrap()],
             cleared: vec![],
         };
@@ -500,6 +617,7 @@ mod tests {
         let meta = LoadMeta {
             load_id: "r".into(),
             source_files: vec!["売上明細表_202611.xlsx".into()],
+            source_hashes: vec![],
             skipped: vec![],
             cleared: vec![Period::month(2026, 10).unwrap()],
         };
@@ -538,7 +656,7 @@ mod tests {
         let script = plan.to_sql_script();
         assert!(!script.contains("HOPPIN_STAGE"));
         assert!(script.contains(r#"WHERE "売上日" >= '2026-10-01' AND "売上日" < '2026-11-01'"#));
-        assert!(script.contains("'(none)', NULL, '202610', '', 0)"));
+        assert!(script.contains("'(none)', NULL, '202610', '', NULL, 0)"));
     }
 
     #[test]
@@ -547,6 +665,12 @@ mod tests {
         assert_eq!(
             plan_replace(&t, &MonthSet::new([]), &LoadMeta::new("r")),
             Err(PlanError::NoMonths)
+        );
+        let mut t4 = t.clone();
+        t4.sum_columns = vec!["数量".into()];
+        assert_eq!(
+            plan_replace_period(&t4, Period::Year(2026), &LoadMeta::new("r")),
+            Err(PlanError::SumColumnNotLoaded("数量".into()))
         );
         let mut t3 = t.clone();
         t3.columns = vec!["金額".into()];

@@ -1,0 +1,495 @@
+//! Running a [`ReplacePlan`] against a database session.
+//!
+//! The executor is independent of the Snowflake driver: anything that can run
+//! a statement, run a statement with bound text values, and read one integer
+//! implements [`Executor`]. [`crate::connect`] provides the Snowflake one.
+//!
+//! Safety rules enforced here:
+//!
+//! * every `ExpectZero` check must return 0, or the run stops;
+//! * once `BEGIN TRANSACTION` has run, any failure is followed by `ROLLBACK`,
+//!   so the target keeps its previous rows;
+//! * a failed run is recorded in the load history (best effort, after the
+//!   rollback).
+
+use std::fmt;
+
+use crate::replace::{ReplacePlan, Step};
+
+/// Error from the database or the driver.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExecError(pub String);
+
+impl fmt::Display for ExecError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for ExecError {}
+
+/// A database session that runs statements in order.
+///
+/// All statements of one plan must run on the same session, so that the
+/// temporary stage table and the transaction are shared.
+#[allow(async_fn_in_trait)]
+pub trait Executor {
+    /// Run a statement and ignore its result.
+    async fn execute(&mut self, sql: &str) -> Result<(), ExecError>;
+    /// Run a statement with `?` placeholders bound to text values (`None` = NULL).
+    async fn execute_bound(
+        &mut self,
+        sql: &str,
+        binds: Vec<Option<String>>,
+    ) -> Result<(), ExecError>;
+    /// Run a query that returns one integer in its first row and column.
+    async fn query_i64(&mut self, sql: &str) -> Result<i64, ExecError>;
+}
+
+/// Rows to load into the stage table, as text (Snowflake casts on insert).
+pub trait RowSource {
+    /// Column names, in the order of each row's values.
+    fn columns(&self) -> &[String];
+    /// The next row, or `None` at the end.
+    fn next_row(&mut self) -> Result<Option<Vec<Option<String>>>, String>;
+}
+
+/// A [`RowSource`] over rows already in memory.
+#[derive(Debug, Clone, Default)]
+pub struct VecSource {
+    columns: Vec<String>,
+    rows: std::vec::IntoIter<Vec<Option<String>>>,
+}
+
+impl VecSource {
+    pub fn new(columns: Vec<String>, rows: Vec<Vec<Option<String>>>) -> VecSource {
+        VecSource {
+            columns,
+            rows: rows.into_iter(),
+        }
+    }
+}
+
+impl RowSource for VecSource {
+    fn columns(&self) -> &[String] {
+        &self.columns
+    }
+    fn next_row(&mut self) -> Result<Option<Vec<Option<String>>>, String> {
+        Ok(self.rows.next())
+    }
+}
+
+/// Options for [`run_plan`].
+#[derive(Debug, Clone, Copy)]
+pub struct RunOptions {
+    /// Most rows per `INSERT` into the stage table.
+    pub batch_rows: usize,
+    /// Most bound values per `INSERT` (rows × columns).
+    pub batch_values: usize,
+}
+
+impl Default for RunOptions {
+    fn default() -> Self {
+        RunOptions {
+            batch_rows: 1_000,
+            batch_values: 16_000,
+        }
+    }
+}
+
+/// Result of a successful run.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunReport {
+    /// Rows loaded into the stage table (and so into the target).
+    pub rows: u64,
+    /// Statements and checks executed.
+    pub steps: usize,
+}
+
+/// Why a run failed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RunErrorKind {
+    /// A safety check returned a non-zero value.
+    Check { reason: String, value: i64 },
+    /// The database rejected a statement.
+    Sql(String),
+    /// Reading the source rows failed.
+    Source(String),
+    /// The source has no columns or a row of the wrong width.
+    BadSource(String),
+}
+
+/// A failed run.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunError {
+    pub kind: RunErrorKind,
+    /// Index of the failing step in the plan.
+    pub step: usize,
+    /// Whether the transaction was open and has been rolled back.
+    pub rolled_back: bool,
+    /// Rollback failure, if the rollback itself failed.
+    pub rollback_error: Option<String>,
+}
+
+impl fmt::Display for RunError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match &self.kind {
+            RunErrorKind::Check { reason, value } => {
+                write!(f, "check failed: {reason} (returned {value})")?
+            }
+            RunErrorKind::Sql(e) => write!(f, "Snowflake error: {e}")?,
+            RunErrorKind::Source(e) => write!(f, "reading the source failed: {e}")?,
+            RunErrorKind::BadSource(e) => write!(f, "bad source data: {e}")?,
+        }
+        if self.rolled_back {
+            f.write_str("; changes were rolled back")?;
+        } else {
+            f.write_str("; the target table was not changed")?;
+        }
+        if let Some(e) = &self.rollback_error {
+            write!(f, " (ROLLBACK failed: {e})")?;
+        }
+        Ok(())
+    }
+}
+
+impl std::error::Error for RunError {}
+
+/// Whether the target already holds exactly this load: the newest successful
+/// load into the target replaced the same periods from files with the same
+/// content hashes. Creates the history table if it is missing. Nothing else
+/// is changed.
+pub async fn is_unchanged<E: Executor>(
+    exec: &mut E,
+    plan: &ReplacePlan,
+) -> Result<bool, ExecError> {
+    exec.execute(&plan.history_ddl).await?;
+    Ok(exec.query_i64(&plan.unchanged_check).await? > 0)
+}
+
+/// Run every step of `plan` on `exec`, loading `source` into the stage table.
+pub async fn run_plan<E: Executor, S: RowSource>(
+    exec: &mut E,
+    plan: &ReplacePlan,
+    source: &mut S,
+    options: RunOptions,
+) -> Result<RunReport, RunError> {
+    let mut in_tx = false;
+    let mut rows = 0u64;
+    for (i, step) in plan.steps.iter().enumerate() {
+        let result: Result<(), RunErrorKind> = match step {
+            Step::Sql(sql) => {
+                let r = exec.execute(sql).await.map_err(|e| RunErrorKind::Sql(e.0));
+                if r.is_ok() {
+                    match sql.as_str() {
+                        "BEGIN TRANSACTION" => in_tx = true,
+                        "COMMIT" | "ROLLBACK" => in_tx = false,
+                        _ => {}
+                    }
+                }
+                r
+            }
+            Step::ExpectZero { sql, reason } => match exec.query_i64(sql).await {
+                Ok(0) => Ok(()),
+                Ok(value) => Err(RunErrorKind::Check {
+                    reason: reason.clone(),
+                    value,
+                }),
+                Err(e) => Err(RunErrorKind::Sql(e.0)),
+            },
+            Step::LoadStage { stage_table } => {
+                match load_stage(exec, stage_table, source, options).await {
+                    Ok(n) => {
+                        rows = n;
+                        Ok(())
+                    }
+                    Err(e) => Err(e),
+                }
+            }
+        };
+        if let Err(kind) = result {
+            let mut err = RunError {
+                kind,
+                step: i,
+                rolled_back: false,
+                rollback_error: None,
+            };
+            if in_tx {
+                match exec.execute("ROLLBACK").await {
+                    Ok(()) => err.rolled_back = true,
+                    Err(e) => err.rollback_error = Some(e.0),
+                }
+            }
+            // Best effort: the failure itself must not be hidden by this.
+            let _ = exec
+                .execute(&plan.failure_record.sql(&err.to_string()))
+                .await;
+            return Err(err);
+        }
+    }
+    Ok(RunReport {
+        rows,
+        steps: plan.steps.len(),
+    })
+}
+
+async fn load_stage<E: Executor, S: RowSource>(
+    exec: &mut E,
+    stage_table: &str,
+    source: &mut S,
+    options: RunOptions,
+) -> Result<u64, RunErrorKind> {
+    let columns = source.columns().to_vec();
+    if columns.is_empty() {
+        return Err(RunErrorKind::BadSource("the source has no columns".into()));
+    }
+    let width = columns.len();
+    let cols = columns
+        .iter()
+        .map(|c| crate::replace::quote_ident(c))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let placeholders = format!("({})", vec!["?"; width].join(", "));
+    let per_batch = options.batch_rows.min(options.batch_values / width).max(1);
+
+    let mut total = 0u64;
+    let mut batch: Vec<Option<String>> = Vec::with_capacity(per_batch * width);
+    let mut in_batch = 0usize;
+    loop {
+        let row = source.next_row().map_err(RunErrorKind::Source)?;
+        let done = row.is_none();
+        if let Some(row) = row {
+            if row.len() != width {
+                return Err(RunErrorKind::BadSource(format!(
+                    "row {} has {} values, expected {width}",
+                    total + in_batch as u64 + 1,
+                    row.len()
+                )));
+            }
+            batch.extend(row);
+            in_batch += 1;
+        }
+        if in_batch > 0 && (in_batch == per_batch || done) {
+            let sql = format!(
+                "INSERT INTO {stage_table} ({cols}) VALUES {}",
+                vec![placeholders.as_str(); in_batch].join(", ")
+            );
+            exec.execute_bound(&sql, std::mem::take(&mut batch))
+                .await
+                .map_err(|e| RunErrorKind::Sql(e.0))?;
+            total += in_batch as u64;
+            in_batch = 0;
+        }
+        if done {
+            return Ok(total);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::replace::{LoadMeta, PeriodColumn, ReplaceTarget, plan_replace_period};
+    use hoppin_core::Period;
+
+    /// Records statements; answers checks from a script.
+    #[derive(Default)]
+    struct Mock {
+        log: Vec<String>,
+        binds: Vec<Vec<Option<String>>>,
+        /// Value returned by the n-th check (default 0).
+        check_values: Vec<i64>,
+        checks_seen: usize,
+        /// Fail any statement containing this text.
+        fail_on: Option<String>,
+    }
+
+    impl Executor for Mock {
+        async fn execute(&mut self, sql: &str) -> Result<(), ExecError> {
+            self.log.push(sql.to_string());
+            match &self.fail_on {
+                Some(f) if sql.contains(f.as_str()) => Err(ExecError(format!("boom: {f}"))),
+                _ => Ok(()),
+            }
+        }
+        async fn execute_bound(
+            &mut self,
+            sql: &str,
+            binds: Vec<Option<String>>,
+        ) -> Result<(), ExecError> {
+            self.binds.push(binds);
+            self.execute(sql).await
+        }
+        async fn query_i64(&mut self, sql: &str) -> Result<i64, ExecError> {
+            self.log.push(sql.to_string());
+            let v = self
+                .check_values
+                .get(self.checks_seen)
+                .copied()
+                .unwrap_or(0);
+            self.checks_seen += 1;
+            Ok(v)
+        }
+    }
+
+    fn plan() -> ReplacePlan {
+        let t = ReplaceTarget {
+            table: "DB.S.売上".into(),
+            period_column: PeriodColumn::YearMonthText("年月".into()),
+            columns: vec!["年月".into(), "金額".into()],
+            history_table: "DB.S.HOPPIN_LOAD_HISTORY".into(),
+            sum_columns: vec!["金額".into()],
+        };
+        plan_replace_period(
+            &t,
+            Period::parse("202611").unwrap(),
+            &LoadMeta::new("run-1"),
+        )
+        .unwrap()
+    }
+
+    fn source(n: usize) -> VecSource {
+        VecSource::new(
+            vec!["年月".into(), "金額".into()],
+            (0..n)
+                .map(|i| vec![Some("202611".into()), Some(i.to_string())])
+                .collect(),
+        )
+    }
+
+    fn block_on<F: std::future::Future>(f: F) -> F::Output {
+        tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap()
+            .block_on(f)
+    }
+
+    #[test]
+    fn unchanged_check_reads_history_only() {
+        let mut m = Mock {
+            check_values: vec![1],
+            ..Mock::default()
+        };
+        let p = plan();
+        assert!(block_on(is_unchanged(&mut m, &p)).unwrap());
+        assert_eq!(m.log.len(), 2);
+        assert!(m.log[0].starts_with("CREATE TABLE IF NOT EXISTS"));
+        assert!(m.log[1].contains("ORDER BY loaded_at DESC LIMIT 1"));
+        let mut m = Mock::default();
+        assert!(!block_on(is_unchanged(&mut m, &p)).unwrap());
+    }
+
+    #[test]
+    fn successful_run_commits() {
+        let mut m = Mock::default();
+        let opts = RunOptions {
+            batch_rows: 2,
+            batch_values: 100,
+        };
+        let r = block_on(run_plan(&mut m, &plan(), &mut source(5), opts)).unwrap();
+        assert_eq!(r.rows, 5);
+        // 5 rows in batches of 2 → 3 inserts.
+        let inserts: Vec<_> = m
+            .log
+            .iter()
+            .filter(|s| s.starts_with(r#"INSERT INTO "DB"."S"."HOPPIN_STAGE"#))
+            .collect();
+        assert_eq!(inserts.len(), 3);
+        assert!(
+            inserts[0].ends_with("VALUES (?, ?), (?, ?)"),
+            "{}",
+            inserts[0]
+        );
+        assert!(inserts[2].ends_with("VALUES (?, ?)"));
+        assert_eq!(m.binds[2], vec![Some("202611".into()), Some("4".into())]);
+        assert!(m.log.contains(&"COMMIT".to_string()));
+        assert!(!m.log.contains(&"ROLLBACK".to_string()));
+        assert!(!m.log.iter().any(|s| s.contains("'failed'")));
+    }
+
+    #[test]
+    fn stage_check_failure_stops_before_touching_target() {
+        // First check (rows outside the months) returns 3.
+        let mut m = Mock {
+            check_values: vec![3],
+            ..Mock::default()
+        };
+        let err = block_on(run_plan(
+            &mut m,
+            &plan(),
+            &mut source(1),
+            RunOptions::default(),
+        ))
+        .unwrap_err();
+        assert!(matches!(err.kind, RunErrorKind::Check { value: 3, .. }));
+        assert!(!err.rolled_back);
+        assert!(!m.log.iter().any(|s| s.starts_with("DELETE")));
+        assert!(!m.log.contains(&"BEGIN TRANSACTION".to_string()));
+        assert!(m.log.last().unwrap().contains("'failed'"));
+        assert!(err.to_string().contains("not changed"));
+    }
+
+    #[test]
+    fn reconciliation_failure_rolls_back() {
+        // Stage checks pass, row-count reconciliation is off by 2.
+        let mut m = Mock {
+            check_values: vec![0, 0, 2],
+            ..Mock::default()
+        };
+        let err = block_on(run_plan(
+            &mut m,
+            &plan(),
+            &mut source(1),
+            RunOptions::default(),
+        ))
+        .unwrap_err();
+        assert!(err.rolled_back);
+        let rb = m.log.iter().position(|s| s == "ROLLBACK").unwrap();
+        assert!(m.log.iter().position(|s| s.starts_with("DELETE")).unwrap() < rb);
+        assert!(!m.log.contains(&"COMMIT".to_string()));
+        assert!(m.log[rb + 1].contains("'failed'"));
+        assert!(err.to_string().contains("rolled back"));
+    }
+
+    #[test]
+    fn sql_error_inside_transaction_rolls_back() {
+        let mut m = Mock {
+            fail_on: Some("DELETE FROM".into()),
+            ..Mock::default()
+        };
+        let err = block_on(run_plan(
+            &mut m,
+            &plan(),
+            &mut source(1),
+            RunOptions::default(),
+        ))
+        .unwrap_err();
+        assert!(matches!(err.kind, RunErrorKind::Sql(_)));
+        assert!(err.rolled_back);
+    }
+
+    #[test]
+    fn bad_row_width_is_reported() {
+        let mut m = Mock::default();
+        let mut src = VecSource::new(
+            vec!["年月".into(), "金額".into()],
+            vec![vec![Some("202611".into())]],
+        );
+        let err = block_on(run_plan(&mut m, &plan(), &mut src, RunOptions::default())).unwrap_err();
+        assert!(matches!(err.kind, RunErrorKind::BadSource(_)));
+        assert!(!m.log.iter().any(|s| s.starts_with("DELETE")));
+    }
+
+    #[test]
+    fn batch_size_respects_value_limit() {
+        let mut m = Mock::default();
+        let opts = RunOptions {
+            batch_rows: 1_000,
+            batch_values: 6,
+        };
+        // 2 columns, 6 values → 3 rows per insert.
+        block_on(run_plan(&mut m, &plan(), &mut source(7), opts)).unwrap();
+        let sizes: Vec<usize> = m.binds.iter().map(Vec::len).collect();
+        assert_eq!(sizes, [6, 6, 2]);
+    }
+}

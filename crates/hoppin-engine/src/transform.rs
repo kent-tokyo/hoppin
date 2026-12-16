@@ -2,6 +2,7 @@
 
 use hoppin_core::data::{DataError, DataType, Field, Location, Row, Schema, Value};
 use hoppin_core::date::{parse_date, parse_timestamp};
+use hoppin_core::number::parse_number;
 use hoppin_encoding::normalize::normalize_width;
 
 /// What a transform did with a row.
@@ -289,10 +290,15 @@ pub fn cast(v: &Value, ty: DataType) -> Result<Value, String> {
         },
         DataType::Integer => match v {
             Value::Int(i) => Value::Int(*i),
-            _ => Value::Int(t.parse().map_err(|_| fail())?),
+            _ => {
+                let n = parse_number(t).ok_or_else(fail)?;
+                Value::Int(n.parse().map_err(|_| fail())?)
+            }
         },
         DataType::Decimal { precision, scale } => {
-            let Some(Value::Decimal(d)) = Value::decimal(t) else {
+            // Business formats (1,234 / (1,234) / ▲1,234 / ¥1,234) are exact.
+            let n = parse_number(t).ok_or_else(fail)?;
+            let Some(Value::Decimal(d)) = Value::decimal(&n) else {
                 return Err(fail());
             };
             let digits = d.trim_start_matches('-');
@@ -341,6 +347,13 @@ mod tests {
         Value::Text(s.into())
     }
 
+    fn dec7() -> DataType {
+        DataType::Decimal {
+            precision: 7,
+            scale: 2,
+        }
+    }
+
     #[test]
     fn casts() {
         let dec = DataType::Decimal {
@@ -355,6 +368,12 @@ mod tests {
         );
         assert!(cast(&t("1234.5"), dec).unwrap_err().contains("too large"));
         assert_eq!(cast(&t(" 42 "), DataType::Integer), Ok(Value::Int(42)));
+        assert_eq!(cast(&t("▲1,234"), DataType::Integer), Ok(Value::Int(-1234)));
+        assert_eq!(
+            cast(&t("(1,234.50)"), dec7()),
+            Ok(Value::Decimal("-1234.50".into()))
+        );
+        assert!(cast(&t("007"), DataType::Integer).is_err());
         assert!(cast(&t("１２"), DataType::Integer).is_err());
         assert_eq!(cast(&t("0"), DataType::Boolean), Ok(Value::Bool(false)));
         assert_eq!(
