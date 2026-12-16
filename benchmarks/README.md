@@ -59,9 +59,37 @@ Caveats:
   column types and checks for mojibake; Hop only reads strings. Hoppin's
   `convert` detects the encoding; Hop is given it.
 - Hop's memory is mostly the JVM heap setting; a lower `-Xmx` was not tried.
-- At 1M rows most of Hop's time is start-up. The 10M-row target (3× Hop) is not
-  measured yet.
+- At 1M rows most of Hop's time is start-up; see the 10M-row run below.
 - One laptop with other apps running, 3 runs per case.
 
-Targets: 2× Hop's speed at 1M rows (met: 2.6–3.6×), 3× at 10M rows (to
-measure), at most 50 % of Hop's memory (met: under 2 %).
+#### 10,000,000 rows
+
+Same setup (main at db50c81), Hop with its default `-Xmx2048m` (no
+out-of-memory). "Without start-up" subtracts Hop's 1.29 s.
+
+| Task | Input | Size | Hoppin | Hoppin RSS | Hop | Hop RSS | Hop / Hoppin | Same, without Hop start-up | Hoppin memory vs Hop |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| read | utf-8 | 799.6 MB | 8.41 s | 7.5 MB | 9.44 s | 463 MB | 1.12× | 0.97× | 1.6 % |
+| read | cp932 | 659.6 MB | 8.67 s | 7.7 MB | 8.71 s | 491 MB | 1.00× | 0.86× | 1.6 % |
+| read | gb18030 | 693.4 MB | 8.73 s | 7.7 MB | 11.95 s | 524 MB | 1.37× | 1.22× | 1.5 % |
+| convert → utf-8 | utf-8 | 799.6 MB | 6.75 s | 7.6 MB | 9.96 s | 456 MB | 1.48× | 1.28× | 1.7 % |
+| convert → utf-8 | cp932 | 659.6 MB | 7.10 s | 7.9 MB | 10.49 s | 478 MB | 1.48× | 1.30× | 1.7 % |
+| convert → utf-8 | gb18030 | 693.4 MB | 7.23 s | 7.9 MB | 13.15 s | 545 MB | 1.82× | 1.64× | 1.5 % |
+
+All six UTF-8 outputs are byte-identical (10,000,001 lines). Hoppin scales
+linearly (about 10× the 1M-row time, roughly 95 MB/s read and 115 MB/s
+convert) with flat memory; Hop's time grew only 8–9×, so the lead shrinks once
+its start-up stops dominating. The *read* rows still compare `hoppin inspect`
+(detection, type inference, mojibake check) with a Hop pipeline that only
+parses strings.
+
+#### Targets
+
+| Target | Result |
+|---|---|
+| 2× Hop's speed at 1M rows | Met: 2.6–3.6× |
+| 3× Hop's speed at 10M rows | **Not met**: 1.0–1.4× read, 1.5–1.8× convert |
+| At most 50 % of Hop's memory | Met: under 2 % at 1M and 10M rows |
+
+The 10M-row target needs a faster single-threaded read path (and parallel
+decode for large files); tracked in the roadmap.
