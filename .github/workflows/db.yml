@@ -1,0 +1,80 @@
+name: Databases
+
+# Tests against real PostgreSQL / MySQL / MariaDB servers. Separate from the
+# main CI so that it only runs (and only takes a runner) when database code
+# changes; one Linux job with three service containers.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "crates/hoppin-db/**"
+      - "crates/hoppin-core/src/sql/**"
+      - "crates/hoppin-core/src/data.rs"
+      - "Cargo.lock"
+      - ".github/workflows/db.yml"
+  pull_request:
+    paths:
+      - "crates/hoppin-db/**"
+      - "crates/hoppin-core/src/sql/**"
+      - "crates/hoppin-core/src/data.rs"
+      - "Cargo.lock"
+      - ".github/workflows/db.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: db-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  RUSTFLAGS: -D warnings
+
+jobs:
+  db:
+    name: Databases (PostgreSQL / MySQL / MariaDB)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: hoppin
+          POSTGRES_DB: hoppin
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres" --health-interval 5s
+          --health-timeout 5s --health-retries 20
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_ROOT_PASSWORD: hoppin
+          MYSQL_DATABASE: hoppin
+        ports: ["3306:3306"]
+        options: >-
+          --health-cmd "mysqladmin ping -h 127.0.0.1 -phoppin" --health-interval 5s
+          --health-timeout 5s --health-retries 30
+      mariadb:
+        image: mariadb:11
+        env:
+          MARIADB_ROOT_PASSWORD: hoppin
+          MARIADB_DATABASE: hoppin
+        ports: ["3307:3306"]
+        options: >-
+          --health-cmd "healthcheck.sh --connect --innodb_initialized" --health-interval 5s
+          --health-timeout 5s --health-retries 30
+    env:
+      HOPPIN_TEST_POSTGRES_URL: postgres://postgres:hoppin@127.0.0.1:5432/hoppin
+      HOPPIN_TEST_MYSQL_URL: mysql://root:hoppin@127.0.0.1:3306/hoppin
+      HOPPIN_TEST_MARIADB_URL: mariadb://root:hoppin@127.0.0.1:3307/hoppin
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: db
+      - run: cargo test -p hoppin-db --locked

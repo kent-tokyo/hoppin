@@ -242,6 +242,22 @@ pub struct Prepared {
     pub skip_unchanged: bool,
     pub job: Option<String>,
     pub notify: NotifyConfig,
+    /// The plan's inputs, so other databases can build their own plan
+    /// (`hoppin db load`). `None` when there is nothing to do.
+    pub inputs: Option<PlanInputs>,
+    /// The dry-run report without the SQL.
+    pub header: String,
+}
+
+/// What [`prepare`] decided: the target, the months to load and the run's
+/// metadata.
+#[derive(Debug, Clone)]
+pub struct PlanInputs {
+    pub target: ReplaceTarget,
+    pub months: MonthSet,
+    pub meta: LoadMeta,
+    /// `--history-table` was given (otherwise the Snowflake default name).
+    pub history_given: bool,
 }
 
 /// `hoppin replace-plan`: the dry-run text.
@@ -263,6 +279,8 @@ pub fn prepare(raw: &[String]) -> Result<Prepared, String> {
             skip_unchanged: false,
             job: None,
             notify: NotifyConfig::default(),
+            inputs: None,
+            header: HELP.to_string(),
         });
     };
     let table = a.table.ok_or("--table is required")?;
@@ -465,6 +483,8 @@ pub fn prepare(raw: &[String]) -> Result<Prepared, String> {
     if load_months.is_empty() && cleared.is_empty() {
         out.push_str("-- nothing to load: no file for any selected month\n");
         return Ok(Prepared {
+            header: out.clone(),
+            inputs: None,
             text: out,
             plan: None,
             table,
@@ -485,6 +505,7 @@ pub fn prepare(raw: &[String]) -> Result<Prepared, String> {
         ));
     }
 
+    let history_given = a.history_table.is_some();
     let history_table = a
         .history_table
         .unwrap_or_else(|| match table.rsplit_once('.') {
@@ -517,8 +538,17 @@ pub fn prepare(raw: &[String]) -> Result<Prepared, String> {
         cleared,
     };
     let plan = plan_replace(&target, &load_months, &meta).map_err(|e| e.to_string())?;
+    let header = out.clone();
     out.push_str(&plan.to_sql_script());
+    let inputs = PlanInputs {
+        target,
+        months: load_months,
+        meta: meta.clone(),
+        history_given,
+    };
     Ok(Prepared {
+        header,
+        inputs: Some(inputs),
         text: out,
         plan: Some(plan),
         table,

@@ -124,7 +124,7 @@ fn execute(p: &Prepared) -> Result<Outcome, String> {
 }
 
 /// CSV / TSV / TXT, plain or gzip (`.csv.gz`).
-fn is_csv(path: &str) -> bool {
+pub fn is_csv(path: &str) -> bool {
     let lower = path.to_lowercase();
     let name = lower.strip_suffix(".gz").unwrap_or(&lower);
     let ext = Path::new(name)
