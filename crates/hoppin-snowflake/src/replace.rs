@@ -109,6 +109,8 @@ impl LoadMeta {
 pub enum PlanError {
     NoMonths,
     NoColumns,
+    /// The period column is not among the columns loaded into the target.
+    PeriodColumnNotLoaded(String),
 }
 
 impl std::fmt::Display for PlanError {
@@ -116,6 +118,10 @@ impl std::fmt::Display for PlanError {
         match self {
             PlanError::NoMonths => f.write_str("no months selected"),
             PlanError::NoColumns => f.write_str("no columns to load"),
+            PlanError::PeriodColumnNotLoaded(c) => write!(
+                f,
+                "period column {c:?} is not in the columns to load; add it to the columns"
+            ),
         }
     }
 }
@@ -154,6 +160,12 @@ pub fn plan_replace(
     }
     if target.columns.is_empty() {
         return Err(PlanError::NoColumns);
+    }
+    let period_name = match &target.period_column {
+        PeriodColumn::YearMonthText(c) | PeriodColumn::Date(c) => c,
+    };
+    if !target.columns.iter().any(|c| c == period_name) {
+        return Err(PlanError::PeriodColumnNotLoaded(period_name.clone()));
     }
     let table = quote_name(&target.table);
     let stage = quote_name(&stage_table_name(&target.table, load_id));
@@ -535,6 +547,12 @@ mod tests {
         assert_eq!(
             plan_replace(&t, &MonthSet::new([]), &LoadMeta::new("r")),
             Err(PlanError::NoMonths)
+        );
+        let mut t3 = t.clone();
+        t3.columns = vec!["金額".into()];
+        assert_eq!(
+            plan_replace_period(&t3, Period::Year(2026), &LoadMeta::new("r")),
+            Err(PlanError::PeriodColumnNotLoaded("対象月".into()))
         );
         let mut t2 = t.clone();
         t2.columns.clear();

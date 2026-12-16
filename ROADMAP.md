@@ -14,16 +14,24 @@ Hoppin's core value, in priority order:
 
 ## Status
 
-Current version: 0.0.1 (no release yet). Implemented: workspace and CI, period parsing and the period-replace SQL plan (dry run, `hoppin replace-plan`).
+Current version: 0.0.3 ([releases](https://github.com/kent-tokyo/hoppin/releases); crates.io: `hoppin`, `hoppin-core`, `hoppin-snowflake`). Implemented: workspace and CI, period parsing and the period-replace SQL plan (dry run, `hoppin replace-plan`) with its safety checks, webhook notifications. Loading data (CSV / Excel / Snowflake execution) is not implemented yet.
 
-## 0.0.2 — Fix the current implementation
+## 0.0.2 — Fix the current implementation (released)
 
-- [ ] Resolve the `--on-missing delete` conflict (separate the periods to delete from the periods that require input)
-- [ ] Define how multiple files for the same month are handled
-- [ ] Time-zone boundary tests
-- [ ] More tests for Japanese / Chinese identifiers
-- [ ] Regression tests for SQL generation
-- [ ] Clean up Cargo warnings
+- [x] Resolve the `--on-missing delete` conflict (separate the periods to delete from the periods that require input)
+- [x] Define how multiple files for the same month are handled
+- [x] Time-zone boundary tests
+- [x] More tests for Japanese / Chinese identifiers
+- [x] Regression tests for SQL generation
+- [x] Clean up Cargo warnings
+
+## 0.0.3 — Safety fixes (released)
+
+- [x] A file whose month can't be read is not treated as a missing month; stop if every input is unreadable
+- [x] A run that would only delete data needs `--allow-delete-all`
+- [x] The same file given twice is loaded once
+- [x] Plan generation fails if the period column is not loaded
+- [x] Unique run id per execution
 
 ## 0.1.0 — CSV and multilingual engine
 
@@ -84,6 +92,12 @@ Current version: 0.0.1 (no release yet). Implemented: workspace and CI, period p
 - [ ] List unsupported features (migration report)
 - [ ] Compare results before and after migration
 - [ ] Measure compatibility rate automatically
+
+## 0.6.0 — Incremental sync and schema evolution
+
+- [ ] Load strategies: Append, Replace, Period Replace, Upsert, Merge
+- [ ] Incremental sync (only new or changed files / rows)
+- [ ] Schema evolution (new columns, type changes) with a confirmation step
 
 ## 1.0.0 — Production readiness
 

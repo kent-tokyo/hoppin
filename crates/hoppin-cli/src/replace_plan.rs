@@ -25,7 +25,11 @@ Options:
   --tz-offset +09:00      time zone for relative periods
                           (default: HOPPIN_TZ_OFFSET, else this computer's time zone)
   --today YYYYMM          pretend this is the current month (for testing schedules)
-  --load-id ID            id recorded in the history table (default: hoppin-<period>)
+  --load-id ID            id recorded in the history table
+                          (default: unique per run, e.g. hoppin-202611-20261216T073500Z-1a2b3c4d)
+  --skip-unrecognized     ignore files with no YYYYMM in their name (default: stop)
+  --allow-delete-all      allow a run that only deletes (every selected month has no file;
+                          needed with --on-missing delete)
   --on-missing MODE       what to do with a month that has no file:
                             skip   (default) leave that month as it is, load the others
                             error  stop without loading anything
@@ -61,6 +65,8 @@ struct Args {
     tz_offset: Option<String>,
     today: Option<String>,
     load_id: Option<String>,
+    skip_unrecognized: bool,
+    allow_delete_all: bool,
     on_missing: OnMissing,
     same_month: SameMonth,
     files: Vec<String>,
@@ -93,6 +99,8 @@ fn parse_args(raw: &[String]) -> Result<Option<Args>, String> {
             "--today" => a.today = Some(val(arg)?),
             "--load-id" => a.load_id = Some(val(arg)?),
             "--allow-missing" => a.on_missing = OnMissing::Delete,
+            "--skip-unrecognized" => a.skip_unrecognized = true,
+            "--allow-delete-all" => a.allow_delete_all = true,
             "--same-month" => {
                 a.same_month = match val(arg)?.as_str() {
                     "all" => SameMonth::All,
@@ -136,6 +144,39 @@ fn parse_offset(s: &str) -> Result<i32, String> {
     Ok(sign * (h * 60 + m))
 }
 
+/// Unique id for one run: `hoppin-<periods>-<UTC time>-<random>`.
+fn new_run_id(label: &str) -> String {
+    use std::hash::BuildHasher;
+    let now = chrono::Utc::now();
+    let salt = std::collections::hash_map::RandomState::new()
+        .hash_one((now.timestamp_nanos_opt(), std::process::id()));
+    format!(
+        "hoppin-{label}-{}-{:08x}",
+        now.format("%Y%m%dT%H%M%SZ"),
+        salt & 0xffff_ffff
+    )
+}
+
+/// Normalize a path for duplicate detection: the real path when the file
+/// exists, otherwise a cleaned-up spelling (separators, `.` segments).
+fn normalize_path(p: &str) -> String {
+    if let Ok(real) = std::fs::canonicalize(p) {
+        return real.to_string_lossy().into_owned();
+    }
+    let unified = p.replace('\\', "/");
+    let absolute = unified.starts_with('/');
+    let parts: Vec<&str> = unified
+        .split('/')
+        .filter(|s| !s.is_empty() && *s != ".")
+        .collect();
+    let joined = parts.join("/");
+    if absolute {
+        format!("/{joined}")
+    } else {
+        joined
+    }
+}
+
 /// This computer's current UTC offset in minutes.
 fn local_offset_minutes() -> i32 {
     chrono::Local::now().offset().local_minus_utc() / 60
@@ -170,7 +211,39 @@ pub fn run(raw: &[String]) -> Result<String, String> {
     };
     let months = spec.resolve(today);
 
-    let (picked, unknown) = select_files(a.files.iter().map(String::as_str), &months);
+    // The same file given twice (e.g. by overlapping globs) is loaded once.
+    let mut files: Vec<String> = Vec::new();
+    let mut seen: Vec<String> = Vec::new();
+    let mut duplicates: Vec<String> = Vec::new();
+    for f in &a.files {
+        let key = normalize_path(f);
+        if seen.contains(&key) {
+            duplicates.push(f.clone());
+        } else {
+            seen.push(key);
+            files.push(f.clone());
+        }
+    }
+
+    let (picked, unknown) = select_files(files.iter().map(String::as_str), &months);
+    // A file whose month can't be read is not the same as a missing file:
+    // treating it as missing could delete that month's rows.
+    if !unknown.is_empty() {
+        if unknown.len() == files.len() {
+            return Err(format!(
+                "cannot read a YYYYMM month from any input file name ({}) — stopping. \
+                 Rename the files, e.g. 売上明細表_202611.xlsx.",
+                unknown.join(", ")
+            ));
+        }
+        if !a.skip_unrecognized {
+            return Err(format!(
+                "cannot read a YYYYMM month from file name(s): {} — stopping. \
+                 Rename them, or pass --skip-unrecognized to ignore them.",
+                unknown.join(", ")
+            ));
+        }
+    }
     let missing = missing_months(&months, &picked);
     let list = |ms: &[Period]| ms.iter().map(|m| m.key()).collect::<Vec<_>>().join(", ");
     let (load_months, skipped) = match a.on_missing {
@@ -240,6 +313,11 @@ pub fn run(raw: &[String]) -> Result<String, String> {
     for f in &picked {
         out.push_str(&format!("-- file: {} ({})\n", f.path, f.month));
     }
+    for f in &duplicates {
+        out.push_str(&format!(
+            "-- duplicate input ignored (same file given twice): {f}\n"
+        ));
+    }
     for f in &unknown {
         out.push_str(&format!("-- skipped (no YYYYMM in name): {f}\n"));
     }
@@ -263,6 +341,13 @@ pub fn run(raw: &[String]) -> Result<String, String> {
         out.push_str("-- nothing to load: no file for any selected month\n");
         return Ok(out);
     }
+    if load_months.is_empty() && !a.allow_delete_all {
+        return Err(format!(
+            "no file for any selected month ({}) — with --on-missing delete this would only \
+             delete data. Pass --allow-delete-all if that is intended.",
+            months.label()
+        ));
+    }
 
     let history_table = a
         .history_table
@@ -276,9 +361,7 @@ pub fn run(raw: &[String]) -> Result<String, String> {
         columns: a.columns,
         history_table,
     };
-    let load_id = a
-        .load_id
-        .unwrap_or_else(|| format!("hoppin-{}", months.label()));
+    let load_id = a.load_id.unwrap_or_else(|| new_run_id(&months.label()));
     let meta = LoadMeta {
         load_id,
         source_files: picked.iter().map(|f| f.path.clone()).collect(),
@@ -359,9 +442,11 @@ mod tests {
         assert!(out.contains(r#"NOT ("対象月" = '202611')"#), "{out}");
         assert!(out.contains("(VALUES ('202611'))"));
 
-        // Only a cleared month: delete without a stage.
+        // Only a cleared month: refused unless --allow-delete-all.
         let mut only = args(&BASE);
         only.extend(args(&["--period", "202610", "--on-missing", "delete"]));
+        assert!(run(&only).unwrap_err().contains("--allow-delete-all"));
+        only.push("--allow-delete-all".into());
         let out = run(&only).unwrap();
         assert!(out.contains(r#"WHERE "対象月" = '202610'"#));
         assert!(!out.contains("HOPPIN_STAGE"));
@@ -398,12 +483,88 @@ mod tests {
             "销售日期,金額",
             "--period",
             "202611",
+            "--load-id",
+            "hoppin-202611",
             "销售明细_202611.xlsx",
         ]);
         let out = run(&a).unwrap();
         assert!(out.contains(r#"DELETE FROM "数据库"."销售"."銷售明細" WHERE "销售日期" >= '2026-11-01' AND "销售日期" < '2026-12-01'"#), "{out}");
         assert!(out.contains(r#""数据库"."销售"."HOPPIN_STAGE_銷售明細_hoppin_202611""#));
         assert!(out.contains(r#""数据库"."销售"."HOPPIN_LOAD_HISTORY""#));
+    }
+
+    #[test]
+    fn unrecognized_file_names_are_not_missing_files() {
+        // All inputs unreadable: always stop, even with delete mode.
+        let mut a = args(&BASE);
+        a.extend(args(&[
+            "--period",
+            "202610,202611",
+            "--on-missing",
+            "delete",
+            "--allow-delete-all",
+            "--skip-unrecognized",
+            "売上.xlsx",
+        ]));
+        let err = run(&a).unwrap_err();
+        assert!(err.contains("any input file"), "{err}");
+
+        // Some unreadable: stop unless --skip-unrecognized.
+        let mut b = args(&BASE);
+        b.extend(args(&[
+            "--period",
+            "202611",
+            "売上_202611.xlsx",
+            "売上（最新）.xlsx",
+        ]));
+        assert!(run(&b).unwrap_err().contains("--skip-unrecognized"));
+        b.push("--skip-unrecognized".into());
+        assert!(
+            run(&b)
+                .unwrap()
+                .contains("-- skipped (no YYYYMM in name): 売上（最新）.xlsx")
+        );
+    }
+
+    #[test]
+    fn same_file_twice_is_loaded_once() {
+        let mut a = args(&BASE);
+        a.extend(args(&[
+            "--period",
+            "202611",
+            "data/売上_202611.csv",
+            "./data//売上_202611.csv",
+            "data\\売上_202611.csv",
+        ]));
+        let out = run(&a).unwrap();
+        assert_eq!(out.matches("-- file: ").count(), 1, "{out}");
+        assert_eq!(out.matches("duplicate input ignored").count(), 2);
+        assert!(!out.contains("files loaded together"));
+    }
+
+    #[test]
+    fn period_column_must_be_loaded() {
+        let a = args(&[
+            "--table",
+            "DB.S.売上",
+            "--month-column",
+            "年月",
+            "--columns",
+            "金額",
+            "--period",
+            "202611",
+            "売上_202611.xlsx",
+        ]);
+        assert!(run(&a).unwrap_err().contains("年月"));
+    }
+
+    #[test]
+    fn run_ids_are_unique() {
+        let a = new_run_id("202611");
+        let b = new_run_id("202611");
+        assert!(a.starts_with("hoppin-202611-"), "{a}");
+        assert_ne!(a, b);
+        assert_eq!(normalize_path("./a//b/./c.csv"), "a/b/c.csv");
     }
 
     #[test]

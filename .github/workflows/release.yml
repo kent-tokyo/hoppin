@@ -1,14 +1,21 @@
 name: Release
 
+# A release happens when the workspace version on main has no `v<version>` tag
+# yet: bump the version (and CHANGELOG) in a PR, merge it, and this workflow
+# tests on 3 OS, creates the tag, publishes to crates.io and creates the
+# GitHub Release. Pushing a `v*` tag by hand also works.
+
 on:
   push:
+    branches: [main]
     tags: ["v*"]
+  workflow_dispatch:
 
 permissions:
   contents: write
 
 concurrency:
-  group: release-${{ github.ref }}
+  group: release
   cancel-in-progress: false
 
 env:
@@ -16,8 +23,36 @@ env:
   RUSTFLAGS: -D warnings
 
 jobs:
+  check:
+    name: Check for a new version
+    runs-on: ubuntu-latest
+    outputs:
+      release: ${{ steps.v.outputs.release }}
+      version: ${{ steps.v.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: v
+        run: |
+          version=$(grep -m1 '^version = ' Cargo.toml | cut -d'"' -f2)
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          if [ "$GITHUB_REF_TYPE" = "tag" ]; then
+            if [ "$GITHUB_REF_NAME" != "v$version" ]; then
+              echo "::error::tag $GITHUB_REF_NAME does not match workspace version $version"
+              exit 1
+            fi
+            echo "release=true" >> "$GITHUB_OUTPUT"
+          elif git ls-remote --exit-code --tags origin "refs/tags/v$version" >/dev/null; then
+            echo "v$version already tagged; nothing to release"
+            echo "release=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "v$version is not tagged yet; releasing"
+            echo "release=true" >> "$GITHUB_OUTPUT"
+          fi
+
   test:
     name: test (${{ matrix.os }})
+    needs: check
+    if: needs.check.outputs.release == 'true'
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     strategy:
@@ -31,24 +66,25 @@ jobs:
       - run: cargo test --workspace --locked
 
   publish:
-    name: crates.io + GitHub Release
-    needs: test
+    name: tag + crates.io + GitHub Release
+    needs: [check, test]
+    if: needs.check.outputs.release == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    env:
+      VERSION: ${{ needs.check.outputs.version }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
 
-      - name: Check tag matches workspace version
+      - name: Create tag
+        if: github.ref_type != 'tag'
         run: |
-          version=$(cargo metadata --no-deps --format-version 1 \
-            | jq -r '.packages[] | select(.name == "hoppin-core") | .version')
-          if [ "v$version" != "$GITHUB_REF_NAME" ]; then
-            echo "::error::tag $GITHUB_REF_NAME does not match workspace version $version"
-            exit 1
-          fi
-          echo "VERSION=$version" >> "$GITHUB_ENV"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git tag -a "v$VERSION" -m "Hoppin $VERSION" "$GITHUB_SHA"
+          git push origin "v$VERSION"
 
       # Publishes every crate without `publish = false`, in dependency order.
       # Crates already on crates.io at this version are skipped, so a re-run
@@ -83,8 +119,8 @@ jobs:
             on { print }
           ' CHANGELOG.md > notes.md
           grep -E '^\[#[0-9]+\]: ' CHANGELOG.md >> notes.md || true
-          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+          if gh release view "v$VERSION" >/dev/null 2>&1; then
             echo "release exists, skipping"
           else
-            gh release create "$GITHUB_REF_NAME" --title "Hoppin $VERSION" --notes-file notes.md --verify-tag
+            gh release create "v$VERSION" --title "Hoppin $VERSION" --notes-file notes.md --verify-tag
           fi
