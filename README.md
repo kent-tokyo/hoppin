@@ -21,7 +21,9 @@ A lightweight, fast, multilingual ETL tool written in Rust, designed as a migrat
 | `web/` | Web UI (Svelte 5 + TypeScript) |
 | `benchmarks/` | Performance comparison with Apache Hop |
 | `fixtures/` | Hop compatibility fixtures |
-| `docs/` | Specs and plans ([roadmap, Japanese](docs/roadmap.ja.md)) |
+| `docs/` | Specs and design notes |
+| `ROADMAP.md` | [Roadmap](ROADMAP.md) |
+| `CHANGELOG.md` | [Changelog](CHANGELOG.md) |
 | `context.md` | Status, design decisions, open issues |
 
 ## Build
