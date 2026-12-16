@@ -27,7 +27,7 @@ Apache Hop の公開 issue を調べ、Hoppin が何をどのバージョンで�
 | 10 | GUI・UX | 404 | GUI のフリーズ、キャンバスが重い、HiDPI / Wayland | Web UI、重い処理は UI スレッド外、キャンセルできるプレビュー | 0.4.0 |
 | 11 | アップグレード・リグレッション・移行 | 91 + 45 | マイナー版間で挙動が変わる、PDI 取り込みの漏れ | 出力のゴールデンファイル回帰テスト、移行レポート | 0.5.0 |
 | 12 | Docker・サーバー・デプロイ | 46 | root で動くイメージ、脆弱性、グレースフルシャットダウンなし、サーバーのメモリ増加 | 最小の非 root イメージ、SIGTERM 対応、ヘルスチェック | 1.0.0 |
-| 13 | Excel / Apache POI | 38 | Excel の調査スレッドを参照 | — | 0.2.0 |
+| 13 | Excel / Apache POI | 38 | [excel-compat.ja.md](excel-compat.ja.md) を参照 | — | 0.2.0 |
 
 検索キーワード: (1) `slow, performance, memory, OutOfMemory, leak` + `hang, freeze, frozen, stuck, deadlock`、(2) `startup, start up, launch, takes long` + `java, JDK, JRE, hop-gui.sh, install`、(3) `csv, text file`、(4) `encoding, charset, UTF-8, BOM, Chinese, Japanese`、(5) `date, timestamp, timezone, decimal, number format` + `precision, decimal, scientific notation, BigNumber, locale` + `null, empty string`、(6) `snowflake` + `bulk load, bulk loader, table output, insert update, batch`、(7) `password, secret, encrypt, credentials`、(8) `variable(s), parameter(s)`、(9) `error handling, NullPointerException, NPE, exception` + `logging, log`、(10) `GUI, canvas, dialog, UI, hop web`、(11) `upgrade, upgrading, regression, no longer` + `kettle, PDI, migration, import`、(12) `docker, kubernetes, container, helm`、(13) `excel, POI, xlsx`。
 
@@ -136,7 +136,7 @@ Apache Hop の公開 issue を調べ、Hoppin が何をどのバージョンで�
 
 ## 13. Excel / Apache POI
 
-詳細は別スレッドの Excel 調査で扱います。例: [#3221](https://github.com/apache/hop/issues/3221)、[#2025](https://github.com/apache/hop/issues/2025)、[#7250](https://github.com/apache/hop/issues/7250)、[#3670](https://github.com/apache/hop/issues/3670)、[#8907](https://github.com/apache/hop/issues/8907)、[タイトル検索の全件](https://github.com/apache/hop/issues?q=is%3Aissue+in%3Atitle+excel+OR+POI+OR+xlsx)。
+詳細は [excel-compat.ja.md](excel-compat.ja.md) で扱います。例: [#3221](https://github.com/apache/hop/issues/3221)、[#2025](https://github.com/apache/hop/issues/2025)、[#7250](https://github.com/apache/hop/issues/7250)、[#3670](https://github.com/apache/hop/issues/3670)、[#8907](https://github.com/apache/hop/issues/8907)、[タイトル検索の全件](https://github.com/apache/hop/issues?q=is%3Aissue+in%3Atitle+excel+OR+POI+OR+xlsx)。
 
 ## ロードマップへの反映
 

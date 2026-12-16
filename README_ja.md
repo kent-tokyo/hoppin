@@ -11,12 +11,52 @@
 
 ## CJK データに Hoppin を選ぶ理由
 
-- **レガシー文字コードの判定と変換**: Shift_JIS / CP932、EUC-JP、GBK / GB18030、Big5、EUC-KR / CP949、UTF-8（BOM 有無）に対応（0.1.0 予定）
-- **文字化け・データ欠損を出さない**: 変換はすべて検証し、変換できない文字は報告する。黙って落とさない（予定）
+- **レガシー文字コードの判定と変換**: Shift_JIS / CP932、EUC-JP、GBK / GB18030、Big5、EUC-KR / CP949、UTF-16、UTF-8（BOM 有無）に対応。ストリーミングで読み、メモリ使用量はファイルサイズに依存しない（0.1.0）
+- **文字化け・データ欠損を出さない**: 不正なバイトや出力先の文字コードにない文字は行番号付きで報告し、黙って落としたり `?` に置き換えたりしない。`縺ゅ≠` のような文字化けらしき値も検出（0.1.0）
 - **Snowflake の CJK 識別子**: 日本語・中国語・韓国語のテーブル名・列名をそのまま引用符付きで扱う（SQL 生成は実装済み、実行は 0.2.0 予定）
-- **全角・半角の正規化**: 数字・英字・カタカナの正規化を選択可能に（予定）
-- **和暦の日付**: 「令和8年11月」などの日付を解釈（予定）
+- **全角・半角の正規化**: `ＡＢＣ１２３` → `ABC123`、`ｶﾞｲﾄﾞ` → `ガイド` を選択可能。CP932 出力時の波ダッシュ問題（`〜` と `～`）にも対応（0.1.0）
+- **和暦の日付**: `令和8年11月4日`、`令和元年5月1日`、`R8.11.4` を日付として認識（0.1.0）
 - **UI は日本語・英語・簡体字・繁体字・韓国語**（0.4.0 予定）
+
+## クイックスタート: CSV ファイル（0.1.0）
+
+```sh
+cargo install hoppin
+
+# ファイルの中身を確認: 文字コード、区切り文字、行数、不正行、列の型
+hoppin inspect 売上明細表_202611.csv
+```
+
+```text
+File           売上明細表_202611.csv (63.0 MB)
+Encoding       cp932 (only encoding without invalid bytes)
+Delimiter      comma (,)
+Header         yes
+Rows           1,000,000
+Columns        8
+Invalid rows   0
+Mojibake rows  0
+Period         202611
+
+Columns:
+  name      type            nulls  max chars
+  伝票番号  string              0         10
+  売上日    date                0         10
+  数量      integer             0          2
+  ...
+```
+
+```sh
+# Snowflake 用に CP932 → UTF-8。変換できない行は rejects.csv へ
+hoppin convert 売上明細表_202611.csv out.csv --to utf-8 --reject rejects.csv
+
+# Windows の Excel 用に UTF-8 → CP932（〜 − を ～ － に置き換え）
+hoppin convert data.csv for_excel.csv --to cp932 --cp932-compat --crlf
+```
+
+オプション: `--encoding`（既定は自動判定）、`--lang ja|zh-Hans|zh-Hant|ko`（レガシー文字コードの判別を補助）、`--delimiter`、`--header auto|yes|no`、`--null`、`--normalize-width`、`--json`、`--fail-on-invalid`。詳細は `hoppin inspect --help`、`hoppin convert --help`。
+
+先頭ゼロのコード（`007`、`0120…`）は文字列のまま扱うため、郵便番号や商品コードが数値に変わることはありません。
 
 ## リポジトリ構成
 
@@ -34,7 +74,7 @@
 | `crates/hoppin-python` | Python Binding（PyO3） |
 | `web/` | Web UI（Svelte 5 + TypeScript） |
 | `benchmarks/` | Apache Hop との性能比較 |
-| `fixtures/` | Hop 互換性テスト |
+| `fixtures/` | 文字コード別の CJK テストファイル、Hop 互換性テスト |
 | `docs/` | 仕様・設計メモ |
 | `ROADMAP_ja.md` | [ロードマップ](ROADMAP_ja.md) |
 | `CHANGELOG.md` | [変更履歴](CHANGELOG.md)（英語） |

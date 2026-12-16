@@ -37,19 +37,22 @@ Current version: 0.0.3 ([releases](https://github.com/kent-tokyo/hoppin/releases
 
 ## 0.1.0 — CSV and multilingual engine
 
-- [ ] Streaming CSV reader
-- [ ] UTF-8 and BOM
-- [ ] Shift_JIS / CP932, EUC-JP
-- [ ] GBK / GB18030 / Big5
-- [ ] EUC-KR / CP949
-- [ ] Encoding auto-detection
-- [ ] Report unmappable characters instead of dropping them
-- [ ] Optional full-width / half-width normalization
-- [ ] Japanese era date parsing (e.g. 令和8年11月)
-- [ ] CJK correctness test suite (ja / zh-Hans / zh-Hant / ko fixtures, round-trip per encoding)
-- [ ] Delimiter detection
-- [ ] Type inference
-- [ ] Isolate and report malformed rows
+- [x] Streaming CSV reader
+- [x] UTF-8 and BOM
+- [x] Shift_JIS / CP932, EUC-JP
+- [x] GBK / GB18030 / Big5
+- [x] EUC-KR / CP949
+- [x] Encoding auto-detection
+- [x] Report unmappable characters instead of dropping them
+- [x] Optional full-width / half-width normalization
+- [x] Japanese era date parsing (e.g. 令和8年11月)
+- [x] CJK correctness test suite (ja / zh-Hans / zh-Hant / ko fixtures, round-trip per encoding)
+- [x] Delimiter detection
+- [x] Type inference
+- [x] Isolate and report malformed rows
+- [x] Header detection and NULL handling
+- [x] `hoppin inspect` (encoding, delimiter, rows, invalid rows, period, column types) and `hoppin convert` (re-encode with a reject file)
+- [x] Benchmark harness (`benchmarks/run.sh`): 1M rows in about 1 s with 13 MB of memory on a cloud VM
 - [ ] Speed comparison with Apache Hop
 - [ ] Start Hop compatibility in parallel: internal data model design and `.hpl` / `.hwf` sample collection
 - [ ] Quoted fields with line breaks (RFC 4180); type inference never yields an unknown type (Hop pain point)
@@ -64,7 +67,15 @@ Current version: 0.0.3 ([releases](https://github.com/kent-tokyo/hoppin/releases
 
 ## 0.2.0 — Excel and Snowflake execution (first usable release)
 
-- [ ] Excel reader
+- [ ] Excel reader on Calamine, streaming with bounded memory (xlsx / xlsm / xlsb / xls / ods)
+- [ ] Read Excel files Apache POI (and so Hop) can't ([Excel compatibility](docs/excel-compat.md)):
+  - [ ] Strict OOXML `.xlsx`, `.xlsb`, Excel 95 (BIFF5) `.xls` with a code page option (CP932 / CP936 / CP949 / CP950)
+  - [ ] Large sheets without running out of memory; own size limits instead of POI's zip-bomb ratio check
+  - [ ] Japanese era and CJK date formats detected as dates (`ggge"年"`, `[$-411]`, `[$-1030411]`, `[DBNum1]`)
+  - [ ] `.xls` files that are really HTML, SpreadsheetML 2003 or CSV (detected from the content)
+- [ ] Password-protected workbooks (Hop parity)
+- [ ] Furigana kept out of cell values; 1904 date system; ODS dates
+- [ ] Excel compatibility fixtures and tests (`fixtures/excel/`)
 - [ ] Sheet and header-row selection
 - [ ] Keep Japanese / Chinese / Korean column names
 - [ ] Snowflake authentication and connection

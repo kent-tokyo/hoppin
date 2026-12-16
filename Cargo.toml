@@ -20,7 +20,10 @@ hoppin-encoding = { path = "crates/hoppin-encoding", version = "0.0.3" }
 hoppin-snowflake = { path = "crates/hoppin-snowflake", version = "0.0.3" }
 hoppin-server = { path = "crates/hoppin-server", version = "0.0.3" }
 
+chardetng = "1"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+csv = "1"
+encoding_rs = "0.8"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 ureq = "3"

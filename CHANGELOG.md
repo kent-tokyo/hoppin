@@ -9,6 +9,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `hoppin-encoding`: UTF-8 (with / without BOM), UTF-16 LE / BE, CP932 (Shift_JIS), EUC-JP, GBK, GB18030, Big5, CP949 (EUC-KR) with common aliases; streaming decoder that reports the line and byte offset of invalid bytes; strict encoder that reports unmappable characters with line and column ([#10])
+- Encoding auto-detection: BOM, UTF-16 pattern, UTF-8, then legacy CJK encodings checked for invalid bytes and ranked by character statistics; `--lang ja|zh-Hans|zh-Hant|ko` hint for short or ambiguous files ([#10])
+- Mojibake check for values such as `縺ゅ≠` (UTF-8 read as CP932) and `Ã©` (UTF-8 read as Latin-1) ([#10])
+- Optional full-width / half-width normalization (`--normalize-width`) and CP932 look-alike mapping for `〜 − ‖ — ¢ £ ¬ ¦` (`--cp932-compat`) ([#10])
+- `hoppin-core::date`: dates and timestamps including Japanese eras (`令和8年11月4日`, `令和元年5月1日`, `R8.11.4`) ([#10])
+- `hoppin-csv`: streaming CSV / TSV reader with delimiter and header detection, NULL values, isolation of rows with a wrong field count or invalid bytes, and conservative type inference (leading-zero codes stay text) ([#10])
+- `hoppin inspect`: encoding, delimiter, header, rows, invalid rows, suspected mojibake, period from the file name and column types; `--json`, `--fail-on-invalid` ([#10])
+- `hoppin convert`: re-encode a CSV file; invalid and unconvertible rows go to a `--reject` file, never silently dropped ([#10])
+- CJK correctness suite: ja / zh-Hans / zh-Hant / ko fixtures in 7 encodings written by Python's codecs, checked for 100 % value match, detection and round trip ([#10])
+- CSV benchmark harness `benchmarks/run.sh` ([#10])
+- `docs/excel-compat.md` / `docs/excel-compat.ja.md`: Excel files Apache POI (and so Hop) can't read or reads wrongly, tested with POI 6.0.0 and Calamine 0.40.0, what Hoppin adds on top of Calamine, and a fixtures plan ([#12])
+- `ROADMAP.md` / `ROADMAP_ja.md`: Excel compatibility targets under 0.2.0 ([#12])
 - `docs/hop-pain-points.md` / `docs/hop-pain-points.ja.md`: recurring problems in Apache Hop's issue tracker (4,019 issues, 13 categories, with links) and how Hoppin addresses each ([#11])
 - Roadmap items marked “(Hop pain point)” across 0.1.0–1.0.0: locale-independent data and exact decimals, one null rule, encoding honoured by every reader, quoted identifiers and stage handling for Snowflake, secrets handling, variable precedence and `hoppin vars`, exit codes, Docker and logging for production ([#11])
 
@@ -73,4 +85,6 @@ First published release (`hoppin` (CLI, `cargo install hoppin`), `hoppin-core`, 
 [#6]: https://github.com/kent-tokyo/hoppin/pull/6
 [#7]: https://github.com/kent-tokyo/hoppin/pull/7
 [#9]: https://github.com/kent-tokyo/hoppin/pull/9
+[#10]: https://github.com/kent-tokyo/hoppin/pull/10
 [#11]: https://github.com/kent-tokyo/hoppin/pull/11
+[#12]: https://github.com/kent-tokyo/hoppin/pull/12

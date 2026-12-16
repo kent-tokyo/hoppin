@@ -27,7 +27,7 @@ Research notes from the public Apache Hop issue tracker, used to decide what Hop
 | 10 | GUI / UX | 404 | GUI freezes, slow canvas, HiDPI/Wayland issues | Web UI, heavy work off the UI thread, cancellable preview | 0.4.0 |
 | 11 | Upgrades, regressions, migration | 91 + 45 | Behaviour changes between minor versions, PDI import gaps | Golden-file regression suite, migration report | 0.5.0 |
 | 12 | Docker, server, deploy | 46 | Root image, CVEs, no graceful shutdown, server memory growth | Minimal non-root image, SIGTERM handling, health check | 1.0.0 |
-| 13 | Excel / Apache POI | 38 | See the Excel research thread | — | 0.2.0 |
+| 13 | Excel / Apache POI | 38 | See [excel-compat.md](excel-compat.md) | — | 0.2.0 |
 
 Keywords used: (1) `slow, performance, memory, OutOfMemory, leak` + `hang, freeze, frozen, stuck, deadlock`; (2) `startup, start up, launch, takes long` + `java, JDK, JRE, hop-gui.sh, install`; (3) `csv, text file`; (4) `encoding, charset, UTF-8, BOM, Chinese, Japanese`; (5) `date, timestamp, timezone, decimal, number format` + `precision, decimal, scientific notation, BigNumber, locale` + `null, empty string`; (6) `snowflake` + `bulk load, bulk loader, table output, insert update, batch`; (7) `password, secret, encrypt, credentials`; (8) `variable(s), parameter(s)`; (9) `error handling, NullPointerException, NPE, exception` + `logging, log`; (10) `GUI, canvas, dialog, UI, hop web`; (11) `upgrade, upgrading, regression, no longer` + `kettle, PDI, migration, import`; (12) `docker, kubernetes, container, helm`; (13) `excel, POI, xlsx`.
 
@@ -136,7 +136,7 @@ The second-largest category (228 title hits).
 
 ## 13. Excel / Apache POI
 
-Covered in detail by the separate Excel research. Examples: [#3221](https://github.com/apache/hop/issues/3221), [#2025](https://github.com/apache/hop/issues/2025), [#7250](https://github.com/apache/hop/issues/7250), [#3670](https://github.com/apache/hop/issues/3670), [#8907](https://github.com/apache/hop/issues/8907), and the [full title search](https://github.com/apache/hop/issues?q=is%3Aissue+in%3Atitle+excel+OR+POI+OR+xlsx).
+Covered in detail by [excel-compat.md](excel-compat.md). Examples: [#3221](https://github.com/apache/hop/issues/3221), [#2025](https://github.com/apache/hop/issues/2025), [#7250](https://github.com/apache/hop/issues/7250), [#3670](https://github.com/apache/hop/issues/3670), [#8907](https://github.com/apache/hop/issues/8907), and the [full title search](https://github.com/apache/hop/issues?q=is%3Aissue+in%3Atitle+excel+OR+POI+OR+xlsx).
 
 ## What this changes in the roadmap
 
