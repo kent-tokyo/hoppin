@@ -16,7 +16,7 @@
 
 ## 現状
 
-現行バージョンは 0.1.2（[リリース](https://github.com/kent-tokyo/hoppin/releases)。crates.io: `hoppin`・`hoppin-core`・`hoppin-encoding`・`hoppin-csv`・`hoppin-excel`・`hoppin-db`・`hoppin-engine`・`hoppin-server`・`hoppin-snowflake`）。実装済み: CJK 文字コードの CSV 読み込みと自動判定、業務の数値表記を含む正確な型推論、Excel 読み込み（Apache POI で読めないファイルを含む）、`hoppin inspect` / `convert` / `doctor` / `serve`、CSV・Excel から Snowflake（`hoppin replace --execute`）と PostgreSQL / MySQL / MariaDB / SQLite（`hoppin db load`）への期間洗い替え（`--skip-unchanged` は取込のフィンガープリントで判定）、Webhook 通知。0.2.0 の次の課題は Snowflake への一括ロード（PUT + COPY INTO）。
+現行バージョンは 0.1.3（[リリース](https://github.com/kent-tokyo/hoppin/releases)。crates.io: `hoppin`・`hoppin-core`・`hoppin-encoding`・`hoppin-csv`・`hoppin-excel`・`hoppin-db`・`hoppin-engine`・`hoppin-server`・`hoppin-snowflake`）。実装済み: CJK 文字コードの CSV 読み込みと自動判定、業務の数値表記を含む正確な型推論、Excel 読み込み（Apache POI で読めないファイルを含む）、`hoppin inspect` / `convert` / `doctor` / `serve`、CSV・Excel から Snowflake（`hoppin replace --execute`）と PostgreSQL / MySQL / MariaDB / SQLite（`hoppin db load`）への期間洗い替え（`--skip-unchanged` は取込のフィンガープリントで判定）、Webhook 通知。0.2.0 の次の課題は Snowflake への一括ロード（PUT + COPY INTO）。
 
 ## 0.0.2 — 現行実装の修正（リリース済み）
 
@@ -89,7 +89,7 @@
 - [ ] Snowflake 認証・接続
 - [ ] ステージへのアップロード
 - [ ] `COPY INTO`
-- [ ] 月次洗い替えの実行（[期間指定の洗い替え](docs/period-replace.ja.md): 月・年・`this-month,last-month`・`last-N-months`・`--on-missing skip|error|delete`）
+- [ ] 月次洗い替えの実行（[期間指定の洗い替え](docs/period-replace.ja.md): 月・年・`this-month,last-month`・`last-N-months`・日単位（`today,yesterday`・`last-N-days`）・`--on-missing skip|error|delete`）
 - [ ] 検証失敗時の中止・ロールバック・履歴管理（ファイルハッシュ・実行 ID）
 - [ ] 成功／失敗の Webhook 通知（Slack / Teams。作業中）
 - [ ] 識別子を常に引用し、大文字小文字を保つ（CJK や小文字の名前）（Hop の不満点）

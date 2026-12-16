@@ -1,6 +1,47 @@
 //! Numbers as business files write them: `1,234`, `(1,234)`, `▲1,234`,
-//! `△500`, `¥1,234`, `1234-`. Parsed to exact decimal text, never to
-//! floating point.
+//! `△500`, `¥1,234`, `1234-`, and with a decimal comma as most of Europe
+//! writes them: `1.234,56`, `1 234,56`, `1 234,56 Ft`. Parsed to exact
+//! decimal text, never to floating point.
+
+use std::fmt;
+use std::str::FromStr;
+
+/// The character between the whole part and the fraction of a number.
+///
+/// Never guessed from the data: `1.234` is one thousand two hundred
+/// thirty-four with a decimal comma and one point two three four with a
+/// decimal point, so the format is given by the user (`--decimal comma`,
+/// `--locale hu`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub enum DecimalMark {
+    /// `1,234.56` (Japan, China, Korea, the US, the UK). The default.
+    #[default]
+    Point,
+    /// `1.234,56` / `1 234,56` (Hungary, Germany, France, Poland, Russia
+    /// and most of continental Europe).
+    Comma,
+}
+
+impl fmt::Display for DecimalMark {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            DecimalMark::Point => "point",
+            DecimalMark::Comma => "comma",
+        })
+    }
+}
+
+impl FromStr for DecimalMark {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "point" | "dot" | "period" | "." => Ok(DecimalMark::Point),
+            "comma" | "," => Ok(DecimalMark::Comma),
+            _ => Err(format!("decimal mark must be point or comma, not `{s}`")),
+        }
+    }
+}
 
 /// Normalizes a formatted number to plain decimal text (`-1234.50`), or
 /// `None` if `s` is not a number. Accepts:
@@ -12,16 +53,46 @@
 ///
 /// Leading zeros (`007`) are rejected so codes stay text.
 pub fn parse_number(s: &str) -> Option<String> {
+    parse_number_with(s, DecimalMark::Point)
+}
+
+/// Currency written after the amount with a decimal comma (`1 234,56 €`,
+/// `1 234 Ft`).
+const TRAILING_CURRENCY: [&str; 9] = ["€", "EUR", "Ft", "HUF", "zł", "PLN", "Kč", "CZK", "lei"];
+
+/// Like [`parse_number`], for numbers written with `mark`.
+///
+/// With [`DecimalMark::Comma`], the comma is the decimal mark and the
+/// thousands separator is `.`, a space, a no-break space (U+00A0, U+202F)
+/// or `'` (one kind per number, in groups of three): `1.234.567,89`,
+/// `1 234,5`, `-1.234`, `(1.234,50)`. A currency may also follow the
+/// amount (`1 234,56 €`, `12 500 Ft`). `1.5` and `1,234.56` are not
+/// numbers in this format.
+pub fn parse_number_with(s: &str, mark: DecimalMark) -> Option<String> {
+    let (decimal, group) = match mark {
+        DecimalMark::Point => ('.', ','),
+        DecimalMark::Comma => (',', '.'),
+    };
     // Fast rejection of dates, codes and names: every ASCII character of a
     // number is a digit, a separator, a sign, a parenthesis, `$` or
     // whitespace; any other one would end up in the digits and fail below.
-    if s.bytes().any(|b| {
+    if mark == DecimalMark::Point
+        && s.bytes().any(|b| {
         b.is_ascii()
             && !matches!(b, b'0'..=b'9' | b',' | b'.' | b'-' | b'+' | b'(' | b')' | b'$' | b'\t'..=b'\r' | b' ')
-    }) {
+        })
+    {
         return None;
     }
     let mut t = s.trim();
+    if mark == DecimalMark::Comma {
+        for c in TRAILING_CURRENCY {
+            if let Some(rest) = t.strip_suffix(c) {
+                t = rest.trim_end();
+                break;
+            }
+        }
+    }
     let mut negative = false;
     if let Some(inner) = t.strip_prefix('(').and_then(|x| x.strip_suffix(')')) {
         negative = true;
@@ -38,15 +109,21 @@ pub fn parse_number(s: &str) -> Option<String> {
     t = t
         .strip_prefix(['¥', '￥', '$', '€', '£', '₩', '元'])
         .map_or(t, str::trim_start);
-    let (int, frac) = match t.split_once('.') {
+    let (int, frac) = match t.split_once(decimal) {
         Some((i, f)) => (i, Some(f)),
         None => (t, None),
     };
     // Check before allocating: most values that reach here (dates, codes,
     // names) are not numbers.
+    let separator = if mark == DecimalMark::Comma {
+        int.chars()
+            .find(|c| matches!(c, '.' | ' ' | '\u{A0}' | '\u{202F}' | '\''))
+    } else {
+        int.contains(group).then_some(group)
+    };
     let joined;
-    let int: &str = if int.contains(',') {
-        let mut groups = int.split(',');
+    let int: &str = if let Some(sep) = separator {
+        let mut groups = int.split(sep);
         let first = groups.next()?;
         if first.is_empty() || first.len() > 3 {
             return None;
@@ -263,5 +340,54 @@ mod tests {
         assert!(is_formatted("1,234"));
         assert!(is_formatted("▲5"));
         assert!(is_formatted("(5)"));
+    }
+
+    #[test]
+    fn decimal_comma() {
+        let c = |s: &str| parse_number_with(s, DecimalMark::Comma);
+        assert_eq!(c("1.234,56").as_deref(), Some("1234.56"));
+        assert_eq!(c("1 234,56").as_deref(), Some("1234.56"));
+        assert_eq!(c("1\u{A0}234\u{A0}567,8").as_deref(), Some("1234567.8"));
+        assert_eq!(c("1\u{202F}234,00").as_deref(), Some("1234.00"));
+        assert_eq!(c("1'234,5").as_deref(), Some("1234.5"));
+        assert_eq!(c("12,50").as_deref(), Some("12.50"));
+        assert_eq!(
+            c("0,30000000000000004").as_deref(),
+            Some("0.30000000000000004")
+        );
+        assert_eq!(c("-1.234,56").as_deref(), Some("-1234.56"));
+        assert_eq!(c("(1.234,50)").as_deref(), Some("-1234.50"));
+        assert_eq!(c("1.234").as_deref(), Some("1234"));
+        assert_eq!(c("1234").as_deref(), Some("1234"));
+        assert_eq!(c("1 234,56 Ft").as_deref(), Some("1234.56"));
+        assert_eq!(c("12 500 Ft").as_deref(), Some("12500"));
+        assert_eq!(c("1.234,56 €").as_deref(), Some("1234.56"));
+        assert_eq!(c("€ 1.234,56").as_deref(), Some("1234.56"));
+        assert_eq!(c("-0,00").as_deref(), Some("0.00"));
+        for bad in [
+            "1.5",
+            "1,234.56",
+            "12.34,5",
+            "1.234 567,8",
+            "1,2,3",
+            "2026.12.16",
+            "007,5",
+            ",5",
+            "1,",
+            "1 23",
+            "Ft",
+            "06 1 234 5678",
+        ] {
+            assert_eq!(c(bad), None, "{bad}");
+        }
+        // Point (the default) is unchanged: 1,234 is a thousand.
+        assert_eq!(
+            parse_number_with("1,234", DecimalMark::Point).as_deref(),
+            Some("1234")
+        );
+        assert_eq!(parse_number("1 234,56 Ft"), None);
+        assert_eq!("comma".parse::<DecimalMark>(), Ok(DecimalMark::Comma));
+        assert_eq!(".".parse::<DecimalMark>(), Ok(DecimalMark::Point));
+        assert!("semicolon".parse::<DecimalMark>().is_err());
     }
 }

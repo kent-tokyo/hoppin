@@ -2,7 +2,7 @@
 
 use super::Dialect;
 use crate::fingerprint::LoadFingerprint;
-use crate::{MonthSet, Period};
+use crate::{Granularity, MonthSet, Period};
 
 /// The load fingerprint (`--skip-unchanged`), when every file hash is known.
 fn fingerprint(
@@ -207,6 +207,8 @@ impl Plan {
 pub enum PlanError {
     NoMonths,
     NoColumns,
+    /// Days were selected but the period column holds `YYYYMM` months.
+    DaysNeedDateColumn(String),
     /// The period column is not among the columns loaded into the target.
     PeriodColumnNotLoaded(String),
     /// A column to reconcile totals for is not among the loaded columns.
@@ -221,6 +223,11 @@ impl std::fmt::Display for PlanError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             PlanError::NoMonths => f.write_str("no months selected"),
+            PlanError::DaysNeedDateColumn(c) => write!(
+                f,
+                "replacing single days needs a date column (--date-column); \
+                 {c:?} holds YYYYMM months"
+            ),
             PlanError::NoColumns => f.write_str("no columns to load"),
             PlanError::PeriodColumnNotLoaded(c) => write!(
                 f,
@@ -374,9 +381,14 @@ pub fn plan_replace(
             period_column.name().to_string(),
         ));
     }
+    let days = deleted.granularity() == Some(Granularity::Day);
+    if days && let PeriodColumn::YearMonthText(c) = period_column {
+        return Err(PlanError::DaysNeedDateColumn(c.clone()));
+    }
     let col = d.quote_ident(period_column.name());
     let month_expr = match period_column {
         PeriodColumn::YearMonthText(_) => d.year_month_of_text(&col),
+        PeriodColumn::Date(_) if days => d.date_text_of_date(&col),
         PeriodColumn::Date(_) => d.year_month_of_date(&col),
     };
     let in_months = months_predicate(d, period_column, &col, months);
@@ -598,9 +610,11 @@ fn months_predicate(d: Dialect, kind: &PeriodColumn, col: &str, months: &MonthSe
                 .ranges()
                 .iter()
                 .map(|(first, last)| {
-                    let (y0, m0) = first.first_month();
-                    let (y1, m1) = last.end_exclusive_month();
-                    format!("({col} >= '{y0:04}-{m0:02}-01' AND {col} < '{y1:04}-{m1:02}-01')")
+                    let (y0, m0, d0) = first.start_date();
+                    let (y1, m1, d1) = last.end_exclusive_date();
+                    format!(
+                        "({col} >= '{y0:04}-{m0:02}-{d0:02}' AND {col} < '{y1:04}-{m1:02}-{d1:02}')"
+                    )
                 })
                 .collect();
             if parts.len() == 1 {
@@ -709,6 +723,49 @@ mod tests {
         assert_eq!(checks.len(), 4);
         assert!(checks[..2].iter().all(|&i| load < i && i < begin));
         assert!(checks[2..].iter().all(|&i| begin < i && i < commit));
+    }
+
+    #[test]
+    fn single_days_on_a_date_column() {
+        let days = PeriodSpec::parse("today,yesterday")
+            .unwrap()
+            .resolve_on((2027, 1, 1));
+        for (d, text) in [
+            (Dialect::Postgres, "to_char(\"売上日\", 'YYYYMMDD')"),
+            (Dialect::MySql, "DATE_FORMAT(`売上日`, '%Y%m%d')"),
+            (Dialect::Sqlite, "strftime('%Y%m%d', \"売上日\")"),
+            (Dialect::Snowflake, "TO_CHAR(\"売上日\", 'YYYYMMDD')"),
+        ] {
+            let plan = plan_replace(
+                d,
+                &target("sales.売上明細"),
+                &PeriodColumn::Date("売上日".into()),
+                &days,
+                &meta(),
+            )
+            .unwrap();
+            let script = plan.to_sql_script();
+            let q = |c: &str| d.quote_ident(c);
+            assert!(
+                script.contains(&format!(
+                    "{c} >= '2026-12-31' AND {c} < '2027-01-02'",
+                    c = q("売上日")
+                )),
+                "{d:?}: {script}"
+            );
+            assert!(script.contains(text), "{d:?}: {script}");
+            assert!(script.contains("'20261231'") && script.contains("'20270101'"));
+        }
+        // A YYYYMM text column cannot hold single days.
+        let e = plan_replace(
+            Dialect::Postgres,
+            &target("sales.売上明細"),
+            &PeriodColumn::YearMonthText("対象月".into()),
+            &days,
+            &meta(),
+        )
+        .unwrap_err();
+        assert!(matches!(e, PlanError::DaysNeedDateColumn(_)));
     }
 
     #[test]

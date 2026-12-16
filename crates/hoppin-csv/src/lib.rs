@@ -21,6 +21,7 @@ use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, mpsc};
 
+use hoppin_core::locale::ValueFormat;
 use hoppin_encoding::detect::{SAMPLE_SIZE, detect_reader};
 use hoppin_encoding::normalize::normalize_width;
 use hoppin_encoding::{
@@ -58,6 +59,9 @@ pub struct CsvOptions {
     /// Convert full-width ASCII to half-width and half-width katakana to
     /// full-width in every value (off by default).
     pub normalize_width: bool,
+    /// How numbers and dates are written (`--decimal`, `--date-order`,
+    /// `--locale`), for type inference and loads.
+    pub format: ValueFormat,
 }
 
 impl Default for CsvOptions {
@@ -70,6 +74,7 @@ impl Default for CsvOptions {
             quote: b'"',
             null_values: vec![String::new(), "NULL".into(), "null".into(), "\\N".into()],
             normalize_width: false,
+            format: ValueFormat::default(),
         }
     }
 }

@@ -16,7 +16,7 @@ Items marked “(Hop pain point)” come from recurring problems in Apache Hop's
 
 ## Status
 
-Current version: 0.1.2 ([releases](https://github.com/kent-tokyo/hoppin/releases); crates.io: `hoppin`, `hoppin-core`, `hoppin-encoding`, `hoppin-csv`, `hoppin-excel`, `hoppin-db`, `hoppin-engine`, `hoppin-server`, `hoppin-snowflake`). Implemented: CSV reading in CJK encodings with detection, exact business number formats and type inference, Excel reading (including files Apache POI cannot read), `hoppin inspect` / `convert` / `doctor` / `serve`, period replace from CSV or Excel into Snowflake (`hoppin replace --execute`) and PostgreSQL / MySQL / MariaDB / SQLite (`hoppin db load`) with load fingerprints for `--skip-unchanged`, webhook notifications. Next for 0.2.0: bulk Snowflake loads (PUT + COPY INTO).
+Current version: 0.1.3 ([releases](https://github.com/kent-tokyo/hoppin/releases); crates.io: `hoppin`, `hoppin-core`, `hoppin-encoding`, `hoppin-csv`, `hoppin-excel`, `hoppin-db`, `hoppin-engine`, `hoppin-server`, `hoppin-snowflake`). Implemented: CSV reading in CJK encodings with detection, exact business number formats and type inference, Excel reading (including files Apache POI cannot read), `hoppin inspect` / `convert` / `doctor` / `serve`, period replace from CSV or Excel into Snowflake (`hoppin replace --execute`) and PostgreSQL / MySQL / MariaDB / SQLite (`hoppin db load`) with load fingerprints for `--skip-unchanged`, webhook notifications. Next for 0.2.0: bulk Snowflake loads (PUT + COPY INTO).
 
 ## 0.0.2 — Fix the current implementation (released)
 
@@ -89,7 +89,7 @@ Carried over: speed comparison with Apache Hop on the baseline machine (Mac M4);
 - [ ] Snowflake authentication and connection
 - [ ] Upload to stage
 - [ ] `COPY INTO`
-- [ ] Execute monthly replace ([period replace](docs/period-replace.ja.md): months, years, `this-month,last-month`, `last-N-months`, `--on-missing skip|error|delete`)
+- [ ] Execute monthly replace ([period replace](docs/period-replace.ja.md): months, years, `this-month,last-month`, `last-N-months`, days (`today,yesterday`, `last-N-days`), `--on-missing skip|error|delete`)
 - [ ] Abort on failed checks, rollback, load history (file hash, run ID)
 - [ ] Success / failure webhook notifications (Slack / Teams; in progress)
 - [ ] Always quote identifiers and keep their case (CJK and lowercase names) (Hop pain point)

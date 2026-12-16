@@ -6,10 +6,11 @@ use std::time::Instant;
 use hoppin_core::data::{
     DataError, DataType, Field, Item, Location, RecordSource, Rejected, Row, Schema, Value,
 };
+use hoppin_core::locale::ValueFormat;
 use hoppin_core::notify::{JobReport, JobStatus, NotifyConfig};
 use hoppin_core::sql::{
-    self, ColumnType, Dialect, LoadMeta, PeriodColumn, Plan, RunOptions, Target, coerce,
-    plan_append, plan_replace,
+    self, ColumnType, Dialect, LoadMeta, PeriodColumn, Plan, RunOptions, Target, plan_append,
+    plan_replace,
 };
 use hoppin_csv::CsvOptions;
 use hoppin_db::{Db, dialect_of_url, redact_url};
@@ -46,13 +47,21 @@ transaction, with the same checks, reconciliation and load history.
 Append inserts every row of the files in one transaction (nothing is
 deleted). It takes --sum-columns, --encoding and --null too.
 
+CSV numbers and dates in European formats are read with --decimal comma,
+--date-order dmy or --locale hu|de|fr|... (see `hoppin inspect --help`):
+1.234,56 / 1 234,56 Ft become numbers, 16.12.2026 a date. Hungarian
+dates (2026.12.16., 2026. 12. 16.) are always read.
+
 Values are converted to the target's column types before loading: amounts
 such as 1,234.00, ▲234, (234) or ¥1,234 become numbers; dates such as
 2026/11/04, 20261104 or 令和8年11月4日 become dates. A value that does not
 fit its column (not a number, more decimal places than the column keeps,
 too many digits) stops the load with its file, row and column, before the
-target is touched. Floating point noise from spreadsheets
-(0.30000000000000004) is rounded to 15 significant digits, as Excel shows it.
+target is touched. Every digit counts: 12345678901234.560 loads as
+12345678901234.56, 12345678901234.567 into DECIMAL(16,2) is refused, never
+rounded. Excel number cells are read as Excel shows them (15 significant
+digits). SQLite keeps DECIMAL as binary floating point, so a value it
+would change (99999999999999.99) is refused there.
 
 Without --execute the plan is printed and nothing is changed.
 URL: --url or HOPPIN_DB_URL (postgres://, mysql://, mariadb://, sqlite://).
@@ -183,6 +192,9 @@ fn append_job(url: String, d: Dialect, raw: &[String]) -> Result<Option<Job>, St
                     nulls_given = true;
                 }
                 csv.null_values.push(v);
+            }
+            s if crate::format_opts::is_format_option(s) => {
+                crate::format_opts::apply(s, &val(arg)?, &mut csv.format)?;
             }
             "--history-table" => history = Some(val(arg)?),
             "--load-id" => load_id = Some(val(arg)?),
@@ -427,7 +439,8 @@ fn execute(job: &Job) -> Result<(u64, bool), String> {
         if types.is_empty() {
             return Err(format!("table {} not found", job.table));
         }
-        let mut source = CsvRecords::new(files, &types);
+        let mut source = CsvRecords::new(files, &types, job.csv.format)
+            .binary_decimals(db.dialect() == Dialect::Sqlite);
         sql::run_plan(&mut db, plan, &mut source, RunOptions::default())
             .await
             .map(|r| (r.rows, false))
@@ -445,13 +458,18 @@ struct CsvRecords {
     files: CsvFiles,
     schema: Schema,
     types: Vec<ColumnType>,
+    /// How numbers and dates are written in CSV files (`--locale`, ...).
+    format: ValueFormat,
     row: u64,
+    /// The database keeps DECIMAL values as binary doubles (SQLite), so a
+    /// decimal it cannot hold exactly is refused.
+    binary_decimals: bool,
 }
 
 impl CsvRecords {
     /// `table` lists the target's columns and types; a loaded column it
     /// does not name is passed as text.
-    fn new(files: CsvFiles, table: &[(String, ColumnType)]) -> CsvRecords {
+    fn new(files: CsvFiles, table: &[(String, ColumnType)], format: ValueFormat) -> CsvRecords {
         let types = files
             .columns()
             .iter()
@@ -474,8 +492,18 @@ impl CsvRecords {
             files,
             schema,
             types,
+            format,
             row: 0,
+            binary_decimals: false,
         }
+    }
+
+    /// Refuse decimals that a binary double would change (SQLite stores
+    /// `DECIMAL` columns as REAL: `99999999999999.99` would be read back as
+    /// `99999999999999.98`).
+    fn binary_decimals(mut self, on: bool) -> CsvRecords {
+        self.binary_decimals = on;
+        self
     }
 }
 
@@ -499,7 +527,30 @@ impl RecordSource for CsvRecords {
                 values.push(Value::Null);
                 continue;
             };
-            match coerce(self.types[i], text) {
+            // Spreadsheet cells come as plain numbers and ISO dates, so the
+            // CSV format does not apply to them.
+            let format = if self.files.reading_spreadsheet() {
+                ValueFormat::default()
+            } else {
+                self.format
+            };
+            let coerced = format
+                .coerce(self.types[i], text)
+                .and_then(|value| match &value {
+                    Value::Decimal(d)
+                        if self.binary_decimals
+                            && matches!(self.types[i], ColumnType::Decimal { .. }) =>
+                    {
+                        sql::check_binary_float(d).map(|()| value).map_err(|why| {
+                            format!(
+                                "{text:?}: {why}; SQLite keeps DECIMAL columns as binary \
+                                 floating point (REAL)"
+                            )
+                        })
+                    }
+                    _ => Ok(value),
+                });
+            match coerced {
                 Ok(value) => values.push(value),
                 Err(why) => {
                     let column = &self.files.columns()[i];
@@ -696,6 +747,74 @@ mod tests {
             1
         );
         assert_eq!(total().as_deref(), Some("1000.00"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The 0.1.2 review: high-precision amounts were rounded to 15
+    /// significant digits when they had a trailing zero or an extra digit
+    /// (`12345678901234.560` was stored as `12345678901234.6`), and the
+    /// load still succeeded with --sum-columns.
+    #[test]
+    fn high_precision_amounts_are_exact_or_refused() {
+        let dir = std::env::temp_dir().join(format!("hoppin-dbload-hp-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db_path = dir.join("amounts.db");
+        let _ = std::fs::remove_file(&db_path);
+        let url = format!("sqlite://{}?mode=rwc", db_path.display());
+        sqlite_rows(
+            &url,
+            "CREATE TABLE t (\"年月\" TEXT, \"金額\" DECIMAL(16,2))",
+        );
+        let csv = dir.join("t_202611.csv");
+        let load = |amount: &str| {
+            std::fs::write(&csv, format!("年月,金額\n202611,{amount}\n")).unwrap();
+            run(&args(&[
+                "--url",
+                &url,
+                "--table",
+                "t",
+                "--month-column",
+                "年月",
+                "--columns",
+                "年月,金額",
+                "--sum-columns",
+                "金額",
+                "--period",
+                "202611",
+                "--today",
+                "202612",
+                "--encoding",
+                "utf-8",
+                "--execute",
+                csv.to_str().unwrap(),
+            ]))
+            .unwrap()
+        };
+        let stored = || {
+            sqlite_rows(&url, "SELECT printf('%.2f', \"金額\") FROM t")[0][0]
+                .clone()
+                .unwrap()
+        };
+        for (amount, want) in [
+            ("12345678901234.56", "12345678901234.56"),
+            ("12345678901234.560", "12345678901234.56"),
+            ("10000000000000.01", "10000000000000.01"),
+            ("10000000000000.010", "10000000000000.01"),
+            ("\"1,234.50\"", "1234.50"),
+        ] {
+            assert_eq!(load(amount), 0, "{amount}");
+            assert_eq!(stored(), want, "{amount}");
+        }
+        // An extra significant digit, CSV float noise, and a value SQLite's
+        // REAL cannot hold exactly: refused, the table keeps its row.
+        for bad in [
+            "12345678901234.567",
+            "0.30000000000000004",
+            "99999999999999.99",
+        ] {
+            assert_eq!(load(bad), 1, "{bad}");
+            assert_eq!(stored(), "1234.50", "{bad}");
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

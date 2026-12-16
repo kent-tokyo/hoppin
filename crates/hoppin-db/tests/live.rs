@@ -815,3 +815,64 @@ async fn column_types_of_the_target() {
         );
     }
 }
+
+/// High-precision amounts (the 0.1.2 review): converted by the target's
+/// column type, they load digit for digit on every database, trailing
+/// zeros or not, and an extra significant digit is refused instead of
+/// rounded to 15 digits.
+#[tokio::test]
+async fn high_precision_amounts_load_exactly() {
+    use hoppin_core::sql::{ColumnType, coerce};
+    let _guard = LOCK.lock().await;
+    for (name, url) in urls() {
+        let mut db = Db::connect(&url).await.unwrap();
+        reset(&mut db, "").await;
+        let types = db.column_types(TABLE).await.unwrap();
+        let ty = types.iter().find(|(c, _)| c == "金額").unwrap().1;
+        assert!(matches!(ty, ColumnType::Decimal { .. }), "{name}");
+        // DECIMAL(14,2): 12 digits before the point.
+        for (i, (raw, want)) in [
+            ("123456789012.34", "123456789012.34"),
+            ("123456789012.340", "123456789012.34"),
+            ("100000000000.010", "100000000000.01"),
+            ("-123,456,789,012.30", "-123456789012.30"),
+        ]
+        .iter()
+        .enumerate()
+        {
+            let Value::Decimal(n) = coerce(ty, raw).unwrap() else {
+                panic!("{name} {raw}");
+            };
+            let plan = plan_replace(
+                db.dialect(),
+                &target(),
+                &PeriodColumn::YearMonthText("対象月".into()),
+                &november(),
+                &meta(&format!("run-hp-{i}")),
+            )
+            .unwrap();
+            let mut src = source(&[]);
+            src.items = vec![Item::Row(Row {
+                row: 2,
+                values: vec![
+                    Value::Text("202611".into()),
+                    Value::Date(Date::new(2026, 11, 3).unwrap()),
+                    Value::Text("本店".into()),
+                    Value::Decimal(n),
+                ],
+            })]
+            .into_iter();
+            run_plan(&mut db, &plan, &mut src, RunOptions::default())
+                .await
+                .unwrap_or_else(|e| panic!("{name} {raw}: {e}"));
+            assert_eq!(november_total(&mut db).await, *want, "{name} {raw}");
+        }
+        for bad in [
+            "123456789012.345",
+            "0.30000000000000004",
+            "1234567890123.00",
+        ] {
+            assert!(coerce(ty, bad).is_err(), "{name} {bad}");
+        }
+    }
+}

@@ -52,7 +52,8 @@ Options:
   --max-cells N, --max-memory SIZE, --password-env VAR
                         as for `hoppin inspect`
   --to NAME             output encoding (default utf-8): utf-8, utf-8-bom,
-                        cp932, euc-jp, gbk, gb18030, big5, cp949, utf-16le ...
+                        cp932, euc-jp, gbk, gb18030, big5, cp949, utf-16le,
+                        windows-1250, windows-1252, iso-8859-2 ...
   --out-delimiter D     comma (default), tab, semicolon, pipe or one character
   --reject FILE         write rejected rows here
   --cp932-compat        when writing cp932, replace 〜 − ‖ — ¢ £ ¬ ¦ with the
@@ -143,9 +144,10 @@ fn parse_args(args: &[String]) -> Result<Args, String> {
     if sheet_column.is_some() && sheets.is_none() {
         return Err("--sheet-column needs several sheets (--sheet all, or --sheet A,B)".into());
     }
-    let xlsx = Path::new(&output)
-        .extension()
-        .is_some_and(|e| e.eq_ignore_ascii_case("xlsx"));
+    let xlsx = matches!(
+        crate::excel_cmd::output_kind(&output)?,
+        crate::excel_cmd::OutputKind::Xlsx
+    );
     if xlsx && csv_only {
         return Err(
             "--to, --out-delimiter, --cp932-compat and --crlf are for CSV output, not .xlsx".into(),

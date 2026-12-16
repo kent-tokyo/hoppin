@@ -27,9 +27,10 @@ Options:
                         (default), a 1-based row number, or no header
   --xls-codepage N      code page of an old .xls file whose text comes out
                         garbled (932 Japanese, 936 Simplified Chinese,
-                        949 Korean, 950 Traditional Chinese)
+                        949 Korean, 950 Traditional Chinese, 1250 Central
+                        European / Hungarian, 1251 Cyrillic, 1252 Western)
   --lang LANG           expected language of HTML / CSV files saved as .xls:
-                        ja, zh-Hans, zh-Hant, ko
+                        ja, zh-Hans, zh-Hant, ko, hu, pl, de, fr, ru, ...
   --header-rows N       the header has N rows (default 1); names are joined
                         with _ (売上_数量)
   --data-start N        first data row (1-based); rows above it are skipped
@@ -106,6 +107,34 @@ fn parse_size(v: &str) -> Result<Option<u64>, String> {
         .parse()
         .map_err(|_| format!("--max-memory: not a size: {v} (e.g. 512M, 2G, none)"))?;
     Ok(Some(n.saturating_mul(mult)))
+}
+
+/// What `hoppin convert` writes for an output file name.
+pub(crate) enum OutputKind {
+    /// CSV / TSV text in the chosen encoding.
+    Text,
+    /// An .xlsx workbook.
+    Xlsx,
+}
+
+/// The kind of file to write for `output`, by its extension. Spreadsheet
+/// formats Hoppin cannot write (.xls, .xlsb, .ods, ...) are an error
+/// rather than a CSV file with a spreadsheet's name.
+pub(crate) fn output_kind(output: &str) -> Result<OutputKind, String> {
+    let ext = Path::new(output)
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("");
+    if ext.eq_ignore_ascii_case("xlsx") {
+        Ok(OutputKind::Xlsx)
+    } else if is_excel_name(output) {
+        Err(format!(
+            "{output}: Hoppin writes spreadsheets as .xlsx only (not .{ext}); \
+             use an .xlsx or .csv output"
+        ))
+    } else {
+        Ok(OutputKind::Text)
+    }
 }
 
 pub(crate) fn is_excel_name(name: &str) -> bool {
