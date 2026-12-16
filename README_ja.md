@@ -54,6 +54,8 @@ hoppin convert 売上明細表_202611.csv out.csv --to utf-8 --reject rejects.cs
 hoppin convert data.csv for_excel.csv --to cp932 --cp932-compat --crlf
 ```
 
+gzip 圧縮（`.csv.gz`）のまま読めます。`'data/*.csv'` のようなパターンは OS を問わず Hoppin が展開し、1 件も一致しなければエラーにします。`hoppin doctor` でバージョン・OS・対応文字コードを表示できます（不具合報告用）。
+
 オプション: `--encoding`（既定は自動判定）、`--lang ja|zh-Hans|zh-Hant|ko`（レガシー文字コードの判別を補助）、`--delimiter`、`--header auto|yes|no`、`--null`、`--normalize-width`、`--json`、`--fail-on-invalid`。詳細は `hoppin inspect --help`、`hoppin convert --help`。
 
 先頭ゼロのコード（`007`、`0120…`）は文字列のまま扱うため、郵便番号や商品コードが数値に変わることはありません。

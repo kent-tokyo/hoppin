@@ -1,0 +1,98 @@
+{
+  "file": "zh-hans.gb18030.csv",
+  "bytes": 295,
+  "encoding": "gb18030",
+  "encoding_reason": "only encoding without invalid bytes",
+  "encoding_alternatives": [],
+  "delimiter": "comma (,)",
+  "header": true,
+  "rows": 4,
+  "invalid_rows": 0,
+  "invalid_examples": [],
+  "mojibake_rows": 0,
+  "mojibake_examples": [],
+  "period": null,
+  "columns": [
+    {
+      "name": "单号",
+      "type": "string",
+      "nulls": 0,
+      "values": 4,
+      "max_chars": 6,
+      "max_precision": 0,
+      "max_scale": 0,
+      "non_ascii": false
+    },
+    {
+      "name": "销售日期",
+      "type": "date",
+      "nulls": 0,
+      "values": 4,
+      "max_chars": 10,
+      "max_precision": 0,
+      "max_scale": 0,
+      "non_ascii": false
+    },
+    {
+      "name": "门店",
+      "type": "string",
+      "nulls": 0,
+      "values": 4,
+      "max_chars": 6,
+      "max_precision": 0,
+      "max_scale": 0,
+      "non_ascii": true
+    },
+    {
+      "name": "商品名称",
+      "type": "string",
+      "nulls": 0,
+      "values": 4,
+      "max_chars": 8,
+      "max_precision": 0,
+      "max_scale": 0,
+      "non_ascii": true
+    },
+    {
+      "name": "数量",
+      "type": "integer",
+      "nulls": 0,
+      "values": 4,
+      "max_chars": 2,
+      "max_precision": 2,
+      "max_scale": 0,
+      "non_ascii": false
+    },
+    {
+      "name": "单价",
+      "type": "decimal",
+      "nulls": 0,
+      "values": 4,
+      "max_chars": 3,
+      "max_precision": 3,
+      "max_scale": 1,
+      "non_ascii": false
+    },
+    {
+      "name": "金额",
+      "type": "integer",
+      "nulls": 0,
+      "values": 4,
+      "max_chars": 3,
+      "max_precision": 3,
+      "max_scale": 0,
+      "non_ascii": false
+    },
+    {
+      "name": "备注",
+      "type": "string",
+      "nulls": 0,
+      "values": 4,
+      "max_chars": 10,
+      "max_precision": 0,
+      "max_scale": 0,
+      "non_ascii": true
+    }
+  ],
+  "elapsed_ms": 0
+}

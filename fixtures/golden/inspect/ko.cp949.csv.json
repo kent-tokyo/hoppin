@@ -1,0 +1,98 @@
+{
+  "file": "ko.cp949.csv",
+  "bytes": 261,
+  "encoding": "cp949",
+  "encoding_reason": "character statistics",
+  "encoding_alternatives": [],
+  "delimiter": "comma (,)",
+  "header": true,
+  "rows": 3,
+  "invalid_rows": 0,
+  "invalid_examples": [],
+  "mojibake_rows": 0,
+  "mojibake_examples": [],
+  "period": null,
+  "columns": [
+    {
+      "name": "전표번호",
+      "type": "string",
+      "nulls": 0,
+      "values": 3,
+      "max_chars": 6,
+      "max_precision": 0,
+      "max_scale": 0,
+      "non_ascii": false
+    },
+    {
+      "name": "판매일",
+      "type": "date",
+      "nulls": 0,
+      "values": 3,
+      "max_chars": 10,
+      "max_precision": 0,
+      "max_scale": 0,
+      "non_ascii": false
+    },
+    {
+      "name": "매장",
+      "type": "string",
+      "nulls": 0,
+      "values": 3,
+      "max_chars": 7,
+      "max_precision": 0,
+      "max_scale": 0,
+      "non_ascii": true
+    },
+    {
+      "name": "상품명",
+      "type": "string",
+      "nulls": 0,
+      "values": 3,
+      "max_chars": 8,
+      "max_precision": 0,
+      "max_scale": 0,
+      "non_ascii": true
+    },
+    {
+      "name": "수량",
+      "type": "integer",
+      "nulls": 0,
+      "values": 3,
+      "max_chars": 1,
+      "max_precision": 1,
+      "max_scale": 0,
+      "non_ascii": false
+    },
+    {
+      "name": "단가",
+      "type": "integer",
+      "nulls": 0,
+      "values": 3,
+      "max_chars": 5,
+      "max_precision": 5,
+      "max_scale": 0,
+      "non_ascii": false
+    },
+    {
+      "name": "금액",
+      "type": "integer",
+      "nulls": 0,
+      "values": 3,
+      "max_chars": 5,
+      "max_precision": 5,
+      "max_scale": 0,
+      "non_ascii": false
+    },
+    {
+      "name": "비고",
+      "type": "string",
+      "nulls": 0,
+      "values": 3,
+      "max_chars": 11,
+      "max_precision": 0,
+      "max_scale": 0,
+      "non_ascii": true
+    }
+  ],
+  "elapsed_ms": 0
+}

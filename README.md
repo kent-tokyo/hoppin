@@ -54,6 +54,8 @@ hoppin convert 売上明細表_202611.csv out.csv --to utf-8 --reject rejects.cs
 hoppin convert data.csv for_excel.csv --to cp932 --cp932-compat --crlf
 ```
 
+Inputs may be gzip-compressed (`.csv.gz`), and patterns such as `'data/*.csv'` are expanded by Hoppin on every OS (a pattern that matches nothing is an error). `hoppin doctor` prints the version, OS and supported encodings for bug reports.
+
 Options: `--encoding` (default: auto-detect), `--lang ja|zh-Hans|zh-Hant|ko` (helps tell legacy encodings apart), `--delimiter`, `--header auto|yes|no`, `--null`, `--normalize-width`, `--json`, `--fail-on-invalid`. See `hoppin inspect --help` and `hoppin convert --help`.
 
 Codes with leading zeros (`007`, `0120…`) stay text, so postal codes and product codes are never turned into numbers.

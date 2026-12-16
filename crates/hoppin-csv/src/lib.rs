@@ -94,9 +94,11 @@ pub enum BadReason {
         expected: usize,
         found: usize,
     },
-    /// The row contains bytes that are not valid in the file's encoding.
+    /// The row contains bytes that are not valid in the file's encoding;
+    /// `column` is the 1-based field that contains them.
     InvalidBytes {
         encoding: TextEncoding,
+        column: usize,
     },
 }
 
@@ -106,8 +108,11 @@ impl fmt::Display for BadReason {
             BadReason::FieldCount { expected, found } => {
                 write!(f, "expected {expected} fields, found {found}")
             }
-            BadReason::InvalidBytes { encoding } => {
-                write!(f, "bytes not valid in {encoding} (shown as U+FFFD)")
+            BadReason::InvalidBytes { encoding, column } => {
+                write!(
+                    f,
+                    "column {column}: bytes not valid in {encoding} (shown as U+FFFD)"
+                )
             }
         }
     }
@@ -142,7 +147,11 @@ pub struct CsvReader {
 
 impl CsvReader {
     pub fn open(path: impl AsRef<Path>, options: CsvOptions) -> io::Result<CsvReader> {
-        let file = File::open(path)?;
+        let mut file = io::BufReader::new(File::open(path)?);
+        // gzip input (`.csv.gz`), recognized by its magic bytes.
+        if io::BufRead::fill_buf(&mut file)?.starts_with(&[0x1F, 0x8B]) {
+            return CsvReader::from_reader(flate2::bufread::MultiGzDecoder::new(file), options);
+        }
         CsvReader::from_reader(file, options)
     }
 
@@ -247,7 +256,7 @@ impl CsvReader {
         &self.options
     }
 
-    /// Input bytes read so far.
+    /// Input bytes read so far (after gzip decompression).
     pub fn bytes_read(&self) -> u64 {
         self.inner.get_ref().bytes_read()
     }
@@ -284,11 +293,12 @@ impl Iterator for CsvReader {
                     self.headers = (1..=fields.len()).map(|i| format!("column_{i}")).collect();
                 }
                 let expected = self.headers.len();
-                let row = if fields.iter().any(|f| f.contains('\u{FFFD}')) {
+                let row = if let Some(i) = fields.iter().position(|f| f.contains('\u{FFFD}')) {
                     Row::Bad(BadRow {
                         line,
                         reason: BadReason::InvalidBytes {
                             encoding: self.detection.encoding,
+                            column: i + 1,
                         },
                         fields,
                     })
