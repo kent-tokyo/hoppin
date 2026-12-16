@@ -1,5 +1,6 @@
 //! Shared data model for Hoppin.
 
+pub mod data;
 pub mod date;
 pub mod notify;
 pub mod number;
