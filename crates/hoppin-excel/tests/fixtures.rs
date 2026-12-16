@@ -4,7 +4,8 @@ use std::path::PathBuf;
 
 use hoppin_core::date::Date;
 use hoppin_excel::{
-    Cell, ExcelError, ExcelOptions, ExcelReader, FileFormat, HeaderRow, Row, SheetRef, inspect,
+    Cell, ExcelError, ExcelOptions, ExcelReader, FileFormat, HeaderRow, Password, Row, SheetRef,
+    inspect,
 };
 
 fn fixture(name: &str) -> PathBuf {
@@ -272,4 +273,25 @@ fn record_source() {
         rows += 1;
     }
     assert_eq!(rows, 4);
+}
+
+#[test]
+fn password_protected_workbook() {
+    let with = |pw: &str| ExcelOptions {
+        password: Some(Password(pw.into())),
+        ..ExcelOptions::default()
+    };
+    let r = ExcelReader::open(fixture("encrypted_agile.xlsx"), with("hoppin")).unwrap();
+    assert!(r.was_encrypted());
+    assert_eq!(r.info().format, FileFormat::Xlsx);
+    assert_eq!(r.headers(), SALES_HEADERS);
+    assert_eq!(rows(r)[1].cells[2], text("髙橋の﨑ラーメン①"));
+
+    let wrong = ExcelReader::open(fixture("encrypted_agile.xlsx"), with("nope")).err();
+    assert!(
+        matches!(wrong, Some(ExcelError::WrongPassword)),
+        "{wrong:?}"
+    );
+    // A password for a file that isn't encrypted is ignored.
+    assert!(ExcelReader::open(fixture("ja_basic.xlsx"), with("x")).is_ok());
 }

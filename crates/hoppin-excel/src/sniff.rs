@@ -180,7 +180,7 @@ fn looks_like_text(b: &[u8]) -> bool {
     bad * 100 < b.len()
 }
 
-fn sniff_zip<R: Read + Seek>(r: R) -> FileFormat {
+pub(crate) fn sniff_zip<R: Read + Seek>(r: R) -> FileFormat {
     let Ok(mut zip) = zip::ZipArchive::new(r) else {
         return FileFormat::Unknown;
     };

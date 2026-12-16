@@ -4,7 +4,7 @@
 use std::path::Path;
 
 use hoppin_encoding::LangHint;
-use hoppin_excel::{ExcelOptions, inspect};
+use hoppin_excel::{ExcelOptions, Password, inspect};
 
 use crate::csv_cmd::expand_patterns;
 
@@ -31,13 +31,21 @@ Options:
   --lang LANG           expected language of HTML / CSV files saved as .xls:
                         ja, zh-Hans, zh-Hant, ko
   --max-cells N         stop with an error after N non-empty cells
+  --password-env VAR    read the password of an encrypted .xlsx / .xlsb from
+                        the environment variable VAR (never on the command line)
   --allow-no-match      a pattern that matches no file is not an error
   --json                print JSON (one object per file, in an array)
 ";
 
 const EXTENSIONS: [&str; 7] = ["xlsx", "xlsm", "xltx", "xltm", "xlsb", "xls", "ods"];
-const EXCEL_OPTIONS: [&str; 3] = ["--sheet", "--header-row", "--xls-codepage"];
-const VALUE_OPTIONS: [&str; 5] = [
+const EXCEL_OPTIONS: [&str; 4] = [
+    "--sheet",
+    "--header-row",
+    "--xls-codepage",
+    "--password-env",
+];
+const VALUE_OPTIONS: [&str; 6] = [
+    "--password-env",
     "--sheet",
     "--header-row",
     "--xls-codepage",
@@ -124,6 +132,10 @@ fn parse_args(args: &[String]) -> Result<Args, String> {
                         .map_err(|_| format!("--max-cells: not a number: {v}"))?,
                 );
             }
+            "--password-env" => {
+                let var = value()?;
+                out.options.password = Some(password_from(&var, |v| std::env::var(v).ok())?);
+            }
             "--json" => out.json = true,
             "--allow-no-match" => out.allow_no_match = true,
             s if s.starts_with('-') && s.len() > 1 => {
@@ -135,6 +147,13 @@ fn parse_args(args: &[String]) -> Result<Args, String> {
         }
     }
     Ok(out)
+}
+
+/// The password held by the environment variable `var`.
+fn password_from(var: &str, env: impl Fn(&str) -> Option<String>) -> Result<Password, String> {
+    env(var)
+        .map(Password)
+        .ok_or_else(|| format!("--password-env: environment variable {var} is not set"))
 }
 
 /// Returns the exit status.
@@ -193,6 +212,15 @@ mod tests {
         assert_eq!(a.files, ["a.xls"]);
         assert_eq!(a.options.xls_codepage, Some(932));
         assert!(parse_args(&args("--delimiter tab a.xlsx")).is_err());
+    }
+
+    #[test]
+    fn password_from_environment() {
+        let env = |v: &str| (v == "PW").then(|| "hoppin".to_string());
+        assert_eq!(password_from("PW", env), Ok(Password("hoppin".into())));
+        let err = password_from("NOPE", env).unwrap_err();
+        assert!(err.contains("NOPE"), "{err}");
+        assert!(wants(&args("--password-env PW book.bin")));
     }
 
     #[test]

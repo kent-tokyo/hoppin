@@ -111,6 +111,18 @@ pub struct ExcelOptions {
     /// Stop with an error after this many non-empty cells (protects against
     /// files that expand to far more data than expected).
     pub max_cells: Option<u64>,
+    /// Password of an encrypted `.xlsx` / `.xlsm` / `.xlsb` workbook.
+    pub password: Option<Password>,
+}
+
+/// A workbook password. Its `Debug` output hides the text.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Password(pub String);
+
+impl fmt::Debug for Password {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Password(***)")
+    }
 }
 
 /// Errors while reading a workbook.
@@ -119,6 +131,8 @@ pub enum ExcelError {
     Io(std::io::Error),
     /// The workbook is password-protected.
     Encrypted,
+    /// The password given for an encrypted workbook is wrong.
+    WrongPassword,
     /// A format Hoppin can't read (yet).
     Unsupported(String),
     SheetNotFound {
@@ -135,9 +149,9 @@ impl fmt::Display for ExcelError {
         match self {
             ExcelError::Io(e) => write!(f, "{e}"),
             ExcelError::Encrypted => f.write_str(
-                "the workbook is password-protected; password-protected files are not supported yet \
-                 (save a copy without a password)",
+                "the workbook is password-protected; give its password (hoppin: --password-env VAR)",
             ),
+            ExcelError::WrongPassword => f.write_str("wrong password for the encrypted workbook"),
             ExcelError::Unsupported(what) => write!(f, "unsupported file: {what}"),
             ExcelError::SheetNotFound { wanted, available } => write!(
                 f,
@@ -211,14 +225,46 @@ pub struct ExcelReader {
     done: bool,
     cells: u64,
     max_cells: Option<u64>,
+    encrypted: bool,
+}
+
+/// Decrypts an encrypted OOXML workbook in memory and tells what it holds.
+fn decrypt(path: &Path, password: Option<&Password>) -> Result<(FileFormat, Vec<u8>), ExcelError> {
+    let Some(Password(password)) = password else {
+        return Err(ExcelError::Encrypted);
+    };
+    let bytes = office_crypto::decrypt_from_file(path, password).map_err(|e| match e {
+        office_crypto::DecryptError::IoError(e) => ExcelError::Io(e),
+        office_crypto::DecryptError::Unimplemented(what) => {
+            ExcelError::Unsupported(format!("this kind of workbook encryption ({what})"))
+        }
+        other => ExcelError::Read(format!("can't decrypt the workbook: {other}")),
+    })?;
+    // The decryption doesn't check the password; a wrong one gives bytes
+    // that are not a zip package.
+    if !bytes.starts_with(b"PK\x03\x04") {
+        return Err(ExcelError::WrongPassword);
+    }
+    match sniff::sniff_zip(std::io::Cursor::new(&bytes)) {
+        f @ (FileFormat::Xlsx | FileFormat::Xlsb) => Ok((f, bytes)),
+        other => Err(ExcelError::Unsupported(format!(
+            "encrypted {} package",
+            other.name()
+        ))),
+    }
 }
 
 impl ExcelReader {
     pub fn open(path: impl AsRef<Path>, options: ExcelOptions) -> Result<ExcelReader, ExcelError> {
         let path = path.as_ref().to_path_buf();
-        let format = sniff_path(&path)?;
+        let mut format = sniff_path(&path)?;
+        let mut decrypted = None;
         match format {
-            FileFormat::EncryptedOoxml => return Err(ExcelError::Encrypted),
+            FileFormat::EncryptedOoxml => {
+                let (inner, bytes) = decrypt(&path, options.password.as_ref())?;
+                format = inner;
+                decrypted = Some(bytes);
+            }
             FileFormat::OldBiff => {
                 return Err(ExcelError::Unsupported(
                     "Excel 2.x-4.0 worksheet (BIFF2-4); open it in Excel or LibreOffice and save as .xlsx"
@@ -232,12 +278,16 @@ impl ExcelReader {
             }
             _ => {}
         }
+        let encrypted = decrypted.is_some();
         // Bounded: the producer runs at most this many rows ahead.
         let (tx, rx) = sync_channel::<Msg>(256);
         let (p, o) = (path.clone(), options.clone());
         thread::Builder::new()
             .name("hoppin-excel".into())
-            .spawn(move || produce::run(&p, format, &o, &tx))
+            .spawn(move || match decrypted {
+                Some(bytes) => produce::run_decrypted(bytes, format, &o, &tx),
+                None => produce::run(&p, format, &o, &tx),
+            })
             .map_err(ExcelError::Io)?;
         let (sheets, sheet, date1904) = match rx.recv() {
             Ok(Msg::Meta {
@@ -266,9 +316,15 @@ impl ExcelReader {
             done: false,
             cells: 0,
             max_cells: options.max_cells,
+            encrypted,
         };
         reader.find_header(options.header)?;
         Ok(reader)
+    }
+
+    /// Whether the workbook was encrypted (and decrypted with the password).
+    pub fn was_encrypted(&self) -> bool {
+        self.encrypted
     }
 
     pub fn info(&self) -> &SheetInfo {

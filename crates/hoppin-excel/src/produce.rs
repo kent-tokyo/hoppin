@@ -4,7 +4,7 @@
 //! workbook.
 
 use std::fs::{self, File};
-use std::io::BufReader;
+use std::io::{BufReader, Cursor, Read, Seek};
 use std::path::Path;
 use std::sync::mpsc::SyncSender;
 
@@ -236,8 +236,38 @@ fn format_kind(nf: Option<&calamine::NumberFormat>) -> FormatKind {
     }
 }
 
+/// Reads a workbook decrypted in memory (`.xlsx` or `.xlsb`).
+pub(crate) fn run_decrypted(
+    bytes: Vec<u8>,
+    format: FileFormat,
+    options: &ExcelOptions,
+    tx: &SyncSender<Msg>,
+) {
+    let cursor = Cursor::new(bytes);
+    let result = match format {
+        FileFormat::Xlsx => Xlsx::new(cursor)
+            .map_err(read_err)
+            .and_then(|wb| xlsx_from(wb, options, tx)),
+        FileFormat::Xlsb => Xlsb::new(cursor)
+            .map_err(read_err)
+            .and_then(|wb| xlsb_from(wb, options, tx)),
+        _ => Err(ExcelError::Unsupported(format.name().into())),
+    };
+    if let Err(e) = result {
+        let _ = tx.send(Msg::Err(e));
+    }
+}
+
 fn xlsx(path: &Path, options: &ExcelOptions, tx: &SyncSender<Msg>) -> Result<(), ExcelError> {
-    let mut wb: Xlsx<BufReader<File>> = open_workbook(path).map_err(read_err)?;
+    let wb: Xlsx<BufReader<File>> = open_workbook(path).map_err(read_err)?;
+    xlsx_from(wb, options, tx)
+}
+
+fn xlsx_from<RS: Read + Seek>(
+    mut wb: Xlsx<RS>,
+    options: &ExcelOptions,
+    tx: &SyncSender<Msg>,
+) -> Result<(), ExcelError> {
     let names = wb.sheet_names();
     let sheet = pick_sheet(&names, options.sheet.as_ref())?;
     let date1904 = wb.has_1904_epoch();
@@ -263,7 +293,15 @@ fn xlsx(path: &Path, options: &ExcelOptions, tx: &SyncSender<Msg>) -> Result<(),
 }
 
 fn xlsb(path: &Path, options: &ExcelOptions, tx: &SyncSender<Msg>) -> Result<(), ExcelError> {
-    let mut wb: Xlsb<BufReader<File>> = open_workbook(path).map_err(read_err)?;
+    let wb: Xlsb<BufReader<File>> = open_workbook(path).map_err(read_err)?;
+    xlsb_from(wb, options, tx)
+}
+
+fn xlsb_from<RS: Read + Seek>(
+    mut wb: Xlsb<RS>,
+    options: &ExcelOptions,
+    tx: &SyncSender<Msg>,
+) -> Result<(), ExcelError> {
     let names = wb.sheet_names();
     let sheet = pick_sheet(&names, options.sheet.as_ref())?;
     let date1904 = wb.has_1904_epoch();

@@ -70,7 +70,7 @@ Hop と同等にするために Hoppin が足す必要があるもの: **パス�
 
 ### 実装状況
 
-`hoppin-excel` に実装済み（`hoppin inspect` でスプレッドシートを読める）: 1（出力は行単位で、Arrow のバッチはまだ。`.xls` と `.ods` は範囲全体で読む）、3、4、5、6（セル数の上限 `--max-cells`）、7。未実装: 2（パスワード付きブック）、8。
+`hoppin-excel` に実装済み（`hoppin inspect` でスプレッドシートを読める）: 1（出力は行単位で、Arrow のバッチはまだ。`.xls` と `.ods` は範囲全体で読む）、3、4、5、6（セル数の上限 `--max-cells`）、7。2 は `.xlsx` / `.xlsm` / `.xlsb` に対応（Agile / Standard 暗号化。`office-crypto` クレートを使う。パスワードは `--password-env 変数名` で渡す。復号したパッケージはメモリに置く）。`.xls`（RC4 / CryptoAPI）は未対応。未実装: 8。
 
 実装中に見つけた問題: Calamine 0.40 は Excel 95（BIFF5）の `FORMAT` レコードの文字列長を 16 ビットとして読む（BIFF5 では 8 ビット）。書式文字列が欠けて、ただの数値が日付になる（POI の `testEXCEL_95.xls` で 1、2、3 が 1900-01-01、1900-01-02… になる）。また Calamine は `.xls` のセルがどの書式を使うかを返さない。そこで Hoppin は `.xls` の `FORMAT`・`XF`・セルのレコードを自分で読み、セルごとに独自の判定で日付か数値かを決める。これで `.xls` の和暦書式も日付として読める。Calamine 本体に報告予定。
 

@@ -21,6 +21,7 @@ hoppin-snowflake = { path = "crates/hoppin-snowflake", version = "0.0.3" }
 hoppin-server = { path = "crates/hoppin-server", version = "0.0.3" }
 
 calamine = "0.40"
+office-crypto = "0.4"
 cfb = "0.17"
 chardetng = "1"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
