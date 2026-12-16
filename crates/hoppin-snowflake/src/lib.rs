@@ -1,3 +1,5 @@
 //! Snowflake connector and bulk loader.
 
-// Implementation starts in Phase 1-2.
+pub mod replace;
+
+pub use replace::{LoadMeta, PeriodColumn, ReplacePlan, ReplaceTarget, Step, plan_replace};

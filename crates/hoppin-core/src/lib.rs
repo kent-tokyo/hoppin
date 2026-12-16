@@ -1,5 +1,9 @@
 //! Shared data model for Hoppin.
 
+pub mod period;
+
+pub use period::{MonthSet, Period, PeriodSpec};
+
 /// Hoppin version, taken from the workspace manifest.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 

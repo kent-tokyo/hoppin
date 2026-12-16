@@ -4,6 +4,8 @@
 
 - 2026-12-16 Day 1: リポジトリ、Rust Workspace（10 crate の雛形）、GitHub Actions CI を構築。
 
+- 2026-12-16: 期間指定の洗い替え（月・年・今月/先月などの相対指定）の期間判定と Snowflake SQL 計画を実装。`hoppin replace-plan` でドライラン可能。詳細は `docs/period-replace.ja.md`。
+
 ## 設計判断
 
 - Rust edition 2024 / MSRV 1.85。全 crate は workspace で version・lint を共有。
@@ -11,6 +13,8 @@
 - `hoppin-python` は PyO3 を 0.3.0 で導入するまで通常の lib crate として置く。
 - CLI のバイナリ名は `hoppin`。
 - CI: fmt・clippy は Linux のみ、test は Linux / macOS / Windows。依存は `Swatinem/rust-cache` でキャッシュ。
+
+- 月次データの再登録は UPDATE/MERGE ではなく「指定期間 DELETE → INSERT」を 1 トランザクションで行う（明細に安定キーが無く、削除行も反映できるため）。ロード前に一時テーブルで期間外の行・欠けた月を検査し、問題があれば本テーブルを触らずに中止する。
 
 ## 残課題
 
