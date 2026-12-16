@@ -19,6 +19,7 @@ Safety fixes for the period replace plan, ahead of real Snowflake execution.
 
 ### Changed
 
+- Releases no longer need a manual tag: merging a version bump to `main` makes the release workflow test on 3 OS, create the `v<version>` tag, publish to crates.io and create the GitHub Release ([#9])
 - The default run id (`--load-id`) is now unique per run (`hoppin-<periods>-<UTC time>-<random>`), so the stage table and load history never collide between runs ([#9])
 - `ROADMAP.md` / `ROADMAP_ja.md` updated to the released state ([#9])
 
