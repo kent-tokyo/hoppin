@@ -45,6 +45,9 @@ Inspect options:
   --allow-no-match      a pattern that matches no file is not an error
   --json                print JSON (one object per file, in an array)
   --fail-on-invalid     exit with status 2 if any row is invalid or looks like mojibake
+
+Excel files (.xlsx, .xlsm, .xlsb, .xls, .ods) have their own options:
+  --sheet, --header-row, --xls-codepage, --max-cells (see below).
 ";
 
 pub const CONVERT_HELP: &str = "\
@@ -184,7 +187,7 @@ fn parse_args(args: &[String], convert: bool) -> Result<Common, String> {
 /// Returns the exit status.
 pub fn run_inspect(args: &[String]) -> Result<u8, String> {
     if args.iter().any(|a| a == "--help" || a == "-h") {
-        print!("{INSPECT_HELP}");
+        print!("{INSPECT_HELP}\n{}", crate::excel_cmd::HELP);
         return Ok(0);
     }
     let mut c = parse_args(args, false)?;
@@ -219,7 +222,7 @@ pub fn run_inspect(args: &[String]) -> Result<u8, String> {
 /// Returns the exit status.
 pub fn run_convert(args: &[String]) -> Result<u8, String> {
     if args.iter().any(|a| a == "--help" || a == "-h") {
-        print!("{CONVERT_HELP}");
+        print!("{CONVERT_HELP}\n{}", crate::excel_convert::HELP);
         return Ok(0);
     }
     let c = parse_args(args, true)?;

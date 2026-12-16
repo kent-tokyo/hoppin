@@ -13,10 +13,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Password-protected `.xlsx` / `.xlsm` / `.xlsb` workbooks (agile and standard encryption): `hoppin inspect --password-env VAR`; a wrong password gives a clear error ([#20])
+- `hoppin_excel::ExcelSource`: a worksheet as a `RecordSource`, with column types inferred from the first 1,000 rows; numbers become integers or exact decimals, never floats; values that don't fit their column are rejected rows, not dropped ([#20])
+- `hoppin-excel`: Excel reader on Calamine for `.xlsx` / `.xlsm` / `.xlsb` / `.xls` / `.ods`, streaming for `.xlsx` and `.xlsb`; reads Strict OOXML, Excel 95 (BIFF5) and files POI rejects as zip bombs ([#20])
+- `.xls` files that are really HTML tables, SpreadsheetML 2003 or CSV (any CJK encoding) are detected from their content and read; password-protected and Excel 2–4 files give a clear error ([#20])
+- Date detection for Japanese era (`ggge`, `[$-411]`, `[$-1030411]`), `[DBNum]`, Chinese and Korean number formats, the 1904 date system, and per-cell formats of `.xls` files ([#20])
+- Sheet (`--sheet`) and header-row (`--header-row auto|N|none`) selection; the header is found below title rows; CJK column names kept, blanks and duplicates renamed ([#20])
+- `hoppin inspect` for spreadsheets: format, sheets, header row, rows and inferred column types; `--xls-codepage` for old `.xls` files and `--max-cells` limit ([#20])
+- Excel fixtures (`fixtures/excel/`) with their provenance, and tests for every file ([#20])
+- `hoppin convert` from Excel to CSV: typed values (ISO dates, exact decimals), any output encoding, rejected rows to `--reject FILE`; the output and reject files can never be the input (also through `..`, symlinks or hard links) and are written to a temporary file that is renamed into place only when the run succeeds ([#20])
+- Several sheets in one run: `--sheet all` or `--sheet 2026-10,2026-11` (same columns required) with `--sheet-column NAME` to add each row's sheet name; `hoppin_excel::ExcelSource::open_sheets` ([#20])
+- Excel layout options: `--header-rows N` (multi-row headers joined as `売上_数量`), `--data-start N`, `--merged fill` (fill merged ranges), `--skip-hidden` (hidden rows and columns of `.xlsx` / `.xls`) ([#20])
+- `hoppin inspect` shows merged ranges, hidden rows and columns, and formula cells saved without a value ([#20])
+- `--max-memory SIZE` (default 2G): `.xls`, `.ods` and encrypted workbooks, which are read whole, are refused with a clear message when they would need more ([#20])
 - `hoppin replace --execute` reads gzip files (`.csv.gz`, `.tsv.gz`), like `inspect` and `convert` ([#28])
 
 ### Changed
 
+- Minimum supported Rust version is now 1.89 (required by Calamine 0.40) ([#20])
+- `hoppin-excel` is now published to crates.io ([#20])
 - File hashes are computed while the files are read for loading, so a load reads each file once; only `--skip-unchanged` hashes them beforehand ([#28])
 - Stage `INSERT` batches are limited by bound values (16,000) and Snowflake's 16,384-row `VALUES` limit instead of 1,000 rows: 8 columns now load 2,000 rows per statement ([#28])
 
@@ -160,6 +175,7 @@ First published release (`hoppin` (CLI, `cargo install hoppin`), `hoppin-core`, 
 [#19]: https://github.com/kent-tokyo/hoppin/pull/19
 [#21]: https://github.com/kent-tokyo/hoppin/pull/21
 [#22]: https://github.com/kent-tokyo/hoppin/pull/22
+[#20]: https://github.com/kent-tokyo/hoppin/pull/20
 [#23]: https://github.com/kent-tokyo/hoppin/pull/23
 [#24]: https://github.com/kent-tokyo/hoppin/pull/24
 [#25]: https://github.com/kent-tokyo/hoppin/pull/25

@@ -89,11 +89,11 @@ pub fn inspect_with_types(
                 inference.add_at(rec.line, &rec.fields, &options);
                 let mut found: Option<(usize, Mojibake)> = None;
                 for (i, f) in rec.fields.iter().enumerate() {
-                    if !f.is_ascii() {
-                        if let Some(kind) = mojibake::check(f) {
-                            found = Some((i, kind));
-                            break;
-                        }
+                    if !f.is_ascii()
+                        && let Some(kind) = mojibake::check(f)
+                    {
+                        found = Some((i, kind));
+                        break;
                     }
                 }
                 if let Some((i, kind)) = found {
@@ -174,7 +174,7 @@ pub fn thousands(n: u64) -> String {
     let s = n.to_string();
     let mut out = String::with_capacity(s.len() + s.len() / 3);
     for (i, c) in s.chars().enumerate() {
-        if i > 0 && (s.len() - i) % 3 == 0 {
+        if i > 0 && (s.len() - i).is_multiple_of(3) {
             out.push(',');
         }
         out.push(c);

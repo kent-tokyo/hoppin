@@ -216,10 +216,10 @@ impl Transform for NormalizeWidth {
 
     fn apply(&mut self, mut row: Row) -> Result<Outcome, DataError> {
         for &i in &self.indices {
-            if let Value::Text(s) = &row.values[i] {
-                if let std::borrow::Cow::Owned(n) = normalize_width(s) {
-                    row.values[i] = Value::Text(n);
-                }
+            if let Value::Text(s) = &row.values[i]
+                && let std::borrow::Cow::Owned(n) = normalize_width(s)
+            {
+                row.values[i] = Value::Text(n);
             }
         }
         Ok(Outcome::Keep(row))

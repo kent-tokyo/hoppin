@@ -68,12 +68,12 @@ fn warning(w: &str) -> Issue {
         };
     }
     if let Some(rest) = w.strip_prefix("duplicate column name ") {
-        if let Some((from, rest)) = quoted(rest) {
-            if let Some((to, _)) = quoted(rest) {
-                return Issue::new("duplicate_column_name", w)
-                    .with("from", from)
-                    .with("to", to);
-            }
+        if let Some((from, rest)) = quoted(rest)
+            && let Some((to, _)) = quoted(rest)
+        {
+            return Issue::new("duplicate_column_name", w)
+                .with("from", from)
+                .with("to", to);
         }
         return unknown();
     }
@@ -84,22 +84,22 @@ fn warning(w: &str) -> Issue {
         };
     }
     // column `金額`: 3 values are not decimal (first at line 12)
-    if let Some(rest) = w.strip_prefix("column ") {
-        if let Some((column, rest)) = quoted(rest) {
-            let parsed = (|| {
-                let rest = rest.strip_prefix(": ")?;
-                let (count, rest) = rest.split_once(" values are not ")?;
-                let (ty, rest) = rest.split_once(" (first at line ")?;
-                let line = rest.strip_suffix(')')?;
-                Some((count, ty, line))
-            })();
-            if let Some((count, ty, line)) = parsed {
-                return Issue::new("type_errors", w)
-                    .with("column", column)
-                    .with("count", count)
-                    .with("type", ty)
-                    .with("line", line);
-            }
+    if let Some(rest) = w.strip_prefix("column ")
+        && let Some((column, rest)) = quoted(rest)
+    {
+        let parsed = (|| {
+            let rest = rest.strip_prefix(": ")?;
+            let (count, rest) = rest.split_once(" values are not ")?;
+            let (ty, rest) = rest.split_once(" (first at line ")?;
+            let line = rest.strip_suffix(')')?;
+            Some((count, ty, line))
+        })();
+        if let Some((count, ty, line)) = parsed {
+            return Issue::new("type_errors", w)
+                .with("column", column)
+                .with("count", count)
+                .with("type", ty)
+                .with("line", line);
         }
     }
     unknown()
@@ -107,28 +107,27 @@ fn warning(w: &str) -> Issue {
 
 fn bad_row(reason: &str, names: &[String]) -> Issue {
     // expected 2 fields, found 1
-    if let Some(rest) = reason.strip_prefix("expected ") {
-        if let Some((expected, found)) = rest.split_once(" fields, found ") {
-            return Issue::new("field_count", reason)
-                .with("expected", expected)
-                .with("found", found);
-        }
+    if let Some(rest) = reason.strip_prefix("expected ")
+        && let Some((expected, found)) = rest.split_once(" fields, found ")
+    {
+        return Issue::new("field_count", reason)
+            .with("expected", expected)
+            .with("found", found);
     }
     // column 2: bytes not valid in cp932 (shown as U+FFFD)
-    if let Some(rest) = reason.strip_prefix("column ") {
-        if let Some((col, rest)) = rest.split_once(": bytes not valid in ") {
-            if let Some(enc) = rest.strip_suffix(" (shown as U+FFFD)") {
-                let name = col
-                    .parse::<usize>()
-                    .ok()
-                    .and_then(|n| names.get(n.wrapping_sub(1)))
-                    .cloned()
-                    .unwrap_or_else(|| col.to_string());
-                return Issue::new("invalid_bytes", reason)
-                    .with("column", name)
-                    .with("encoding", enc);
-            }
-        }
+    if let Some(rest) = reason.strip_prefix("column ")
+        && let Some((col, rest)) = rest.split_once(": bytes not valid in ")
+        && let Some(enc) = rest.strip_suffix(" (shown as U+FFFD)")
+    {
+        let name = col
+            .parse::<usize>()
+            .ok()
+            .and_then(|n| names.get(n.wrapping_sub(1)))
+            .cloned()
+            .unwrap_or_else(|| col.to_string());
+        return Issue::new("invalid_bytes", reason)
+            .with("column", name)
+            .with("encoding", enc);
     }
     Issue::new("other", reason)
 }

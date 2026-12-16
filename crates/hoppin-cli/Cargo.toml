@@ -15,8 +15,8 @@ readme = "../../README.md"
 workspace = true
 
 [dependencies]
-chrono = { workspace = true }
 csv.workspace = true
+chrono = { workspace = true }
 glob.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
@@ -27,6 +27,7 @@ hoppin-core.workspace = true
 hoppin-csv.workspace = true
 hoppin-db.workspace = true
 hoppin-encoding.workspace = true
+hoppin-excel.workspace = true
 hoppin-server.workspace = true
 hoppin-snowflake.workspace = true
 

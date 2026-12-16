@@ -70,17 +70,21 @@ Carried over: speed comparison with Apache Hop on the baseline machine (Mac M4);
 
 ## 0.2.0 — Excel and Snowflake execution (first usable release)
 
-- [ ] Excel reader on Calamine, streaming with bounded memory (xlsx / xlsm / xlsb / xls / ods)
+- [x] Excel reader on Calamine, streaming with bounded memory (xlsx / xlsm / xlsb / xls / ods)
 - [ ] Read Excel files Apache POI (and so Hop) can't ([Excel compatibility](docs/excel-compat.md)):
-  - [ ] Strict OOXML `.xlsx`, `.xlsb`, Excel 95 (BIFF5) `.xls` with a code page option (CP932 / CP936 / CP949 / CP950)
-  - [ ] Large sheets without running out of memory; own size limits instead of POI's zip-bomb ratio check
-  - [ ] Japanese era and CJK date formats detected as dates (`ggge"年"`, `[$-411]`, `[$-1030411]`, `[DBNum1]`)
-  - [ ] `.xls` files that are really HTML, SpreadsheetML 2003 or CSV (detected from the content)
-- [ ] Password-protected workbooks (Hop parity)
-- [ ] Furigana kept out of cell values; 1904 date system; ODS dates
-- [ ] Excel compatibility fixtures and tests (`fixtures/excel/`)
-- [ ] Sheet and header-row selection
-- [ ] Keep Japanese / Chinese / Korean column names
+  - [x] Strict OOXML `.xlsx`, `.xlsb`, Excel 95 (BIFF5) `.xls` with a code page option (CP932 / CP936 / CP949 / CP950)
+  - [x] Large sheets without running out of memory; own size limits instead of POI's zip-bomb ratio check
+  - [x] Japanese era and CJK date formats detected as dates (`ggge"年"`, `[$-411]`, `[$-1030411]`, `[DBNum1]`)
+  - [x] `.xls` files that are really HTML, SpreadsheetML 2003 or CSV (detected from the content)
+- [x] Password-protected workbooks (Hop parity): `.xlsx` / `.xlsm` / `.xlsb`; `.xls` later
+- [x] Furigana kept out of cell values; 1904 date system; ODS dates
+- [x] Excel compatibility fixtures and tests (`fixtures/excel/`)
+- [x] Sheet and header-row selection
+- [x] Several sheets in one run (`--sheet all` or a list, with an optional sheet-name column), data start row, multi-row headers (`売上_数量`)
+- [x] Merged-cell fill, skipping hidden rows and columns, formula values as saved (and a warning when a tool saved none)
+- [x] `hoppin convert` from Excel to CSV; outputs never overwrite the input, written to a temporary file and renamed
+- [x] Memory limit for formats read whole (`.xls`, `.ods`, encrypted workbooks)
+- [x] Keep Japanese / Chinese / Korean column names
 - [ ] Snowflake authentication and connection
 - [ ] Upload to stage
 - [ ] `COPY INTO`
