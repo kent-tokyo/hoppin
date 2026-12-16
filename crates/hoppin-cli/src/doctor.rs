@@ -36,7 +36,8 @@ pub fn report() -> String {
     kv("Writers", "csv / tsv".into());
     kv(
         "Connectors",
-        "snowflake: period replace (`hoppin replace --execute`; dry run with `replace-plan`)"
+        "snowflake: period replace (`hoppin replace --execute`; dry run with `replace-plan`); \
+         postgres / mysql / mariadb: `hoppin db check`, `hoppin db export`"
             .into(),
     );
     kv(

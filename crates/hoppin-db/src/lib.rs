@@ -1,0 +1,539 @@
+//! PostgreSQL / MySQL / MariaDB connector for Hoppin.
+//!
+//! * **Destination**: [`Db`] implements [`hoppin_core::sql::Session`], so the
+//!   period replace and append plans from [`hoppin_core::sql`] run on it with
+//!   [`hoppin_core::sql::run_plan`].
+//! * **Source**: [`Db::copy_query`] streams a table or query into any
+//!   [`RecordSink`] (CSV file, another database, ...).
+//! * **CJK checks**: [`Db::check`] reports settings that lose or confuse
+//!   Japanese, Chinese and Korean text (non-UTF-8 encodings, MySQL `utf8mb3`
+//!   columns that cannot hold 𠮷 or emoji, collations that treat ハ and パ as
+//!   equal, non-InnoDB tables that cannot roll back).
+//!
+//! Every session is set up for safe CJK loads: UTF-8 / `utf8mb4` on the
+//! wire, standard string literals, and MySQL strict mode so a value that
+//! does not fit is an error instead of being silently cut.
+
+mod check;
+mod value;
+
+use std::fmt;
+
+use futures_util::TryStreamExt;
+use hoppin_core::data::{DataError, DataType, Field, RecordSink, Row, Schema, Value};
+use hoppin_core::sql::{Dialect, Session};
+use sqlx::{
+    AssertSqlSafe, Column, Connection, Executor, MySqlConnection, PgConnection, Row as _,
+    SqlSafeStr, SqliteConnection, Statement, TypeInfo, ValueRef,
+};
+
+pub use check::{Finding, Level};
+
+/// Error from the database or the driver.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DbError(pub String);
+
+impl fmt::Display for DbError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for DbError {}
+
+impl From<sqlx::Error> for DbError {
+    fn from(e: sqlx::Error) -> Self {
+        DbError(e.to_string())
+    }
+}
+
+enum Conn {
+    Pg(PgConnection),
+    My(MySqlConnection),
+    Lite(SqliteConnection),
+}
+
+/// An open database connection.
+pub struct Db {
+    conn: Conn,
+    dialect: Dialect,
+    version: String,
+}
+
+/// Which database a URL points to, from its scheme.
+///
+/// `mysql://` may turn out to be MariaDB; [`Db::dialect`] tells after
+/// connecting.
+pub fn dialect_of_url(url: &str) -> Option<Dialect> {
+    let scheme = url.split_once(':')?.0.to_ascii_lowercase();
+    match scheme.as_str() {
+        "postgres" | "postgresql" => Some(Dialect::Postgres),
+        "mysql" => Some(Dialect::MySql),
+        "mariadb" => Some(Dialect::MariaDb),
+        "sqlite" => Some(Dialect::Sqlite),
+        _ => None,
+    }
+}
+
+/// `url` with the password replaced by `***`, for messages and logs.
+pub fn redact_url(url: &str) -> String {
+    let Some((scheme, rest)) = url.split_once("://") else {
+        return url.to_string();
+    };
+    let (auth, host) = match rest.rsplit_once('@') {
+        Some(x) => x,
+        None => return url.to_string(),
+    };
+    match auth.split_once(':') {
+        Some((user, _)) => format!("{scheme}://{user}:***@{host}"),
+        None => url.to_string(),
+    }
+}
+
+async fn run(conn: &mut Conn, sql: &str) -> Result<(), DbError> {
+    let q = sqlx::raw_sql(AssertSqlSafe(sql.to_string()));
+    match conn {
+        Conn::Pg(c) => q.execute(c).await.map(|_| ()),
+        Conn::My(c) => q.execute(c).await.map(|_| ()),
+        Conn::Lite(c) => q.execute(c).await.map(|_| ()),
+    }
+    .map_err(DbError::from)
+}
+
+/// First column of every row, as text (simple / text protocol).
+async fn query_texts(conn: &mut Conn, sql: &str) -> Result<Vec<Vec<Option<String>>>, DbError> {
+    let q = sqlx::raw_sql(AssertSqlSafe(sql.to_string()));
+    Ok(match conn {
+        Conn::Pg(c) => q
+            .fetch_all(c)
+            .await?
+            .iter()
+            .map(|r| {
+                (0..r.len())
+                    .map(|i| r.try_get_unchecked::<Option<String>, _>(i))
+                    .collect::<Result<Vec<_>, _>>()
+            })
+            .collect::<Result<_, _>>()?,
+        Conn::Lite(c) => q
+            .fetch_all(c)
+            .await?
+            .iter()
+            .map(|r| {
+                (0..r.len())
+                    .map(|i| r.try_get_unchecked::<Option<String>, _>(i))
+                    .collect::<Result<Vec<_>, _>>()
+            })
+            .collect::<Result<_, _>>()?,
+        Conn::My(c) => q
+            .fetch_all(c)
+            .await?
+            .iter()
+            .map(|r| {
+                (0..r.len())
+                    .map(|i| {
+                        r.try_get_unchecked::<Option<Vec<u8>>, _>(i)
+                            .map(|v| v.map(|b| String::from_utf8_lossy(&b).into_owned()))
+                    })
+                    .collect::<Result<Vec<_>, _>>()
+            })
+            .collect::<Result<_, _>>()?,
+    })
+}
+
+impl Db {
+    /// Connect with a URL: `postgres://user:pass@host:5432/db`,
+    /// `mysql://user:pass@host:3306/db`, `mariadb://...` (same as `mysql://`).
+    pub async fn connect(url: &str) -> Result<Db, DbError> {
+        let dialect = dialect_of_url(url).ok_or_else(|| {
+            DbError(format!(
+                "unsupported database URL {}: use postgres://, mysql://, mariadb:// or sqlite:",
+                redact_url(url)
+            ))
+        })?;
+        let mut db = if dialect == Dialect::Sqlite {
+            Db {
+                conn: Conn::Lite(SqliteConnection::connect(url).await?),
+                dialect,
+                version: String::new(),
+            }
+        } else if dialect == Dialect::Postgres {
+            let conn = PgConnection::connect(url).await?;
+            let mut db = Db {
+                conn: Conn::Pg(conn),
+                dialect,
+                version: String::new(),
+            };
+            // UTF-8 on the wire whatever the server default is; literals
+            // where only `'` is special (as Dialect::Postgres quotes them);
+            // ISO dates for the text values read back.
+            run(
+                &mut db.conn,
+                "SET client_encoding = 'UTF8'; \
+                 SET standard_conforming_strings = on; \
+                 SET DateStyle = 'ISO, YMD'",
+            )
+            .await?;
+            db
+        } else {
+            let url = match url.split_once("://") {
+                Some((_, rest)) => format!("mysql://{rest}"),
+                None => url.to_string(),
+            };
+            // sqlx sends `SET NAMES utf8mb4` on connect.
+            let conn = MySqlConnection::connect(&url).await?;
+            let mut db = Db {
+                conn: Conn::My(conn),
+                dialect,
+                version: String::new(),
+            };
+            db.set_mysql_mode().await?;
+            db
+        };
+        let v = query_texts(
+            &mut db.conn,
+            if dialect == Dialect::Postgres {
+                "SHOW server_version"
+            } else if dialect == Dialect::Sqlite {
+                "SELECT sqlite_version()"
+            } else {
+                "SELECT VERSION()"
+            },
+        )
+        .await?;
+        db.version = v
+            .first()
+            .and_then(|r| r.first().cloned().flatten())
+            .unwrap_or_default();
+        if db.dialect.is_mysql_family() {
+            db.dialect = if db.version.contains("MariaDB") {
+                Dialect::MariaDb
+            } else {
+                Dialect::MySql
+            };
+        }
+        Ok(db)
+    }
+
+    /// Strict mode (an over-long or invalid value is an error, not a silent
+    /// cut) and backslash escapes in literals (as `Dialect::MySql` quotes).
+    async fn set_mysql_mode(&mut self) -> Result<(), DbError> {
+        let rows = query_texts(&mut self.conn, "SELECT @@SESSION.sql_mode").await?;
+        let current = rows
+            .first()
+            .and_then(|r| r.first().cloned().flatten())
+            .unwrap_or_default();
+        let mut modes: Vec<&str> = current
+            .split(',')
+            .filter(|m| !m.is_empty() && *m != "NO_BACKSLASH_ESCAPES")
+            .collect();
+        for m in ["STRICT_ALL_TABLES", "STRICT_TRANS_TABLES"] {
+            if !modes.contains(&m) {
+                modes.push(m);
+            }
+        }
+        let sql = format!(
+            "SET SESSION sql_mode = {}",
+            Dialect::MySql.quote_str(&modes.join(","))
+        );
+        run(&mut self.conn, &sql).await
+    }
+
+    /// The database family (MySQL and MariaDB are told apart by version).
+    pub fn dialect(&self) -> Dialect {
+        self.dialect
+    }
+
+    /// Server version string, e.g. `17.2 (Debian ...)` or `11.8.2-MariaDB`.
+    pub fn version(&self) -> &str {
+        &self.version
+    }
+
+    /// Run statements (several may be separated by `;`).
+    pub async fn execute(&mut self, sql: &str) -> Result<(), DbError> {
+        run(&mut self.conn, sql).await
+    }
+
+    /// Rows of a query, every value as text (NULL = `None`).
+    pub async fn query_text(&mut self, sql: &str) -> Result<Vec<Vec<Option<String>>>, DbError> {
+        query_texts(&mut self.conn, sql).await
+    }
+
+    /// Column names and types of a query's result, without running it.
+    pub async fn describe(&mut self, sql: &str) -> Result<Schema, DbError> {
+        let sql = AssertSqlSafe(sql.to_string()).into_sql_str();
+        let fields = match &mut self.conn {
+            Conn::Pg(c) => c
+                .prepare(sql.clone())
+                .await?
+                .columns()
+                .iter()
+                .map(|col| {
+                    Field::new(
+                        col.name(),
+                        value::data_type(Dialect::Postgres, col.type_info().name()),
+                    )
+                })
+                .collect(),
+            Conn::My(c) => c
+                .prepare(sql.clone())
+                .await?
+                .columns()
+                .iter()
+                .map(|col| {
+                    Field::new(
+                        col.name(),
+                        value::data_type(Dialect::MySql, col.type_info().name()),
+                    )
+                })
+                .collect(),
+            Conn::Lite(c) => c
+                .prepare(sql.clone())
+                .await?
+                .columns()
+                .iter()
+                .map(|col| {
+                    Field::new(
+                        col.name(),
+                        value::data_type(Dialect::Sqlite, col.type_info().name()),
+                    )
+                })
+                .collect(),
+        };
+        Ok(Schema::new(fields))
+    }
+
+    /// `SELECT * FROM table` for [`Db::copy_query`]; the name may be
+    /// qualified (`schema.table`, `db.table`) and is quoted part by part.
+    pub fn select_all(&self, table: &str) -> String {
+        format!("SELECT * FROM {}", self.dialect.quote_name(table))
+    }
+
+    /// Stream the result of `sql` into `sink`, row by row (bounded memory).
+    ///
+    /// Values keep their exact form: `NUMERIC` / `DECIMAL` stay
+    /// [`Value::Decimal`] digits, dates become [`Value::Date`] /
+    /// [`Value::Timestamp`], and other types are passed as text. Returns
+    /// the rows written and the rows the sink rejected.
+    pub async fn copy_query(
+        &mut self,
+        sql: &str,
+        sink: &mut dyn RecordSink,
+    ) -> Result<CopyReport, DbError> {
+        let schema = self.describe(sql).await?;
+        let types: Vec<_> = schema.fields.iter().map(|f| f.ty).collect();
+        sink.begin(&schema).map_err(data_err)?;
+        let mut report = CopyReport::default();
+        let q = sqlx::raw_sql(AssertSqlSafe(sql.to_string()));
+        // `seen`: the storage class of each value, for SQLite columns whose
+        // declared type the driver does not map (e.g. `DECIMAL(14,2)`).
+        let mut emit =
+            |texts: Vec<Option<Vec<u8>>>, seen: Option<Vec<DataType>>, report: &mut CopyReport| {
+                report.rows += 1;
+                let values = texts
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, t)| {
+                        let ty = match (&seen, types[i]) {
+                            (Some(seen), DataType::String) => seen[i],
+                            (_, ty) => ty,
+                        };
+                        value::from_text(ty, t)
+                    })
+                    .collect();
+                let row = Row {
+                    row: report.rows,
+                    values,
+                };
+                if let Some(reason) = sink.write(&row).map_err(data_err)? {
+                    report.rejected.push((report.rows, reason));
+                }
+                Ok::<_, DbError>(())
+            };
+        match &mut self.conn {
+            Conn::Pg(c) => {
+                let mut s = q.fetch(c);
+                while let Some(r) = s.try_next().await? {
+                    let texts = (0..r.len())
+                        .map(|i| {
+                            r.try_get_unchecked::<Option<String>, _>(i)
+                                .map(|v| v.map(String::into_bytes))
+                        })
+                        .collect::<Result<Vec<_>, _>>()?;
+                    emit(texts, None, &mut report)?;
+                }
+            }
+            Conn::My(c) => {
+                let mut s = q.fetch(c);
+                while let Some(r) = s.try_next().await? {
+                    let texts = (0..r.len())
+                        .map(|i| r.try_get_unchecked::<Option<Vec<u8>>, _>(i))
+                        .collect::<Result<Vec<_>, _>>()?;
+                    emit(texts, None, &mut report)?;
+                }
+            }
+            Conn::Lite(c) => {
+                let mut s = q.fetch(c);
+                while let Some(r) = s.try_next().await? {
+                    let texts = (0..r.len())
+                        .map(|i| {
+                            r.try_get_unchecked::<Option<String>, _>(i)
+                                .map(|v| v.map(String::into_bytes))
+                        })
+                        .collect::<Result<Vec<_>, _>>()?;
+                    let seen = (0..r.len())
+                        .map(|i| {
+                            Ok(match r.try_get_raw(i)?.type_info().name() {
+                                "INTEGER" => DataType::Integer,
+                                // DECIMAL columns are stored as REAL.
+                                "REAL" => DataType::Decimal {
+                                    precision: 38,
+                                    scale: 0,
+                                },
+                                _ => DataType::String,
+                            })
+                        })
+                        .collect::<Result<Vec<_>, sqlx::Error>>()?;
+                    emit(texts, Some(seen), &mut report)?;
+                }
+            }
+        }
+        sink.finish().map_err(data_err)?;
+        Ok(report)
+    }
+
+    /// Settings that lose or confuse CJK text, for `hoppin db check`.
+    /// With `table`, also checks that table.
+    pub async fn check(&mut self, table: Option<&str>) -> Result<Vec<Finding>, DbError> {
+        check::run(self, table).await
+    }
+
+    async fn first_i64(&mut self, sql: &str) -> Result<i64, DbError> {
+        let rows = query_texts(&mut self.conn, sql).await?;
+        let text = rows
+            .first()
+            .and_then(|r| r.first())
+            .ok_or_else(|| DbError(format!("query returned no rows: {sql}")))?
+            .clone()
+            .ok_or_else(|| DbError(format!("query returned NULL: {sql}")))?;
+        let t = text.trim();
+        t.parse::<i64>()
+            .or_else(|_| {
+                // `3.000` from a DECIMAL expression.
+                match t.split_once('.') {
+                    Some((i, f)) if f.bytes().all(|b| b == b'0') => i.parse::<i64>(),
+                    _ => t.parse::<i64>(),
+                }
+            })
+            .map_err(|_| DbError(format!("expected a number, got {text:?}")))
+    }
+}
+
+fn data_err(e: DataError) -> DbError {
+    DbError(e.to_string())
+}
+
+/// Counts from [`Db::copy_query`].
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CopyReport {
+    pub rows: u64,
+    /// Rows the sink did not accept: (row number, reason).
+    pub rejected: Vec<(u64, String)>,
+}
+
+impl Session for Db {
+    fn dialect(&self) -> Dialect {
+        self.dialect
+    }
+
+    async fn execute(&mut self, sql: &str) -> Result<(), String> {
+        run(&mut self.conn, sql).await.map_err(|e| e.0)
+    }
+
+    async fn query_i64(&mut self, sql: &str) -> Result<i64, String> {
+        self.first_i64(sql).await.map_err(|e| e.0)
+    }
+
+    async fn insert_rows(
+        &mut self,
+        table: &str,
+        columns: &[String],
+        rows: &[Vec<Value>],
+    ) -> Result<(), String> {
+        if rows.is_empty() {
+            return Ok(());
+        }
+        let d = self.dialect;
+        let cols = columns
+            .iter()
+            .map(|c| d.quote_ident(c))
+            .collect::<Vec<_>>()
+            .join(", ");
+        match &mut self.conn {
+            Conn::Pg(c) => {
+                // One JSON parameter per batch: PostgreSQL converts each text
+                // value with the column type's own input function, so numbers,
+                // dates and text all load without per-type binding.
+                let json = value::rows_to_json(columns, rows);
+                let sql = format!(
+                    "INSERT INTO {table} ({cols})\n  \
+                     SELECT {cols} FROM json_populate_recordset(NULL::{table}, $1::json)"
+                );
+                sqlx::query(AssertSqlSafe(sql))
+                    .bind(json)
+                    .execute(c)
+                    .await
+                    .map(|_| ())
+                    .map_err(|e| e.to_string())
+            }
+            Conn::My(c) => {
+                let one = format!("({})", vec!["?"; columns.len()].join(", "));
+                let sql = format!(
+                    "INSERT INTO {table} ({cols}) VALUES {}",
+                    vec![one.as_str(); rows.len()].join(", ")
+                );
+                let mut q = sqlx::query(AssertSqlSafe(sql));
+                for row in rows {
+                    for v in row {
+                        q = q.bind(value::to_mysql_text(v));
+                    }
+                }
+                q.execute(c).await.map(|_| ()).map_err(|e| e.to_string())
+            }
+            Conn::Lite(c) => {
+                // Text values; SQLite's column affinity turns numbers into
+                // INTEGER / REAL and keeps dates as ISO text.
+                let one = format!("({})", vec!["?"; columns.len()].join(", "));
+                let sql = format!(
+                    "INSERT INTO {table} ({cols}) VALUES {}",
+                    vec![one.as_str(); rows.len()].join(", ")
+                );
+                let mut q = sqlx::query(AssertSqlSafe(sql));
+                for row in rows {
+                    for v in row {
+                        q = q.bind(value::to_mysql_text(v));
+                    }
+                }
+                q.execute(c).await.map(|_| ()).map_err(|e| e.to_string())
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn urls() {
+        assert_eq!(dialect_of_url("postgresql://h/db"), Some(Dialect::Postgres));
+        assert_eq!(dialect_of_url("MARIADB://h/db"), Some(Dialect::MariaDb));
+        assert_eq!(dialect_of_url("sqlserver://h"), None);
+        assert_eq!(dialect_of_url("sqlite::memory:"), Some(Dialect::Sqlite));
+        assert_eq!(dialect_of_url("sqlite://売上.db"), Some(Dialect::Sqlite));
+        assert_eq!(
+            redact_url("mysql://root:p@ss:w@rd@db:3306/売上"),
+            "mysql://root:***@db:3306/売上"
+        );
+        assert_eq!(redact_url("postgres://h/db"), "postgres://h/db");
+    }
+}

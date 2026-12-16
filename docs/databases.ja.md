@@ -1,0 +1,58 @@
+# データベース: PostgreSQL・MySQL・MariaDB・SQLite
+
+[English](databases.md) | 日本語
+
+Hoppin は PostgreSQL・MySQL・MariaDB・SQLite からの読み込みと、これらへの取り込みに対応する。実行計画と安全ルールは Snowflake と共通（`hoppin_core::sql`）。
+
+| | PostgreSQL | MySQL | MariaDB |
+|---|---|---|---|
+| URL | `postgres://user:pass@host:5432/db` | `mysql://user:pass@host:3306/db` | `mariadb://...` または `mysql://...` |
+| CI でテストする版 | 17 | 8.4 | 11 |
+| 識別子 | `"売上明細"` | `` `売上明細` `` | `` `売上明細` `` |
+| ステージ表 | `TEMPORARY`（スキーマ修飾なし） | `TEMPORARY`（同じデータベース） | MySQL と同じ |
+
+SQLite: `sqlite://売上.db`（新規作成は `sqlite://売上.db?mode=rwc`）。毎 PR でテストする。`DECIMAL` を浮動小数点で保持するため、合計は小数 6 桁で照合し、有効桁 15 桁を超える金額は精度が落ちる。`VARCHAR` の長さは強制しない。
+
+パスワードをシェル履歴に残さないよう、URL は `HOPPIN_DB_URL` に入れられる。
+
+## コマンド
+
+```sh
+export HOPPIN_DB_URL='mysql://loader:secret@db.example:3306/sales'
+hoppin db check --table 売上明細          # CJK とトランザクションの確認。問題があれば終了コード 1
+hoppin db export --table 売上明細 -o 売上明細.csv --bom   # Excel で文字化けしない UTF-8 CSV
+hoppin db export --query 'SELECT * FROM 売上明細 WHERE 対象月 = 202611'
+```
+
+CSV ファイルの取り込みは `hoppin db load`。期間指定の洗い替えは `hoppin replace` と同じオプション（`--period`、`--on-missing`、`--sum-columns`、`--skip-unchanged`、`--notify` など）を使い、`--mode append` はすべての行を追記する。`--execute` なしでは、その DB の SQL で実行計画を表示するだけ:
+
+```sh
+hoppin db load --table 売上明細 --month-column 対象月 --columns 対象月,売上日,店舗,金額 \
+  --sum-columns 金額 --period this-month,last-month --execute 売上明細表_*.csv
+hoppin db load --mode append --table 売上明細 --columns 対象月,売上日,店舗,金額 --execute 追加分.csv
+```
+
+取込履歴テーブルは既定で対象と同じ場所の `hoppin_load_history`。ファイル名、SHA-256、対象月、件数、結果を記録する。
+
+## 期間指定の洗い替え
+
+どの DB でも同じ手順:
+
+1. 取込履歴テーブルを `CREATE TABLE IF NOT EXISTS` で作成。
+2. MySQL / MariaDB のみ: 対象が InnoDB でなければ中止（MyISAM は失敗した DELETE を戻せない）。
+3. 対象と同じ形の一時ステージ表を作り、元データを投入。
+4. 指定月以外の行がある、または指定月の行がない場合は中止。
+5. 1 トランザクションで: 指定月を `DELETE`、ステージから `INSERT`、件数と合計を照合、履歴を記録して `COMMIT`。途中で失敗したらロールバックし、履歴に `failed` として残す。
+
+## Hoppin が対処する CJK の落とし穴
+
+- **MySQL の `utf8` は `utf8mb3`**: 𠮷（吉野家の「吉」）、𩸽、CJK 拡張 B の人名漢字、絵文字などの 4 バイト文字を保存できない。Hoppin は常に `utf8mb4` で通信し、`hoppin db check` は `utf8mb4` でない列を一覧する。
+- **黙った切り捨て**: strict モードでない MySQL は 21 文字の名前を `VARCHAR(20)` に切り詰め、𠮷 を `?` にして警告だけ出す。Hoppin は自分のセッションで strict モードを有効にするので、これらはエラーになりロールバックされる。
+- **ゆるい照合順序**: `utf8mb4_0900_ai_ci`（MySQL の既定）、`utf8mb4_uca1400_ai_ci`（MariaDB の既定）、`utf8mb4_unicode_ci` では ハ = パ、あ = ア、ｱ = ア が等しい。MySQL の `general_ci` / `unicode_ci` では 🍣 = 🍺（いわゆる寿司ビール問題）。期間指定の洗い替えは `YYYYMM` の数字で比較するので影響しないが、日本語の UNIQUE キーや検索は影響を受ける。完全一致が必要な列は `utf8mb4_bin`（MySQL なら `utf8mb4_ja_0900_as_cs_ks`）を使う。
+- **PostgreSQL のエンコーディング**: `SQL_ASCII` のデータベースはどんなバイト列も受け入れるため、Shift_JIS と UTF-8 の混在に気づけない。`EUC_JP` は韓国語や 𠮷 を保存できない。`hoppin db check` はどちらも警告する。
+- **識別子の長さ**: PostgreSQL は 63 バイト（日本語 21 文字）、MySQL は 64 文字まで。ステージ表は短いハッシュ名を使うので、長い日本語テーブル名でも動く。
+- **文字列リテラル**: PostgreSQL はバックスラッシュをそのまま保持し（`C:\data\売上.csv`）、MySQL は二重にする。Hoppin は `standard_conforming_strings = on` を設定し、MySQL の `NO_BACKSLASH_ESCAPES` を外すので、常に正しく引用される。
+
+## 読み込み
+
+`NUMERIC` / `DECIMAL` は正確な桁のまま（浮動小数点にしない）、`DATE` / `TIMESTAMP` / `DATETIME` は日付になり、それ以外（`TIMESTAMPTZ`、`JSON`、`UUID` など）は DB 自身の文字列表現のまま保持する。MySQL の `0000-00-00` や PostgreSQL の `infinity` のように型に合わない値も、捨てずに文字列として残す。
