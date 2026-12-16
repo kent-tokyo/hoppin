@@ -50,5 +50,6 @@ hoppin replace-plan --table SALES.PUBLIC.売上明細 --month-column 対象月 \
 
 ## 未実装（今後）
 
-- Snowflake への実接続・COPY（Day 6〜8 で方式決定後）、Excel 読み込み（hoppin-excel）
-- 取込履歴へのファイルハッシュ記録
+- `PUT` + `COPY INTO` による大容量ステージ、Excel 読み込み（hoppin-excel）
+
+Snowflake での実行（`hoppin replace --execute`）、取込履歴へのファイルハッシュ記録と `--skip-unchanged` は [snowflake.ja.md](snowflake.ja.md) を参照。

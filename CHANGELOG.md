@@ -15,6 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Sheet (`--sheet`) and header-row (`--header-row auto|N|none`) selection; the header is found below title rows; CJK column names kept, blanks and duplicates renamed ([#20])
 - `hoppin inspect` for spreadsheets: format, sheets, header row, rows and inferred column types; `--xls-codepage` for old `.xls` files and `--max-cells` limit ([#20])
 - Excel fixtures (`fixtures/excel/`) with their provenance, and tests for every file ([#20])
+- Load history records the SHA-256 of each source file (`source_hashes`). `hoppin replace --execute --skip-unchanged` does nothing when the newest successful load into the table replaced the same months from files with the same contents; the webhook result says `unchanged` ([#18])
 - `hoppin replace --execute`: run the period replace plan on Snowflake. Reads CSV files (columns matched by header name), loads them into the temporary stage table in batches, stops on any failed check, rolls back on any error inside the transaction, and records failed runs in the load history (`status`, `error` columns). Sends the result to `--notify` webhooks ([#17])
 - Snowflake connection through `snowflake-connector-rs`: key-pair (recommended), OAuth or password auth, configured with `HOPPIN_SNOWFLAKE_*` environment variables ([#17])
 - Reconciliation inside the transaction: the target's row count for the loaded months must equal the source's, and `--sum-columns` totals must match, or the load is rolled back ([#17])
@@ -24,11 +25,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `hoppin doctor`: version, OS, supported encodings, readers and connectors ([#15])
 - Exact numeric sizes: `max_precision` next to `max_scale` for integer and decimal columns; numbers are never parsed as floats ([#15])
 - Golden-file regression tests for `inspect` reports (text and JSON) and `convert` output, including a damaged CP932 file ([#15])
+- `hoppin_core::data`: shared record model for readers, transforms and writers (`Value` with exact `Decimal`, `DataType`, `Schema`, `Row`, `Rejected`, `Location` naming file / sheet / row / column, `RecordSource` / `RecordSink` traits) ([#16])
 
 ### Changed
 
 - Minimum supported Rust version is now 1.89 (required by Calamine 0.40) ([#20])
 - `hoppin-excel` is now published to crates.io ([#20])
+- CI: the macOS / Windows test matrix runs nightly and on demand instead of on every push to `main`, so it no longer holds runners that pull requests are waiting for; releases still test on all 3 OS ([#19])
 - Rows with invalid bytes now name the column that contains them ([#15])
 
 ### Added
@@ -46,6 +49,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `docs/excel-compat.md` / `docs/excel-compat.ja.md`: Excel files Apache POI (and so Hop) can't read or reads wrongly, tested with POI 6.0.0 and Calamine 0.40.0, what Hoppin adds on top of Calamine, and a fixtures plan ([#12])
 - `ROADMAP.md` / `ROADMAP_ja.md`: Excel compatibility targets under 0.2.0 ([#12])
 - `fixtures/excel/real-world.toml`: public real-world Excel files for the compatibility tests (URL, SHA-256, license), starting with a Japanese Excel 95 (BIFF5, CP932) file from the Ministry of Health, Labour and Welfare ([#14])
+- `docs/hop-pain-points.md` / `docs/hop-pain-points.ja.md`: recurring problems in Apache Hop's issue tracker (4,019 issues, 13 categories, with links) and how Hoppin addresses each ([#11])
+- Roadmap items marked “(Hop pain point)” across 0.1.0–1.0.0: locale-independent data and exact decimals, one null rule, encoding honoured by every reader, quoted identifiers and stage handling for Snowflake, secrets handling, variable precedence and `hoppin vars`, exit codes, Docker and logging for production ([#11])
 
 ## [0.0.3] - 2026-12-16
 
@@ -111,6 +116,14 @@ First published release (`hoppin` (CLI, `cargo install hoppin`), `hoppin-core`, 
 [#10]: https://github.com/kent-tokyo/hoppin/pull/10
 [#15]: https://github.com/kent-tokyo/hoppin/pull/15
 [#17]: https://github.com/kent-tokyo/hoppin/pull/17
+[#18]: https://github.com/kent-tokyo/hoppin/pull/18
+[#11]: https://github.com/kent-tokyo/hoppin/pull/11
+[#15]: https://github.com/kent-tokyo/hoppin/pull/15
+[#16]: https://github.com/kent-tokyo/hoppin/pull/16
+[#17]: https://github.com/kent-tokyo/hoppin/pull/17
 [#12]: https://github.com/kent-tokyo/hoppin/pull/12
 [#14]: https://github.com/kent-tokyo/hoppin/pull/14
 [#20]: https://github.com/kent-tokyo/hoppin/pull/20
+[#15]: https://github.com/kent-tokyo/hoppin/pull/15
+[#17]: https://github.com/kent-tokyo/hoppin/pull/17
+[#19]: https://github.com/kent-tokyo/hoppin/pull/19
