@@ -16,7 +16,7 @@
 
 ## 現状
 
-現行バージョンは 0.1.0（[リリース](https://github.com/kent-tokyo/hoppin/releases)。crates.io: `hoppin`・`hoppin-core`・`hoppin-encoding`・`hoppin-csv`・`hoppin-snowflake`）。実装済み: CJK 文字コードの CSV 読み込みと自動判定、業務の数値表記を含む正確な型推論、`hoppin inspect` / `convert` / `doctor`、洗い替え計画と Snowflake での初期実行（`hoppin replace --execute`）、Webhook 通知。Excel 入力は 0.2.0。
+現行バージョンは 0.1.1（[リリース](https://github.com/kent-tokyo/hoppin/releases)。crates.io: `hoppin`・`hoppin-core`・`hoppin-encoding`・`hoppin-csv`・`hoppin-excel`・`hoppin-db`・`hoppin-engine`・`hoppin-server`・`hoppin-snowflake`）。実装済み: CJK 文字コードの CSV 読み込みと自動判定、業務の数値表記を含む正確な型推論、Excel 読み込み（Apache POI で読めないファイルを含む）、`hoppin inspect` / `convert` / `doctor` / `serve`、CSV・Excel から Snowflake（`hoppin replace --execute`）と PostgreSQL / MySQL / MariaDB / SQLite（`hoppin db load`）への期間洗い替え（`--skip-unchanged` は取込のフィンガープリントで判定）、Webhook 通知。0.2.0 の次の課題は Snowflake への一括ロード（PUT + COPY INTO）。
 
 ## 0.0.2 — 現行実装の修正（リリース済み）
 
