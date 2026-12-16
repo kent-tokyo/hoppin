@@ -13,7 +13,7 @@
 - crate は現時点で外部依存なし（CI を軽く保つため）。Axum / Polars / Calamine / PyO3 などは実装時に追加する。
 - `hoppin-python` は PyO3 を 0.3.0 で導入するまで通常の lib crate として置く。
 - CLI のバイナリ名は `hoppin`。
-- CI: fmt・clippy は Linux のみ、test は Linux / macOS / Windows。依存は `Swatinem/rust-cache` でキャッシュ。
+- CI: PR では Linux 1 ジョブ（fmt・clippy・test）のみ。ドキュメントだけの変更では Rust のチェックを省略する。macOS / Windows のテストは main への push と手動実行時のみ。依存は `Swatinem/rust-cache` でキャッシュ。
 
 - 月次データの再登録は UPDATE/MERGE ではなく「指定期間 DELETE → INSERT」を 1 トランザクションで行う（明細に安定キーが無く、削除行も反映できるため）。ロード前に一時テーブルで期間外の行・欠けた月を検査し、問題があれば本テーブルを触らずに中止する。
 - Webhook 通知の HTTP クライアントは `ureq`（同期・軽量）。通知の失敗はジョブの結果に影響させない。
