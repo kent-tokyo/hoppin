@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `hoppin_core::data`: shared record model for readers, transforms and writers (`Value` with exact `Decimal`, `DataType`, `Schema`, `Row`, `Rejected`, `Location` naming file / sheet / row / column, `RecordSource` / `RecordSink` traits) ([#16])
+
+### Added
+
 - `hoppin-encoding`: UTF-8 (with / without BOM), UTF-16 LE / BE, CP932 (Shift_JIS), EUC-JP, GBK, GB18030, Big5, CP949 (EUC-KR) with common aliases; streaming decoder that reports the line and byte offset of invalid bytes; strict encoder that reports unmappable characters with line and column ([#10])
 - Encoding auto-detection: BOM, UTF-16 pattern, UTF-8, then legacy CJK encodings checked for invalid bytes and ranked by character statistics; `--lang ja|zh-Hans|zh-Hant|ko` hint for short or ambiguous files ([#10])
 - Mojibake check for values such as `縺ゅ≠` (UTF-8 read as CP932) and `Ã©` (UTF-8 read as Latin-1) ([#10])
@@ -84,4 +88,5 @@ First published release (`hoppin` (CLI, `cargo install hoppin`), `hoppin-core`, 
 [#7]: https://github.com/kent-tokyo/hoppin/pull/7
 [#9]: https://github.com/kent-tokyo/hoppin/pull/9
 [#10]: https://github.com/kent-tokyo/hoppin/pull/10
+[#16]: https://github.com/kent-tokyo/hoppin/pull/16
 [#12]: https://github.com/kent-tokyo/hoppin/pull/12
