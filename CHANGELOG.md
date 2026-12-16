@@ -9,8 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- `docs/hop-pain-points.md` / `docs/hop-pain-points.ja.md`: recurring problems in Apache Hop's issue tracker (4,019 issues, 13 categories, with links) and how Hoppin addresses each ([#PR])
-- Roadmap items marked “(Hop pain point)” across 0.1.0–1.0.0: locale-independent data and exact decimals, one null rule, encoding honoured by every reader, quoted identifiers and stage handling for Snowflake, secrets handling, variable precedence and `hoppin vars`, exit codes, Docker and logging for production ([#PR])
+- `docs/hop-pain-points.md` / `docs/hop-pain-points.ja.md`: recurring problems in Apache Hop's issue tracker (4,019 issues, 13 categories, with links) and how Hoppin addresses each ([#11])
+- Roadmap items marked “(Hop pain point)” across 0.1.0–1.0.0: locale-independent data and exact decimals, one null rule, encoding honoured by every reader, quoted identifiers and stage handling for Snowflake, secrets handling, variable precedence and `hoppin vars`, exit codes, Docker and logging for production ([#11])
 
 ## [0.0.3] - 2026-12-16
 
@@ -73,3 +73,4 @@ First published release (`hoppin` (CLI, `cargo install hoppin`), `hoppin-core`, 
 [#6]: https://github.com/kent-tokyo/hoppin/pull/6
 [#7]: https://github.com/kent-tokyo/hoppin/pull/7
 [#9]: https://github.com/kent-tokyo/hoppin/pull/9
+[#11]: https://github.com/kent-tokyo/hoppin/pull/11
