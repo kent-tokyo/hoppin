@@ -45,6 +45,8 @@ unless --allow-no-match is given.
 
 Numbers in business formats are recognized and converted exactly (no
 floating point): 1,234  (1,234)  ▲1,234  △1,234  ¥1,234  1234-
+European formats (1.234,56, 16.12.2026) are read with --decimal,
+--date-order or --locale (see below); Hungarian 2026.12.16. always is.
 
 Inspect options:
   --type COL=TYPE       use TYPE for column COL instead of inferring it, and count
@@ -159,6 +161,9 @@ fn parse_args(args: &[String], convert: bool) -> Result<Common, String> {
                 };
             }
             "--lang" => c.options.lang = Some(value(a)?.parse::<LangHint>()?),
+            s if crate::format_opts::is_format_option(s) => {
+                crate::format_opts::apply(s, &value(a)?, &mut c.options.format)?;
+            }
             "--delimiter" => c.options.delimiter = parse_delimiter(&value(a)?)?,
             "--header" => {
                 c.options.header = match value(a)?.as_str() {
@@ -205,7 +210,11 @@ fn parse_args(args: &[String], convert: bool) -> Result<Common, String> {
 /// Returns the exit status.
 pub fn run_inspect(args: &[String]) -> Result<u8, String> {
     if args.iter().any(|a| a == "--help" || a == "-h") {
-        print!("{INSPECT_HELP}\n{}", crate::excel_cmd::HELP);
+        print!(
+            "{INSPECT_HELP}\nNumber and date formats (also for `hoppin db load`):\n{}\n{}",
+            crate::format_opts::HELP,
+            crate::excel_cmd::HELP
+        );
         return Ok(0);
     }
     let mut c = parse_args(args, false)?;
