@@ -39,9 +39,11 @@ jobs:
     name: Databases (PostgreSQL / MySQL / MariaDB)
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    # Official images from the ECR Public mirror: anonymous Docker Hub pulls
+    # on GitHub runners hit "429 Too Many Requests" (2026-12-17).
     services:
       postgres:
-        image: postgres:17
+        image: public.ecr.aws/docker/library/postgres:17
         env:
           POSTGRES_PASSWORD: hoppin
           POSTGRES_DB: hoppin
@@ -50,7 +52,7 @@ jobs:
           --health-cmd "pg_isready -U postgres" --health-interval 5s
           --health-timeout 5s --health-retries 20
       mysql:
-        image: mysql:8.4
+        image: public.ecr.aws/docker/library/mysql:8.4
         env:
           MYSQL_ROOT_PASSWORD: hoppin
           MYSQL_DATABASE: hoppin
@@ -59,7 +61,7 @@ jobs:
           --health-cmd "mysqladmin ping -h 127.0.0.1 -phoppin" --health-interval 5s
           --health-timeout 5s --health-retries 30
       mariadb:
-        image: mariadb:11
+        image: public.ecr.aws/docker/library/mariadb:11
         env:
           MARIADB_ROOT_PASSWORD: hoppin
           MARIADB_DATABASE: hoppin

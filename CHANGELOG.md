@@ -30,6 +30,7 @@ Data accuracy for loads. Amounts written as `1,234.00` or `▲234` could be load
 
 ### Changed
 
+- Databases workflow pulls the official PostgreSQL / MySQL / MariaDB images from the ECR Public mirror (Docker Hub rate-limited the runners) ([#38])
 - `hoppin doctor` lists Excel, `hoppin db load` with SQLite, the load checks and `hoppin serve` ([#38])
 
 ## [0.1.1] - 2026-12-16
