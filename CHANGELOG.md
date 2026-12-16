@@ -7,16 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Added
+## [0.1.1] - 2026-12-16
 
-- Excel input for `hoppin replace --execute` and `hoppin db load`: `.xlsx`, `.xlsm`, `.xlsb`, `.xls`, `.ods`, also mixed with CSV files. Columns are matched by header name; `--sheet`, `--header-row`, `--header-rows`, `--data-start`, `--merged`, `--skip-hidden`, `--xls-codepage`, `--password-env` work as in `hoppin inspect` and are part of the load fingerprint. Date cells load as `YYYY-MM-DD`; an Excel error cell (`#N/A`) stops the load ([#30])
+Safety fixes for period replace and `convert`, plus Excel input and PostgreSQL / MySQL / MariaDB / SQLite loads. `hoppin convert` can no longer overwrite its input; `--skip-unchanged` compares a fingerprint of the whole load, so a run that must delete data is never skipped. Excel workbooks (including files Apache POI cannot read) can be inspected, converted and loaded into Snowflake or a database, and `hoppin serve` opens a first local web UI. New crates on crates.io: `hoppin-excel`, `hoppin-db`, `hoppin-engine`, `hoppin-server`.
 
 ### Fixed
 
 - `--skip-unchanged` could skip a run that had to delete data: the same files with `--on-missing skip` and then `--on-missing delete` looked unchanged. The check now compares a load fingerprint (`fingerprint` column in the load history) of the target, period column, columns, sum columns, months loaded, months deleted, file paths and hashes, and read settings. `hoppin-core`: `fingerprint::LoadFingerprint` for every planner. Load history tables created by 0.1.0 get the new column automatically ([#28])
+- `hoppin convert` no longer destroys its input when `--reject` (or the output) names the input file. Input, output and reject paths are checked against each other, including relative / absolute spellings, symlinks, hard links and letter case, and outputs are written to a temporary file that replaces the target only when the run succeeds. `hoppin db export --output` also writes through a temporary file, so a failed export keeps the previous file. New `hoppin_core::output` (`check_paths`, `OutputFile`) for other writers ([#27])
+- A column listed twice in `--columns` or `--sum-columns` is rejected instead of producing `INSERT INTO t ("金額", "金額")`. The Snowflake planner checks this too (`PlanError::DuplicateColumn`) ([#23])
 
 ### Added
 
+- Excel input for `hoppin replace --execute` and `hoppin db load`: `.xlsx`, `.xlsm`, `.xlsb`, `.xls`, `.ods`, also mixed with CSV files. Columns are matched by header name; `--sheet`, `--header-row`, `--header-rows`, `--data-start`, `--merged`, `--skip-hidden`, `--xls-codepage`, `--password-env` work as in `hoppin inspect` and are part of the load fingerprint. Date cells load as `YYYY-MM-DD`; an Excel error cell (`#N/A`) stops the load ([#30])
 - Password-protected `.xlsx` / `.xlsm` / `.xlsb` workbooks (agile and standard encryption): `hoppin inspect --password-env VAR`; a wrong password gives a clear error ([#20])
 - `hoppin_excel::ExcelSource`: a worksheet as a `RecordSource`, with column types inferred from the first 1,000 rows; numbers become integers or exact decimals, never floats; values that don't fit their column are rejected rows, not dropped ([#20])
 - `hoppin-excel`: Excel reader on Calamine for `.xlsx` / `.xlsm` / `.xlsb` / `.xls` / `.ods`, streaming for `.xlsx` and `.xlsb`; reads Strict OOXML, Excel 95 (BIFF5) and files POI rejects as zip bombs ([#20])
@@ -31,16 +34,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `hoppin inspect` shows merged ranges, hidden rows and columns, and formula cells saved without a value ([#20])
 - `--max-memory SIZE` (default 2G): `.xls`, `.ods` and encrypted workbooks, which are read whole, are refused with a clear message when they would need more ([#20])
 - `hoppin replace --execute` reads gzip files (`.csv.gz`, `.tsv.gz`), like `inspect` and `convert` ([#28])
-
-### Changed
-
-- Minimum supported Rust version is now 1.89 (required by Calamine 0.40) ([#20])
-- `hoppin-excel` is now published to crates.io ([#20])
-- File hashes are computed while the files are read for loading, so a load reads each file once; only `--skip-unchanged` hashes them beforehand ([#28])
-- Stage `INSERT` batches are limited by bound values (16,000) and Snowflake's 16,384-row `VALUES` limit instead of 1,000 rows: 8 columns now load 2,000 rows per statement ([#28])
-
-### Added
-
 - `hoppin-engine`: pipelines of one reader, transforms and one writer, row by row in constant memory; every row is counted as written, skipped or rejected, rejected rows keep file / row / column and can go to a reject handler ([#24])
 - Transforms: `Cast` (exact, no rounding; business number formats and Japanese era dates accepted), `Select`, `Rename`, `AddConstant` (e.g. the `年月` period column), `Filter`, `NormalizeWidth` ([#24])
 - `hoppin_csv::CsvSource` / `CsvSink`: CSV files in any supported encoding as pipeline reader and writer ([#24])
@@ -54,13 +47,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - PostgreSQL / MySQL / MariaDB / SQLite support ([#21]): `hoppin_core::sql` builds period replace and append plans for each SQL dialect (quoting, temporary stage tables, month expressions, reconciliation, load history) and runs them with one set of safety rules; new `hoppin-db` crate connects with `postgres://`, `mysql://`, `mariadb://` or `sqlite:`, loads through those plans and streams tables or queries into any writer with exact decimals; `hoppin db check` reports CJK pitfalls (non-UTF-8 encodings, `utf8mb3` columns, loose collations, non-InnoDB tables) and `hoppin db export` writes UTF-8 CSV. The same 10 load scenarios run on SQLite in every PR and on real PostgreSQL 17 / MySQL 8.4 / MariaDB 11 in the Databases workflow
 - `hoppin db load`: load CSV files into PostgreSQL / MySQL / MariaDB / SQLite by period replace (same options as `hoppin replace`, incl. `--skip-unchanged` and webhooks) or `--mode append`; the dry run prints the database's own SQL. The shared load history records `source_hashes` and the load `fingerprint` from #28 ([#21])
 
-### Fixed
-
-- `hoppin convert` no longer destroys its input when `--reject` (or the output) names the input file. Input, output and reject paths are checked against each other, including relative / absolute spellings, symlinks, hard links and letter case, and outputs are written to a temporary file that replaces the target only when the run succeeds. `hoppin db export --output` also writes through a temporary file, so a failed export keeps the previous file. New `hoppin_core::output` (`check_paths`, `OutputFile`) for other writers ([#27])
-- A column listed twice in `--columns` or `--sum-columns` is rejected instead of producing `INSERT INTO t ("金額", "金額")`. The Snowflake planner checks this too (`PlanError::DuplicateColumn`) ([#23])
-
 ### Changed
 
+- Minimum supported Rust version is now 1.89 (required by Calamine 0.40) ([#20])
+- `hoppin-excel` is now published to crates.io ([#20])
+- File hashes are computed while the files are read for loading, so a load reads each file once; only `--skip-unchanged` hashes them beforehand ([#28])
+- Stage `INSERT` batches are limited by bound values (16,000) and Snowflake's 16,384-row `VALUES` limit instead of 1,000 rows: 8 columns now load 2,000 rows per statement ([#28])
 - `--execute` runs compute file hashes; dry runs no longer read every file ([#23])
 
 ## [0.1.0] - 2026-12-16
@@ -157,7 +149,8 @@ First published release (`hoppin` (CLI, `cargo install hoppin`), `hoppin-core`, 
 
 - `--on-missing delete`: months with no file are now deleted without being required in the stage checks, so the run no longer aborts; a run where every month is cleared skips the stage entirely. Cleared months are recorded in the new `cleared_periods` history column ([#7])
 
-[Unreleased]: https://github.com/kent-tokyo/hoppin/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/kent-tokyo/hoppin/compare/v0.1.1...HEAD
+[0.1.1]: https://github.com/kent-tokyo/hoppin/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/kent-tokyo/hoppin/releases/tag/v0.1.0
 [0.0.3]: https://github.com/kent-tokyo/hoppin/releases/tag/v0.0.3
 [0.0.2]: https://github.com/kent-tokyo/hoppin/releases/tag/v0.0.2
