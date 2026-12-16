@@ -10,7 +10,7 @@ use std::path::Path;
 
 use hoppin_core::MonthSet;
 use hoppin_core::notify::NotifyConfig;
-use hoppin_core::period::{NameRule, current_month, missing_months, select_files_by};
+use hoppin_core::period::{Granularity, NameRule, current_date, missing_months, select_files_by};
 use hoppin_core::{Period, PeriodSpec};
 use hoppin_snowflake::{LoadMeta, PeriodColumn, ReplacePlan, ReplaceTarget, plan_replace};
 
@@ -27,6 +27,10 @@ Period SPEC (comma-separated):
   this-month, last-month  relative to today (daily jobs)
   this-year, last-year
   last-N-months           this month and the N-1 months before it
+  20261216 / 2026-12-16   one day (needs --date-column; files named with YYYYMMDD)
+  today, yesterday        relative to today
+  last-N-days             today and the N-1 days before it
+  Days and months cannot be mixed in one SPEC.
 
 Run it (hoppin replace … --execute):
   --execute               connect to Snowflake and run the plan (default: print it).
@@ -63,18 +67,20 @@ Options:
   --history-table NAME    load history table (default: <DB.SCHEMA>.HOPPIN_LOAD_HISTORY)
   --tz-offset +09:00      time zone for relative periods
                           (default: HOPPIN_TZ_OFFSET, else this computer's time zone)
-  --today YYYYMM          pretend this is the current month (for testing schedules)
+  --today YYYYMM[DD]      pretend this is the current month or day (for testing schedules)
   --load-id ID            id recorded in the history table
                           (default: unique per run, e.g. hoppin-202611-20261216T073500Z-1a2b3c4d)
   --period-from-name RULE file names with several months (売上_202610_修正202611.csv):
                           strict (default: stop), first, last, or
                           pattern:<name>, e.g. pattern:売上_{YYYYMM}_*.csv
-  --skip-unrecognized     ignore files with no YYYYMM in their name (default: stop)
+                          (pattern:売上_{YYYYMMDD}_*.csv for days)
+  --skip-unrecognized     ignore files with no YYYYMM (YYYYMMDD for days) in their
+                          name (default: stop)
   --allow-delete-all      allow a run that only deletes (every selected month has no file;
                           needed with --on-missing delete), and an --execute run that
                           deletes months with no file after --skip-unrecognized
                           excluded files
-  --on-missing MODE       what to do with a month that has no file:
+  --on-missing MODE       what to do with a month (or day) that has no file:
                             skip   (default) leave that month as it is, load the others
                             error  stop without loading anything
                             delete delete that month's rows (--allow-missing is the same)
@@ -354,10 +360,33 @@ pub fn prepare(raw: &[String]) -> Result<Prepared, String> {
     };
     let spec =
         PeriodSpec::parse(&a.period.ok_or("--period is required")?).map_err(|e| e.to_string())?;
-    let today = match a.today {
+    let granularity = spec.granularity();
+    let days = granularity == Granularity::Day;
+    if days && let PeriodColumn::YearMonthText(c) = &period_column {
+        return Err(format!(
+            "--period selects days: replacing single days needs --date-column; \
+             --month-column {c} holds YYYYMM months"
+        ));
+    }
+    if let Some(g) = a.name_rule.granularity()
+        && g != granularity
+    {
+        return Err(format!(
+            "--period-from-name: the pattern reads {{{}}} but --period selects {}s \
+             (use {{{}}} in the pattern)",
+            g.token(),
+            granularity.name(),
+            granularity.token()
+        ));
+    }
+    let run_date = match a.today {
         Some(t) => match Period::parse(&t).map_err(|e| e.to_string())? {
-            Period::Month { year, month } => (year, month),
-            Period::Year(_) => return Err("--today must be a month (YYYYMM)".into()),
+            Period::Day { year, month, day } => (year, month, day),
+            Period::Month { year, month } if !days => (year, month, 1),
+            _ if days => return Err("--today must be a day (YYYYMMDD) for day periods".into()),
+            Period::Year(_) | Period::Month { .. } => {
+                return Err("--today must be a month (YYYYMM) or a day (YYYYMMDD)".into());
+            }
         },
         None => {
             let off = a
@@ -366,10 +395,12 @@ pub fn prepare(raw: &[String]) -> Result<Prepared, String> {
                 .map(|s| parse_offset(&s))
                 .transpose()?
                 .unwrap_or_else(local_offset_minutes);
-            current_month(off)
+            current_date(off)
         }
     };
-    let months = spec.resolve(today);
+    let months = spec.resolve_on(run_date);
+    // Words for messages: "month" / "YYYYMM" or "day" / "YYYYMMDD".
+    let (unit, tok) = (granularity.name(), granularity.token());
 
     for (flag, list) in [("--columns", &a.columns), ("--sum-columns", &a.sum_columns)] {
         let mut seen = HashSet::new();
@@ -401,8 +432,8 @@ pub fn prepare(raw: &[String]) -> Result<Prepared, String> {
             })
             .collect();
         return Err(format!(
-            "file name(s) with more than one month: {} — stopping. Choose how to read them \
-             with --period-from-name first | last | pattern:<name with {{YYYYMM}}>.",
+            "file name(s) with more than one {unit}: {} — stopping. Choose how to read them \
+             with --period-from-name first | last | pattern:<name with {{{tok}}}>.",
             detail.join("; ")
         ));
     }
@@ -412,14 +443,19 @@ pub fn prepare(raw: &[String]) -> Result<Prepared, String> {
     if !unknown.is_empty() {
         if unknown.len() == files.len() {
             return Err(format!(
-                "cannot read a YYYYMM month from any input file name ({}) — stopping. \
-                 Rename the files, e.g. 売上明細表_202611.xlsx.",
-                unknown.join(", ")
+                "cannot read a {tok} {unit} from any input file name ({}) — stopping. \
+                 Rename the files, e.g. {}.",
+                unknown.join(", "),
+                if days {
+                    "売上明細表_20261216.xlsx"
+                } else {
+                    "売上明細表_202611.xlsx"
+                }
             ));
         }
         if !a.skip_unrecognized {
             return Err(format!(
-                "cannot read a YYYYMM month from file name(s): {} — stopping. \
+                "cannot read a {tok} {unit} from file name(s): {} — stopping. \
                  Rename them, or pass --skip-unrecognized to ignore them.",
                 unknown.join(", ")
             ));
@@ -431,8 +467,8 @@ pub fn prepare(raw: &[String]) -> Result<Prepared, String> {
         _ if missing.is_empty() => (months.clone(), Vec::new()),
         OnMissing::Error => {
             return Err(format!(
-                "no file for month(s) {} — stopping without loading. \
-                 Use --on-missing skip to load the other months.",
+                "no file for {unit}(s) {} — stopping without loading. \
+                 Use --on-missing skip to load the other {unit}s.",
                 list(&missing)
             ));
         }
@@ -485,12 +521,22 @@ pub fn prepare(raw: &[String]) -> Result<Prepared, String> {
         ));
     }
 
-    let mut out = format!(
-        "-- months: {} (run month {:04}{:02})\n",
-        months.label(),
-        today.0,
-        today.1
-    );
+    let mut out = if days {
+        format!(
+            "-- days: {} (run date {:04}{:02}{:02})\n",
+            months.label(),
+            run_date.0,
+            run_date.1,
+            run_date.2
+        )
+    } else {
+        format!(
+            "-- months: {} (run month {:04}{:02})\n",
+            months.label(),
+            run_date.0,
+            run_date.1
+        )
+    };
     for f in &picked {
         out.push_str(&format!("-- file: {} ({})\n", f.path, f.month));
     }
@@ -500,11 +546,11 @@ pub fn prepare(raw: &[String]) -> Result<Prepared, String> {
         ));
     }
     for f in &unknown {
-        out.push_str(&format!("-- skipped (no YYYYMM in name): {f}\n"));
+        out.push_str(&format!("-- skipped (no {tok} in name): {f}\n"));
     }
     if !skipped.is_empty() {
         out.push_str(&format!(
-            "-- skipped month(s) with no file, left unchanged: {}\n",
+            "-- skipped {unit}(s) with no file, left unchanged: {}\n",
             list(&skipped)
         ));
     }
@@ -532,7 +578,7 @@ pub fn prepare(raw: &[String]) -> Result<Prepared, String> {
         ));
         if a.execute && !a.allow_delete_all {
             return Err(format!(
-                "files were excluded ({}) and month(s) {} would be deleted without new data \
+                "files were excluded ({}) and {unit}(s) {} would be deleted without new data \
                  — stopping. Check the dry run, then pass --allow-delete-all to run it.",
                 unknown.join(", "),
                 list(&cleared)
@@ -544,7 +590,9 @@ pub fn prepare(raw: &[String]) -> Result<Prepared, String> {
     }
     let skipped_keys: Vec<String> = skipped.iter().map(|m| m.key()).collect();
     if load_months.is_empty() && cleared.is_empty() {
-        out.push_str("-- nothing to load: no file for any selected month\n");
+        out.push_str(&format!(
+            "-- nothing to load: no file for any selected {unit}\n"
+        ));
         return Ok(Prepared {
             header: out.clone(),
             inputs: None,
@@ -564,7 +612,7 @@ pub fn prepare(raw: &[String]) -> Result<Prepared, String> {
     }
     if load_months.is_empty() && !a.allow_delete_all {
         return Err(format!(
-            "no file for any selected month ({}) — with --on-missing delete this would only \
+            "no file for any selected {unit} ({}) — with --on-missing delete this would only \
              delete data. Pass --allow-delete-all if that is intended.",
             months.label()
         ));
@@ -696,6 +744,166 @@ mod tests {
         assert!(out.contains("-- file: 売上明細表_202612.xlsx"));
         assert!(!out.contains("-- file: 売上明細表_202611.xlsx"));
         assert!(out.contains(r#"WHERE "対象月" IN ('202612', '202701')"#));
+    }
+
+    const DAY_BASE: [&str; 6] = [
+        "--table",
+        "DB.S.売上明細",
+        "--date-column",
+        "売上日",
+        "--columns",
+        "売上日,金額",
+    ];
+
+    #[test]
+    fn daily_files_replace_single_days() {
+        let mut a = args(&DAY_BASE);
+        a.extend(args(&[
+            "--period",
+            "today,yesterday",
+            "--today",
+            "20270101",
+            "売上_20261230.csv",
+            "売上_20261231.csv",
+            "売上_20270101.csv",
+        ]));
+        let out = run(&a).unwrap();
+        assert!(
+            out.contains("-- days: 20261231-20270101 (run date 20270101)"),
+            "{out}"
+        );
+        assert!(out.contains("-- file: 売上_20261231.csv (20261231)"));
+        assert!(!out.contains("-- file: 売上_20261230.csv"));
+        assert!(out.contains(
+            r#"DELETE FROM "DB"."S"."売上明細" WHERE "売上日" >= '2026-12-31' AND "売上日" < '2027-01-02'"#
+        ), "{out}");
+        assert!(out.contains("TO_CHAR(\"売上日\", 'YYYYMMDD')"), "{out}");
+    }
+
+    #[test]
+    fn missing_day_is_left_unchanged_by_default() {
+        let mut a = args(&DAY_BASE);
+        a.extend(args(&[
+            "--period",
+            "today,yesterday",
+            "--today",
+            "20261216",
+            "売上_20261215.csv",
+        ]));
+        // Today's file is not there yet: today's rows are not touched.
+        let out = run(&a).unwrap();
+        assert!(
+            out.contains("skipped day(s) with no file, left unchanged: 20261216"),
+            "{out}"
+        );
+        assert!(
+            out.contains(r#"WHERE "売上日" >= '2026-12-15' AND "売上日" < '2026-12-16'"#),
+            "{out}"
+        );
+        assert!(!out.contains("'2026-12-17'"), "{out}");
+        // No file at all: nothing is deleted.
+        let mut none = args(&DAY_BASE);
+        none.extend(args(&[
+            "--period",
+            "today",
+            "--today",
+            "20261216",
+            "売上_20261215.csv",
+        ]));
+        let out = run(&none).unwrap();
+        assert!(
+            out.contains("nothing to load: no file for any selected day"),
+            "{out}"
+        );
+        assert!(!out.contains("DELETE"), "{out}");
+        // --on-missing error stops.
+        let mut err = a.clone();
+        err.extend(args(&["--on-missing", "error"]));
+        assert!(
+            run(&err)
+                .unwrap_err()
+                .contains("no file for day(s) 20261216")
+        );
+    }
+
+    #[test]
+    fn day_file_names_that_cannot_be_read_stop() {
+        let mut a = args(&DAY_BASE);
+        // A monthly file name has no day: never treat it as a missing day.
+        a.extend(args(&[
+            "--period",
+            "today,yesterday",
+            "--today",
+            "20261216",
+            "売上_20261216.csv",
+            "売上_202612.csv",
+        ]));
+        let e = run(&a).unwrap_err();
+        assert!(
+            e.contains("cannot read a YYYYMMDD day from file name(s): 売上_202612.csv"),
+            "{e}"
+        );
+        let mut b = args(&DAY_BASE);
+        b.extend(args(&[
+            "--period",
+            "today",
+            "--today",
+            "20261216",
+            "売上_20261215_修正20261216.csv",
+        ]));
+        let e = run(&b).unwrap_err();
+        assert!(e.contains("more than one day"), "{e}");
+        assert!(e.contains("{YYYYMMDD}"), "{e}");
+    }
+
+    #[test]
+    fn day_periods_need_a_date_column_and_a_day() {
+        let mut a = args(&BASE);
+        a.extend(args(&[
+            "--period",
+            "yesterday",
+            "--today",
+            "20261216",
+            "売上_20261215.csv",
+        ]));
+        assert!(run(&a).unwrap_err().contains("needs --date-column"));
+        let mut b = args(&DAY_BASE);
+        b.extend(args(&[
+            "--period",
+            "yesterday",
+            "--today",
+            "202612",
+            "売上_20261215.csv",
+        ]));
+        assert!(run(&b).unwrap_err().contains("--today must be a day"));
+        let mut c = args(&DAY_BASE);
+        c.extend(args(&["--period", "today,this-month", "売上_20261215.csv"]));
+        assert!(run(&c).unwrap_err().contains("cannot be mixed"));
+        let mut d = args(&DAY_BASE);
+        d.extend(args(&[
+            "--period",
+            "today",
+            "--today",
+            "20261216",
+            "--period-from-name",
+            "pattern:売上_{YYYYMM}*.csv",
+            "売上_20261216.csv",
+        ]));
+        assert!(run(&d).unwrap_err().contains("{YYYYMMDD}"));
+        // A month run still accepts a full date for --today.
+        let mut m = args(&BASE);
+        m.extend(args(&[
+            "--period",
+            "this-month",
+            "--today",
+            "20261216",
+            "売上明細表_202612.xlsx",
+        ]));
+        assert!(
+            run(&m)
+                .unwrap()
+                .contains("-- months: 202612 (run month 202612)")
+        );
     }
 
     #[test]
