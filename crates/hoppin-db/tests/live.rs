@@ -642,3 +642,176 @@ async fn delete_only() {
         assert_eq!((s(&h[0][2]), s(&h[0][3])), ("success", "0"), "{name}");
     }
 }
+
+/// November rows with amounts written as business files write them.
+fn text_amounts(amounts: &[&str]) -> Rows {
+    let mut src = source(&[]);
+    src.items = amounts
+        .iter()
+        .enumerate()
+        .map(|(i, a)| {
+            Item::Row(Row {
+                row: i as u64 + 2,
+                values: vec![
+                    Value::Text("202611".into()),
+                    Value::Date(Date::new(2026, 11, 3).unwrap()),
+                    Value::Text(format!("店{i}")),
+                    Value::Text(a.to_string()),
+                ],
+            })
+        })
+        .collect::<Vec<_>>()
+        .into_iter();
+    src
+}
+
+async fn november_total(db: &mut Db) -> String {
+    let d = db.dialect();
+    let rows = db
+        .query_text(&format!(
+            "SELECT {} FROM (SELECT SUM({}) AS t FROM {} WHERE {} = '202611') AS s",
+            amount_text(d, "t"),
+            d.quote_ident("金額"),
+            d.quote_name(TABLE),
+            d.quote_ident("対象月"),
+        ))
+        .await
+        .unwrap();
+    s(&rows[0][0]).to_string()
+}
+
+/// `1,234.00` and `▲234` in a sum column load as numbers, so the total is
+/// 1,000 on every database (SQLite used to store the text and sum it as 1).
+#[tokio::test]
+async fn formatted_amounts_total_exactly() {
+    let _guard = LOCK.lock().await;
+    for (name, url) in urls() {
+        let mut db = Db::connect(&url).await.unwrap();
+        reset(&mut db, "").await;
+        for (i, amounts) in [
+            ["1234.00", "-234"],
+            ["1,234.00", "-234"],
+            ["1234.00", "▲234"],
+            ["1,234.00", "▲234"],
+        ]
+        .iter()
+        .enumerate()
+        {
+            let plan = plan_replace(
+                db.dialect(),
+                &target(),
+                &PeriodColumn::YearMonthText("対象月".into()),
+                &november(),
+                &meta(&format!("run-fmt-{i}")),
+            )
+            .unwrap();
+            run_plan(
+                &mut db,
+                &plan,
+                &mut text_amounts(amounts),
+                RunOptions::default(),
+            )
+            .await
+            .unwrap_or_else(|e| panic!("{name} {amounts:?}: {e}"));
+            assert_eq!(
+                november_total(&mut db).await,
+                "1000.00",
+                "{name} {amounts:?}"
+            );
+        }
+        // Text that is not a number never reaches the table.
+        let before = table_rows(&mut db).await;
+        let plan = plan_replace(
+            db.dialect(),
+            &target(),
+            &PeriodColumn::YearMonthText("対象月".into()),
+            &november(),
+            &meta("run-fmt-bad"),
+        )
+        .unwrap();
+        let e = run_plan(
+            &mut db,
+            &plan,
+            &mut text_amounts(&["1,234", "12円"]),
+            RunOptions::default(),
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            e.to_string().contains("\"12円\" is not a number"),
+            "{name}: {e}"
+        );
+        assert!(!e.rolled_back, "{name}");
+        assert_eq!(table_rows(&mut db).await, before, "{name}");
+    }
+}
+
+/// A value the database rounds (1.005 into DECIMAL(14,2)) makes the stage
+/// total differ from the source total: the run stops before the target is
+/// touched. SQLite keeps DECIMAL as REAL and does not round.
+#[tokio::test]
+async fn rounded_amounts_stop_the_load() {
+    let _guard = LOCK.lock().await;
+    for (name, url) in urls() {
+        let mut db = Db::connect(&url).await.unwrap();
+        if db.dialect() == Dialect::Sqlite {
+            continue;
+        }
+        reset(&mut db, "").await;
+        let before = table_rows(&mut db).await;
+        let plan = plan_replace(
+            db.dialect(),
+            &target(),
+            &PeriodColumn::YearMonthText("対象月".into()),
+            &november(),
+            &meta("run-round"),
+        )
+        .unwrap();
+        let e = run_plan(
+            &mut db,
+            &plan,
+            &mut source(&[("202611", (2026, 11, 3), "本店", "1.005")]),
+            RunOptions::default(),
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            e.to_string()
+                .contains("in the stage does not match the source files (source total 1.005)"),
+            "{name}: {e}"
+        );
+        assert!(!e.rolled_back, "{name}");
+        assert_eq!(table_rows(&mut db).await, before, "{name}");
+    }
+}
+
+#[tokio::test]
+async fn column_types_of_the_target() {
+    use hoppin_core::sql::ColumnType;
+    let _guard = LOCK.lock().await;
+    for (name, url) in urls() {
+        let mut db = Db::connect(&url).await.unwrap();
+        reset(&mut db, "").await;
+        let types = db.column_types(TABLE).await.unwrap();
+        assert_eq!(
+            types,
+            [
+                ("対象月".to_string(), ColumnType::Other),
+                ("売上日".to_string(), ColumnType::Date),
+                ("店舗".to_string(), ColumnType::Other),
+                (
+                    "金額".to_string(),
+                    ColumnType::Decimal {
+                        precision: Some(14),
+                        scale: Some(2)
+                    }
+                ),
+            ],
+            "{name}"
+        );
+        assert!(
+            db.column_types("no_such_table").await.unwrap().is_empty(),
+            "{name}"
+        );
+    }
+}

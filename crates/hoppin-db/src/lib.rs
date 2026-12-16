@@ -21,7 +21,7 @@ use std::fmt;
 
 use futures_util::TryStreamExt;
 use hoppin_core::data::{DataError, DataType, Field, RecordSink, Row, Schema, Value};
-use hoppin_core::sql::{Dialect, Session};
+use hoppin_core::sql::{ColumnType, Dialect, Session};
 use sqlx::{
     AssertSqlSafe, Column, Connection, Executor, MySqlConnection, PgConnection, Row as _,
     SqlSafeStr, SqliteConnection, Statement, TypeInfo, ValueRef,
@@ -399,6 +399,62 @@ impl Db {
         }
         sink.finish().map_err(data_err)?;
         Ok(report)
+    }
+
+    /// The columns of `table` (optionally `schema.table`) with their types,
+    /// in table order; empty if the table does not exist. Used to convert
+    /// source text (`1,234`, `令和8年11月4日`) before loading.
+    pub async fn column_types(
+        &mut self,
+        table: &str,
+    ) -> Result<Vec<(String, ColumnType)>, DbError> {
+        let d = self.dialect;
+        let (schema, name) = match table.rsplit_once('.') {
+            Some((s, t)) => (Some(s), t),
+            None => (None, table),
+        };
+        let sql = match d {
+            Dialect::Sqlite => format!(
+                "SELECT name, type, NULL, NULL FROM pragma_table_info({}{}) ORDER BY cid",
+                d.quote_str(name),
+                schema.map_or(String::new(), |s| format!(", {}", d.quote_str(s)))
+            ),
+            _ => {
+                let current = if d == Dialect::Postgres {
+                    "current_schema()"
+                } else {
+                    "DATABASE()"
+                };
+                format!(
+                    "SELECT column_name, data_type, numeric_precision, numeric_scale \
+                     FROM information_schema.columns \
+                     WHERE table_schema = {} AND table_name = {} ORDER BY ordinal_position",
+                    schema.map_or(current.to_string(), |s| d.quote_str(s)),
+                    d.quote_str(name)
+                )
+            }
+        };
+        let rows = self.query_text(&sql).await?;
+        Ok(rows
+            .into_iter()
+            .filter_map(|r| {
+                let mut r = r.into_iter();
+                let name = r.next()??;
+                let declared = r.next().flatten().unwrap_or_default();
+                let precision = r.next().flatten();
+                let scale = r.next().flatten();
+                let lower = declared.to_ascii_lowercase();
+                // information_schema gives `numeric` / `decimal` without its
+                // precision; add it back.
+                let declared = match (precision, scale) {
+                    (Some(p), Some(s)) if lower == "numeric" || lower == "decimal" => {
+                        format!("{declared}({p},{s})")
+                    }
+                    _ => declared,
+                };
+                Some((name, ColumnType::from_declared(&declared)))
+            })
+            .collect())
     }
 
     /// Settings that lose or confuse CJK text, for `hoppin db check`.

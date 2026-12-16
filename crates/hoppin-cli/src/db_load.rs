@@ -4,12 +4,14 @@
 use std::time::Instant;
 
 use hoppin_core::data::{
-    DataError, DataType, Field, Item, Location, RecordSource, Row, Schema, Value,
+    DataError, DataType, Field, Item, Location, RecordSource, Rejected, Row, Schema, Value,
 };
 use hoppin_core::notify::{JobReport, JobStatus, NotifyConfig};
 use hoppin_core::sql::{
-    self, Dialect, LoadMeta, PeriodColumn, Plan, RunOptions, Target, plan_append, plan_replace,
+    self, ColumnType, Dialect, LoadMeta, PeriodColumn, Plan, RunOptions, Target, coerce,
+    plan_append, plan_replace,
 };
+use hoppin_csv::CsvOptions;
 use hoppin_db::{Db, dialect_of_url, redact_url};
 use hoppin_snowflake::RowSource;
 
@@ -32,7 +34,8 @@ Usage:
   hoppin db load [--url URL] --table NAME (--month-column COL | --date-column COL)
                  --columns A,B,C --period SPEC [replace options] [--execute] <files...>
   hoppin db load [--url URL] --mode append --table NAME --columns A,B,C
-                 [--history-table NAME] [--load-id ID] [--execute] <files...>
+                 [--sum-columns A,B] [--history-table NAME] [--load-id ID]
+                 [--encoding ENC] [--null VALUE] [--execute] <files...>
 
 Period replace (default) takes the same options as `hoppin replace`
 (see `hoppin replace-plan --help`): --period, --on-missing, --same-month,
@@ -41,7 +44,15 @@ It deletes the selected months and inserts the files' rows in one
 transaction, with the same checks, reconciliation and load history.
 
 Append inserts every row of the files in one transaction (nothing is
-deleted).
+deleted). It takes --sum-columns, --encoding and --null too.
+
+Values are converted to the target's column types before loading: amounts
+such as 1,234.00, ▲234, (234) or ¥1,234 become numbers; dates such as
+2026/11/04, 20261104 or 令和8年11月4日 become dates. A value that does not
+fit its column (not a number, more decimal places than the column keeps,
+too many digits) stops the load with its file, row and column, before the
+target is touched. Floating point noise from spreadsheets
+(0.30000000000000004) is rounded to 15 significant digits, as Excel shows it.
 
 Without --execute the plan is printed and nothing is changed.
 URL: --url or HOPPIN_DB_URL (postgres://, mysql://, mariadb://, sqlite://).
@@ -63,6 +74,8 @@ struct Job {
     notify: NotifyConfig,
     /// How to read spreadsheet files.
     excel: hoppin_excel::ExcelOptions,
+    /// How to read CSV / TSV files.
+    csv: CsvOptions,
 }
 
 /// Splits off the arguments only `db load` knows.
@@ -119,6 +132,9 @@ fn new_load_id() -> String {
 fn append_job(url: String, d: Dialect, raw: &[String]) -> Result<Option<Job>, String> {
     let mut table = None;
     let mut columns: Vec<String> = Vec::new();
+    let mut sum_columns: Vec<String> = Vec::new();
+    let mut csv = crate::replace_exec::read_options();
+    let mut nulls_given = false;
     let mut history = None;
     let mut load_id = None;
     let mut execute = false;
@@ -145,6 +161,29 @@ fn append_job(url: String, d: Dialect, raw: &[String]) -> Result<Option<Job>, St
                     .filter(|c| !c.is_empty())
                     .collect()
             }
+            "--sum-columns" => {
+                sum_columns = val(arg)?
+                    .split(',')
+                    .map(|c| c.trim().to_string())
+                    .filter(|c| !c.is_empty())
+                    .collect()
+            }
+            "--encoding" => {
+                let v = val(arg)?;
+                csv.encoding = if v == "auto" {
+                    None
+                } else {
+                    Some(v.parse().map_err(|e| format!("{arg}: {e}"))?)
+                };
+            }
+            "--null" => {
+                let v = val(arg)?;
+                if !nulls_given {
+                    csv.null_values.clear();
+                    nulls_given = true;
+                }
+                csv.null_values.push(v);
+            }
             "--history-table" => history = Some(val(arg)?),
             "--load-id" => load_id = Some(val(arg)?),
             "--job" => job = Some(val(arg)?),
@@ -163,7 +202,7 @@ fn append_job(url: String, d: Dialect, raw: &[String]) -> Result<Option<Job>, St
         history_table: history.unwrap_or_else(|| default_history(&table)),
         table: table.clone(),
         columns: columns.clone(),
-        sum_columns: Vec::new(),
+        sum_columns,
     };
     let meta = LoadMeta {
         load_id: load_id.unwrap_or_else(new_load_id),
@@ -173,7 +212,7 @@ fn append_job(url: String, d: Dialect, raw: &[String]) -> Result<Option<Job>, St
             Vec::new()
         },
         source_files: files.clone(),
-        read_options: read_options_label(&crate::excel_cmd::default_options()),
+        read_options: read_options_label(&csv, &crate::excel_cmd::default_options()),
         ..LoadMeta::default()
     };
     let plan = plan_append(d, &target, &meta).map_err(|e| e.to_string())?;
@@ -194,6 +233,7 @@ fn append_job(url: String, d: Dialect, raw: &[String]) -> Result<Option<Job>, St
         job,
         notify,
         excel: crate::excel_cmd::default_options(),
+        csv,
     }))
 }
 
@@ -255,6 +295,7 @@ fn replace_job(url: String, d: Dialect, raw: &[String]) -> Result<Option<Job>, S
         job: p.job,
         notify: p.notify,
         excel: p.excel,
+        csv: p.csv,
     }))
 }
 
@@ -351,9 +392,9 @@ fn execute(job: &Job) -> Result<(u64, bool), String> {
             ));
         }
     }
-    let mut source = CsvRecords::new(
-        CsvFiles::new(job.files.clone(), job.columns.clone()).with_excel_options(job.excel.clone()),
-    );
+    let files = CsvFiles::new(job.files.clone(), job.columns.clone())
+        .with_excel_options(job.excel.clone())
+        .with_csv_options(job.csv.clone());
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -379,6 +420,14 @@ fn execute(job: &Job) -> Result<(u64, bool), String> {
         {
             return Ok((0, true));
         }
+        let types = db
+            .column_types(&job.table)
+            .await
+            .map_err(|e| format!("cannot read the columns of {}: {e}", job.table))?;
+        if types.is_empty() {
+            return Err(format!("table {} not found", job.table));
+        }
+        let mut source = CsvRecords::new(files, &types);
         sql::run_plan(&mut db, plan, &mut source, RunOptions::default())
             .await
             .map(|r| (r.rows, false))
@@ -386,16 +435,34 @@ fn execute(job: &Job) -> Result<(u64, bool), String> {
     })
 }
 
-/// CSV rows as text values; the database converts them to the column types
-/// (and rejects what does not fit, in strict mode).
+/// Source rows converted to the target's column types: amounts such as
+/// `1,234.00` or `▲234` become numbers, dates such as `令和8年11月4日`
+/// become dates. A value that does not fit its column (not a number, more
+/// decimal places than the column keeps, too many digits) is rejected with
+/// its file, row and column, which stops the load before the target is
+/// touched. Columns of other types (text, ...) are passed as text.
 struct CsvRecords {
     files: CsvFiles,
     schema: Schema,
+    types: Vec<ColumnType>,
     row: u64,
 }
 
 impl CsvRecords {
-    fn new(files: CsvFiles) -> CsvRecords {
+    /// `table` lists the target's columns and types; a loaded column it
+    /// does not name is passed as text.
+    fn new(files: CsvFiles, table: &[(String, ColumnType)]) -> CsvRecords {
+        let types = files
+            .columns()
+            .iter()
+            .map(|c| {
+                table
+                    .iter()
+                    .find(|(name, _)| name == c)
+                    .or_else(|| table.iter().find(|(name, _)| name.eq_ignore_ascii_case(c)))
+                    .map_or(ColumnType::Other, |(_, t)| *t)
+            })
+            .collect();
         let schema = Schema::new(
             files
                 .columns()
@@ -406,6 +473,7 @@ impl CsvRecords {
         CsvRecords {
             files,
             schema,
+            types,
             row: 0,
         }
     }
@@ -417,24 +485,45 @@ impl RecordSource for CsvRecords {
     }
 
     fn next_item(&mut self) -> Result<Option<Item>, DataError> {
-        let row = self
+        let Some(raw) = self
             .files
             .next_row()
-            .map_err(|e| DataError::new(Location::default(), e))?;
-        Ok(row.map(|values| {
-            self.row += 1;
-            Item::Row(Row {
-                row: self.row,
-                values: values
-                    .into_iter()
-                    .map(|v| v.map_or(Value::Null, Value::Text))
-                    .collect(),
-            })
-        }))
+            .map_err(|e| DataError::new(Location::default(), e))?
+        else {
+            return Ok(None);
+        };
+        self.row += 1;
+        let mut values = Vec::with_capacity(raw.len());
+        for (i, v) in raw.iter().enumerate() {
+            let Some(text) = v else {
+                values.push(Value::Null);
+                continue;
+            };
+            match coerce(self.types[i], text) {
+                Ok(value) => values.push(value),
+                Err(why) => {
+                    let column = &self.files.columns()[i];
+                    let location = match self.files.position() {
+                        Some((file, row)) => Location::file(file).with_row(row),
+                        None => Location::default().with_row(self.row),
+                    }
+                    .with_column(column.clone());
+                    return Ok(Some(Item::Rejected(Rejected {
+                        location,
+                        reason: why,
+                        raw: raw.iter().map(|v| v.clone().unwrap_or_default()).collect(),
+                    })));
+                }
+            }
+        }
+        Ok(Some(Item::Row(Row {
+            row: self.row,
+            values,
+        })))
     }
 
     fn name(&self) -> String {
-        "CSV files".into()
+        "the source files".into()
     }
 }
 
@@ -502,5 +591,111 @@ mod tests {
         assert!(sql.starts_with("-- Hoppin append (PostgreSQL)"));
         assert!(sql.contains(r#""s"."hoppin_load_history""#));
         assert!(append_job("x".into(), Dialect::Postgres, &args(&["--table", "t"])).is_err());
+    }
+
+    fn sqlite_rows(url: &str, sql: &str) -> Vec<Vec<Option<String>>> {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async {
+                let mut db = Db::connect(url).await.unwrap();
+                db.query_text(sql).await.unwrap()
+            })
+    }
+
+    /// The amounts of the 0.1.1 review: SQLite used to store `1,234.00`
+    /// and `▲234` as text and sum them as 1, and the load still succeeded.
+    #[test]
+    fn amounts_and_dates_are_converted_on_sqlite() {
+        let dir = std::env::temp_dir().join(format!("hoppin-dbload-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db_path = dir.join("売上.db");
+        let _ = std::fs::remove_file(&db_path);
+        let url = format!("sqlite://{}?mode=rwc", db_path.display());
+        sqlite_rows(
+            &url,
+            "CREATE TABLE \"売上\" (\"年月\" TEXT, \"店舗\" TEXT, \"金額\" DECIMAL(16,2), \
+             \"番号\" TEXT, \"売上日\" DATE)",
+        );
+        let csv = dir.join("売上明細表_202611.csv");
+        let load = |body: &str| {
+            std::fs::write(&csv, body).unwrap();
+            run(&args(&[
+                "--url",
+                &url,
+                "--table",
+                "売上",
+                "--month-column",
+                "年月",
+                "--columns",
+                "年月,店舗,金額,番号,売上日",
+                "--sum-columns",
+                "金額",
+                "--period",
+                "202611",
+                "--today",
+                "202612",
+                "--encoding",
+                "utf-8",
+                "--null",
+                "-",
+                "--execute",
+                csv.to_str().unwrap(),
+            ]))
+            .unwrap()
+        };
+        let total = || {
+            sqlite_rows(&url, "SELECT printf('%.2f', SUM(\"金額\")) FROM \"売上\"")[0][0].clone()
+        };
+        for amounts in [
+            ("1234.00", "-234"),
+            ("\"1,234.00\"", "-234"),
+            ("1234.00", "▲234"),
+            ("\"1,234.00\"", "▲234"),
+        ] {
+            let body = format!(
+                "年月,店舗,金額,番号,売上日\n\
+                 202611,𠮷野家,{},0001,令和8年11月4日\n\
+                 202611,서울,{},0002,2026/11/05\n\
+                 202611,臺北,-,0003,-\n",
+                amounts.0, amounts.1
+            );
+            assert_eq!(load(&body), 0, "{amounts:?}");
+            assert_eq!(total().as_deref(), Some("1000.00"), "{amounts:?}");
+        }
+        let rows = sqlite_rows(
+            &url,
+            "SELECT \"番号\", \"売上日\", typeof(\"金額\") FROM \"売上\" ORDER BY 1",
+        );
+        assert_eq!(
+            rows,
+            [
+                [
+                    Some("0001".into()),
+                    Some("2026-11-04".into()),
+                    Some("integer".into())
+                ],
+                [
+                    Some("0002".into()),
+                    Some("2026-11-05".into()),
+                    Some("integer".into())
+                ],
+                [Some("0003".into()), None, Some("null".into())],
+            ]
+        );
+        // Not a number, rounded away, a bad date: the load stops and the
+        // table keeps its rows.
+        for bad in ["12円", "1.005", "1,23"] {
+            let body = format!("年月,店舗,金額,番号,売上日\n202611,本店,{bad},0009,2026-11-01\n");
+            assert_eq!(load(&body), 1, "{bad}");
+            assert_eq!(total().as_deref(), Some("1000.00"), "{bad}");
+        }
+        assert_eq!(
+            load("年月,店舗,金額,番号,売上日\n202611,本店,1,0009,11月1日\n"),
+            1
+        );
+        assert_eq!(total().as_deref(), Some("1000.00"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

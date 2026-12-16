@@ -7,16 +7,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.2] - 2026-12-17
+
+Data accuracy for loads. Amounts written as `1,234.00` or `▲234` could be loaded into SQLite as text and summed as `1`, and the load still succeeded, because the totals were compared between the stage and the target, which held the same wrong values. Loads now convert values to the target's column types, refuse values that do not fit, and compare each sum column's total with the exact total read from the files. Also included: Excel output and password-protected `.xls` files.
+
+### Fixed
+
+- `hoppin db load` passed every value as text, so SQLite stored `1,234.00` and `▲234` as text and `SUM` read them as `1` and `0` (1,234.00 + -234 loaded as -233, `1,234.00` + `▲234` as 1), and the totals check passed. Values are now converted to the target column's type before loading: business amounts (`1,234.00`, `▲234`, `△5`, `(234)`, `¥1,234`, `1234-`) become numbers, dates (`2026/11/04`, `20261104`, `令和8年11月4日`, `R8.11.4`) become dates. A value that does not fit its column stops the load with its file, row and column, before the target is touched: text that is not a number or a date, more decimal places than the column keeps (`1.005` into `DECIMAL(16,2)`, which PostgreSQL and MySQL would round), or more digits than the column holds. Floating point noise from spreadsheets (`0.30000000000000004`) is rounded to 15 significant digits, as Excel shows it ([#38])
+- `--sum-columns` now reconciles three ways: the exact total read from the files (128-bit decimal, never floating point) must equal the stage total before the transaction, and the target total after the insert, on every database and on Snowflake. In sum columns, amounts such as `1,234` load as plain numbers (Snowflake would reject them) and any other text stops the load ([#38])
+- Release workflow: crates.io publishing stopped on the web UI files built in CI (`hoppin-server` packages `ui-dist/`, which is not in git). They are now allowed, only when git sees no other change. A version that is tagged but not on crates.io is finished from the tagged commit on the next run ([#37])
+
 ### Added
 
+- `hoppin_core::sql::ColumnType` / `coerce` (convert source text for a column type, with `DECIMAL(p,s)` precision and scale checks), `hoppin_core::number::DecimalTotal` (exact totals), `Step::ExpectSourceTotal` in the SQL and Snowflake plans, and `hoppin_db::Db::column_types` (PostgreSQL / MySQL / MariaDB `information_schema`, SQLite `pragma_table_info`) ([#38])
+- `--encoding ENC` and `--null VALUE` for `hoppin replace`, `replace-plan` and `db load` (CSV / TSV input), as in `inspect` and `convert`; both are part of the load fingerprint ([#38])
+- `hoppin db load --mode append --sum-columns A,B`: the stage total must equal the files' total ([#38])
+- The same amount scenarios (`1,234.00` / `▲234`, text in an amount column, a value the database rounds) run on SQLite in every PR and on PostgreSQL 17 / MySQL 8.4 / MariaDB 11 in the Databases workflow ([#38])
 - `.xlsb` files from Excel 2007 Beta 2 (an extra field in the sheet records, which Calamine rejects with "Unrecognized sheet relationship id") are repaired in memory and read ([#35])
 - Real-world file check: `HOPPIN_REAL_FIXTURES=1 cargo test -p hoppin-excel --test real_world` downloads the files in `fixtures/excel/real-world.toml`, checks their SHA-256 and reads every sheet ([#35])
 - `.xlsx` output: `hoppin_excel::XlsxSink` (a `RecordSink` for the engine, streamed with elixcee's writer, written to a temporary file and renamed) and `hoppin convert book.xls out.xlsx`; numbers stay numbers, decimals beyond 15 digits are kept exactly as text, dates are ISO text for now ([#33])
 - Password-protected `.xls` workbooks: RC4 (Excel 97/2000, LibreOffice) and RC4 CryptoAPI (Excel 2002 and later), with `--password-env VAR`; files protected with Excel's default password open without one; XOR obfuscation gives a clear error ([#33])
 
-### Fixed
+### Changed
 
-- Release workflow: crates.io publishing stopped on the web UI files built in CI (`hoppin-server` packages `ui-dist/`, which is not in git). They are now allowed, only when git sees no other change. A version that is tagged but not on crates.io is finished from the tagged commit on the next run ([#37])
+- Databases workflow pulls the official PostgreSQL / MySQL / MariaDB images from the ECR Public mirror (Docker Hub rate-limited the runners) ([#38])
+- `hoppin doctor` lists Excel, `hoppin db load` with SQLite, the load checks and `hoppin serve` ([#38])
 
 ## [0.1.1] - 2026-12-16
 
@@ -166,7 +181,8 @@ First published release (`hoppin` (CLI, `cargo install hoppin`), `hoppin-core`, 
 
 - `--on-missing delete`: months with no file are now deleted without being required in the stage checks, so the run no longer aborts; a run where every month is cleared skips the stage entirely. Cleared months are recorded in the new `cleared_periods` history column ([#7])
 
-[Unreleased]: https://github.com/kent-tokyo/hoppin/compare/v0.1.1...HEAD
+[Unreleased]: https://github.com/kent-tokyo/hoppin/compare/v0.1.2...HEAD
+[0.1.2]: https://github.com/kent-tokyo/hoppin/compare/v0.1.1...v0.1.2
 [0.1.1]: https://github.com/kent-tokyo/hoppin/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/kent-tokyo/hoppin/releases/tag/v0.1.0
 [0.0.3]: https://github.com/kent-tokyo/hoppin/releases/tag/v0.0.3
@@ -204,3 +220,4 @@ First published release (`hoppin` (CLI, `cargo install hoppin`), `hoppin-core`, 
 [#35]: https://github.com/kent-tokyo/hoppin/pull/35
 [#36]: https://github.com/kent-tokyo/hoppin/pull/36
 [#37]: https://github.com/kent-tokyo/hoppin/pull/37
+[#38]: https://github.com/kent-tokyo/hoppin/pull/38

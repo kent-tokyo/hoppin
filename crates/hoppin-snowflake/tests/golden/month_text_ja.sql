@@ -21,6 +21,8 @@ SELECT COUNT(*) FROM "SALES"."PUBLIC"."HOPPIN_STAGE_売上明細_hoppin_202611" 
 -- [check] must return 0, otherwise abort: a month being loaded has no rows in the source files
 SELECT COUNT(*) FROM (VALUES ('202611')) AS m(ym)
   WHERE m.ym NOT IN (SELECT DISTINCT "対象月" FROM "SALES"."PUBLIC"."HOPPIN_STAGE_売上明細_hoppin_202611");
+-- [check] must equal the total of 金額 computed from the source files, otherwise abort: total of 金額 in the stage does not match the source files
+SELECT SUM("金額") FROM "SALES"."PUBLIC"."HOPPIN_STAGE_売上明細_hoppin_202611";
 BEGIN TRANSACTION;
 DELETE FROM "SALES"."PUBLIC"."売上明細" WHERE "対象月" = '202611';
 INSERT INTO "SALES"."PUBLIC"."売上明細" ("対象月", "売上日", "得意先名", "金額")

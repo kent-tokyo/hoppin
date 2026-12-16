@@ -15,6 +15,7 @@
 use std::fmt;
 
 use crate::replace::{ReplacePlan, Step};
+use hoppin_core::number::{DecimalTotal, parse_number};
 
 /// Error from the database or the driver.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -191,6 +192,15 @@ pub async fn run_plan<E: Executor, S: RowSource>(
 ) -> Result<RunReport, RunError> {
     let mut in_tx = false;
     let mut rows = 0u64;
+    // Exact totals of the sum columns, computed while loading the stage.
+    let mut totals: Vec<(String, DecimalTotal)> = Vec::new();
+    for step in &plan.steps {
+        if let Step::ExpectSourceTotal { column, .. } = step
+            && !totals.iter().any(|(c, _)| c == column)
+        {
+            totals.push((column.clone(), DecimalTotal::new()));
+        }
+    }
     for (i, step) in plan.steps.iter().enumerate() {
         let result: Result<(), RunErrorKind> = match step {
             Step::Sql(sql) => {
@@ -212,12 +222,32 @@ pub async fn run_plan<E: Executor, S: RowSource>(
                 }),
                 Err(e) => Err(RunErrorKind::Sql(e.0)),
             },
+            Step::ExpectSourceTotal {
+                column,
+                sum_sql,
+                reason,
+            } => {
+                let expected = totals
+                    .iter()
+                    .find(|(c, _)| c == column)
+                    .and_then(|(_, t)| t.total());
+                let literal = expected.as_deref().unwrap_or("NULL");
+                let sql = format!("SELECT IFF(EQUAL_NULL(({sum_sql}),\n  {literal}), 0, 1)");
+                match exec.query_i64(&sql).await {
+                    Ok(0) => Ok(()),
+                    Ok(value) => Err(RunErrorKind::Check {
+                        reason: format!("{reason} (source total {literal})"),
+                        value,
+                    }),
+                    Err(e) => Err(RunErrorKind::Sql(e.0)),
+                }
+            }
             Step::RecordLoad => exec
                 .execute(&plan.record.success_sql(source.source_hashes().as_deref()))
                 .await
                 .map_err(|e| RunErrorKind::Sql(e.0)),
             Step::LoadStage { stage_table } => {
-                match load_stage(exec, stage_table, source, options).await {
+                match load_stage(exec, stage_table, source, options, &mut totals).await {
                     Ok(n) => {
                         rows = n;
                         Ok(())
@@ -261,8 +291,15 @@ async fn load_stage<E: Executor, S: RowSource>(
     stage_table: &str,
     source: &mut S,
     options: RunOptions,
+    totals: &mut [(String, DecimalTotal)],
 ) -> Result<u64, RunErrorKind> {
     let columns = source.columns().to_vec();
+    // Position of each sum column in the rows, with its total.
+    let sums: Vec<(usize, usize)> = totals
+        .iter()
+        .enumerate()
+        .filter_map(|(t, (c, _))| columns.iter().position(|x| x == c).map(|i| (i, t)))
+        .collect();
     if columns.is_empty() {
         return Err(RunErrorKind::BadSource("the source has no columns".into()));
     }
@@ -285,13 +322,28 @@ async fn load_stage<E: Executor, S: RowSource>(
     loop {
         let row = source.next_row().map_err(RunErrorKind::Source)?;
         let done = row.is_none();
-        if let Some(row) = row {
+        if let Some(mut row) = row {
             if row.len() != width {
                 return Err(RunErrorKind::BadSource(format!(
                     "row {} has {} values, expected {width}",
                     total + in_batch as u64 + 1,
                     row.len()
                 )));
+            }
+            // Amounts such as `1,234` or `▲5` are loaded as plain numbers
+            // (Snowflake would reject them) and totalled exactly.
+            for &(i, t) in &sums {
+                let (column, sum) = &mut totals[t];
+                let Some(text) = &row[i] else { continue };
+                let n = parse_number(text).ok_or_else(|| {
+                    RunErrorKind::BadSource(format!(
+                        "row {}, column {column}: {text:?} is not a number, so it cannot be totalled",
+                        total + in_batch as u64 + 1
+                    ))
+                })?;
+                sum.add(&n)
+                    .map_err(|e| RunErrorKind::BadSource(format!("column {column}: {e}")))?;
+                row[i] = Some(n);
             }
             batch.extend(row);
             in_batch += 1;
@@ -515,7 +567,7 @@ mod tests {
     fn reconciliation_failure_rolls_back() {
         // Stage checks pass, row-count reconciliation is off by 2.
         let mut m = Mock {
-            check_values: vec![0, 0, 2],
+            check_values: vec![0, 0, 0, 2],
             ..Mock::default()
         };
         let err = block_on(run_plan(
@@ -531,6 +583,72 @@ mod tests {
         assert!(!m.log.contains(&"COMMIT".to_string()));
         assert!(m.log[rb + 1].contains("'failed'"));
         assert!(err.to_string().contains("rolled back"));
+    }
+
+    fn amounts(values: &[&str]) -> VecSource {
+        VecSource::new(
+            vec!["年月".into(), "金額".into()],
+            values
+                .iter()
+                .map(|v| vec![Some("202611".into()), Some(v.to_string())])
+                .collect(),
+        )
+    }
+
+    #[test]
+    fn formatted_amounts_load_as_numbers_and_match_the_source_total() {
+        let mut m = Mock::default();
+        block_on(run_plan(
+            &mut m,
+            &plan(),
+            &mut amounts(&["1,234.00", "▲234"]),
+            RunOptions::default(),
+        ))
+        .unwrap();
+        assert_eq!(
+            m.binds[0],
+            [
+                Some("202611".into()),
+                Some("1234.00".into()),
+                Some("202611".into()),
+                Some("-234".into())
+            ]
+        );
+        let check = m
+            .log
+            .iter()
+            .find(|s| s.contains("EQUAL_NULL((SELECT SUM(\"金額\")"))
+            .unwrap();
+        assert!(check.ends_with("1000), 0, 1)"), "{check}");
+
+        // The stage total differs from the source: stop before the delete.
+        let mut m = Mock {
+            check_values: vec![0, 0, 1],
+            ..Mock::default()
+        };
+        let err = block_on(run_plan(
+            &mut m,
+            &plan(),
+            &mut amounts(&["1.005"]),
+            RunOptions::default(),
+        ))
+        .unwrap_err();
+        assert!(!err.rolled_back);
+        assert!(err.to_string().contains("(source total 1.005)"), "{err}");
+        assert!(!m.log.iter().any(|s| s.starts_with("DELETE")));
+
+        let err = block_on(run_plan(
+            &mut Mock::default(),
+            &plan(),
+            &mut amounts(&["1", "12円"]),
+            RunOptions::default(),
+        ))
+        .unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("row 2, column 金額: \"12円\" is not a number"),
+            "{err}"
+        );
     }
 
     #[test]

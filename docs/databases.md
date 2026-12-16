@@ -34,6 +34,17 @@ hoppin db load --mode append --table 売上明細 --columns 対象月,売上日,
 
 The load history table defaults to `hoppin_load_history` next to the target and records file names, SHA-256 hashes, months, row count and status.
 
+Values are converted to the target's column types before they are loaded (types read from `information_schema`, or `pragma_table_info` on SQLite):
+
+| Column type | Accepted | Stops the load |
+|---|---|---|
+| `DECIMAL(p,s)` / `NUMERIC` | `1,234.00`, `▲234`, `△5`, `(234)`, `¥1,234`, `1234-` | text that is not a number; more decimal places than `s` (`1.005` into `DECIMAL(16,2)`, which PostgreSQL and MySQL would round); more digits than `p - s` |
+| integer types | the same, without decimal places | `1.5` |
+| `DATE` / `DATETIME` / `TIMESTAMP` | `2026-11-04`, `2026/11/04`, `20261104`, `2026年11月4日`, `令和8年11月4日`, `R8.11.4` | anything else |
+| text and other types | loaded as is (`0001` keeps its zeros) | — |
+
+The error names the file, row and column, and nothing has been changed yet. Floating point noise from spreadsheets (`0.30000000000000004`) is rounded to 15 significant digits, as Excel shows it. `--encoding ENC` and `--null VALUE` (repeatable) set how CSV files are read.
+
 ## Period replace
 
 Same steps on every database:
@@ -42,7 +53,8 @@ Same steps on every database:
 2. MySQL / MariaDB only: stop if the target is not InnoDB (MyISAM cannot roll back a failed delete).
 3. Create a temporary stage table like the target and insert the source rows.
 4. Stop if the stage has rows outside the selected months, or a selected month has no rows.
-5. One transaction: `DELETE` the months, `INSERT` from the stage, check row counts and totals of the chosen sum columns, write the history row, `COMMIT`. Any failure rolls back and is recorded in the history as `failed`.
+5. For each `--sum-columns` column, stop if the stage total differs from the exact total read from the files (computed in Hoppin as a 128-bit decimal, never floating point).
+6. One transaction: `DELETE` the months, `INSERT` from the stage, check row counts and totals of the chosen sum columns, write the history row, `COMMIT`. Any failure rolls back and is recorded in the history as `failed`.
 
 ## CJK pitfalls Hoppin handles
 

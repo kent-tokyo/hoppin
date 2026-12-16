@@ -95,8 +95,9 @@ fn execute(p: &Prepared) -> Result<Outcome, String> {
         }
     }
     let config = SnowflakeConfig::from_env().map_err(|e| e.to_string())?;
-    let mut source =
-        CsvFiles::new(p.files.clone(), p.columns.clone()).with_excel_options(p.excel.clone());
+    let mut source = CsvFiles::new(p.files.clone(), p.columns.clone())
+        .with_excel_options(p.excel.clone())
+        .with_csv_options(p.csv.clone());
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -147,6 +148,9 @@ pub struct CsvFiles {
     /// SHA-256 of each finished file, in order.
     hashes: Vec<String>,
     excel: ExcelOptions,
+    csv: CsvOptions,
+    /// File and row (CSV line, sheet row) of the last row returned.
+    last: Option<(String, u64)>,
 }
 
 /// The file being read.
@@ -179,8 +183,8 @@ pub fn read_options() -> CsvOptions {
 /// How the files are read, as text, for the load fingerprint: the CSV
 /// settings and the Excel settings (sheet, header rows, ...; a password is
 /// never included).
-pub fn read_options_label(excel: &ExcelOptions) -> String {
-    format!("csv {:?}; excel {:?}", read_options(), excel)
+pub fn read_options_label(csv: &CsvOptions, excel: &ExcelOptions) -> String {
+    format!("csv {csv:?}; excel {excel:?}")
 }
 
 /// Files `replace` can load: CSV / TSV / TXT (plain or gzip) and
@@ -211,7 +215,7 @@ impl<R: Read> Read for HashingReader<R> {
 
 /// Open a CSV / TSV file, plain or gzip (by content, like `inspect`),
 /// hashing the file's bytes as they are read.
-fn open_hashed(path: &str) -> std::io::Result<(CsvReader, SharedHasher)> {
+fn open_hashed(path: &str, options: &CsvOptions) -> std::io::Result<(CsvReader, SharedHasher)> {
     let hasher: SharedHasher =
         std::rc::Rc::new(std::cell::RefCell::new(Some((Sha256Hasher::new(), 0))));
     let raw = HashingReader {
@@ -223,10 +227,10 @@ fn open_hashed(path: &str) -> std::io::Result<(CsvReader, SharedHasher)> {
     let reader = if gzip {
         CsvReader::from_reader(
             flate2::bufread::MultiGzDecoder::new(buffered),
-            read_options(),
+            options.clone(),
         )?
     } else {
-        CsvReader::from_reader(buffered, read_options())?
+        CsvReader::from_reader(buffered, options.clone())?
     };
     Ok((reader, hasher))
 }
@@ -239,7 +243,20 @@ impl CsvFiles {
             current: None,
             hashes: Vec::new(),
             excel: crate::excel_cmd::default_options(),
+            csv: read_options(),
+            last: None,
         }
+    }
+
+    /// How to read CSV / TSV files (`--encoding`, `--null`).
+    pub fn with_csv_options(mut self, csv: CsvOptions) -> CsvFiles {
+        self.csv = csv;
+        self
+    }
+
+    /// File and row of the last row returned by `next_row`.
+    pub fn position(&self) -> Option<(&str, u64)> {
+        self.last.as_ref().map(|(f, r)| (f.as_str(), *r))
     }
 
     /// How to read spreadsheet files (`--sheet`, `--header-row`, ...).
@@ -265,7 +282,8 @@ impl CsvFiles {
                 hash,
             });
         } else {
-            let (reader, hasher) = open_hashed(&path).map_err(|e| format!("{path}: {e}"))?;
+            let (reader, hasher) =
+                open_hashed(&path, &self.csv).map_err(|e| format!("{path}: {e}"))?;
             let index = column_index(&path, reader.headers(), &self.columns)?;
             self.current = Some(Current::Csv {
                 path,
@@ -348,6 +366,7 @@ impl RowSource for CsvFiles {
                                 (!options.is_null(v)).then(|| v.to_string())
                             })
                             .collect();
+                        self.last = Some((path.clone(), rec.line));
                         return Ok(Some(row));
                     }
                 },
@@ -382,6 +401,7 @@ impl RowSource for CsvFiles {
                                 Some(c) => Some(c.to_text()),
                             });
                         }
+                        self.last = Some((path.clone(), row.row as u64));
                         return Ok(Some(values));
                     }
                 },

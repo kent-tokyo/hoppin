@@ -10,15 +10,18 @@
 //! 1. Create the load history table if it is missing.
 //! 2. Create a temporary stage table shaped like the target and load the
 //!    source rows into it.
-//! 3. Check the stage before touching the target.
+//! 3. Check the stage before touching the target, including that each sum
+//!    column's total equals the exact total read from the source.
 //! 4. In one transaction: delete the selected months (period replace only),
 //!    insert from the stage, reconcile row counts and totals, record the
 //!    load in the history table, then commit.
 
+mod coerce;
 mod dialect;
 mod plan;
 mod run;
 
+pub use coerce::{ColumnType, coerce};
 pub use dialect::Dialect;
 pub use plan::{
     FailureRecord, LoadMeta, PeriodColumn, Plan, PlanError, Step, Target, plan_append, plan_replace,
