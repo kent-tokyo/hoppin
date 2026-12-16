@@ -65,6 +65,14 @@ export const ENCODINGS = [
   ['gb18030', 'GB18030'],
   ['big5', 'Big5'],
   ['cp949', 'EUC-KR (CP949)'],
+  ['windows-1250', 'Windows-1250 (Central European)'],
+  ['iso-8859-2', 'ISO-8859-2 (Latin-2)'],
+  ['windows-1252', 'Windows-1252 (Western European)'],
+  ['iso-8859-15', 'ISO-8859-15 (Latin-9)'],
+  ['windows-1251', 'Windows-1251 (Cyrillic)'],
+  ['windows-1253', 'Windows-1253 (Greek)'],
+  ['windows-1254', 'Windows-1254 (Turkish)'],
+  ['windows-1257', 'Windows-1257 (Baltic)'],
 ] as const;
 
 export function encodingLabel(name: string): string {

@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- European encodings: Windows-1250 (Hungarian, Polish, Czech, Slovak, Slovenian, Croatian, Romanian), ISO-8859-2, Windows-1252 (`latin1` / `iso-8859-1` read as Windows-1252, as browsers and Excel do), ISO-8859-15, Windows-1251 (Cyrillic), Windows-1253 (Greek), Windows-1254 (Turkish) and Windows-1257 (Baltic), for reading (`--encoding`) and writing (`convert --to`). Auto-detection picks them from character statistics when no CJK hint is given, and `--lang` accepts European languages (`hu`, `pl`, `cs`, `de`, `fr`, `ru`, `el`, `tr`, `lt`, ...) or regions (`central-eu`, `western-eu`, `cyrillic`, `baltic`). Hungarian `ő` / `ű`, which Windows-1252 would read as `õ` / `û`, select Windows-1250 even in short samples. Detection of CJK files is unchanged: all CJK fixtures and 645 short / truncated CJK samples give the same result as before ([#48])
 - `hoppin mcp`: a Model Context Protocol server (standard input / output) so Claude and other AI clients can call Hoppin. Tools: `doctor`, `inspect` (JSON), `convert`, `replace_plan`, `db_check`, `db_load_plan`; `replace_execute` and `db_load_execute` only when started with `--allow-execute`. Each call runs the `hoppin` command with options checked against a list per tool (no `--execute`, `--url` or unknown options), patterns are expanded and every file checked against `--root DIR`, `convert` refuses existing output and reject files, and connection settings come only from the server's environment ([#45])
 
 ### Changed
@@ -239,3 +240,4 @@ First published release (`hoppin` (CLI, `cargo install hoppin`), `hoppin-core`, 
 [#41]: https://github.com/kent-tokyo/hoppin/pull/41
 [#42]: https://github.com/kent-tokyo/hoppin/pull/42
 [#45]: https://github.com/kent-tokyo/hoppin/pull/45
+[#48]: https://github.com/kent-tokyo/hoppin/pull/48
