@@ -3,6 +3,7 @@
 pub mod data;
 pub mod date;
 pub mod fingerprint;
+pub mod locale;
 pub mod notify;
 pub mod number;
 pub mod output;

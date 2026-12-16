@@ -6,6 +6,7 @@ mod db_load;
 mod doctor;
 mod excel_cmd;
 mod excel_convert;
+mod format_opts;
 mod mcp;
 mod notify;
 mod replace_exec;

@@ -543,6 +543,9 @@ const INSPECT_OPTS: &[Opt] = &[
     o("--delimiter", Val::Text),
     o("--header", Val::Text),
     o("--null", Val::Text),
+    o("--decimal", Val::Text),
+    o("--date-order", Val::Text),
+    o("--locale", Val::Text),
     o("--empty-is-text", Val::None),
     o("--normalize-width", Val::None),
     o("--sheet", Val::Text),
@@ -589,6 +592,9 @@ const CONVERT_OPTS: &[Opt] = &[
 const PLAN_OPTS: &[Opt] = &[
     o("--encoding", Val::Text),
     o("--null", Val::Text),
+    o("--decimal", Val::Text),
+    o("--date-order", Val::Text),
+    o("--locale", Val::Text),
     o("--sheet", Val::Text),
     o("--header-row", Val::Text),
     o("--header-rows", Val::Text),
@@ -614,6 +620,9 @@ const PLAN_OPTS: &[Opt] = &[
 const EXECUTE_OPTS: &[Opt] = &[
     o("--encoding", Val::Text),
     o("--null", Val::Text),
+    o("--decimal", Val::Text),
+    o("--date-order", Val::Text),
+    o("--locale", Val::Text),
     o("--sheet", Val::Text),
     o("--header-row", Val::Text),
     o("--header-rows", Val::Text),
@@ -741,7 +750,7 @@ pub const TOOLS: &[Tool] = &[
             counts, invalid rows, suspected mojibake, the period in the file name and each \
             column's inferred type. Excel: real format, sheets, header row, error cells. \
             Options: --encoding, --lang (ja, zh-Hans, zh-Hant, ko, hu, pl, de, fr, ru, ...), --delimiter, --header, \
-            --null, --empty-is-text, --normalize-width, --type COL=TYPE, --allow-no-match, \
+            --null, --empty-is-text, --normalize-width, --decimal, --date-order, --locale, --type COL=TYPE, --allow-no-match, \
             --fail-on-invalid, --sheet, --header-row, --header-rows, --data-start, --merged, \
             --skip-hidden, --xls-codepage, --max-cells, --max-memory, --password-env VAR.",
         command: &["inspect"],
@@ -784,7 +793,7 @@ pub const TOOLS: &[Tool] = &[
         description: "Dry run of a Snowflake period replace load: which files feed which \
             months, months without a file, and the SQL (DELETE the selected months and \
             INSERT the rows in one transaction, with row-count and total checks and load \
-            history). Changes nothing and does not connect. Options: --encoding, --null, \
+            history). Changes nothing and does not connect. Options: --encoding, --null, --decimal, --date-order, --locale, \
             --sum-columns A,B, --history-table, --tz-offset, --today YYYYMM, --load-id, \
             --period-from-name, --skip-unrecognized, --allow-delete-all, --on-missing \
             skip|error|delete, --same-month all|error, and the Excel read options.",
