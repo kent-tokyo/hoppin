@@ -1,6 +1,7 @@
 name: Databases
 
-# Tests against real PostgreSQL / MySQL / MariaDB / SQL Server / Oracle servers. Separate from the
+# Tests against real PostgreSQL / MySQL / MariaDB / SQL Server / Oracle servers
+# and an S3-compatible mock (moto). Separate from the
 # main CI so that it only runs (and only takes a runner) when database code
 # changes; one Linux job with five service containers.
 
@@ -12,6 +13,7 @@ on:
       - "crates/hoppin-cli/src/db_*.rs"
       - "crates/hoppin-core/src/sql/**"
       - "crates/hoppin-core/src/data.rs"
+      - "crates/hoppin-engine/src/remote.rs"
       - "Cargo.lock"
       - ".github/workflows/db.yml"
   pull_request:
@@ -20,6 +22,7 @@ on:
       - "crates/hoppin-cli/src/db_*.rs"
       - "crates/hoppin-core/src/sql/**"
       - "crates/hoppin-core/src/data.rs"
+      - "crates/hoppin-engine/src/remote.rs"
       - "Cargo.lock"
       - ".github/workflows/db.yml"
   workflow_dispatch:
@@ -97,6 +100,7 @@ jobs:
       HOPPIN_TEST_MARIADB_URL: mariadb://root:hoppin@127.0.0.1:3307/hoppin
       HOPPIN_TEST_SQLSERVER_URL: sqlserver://sa:Hoppin_pw1@127.0.0.1:1433/hoppin?trust_server_certificate=true
       HOPPIN_TEST_ORACLE_URL: oracle://hoppin:hoppin@127.0.0.1:1521/FREEPDB1
+      HOPPIN_TEST_S3_ENDPOINT: http://127.0.0.1:5055
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -109,3 +113,9 @@ jobs:
           -C -S localhost -U sa -P Hoppin_pw1 -Q "CREATE DATABASE hoppin"
       - run: cargo test -p hoppin-db --locked
       - run: cargo test -p hoppin --test incremental --locked
+      - name: Start an S3 mock
+        run: |
+          pipx install 'moto[server]'
+          nohup moto_server -p 5055 > moto.log 2>&1 &
+          for i in $(seq 30); do curl -sf http://127.0.0.1:5055/ >/dev/null && break; sleep 1; done
+      - run: cargo test -p hoppin --test s3 --locked

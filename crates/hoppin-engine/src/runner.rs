@@ -155,9 +155,16 @@ pub fn read_env_file(path: &Path) -> Result<Vec<(String, String)>, String> {
 }
 
 /// Where a pipeline reads or writes.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub enum Endpoint {
     File(PathBuf),
+    /// A file in object storage, read from or written to `local` (a
+    /// temporary copy that lives as long as the endpoint).
+    Remote {
+        remote: Box<crate::remote::Remote>,
+        local: PathBuf,
+        staging: std::sync::Arc<crate::remote::Staging>,
+    },
     /// A table or query in a database (`url` may hold a password).
     Db {
         url: String,
@@ -172,6 +179,7 @@ impl Endpoint {
     pub fn display(&self) -> String {
         match self {
             Endpoint::File(p) => p.display().to_string(),
+            Endpoint::Remote { remote, .. } => remote.to_string(),
             Endpoint::Db { url, what } => format!("{what} at {}", hoppin_db::redact_url(url)),
             Endpoint::Url(url) => crate::rest::redact(url),
         }
@@ -179,7 +187,7 @@ impl Endpoint {
 
     pub(crate) fn path(&self) -> Option<&Path> {
         match self {
-            Endpoint::File(p) => Some(p),
+            Endpoint::File(p) | Endpoint::Remote { local: p, .. } => Some(p),
             Endpoint::Db { .. } | Endpoint::Url(_) => None,
         }
     }
@@ -398,38 +406,76 @@ fn prepare(def: &PipelineDef, opts: &RunOptions) -> Result<Plan, String> {
                 .into(),
         );
     }
-    let end = |k: &StepKind| match k {
-        StepKind::CsvInput { file, .. }
-        | StepKind::ExcelInput { file, .. }
-        | StepKind::CsvOutput { file, .. }
-        | StepKind::ExcelOutput { file }
-        | StepKind::JsonInput { file, .. }
-        | StepKind::JsonOutput { file, .. }
-        | StepKind::ParquetInput { file, .. }
-        | StepKind::ParquetOutput { file, .. } => {
-            Endpoint::File(resolve_path(file, &opts.base_dir))
-        }
-        StepKind::RestInput { url, .. } => Endpoint::Url(url.clone()),
-        StepKind::DbInput { url, table, .. } => Endpoint::Db {
-            url: url.clone(),
-            what: table.clone().unwrap_or_else(|| "query".into()),
-        },
-        StepKind::DbOutput { url, table, .. } => Endpoint::Db {
-            url: url.clone(),
-            what: table.clone(),
-        },
-        _ => unreachable!("only inputs and outputs"),
+    let mut staging: Option<std::sync::Arc<crate::remote::Staging>> = None;
+    let mut staged = 0;
+    let mut end = |k: &StepKind| -> Result<Endpoint, String> {
+        Ok(match k {
+            StepKind::CsvInput { file, .. }
+            | StepKind::ExcelInput { file, .. }
+            | StepKind::CsvOutput { file, .. }
+            | StepKind::ExcelOutput { file }
+            | StepKind::JsonInput { file, .. }
+            | StepKind::JsonOutput { file, .. }
+            | StepKind::ParquetInput { file, .. }
+            | StepKind::ParquetOutput { file, .. } => match crate::remote::Remote::parse(file) {
+                None => Endpoint::File(resolve_path(file, &opts.base_dir)),
+                Some(remote) => {
+                    let remote = remote?;
+                    let s = match &staging {
+                        Some(s) => s.clone(),
+                        None => staging.insert(crate::remote::Staging::new()?).clone(),
+                    };
+                    staged += 1;
+                    Endpoint::Remote {
+                        local: s.path(staged, &remote),
+                        remote: Box::new(remote),
+                        staging: s,
+                    }
+                }
+            },
+            StepKind::RestInput { url, .. } => Endpoint::Url(url.clone()),
+            StepKind::DbInput { url, table, .. } => Endpoint::Db {
+                url: url.clone(),
+                what: table.clone().unwrap_or_else(|| "query".into()),
+            },
+            StepKind::DbOutput { url, table, .. } => Endpoint::Db {
+                url: url.clone(),
+                what: table.clone(),
+            },
+            _ => unreachable!("only inputs and outputs"),
+        })
     };
-    let inputs: Vec<(String, Endpoint)> = steps
-        .iter()
-        .filter(|s| s.kind.is_input())
-        .map(|s| (s.name.clone(), end(&s.kind)))
-        .collect();
-    let outputs: Vec<(String, Endpoint)> = steps
-        .iter()
-        .filter(|s| s.kind.is_output())
-        .map(|s| (s.name.clone(), end(&s.kind)))
-        .collect();
+    let mut inputs: Vec<(String, Endpoint)> = Vec::new();
+    let mut outputs: Vec<(String, Endpoint)> = Vec::new();
+    for s in &steps {
+        if s.kind.is_input() {
+            let e = end(&s.kind).map_err(|e| format!("step `{}`: {e}", s.name))?;
+            if let Endpoint::Remote { remote, local, .. } = &e {
+                crate::remote::prepare_parent(local)?;
+                remote
+                    .download(local)
+                    .map_err(|e| format!("step `{}`: {e}", s.name))?;
+            }
+            inputs.push((s.name.clone(), e));
+        } else if s.kind.is_output() {
+            let e = end(&s.kind).map_err(|e| format!("step `{}`: {e}", s.name))?;
+            outputs.push((s.name.clone(), e));
+        }
+    }
+    for (i, (name, o)) in outputs.iter().enumerate() {
+        let Endpoint::Remote { remote: r, .. } = o else {
+            continue;
+        };
+        for (other, e) in inputs.iter().chain(&outputs[..i]) {
+            if let Endpoint::Remote { remote, .. } = e
+                && remote == r
+            {
+                return Err(format!(
+                    "`{name}` and `{other}` both use {r}; write to another file"
+                ));
+            }
+        }
+    }
     for (i, (name, o)) in outputs.iter().enumerate() {
         let Some(o) = o.path() else { continue };
         for (input, e) in &inputs {
@@ -530,6 +576,14 @@ pub fn run(def: &PipelineDef, opts: &RunOptions) -> Result<RunResult, String> {
     let plan = prepare(def, opts)?;
     let built = graph::build(plan)?;
     let r = graph::execute(built, &def.name, opts.progress.clone())?;
+    // Every output has committed: copy the staged files to their places.
+    for (name, e) in &r.outputs {
+        if let Endpoint::Remote { remote, local, .. } = e {
+            remote.upload(local).map_err(|e| {
+                format!("step `{name}`: {e} (the other outputs are written; run again to upload)")
+            })?;
+        }
+    }
     if let Some(path) = &opts.state_file
         && !r.checkpoints.is_empty()
     {

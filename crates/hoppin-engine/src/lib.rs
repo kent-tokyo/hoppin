@@ -20,6 +20,7 @@ pub mod json;
 pub mod memory;
 pub mod parquet;
 pub mod pivot;
+pub mod remote;
 pub mod rest;
 pub mod runner;
 pub mod spill;

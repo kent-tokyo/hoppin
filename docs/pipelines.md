@@ -86,6 +86,8 @@ Without `[[hops]]`, steps run in the order written: an input first, transforms, 
 
 Every step has a `name` (unique) and may have a `note`. Input columns are text until a `cast` step converts them.
 
+**Files in Amazon S3.** Any file step (`csv-*`, `excel-*`, `json-*`, `parquet-*`) takes `file = "s3://bucket/folder/file.csv"`. An input is downloaded to a temporary folder before the run; an output is written there and uploaded after every output of the run has committed, so a failed run leaves the old object untouched. Credentials come from the environment as for the AWS CLI: `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN`, `AWS_REGION` (or `AWS_DEFAULT_REGION`); for MinIO and other S3-compatible storage also `AWS_ENDPOINT_URL` (path-style; `http://` allowed). Files over 16 MB are uploaded in parts. Temporary copies are removed after the run.
+
 ## Graphs
 
 ```toml

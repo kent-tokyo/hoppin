@@ -135,7 +135,8 @@ Order of work: MySQL bulk load, PostgreSQL `COPY`, upsert / merge, incremental s
 | REST API | P0 (done: `rest-input`, JSON APIs with cursor, page-number and `Link` header paging) |
 | SQL Server | P1 (done: every database feature, `sqlserver://`; Hop MSSQL connections imported) |
 | Oracle | P1 (done: every database feature, `oracle://` by service name, no Oracle Client needed; Hop Oracle connections imported) |
-| SFTP, Amazon S3 | P1 |
+| Amazon S3 | P1 (done: `s3://` in every file step; AWS environment credentials, S3-compatible endpoints) |
+| SFTP | P1 |
 | Parquet | P1 (done: `parquet-input`, `parquet-output`; Hop Parquet output imported) |
 | XML | P1 |
 | Google Sheets, BigQuery, Azure Blob Storage | P2 |
