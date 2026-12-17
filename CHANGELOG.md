@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.1] - 2026-12-17
+
+Snowflake bulk loads, the last part of roadmap Phase 5.
+
+### Added
+
+- Snowflake bulk loads: `hoppin replace --execute --stage @DB.SCHEMA.STAGE --stage-url s3://bucket/folder` writes the rows as gzip CSV files (500,000 rows each, every value quoted, so empty strings, NULLs, line breaks and CJK text arrive unchanged) to a new folder of the run behind an external stage. It loads them into the temporary table with `COPY INTO … ON_ERROR = ABORT_STATEMENT`, checks that every row arrived, and deletes the files. When the copy fails, the files are kept so you can look at them. The exact amount totals, the transaction and the load history work as before. Uploads use the usual `AWS_*` settings. The dry run says which way the rows will be loaded ([#NN])
+
 ## [0.6.0] - 2026-12-17
 
 Roadmap Phase 5: connectors and bulk loads. Hoppin now reads and writes SQL Server, Oracle, JSON, REST APIs, Parquet, Amazon S3 and SFTP. It loads databases in bulk, upserts by key and reads incrementally. The web UI gains a pipeline and workflow editor, which was started early from Phase 6.
@@ -406,7 +414,8 @@ First published release (`hoppin` (CLI, `cargo install hoppin`), `hoppin-core`, 
 
 - `--on-missing delete`: months with no file are now deleted without being required in the stage checks, so the run no longer aborts; a run where every month is cleared skips the stage entirely. Cleared months are recorded in the new `cleared_periods` history column ([#7])
 
-[Unreleased]: https://github.com/kent-tokyo/hoppin/compare/v0.6.0...HEAD
+[Unreleased]: https://github.com/kent-tokyo/hoppin/compare/v0.6.1...HEAD
+[0.6.1]: https://github.com/kent-tokyo/hoppin/compare/v0.6.0...v0.6.1
 [0.6.0]: https://github.com/kent-tokyo/hoppin/compare/v0.5.1...v0.6.0
 [0.5.1]: https://github.com/kent-tokyo/hoppin/compare/v0.5.0...v0.5.1
 [0.5.0]: https://github.com/kent-tokyo/hoppin/compare/v0.4.1...v0.5.0

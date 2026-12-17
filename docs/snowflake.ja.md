@@ -28,11 +28,12 @@
 - ウェアハウスの `USAGE`
 - データベース・スキーマの `USAGE`、スキーマでの `CREATE TABLE`（一時テーブル・取込履歴テーブル用）
 - 対象テーブルの `SELECT`・`INSERT`・`DELETE`
+- `--stage` を使う場合: 外部ステージの `USAGE`
 
 ## 実行の流れ
 
 1. 取込履歴テーブルが無ければ作成
-2. 一時テーブル（対象テーブルと同じ形）を作成し、ファイルの行をバッチ `INSERT` で投入
+2. 一時テーブル（対象テーブルと同じ形）を作成し、ファイルの行を投入する。通常はバッチ `INSERT`、`--stage` を指定すると外部ステージのファイルから `COPY INTO`（[外部ステージ経由の一括ロード](#外部ステージ経由の一括ロード--stage) を参照）
 3. 検査（期間外の行・行の無い月、`--sum-columns` の合計がファイルから正確に計算した合計と一致するか）。問題があれば中止（対象テーブルは変更しない）
 4. トランザクション: 指定月を `DELETE` → 一時テーブルから `INSERT` → **件数と `--sum-columns` の合計を突合**（ファイル = 一時テーブル = 対象テーブル）→ 取込履歴に記録 → `COMMIT`
 5. 途中で失敗したら `ROLLBACK` し、取込履歴に `status = 'failed'` とエラー内容を記録
@@ -41,6 +42,27 @@
 CSV はヘッダー行の列名で `--columns` と対応づける（列の順序は問わない）。読めない行が 1 行でもあれば中止する。`--sum-columns` の列では `1,234`・`▲234`・`(234)`・`¥1,234` のような金額表記を数値として登録し（Snowflake はそのままでは受け付けない）、それ以外の文字列があれば中止する。合計は浮動小数点を使わず 128 ビットの 10 進数で計算する。
 
 Excel ファイルも同じく列名で対応づける。読み方は `hoppin inspect` と同じオプションで指定する: `--sheet`（シート名か番号、既定は先頭）、`--header-row`（既定 `auto` はタイトル行を飛ばして見出し行を探す）、`--header-rows`、`--data-start`、`--merged fill`、`--skip-hidden`、`--password-env` など。日付セルは `YYYY-MM-DD`（時刻があれば `YYYY-MM-DD HH:MM:SS`）、`#N/A` などのエラーセルがあれば中止する。CSV と Excel を混ぜて指定してもよい。これらの設定は取込のフィンガープリントに含まれるので、シートや見出し行を変えると `--skip-unchanged` でも取り込み直す。
+
+## 外部ステージ経由の一括ロード（`--stage`）
+
+大きなファイルでは、外部ステージと、その URL が指す S3 フォルダーを指定する。
+
+```sh
+hoppin replace --execute … --stage @SALES.PUBLIC.HOPPIN_STAGE --stage-url s3://my-bucket/hoppin
+```
+
+Hoppin は行を（上と同じく金額を変換・集計したうえで）50 万行ずつの gzip CSV ファイルにし、`--stage-url` の下に実行ごとの新しいフォルダーを作って置く。それを `COPY INTO … ON_ERROR = ABORT_STATEMENT` で一時テーブルに読み込み、書いた行数と一時テーブルの行数が一致することを確かめてから、ファイルを削除する。読み込みに失敗した場合は、Snowflake に渡した内容を確認できるようファイルを残す（場所はメッセージに出る）。確認後に削除する。ファイルの値はすべて引用符で囲むので、空文字は空文字、NULL は NULL のまま、改行・引用符・日中韓の文字もそのまま届く。その後の流れ（チェック、トランザクション、取込履歴）は `--stage` なしと同じ。
+
+Snowflake 側で一度だけ準備する（バケットへのアクセスにはストレージ統合を使うのが一般的）。
+
+```sql
+CREATE STAGE SALES.PUBLIC.HOPPIN_STAGE
+  URL = 's3://my-bucket/hoppin/'
+  STORAGE_INTEGRATION = my_s3_integration;
+GRANT USAGE ON STAGE SALES.PUBLIC.HOPPIN_STAGE TO ROLE HOPPIN_LOADER;
+```
+
+S3 へのアップロードには通常の `AWS_ACCESS_KEY_ID`・`AWS_SECRET_ACCESS_KEY`・`AWS_REGION`（S3 互換ストレージは `AWS_ENDPOINT_URL`）を使う。このキーにはフォルダーへの `s3:PutObject` と `s3:DeleteObject` が必要。Hoppin が使う Snowflake ドライバーはファイルをアップロードできないため、Snowflake の内部ステージ（`PUT`）には対応していない。
 
 ## 再実行の管理（`--skip-unchanged`）
 
@@ -80,4 +102,4 @@ hoppin replace --execute --table SALES.PUBLIC.売上明細 --month-column 対象
 ## 現時点の制限
 
 - 入力は CSV / TSV / TXT（gzip 圧縮の `.csv.gz` なども可）と Excel（`.xlsx` / `.xlsm` / `.xlsb` / `.xls` / `.ods`）
-- ステージは一時テーブルへのバッチ `INSERT`。1 回の `INSERT` はバインド値 16,000 個まで（8 列なら 2,000 行、50 列なら 320 行）、行数は Snowflake の上限 16,384 行まで。大容量向けの `PUT` + `COPY INTO` 経路は今後追加
+- ステージは一時テーブルへのバッチ `INSERT`。1 回の `INSERT` はバインド値 16,000 個まで（8 列なら 2,000 行、50 列なら 320 行）、行数は Snowflake の上限 16,384 行まで。大きなファイルには `--stage` を使う（Amazon S3 の外部ステージ。`PUT` を使う内部ステージには対応していない）

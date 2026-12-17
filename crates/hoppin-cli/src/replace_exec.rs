@@ -12,7 +12,9 @@ use std::io::{BufRead, BufReader, Read};
 use hoppin_core::fingerprint::Sha256Hasher;
 use hoppin_csv::{CsvOptions, CsvReader, Row};
 use hoppin_excel::{Cell, ExcelOptions, ExcelReader};
-use hoppin_snowflake::{RowSource, RunOptions, SnowflakeConfig, connect, is_unchanged, run_plan};
+use hoppin_snowflake::{
+    RowSource, RunOptions, SnowflakeConfig, StageFiles, connect, is_unchanged, run_plan_staged,
+};
 
 use crate::replace_plan::{Prepared, prepare};
 
@@ -132,23 +134,84 @@ fn execute(p: &Prepared) -> Result<Outcome, String> {
             });
         }
         hoppin_snowflake::check_target_columns(&mut session, &p.table, source.columns()).await?;
-        run_plan(&mut session, plan, &mut source, RunOptions::default())
-            .await
-            .map(|r| {
-                if let Some(s) = source.row_filter().summary() {
-                    println!("{s}");
-                }
-                if let Some(s) = source.unpivot_summary() {
-                    println!("{s}");
-                }
-                crate::db_load::print_comparisons(&r.comparisons);
-                Outcome {
-                    rows: r.rows,
-                    unchanged: false,
-                }
-            })
-            .map_err(|e| e.to_string())
+        let mut stage = p.stage.as_ref().map(S3Stage::new);
+        let files = stage.as_mut().map(|s| s as &mut dyn StageFiles);
+        run_plan_staged(
+            &mut session,
+            plan,
+            &mut source,
+            RunOptions::default(),
+            files,
+        )
+        .await
+        .map(|r| {
+            if let Some(s) = source.row_filter().summary() {
+                println!("{s}");
+            }
+            if let Some(s) = source.unpivot_summary() {
+                println!("{s}");
+            }
+            crate::db_load::print_comparisons(&r.comparisons);
+            Outcome {
+                rows: r.rows,
+                unchanged: false,
+            }
+        })
+        .map_err(|e| e.to_string())
     })
+}
+
+/// The S3 folder behind a Snowflake external stage (`--stage`,
+/// `--stage-url`). Each load writes into a folder of its own, so two loads
+/// never see each other's files and Snowflake never skips a file it loaded
+/// before under the same name.
+struct S3Stage {
+    location: String,
+    url: String,
+}
+
+impl S3Stage {
+    fn new(t: &crate::replace_plan::StageTarget) -> S3Stage {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let folder = format!("hoppin-{}-{nanos:x}", std::process::id());
+        S3Stage {
+            location: format!("{}/{folder}/", t.stage),
+            url: format!("{}/{folder}", t.url),
+        }
+    }
+
+    fn remote(&self, name: &str) -> Result<hoppin_engine::remote::Remote, String> {
+        hoppin_engine::remote::Remote::parse(&format!("{}/{name}", self.url))
+            .unwrap_or_else(|| Err(format!("{} is not an S3 folder", self.url)))
+    }
+}
+
+/// Runs `f` on its own thread: the S3 client starts its own runtime, which
+/// cannot start inside the one running the Snowflake session.
+fn off_runtime<T: Send>(f: impl FnOnce() -> T + Send) -> T {
+    std::thread::scope(|s| s.spawn(f).join().expect("the S3 thread does not panic"))
+}
+
+impl StageFiles for S3Stage {
+    fn location(&self) -> &str {
+        &self.location
+    }
+
+    fn upload(&mut self, name: &str, path: &Path) -> Result<(), String> {
+        let remote = self.remote(name)?;
+        off_runtime(|| remote.upload(path))
+    }
+
+    fn remove(&mut self, names: &[String]) -> Result<(), String> {
+        let remotes = names
+            .iter()
+            .map(|n| self.remote(n))
+            .collect::<Result<Vec<_>, _>>()?;
+        off_runtime(|| remotes.iter().try_for_each(|r| r.delete()))
+    }
 }
 
 /// CSV / TSV / TXT, plain or gzip (`.csv.gz`).

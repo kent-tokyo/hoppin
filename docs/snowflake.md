@@ -28,11 +28,12 @@ The role needs:
 - `USAGE` on the warehouse
 - `USAGE` on the database and schema, `CREATE TABLE` in the schema (for the stage table and the load history table)
 - `SELECT`, `INSERT` and `DELETE` on the target table
+- With `--stage`: `USAGE` on the external stage
 
 ## What a run does
 
 1. Creates the load history table if it does not exist
-2. Creates a temporary table shaped like the target and fills it with the file rows by batched `INSERT`
+2. Creates a temporary table shaped like the target and fills it with the file rows: by batched `INSERT`, or with `--stage` by `COPY INTO` from files in an external stage (see [Bulk loads](#bulk-loads-through-an-external-stage---stage))
 3. Checks: rows outside the period, months with no rows, and whether each `--sum-columns` total equals the exact total read from the files. On any problem it stops without touching the target table
 4. In one transaction: `DELETE` the selected months → `INSERT` from the temporary table → **reconcile row counts and `--sum-columns` totals** (files = stage = target) → record the load history → `COMMIT`
 5. On any failure: `ROLLBACK`, and record `status = 'failed'` with the error in the load history
@@ -41,6 +42,27 @@ The role needs:
 CSV columns are matched to `--columns` by the header names (column order does not matter). A single unreadable row stops the load. In `--sum-columns` columns, amounts written as `1,234`, `▲234`, `(234)` or `¥1,234` are loaded as numbers (Snowflake would reject them as they are), and any other text stops the load. Totals are computed as 128-bit decimals, never floating point.
 
 Excel files are matched by column name too, and read with the same options as `hoppin inspect`: `--sheet` (name or number, default the first sheet), `--header-row` (the default `auto` skips title rows to find the header), `--header-rows`, `--data-start`, `--merged fill`, `--skip-hidden`, `--password-env` and so on. Date cells are loaded as `YYYY-MM-DD` (`YYYY-MM-DD HH:MM:SS` with a time); an error cell such as `#N/A` stops the load. CSV and Excel files can be mixed. These settings are part of the load fingerprint, so changing the sheet or the header row reloads even with `--skip-unchanged`.
+
+## Bulk loads through an external stage (`--stage`)
+
+For large files, give an external stage and the S3 folder its URL points at:
+
+```sh
+hoppin replace --execute … --stage @SALES.PUBLIC.HOPPIN_STAGE --stage-url s3://my-bucket/hoppin
+```
+
+Hoppin then writes the rows (with amounts converted and totalled as above) as gzip CSV files of 500,000 rows to a new folder of this run under `--stage-url`. It loads them into the temporary table with `COPY INTO … ON_ERROR = ABORT_STATEMENT`, checks that the table holds as many rows as were written, and deletes the files. When the copy fails, the files are kept (the message says where) so you can see what Snowflake was given; delete them when done. Every value is quoted in the files, so empty strings stay empty strings, NULL stays NULL, and line breaks, quotes and CJK text arrive unchanged. The rest of the run (checks, the transaction and the load history) is the same as without `--stage`.
+
+Set up once in Snowflake (a storage integration is the usual way to give Snowflake access to the bucket):
+
+```sql
+CREATE STAGE SALES.PUBLIC.HOPPIN_STAGE
+  URL = 's3://my-bucket/hoppin/'
+  STORAGE_INTEGRATION = my_s3_integration;
+GRANT USAGE ON STAGE SALES.PUBLIC.HOPPIN_STAGE TO ROLE HOPPIN_LOADER;
+```
+
+Hoppin uploads to S3 with the usual `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` and `AWS_REGION` (`AWS_ENDPOINT_URL` for S3-compatible storage). That key needs `s3:PutObject` and `s3:DeleteObject` on the folder. Snowflake's internal stages (`PUT`) are not supported, because the Snowflake driver Hoppin uses cannot upload files.
 
 ## Re-runs (`--skip-unchanged`)
 
@@ -80,4 +102,4 @@ Japanese, Chinese and Korean table and column names work as they are; identifier
 ## Current limits
 
 - Inputs: CSV / TSV / TXT (also gzip-compressed, such as `.csv.gz`) and Excel (`.xlsx` / `.xlsm` / `.xlsb` / `.xls` / `.ods`)
-- The stage is filled by batched `INSERT` into a temporary table. One `INSERT` holds at most 16,000 bound values (2,000 rows of 8 columns, 320 rows of 50 columns) and at most Snowflake's limit of 16,384 rows. A bulk path with `PUT` + `COPY INTO` comes later
+- The stage is filled by batched `INSERT` into a temporary table. One `INSERT` holds at most 16,000 bound values (2,000 rows of 8 columns, 320 rows of 50 columns) and at most Snowflake's limit of 16,384 rows. For large files use `--stage` (external stage on Amazon S3; internal stages with `PUT` are not supported)
