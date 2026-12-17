@@ -266,6 +266,23 @@ pub fn convert(
     for st in &mut steps {
         replace_text(&mut st.kind, &here);
     }
+    // A password in an sftp:// file name stays out of the definition.
+    let had_password = std::cell::Cell::new(false);
+    let strip = |s: &str| match sftp_password(s) {
+        Some(clean) => {
+            had_password.set(true);
+            clean
+        }
+        None => s.to_string(),
+    };
+    for st in &mut steps {
+        replace_text(&mut st.kind, &strip);
+    }
+    if had_password.get() {
+        notes.push(
+            "an sftp:// file name had a password; it is not written to the file: set HOPPIN_SFTP_PASSWORD, or sign in with a key (HOPPIN_SFTP_KEY)".into(),
+        );
+    }
     let _ = folder;
 
     Ok(Imported {
@@ -281,6 +298,16 @@ pub fn convert(
         notes,
     })
     .and_then(tidy)
+}
+
+/// `sftp://user:secret@host/x` → `sftp://user@host/x`; `None` when there is
+/// no password.
+fn sftp_password(s: &str) -> Option<String> {
+    let rest = s.strip_prefix("sftp://")?;
+    let (authority, path) = rest.split_once('/').unwrap_or((rest, ""));
+    let (auth, host) = authority.rsplit_once('@')?;
+    let (user, _) = auth.split_once(':')?;
+    Some(format!("sftp://{user}@{host}/{path}"))
 }
 
 /// Parameters of an imported file: its own, then the connection URLs, then
@@ -1722,6 +1749,16 @@ mod tests {
         );
         assert!(notes.iter().any(|n| n.contains("password")), "{notes:?}");
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn sftp_passwords_stay_out() {
+        assert_eq!(
+            sftp_password("sftp://etl:p@ss@h:22/in/a.csv").as_deref(),
+            Some("sftp://etl@h:22/in/a.csv")
+        );
+        assert_eq!(sftp_password("sftp://etl@h/a.csv"), None);
+        assert_eq!(sftp_password("/data/a.csv"), None);
     }
 
     #[test]

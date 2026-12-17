@@ -88,6 +88,8 @@ file = "out/売上_${YM}.csv"
 
 **Amazon S3 のファイル。** ファイルを扱うステップ（`csv-*`、`excel-*`、`json-*`、`parquet-*`）はすべて `file = "s3://bucket/folder/file.csv"` を受け付ける。入力は実行前に一時フォルダーへダウンロードする。出力はそこに書き、実行のすべての出力がコミットされてからアップロードするので、失敗した実行は既存のオブジェクトを変えない。認証情報は AWS CLI と同じ環境変数から読む: `AWS_ACCESS_KEY_ID`、`AWS_SECRET_ACCESS_KEY`、`AWS_SESSION_TOKEN`、`AWS_REGION`（または `AWS_DEFAULT_REGION`）。MinIO など S3 互換のストレージは `AWS_ENDPOINT_URL` も設定する（パス形式。`http://` も可）。16 MB を超えるファイルは分割してアップロードする。一時コピーは実行後に削除する。
 
+**SFTP サーバーのファイル。** 同じステップで `file = "sftp://user@host/data/売上.csv"` と書ける（ポートはホストの後に `:2222`。`sftp://user@host/~/in/売上.csv` はホームフォルダーからの相対パス）。ダウンロードとアップロードは S3 と同じ流れで、アップロードは同じフォルダーの一時ファイル名に書いてから名前を変えて置き換え、ないフォルダーは作る。サーバーのホスト鍵は `~/.ssh/known_hosts`（または `HOPPIN_SFTP_KNOWN_HOSTS` のファイル）に登録されている必要がある。未登録の鍵は実行を止め、フィンガープリントと登録用の `ssh-keyscan` の行を表示する（確認してから登録する）。鍵が変わっていれば必ず止める。サインイン: URL のパスワード（`sftp://user:pass@host/...`。`@` は `%40`）か `HOPPIN_SFTP_PASSWORD`、なければ `HOPPIN_SFTP_KEY` の秘密鍵（パスフレーズは `HOPPIN_SFTP_KEY_PASSPHRASE`）、なければ `~/.ssh/id_ed25519`・`id_ecdsa`・`id_rsa`。メッセージにパスワードは表示しない。
+
 ## グラフ
 
 ```toml

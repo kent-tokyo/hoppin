@@ -88,6 +88,8 @@ Every step has a `name` (unique) and may have a `note`. Input columns are text u
 
 **Files in Amazon S3.** Any file step (`csv-*`, `excel-*`, `json-*`, `parquet-*`) takes `file = "s3://bucket/folder/file.csv"`. An input is downloaded to a temporary folder before the run; an output is written there and uploaded after every output of the run has committed, so a failed run leaves the old object untouched. Credentials come from the environment as for the AWS CLI: `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN`, `AWS_REGION` (or `AWS_DEFAULT_REGION`); for MinIO and other S3-compatible storage also `AWS_ENDPOINT_URL` (path-style; `http://` allowed). Files over 16 MB are uploaded in parts. Temporary copies are removed after the run.
 
+**Files on an SFTP server.** The same steps take `file = "sftp://user@host/data/売上.csv"` (port `:2222` after the host if needed; `sftp://user@host/~/in/売上.csv` is relative to the home folder). Downloads and uploads work as for S3: an upload goes to a temporary name next to the target and is renamed into place, and missing folders are created. The server's host key must be in `~/.ssh/known_hosts` (or the file in `HOPPIN_SFTP_KNOWN_HOSTS`): an unknown key stops the run and shows its fingerprint with the `ssh-keyscan` line to add it after you have checked it; a changed key always stops it. Sign-in: a password in the URL (`sftp://user:pass@host/...`, written `%40` for `@`) or in `HOPPIN_SFTP_PASSWORD`, else the private key in `HOPPIN_SFTP_KEY` (passphrase in `HOPPIN_SFTP_KEY_PASSPHRASE`), else `~/.ssh/id_ed25519`, `id_ecdsa` or `id_rsa`. Messages never show the password.
+
 ## Graphs
 
 ```toml

@@ -1,4 +1,5 @@
-//! Files in object storage: `s3://bucket/key` in any file step.
+//! Files elsewhere: `s3://bucket/key` (see below) and
+//! `sftp://user@host/path` ([`crate::sftp`]) in any file step.
 //!
 //! An input is downloaded to a temporary folder before the run opens it;
 //! an output is written there and uploaded once every output of the run
@@ -25,12 +26,16 @@ const PART: usize = 8 * 1024 * 1024;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Remote {
     S3 { bucket: String, key: String },
+    Sftp(crate::sftp::SftpFile),
 }
 
 impl Remote {
     /// `None` for a local path; an error for a remote URL that is not
     /// complete.
     pub fn parse(s: &str) -> Option<Result<Remote, String>> {
+        if let Some(f) = crate::sftp::SftpFile::parse(s) {
+            return Some(f.map(Remote::Sftp));
+        }
         let rest = s.strip_prefix("s3://")?;
         Some(match rest.split_once('/') {
             Some((bucket, key)) if !bucket.is_empty() && !key.is_empty() && !key.ends_with('/') => {
@@ -49,6 +54,7 @@ impl Remote {
     pub fn file_name(&self) -> &str {
         match self {
             Remote::S3 { key, .. } => key.rsplit('/').next().unwrap_or(key),
+            Remote::Sftp(f) => f.file_name(),
         }
     }
 
@@ -64,6 +70,7 @@ impl Remote {
                     std::fs::write(to, &bytes).map_err(|e| format!("{}: {e}", to.display()))
                 })
             }
+            Remote::Sftp(f) => f.download(to),
         }
     }
 
@@ -111,6 +118,7 @@ impl Remote {
                     Ok(())
                 })
             }
+            Remote::Sftp(f) => f.upload(from),
         }
     }
 
@@ -135,6 +143,7 @@ impl std::fmt::Display for Remote {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Remote::S3 { bucket, key } => write!(f, "s3://{bucket}/{key}"),
+            Remote::Sftp(s) => s.fmt(f),
         }
     }
 }

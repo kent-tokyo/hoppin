@@ -23,6 +23,7 @@ pub mod pivot;
 pub mod remote;
 pub mod rest;
 pub mod runner;
+pub mod sftp;
 pub mod spill;
 pub mod suggest;
 pub mod transform;
