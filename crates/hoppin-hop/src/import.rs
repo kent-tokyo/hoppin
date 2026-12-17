@@ -814,6 +814,7 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
             with_field_names(
                 s,
                 StepKind::CsvInput {
+                    headers: Vec::new(),
                     file,
                     encoding: e.text_of("encoding").map(str::to_string),
                     delimiter: e.text_of("separator").map(str::to_string),
@@ -830,6 +831,7 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
             with_field_names(
                 s,
                 StepKind::CsvInput {
+                    headers: Vec::new(),
                     file: file.clone(),
                     encoding: e.text_of("encoding").map(str::to_string),
                     delimiter: e.text_of("separator").map(str::to_string),
@@ -916,6 +918,7 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
             let mut out = vec![StepDef {
                 name: s.name.clone(),
                 kind: StepKind::JsonInput {
+                    headers: Vec::new(),
                     file: file.clone(),
                     format: None,
                     path: root.filter(|r| !r.is_empty()),
@@ -964,6 +967,7 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
                 note("start column is not applied: Hoppin reads from the first column".into());
             }
             one(StepKind::ExcelInput {
+                headers: Vec::new(),
                 file,
                 sheet,
                 header_row: Some(if header { start + 1 } else { 0 }),
@@ -2468,6 +2472,7 @@ fn get_xml_data(s: &Step, note: &mut dyn FnMut(String)) -> Result<Vec<StepDef>, 
     let mut out = vec![StepDef {
         name: s.name.clone(),
         kind: StepKind::XmlInput {
+            headers: Vec::new(),
             file: names[0].to_string(),
             r#loop: lp,
             fields,

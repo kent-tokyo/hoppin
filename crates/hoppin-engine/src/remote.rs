@@ -1,5 +1,6 @@
 //! Files elsewhere: `s3://bucket/key` (see below) and
-//! `sftp://user@host/path` ([`crate::sftp`]) in any file step.
+//! `sftp://user@host/path` ([`crate::sftp`]) in any file step, and
+//! `https://...` ([`crate::download`]) in input steps.
 //!
 //! An input is downloaded to a temporary folder before the run opens it;
 //! an output is written there and uploaded once every output of the run
@@ -25,8 +26,13 @@ const PART: usize = 8 * 1024 * 1024;
 /// A file somewhere other than the local disk.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Remote {
-    S3 { bucket: String, key: String },
+    S3 {
+        bucket: String,
+        key: String,
+    },
     Sftp(crate::sftp::SftpFile),
+    /// Read only.
+    Web(crate::download::WebFile),
 }
 
 impl Remote {
@@ -35,6 +41,9 @@ impl Remote {
     pub fn parse(s: &str) -> Option<Result<Remote, String>> {
         if let Some(f) = crate::sftp::SftpFile::parse(s) {
             return Some(f.map(Remote::Sftp));
+        }
+        if let Some(f) = crate::download::WebFile::parse(s) {
+            return Some(f.map(Remote::Web));
         }
         let rest = s.strip_prefix("s3://")?;
         Some(match rest.split_once('/') {
@@ -55,6 +64,7 @@ impl Remote {
         match self {
             Remote::S3 { key, .. } => key.rsplit('/').next().unwrap_or(key),
             Remote::Sftp(f) => f.file_name(),
+            Remote::Web(f) => f.file_name(),
         }
     }
 
@@ -71,6 +81,7 @@ impl Remote {
                 })
             }
             Remote::Sftp(f) => f.download(to),
+            Remote::Web(f) => f.download(to),
         }
     }
 
@@ -119,6 +130,9 @@ impl Remote {
                 })
             }
             Remote::Sftp(f) => f.upload(from),
+            Remote::Web(_) => Err(format!(
+                "{self}: writing to a web address is not supported; write to a local file, s3:// or sftp://, or send rows with an `http` step"
+            )),
         }
     }
 
@@ -136,6 +150,7 @@ impl Remote {
                 })
             }
             Remote::Sftp(_) => Err(format!("{self}: deleting SFTP files is not supported")),
+            Remote::Web(_) => Err(format!("{self}: deleting web files is not supported")),
         }
     }
 
@@ -161,6 +176,7 @@ impl std::fmt::Display for Remote {
         match self {
             Remote::S3 { bucket, key } => write!(f, "s3://{bucket}/{key}"),
             Remote::Sftp(s) => s.fmt(f),
+            Remote::Web(w) => w.fmt(f),
         }
     }
 }

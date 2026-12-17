@@ -102,6 +102,8 @@ file = "out/売上_${YM}.csv"
 
 **SFTP サーバーのファイル。** 同じステップで `file = "sftp://user@host/data/売上.csv"` と書ける（ポートはホストの後に `:2222`。`sftp://user@host/~/in/売上.csv` はホームフォルダーからの相対パス）。ダウンロードとアップロードは S3 と同じ流れで、アップロードは同じフォルダーの一時ファイル名に書いてから名前を変えて置き換え、ないフォルダーは作る。サーバーのホスト鍵は `~/.ssh/known_hosts`（または `HOPPIN_SFTP_KNOWN_HOSTS` のファイル）に登録されている必要がある。未登録の鍵は実行を止め、フィンガープリントと登録用の `ssh-keyscan` の行を表示する（確認してから登録する）。鍵が変わっていれば必ず止める。サインイン: URL のパスワード（`sftp://user:pass@host/...`。`@` は `%40`）か `HOPPIN_SFTP_PASSWORD`、なければ `HOPPIN_SFTP_KEY` の秘密鍵（パスフレーズは `HOPPIN_SFTP_KEY_PASSPHRASE`）、なければ `~/.ssh/id_ed25519`・`id_ecdsa`・`id_rsa`。メッセージにパスワードは表示しない。
 
+**Web 上のファイル。** `csv-input`・`excel-input`・`json-input`・`parquet-input`・`xml-input` は `file = "https://example.com/export/sales.csv"`（または `http://`）も読める。ファイルを丸ごと返す API やサイト向け。実行前に一時フォルダーへダウンロードする（S3 と同じ）。`headers` でリクエストヘッダーを付けられる。トークンはパラメーターか環境変数から渡すのが普通: `headers = { Authorization = "Bearer ${API_TOKEN}" }`。HTTP 429・5xx とタイムアウトは 3 回まで再試行する（`Retry-After` に従う）。メッセージの URL はクエリを省く（キーが入っていることが多いため）。ヘッダーは表示しない。Web アドレスは読み込み専用で、出力に `https://` を指定すると実行前に止まる（API へ行を送るには `http` ステップを使う）。ページ単位で行を返す JSON API には `rest-input` を使う。
+
 ## グラフ
 
 ```toml
