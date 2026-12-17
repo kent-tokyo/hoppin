@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Steps `data-grid` (rows written in the definition, sent `repeat` times), `abort` (stops the run with an error, writing nothing, when more than `threshold` rows arrive), `log` (prints rows to standard error and passes them on) and `detect-empty` (one row of NULLs when its input is empty). `hoppin hop import` maps Apache Hop's Data grid, Generate rows, Abort, Write to log, Detect empty stream and Blocking transform to them. On the Hop 2.20 integration-test pipelines, 69.8 % of transforms now have an equivalent (was 44.3 %), and 205 pipelines import as ready (was 17). ([#114])
+
+### Changed
+
+- A branch may end at a `pass`, `abort`, `log` or `filter` step; its rows are dropped, as at the end of a branch in Apache Hop. ([#114])
+
 ## [0.6.1] - 2026-12-17
 
 Phase 5.1: reliability. Incremental loads no longer miss rows that share a timestamp with the last row read, and they can read late rows again. A pipeline with several database outputs checks all of them before any commits. The web editor can stop a run, download every rejected row, and keeps its run history on disk.
@@ -543,6 +551,7 @@ First published release (`hoppin` (CLI, `cargo install hoppin`), `hoppin-core`, 
 [#71]: https://github.com/kent-tokyo/hoppin/pull/71
 [#72]: https://github.com/kent-tokyo/hoppin/pull/72
 [#73]: https://github.com/kent-tokyo/hoppin/pull/73
+[#114]: https://github.com/kent-tokyo/hoppin/pull/114
 [#110]: https://github.com/kent-tokyo/hoppin/pull/110
 [#108]: https://github.com/kent-tokyo/hoppin/pull/108
 [#107]: https://github.com/kent-tokyo/hoppin/pull/107

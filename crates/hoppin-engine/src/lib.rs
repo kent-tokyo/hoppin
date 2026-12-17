@@ -13,6 +13,7 @@ mod db_step;
 pub mod definition;
 pub mod dimension;
 pub mod expr;
+pub mod flow;
 pub mod funcs;
 mod graph;
 pub mod join;

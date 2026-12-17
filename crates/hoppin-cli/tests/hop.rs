@@ -772,3 +772,46 @@ fn import_bulk_loader_replace_and_ignore() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Data grid, Generate rows, Abort, Write to log and Detect empty stream.
+#[test]
+fn import_test_data_and_abort() {
+    let dir = temp_copy("grid");
+    let hpl = dir.join("テストデータ.hpl");
+    let (ok, out, err) = hoppin(&["hop", "import", hpl.to_str().unwrap()]);
+    assert!(ok, "{out}{err}");
+    let toml = dir.join("テストデータ.hoppin.toml");
+    let text = std::fs::read_to_string(&toml).unwrap();
+    assert!(
+        text.contains("type = \"data-grid\"") && text.contains("repeat = 3"),
+        "{text}"
+    );
+    let (ok, out, err) = hoppin(&["run", toml.to_str().unwrap()]);
+    assert!(ok, "{out}{err}");
+    // An empty amount is NULL: not below 0, so it is kept.
+    assert_eq!(
+        std::fs::read_to_string(dir.join("out/店舗.csv")).unwrap(),
+        "店舗,金額\n東京,1200\n大阪,800\n🧪名古屋,\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(dir.join("out/生成.csv")).unwrap(),
+        "区分,件数\nテスト,5\nテスト,5\nテスト,5\n"
+    );
+    assert!(
+        err.contains("ログ: 店舗の行")
+            && err.contains("ログ: 店舗=大阪")
+            && !err.contains("名古屋"),
+        "{err}"
+    );
+    // A negative amount reaches the Abort: nothing is written.
+    std::fs::remove_dir_all(dir.join("out")).unwrap();
+    std::fs::write(&toml, text.replace("\"800\"", "\"-800\"")).unwrap();
+    let (ok, out, err) = hoppin(&["run", toml.to_str().unwrap()]);
+    assert!(!ok, "{out}");
+    assert!(
+        err.contains("step `マイナスは中止` stopped the run: 金額がマイナスの行があります"),
+        "{err}"
+    );
+    assert!(!dir.join("out/店舗.csv").exists());
+    let _ = std::fs::remove_dir_all(&dir);
+}

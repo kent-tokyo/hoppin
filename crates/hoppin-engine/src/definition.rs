@@ -409,6 +409,30 @@ pub enum StepKind {
     Dimension(Box<crate::dimension::DimensionSpec>),
     /// Passes rows through unchanged.
     Pass,
+    /// Rows written in the definition (Hop's Data grid and Generate rows).
+    DataGrid {
+        columns: Vec<String>,
+        /// Values as text; an empty value is NULL.
+        rows: Vec<Vec<String>>,
+        /// How many times the rows are sent (default 1).
+        repeat: u64,
+    },
+    /// Stops the run (nothing is written) when more than `threshold` rows
+    /// reach it.
+    Abort {
+        threshold: u64,
+        message: Option<String>,
+    },
+    /// Passes rows through and prints them to the log (standard error).
+    Log {
+        /// Columns printed (all when empty).
+        columns: Vec<String>,
+        /// Print at most this many rows.
+        limit: Option<u64>,
+        message: Option<String>,
+    },
+    /// Sends one row of NULLs when its input has no rows, nothing otherwise.
+    DetectEmpty,
 }
 
 /// One new column of a `pivot` step.
@@ -463,6 +487,10 @@ pub const STEP_TYPES: &[&str] = &[
     "diff",
     "dimension",
     "pass",
+    "data-grid",
+    "abort",
+    "log",
+    "detect-empty",
 ];
 
 impl StepKind {
@@ -506,6 +534,10 @@ impl StepKind {
             StepKind::Diff { .. } => "diff",
             StepKind::Dimension(_) => "dimension",
             StepKind::Pass => "pass",
+            StepKind::DataGrid { .. } => "data-grid",
+            StepKind::Abort { .. } => "abort",
+            StepKind::Log { .. } => "log",
+            StepKind::DetectEmpty => "detect-empty",
         }
     }
 
@@ -560,6 +592,7 @@ impl StepKind {
                 | StepKind::ParquetInput { .. }
                 | StepKind::RestInput { .. }
                 | StepKind::DbInput { .. }
+                | StepKind::DataGrid { .. }
         )
     }
 
@@ -1013,7 +1046,10 @@ pub fn step_keys(ty: &str) -> Option<&'static [&'static str]> {
         "db-lookup" => &[
             "url", "table", "query", "keys", "values", "defaults", "memory",
         ],
-        "pass" => &[],
+        "pass" | "detect-empty" => &[],
+        "data-grid" => &["columns", "rows", "repeat"],
+        "abort" => &["threshold", "message"],
+        "log" => &["columns", "limit", "message"],
         _ => return None,
     })
 }
@@ -1784,6 +1820,89 @@ fn parse_step(t: &Table, n: usize) -> Result<StepDef, String> {
             };
             StepKind::Validate { rules, all }
         }
+        "data-grid" => {
+            let columns = columns_list()?;
+            let rows = match get("rows") {
+                None => Vec::new(),
+                Some(Value::Array(rows)) => rows
+                    .iter()
+                    .enumerate()
+                    .map(|(i, r)| {
+                        let Value::Array(r) = r else {
+                            return Err(format!(
+                                "{what}: row {} must be a list of values, for example [\"1\", \"東京\"]",
+                                i + 1
+                            ));
+                        };
+                        if r.len() != columns.len() {
+                            return Err(format!(
+                                "{what}: row {} has {} values, but there are {} columns ({})",
+                                i + 1,
+                                r.len(),
+                                columns.len(),
+                                columns.join(", ")
+                            ));
+                        }
+                        r.iter()
+                            .map(|v| match v {
+                                Value::String(s) => Ok(s.clone()),
+                                Value::Integer(n) => Ok(n.to_string()),
+                                Value::Float(f) => Ok(f.to_string()),
+                                Value::Boolean(b) => Ok(b.to_string()),
+                                _ => Err(format!(
+                                    "{what}: row {}: values are text, numbers or true / false",
+                                    i + 1
+                                )),
+                            })
+                            .collect::<Result<Vec<_>, _>>()
+                    })
+                    .collect::<Result<_, _>>()?,
+                Some(_) => {
+                    return Err(format!(
+                        "{what}: `rows` is a list of rows, for example rows = [[\"1\", \"東京\"]]"
+                    ));
+                }
+            };
+            let repeat = match get("repeat") {
+                None => 1,
+                Some(Value::Integer(n)) if *n >= 0 => *n as u64,
+                Some(_) => {
+                    return Err(format!(
+                        "{what}: `repeat` must be a whole number, 0 or more"
+                    ));
+                }
+            };
+            StepKind::DataGrid {
+                columns,
+                rows,
+                repeat,
+            }
+        }
+        "abort" => StepKind::Abort {
+            threshold: match get("threshold") {
+                None => 0,
+                Some(Value::Integer(n)) if *n >= 0 => *n as u64,
+                Some(_) => {
+                    return Err(format!(
+                        "{what}: `threshold` must be a whole number (0: stop at the first row)"
+                    ));
+                }
+            },
+            message: opt("message")?,
+        },
+        "log" => StepKind::Log {
+            columns: match get("columns") {
+                None => Vec::new(),
+                Some(v) => list(v, "columns").map_err(|e| format!("{what}: {e}"))?,
+            },
+            limit: match get("limit") {
+                None => None,
+                Some(Value::Integer(n)) if *n >= 0 => Some(*n as u64),
+                Some(_) => return Err(format!("{what}: `limit` must be a whole number")),
+            },
+            message: opt("message")?,
+        },
+        "detect-empty" => StepKind::DetectEmpty,
         _ => StepKind::Pass,
     };
     Ok(StepDef {
@@ -2376,7 +2495,45 @@ impl PipelineDef {
                         let _ = writeln!(o, "all = true");
                     }
                 }
-                StepKind::Pass => {}
+                StepKind::Pass | StepKind::DetectEmpty => {}
+                StepKind::DataGrid {
+                    columns,
+                    rows,
+                    repeat,
+                } => {
+                    let line = |v: &[String]| -> String {
+                        v.iter().map(|a| q(a)).collect::<Vec<_>>().join(", ")
+                    };
+                    let _ = writeln!(o, "columns = [{}]", line(columns));
+                    let _ = writeln!(o, "rows = [");
+                    for r in rows {
+                        let _ = writeln!(o, "  [{}],", line(r));
+                    }
+                    let _ = writeln!(o, "]");
+                    if *repeat != 1 {
+                        let _ = writeln!(o, "repeat = {repeat}");
+                    }
+                }
+                StepKind::Abort { threshold, message } => {
+                    if *threshold != 0 {
+                        let _ = writeln!(o, "threshold = {threshold}");
+                    }
+                    opt(&mut o, "message", message);
+                }
+                StepKind::Log {
+                    columns,
+                    limit,
+                    message,
+                } => {
+                    if !columns.is_empty() {
+                        let c: Vec<String> = columns.iter().map(|a| q(a)).collect();
+                        let _ = writeln!(o, "columns = [{}]", c.join(", "));
+                    }
+                    if let Some(n) = limit {
+                        let _ = writeln!(o, "limit = {n}");
+                    }
+                    opt(&mut o, "message", message);
+                }
             }
             if self.distribute.contains(&s.name) {
                 let _ = writeln!(o, "send = \"distribute\"");
@@ -2455,9 +2612,18 @@ impl PipelineDef {
                     s.name
                 ));
             }
-            if !s.kind.is_output() && o == 0 {
+            // `pass`, `abort`, `log` and `filter` may end a branch: their
+            // rows are dropped (as at the end of a branch in Apache Hop).
+            let may_end = matches!(
+                s.kind,
+                StepKind::Pass
+                    | StepKind::Abort { .. }
+                    | StepKind::Log { .. }
+                    | StepKind::Filter { .. }
+            );
+            if !s.kind.is_output() && o == 0 && !may_end {
                 return Err(format!(
-                    "the rows of step `{}` ({ty}) go nowhere; add a hop to an output (or to a `pass` step to drop them on purpose)",
+                    "the rows of step `{}` ({ty}) go nowhere; add a hop to an output (or end the branch with a `pass` step to drop them on purpose)",
                     s.name
                 ));
             }
@@ -2711,6 +2877,31 @@ name = "出力"
 type = "excel-output"
 file = "out.xlsx"
 "#;
+
+    #[test]
+    fn flow_steps() {
+        let d = parse(
+            "[[steps]]\nname='g'\ntype='data-grid'\ncolumns=['a','b']\nrows=[['1','x'],[2,'']]\nrepeat=3\n\
+             [[steps]]\nname='l'\ntype='log'\ncolumns=['a']\nlimit=5\nmessage='m'\n\
+             [[steps]]\nname='e'\ntype='detect-empty'\n\
+             [[steps]]\nname='x'\ntype='abort'\nthreshold=2\nmessage='止める'\n",
+        )
+        .unwrap();
+        assert!(matches!(
+            &d.steps[0].kind,
+            StepKind::DataGrid { rows, repeat: 3, .. } if rows[1] == ["2", ""]
+        ));
+        assert_eq!(parse(&d.to_toml()).unwrap(), d);
+        let e = parse(
+            "[[steps]]\nname='g'\ntype='data-grid'\ncolumns=['a','b']\nrows=[['1']]\n\
+             [[steps]]\nname='x'\ntype='abort'\n",
+        )
+        .unwrap_err();
+        assert!(
+            e.contains("row 1 has 1 values, but there are 2 columns (a, b)"),
+            "{e}"
+        );
+    }
 
     #[test]
     fn incremental_options() {

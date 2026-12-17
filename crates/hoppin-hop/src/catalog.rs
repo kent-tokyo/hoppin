@@ -91,17 +91,19 @@ pub fn transform(type_id: &str) -> Support {
         "DimensionLookup" => eq("dimension"),
         "Unique" | "UniqueRowsByHashSet" => eq("unique"),
 
-        // Phase 2: graph engine (blocking, empty streams, aborting a run).
-        "Abort" | "BlockingTransform" | "BlockUntilTransformsFinish" | "DetectEmptyStream" => {
-            phase(2)
+        "DataGrid" | "RowGenerator" => eq("data-grid"),
+        "Abort" => eq("abort"),
+        "WriteToLog" => eq("log"),
+        "DetectEmptyStream" => eq("detect-empty"),
+        "BlockingTransform" | "BlockUntilTransformsFinish" => {
+            eq("not needed (outputs commit at the end)")
         }
 
         // Phase 3: standard transforms.
         "Formula" | "RegexEval" | "ConcatFields" | "Coalesce" | "SortedMerge"
-        | "MultiwayMergeJoin" | "JoinRows" | "DBJoin" | "RowGenerator" | "DataGrid"
-        | "CombinationLookup" | "SetValueField" | "NumberRange" | "CloneRow" | "Flattener"
-        | "SampleRows" | "ReservoirSampling" | "CheckSum" | "DetectLastRow" | "RepeatFields"
-        | "WriteToLog" | "MaskFields" => phase(3),
+        | "MultiwayMergeJoin" | "JoinRows" | "DBJoin" | "CombinationLookup" | "SetValueField"
+        | "NumberRange" | "CloneRow" | "Flattener" | "SampleRows" | "ReservoirSampling"
+        | "CheckSum" | "DetectLastRow" | "RepeatFields" | "MaskFields" => phase(3),
 
         // Phase 4: workflows, variables, sub-pipelines.
         "GetVariable" | "SetVariable" | "PipelineExecutor" | "WorkflowExecutor"
