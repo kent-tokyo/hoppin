@@ -690,3 +690,142 @@ fn param_for_a_name_used_in_a_url() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// `diff` then `db-sync`: new rows inserted, changed rows updated, deleted
+/// rows deleted, identical rows left alone; a second run changes nothing.
+/// SQLite always, the others when their test URL is set.
+#[test]
+fn sync_after_diff() {
+    let dir = std::env::temp_dir().join(format!("hoppin-sync-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut targets = vec![(
+        "sqlite".to_string(),
+        format!("sqlite://{}?mode=rwc", dir.join("dwh.db").display()),
+    )];
+    for var in [
+        "HOPPIN_TEST_POSTGRES_URL",
+        "HOPPIN_TEST_MYSQL_URL",
+        "HOPPIN_TEST_SQLSERVER_URL",
+        "HOPPIN_TEST_ORACLE_URL",
+    ] {
+        match std::env::var(var) {
+            Ok(url) => targets.push((var.to_string(), url)),
+            Err(_) => eprintln!("skipping: {var} is not set"),
+        }
+    }
+    for (name, url) in &targets {
+        sql(
+            url,
+            &[
+                "DROP TABLE IF EXISTS hoppin_sync",
+                "CREATE TABLE hoppin_sync (code INTEGER NOT NULL PRIMARY KEY, name VARCHAR(20), price INTEGER)",
+                "INSERT INTO hoppin_sync VALUES (1, 'Tokyo', 100)",
+                "INSERT INTO hoppin_sync VALUES (2, 'Osaka', 200)",
+                "INSERT INTO hoppin_sync VALUES (3, 'Fukuoka', 300)",
+            ],
+        );
+        let def = dir.join("sync.hoppin.toml");
+        std::fs::write(
+            &def,
+            r#"
+[parameters]
+DB = ""
+SELECT = ""
+[[steps]]
+name = "old"
+type = "db-input"
+url = "${DB}"
+query = "${SELECT}"
+[[steps]]
+name = "old types"
+type = "cast"
+columns = { code = "integer", price = "integer" }
+[[steps]]
+name = "new"
+type = "data-grid"
+columns = ["code", "name", "price"]
+rows = [["1", "Tokyo", "100"], ["2", "Osaka", "250"], ["4", "Sapporo", "400"]]
+[[steps]]
+name = "new types"
+type = "cast"
+columns = { code = "integer", price = "integer" }
+[[steps]]
+name = "compare"
+type = "diff"
+reference = "old types"
+compare = "new types"
+keys = ["code"]
+[[steps]]
+name = "apply"
+type = "db-sync"
+url = "${DB}"
+table = "hoppin_sync"
+keys = ["code"]
+[[hops]]
+from = "old"
+to = "old types"
+[[hops]]
+from = "new"
+to = "new types"
+[[hops]]
+from = "old types"
+to = "compare"
+[[hops]]
+from = "new types"
+to = "compare"
+[[hops]]
+from = "compare"
+to = "apply"
+"#,
+        )
+        .unwrap();
+        let read = dir.join("read.hoppin.toml");
+        std::fs::write(
+            &read,
+            r#"
+[parameters]
+DB = ""
+[[steps]]
+name = "in"
+type = "db-input"
+url = "${DB}"
+query = "SELECT code AS c, name AS n, price AS p FROM hoppin_sync ORDER BY code"
+[[steps]]
+name = "out"
+type = "csv-output"
+file = "now.csv"
+"#,
+        )
+        .unwrap();
+        let param = format!("DB={url}");
+        // Oracle upper-cases unquoted names.
+        let select = if url.starts_with("oracle") {
+            r#"SELECT=SELECT code AS "code", name AS "name", price AS "price" FROM hoppin_sync"#
+        } else {
+            "SELECT=SELECT code, name, price FROM hoppin_sync"
+        };
+        for round in 1..=2 {
+            let (code, out, err) = hoppin(&[
+                "run",
+                def.to_str().unwrap(),
+                "--param",
+                &param,
+                "--param",
+                select,
+            ]);
+            assert_eq!(code, Some(0), "{name} round {round}: {out}{err}");
+            let (code, out, err) = hoppin(&["run", read.to_str().unwrap(), "--param", &param]);
+            assert_eq!(code, Some(0), "{name}: {out}{err}");
+            let got = std::fs::read_to_string(dir.join("now.csv")).unwrap();
+            let body: Vec<&str> = got.lines().skip(1).collect();
+            assert_eq!(
+                body,
+                ["1,Tokyo,100", "2,Osaka,250", "4,Sapporo,400"],
+                "{name} round {round}: {got}"
+            );
+        }
+        sql(url, &["DROP TABLE IF EXISTS hoppin_sync"]);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

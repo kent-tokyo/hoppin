@@ -89,6 +89,7 @@ file = "out/売上_${YM}.csv"
 | `json-output` | `file`。`format`（既定 `lines`、または `array`）。数値は正確な桁で、日付は ISO 形式の文字列で書く |
 | `parquet-output` | `file`。`compression`（既定 `snappy`、`zstd`、`none`）。列の型は行の型から決まる: `decimal(p,s)` → `DECIMAL(p,s)`、整数 → `INT64`、日付 → `DATE`、タイムスタンプ → タイムゾーンなしのマイクロ秒、テキスト → UTF-8 文字列。型は `cast` ステップで指定する。列の小数桁を超える値はエラーにし、丸めない。100 万行で約 1.2 秒（37 MB の CSV が 7 MB） |
 | `db-output` | `url`、`table`。`truncate`（`true`: 先にテーブルの行を削除）。`mode`（既定 `insert`、`insert-new`、`upsert`、`update`、`delete`）と `keys`（省略時はテーブルの主キー）、任意で `update` |
+| `db-sync` | `url`、`table`。`keys`（既定はテーブルの主キー）、`update`（更新で上書きする列。既定はキー以外すべて）、`flag`（既定 `flag`）、`insert-when`（`new`）、`update-when`（`changed`）、`delete-when`（`deleted`）: `diff` の結果をテーブルに反映する。new の行は追加（既にあるキーはそのまま）、changed の行は更新、deleted の行は削除し、それ以外の行は書かない。フラグの列は書き込まない。操作ごとに別のトランザクションで、すべて準備してからコミットする。同じ入力でもう一度実行しても何も変わらない |
 
 すべてのステップに `name`（重複不可）があり、`note` も書ける。入力の列は `cast` で変換するまで文字列。
 
