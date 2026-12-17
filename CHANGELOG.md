@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.1] - 2026-12-17
+
+Roadmap Phase 4.1: migration accuracy. `hoppin hop analyze` reports what runs with this version, and Hop file copy / move settings carry over.
+
 ### Added
 
 - Migration status (roadmap Phase 4.1): `hoppin hop analyze` sorts pipelines and workflows into Ready, Ready with warnings, Partial, Planned and Unsupported for the current version, by converting each file as `hoppin hop import` would, and shows the reasons; the cumulative table is labelled as including planned work. A workflow that runs a file that is not ready is Partial ([#82])
@@ -311,7 +315,8 @@ First published release (`hoppin` (CLI, `cargo install hoppin`), `hoppin-core`, 
 
 - `--on-missing delete`: months with no file are now deleted without being required in the stage checks, so the run no longer aborts; a run where every month is cleared skips the stage entirely. Cleared months are recorded in the new `cleared_periods` history column ([#7])
 
-[Unreleased]: https://github.com/kent-tokyo/hoppin/compare/v0.5.0...HEAD
+[Unreleased]: https://github.com/kent-tokyo/hoppin/compare/v0.5.1...HEAD
+[0.5.1]: https://github.com/kent-tokyo/hoppin/compare/v0.5.0...v0.5.1
 [0.5.0]: https://github.com/kent-tokyo/hoppin/compare/v0.4.1...v0.5.0
 [0.4.1]: https://github.com/kent-tokyo/hoppin/compare/v0.4.0...v0.4.1
 [0.4.0]: https://github.com/kent-tokyo/hoppin/compare/v0.3.1...v0.4.0
