@@ -32,6 +32,7 @@ pub mod transform;
 pub mod validate;
 pub mod window;
 pub mod workflow;
+pub mod xml;
 
 use std::time::{Duration, Instant};
 

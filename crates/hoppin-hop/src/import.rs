@@ -552,6 +552,10 @@ fn replace_text(k: &mut StepKind, f: &dyn Fn(&str) -> String) {
         | StepKind::JsonOutput { file, .. }
         | StepKind::ParquetInput { file, .. }
         | StepKind::ParquetOutput { file, .. } => *file = f(file),
+        StepKind::XmlInput { file, r#loop, .. } => {
+            *file = f(file);
+            *r#loop = f(r#loop);
+        }
         StepKind::FileList { folder, .. } => *folder = f(folder),
         StepKind::DataGrid { rows, .. } => {
             for v in rows.iter_mut().flatten() {
@@ -1030,6 +1034,7 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
         "GetVariable" => get_variable(s, db.fed.contains(&s.name)),
         "GetFileNames" => get_file_names(s, &mut note),
         "Rest" => rest(s, &mut note),
+        "getXMLData" => get_xml_data(s, &mut note),
         "ScriptValueMod" => script_values(s, &mut note),
         "TableInput" => {
             let conn = s
@@ -1825,6 +1830,101 @@ fn get_variable(s: &Step, fed: bool) -> Result<Vec<StepDef>, String> {
     let mut out = vec![StepDef {
         name: s.name.clone(),
         kind,
+        note: None,
+    }];
+    if !casts.is_empty() {
+        out.push(StepDef {
+            name: named(&s.name, "types"),
+            kind: StepKind::Cast { columns: casts },
+            note: None,
+        });
+    }
+    Ok(out)
+}
+
+/// Get data from XML (one file) as `xml-input`, then a `cast` for typed
+/// fields.
+fn get_xml_data(s: &Step, note: &mut dyn FnMut(String)) -> Result<Vec<StepDef>, String> {
+    let e = &s.element;
+    let yes = |k: &str| {
+        e.text_of(k)
+            .is_some_and(|t| t.trim().eq_ignore_ascii_case("y"))
+    };
+    if yes("IsInFields") || yes("readurl") {
+        return Err("reads XML from a field or a URL; only files for now".into());
+    }
+    let f = e.child("file").ok_or("no file")?;
+    let names: Vec<&str> = f
+        .children_named("name")
+        .map(|n| n.text.trim())
+        .filter(|n| !n.is_empty())
+        .collect();
+    if names.len() != 1 || f.text_of("filemask").is_some() {
+        return Err("reads several files or a file mask; one file per pipeline for now".into());
+    }
+    let lp = e
+        .text_of("loopxpath")
+        .map(str::trim)
+        .ok_or("no loop XPath is set")?
+        .to_string();
+    let mut fields = Vec::new();
+    let mut casts = Vec::new();
+    for fld in e
+        .child("fields")
+        .map(|f| f.children_named("field").collect::<Vec<_>>())
+        .unwrap_or_default()
+    {
+        let name = fld
+            .text_of("name")
+            .map(str::trim)
+            .filter(|n| !n.is_empty())
+            .ok_or("a field without a name")?
+            .to_string();
+        let mut path = fld.text_of("xPath").unwrap_or("").trim().to_string();
+        let attribute = fld
+            .text_of("element_type")
+            .is_some_and(|t| t.trim().to_ascii_lowercase().starts_with("attr"));
+        if attribute && !path.contains('@') {
+            path = match path.rsplit_once('/') {
+                Some((head, last)) => format!("{head}/@{last}"),
+                None => format!("@{path}"),
+            };
+        }
+        if fld.text_of("trim_type").is_some_and(|t| t.trim() != "none") {
+            note(format!(
+                "field `{name}` is trimmed in Hop; add a calc step with trim() if it matters"
+            ));
+        }
+        if fld.text_of("repeat").is_some_and(|t| t.trim() == "Y") {
+            note(format!(
+                "field `{name}` repeats the previous value when empty in Hop; this is not carried over"
+            ));
+        }
+        if let Some(t) = fld
+            .text_of("type")
+            .map(str::trim)
+            .filter(|t| !t.is_empty() && *t != "String" && *t != "None")
+        {
+            let ty = hop_type(t, fld.text_of("length"), fld.text_of("precision"))
+                .ok_or_else(|| format!("field `{name}`: type {t} is not supported"))?;
+            casts.push((name.clone(), parse_type(&ty)?));
+        }
+        fields.push((name, path));
+    }
+    hoppin_engine::xml::check(&lp, &fields)?;
+    if e.text_of("limit").is_some_and(|l| l.trim() != "0") {
+        note("the row limit is not carried over".into());
+    }
+    if yes("rownum") || yes("include") {
+        note("the row number and file name fields are not carried over".into());
+    }
+    let mut out = vec![StepDef {
+        name: s.name.clone(),
+        kind: StepKind::XmlInput {
+            file: names[0].to_string(),
+            r#loop: lp,
+            fields,
+        },
         note: None,
     }];
     if !casts.is_empty() {

@@ -98,6 +98,7 @@ pub fn transform(type_id: &str) -> Support {
         "GetVariable" => eq("data-grid / constant"),
         "GetFileNames" => eq("file-list"),
         "Rest" => eq("http"),
+        "getXMLData" => eq("xml-input"),
         "SynchronizeAfterMerge" => eq("db-sync"),
         "BlockingTransform" | "BlockUntilTransformsFinish" => {
             eq("not needed (outputs commit at the end)")
@@ -121,7 +122,6 @@ pub fn transform(type_id: &str) -> Support {
         | "JsonNormalizeInput"
         | "Http"
         | "HttpPost"
-        | "getXMLData"
         | "XMLInputStream"
         | "XMLOutput"
         | "AdvancedXMLOutput"
