@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Slowly changing dimensions (roadmap Phase 3): `dimension` steps keep a type 2 dimension in a database table: new natural keys get the next technical key, changed columns close the current version and add a new one (or overwrite it), and each row gets its version's technical key. The changes are written in one transaction with the outputs. `hoppin hop import` converts Dimension lookup/update ([#75])
+
 ## [0.4.0] - 2026-12-17
 
 Roadmap Phase 3 (standard transforms): joins, lookups, routing, validation, pivots, window functions and change detection, with Apache Hop imports for each. Every step that holds rows keeps within `memory` and spills to temporary files beyond it.
@@ -345,6 +349,7 @@ First published release (`hoppin` (CLI, `cargo install hoppin`), `hoppin-core`, 
 [#71]: https://github.com/kent-tokyo/hoppin/pull/71
 [#72]: https://github.com/kent-tokyo/hoppin/pull/72
 [#73]: https://github.com/kent-tokyo/hoppin/pull/73
+[#75]: https://github.com/kent-tokyo/hoppin/pull/75
 [#68]: https://github.com/kent-tokyo/hoppin/pull/68
 [#67]: https://github.com/kent-tokyo/hoppin/pull/67
 [#66]: https://github.com/kent-tokyo/hoppin/pull/66

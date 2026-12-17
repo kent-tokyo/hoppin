@@ -10,6 +10,7 @@ pub mod blocking;
 pub mod compare;
 mod db_step;
 pub mod definition;
+pub mod dimension;
 pub mod expr;
 pub mod funcs;
 mod graph;

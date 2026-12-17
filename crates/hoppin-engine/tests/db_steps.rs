@@ -180,3 +180,108 @@ file = "out.csv"
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn dimension_versions() {
+    let dir = std::env::temp_dir().join(format!("hoppin-dimension-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let url = format!("sqlite://{}?mode=rwc", dir.join("dwh.db").display());
+    block(async {
+        let mut db = Db::connect(&url).await.unwrap();
+        db.execute("DROP TABLE IF EXISTS dim_customer")
+            .await
+            .unwrap();
+        db.execute(
+            "CREATE TABLE dim_customer (customer_tk INTEGER, version INTEGER, date_from TEXT, date_to TEXT, code TEXT, city TEXT, phone TEXT)",
+        )
+        .await
+        .unwrap();
+        db.execute(
+            "INSERT INTO dim_customer VALUES \
+             (1, 1, '1900-01-01 00:00:00', '2199-12-31 23:59:59', 'C1', '東京', '03-1111'), \
+             (2, 1, '1900-01-01 00:00:00', '2199-12-31 23:59:59', 'C2', '大阪', '06-2222')",
+        )
+        .await
+        .unwrap();
+    });
+    let def = parse(
+        r#"
+[parameters]
+DB = ""
+[[steps]]
+name = "in"
+type = "csv-input"
+file = "in.csv"
+[[steps]]
+name = "顧客"
+type = "dimension"
+url = "${DB}"
+table = "dim_customer"
+keys = { "顧客" = "code" }
+fields = { "市" = "city" }
+update = { "電話" = "phone" }
+key = "customer_tk"
+output = "顧客キー"
+version = "version"
+date = "日付"
+[[steps]]
+name = "out"
+type = "csv-output"
+file = "out.csv"
+"#,
+    )
+    .unwrap();
+    assert_eq!(parse(&def.to_toml()).unwrap().steps, def.steps);
+    let opts = RunOptions {
+        base_dir: dir.clone(),
+        params: vec![("DB".into(), url.clone())],
+        use_env: false,
+    };
+    // C1 moves (new version), C2 changes phone (overwritten), C3 is new and
+    // moves within the same run.
+    std::fs::write(
+        dir.join("in.csv"),
+        "顧客,市,電話,日付\n\
+         C1,横浜,03-1111,2026-04-01\n\
+         C2,大阪,06-9999,2026-04-01\n\
+         C3,名古屋,052-3333,2026-04-01\n\
+         C3,京都,052-3333,2026-05-01\n\
+         C1,横浜,03-1111,2026-05-01\n",
+    )
+    .unwrap();
+    run(&def, &opts).unwrap();
+    assert_eq!(
+        std::fs::read_to_string(dir.join("out.csv")).unwrap(),
+        "顧客,市,電話,日付,顧客キー\nC1,横浜,03-1111,2026-04-01,3\nC2,大阪,06-9999,2026-04-01,2\nC3,名古屋,052-3333,2026-04-01,4\nC3,京都,052-3333,2026-05-01,5\nC1,横浜,03-1111,2026-05-01,3\n"
+    );
+    let rows = query(
+        &url,
+        "SELECT customer_tk, version, date_from, date_to, code, city, phone FROM dim_customer ORDER BY customer_tk",
+    );
+    let text: Vec<String> = rows
+        .iter()
+        .map(|r| {
+            r.iter()
+                .map(|v| v.clone().unwrap_or_default())
+                .collect::<Vec<_>>()
+                .join("|")
+        })
+        .collect();
+    assert_eq!(
+        text,
+        [
+            "1|1|1900-01-01 00:00:00|2026-04-01|C1|東京|03-1111",
+            "2|1|1900-01-01 00:00:00|2199-12-31 23:59:59|C2|大阪|06-9999",
+            "3|2|2026-04-01|2199-12-31 23:59:59|C1|横浜|03-1111",
+            "4|1|1900-01-01 00:00:00|2026-05-01|C3|名古屋|052-3333",
+            "5|2|2026-05-01|2199-12-31 23:59:59|C3|京都|052-3333",
+        ]
+    );
+    // The same file again changes nothing.
+    run(&def, &opts).unwrap();
+    assert_eq!(
+        query(&url, "SELECT COUNT(*) FROM dim_customer")[0][0].as_deref(),
+        Some("5")
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -691,7 +691,11 @@ mod tests {
             &dir,
             "sub/branch.hpl",
             &pipeline(
-                &[("in", "CSVInput"), ("a", "Dummy"), ("b", "DimensionLookup")],
+                &[
+                    ("in", "CSVInput"),
+                    ("a", "Dummy"),
+                    ("b", "CombinationLookup"),
+                ],
                 &[("in", "a"), ("in", "b")],
                 "<filename>${MISSING}/x.csv</filename>",
             ),

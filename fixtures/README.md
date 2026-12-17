@@ -73,7 +73,7 @@ query with LAG and LEAD per customer (Phase 3).
 `hop/db-project/`: a Hop project with SQLite, PostgreSQL (encrypted
 password) and Oracle connections, and pipelines that load a CSV into a table
 (table output with truncate and field mapping) and read it back (table input
-with a `${MIN}` parameter), for `hoppin hop import` of database steps. `売上照会.hpl` adds a Database lookup on that table (Phase 3).
+with a `${MIN}` parameter), for `hoppin hop import` of database steps. `売上照会.hpl` adds a Database lookup on that table and `区分ディメンション.hpl` a Dimension lookup/update (Phase 3).
 
 The parser was also checked against every `.hpl` / `.hwf` in the Apache Hop
 2.20 source release (see [docs/hop-migration.md](../docs/hop-migration.md));

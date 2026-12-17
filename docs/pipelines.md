@@ -73,6 +73,7 @@ Without `[[hops]]`, steps run in the order written: an input first, transforms, 
 | `unpivot` | `key` (a new column for the label), `columns = ["4月", "5月"]` with `value = "金額"` (each column becomes a row: the column name in `key`, its value in `value`), or entries `{ column = "4月売上", key = "4月", value = "売上" }` (several value columns: columns with the same `key` go to one row). The listed columns are left out; a value column whose sources have different types becomes text |
 | `window` | `columns = { "前回" = "lag(金額)", "次回" = "lead(金額)", "2つ前" = "lag(金額, 2)" }`: the value of a column in an earlier (`lag`) or later (`lead`) row, empty where there is none; `group = ["顧客"]` (start again when these columns change). Rows of a group must be next to each other: put a `sort` step in front. Only as many rows as the largest offset are held |
 | `diff` | `reference` (the step with the old rows), `compare` (the step with the new rows), `keys = ["コード"]`; `values` (columns compared; all but the keys when left out), `flag` (the new column, `flag` by default), `memory`. Adds `identical`, `changed`, `new` or `deleted` to each row: deleted rows are the old rows, the others the new rows, with the old rows' columns, sorted by the key. Both inputs are sorted by the step itself (within `memory`, then in temporary files) |
+| `dimension` | `url`, `table`, `keys = { "顧客コード" = "code" }` (the natural key: row column = table column), `key = "customer_tk"` (the technical key column); `fields` (a change adds a version), `update` (a change overwrites the current version), `update-all` (a change overwrites every version), `output` (the column the rows get the technical key in; `key` by default), `version`, `valid-from` / `valid-to` (`date_from` / `date_to`), `date` (the row column with the date of a change; the run's start by default), `start` / `end` (`1900-01-01 00:00:00` / `2199-12-31 23:59:59`). See [dimensions](#dimensions) |
 | `pass` | nothing (keeps the place of a Hop Dummy transform) |
 | `csv-output` | `file`; `encoding` (UTF-8), `delimiter` (`,`) |
 | `excel-output` | `file` (`.xlsx`) |
@@ -241,6 +242,17 @@ rules = [
 ```
 
 Rules: `required` (not empty), `type` (the value converts to it, as in `cast`), `min` / `max` (numbers by value, business formats such as `1,234` count; with a `type`, dates and text compare in their order), `min-length` / `max-length` (characters), `pattern` (a regular expression the whole value matches), `allowed` (a list of values). An empty value only breaks `required`. A row that breaks a rule is rejected with the column and the reason (`` 金額: `▲300` is less than 0 ``), so a `when = "error"` hop gets it with `error_column` and `error_reason`; without one it is reported. Rules are checked before the run starts (unknown columns, bad patterns, bounds that do not fit the type).
+
+## Dimensions
+
+A `dimension` step keeps a slowly changing dimension (type 2) in a database table, like Apache Hop's dimension lookup / update. The table must exist with the technical key, version, validity and listed columns.
+
+- At the first row, every version in the table is read once.
+- A natural key that is not in the table gets the next technical key (the table's largest + 1), version 1, valid from `start` to `end`.
+- When a `fields` column differs from the current version, the current version ends at the change date and a new version starts there. `update` columns overwrite the current version; `update-all` columns overwrite every version of the key.
+- A row whose `date` falls within an older version with the same values changes nothing, so loading a file again adds no versions.
+- Each row gets the technical key of its version in `output`.
+- The changes are written in one transaction when the run succeeds, together with the outputs; a failed run writes nothing.
 
 ## Parameters
 

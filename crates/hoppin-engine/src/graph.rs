@@ -223,8 +223,13 @@ impl Inbox {
 /// An output written but not yet committed.
 enum Pending {
     File(OutputFile),
-    Rename { temp: PathBuf, target: PathBuf },
+    Rename {
+        temp: PathBuf,
+        target: PathBuf,
+    },
     Db(DbWriter),
+    /// A transform's changes (a dimension table).
+    Step(Box<dyn crate::transform::Commit + Send>),
 }
 
 impl Pending {
@@ -238,6 +243,7 @@ impl Pending {
                 std::fs::rename(&temp, &target).map_err(|e| format!("{}: {e}", target.display()))
             }
             Pending::Db(w) => w.commit().map(|_| ()),
+            Pending::Step(c) => c.commit(),
         }
     }
 
@@ -248,12 +254,16 @@ impl Pending {
                 let _ = std::fs::remove_file(temp);
             }
             Pending::Db(w) => w.abort(),
+            Pending::Step(c) => drop(c),
         }
     }
 }
 
 /// Each step's counts (in segment order) and the output to commit.
-type Done = Result<(Vec<StepReport>, Option<Pending>), (Vec<StepReport>, Fail)>;
+/// Outputs and steps with work to commit, by step name.
+type Pendings = Vec<(String, Pending)>;
+
+type Done = Result<(Vec<StepReport>, Pendings), (Vec<StepReport>, Fail)>;
 
 /// An input step's thread: opened (to learn its columns), waiting for the
 /// rest of its segment.
@@ -658,7 +668,7 @@ impl Drop for XlsxOut {
 fn run_segment(
     mut seg: Segment,
     mut next: impl FnMut(&mut Segment, &mut Sink) -> Result<bool, Fail>,
-) -> (Vec<StepReport>, Result<Option<Pending>, Fail>) {
+) -> (Vec<StepReport>, Result<Pendings, Fail>) {
     let mut sink = match seg.open() {
         Ok(s) => s,
         Err(f) => return (seg.reports(None), Err(f)),
@@ -671,7 +681,18 @@ fn run_segment(
     })();
     match result {
         Ok(()) => match Segment::close(sink) {
-            Ok((rep, pending)) => (seg.reports(rep), Ok(pending)),
+            Ok((rep, pending)) => {
+                let mut list = Vec::new();
+                if let (Some(p), Some(r)) = (pending, rep.as_ref()) {
+                    list.push((r.name.clone(), p));
+                }
+                for u in &mut seg.units {
+                    if let Some(c) = u.t.as_mut().and_then(|t| t.pending()) {
+                        list.push((u.step.name.clone(), Pending::Step(c)));
+                    }
+                }
+                (seg.reports(rep), Ok(list))
+            }
             Err(f) => (seg.reports(None), Err(f)),
         },
         Err(f) => {
@@ -708,7 +729,7 @@ fn spawn_input(step: StepDef, endpoint: Endpoint) -> (InputThread, Result<Schema
         let _ = schema_tx.send(Ok(schema));
         let Ok(seg) = go_rx.recv() else {
             // Only checking (`--check`) or another step failed to open.
-            return Ok((vec![rep], None));
+            return Ok((vec![rep], Vec::new()));
         };
         let (mut reports, result) = run_segment(seg, |seg, sink| {
             for _ in 0..BATCH {
@@ -1093,10 +1114,7 @@ pub(crate) fn execute(mut built: Built, pipeline: &str) -> Result<RunResult, Str
     for h in handles {
         match h.join() {
             Ok(Ok((reps, p))) => {
-                if let Some(p) = p {
-                    let name = reps.last().map(|r| r.name.clone()).unwrap_or_default();
-                    pending.push((name, p));
-                }
+                pending.extend(p);
                 reports.extend(reps);
             }
             Ok(Err((reps, f))) => {

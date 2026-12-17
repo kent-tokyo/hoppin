@@ -1184,6 +1184,7 @@ dependencies = [
 name = "hoppin-engine"
 version = "0.4.0"
 dependencies = [
+ "chrono",
  "hoppin-core",
  "hoppin-csv",
  "hoppin-db",
