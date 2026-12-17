@@ -7,7 +7,7 @@ English | [Japanese](README_ja.md) | [Simplified Chinese](README_zh-Hans.md)
 
 **The CJK-first ETL tool.** Hoppin is a lightweight, fast ETL tool written in Rust, built for Chinese, Japanese and Korean business data and designed as a migration target for Apache Hop.
 
-> Hoppin is in early development (0.x). The features below are the design goals; see [ROADMAP.md](ROADMAP.md) for what is planned and when.
+> Hoppin is in development (0.x; the current release is 0.5.0). Everything below works today unless it is marked as a preview; see [ROADMAP.md](ROADMAP.md) for what comes next and [CHANGELOG.md](CHANGELOG.md) for what changed in each release.
 
 ## Why Hoppin for CJK data
 
@@ -83,17 +83,60 @@ hoppin db load --mode replace ...same options...
 
 See [Period replace](docs/period-replace.md), [Snowflake](docs/snowflake.md), [Databases](docs/databases.md) and [Notifications](docs/notifications.md).
 
+## Pipelines and workflows
+
+A pipeline is a TOML file of steps: inputs, transforms and outputs, run as a graph with branches, merges and error routes. A workflow runs pipelines, child workflows, SQL and file actions in order.
+
+```toml
+format = 1
+name = "monthly sales"
+
+[parameters]
+YM = "202611"
+
+[[steps]]
+name = "sales"
+type = "excel-input"
+file = "data/sales_detail_${YM}.xlsx"
+
+[[steps]]
+name = "valid rows"
+type = "filter"
+condition = "AMOUNT >= 0"
+
+[[steps]]
+name = "output"
+type = "csv-output"
+file = "out/sales_${YM}.csv"
+```
+
+```sh
+hoppin run sales.toml --param YM=202612     # run a pipeline or a workflow
+hoppin run --check sales.toml               # check every step's columns; write nothing
+hoppin run --json --env-file prod.env monthly.toml
+hoppin vars --env-file prod.env monthly.toml  # every value it would run with, and where it came from
+```
+
+- **Steps**: CSV, Excel and database inputs and outputs; `select`, `rename`, `cast`, `filter`, `calc` (exact decimal arithmetic and more than 50 functions), `map`, `if-null`; `sort`, `group-by`, `unique`; `join`, `lookup`, `db-lookup`; `switch`, `append`; `validate`; `sequence`, `split`, `split-rows`; `pivot`, `unpivot`; `window` (`lag` / `lead`); `diff` (identical / changed / new / deleted); `dimension` (slowly changing dimension, type 2). Steps that hold rows stay within `memory` (default 256 MB) and spill to temporary files beyond it.
+- **Outputs are all or nothing**: files are written under a temporary name and database writes run in one transaction, all committed together at the end.
+- **Workflows**: run a pipeline or child workflow, SQL, check / copy / move / delete files, create folders, log, wait, notify a webhook, success, fail; hops on success, failure or always; `retries`, `retry-wait` and `parallel = true` branches.
+- **Variables**: `--param`, then environment variables, then `--env-file`, then the file's defaults; `${NAME:-text}` fallbacks. Secrets are masked in `hoppin vars`.
+- **Results**: exit status 0 (success), 2 (rows rejected) or 1 (error); `--json` prints the result as JSON for schedulers and scripts.
+
+See [Pipeline definitions](docs/pipelines.md) and [Workflows](docs/workflows.md).
+
 ## Moving from Apache Hop
 
 ```sh
 hoppin hop analyze ./hop-project            # or a single .hpl / .hwf file
 hoppin hop analyze --json --env dev-env.json ./hop-project
 hoppin hop import sales.hpl                 # -> sales.hoppin.toml
-hoppin run sales.hoppin.toml                # run a pipeline definition
+hoppin hop import monthly.hwf               # a workflow and every pipeline it runs
+hoppin run sales.hoppin.toml                # run the imported pipeline
 hoppin hop compare --hop ~/tools/hop sales.hpl  # compare outputs of Hop and Hoppin
 ```
 
-Reads every pipeline and workflow with the project settings (`project-config.json`, environment files, `metadata/rdbms` connections) and reports what it takes to move them to Hoppin: each transform and action type with Hoppin's support, how many pipelines and workflows each roadmap phase covers, and settings to check (undefined variables, missing connections, pipelines that are run but do not exist). Nothing is changed or run. `hoppin hop import` converts a pipeline to a [pipeline definition](docs/pipelines.md) that `hoppin run` executes (several inputs and outputs, branches, merges, filter and error routes), and `hoppin hop compare` runs it on Hop and on Hoppin and compares the outputs. See [Moving from Apache Hop](docs/hop-migration.md).
+Reads every pipeline and workflow with the project settings (`project-config.json`, environment files, `metadata/rdbms` connections) and reports what it takes to move them to Hoppin: each transform and action type with Hoppin's support, how many pipelines and workflows each roadmap phase covers, and settings to check (undefined variables, missing connections, pipelines that are run but do not exist). Nothing is changed or run. `hoppin hop import` converts a pipeline to a [pipeline definition](docs/pipelines.md) and a workflow to a [workflow](docs/workflows.md) (with every pipeline and workflow it runs) that `hoppin run` executes, and `hoppin hop compare` runs it on Hop and on Hoppin and compares the outputs. See [Moving from Apache Hop](docs/hop-migration.md).
 
 ## Web UI (preview)
 

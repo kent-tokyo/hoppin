@@ -93,7 +93,7 @@ hoppin replace ... --skip-total-rows 売上明細表_*.xlsx
 # 条件を指定して除く（何回でも指定可）
 hoppin replace ... --skip-rows 売上番号=        # 売上番号が空の行（合計行は番号が空のことが多い）
 hoppin replace ... --skip-rows 店舗=合計        # 店舗が「合計」の行
-hoppin replace ... --skip-rows 区分=返品|テスト  # 区分が「返品」か「テスト」の行
+hoppin replace ... --skip-rows '区分=返品|テスト'  # 区分が「返品」か「テスト」の行
 hoppin replace ... --skip-rows 品名~小計        # 品名に「小計」を含む行
 ```
 
