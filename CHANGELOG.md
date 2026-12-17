@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - Function `json_value(json, path)`: one value from JSON text (`$.data.items[0].name`, negative positions count from the end; objects and arrays come back as JSON text). `hoppin hop import` turns Hop JSON input that reads a field into a `calc` with it (one value per path; paths with `[*]` still stop the import); in Hop 2.20's integration tests 20 more pipelines and 16 more workflows import. ([#139])
+- JSON arrays into rows: `explode = "lines"` on `json-input` and `rest-input` makes the array inside each record (order lines inside an order) one row per element, repeating the record's other columns (`lines.sku`, `lines.qty`); `explode-index` adds the position, `explode-empty = "drop"` leaves out records with an empty array, and a list (`["lines", "lines.serials"]`) explodes arrays inside arrays. New step `json-explode` does the same for JSON text in a column (`path`, `fields`, `number`, `keep-empty`, `keep`). `hoppin hop import` converts Hop JSON input with paths such as `$.orders[*].lines[*].sku` to `explode`, and JSON input from a field with `$.items[*].sku` paths to `json-explode`.
 - `hoppin hop import` converts Hop's HTTP client (GET, query parameters from fields) and HTTP post (headers and query parameters from fields, the request body from a field) to `http` steps. ([#141])
 
 ### Changed

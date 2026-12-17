@@ -46,10 +46,10 @@ Without `[[hops]]`, steps run in the order written: an input first, transforms, 
 | Type | Settings |
 |---|---|
 | `csv-input` | `file`; `encoding` (detected if left out), `delimiter` (detected; `\t` for tab), `header` (`true` / `false`, detected) |
-| `json-input` | `file`; `format` (`lines`: one object per line, `array`; detected), `path` (where the array of rows is, `data.items`), `columns` (default: every key of the first 1,000 rows). Nested objects become columns with dots (`customer.name`), arrays stay JSON text; numbers keep their digits (`0.10`, `12345678901234.567`) |
+| `json-input` | `file`; `format` (`lines`: one object per line, `array`; detected), `path` (where the array of rows is, `data.items`), `columns` (default: every key of the first 1,000 rows). Nested objects become columns with dots (`customer.name`), arrays stay JSON text; numbers keep their digits (`0.10`, `12345678901234.567`). `explode` makes an array inside each record into rows: see [Arrays into rows](#arrays-into-rows) |
 | `xml-input` | `file`, `loop` (the element that makes one row: `/orders/order`; without the leading `/`, at any depth), `fields` (column = path inside that element: `{ id = "@id", customer = "customer", city = "address/city" }`). Every column is text (add a `cast` step for other types); a missing element or attribute is NULL. Paths are element names separated by `/`, `.` for the element itself and a final `@attribute`; `ns:name` also matches `name`. The file is read as a stream, so large files are fine |
 | `parquet-input` | `file`; `columns` (default: all, in the file's order). Parquet `DECIMAL(p,s)` reads as an exact decimal, integers as integers, `DATE` as dates, timestamps as timestamps (one stored with a time zone is read as UTC), other types (lists, structs, binary) as text |
-| `rest-input` | `url`; `headers` (`{ Authorization = "Bearer ${API_TOKEN}" }`), `method` (`GET` default, `POST` with `body`), `path` and `columns` as in `json-input`. Pages: `next` (where the response gives the next page's URL, `links.next`; with `cursor-param = "cursor"` the value is a cursor sent back as that query parameter), or `page-param = "page"` (from `page-start`, default 1, until a page has no rows), or else the `Link: rel="next"` header; `max-pages` (default 1000) stops a run that never ends. HTTP 429 and 5xx are retried 3 times (`Retry-After` is honored). Messages show the URL without its query; headers are never shown |
+| `rest-input` | `url`; `headers` (`{ Authorization = "Bearer ${API_TOKEN}" }`), `method` (`GET` default, `POST` with `body`), `path`, `columns` and `explode` as in `json-input`. Pages: `next` (where the response gives the next page's URL, `links.next`; with `cursor-param = "cursor"` the value is a cursor sent back as that query parameter), or `page-param = "page"` (from `page-start`, default 1, until a page has no rows), or else the `Link: rel="next"` header; `max-pages` (default 1000) stops a run that never ends. HTTP 429 and 5xx are retried 3 times (`Retry-After` is honored). Messages show the URL without its query; headers are never shown |
 | `excel-input` | `file`; `sheet` (first sheet if left out), `header-row` (1-based; `0`: no header; detected if left out), `range` (cells to read, `B3:F200`; `B3:F` to the last row) |
 | `db-input` | `url`; `query` (`SELECT ...`) or `table` (`schema.table`, read whole); `incremental` (a column: read only rows after the last run), `incremental-key`, `lookback`, `incremental-nulls` (see [Incremental loads](#incremental-loads)) |
 | `select` | `columns = ["a", "b"]`: keep these columns, in this order |
@@ -73,6 +73,7 @@ Without `[[hops]]`, steps run in the order written: an input first, transforms, 
 | `sequence` | `column` (a new integer column); `start` (1), `increment` (1), `max` (after it, start again), `reset = ["顧客"]` (start again when these columns change from the row before) |
 | `split` | `column`, `separator = ","` or `pattern` (a regular expression), `into = ["都道府県", "市区町村"]`: the parts go to these text columns, in place of the column (`keep = true` keeps it); missing parts are empty, extra parts are left out |
 | `split-rows` | `column`, `separator` or `pattern`: one row per part; `to` (a new column for the part, instead of replacing the column), `number` (a new column with the part's position, 1, 2, ...) |
+| `json-explode` | `column` holding JSON text: one row per element of its array; `path` (where the array is inside the JSON, `items` or `$.data.items`; default: the JSON itself), `fields` (new text columns from each element, `{ sku = "sku", "品名" = "product.name" }`, in place of the JSON column; without `fields` the element replaces the column), `number` (a new column with the element's position), `keep-empty` (default `true`: a row whose array is empty or missing stays as one row with empty values; `false` leaves it out), `keep = true` (keep the JSON column, with `fields`). See [Arrays into rows](#arrays-into-rows) |
 | `pivot` | `key` (the column whose value picks the new column), `columns = ["4月", "5月"]` (key values; each becomes a column) with `value = "金額"`, or entries `{ key = "4月", name = "4月売上", value = "金額", aggregate = "sum" }`; `aggregate` (how values of the same group combine: `last`, the default, `sum`, `count`, `avg`, `min`, `max`, `first`, `concat`), `group` (group columns; all columns but the key and values when left out), `memory`. One row per group, sorted by the group columns; the key and value columns are left out, and other columns take the group's last value |
 | `unpivot` | `key` (a new column for the label), `columns = ["4月", "5月"]` with `value = "金額"` (each column becomes a row: the column name in `key`, its value in `value`), or entries `{ column = "4月売上", key = "4月", value = "売上" }` (several value columns: columns with the same `key` go to one row). The listed columns are left out; a value column whose sources have different types becomes text |
 | `window` | `columns = { "前回" = "lag(金額)", "次回" = "lead(金額)", "2つ前" = "lag(金額, 2)" }`: the value of a column in an earlier (`lag`) or later (`lead`) row, empty where there is none; `group = ["顧客"]` (start again when these columns change). Rows of a group must be next to each other: put a `sort` step in front. Only as many rows as the largest offset are held |
@@ -302,6 +303,38 @@ Both steps need a hop from each of their two inputs (a join: from `left` and `ri
 - **`db-lookup`** is a `lookup` whose table is a database table or query (`url`, `table` or `query`, as in `db-input`), read once when the run starts instead of one query per row; a key found more than once takes the first row, as in Hop's database lookup (use `query` with `ORDER BY` to choose it). The step list shows the read as `<step> (lookup table)`.
 - Key columns must have the same type on both sides (add a `cast` step otherwise; the error says which).
 - **No deadlocks.** The two inputs of a join or lookup are read as their rows arrive, never one after the other, so a join of a step with itself (or with something computed from it, such as a group-by) does not stop the run, a known pitfall in Apache Hop.
+
+## Arrays into rows
+
+JSON often holds a list inside each record: the lines of an order, the items of an invoice. Hoppin can make each element a row of its own, repeating the record's other columns.
+
+**In a JSON file or API response** (`json-input`, `rest-input`), name the array with `explode`:
+
+```toml
+[[steps]]
+name = "orders"
+type = "json-input"
+file = "orders.json"
+path = "data.orders"         # the array of records
+explode = "lines"            # the array inside each record
+explode-index = "line_no"    # optional: 1, 2, ... within each record
+```
+
+`{"id": 1, "customer": {"name": "山田"}, "lines": [{"sku": "A", "qty": 2}, {"sku": "B", "qty": 1}]}` becomes two rows with the columns `id`, `customer.name`, `line_no`, `lines.sku`, `lines.qty`. The element's keys become columns named after the array (nested objects with more dots); an element that is not an object goes into a column named like the array. A record whose array is empty or missing stays as one row with empty element columns; `explode-empty = "drop"` leaves it out. A single object where other records have a list counts as one element. For an array inside the array, list both: `explode = ["lines", "lines.serials"]` (with `explode-index = ["line_no", "serial_no"]`). An array name that no record has stops the run with the nearest key (`did you mean lines?`).
+
+**In a column** (JSON text read from a CSV file, a database or an API), use a `json-explode` step:
+
+```toml
+[[steps]]
+name = "lines"
+type = "json-explode"
+column = "lines_json"
+path = "items"                                   # optional: where the array is inside the JSON
+fields = { sku = "sku", "品名" = "product.name" }  # columns taken from each element
+number = "line_no"
+```
+
+The new columns are text; add a `cast` step where a type matters. JSON that cannot be read rejects the row with the reason.
 
 ## Validation
 

@@ -125,7 +125,7 @@ hoppin run --json --env-file prod.env 月次.toml
 hoppin vars --env-file prod.env 月次.toml   # 実行時に使う値と、その値の出どころを一覧表示
 ```
 
-- **ステップ**: CSV・Excel・データベースの入力と出力、`select`、`rename`、`cast`、`filter`、`calc`（正確な 10 進数の計算と 50 以上の関数）、`map`、`if-null`、`sort`、`group-by`、`unique`、`join`、`lookup`、`db-lookup`、`switch`、`append`、`validate`、`sequence`、`split`、`split-rows`、`pivot`、`unpivot`、`window`（`lag` / `lead`）、`diff`（一致・変更・新規・削除の判定）、`dimension`（緩やかに変化するディメンション、タイプ 2）。行をためるステップは `memory`（既定 256 MB）の範囲に収め、超えた分は一時ファイルに書き出します。
+- **ステップ**: CSV・Excel・データベースの入力と出力、`select`、`rename`、`cast`、`filter`、`calc`（正確な 10 進数の計算と 50 以上の関数）、`map`、`if-null`、`sort`、`group-by`、`unique`、`join`、`lookup`、`db-lookup`、`switch`、`append`、`validate`、`sequence`、`split`、`split-rows`、`json-explode`、`pivot`、`unpivot`、`window`（`lag` / `lead`）、`diff`（一致・変更・新規・削除の判定）、`dimension`（緩やかに変化するディメンション、タイプ 2）。行をためるステップは `memory`（既定 256 MB）の範囲に収め、超えた分は一時ファイルに書き出します。
 - **出力はすべて成功するか、何も書かないか**: ファイルは一時的な名前で書き、データベースへの書き込みは 1 トランザクションで行い、最後にまとめて確定します。
 - **ワークフロー**: パイプライン・子ワークフローの実行、SQL、ファイルの確認・コピー・移動・削除、フォルダー作成、ログ、待機、Webhook 通知、成功、失敗。成功時・失敗時・常に進むホップ、`retries`・`retry-wait` による再試行、`parallel = true` による並列実行。
 - **変数**: `--param`、環境変数、`--env-file`、ファイルの既定値の順に優先。`${NAME:-既定値}` で代わりの値を指定できます。`hoppin vars` ではパスワードなどを伏せて表示します。

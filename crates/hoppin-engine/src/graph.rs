@@ -427,6 +427,8 @@ struct OutputSpec {
     pipeline: String,
 }
 
+// One per segment, made once per run: the size does not matter.
+#[allow(clippy::large_enum_variant)]
 enum Tail {
     Outs(Outs),
     Output(OutputSpec),

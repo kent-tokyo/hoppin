@@ -540,21 +540,9 @@ impl Func {
                 })?;
                 let parsed: serde_json::Value = serde_json::from_str(&doc)
                     .map_err(|e| format!("json_value(): the text is not JSON: {e}"))?;
-                let mut cur = &parsed;
-                for st in &steps {
-                    let next = match (st, cur) {
-                        (JsonStep::Key(k), serde_json::Value::Object(m)) => m.get(k),
-                        (JsonStep::Index(i), serde_json::Value::Array(a)) => {
-                            let i = if *i < 0 { a.len() as i64 + i } else { *i };
-                            usize::try_from(i).ok().and_then(|i| a.get(i))
-                        }
-                        _ => None,
-                    };
-                    match next {
-                        Some(v) => cur = v,
-                        None => return Ok(Value::Null),
-                    }
-                }
+                let Some(cur) = json_follow(&parsed, &steps) else {
+                    return Ok(Value::Null);
+                };
                 match cur {
                     serde_json::Value::Null => Value::Null,
                     serde_json::Value::String(t) => Value::Text(t.clone()),
@@ -1077,16 +1065,35 @@ fn parse_with(p: &[Pat], s: &str) -> Option<Timestamp> {
     })
 }
 
+/// The value `steps` lead to inside `doc`, if there is one.
+pub(crate) fn json_follow<'a>(
+    doc: &'a serde_json::Value,
+    steps: &[JsonStep],
+) -> Option<&'a serde_json::Value> {
+    let mut cur = doc;
+    for st in steps {
+        cur = match (st, cur) {
+            (JsonStep::Key(k), serde_json::Value::Object(m)) => m.get(k)?,
+            (JsonStep::Index(i), serde_json::Value::Array(a)) => {
+                let i = if *i < 0 { a.len() as i64 + i } else { *i };
+                a.get(usize::try_from(i).ok()?)?
+            }
+            _ => return None,
+        };
+    }
+    Some(cur)
+}
+
 /// One step of a `json_value` path.
 #[derive(Debug, PartialEq)]
-enum JsonStep {
+pub(crate) enum JsonStep {
     Key(String),
     Index(i64),
 }
 
 /// `$.a.b[0]`, `a.b`, `$['a b'][-1]`: keys and array positions (negative
 /// counts from the end). Wildcards and functions are not paths of one value.
-fn json_path(path: &str) -> Result<Vec<JsonStep>, String> {
+pub(crate) fn json_path(path: &str) -> Result<Vec<JsonStep>, String> {
     let p = path.trim();
     let p = p.strip_prefix('$').unwrap_or(p);
     let mut out = Vec::new();

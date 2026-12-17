@@ -5,6 +5,10 @@
 //! named with dots (`customer.name`); arrays stay JSON text. Column types
 //! come from the first rows: integers, exact decimals, booleans, text.
 //!
+//! `explode` turns an array inside each record (order lines inside an
+//! order) into one row per element: the record's other columns repeat and
+//! the element's keys become columns named after the array (`lines.sku`).
+//!
 //! Output: one object per line (JSON Lines) or one array.
 
 use std::io::{BufRead, BufReader, Read, Write};
@@ -41,6 +45,174 @@ impl JsonFormat {
                 ));
             }
         })
+    }
+}
+
+/// `explode` of a JSON step: arrays inside each record made into rows.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Explode {
+    /// Column names of the arrays (as the record flattens: `order.lines`),
+    /// one level after another (`lines`, then `lines.serials`).
+    pub paths: Vec<String>,
+    /// Column for each level's element position (1, 2, ...), in the order
+    /// of `paths`.
+    pub index: Vec<String>,
+    /// Keep a record whose array is empty or missing, as one row with empty
+    /// element columns (default), instead of dropping it.
+    pub keep_empty: bool,
+}
+
+impl Explode {
+    /// Nothing to explode.
+    pub fn is_empty(&self) -> bool {
+        self.paths.is_empty()
+    }
+
+    /// Checks the settings; `what` names the step in messages.
+    pub fn check(&self) -> Result<(), String> {
+        if self.index.len() > self.paths.len() {
+            return Err(format!(
+                "`explode-index` names {} columns for {} arrays in `explode`; give one name per array",
+                self.index.len(),
+                self.paths.len()
+            ));
+        }
+        for p in &self.paths {
+            if p.trim().is_empty() || p.contains(['[', ']', '*']) {
+                return Err(format!(
+                    "explode `{p}`: name the array by its key, with dots for nested keys, for example explode = \"lines\" or \"order.lines\""
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Records with their arrays made into rows.
+struct Reader {
+    records: Records,
+    explode: Explode,
+    pending: std::collections::VecDeque<Record>,
+    /// Per level: keys of the first record seen, and whether any record had
+    /// the array, for a helpful message when the name is wrong.
+    seen: Vec<(Option<Vec<String>>, bool)>,
+}
+
+impl Reader {
+    fn new(records: Records, explode: Explode) -> Reader {
+        let seen = vec![(None, false); explode.paths.len()];
+        Reader {
+            records,
+            explode,
+            pending: std::collections::VecDeque::new(),
+            seen,
+        }
+    }
+
+    fn next(&mut self) -> Result<Option<Record>, String> {
+        loop {
+            if let Some(r) = self.pending.pop_front() {
+                return Ok(Some(r));
+            }
+            let Some((n, rec)) = next_record(&mut self.records)? else {
+                return Ok(None);
+            };
+            let m = match rec {
+                Ok(m) if !self.explode.is_empty() => m,
+                other => return Ok(Some((n, other))),
+            };
+            let mut rows = vec![m];
+            for (level, path) in self.explode.paths.iter().enumerate() {
+                let index = self.explode.index.get(level).map(String::as_str);
+                let seen = &mut self.seen[level];
+                let mut out = Vec::with_capacity(rows.len());
+                for m in rows {
+                    if seen.0.is_none() {
+                        seen.0 = Some(m.keys().cloned().collect());
+                    }
+                    if m.contains_key(path) || has_object(&m, path) {
+                        seen.1 = true;
+                    }
+                    explode_one(m, path, index, self.explode.keep_empty, &mut out);
+                }
+                rows = out;
+            }
+            self.pending.extend(rows.into_iter().map(|m| (n, Ok(m))));
+        }
+    }
+
+    /// After the sample: an array name no record has is most likely a typo.
+    fn check_names(&self) -> Result<(), String> {
+        for (path, (keys, found)) in self.explode.paths.iter().zip(&self.seen) {
+            let Some(keys) = keys else { continue };
+            if *found {
+                continue;
+            }
+            let arrays: Vec<&str> = keys.iter().map(String::as_str).collect();
+            let hint = crate::suggest::closest(path, arrays.iter().copied())
+                .map(|c| format!("did you mean `{c}`? "))
+                .unwrap_or_default();
+            return Err(format!(
+                "explode `{path}`: no record has this key ({hint}keys: {})",
+                arrays.join(", ")
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// Whether `m` has columns flattened from an object at `path`.
+fn has_object(m: &Map<String, J>, path: &str) -> bool {
+    m.keys()
+        .any(|k| k.len() > path.len() && k.starts_with(path) && k[path.len()..].starts_with('.'))
+}
+
+/// One row per element of the array at key `path` in `m`.
+fn explode_one(
+    mut m: Map<String, J>,
+    path: &str,
+    index: Option<&str>,
+    keep_empty: bool,
+    out: &mut Vec<Map<String, J>>,
+) {
+    let items = match m.remove(path) {
+        None if has_object(&m, path) => {
+            // A single object where the others have a list: it is already
+            // flattened into `path.x` columns, one element.
+            if let Some(ix) = index {
+                m.insert(ix.to_string(), J::from(1u64));
+            }
+            out.push(m);
+            return;
+        }
+        None | Some(J::Null) => Vec::new(),
+        Some(J::Array(a)) => a,
+        // One value where the others have a list: one element.
+        Some(other) => vec![other],
+    };
+    if items.is_empty() {
+        if keep_empty {
+            out.push(m);
+        }
+        return;
+    }
+    let last = items.len() - 1;
+    for (k, item) in items.into_iter().enumerate() {
+        let mut r = if k == last {
+            std::mem::take(&mut m)
+        } else {
+            m.clone()
+        };
+        if let Some(ix) = index {
+            r.insert(ix.to_string(), J::from(k as u64 + 1));
+        }
+        match item {
+            J::Object(o) if !o.is_empty() => flatten(path, o, &mut r),
+            other => {
+                r.insert(path.to_string(), other);
+            }
+        }
+        out.push(r);
     }
 }
 
@@ -136,7 +308,7 @@ pub struct JsonSource {
     schema: Schema,
     /// Rows read for the sample, handed out first.
     buffered: std::collections::VecDeque<Record>,
-    records: Records,
+    records: Reader,
 }
 
 impl JsonSource {
@@ -145,6 +317,7 @@ impl JsonSource {
         format: Option<JsonFormat>,
         at: Option<&str>,
         columns: &[String],
+        explode: &Explode,
     ) -> Result<JsonSource, String> {
         let name = path
             .file_name()
@@ -196,7 +369,7 @@ impl JsonSource {
                 )
             }
         };
-        JsonSource::start(name, records, columns)
+        JsonSource::start(name, records, columns, explode)
     }
 
     /// Rows from pages that `fetch` returns one at a time (`None`: no more
@@ -205,23 +378,32 @@ impl JsonSource {
         name: String,
         fetch: Box<dyn FnMut() -> Result<Option<Vec<J>>, String> + Send>,
         columns: &[String],
+        explode: &Explode,
     ) -> Result<JsonSource, String> {
         let records = Records::Pages {
             fetch,
             page: Vec::new().into_iter(),
             n: 0,
         };
-        JsonSource::start(name, records, columns)
+        JsonSource::start(name, records, columns, explode)
     }
 
-    fn start(name: String, mut records: Records, columns: &[String]) -> Result<JsonSource, String> {
+    fn start(
+        name: String,
+        records: Records,
+        columns: &[String],
+        explode: &Explode,
+    ) -> Result<JsonSource, String> {
+        explode.check()?;
+        let mut records = Reader::new(records, explode.clone());
         let mut buffered = std::collections::VecDeque::new();
         while buffered.len() < SAMPLE {
-            match next_record(&mut records)? {
+            match records.next()? {
                 Some(r) => buffered.push_back(r),
                 None => break,
             }
         }
+        records.check_names()?;
         let schema = infer(&buffered, columns);
         Ok(JsonSource {
             name,
@@ -421,7 +603,9 @@ impl RecordSource for JsonSource {
     fn next_item(&mut self) -> Result<Option<Item>, DataError> {
         let next = match self.buffered.pop_front() {
             Some(r) => Some(r),
-            None => next_record(&mut self.records)
+            None => self
+                .records
+                .next()
                 .map_err(|e| DataError::new(Location::file(&self.name), e))?,
         };
         let Some((n, rec)) = next else {
@@ -545,6 +729,199 @@ fn json_value(v: &Value, s: &mut String) {
     }
 }
 
+/// `json-explode`: one row per element of a JSON array held as text in a
+/// column (`[{"sku":"A"},{"sku":"B"}]` → two rows). `path` finds the array
+/// inside the text; `fields` take values out of each element (text columns,
+/// in place of the JSON column); without `fields` the element itself
+/// replaces the column. `number` adds the element's position (1, 2, ...).
+/// `keep` keeps the JSON column, the new columns following it.
+pub struct JsonExplode {
+    column: String,
+    keep: bool,
+    path: Vec<crate::funcs::JsonStep>,
+    fields: Vec<(String, Vec<crate::funcs::JsonStep>)>,
+    number: Option<String>,
+    keep_empty: bool,
+    index: usize,
+}
+
+impl JsonExplode {
+    /// `path` and the field paths: `$.items`, `items`, `$.items[*]`.
+    pub fn new(
+        column: String,
+        path: Option<&str>,
+        fields: &[(String, String)],
+        number: Option<String>,
+        keep_empty: bool,
+        keep: bool,
+    ) -> Result<JsonExplode, String> {
+        if keep && fields.is_empty() {
+            return Err(
+                "`keep` keeps the JSON column next to the values that `fields` take out; set `fields` too, for example fields = { sku = \"sku\" }"
+                    .into(),
+            );
+        }
+        let path = match path {
+            None => Vec::new(),
+            Some(p) => {
+                let p = p.trim();
+                let p = p.strip_suffix("[*]").unwrap_or(p);
+                crate::funcs::json_path(p).map_err(|e| format!("`path`: {e}"))?
+            }
+        };
+        let fields = fields
+            .iter()
+            .map(|(name, p)| {
+                // `$[*].sku` (Hop) is `sku` inside each element.
+                let p = p.trim();
+                let p = p.strip_prefix("$[*]").unwrap_or(p);
+                crate::funcs::json_path(p)
+                    .map(|steps| (name.clone(), steps))
+                    .map_err(|e| format!("field `{name}`: {e}"))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(JsonExplode {
+            column,
+            keep,
+            path,
+            fields,
+            number,
+            keep_empty,
+            index: 0,
+        })
+    }
+}
+
+impl JsonExplode {
+    /// The columns the new ones take the place of: the JSON column, or
+    /// none just after it (`keep`).
+    fn replaced(&self) -> std::ops::Range<usize> {
+        if self.keep {
+            self.index + 1..self.index + 1
+        } else {
+            self.index..self.index + 1
+        }
+    }
+}
+
+/// A JSON value as column text: strings as they are, the rest as JSON.
+fn text_value(v: Option<&J>) -> Value {
+    match v {
+        None | Some(J::Null) => Value::Null,
+        Some(J::String(s)) => Value::Text(s.clone()),
+        Some(other) => Value::Text(other.to_string()),
+    }
+}
+
+impl crate::transform::Transform for JsonExplode {
+    fn output_schema(&mut self, input: &Schema) -> Result<Schema, DataError> {
+        self.index = input.index_of(&self.column).ok_or_else(|| {
+            DataError::new(
+                Location::default(),
+                crate::suggest::unknown_column(&self.column, input),
+            )
+        })?;
+        let mut new = Vec::new();
+        if let Some(n) = &self.number {
+            new.push(Field::new(n.clone(), DataType::Integer));
+        }
+        if self.fields.is_empty() {
+            new.push(Field::new(self.column.clone(), DataType::String));
+        } else {
+            new.extend(
+                self.fields
+                    .iter()
+                    .map(|(n, _)| Field::new(n.clone(), DataType::String)),
+            );
+        }
+        let mut fields = input.fields.clone();
+        fields.splice(self.replaced(), new);
+        let mut seen = std::collections::HashSet::new();
+        if let Some(dup) = fields.iter().find(|f| !seen.insert(f.name.as_str())) {
+            return Err(DataError::new(
+                Location::default(),
+                format!(
+                    "the rows already have a column `{}`; use another name",
+                    dup.name
+                ),
+            ));
+        }
+        Ok(Schema::new(fields))
+    }
+
+    fn apply(&mut self, row: Row) -> Result<crate::transform::Outcome, DataError> {
+        use crate::transform::Outcome;
+        let doc = match &row.values[self.index] {
+            Value::Null => None,
+            Value::Text(t) if t.trim().is_empty() => None,
+            Value::Text(t) => match serde_json::from_str::<J>(t) {
+                Ok(v) => Some(v),
+                Err(e) => {
+                    return Ok(Outcome::Reject {
+                        row,
+                        reason: format!("not valid JSON: {e}"),
+                        column: Some(self.column.clone()),
+                    });
+                }
+            },
+            other => {
+                return Ok(Outcome::Reject {
+                    reason: format!(
+                        "{} is not JSON text",
+                        other.data_type().map(|t| t.to_string()).unwrap_or_default()
+                    ),
+                    row,
+                    column: Some(self.column.clone()),
+                });
+            }
+        };
+        let items: Vec<J> = match doc
+            .as_ref()
+            .and_then(|d| crate::funcs::json_follow(d, &self.path))
+        {
+            None | Some(J::Null) => Vec::new(),
+            Some(J::Array(a)) => a.clone(),
+            Some(other) => vec![other.clone()],
+        };
+        let width = self.number.is_some() as usize + self.fields.len().max(1);
+        let make = |k: Option<usize>, item: Option<&J>| {
+            let mut new = Vec::with_capacity(width);
+            if self.number.is_some() {
+                new.push(k.map_or(Value::Null, |k| Value::Int(k as i64 + 1)));
+            }
+            if self.fields.is_empty() {
+                new.push(text_value(item));
+            } else {
+                for (_, steps) in &self.fields {
+                    new.push(text_value(
+                        item.and_then(|i| crate::funcs::json_follow(i, steps)),
+                    ));
+                }
+            }
+            let mut values = row.values.clone();
+            values.splice(self.replaced(), new);
+            Row {
+                row: row.row,
+                values,
+            }
+        };
+        if items.is_empty() {
+            return Ok(if self.keep_empty {
+                Outcome::Keep(make(None, None))
+            } else {
+                Outcome::Skip
+            });
+        }
+        Ok(Outcome::Many(
+            items
+                .iter()
+                .enumerate()
+                .map(|(k, item)| make(Some(k), Some(item)))
+                .collect(),
+        ))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -554,7 +931,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let p = dir.join(format!("{}.json", text.len()));
         std::fs::write(&p, text).unwrap();
-        let mut s = JsonSource::open(&p, format, at, &[]).unwrap();
+        let mut s = JsonSource::open(&p, format, at, &[], &Explode::default()).unwrap();
         let mut items = Vec::new();
         while let Some(i) = s.next_item().unwrap() {
             items.push(i);
@@ -592,17 +969,209 @@ mod tests {
         assert_eq!(items.len(), 2);
     }
 
+    fn explode_read(text: &str, explode: Explode) -> Result<(Schema, Vec<Row>), String> {
+        let dir = std::env::temp_dir().join(format!("hoppin-json-x-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join(format!("{}-{}.json", text.len(), explode.paths.join("_")));
+        std::fs::write(&p, text).unwrap();
+        let mut s = JsonSource::open(&p, None, None, &[], &explode)?;
+        let mut rows = Vec::new();
+        while let Some(i) = s.next_item().unwrap() {
+            let Item::Row(r) = i else { panic!("{i:?}") };
+            rows.push(r);
+        }
+        Ok((s.schema().clone(), rows))
+    }
+
+    #[test]
+    fn explode_arrays() {
+        let orders = r#"[
+            {"id": 1, "customer": {"name": "山田"}, "lines": [{"sku": "A", "qty": 2, "tags": ["x", "y"]}, {"sku": "B", "qty": 1, "tags": []}]},
+            {"id": 2, "customer": {"name": "李"}, "lines": []},
+            {"id": 3, "customer": {"name": "Kim"}, "lines": {"sku": "C", "qty": 5}}
+        ]"#;
+        let (schema, rows) = explode_read(
+            orders,
+            Explode {
+                paths: vec!["lines".into()],
+                index: vec!["line_no".into()],
+                keep_empty: true,
+            },
+        )
+        .unwrap();
+        let names: Vec<&str> = schema.names().collect();
+        assert_eq!(
+            names,
+            [
+                "id",
+                "customer.name",
+                "line_no",
+                "lines.sku",
+                "lines.qty",
+                "lines.tags"
+            ]
+        );
+        let v = |r: &Row| {
+            r.values
+                .iter()
+                .map(|v| v.to_string())
+                .collect::<Vec<_>>()
+                .join("|")
+        };
+        assert_eq!(
+            rows.iter().map(v).collect::<Vec<_>>(),
+            [
+                "1|山田|1|A|2|[\"x\",\"y\"]",
+                "1|山田|2|B|1|[]",
+                "2|李||||",
+                "3|Kim|1|C|5|",
+            ]
+        );
+        assert_eq!(rows[1].row, 1, "the record's position");
+
+        // Two levels; empty arrays dropped.
+        let (schema, rows) = explode_read(
+            orders,
+            Explode {
+                paths: vec!["lines".into(), "lines.tags".into()],
+                index: vec![],
+                keep_empty: false,
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            schema.names().collect::<Vec<_>>(),
+            [
+                "id",
+                "customer.name",
+                "lines.sku",
+                "lines.qty",
+                "lines.tags"
+            ]
+        );
+        assert_eq!(
+            rows.iter().map(v).collect::<Vec<_>>(),
+            ["1|山田|A|2|x", "1|山田|A|2|y"]
+        );
+
+        let e = explode_read(
+            orders,
+            Explode {
+                paths: vec!["line".into()],
+                ..Explode::default()
+            },
+        )
+        .unwrap_err();
+        assert!(e.contains("did you mean `lines`"), "{e}");
+        let e = Explode {
+            paths: vec!["$.lines[*]".into()],
+            ..Explode::default()
+        }
+        .check()
+        .unwrap_err();
+        assert!(e.contains("explode = \"lines\""), "{e}");
+    }
+
+    #[test]
+    fn json_explode_step() {
+        use crate::transform::{Outcome, Transform};
+        let input = Schema::new(vec![
+            Field::new("id", DataType::Integer),
+            Field::new("doc", DataType::String),
+            Field::new("note", DataType::String),
+        ]);
+        let row = |doc: Value| Row {
+            row: 1,
+            values: vec![Value::Int(7), doc, Value::Text("n".into())],
+        };
+        let mut x = JsonExplode::new(
+            "doc".into(),
+            Some("$.data.items[*]"),
+            &[
+                ("sku".into(), "sku".into()),
+                ("品名".into(), "$[*].product.name".into()),
+            ],
+            Some("line_no".into()),
+            true,
+            false,
+        )
+        .unwrap();
+        let out = x.output_schema(&input).unwrap();
+        assert_eq!(
+            out.names().collect::<Vec<_>>(),
+            ["id", "line_no", "sku", "品名", "note"]
+        );
+        let doc = r#"{"data":{"items":[{"sku":"A","product":{"name":"りんご"}},{"sku":2}]}}"#;
+        let Outcome::Many(rows) = x.apply(row(Value::Text(doc.into()))).unwrap() else {
+            panic!()
+        };
+        let texts: Vec<String> = rows
+            .iter()
+            .map(|r| {
+                r.values
+                    .iter()
+                    .map(|v| v.to_string())
+                    .collect::<Vec<_>>()
+                    .join("|")
+            })
+            .collect();
+        assert_eq!(texts, ["7|1|A|りんご|n", "7|2|2||n"]);
+        let Outcome::Keep(r) = x.apply(row(Value::Text("{\"data\":{}}".into()))).unwrap() else {
+            panic!()
+        };
+        assert_eq!(r.values[1], Value::Null);
+        assert!(matches!(
+            x.apply(row(Value::Text("{oops".into()))).unwrap(),
+            Outcome::Reject { .. }
+        ));
+
+        // No fields: the element replaces the column; empty arrays dropped.
+        let mut x = JsonExplode::new("doc".into(), None, &[], None, false, false).unwrap();
+        x.output_schema(&input).unwrap();
+        let Outcome::Many(rows) = x
+            .apply(row(Value::Text(r#"["a", {"b": 1}]"#.into())))
+            .unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(rows[0].values[1], Value::Text("a".into()));
+        assert_eq!(rows[1].values[1], Value::Text("{\"b\":1}".into()));
+        assert!(matches!(
+            x.apply(row(Value::Text("[]".into()))).unwrap(),
+            Outcome::Skip
+        ));
+
+        let mut x = JsonExplode::new("dco".into(), None, &[], None, true, false).unwrap();
+        let e = x.output_schema(&input).err().unwrap();
+        assert!(e.message.contains("doc"), "{}", e.message);
+
+        let mut x = JsonExplode::new(
+            "doc".into(),
+            None,
+            &[("v".into(), "$[*].v".into())],
+            None,
+            true,
+            true,
+        )
+        .unwrap();
+        assert_eq!(
+            x.output_schema(&input).unwrap().names().collect::<Vec<_>>(),
+            ["id", "doc", "v", "note"]
+        );
+        assert!(JsonExplode::new("doc".into(), None, &[], None, true, true).is_err());
+    }
+
     #[test]
     fn helpful_errors() {
         let dir = std::env::temp_dir().join(format!("hoppin-json-e-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let p = dir.join("doc.json");
         std::fs::write(&p, "{\"data\":{\"items\":[]}}").unwrap();
-        let e = JsonSource::open(&p, None, Some("data.itms"), &[])
+        let e = JsonSource::open(&p, None, Some("data.itms"), &[], &Explode::default())
             .err()
             .unwrap();
         assert!(e.contains("did you mean `items`"), "{e}");
-        let e = JsonSource::open(&p, Some(JsonFormat::Array), None, &[])
+        let e = JsonSource::open(&p, Some(JsonFormat::Array), None, &[], &Explode::default())
             .err()
             .unwrap();
         assert!(e.contains("path = \"data.items\""), "{e}");
