@@ -7,6 +7,10 @@
 //! scheduled run has no one to type passwords: `${NAME_PASSWORD}` and the
 //! other parameters come from environment variables or the defaults in the
 //! pipeline. A schedule whose previous run is still going skips its turn.
+//!
+//! Starts missed while `hoppin serve` was stopped (or the computer slept)
+//! are caught up with one run when it is back, or skipped, as the schedule
+//! says; either way the schedule remembers how many starts it missed.
 
 use std::path::PathBuf;
 use std::time::Duration;
@@ -34,6 +38,43 @@ pub enum When {
     Month { day: u8, time: String },
 }
 
+/// What a schedule does about starts missed while `hoppin serve` was not
+/// running.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum CatchUp {
+    /// Run once when `hoppin serve` is back, however many were missed.
+    #[default]
+    Once,
+    /// Wait for the next start.
+    Skip,
+}
+
+impl CatchUp {
+    fn as_str(self) -> &'static str {
+        match self {
+            CatchUp::Once => "once",
+            CatchUp::Skip => "skip",
+        }
+    }
+}
+
+/// Starts a schedule missed the last time it was late.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Missed {
+    pub count: u32,
+    /// Milliseconds since 1970 of the first and the last start missed.
+    pub first_at: u64,
+    pub last_at: u64,
+    /// The run that caught up (none: skipped, or the previous run was
+    /// still going).
+    pub run: Option<u64>,
+}
+
+/// A start counts as missed when it comes this late (the schedules are
+/// checked every 15 seconds).
+const GRACE_MS: u64 = 2 * 60 * 1000;
+
 /// A schedule as listed (`GET /api/schedules`).
 #[derive(Debug, Clone, Serialize)]
 pub struct Schedule {
@@ -45,6 +86,9 @@ pub struct Schedule {
     pub next_at: Option<u64>,
     /// The run it started last.
     pub last_run: Option<u64>,
+    pub catch_up: CatchUp,
+    /// The starts it missed the last time `hoppin serve` was not running.
+    pub missed: Option<Missed>,
     /// Name and kind of what it runs.
     pub pipeline: String,
     pub kind: String,
@@ -60,6 +104,8 @@ pub struct ScheduleRequest {
     pub name: String,
     pub enabled: bool,
     pub when: When,
+    #[serde(default)]
+    pub catch_up: CatchUp,
     /// What to run; left out when changing only the timing.
     pub pipeline: Option<Pipeline>,
 }
@@ -177,6 +223,19 @@ fn row_to_schedule(r: &sqlx::sqlite::SqliteRow) -> Option<(Schedule, Pipeline)> 
             when,
             next_at: r.get::<Option<i64>, _>("next_at").map(|x| x as u64),
             last_run: r.get::<Option<i64>, _>("last_run").map(|x| x as u64),
+            catch_up: match r.get::<Option<String>, _>("catch_up").as_deref() {
+                Some("skip") => CatchUp::Skip,
+                _ => CatchUp::Once,
+            },
+            missed: r
+                .get::<Option<i64>, _>("missed")
+                .filter(|&n| n > 0)
+                .map(|n| Missed {
+                    count: n as u32,
+                    first_at: r.get::<Option<i64>, _>("missed_first").unwrap_or(0) as u64,
+                    last_at: r.get::<Option<i64>, _>("missed_last").unwrap_or(0) as u64,
+                    run: r.get::<Option<i64>, _>("caught_up_run").map(|x| x as u64),
+                }),
             pipeline: p.name.clone(),
             kind: if p.is_workflow() {
                 "workflow"
@@ -241,7 +300,7 @@ pub async fn save(req: ScheduleRequest) -> Result<Schedule, String> {
         None => {
             let p = kept.ok_or("a new schedule needs the pipeline it runs")?;
             sqlx::query(
-                "INSERT INTO schedules (name, enabled, spec, pipeline, next_at, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+                "INSERT INTO schedules (name, enabled, spec, pipeline, next_at, created_at, catch_up) VALUES (?, ?, ?, ?, ?, ?, ?)",
             )
             .bind(&name)
             .bind(i64::from(req.enabled))
@@ -249,6 +308,7 @@ pub async fn save(req: ScheduleRequest) -> Result<Schedule, String> {
             .bind(serde_json::to_string(&p).map_err(|e| e.to_string())?)
             .bind(next.map(|x| x as i64))
             .bind(now_millis() as i64)
+            .bind(req.catch_up.as_str())
             .execute(&s.pool)
             .await
             .map_err(|e| e.to_string())?
@@ -256,12 +316,13 @@ pub async fn save(req: ScheduleRequest) -> Result<Schedule, String> {
         }
         Some(id) => {
             let done = sqlx::query(
-                "UPDATE schedules SET name = ?, enabled = ?, spec = ?, next_at = ? WHERE id = ?",
+                "UPDATE schedules SET name = ?, enabled = ?, spec = ?, next_at = ?, catch_up = ? WHERE id = ?",
             )
             .bind(&name)
             .bind(i64::from(req.enabled))
             .bind(&spec)
             .bind(next.map(|x| x as i64))
+            .bind(req.catch_up.as_str())
             .bind(id as i64)
             .execute(&s.pool)
             .await
@@ -299,7 +360,25 @@ pub async fn delete(id: u64) -> Result<bool, String> {
 
 /// Starts every schedule that is due at `now`; returns the runs started.
 pub async fn tick(now: u64, base_dir: &std::path::Path) -> Result<Vec<u64>, String> {
-    let s = store()?;
+    tick_in(store()?, now, base_dir).await
+}
+
+/// The starts of `when` from `first` up to `now`: how many, and the last.
+fn missed_starts(when: &When, first: u64, now: u64) -> (u32, u64) {
+    let (mut count, mut last, mut at) = (0u32, first, Some(first));
+    while let Some(t) = at.filter(|&t| t <= now) {
+        count += 1;
+        last = t;
+        if count >= 100_000 {
+            break;
+        }
+        at = next_millis(when, t).filter(|&n| n > t);
+    }
+    (count, last)
+}
+
+/// [`tick`] with the schedules in `s`.
+pub async fn tick_in(s: &Store, now: u64, base_dir: &std::path::Path) -> Result<Vec<u64>, String> {
     let mut started = Vec::new();
     for (sch, p) in all(s).await? {
         let Some(at) = sch.next_at.filter(|&at| sch.enabled && at <= now) else {
@@ -307,11 +386,14 @@ pub async fn tick(now: u64, base_dir: &std::path::Path) -> Result<Vec<u64>, Stri
         };
         let busy = sch.last_run.is_some_and(run::is_running);
         let next = next_millis(&sch.when, now.max(at));
+        let late = now.saturating_sub(at) > GRACE_MS;
         let mut last = sch.last_run;
-        if !busy {
+        let mut ran = None;
+        if !busy && !(late && sch.catch_up == CatchUp::Skip) {
             let id = run::start_triggered(p, base_dir.to_path_buf(), sch.name.clone()).await;
             started.push(id);
             last = Some(id);
+            ran = Some(id);
         }
         sqlx::query("UPDATE schedules SET next_at = ?, last_run = ? WHERE id = ?")
             .bind(next.map(|x| x as i64))
@@ -320,6 +402,20 @@ pub async fn tick(now: u64, base_dir: &std::path::Path) -> Result<Vec<u64>, Stri
             .execute(&s.pool)
             .await
             .map_err(|e| e.to_string())?;
+        if late {
+            let (count, last_at) = missed_starts(&sch.when, at, now);
+            sqlx::query(
+                "UPDATE schedules SET missed = ?, missed_first = ?, missed_last = ?, caught_up_run = ? WHERE id = ?",
+            )
+            .bind(i64::from(count))
+            .bind(at as i64)
+            .bind(last_at as i64)
+            .bind(ran.map(|x| x as i64))
+            .bind(sch.id as i64)
+            .execute(&s.pool)
+            .await
+            .map_err(|e| e.to_string())?;
+        }
     }
     Ok(started)
 }
@@ -347,6 +443,59 @@ mod tests {
 
     fn next(w: &When, after: &str) -> String {
         w.next_after(&tokyo(after)).unwrap().to_rfc3339()
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn starts_missed_while_stopped_are_caught_up_once_or_skipped() {
+        let dir = tempfile::tempdir().unwrap();
+        let st = Store::open(&dir.path().join("h.sqlite"), 30).await.unwrap();
+        let p = crate::pipeline::parse_text(
+            "name = \"毎時\"\n[[steps]]\nname = \"行\"\ntype = \"data-grid\"\ncolumns = [\"a\"]\nrows = [[\"1\"]]\n\
+             [[steps]]\nname = \"出力\"\ntype = \"csv-output\"\nfile = \"out.csv\"\n\
+             [[hops]]\nfrom = \"行\"\nto = \"出力\"\n",
+        )
+        .pipeline
+        .unwrap();
+        let now = 1_800_000_000_000u64;
+        let hour = 3_600_000u64;
+        let spec = serde_json::to_string(&When::Minutes { minutes: 60 }).unwrap();
+        for (name, next_at, catch_up) in [
+            ("取り戻す", now - 3 * hour - 60_000, "once"),
+            ("飛ばす", now - 3 * hour - 60_000, "skip"),
+            ("定刻", now - 10_000, "skip"),
+        ] {
+            sqlx::query(
+                "INSERT INTO schedules (name, enabled, spec, pipeline, next_at, created_at, catch_up) \
+                 VALUES (?, 1, ?, ?, ?, 0, ?)",
+            )
+            .bind(name)
+            .bind(&spec)
+            .bind(serde_json::to_string(&p).unwrap())
+            .bind(next_at as i64)
+            .bind(catch_up)
+            .execute(&st.pool)
+            .await
+            .unwrap();
+        }
+        let started = tick_in(&st, now, dir.path()).await.unwrap();
+        assert_eq!(started.len(), 2, "catch-up and on time; skip waits");
+        let all = all(&st).await.unwrap();
+        let by = |n: &str| all.iter().find(|(s, _)| s.name == n).unwrap().0.clone();
+        let caught = by("取り戻す");
+        let m = caught.missed.unwrap();
+        assert_eq!((m.count, m.first_at), (4, now - 3 * hour - 60_000));
+        assert_eq!(m.last_at, now - 60_000);
+        assert_eq!(m.run, Some(started[0]));
+        assert_eq!(caught.next_at, Some(now + hour));
+        let skipped = by("飛ばす");
+        assert_eq!(
+            skipped.missed.as_ref().map(|m| (m.count, m.run)),
+            Some((4, None))
+        );
+        assert_eq!(skipped.last_run, None);
+        let on_time = by("定刻");
+        assert_eq!(on_time.missed, None);
+        assert_eq!(on_time.last_run, Some(started[1]));
     }
 
     #[test]

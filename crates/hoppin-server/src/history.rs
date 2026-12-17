@@ -128,6 +128,19 @@ impl Store {
         let _ = sqlx::query("ALTER TABLE runs ADD COLUMN trigger TEXT")
             .execute(&pool)
             .await;
+        for col in [
+            "catch_up TEXT",
+            "missed INTEGER",
+            "missed_first INTEGER",
+            "missed_last INTEGER",
+            "caught_up_run INTEGER",
+        ] {
+            let _ = sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+                "ALTER TABLE schedules ADD COLUMN {col}"
+            )))
+            .execute(&pool)
+            .await;
+        }
         let store = Store {
             pool,
             info: StoreInfo {

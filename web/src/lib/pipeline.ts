@@ -301,6 +301,20 @@ export interface Schedule {
   kind: Kind;
   /** Password parameters hoppin serve must get from environment variables. */
   needs_env: string[];
+  /** Starts missed while hoppin serve was stopped: run once when back, or skip them. */
+  catch_up: CatchUp;
+  /** The starts it missed the last time hoppin serve was not running. */
+  missed: Missed | null;
+}
+
+export type CatchUp = 'once' | 'skip';
+
+export interface Missed {
+  count: number;
+  first_at: number;
+  last_at: number;
+  /** The run that caught up; null: skipped (or the previous run was still going). */
+  run: number | null;
 }
 
 export interface ScheduleRequest {
@@ -308,6 +322,7 @@ export interface ScheduleRequest {
   name: string;
   enabled: boolean;
   when: Timetable;
+  catch_up: CatchUp;
   pipeline?: Pipeline;
 }
 
