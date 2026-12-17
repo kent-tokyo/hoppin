@@ -78,7 +78,7 @@ pub struct Problem {
 impl Problem {
     /// Finds the step or hop an engine message names (`step 3 (`名前`)`,
     /// `hop 2`).
-    fn from_engine(message: String, p: Option<&Pipeline>) -> Problem {
+    pub(crate) fn from_engine(message: String, p: Option<&Pipeline>) -> Problem {
         let step = message
             .find("step ")
             .and_then(|i| message[i..].find("(`").map(|j| i + j + 2))

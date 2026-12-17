@@ -19,10 +19,19 @@
 //!   `POST /api/pipeline/compose` (the editor's model as JSON) and
 //!   `POST /api/pipeline/import-hop?name=<file name>` (an Apache Hop
 //!   `.hpl` file): the pipeline editor (see [`pipeline`])
+//! - `POST /api/pipeline/preview` (`{pipeline, step}`) and
+//!   `POST /api/pipeline/run` (the model): run from the editor, with
+//!   relative paths read from the folder `hoppin serve` was started in
+//!   (see [`run`])
+//!
+//! Requests must be addressed to `localhost` or an IP address (not to
+//! another name that points here), and bodies with JSON need the JSON
+//! content type, so other web sites cannot use the API.
 
 pub mod excel;
 pub mod messages;
 pub mod pipeline;
+pub mod run;
 
 use std::fs::File;
 use std::io::{self, Write as _};
@@ -58,7 +67,50 @@ pub fn router() -> Router {
         .route("/api/pipeline/parse", post(pipeline_parse))
         .route("/api/pipeline/compose", post(pipeline_compose))
         .route("/api/pipeline/import-hop", post(pipeline_import_hop))
+        .route("/api/pipeline/preview", post(pipeline_preview))
+        .route("/api/pipeline/run", post(pipeline_run))
         .fallback(static_file)
+        .layer(axum::middleware::from_fn(local_host_only))
+}
+
+/// Answers only requests addressed to `localhost` or an IP address. A web
+/// page on another site could otherwise point its own name at this
+/// computer (DNS rebinding) and use the API, which runs pipelines.
+async fn local_host_only(req: axum::extract::Request, next: axum::middleware::Next) -> Response {
+    let host = req
+        .headers()
+        .get(header::HOST)
+        .and_then(|h| h.to_str().ok())
+        .map(str::to_string);
+    if let Some(host) = host
+        && !is_local_host(&host)
+    {
+        return (
+            StatusCode::FORBIDDEN,
+            "hoppin answers only on localhost or an IP address",
+        )
+            .into_response();
+    }
+    next.run(req).await
+}
+
+fn is_local_host(host: &str) -> bool {
+    let name = if let Some(rest) = host.strip_prefix('[') {
+        // [::1]:4580
+        return rest
+            .split(']')
+            .next()
+            .is_some_and(|ip| ip.parse::<std::net::Ipv6Addr>().is_ok());
+    } else {
+        host.rsplit_once(':').map_or(host, |(n, port)| {
+            if port.chars().all(|c| c.is_ascii_digit()) {
+                n
+            } else {
+                host
+            }
+        })
+    };
+    name.eq_ignore_ascii_case("localhost") || name.parse::<std::net::IpAddr>().is_ok()
 }
 
 /// Serves until the process ends.
@@ -273,6 +325,27 @@ async fn pipeline_parse(body: String) -> Json<pipeline::Answer> {
 
 async fn pipeline_compose(Json(p): Json<pipeline::Pipeline>) -> Json<pipeline::Answer> {
     Json(pipeline::compose(&p))
+}
+
+/// Folder that relative paths in pipelines are resolved against.
+fn base_dir() -> PathBuf {
+    std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
+}
+
+async fn pipeline_preview(Json(req): Json<run::PreviewRequest>) -> Response {
+    match tokio::task::spawn_blocking(move || run::preview(&req.pipeline, &req.step, &base_dir()))
+        .await
+    {
+        Ok(a) => Json(a).into_response(),
+        Err(e) => server_error(e.to_string()),
+    }
+}
+
+async fn pipeline_run(Json(p): Json<pipeline::Pipeline>) -> Response {
+    match tokio::task::spawn_blocking(move || run::run(&p, &base_dir())).await {
+        Ok(a) => Json(a).into_response(),
+        Err(e) => server_error(e.to_string()),
+    }
 }
 
 #[derive(Deserialize)]
@@ -506,6 +579,51 @@ mod tests {
         assert_eq!(status, StatusCode::BAD_REQUEST);
         assert_eq!(v["code"], "excel_bad_range");
         assert_eq!(v["params"]["value"], "Z1:A1");
+    }
+
+    #[test]
+    fn local_hosts() {
+        for h in [
+            "localhost",
+            "localhost:4580",
+            "127.0.0.1:4580",
+            "192.168.1.5",
+            "[::1]:4580",
+        ] {
+            assert!(is_local_host(h), "{h}");
+        }
+        for h in [
+            "evil.example",
+            "evil.example:4580",
+            "localhost.evil.example",
+            "[evil]:1",
+        ] {
+            assert!(!is_local_host(h), "{h}");
+        }
+    }
+
+    #[tokio::test]
+    async fn other_host_names_are_refused() {
+        let res = router()
+            .oneshot(
+                Request::get("/api/health")
+                    .header(header::HOST, "rebind.example:4580")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::FORBIDDEN);
+        let res = router()
+            .oneshot(
+                Request::get("/api/health")
+                    .header(header::HOST, "127.0.0.1:4580")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
     }
 
     #[tokio::test]

@@ -81,6 +81,57 @@ export const compose = (p: Pipeline) =>
 export const importHop = (f: File) =>
   call<Answer>(`/api/pipeline/import-hop?${new URLSearchParams({ name: f.name })}`, { method: 'POST', body: f });
 
+export interface Count {
+  step: string;
+  rows_in: number;
+  rows_out: number;
+  skipped: number;
+  rejected: number;
+  to_false: number;
+  to_error: number;
+}
+
+export interface RouteRows {
+  /** The next step; null where the step has none (or is an output). */
+  to: string | null;
+  when: When;
+  columns: { name: string; type: string }[];
+  rows: string[][];
+  total: number;
+}
+
+export interface PreviewAnswer {
+  step: string;
+  problem: Problem | null;
+  /** `writes`: a step before this one writes while it runs. */
+  blocked: string | null;
+  routes: RouteRows[];
+  counts: Count[];
+  base_dir: string;
+  millis: number;
+}
+
+export interface RunAnswer {
+  problem: Problem | null;
+  counts: Count[];
+  outputs: [string, string][];
+  read: number;
+  written: number;
+  rejected: number;
+  base_dir: string;
+  millis: number;
+}
+
+const json = (body: unknown): RequestInit => ({
+  method: 'POST',
+  headers: { 'content-type': 'application/json' },
+  body: JSON.stringify(body),
+});
+
+export const previewStep = (pipeline: Pipeline, step: string) =>
+  call<PreviewAnswer>('/api/pipeline/preview', json({ pipeline, step }));
+export const runPipeline = (pipeline: Pipeline) => call<RunAnswer>('/api/pipeline/run', json(pipeline));
+
 // --- Values -------------------------------------------------------------
 
 export type FieldKind = 'text' | 'bool' | 'int' | 'raw';
