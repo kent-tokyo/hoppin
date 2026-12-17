@@ -14,6 +14,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Run history on disk: `hoppin serve` keeps every run started from the web editor in `.hoppin/history.sqlite` (in the folder it was started in) for 90 days: start time, result, rows read, written and rejected, time, counts per step, a fingerprint of the definition, and the pipeline to open or run again. Passwords are never stored (a password written into a URL is masked); runs going when the server stopped are marked so. `--history FILE`, `--keep-days N` (0 keeps all) and `--no-history`; `GET /api/pipeline/runs` now answers `{runs, store}`
+- Web editor: rows per second for each step while a run goes, next to its row count; the history lists rejected rows and the definition each run ran
 - `lookback` on an incremental `db-input` reads again the rows from a window before the last value (`"30m"`, `"2d"`, or a number), for rows written late. `incremental-nulls = "every-run"` reads rows with no value on every run. Both stop with a hint when a `db-output` would add the rows twice. `hoppin db copy` gains `--incremental-key` and `--lookback`. ([#110])
 - Tests for same-time, late and NULL rows on five databases, for running upserts again without changes, and for reruns after a partial failure. ([#110])
 - More Snowflake mock tests for failures: a refused upload, a bad row after files went up, more than 1,000 files (two `COPY` statements), a failed second `COPY`, stage files that cannot be deleted, and a rollback after the copy. Files uploaded before a failure that stops the run ahead of `COPY` are now deleted. Files are kept only when Snowflake has seen them. ([#110])

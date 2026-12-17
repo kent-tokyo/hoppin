@@ -19,6 +19,7 @@ use hoppin_engine::runner::{self, Progress, RunOptions, StepReport};
 use hoppin_engine::workflow;
 use serde::{Deserialize, Serialize};
 
+use crate::history;
 use crate::pipeline::{Field, Hop, Pipeline, Problem, Step, compose};
 
 /// Rows returned for each way out of the previewed step.
@@ -82,7 +83,7 @@ pub struct Column {
 }
 
 /// Rows through one step.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Count {
     pub step: String,
     pub rows_in: u64,
@@ -108,7 +109,7 @@ impl From<&StepReport> for Count {
 }
 
 /// How a run ended (`answer` of `GET /api/pipeline/run/{id}`).
-#[derive(Debug, Clone, Default, Serialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct RunAnswer {
     pub problem: Option<Problem>,
     pub counts: Vec<Count>,
@@ -120,12 +121,12 @@ pub struct RunAnswer {
     pub base_dir: String,
     pub millis: u64,
     /// Workflows: each action that ran, in order.
-    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub actions: Vec<ActionResult>,
 }
 
 /// One action of a workflow run.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ActionResult {
     pub name: String,
     pub ok: bool,
@@ -164,6 +165,8 @@ struct Job {
 pub struct RunEntry {
     pub id: u64,
     pub name: String,
+    /// `pipeline` or `workflow`.
+    pub kind: String,
     pub started_at: u64,
     pub again_of: Option<u64>,
     pub done: bool,
@@ -175,49 +178,123 @@ pub struct RunEntry {
     /// Why it stopped.
     pub problem: Option<Problem>,
     pub steps: usize,
+    /// Fingerprint of the definition that ran: runs of the same
+    /// definition share it.
+    pub version: String,
 }
 
-/// Runs started since `hoppin serve` started, newest first.
-pub fn history() -> Vec<RunEntry> {
-    let list = jobs().lock().expect("not poisoned").clone();
-    list.iter()
-        .rev()
-        .map(|j| {
-            let a = j.answer.lock().expect("not poisoned").clone();
-            RunEntry {
-                id: j.id,
-                name: j.pipeline.name.clone(),
-                started_at: j.started_at,
-                again_of: j.again_of,
-                done: a.is_some(),
-                ok: a.as_ref().is_some_and(|a| a.problem.is_none()),
-                millis: a
-                    .as_ref()
-                    .map_or(j.started.elapsed().as_millis() as u64, |a| a.millis),
-                read: a.as_ref().map_or(0, |a| a.read),
-                written: a.as_ref().map_or(0, |a| a.written),
-                rejected: a.as_ref().map_or(0, |a| a.rejected),
-                problem: a.and_then(|a| a.problem),
-                steps: j.pipeline.steps.len(),
-            }
-        })
-        .collect()
+/// Answer of `GET /api/pipeline/runs`.
+#[derive(Debug, Serialize)]
+pub struct RunList {
+    pub runs: Vec<RunEntry>,
+    /// Where past runs are kept; none: only in memory until `hoppin serve`
+    /// stops.
+    pub store: Option<history::StoreInfo>,
 }
 
-/// The pipeline run `id` ran.
-pub fn pipeline_of(id: u64) -> Option<Pipeline> {
+/// Runs listed by `GET /api/pipeline/runs`.
+const LIST_RUNS: usize = 200;
+
+impl Job {
+    fn entry(&self) -> RunEntry {
+        let a = self.answer.lock().expect("not poisoned").clone();
+        RunEntry {
+            id: self.id,
+            name: self.pipeline.name.clone(),
+            kind: kind_of(&self.pipeline).into(),
+            started_at: self.started_at,
+            again_of: self.again_of,
+            done: a.is_some(),
+            ok: a.as_ref().is_some_and(|a| a.problem.is_none()),
+            millis: a
+                .as_ref()
+                .map_or(self.started.elapsed().as_millis() as u64, |a| a.millis),
+            read: a.as_ref().map_or(0, |a| a.read),
+            written: a.as_ref().map_or(0, |a| a.written),
+            rejected: a.as_ref().map_or(0, |a| a.rejected),
+            problem: a.and_then(|a| a.problem),
+            steps: self.pipeline.steps.len(),
+            version: history::version(&self.pipeline),
+        }
+    }
+}
+
+fn kind_of(p: &Pipeline) -> &'static str {
+    if p.is_workflow() {
+        "workflow"
+    } else {
+        "pipeline"
+    }
+}
+
+fn entry_of(r: history::Record) -> RunEntry {
+    let a = r.answer;
+    RunEntry {
+        id: r.id,
+        name: r.name,
+        kind: r.kind,
+        started_at: r.started_at,
+        again_of: r.again_of,
+        done: a.is_some(),
+        ok: a.as_ref().is_some_and(|a| a.problem.is_none()),
+        millis: a.as_ref().map_or(0, |a| a.millis),
+        read: a.as_ref().map_or(0, |a| a.read),
+        written: a.as_ref().map_or(0, |a| a.written),
+        rejected: a.as_ref().map_or(0, |a| a.rejected),
+        problem: a.and_then(|a| a.problem),
+        steps: r.steps,
+        version: r.version,
+    }
+}
+
+fn job(id: u64) -> Option<Arc<Job>> {
     jobs()
         .lock()
         .expect("not poisoned")
         .iter()
         .find(|j| j.id == id)
-        .map(|j| j.pipeline.clone())
+        .cloned()
+}
+
+/// Past runs, newest first: those in the history file (if `hoppin serve`
+/// keeps one) and those since it started.
+pub async fn history() -> RunList {
+    let live: Vec<Arc<Job>> = jobs().lock().expect("not poisoned").clone();
+    let Some(store) = history::store() else {
+        return RunList {
+            runs: live.iter().rev().map(|j| j.entry()).collect(),
+            store: None,
+        };
+    };
+    let runs = match store.list(LIST_RUNS).await {
+        Ok(list) => list
+            .into_iter()
+            .map(|r| match live.iter().find(|j| j.id == r.id) {
+                // Still going: the counts so far.
+                Some(j) if r.answer.is_none() => j.entry(),
+                _ => entry_of(r),
+            })
+            .collect(),
+        Err(_) => live.iter().rev().map(|j| j.entry()).collect(),
+    };
+    RunList {
+        runs,
+        store: Some(store.info().clone()),
+    }
+}
+
+/// The pipeline run `id` ran.
+pub async fn pipeline_of(id: u64) -> Option<Pipeline> {
+    if let Some(j) = job(id) {
+        return Some(j.pipeline.clone());
+    }
+    history::store()?.pipeline(id).await.ok().flatten()
 }
 
 /// Runs the pipeline of run `id` again.
-pub fn again(id: u64, secrets: Vec<(String, String)>, base_dir: PathBuf) -> Option<u64> {
-    let p = pipeline_of(id)?;
-    Some(start_job(p, secrets, base_dir, Some(id)))
+pub async fn again(id: u64, secrets: Vec<(String, String)>, base_dir: PathBuf) -> Option<u64> {
+    let p = pipeline_of(id).await?;
+    Some(start_job(p, secrets, base_dir, Some(id)).await)
 }
 
 /// Answer of `GET /api/pipeline/run/{id}`.
@@ -232,7 +309,7 @@ pub struct RunStatus {
     pub answer: Option<RunAnswer>,
 }
 
-/// Runs kept for polling and the history (the latest ones).
+/// Runs kept in memory for polling (the latest ones).
 const KEEP_JOBS: usize = 50;
 
 fn jobs() -> &'static Mutex<Vec<Arc<Job>>> {
@@ -241,24 +318,27 @@ fn jobs() -> &'static Mutex<Vec<Arc<Job>>> {
 }
 
 /// Starts the whole pipeline on its own thread; follow it with [`status`].
-pub fn start(p: Pipeline, secrets: Vec<(String, String)>, base_dir: PathBuf) -> u64 {
-    start_job(p, secrets, base_dir, None)
+pub async fn start(p: Pipeline, secrets: Vec<(String, String)>, base_dir: PathBuf) -> u64 {
+    start_job(p, secrets, base_dir, None).await
 }
 
-fn start_job(
+async fn start_job(
     p: Pipeline,
     secrets: Vec<(String, String)>,
     base_dir: PathBuf,
     again_of: Option<u64>,
 ) -> u64 {
+    let started_at = history::now_millis();
+    let stored = match history::store() {
+        Some(s) => s.begin(&p, started_at, again_of).await.ok(),
+        None => None,
+    };
     let mut list = jobs().lock().expect("not poisoned");
-    let id = list.last().map_or(1, |j| j.id + 1);
+    let id = stored.unwrap_or_else(|| list.iter().map(|j| j.id).max().map_or(1, |m| m + 1));
     let job = Arc::new(Job {
         id,
         pipeline: p.clone(),
-        started_at: std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_millis() as u64),
+        started_at,
         again_of,
         progress: Arc::new(Progress::new()),
         started: Instant::now(),
@@ -268,21 +348,32 @@ fn start_job(
     let excess = list.len().saturating_sub(KEEP_JOBS);
     list.drain(..excess);
     drop(list);
+    let handle = tokio::runtime::Handle::current();
     std::thread::spawn(move || {
         let a = run_with(&p, &secrets, &base_dir, Some(job.progress.clone()));
+        if stored.is_some()
+            && let Some(s) = history::store()
+        {
+            // Best effort: the answer stays in memory either way.
+            let _ = handle.block_on(s.finish(id, &a));
+        }
         *job.answer.lock().expect("not poisoned") = Some(a);
     });
     id
 }
 
 /// Where run `id` is: counts so far, or the answer once done.
-pub fn status(id: u64) -> Option<RunStatus> {
-    let job = jobs()
-        .lock()
-        .expect("not poisoned")
-        .iter()
-        .find(|j| j.id == id)
-        .cloned()?;
+pub async fn status(id: u64) -> Option<RunStatus> {
+    let Some(job) = job(id) else {
+        let answer = history::store()?.answer(id).await.ok().flatten()?;
+        return Some(RunStatus {
+            id,
+            done: true,
+            millis: answer.millis,
+            counts: answer.counts.clone(),
+            answer: Some(answer),
+        });
+    };
     let answer = job.answer.lock().expect("not poisoned").clone();
     Some(RunStatus {
         id,
@@ -802,43 +893,59 @@ when = "false"
         assert_eq!(pr.step.as_deref(), Some("大口"), "{}", pr.message);
     }
 
-    #[test]
-    fn started_runs_report_counts_then_the_answer() {
+    #[tokio::test(flavor = "multi_thread")]
+    async fn started_runs_report_counts_then_the_answer() {
         let (dir, p) = setup();
-        let id = start(p, Vec::new(), dir.path().to_path_buf());
-        let mut st = status(id).unwrap();
+        let id = start(p, Vec::new(), dir.path().to_path_buf()).await;
+        let mut st = status(id).await.unwrap();
         for _ in 0..500 {
             if st.done {
                 break;
             }
-            std::thread::sleep(std::time::Duration::from_millis(10));
-            st = status(id).unwrap();
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            st = status(id).await.unwrap();
         }
         assert!(st.done);
         let a = st.answer.unwrap();
         assert_eq!(a.problem, None);
         assert_eq!(a.written, 3);
         assert_eq!(st.counts.len(), 4);
-        assert!(status(id + 1000).is_none());
+        assert!(status(id + 1000).await.is_none());
 
         // In the history, and run again.
-        let entry = history().into_iter().find(|e| e.id == id).unwrap();
+        let entry = history()
+            .await
+            .runs
+            .into_iter()
+            .find(|e| e.id == id)
+            .unwrap();
         assert!(entry.done && entry.ok);
         assert_eq!((entry.name.as_str(), entry.written), ("振分", 3));
-        let id2 = again(id, Vec::new(), dir.path().to_path_buf()).unwrap();
+        let id2 = again(id, Vec::new(), dir.path().to_path_buf())
+            .await
+            .unwrap();
         assert_ne!(id2, id);
-        let mut st = status(id2).unwrap();
+        let mut st = status(id2).await.unwrap();
         for _ in 0..500 {
             if st.done {
                 break;
             }
-            std::thread::sleep(std::time::Duration::from_millis(10));
-            st = status(id2).unwrap();
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            st = status(id2).await.unwrap();
         }
         assert!(st.done);
-        let e2 = history().into_iter().find(|e| e.id == id2).unwrap();
+        let e2 = history()
+            .await
+            .runs
+            .into_iter()
+            .find(|e| e.id == id2)
+            .unwrap();
         assert_eq!(e2.again_of, Some(id));
-        assert!(again(id + 1000, Vec::new(), dir.path().to_path_buf()).is_none());
+        assert!(
+            again(id + 1000, Vec::new(), dir.path().to_path_buf())
+                .await
+                .is_none()
+        );
     }
 
     #[test]

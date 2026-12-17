@@ -177,9 +177,18 @@ export interface RunEntry {
   rejected: number;
   problem: Problem | null;
   steps: number;
+  kind: Kind;
+  /** Fingerprint of the definition that ran. */
+  version: string;
 }
 
-export const runHistory = () => call<RunEntry[]>('/api/pipeline/runs', {});
+export interface RunList {
+  runs: RunEntry[];
+  /** Where past runs are kept; null: only until hoppin serve stops. */
+  store: { path: string; keep_days: number } | null;
+}
+
+export const runHistory = () => call<RunList>('/api/pipeline/runs', {});
 export const pipelineOfRun = (id: number) => call<Pipeline>(`/api/pipeline/runs/${id}`, {});
 export const runAgain = (id: number, secrets: Secrets) =>
   call<{ id: number }>(`/api/pipeline/runs/${id}/again`, json({ secrets }));
