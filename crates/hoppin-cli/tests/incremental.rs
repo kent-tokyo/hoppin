@@ -48,13 +48,13 @@ fn checkpoints_across_runs() {
 [[steps]]
 name = "注文"
 type = "db-input"
-url = "{url}"
+url = '{url}'
 table = "注文"
 incremental = "更新日時"
 [[steps]]
 name = "コピー"
 type = "db-output"
-url = "{url}"
+url = '{url}'
 table = "${{TARGET:-注文コピー}}"
 mode = "upsert"
 keys = ["注文番号"]

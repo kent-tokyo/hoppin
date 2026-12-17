@@ -7,17 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [0.6.1] - 2026-12-17
-
-Snowflake bulk loads, the last part of roadmap Phase 5.
-
-### Added
-
-- Snowflake bulk loads: `hoppin replace --execute --stage @DB.SCHEMA.STAGE --stage-url s3://bucket/folder` writes the rows as gzip CSV files (500,000 rows each, every value quoted, so empty strings, NULLs, line breaks and CJK text arrive unchanged) to a new folder of the run behind an external stage. It loads them into the temporary table with `COPY INTO … ON_ERROR = ABORT_STATEMENT`, checks that every row arrived, and deletes the files. When the copy fails, the files are kept so you can look at them. The exact amount totals, the transaction and the load history work as before. Uploads use the usual `AWS_*` settings. The dry run says which way the rows will be loaded ([#108])
-
 ## [0.6.0] - 2026-12-17
 
-Roadmap Phase 5: connectors and bulk loads. Hoppin now reads and writes SQL Server, Oracle, JSON, REST APIs, Parquet, Amazon S3 and SFTP. It loads databases in bulk, upserts by key and reads incrementally. The web UI gains a pipeline and workflow editor, which was started early from Phase 6.
+Roadmap Phase 5: connectors and bulk loads. Snowflake loads large files with `COPY INTO` through an external stage. Hoppin now reads and writes SQL Server, Oracle, JSON, REST APIs, Parquet, Amazon S3 and SFTP. It loads databases in bulk, upserts by key and reads incrementally. The web UI gains a pipeline and workflow editor, which was started early from Phase 6.
 
 ![The pipeline editor: a CSV input, a filter with matching and non-matching rows, a group-by and two CSV outputs](https://raw.githubusercontent.com/kent-tokyo/hoppin/main/docs/images/pipeline-editor-0.6.0.png)
 
@@ -56,12 +48,12 @@ Adding rows to an empty PostgreSQL table now uses `COPY`: 4.5 s → 2.8 s for 1M
 
 **Known limits**
 
-- Snowflake still loads through batched inserts. Bulk loading through an external stage (`COPY INTO`) is coming in 0.6.x.
+- Snowflake bulk loads need an external stage on Amazon S3 (`--stage`); internal stages with `PUT` are not supported by the Snowflake driver Hoppin uses. Without `--stage`, rows go in with batched inserts.
 - Not converted yet from Hop: XML, Kafka, Google Sheets, BigQuery, FTP and the Oracle, SQL Server and Redshift bulk loaders. `hoppin hop analyze` lists them as "not yet".
 - Reading from SQLite is about 7 s per 1M rows. SQLite also adds `DECIMAL` values as floating-point numbers.
 - The web editor cannot debug a run step by step yet, and it has no scheduler.
 
-**Pull requests since 0.5.1:** [#84](https://github.com/kent-tokyo/hoppin/pull/84) docs for 0.5.0 · [#85](https://github.com/kent-tokyo/hoppin/pull/85) Excel in the web UI · [#87](https://github.com/kent-tokyo/hoppin/pull/87) visual pipeline editor · [#88](https://github.com/kent-tokyo/hoppin/pull/88) PostgreSQL COPY and direct loads · [#89](https://github.com/kent-tokyo/hoppin/pull/89) upsert, update, delete · [#90](https://github.com/kent-tokyo/hoppin/pull/90) preview and run from the editor · [#91](https://github.com/kent-tokyo/hoppin/pull/91) incremental loads · [#92](https://github.com/kent-tokyo/hoppin/pull/92) live row counts · [#93](https://github.com/kent-tokyo/hoppin/pull/93) database connections in the editor · [#94](https://github.com/kent-tokyo/hoppin/pull/94) `hoppin db copy` · [#95](https://github.com/kent-tokyo/hoppin/pull/95) run history · [#96](https://github.com/kent-tokyo/hoppin/pull/96) JSON / JSON Lines · [#97](https://github.com/kent-tokyo/hoppin/pull/97) REST API input · [#98](https://github.com/kent-tokyo/hoppin/pull/98) workflow editor · [#99](https://github.com/kent-tokyo/hoppin/pull/99) SQL Server · [#100](https://github.com/kent-tokyo/hoppin/pull/100) Oracle · [#101](https://github.com/kent-tokyo/hoppin/pull/101) Parquet · [#102](https://github.com/kent-tokyo/hoppin/pull/102) Amazon S3 · [#103](https://github.com/kent-tokyo/hoppin/pull/103) SFTP · [#104](https://github.com/kent-tokyo/hoppin/pull/104) step rename fix · [#105](https://github.com/kent-tokyo/hoppin/pull/105) column table, undo / redo · [#106](https://github.com/kent-tokyo/hoppin/pull/106) load tests, insert-new · [#107](https://github.com/kent-tokyo/hoppin/pull/107) this release
+**Pull requests since 0.5.1:** [#84](https://github.com/kent-tokyo/hoppin/pull/84) docs for 0.5.0 · [#85](https://github.com/kent-tokyo/hoppin/pull/85) Excel in the web UI · [#87](https://github.com/kent-tokyo/hoppin/pull/87) visual pipeline editor · [#88](https://github.com/kent-tokyo/hoppin/pull/88) PostgreSQL COPY and direct loads · [#89](https://github.com/kent-tokyo/hoppin/pull/89) upsert, update, delete · [#90](https://github.com/kent-tokyo/hoppin/pull/90) preview and run from the editor · [#91](https://github.com/kent-tokyo/hoppin/pull/91) incremental loads · [#92](https://github.com/kent-tokyo/hoppin/pull/92) live row counts · [#93](https://github.com/kent-tokyo/hoppin/pull/93) database connections in the editor · [#94](https://github.com/kent-tokyo/hoppin/pull/94) `hoppin db copy` · [#95](https://github.com/kent-tokyo/hoppin/pull/95) run history · [#96](https://github.com/kent-tokyo/hoppin/pull/96) JSON / JSON Lines · [#97](https://github.com/kent-tokyo/hoppin/pull/97) REST API input · [#98](https://github.com/kent-tokyo/hoppin/pull/98) workflow editor · [#99](https://github.com/kent-tokyo/hoppin/pull/99) SQL Server · [#100](https://github.com/kent-tokyo/hoppin/pull/100) Oracle · [#101](https://github.com/kent-tokyo/hoppin/pull/101) Parquet · [#102](https://github.com/kent-tokyo/hoppin/pull/102) Amazon S3 · [#103](https://github.com/kent-tokyo/hoppin/pull/103) SFTP · [#104](https://github.com/kent-tokyo/hoppin/pull/104) step rename fix · [#105](https://github.com/kent-tokyo/hoppin/pull/105) column table, undo / redo · [#106](https://github.com/kent-tokyo/hoppin/pull/106) load tests, insert-new · [#107](https://github.com/kent-tokyo/hoppin/pull/107) release notes, copy safety · [#108](https://github.com/kent-tokyo/hoppin/pull/108) Snowflake `COPY INTO`
 
 ### Fixed
 
@@ -77,6 +69,7 @@ Adding rows to an empty PostgreSQL table now uses `COPY`: 4.5 s → 2.8 s for 1M
 
 ### Added
 
+- Snowflake bulk loads: `hoppin replace --execute --stage @DB.SCHEMA.STAGE --stage-url s3://bucket/folder` writes the rows as gzip CSV files (500,000 rows each, every value quoted, so empty strings, NULLs, line breaks and CJK text arrive unchanged) to a new folder of the run behind an external stage. It loads them into the temporary table with `COPY INTO … ON_ERROR = ABORT_STATEMENT`, checks that every row arrived, and deletes the files. When the copy fails, the files are kept so you can look at them. The exact amount totals, the transaction and the load history work as before. Uploads use the usual `AWS_*` settings. The dry run says which way the rows will be loaded ([#108])
 - Load tests (`benchmarks/load/load_tests.py`): 1M rows with Japanese and Chinese table and column names and `DECIMAL(18,4)` amounts into SQLite, PostgreSQL, MySQL, SQL Server and Oracle, checking the exact total, duplicate keys in an upsert, a reload killed halfway, incremental reruns and peak memory; results in `benchmarks/README.md` ([#106])
 - `db-output` `mode = "insert-new"` adds only rows whose key is not in the table yet (like `INSERT IGNORE`), and `keys` may be left out to use the table's primary key, also in `hoppin db copy`. `hoppin hop import` converts the MySQL bulk loader's REPLACE (upsert) and IGNORE (insert-new) options instead of stopping ([#106])
 - Web editor: a column table for select, remove, rename and cast steps (read the columns coming in, then tick, rename or type them; columns no longer coming in are flagged), the step a run or preview stopped at is marked on the canvas and selected, undo / redo (buttons, Ctrl+Z, Ctrl+Shift+Z or Ctrl+Y; one drag is one step) and **Arrange** to lay the steps out along the hops. Parquet steps get their names in every UI language
@@ -414,8 +407,7 @@ First published release (`hoppin` (CLI, `cargo install hoppin`), `hoppin-core`, 
 
 - `--on-missing delete`: months with no file are now deleted without being required in the stage checks, so the run no longer aborts; a run where every month is cleared skips the stage entirely. Cleared months are recorded in the new `cleared_periods` history column ([#7])
 
-[Unreleased]: https://github.com/kent-tokyo/hoppin/compare/v0.6.1...HEAD
-[0.6.1]: https://github.com/kent-tokyo/hoppin/compare/v0.6.0...v0.6.1
+[Unreleased]: https://github.com/kent-tokyo/hoppin/compare/v0.6.0...HEAD
 [0.6.0]: https://github.com/kent-tokyo/hoppin/compare/v0.5.1...v0.6.0
 [0.5.1]: https://github.com/kent-tokyo/hoppin/compare/v0.5.0...v0.5.1
 [0.5.0]: https://github.com/kent-tokyo/hoppin/compare/v0.4.1...v0.5.0
