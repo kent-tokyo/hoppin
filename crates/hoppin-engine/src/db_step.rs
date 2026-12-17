@@ -181,7 +181,7 @@ pub fn open_source(
     let query = query.map(str::to_string);
     let table = table.map(str::to_string);
     let name = table.clone().unwrap_or_else(|| "query".into());
-    let since = point.as_ref().and_then(|p| p.since.clone());
+    let point_db = point.clone();
     thread::spawn(move || {
         let result = runtime().and_then(|rt| {
             rt.block_on(async {
@@ -192,13 +192,35 @@ pub fn open_source(
                     (None, None) => unreachable!("checked when parsing"),
                 };
                 // Only the rows after the last checkpoint.
-                let sql = match &since {
-                    Some(m) => {
+                let sql = match &point_db {
+                    Some(p) => {
+                        // Rows with the same value are told apart by the
+                        // table's primary key when no key was given.
+                        if p.key().is_empty()
+                            && p.settings.lookback.is_none()
+                            && let Some(t) = &table
+                        {
+                            // Not fatal: without one, `>` on the column alone.
+                            p.default_key(db.primary_key(t).await.unwrap_or_default());
+                        }
                         let d = db.dialect();
-                        format!(
-                            "SELECT * FROM ({sql}) hoppin_since WHERE {}",
-                            m.condition(&d.quote_ident(&m.column), |v| d.quote_str(v))
-                        )
+                        let lit = |v: &str, kind: crate::checkpoint::Kind| {
+                            use crate::checkpoint::Kind;
+                            // Oracle does not read ISO text as a date.
+                            match (d, kind) {
+                                (Dialect::Oracle, Kind::Date) => format!("DATE {}", d.quote_str(v)),
+                                (Dialect::Oracle, Kind::Timestamp) => {
+                                    format!("TIMESTAMP {}", d.quote_str(v))
+                                }
+                                _ => d.quote_str(v),
+                            }
+                        };
+                        match p.condition(|c| d.quote_ident(c), lit)? {
+                            Some(cond) => {
+                                format!("SELECT * FROM ({sql}) hoppin_since WHERE {cond}")
+                            }
+                            None => sql,
+                        }
                     }
                     None => sql,
                 };
@@ -215,28 +237,43 @@ pub fn open_source(
     let Some(point) = point else {
         return Ok(Box::new(source));
     };
-    let Some(column) = source.schema.index_of(&point.column) else {
-        let names: Vec<&str> = source.schema.names().collect();
-        let hint = crate::suggest::closest(&point.column, names.iter().copied())
+    let names: Vec<&str> = source.schema.names().collect();
+    let find = |what: &str, col: &str| -> Result<usize, String> {
+        if let Some(i) = source.schema.index_of(col) {
+            return Ok(i);
+        }
+        // Oracle names unquoted columns in upper case.
+        if let Some(i) = names.iter().position(|n| n.eq_ignore_ascii_case(col)) {
+            return Ok(i);
+        }
+        let hint = crate::suggest::closest(col, names.iter().copied())
             .map(|c| format!(" (did you mean `{c}`?)"))
             .unwrap_or_default();
-        return Err(format!(
-            "incremental column `{}` is not in the result{hint}; columns: {}",
-            point.column,
+        Err(format!(
+            "{what} `{col}` is not in the result{hint}; columns: {}",
             names.join(", ")
-        ));
+        ))
     };
+    let column = find("incremental column", point.column())?;
+    let key = point
+        .key()
+        .iter()
+        .map(|k| find("incremental-key column", k))
+        .collect::<Result<Vec<_>, _>>()?;
     Ok(Box::new(Watch {
         inner: source,
         column,
+        key,
         point,
     }))
 }
 
-/// Notes the highest value of the incremental column while rows pass.
+/// Notes the last row (by the incremental column, then the key) while rows
+/// pass.
 struct Watch {
     inner: RecvSource,
     column: usize,
+    key: Vec<usize>,
     point: crate::checkpoint::Point,
 }
 
@@ -250,7 +287,12 @@ impl RecordSource for Watch {
         if let Some(Item::Row(r)) = &item
             && let Some(v) = r.values.get(self.column)
         {
-            self.point.see(v);
+            let key = self
+                .key
+                .iter()
+                .map(|&i| r.values.get(i).cloned().unwrap_or(Value::Null))
+                .collect();
+            self.point.see(v, key);
         }
         Ok(item)
     }
@@ -297,21 +339,52 @@ pub struct Write {
 pub struct DbWriter {
     tx: Option<SyncSender<Msg>>,
     handle: JoinHandle<Result<u64, String>>,
+    /// The database side has loaded everything and waits to commit.
+    ready: Receiver<()>,
+    /// Tells the database side to commit (dropped: roll back).
+    go: Option<SyncSender<()>>,
+    prepared: bool,
+    url: String,
 }
 
 impl DbWriter {
     pub fn start(url: &str, table: &str, how: Write, source_name: &str) -> DbWriter {
         let (tx, rx) = sync_channel(QUEUE);
-        let (url, table, source_name) =
+        let (ready_tx, ready) = sync_channel(1);
+        let (go, go_rx) = sync_channel(1);
+        let (url_, table, source_name) =
             (url.to_string(), table.to_string(), source_name.to_string());
         let handle = thread::spawn(move || {
             let rt = runtime()?;
-            rt.block_on(load(url, table, how, source_name, rx))
+            let gate = Gate {
+                ready: ready_tx,
+                go: go_rx,
+            };
+            rt.block_on(load(url_, table, how, source_name, rx, gate))
         });
         DbWriter {
             tx: Some(tx),
             handle,
+            ready,
+            go: Some(go),
+            prepared: false,
+            url: url.to_string(),
         }
+    }
+
+    /// A SQLite file allows one writer at a time: a second output into the
+    /// same file cannot prepare while this one waits to commit.
+    pub fn shares_writer_with(&self, other: &DbWriter) -> bool {
+        let file = |u: &str| {
+            u.strip_prefix("sqlite:").map(|f| {
+                f.trim_start_matches("//")
+                    .split('?')
+                    .next()
+                    .unwrap_or("")
+                    .to_string()
+            })
+        };
+        matches!((file(&self.url), file(&other.url)), (Some(a), Some(b)) if a == b)
     }
 
     fn send(&mut self, m: Msg) -> Result<(), String> {
@@ -342,13 +415,35 @@ impl DbWriter {
         }
     }
 
+    /// Ends the rows and waits until the database side has done everything
+    /// but the COMMIT (loading, checks, merging), so that a run with
+    /// several outputs finds a missing table or a duplicate key before any
+    /// output commits.
+    pub fn prepare(&mut self) -> Result<(), String> {
+        if self.prepared {
+            return Ok(());
+        }
+        if self.send(Msg::End).is_ok() {
+            drop(self.tx.take());
+            if self.ready.recv().is_ok() {
+                self.prepared = true;
+                return Ok(());
+            }
+        }
+        // The database side stopped: its reason is the one to report.
+        self.tx = None;
+        self.go = None;
+        Err(String::new())
+    }
+
     /// Ends the rows and commits; returns the rows loaded.
     pub fn commit(mut self) -> Result<u64, String> {
-        if let Err(e) = self.send(Msg::End) {
-            let _ = e;
+        if self.prepare().is_err() {
             return Err(self.failure());
         }
-        drop(self.tx.take());
+        if let Some(go) = self.go.take() {
+            let _ = go.send(());
+        }
         self.handle
             .join()
             .map_err(|_| "the database side crashed".to_string())?
@@ -357,8 +452,15 @@ impl DbWriter {
     /// Rolls back (nothing is loaded).
     pub fn abort(mut self) {
         drop(self.tx.take());
+        drop(self.go.take());
         let _ = self.handle.join();
     }
+}
+
+/// The database side's half of [`DbWriter::prepare`].
+struct Gate {
+    ready: SyncSender<()>,
+    go: Receiver<()>,
 }
 
 async fn load(
@@ -367,6 +469,7 @@ async fn load(
     how: Write,
     source_name: String,
     rx: Receiver<Msg>,
+    gate: Gate,
 ) -> Result<u64, String> {
     let mut db = connect(&url).await?;
     let types = db
@@ -433,8 +536,27 @@ async fn load(
     } else {
         plan_append_direct(d, &target, &meta, false).map_err(|e| e.to_string())?
     };
-    run_plan(&mut db, &plan, &mut source, RunOptions::default())
+    // Everything up to the COMMIT, then wait for the other outputs.
+    let mut head = plan.clone();
+    let tail = match head.steps.iter().position(|s| matches!(s, Step::Commit)) {
+        Some(at) => head.steps.split_off(at),
+        None => Vec::new(),
+    };
+    let rows = run_plan(&mut db, &head, &mut source, RunOptions::default())
         .await
         .map(|r| r.rows)
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string())?;
+    let go = gate.ready.send(()).is_ok() && gate.go.recv().is_ok();
+    if !go {
+        let _ = db.execute(d.rollback()).await;
+        return Err("another output failed; nothing was loaded".into());
+    }
+    let tail = hoppin_core::sql::Plan {
+        steps: tail,
+        ..plan
+    };
+    run_plan(&mut db, &tail, &mut source, RunOptions::default())
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(rows)
 }

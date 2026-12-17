@@ -1041,6 +1041,9 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
                 query: Some(sql),
                 table: None,
                 incremental: None,
+                incremental_key: Vec::new(),
+                lookback: None,
+                nulls_every_run: false,
             })
         }
         "DBLookup" => {

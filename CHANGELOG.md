@@ -7,10 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Web editor: the port field of a database connection sat on top of the password field
+- Web editor: a run or preview with a database password typed in the page stopped with `unknown parameter <NAME>_PASSWORD`, because the password is only named inside the connection URL
+- `hoppin run --param NAME=…` accepts a name the pipeline only uses as `${NAME}` (for example a password inside a URL default) instead of stopping with "unknown parameter". ([#110])
+- Linux: peak memory of `hoppin` was about 2.3× higher than needed (28–30 MB instead of 12–13 MB for `inspect` / `convert` of 10M CSV rows, 33 → 14 MB when writing a 200,000-row CSV to `.xlsx`) on systems where transparent huge pages are always on: mimalloc backed its arenas with 2 MB pages. mimalloc is now built without them; speed is unchanged and macOS / Windows are not affected ([#86])
+- Incremental loads no longer miss rows that get the same time as the last row read. The checkpoint now saves the last row's key too (`incremental-key`, by default the table's primary key) and reads `updated > t OR (updated = t AND id > k)`. Dates and timestamps are written as typed literals on Oracle. ([#110])
+- A pipeline with several database outputs no longer writes the first outputs when a later one fails on a missing table, a duplicate key or a value that does not fit. Every database output now loads and checks its rows before the first one commits. ([#110])
+
 ### Added
 
 - Run history on disk: `hoppin serve` keeps every run started from the web editor in `.hoppin/history.sqlite` (in the folder it was started in) for 90 days: start time, result, rows read, written and rejected, time, counts per step, a fingerprint of the definition, and the pipeline to open or run again. Passwords are never stored (a password written into a URL is masked); runs going when the server stopped are marked so. `--history FILE`, `--keep-days N` (0 keeps all) and `--no-history`; `GET /api/pipeline/runs` now answers `{runs, store}`
 - Web editor: rows per second for each step while a run goes, next to its row count; the history lists rejected rows and the definition each run ran
+- `lookback` on an incremental `db-input` reads again the rows from a window before the last value (`"30m"`, `"2d"`, or a number), for rows written late. `incremental-nulls = "every-run"` reads rows with no value on every run. Both stop with a hint when a `db-output` would add the rows twice. `hoppin db copy` gains `--incremental-key` and `--lookback`. ([#110])
+- Tests for same-time, late and NULL rows on five databases, for running upserts again without changes, and for reruns after a partial failure. ([#110])
+- CSV benchmarks re-measured on 0.6.0 (10M rows, cloud VM): 1.3–1.6× faster than the build behind the published Hop comparison. See `benchmarks/README.md`. ([#110])
+- More Snowflake mock tests for failures: a refused upload, a bad row after files went up, more than 1,000 files (two `COPY` statements), a failed second `COPY`, stage files that cannot be deleted, and a rollback after the copy. Files uploaded before a failure that stops the run ahead of `COPY` are now deleted. Files are kept only when Snowflake has seen them. ([#110])
 - Web editor: **Stop** cancels a running pipeline or workflow; it ends after the current batch of rows (a workflow before its next action) and writes nothing. Every row a run rejects (not only the first ones in the report) can be downloaded as CSV (step, file, row, column, reason, then the row's values; UTF-8 with BOM for spreadsheets) from the run's banner or the history. New API `POST /api/pipeline/run/{id}/cancel` and `GET /api/pipeline/runs/{id}/rejected`. Engine: `RunOptions::cancel` and `RunOptions::reject_file`
 - Web editor: **Schedules** runs the open pipeline or workflow every N minutes (5–1440), every day, on chosen weekdays or on a day of each month, at a time on the computer's clock, while `hoppin serve` is running. Schedules are kept in the history database (without passwords; password parameters with no value are listed as environment variables `hoppin serve` needs), can be paused, edited, opened and deleted, and the runs they start are marked in the history. New API `GET/POST /api/schedules`, `GET/DELETE /api/schedules/{id}`
 - Web editor: database connections can be saved for other pipelines (name and URL, never the password) and picked from **Use a saved connection**. Their passwords can be kept in the computer's credential store (Keychain on macOS, Credential Manager on Windows, Secret Service on Linux) under `<NAME>_PASSWORD`; previews, runs, connection tests and scheduled runs use a kept password when none is typed or set as an environment variable. `hoppin serve --no-keychain` never touches the credential store. New API `GET/POST /api/connections`, `DELETE /api/connections/{name}`
@@ -18,11 +31,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Web editor: **Find** lists the pipelines and workflows in the folder `hoppin serve` was started in (Hoppin `.toml` definitions and Hop `.hpl` files, newest first), searched by name, description, path, step name or step type, and opens them. **New** offers templates in the page's language: clean a CSV file, load Excel into a database, monthly totals by store, join two files, copy a table between databases, and a monthly workflow with a failure notice. New API `GET /api/pipeline/files?q=`, `GET /api/pipeline/file?path=`
 - Web editor: CJK input: the step list has a search box, and searches (steps, **Find**) ignore full-width / half-width forms, case, and hiragana vs katakana (`ＣＳＶ` finds CSV, `うりあげ` finds ウリアゲ); a port typed with full-width digits works; connection URLs show database and user names in their own letters instead of `%E5%A3%B2…`
 
-### Fixed
+### Changed
 
-- Web editor: the port field of a database connection sat on top of the password field
-- Web editor: a run or preview with a database password typed in the page stopped with `unknown parameter <NAME>_PASSWORD`, because the password is only named inside the connection URL
-- Linux: peak memory of `hoppin` was about 2.3× higher than needed (28–30 MB instead of 12–13 MB for `inspect` / `convert` of 10M CSV rows, 33 → 14 MB when writing a 200,000-row CSV to `.xlsx`) on systems where transparent huge pages are always on: mimalloc backed its arenas with 2 MB pages. mimalloc is now built without them; speed is unchanged and macOS / Windows are not affected ([#86])
+- A damaged checkpoint file stops the run with how to recover. `--full` then reads everything and keeps the damaged file as `.json.broken`. Checkpoints are flushed to disk before they replace the old file. ([#110])
 
 ## [0.6.0] - 2026-12-17
 
@@ -491,6 +502,7 @@ First published release (`hoppin` (CLI, `cargo install hoppin`), `hoppin-core`, 
 [#71]: https://github.com/kent-tokyo/hoppin/pull/71
 [#72]: https://github.com/kent-tokyo/hoppin/pull/72
 [#73]: https://github.com/kent-tokyo/hoppin/pull/73
+[#110]: https://github.com/kent-tokyo/hoppin/pull/110
 [#108]: https://github.com/kent-tokyo/hoppin/pull/108
 [#107]: https://github.com/kent-tokyo/hoppin/pull/107
 [#106]: https://github.com/kent-tokyo/hoppin/pull/106

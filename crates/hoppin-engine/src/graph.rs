@@ -1370,8 +1370,35 @@ pub(crate) fn execute(mut built: Built, pipeline: &str, watch: Watch) -> Result<
         }
         return Err(failure.unwrap_or_else(|| "a step stopped; nothing was written".into()));
     }
-    // Commit in plan order.
+    // Commit in plan order, after every database output has done all but
+    // its COMMIT (a missing table or a duplicate key then stops the run
+    // before anything is written).
     pending.sort_by_key(|(name, _)| plan.index(name));
+    // (Outputs into one SQLite file wait for each other: one writer.)
+    let mut unready = None;
+    for i in 0..pending.len() {
+        let shared = pending[..i].iter().any(|(_, q)| match (q, &pending[i].1) {
+            (Pending::Db(a), Pending::Db(b)) => a.shares_writer_with(b),
+            _ => false,
+        });
+        if let (Pending::Db(w), false) = (&mut pending[i].1, shared)
+            && w.prepare().is_err()
+        {
+            unready = Some(i);
+            break;
+        }
+    }
+    if let Some(i) = unready {
+        let (name, p) = pending.remove(i);
+        let e = match p {
+            Pending::Db(w) => w.failure(),
+            _ => unreachable!("only database outputs prepare"),
+        };
+        for (_, rest) in pending {
+            rest.abort();
+        }
+        return Err(format!("output `{name}`: {e} (nothing was written)"));
+    }
     let mut committed: Vec<String> = Vec::new();
     let mut it = pending.into_iter();
     while let Some((name, p)) = it.next() {
@@ -1382,7 +1409,12 @@ pub(crate) fn execute(mut built: Built, pipeline: &str, watch: Watch) -> Result<
             let done = if committed.is_empty() {
                 String::new()
             } else {
-                format!(" (already written: {})", committed.join(", "))
+                format!(
+                    " (already written: {}; the checkpoints were not saved, so running \
+                     again reads the same rows: an upsert or insert-new output takes them \
+                     again without adding them twice)",
+                    committed.join(", ")
+                )
             };
             return Err(format!("output `{name}`: {e}{done}"));
         }
