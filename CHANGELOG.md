@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-17
+
+Apache Hop catch-up, roadmap Phases 0–2: Hop project analysis, import and comparison, pipeline definition files and the graph engine. Phases 0 and 1 were planned as 0.2.0; they ship together with Phase 2, so there is no 0.2.0.
+
 ### Added
 
 - Graph engine (roadmap Phase 2): pipeline definitions can have several inputs and outputs, branches (`send = "copy"` / `"distribute"`), merges, a filter's `when = "false"` route and `when = "error"` routes that get rejected rows with `error_step`, `error_column` and `error_reason`. Steps run in parallel over bounded queues (a plain chain stays on one thread, as fast as before); outputs are committed together at the end, so a failed run writes nothing. `hoppin run` lists each step's rows. `hoppin hop import` converts Hop pipelines with branches, merges, filter true / false targets and error handling ([#61])
@@ -242,7 +246,8 @@ First published release (`hoppin` (CLI, `cargo install hoppin`), `hoppin-core`, 
 
 - `--on-missing delete`: months with no file are now deleted without being required in the stage checks, so the run no longer aborts; a run where every month is cleared skips the stage entirely. Cleared months are recorded in the new `cleared_periods` history column ([#7])
 
-[Unreleased]: https://github.com/kent-tokyo/hoppin/compare/v0.1.3...HEAD
+[Unreleased]: https://github.com/kent-tokyo/hoppin/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/kent-tokyo/hoppin/compare/v0.1.3...v0.3.0
 [0.1.3]: https://github.com/kent-tokyo/hoppin/compare/v0.1.2...v0.1.3
 [0.1.2]: https://github.com/kent-tokyo/hoppin/compare/v0.1.1...v0.1.2
 [0.1.1]: https://github.com/kent-tokyo/hoppin/compare/v0.1.0...v0.1.1

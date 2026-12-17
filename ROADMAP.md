@@ -18,16 +18,16 @@ Items marked “(Hop pain point)” come from recurring problems in Apache Hop's
 
 ## Status
 
-Current version: 0.1.3 ([releases](https://github.com/kent-tokyo/hoppin/releases); crates.io: `hoppin`, `hoppin-core`, `hoppin-encoding`, `hoppin-csv`, `hoppin-excel`, `hoppin-db`, `hoppin-engine`, `hoppin-server`, `hoppin-snowflake`). Implemented: CSV reading in CJK encodings with detection, exact business number formats and type inference, Excel reading (including files Apache POI cannot read) and `.xlsx` writing, `hoppin inspect` / `convert` / `doctor` / `serve`, period replace from CSV or Excel into Snowflake (`hoppin replace --execute`) and PostgreSQL / MySQL / MariaDB / SQLite (`hoppin db load`) with load fingerprints for `--skip-unchanged`, webhook notifications, a preview web UI (file inspection, five UI languages), an MCP server for AI clients (`hoppin mcp`). On main since 0.1.3: column mapping on load, European encodings and number / date formats, a change guard for period replace (`--max-change`).
+Current version: 0.3.0 ([releases](https://github.com/kent-tokyo/hoppin/releases); crates.io: `hoppin`, `hoppin-core`, `hoppin-encoding`, `hoppin-csv`, `hoppin-excel`, `hoppin-db`, `hoppin-engine`, `hoppin-hop`, `hoppin-server`, `hoppin-snowflake`). Implemented: CSV reading in CJK encodings with detection, exact business number formats and type inference, Excel reading (including files Apache POI cannot read) and `.xlsx` writing, `hoppin inspect` / `convert` / `doctor` / `serve`, period replace from CSV or Excel into Snowflake (`hoppin replace --execute`) and PostgreSQL / MySQL / MariaDB / SQLite (`hoppin db load`) with load fingerprints for `--skip-unchanged`, webhook notifications, a preview web UI (file inspection, five UI languages), an MCP server for AI clients (`hoppin mcp`). New in 0.3.0: column mapping on load, European encodings and number / date formats, a change guard for period replace (`--max-change`), Apache Hop project analysis, import and output comparison (`hoppin hop analyze` / `import` / `compare`), pipeline definition files (`hoppin run`) and the graph engine (branches, merges, error routes, parallel steps). Phases 0–2 shipped together in 0.3.0; there is no 0.2.0.
 
-Not yet: the engine runs one input → a chain of row transforms → one output; it has six transforms (select, rename, add constant, filter, width normalization, cast); `hoppin-hop` is an empty crate; there is no workflow runner. Next: Phase 0 and Phase 1.
+Not yet: joins, aggregation, sorting and most other standard transforms; spill to disk; workflows (`.hwf`). Next: Phase 3.
 
 ## Plan
 
 | Phase | Work | Release | Estimate |
 |---|---|---|---|
-| 0 | Apache Hop file analysis and comparison harness | 0.2.0 | 1–2 weeks |
-| 1 | Shared pipeline definition, running `.hpl` | 0.2.0 | 2–3 weeks |
+| 0 | Apache Hop file analysis and comparison harness | 0.3.0 | 1–2 weeks |
+| 1 | Shared pipeline definition, running `.hpl` | 0.3.0 | 2–3 weeks |
 | 2 | Graph engine: branches, merges, error routes | 0.3.0 | 3–4 weeks |
 | 3 | Joins, aggregation and the standard transforms | 0.4.0 | 4–6 weeks |
 | 4 | Workflows, running `.hwf`, variables | 0.5.0 | 3–4 weeks |
@@ -38,7 +38,7 @@ Not yet: the engine runs one input → a chain of row transforms → one output;
 
 Estimates assume one full-time developer reusing the existing code, and cover typical batch ETL jobs, not every Hop plugin. Snowflake bulk loading runs as a parallel track (below) and ships in whichever release it is ready for.
 
-## Phase 0 — Apache Hop compatibility analysis (0.2.0)
+## Phase 0 — Apache Hop compatibility analysis (0.3.0)
 
 - [x] Parse `.hpl` (transforms, hops, error handling, parameters)
 - [x] Parse `.hwf` (actions, success / failure / unconditional hops)
@@ -49,7 +49,7 @@ Estimates assume one full-time developer reusing the existing code, and cover ty
 - [x] `hoppin hop compare sales.hpl`: run on Hop and Hoppin and compare outputs (text / Excel outputs; tables later)
 - [ ] `.hpl` / `.hwf` samples from several Hop 2.x versions (Hop 2.20's own 2,982 files checked), including sub-pipeline parameter passing (Hop pain point)
 
-## Phase 1 — Shared pipeline definition and `.hpl` execution (0.2.0)
+## Phase 1 — Shared pipeline definition and `.hpl` execution (0.3.0)
 
 One definition for everything: pipelines imported from Hop, built in the Web GUI, written by hand or created from Python all run on the same Rust engine.
 
@@ -267,6 +267,14 @@ Carried over: speed comparison with Apache Hop on the baseline machine (Mac M4);
 - [x] Success / failure webhook notifications (Slack / Teams; [notifications](docs/notifications.md))
 - [x] Preview web UI: `hoppin serve` (`start-hoppin.bat` on Windows) inspects a dropped CSV / TSV file; drag and drop, data preview, five UI languages
 - [x] MCP server for AI clients (`hoppin mcp`): inspect, convert, dry runs; loads only with `--allow-execute`
+
+### 0.3.0 — Hop analysis, pipeline definitions, graph engine
+
+Phases 0, 1 and 2 (see above; open items stay there). Planned as 0.2.0 and 0.3.0, released together as 0.3.0.
+
+- [x] `hoppin hop analyze` / `import` / `compare`
+- [x] Pipeline definition files and `hoppin run` (CSV / Excel / database inputs and outputs, six transforms)
+- [x] Graph engine: several inputs and outputs, branches, merges, filter and error routes, parallel steps, all-or-nothing outputs
 
 ## Parity criteria
 
