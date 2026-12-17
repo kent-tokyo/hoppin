@@ -87,17 +87,14 @@ pub fn convert(
             }
             continue;
         }
-        if yes(&s.element, "parallel") {
-            notes.push(format!(
-                "{}: Hop runs the next actions in parallel; Hoppin runs them one after the other",
-                s.name
-            ));
-        }
         match action(s, &mut notes, &mut db) {
             Ok(kind) => actions.push(ActionDef {
                 name: s.name.clone(),
                 kind,
                 note: None,
+                retries: 0,
+                retry_wait: 0,
+                parallel: yes(&s.element, "parallel"),
             }),
             Err(e) => problems.push(format!("{} ({}): {e}", s.name, s.type_id)),
         }
@@ -498,6 +495,10 @@ fn each_text(k: &mut ActionKind, f: &dyn Fn(&str) -> String) {
         ActionKind::DeleteFiles { files } => g(files),
         ActionKind::CreateFolder { folder } => g(folder),
         ActionKind::Log { text } => g(text),
+        ActionKind::Notify { url, text } => {
+            g(url);
+            g(text);
+        }
         ActionKind::Fail { message: Some(m) } => g(m),
         ActionKind::Wait { .. } | ActionKind::Success | ActionKind::Fail { message: None } => {}
     }

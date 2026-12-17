@@ -28,9 +28,13 @@ pub const ACTION_TYPES: &[&str] = &[
     "create-folder",
     "log",
     "wait",
+    "notify",
     "success",
     "fail",
 ];
+
+/// Keys every action may have.
+const COMMON_KEYS: &[&str] = &["name", "type", "note", "retries", "retry-wait", "parallel"];
 
 /// When a hop is followed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -97,6 +101,11 @@ pub enum ActionKind {
     Wait {
         seconds: u64,
     },
+    /// Posts `{"text": ...}` (Slack / Teams / generic webhooks) to `url`.
+    Notify {
+        url: String,
+        text: String,
+    },
     /// Ends the workflow with success.
     Success,
     /// Ends the workflow with a failure and `message`.
@@ -118,6 +127,7 @@ impl ActionKind {
             ActionKind::CreateFolder { .. } => "create-folder",
             ActionKind::Log { .. } => "log",
             ActionKind::Wait { .. } => "wait",
+            ActionKind::Notify { .. } => "notify",
             ActionKind::Success => "success",
             ActionKind::Fail { .. } => "fail",
         }
@@ -130,6 +140,12 @@ pub struct ActionDef {
     pub kind: ActionKind,
     /// Why the importer could not carry everything over.
     pub note: Option<String>,
+    /// Runs again up to this many times when it fails.
+    pub retries: u32,
+    /// Seconds between tries.
+    pub retry_wait: u64,
+    /// Follows its hops at the same time and waits for all of them.
+    pub parallel: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -294,6 +310,7 @@ fn action(t: &Table, i: usize) -> Result<ActionDef, String> {
         "create-folder" => &["folder"],
         "log" => &["text"],
         "wait" => &["seconds"],
+        "notify" => &["url", "text"],
         "success" => &[],
         "fail" => &["message"],
         _ => {
@@ -308,10 +325,11 @@ fn action(t: &Table, i: usize) -> Result<ActionDef, String> {
     };
     for k in t.keys() {
         let k2 = k.replace('_', "-");
-        if !["name", "type", "note"].contains(&k.as_str()) && !allowed.contains(&k2.as_str()) {
+        if !COMMON_KEYS.contains(&k2.as_str()) && !allowed.contains(&k2.as_str()) {
+            let keys: Vec<&str> = allowed.iter().chain(&COMMON_KEYS[3..]).copied().collect();
             return Err(format!(
                 "{what}: {}",
-                unknown_key(k, allowed, &format!("a {ty} action"))
+                unknown_key(k, &keys, &format!("a {ty} action"))
             ));
         }
     }
@@ -392,15 +410,31 @@ fn action(t: &Table, i: usize) -> Result<ActionDef, String> {
                 ));
             }
         },
+        "notify" => ActionKind::Notify {
+            url: req("url")?,
+            text: req("text")?,
+        },
         "success" => ActionKind::Success,
         _ => ActionKind::Fail {
             message: opt("message")?,
         },
     };
+    let count = |k: &str| -> Result<u64, String> {
+        match get(k) {
+            None => Ok(0),
+            Some(Value::Integer(n)) if *n >= 0 => Ok(*n as u64),
+            Some(_) => Err(format!(
+                "{what}: `{k}` takes a whole number, for example {k} = 3"
+            )),
+        }
+    };
     Ok(ActionDef {
         name,
         kind,
         note: opt("note")?,
+        retries: count("retries")?.min(u64::from(u32::MAX)) as u32,
+        retry_wait: count("retry-wait")?,
+        parallel: flag("parallel")?,
     })
 }
 
@@ -530,12 +564,24 @@ impl WorkflowDef {
                 ActionKind::Wait { seconds } => {
                     let _ = writeln!(o, "seconds = {seconds}");
                 }
+                ActionKind::Notify { url, text } => {
+                    let _ = writeln!(o, "url = {}\ntext = {}", q(url), q(text));
+                }
                 ActionKind::Success => {}
                 ActionKind::Fail { message } => {
                     if let Some(m) = message {
                         let _ = writeln!(o, "message = {}", q(m));
                     }
                 }
+            }
+            if a.retries > 0 {
+                let _ = writeln!(o, "retries = {}", a.retries);
+            }
+            if a.retry_wait > 0 {
+                let _ = writeln!(o, "retry-wait = {}", a.retry_wait);
+            }
+            if a.parallel {
+                let _ = writeln!(o, "parallel = true");
             }
         }
         for h in &self.hops {
@@ -698,10 +744,27 @@ impl Ctx<'_> {
         let a = &def.actions[i];
         let started = Instant::now();
         let at = self.reports.len();
-        let (ok, message) = match self.act(&a.kind) {
-            Ok(m) => (true, m),
-            Err(e) => (false, e),
+        let mut tries = 0;
+        let (ok, mut message) = loop {
+            tries += 1;
+            match self.act(&a.kind) {
+                Ok(m) => break (true, m),
+                Err(e) if tries > a.retries => break (false, e),
+                Err(_) => std::thread::sleep(Duration::from_secs(a.retry_wait)),
+            }
         };
+        if tries > 1 {
+            let note = if ok {
+                format!("succeeded on try {tries}")
+            } else {
+                format!("failed {tries} times")
+            };
+            message = if message.is_empty() {
+                note
+            } else {
+                format!("{message} ({note})")
+            };
+        }
         self.reports.insert(
             at,
             ActionReport {
@@ -736,6 +799,9 @@ impl Ctx<'_> {
             })
             .filter_map(|h| def.actions.iter().position(|x| x.name == h.to))
             .collect();
+        if a.parallel && next.len() > 1 {
+            return self.branches(&next);
+        }
         for j in next {
             last = self.visit(j)?;
             if self.stop.is_some() {
@@ -743,6 +809,53 @@ impl Ctx<'_> {
             }
         }
         Ok(last)
+    }
+
+    /// Follows several hops at the same time and waits for all of them:
+    /// succeeds when every branch does. The branches' actions are reported
+    /// branch by branch.
+    fn branches(&mut self, next: &[usize]) -> Result<bool, String> {
+        let results: Vec<Result<(bool, Ctx), String>> = std::thread::scope(|scope| {
+            let handles: Vec<_> = next
+                .iter()
+                .map(|&j| {
+                    let mut c = Ctx {
+                        def: self.def,
+                        base: self.base,
+                        opts: self.opts,
+                        values: self.values.clone(),
+                        reports: Vec::new(),
+                        runs: self.runs,
+                        depth: self.depth,
+                        stop: None,
+                    };
+                    scope.spawn(move || c.visit(j).map(|ok| (ok, c)))
+                })
+                .collect();
+            handles
+                .into_iter()
+                .map(|h| {
+                    h.join()
+                        .unwrap_or_else(|_| Err("a parallel branch crashed".to_string()))
+                })
+                .collect()
+        });
+        let mut all = true;
+        for r in results {
+            let (ok, c) = r?;
+            self.runs = self.runs.max(c.runs);
+            self.reports.extend(c.reports);
+            all &= ok;
+            match (self.stop, c.stop) {
+                (_, Some(false)) => self.stop = Some(false),
+                (None, Some(true)) => self.stop = Some(true),
+                _ => {}
+            }
+        }
+        if self.stop == Some(true) && !all {
+            self.stop = Some(false);
+        }
+        Ok(all)
     }
 
     fn act(&mut self, k: &ActionKind) -> Result<String, String> {
@@ -856,6 +969,10 @@ impl Ctx<'_> {
                 Ok(String::new())
             }
             ActionKind::Log { text } => self.sub(text),
+            ActionKind::Notify { url, text } => {
+                let (url, text) = (self.sub(url)?, self.sub(text)?);
+                notify(&url, &text, &self.def.name)
+            }
             ActionKind::Wait { seconds } => {
                 std::thread::sleep(Duration::from_secs(*seconds));
                 Ok(String::new())
@@ -954,6 +1071,35 @@ fn wildcard(p: &str, s: &str) -> bool {
     i == p.len()
 }
 
+/// Posts `{"text": ..., "workflow": ...}` to a webhook. The URL is left out
+/// of errors (it often holds a token).
+fn notify(url: &str, text: &str, workflow: &str) -> Result<String, String> {
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .timeout_global(Some(Duration::from_secs(10)))
+        .http_status_as_error(true)
+        .build()
+        .into();
+    let body = serde_json::json!({ "text": text, "workflow": workflow }).to_string();
+    match agent
+        .post(url)
+        .header("Content-Type", "application/json; charset=utf-8")
+        .header("User-Agent", concat!("hoppin/", env!("CARGO_PKG_VERSION")))
+        .send(body.as_str())
+    {
+        Ok(r) => Ok(format!("sent (HTTP {})", r.status().as_u16())),
+        Err(ureq::Error::StatusCode(code)) => Err(format!("the webhook answered HTTP {code}")),
+        Err(e) => Err(format!(
+            "the webhook could not be reached ({})",
+            match e {
+                ureq::Error::Timeout(_) => "timed out".to_string(),
+                ureq::Error::HostNotFound => "host not found".to_string(),
+                ureq::Error::Io(e) => e.kind().to_string(),
+                _ => "connection failed".to_string(),
+            }
+        )),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -978,6 +1124,14 @@ name = "取込"
 type = "pipeline"
 file = "load.toml"
 params = { YM = "${YM}" }
+retries = 2
+retry-wait = 5
+parallel = true
+[[actions]]
+name = "通知"
+type = "notify"
+url = "${HOOK}"
+text = "done"
 [[actions]]
 name = "完了"
 type = "log"

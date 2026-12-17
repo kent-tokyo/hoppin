@@ -1192,8 +1192,10 @@ dependencies = [
  "hoppin-excel",
  "regex",
  "rust_decimal",
+ "serde_json",
  "tokio",
  "toml",
+ "ureq",
 ]
 
 [[package]]
