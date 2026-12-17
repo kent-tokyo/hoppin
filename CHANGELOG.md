@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Windows: `hoppin hop import` of a Hop unit test (directly or through a workflow's Run pipeline unit tests action) failed with "The filename, directory name, or volume label syntax is incorrect" when reading its data sets. The `hoppin service` tests also pass on Windows now. ([#NN])
+
 ### Added
 
 - Function `json_value(json, path)`: one value from JSON text (`$.data.items[0].name`, negative positions count from the end; objects and arrays come back as JSON text). `hoppin hop import` turns Hop JSON input that reads a field into a `calc` with it (one value per path; paths with `[*]` still stop the import); in Hop 2.20's integration tests 20 more pipelines and 16 more workflows import. ([#139])
