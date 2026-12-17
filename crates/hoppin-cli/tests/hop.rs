@@ -41,7 +41,10 @@ fn analyze_text() {
         "{out}"
     );
     assert!(!out.contains("Phase 3:"), "{out}");
-    assert!(out.contains("connection \"legacy\" (GOOGLEBIGQUERY)"), "{out}");
+    assert!(
+        out.contains("connection \"legacy\" (GOOGLEBIGQUERY)"),
+        "{out}"
+    );
     assert!(
         out.contains("03-inventory.hpl, which does not exist"),
         "{out}"
