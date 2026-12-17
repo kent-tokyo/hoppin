@@ -72,6 +72,24 @@ pub struct HopFile {
     /// Pipelines: transforms that send bad rows to another transform
     /// (source, target).
     pub error_routes: Vec<(String, String)>,
+    /// Pipelines: the field names Hop adds to error rows, by source
+    /// transform.
+    pub error_fields: Vec<ErrorFields>,
+}
+
+/// Names of the fields Hop adds to the rows a transform sends to its error
+/// target (each optional).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct ErrorFields {
+    pub source: String,
+    /// Number of errors.
+    pub count: Option<String>,
+    /// Error descriptions.
+    pub descriptions: Option<String>,
+    /// Fields in error.
+    pub fields: Option<String>,
+    /// Error codes.
+    pub codes: Option<String>,
 }
 
 impl HopFile {
@@ -156,6 +174,29 @@ fn pipeline(root: &Element) -> HopFile {
                 .collect()
         })
         .unwrap_or_default();
+    let error_fields = root
+        .child("transform_error_handling")
+        .map(|eh| {
+            eh.children_named("error")
+                .filter(|e| yes(e, "is_enabled", true))
+                .filter_map(|e| {
+                    let name = |k: &str| {
+                        e.text_of(k)
+                            .map(str::trim)
+                            .filter(|t| !t.is_empty())
+                            .map(String::from)
+                    };
+                    Some(ErrorFields {
+                        source: e.text_of("source_transform")?.to_string(),
+                        count: name("nr_valuename"),
+                        descriptions: name("descriptions_valuename"),
+                        fields: name("fields_valuename"),
+                        codes: name("codes_valuename"),
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
     HopFile {
         kind: Kind::Pipeline,
         name: name.to_string(),
@@ -163,6 +204,7 @@ fn pipeline(root: &Element) -> HopFile {
         steps,
         hops,
         error_routes,
+        error_fields,
     }
 }
 
@@ -200,6 +242,7 @@ fn workflow(root: &Element) -> HopFile {
         steps,
         hops,
         error_routes: Vec::new(),
+        error_fields: Vec::new(),
     }
 }
 

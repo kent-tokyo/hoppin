@@ -61,7 +61,7 @@ Without `[[hops]]`, steps run in the order written: an input first, transforms, 
 | `calc` | `columns = { "税込" = "round(金額 * 1.1)" }`: set columns from [expressions](#expressions); an existing column is replaced, a new one is added at the end; later columns can use earlier ones |
 | `map` | `column`, `values = { "A" = "法人", "B" = "個人" }`; `to` (write to this column instead), `default` (for values not in the table; without it the value is kept, or empty with `to`). The key `""` matches empty values |
 | `if-null` | `columns = { "備考" = "なし", "数量" = "0" }` and / or `all = "0"`: fill empty values; the value is converted to the column's type (a value that does not fit stops the run before it starts) |
-| `sort` | `columns = ["支店", "金額 desc"]`: sort rows (`desc` for descending; empty values first, numbers by value, text by code point; equal rows keep their order); `memory` (see [sorting and grouping](#sorting-and-grouping)) |
+| `sort` | `columns = ["支店", "金額 desc"]`: sort rows (`desc` for descending, `ignore-case` to compare text without letter case, as in `"名前 desc ignore-case"`; empty values first, numbers by value, text by code point; equal rows keep their order); `memory` (see [sorting and grouping](#sorting-and-grouping)) |
 | `group-by` | `group = ["支店", "月"]`, `aggregates = { "売上" = "sum(金額)", "件数" = "count()" }`: one row per group, sorted by the group columns; without `group`, one row for all rows; `memory` |
 | `unique` | `columns = ["伝票番号"]` (all columns if left out): keep the first row of each value, drop the rest |
 | `join` | `left`, `right` (step names), `keys = ["商品コード"]`; `right-keys` (when the right columns have other names), `how` (`inner`, the default; `left`, `right`, `full`), `memory`. See [joins and lookups](#joins-and-lookups) |
@@ -316,7 +316,7 @@ rules = [
 ]
 ```
 
-Rules: `required` (not empty), `type` (the value converts to it, as in `cast`), `min` / `max` (numbers by value, business formats such as `1,234` count; with a `type`, dates and text compare in their order), `min-length` / `max-length` (characters), `pattern` (a regular expression the whole value matches), `allowed` (a list of values). An empty value only breaks `required`. A row that breaks a rule is rejected with the column and the reason (`` 金額: `▲300` is less than 0 ``), so a `when = "error"` hop gets it with `error_column` and `error_reason`; without one it is reported. Rules are checked before the run starts (unknown columns, bad patterns, bounds that do not fit the type).
+Rules: `required` (not empty), `type` (the value converts to it, as in `cast`), `min` / `max` (numbers by value, business formats such as `1,234` count; with a `type`, dates and text compare in their order), `min-length` / `max-length` (characters), `pattern` (a regular expression the whole value matches), `allowed` (a list of values); `message` replaces the reason given for any of them (`message = "金額 must be 0 or more"`). An empty value only breaks `required`. A row that breaks a rule is rejected with the column and the reason (`` 金額: `▲300` is less than 0 ``), so a `when = "error"` hop gets it with `error_column` and `error_reason`; without one it is reported. Rules are checked before the run starts (unknown columns, bad patterns, bounds that do not fit the type).
 
 ## Dimensions
 

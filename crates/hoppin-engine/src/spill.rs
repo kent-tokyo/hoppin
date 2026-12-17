@@ -98,11 +98,19 @@ fn float(v: &Value) -> f64 {
 pub struct Key {
     pub index: usize,
     pub desc: bool,
+    /// Text compared without letter case (`Hop` and `hop` sort together).
+    pub ignore_case: bool,
 }
 
 pub fn cmp_rows(keys: &[Key], a: &[Value], b: &[Value]) -> Ordering {
     for k in keys {
-        let o = cmp_values(&a[k.index], &b[k.index]);
+        let o = match (&a[k.index], &b[k.index]) {
+            (Value::Text(x), Value::Text(y)) if k.ignore_case => x
+                .chars()
+                .flat_map(char::to_lowercase)
+                .cmp(y.chars().flat_map(char::to_lowercase)),
+            (x, y) => cmp_values(x, y),
+        };
         let o = if k.desc { o.reverse() } else { o };
         if o != Ordering::Equal {
             return o;
