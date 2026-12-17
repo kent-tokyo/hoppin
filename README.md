@@ -5,11 +5,19 @@
 
 English | [Japanese](README_ja.md) | [Simplified Chinese](README_zh-Hans.md)
 
-**The CJK-first ETL tool.** Hoppin is a lightweight, fast ETL tool written in Rust, built for Chinese, Japanese and Korean business data and designed as a migration target for Apache Hop.
+**Lightweight, fast ETL in a single binary.** Hoppin is an ETL tool written in Rust and a migration target for Apache Hop: it loads CSV, Excel, JSON, Parquet, databases and REST APIs into Snowflake, PostgreSQL, MySQL, SQL Server, Oracle and more, runs pipelines and workflows imported from Hop, and reloads a chosen period of data safely. It reads business files in any encoding, with first-class support for Chinese, Japanese and Korean data.
 
-> Hoppin is in development (0.x; the current release is 0.5.0). Everything below works today unless it is marked as a preview; see [ROADMAP.md](ROADMAP.md) for what comes next and [CHANGELOG.md](CHANGELOG.md) for what changed in each release.
+> Hoppin is in development (0.x; the current release is 0.6.2). Everything below works today unless it is marked as a preview; see [ROADMAP.md](ROADMAP.md) for what comes next and [CHANGELOG.md](CHANGELOG.md) for what changed in each release.
 
-## Why Hoppin for CJK data
+## Why Hoppin
+
+- **Light and fast**: one binary, no JVM; in our [benchmark](benchmarks/README.md) it reads and converts 10-million-row CSV files 4–6× faster than Apache Hop in about 9 MiB of memory.
+- **A migration target for Apache Hop**: `hoppin hop analyze` reports what a Hop project needs to move, `hoppin hop import` turns `.hpl` / `.hwf` files into Hoppin pipelines and workflows, and `hoppin hop compare` checks the outputs match.
+- **Files to databases and warehouses**: CSV, Excel (including files Apache POI cannot open), JSON, Parquet, REST APIs, S3 and SFTP into Snowflake, PostgreSQL, MySQL / MariaDB, SQL Server, Oracle and SQLite, with bulk loads, upsert and incremental reads.
+- **Safe reloads**: replace only the chosen months (or days) in one transaction, after checking the new data, with a load history and webhook notifications.
+- **Pipelines, workflows and a web editor**: joins, lookups, aggregates, pivots, slowly changing dimensions, retries and schedules, in a TOML file or on a visual canvas.
+
+## Multilingual and CJK data
 
 - **Legacy encodings, detected and converted**: Shift_JIS / CP932, EUC-JP, GBK / GB18030, Big5, EUC-KR / CP949, European code pages (Windows-1250 for Hungarian / Polish / Czech, Windows-1252 / Latin-1, ISO-8859-2, Cyrillic, Greek, Turkish, Baltic), UTF-16 and UTF-8 with or without BOM, read as a stream in constant memory (0.1.0).
 - **No mojibake, no silent data loss**: invalid bytes and characters the target encoding cannot hold are reported with their line, never dropped or replaced with `?`; values that look like mojibake (text decoded with the wrong encoding) are flagged (0.1.0).

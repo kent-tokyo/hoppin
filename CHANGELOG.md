@@ -12,6 +12,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Function `json_value(json, path)`: one value from JSON text (`$.data.items[0].name`, negative positions count from the end; objects and arrays come back as JSON text). `hoppin hop import` turns Hop JSON input that reads a field into a `calc` with it (one value per path; paths with `[*]` still stop the import); in Hop 2.20's integration tests 20 more pipelines and 16 more workflows import. ([#139])
 - `hoppin hop import` converts Hop's HTTP client (GET, query parameters from fields) and HTTP post (headers and query parameters from fields, the request body from a field) to `http` steps. ([#141])
 
+### Changed
+
+- README (English, Japanese, Chinese) and the `hoppin` crate description now lead with Hoppin as a lightweight, fast ETL tool and Apache Hop migration target, with CJK and multilingual data as one strength instead of the headline; a new "Why Hoppin" section lists the general strengths ([#140])
+
 ## [0.6.2] - 2026-12-17
 
 Phase 5.2: reliability finished, and a large step in Apache Hop migration. Incremental loads with text keys no longer skip or repeat rows under case-, accent- or width-insensitive collations. The web editor shows what each output did when a run fails, catches up on schedules missed while it was stopped, exports run history, and can start with the computer (`hoppin service install`). Hop pipelines import far more often: several files as one input, Hop's own unit tests, JavaScript made of plain assignments, Get data from XML, Pipeline / Workflow executor, and more.
@@ -641,6 +645,7 @@ First published release (`hoppin` (CLI, `cargo install hoppin`), `hoppin-core`, 
 [#132]: https://github.com/kent-tokyo/hoppin/pull/132
 [#134]: https://github.com/kent-tokyo/hoppin/pull/134
 [#135]: https://github.com/kent-tokyo/hoppin/pull/135
+[#140]: https://github.com/kent-tokyo/hoppin/pull/140
 [#126]: https://github.com/kent-tokyo/hoppin/pull/126
 [#124]: https://github.com/kent-tokyo/hoppin/pull/124
 [#123]: https://github.com/kent-tokyo/hoppin/pull/123
