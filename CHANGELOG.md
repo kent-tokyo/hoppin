@@ -12,6 +12,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Run history on disk: `hoppin serve` keeps every run started from the web editor in `.hoppin/history.sqlite` (in the folder it was started in) for 90 days: start time, result, rows read, written and rejected, time, counts per step, a fingerprint of the definition, and the pipeline to open or run again. Passwords are never stored (a password written into a URL is masked); runs going when the server stopped are marked so. `--history FILE`, `--keep-days N` (0 keeps all) and `--no-history`; `GET /api/pipeline/runs` now answers `{runs, store}`
 - Web editor: rows per second for each step while a run goes, next to its row count; the history lists rejected rows and the definition each run ran
 
+### Fixed
+
+- Linux: peak memory of `hoppin` was about 2.3× higher than needed (28–30 MB instead of 12–13 MB for `inspect` / `convert` of 10M CSV rows, 33 → 14 MB when writing a 200,000-row CSV to `.xlsx`) on systems where transparent huge pages are always on: mimalloc backed its arenas with 2 MB pages. mimalloc is now built without them; speed is unchanged and macOS / Windows are not affected ([#86])
+
 ## [0.6.0] - 2026-12-17
 
 Roadmap Phase 5: connectors and bulk loads. Snowflake loads large files with `COPY INTO` through an external stage. Hoppin now reads and writes SQL Server, Oracle, JSON, REST APIs, Parquet, Amazon S3 and SFTP. It loads databases in bulk, upserts by key and reads incrementally. The web UI gains a pipeline and workflow editor, which was started early from Phase 6.
@@ -496,6 +500,7 @@ First published release (`hoppin` (CLI, `cargo install hoppin`), `hoppin-core`, 
 [#84]: https://github.com/kent-tokyo/hoppin/pull/84
 [#82]: https://github.com/kent-tokyo/hoppin/pull/82
 [#80]: https://github.com/kent-tokyo/hoppin/pull/80
+[#86]: https://github.com/kent-tokyo/hoppin/pull/86
 [#79]: https://github.com/kent-tokyo/hoppin/pull/79
 [#78]: https://github.com/kent-tokyo/hoppin/pull/78
 [#77]: https://github.com/kent-tokyo/hoppin/pull/77
