@@ -265,6 +265,33 @@ pub enum StepKind {
         defaults: Vec<(String, String)>,
         memory: Option<String>,
     },
+    /// Adds a column with a running number.
+    Sequence {
+        column: String,
+        start: i64,
+        increment: i64,
+        /// After this, start over.
+        max: Option<i64>,
+        /// Start over when these columns change from the row before.
+        reset: Vec<String>,
+    },
+    /// Splits a column into several columns.
+    Split {
+        column: String,
+        /// The separator text, or a regular expression with `regex`.
+        separator: String,
+        regex: bool,
+        into: Vec<String>,
+        keep: bool,
+    },
+    /// One row per part of a column.
+    SplitRows {
+        column: String,
+        separator: String,
+        regex: bool,
+        to: Option<String>,
+        number: Option<String>,
+    },
     /// Passes rows through unchanged.
     Pass,
 }
@@ -295,6 +322,9 @@ pub const STEP_TYPES: &[&str] = &[
     "append",
     "validate",
     "db-lookup",
+    "sequence",
+    "split",
+    "split-rows",
     "pass",
 ];
 
@@ -325,6 +355,9 @@ impl StepKind {
             StepKind::Append { .. } => "append",
             StepKind::Validate { .. } => "validate",
             StepKind::DbLookup { .. } => "db-lookup",
+            StepKind::Sequence { .. } => "sequence",
+            StepKind::Split { .. } => "split",
+            StepKind::SplitRows { .. } => "split-rows",
             StepKind::Pass => "pass",
         }
     }
@@ -723,6 +756,9 @@ fn parse_step(t: &Table, n: usize) -> Result<StepDef, String> {
         "switch" => &["column", "cases", "default", "contains"],
         "append" => &["head", "tail", "memory"],
         "validate" => &["rules", "all"],
+        "sequence" => &["column", "start", "increment", "max", "reset"],
+        "split" => &["column", "separator", "pattern", "into", "keep"],
+        "split-rows" => &["column", "separator", "pattern", "to", "number"],
         "db-lookup" => &[
             "url", "table", "query", "keys", "values", "defaults", "memory",
         ],
@@ -1048,6 +1084,74 @@ fn parse_step(t: &Table, n: usize) -> Result<StepDef, String> {
                 memory: memory(opt("memory")?)?,
             }
         }
+        "split" | "split-rows" => {
+            let column = text(req("column")?, "column").map_err(|e| format!("{what}: {e}"))?;
+            let (separator, regex) = match (opt("separator")?, opt("pattern")?) {
+                (Some(s), None) if !s.is_empty() => (s, false),
+                (None, Some(p)) => {
+                    if !p.contains("${") {
+                        regex::Regex::new(&p).map_err(|e| format!("{what}: pattern `{p}`: {e}"))?;
+                    }
+                    (p, true)
+                }
+                _ => {
+                    return Err(format!(
+                        "{what}: a {ty} step needs `separator` (separator = \",\") or `pattern` (a regular expression, pattern = \"[,、]\"), not both"
+                    ));
+                }
+            };
+            if ty == "split" {
+                let into = list(req("into")?, "into").map_err(|e| format!("{what}: {e}"))?;
+                if into.is_empty() {
+                    return Err(format!("{what}: `into` is empty"));
+                }
+                let keep = match get("keep") {
+                    None => false,
+                    Some(Value::Boolean(b)) => *b,
+                    Some(_) => return Err(format!("{what}: `keep` is true or false")),
+                };
+                StepKind::Split {
+                    column,
+                    separator,
+                    regex,
+                    into,
+                    keep,
+                }
+            } else {
+                StepKind::SplitRows {
+                    column,
+                    separator,
+                    regex,
+                    to: opt("to")?,
+                    number: opt("number")?,
+                }
+            }
+        }
+        "sequence" => {
+            let int = |k: &str| -> Result<Option<i64>, String> {
+                match get(k) {
+                    None => Ok(None),
+                    Some(Value::Integer(i)) => Ok(Some(*i)),
+                    Some(_) => Err(format!(
+                        "{what}: `{k}` is a whole number, for example {k} = 1"
+                    )),
+                }
+            };
+            let increment = int("increment")?.unwrap_or(1);
+            if increment == 0 {
+                return Err(format!("{what}: `increment` cannot be 0"));
+            }
+            StepKind::Sequence {
+                column: text(req("column")?, "column").map_err(|e| format!("{what}: {e}"))?,
+                start: int("start")?.unwrap_or(1),
+                increment,
+                max: int("max")?,
+                reset: match get("reset") {
+                    Some(v) => list(v, "reset").map_err(|e| format!("{what}: {e}"))?,
+                    None => Vec::new(),
+                },
+            }
+        }
         "validate" => {
             let Some(Value::Array(list)) = get("rules") else {
                 return Err(format!(
@@ -1340,6 +1444,57 @@ impl PipelineDef {
                 StepKind::Append { head, tail, memory } => {
                     let _ = writeln!(o, "head = {}\ntail = {}", q(head), q(tail));
                     opt(&mut o, "memory", memory);
+                }
+                StepKind::Split {
+                    column,
+                    separator,
+                    regex,
+                    into,
+                    keep,
+                } => {
+                    let _ = writeln!(o, "column = {}", q(column));
+                    let k = if *regex { "pattern" } else { "separator" };
+                    let _ = writeln!(o, "{k} = {}", q(separator));
+                    let items: Vec<String> = into.iter().map(|a| q(a)).collect();
+                    let _ = writeln!(o, "into = [{}]", items.join(", "));
+                    if *keep {
+                        let _ = writeln!(o, "keep = true");
+                    }
+                }
+                StepKind::SplitRows {
+                    column,
+                    separator,
+                    regex,
+                    to,
+                    number,
+                } => {
+                    let _ = writeln!(o, "column = {}", q(column));
+                    let k = if *regex { "pattern" } else { "separator" };
+                    let _ = writeln!(o, "{k} = {}", q(separator));
+                    opt(&mut o, "to", to);
+                    opt(&mut o, "number", number);
+                }
+                StepKind::Sequence {
+                    column,
+                    start,
+                    increment,
+                    max,
+                    reset,
+                } => {
+                    let _ = writeln!(o, "column = {}", q(column));
+                    if *start != 1 {
+                        let _ = writeln!(o, "start = {start}");
+                    }
+                    if *increment != 1 {
+                        let _ = writeln!(o, "increment = {increment}");
+                    }
+                    if let Some(m) = max {
+                        let _ = writeln!(o, "max = {m}");
+                    }
+                    if !reset.is_empty() {
+                        let items: Vec<String> = reset.iter().map(|a| q(a)).collect();
+                        let _ = writeln!(o, "reset = [{}]", items.join(", "));
+                    }
                 }
                 StepKind::Validate { rules, all } => {
                     let _ = writeln!(o, "rules = [");

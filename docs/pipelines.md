@@ -66,6 +66,9 @@ Without `[[hops]]`, steps run in the order written: an input first, transforms, 
 | `switch` | `column`, `cases = { "通常" = "売上処理", "返品" = "返品処理" }` (value = next step; `""` matches empty values); `default` (the next step for other values; without it they are left out), `contains = true` (a case matches when the value contains it; the first matching case wins). Every step named needs a hop from the switch |
 | `append` | `head`, `tail` (step names): all rows of `head`, then all rows of `tail` (the same columns); `memory` (tail rows wait within it, then in temporary files) |
 | `validate` | `rules = [{ column = "金額", required = true, min = "0" }, ...]`; `all = true` (report every broken rule of a row, not only the first). See [validation](#validation) |
+| `sequence` | `column` (a new integer column); `start` (1), `increment` (1), `max` (after it, start again), `reset = ["顧客"]` (start again when these columns change from the row before) |
+| `split` | `column`, `separator = ","` or `pattern` (a regular expression), `into = ["都道府県", "市区町村"]`: the parts go to these text columns, in place of the column (`keep = true` keeps it); missing parts are empty, extra parts are left out |
+| `split-rows` | `column`, `separator` or `pattern`: one row per part; `to` (a new column for the part, instead of replacing the column), `number` (a new column with the part's position, 1, 2, ...) |
 | `pass` | nothing (keeps the place of a Hop Dummy transform) |
 | `csv-output` | `file`; `encoding` (UTF-8), `delimiter` (`,`) |
 | `excel-output` | `file` (`.xlsx`) |

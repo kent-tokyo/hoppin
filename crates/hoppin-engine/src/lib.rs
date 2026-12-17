@@ -178,10 +178,16 @@ impl Out<'_, '_> {
         transforms: &mut [Box<T>],
         mut row: Row,
     ) -> Result<(), DataError> {
-        for t in transforms.iter_mut() {
-            match t.apply(row)? {
+        for k in 0..transforms.len() {
+            match transforms[k].apply(row)? {
                 Outcome::Keep(r) => row = r,
                 Outcome::Hold => return Ok(()),
+                Outcome::Many(rows) => {
+                    for r in rows {
+                        self.through(&mut transforms[k + 1..], r)?;
+                    }
+                    return Ok(());
+                }
                 Outcome::Skip => {
                     self.report.skipped += 1;
                     return Ok(());

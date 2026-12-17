@@ -553,6 +553,45 @@ fn map_text(k: &StepKind, f: &mut impl FnMut(&str) -> String) -> StepKind {
             defaults: defaults.iter().map(|(a, b)| (f(a), f(b))).collect(),
             memory: o(memory, f),
         },
+        StepKind::Split {
+            column,
+            separator,
+            regex,
+            into,
+            keep,
+        } => StepKind::Split {
+            column: f(column),
+            separator: f(separator),
+            regex: *regex,
+            into: into.iter().map(|c| f(c)).collect(),
+            keep: *keep,
+        },
+        StepKind::SplitRows {
+            column,
+            separator,
+            regex,
+            to,
+            number,
+        } => StepKind::SplitRows {
+            column: f(column),
+            separator: f(separator),
+            regex: *regex,
+            to: o(to, f),
+            number: o(number, f),
+        },
+        StepKind::Sequence {
+            column,
+            start,
+            increment,
+            max,
+            reset,
+        } => StepKind::Sequence {
+            column: f(column),
+            start: *start,
+            increment: *increment,
+            max: *max,
+            reset: reset.iter().map(|c| f(c)).collect(),
+        },
         StepKind::Validate { rules, all } => StepKind::Validate {
             rules: rules
                 .iter()
@@ -725,6 +764,43 @@ pub(crate) fn transform(step: &StepDef) -> Result<Option<Box<dyn Transform + Sen
             default.is_some(),
             *contains,
         ))),
+        StepKind::Split {
+            column,
+            separator,
+            regex,
+            into,
+            keep,
+        } => Some(Box::new(crate::transform::Split::new(
+            column.clone(),
+            separator_of(step, separator, *regex)?,
+            into.clone(),
+            *keep,
+        ))),
+        StepKind::SplitRows {
+            column,
+            separator,
+            regex,
+            to,
+            number,
+        } => Some(Box::new(crate::transform::SplitRows::new(
+            column.clone(),
+            separator_of(step, separator, *regex)?,
+            to.clone(),
+            number.clone(),
+        ))),
+        StepKind::Sequence {
+            column,
+            start,
+            increment,
+            max,
+            reset,
+        } => Some(Box::new(crate::transform::Sequence::new(
+            column.clone(),
+            *start,
+            *increment,
+            *max,
+            reset.clone(),
+        ))),
         StepKind::Validate { rules, all } => Some(Box::new(crate::validate::Validate::new(
             rules.clone(),
             *all,
@@ -758,6 +834,21 @@ pub(crate) fn transform(step: &StepDef) -> Result<Option<Box<dyn Transform + Sen
     })
 }
 
+fn separator_of(
+    step: &StepDef,
+    s: &str,
+    regex: bool,
+) -> Result<crate::transform::Separator, String> {
+    Ok(if regex {
+        crate::transform::Separator::Pattern(
+            regex::Regex::new(s)
+                .map_err(|e| format!("step `{}`: pattern `{s}`: {e}", step.name))?,
+        )
+    } else {
+        crate::transform::Separator::Text(s.to_string())
+    })
+}
+
 /// Several transforms as one step.
 struct Chain(Vec<Box<dyn Transform + Send>>);
 
@@ -774,6 +865,7 @@ impl Transform for Chain {
         &mut self,
         mut row: hoppin_core::data::Row,
     ) -> Result<crate::Outcome, hoppin_core::data::DataError> {
+        // Only constants: every transform keeps the row.
         for t in &mut self.0 {
             match t.apply(row)? {
                 crate::Outcome::Keep(r) => row = r,
