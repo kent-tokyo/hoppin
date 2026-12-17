@@ -99,6 +99,21 @@ hoppin replace --execute --table SALES.PUBLIC.SALES_DETAIL --month-column TARGET
 
 Japanese, Chinese and Korean table and column names work as they are; identifiers are always quoted.
 
+## Testing against a real account
+
+Hoppin's own tests use mocks; nothing in CI connects to Snowflake. To check a release on your account, run the opt-in tests:
+
+```sh
+export HOPPIN_TEST_SNOWFLAKE=1
+export HOPPIN_SNOWFLAKE_ACCOUNT=… HOPPIN_SNOWFLAKE_USER=… HOPPIN_SNOWFLAKE_PRIVATE_KEY_PATH=…
+export HOPPIN_SNOWFLAKE_WAREHOUSE=… HOPPIN_SNOWFLAKE_DATABASE=… HOPPIN_SNOWFLAKE_SCHEMA=…
+cargo test -p hoppin --test snowflake_live -- --test-threads=1
+```
+
+They create a table `HOPPIN_TEST_<pid>_<time>` in that schema, replace two months from CSV files (another month is left alone; Japanese text and a character beyond U+FFFF survive), run again with the same result, check that a file the checks reject changes nothing, and drop the table and its load history rows at the end. With `HOPPIN_TEST_SNOWFLAKE_STAGE` (`@DB.SCHEMA.STAGE`), `HOPPIN_TEST_SNOWFLAKE_STAGE_URL` (`s3://…`) and AWS credentials set, the same load also runs through `--stage`. The user needs the privileges above plus `CREATE TABLE` and `DROP` in the schema.
+
+The workflow "Snowflake (real account)" runs these tests on GitHub Actions when started by hand, with the account in repository secrets (the workflow file lists them). Without the secrets it does nothing.
+
 ## Current limits
 
 - Inputs: CSV / TSV / TXT (also gzip-compressed, such as `.csv.gz`) and Excel (`.xlsx` / `.xlsm` / `.xlsb` / `.xls` / `.ods`)
