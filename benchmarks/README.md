@@ -116,6 +116,14 @@ trim checks), same VM, best of 2 runs:
 CPU time drops by about 20–30% for both commands; `inspect` is still bound by
 type inference on the calling thread.
 
+`inspect` then infers column types on up to 4 threads (2 on this VM),
+same VM, best of 2:
+
+| Input | Before | Now | Speed-up | RSS before → now |
+|---|---:|---:|---:|---:|
+| utf-8 | 5.29 s | 3.14 s | 1.68× | 7.9 → 10.1 MB |
+| cp932 | 5.28 s | 3.77 s | 1.40× | 8.5 → 10.2 MB |
+
 Mac M4 (baseline machine), main at cd14b53, 10,000,000 rows, median of 3
 runs after one warm-up, `/usr/bin/time -l`. Hop numbers are the 10M-row
 run above (not re-run).

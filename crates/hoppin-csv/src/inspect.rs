@@ -1,8 +1,12 @@
 //! `hoppin inspect`: read a whole file once and report what Hoppin sees.
 
+use std::collections::VecDeque;
 use std::fmt::Write as _;
 use std::io;
 use std::path::Path;
+use std::sync::Arc;
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::thread::{Scope, ScopedJoinHandle};
 use std::time::Instant;
 
 use hoppin_core::Period;
@@ -13,6 +17,11 @@ use crate::infer::{ColumnInference, ColumnStats, ColumnType};
 use crate::{CsvOptions, CsvReader, delimiter_name};
 
 const KEEP_EXAMPLES: usize = 20;
+/// Rows and bytes per chunk handed to the column threads.
+const CHUNK_ROWS: usize = 1024;
+const CHUNK_BYTES: usize = 128 * 1024;
+/// Chunks in flight before the reader waits for the column threads.
+const CHUNKS_AHEAD: usize = 4;
 
 /// One isolated row, for the report.
 #[derive(Debug, Clone, Serialize)]
@@ -69,6 +78,16 @@ pub fn inspect_with_types(
     options: CsvOptions,
     types: &[(String, ColumnType)],
 ) -> io::Result<Inspection> {
+    inspect_on(path, options, types, None)
+}
+
+/// [`inspect_with_types`] with `threads` column threads (tests).
+fn inspect_on(
+    path: &Path,
+    options: CsvOptions,
+    types: &[(String, ColumnType)],
+    threads: Option<usize>,
+) -> io::Result<Inspection> {
     let started = Instant::now();
     let mut reader = CsvReader::open(path, options)?;
     let mut inference = ColumnInference::new(reader.headers());
@@ -77,48 +96,36 @@ pub fn inspect_with_types(
             .set_type(name, *ty)
             .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
     }
-    let (mut rows, mut invalid, mut moji_rows) = (0u64, 0u64, 0u64);
+    let (mut rows, mut invalid) = (0u64, 0u64);
     let mut invalid_examples = Vec::new();
-    let mut mojibake_examples = Vec::new();
     let options = reader.options().clone();
     let headers = reader.headers().to_vec();
-    // Borrowed rows: no allocation per field.
-    reader.for_each_borrowed(|row| {
-        match &row.bad {
-            None => {
-                rows += 1;
-                inference.add_at(row.line, row.fields, &options);
-                let mut found: Option<(usize, Mojibake)> = None;
-                for (i, f) in row.fields.iter().enumerate() {
-                    if !f.is_ascii()
-                        && let Some(kind) = mojibake::check(f)
-                    {
-                        found = Some((i, kind));
-                        break;
-                    }
+    // Good rows are copied into chunks and their columns inferred on
+    // threads, round-robin by column, so each column still sees its values
+    // in file order and the report is the same as one thread's.
+    let threads = threads.unwrap_or_else(|| column_threads(headers.len()));
+    let (inference, moji_rows, mojibake_examples) = std::thread::scope(|s| {
+        let mut fanout = Fanout::spawn(s, inference, threads, &options, &headers);
+        // Borrowed rows: no allocation per field.
+        let read = reader.for_each_borrowed(|row| {
+            match &row.bad {
+                None => {
+                    rows += 1;
+                    fanout.push(row.line, row.fields)?;
                 }
-                if let Some((i, kind)) = found {
-                    moji_rows += 1;
-                    if mojibake_examples.len() < KEEP_EXAMPLES {
-                        mojibake_examples.push(MojibakeReport {
+                Some(reason) => {
+                    invalid += 1;
+                    if invalid_examples.len() < KEEP_EXAMPLES {
+                        invalid_examples.push(BadRowReport {
                             line: row.line,
-                            column: headers.get(i).cloned().unwrap_or_default(),
-                            kind: kind.to_string(),
+                            reason: reason.to_string(),
                         });
                     }
                 }
             }
-            Some(reason) => {
-                invalid += 1;
-                if invalid_examples.len() < KEEP_EXAMPLES {
-                    invalid_examples.push(BadRowReport {
-                        line: row.line,
-                        reason: reason.to_string(),
-                    });
-                }
-            }
-        }
-        Ok(())
+            Ok(())
+        });
+        read.and_then(|()| fanout.finish())
     })?;
     let d = reader.detection();
     let file = path.to_string_lossy().into_owned();
@@ -169,6 +176,211 @@ pub fn inspect_with_types(
         warnings,
         elapsed_ms: started.elapsed().as_millis(),
     })
+}
+
+/// Threads for column inference: what is left after the decode and parse
+/// threads, at most 4, at most one per column.
+fn column_threads(columns: usize) -> usize {
+    let cpus = std::thread::available_parallelism().map_or(1, |n| n.get());
+    cpus.saturating_sub(2).clamp(1, 4).min(columns.max(1))
+}
+
+/// Good rows, copied out of the reader's buffers.
+struct Chunk {
+    text: String,
+    /// End of every field in `text`.
+    ends: Vec<usize>,
+    /// Index in `ends` of every row's first field, and the end.
+    rows: Vec<usize>,
+    lines: Vec<u64>,
+}
+
+impl Chunk {
+    fn new() -> Chunk {
+        Chunk {
+            text: String::new(),
+            ends: Vec::new(),
+            rows: vec![0],
+            lines: Vec::new(),
+        }
+    }
+
+    fn push(&mut self, line: u64, fields: &[&str]) {
+        for f in fields {
+            self.text.push_str(f);
+            self.ends.push(self.text.len());
+        }
+        self.rows.push(self.ends.len());
+        self.lines.push(line);
+    }
+
+    fn len(&self) -> usize {
+        self.lines.len()
+    }
+
+    fn field(&self, i: usize) -> &str {
+        let start = if i == 0 { 0 } else { self.ends[i - 1] };
+        &self.text[start..self.ends[i]]
+    }
+}
+
+/// First suspected mojibake of a row: row in the chunk, column, kind.
+type Hit = (usize, usize, Mojibake);
+
+/// Infers the columns `cols` (every `step`-th from `first`) of each chunk,
+/// and finds the row's first mojibake among the fields `first`,
+/// `first + step`, ...
+fn infer_part(
+    first: usize,
+    step: usize,
+    cols: &[usize],
+    mut inference: ColumnInference,
+    options: &CsvOptions,
+    jobs: Receiver<Arc<Chunk>>,
+    results: Sender<Vec<Hit>>,
+) -> ColumnInference {
+    for chunk in jobs {
+        let mut hits = Vec::new();
+        let mut fields: Vec<&str> = Vec::with_capacity(cols.len());
+        for r in 0..chunk.len() {
+            let (start, end) = (chunk.rows[r], chunk.rows[r + 1]);
+            let n = end - start;
+            fields.clear();
+            fields.extend(
+                cols.iter()
+                    .take_while(|&&c| c < n)
+                    .map(|&c| chunk.field(start + c)),
+            );
+            inference.add_at(chunk.lines[r], &fields, options);
+            for c in (first..n).step_by(step) {
+                let f = chunk.field(start + c);
+                if !f.is_ascii()
+                    && let Some(kind) = mojibake::check(f)
+                {
+                    hits.push((r, c, kind));
+                    break;
+                }
+            }
+        }
+        if results.send(hits).is_err() {
+            break;
+        }
+    }
+    inference
+}
+
+type Part = (Vec<usize>, ColumnInference);
+
+/// Hands chunks of good rows to the column threads and collects their
+/// mojibake findings in file order.
+struct Fanout<'scope, 'h> {
+    chunk: Chunk,
+    jobs: Vec<Sender<Arc<Chunk>>>,
+    results: Vec<Receiver<Vec<Hit>>>,
+    workers: Vec<ScopedJoinHandle<'scope, Part>>,
+    in_flight: VecDeque<Arc<Chunk>>,
+    headers: &'h [String],
+    moji_rows: u64,
+    examples: Vec<MojibakeReport>,
+}
+
+fn worker_died() -> io::Error {
+    io::Error::other("column inference thread panicked")
+}
+
+impl<'scope, 'h> Fanout<'scope, 'h> {
+    fn spawn<'env>(
+        s: &'scope Scope<'scope, 'env>,
+        inference: ColumnInference,
+        threads: usize,
+        options: &'env CsvOptions,
+        headers: &'h [String],
+    ) -> Fanout<'scope, 'h> {
+        let (mut jobs, mut results, mut workers) = (Vec::new(), Vec::new(), Vec::new());
+        for (first, (cols, part)) in inference.split(threads).into_iter().enumerate() {
+            let (job_tx, job_rx) = mpsc::channel();
+            let (result_tx, result_rx) = mpsc::channel();
+            workers.push(s.spawn(move || {
+                let part = infer_part(first, threads, &cols, part, options, job_rx, result_tx);
+                (cols, part)
+            }));
+            jobs.push(job_tx);
+            results.push(result_rx);
+        }
+        Fanout {
+            chunk: Chunk::new(),
+            jobs,
+            results,
+            workers,
+            in_flight: VecDeque::new(),
+            headers,
+            moji_rows: 0,
+            examples: Vec::new(),
+        }
+    }
+
+    fn push(&mut self, line: u64, fields: &[&str]) -> io::Result<()> {
+        self.chunk.push(line, fields);
+        if self.chunk.len() >= CHUNK_ROWS || self.chunk.text.len() >= CHUNK_BYTES {
+            self.send()?;
+        }
+        Ok(())
+    }
+
+    fn send(&mut self) -> io::Result<()> {
+        let chunk = Arc::new(std::mem::replace(&mut self.chunk, Chunk::new()));
+        for job in &self.jobs {
+            job.send(Arc::clone(&chunk)).map_err(|_| worker_died())?;
+        }
+        self.in_flight.push_back(chunk);
+        if self.in_flight.len() > CHUNKS_AHEAD {
+            self.collect()?;
+        }
+        Ok(())
+    }
+
+    /// Takes the oldest chunk's findings from every thread.
+    fn collect(&mut self) -> io::Result<()> {
+        let Some(chunk) = self.in_flight.pop_front() else {
+            return Ok(());
+        };
+        let mut hits = Vec::new();
+        for result in &self.results {
+            hits.extend(result.recv().map_err(|_| worker_died())?);
+        }
+        hits.sort_unstable_by_key(|&(r, c, _)| (r, c));
+        let mut last = None;
+        for (r, c, kind) in hits {
+            if last == Some(r) {
+                continue;
+            }
+            last = Some(r);
+            self.moji_rows += 1;
+            if self.examples.len() < KEEP_EXAMPLES {
+                self.examples.push(MojibakeReport {
+                    line: chunk.lines[r],
+                    column: self.headers.get(c).cloned().unwrap_or_default(),
+                    kind: kind.to_string(),
+                });
+            }
+        }
+        Ok(())
+    }
+
+    fn finish(mut self) -> io::Result<(ColumnInference, u64, Vec<MojibakeReport>)> {
+        if self.chunk.len() > 0 {
+            self.send()?;
+        }
+        while !self.in_flight.is_empty() {
+            self.collect()?;
+        }
+        self.jobs.clear();
+        let mut parts = Vec::new();
+        for worker in self.workers {
+            parts.push(worker.join().map_err(|_| worker_died())?);
+        }
+        Ok((ColumnInference::join(parts), self.moji_rows, self.examples))
+    }
 }
 
 /// `1284512` → `1,284,512`.
@@ -344,6 +556,60 @@ mod tests {
         assert_eq!(thousands(1_284_512), "1,284,512");
         assert_eq!(human_bytes(512), "512 B");
         assert_eq!(human_bytes(1536), "1.5 KB");
+    }
+
+    /// The report does not depend on the number of column threads.
+    #[test]
+    fn same_report_on_any_number_of_threads() {
+        let mut csv = String::from("code,date,amount,note,flag\n");
+        for i in 0..5000 {
+            let date = if i == 4321 {
+                "not a date".to_string()
+            } else {
+                format!("2026/11/{:02}", i % 28 + 1)
+            };
+            let amount = match i % 7 {
+                0 => format!("{},{:03}", i / 1000 + 1, i % 1000),
+                1 => format!("▲{i}"),
+                2 => format!("-{i}.25"),
+                _ => i.to_string(),
+            };
+            let note = match i % 997 {
+                0 => "縺ゅ≠縺".to_string(),
+                1 => "Ã©t\u{e9}".to_string(),
+                2 => "\u{FFFD}x".to_string(),
+                _ => format!("備考{i}"),
+            };
+            let flag = if i % 1300 == 5 {
+                "縺繧"
+            } else if i % 2 == 0 {
+                "true"
+            } else {
+                "FALSE"
+            };
+            if i % 1111 == 3 {
+                csv.push_str("short,row\n");
+            }
+            csv.push_str(&format!("{i:05},{date},\"{amount}\",{note},{flag}\n"));
+        }
+        let dir =
+            std::env::temp_dir().join(format!("hoppin-inspect-threads-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("t.csv");
+        std::fs::write(&path, csv).unwrap();
+        let types = [("amount".to_string(), ColumnType::Integer)];
+        let report = |threads| {
+            let mut r = inspect_on(&path, CsvOptions::default(), &types, Some(threads)).unwrap();
+            r.elapsed_ms = 0;
+            serde_json::to_string(&r).unwrap()
+        };
+        let one = report(1);
+        assert!(!one.contains("\"mojibake_rows\":0,"), "{one}");
+        assert!(!one.contains("\"invalid_rows\":0,"), "{one}");
+        for threads in 2..=6 {
+            assert_eq!(report(threads), one, "{threads} threads");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
