@@ -134,7 +134,7 @@ table = "public.sales"
 truncate = true
 ```
 
-`db-output` adds the rows to an existing table in one transaction: all rows or none. With `truncate = true` the old rows are deleted in the same transaction, so a failed run leaves the table as it was. Text values are converted to the column types (`12,000`, `▲300`, `令和8年11月4日`); a value that does not fit stops the load before the table is changed, with its row and column. Each load is recorded in `hoppin_load_history`. Columns are matched by name, with a hint when only the case differs.
+`db-output` adds the rows to an existing table in one transaction: all rows or none. With `truncate = true` the old rows are deleted in the same transaction, so a failed run leaves the table as it was. Text values are converted to the column types (`12,000`, `▲300`, `令和8年11月4日`); a value that does not fit stops the load and rolls it back, with its row and column. Rows go straight into the table inside the transaction (PostgreSQL uses `COPY`); with `truncate = true` they are staged first, so the old rows are deleted and the new ones copied in one short step. Each load is recorded in `hoppin_load_history`. Columns are matched by name, with a hint when only the case differs.
 
 ## Conditions
 
