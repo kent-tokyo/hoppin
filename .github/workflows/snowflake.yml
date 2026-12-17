@@ -1,0 +1,70 @@
+name: Snowflake (real account)
+
+# Opt-in: runs only when started by hand (Actions → "Snowflake (real
+# account)" → Run workflow) and only with the repository secrets below set.
+# Nothing here runs on pushes or pull requests.
+#
+# Secrets: HOPPIN_SNOWFLAKE_ACCOUNT, HOPPIN_SNOWFLAKE_USER,
+# HOPPIN_SNOWFLAKE_PRIVATE_KEY (PKCS#8 PEM text), HOPPIN_SNOWFLAKE_WAREHOUSE,
+# HOPPIN_SNOWFLAKE_DATABASE, HOPPIN_SNOWFLAKE_SCHEMA; optional
+# HOPPIN_SNOWFLAKE_ROLE, and for the staged COPY test
+# HOPPIN_TEST_SNOWFLAKE_STAGE, HOPPIN_TEST_SNOWFLAKE_STAGE_URL,
+# AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, AWS_REGION.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+
+jobs:
+  live:
+    name: Period replace on Snowflake
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      HOPPIN_SNOWFLAKE_ACCOUNT: ${{ secrets.HOPPIN_SNOWFLAKE_ACCOUNT }}
+      HOPPIN_SNOWFLAKE_USER: ${{ secrets.HOPPIN_SNOWFLAKE_USER }}
+      HOPPIN_SNOWFLAKE_ROLE: ${{ secrets.HOPPIN_SNOWFLAKE_ROLE }}
+      HOPPIN_SNOWFLAKE_WAREHOUSE: ${{ secrets.HOPPIN_SNOWFLAKE_WAREHOUSE }}
+      HOPPIN_SNOWFLAKE_DATABASE: ${{ secrets.HOPPIN_SNOWFLAKE_DATABASE }}
+      HOPPIN_SNOWFLAKE_SCHEMA: ${{ secrets.HOPPIN_SNOWFLAKE_SCHEMA }}
+      HOPPIN_TEST_SNOWFLAKE_STAGE: ${{ secrets.HOPPIN_TEST_SNOWFLAKE_STAGE }}
+      HOPPIN_TEST_SNOWFLAKE_STAGE_URL: ${{ secrets.HOPPIN_TEST_SNOWFLAKE_STAGE_URL }}
+      AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
+      AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+      AWS_REGION: ${{ secrets.AWS_REGION }}
+    steps:
+      - name: Check the secrets
+        id: secrets
+        shell: bash
+        env:
+          KEY: ${{ secrets.HOPPIN_SNOWFLAKE_PRIVATE_KEY }}
+        run: |
+          if [ -z "$HOPPIN_SNOWFLAKE_ACCOUNT" ] || [ -z "$HOPPIN_SNOWFLAKE_USER" ] || [ -z "$KEY" ]; then
+            echo "::notice::Snowflake secrets are not set; nothing to test."
+            echo "run=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          umask 077
+          printf '%s\n' "$KEY" > "$RUNNER_TEMP/snowflake_key.p8"
+          echo "HOPPIN_SNOWFLAKE_PRIVATE_KEY_PATH=$RUNNER_TEMP/snowflake_key.p8" >> "$GITHUB_ENV"
+          echo "run=true" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v4
+        if: steps.secrets.outputs.run == 'true'
+      - uses: dtolnay/rust-toolchain@stable
+        if: steps.secrets.outputs.run == 'true'
+      - uses: Swatinem/rust-cache@v2
+        if: steps.secrets.outputs.run == 'true'
+      - name: Tests
+        if: steps.secrets.outputs.run == 'true'
+        env:
+          HOPPIN_TEST_SNOWFLAKE: "1"
+        run: cargo test -p hoppin --test snowflake_live -- --test-threads=1 --nocapture
+      - name: Remove the key
+        if: always()
+        run: rm -f "$RUNNER_TEMP/snowflake_key.p8"

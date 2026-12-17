@@ -99,6 +99,21 @@ hoppin replace --execute --table SALES.PUBLIC.売上明細 --month-column 対象
 
 日本語・中国語・韓国語のテーブル名・列名はそのまま使える。識別子は常に引用符で囲む。
 
+## 実際のアカウントでのテスト
+
+Hoppin 自身のテストはモックを使い、CI から Snowflake に接続することはありません。リリースを自分のアカウントで確かめるときは、明示的に有効にするテストを実行します。
+
+```sh
+export HOPPIN_TEST_SNOWFLAKE=1
+export HOPPIN_SNOWFLAKE_ACCOUNT=… HOPPIN_SNOWFLAKE_USER=… HOPPIN_SNOWFLAKE_PRIVATE_KEY_PATH=…
+export HOPPIN_SNOWFLAKE_WAREHOUSE=… HOPPIN_SNOWFLAKE_DATABASE=… HOPPIN_SNOWFLAKE_SCHEMA=…
+cargo test -p hoppin --test snowflake_live -- --test-threads=1
+```
+
+このテストは、そのスキーマにテーブル `HOPPIN_TEST_<pid>_<時刻>` を作り、CSV ファイルから 2 か月分を洗い替えます（別の月はそのまま残り、日本語と U+FFFF を超える文字も正しく入る）。同じファイルでもう一度実行して結果が変わらないこと、チェックで止まるファイルでは何も変わらないことを確かめ、最後にテーブルとロード履歴の行を削除します。`HOPPIN_TEST_SNOWFLAKE_STAGE`（`@DB.SCHEMA.STAGE`）、`HOPPIN_TEST_SNOWFLAKE_STAGE_URL`（`s3://…`）と AWS の認証情報があれば、同じロードを `--stage` 経由でも実行します。ユーザーには上の権限に加えて、スキーマでの `CREATE TABLE` と `DROP` が必要です。
+
+GitHub Actions のワークフロー「Snowflake (real account)」は、手動で開始したときだけ、リポジトリのシークレットにあるアカウントでこのテストを実行します（必要なシークレットはワークフローファイルに記載）。シークレットがなければ何もしません。
+
 ## 現時点の制限
 
 - 入力は CSV / TSV / TXT（gzip 圧縮の `.csv.gz` なども可）と Excel（`.xlsx` / `.xlsm` / `.xlsb` / `.xls` / `.ods`）

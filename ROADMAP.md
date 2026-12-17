@@ -18,9 +18,9 @@ Items marked “(Hop pain point)” come from recurring problems in Apache Hop's
 
 ## Status
 
-Current version: 0.6.0 ([releases](https://github.com/kent-tokyo/hoppin/releases); crates.io: `hoppin`, `hoppin-core`, `hoppin-encoding`, `hoppin-csv`, `hoppin-excel`, `hoppin-db`, `hoppin-engine`, `hoppin-hop`, `hoppin-server`, `hoppin-snowflake`). Implemented: CSV reading in CJK encodings with detection, exact business number formats and type inference, Excel reading (including files Apache POI cannot read) and `.xlsx` writing, `hoppin inspect` / `convert` / `doctor` / `serve`, period replace from CSV or Excel into Snowflake (`hoppin replace --execute`) and PostgreSQL / MySQL / MariaDB / SQLite (`hoppin db load`) with load fingerprints for `--skip-unchanged`, webhook notifications, a preview web UI (file inspection, five UI languages), an MCP server for AI clients (`hoppin mcp`). New in 0.3.0: column mapping on load, European encodings and number / date formats, a change guard for period replace (`--max-change`), Apache Hop project analysis, import and output comparison (`hoppin hop analyze` / `import` / `compare`), pipeline definition files (`hoppin run`) and the graph engine (branches, merges, error routes, parallel steps). Phases 0–2 shipped together in 0.3.0 (published as 0.3.1, since 0.3.0 could not be published); there is no 0.2.0. New in 0.3.1: expressions with `calc`, `map` and `if-null` steps, `sort`, `group-by` and `unique` with spill to disk (Phase 3). New in 0.4.0 (Phase 3): `join`, `lookup`, `db-lookup`, `switch`, `append`, `validate`, `sequence`, `split`, `split-rows`, `pivot`, `unpivot`, `window` (lag / lead) and `diff`, each imported from its Apache Hop transform. New in 0.4.1: `dimension` (slowly changing dimensions, type 2), completing Phase 3. New in 0.5.0 (Phase 4): workflows with retries, parallel branches and notifications, `.hwf` import, `--env-file`, `${NAME:-default}`, `hoppin vars` and `hoppin run --json`. New in 0.5.1 (Phase 4.1): migration status per file in `hoppin hop analyze` (Ready / Ready with warnings / Partial / Planned / Unsupported) and Hop copy / move settings. New in 0.6.0 (Phase 5): SQL Server, Oracle, JSON, REST API input, Parquet, Amazon S3 and SFTP; PostgreSQL `COPY`, upsert / update / delete / insert-new by key, incremental reads with checkpoints, `hoppin db copy`; the web pipeline and workflow editor.
+Current version: 0.6.1 ([releases](https://github.com/kent-tokyo/hoppin/releases); crates.io: `hoppin`, `hoppin-core`, `hoppin-encoding`, `hoppin-csv`, `hoppin-excel`, `hoppin-db`, `hoppin-engine`, `hoppin-hop`, `hoppin-server`, `hoppin-snowflake`). Implemented: CSV reading in CJK encodings with detection, exact business number formats and type inference, Excel reading (including files Apache POI cannot read) and `.xlsx` writing, `hoppin inspect` / `convert` / `doctor` / `serve`, period replace from CSV or Excel into Snowflake (`hoppin replace --execute`) and PostgreSQL / MySQL / MariaDB / SQLite (`hoppin db load`) with load fingerprints for `--skip-unchanged`, webhook notifications, a preview web UI (file inspection, five UI languages), an MCP server for AI clients (`hoppin mcp`). New in 0.3.0: column mapping on load, European encodings and number / date formats, a change guard for period replace (`--max-change`), Apache Hop project analysis, import and output comparison (`hoppin hop analyze` / `import` / `compare`), pipeline definition files (`hoppin run`) and the graph engine (branches, merges, error routes, parallel steps). Phases 0–2 shipped together in 0.3.0 (published as 0.3.1, since 0.3.0 could not be published); there is no 0.2.0. New in 0.3.1: expressions with `calc`, `map` and `if-null` steps, `sort`, `group-by` and `unique` with spill to disk (Phase 3). New in 0.4.0 (Phase 3): `join`, `lookup`, `db-lookup`, `switch`, `append`, `validate`, `sequence`, `split`, `split-rows`, `pivot`, `unpivot`, `window` (lag / lead) and `diff`, each imported from its Apache Hop transform. New in 0.4.1: `dimension` (slowly changing dimensions, type 2), completing Phase 3. New in 0.5.0 (Phase 4): workflows with retries, parallel branches and notifications, `.hwf` import, `--env-file`, `${NAME:-default}`, `hoppin vars` and `hoppin run --json`. New in 0.5.1 (Phase 4.1): migration status per file in `hoppin hop analyze` (Ready / Ready with warnings / Partial / Planned / Unsupported) and Hop copy / move settings. New in 0.6.0 (Phase 5): SQL Server, Oracle, JSON, REST API input, Parquet, Amazon S3 and SFTP; PostgreSQL `COPY`, upsert / update / delete / insert-new by key, incremental reads with checkpoints, `hoppin db copy`; the web pipeline and workflow editor. New in 0.6.1 (Phase 5.1): incremental checkpoints that tell rows with the same time apart by key, `lookback` for late rows, every database output checked before the first commits; in the web GUI, run history kept in SQLite, schedules, cancel, saved connections, resuming a workflow.
 
-Phase 5 (connectors) is complete; Snowflake bulk loads through an external stage (`COPY INTO`) came in 0.6.0. Next: Phase 6 (Web GUI: run, preview and debug in the browser) for 0.7.0.
+Next: 0.6.2 finishes reliability (Phase 5.2), then 0.7.0 concentrates on Apache Hop compatibility (Phase 7), 0.8.0 adds the Python binding (Phase 8) and 0.9.0 → 1.0.0 production operations (Phase 9). The web GUI (Phase 6) keeps shipping in every release. This order follows the external review of 0.6.1 (total 84.3 vs Apache Hop 83.6; the largest gaps left: Hop compatibility −23, Snowflake −11).
 
 ## Plan
 
@@ -33,9 +33,12 @@ Phase 5 (connectors) is complete; Snowflake bulk loads through an external stage
 | 4 | Workflows, running `.hwf`, variables | 0.5.0 | 3–4 weeks |
 | 4.1 | Migration accuracy: analysis status, file action settings, failure tests | 0.5.1 | 1 week |
 | 5 | Databases, external connectors, incremental loads | 0.6.0 | 4–6 weeks |
-| 6 | Web GUI, pipeline tests, operations (started in parallel with Phase 5) | 0.7.0 | 4–6 weeks |
-| 7 | Hop migration validation, performance | 0.8.0 → 1.0.0 | 2–4 weeks |
-| | Total | | 23–35 person-weeks |
+| 5.1 | Reliability: incremental checkpoints, outputs checked before commit | 0.6.1 | done |
+| 5.2 | Reliability finish: text key order, run outcome per output, missed schedules, Snowflake tests on a real account | 0.6.2 | 1 week |
+| 6 | Web GUI, pipeline tests, operations (in parallel; ships in each release) | 0.6.x → 0.7.0 | ongoing |
+| 7 | Apache Hop compatibility: file import rate, output match, Hop's own tests | 0.7.0 | 3–4 weeks |
+| 8 | Python binding | 0.8.0 | 3–4 weeks |
+| 9 | Production operations, distribution, migration case studies | 0.9.0 → 1.0.0 | 3–4 weeks |
 
 Estimates assume one full-time developer reusing the existing code, and cover typical batch ETL jobs, not every Hop plugin. Snowflake bulk loading runs as a parallel track (below) and ships in whichever release it is ready for.
 
@@ -150,7 +153,20 @@ Order of work: MySQL bulk load, PostgreSQL `COPY`, upsert / merge, incremental s
 - [ ] Incremental sync of files (only new or changed files)
 - [ ] Schema evolution (new columns, type changes) with a confirmation step
 
-## Phase 6 — Web GUI, tests and operations (0.7.0)
+## Phase 5.1 — Reliability (0.6.1)
+
+- [x] Incremental checkpoints with the time and the key of the last row (`incremental-key`, default the primary key), `lookback`, `incremental-nulls`
+- [x] Every database output loads and checks its rows before the first commits; a damaged state file stops the run
+
+## Phase 5.2 — Reliability finish (0.6.2)
+
+- [x] Local state (`.hoppin/` run history, test results) kept out of Git, checked in CI
+- [x] Text keys compared in binary order on both sides, whatever the column's collation (case, accents, width, kana, CJK, composite keys); warning when no key is known
+- [ ] Run outcome per output in the GUI: all written, rolled back, partly written (rerun needed), cancelled
+- [ ] Schedules missed while `hoppin serve` was stopped: run once on start; run history export
+- [x] Opt-in tests on a real Snowflake account (never in normal CI)
+
+## Phase 6 — Web GUI, tests and operations (0.6.x → 0.7.0)
 
 The GUI is built step by step from Phase 1 and completed here. Goal: easier to use than Hop's GUI. Work on it starts now, in parallel with Phase 5.
 
@@ -172,12 +188,41 @@ A preview exists (`hoppin serve`: drag and drop, data preview, five languages).
 - [ ] Existing screens kept: mojibake detection, Snowflake settings, replace confirmation, run history
 - [ ] Graceful shutdown on SIGTERM, health and readiness endpoints; structured JSON logs, OpenTelemetry (Hop pain point)
 
-## Phase 7 — Migration validation and performance (0.8.0 → 1.0.0)
+## Phase 7 — Apache Hop compatibility (0.7.0)
 
-- [ ] Run representative Hop projects through `hoppin hop analyze` / `compare`; fix the gaps they show
+Measured on Apache Hop 2.20's own integration tests ([compatibility report](docs/hop-compat-report.md)), published with every release.
+
+- [x] Pipeline tests and Hop's unit tests (`hoppin test`, Run pipeline unit tests), XML input, Pipeline / Workflow executor, JavaScript to `calc`, Synchronize after merge
+- [ ] Partial files (846 at 0.6.1) broken down by cause, fixed from the largest
+- [ ] More transforms (Hop's frequent ones first), XML output
+- [ ] Metadata injection: an alternative (templates with parameters)
+- [ ] Output match with Hop: Hop's own unit tests on imported pipelines, `hoppin hop compare`
+- [ ] Hop projects from outside this repository (goal: 100)
+
+| Indicator | 0.6.1 | 0.7.0 | 1.0.0 |
+|---|---:|---:|---:|
+| Transform uses with an equivalent | 73.4% | 80% | 90% |
+| Action uses with an equivalent | 82.1% | 90% | 95% |
+| Transform uses, excluding not-planned plugins | 85.7% | 92% | 97% |
+| Files that import (with warnings) | 17.4% | 35% | 60% |
+| External projects migrated | not measured | 70% | 90% |
+| Output match for supported features | not measured | 99.9% | 100% |
+
+## Phase 8 — Python binding (0.8.0)
+
+- [ ] PyO3 + maturin, `pip install hoppin` (PyPI Trusted Publishing is registered)
+- [ ] Run pipelines and workflows from Python; read Excel / CSV with Hoppin's readers
+- [ ] Build pipelines in Python (`hoppin.read_excel(...).filter(...).group_by(...)`), upsert into databases
+- [ ] Polars / Arrow and pandas interchange; Jupyter (P2)
+
+## Phase 9 — Production operations and distribution (0.9.0 → 1.0.0)
+
+- [ ] Official Docker image (minimal, non-root, scanned in CI; Hop pain point)
+- [ ] Windows service, systemd and launchd setups for `hoppin serve`
+- [ ] Audit log, Prometheus metrics, failure notifications for scheduled runs
+- [ ] Git support for pipelines and workflows
+- [ ] Benchmarks against Apache Hop published on the same machine; migration case studies
 - [ ] Measure the parity criteria below
-- [ ] Performance work for joins, aggregation and Excel
-- [ ] Minimal non-root Docker image, scanned in CI (Hop pain point)
 - [ ] Behaviour changes only in minor releases, always in the CHANGELOG (Hop pain point)
 
 ## Parallel track — Snowflake bulk load and safety
@@ -192,7 +237,6 @@ Not blocked by the phases above.
 
 Lower priority until stage 1 is reached:
 
-- Advanced Python bindings (PyO3 + maturin, Python API, DataFrame integration); a basic binding may still come earlier
 - More MCP features
 - AI-generated pipelines
 - Distributed execution, Spark / Flink integration
