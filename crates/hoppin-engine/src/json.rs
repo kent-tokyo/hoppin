@@ -50,6 +50,60 @@ enum Records {
         line: u64,
     },
     Array(std::vec::IntoIter<(u64, J)>),
+    /// Pages fetched one after another (`rest-input`); rows numbered across
+    /// pages.
+    Pages {
+        fetch: Box<dyn FnMut() -> Result<Option<Vec<J>>, String> + Send>,
+        page: std::vec::IntoIter<J>,
+        n: u64,
+    },
+}
+
+/// The array of rows at dotted path `at` inside `doc` (the document itself
+/// when `at` is `None`).
+pub(crate) fn items_at(doc: J, at: Option<&str>) -> Result<Vec<J>, String> {
+    let mut node = doc;
+    if let Some(p) = at {
+        for part in p.split('.').filter(|s| !s.is_empty()) {
+            node = match node {
+                J::Object(mut m) => match m.remove(part) {
+                    Some(v) => v,
+                    None => {
+                        let keys: Vec<&str> = m.keys().map(String::as_str).collect();
+                        let hint = crate::suggest::closest(part, keys.iter().copied())
+                            .map(|c| format!("did you mean `{c}`? "))
+                            .unwrap_or_default();
+                        return Err(format!(
+                            "path `{p}`: no key `{part}` ({hint}keys: {})",
+                            keys.join(", ")
+                        ));
+                    }
+                },
+                _ => {
+                    return Err(format!("path `{p}`: `{part}` is not inside an object"));
+                }
+            };
+        }
+    }
+    match node {
+        J::Array(a) => Ok(a),
+        J::Object(_) => Err(match first_array(&node, "") {
+            None => "the document is an object, not an array of rows".to_string(),
+            Some(p) => format!(
+                "the document is an object; name the array of rows with path, for example path = \"{p}\""
+            ),
+        }),
+        _ => Err("the document is not an array of rows".into()),
+    }
+}
+
+/// The value at dotted path `at` inside `doc`, if there is one.
+pub(crate) fn value_at<'a>(doc: &'a J, at: &str) -> Option<&'a J> {
+    let mut node = doc;
+    for part in at.split('.').filter(|s| !s.is_empty()) {
+        node = node.as_object()?.get(part)?;
+    }
+    Some(node)
 }
 
 /// Dotted path of the first array of objects inside `v`, depth first.
@@ -114,7 +168,7 @@ impl JsonSource {
                 }
             }
         };
-        let mut records = match format {
+        let records = match format {
             JsonFormat::Lines => {
                 if at.is_some() {
                     return Err(
@@ -131,40 +185,7 @@ impl JsonSource {
                     .map_err(|e| format!("not UTF-8 text: {e}"))?;
                 let doc: J = serde_json::from_str(text.trim_start_matches('\u{feff}'))
                     .map_err(|e| format!("not valid JSON: {e}"))?;
-                let mut node = &doc;
-                if let Some(p) = at {
-                    for part in p.split('.').filter(|s| !s.is_empty()) {
-                        node = match node {
-                            J::Object(m) => m.get(part).ok_or_else(|| {
-                                let keys: Vec<&str> = m.keys().map(String::as_str).collect();
-                                let hint = crate::suggest::closest(part, keys.iter().copied())
-                                    .map(|c| format!("did you mean `{c}`? "))
-                                    .unwrap_or_default();
-                                format!(
-                                    "path `{p}`: no key `{part}` ({hint}keys: {})",
-                                    keys.join(", ")
-                                )
-                            })?,
-                            _ => {
-                                return Err(format!(
-                                    "path `{p}`: `{part}` is not inside an object"
-                                ));
-                            }
-                        };
-                    }
-                }
-                let items = match node {
-                    J::Array(a) => a.clone(),
-                    J::Object(_) => {
-                        return Err(match first_array(node, "") {
-                            None => "the document is an object, not an array of rows".to_string(),
-                            Some(p) => format!(
-                                "the document is an object; name the array of rows with path, for example path = \"{p}\""
-                            ),
-                        });
-                    }
-                    _ => return Err("the document is not an array of rows".into()),
-                };
+                let items = items_at(doc, at)?;
                 Records::Array(
                     items
                         .into_iter()
@@ -175,6 +196,25 @@ impl JsonSource {
                 )
             }
         };
+        JsonSource::start(name, records, columns)
+    }
+
+    /// Rows from pages that `fetch` returns one at a time (`None`: no more
+    /// pages).
+    pub fn from_pages(
+        name: String,
+        fetch: Box<dyn FnMut() -> Result<Option<Vec<J>>, String> + Send>,
+        columns: &[String],
+    ) -> Result<JsonSource, String> {
+        let records = Records::Pages {
+            fetch,
+            page: Vec::new().into_iter(),
+            n: 0,
+        };
+        JsonSource::start(name, records, columns)
+    }
+
+    fn start(name: String, mut records: Records, columns: &[String]) -> Result<JsonSource, String> {
         let mut buffered = std::collections::VecDeque::new();
         while buffered.len() < SAMPLE {
             match next_record(&mut records)? {
@@ -216,6 +256,16 @@ fn next_record(records: &mut Records) -> Result<Option<Record>, String> {
         Records::Array(it) => match it.next() {
             Some(x) => x,
             None => return Ok(None),
+        },
+        Records::Pages { fetch, page, n } => loop {
+            if let Some(v) = page.next() {
+                *n += 1;
+                break (*n, v);
+            }
+            match fetch()? {
+                Some(items) => *page = items.into_iter(),
+                None => return Ok(None),
+            }
         },
     };
     Ok(Some((

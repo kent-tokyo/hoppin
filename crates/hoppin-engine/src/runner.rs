@@ -163,6 +163,8 @@ pub enum Endpoint {
         url: String,
         what: String,
     },
+    /// A web API (`url` may hold a key in its query).
+    Url(String),
 }
 
 impl Endpoint {
@@ -171,13 +173,14 @@ impl Endpoint {
         match self {
             Endpoint::File(p) => p.display().to_string(),
             Endpoint::Db { url, what } => format!("{what} at {}", hoppin_db::redact_url(url)),
+            Endpoint::Url(url) => crate::rest::redact(url),
         }
     }
 
     pub(crate) fn path(&self) -> Option<&Path> {
         match self {
             Endpoint::File(p) => Some(p),
-            Endpoint::Db { .. } => None,
+            Endpoint::Db { .. } | Endpoint::Url(_) => None,
         }
     }
 }
@@ -402,6 +405,7 @@ fn prepare(def: &PipelineDef, opts: &RunOptions) -> Result<Plan, String> {
         | StepKind::ExcelOutput { file }
         | StepKind::JsonInput { file, .. }
         | StepKind::JsonOutput { file, .. } => Endpoint::File(resolve_path(file, &opts.base_dir)),
+        StepKind::RestInput { url, .. } => Endpoint::Url(url.clone()),
         StepKind::DbInput { url, table, .. } => Endpoint::Db {
             url: url.clone(),
             what: table.clone().unwrap_or_else(|| "query".into()),
@@ -622,6 +626,31 @@ fn map_text(k: &StepKind, f: &mut impl FnMut(&str) -> String) -> StepKind {
         StepKind::JsonOutput { file, format } => StepKind::JsonOutput {
             file: f(file),
             format: o(format, f),
+        },
+        StepKind::RestInput {
+            url,
+            method,
+            headers,
+            body,
+            path,
+            columns,
+            next,
+            cursor_param,
+            page_param,
+            page_start,
+            max_pages,
+        } => StepKind::RestInput {
+            url: f(url),
+            method: o(method, f),
+            headers: headers.iter().map(|(k, v)| (k.clone(), f(v))).collect(),
+            body: o(body, f),
+            path: o(path, f),
+            columns: columns.iter().map(|c| f(c)).collect(),
+            next: o(next, f),
+            cursor_param: o(cursor_param, f),
+            page_param: o(page_param, f),
+            page_start: *page_start,
+            max_pages: *max_pages,
         },
         StepKind::DbInput {
             url,
@@ -919,6 +948,16 @@ pub(crate) fn open_source(
     {
         return crate::db_step::open_source(url, query.as_deref(), table.as_deref(), point)
             .map_err(|e| format!("step `{}`: {e}", step.name));
+    }
+    if let StepKind::RestInput { columns, .. } = &step.kind {
+        let o = step.kind.rest_options().expect("a rest-input step");
+        let err = |e: String| format!("step `{}`: {e}", step.name);
+        let mut pager = crate::rest::Pager::new(o).map_err(err)?;
+        let name = input.display();
+        return Ok(Box::new(
+            crate::json::JsonSource::from_pages(name, Box::new(move || pager.next_page()), columns)
+                .map_err(err)?,
+        ));
     }
     let path = input.path().expect("a file input");
     let err = |e: String| format!("step `{}`: {}: {e}", step.name, path.display());
