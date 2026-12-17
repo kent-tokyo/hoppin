@@ -246,6 +246,12 @@ test('runs are listed in the history kept on disk', async ({ page }) => {
   await expect(row).toContainText('東京の売上');
   await expect(row).toContainText(/Definition [0-9a-f]{7}/);
   expect(existsSync(join(WORK, '.hoppin', 'history.sqlite'))).toBe(true);
+
+  const [download] = await Promise.all([page.waitForEvent('download'), history.getByRole('link', { name: 'CSV' }).click()]);
+  expect(download.suggestedFilename()).toMatch(/^hoppin-runs-\d{8}\.csv$/);
+  const csv = readFileSync(await download.path(), 'utf8');
+  expect(csv.startsWith('\ufeffid,started,name,kind,state')).toBe(true);
+  expect(csv).toContain('"東京の売上",pipeline,ok,');
 });
 
 test('a long run shows rows per second for each step', async ({ page }) => {

@@ -104,6 +104,7 @@ pub fn router() -> Router {
         .route("/api/pipeline/run/{id}", get(pipeline_run_status))
         .route("/api/pipeline/run/{id}/cancel", post(pipeline_run_cancel))
         .route("/api/pipeline/runs", get(pipeline_runs))
+        .route("/api/pipeline/runs/export", get(pipeline_runs_export))
         .route("/api/pipeline/runs/{id}", get(pipeline_of_run))
         .route("/api/pipeline/files", get(pipeline_files))
         .route("/api/pipeline/file", get(pipeline_file))
@@ -418,6 +419,41 @@ async fn pipeline_run(Json(r): Json<run::RunRequest>) -> Json<Started> {
 
 async fn pipeline_runs() -> Json<run::RunList> {
     Json(run::history().await)
+}
+
+#[derive(Deserialize)]
+struct ExportQuery {
+    /// `csv` (default) or `json`.
+    #[serde(default)]
+    format: Option<String>,
+}
+
+/// Every run kept, to download: CSV for a spreadsheet or JSON.
+async fn pipeline_runs_export(Query(q): Query<ExportQuery>) -> Response {
+    let runs = run::history_upto(1_000_000).await.runs;
+    let day = chrono::Local::now().format("%Y%m%d");
+    match q.format.as_deref().unwrap_or("csv") {
+        "csv" => (
+            [
+                (header::CONTENT_TYPE, "text/csv; charset=utf-8".to_string()),
+                (
+                    header::CONTENT_DISPOSITION,
+                    format!("attachment; filename=\"hoppin-runs-{day}.csv\""),
+                ),
+            ],
+            run::runs_csv(&runs),
+        )
+            .into_response(),
+        "json" => (
+            [(
+                header::CONTENT_DISPOSITION,
+                format!("attachment; filename=\"hoppin-runs-{day}.json\""),
+            )],
+            Json(runs),
+        )
+            .into_response(),
+        other => bad_request(format!("unknown format `{other}`: use csv or json")),
+    }
 }
 
 async fn pipeline_of_run(axum::extract::Path(id): axum::extract::Path<u64>) -> Response {

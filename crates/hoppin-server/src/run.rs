@@ -389,6 +389,11 @@ fn job(id: u64) -> Option<Arc<Job>> {
 /// Past runs, newest first: those in the history file (if `hoppin serve`
 /// keeps one) and those since it started.
 pub async fn history() -> RunList {
+    history_upto(LIST_RUNS).await
+}
+
+/// Like [`history`], with at most `limit` runs from the history file.
+pub async fn history_upto(limit: usize) -> RunList {
     let live: Vec<Arc<Job>> = jobs().lock().expect("not poisoned").clone();
     let Some(store) = history::store() else {
         return RunList {
@@ -396,7 +401,7 @@ pub async fn history() -> RunList {
             store: None,
         };
     };
-    let runs = match store.list(LIST_RUNS).await {
+    let runs = match store.list(limit).await {
         Ok(list) => list
             .into_iter()
             .map(|r| match live.iter().find(|j| j.id == r.id) {
@@ -1074,6 +1079,71 @@ fn first_rows(path: &Path) -> Vec<Vec<String>> {
     rows
 }
 
+/// The runs as CSV for a spreadsheet: UTF-8 with a byte order mark, one
+/// row per run, times on this computer's clock. Text that a spreadsheet
+/// would take for a formula gets a leading `'`.
+pub fn runs_csv(runs: &[RunEntry]) -> String {
+    use chrono::{Local, TimeZone};
+    let text = |s: &str| -> String {
+        let s = if s.starts_with(['=', '+', '-', '@', '\t', '\r']) {
+            format!("'{s}")
+        } else {
+            s.to_string()
+        };
+        format!("\"{}\"", s.replace('"', "\"\""))
+    };
+    let mut out = String::from(
+        "\u{feff}id,started,name,kind,state,seconds,read,written,rejected,outputs,trigger,again_of,recovered_by,version,problem\r\n",
+    );
+    for r in runs {
+        let started = Local
+            .timestamp_millis_opt(r.started_at as i64)
+            .single()
+            .map(|t| t.format("%Y-%m-%d %H:%M:%S").to_string())
+            .unwrap_or_default();
+        let state = match (r.done, r.ok, r.state) {
+            (false, ..) => "running",
+            (_, _, Some(RunState::Ok)) | (_, true, None) => "ok",
+            (_, _, Some(RunState::RolledBack)) => "rolled-back",
+            (_, _, Some(RunState::Partial)) => "partial",
+            (_, _, Some(RunState::Cancelled)) => "cancelled",
+            (_, false, None) => "failed",
+        };
+        let outputs = r
+            .output_states
+            .iter()
+            .map(|o| format!("{}={}", o.name, o.state))
+            .collect::<Vec<_>>()
+            .join("; ");
+        let opt = |x: Option<u64>| x.map(|v| v.to_string()).unwrap_or_default();
+        let fields = [
+            r.id.to_string(),
+            started,
+            text(&r.name),
+            r.kind.clone(),
+            state.to_string(),
+            format!("{:.3}", r.millis as f64 / 1000.0),
+            r.read.to_string(),
+            r.written.to_string(),
+            r.rejected.to_string(),
+            text(&outputs),
+            text(r.trigger.as_deref().unwrap_or_default()),
+            opt(r.again_of),
+            opt(r.recovered_by),
+            r.version.clone(),
+            text(
+                r.problem
+                    .as_ref()
+                    .map(|p| p.message.as_str())
+                    .unwrap_or_default(),
+            ),
+        ];
+        out.push_str(&fields.join(","));
+        out.push_str("\r\n");
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1196,6 +1266,62 @@ when = "false"
         let a = preview(&p, "大口", &[], dir.path());
         let pr = a.problem.unwrap();
         assert_eq!(pr.step.as_deref(), Some("大口"), "{}", pr.message);
+    }
+
+    #[test]
+    fn runs_export_as_csv_for_a_spreadsheet() {
+        let entry =
+            |id: u64, name: &str, state: Option<RunState>, problem: Option<&str>| RunEntry {
+                id,
+                name: name.into(),
+                kind: "pipeline".into(),
+                started_at: 1_800_000_000_000,
+                again_of: None,
+                done: true,
+                ok: problem.is_none(),
+                millis: 1234,
+                read: 10,
+                written: 8,
+                rejected: 2,
+                problem: problem.map(|m| Problem {
+                    message: m.into(),
+                    step: None,
+                    key: None,
+                    hop: None,
+                }),
+                steps: 3,
+                version: "abc".into(),
+                trigger: Some("毎朝".into()),
+                state,
+                output_states: vec![OutputStatus {
+                    name: "売上".into(),
+                    state: "written".into(),
+                }],
+                recovered_by: None,
+            };
+        let csv = runs_csv(&[
+            entry(
+                2,
+                "月次 \"売上\"",
+                Some(RunState::Partial),
+                Some("=HYPERLINK(\"x\")"),
+            ),
+            entry(1, "古い", None, None),
+        ]);
+        let lines: Vec<&str> = csv.split("\r\n").collect();
+        assert!(lines[0].starts_with("\u{feff}id,started,name"));
+        assert!(
+            lines[1].starts_with("2,") && lines[1].contains(",\"月次 \"\"売上\"\"\",pipeline,partial,1.234,10,8,2,\"売上=written\",\"毎朝\","),
+            "{}",
+            lines[1]
+        );
+        assert!(
+            lines[1].ends_with(",abc,\"'=HYPERLINK(\"\"x\"\")\""),
+            "{}",
+            lines[1]
+        );
+        assert!(lines[2].contains(",ok,"), "{}", lines[2]);
+        assert_eq!(lines.len(), 4);
     }
 
     async fn sql(url: &str, statements: &[&'static str]) {

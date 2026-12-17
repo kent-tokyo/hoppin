@@ -81,6 +81,7 @@
     saveSchedule,
     schedules as listSchedules,
     rejectedUrl,
+    runsExportUrl,
     runStatus,
     startRun,
     stepTypes,
@@ -1725,6 +1726,14 @@
                 })}{:else}{t('pe.history.keptAll', { path: runStore.path })}{/if}
             </span>
             <span class="spacer"></span>
+            {#if runs.length}
+              <a class="link" href={runsExportUrl('csv')} download title={t('pe.history.exportHint')}>
+                <FileDown size={14} strokeWidth={1.5} />{t('pe.history.exportCsv')}
+              </a>
+              <a class="link" href={runsExportUrl('json')} download title={t('pe.history.exportHint')}>
+                <FileDown size={14} strokeWidth={1.5} />JSON
+              </a>
+            {/if}
             <button class="icon" title={t('pe.preview.refresh')} aria-label={t('pe.preview.refresh')} onclick={loadRuns}>
               <RefreshCw size={16} strokeWidth={1.5} />
             </button>

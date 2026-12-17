@@ -336,6 +336,8 @@ export const cancelRun = (id: number) =>
   call<{ cancelled: boolean }>(`/api/pipeline/run/${id}/cancel`, { method: 'POST' });
 /** The rows run `id` rejected, as CSV. */
 export const rejectedUrl = (id: number) => `/api/pipeline/runs/${id}/rejected`;
+/** Every kept run, to download as CSV (for a spreadsheet) or JSON. */
+export const runsExportUrl = (format: 'csv' | 'json') => `/api/pipeline/runs/export?format=${format}`;
 
 // --- Database connections ------------------------------------------------
 
