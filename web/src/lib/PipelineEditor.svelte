@@ -14,6 +14,8 @@
     TableProperties,
     RefreshCw,
     Database,
+    History,
+    RotateCcw,
   } from '@lucide/svelte';
   import { i18n } from './i18n.svelte';
   import { listenForDrops } from './drop';
@@ -44,6 +46,9 @@
     previewStep,
     removeStep,
     renameStep,
+    pipelineOfRun,
+    runAgain,
+    runHistory,
     runStatus,
     startRun,
     stepTypes,
@@ -57,6 +62,7 @@
     type Count,
     type PreviewAnswer,
     type RunAnswer,
+    type RunEntry,
     type Pipeline,
     type Role,
     type StepType,
@@ -93,6 +99,8 @@
   let previewing = $state<string | null>(null);
   let running = $state(false);
   let runMillis = $state(0);
+  let showHistory = $state(false);
+  let runs = $state<RunEntry[]>([]);
   let runResult = $state<RunAnswer | null>(null);
   // Passwords typed for connections: kept in this page only, sent with previews and runs.
   let secrets = $state<Record<string, string>>({});
@@ -405,13 +413,56 @@
 
   async function runNow() {
     if (!confirm(t('pe.runConfirm'))) return;
+    await follow(() => startRun($state.snapshot(p), secretList()));
+  }
+
+  /** Runs a past run's pipeline again, after opening it in the editor. */
+  async function again(e: RunEntry) {
+    try {
+      const old = await pipelineOfRun(e.id);
+      const same = JSON.stringify({ ...old, layout: {} }) === JSON.stringify({ ...$state.snapshot(p), layout: {} });
+      if (!same && !confirm(t('pe.history.replace', { name: e.name || t('pe.untitled') }))) return;
+      if (!same) {
+        p = old;
+        sel = null;
+        preview = null;
+      }
+      if (!confirm(t('pe.runConfirm'))) return;
+      await follow(() => runAgain(e.id, secretList()));
+    } catch (err) {
+      loadError = failure(err);
+    }
+  }
+
+  async function openRun(e: RunEntry) {
+    try {
+      const old = await pipelineOfRun(e.id);
+      if (p.steps.length && !confirm(t('pe.history.replace', { name: e.name || t('pe.untitled') }))) return;
+      p = old;
+      sel = null;
+      preview = null;
+    } catch (err) {
+      loadError = failure(err);
+    }
+  }
+
+  async function loadRuns() {
+    try {
+      runs = await runHistory();
+    } catch (e) {
+      loadError = failure(e);
+    }
+  }
+
+  async function follow(begin: () => Promise<{ id: number }>) {
     running = true;
     runResult = null;
     counts = {};
     loadError = '';
     runMillis = 0;
     try {
-      const { id } = await startRun($state.snapshot(p), secretList());
+      const { id } = await begin();
+      if (showHistory) loadRuns();
       // Counts so far, until the run ends.
       for (;;) {
         await new Promise((ok) => setTimeout(ok, 250));
@@ -427,7 +478,18 @@
       loadError = failure(e);
     } finally {
       running = false;
+      if (showHistory) loadRuns();
     }
+  }
+
+  function when(ms: number): string {
+    return new Date(ms).toLocaleString(i18n.locale, {
+      month: 'numeric',
+      day: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+    });
   }
 
   function typeName(ty: string): string {
@@ -566,6 +628,16 @@
       <button class="btn" aria-pressed={showToml} onclick={() => (showToml = !showToml)} disabled={!answer}>
         <Code size={16} strokeWidth={1.5} />{t('pe.toml')}
       </button>
+      <button
+        class="btn"
+        aria-pressed={showHistory}
+        onclick={() => {
+          showHistory = !showHistory;
+          if (showHistory) loadRuns();
+        }}
+      >
+        <History size={16} strokeWidth={1.5} />{t('pe.history.button')}
+      </button>
       <button class="btn" onclick={runNow} disabled={!answer || !!problem || running || checking}>
         <Play size={16} strokeWidth={1.5} />{t('pe.runNow')}
       </button>
@@ -602,6 +674,12 @@
       <TriangleAlert size={16} strokeWidth={1.5} /><span><strong>{t('pe.runFailed')}</strong>
         <span class="mono">{rp.message}</span></span>
     </button>
+    <div class="retry">
+      <button class="btn" onclick={runNow} disabled={!answer || !!problem || running}>
+        <RotateCcw size={16} strokeWidth={1.5} />{t('pe.history.again')}
+      </button>
+      <span class="muted small">{t('pe.history.againHint')}</span>
+    </div>
   {:else if runResult}
     <div class="banner ok" role="status">
       <CircleCheck size={16} strokeWidth={1.5} />
@@ -757,6 +835,68 @@
         {/if}
       </div>
       {#if p.steps.length}<p class="canvas-hint">{t('pe.connectHint')}</p>{/if}
+      {#if showHistory}
+        <section class="preview history" aria-label={t('pe.history.title')}>
+          <header>
+            <h2>{t('pe.history.title')}</h2>
+            <span class="muted small">{t('pe.history.hint')}</span>
+            <span class="spacer"></span>
+            <button class="icon" title={t('pe.preview.refresh')} aria-label={t('pe.preview.refresh')} onclick={loadRuns}>
+              <RefreshCw size={16} strokeWidth={1.5} />
+            </button>
+            <button class="icon" title={t('pe.close')} aria-label={t('pe.close')} onclick={() => (showHistory = false)}>
+              <X size={16} strokeWidth={1.5} />
+            </button>
+          </header>
+          <div class="rows">
+            {#if runs.length}
+              <table class="data">
+                <thead>
+                  <tr>
+                    <th scope="col">{t('pe.history.state')}</th>
+                    <th scope="col">{t('pe.history.started')}</th>
+                    <th scope="col">{t('pe.history.pipeline')}</th>
+                    <th scope="col" class="num">{t('pe.history.read')}</th>
+                    <th scope="col" class="num">{t('pe.history.written')}</th>
+                    <th scope="col" class="num">{t('pe.history.time')}</th>
+                    <th scope="col"></th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {#each runs as e (e.id)}
+                    <tr>
+                      <td>
+                        <span class="state" data-state={!e.done ? 'running' : e.ok ? 'ok' : 'bad'}>
+                          {#if !e.done}{t('pe.running')}{:else if e.ok}<CircleCheck size={14} strokeWidth={1.5} />{t(
+                              'pe.history.ok',
+                            )}{:else}<TriangleAlert size={14} strokeWidth={1.5} />{t('pe.history.failed')}{/if}
+                        </span>
+                      </td>
+                      <td class="mono">{when(e.started_at)}</td>
+                      <td class="what" title={e.problem?.message ?? ''}>
+                        {e.name || t('pe.untitled')}
+                        {#if e.again_of}<span class="muted small">{t('pe.history.againOf', { id: e.again_of })}</span>{/if}
+                        {#if e.problem}<span class="neg small mono">{e.problem.message}</span>{/if}
+                      </td>
+                      <td class="num mono">{e.done && e.ok ? i18n.number(e.read) : ''}</td>
+                      <td class="num mono">{e.done && e.ok ? i18n.number(e.written) : ''}</td>
+                      <td class="num mono">{seconds(e.millis)} s</td>
+                      <td class="acts">
+                        <button class="link" onclick={() => openRun(e)}>{t('pe.history.open')}</button>
+                        <button class="link" onclick={() => again(e)} disabled={running || !e.done}>
+                          <RotateCcw size={14} strokeWidth={1.5} />{t('pe.history.again')}
+                        </button>
+                      </td>
+                    </tr>
+                  {/each}
+                </tbody>
+              </table>
+            {:else}
+              <p class="note">{t('pe.history.empty')}</p>
+            {/if}
+          </div>
+        </section>
+      {/if}
       {#if preview}
         {@const pv = preview}
         {@const r = pv.routes[previewTab]}
@@ -1719,6 +1859,49 @@
   .tables li {
     padding: 3px 0;
     border-bottom: 1px solid var(--line);
+  }
+
+  .retry {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    margin-top: -8px;
+  }
+  .history .what {
+    max-width: 240px;
+  }
+  .history .data th,
+  .history .data td {
+    padding: 0 10px;
+  }
+  .history .what span {
+    display: block;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .history .num {
+    text-align: right;
+  }
+  .state {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    font-size: 12px;
+  }
+  .state[data-state='ok'] {
+    color: var(--positive);
+  }
+  .state[data-state='bad'] {
+    color: var(--negative);
+  }
+  .state[data-state='running'] {
+    color: var(--accent);
+  }
+  .acts {
+    white-space: nowrap;
+  }
+  .acts .link + .link {
+    margin-left: 12px;
   }
 
   .preview-btn {

@@ -144,6 +144,25 @@ export interface RunStatus {
 
 export const startRun = (pipeline: Pipeline, secrets: Secrets) =>
   call<{ id: number }>('/api/pipeline/run', json({ pipeline, secrets }));
+export interface RunEntry {
+  id: number;
+  name: string;
+  started_at: number;
+  again_of: number | null;
+  done: boolean;
+  ok: boolean;
+  millis: number;
+  read: number;
+  written: number;
+  rejected: number;
+  problem: Problem | null;
+  steps: number;
+}
+
+export const runHistory = () => call<RunEntry[]>('/api/pipeline/runs', {});
+export const pipelineOfRun = (id: number) => call<Pipeline>(`/api/pipeline/runs/${id}`, {});
+export const runAgain = (id: number, secrets: Secrets) =>
+  call<{ id: number }>(`/api/pipeline/runs/${id}/again`, json({ secrets }));
 export const runStatus = (id: number) => call<RunStatus>(`/api/pipeline/run/${id}`, {});
 
 // --- Database connections ------------------------------------------------
