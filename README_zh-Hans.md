@@ -7,7 +7,7 @@
 
 **面向中日韩（CJK）数据的 ETL 工具。** Hoppin 是一款用 Rust 编写的轻量、高速 ETL 工具，专为中文、日文和韩文业务数据而设计，同时可作为 Apache Hop 的迁移目标。
 
-> Hoppin 仍处于早期开发阶段（0.x）。以下为设计目标，具体计划和时间请参阅 [ROADMAP.md](ROADMAP.md)（英文）。
+> Hoppin 仍在开发中（0.x，当前版本为 0.5.0）。除标注为预览版的功能外，以下内容现在均可使用。后续计划请参阅 [ROADMAP.md](ROADMAP.md)，各版本的变更请参阅 [CHANGELOG.md](CHANGELOG.md)（均为英文）。
 
 ## 为什么用 Hoppin 处理 CJK 数据
 
@@ -83,17 +83,60 @@ hoppin db load --mode replace …相同选项…
 
 详见 [按期间替换](docs/period-replace.md)、[Snowflake](docs/snowflake.md)、[数据库](docs/databases.md)、[通知](docs/notifications.md)（均为英文）。
 
+## 管道与工作流
+
+管道是一个列出各个步骤（输入、转换、输出）的 TOML 文件，以图的方式运行，支持分支、合并和错误路径。工作流按顺序运行管道、子工作流、SQL 和文件操作。
+
+```toml
+format = 1
+name = "销售明细导入"
+
+[parameters]
+YM = "202611"
+
+[[steps]]
+name = "销售明细"
+type = "excel-input"
+file = "data/销售明细表_${YM}.xlsx"
+
+[[steps]]
+name = "有效行"
+type = "filter"
+condition = "金额 >= 0"
+
+[[steps]]
+name = "输出"
+type = "csv-output"
+file = "out/销售_${YM}.csv"
+```
+
+```sh
+hoppin run sales.toml --param YM=202612     # 运行管道或工作流
+hoppin run --check sales.toml               # 检查每个步骤的列，不写入任何内容
+hoppin run --json --env-file prod.env monthly.toml
+hoppin vars --env-file prod.env monthly.toml  # 列出运行时使用的每个值及其来源
+```
+
+- **步骤**：CSV、Excel 和数据库的输入与输出；`select`、`rename`、`cast`、`filter`、`calc`（精确十进制运算和 50 多个函数）、`map`、`if-null`；`sort`、`group-by`、`unique`；`join`、`lookup`、`db-lookup`；`switch`、`append`；`validate`；`sequence`、`split`、`split-rows`；`pivot`、`unpivot`；`window`（`lag` / `lead`）；`diff`（相同 / 变更 / 新增 / 删除）；`dimension`（缓慢变化维度，类型 2）。需要缓存行的步骤控制在 `memory`（默认 256 MB）以内，超出部分写入临时文件。
+- **输出要么全部成功，要么什么都不写**：文件先以临时名称写入，数据库写入在一个事务中进行，最后统一提交。
+- **工作流**：运行管道或子工作流、SQL、检查 / 复制 / 移动 / 删除文件、创建文件夹、日志、等待、Webhook 通知、成功、失败；成功、失败或始终执行的跳转；`retries`、`retry-wait` 重试以及 `parallel = true` 并行分支。
+- **变量**：优先级依次为 `--param`、环境变量、`--env-file`、文件中的默认值；`${NAME:-默认值}` 可指定备用值。`hoppin vars` 会隐藏密码等敏感值。
+- **结果**：退出码 0（成功）、2（有被拒绝的行）、1（错误）；`--json` 以 JSON 输出结果，便于调度器和脚本处理。
+
+详见 [管道定义](docs/pipelines.md) 和 [工作流](docs/workflows.md)（均为英文）。
+
 ## 从 Apache Hop 迁移
 
 ```sh
 hoppin hop analyze ./hop-project            # 也可以是单个 .hpl / .hwf 文件
 hoppin hop analyze --json --env dev-env.json ./hop-project
 hoppin hop import sales.hpl                 # -> sales.hoppin.toml
-hoppin run sales.hoppin.toml                # 运行管道定义
+hoppin hop import monthly.hwf               # 工作流及其运行的所有管道
+hoppin run sales.hoppin.toml                # 运行转换后的管道
 hoppin hop compare --hop ~/tools/hop sales.hpl  # 比较 Hop 与 Hoppin 的输出
 ```
 
-结合项目设置（`project-config.json`、环境文件、`metadata/rdbms` 中的连接）读取所有管道和工作流，报告迁移到 Hoppin 需要做什么：每种 Transform 和动作类型在 Hoppin 中的支持情况、路线图各阶段能覆盖多少管道和工作流，以及需要检查的设置（未定义的变量、未定义的连接、被调用但不存在的管道）。不会修改或运行任何文件。`hoppin hop import` 把管道转换为 `hoppin run` 可执行的[管道定义](docs/pipelines.md)（英文；支持多个输入和输出、分支、合并、过滤与错误路径）。`hoppin hop compare` 分别用 Hop 和 Hoppin 运行并比较输出。详见 [从 Apache Hop 迁移](docs/hop-migration.md)（英文）。
+结合项目设置（`project-config.json`、环境文件、`metadata/rdbms` 中的连接）读取所有管道和工作流，报告迁移到 Hoppin 需要做什么：每个管道和工作流在当前版本下的迁移状态（Ready / Ready with warnings / Partial / Planned / Unsupported）、每种 Transform 和动作类型在 Hoppin 中的支持情况、路线图各阶段能覆盖多少管道和工作流，以及需要检查的设置（未定义的变量、未定义的连接、被调用但不存在的管道）。不会修改或运行任何文件。`hoppin hop import` 把管道转换为[管道定义](docs/pipelines.md)，把工作流转换为[工作流](docs/workflows.md)（连同其运行的所有管道和工作流；均为英文），之后可用 `hoppin run` 执行。`hoppin hop compare` 分别用 Hop 和 Hoppin 运行并比较输出。详见 [从 Apache Hop 迁移](docs/hop-migration.md)（英文）。
 
 ## Web 界面（预览版）
 

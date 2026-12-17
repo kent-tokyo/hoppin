@@ -2,7 +2,7 @@
 
 English | [日本語](notifications.ja.md)
 
-When a job ends, Hoppin POSTs its result as JSON to a webhook. Available on `hoppin replace --execute` (Snowflake) and `hoppin db load` (PostgreSQL / MySQL / MariaDB / SQLite).
+When a job ends, Hoppin POSTs its result as JSON to a webhook. Available on `hoppin replace --execute` (Snowflake) and `hoppin db load` (PostgreSQL / MySQL / MariaDB / SQLite). In a [workflow](workflows.md), a `notify` action posts a message to a webhook instead.
 
 ## Options
 

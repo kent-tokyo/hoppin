@@ -75,6 +75,8 @@ hoppin replace --execute --table SALES.PUBLIC.売上明細 --month-column 対象
   data/売上明細表_*.csv
 ```
 
+日本語・中国語・韓国語のテーブル名・列名はそのまま使える。識別子は常に引用符で囲む。
+
 ## 現時点の制限
 
 - 入力は CSV / TSV / TXT（gzip 圧縮の `.csv.gz` なども可）と Excel（`.xlsx` / `.xlsm` / `.xlsb` / `.xls` / `.ods`）
