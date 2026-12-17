@@ -4,6 +4,8 @@
 
 Apache Hop の公開 issue を調べ、Hoppin が何をどのバージョンで改善すべきかを決めるための調査メモです。下の対応策はすべて [ROADMAP_ja.md](../ROADMAP_ja.md) の具体的な項目になっています。
 
+> 「バージョン」列と本文中のバージョン番号は、Apache Hop への追従を優先する組み替え（2026-12-16）より前のロードマップのものです。項目自体は変わらず、現在どの Phase に入っているかは [ROADMAP_ja.md](../ROADMAP_ja.md) を参照してください。
+
 ## 調査方法
 
 - 対象: [github.com/apache/hop/issues](https://github.com/apache/hop/issues)。2026-12-16 に GitHub の公開検索 API で取得。この時点で **issue 4,019 件**（オープン 233 件、`bug` ラベル 565 件）、**PR 5,599 件**。2022 年末より前の issue は Apache JIRA（`HOP-` キー）にあり、ここでは数えていません。

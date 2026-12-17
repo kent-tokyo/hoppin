@@ -27,6 +27,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `hoppin inspect` infers column types on up to 4 threads (columns are dealt out round-robin, so every column still sees its values in file order and the report is the same on any number of threads): about 1.4–1.7× faster on 10 million rows (4-CPU Linux VM), at about 2 MB more memory. Reports on the fixtures, damaged files, 10M-row files and every inspect option were compared byte for byte with the previous build ([#55])
 - Faster CSV reading, second pass, with the same results: on 10 million rows `hoppin convert` is about 1.5× and `hoppin inspect` about 1.2–1.3× faster than after [#39] (4-CPU Linux VM, UTF-8 and CP932). Decoded text is validated as UTF-8 once per batch with SIMD (`simdutf8`) instead of once per row, number parsing rejects text with other characters before copying it, the mojibake check skips text without its lead bytes, type inference and date parsing trim values only when they start or end with whitespace, and dates are read without `str::parse`. Outputs, reject files and `inspect --json` reports were compared byte for byte with the previous build ([#47])
 
+### Changed
+
+- Roadmap reordered to catch up with Apache Hop first: Phase 0 Hop file analysis (`hoppin hop analyze / import / compare`), Phase 1 shared pipeline definition and `.hpl` execution, Phase 2 graph engine, Phase 3 standard transforms (joins, aggregation, sort, dedup, lookups, validation), Phase 4 workflows and `.hwf`, Phase 5 connectors and incremental loads, Phase 6 Web GUI and pipeline tests, Phase 7 migration validation. Snowflake bulk loading continues as a parallel track; advanced Python bindings, more MCP features, distributed execution and streaming are deferred. Gap analysis and parity criteria in `docs/hop-parity.md` ([#52])
+
 ## [0.1.3] - 2026-12-17
 
 Exact high-precision amounts. 0.1.2 rounded decimals of more than 15 significant digits to 15 when they had more decimal places than the column keeps, so `12345678901234.560` was loaded as `12345678901234.6` and `12345678901234.567` was loaded instead of refused, and `--sum-columns` still passed (its total was taken after the rounding). Also: `hoppin convert a.csv b.xlsx` writes a real workbook, period replace by day (`today`, `yesterday`, `last-N-days`), `hoppin mcp` for AI clients, real date cells in `.xlsx` output, and faster reading (CSV 2–2.8×, Excel 2.3–2.8×).
@@ -283,3 +287,4 @@ First published release (`hoppin` (CLI, `cargo install hoppin`), `hoppin-core`, 
 [#49]: https://github.com/kent-tokyo/hoppin/pull/49
 [#50]: https://github.com/kent-tokyo/hoppin/pull/50
 [#51]: https://github.com/kent-tokyo/hoppin/pull/51
+[#52]: https://github.com/kent-tokyo/hoppin/pull/52
