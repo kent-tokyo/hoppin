@@ -30,7 +30,14 @@ fn analyze_text() {
         "{out}"
     );
     assert!(
-        out.contains("pipelines/01-load-sales.hpl  [ready after Phase 1]"),
+        out.contains("pipelines/01-load-sales.hpl  [Ready with warnings]"),
+        "{out}"
+    );
+    assert!(
+        out.contains("02-monthly-summary.hpl  [Planned: Phase 5]")
+            && out.contains("main.hwf  [Unsupported]")
+            && out.contains("roadmap Phases 1-4 released")
+            && !out.contains("Phases 1 and 2 are released"),
         "{out}"
     );
     assert!(!out.contains("Phase 3:"), "{out}");

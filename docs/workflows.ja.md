@@ -67,8 +67,8 @@ hoppin run monthly.toml --check   # ワークフローと実行するパイプ�
 | `workflow` | `file`, `params` | 子ワークフローを実行します。 |
 | `sql` | `url`, `sql` | データベースで SQL を実行します。 |
 | `file-exists` | `file` | ファイルがあれば成功します（ファイル名に `*` と `?` を使えます）。 |
-| `copy-files` | `files`, `to`, `overwrite` | 一致したファイルをフォルダー `to` にコピーします。同名のファイルがあると失敗します（`overwrite = true` なら上書き）。 |
-| `move-files` | `files`, `to`, `overwrite` | 一致したファイルをフォルダー `to` に移動します。 |
+| `copy-files` | `files`, `to`, `if-exists`, `subfolders`, `to-file` | 一致したファイルをフォルダー `to` にコピーします。同名のファイルがあるときは `if-exists = "fail"`（既定、失敗）、`"overwrite"`（上書き）、`"skip"`（残して次へ）、`"rename"`（`name_1.csv` などの別名）。`overwrite = true` は `"overwrite"` と同じです。`subfolders = true` で下のフォルダーのファイルも、`to` の下の同じフォルダーへコピーします。`to-file = true` では `to` がコピー先のファイル名です（一致するファイルは 1 つ）。 |
+| `move-files` | 同上 | 一致したファイルを同じ設定で移動します。 |
 | `delete-files` | `files` | 一致したファイルを削除します。 |
 | `create-folder` | `folder` | フォルダー（と親フォルダー）を作ります。 |
 | `log` | `text` | テキストを出力します。 |

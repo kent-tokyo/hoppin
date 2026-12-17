@@ -20,7 +20,7 @@
 
 現行バージョンは 0.5.0（[リリース](https://github.com/kent-tokyo/hoppin/releases)。crates.io: `hoppin`・`hoppin-core`・`hoppin-encoding`・`hoppin-csv`・`hoppin-excel`・`hoppin-db`・`hoppin-engine`・`hoppin-hop`・`hoppin-server`・`hoppin-snowflake`）。実装済み: CJK 文字コードの CSV 読み込みと自動判定、業務の数値表記を含む正確な型推論、Excel 読み込み（Apache POI で読めないファイルを含む）と `.xlsx` 出力、`hoppin inspect` / `convert` / `doctor` / `serve`、CSV・Excel から Snowflake（`hoppin replace --execute`）と PostgreSQL / MySQL / MariaDB / SQLite（`hoppin db load`）への期間洗い替え（`--skip-unchanged` は取込のフィンガープリントで判定）、Webhook 通知、Web UI のプレビュー版（ファイルの確認、5 言語の画面）、AI クライアント向け MCP サーバー（`hoppin mcp`）。0.3.0 で追加: 取込時の列マッピング、欧州の文字コードと数値・日付書式、期間洗い替えの変化量ガード（`--max-change`）、Apache Hop プロジェクトの解析・変換・出力比較（`hoppin hop analyze` / `import` / `compare`）、パイプライン定義ファイル（`hoppin run`）、グラフ型エンジン（分岐・合流・エラー経路・ステップの並列実行）。Phase 0〜2 は 0.3.0 でまとめてリリースし（0.3.0 は crates.io に公開できなかったため 0.3.1 として公開）、0.2.0 は欠番。0.3.1 で追加: 計算式と `calc`・`map`・`if-null` ステップ、ディスク退避付きの `sort`・`group-by`・`unique`（Phase 3）。0.4.0 で追加（Phase 3）: `join`・`lookup`・`db-lookup`・`switch`・`append`・`validate`・`sequence`・`split`・`split-rows`・`pivot`・`unpivot`・`window`（lag / lead）・`diff`。それぞれ Apache Hop の対応する Transform から変換できる。0.4.1 で追加: `dimension`（緩やかに変化するディメンション、タイプ 2）。これで Phase 3 は完了。0.5.0 で追加（Phase 4）: リトライ・並列分岐・通知付きのワークフロー、`.hwf` の取り込み、`--env-file`、`${NAME:-default}`、`hoppin vars`、`hoppin run --json`。
 
-Phase 4（ワークフロー）は完了: リトライ・並列分岐・Webhook 通知を含む[ワークフロー](docs/workflows.ja.md)、`.hwf` の取り込み、`hoppin vars`、JSON 出力。次: Phase 5（接続先の拡充）。
+Phase 4（ワークフロー）は完了: リトライ・並列分岐・Webhook 通知を含む[ワークフロー](docs/workflows.ja.md)、`.hwf` の取り込み、`hoppin vars`、JSON 出力。次: 0.5.1（移行の精度）、その後 Phase 5（接続先の拡充）。Web GUI（Phase 6）は並行して進める。
 
 ## 計画
 
@@ -31,8 +31,9 @@ Phase 4（ワークフロー）は完了: リトライ・並列分岐・Webhook 
 | 2 | グラフ型エンジン・分岐・合流 | 0.3.0 | 3〜4 週 |
 | 3 | JOIN・集計・標準変換機能 | 0.4.0 | 4〜6 週 |
 | 4 | ワークフロー・`.hwf` 実行・変数 | 0.5.0 | 3〜4 週 |
+| 4.1 | 移行の精度: 診断の状態表示、ファイル操作の設定、異常系テスト | 0.5.1 | 1 週 |
 | 5 | DB・外部接続・差分更新 | 0.6.0 | 4〜6 週 |
-| 6 | Web GUI・テスト・運用管理 | 0.7.0 | 4〜6 週 |
+| 6 | Web GUI・テスト・運用管理（Phase 5 と並行して着手） | 0.7.0 | 4〜6 週 |
 | 7 | Hop 移行検証・性能改善 | 0.8.0 → 1.0.0 | 2〜4 週 |
 | | 合計 | | 23〜35 人週 |
 
@@ -113,7 +114,16 @@ P2:
 - [x] 成功・一部失敗・失敗を終了コードで区別。黙って失敗しない（Hop の不満点）
 - [x] 実行結果の JSON 出力
 
+## Phase 4.1 — 移行の精度（0.5.1）
+
+- [x] `hoppin hop analyze` で、現行版で動くもの（試しの変換による Ready / Ready with warnings / Partial / Planned / Unsupported）を、予定を含む対応範囲と分けて表示
+- [x] Copy / Move files の設定: 複数の元フォルダー、サブフォルダー、コピー先がファイル、同名ファイルがあるときの動作
+- [x] テスト: ワークフロー失敗時の終了コード、リトライで二重に書き込まないこと、並列分岐の失敗
+- [ ] このリポジトリ外の Hop プロジェクトでの移行テスト
+
 ## Phase 5 — 接続先の拡充・差分更新（0.6.0）
+
+作業の順番: MySQL Bulk Load、PostgreSQL `COPY`、Upsert・Merge、チェックポイント付きの増分同期、DB 間直接転送、JSON・JSON Lines、REST API、その後 Oracle、SQL Server、SFTP・S3・Parquet。Snowflake PUT・COPY は並行して進める（モックで検証）。共通のロード試験: 100 万行・1,000 万行、日本語のテーブル名・中国語の列名、DECIMAL の精度、主キーの重複、期間洗い替えの途中停止、増分ロードの再実行、最大メモリ使用量。
 
 | 接続先・形式 | 優先度 |
 |---|---|
@@ -135,7 +145,7 @@ P2:
 
 ## Phase 6 — Web GUI・テスト・運用管理（0.7.0）
 
-GUI は Phase 1 から段階的に作り、ここで完成させる。目標は Apache Hop より使いやすい GUI。
+GUI は Phase 1 から段階的に作り、ここで完成させる。目標は Apache Hop より使いやすい GUI。Phase 5 と並行して、いまから着手する。
 
 プレビュー版あり（`hoppin serve`: ドラッグ＆ドロップ、データプレビュー、5 言語）。
 
