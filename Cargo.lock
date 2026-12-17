@@ -1143,8 +1143,10 @@ version = "0.1.3"
 dependencies = [
  "hoppin-core",
  "hoppin-csv",
+ "hoppin-db",
  "hoppin-encoding",
  "hoppin-excel",
+ "tokio",
  "toml",
 ]
 

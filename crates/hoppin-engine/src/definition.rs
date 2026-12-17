@@ -86,6 +86,24 @@ pub enum StepKind {
     ExcelOutput {
         file: String,
     },
+    /// Read a table or the result of a query (PostgreSQL, MySQL, MariaDB,
+    /// SQLite).
+    DbInput {
+        /// Connection URL, usually `${DWH_URL}` so that the password stays
+        /// out of the file.
+        url: String,
+        /// `SELECT ...`; or
+        query: Option<String>,
+        /// a table (`schema.table`) to read whole.
+        table: Option<String>,
+    },
+    /// Add the rows to a table, in one transaction: all rows or none.
+    DbOutput {
+        url: String,
+        table: String,
+        /// Delete the table's rows first (in the same transaction).
+        truncate: bool,
+    },
     /// Keep these columns, in this order.
     Select {
         columns: Vec<String>,
@@ -120,6 +138,8 @@ pub const STEP_TYPES: &[&str] = &[
     "excel-input",
     "csv-output",
     "excel-output",
+    "db-input",
+    "db-output",
     "select",
     "remove",
     "rename",
@@ -136,6 +156,8 @@ impl StepKind {
             StepKind::ExcelInput { .. } => "excel-input",
             StepKind::CsvOutput { .. } => "csv-output",
             StepKind::ExcelOutput { .. } => "excel-output",
+            StepKind::DbInput { .. } => "db-input",
+            StepKind::DbOutput { .. } => "db-output",
             StepKind::Select { .. } => "select",
             StepKind::Remove { .. } => "remove",
             StepKind::Rename { .. } => "rename",
@@ -149,14 +171,14 @@ impl StepKind {
     pub fn is_input(&self) -> bool {
         matches!(
             self,
-            StepKind::CsvInput { .. } | StepKind::ExcelInput { .. }
+            StepKind::CsvInput { .. } | StepKind::ExcelInput { .. } | StepKind::DbInput { .. }
         )
     }
 
     pub fn is_output(&self) -> bool {
         matches!(
             self,
-            StepKind::CsvOutput { .. } | StepKind::ExcelOutput { .. }
+            StepKind::CsvOutput { .. } | StepKind::ExcelOutput { .. } | StepKind::DbOutput { .. }
         )
     }
 }
@@ -368,6 +390,8 @@ fn parse_step(t: &Table, n: usize) -> Result<StepDef, String> {
         "excel-input" => &["file", "sheet", "header-row"],
         "csv-output" => &["file", "encoding", "delimiter"],
         "excel-output" => &["file"],
+        "db-input" => &["url", "query", "table"],
+        "db-output" => &["url", "table", "truncate"],
         "select" | "remove" | "rename" | "constant" | "cast" => &["columns"],
         "filter" => &["condition"],
         "pass" => &[],
@@ -447,6 +471,26 @@ fn parse_step(t: &Table, n: usize) -> Result<StepDef, String> {
             delimiter: opt("delimiter")?,
         },
         "excel-output" => StepKind::ExcelOutput { file: file()? },
+        "db-input" => {
+            let url = text(req("url")?, "url").map_err(|e| format!("{what}: {e}"))?;
+            let query = opt("query")?;
+            let table = opt("table")?;
+            if query.is_some() == table.is_some() {
+                return Err(format!(
+                    "{what}: a db-input step needs either `query` (query = \"SELECT ...\") or `table` (table = \"sales\"), not both"
+                ));
+            }
+            StepKind::DbInput { url, query, table }
+        }
+        "db-output" => StepKind::DbOutput {
+            url: text(req("url")?, "url").map_err(|e| format!("{what}: {e}"))?,
+            table: text(req("table")?, "table").map_err(|e| format!("{what}: {e}"))?,
+            truncate: match get("truncate") {
+                None => false,
+                Some(Value::Boolean(b)) => *b,
+                Some(_) => return Err(format!("{what}: `truncate` must be true or false")),
+            },
+        },
         "select" => StepKind::Select {
             columns: columns_list()?,
         },
@@ -574,6 +618,22 @@ impl PipelineDef {
                 }
                 StepKind::ExcelOutput { file } => {
                     let _ = writeln!(o, "file = {}", q(file));
+                }
+                StepKind::DbInput { url, query, table } => {
+                    let _ = writeln!(o, "url = {}", q(url));
+                    opt(&mut o, "query", query);
+                    opt(&mut o, "table", table);
+                }
+                StepKind::DbOutput {
+                    url,
+                    table,
+                    truncate,
+                } => {
+                    let _ = writeln!(o, "url = {}", q(url));
+                    let _ = writeln!(o, "table = {}", q(table));
+                    if *truncate {
+                        let _ = writeln!(o, "truncate = true");
+                    }
                 }
                 StepKind::Select { columns } | StepKind::Remove { columns } => arr(&mut o, columns),
                 StepKind::Rename { columns } | StepKind::Constant { columns } => {
@@ -720,6 +780,18 @@ name = "出力"
 type = "excel-output"
 file = "out.xlsx"
 "#;
+
+    #[test]
+    fn database_steps() {
+        let src = "[[steps]]\nname='a'\ntype='db-input'\nurl='${DWH_URL}'\ntable='public.sales'\n[[steps]]\nname='b'\ntype='db_output'\nurl='${DWH_URL}'\ntable='売上'\ntruncate=true\n";
+        let d = parse(src).unwrap();
+        assert_eq!(parse(&d.to_toml()).unwrap(), d);
+        assert!(d.steps[0].kind.is_input() && d.steps[1].kind.is_output());
+        let e = parse("[[steps]]\nname='a'\ntype='db-input'\nurl='x'").unwrap_err();
+        assert!(e.contains("either `query`"), "{e}");
+        let e = parse("[[steps]]\nname='a'\ntype='db-output'\nurl='x'\ntabel='t'").unwrap_err();
+        assert!(e.contains("did you mean `table`?"), "{e}");
+    }
 
     #[test]
     fn parse_and_round_trip() {

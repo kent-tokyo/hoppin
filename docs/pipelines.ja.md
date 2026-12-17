@@ -47,6 +47,7 @@ file = "out/売上_${YM}.csv"
 |---|---|
 | `csv-input` | `file`。`encoding`（省略時は自動判定）、`delimiter`（自動判定。タブは `\t`）、`header`（`true` / `false`。自動判定） |
 | `excel-input` | `file`。`sheet`（省略時は先頭のシート）、`header-row`（1 始まり。`0` はヘッダーなし。省略時は自動判定） |
+| `db-input` | `url`。`query`（`SELECT ...`）または `table`（`schema.table`。全行を読む） |
 | `select` | `columns = ["a", "b"]`: この列だけをこの順で残す |
 | `remove` | `columns = ["a"]`: この列を削除 |
 | `rename` | `columns = { "旧" = "新" }` |
@@ -56,8 +57,27 @@ file = "out/売上_${YM}.csv"
 | `pass` | 何もしない（Hop の Dummy の位置を保つ） |
 | `csv-output` | `file`。`encoding`（UTF-8）、`delimiter`（`,`） |
 | `excel-output` | `file`（`.xlsx`） |
+| `db-output` | `url`、`table`。`truncate`（`true`: 先にテーブルの行を削除） |
 
 すべてのステップに `name`（重複不可）があり、`note` も書ける。入力の列は `cast` で変換するまで文字列。
+
+## データベース
+
+`db-input` と `db-output` は PostgreSQL（`postgres://user:password@host:5432/db`）、MySQL（`mysql://...`）、MariaDB（`mariadb://...`）、SQLite（`sqlite://path/to/file.db`）に対応する。パスワードはファイルに書かず、環境変数から値を取るパラメーターにする。
+
+```toml
+[parameters]
+DWH_URL = "postgres://etl:${DWH_PASSWORD}@db.example.com:5432/dwh"
+
+[[steps]]
+name = "売上"
+type = "db-output"
+url = "${DWH_URL}"
+table = "public.sales"
+truncate = true
+```
+
+`db-output` は既存のテーブルに 1 つのトランザクションで行を追加する（全行入るか、何も入らないか）。`truncate = true` では同じトランザクションで古い行を削除するので、失敗してもテーブルは元のまま。文字列の値は列の型に変換する（`12,000`、`▲300`、`令和8年11月4日`）。型に合わない値があれば、行と列を示してテーブルを変更する前に止まる。取り込みは `hoppin_load_history` に記録する。列は名前で対応付け、大文字小文字だけが違う場合はヒントを出す。
 
 ## 条件式
 
@@ -71,7 +91,7 @@ not (`売上 日` < '2026-11-01') or 区分 starts with '返'
 
 ## パラメーター
 
-`${NAME}` はすべての文字列の設定で使える。値は `--param NAME=VALUE`、環境変数 `NAME`、`[parameters]` の順に探す。値のない名前があれば、読み込みを始める前に止まる。`--param` は `[parameters]` にある名前だけを受け付けるので、打ち間違いに気づける。
+`${NAME}` はすべての文字列の設定で使える。値は `--param NAME=VALUE`、環境変数 `NAME`、`[parameters]` の順に探す。`[parameters]` の既定値の中でも `${OTHER}` を使える。値のない名前があれば、読み込みを始める前に止まる。`--param` は `[parameters]` にある名前だけを受け付けるので、打ち間違いに気づける。
 
 ## 結果
 

@@ -185,3 +185,83 @@ fn import_explains_what_is_missing() {
         "{err}"
     );
 }
+
+/// TableOutput / TableInput through a SQLite connection of the project.
+#[test]
+fn import_database_steps() {
+    let src = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/hop/db-project");
+    let dir = std::env::temp_dir().join(format!("hoppin-hop-db-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    copy_dir(&src, &dir);
+    let url = format!("sqlite://{}?mode=rwc", dir.join("sales.db").display());
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(async {
+            let mut db = hoppin_db::Db::connect(&url).await.unwrap();
+            db.execute("CREATE TABLE sales (sales_no TEXT, amount INTEGER)")
+                .await
+                .unwrap();
+            db.execute("INSERT INTO sales VALUES ('OLD', 1)")
+                .await
+                .unwrap();
+        });
+    let p = |n: &str| dir.join(n).to_str().unwrap().to_string();
+
+    let (ok, _, err) = hoppin(&["hop", "import", &p("売上登録.hpl")]);
+    assert!(ok, "{err}");
+    let text = std::fs::read_to_string(dir.join("売上登録.hoppin.toml")).unwrap();
+    assert!(
+        text.contains(r#"LOCAL_URL = "sqlite://${DB_FILE}""#),
+        "{text}"
+    );
+    assert!(
+        text.contains(r#"DB_FILE = "${PROJECT_HOME}/sales.db""#),
+        "{text}"
+    );
+    assert!(text.contains("truncate = true"), "{text}");
+    let (ok, out, err) = hoppin(&["run", &p("売上登録.hoppin.toml")]);
+    assert!(ok, "{out}{err}");
+    assert!(out.contains("3 rows read, 3 written"), "{out}");
+
+    let (ok, _, err) = hoppin(&["hop", "import", &p("売上抽出.hpl")]);
+    assert!(ok, "{err}");
+    let (ok, out, err) = hoppin(&["run", "--param", "MIN=1", &p("売上抽出.hoppin.toml")]);
+    assert!(ok, "{out}{err}");
+    // OLD was removed by the truncate; ▲300 was loaded as -300.
+    assert_eq!(
+        std::fs::read_to_string(dir.join("out/抽出.csv")).unwrap(),
+        "sales_no,amount\nS-0001,12000\nS-0003,1980\n"
+    );
+
+    // An encrypted password stays out of the file.
+    let (ok, out, err) = hoppin(&["hop", "import", &p("本番抽出.hpl")]);
+    assert!(ok, "{err}");
+    assert!(out.contains("set DWH_URL with the password"), "{out}");
+    let text = std::fs::read_to_string(dir.join("本番抽出.hoppin.toml")).unwrap();
+    assert!(
+        text.contains(r#"DWH_URL = "postgres://etl@db.example.internal:5432/dwh""#),
+        "{text}"
+    );
+    assert!(!text.contains("Encrypted"), "{text}");
+
+    let (ok, _, err) = hoppin(&["hop", "import", &p("旧システム.hpl")]);
+    assert!(
+        !ok && err.contains("connection `legacy` is ORACLE"),
+        "{err}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+fn copy_dir(from: &std::path::Path, to: &std::path::Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for e in std::fs::read_dir(from).unwrap() {
+        let e = e.unwrap();
+        if e.file_type().unwrap().is_dir() {
+            copy_dir(&e.path(), &to.join(e.file_name()));
+        } else {
+            std::fs::copy(e.path(), to.join(e.file_name())).unwrap();
+        }
+    }
+}

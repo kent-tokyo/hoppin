@@ -1,0 +1,17 @@
+{
+  "metadataBaseFolder" : "${PROJECT_HOME}/metadata",
+  "unitTestsBasePath" : "${PROJECT_HOME}",
+  "dataSetsCsvFolder" : "${PROJECT_HOME}/datasets",
+  "enforcingExecutionInHome" : true,
+  "config" : {
+    "variables" : [ {
+      "name" : "DB_FILE",
+      "value" : "${PROJECT_HOME}/sales.db",
+      "description" : "Local SQLite database"
+    }, {
+      "name" : "LEGACY_PASSWORD",
+      "value" : "do-not-copy",
+      "description" : "Must not end up in an imported file"
+    } ]
+  }
+}

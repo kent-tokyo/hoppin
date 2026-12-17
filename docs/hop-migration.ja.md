@@ -58,13 +58,12 @@ hoppin hop import -o jobs/sales.toml --env ./environments/prod.json sales.hpl
 hoppin run sales.hoppin.toml
 ```
 
-パイプラインを [パイプライン定義](pipelines.ja.md) に変換する。Phase 1 で取り込めるのは、1 入力から 1 出力への 1 本の流れで、CSV input、Text file input（1 ファイル）、Microsoft Excel input（1 シート）、Select Values（選択・名前変更・削除・型変更）、Filter Rows（true の行のみ。`=`、`<>`、`<`、`>`、`IS NULL`、`IN LIST`、`CONTAINS`、`STARTS WITH`、`ENDS WITH`、入れ子の AND / OR / NOT）、Add Constants、Dummy、Text file output、Excel writer からなるもの。パイプラインのパラメーターと、使っているプロジェクト変数・`--env` の変数は `[parameters]` になる。`${Internal.Entry.Current.Folder}` は定義ファイル自身のフォルダーになる。
+パイプラインを [パイプライン定義](pipelines.ja.md) に変換する。Phase 1 で取り込めるのは、1 入力から 1 出力への 1 本の流れで、CSV input、Text file input（1 ファイル）、Microsoft Excel input（1 シート）、Select Values（選択・名前変更・削除・型変更）、Filter Rows（true の行のみ。`=`、`<>`、`<`、`>`、`IS NULL`、`IN LIST`、`CONTAINS`、`STARTS WITH`、`ENDS WITH`、入れ子の AND / OR / NOT）、Add Constants、Dummy、Text file output、Excel writer、Table input、Table output からなるもの。パイプラインのパラメーターと、使っているプロジェクト変数・`--env` の変数は `[parameters]` になる。`${Internal.Entry.Current.Folder}` は定義ファイル自身のフォルダーになる。
 
 Hoppin が引き継がない設定（フィールドの書式、Excel のテンプレートや書式、オフにしたヘッダー行など）は画面とファイルの先頭に一覧で示す。まだ取り込めないパイプラインは、Transform ごとに必要なこと（例:「branches need the graph engine (roadmap Phase 2)」）を示して止まり、何も書き出さない。既存の出力ファイルは `--force` がなければ上書きしない。
 
-Table input / Table output は Phase 1 の次の段階で対応する。
+データベース接続（`metadata/rdbms`）は `${名前_URL}` パラメーターになる（例: `DWH_URL = "postgres://etl@db.example.com:5432/dwh"`）。変数で書かれたパスワードは変数のまま（`${DWH_PASSWORD}`、実行時に環境変数から読む）。暗号化された、または平文のパスワードはファイルに書かないので、パスワード入りの `DWH_URL` を環境変数で設定する。名前に PASSWORD、SECRET、TOKEN、KEY を含むプロジェクト変数もコピーしない。対応するのは PostgreSQL（Redshift / Greenplum を含む）、MySQL、MariaDB、SQLite の接続で、それ以外は理由を示して止まる（他のデータベースは Phase 5）。「データベースフィールドを指定」した Table output は select と rename のステップになり、「テーブルを truncate」は取り込みと同じトランザクションの `truncate = true` になる。
 
 ## 今後
 
-- `import` と `hoppin run` での Table input / output
 - `hoppin hop compare sales.hpl`: Hop と Hoppin で実行して出力を比較

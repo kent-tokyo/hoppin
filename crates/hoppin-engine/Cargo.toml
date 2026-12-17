@@ -16,6 +16,8 @@ hoppin-core.workspace = true
 hoppin-encoding.workspace = true
 hoppin-csv.workspace = true
 hoppin-excel.workspace = true
+hoppin-db.workspace = true
+tokio = { version = "1", features = ["rt", "net", "time"] }
 toml = { version = "1", features = ["preserve_order"] }
 
 [dev-dependencies]

@@ -58,13 +58,12 @@ hoppin hop import -o jobs/sales.toml --env ./environments/prod.json sales.hpl
 hoppin run sales.hoppin.toml
 ```
 
-Converts a pipeline to a [pipeline definition](pipelines.md). Phase 1 imports one chain from one input to one output, made of CSV input, text file input (one file), Microsoft Excel input (one sheet), Select Values (select, rename, remove, type changes), Filter Rows (true rows only; `=`, `<>`, `<`, `>`, `IS NULL`, `IN LIST`, `CONTAINS`, `STARTS WITH`, `ENDS WITH`, nested AND / OR / NOT), Add Constants, Dummy, text file output and Excel writer. The pipeline's parameters, and the project and `--env` variables it uses, become `[parameters]`; `${Internal.Entry.Current.Folder}` becomes the definition's own folder.
+Converts a pipeline to a [pipeline definition](pipelines.md). Phase 1 imports one chain from one input to one output, made of CSV input, text file input (one file), Microsoft Excel input (one sheet), Select Values (select, rename, remove, type changes), Filter Rows (true rows only; `=`, `<>`, `<`, `>`, `IS NULL`, `IN LIST`, `CONTAINS`, `STARTS WITH`, `ENDS WITH`, nested AND / OR / NOT), Add Constants, Dummy, text file output, Excel writer, table input and table output. The pipeline's parameters, and the project and `--env` variables it uses, become `[parameters]`; `${Internal.Entry.Current.Folder}` becomes the definition's own folder.
 
 What Hoppin does not carry over (field formats, Excel templates and styles, a header switched off, ...) is listed on the screen and at the top of the file. A pipeline Hoppin cannot import yet stops with each transform and what it needs (for example “branches need the graph engine (roadmap Phase 2)”); nothing is written then. An existing output file is kept unless `--force`.
 
-Table input and table output come in the next part of Phase 1.
+Database connections (`metadata/rdbms`) become `${NAME_URL}` parameters, such as `DWH_URL = "postgres://etl@db.example.com:5432/dwh"`. A password that is a variable stays a variable (`${DWH_PASSWORD}`, read from the environment); an encrypted or plain password is never written to the file, so set `DWH_URL` with the password in the environment. Project variables with PASSWORD, SECRET, TOKEN or KEY in their name are not copied either. PostgreSQL (and Redshift / Greenplum), MySQL, MariaDB and SQLite connections are supported; others stop with the reason (more databases: Phase 5). Table output with “specify database fields” becomes select + rename steps; “truncate table” becomes `truncate = true`, in the same transaction as the load.
 
 ## Coming next
 
-- Table input / output in `import` and `hoppin run`
 - `hoppin hop compare sales.hpl`: run on Hop and on Hoppin and compare the outputs

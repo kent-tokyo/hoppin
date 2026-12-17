@@ -1,0 +1,17 @@
+{
+  "rdbms" : {
+    "SQLITE" : {
+      "databaseName" : "${DB_FILE}",
+      "pluginId" : "SQLITE",
+      "accessType" : 0,
+      "hostname" : "",
+      "password" : "",
+      "pluginName" : "SQLite",
+      "port" : "",
+      "attributes" : { },
+      "manualUrl" : "",
+      "username" : ""
+    }
+  },
+  "name" : "local"
+}

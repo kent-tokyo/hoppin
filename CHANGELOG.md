@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `db-input` / `db-output` pipeline steps (PostgreSQL, MySQL, MariaDB, SQLite): read a query or table; add rows to a table in one transaction, optionally deleting the old rows in the same transaction (`truncate = true`), with values converted to the column types and a stop before the table is changed when one does not fit. `hoppin hop import` converts table input and table output, turning connections into `${NAME_URL}` parameters without copying passwords. Parameter defaults may use other parameters ([#59])
 - Pipeline definitions and `hoppin run`: a TOML file lists the steps of a pipeline (CSV / Excel input, select, remove, rename, constant, cast, filter, CSV / Excel output) with `${PARAMETERS}`; `hoppin run [--param NAME=VALUE] [--check] pipeline.toml` runs it, or with `--check` only checks the columns of every step. Filter conditions (`金額 >= 0 and 区分 in ('通常', '返品')`) compare numbers as exact decimals, including business formats in the data (`12,000`, `▲300`), and reject rows that cannot be compared instead of dropping them. Unknown settings, step types, columns and parameters get a “did you mean” hint. See `docs/pipelines.md` ([#58])
 - `hoppin hop import pipeline.hpl`: converts an Apache Hop pipeline (one chain: CSV / text / Excel input, Select Values, Filter Rows incl. nested AND / OR / NOT and IN LIST, Add Constants, Dummy, text file output, Excel writer) to a pipeline definition; parameters and the project / environment variables it uses become `[parameters]`. Settings that are not carried over are listed; a pipeline that needs a later roadmap phase stops with the reason ([#58])
 - `hoppin hop analyze <project folder | file>`: reads Apache Hop pipelines (`.hpl`), workflows (`.hwf`) and project settings (`project-config.json`, environment files with `--env`, `metadata/rdbms` connections, nested projects) and reports what it takes to move them to Hoppin: transform and action types with Hoppin's support (equivalent today, planned phase, needs a rewrite, not planned), how many pipelines and workflows each roadmap phase covers, and warnings for undefined variables, connections without a definition and pipelines that are run but do not exist. `--json` for the full report. Checked against all 2,982 `.hpl` / `.hwf` files in the Apache Hop 2.20 source release. New crate `hoppin-hop` (now published) ([#57])
@@ -293,5 +294,6 @@ First published release (`hoppin` (CLI, `cargo install hoppin`), `hoppin-core`, 
 [#50]: https://github.com/kent-tokyo/hoppin/pull/50
 [#51]: https://github.com/kent-tokyo/hoppin/pull/51
 [#52]: https://github.com/kent-tokyo/hoppin/pull/52
+[#59]: https://github.com/kent-tokyo/hoppin/pull/59
 [#58]: https://github.com/kent-tokyo/hoppin/pull/58
 [#57]: https://github.com/kent-tokyo/hoppin/pull/57

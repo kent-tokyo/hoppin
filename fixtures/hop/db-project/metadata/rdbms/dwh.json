@@ -1,0 +1,17 @@
+{
+  "rdbms" : {
+    "POSTGRESQL" : {
+      "databaseName" : "dwh",
+      "pluginId" : "POSTGRESQL",
+      "accessType" : 0,
+      "hostname" : "db.example.internal",
+      "password" : "Encrypted 2be98afc86aa7f2e4cb79ce10df90acde",
+      "pluginName" : "PostgreSQL",
+      "port" : "5432",
+      "attributes" : { },
+      "manualUrl" : "",
+      "username" : "etl"
+    }
+  },
+  "name" : "dwh"
+}

@@ -11,10 +11,10 @@ hoppin run: run a pipeline definition (.toml)
 Usage:
   hoppin run [--param NAME=VALUE]... [--check] <pipeline.toml>
 
-A definition lists steps: an input (csv-input, excel-input), transforms
-(select, remove, rename, constant, cast, filter, pass) and an output
-(csv-output, excel-output). `hoppin hop import` writes one from an Apache
-Hop pipeline; see docs/pipelines.md for the format.
+A definition lists steps: an input (csv-input, excel-input, db-input),
+transforms (select, remove, rename, constant, cast, filter, pass) and an
+output (csv-output, excel-output, db-output). `hoppin hop import` writes one
+from an Apache Hop pipeline; see docs/pipelines.md for the format.
 
 Options:
   --param NAME=VALUE  value for ${NAME}; overrides the environment variable
@@ -22,8 +22,9 @@ Options:
   --check             open the input and check every step's columns, then
                       print the columns after each step; nothing is written
 
-Relative paths in the file are relative to the file's folder. The output is
-written under a temporary name and moved into place at the end.
+Relative paths in the file are relative to the file's folder. A file output
+is written under a temporary name and moved into place at the end; a
+db-output loads all rows in one transaction, or none.
 
 Exit status: 0 success, 2 finished but some rows were rejected, 1 error.
 ";

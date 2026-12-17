@@ -56,7 +56,7 @@ One definition for everything: pipelines imported from Hop, built in the Web GUI
 - [x] Pipeline definition file (saved, versioned, reusable): TOML, [docs/pipelines.md](docs/pipelines.md)
 - [x] Validation and execution plan (columns per step, unknown settings and columns with “did you mean”, cycles; `hoppin run --check`)
 - [x] `hoppin run` for definition files and for imported `.hpl` (`hoppin hop import`)
-- [ ] First `.hpl` transforms: CSV / Excel input, text / Excel output, Select Values, Filter Rows, Add Constants, Dummy (done); table input / output (next)
+- [ ] First `.hpl` transforms: CSV / Excel input, text / Excel output, Select Values, Filter Rows, Add Constants, Dummy, table input / output
 - [ ] Keep the fast CSV path: simple conversions must not slow down because the engine got more general
 
 ## Phase 2 — Graph engine (0.3.0)

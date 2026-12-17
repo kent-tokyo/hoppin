@@ -81,8 +81,13 @@ pub fn convert(
     let mut notes = Vec::new();
     let mut problems = Vec::new();
     let mut steps = Vec::new();
+    let config = project_values(project);
+    let mut db = DbCtx {
+        project,
+        urls: Vec::new(),
+    };
     for s in order {
-        match step(s, &mut notes) {
+        match step(s, &mut notes, &mut db) {
             Ok(mut v) => steps.append(&mut v),
             Err(e) => problems.push(format!("{} ({}): {e}", s.name, s.type_id)),
         }
@@ -101,16 +106,51 @@ pub fn convert(
         .iter()
         .map(|p| (p.name.clone(), p.default.clone().unwrap_or_default()))
         .collect();
-    let used: HashSet<String> = file
+    let mut used: HashSet<String> = file
         .steps
         .iter()
         .flat_map(|s| s.variables.iter().cloned())
         .collect();
-    let config = project_values(project);
-    for (k, v) in config.iter().chain(env_values) {
-        if used.contains(k) && !parameters.iter().any(|(p, _)| p == k) {
+    for (k, v) in &db.urls {
+        if !parameters.iter().any(|(p, _)| p == k) {
             parameters.push((k.clone(), v.clone()));
         }
+        let mut vars = std::collections::BTreeSet::new();
+        crate::model::variables_in(v, &mut vars);
+        used.extend(vars);
+    }
+    // Values that use other values (DB_FILE = "${PROJECT_HOME}/sales.db").
+    loop {
+        let before = used.len();
+        for (k, v) in config.iter().chain(env_values) {
+            if used.contains(k) {
+                let mut vars = std::collections::BTreeSet::new();
+                crate::model::variables_in(v, &mut vars);
+                used.extend(vars);
+            }
+        }
+        if used.len() == before {
+            break;
+        }
+    }
+    let mut secrets = Vec::new();
+    for (k, v) in config.iter().chain(env_values) {
+        if used.contains(k) && !parameters.iter().any(|(p, _)| p == k) {
+            if is_secret(k) {
+                // Never copied into the file: it is read from the
+                // environment when the pipeline runs.
+                if !secrets.contains(k) {
+                    secrets.push(k.clone());
+                }
+                continue;
+            }
+            parameters.push((k.clone(), v.clone()));
+        }
+    }
+    for k in secrets {
+        notes.push(format!(
+            "{k} is not written to the file; set the environment variable {k} before `hoppin run`"
+        ));
     }
     if used.contains("PROJECT_HOME") {
         parameters.push((
@@ -175,6 +215,120 @@ fn project_values(project: &Project) -> Vec<(String, String)> {
                 .collect()
         })
         .unwrap_or_default()
+}
+
+fn is_secret(name: &str) -> bool {
+    let n = name.to_ascii_uppercase();
+    ["PASS", "PWD", "SECRET", "TOKEN", "KEY", "CREDENTIAL"]
+        .iter()
+        .any(|w| n.contains(w))
+}
+
+/// Database connections met while converting, as `${NAME_URL}` parameters.
+struct DbCtx<'a> {
+    project: &'a Project,
+    /// (parameter, default URL) in the order met.
+    urls: Vec<(String, String)>,
+}
+
+impl DbCtx<'_> {
+    /// The `${..._URL}` parameter for Hop connection `name`; its default is
+    /// built from `metadata/rdbms/<name>.json`, without a password unless the
+    /// password is itself a variable.
+    fn url(&mut self, name: &str, notes: &mut Vec<String>) -> Result<String, String> {
+        let param: String = name
+            .chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() {
+                    c.to_ascii_uppercase()
+                } else {
+                    '_'
+                }
+            })
+            .collect::<String>()
+            .trim_matches('_')
+            .to_string();
+        let param = if param.is_empty() {
+            "DB_URL".to_string()
+        } else {
+            format!("{param}_URL")
+        };
+        if self.urls.iter().any(|(p, _)| *p == param) {
+            return Ok(format!("${{{param}}}"));
+        }
+        let conn = self.project.connections.iter().find(|c| c.name == name);
+        let Some(conn) = conn else {
+            notes.push(format!(
+                "connection `{name}` was not found under metadata/rdbms; set {param} (for example postgres://user:password@host:5432/db)"
+            ));
+            self.urls.push((param.clone(), String::new()));
+            return Ok(format!("${{{param}}}"));
+        };
+        let json: serde_json::Value = std::fs::read_to_string(&conn.file)
+            .ok()
+            .and_then(|t| serde_json::from_str(&t).ok())
+            .unwrap_or_default();
+        let settings = json
+            .get("rdbms")
+            .and_then(|r| r.as_object())
+            .and_then(|o| o.values().next())
+            .cloned()
+            .unwrap_or_default();
+        let get = |k: &str| {
+            settings
+                .get(k)
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string()
+        };
+        let scheme = match conn.database.as_str() {
+            "POSTGRESQL" | "REDSHIFT" | "GREENPLUM" => "postgres",
+            "MYSQL" => "mysql",
+            "MARIADB" => "mariadb",
+            "SQLITE" => "sqlite",
+            other => {
+                return Err(format!(
+                    "connection `{name}` is {other}; Hoppin connects to PostgreSQL, MySQL, MariaDB and SQLite now (more databases: roadmap Phase 5)"
+                ));
+            }
+        };
+        if !get("manualUrl").is_empty() {
+            notes.push(format!(
+                "connection `{name}` uses a manual JDBC URL; check the default of {param}"
+            ));
+        }
+        let db = get("databaseName");
+        let url = if scheme == "sqlite" {
+            format!("sqlite://{db}")
+        } else {
+            let user = get("username");
+            let password = get("password");
+            let password = if password.starts_with("${") && password.ends_with('}') {
+                format!(":{password}")
+            } else {
+                if !password.is_empty() {
+                    notes.push(format!(
+                        "connection `{name}`: the password is not written to the file; set {param} with the password, for example {scheme}://{user}:PASSWORD@host/{db}"
+                    ));
+                }
+                String::new()
+            };
+            let port = get("port");
+            let port = if port.is_empty() {
+                String::new()
+            } else {
+                format!(":{port}")
+            };
+            let at = if user.is_empty() {
+                String::new()
+            } else {
+                format!("{user}{password}@")
+            };
+            format!("{scheme}://{at}{}{port}/{db}", get("hostname"))
+        };
+        self.urls.push((param.clone(), url));
+        Ok(format!("${{{param}}}"))
+    }
 }
 
 fn replace_text(k: &mut StepKind, f: &dyn Fn(&str) -> String) {
@@ -288,7 +442,7 @@ fn hop_type(t: &str, length: Option<&str>, precision: Option<&str>) -> Option<St
     })
 }
 
-fn step(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>, String> {
+fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef>, String> {
     let e = &s.element;
     let one = |kind: StepKind| {
         Ok(vec![StepDef {
@@ -488,8 +642,107 @@ fn step(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>, String> {
             Ok(out)
         }
         "Dummy" => one(StepKind::Pass),
-        "TableInput" | "TableOutput" => {
-            Err("database steps arrive in a later part of Phase 1".into())
+        "TableInput" => {
+            let conn = s
+                .connection
+                .as_deref()
+                .ok_or("no database connection is set")?;
+            if yes(e, "execute_each_row") == Some(true)
+                || e.text_of("lookup").is_some_and(|l| !l.is_empty())
+            {
+                return Err("queries with `?` values from another transform need the graph engine (roadmap Phase 2)".into());
+            }
+            let sql = e.text_of("sql").unwrap_or("").trim().to_string();
+            if sql.is_empty() {
+                return Err("the SQL is empty".into());
+            }
+            if let Some(l) = e.text_of("limit").filter(|l| !matches!(*l, "" | "0")) {
+                note(format!(
+                    "the row limit ({l}) is not carried over; add LIMIT to the query"
+                ));
+            }
+            if yes(e, "variables_active") == Some(false) && sql.contains("${") {
+                note("Hop did not replace variables in this query, Hoppin does".into());
+            }
+            let url = db.url(conn, notes)?;
+            one(StepKind::DbInput {
+                url,
+                query: Some(sql),
+                table: None,
+            })
+        }
+        "TableOutput" => {
+            let conn = s
+                .connection
+                .as_deref()
+                .ok_or("no database connection is set")?;
+            if yes(e, "tablename_in_field") == Some(true) {
+                return Err(
+                    "the table name comes from a field; write one table per pipeline".into(),
+                );
+            }
+            if yes(e, "partitioning_enabled") == Some(true) {
+                return Err("partitioning over several tables is not supported".into());
+            }
+            let table = e.text_of("table").unwrap_or("").trim();
+            if table.is_empty() {
+                return Err("no target table is set".into());
+            }
+            let table = match e.text_of("schema").map(str::trim).filter(|x| !x.is_empty()) {
+                Some(schema) => format!("{schema}.{table}"),
+                None => table.to_string(),
+            };
+            if yes(e, "ignore_errors") == Some(true) {
+                note("Hop ignored insert errors; Hoppin loads all rows or none".into());
+            }
+            if yes(e, "return_keys") == Some(true) {
+                note("returning generated keys is not carried over".into());
+            }
+            let mut out = Vec::new();
+            if yes(e, "specify_fields") == Some(true) {
+                let mut keep = Vec::new();
+                let mut rename = Vec::new();
+                for f in e
+                    .child("fields")
+                    .map(|f| f.children_named("field"))
+                    .into_iter()
+                    .flatten()
+                {
+                    let column = f.text_of("column_name").unwrap_or("").to_string();
+                    let stream = f.text_of("stream_name").unwrap_or(&column).to_string();
+                    if column.is_empty() {
+                        continue;
+                    }
+                    if stream != column {
+                        rename.push((stream.clone(), column));
+                    }
+                    keep.push(stream);
+                }
+                if !keep.is_empty() {
+                    out.push(StepDef {
+                        name: named(&s.name, "fields"),
+                        kind: StepKind::Select { columns: keep },
+                        note: None,
+                    });
+                }
+                if !rename.is_empty() {
+                    out.push(StepDef {
+                        name: named(&s.name, "column names"),
+                        kind: StepKind::Rename { columns: rename },
+                        note: None,
+                    });
+                }
+            }
+            out.push(StepDef {
+                name: s.name.clone(),
+                kind: StepKind::DbOutput {
+                    url: db.url(conn, notes)?,
+                    table,
+                    truncate: yes(e, "truncate") == Some(true),
+                },
+                note: None,
+            });
+            Ok(out)
         }
         other => Err(match crate::catalog::transform(other).ready_after() {
             Some(p) if p > 1 => format!("planned for roadmap Phase {p}"),
@@ -682,6 +935,12 @@ fn hoppin_core_decimal(s: &str) -> bool {
 mod tests {
     use super::*;
     use crate::xml;
+
+    #[test]
+    fn secrets_stay_out() {
+        assert!(is_secret("DWH_PASSWORD") && is_secret("api_token") && is_secret("DB_PWD"));
+        assert!(!is_secret("DB_FILE") && !is_secret("PROJECT_HOME"));
+    }
 
     #[test]
     fn conditions() {
