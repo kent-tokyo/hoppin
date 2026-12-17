@@ -13,7 +13,7 @@ use std::path::PathBuf;
 
 use hoppin_core::data::{DataError, DataType, Field, Location, Row, Schema, Value};
 
-use crate::blocking::{Sort, key_text};
+use crate::blocking::{Sort, SortKey, key_text};
 use crate::spill::{DEFAULT_MEMORY, Run, cmp_values, row_size};
 use crate::transform::{Outcome, Rows, Transform, cast};
 
@@ -120,7 +120,7 @@ impl Join {
         // Each side gets half of the budget.
         let half = memory.unwrap_or(DEFAULT_MEMORY) / 2;
         let sort =
-            |k: &[String]| Sort::new(k.iter().map(|c| (c.clone(), false)).collect(), Some(half));
+            |k: &[String]| Sort::new(k.iter().map(|c| SortKey::plain(c)).collect(), Some(half));
         Join {
             how,
             left: sort(&left_keys),
@@ -604,12 +604,7 @@ impl Diff {
         memory: Option<usize>,
     ) -> Diff {
         let half = memory.unwrap_or(DEFAULT_MEMORY) / 2;
-        let sort = || {
-            Sort::new(
-                keys.iter().map(|c| (c.clone(), false)).collect(),
-                Some(half),
-            )
-        };
+        let sort = || Sort::new(keys.iter().map(|c| SortKey::plain(c)).collect(), Some(half));
         Diff {
             reference: sort(),
             compare: sort(),

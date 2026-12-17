@@ -196,14 +196,97 @@ pub fn convert(
         if is_error {
             // Hop's hop to the error target is the error route.
             when = Route::Error;
-            notes.push(format!(
-                "{}: error rows go to {} with the columns error_step, error_column and error_reason (Hop's own error field names are not carried over)",
-                h.from, h.to
-            ));
+            let named = file.error_fields.iter().find(|e| e.source == h.from);
+            let mut columns: Vec<(String, String)> = Vec::new();
+            if let Some(n) = named {
+                for (name, expr) in [
+                    (&n.count, "1"),
+                    (&n.descriptions, ERROR_REASON),
+                    (&n.fields, "error_column"),
+                ] {
+                    if let Some(name) = name {
+                        columns.push((name.clone(), expr.to_string()));
+                    }
+                }
+            }
+            if columns.is_empty() {
+                notes.push(format!(
+                    "{}: error rows go to {} with the columns error_step, error_column and error_reason",
+                    h.from, h.to
+                ));
+                hops.push(HopDef {
+                    from: from.1.clone(),
+                    to: to.0.clone(),
+                    when,
+                });
+                continue;
+            }
+            // Hop's error fields, from ours. A Data validator's codes come
+            // from the description of the validation that failed.
+            let calc = format!("{} (error fields)", h.from);
+            let codes = format!("{} (error codes)", h.from);
+            let remove = format!("{} (error fields 2)", h.from);
+            let mut map = None;
+            if let Some(name) = named.and_then(|n| n.codes.clone()) {
+                let known = error_codes(src);
+                if known.is_empty() {
+                    notes.push(format!(
+                        "{}: Hop's error codes are not known; `{name}` is empty",
+                        h.from
+                    ));
+                    columns.push((name, "''".into()));
+                } else {
+                    map = Some(StepDef {
+                        name: codes.clone(),
+                        kind: StepKind::Map {
+                            column: ERROR_REASON.into(),
+                            to: Some(name),
+                            values: known,
+                            default: None,
+                        },
+                        note: None,
+                    });
+                }
+            }
+            let drop: Vec<String> = hoppin_engine::definition::ERROR_COLUMNS
+                .iter()
+                .filter(|c| !columns.iter().any(|(n, _)| n == *c))
+                .map(|c| c.to_string())
+                .collect();
+            steps.push(StepDef {
+                name: calc.clone(),
+                kind: StepKind::Calc { columns },
+                note: None,
+            });
+            let mut last = calc.clone();
+            if let Some(m) = map {
+                steps.push(m);
+                hops.push(HopDef {
+                    from: calc.clone(),
+                    to: codes.clone(),
+                    when: Route::Rows,
+                });
+                last = codes;
+            }
+            steps.push(StepDef {
+                name: remove.clone(),
+                kind: StepKind::Remove { columns: drop },
+                note: None,
+            });
             hops.push(HopDef {
                 from: from.1.clone(),
-                to: to.0.clone(),
+                to: calc,
                 when,
+            });
+            hops.push(HopDef {
+                from: last,
+                to: remove.clone(),
+                when: Route::Rows,
+            });
+            hops.push(HopDef {
+                from: remove,
+                to: to.0.clone(),
+                when: Route::Rows,
             });
             continue;
         }
@@ -1662,6 +1745,7 @@ fn select_values(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>, Stri
     let mut rename = Vec::new();
     let mut remove = Vec::new();
     let mut casts = Vec::new();
+    let mut dates = Vec::new();
     let mut unspecified = false;
     if let Some(fe) = fields_el {
         unspecified = yes(fe, "select_unspecified").unwrap_or(false);
@@ -1691,6 +1775,22 @@ fn select_values(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>, Stri
             if let Some(t) = m.text_of("type") {
                 let ty = hop_type(t, m.text_of("length"), m.text_of("precision"))
                     .ok_or_else(|| format!("type {t} is not supported"))?;
+                // Text to a date with a format mask: read with that pattern.
+                if let ("Date" | "Timestamp", Some(mask)) = (t, m.text_of("conversion_mask"))
+                    && hoppin_engine::funcs::check_date_pattern(mask).is_ok()
+                {
+                    let timed = t == "Timestamp" || mask.contains(['H', 'm', 's']);
+                    dates.push((
+                        name.to_string(),
+                        format!(
+                            "{}({}, '{}')",
+                            if timed { "to_timestamp" } else { "to_date" },
+                            column(name),
+                            mask.replace('\'', "''")
+                        ),
+                    ));
+                    continue;
+                }
                 if m.text_of("conversion_mask").is_some() {
                     notes.push(format!(
                         "{}: format masks of type changes are not applied ({name})",
@@ -1743,6 +1843,9 @@ fn select_values(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>, Stri
     }
     if !casts.is_empty() {
         push("types", StepKind::Cast { columns: casts });
+    }
+    if !dates.is_empty() {
+        push("dates", StepKind::Calc { columns: dates });
     }
     // Give the first step the transform's own name.
     if let Some(first) = out.first_mut() {
@@ -2415,6 +2518,27 @@ fn script_values(s: &Step, note: &mut dyn FnMut(String)) -> Result<Vec<StepDef>,
         });
     }
     Ok(v)
+}
+
+const ERROR_REASON: &str = hoppin_engine::definition::ERROR_COLUMNS[2];
+
+/// A Data validator's error codes by the description its validations give
+/// (only validations with both).
+fn error_codes(s: &Step) -> Vec<(String, String)> {
+    if s.type_id != "Validator" {
+        return Vec::new();
+    }
+    let mut out: Vec<(String, String)> = Vec::new();
+    for v in s.element.children_named("validator_field") {
+        let (Some(d), Some(c)) = (v.text_of("error_description"), v.text_of("error_code")) else {
+            continue;
+        };
+        let (d, c) = (d.trim(), c.trim());
+        if !d.is_empty() && !c.is_empty() && !out.iter().any(|(k, _)| k == d) {
+            out.push((d.to_string(), c.to_string()));
+        }
+    }
+    out
 }
 
 #[cfg(test)]

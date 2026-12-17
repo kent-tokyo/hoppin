@@ -652,8 +652,9 @@ impl Func {
                 if v.is_null() {
                     return Ok(Value::Null);
                 }
+                // Dates and timestamps need no pattern.
                 let t = match (&self.pattern, &v) {
-                    (Some(p), _) => {
+                    (Some(p), v) if !matches!(v, Value::Date(_) | Value::Timestamp(_)) => {
                         let s = v.to_string();
                         parse_with(p, s.trim()).ok_or_else(|| {
                             format!(

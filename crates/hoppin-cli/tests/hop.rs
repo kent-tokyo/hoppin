@@ -476,7 +476,16 @@ fn import_branches_and_routes() {
     assert_eq!(read("通常.csv").lines().count(), 4);
     assert_eq!(read("マイナス.csv").lines().count(), 3);
     assert_eq!(read("控え.csv").lines().count(), 7);
-    assert!(read("エラー.csv").contains("S-0005,返品,abc,金額が数字でない,金額チェック,金額,"));
+    // Hop's error field names.
+    let errors = read("エラー.csv");
+    assert!(
+        errors.starts_with("伝票番号,区分,金額,備考,errors,error_text,error_field\n"),
+        "{errors}"
+    );
+    assert!(
+        errors.contains("S-0005,返品,abc,金額が数字でない,1,\"column `金額` is `abc`"),
+        "{errors}"
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -575,8 +584,14 @@ fn import_validator() {
     );
     let errors = std::fs::read_to_string(dir.join("out/検証エラー_202611.csv")).unwrap();
     assert!(
-        errors.contains(
-            "S-0001, 通常 ,3,\"1,200\",2026/11/04,,入力検証,数量,数量: `3` is more than 2"
+        errors.contains("S-0001, 通常 ,3,\"1,200\",2026/11/04,,1,数量は 1〜2,数量,QTY_RANGE"),
+        "{errors}"
+    );
+    // Hop's error field names replace ours; a validation without a code
+    // gives an empty one.
+    assert!(
+        errors.starts_with(
+            "伝票番号,区分,数量,単価,売上日,備考,errors,error_text,error_field,error_code\n"
         ),
         "{errors}"
     );

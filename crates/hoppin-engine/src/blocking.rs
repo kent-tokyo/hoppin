@@ -20,17 +20,45 @@ fn missing(name: &str, schema: &Schema) -> DataError {
     )
 }
 
-/// Parses sort keys: `"区分"`, `"金額 desc"`, `"売上 日 asc"`.
-pub fn sort_key(s: &str) -> (String, bool) {
-    let t = s.trim();
-    if let Some((name, dir)) = t.rsplit_once(char::is_whitespace) {
-        match dir.to_ascii_lowercase().as_str() {
-            "desc" | "descending" => return (name.trim().to_string(), true),
-            "asc" | "ascending" => return (name.trim().to_string(), false),
-            _ => {}
+/// A sort column: name, descending, text without letter case.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SortKey {
+    pub name: String,
+    pub desc: bool,
+    pub ignore_case: bool,
+}
+
+impl SortKey {
+    /// Ascending, with letter case.
+    pub fn plain(name: &str) -> SortKey {
+        SortKey {
+            name: name.to_string(),
+            desc: false,
+            ignore_case: false,
         }
     }
-    (t.to_string(), false)
+}
+
+/// Parses sort keys: `"区分"`, `"金額 desc"`, `"売上 日 asc"`,
+/// `"名前 ignore-case"`, `"名前 desc ignore-case"`.
+pub fn sort_key(s: &str) -> SortKey {
+    let mut t = s.trim();
+    let mut key = SortKey {
+        name: String::new(),
+        desc: false,
+        ignore_case: false,
+    };
+    while let Some((name, word)) = t.rsplit_once(char::is_whitespace) {
+        match word.to_ascii_lowercase().as_str() {
+            "desc" | "descending" => key.desc = true,
+            "asc" | "ascending" => {}
+            "ignore-case" => key.ignore_case = true,
+            _ => break,
+        }
+        t = name.trim_end();
+    }
+    key.name = t.to_string();
+    key
 }
 
 /// Text that is equal for equal values (`1`, `1.0` and `1.00` are one
@@ -75,7 +103,7 @@ pub fn key_text(values: &[&Value]) -> String {
 
 /// Sorts rows by columns (stable: equal rows keep their order).
 pub struct Sort {
-    keys: Vec<(String, bool)>,
+    keys: Vec<SortKey>,
     resolved: Vec<Key>,
     buf: Vec<Row>,
     size: usize,
@@ -85,8 +113,8 @@ pub struct Sort {
 }
 
 impl Sort {
-    /// `keys`: column and descending. `memory`: bytes before spilling.
-    pub fn new(keys: Vec<(String, bool)>, memory: Option<usize>) -> Sort {
+    /// `keys`: columns and their order. `memory`: bytes before spilling.
+    pub fn new(keys: Vec<SortKey>, memory: Option<usize>) -> Sort {
         Sort {
             keys,
             resolved: Vec::new(),
@@ -114,10 +142,13 @@ impl Transform for Sort {
         self.resolved = self
             .keys
             .iter()
-            .map(|(n, desc)| {
+            .map(|k| {
                 Ok(Key {
-                    index: input.index_of(n).ok_or_else(|| missing(n, input))?,
-                    desc: *desc,
+                    index: input
+                        .index_of(&k.name)
+                        .ok_or_else(|| missing(&k.name, input))?,
+                    desc: k.desc,
+                    ignore_case: k.ignore_case,
                 })
             })
             .collect::<Result<_, DataError>>()?;
@@ -617,7 +648,11 @@ impl GroupBy {
 
     fn key_order(&self) -> Vec<Key> {
         (0..self.keys.len())
-            .map(|index| Key { index, desc: false })
+            .map(|index| Key {
+                index,
+                desc: false,
+                ignore_case: false,
+            })
             .collect()
     }
 
@@ -903,6 +938,43 @@ mod tests {
             );
             if memory.is_some() {
                 assert_eq!(s.runs.len(), 5);
+            }
+        }
+    }
+
+    #[test]
+    fn sorts_text_without_letter_case() {
+        assert_eq!(
+            sort_key("名前 desc ignore-case"),
+            SortKey {
+                name: "名前".into(),
+                desc: true,
+                ignore_case: true
+            }
+        );
+        assert_eq!(sort_key("売上 日 asc"), SortKey::plain("売上 日"));
+        let schema = Schema::new(vec![Field::new("name", DataType::String)]);
+        for (key, want) in [
+            ("name", ["Hop", "Spark", "flink"]),
+            ("name ignore-case", ["flink", "Hop", "Spark"]),
+            ("name desc ignore-case", ["Spark", "Hop", "flink"]),
+        ] {
+            for memory in [None, Some(1)] {
+                let mut s = Sort::new(vec![sort_key(key)], memory);
+                s.output_schema(&schema).unwrap();
+                for t in ["Spark", "flink", "Hop"] {
+                    s.apply(Row {
+                        row: 1,
+                        values: vec![Value::Text(t.into())],
+                    })
+                    .unwrap();
+                }
+                let got: Vec<String> = s
+                    .finish()
+                    .unwrap()
+                    .map(|r| r.unwrap().values[0].to_string())
+                    .collect();
+                assert_eq!(got, want, "{key} {memory:?}");
             }
         }
     }

@@ -291,7 +291,7 @@ pub enum StepKind {
         columns: Vec<(String, String)>,
         all: Option<String>,
     },
-    /// Sort rows: `"列"` or `"列 desc"`.
+    /// Sort rows: `"列"`, `"列 desc"`, `"列 ignore-case"`.
     Sort {
         columns: Vec<String>,
         /// Memory before using temporary files (`512MB`).
@@ -947,6 +947,7 @@ const RULE_KEYS: &[&str] = &[
     "max-length",
     "pattern",
     "allowed",
+    "message",
 ];
 
 fn rule(v: &Value, what: &str) -> Result<crate::validate::Rule, String> {
@@ -1004,9 +1005,11 @@ fn rule(v: &Value, what: &str) -> Result<crate::validate::Rule, String> {
             Some(v) => list(v, "allowed").map_err(|e| format!("{what}: {e}"))?,
             None => Vec::new(),
         },
+        message: s("message")?,
     };
     if r == (crate::validate::Rule {
         column: r.column.clone(),
+        message: r.message.clone(),
         ..Default::default()
     }) {
         return Err(format!(
@@ -2729,7 +2732,12 @@ impl PipelineDef {
                         if let Some(t) = r.ty {
                             items.push(format!("type = {}", q(&type_text(t))));
                         }
-                        for (k, v) in [("min", &r.min), ("max", &r.max), ("pattern", &r.pattern)] {
+                        for (k, v) in [
+                            ("min", &r.min),
+                            ("max", &r.max),
+                            ("pattern", &r.pattern),
+                            ("message", &r.message),
+                        ] {
                             if let Some(v) = v {
                                 items.push(format!("{k} = {}", q(v)));
                             }

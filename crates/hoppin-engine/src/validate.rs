@@ -29,6 +29,9 @@ pub struct Rule {
     pub pattern: Option<String>,
     /// The value must be one of these.
     pub allowed: Vec<String>,
+    /// The reason given when the value breaks a rule, instead of one that
+    /// names the rule.
+    pub message: Option<String>,
 }
 
 /// A bound, ready to compare.
@@ -212,6 +215,13 @@ impl Transform for Validate {
                 continue;
             }
             column.get_or_insert_with(|| c.rule.column.clone());
+            if let Some(m) = &c.rule.message {
+                reasons.push(m.clone());
+                if !self.all {
+                    break;
+                }
+                continue;
+            }
             for w in why {
                 reasons.push(format!("{}: {w}", c.rule.column));
                 if !self.all {
@@ -268,6 +278,34 @@ mod tests {
                 }
             })
             .collect()
+    }
+
+    #[test]
+    fn own_message() {
+        let rules = vec![Rule {
+            column: "金額".into(),
+            min: Some("0".into()),
+            max: Some("100".into()),
+            message: Some("金額は 0〜100".into()),
+            ..Rule::default()
+        }];
+        let got = run(
+            rules,
+            true,
+            &[
+                &["", "50", "", ""],
+                &["", "-1", "", ""],
+                &["", "101", "", ""],
+            ],
+        );
+        assert_eq!(
+            got,
+            [
+                None,
+                Some("金額は 0〜100".into()),
+                Some("金額は 0〜100".into())
+            ]
+        );
     }
 
     #[test]

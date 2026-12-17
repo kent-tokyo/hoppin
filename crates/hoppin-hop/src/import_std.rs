@@ -655,14 +655,17 @@ fn sort_rows(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>, String> 
     for f in fields(e) {
         let name = txt(f, "name").ok_or("a sort field without a name")?;
         names.push(name.to_string());
-        columns.push(if txt(f, "ascending").is_some_and(|a| a == "N") {
-            format!("{name} desc")
-        } else {
-            name.to_string()
-        });
-        if txt(f, "case_sensitive").is_some_and(|c| c == "N") || flag(f, "collator_enabled") {
+        let mut column = name.to_string();
+        if txt(f, "ascending").is_some_and(|a| a == "N") {
+            column.push_str(" desc");
+        }
+        if txt(f, "case_sensitive").is_some_and(|c| c == "N") {
+            column.push_str(" ignore-case");
+        }
+        columns.push(column);
+        if flag(f, "collator_enabled") {
             notes.push(format!(
-                "{}: `{name}` is sorted by character code (case-sensitive, no collator)",
+                "{}: `{name}` is sorted by character code (no collator)",
                 s.name
             ));
         }
@@ -999,10 +1002,12 @@ fn validator(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>, String> 
             max_length: length("max_length"),
             pattern: patterns.pop(),
             allowed,
+            message: txt(v, "error_description").map(str::to_string),
         };
         if rule
             != (hoppin_engine::validate::Rule {
                 column: rule.column.clone(),
+                message: rule.message.clone(),
                 ..Default::default()
             })
         {
