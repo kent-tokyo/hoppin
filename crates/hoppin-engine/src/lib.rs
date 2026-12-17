@@ -30,6 +30,7 @@ pub mod sftp;
 pub mod spill;
 pub mod suggest;
 pub mod transform;
+pub mod unit_test;
 pub mod validate;
 pub mod window;
 pub mod workflow;

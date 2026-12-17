@@ -39,6 +39,7 @@ pub const ACTION_TYPES: &[&str] = &[
     "check",
     "row-count",
     "check-db",
+    "run-tests",
     "shell",
 ];
 
@@ -333,6 +334,10 @@ pub enum ActionKind {
         is: Compare,
         to: i64,
     },
+    /// Runs pipeline tests ([`crate::unit_test`]); succeeds when all pass.
+    RunTests {
+        files: Vec<String>,
+    },
     /// Succeeds when every connection opens.
     CheckDb {
         urls: Vec<String>,
@@ -376,6 +381,7 @@ impl ActionKind {
             ActionKind::Check { .. } => "check",
             ActionKind::RowCount { .. } => "row-count",
             ActionKind::CheckDb { .. } => "check-db",
+            ActionKind::RunTests { .. } => "run-tests",
             ActionKind::Shell { .. } => "shell",
         }
     }
@@ -568,6 +574,7 @@ pub fn action_keys(ty: &str) -> Option<&'static [&'static str]> {
         "check" => &["value", "is", "to", "as"],
         "row-count" => &["url", "table", "query", "is", "to"],
         "check-db" => &["url", "urls"],
+        "run-tests" => &["file", "files"],
         "shell" => &["command", "folder"],
         _ => return None,
     })
@@ -850,6 +857,31 @@ fn action(t: &Table, i: usize) -> Result<ActionDef, String> {
             }
             ActionKind::CheckDb { urls }
         }
+        "run-tests" => {
+            let mut files = Vec::new();
+            if let Some(f) = opt("file")? {
+                files.push(f);
+            }
+            match get("files") {
+                None => {}
+                Some(Value::Array(a)) => {
+                    for v in a {
+                        files.push(text(v, "files").map_err(|e| format!("{what}: {e}"))?);
+                    }
+                }
+                Some(_) => {
+                    return Err(format!(
+                        "{what}: `files` is a list, for example files = [\"tests/sales.test.toml\"]"
+                    ));
+                }
+            }
+            if files.is_empty() {
+                return Err(format!(
+                    "{what}: a run-tests action needs `file` or `files`"
+                ));
+            }
+            ActionKind::RunTests { files }
+        }
         "shell" => ActionKind::Shell {
             command: req("command")?,
             folder: opt("folder")?,
@@ -1079,6 +1111,14 @@ impl WorkflowDef {
                         let _ = writeln!(o, "query = {}", q(t));
                     }
                     let _ = writeln!(o, "is = {}\nto = {to}", q(is.name()));
+                }
+                ActionKind::RunTests { files } => {
+                    if let [f] = files.as_slice() {
+                        let _ = writeln!(o, "file = {}", q(f));
+                    } else {
+                        let items: Vec<String> = files.iter().map(|u| q(u)).collect();
+                        let _ = writeln!(o, "files = [{}]", items.join(", "));
+                    }
                 }
                 ActionKind::CheckDb { urls } => {
                     if let [u] = urls.as_slice() {
@@ -1728,6 +1768,26 @@ impl Ctx<'_> {
                     Ok(shown)
                 } else {
                     Err(format!("not true: {shown}"))
+                }
+            }
+            ActionKind::RunTests { files } => {
+                let mut failed = Vec::new();
+                for f in files {
+                    let p = self.path(f)?;
+                    let r = crate::unit_test::run_file(&p, &[], &self.opts.env_file);
+                    if !r.ok {
+                        failed.push(format!("{}: {}", r.name, r.failures.join("; ")));
+                    }
+                }
+                if failed.is_empty() {
+                    Ok(format!("{} test(s) passed", files.len()))
+                } else {
+                    Err(format!(
+                        "{} of {} test(s) failed: {}",
+                        failed.len(),
+                        files.len(),
+                        failed.join(" | ")
+                    ))
                 }
             }
             ActionKind::CheckDb { urls } => {

@@ -254,6 +254,23 @@ pub fn convert(
             }
             *f = imported_name(f);
         }
+        if let ActionKind::RunTests { files } = &mut a.kind {
+            for f in files.iter_mut() {
+                let json = project
+                    .metadata_folder
+                    .join("unit-test")
+                    .join(format!("{f}.json"));
+                *f = crate::import_test::relative(
+                    folder,
+                    &crate::import_test::test_file_name(&json),
+                )
+                .to_string_lossy()
+                .replace('\\', "/");
+                if !runs.contains(&json) {
+                    runs.push(json);
+                }
+            }
+        }
     }
     let _ = folder;
     Ok(ImportedWorkflow {
@@ -639,6 +656,24 @@ fn action(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<Actio
             }
             ActionKind::CheckDb { urls }
         }
+        "RunPipelineTests" => {
+            let names: Vec<String> = e
+                .child("test_names")
+                .map(|t| {
+                    t.children_named("test_name")
+                        .filter_map(|n| n.text_of("name").map(|s| s.trim().to_string()))
+                        .collect()
+                })
+                .unwrap_or_default();
+            if names.is_empty() {
+                return Err("no test is selected".into());
+            }
+            if yes(e, "parallel") {
+                notes.push("the tests run one after another, not in parallel".into());
+            }
+            // Test names for now; the import turns them into file names.
+            ActionKind::RunTests { files: names }
+        }
         "SHELL" => {
             if yes(e, "arg_from_previous") || yes(e, "exec_per_row") {
                 return Err("runs once per result row; not supported yet".into());
@@ -893,7 +928,7 @@ fn each_text(k: &mut ActionKind, f: &dyn Fn(&str) -> String) {
                 g(f);
             }
         }
-        ActionKind::CheckDb { .. } => {}
+        ActionKind::CheckDb { .. } | ActionKind::RunTests { .. } => {}
         ActionKind::Wait { .. } | ActionKind::Success | ActionKind::Fail { message: None } => {}
     }
 }

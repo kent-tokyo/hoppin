@@ -917,3 +917,48 @@ fn import_pipeline_executor() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A Hop project with a pipeline unit test (golden data set) run by a
+/// workflow: the import brings the workflow, the test and the pipeline.
+#[test]
+fn import_and_run_unit_tests() {
+    let dir = std::env::temp_dir().join(format!("hoppin-unit-test-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    copy_dir(
+        &PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/hop/unit-test"),
+        &dir,
+    );
+    let (ok, out, err) = hoppin(&[
+        "hop",
+        "import",
+        dir.join("月次テスト.hwf").to_str().unwrap(),
+    ]);
+    assert!(ok, "{out}{err}");
+    let test = dir.join("metadata/unit-test/売上集計 UNIT.test.toml");
+    let text = std::fs::read_to_string(&test).unwrap();
+    assert!(
+        text.contains(r#"pipeline = "../../売上集計.hoppin.toml""#)
+            && text.contains(r#"columns = { "金額" = "売上金額" }"#),
+        "{text}"
+    );
+    assert!(dir.join("売上集計.hoppin.toml").exists(), "{out}");
+    let wf = dir.join("月次テスト.hoppin.toml");
+    let (ok, out, err) = hoppin(&["run", wf.to_str().unwrap()]);
+    assert!(ok, "{out}{err}");
+    assert!(out.contains("1 test(s) passed"), "{out}");
+    // A wrong expected value: `hoppin test` names the row and column, and
+    // the workflow fails.
+    let golden = dir.join("datasets/golden-売上.csv");
+    let csv = std::fs::read_to_string(&golden).unwrap();
+    std::fs::write(&golden, csv.replace("東京,1500.0", "東京,1600")).unwrap();
+    let (ok, out, _) = hoppin(&["test", dir.join("metadata").to_str().unwrap()]);
+    assert!(!ok);
+    assert!(
+        out.contains("FAIL 売上集計 UNIT")
+            && out.contains(r#"row 2, column 金額: got "1500", expected "1600""#),
+        "{out}"
+    );
+    let (ok, out, err) = hoppin(&["run", wf.to_str().unwrap()]);
+    assert!(!ok, "{out}{err}");
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -42,6 +42,12 @@ impl Project {
         let mut dir = Some(start.as_path());
         while let Some(d) = dir {
             if d.join("project-config.json").is_file() {
+                // `a.hpl` has the parent "": the current folder.
+                let d = if d.as_os_str().is_empty() {
+                    Path::new(".")
+                } else {
+                    d
+                };
                 return Project::load(d);
             }
             dir = d.parent();
@@ -162,7 +168,7 @@ impl Project {
     }
 }
 
-fn read_json(path: &Path) -> Result<Value, String> {
+pub(crate) fn read_json(path: &Path) -> Result<Value, String> {
     let bytes = std::fs::read(path).map_err(|e| format!("cannot read the file: {e}"))?;
     let bytes = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&bytes);
     serde_json::from_slice(bytes).map_err(|e| format!("not valid JSON: {e}"))

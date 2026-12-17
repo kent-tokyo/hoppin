@@ -123,7 +123,7 @@ hoppin vars --env-file prod.env monthly.toml  # every value it would run with, a
 - **Variables**: `--param`, then environment variables, then `--env-file`, then the file's defaults; `${NAME:-text}` fallbacks. Secrets are masked in `hoppin vars`.
 - **Results**: exit status 0 (success), 2 (rows rejected) or 1 (error); `--json` prints the result as JSON for schedulers and scripts.
 
-See [Pipeline definitions](docs/pipelines.md) and [Workflows](docs/workflows.md).
+See [Pipeline definitions](docs/pipelines.md), [Workflows](docs/workflows.md) and [Pipeline tests](docs/tests.md) (`hoppin test`: compare a step's rows with expected CSV files).
 
 ## Moving from Apache Hop
 

@@ -82,6 +82,7 @@ hoppin run monthly.toml --check   # ワークフローと実行するパイプ�
 | `check` | `value`, `is`、`to`, `as` | `value`（ふつうは `"${COUNT}"`）を `to` と `is` の方法で比べ、成り立てば成功です: `equal`、`not-equal`、`less`、`less-or-equal`、`greater`、`greater-or-equal`、`contains`、`not-contains`、`starts-with`、`ends-with`、`empty`、`not-empty`、`in`、`not-in`（`to` はカンマ区切りの一覧）。`as = "number"` で数値として比べます（指定がなければ、両方が数値なら数値、それ以外は文字列として比べます）。 |
 | `row-count` | `url`、`table` か `query`、`is`, `to` | 行数を数え、`to`（既定 0）と `is`（既定 `greater`: 行があれば成功）で比べます。 |
 | `check-db` | `url` か `urls` | すべての接続を開ければ成功です。 |
+| `run-tests` | `file` か `files` | [パイプラインのテスト](tests.ja.md)を実行します。すべて成功すれば成功し、失敗した内容をメッセージに出します。 |
 | `shell` | `command`、`folder` | コマンドを `sh -c`（Linux、macOS）か `cmd /C`（Windows）で `folder`（既定はワークフローのフォルダー）で実行し、終了コード 0 なら成功です。`${NAME}` にはワークフローの値を入れ、環境変数としても渡します。それ以外の `${...}` はシェルの変数としてそのまま残します。失敗したときは標準エラーを表示します。 |
 | `success` | | ワークフローを成功で終えます。 |
 | `fail` | `message` | ワークフローを失敗で終え、メッセージを表示します。 |

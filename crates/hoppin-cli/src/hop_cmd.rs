@@ -7,7 +7,7 @@ hoppin hop: Apache Hop projects (.hpl pipelines, .hwf workflows)
 
 Usage:
   hoppin hop analyze [--env FILE]... [--json] <project folder | file.hpl | file.hwf>
-  hoppin hop import  [--env FILE]... [-o FILE] [--force] <file.hpl | file.hwf>
+  hoppin hop import  [--env FILE]... [-o FILE] [--force] <file.hpl | file.hwf | unit-test.json>
   hoppin hop compare [--env FILE]... [--param NAME=VALUE]... [--ignore-order]
                      (--hop HOP_FOLDER | --hop-output FILE) <file.hpl> [-- HOP_ARGS...]
 
@@ -28,7 +28,9 @@ import    converts a pipeline to a Hoppin pipeline definition (run it with
           `analyze` says what other pipelines need. A workflow becomes a
           Hoppin workflow, and each pipeline and workflow it runs is
           imported next to its Hop file (existing files are kept unless
-          --force).
+          --force), with the unit tests it runs. A pipeline unit test
+          (metadata/unit-test/<name>.json) becomes <name>.test.toml next to
+          it, for `hoppin test`, and its pipeline is imported too.
 
 compare   runs a pipeline with Apache Hop and with Hoppin and compares the
           two outputs row by row. --hop names the Hop folder (or set
@@ -142,9 +144,14 @@ fn import(args: &[String]) -> Result<u8, String> {
         }
     }
     let path = path.ok_or("give a .hpl or .hwf file, for example: hoppin hop import sales.hpl")?;
-    let kind = hoppin_hop::model::HopFile::read(&path)
-        .map_err(|e| format!("{}: {e}", path.display()))?
-        .kind;
+    let is_test = hoppin_hop::import_test::is_unit_test(&path);
+    let kind = if is_test {
+        hoppin_hop::model::Kind::Workflow
+    } else {
+        hoppin_hop::model::HopFile::read(&path)
+            .map_err(|e| format!("{}: {e}", path.display()))?
+            .kind
+    };
     let out = out.unwrap_or_else(|| default_output(&path));
     if out.exists() && !force {
         return Err(format!(
@@ -152,7 +159,7 @@ fn import(args: &[String]) -> Result<u8, String> {
             out.display()
         ));
     }
-    if kind == hoppin_hop::model::Kind::Pipeline {
+    if !is_test && kind == hoppin_hop::model::Kind::Pipeline {
         let imported = hoppin_hop::import::import(&path, &env)?;
         write_imported(
             &path,
@@ -193,20 +200,31 @@ fn import(args: &[String]) -> Result<u8, String> {
                 continue;
             }
         }
-        let result = match hoppin_hop::model::HopFile::read(&src).map(|f| f.kind) {
-            Ok(hoppin_hop::model::Kind::Pipeline) => {
-                hoppin_hop::import::import(&src, &env).map(|i| {
-                    let n = format!("{} steps", i.definition.steps.len());
-                    (i.definition.to_toml(), i.notes, n, Vec::new())
-                })
+        let result = if src.extension().is_some_and(|e| e == "json") {
+            hoppin_hop::import_test::import_test(&src).map(|i| {
+                let n = format!("{} expected data sets", i.test.expect.len());
+                (
+                    hoppin_engine::unit_test::to_toml(&i.test),
+                    i.notes,
+                    n,
+                    i.runs,
+                )
+            })
+        } else {
+            match hoppin_hop::model::HopFile::read(&src).map(|f| f.kind) {
+                Ok(hoppin_hop::model::Kind::Pipeline) => hoppin_hop::import::import(&src, &env)
+                    .map(|i| {
+                        let n = format!("{} steps", i.definition.steps.len());
+                        (i.definition.to_toml(), i.notes, n, Vec::new())
+                    }),
+                Ok(hoppin_hop::model::Kind::Workflow) => {
+                    hoppin_hop::import_wf::import_workflow(&src, &env).map(|i| {
+                        let n = format!("{} actions", i.definition.actions.len());
+                        (i.definition.to_toml(), i.notes, n, i.runs)
+                    })
+                }
+                Err(e) => Err(e),
             }
-            Ok(hoppin_hop::model::Kind::Workflow) => {
-                hoppin_hop::import_wf::import_workflow(&src, &env).map(|i| {
-                    let n = format!("{} actions", i.definition.actions.len());
-                    (i.definition.to_toml(), i.notes, n, i.runs)
-                })
-            }
-            Err(e) => Err(e),
         };
         match result {
             Ok((text, notes, count, runs)) => {
@@ -228,12 +246,20 @@ fn import(args: &[String]) -> Result<u8, String> {
             "{failed} file(s) the workflow runs were not imported; the workflow fails at those actions until they are"
         );
     }
-    println!("Run it with: hoppin run {}", out.display());
+    if is_test {
+        println!("Run it with: hoppin test {}", out.display());
+    } else {
+        println!("Run it with: hoppin run {}", out.display());
+    }
     Ok(0)
 }
 
-/// `sales.hpl` -> `sales.hoppin.toml` in the same folder.
+/// `sales.hpl` -> `sales.hoppin.toml` in the same folder (a unit test
+/// `x.json` -> `x.test.toml`).
 fn default_output(path: &std::path::Path) -> PathBuf {
+    if path.extension().is_some_and(|e| e == "json") {
+        return hoppin_hop::import_test::test_file_name(path);
+    }
     let stem = path
         .file_stem()
         .map(|s| s.to_string_lossy().into_owned())

@@ -1,0 +1,269 @@
+//! Imports Apache Hop pipeline unit tests (`metadata/unit-test/*.json`,
+//! with their data sets in `metadata/dataset/*.json` and CSV files in the
+//! data sets folder) as Hoppin test files
+//! ([`hoppin_engine::unit_test`]).
+
+use std::path::{Component, Path, PathBuf};
+
+use hoppin_engine::unit_test::{DataSet, TestDef};
+use serde_json::Value;
+
+use crate::project::{Project, read_json};
+
+pub struct ImportedTest {
+    pub test: TestDef,
+    pub notes: Vec<String>,
+    /// The pipeline the test runs (to import as well).
+    pub runs: Vec<PathBuf>,
+}
+
+/// The file a test gets: `x.json` → `x.test.toml` next to it.
+pub fn test_file_name(json: &Path) -> PathBuf {
+    let stem = json
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    json.with_file_name(format!("{stem}.test.toml"))
+}
+
+/// Whether `path` looks like a Hop unit test file.
+pub fn is_unit_test(path: &Path) -> bool {
+    path.extension().is_some_and(|e| e == "json")
+        && read_json(path).is_ok_and(|j| j.get("golden_data_sets").is_some())
+}
+
+/// `to` written relative to the folder `from` (both made absolute).
+pub fn relative(from: &Path, to: &Path) -> PathBuf {
+    let abs = |p: &Path| -> Vec<String> {
+        let p = if p.is_absolute() {
+            p.to_path_buf()
+        } else {
+            std::env::current_dir().unwrap_or_default().join(p)
+        };
+        let mut out: Vec<String> = Vec::new();
+        for c in p.components() {
+            match c {
+                Component::ParentDir => {
+                    out.pop();
+                }
+                Component::CurDir => {}
+                c => out.push(c.as_os_str().to_string_lossy().into_owned()),
+            }
+        }
+        out
+    };
+    let (a, b) = (abs(from), abs(to));
+    let common = a.iter().zip(&b).take_while(|(x, y)| x == y).count();
+    let mut p = PathBuf::new();
+    for _ in common..a.len() {
+        p.push("..");
+    }
+    for c in &b[common..] {
+        p.push(c);
+    }
+    p
+}
+
+/// Forward slashes, so that the file works on every system.
+fn slash(p: &Path) -> String {
+    p.to_string_lossy().replace('\\', "/")
+}
+
+fn s<'a>(v: &'a Value, k: &str) -> &'a str {
+    v.get(k).and_then(Value::as_str).unwrap_or("").trim()
+}
+
+/// Imports the unit test at `path`.
+pub fn import_test(path: &Path) -> Result<ImportedTest, String> {
+    let json = read_json(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    if json.get("golden_data_sets").is_none() {
+        return Err(format!(
+            "{} is not a Hop pipeline unit test (no golden_data_sets)",
+            path.display()
+        ));
+    }
+    // Absolute, so that the project folder is found as a full path.
+    let abs = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+    let path = abs.as_path();
+    let project = Project::find(path);
+    let here = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let mut notes = Vec::new();
+    // The pipeline: relative to the project (or to basePath).
+    let pf = s(&json, "pipeline_filename");
+    if pf.is_empty() {
+        return Err("the test names no pipeline".into());
+    }
+    let config = read_json(&project.root.join("project-config.json")).ok();
+    // Hop sets HOP_UNIT_TESTS_FOLDER to the project's unit tests base path.
+    let tests_folder = config
+        .as_ref()
+        .and_then(|c| c.get("unitTestsBasePath"))
+        .and_then(Value::as_str)
+        .unwrap_or("${PROJECT_HOME}")
+        .to_string();
+    let base = s(&json, "basePath").replace("${HOP_UNIT_TESTS_FOLDER}", &tests_folder);
+    let base = base.as_str();
+    let base_dir = if base.is_empty() {
+        project.root.clone()
+    } else {
+        project
+            .resolve_path(base, &project.root)
+            .ok_or_else(|| format!("the base path {base} uses a variable without a value"))?
+    };
+    let pipeline = project
+        .resolve_path(pf, &base_dir)
+        .ok_or_else(|| format!("the pipeline {pf} uses a variable without a value"))?;
+    let hoppin_pipeline =
+        PathBuf::from(crate::import_wf::imported_name(&pipeline.to_string_lossy()));
+    // The data sets folder.
+    let csv_folder = config
+        .as_ref()
+        .and_then(|c| c.get("dataSetsCsvFolder"))
+        .and_then(Value::as_str)
+        .and_then(|f| project.resolve_path(f, &project.root))
+        .unwrap_or_else(|| project.root.join("datasets"));
+    let data_set = |v: &Value, what: &str| -> Result<DataSet, String> {
+        let name = s(v, "data_set_name");
+        let meta_path = project
+            .metadata_folder
+            .join("dataset")
+            .join(format!("{name}.json"));
+        let meta = read_json(&meta_path)
+            .map_err(|e| format!("data set {name}: {}: {e}", meta_path.display()))?;
+        let file = s(&meta, "base_filename");
+        if file.is_empty() {
+            return Err(format!("data set {name} has no CSV file name"));
+        }
+        let folder = match s(&meta, "folder_name") {
+            "" | "${HOP_DATASETS_FOLDER}" => csv_folder.clone(),
+            f => project
+                .resolve_path(f, &project.root)
+                .unwrap_or_else(|| csv_folder.clone()),
+        };
+        let mut columns = Vec::new();
+        for m in v
+            .get("field_mappings")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            let (t, d) = (s(m, "transform_field"), s(m, "data_set_field"));
+            if !t.is_empty() && t != d {
+                columns.push((t.to_string(), d.to_string()));
+            }
+        }
+        let order: Vec<String> = v
+            .get("field_order")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .filter(|d| !d.trim().is_empty())
+            .map(|d| {
+                columns
+                    .iter()
+                    .find(|(_, f)| f == d)
+                    .map_or(d.to_string(), |(t, _)| t.clone())
+            })
+            .collect();
+        let step = s(v, "transform_name");
+        if step.is_empty() {
+            return Err(format!("{what} {name} names no transform"));
+        }
+        Ok(DataSet {
+            step: step.to_string(),
+            file: slash(&relative(here, &folder.join(file))),
+            columns,
+            order,
+        })
+    };
+    let mut expect = Vec::new();
+    for g in json
+        .get("golden_data_sets")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        expect.push(data_set(g, "golden data set")?);
+    }
+    if expect.is_empty() {
+        return Err("the test has no golden data set, so it checks nothing".into());
+    }
+    let mut input = Vec::new();
+    for g in json
+        .get("input_data_sets")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        let mut d = data_set(g, "input data set")?;
+        d.order.clear();
+        input.push(d);
+    }
+    let parameters: Vec<(String, String)> = json
+        .get("variableValues")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|v| !s(v, "key").is_empty())
+        .map(|v| (s(v, "key").to_string(), s(v, "value").to_string()))
+        .collect();
+    if json
+        .get("database_replacements")
+        .and_then(Value::as_array)
+        .is_some_and(|a| !a.is_empty())
+    {
+        notes.push(
+            "database replacements are not carried over; the pipeline uses its own connections"
+                .into(),
+        );
+    }
+    if json
+        .get("trans_test_tweaks")
+        .and_then(Value::as_array)
+        .is_some_and(|a| !a.is_empty())
+    {
+        return Err("the test removes or bypasses transforms (tweaks); not supported yet".into());
+    }
+    let name = match s(&json, "name") {
+        "" => path
+            .file_stem()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default(),
+        n => n.to_string(),
+    };
+    Ok(ImportedTest {
+        test: TestDef {
+            name,
+            pipeline: slash(&relative(here, &hoppin_pipeline)),
+            parameters,
+            expect,
+            input,
+        },
+        notes,
+        runs: vec![pipeline],
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn relative_paths() {
+        assert_eq!(
+            relative(
+                Path::new("/p/metadata/unit-test"),
+                Path::new("/p/datasets/a.csv")
+            ),
+            PathBuf::from("../../datasets/a.csv")
+        );
+        assert_eq!(
+            relative(Path::new("/p"), Path::new("/p/./x/../a.hpl")),
+            PathBuf::from("a.hpl")
+        );
+    }
+}

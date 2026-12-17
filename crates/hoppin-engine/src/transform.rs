@@ -322,9 +322,10 @@ pub fn cast(v: &Value, ty: DataType) -> Result<Value, String> {
     let fail = || format!("`{text}` is not a valid {ty}");
     Ok(match ty {
         DataType::String => Value::Text(text.clone()),
+        // Y / N as Apache Hop writes booleans.
         DataType::Boolean => match t {
-            "true" | "TRUE" | "True" | "1" => Value::Bool(true),
-            "false" | "FALSE" | "False" | "0" => Value::Bool(false),
+            "true" | "TRUE" | "True" | "1" | "Y" | "y" => Value::Bool(true),
+            "false" | "FALSE" | "False" | "0" | "N" | "n" => Value::Bool(false),
             _ => return Err(fail()),
         },
         DataType::Integer => match v {

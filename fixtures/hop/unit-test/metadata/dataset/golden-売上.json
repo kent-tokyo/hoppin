@@ -1,0 +1,12 @@
+{
+  "base_filename": "golden-売上.csv",
+  "name": "golden-売上",
+  "description": "",
+  "folder_name": "",
+  "dataset_fields": [
+    { "field_name": "店舗", "field_type": 2, "field_length": -1, "field_precision": -1, "field_format": "", "field_comment": "" },
+    { "field_name": "売上金額", "field_type": 1, "field_length": -1, "field_precision": -1, "field_format": "", "field_comment": "" },
+    { "field_name": "会員", "field_type": 4, "field_length": -1, "field_precision": -1, "field_format": "", "field_comment": "" },
+    { "field_name": "区分", "field_type": 2, "field_length": -1, "field_precision": -1, "field_format": "", "field_comment": "" }
+  ]
+}

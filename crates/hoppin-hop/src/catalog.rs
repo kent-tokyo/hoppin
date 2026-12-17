@@ -198,7 +198,7 @@ pub fn action(type_id: &str) -> Support {
         | "JOIN" | "EVAL_FILES_METRICS" => phase(4),
         "SFTP" | "SFTPPUT" | "FTP" | "FTP_PUT" | "FTP_DELETE" | "MYSQL_BULK_LOAD"
         | "MYSQL_BULK_FILE" | "MSSQL_BULK_LOAD" => phase(5),
-        "RunPipelineTests" => phase(6),
+        "RunPipelineTests" => eq("run-tests"),
         "EVAL" => Rewrite { note: "JavaScript" },
         _ => NotPlanned,
     }
