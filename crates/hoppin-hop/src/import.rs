@@ -503,7 +503,9 @@ fn replace_text(k: &mut StepKind, f: &dyn Fn(&str) -> String) {
         StepKind::CsvInput { file, .. }
         | StepKind::ExcelInput { file, .. }
         | StepKind::CsvOutput { file, .. }
-        | StepKind::ExcelOutput { file } => *file = f(file),
+        | StepKind::ExcelOutput { file }
+        | StepKind::JsonInput { file, .. }
+        | StepKind::JsonOutput { file, .. } => *file = f(file),
         _ => {}
     }
 }
@@ -652,6 +654,88 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
                 delimiter: e.text_of("separator").map(str::to_string),
                 header: yes(e, "header"),
             })
+        }
+        "JsonInput" => {
+            if yes(e, "IsInFields") == Some(true) || yes(e, "readurl") == Some(true) {
+                return Err("reads JSON from a field or a URL; only files for now".into());
+            }
+            let f = e.child("file").ok_or("no file")?;
+            let names: Vec<&str> = f
+                .children_named("name")
+                .map(|n| n.text.trim())
+                .filter(|n| !n.is_empty())
+                .collect();
+            if names.len() != 1 || f.text_of("filemask").is_some() {
+                return Err(
+                    "reads several files or a file mask; one file per pipeline for now".into(),
+                );
+            }
+            // `$.data.items[*].customer.name` → path `data.items`, column
+            // `customer.name` (renamed to the Hop field name).
+            let mut root: Option<String> = None;
+            let mut keep = Vec::new();
+            let mut rename = Vec::new();
+            for fld in e
+                .child("fields")
+                .map(|f| f.children_named("field"))
+                .into_iter()
+                .flatten()
+            {
+                let name = fld.text_of("name").unwrap_or("").trim().to_string();
+                let path = fld.text_of("path").unwrap_or("").trim();
+                let (prefix, column) = json_path(path).ok_or_else(|| {
+                    format!(
+                        "JSONPath {path:?} of field {name}: only paths like $.items[*].name \
+                         or $[*].name are supported"
+                    )
+                })?;
+                match &root {
+                    None => root = Some(prefix),
+                    Some(r) if *r != prefix => {
+                        return Err(format!(
+                            "fields read from two arrays ({r} and {prefix}); one array per step"
+                        ));
+                    }
+                    _ => {}
+                }
+                if column != name {
+                    rename.push((column.clone(), name));
+                }
+                keep.push(column);
+            }
+            if keep.is_empty() {
+                return Err("no fields are set".into());
+            }
+            if e.text_of("limit").is_some_and(|l| l.trim() != "0") {
+                note("the row limit is not carried over".into());
+            }
+            if e.child("fields").is_some_and(|f| {
+                f.children_named("field")
+                    .any(|x| x.text_of("type").is_some_and(|t| t != "String"))
+            }) {
+                note(
+                    "field types come from the JSON values; add a cast step where a type matters"
+                        .into(),
+                );
+            }
+            let mut out = vec![StepDef {
+                name: s.name.clone(),
+                kind: StepKind::JsonInput {
+                    file: names[0].to_string(),
+                    format: None,
+                    path: root.filter(|r| !r.is_empty()),
+                    columns: keep,
+                },
+                note: None,
+            }];
+            if !rename.is_empty() {
+                out.push(StepDef {
+                    name: named(&s.name, "field names"),
+                    kind: StepKind::Rename { columns: rename },
+                    note: None,
+                });
+            }
+            Ok(out)
         }
         "ExcelInput" => {
             let f = e.child("file").ok_or("no file")?;
@@ -1284,6 +1368,19 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
             _ => "not supported by import yet".into(),
         }),
     }
+}
+
+/// A JSONPath of the form `$.a.b[*].c.d` (or `$[*].c`): (`a.b`, `c.d`).
+fn json_path(path: &str) -> Option<(String, String)> {
+    let rest = path.strip_prefix('$')?;
+    let (prefix, column) = rest.split_once("[*]")?;
+    let prefix = prefix.strip_prefix('.').unwrap_or(prefix);
+    let column = column.strip_prefix('.')?;
+    let ok = |s: &str| {
+        !s.contains(['[', ']', '*', '?', '(', '@']) && !s.contains("..") && !s.starts_with('.')
+    };
+    (ok(prefix) && ok(column) && !column.is_empty())
+        .then(|| (prefix.to_string(), column.to_string()))
 }
 
 fn select_values(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>, String> {

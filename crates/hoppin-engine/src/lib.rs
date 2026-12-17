@@ -16,6 +16,7 @@ pub mod expr;
 pub mod funcs;
 mod graph;
 pub mod join;
+pub mod json;
 pub mod memory;
 pub mod pivot;
 pub mod runner;

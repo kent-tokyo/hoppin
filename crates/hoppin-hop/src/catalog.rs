@@ -58,6 +58,7 @@ pub fn transform(type_id: &str) -> Support {
         "TableInput" => eq("hoppin db export (query)"),
         "TableOutput" => eq("hoppin db load / replace (append)"),
         "PGBulkLoader" | "MySqlBulkLoader" => eq("db-output (bulk)"),
+        "JsonInput" => eq("json-input"),
         "InsertUpdate" | "Update" | "Delete" => eq("db-output upsert / update / delete"),
         "SelectValues" => eq("select, rename, cast"),
         "FilterRows" => eq("row filter"),
@@ -105,8 +106,7 @@ pub fn transform(type_id: &str) -> Support {
         | "GetSubFolders" | "GetFilesRowsCount" => phase(4),
 
         // Phase 5: connectors and load strategies.
-        "JsonInput"
-        | "JsonOutput"
+        "JsonOutput"
         | "EnhancedJsonOutput"
         | "JsonNormalizeInput"
         | "Rest"

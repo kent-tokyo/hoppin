@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- JSON and JSON Lines: `json-input` (an array, found with `path = "data.items"` if nested, or one object per line; nested objects become `a.b` columns, numbers keep their exact digits) and `json-output` (`lines` or `array`). `hoppin hop import` converts Hop's JSON input when its JSONPaths read one array (`$.data.items[*].name`) ([#96])
 - `hoppin db copy`: copy a table or query from one database to another (PostgreSQL, MySQL, MariaDB, SQLite) in one transaction; `--create` creates a missing target table with types mapped for the target database (exact decimals, text lengths, `--keys` as primary key); upsert, truncate and incremental options as in pipelines ([#94])
 - Incremental loads from databases: `db-input` `incremental = "<column>"` reads only rows above the highest value of the last successful run, kept in `<definition>.state.json` and saved only after every output has committed; `hoppin run --full` reads everything; `--json` lists the checkpoints ([#91])
 - Upsert, update and delete by key: `db-output` `mode = "upsert"`, `"update"` or `"delete"` with `keys` and optional `update` columns, on PostgreSQL, MySQL, MariaDB and SQLite (no unique index needed; a key twice in the input stops the load). `hoppin hop import` converts Hop's Insert / update, Update and Delete ([#89])
@@ -403,6 +404,7 @@ First published release (`hoppin` (CLI, `cargo install hoppin`), `hoppin-core`, 
 [#71]: https://github.com/kent-tokyo/hoppin/pull/71
 [#72]: https://github.com/kent-tokyo/hoppin/pull/72
 [#73]: https://github.com/kent-tokyo/hoppin/pull/73
+[#96]: https://github.com/kent-tokyo/hoppin/pull/96
 [#94]: https://github.com/kent-tokyo/hoppin/pull/94
 [#91]: https://github.com/kent-tokyo/hoppin/pull/91
 [#89]: https://github.com/kent-tokyo/hoppin/pull/89
