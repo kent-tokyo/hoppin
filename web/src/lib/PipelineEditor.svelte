@@ -81,6 +81,7 @@
     saveSchedule,
     schedules as listSchedules,
     rejectedUrl,
+    runsExportUrl,
     runStatus,
     startRun,
     stepTypes,
@@ -102,6 +103,7 @@
     type TestResult,
     type Schedule,
     type Timetable,
+    type CatchUp,
     type RunList,
     type Pipeline,
     type Role,
@@ -148,6 +150,7 @@
     name: string;
     enabled: boolean;
     when: Timetable;
+    catch_up: CatchUp;
     replace: boolean;
   } | null>(null);
   let schError = $state('');
@@ -704,13 +707,21 @@
       name: p.name || t(isWf ? 'pe.untitledWf' : 'pe.untitled'),
       enabled: true,
       when: { every: 'day', time: '07:00' },
+      catch_up: 'once',
       replace: true,
     };
   }
 
   function editSchedule(x: Schedule) {
     schError = '';
-    schForm = { id: x.id, name: x.name, enabled: x.enabled, when: structuredClone($state.snapshot(x.when)), replace: false };
+    schForm = {
+      id: x.id,
+      name: x.name,
+      enabled: x.enabled,
+      when: structuredClone($state.snapshot(x.when)),
+      catch_up: x.catch_up,
+      replace: false,
+    };
   }
 
   /** Switches the form to another kind of timetable, keeping the time. */
@@ -736,6 +747,7 @@
         name: f.name,
         enabled: f.enabled,
         when: f.when,
+        catch_up: f.catch_up,
         pipeline: f.id === null || f.replace ? $state.snapshot(p) : undefined,
       });
       schForm = null;
@@ -747,7 +759,7 @@
 
   async function toggleSchedule(x: Schedule, enabled: boolean) {
     try {
-      await saveSchedule({ id: x.id, name: x.name, enabled, when: $state.snapshot(x.when) });
+      await saveSchedule({ id: x.id, name: x.name, enabled, when: $state.snapshot(x.when), catch_up: x.catch_up });
       await loadSchedules();
     } catch (e) {
       schError = failure(e);
@@ -1629,6 +1641,13 @@
                     <input class="input mono" type="time" bind:value={f.when.time} required />
                   </label>
                 {/if}
+                <label class="field">
+                  <span>{t('sch.catchUp')}</span>
+                  <select class="select" bind:value={f.catch_up}>
+                    <option value="once">{t('sch.catchUp.once')}</option>
+                    <option value="skip">{t('sch.catchUp.skip')}</option>
+                  </select>
+                </label>
                 {#if f.id !== null}
                   <label class="check">
                     <input type="checkbox" bind:checked={f.replace} disabled={!answer || !!problem} />{t('sch.replace')}
@@ -1670,6 +1689,12 @@
                         {#if x.needs_env.length}
                           <span class="caution small">{t('sch.needsEnv', { names: x.needs_env.join(', ') })}</span>
                         {/if}
+                        {#if x.missed}
+                          <span class="caution small missed">
+                            {t('sch.missed', { n: i18n.number(x.missed.count), from: when(x.missed.first_at), to: when(x.missed.last_at) })}
+                            {x.missed.run ? t('sch.caughtUp', { id: x.missed.run }) : t('sch.notCaughtUp')}
+                          </span>
+                        {/if}
                       </td>
                       <td>{describe(x.when)}</td>
                       <td class="mono">{x.enabled && x.next_at ? nextAt(x.next_at) : t('sch.off')}</td>
@@ -1701,6 +1726,14 @@
                 })}{:else}{t('pe.history.keptAll', { path: runStore.path })}{/if}
             </span>
             <span class="spacer"></span>
+            {#if runs.length}
+              <a class="link" href={runsExportUrl('csv')} download title={t('pe.history.exportHint')}>
+                <FileDown size={14} strokeWidth={1.5} />{t('pe.history.exportCsv')}
+              </a>
+              <a class="link" href={runsExportUrl('json')} download title={t('pe.history.exportHint')}>
+                <FileDown size={14} strokeWidth={1.5} />JSON
+              </a>
+            {/if}
             <button class="icon" title={t('pe.preview.refresh')} aria-label={t('pe.preview.refresh')} onclick={loadRuns}>
               <RefreshCw size={16} strokeWidth={1.5} />
             </button>

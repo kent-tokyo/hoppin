@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 use hoppin_server::history::{self, Store};
-use hoppin_server::schedule::{self, ScheduleRequest, When};
+use hoppin_server::schedule::{self, CatchUp, ScheduleRequest, When};
 use hoppin_server::{pipeline, run};
 
 const SRC: &str = r#"
@@ -73,6 +73,7 @@ async fn runs_go_to_the_history_file() {
         when: When::Day {
             time: "07:30".into(),
         },
+        catch_up: CatchUp::Once,
         pipeline: Some(p),
     })
     .await
@@ -100,6 +101,10 @@ async fn runs_go_to_the_history_file() {
     let listed = schedule::list().await.unwrap();
     assert_eq!(listed[0].last_run, Some(started[0]));
     assert!(listed[0].next_at.unwrap() > later);
+    // Two days late: the missed mornings were caught up with that one run.
+    let missed = listed[0].missed.as_ref().unwrap();
+    assert!(missed.count >= 2, "{missed:?}");
+    assert_eq!(missed.run, Some(started[0]));
     // Not due again until then; off: never.
     assert!(schedule::tick(later, dir.path()).await.unwrap().is_empty());
     schedule::save(ScheduleRequest {
@@ -107,6 +112,7 @@ async fn runs_go_to_the_history_file() {
         name: "毎朝".into(),
         enabled: false,
         when: sch.when.clone(),
+        catch_up: CatchUp::Once,
         pipeline: None,
     })
     .await
