@@ -25,6 +25,7 @@ mod replace_exec;
 mod replace_plan;
 mod run_cmd;
 mod serve;
+mod service_cmd;
 mod test_cmd;
 mod tz;
 mod vars_cmd;
@@ -41,6 +42,7 @@ Usage:
   hoppin replace-plan [options] <files...>   (see `hoppin replace-plan --help`)
   hoppin notify-test [options]               (see `hoppin notify-test --help`)
   hoppin serve [--port N] [--open]           web UI in a browser (see `hoppin serve --help`)
+  hoppin service install|uninstall|status    start hoppin serve with the computer (see `hoppin service --help`)
   hoppin mcp [--root DIR] [--allow-execute]  MCP server for AI clients (see `hoppin mcp --help`)
   hoppin db check|export|load [options]      PostgreSQL / MySQL / MariaDB / SQLite (see `hoppin db --help`)
   hoppin hop analyze|import ...              Apache Hop projects: migration report, import (see `hoppin hop --help`)
@@ -94,6 +96,13 @@ fn main() -> ExitCode {
             }
         }
         Some("serve") => match serve::run(&args[1..]) {
+            Ok(code) => ExitCode::from(code),
+            Err(e) => {
+                eprintln!("error: {e}");
+                ExitCode::FAILURE
+            }
+        },
+        Some("service") => match service_cmd::run(&args[1..]) {
             Ok(code) => ExitCode::from(code),
             Err(e) => {
                 eprintln!("error: {e}");

@@ -9,14 +9,16 @@ const HELP: &str = "\
 hoppin serve: open the Hoppin web UI in a browser
 
 Usage:
-  hoppin serve [--port N] [--host ADDR] [--open] [--history FILE]
-               [--keep-days N] [--no-history] [--no-keychain]
+  hoppin serve [--port N] [--host ADDR] [--open] [--folder DIR]
+               [--history FILE] [--keep-days N] [--no-history] [--no-keychain]
 
 Options:
   --port N          port to listen on (default 4580)
   --host ADDR       address to listen on (default 127.0.0.1, this computer
                     only; 0.0.0.0 makes the UI reachable from other computers)
   --open            open the UI in the default browser
+  --folder DIR      work in DIR instead of the current folder (relative
+                    paths, pipeline files, the run history)
   --history FILE    where past runs are kept (default
                     .hoppin/history.sqlite in this folder); passwords are
                     never stored
@@ -26,6 +28,8 @@ Options:
   --no-keychain     never read or keep database passwords in this
                     computer's credential store (Keychain, Credential
                     Manager, Secret Service)
+
+To start it with the computer, see `hoppin service --help`.
 
 Exit status 3: the port is already in use.";
 
@@ -39,6 +43,7 @@ pub struct Args {
     pub no_history: bool,
     pub keep_days: u32,
     pub no_keychain: bool,
+    pub folder: Option<PathBuf>,
 }
 
 pub fn parse(args: &[String]) -> Result<Option<Args>, String> {
@@ -50,6 +55,7 @@ pub fn parse(args: &[String]) -> Result<Option<Args>, String> {
         no_history: false,
         keep_days: hoppin_server::history::DEFAULT_KEEP_DAYS,
         no_keychain: false,
+        folder: None,
     };
     let mut it = args.iter();
     while let Some(arg) = it.next() {
@@ -72,6 +78,7 @@ pub fn parse(args: &[String]) -> Result<Option<Args>, String> {
             "--history" => a.history = Some(PathBuf::from(value(arg)?)),
             "--no-history" => a.no_history = true,
             "--no-keychain" => a.no_keychain = true,
+            "--folder" => a.folder = Some(PathBuf::from(value(arg)?)),
             "--keep-days" => {
                 let v = value(arg)?;
                 a.keep_days = v
@@ -90,6 +97,9 @@ pub fn run(args: &[String]) -> Result<u8, String> {
         println!("{HELP}");
         return Ok(0);
     };
+    if let Some(dir) = &a.folder {
+        std::env::set_current_dir(dir).map_err(|e| format!("--folder {}: {e}", dir.display()))?;
+    }
     let rt = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()

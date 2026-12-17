@@ -150,6 +150,8 @@ hoppin serve --open        # http://localhost:4580/
 
 在 Windows 上，从 [GitHub Release](https://github.com/kent-tokyo/hoppin/releases) 下载并解压 `hoppin-<version>-windows-x64.zip`，双击 `start-hoppin.bat` 即可。它会打开浏览器，关闭控制台窗口即停止 Hoppin。`start-hoppin.bat 4581` 可使用其他端口。
 
+若要在无人启动时也运行定时任务，`hoppin service install --folder DIR` 会让 `hoppin serve` 随计算机以你的账户启动：Linux 为 systemd 用户单元，macOS 为 launchd 代理，Windows 为开机时的任务计划程序任务（`--dry-run` 显示将要设置的内容，`hoppin service uninstall` 删除）。`hoppin serve --folder DIR` 在 DIR 而不是当前文件夹中工作。
+
 界面开发方法见 [web/README.md](web/README.md)（英文）。
 
 ## AI 客户端（MCP）

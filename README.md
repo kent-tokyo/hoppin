@@ -150,6 +150,8 @@ The **Pipeline** page is a visual editor: add steps from the list, drag them int
 
 On Windows, unzip `hoppin-<version>-windows-x64.zip` from the [GitHub Release](https://github.com/kent-tokyo/hoppin/releases) and double-click `start-hoppin.bat`. It opens the browser, and closing the console window stops Hoppin. `start-hoppin.bat 4581` uses another port.
 
+To keep `hoppin serve` running so schedules run without anyone starting it, `hoppin service install --folder DIR` starts it with the computer under your account: a systemd user unit on Linux, a launchd agent on macOS, a Task Scheduler task at boot on Windows (`--dry-run` shows what it would set up; `hoppin service uninstall` removes it). `hoppin serve --folder DIR` works in DIR instead of the current folder.
+
 Developing the UI: see [web/README.md](web/README.md).
 
 ## AI clients (MCP)
