@@ -312,6 +312,9 @@ fn expand(def: &PipelineDef) -> std::borrow::Cow<'_, PipelineDef> {
                 query: query.clone(),
                 table: table.clone(),
                 incremental: None,
+                incremental_key: Vec::new(),
+                lookback: None,
+                nulls_every_run: false,
             },
             note: None,
         });
@@ -521,6 +524,9 @@ fn checkpoints(
     for s in steps {
         let StepKind::DbInput {
             incremental: Some(column),
+            incremental_key,
+            lookback,
+            nulls_every_run,
             ..
         } = &s.kind
         else {
@@ -534,7 +540,11 @@ fn checkpoints(
             ));
         };
         if saved.is_none() {
-            saved = Some(crate::checkpoint::load(path)?);
+            saved = Some(match crate::checkpoint::load(path) {
+                // --full reads everything: a broken file does not matter.
+                Err(_) if opts.full => Vec::new(),
+                r => r?,
+            });
         }
         let mark = saved
             .as_ref()
@@ -551,12 +561,44 @@ fn checkpoints(
             }
             m => m,
         };
-        points.push(crate::checkpoint::Point {
-            step: s.name.clone(),
-            column: column.clone(),
+        let lookback = lookback
+            .as_deref()
+            .map(crate::checkpoint::Lookback::parse)
+            .transpose()
+            .map_err(|e| format!("step `{}`: {e}", s.name))?;
+        if lookback.is_some() || *nulls_every_run {
+            // Rows are read again: adding them would load them twice.
+            for o in steps {
+                if let StepKind::DbOutput {
+                    mode: None,
+                    truncate: false,
+                    ..
+                } = &o.kind
+                {
+                    let why = if lookback.is_some() {
+                        "`lookback` reads some rows again"
+                    } else {
+                        "incremental-nulls = \"every-run\" reads rows with no value again"
+                    };
+                    return Err(format!(
+                        "step `{}`: {why}, and db-output `{}` adds every row it gets, so \
+                         they would be loaded twice; use mode = \"upsert\" (or \"insert-new\") \
+                         on `{}`",
+                        s.name, o.name, o.name
+                    ));
+                }
+            }
+        }
+        points.push(crate::checkpoint::Point::new(
+            &s.name,
+            crate::checkpoint::Settings {
+                column: column.clone(),
+                key: incremental_key.clone(),
+                lookback,
+                nulls_every_run: *nulls_every_run,
+            },
             since,
-            max: Default::default(),
-        });
+        ));
     }
     Ok(points)
 }
@@ -723,11 +765,17 @@ fn map_text(k: &StepKind, f: &mut impl FnMut(&str) -> String) -> StepKind {
             query,
             table,
             incremental,
+            incremental_key,
+            lookback,
+            nulls_every_run,
         } => StepKind::DbInput {
             url: f(url),
             query: o(query, f),
             table: o(table, f),
             incremental: o(incremental, f),
+            incremental_key: incremental_key.iter().map(|c| f(c)).collect(),
+            lookback: o(lookback, f),
+            nulls_every_run: *nulls_every_run,
         },
         StepKind::DbOutput {
             url,

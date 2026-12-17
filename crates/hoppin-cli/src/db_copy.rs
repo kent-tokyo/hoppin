@@ -14,7 +14,8 @@ Usage:
   hoppin db copy --from URL (--table NAME | --query SQL) --to URL
                  [--to-table NAME] [--create] [--truncate]
                  [--mode insert|insert-new|upsert|update|delete [--keys A,B] [--update C,D]]
-                 [--incremental COLUMN --state FILE [--full]] [--json]
+                 [--incremental COLUMN --state FILE [--incremental-key A,B]
+                  [--lookback 30m] [--full]] [--json]
 
 Reads from --from and writes to --to in one transaction (all rows or none),
 with the same type conversion, bulk loading (COPY on PostgreSQL) and load
@@ -31,9 +32,16 @@ passwords out of your shell history.
   --mode, --keys    upsert / update / delete by key, or insert-new (add only
                     keys not there yet); without --keys: the target's
                     primary key (see docs/pipelines.md)
-  --incremental COL read only rows with a higher COL than the last run;
-                    the checkpoint is kept in --state FILE and saved only
-                    after the copy committed (--full: read everything)
+  --incremental COL read only rows after the last row of the last run, by
+                    COL; the checkpoint is kept in --state FILE and saved
+                    only after the copy committed (--full: read everything)
+  --incremental-key A,B
+                    tells rows with the same COL apart, so rows added later
+                    with the same time are not missed (default: the
+                    --table's primary key)
+  --lookback 30m    read this much before the last value again on every
+                    run (s, m, h, d; a number for a number column), for
+                    rows written late; needs --mode upsert or insert-new
 
 Examples:
   hoppin db copy --from mysql://etl@shop/shop --table orders \\
@@ -55,6 +63,8 @@ struct Args {
     keys: Vec<String>,
     update: Vec<String>,
     incremental: Option<String>,
+    incremental_key: Vec<String>,
+    lookback: Option<String>,
     state: Option<PathBuf>,
     full: bool,
     json: bool,
@@ -92,11 +102,13 @@ pub fn run(raw: &[String]) -> Result<u8, String> {
             "--keys" => a.keys = list(&val(arg)?),
             "--update" => a.update = list(&val(arg)?),
             "--incremental" => a.incremental = Some(val(arg)?),
+            "--incremental-key" => a.incremental_key = list(&val(arg)?),
+            "--lookback" => a.lookback = Some(val(arg)?),
             "--state" => a.state = Some(PathBuf::from(val(arg)?)),
             "--full" => a.full = true,
             "--json" => a.json = true,
             s => {
-                const ALL: [&str; 14] = [
+                const ALL: [&str; 16] = [
                     "--from",
                     "--to",
                     "--table",
@@ -108,6 +120,8 @@ pub fn run(raw: &[String]) -> Result<u8, String> {
                     "--keys",
                     "--update",
                     "--incremental",
+                    "--incremental-key",
+                    "--lookback",
                     "--state",
                     "--full",
                     "--json",
@@ -168,6 +182,14 @@ pub fn run(raw: &[String]) -> Result<u8, String> {
     }
     if let Some(c) = &a.incremental {
         toml += &format!("incremental = {}\n", q(c));
+        if !a.incremental_key.is_empty() {
+            toml += &format!("incremental-key = {}\n", l(&a.incremental_key));
+        }
+        if let Some(lb) = &a.lookback {
+            toml += &format!("lookback = {}\n", q(lb));
+        }
+    } else if !a.incremental_key.is_empty() || a.lookback.is_some() {
+        return Err("--incremental-key and --lookback go with --incremental COLUMN".into());
     }
     toml += &format!(
         "[[steps]]\nname = \"target\"\ntype = \"db-output\"\nurl = {}\ntable = {}\n",
@@ -211,9 +233,7 @@ pub fn run(raw: &[String]) -> Result<u8, String> {
             "rows_read": rep.read,
             "rows_written": rep.written,
             "seconds": rep.elapsed.as_secs_f64(),
-            "checkpoints": r.checkpoints.iter().map(|(_, m)| serde_json::json!({
-                "column": m.column, "value": m.value,
-            })).collect::<Vec<_>>(),
+            "checkpoints": r.checkpoints.iter().map(|(_, m)| m.to_json()).collect::<Vec<_>>(),
         });
         println!("{}", serde_json::to_string_pretty(&out).expect("JSON"));
         return Ok(0);
@@ -229,7 +249,7 @@ pub fn run(raw: &[String]) -> Result<u8, String> {
         rep.elapsed.as_secs_f64()
     );
     for (_, m) in &r.checkpoints {
-        println!("  checkpoint: {} = {}", m.column, m.value);
+        println!("  checkpoint: {m}");
     }
     Ok(0)
 }

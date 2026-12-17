@@ -196,9 +196,18 @@ pub enum StepKind {
         query: Option<String>,
         /// a table (`schema.table`) to read whole.
         table: Option<String>,
-        /// Read only rows whose value in this column is above the highest
-        /// value of the last successful run (saved in the state file).
+        /// Read only rows after the last row of the last successful run
+        /// (saved in the state file), by this column.
         incremental: Option<String>,
+        /// `incremental-key`: columns that tell rows with the same
+        /// `incremental` value apart (empty: the primary key of `table`).
+        incremental_key: Vec<String>,
+        /// `lookback`: read this much before the last value again
+        /// (`"30m"`, `"2d"`, or a number).
+        lookback: Option<String>,
+        /// `incremental-nulls = "every-run"`: read rows with NULL in the
+        /// column on every run (default: the first run only).
+        nulls_every_run: bool,
     },
     /// Add the rows to a table, in one transaction: all rows or none.
     DbOutput {
@@ -955,7 +964,15 @@ pub fn step_keys(ty: &str) -> Option<&'static [&'static str]> {
             "page-start",
             "max-pages",
         ],
-        "db-input" => &["url", "query", "table", "incremental"],
+        "db-input" => &[
+            "url",
+            "query",
+            "table",
+            "incremental",
+            "incremental-key",
+            "lookback",
+            "incremental-nulls",
+        ],
         "db-output" => &["url", "table", "truncate", "mode", "keys", "update"],
         "select" | "remove" | "rename" | "constant" | "cast" => &["columns"],
         "filter" => &["condition"],
@@ -1188,11 +1205,44 @@ fn parse_step(t: &Table, n: usize) -> Result<StepDef, String> {
                     "{what}: a db-input step needs either `query` (query = \"SELECT ...\") or `table` (table = \"sales\"), not both"
                 ));
             }
+            let incremental = opt("incremental")?;
+            let incremental_key = match get("incremental-key") {
+                Some(v) => list(v, "incremental-key").map_err(|e| format!("{what}: {e}"))?,
+                None => Vec::new(),
+            };
+            let lookback = opt("lookback")?;
+            let nulls_every_run = match opt("incremental-nulls")?.as_deref() {
+                None | Some("first-run") => false,
+                Some("every-run") => true,
+                Some(other) => {
+                    return Err(format!(
+                        "{what}: incremental-nulls = \"{other}\" is not known; use \"first-run\" \
+                         (rows with no value are read by the first run only, the default) or \
+                         \"every-run\" (read again on every run; use an upsert output)"
+                    ));
+                }
+            };
+            if incremental.is_none()
+                && (!incremental_key.is_empty() || lookback.is_some() || nulls_every_run)
+            {
+                return Err(format!(
+                    "{what}: `incremental-key`, `lookback` and `incremental-nulls` go with \
+                     `incremental` (incremental = \"updated_at\")"
+                ));
+            }
+            if let Some(lb) = &lookback
+                && !lb.contains("${")
+            {
+                crate::checkpoint::Lookback::parse(lb).map_err(|e| format!("{what}: {e}"))?;
+            }
             StepKind::DbInput {
                 url,
                 query,
                 table,
-                incremental: opt("incremental")?,
+                incremental,
+                incremental_key,
+                lookback,
+                nulls_every_run,
             }
         }
         "db-output" => {
@@ -1905,11 +1955,22 @@ impl PipelineDef {
                     query,
                     table,
                     incremental,
+                    incremental_key,
+                    lookback,
+                    nulls_every_run,
                 } => {
                     let _ = writeln!(o, "url = {}", q(url));
                     opt(&mut o, "query", query);
                     opt(&mut o, "table", table);
                     opt(&mut o, "incremental", incremental);
+                    if !incremental_key.is_empty() {
+                        let keys: Vec<String> = incremental_key.iter().map(|k| q(k)).collect();
+                        let _ = writeln!(o, "incremental-key = [{}]", keys.join(", "));
+                    }
+                    opt(&mut o, "lookback", lookback);
+                    if *nulls_every_run {
+                        let _ = writeln!(o, "incremental-nulls = \"every-run\"");
+                    }
                 }
                 StepKind::DbOutput {
                     url,
@@ -2650,6 +2711,35 @@ name = "出力"
 type = "excel-output"
 file = "out.xlsx"
 "#;
+
+    #[test]
+    fn incremental_options() {
+        let input = |extra: &str| {
+            parse(&format!(
+                "[[steps]]\nname='i'\ntype='db-input'\nurl='x'\ntable='t'\n{extra}\n\
+                 [[steps]]\nname='o'\ntype='csv-output'\nfile='o.csv'\n"
+            ))
+        };
+        let d = input(
+            "incremental='updated'\nincremental-key=['shop','no']\nlookback='30m'\n\
+             incremental-nulls='every-run'",
+        )
+        .unwrap();
+        assert!(matches!(
+            &d.steps[0].kind,
+            StepKind::DbInput { incremental_key, lookback: Some(l), nulls_every_run: true, .. }
+                if incremental_key == &["shop", "no"] && l == "30m"
+        ));
+        assert_eq!(parse(&d.to_toml()).unwrap(), d);
+        for (extra, want) in [
+            ("lookback='30m'", "go with `incremental`"),
+            ("incremental='u'\nlookback='2 weeks'", "\"30m\""),
+            ("incremental='u'\nincremental-nulls='always'", "every-run"),
+        ] {
+            let e = input(extra).unwrap_err();
+            assert!(e.contains(want), "{extra}: {e}");
+        }
+    }
 
     #[test]
     fn database_steps() {
