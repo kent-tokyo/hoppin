@@ -60,7 +60,7 @@ length, an integer range) with error handling, for importing validation
 `hop/db-project/`: a Hop project with SQLite, PostgreSQL (encrypted
 password) and Oracle connections, and pipelines that load a CSV into a table
 (table output with truncate and field mapping) and read it back (table input
-with a `${MIN}` parameter), for `hoppin hop import` of database steps.
+with a `${MIN}` parameter), for `hoppin hop import` of database steps. `売上照会.hpl` adds a Database lookup on that table (Phase 3).
 
 The parser was also checked against every `.hpl` / `.hwf` in the Apache Hop
 2.20 source release (see [docs/hop-migration.md](../docs/hop-migration.md));

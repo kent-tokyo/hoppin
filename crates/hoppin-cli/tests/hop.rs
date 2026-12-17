@@ -236,6 +236,29 @@ fn import_database_steps() {
         "sales_no,amount\nS-0001,12000\nS-0003,1980\n"
     );
 
+    // A database lookup reads the table once; the default fits the column
+    // type, so `未登録` stops the run before it starts.
+    let (ok, _, err) = hoppin(&["hop", "import", &p("売上照会.hpl")]);
+    assert!(ok, "{err}");
+    let text = std::fs::read_to_string(dir.join("売上照会.hoppin.toml")).unwrap();
+    assert!(text.contains("type = \"db-lookup\""), "{text}");
+    let (ok, out, err) = hoppin(&["run", &p("売上照会.hoppin.toml")]);
+    assert!(
+        !ok && err.contains("登録金額") && err.contains("default"),
+        "{out}{err}"
+    );
+    std::fs::write(
+        dir.join("売上照会.hoppin.toml"),
+        text.replace("未登録", "0"),
+    )
+    .unwrap();
+    let (ok, out, err) = hoppin(&["run", &p("売上照会.hoppin.toml")]);
+    assert!(ok, "{out}{err}");
+    assert_eq!(
+        std::fs::read_to_string(dir.join("out/照会.csv")).unwrap(),
+        "伝票番号,区分,金額,登録金額\nS-0001,通常,\"12,000\",12000\nS-0002,返品,▲300,-300\nS-0003,通常,1980,1980\n"
+    );
+
     // An encrypted password stays out of the file.
     let (ok, out, err) = hoppin(&["hop", "import", &p("本番抽出.hpl")]);
     assert!(ok, "{err}");

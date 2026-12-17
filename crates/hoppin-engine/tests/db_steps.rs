@@ -127,3 +127,56 @@ truncate = true
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn db_lookup() {
+    let dir = std::env::temp_dir().join(format!("hoppin-db-lookup-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let url = format!("sqlite://{}?mode=rwc", dir.join("master.db").display());
+    block(async {
+        let mut db = Db::connect(&url).await.unwrap();
+        db.execute("DROP TABLE IF EXISTS products").await.unwrap();
+        db.execute("CREATE TABLE products (code TEXT, name TEXT, price INTEGER)")
+            .await
+            .unwrap();
+        db.execute("INSERT INTO products VALUES ('P1', 'りんご', 120), ('P2', 'みかん', 80)")
+            .await
+            .unwrap();
+    });
+    std::fs::write(dir.join("in.csv"), "伝票,商品\nS1,P2\nS2,P9\nS3,P1\n").unwrap();
+    let def = parse(
+        r#"
+[parameters]
+DB = ""
+[[steps]]
+name = "in"
+type = "csv-input"
+file = "in.csv"
+[[steps]]
+name = "商品"
+type = "db-lookup"
+url = "${DB}"
+table = "products"
+keys = { "商品" = "code" }
+values = { "name" = "商品名", "price" = "単価" }
+defaults = { "商品名" = "不明" }
+[[steps]]
+name = "out"
+type = "csv-output"
+file = "out.csv"
+"#,
+    )
+    .unwrap();
+    assert_eq!(parse(&def.to_toml()).unwrap().steps, def.steps);
+    let opts = RunOptions {
+        base_dir: dir.clone(),
+        params: vec![("DB".into(), url.clone())],
+        use_env: false,
+    };
+    run(&def, &opts).unwrap();
+    assert_eq!(
+        std::fs::read_to_string(dir.join("out.csv")).unwrap(),
+        "伝票,商品,商品名,単価\nS1,P2,みかん,80\nS2,P9,不明,\nS3,P1,りんご,120\n"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

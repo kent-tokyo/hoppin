@@ -228,6 +228,8 @@ pub enum StepKind {
         values: Vec<(String, String)>,
         /// New column, value when no row matches.
         defaults: Vec<(String, String)>,
+        /// A key found more than once takes its first row (default: last).
+        first: bool,
         memory: Option<String>,
     },
     /// Sends each row to one next step, chosen by the value of a column.
@@ -251,6 +253,17 @@ pub enum StepKind {
         rules: Vec<crate::validate::Rule>,
         /// Report every broken rule of a row.
         all: bool,
+    },
+    /// Adds columns from a database table (read once, like a `lookup`
+    /// whose table is a `db-input`).
+    DbLookup {
+        url: String,
+        table: Option<String>,
+        query: Option<String>,
+        keys: Vec<(String, String)>,
+        values: Vec<(String, String)>,
+        defaults: Vec<(String, String)>,
+        memory: Option<String>,
     },
     /// Passes rows through unchanged.
     Pass,
@@ -281,6 +294,7 @@ pub const STEP_TYPES: &[&str] = &[
     "switch",
     "append",
     "validate",
+    "db-lookup",
     "pass",
 ];
 
@@ -310,6 +324,7 @@ impl StepKind {
             StepKind::Switch { .. } => "switch",
             StepKind::Append { .. } => "append",
             StepKind::Validate { .. } => "validate",
+            StepKind::DbLookup { .. } => "db-lookup",
             StepKind::Pass => "pass",
         }
     }
@@ -704,10 +719,13 @@ fn parse_step(t: &Table, n: usize) -> Result<StepDef, String> {
         "group-by" => &["group", "aggregates", "memory"],
         "unique" => &["columns"],
         "join" => &["left", "right", "keys", "right-keys", "how", "memory"],
-        "lookup" => &["from", "keys", "values", "defaults", "memory"],
+        "lookup" => &["from", "keys", "values", "defaults", "keep", "memory"],
         "switch" => &["column", "cases", "default", "contains"],
         "append" => &["head", "tail", "memory"],
         "validate" => &["rules", "all"],
+        "db-lookup" => &[
+            "url", "table", "query", "keys", "values", "defaults", "memory",
+        ],
         "pass" => &[],
         _ => {
             let hint = closest(&ty, STEP_TYPES.iter().copied())
@@ -941,8 +959,12 @@ fn parse_step(t: &Table, n: usize) -> Result<StepDef, String> {
                 memory: memory(opt("memory")?)?,
             }
         }
-        "lookup" => {
-            let from = text(req("from")?, "from").map_err(|e| format!("{what}: {e}"))?;
+        "lookup" | "db-lookup" => {
+            let from = if ty == "lookup" {
+                text(req("from")?, "from").map_err(|e| format!("{what}: {e}"))?
+            } else {
+                String::new()
+            };
             let keys = list_or_pairs(req("keys")?, "keys").map_err(|e| format!("{what}: {e}"))?;
             let values =
                 list_or_pairs(req("values")?, "values").map_err(|e| format!("{what}: {e}"))?;
@@ -955,12 +977,41 @@ fn parse_step(t: &Table, n: usize) -> Result<StepDef, String> {
                 Some(v) => pairs(v, "defaults").map_err(|e| format!("{what}: {e}"))?,
                 None => Vec::new(),
             };
-            StepKind::Lookup {
-                from,
-                keys,
-                values,
-                defaults,
-                memory: memory(opt("memory")?)?,
+            if ty == "lookup" {
+                let first = match opt("keep")?.as_deref() {
+                    None | Some("last") => false,
+                    Some("first") => true,
+                    Some(other) => {
+                        return Err(format!(
+                            "{what}: keep = \"{other}\": write \"first\" or \"last\" (which row a key found more than once takes)"
+                        ));
+                    }
+                };
+                StepKind::Lookup {
+                    from,
+                    keys,
+                    values,
+                    defaults,
+                    first,
+                    memory: memory(opt("memory")?)?,
+                }
+            } else {
+                let url = text(req("url")?, "url").map_err(|e| format!("{what}: {e}"))?;
+                let (query, table) = (opt("query")?, opt("table")?);
+                if query.is_some() == table.is_some() {
+                    return Err(format!(
+                        "{what}: a db-lookup step needs either `table` (table = \"products\") or `query` (query = \"SELECT ...\"), not both"
+                    ));
+                }
+                StepKind::DbLookup {
+                    url,
+                    table,
+                    query,
+                    keys,
+                    values,
+                    defaults,
+                    memory: memory(opt("memory")?)?,
+                }
             }
         }
         "switch" => {
@@ -1216,13 +1267,33 @@ impl PipelineDef {
                     opt(&mut o, "memory", memory);
                 }
                 StepKind::Lookup {
-                    from,
+                    from: _,
                     keys,
                     values,
                     defaults,
                     memory,
+                    ..
+                }
+                | StepKind::DbLookup {
+                    keys,
+                    values,
+                    defaults,
+                    memory,
+                    ..
                 } => {
-                    let _ = writeln!(o, "from = {}", q(from));
+                    match &s.kind {
+                        StepKind::Lookup { from, .. } => {
+                            let _ = writeln!(o, "from = {}", q(from));
+                        }
+                        StepKind::DbLookup {
+                            url, table, query, ..
+                        } => {
+                            let _ = writeln!(o, "url = {}", q(url));
+                            opt(&mut o, "table", table);
+                            opt(&mut o, "query", query);
+                        }
+                        _ => {}
+                    }
                     let mut named = |k: &str, v: &[(String, String)]| {
                         if v.iter().all(|(a, b)| a == b) {
                             let items: Vec<String> = v.iter().map(|(a, _)| q(a)).collect();
@@ -1243,6 +1314,9 @@ impl PipelineDef {
                             .map(|(a, b)| format!("{} = {}", key(a), q(b)))
                             .collect();
                         let _ = writeln!(o, "defaults = {{ {} }}", items.join(", "));
+                    }
+                    if matches!(s.kind, StepKind::Lookup { first: true, .. }) {
+                        let _ = writeln!(o, "keep = \"first\"");
                     }
                     opt(&mut o, "memory", memory);
                 }

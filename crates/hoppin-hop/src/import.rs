@@ -781,6 +781,66 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
                 table: None,
             })
         }
+        "DBLookup" => {
+            let conn = s
+                .connection
+                .as_deref()
+                .ok_or("no database connection is set")?;
+            let l = e.child("lookup").ok_or("no lookup settings")?;
+            let t = |k: &str| l.text_of(k).map(str::trim).filter(|x| !x.is_empty());
+            if yes(l, "eat_row_on_failure") == Some(true) {
+                return Err(
+                    "“do not pass the row if the lookup fails” is not supported yet".into(),
+                );
+            }
+            let mut keys = Vec::new();
+            for k in l.children_named("key") {
+                let kt = |n: &str| k.text_of(n).map(str::trim).filter(|x| !x.is_empty());
+                let cond = kt("condition").unwrap_or("=");
+                if cond != "=" {
+                    return Err(format!(
+                        "lookup condition `{cond}` is not supported yet (only =)"
+                    ));
+                }
+                let main = kt("name").ok_or("a key without a field")?;
+                let field = kt("field").ok_or("a key without a table column")?;
+                keys.push((main.to_string(), field.to_string()));
+            }
+            let mut values = Vec::new();
+            let mut defaults = Vec::new();
+            for v in l.children_named("value") {
+                let vt = |n: &str| v.text_of(n).map(str::trim).filter(|x| !x.is_empty());
+                let name = vt("name").ok_or("a return value without a column")?;
+                let to = vt("rename").unwrap_or(name);
+                values.push((name.to_string(), to.to_string()));
+                if let Some(d) = vt("default") {
+                    defaults.push((to.to_string(), d.to_string()));
+                }
+            }
+            if keys.is_empty() || values.is_empty() {
+                return Err("a database lookup needs at least one key and one return value".into());
+            }
+            let table = t("table").ok_or("no table")?;
+            let table = match t("schema") {
+                Some(schema) => format!("{schema}.{table}"),
+                None => table.to_string(),
+            };
+            if yes(l, "fail_on_multiple") == Some(true) {
+                note("“fail on multiple results” is not carried over: the first row of a key is used".into());
+            }
+            note("the table is read once at the start, not queried per row (cache settings are not needed)".into());
+            let query = t("orderby").map(|o| format!("SELECT * FROM {table} ORDER BY {o}"));
+            let url = db.url(conn, notes)?;
+            one(StepKind::DbLookup {
+                url,
+                table: query.is_none().then_some(table),
+                query,
+                keys,
+                values,
+                defaults,
+                memory: None,
+            })
+        }
         "TableOutput" => {
             let conn = s
                 .connection
