@@ -78,7 +78,7 @@ P0:
 - [ ] If Null, default values
 - [ ] Value Mapper, code conversion
 - [ ] Dates: date arithmetic, year / month extraction, formatting
-- [ ] Filter Rows, Switch / Case (dropping total / subtotal / blank rows on load: in progress, #56)
+- [ ] Filter Rows, Switch / Case (dropping total / subtotal / blank rows on load: done, `--skip-total-rows`, #56)
 - [ ] Append Streams, Union
 - [ ] Sort Rows
 - [ ] Unique Rows
@@ -90,7 +90,7 @@ P0:
 P1:
 
 - [ ] Add Sequence, row numbers
-- [ ] Pivot, Unpivot (month columns to rows on load: in progress, #56)
+- [ ] Pivot, Unpivot (month columns to rows on load: done, `--unpivot`, #56)
 - [ ] Split a column, split into several rows
 - [ ] Lag, Lead
 - [ ] Merge Rows (diff), change detection (a change guard for period replace exists: `--max-change`, #53)

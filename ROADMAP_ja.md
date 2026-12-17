@@ -78,7 +78,7 @@ P0:
 - [ ] If Null、デフォルト値設定
 - [ ] Value Mapper、コード変換
 - [ ] 日付: 日付計算、年月抽出、書式変換
-- [ ] Filter Rows、Switch / Case（取込時の合計・小計・空行の除外は作業中、#56）
+- [ ] Filter Rows、Switch / Case（取込時の合計・小計・空行の除外は実装済み、`--skip-total-rows`、#56）
 - [ ] Append Streams、Union
 - [ ] Sort Rows
 - [ ] Unique Rows
@@ -90,7 +90,7 @@ P0:
 P1:
 
 - [ ] Add Sequence、行番号
-- [ ] Pivot、Unpivot（取込時に月の列を行へ変換する機能は作業中、#56）
+- [ ] Pivot、Unpivot（取込時に月の列を行へ変換する機能は実装済み、`--unpivot`、#56）
 - [ ] 列分割、複数行への展開
 - [ ] Lag、Lead
 - [ ] Merge Rows（差分）、変更検出（期間洗い替えの変化量ガード `--max-change` は実装済み、#53）
