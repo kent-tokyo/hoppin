@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<workflow>
+  <name>月次テスト</name>
+  <actions>
+    <action>
+      <name>Start</name>
+      <type>SPECIAL</type>
+      <start>Y</start>
+    </action>
+    <action>
+      <name>テスト実行</name>
+      <type>RunPipelineTests</type>
+      <test_names>
+        <test_name><name>売上集計 UNIT</name></test_name>
+      </test_names>
+      <parallel>N</parallel>
+    </action>
+  </actions>
+  <hops>
+    <hop><from>Start</from><to>テスト実行</to><enabled>Y</enabled><evaluation>Y</evaluation><unconditional>Y</unconditional></hop>
+  </hops>
+</workflow>

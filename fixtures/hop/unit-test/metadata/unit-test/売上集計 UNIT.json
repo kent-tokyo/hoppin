@@ -1,0 +1,25 @@
+{
+  "database_replacements": [],
+  "description": "",
+  "persist_filename": "",
+  "test_type": "UNIT_TEST",
+  "variableValues": [],
+  "basePath": "${HOP_UNIT_TESTS_FOLDER}",
+  "golden_data_sets": [
+    {
+      "field_mappings": [
+        { "transform_field": "店舗", "data_set_field": "店舗" },
+        { "transform_field": "金額", "data_set_field": "売上金額" },
+        { "transform_field": "会員", "data_set_field": "会員" },
+        { "transform_field": "区分", "data_set_field": "区分" }
+      ],
+      "field_order": ["店舗"],
+      "data_set_name": "golden-売上",
+      "transform_name": "検証"
+    }
+  ],
+  "input_data_sets": [],
+  "name": "売上集計 UNIT",
+  "trans_test_tweaks": [],
+  "pipeline_filename": "./売上集計.hpl"
+}

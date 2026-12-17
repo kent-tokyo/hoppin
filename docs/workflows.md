@@ -82,6 +82,7 @@ Every action has a `name`, a `type` and an optional `note`. Any action can also 
 | `check` | `value`, `is`; `to`, `as` | Succeeds when `value` (usually `"${COUNT}"`) compares with `to` as `is` says: `equal`, `not-equal`, `less`, `less-or-equal`, `greater`, `greater-or-equal`, `contains`, `not-contains`, `starts-with`, `ends-with`, `empty`, `not-empty`, `in`, `not-in` (`to` is a comma-separated list). `as = "number"` compares as numbers (otherwise as numbers when both are numbers, else as text). |
 | `row-count` | `url`, `table` or `query`; `is`, `to` | Counts the rows and compares the count with `to` (default 0) as `is` says (default `greater`: succeeds when there are rows). |
 | `check-db` | `url` or `urls` | Succeeds when every connection opens. |
+| `run-tests` | `file` or `files` | Runs [pipeline tests](tests.md); succeeds when every test passes, and the message lists what failed. |
 | `shell` | `command`; `folder` | Runs the command with `sh -c` (Linux, macOS) or `cmd /C` (Windows) in `folder` (default: the workflow's folder); succeeds when it exits with 0. The workflow's values are filled in for `${NAME}` and passed as environment variables; other `${...}` stay for the shell. The last lines of standard error are shown when it fails. |
 | `success` | | Ends the workflow successfully. |
 | `fail` | `message` | Ends the workflow with a failure and the message. |

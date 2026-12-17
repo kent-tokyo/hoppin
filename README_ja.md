@@ -123,7 +123,7 @@ hoppin vars --env-file prod.env 月次.toml   # 実行時に使う値と、そ�
 - **変数**: `--param`、環境変数、`--env-file`、ファイルの既定値の順に優先。`${NAME:-既定値}` で代わりの値を指定できます。`hoppin vars` ではパスワードなどを伏せて表示します。
 - **結果**: 終了コードは 0（成功）、2（除外された行あり）、1（エラー）。`--json` で結果を JSON で出力し、スケジューラーやスクリプトから扱えます。
 
-詳しくは [パイプライン定義](docs/pipelines.ja.md) と [ワークフロー](docs/workflows.ja.md)。
+詳しくは [パイプライン定義](docs/pipelines.ja.md)、[ワークフロー](docs/workflows.ja.md)、[パイプラインのテスト](docs/tests.ja.md)（`hoppin test`: ステップの行を期待する CSV と照合）。
 
 ## Apache Hop からの移行
 

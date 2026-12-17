@@ -11,8 +11,8 @@ Measured on 2026-12-17 with the `main` branch after 0.6.1 (Phase 7 in progress).
 | | Hop 2.20 integration tests | Without plugins Hoppin does not plan to support |
 | --- | --- | --- |
 | Transforms with a Hoppin equivalent (uses) | **76.2 %** (4,681 of 6,144) | **89.0 %** (4,681 of 5,262) |
-| Workflow actions with a Hoppin equivalent (uses) | **82.1 %** (3,357 of 4,091) | **87.0 %** (3,357 of 3,858) |
-| Transform types / action types covered | 63 of 249 / 25 of 81 | |
+| Workflow actions with a Hoppin equivalent (uses) | **90.8 %** (3,714 of 4,091) | **96.3 %** (3,714 of 3,858) |
+| Transform types / action types covered | 63 of 249 / 26 of 81 | |
 
 “Uses” counts every transform or action in every file, so a type that appears in 300 files counts 300 times. Plugins Hoppin does not plan to support account for 882 transform uses (Neo4j alone for 449) and 233 action uses.
 
@@ -22,19 +22,22 @@ Measured on 2026-12-17 with the `main` branch after 0.6.1 (Phase 7 in progress).
 
 | Status | Meaning | Pipelines (1,570) | Workflows (951) |
 | --- | --- | --- | --- |
-| Ready | imports and runs as it is | 121 | 21 |
-| Ready with warnings | imports; some settings differ (each is listed) | 223 | 129 |
-| Partial | every type is supported, but a setting in it is not yet | 458 | 332 |
-| Planned | uses a type on the roadmap | 7 | 310 |
+| Ready | imports and runs as it is | 121 | 146 |
+| Ready with warnings | imports; some settings differ (each is listed) | 223 | 140 |
+| Partial | every type is supported, but a setting in it is not yet | 458 | 506 |
+| Planned | uses a type on the roadmap | 7 | 0 |
 | Unsupported | uses a type Hoppin does not plan to support, or must be rewritten | 761 | 159 |
 
-Most “planned” workflows only wait on `RunPipelineTests` (Hop's unit tests, 357 uses, roadmap Phase 6). Most “unsupported” pipelines use Neo4j, Beam, metadata injection or JavaScript.
+Most “unsupported” pipelines use Neo4j, Beam, metadata injection or JavaScript.
+
+## Output checks
+
+Hop's own unit tests compare a pipeline's rows with golden data sets; `hoppin hop import` converts them and `hoppin test` runs them ([Pipeline tests](tests.md)). On the `transforms` project of the integration tests, 182 of 184 unit tests import, the pipelines of 53 of them import today, and **31 of those 53 tests pass** (58 %). The rest find real differences to fix (value formats, rejected rows, steps the import does not carry over yet), and this is the number the roadmap's "output compare 100 %" goal tracks.
 
 ## Largest gaps
 
 | Type | Uses | Plan |
 | --- | --- | --- |
-| RunPipelineTests (action) | 357 | Phase 6: run Hop unit tests against data sets |
 | Neo4j transforms and actions | 599 | not planned |
 | JavaScript (ScriptValueMod, EVAL) | 134 | scripts made of plain assignments are translated to `calc` (about half of the samples); others are rewritten with `calc` / `filter` expressions |
 | Metadata injection | 70 | rewrite (Hoppin definitions are plain TOML, generate them instead) |
@@ -57,3 +60,4 @@ Run the same command on your own project folder to see what it takes to move it,
 | 2026-12-17 | 0.6.0 / 0.6.1 | 44.3 % | |
 | 2026-12-17 | main after 0.6.1 (Phase 7: data grid, abort, log, file list, variables, REST, workflow checks, shell, synchronize after merge) | 73.4 % | 82.1 % |
 | 2026-12-17 | main (Phase 7: JavaScript to `calc`, Get data from XML, Pipeline / Workflow executor) | 76.2 % | 82.1 % |
+| 2026-12-17 | main (Phase 7: pipeline unit tests, `run-tests`) | 76.2 % | 90.8 % |

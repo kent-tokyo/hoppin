@@ -123,7 +123,7 @@ hoppin vars --env-file prod.env monthly.toml  # 列出运行时使用的每个�
 - **变量**：优先级依次为 `--param`、环境变量、`--env-file`、文件中的默认值；`${NAME:-默认值}` 可指定备用值。`hoppin vars` 会隐藏密码等敏感值。
 - **结果**：退出码 0（成功）、2（有被拒绝的行）、1（错误）；`--json` 以 JSON 输出结果，便于调度器和脚本处理。
 
-详见 [管道定义](docs/pipelines.md) 和 [工作流](docs/workflows.md)（均为英文）。
+详见 [管道定义](docs/pipelines.md)、[工作流](docs/workflows.md) 和 [管道测试](docs/tests.md)（`hoppin test`：将步骤的行与期望的 CSV 比较）（均为英文）。
 
 ## 从 Apache Hop 迁移
 
