@@ -1401,6 +1401,24 @@ pub(crate) fn open_source(
         ));
     }
     let path = input.path().expect("a file input");
+    if !path.is_file() && crate::multi::is_pattern(path) {
+        // `売上_*.csv`: every matching file, in name order.
+        let files =
+            crate::multi::matching(path).map_err(|e| format!("step `{}`: {e}", step.name))?;
+        let sources = files
+            .iter()
+            .map(|f| open_file(step, f))
+            .collect::<Result<Vec<_>, _>>()?;
+        return Ok(Box::new(
+            crate::multi::MultiSource::new(sources)
+                .map_err(|e| format!("step `{}`: {e}", step.name))?,
+        ));
+    }
+    open_file(step, path)
+}
+
+/// A file input step reading `path`.
+fn open_file(step: &StepDef, path: &Path) -> Result<Box<dyn RecordSource>, String> {
     let err = |e: String| format!("step `{}`: {}: {e}", step.name, path.display());
     if !path.is_file() {
         return Err(err("the file does not exist".into()));

@@ -26,6 +26,143 @@ fn fields(e: &Element) -> Vec<&Element> {
         .unwrap_or_default()
 }
 
+/// Coalesce: the first non-empty value of several fields.
+fn coalesce(s: &Step) -> Result<Vec<StepDef>, String> {
+    let e = &s.element;
+    let mut columns = Vec::new();
+    let mut casts = Vec::new();
+    let mut remove = Vec::new();
+    for f in fields(e) {
+        let name = txt(f, "name").ok_or("a result field without a name")?;
+        let inputs: Vec<&str> = txt(f, "input")
+            .unwrap_or_default()
+            .split(',')
+            .map(str::trim)
+            .filter(|x| !x.is_empty())
+            .collect();
+        if inputs.is_empty() {
+            return Err(format!("field `{name}`: no input fields"));
+        }
+        let args: Vec<String> = inputs.iter().map(|i| column(i)).collect();
+        // coalesce() needs two arguments.
+        let expr = if args.len() == 1 {
+            args[0].clone()
+        } else {
+            format!("coalesce({})", args.join(", "))
+        };
+        columns.push((name.to_string(), expr));
+        if let Some(t) = txt(f, "type").filter(|t| *t != "None") {
+            let ty = hop_type(t, None, None).ok_or_else(|| format!("type {t} is not supported"))?;
+            casts.push((
+                name.to_string(),
+                hoppin_engine::definition::parse_type(&ty)?,
+            ));
+        }
+        if flag(f, "remove") {
+            for i in inputs {
+                if i != name && !remove.iter().any(|r: &String| r == i) {
+                    remove.push(i.to_string());
+                }
+            }
+        }
+    }
+    if columns.is_empty() {
+        return Err("no fields".into());
+    }
+    let mut out = vec![StepDef {
+        name: s.name.clone(),
+        kind: StepKind::Calc { columns },
+        note: None,
+    }];
+    if !casts.is_empty() {
+        out.push(StepDef {
+            name: named(&s.name, "types"),
+            kind: StepKind::Cast { columns: casts },
+            note: None,
+        });
+    }
+    if !remove.is_empty() {
+        out.push(StepDef {
+            name: named(&s.name, "remove"),
+            kind: StepKind::Remove { columns: remove },
+            note: None,
+        });
+    }
+    Ok(out)
+}
+
+/// Concat fields: a `calc` column joining the fields like a CSV line.
+fn concat_fields(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>, String> {
+    let e = &s.element;
+    let cf = e.child("ConcatFields");
+    let target = cf
+        .and_then(|c| txt(c, "targetFieldName"))
+        .ok_or("no target field")?;
+    let list = fields(e);
+    let names: Vec<&str> = list.iter().filter_map(|f| txt(f, "name")).collect();
+    if names.is_empty() {
+        return Err("no fields to join".into());
+    }
+    if list.iter().any(|f| {
+        txt(f, "format").is_some_and(|x| x != "#")
+            || txt(f, "trim_type").is_some_and(|x| x != "none")
+    }) {
+        notes.push(format!(
+            "{}: field formats and trimming are not applied; values are joined as they are",
+            s.name
+        ));
+    }
+    // A separator or enclosure may be a space: not trimmed.
+    let sep = e.text_of("separator").unwrap_or_default();
+    let enc = e.text_of("enclosure").unwrap_or_default();
+    let expr = if flag(e, "enclosure_forced") && !enc.is_empty() {
+        let doubled = if flag(e, "enclosure_fix_disabled") {
+            enc.to_string()
+        } else {
+            format!("{enc}{enc}")
+        };
+        let parts: Vec<String> = names
+            .iter()
+            .map(|n| {
+                format!(
+                    "{}, replace(to_text({}), {}, {}), {}",
+                    text(enc),
+                    column(n),
+                    text(enc),
+                    text(&doubled),
+                    text(enc)
+                )
+            })
+            .collect();
+        format!("concat({})", parts.join(&format!(", {}, ", text(sep))))
+    } else {
+        let cols: Vec<String> = names.iter().map(|n| column(n)).collect();
+        format!(
+            "csv_line({}, {}, {})",
+            text(sep),
+            text(enc),
+            cols.join(", ")
+        )
+    };
+    let mut out = vec![StepDef {
+        name: s.name.clone(),
+        kind: StepKind::Calc {
+            columns: vec![(target.to_string(), expr)],
+        },
+        note: None,
+    }];
+    if cf.is_some_and(|c| flag(c, "removeSelectedFields")) {
+        out.push(StepDef {
+            name: crate::import::named(&s.name, "remove"),
+            kind: StepKind::Remove {
+                columns: names.iter().map(|n| n.to_string()).collect(),
+            },
+            note: None,
+        });
+    }
+    Ok(out)
+}
+
 /// A text literal for an expression.
 fn text(s: &str) -> String {
     literal(s, "String")
@@ -96,6 +233,8 @@ pub(crate) fn standard(s: &Step, notes: &mut Vec<String>) -> Option<Result<Vec<S
         "StreamLookup" => stream_lookup(s, notes),
         "SwitchCase" => switch_case(s),
         "Validator" => validator(s, notes),
+        "ConcatFields" => concat_fields(s, notes),
+        "Coalesce" => coalesce(s),
         "Sequence" | "FieldsChangeSequence" => sequence(s),
         "FieldSplitter" => field_splitter(s, notes),
         "SplitFieldToRows3" => split_to_rows(s, notes),

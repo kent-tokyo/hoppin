@@ -4,15 +4,15 @@ English | [Japanese](hop-compat-report.ja.md)
 
 How much of a real Hop code base Hoppin can take over today, measured on the pipelines and workflows that ship with Apache Hop 2.20 (`integration-tests` in the source release). These files exercise nearly every Hop plugin, including many Hoppin does not plan to support (Neo4j, Beam, Spark, LDAP), so they are a harsh test. Your own project will usually score higher.
 
-Measured on 2026-12-17 with the `main` branch after 0.6.1 (Phase 7 in progress).
+Measured on 2026-12-17 with the `main` branch after 0.6.1 (Phase 7 in progress, up to PR #137).
 
 ## Summary
 
 | | Hop 2.20 integration tests | Without plugins Hoppin does not plan to support |
 | --- | --- | --- |
-| Transforms with a Hoppin equivalent (uses) | **76.2 %** (4,681 of 6,144) | **89.0 %** (4,681 of 5,262) |
+| Transforms with a Hoppin equivalent (uses) | **76.5 %** (4,700 of 6,144) | **89.3 %** (4,700 of 5,262) |
 | Workflow actions with a Hoppin equivalent (uses) | **90.8 %** (3,714 of 4,091) | **96.3 %** (3,714 of 3,858) |
-| Transform types / action types covered | 63 of 249 / 26 of 81 | |
+| Transform types / action types covered | 65 of 249 / 26 of 81 | |
 
 “Uses” counts every transform or action in every file, so a type that appears in 300 files counts 300 times. Plugins Hoppin does not plan to support account for 882 transform uses (Neo4j alone for 449) and 233 action uses.
 
@@ -22,17 +22,34 @@ Measured on 2026-12-17 with the `main` branch after 0.6.1 (Phase 7 in progress).
 
 | Status | Meaning | Pipelines (1,570) | Workflows (951) |
 | --- | --- | --- | --- |
-| Ready | imports and runs as it is | 121 | 146 |
-| Ready with warnings | imports; some settings differ (each is listed) | 223 | 140 |
-| Partial | every type is supported, but a setting in it is not yet | 458 | 506 |
+| Ready | imports and runs as it is | 152 | 146 |
+| Ready with warnings | imports; some settings differ (each is listed) | 234 | 152 |
+| Partial | every type is supported, but a setting in it is not yet | 416 | 494 |
 | Planned | uses a type on the roadmap | 7 | 0 |
 | Unsupported | uses a type Hoppin does not plan to support, or must be rewritten | 761 | 159 |
 
 Most “unsupported” pipelines use Neo4j, Beam, metadata injection or JavaScript.
 
+Files that import (ready, with or without warnings): **27.1 %** (684 of 2,521), up from 17.4 % after 0.6.1. The 0.7.0 goal is 35 %.
+
+### Why files are partial
+
+| Cause | Files |
+| --- | --- |
+| Workflows whose only problem is a child pipeline that is partial or unsupported | about 250 |
+| JSON input reading from a field or a URL instead of a file | 36 |
+| Rows to / from result (passing rows between workflow actions) | 21 |
+| Set variables inside a pipeline | 16 |
+| Mapping (sub-pipeline) | 16 |
+| Formula | 14 |
+| Advanced XML output | 11 |
+| REST client settings | 9 |
+
+Smaller causes: Data grid vector and JSON types, Parquet input reading file names from a field, JavaScript that is not plain assignments.
+
 ## Output checks
 
-Hop's own unit tests compare a pipeline's rows with golden data sets; `hoppin hop import` converts them and `hoppin test` runs them ([Pipeline tests](tests.md)). On the `transforms` project of the integration tests, 182 of 184 unit tests import, the pipelines of 53 of them import today, and **38 of those 53 tests pass** (72 %). The rest find real differences to fix (value formats, rejected rows, steps the import does not carry over yet), and this is the number the roadmap's "output compare 100 %" goal tracks.
+Hop's own unit tests compare a pipeline's rows with golden data sets; `hoppin hop import` converts them and `hoppin test` runs them ([Pipeline tests](tests.md)). On the `transforms` project of the integration tests, 182 of 184 unit tests import, the pipelines of 53 of them import today, and **41 of those 53 tests pass** (77 %). The rest find real differences to fix (value formats, rejected rows, steps the import does not carry over yet), and this is the number the roadmap's "output compare 100 %" goal tracks.
 
 ## Largest gaps
 
@@ -61,3 +78,4 @@ Run the same command on your own project folder to see what it takes to move it,
 | 2026-12-17 | main after 0.6.1 (Phase 7: data grid, abort, log, file list, variables, REST, workflow checks, shell, synchronize after merge) | 73.4 % | 82.1 % |
 | 2026-12-17 | main (Phase 7: JavaScript to `calc`, Get data from XML, Pipeline / Workflow executor) | 76.2 % | 82.1 % |
 | 2026-12-17 | main (Phase 7: pipeline unit tests, `run-tests`) | 76.2 % | 90.8 % |
+| 2026-12-17 | main (Phase 7: several files as one input, SQL from a file, Concat fields, Coalesce) | 76.5 % | 90.8 % |

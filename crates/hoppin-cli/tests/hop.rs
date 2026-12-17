@@ -1001,3 +1001,64 @@ fn import_details_from_hop_tests() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A text file input that reads a folder with a file mask: every matching
+/// file, in name order.
+#[test]
+fn import_file_mask() {
+    let dir = temp_copy("mask");
+    std::fs::write(
+        dir.join("売上_202612.csv"),
+        "伝票番号,区分,金額,備考\nS-0101,通常,800,\n",
+    )
+    .unwrap();
+    let hpl = dir.join("まとめ読込.hpl");
+    let (ok, out, err) = hoppin(&["hop", "import", hpl.to_str().unwrap()]);
+    assert!(ok, "{out}{err}");
+    let toml = std::fs::read_to_string(dir.join("まとめ読込.hoppin.toml")).unwrap();
+    assert!(toml.contains("file = \"売上_2026*.csv\""), "{toml}");
+    let (ok, out, err) = hoppin(&["run", dir.join("まとめ読込.hoppin.toml").to_str().unwrap()]);
+    assert!(ok, "{out}{err}");
+    let got = std::fs::read_to_string(dir.join("out/まとめ.csv")).unwrap();
+    let first = std::fs::read_to_string(dir.join("売上_202611.csv")).unwrap();
+    assert_eq!(got.lines().count(), first.lines().count() + 1, "{got}");
+    assert!(got.ends_with("S-0101,通常,800,\n"), "{got}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A workflow SQL action that reads its statements from a file.
+#[test]
+fn import_sql_from_file() {
+    let src = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/hop/db-project");
+    let dir = std::env::temp_dir().join(format!("hoppin-hop-sqlfile-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    copy_dir(&src, &dir);
+    let url = format!("sqlite://{}?mode=rwc", dir.join("sales.db").display());
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    // The database file exists (Hop's SQLite connection does not create it).
+    rt.block_on(hoppin_db::Db::connect(&url)).unwrap();
+    let hwf = dir.join("初期化.hwf");
+    let (ok, out, err) = hoppin(&["hop", "import", hwf.to_str().unwrap()]);
+    assert!(ok, "{out}{err}");
+    let text = std::fs::read_to_string(dir.join("初期化.hoppin.toml")).unwrap();
+    assert!(
+        text.contains("file = \"${PROJECT_HOME}/sql/初期化.sql\""),
+        "{text}"
+    );
+    let (ok, out, err) = hoppin(&["run", dir.join("初期化.hoppin.toml").to_str().unwrap()]);
+    assert!(ok, "{out}{err}");
+    let n = rt.block_on(async {
+        let mut db = hoppin_db::Db::connect(&url).await.unwrap();
+        hoppin_core::sql::Session::query_i64(
+            &mut db,
+            "SELECT COUNT(*) FROM 区分 WHERE コード IN ('A', 'R')",
+        )
+        .await
+        .unwrap()
+    });
+    assert_eq!(n, 2);
+    let _ = std::fs::remove_dir_all(&dir);
+}

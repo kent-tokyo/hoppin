@@ -287,7 +287,8 @@ pub fn convert(
 }
 
 fn yes(e: &Element, name: &str) -> bool {
-    matches!(e.text_of(name), Some("Y" | "y" | "true"))
+    // Some actions write `T` / `F`.
+    matches!(e.text_of(name), Some("Y" | "y" | "T" | "true"))
 }
 
 fn text(e: &Element, name: &str) -> String {
@@ -340,11 +341,6 @@ fn action(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<Actio
             }
         }
         "SQL" => {
-            if yes(e, "sqlfromfile") {
-                return Err(
-                    "SQL from a file is not supported yet; paste the SQL into the action".into(),
-                );
-            }
             let conn = s
                 .connection
                 .as_deref()
@@ -356,9 +352,18 @@ fn action(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<Actio
                     "{name}: Hoppin replaces ${{...}} in the SQL (Hop did not for this action)"
                 ));
             }
-            ActionKind::Sql {
-                url: db.url(conn, notes)?,
-                sql: required(e, "sql")?,
+            if yes(e, "sqlfromfile") {
+                ActionKind::Sql {
+                    url: db.url(conn, notes)?,
+                    sql: String::new(),
+                    file: Some(required(e, "sqlfilename")?),
+                }
+            } else {
+                ActionKind::Sql {
+                    url: db.url(conn, notes)?,
+                    sql: required(e, "sql")?,
+                    file: None,
+                }
             }
         }
         "FILE_EXISTS" => ActionKind::FileExists {
@@ -882,7 +887,12 @@ fn each_text(k: &mut ActionKind, f: &dyn Fn(&str) -> String) {
                 g(v);
             }
         }
-        ActionKind::Sql { sql, .. } => g(sql),
+        ActionKind::Sql { sql, file, .. } => {
+            g(sql);
+            if let Some(f) = file {
+                g(f);
+            }
+        }
         ActionKind::FileExists { file } => g(file),
         ActionKind::CopyFiles { files, to, .. } | ActionKind::MoveFiles { files, to, .. } => {
             g(files);

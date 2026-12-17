@@ -20,6 +20,7 @@ pub mod http;
 pub mod join;
 pub mod json;
 pub mod memory;
+pub mod multi;
 pub mod parquet;
 pub mod pivot;
 pub mod remote;

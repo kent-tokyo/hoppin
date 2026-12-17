@@ -822,17 +822,7 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
             )
         }
         "TextFileInput" | "TextFileInput2" => {
-            let f = e.child("file").ok_or("no file")?;
-            let names: Vec<&str> = f
-                .children_named("name")
-                .map(|n| n.text.trim())
-                .filter(|n| !n.is_empty())
-                .collect();
-            if names.len() != 1 || f.text_of("filemask").is_some() {
-                return Err(
-                    "reads several files or a file mask; one file per pipeline for now".into(),
-                );
-            }
+            let file = input_file(e)?;
             let ty = e.text_of("file_type").unwrap_or("CSV");
             if ty != "CSV" {
                 return Err(format!("file type {ty} (fixed width) is not supported yet"));
@@ -840,7 +830,7 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
             with_field_names(
                 s,
                 StepKind::CsvInput {
-                    file: names[0].to_string(),
+                    file: file.clone(),
                     encoding: e.text_of("encoding").map(str::to_string),
                     delimiter: e.text_of("separator").map(str::to_string),
                     header: yes(e, "header"),
@@ -851,17 +841,7 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
             if yes(e, "IsInFields") == Some(true) || yes(e, "readurl") == Some(true) {
                 return Err("reads JSON from a field or a URL; only files for now".into());
             }
-            let f = e.child("file").ok_or("no file")?;
-            let names: Vec<&str> = f
-                .children_named("name")
-                .map(|n| n.text.trim())
-                .filter(|n| !n.is_empty())
-                .collect();
-            if names.len() != 1 || f.text_of("filemask").is_some() {
-                return Err(
-                    "reads several files or a file mask; one file per pipeline for now".into(),
-                );
-            }
+            let file = input_file(e)?;
             // `$.data.items[*].customer.name` → path `data.items`, column
             // `customer.name` (renamed to the Hop field name).
             let mut root: Option<String> = None;
@@ -913,7 +893,7 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
             let mut out = vec![StepDef {
                 name: s.name.clone(),
                 kind: StepKind::JsonInput {
-                    file: names[0].to_string(),
+                    file: file.clone(),
                     format: None,
                     path: root.filter(|r| !r.is_empty()),
                     columns: keep,
@@ -930,17 +910,7 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
             Ok(out)
         }
         "ExcelInput" => {
-            let f = e.child("file").ok_or("no file")?;
-            let names: Vec<&str> = f
-                .children_named("name")
-                .map(|n| n.text.trim())
-                .filter(|n| !n.is_empty())
-                .collect();
-            if names.len() != 1 || f.text_of("filemask").is_some() {
-                return Err(
-                    "reads several files or a file mask; one file per pipeline for now".into(),
-                );
-            }
+            let file = input_file(e)?;
             let sheets: Vec<&Element> = e
                 .child("sheets")
                 .map(|s| s.children_named("sheet").collect())
@@ -966,7 +936,7 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
                 note("start column is not applied: Hoppin reads from the first column".into());
             }
             one(StepKind::ExcelInput {
-                file: names[0].to_string(),
+                file,
                 sheet,
                 header_row: Some(if header { start + 1 } else { 0 }),
                 range: None,
@@ -1737,6 +1707,37 @@ fn json_path(path: &str) -> Option<(String, String)> {
         .then(|| (prefix.to_string(), column.to_string()))
 }
 
+/// The file a Hop file input reads: one file, or one folder with a file
+/// mask (a regular expression, turned into `*` and `?`).
+fn input_file(e: &Element) -> Result<String, String> {
+    let f = e.child("file").ok_or("no file")?;
+    let names: Vec<&str> = f
+        .children_named("name")
+        .map(|n| n.text.trim())
+        .filter(|n| !n.is_empty())
+        .collect();
+    let masks: Vec<&str> = f
+        .children_named("filemask")
+        .map(|n| n.text.trim())
+        .filter(|n| !n.is_empty())
+        .collect();
+    match (names.as_slice(), masks.as_slice()) {
+        ([name], []) => Ok(name.to_string()),
+        ([folder], [mask]) => {
+            let glob = crate::import_wf::regex_to_glob(mask).ok_or_else(|| {
+                format!(
+                    "the file mask `{mask}` is a regular expression Hoppin cannot turn into `*` and `?`; write the pattern with `*` and `?`"
+                )
+            })?;
+            Ok(format!("{}/{glob}", folder.trim_end_matches(['/', '\\'])))
+        }
+        ([], _) => Err("no file".into()),
+        _ => {
+            Err("reads several files or folders; one file or one folder with a mask for now".into())
+        }
+    }
+}
+
 fn select_values(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>, String> {
     let e = &s.element;
     let mut out = Vec::new();
@@ -1996,6 +1997,30 @@ fn with_field_names(s: &Step, kind: StepKind) -> Result<Vec<StepDef>, String> {
                 note: None,
             });
         }
+    }
+    let trims: Vec<(String, String)> = s
+        .element
+        .child("fields")
+        .map(|f| f.children_named("field").collect::<Vec<_>>())
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|f| {
+            let n = f.text_of("name")?.trim().trim_start_matches('\u{feff}');
+            let func = match f.text_of("trim_type")?.trim() {
+                "left" => "ltrim",
+                "right" => "rtrim",
+                "both" => "trim",
+                _ => return None,
+            };
+            (!n.is_empty()).then(|| (n.to_string(), format!("{func}({})", column(n))))
+        })
+        .collect();
+    if !trims.is_empty() {
+        out.push(StepDef {
+            name: named(&s.name, "trim"),
+            kind: StepKind::Calc { columns: trims },
+            note: None,
+        });
     }
     Ok(out)
 }

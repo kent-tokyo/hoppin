@@ -1,0 +1,206 @@
+//! Inputs that read several files: `file = "data/売上_*.csv"` reads every
+//! matching file in name order, one after the other, as one input.
+
+use std::path::{Path, PathBuf};
+
+use hoppin_core::data::{DataError, DataType, Item, Location, RecordSource, Schema};
+
+/// Whether the file name part of `path` has `*` or `?`.
+pub fn is_pattern(path: &Path) -> bool {
+    path.file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|n| n.contains(['*', '?']))
+}
+
+/// The files matching `pattern` (`*` and `?` in the file name; the folder
+/// is taken as it is), sorted by name.
+pub fn matching(pattern: &Path) -> Result<Vec<PathBuf>, String> {
+    let dir = match pattern.parent() {
+        Some(d) if !d.as_os_str().is_empty() => d.to_path_buf(),
+        _ => PathBuf::from("."),
+    };
+    let mask = pattern
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or_default();
+    let entries = std::fs::read_dir(&dir)
+        .map_err(|e| format!("cannot list the folder {}: {e}", dir.display()))?;
+    let mut files: Vec<PathBuf> = entries
+        .filter_map(|e| e.ok())
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
+        .filter(|e| {
+            e.file_name()
+                .to_str()
+                .is_some_and(|n| crate::workflow::wildcard(mask, n))
+        })
+        .map(|e| e.path())
+        .collect();
+    files.sort();
+    if files.is_empty() {
+        return Err(format!("no file in {} matches `{mask}`", dir.display()));
+    }
+    Ok(files)
+}
+
+/// Several sources read one after the other. Their columns must have the
+/// same names in the same order; a column whose type differs between files
+/// becomes a decimal (numbers of both kinds) or text.
+pub struct MultiSource {
+    sources: Vec<Box<dyn RecordSource>>,
+    current: usize,
+    schema: Schema,
+    /// Per source: does it need its values converted to `schema`?
+    convert: Vec<bool>,
+}
+
+impl MultiSource {
+    pub fn new(sources: Vec<Box<dyn RecordSource>>) -> Result<MultiSource, String> {
+        let first = sources.first().ok_or("no files")?.schema().clone();
+        let mut fields = first.fields.clone();
+        for s in &sources[1..] {
+            let names: Vec<&str> = s.schema().names().collect();
+            let want: Vec<&str> = first.names().collect();
+            if names != want {
+                return Err(format!(
+                    "{} has the columns {} but {} has {}; files read together need the same columns",
+                    s.name(),
+                    names.join(", "),
+                    sources[0].name(),
+                    want.join(", ")
+                ));
+            }
+            for (f, g) in fields.iter_mut().zip(&s.schema().fields) {
+                f.ty = wider(f.ty, g.ty);
+            }
+        }
+        let schema = Schema::new(fields);
+        let convert = sources
+            .iter()
+            .map(|s| {
+                s.schema()
+                    .fields
+                    .iter()
+                    .zip(&schema.fields)
+                    .any(|(a, b)| a.ty != b.ty)
+            })
+            .collect();
+        Ok(MultiSource {
+            sources,
+            current: 0,
+            schema,
+            convert,
+        })
+    }
+}
+
+/// A type that holds values of both.
+fn wider(a: DataType, b: DataType) -> DataType {
+    use DataType::*;
+    match (a, b) {
+        _ if a == b => a,
+        (Integer | Decimal { .. }, Integer | Decimal { .. }) => match (a, b) {
+            (
+                Decimal {
+                    precision: p,
+                    scale: s,
+                },
+                Decimal {
+                    precision: q,
+                    scale: t,
+                },
+            ) => Decimal {
+                precision: p.max(q),
+                scale: s.max(t),
+            },
+            (d @ Decimal { .. }, _) | (_, d @ Decimal { .. }) => d,
+            _ => Integer,
+        },
+        (Date, Timestamp) | (Timestamp, Date) => Timestamp,
+        _ => String,
+    }
+}
+
+impl RecordSource for MultiSource {
+    fn schema(&self) -> &Schema {
+        &self.schema
+    }
+
+    fn next_item(&mut self) -> Result<Option<Item>, DataError> {
+        while self.current < self.sources.len() {
+            match self.sources[self.current].next_item()? {
+                Some(Item::Row(mut row)) if self.convert[self.current] => {
+                    for (v, f) in row.values.iter_mut().zip(&self.schema.fields) {
+                        if !v.is_null() && v.data_type() != Some(f.ty) {
+                            *v = match crate::expr::conform(v, f.ty) {
+                                Some(c) => c,
+                                None if f.ty == DataType::String => {
+                                    hoppin_core::data::Value::Text(v.to_string())
+                                }
+                                None => {
+                                    return Err(DataError::new(
+                                        Location::file(self.sources[self.current].name()),
+                                        format!(
+                                            "`{v}` in column `{}` does not fit {:?}",
+                                            f.name, f.ty
+                                        ),
+                                    ));
+                                }
+                            };
+                        }
+                    }
+                    return Ok(Some(Item::Row(row)));
+                }
+                Some(item) => return Ok(Some(item)),
+                None => self.current += 1,
+            }
+        }
+        Ok(None)
+    }
+
+    fn name(&self) -> String {
+        self.sources
+            .get(self.current.min(self.sources.len().saturating_sub(1)))
+            .map(|s| s.name())
+            .unwrap_or_default()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn types_and_files() {
+        use DataType::*;
+        let d = |p, s| Decimal {
+            precision: p,
+            scale: s,
+        };
+        assert_eq!(wider(Integer, Integer), Integer);
+        assert_eq!(wider(Integer, d(10, 2)), d(10, 2));
+        assert_eq!(wider(d(10, 2), d(18, 0)), d(18, 2));
+        assert_eq!(wider(Date, Timestamp), Timestamp);
+        assert_eq!(wider(Integer, Date), String);
+
+        let dir = std::env::temp_dir().join(format!("hoppin-multi-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        for f in ["売上_202612.csv", "売上_202611.csv", "メモ.txt"] {
+            std::fs::write(dir.join(f), "a\n").unwrap();
+        }
+        assert!(is_pattern(&dir.join("売上_*.csv")));
+        assert!(!is_pattern(&dir.join("売上_202611.csv")));
+        let got: Vec<std::string::String> = matching(&dir.join("売上_*.csv"))
+            .unwrap()
+            .iter()
+            .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(got, ["売上_202611.csv", "売上_202612.csv"]);
+        assert!(
+            matching(&dir.join("x_*.csv"))
+                .unwrap_err()
+                .contains("matches `x_*.csv`")
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

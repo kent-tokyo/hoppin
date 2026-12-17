@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Workflow action `sql` takes `file` instead of `sql`: the statements are read from a `.sql` file when the action runs (`${...}` replaced). `hoppin hop import` converts Hop SQL actions that read their SQL from a file, and reads Hop's `T` / `F` flags in workflow actions. ([#137])
+- File inputs read several files: `file = "data/売上_*.csv"` (`*` and `?` in the file name) reads every matching file in name order as one input, with the same columns (whole numbers and decimals mixed become decimals, other differences text). `hoppin hop import` turns Hop text file, Excel and JSON inputs that read a folder with a file mask into it; in Hop 2.20's integration tests 36 more pipelines import. ([#137])
+- `hoppin hop import` converts Hop Concat fields (to `calc` with the new `csv_line(separator, enclosure, values...)` function) and Coalesce (to `calc` with `coalesce`), and trims CSV and text input fields that Hop trims. 3 more of Hop's own transform unit tests pass (41 of 53 that import). ([#137])
 - Opt-in tests against a real Snowflake account (`HOPPIN_TEST_SNOWFLAKE=1`, `cargo test -p hoppin --test snowflake_live`): period replace of two months with another month left alone, CJK text, a second run with the same result, a rejected file that changes nothing, and the same load through `--stage`; the test table and its history rows are removed afterwards. A workflow runs them on GitHub Actions only when started by hand with the account in repository secrets ([Snowflake](docs/snowflake.md#testing-against-a-real-account)). ([#136])
 - `sort` columns take `ignore-case` (`"名前 desc ignore-case"`) to compare text without letter case, and `validate` rules take `message`, the reason given instead of one that names the broken rule. `hoppin hop import` uses them for Sort rows fields that are not case-sensitive and for Data validator error descriptions, carries Hop's error field names over (a transform's error rows get its own names for the number of errors, descriptions, fields and, for a Data validator, error codes instead of `error_step` / `error_column` / `error_reason`), and reads text with Select values date format masks. On Hop's `transforms` sample project, 38 of the 53 unit tests whose pipelines import now pass. ([#130])
 - `hoppin hop import` translates Apache Hop JavaScript (Modified JavaScript value) made of plain assignments into a `calc` step: text joins, arithmetic, comparisons, `? :`, common string methods, `Math.round` / `floor` / `ceil` / `abs`, `getVariable`. Other scripts stop the import with the line to rewrite. About half of the JavaScript steps in Hop's own samples now translate, and `hoppin hop analyze` tries them instead of marking every script as a rewrite. ([#123])
@@ -33,6 +36,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- The [Hop compatibility report](docs/hop-compat-report.md) has new numbers (transforms 76.5 %, files that import 27.1 %, 41 of 53 Hop unit tests pass) and a table of why files are partial. ([#137])
 - ROADMAP: 0.6.2 finishes reliability (Phase 5.2), 0.7.0 concentrates on Apache Hop compatibility with measured targets (Phase 7), 0.8.0 brings the Python binding (Phase 8), 0.9.0 → 1.0.0 production operations and distribution (Phase 9); the web GUI ships in every release. ([#136])
 - `hoppin hop import`, from differences Hop's own unit tests found: a CSV / text file input without a header row gets Hop's field names (a `rename` from `column_1`, ...; a byte order mark in a name is dropped); a field selected twice under two names in Select values is copied (it wrote an invalid definition before); several changes to one field in one transform (two replacements in Replace in string) become `calc` steps in a row (also an invalid definition before); Data grid and Generate rows dates with a format mask are read with it (`to_date` / `to_timestamp`; a time in the mask makes a timestamp). `hoppin test` also matches numbers with thousands separators (`444,444`) and dates in day-first or month-first order. ([#129])
 - `cast` to boolean also reads `Y` and `N`, as Apache Hop writes booleans. ([#127])
@@ -585,6 +589,7 @@ First published release (`hoppin` (CLI, `cargo install hoppin`), `hoppin-core`, 
 [#71]: https://github.com/kent-tokyo/hoppin/pull/71
 [#72]: https://github.com/kent-tokyo/hoppin/pull/72
 [#73]: https://github.com/kent-tokyo/hoppin/pull/73
+[#137]: https://github.com/kent-tokyo/hoppin/pull/137
 [#136]: https://github.com/kent-tokyo/hoppin/pull/136
 [#133]: https://github.com/kent-tokyo/hoppin/pull/133
 [#131]: https://github.com/kent-tokyo/hoppin/pull/131
