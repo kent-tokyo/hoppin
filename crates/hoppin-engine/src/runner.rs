@@ -46,6 +46,35 @@ pub struct RunOptions {
     /// `--full`: ignore saved checkpoints and read everything (the new
     /// highest values are still saved).
     pub full: bool,
+    /// Counts while the run goes on (the web UI shows them live).
+    pub progress: Option<std::sync::Arc<Progress>>,
+}
+
+/// Each step's counts so far, updated after every batch of rows (1024)
+/// while a pipeline runs. Read with [`Progress::snapshot`] from another
+/// thread.
+#[derive(Debug, Default)]
+pub struct Progress {
+    steps: std::sync::Mutex<Vec<StepReport>>,
+}
+
+impl Progress {
+    pub fn new() -> Progress {
+        Progress::default()
+    }
+
+    /// The counts so far, in the order steps first reported.
+    pub fn snapshot(&self) -> Vec<StepReport> {
+        self.steps.lock().map(|v| v.clone()).unwrap_or_default()
+    }
+
+    pub(crate) fn set(&self, rep: &StepReport) {
+        let Ok(mut v) = self.steps.lock() else { return };
+        match v.iter_mut().find(|r| r.name == rep.name) {
+            Some(r) => r.clone_from(rep),
+            None => v.push(rep.clone()),
+        }
+    }
 }
 
 /// Where a parameter's value came from (`hoppin vars`).
@@ -489,7 +518,7 @@ pub fn plan(def: &PipelineDef, opts: &RunOptions) -> Result<Plan, String> {
 pub fn run(def: &PipelineDef, opts: &RunOptions) -> Result<RunResult, String> {
     let plan = prepare(def, opts)?;
     let built = graph::build(plan)?;
-    let r = graph::execute(built, &def.name)?;
+    let r = graph::execute(built, &def.name, opts.progress.clone())?;
     if let Some(path) = &opts.state_file
         && !r.checkpoints.is_empty()
     {

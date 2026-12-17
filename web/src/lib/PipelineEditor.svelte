@@ -34,7 +34,8 @@
     previewStep,
     removeStep,
     renameStep,
-    runPipeline,
+    runStatus,
+    startRun,
     stepTypes,
     tomlString,
     type Answer,
@@ -76,6 +77,7 @@
   let previewStale = $state(false);
   let previewing = $state<string | null>(null);
   let running = $state(false);
+  let runMillis = $state(0);
   let runResult = $state<RunAnswer | null>(null);
   let fileInput: HTMLInputElement;
   let canvas: HTMLDivElement;
@@ -380,10 +382,20 @@
     runResult = null;
     counts = {};
     loadError = '';
+    runMillis = 0;
     try {
-      const a = await runPipeline($state.snapshot(p));
-      runResult = a;
-      if (!a.problem) counts = Object.fromEntries(a.counts.map((c) => [c.step, c]));
+      const { id } = await startRun($state.snapshot(p));
+      // Counts so far, until the run ends.
+      for (;;) {
+        await new Promise((ok) => setTimeout(ok, 250));
+        const st = await runStatus(id);
+        runMillis = st.millis;
+        counts = Object.fromEntries(st.counts.map((c) => [c.step, c]));
+        if (st.answer) {
+          runResult = st.answer;
+          break;
+        }
+      }
     } catch (e) {
       loadError = failure(e);
     } finally {
@@ -420,7 +432,7 @@
           role="status"
         >
           {#if running}
-            {t('pe.running')}
+            {t('pe.running')} <span class="mono">{seconds(runMillis)} s</span>
           {:else if checking}
             {t('pe.checking')}
           {:else if problem}
@@ -1177,9 +1189,10 @@
     position: absolute;
     top: calc(100% + 4px);
     left: 2px;
+    width: 184px;
     font-size: 11px;
+    line-height: 1.4;
     color: var(--text-2);
-    white-space: nowrap;
   }
   .neg {
     color: var(--negative);
@@ -1250,6 +1263,11 @@
     border-radius: var(--r-card);
     border: 1px solid var(--line);
     background: var(--card);
+  }
+  .preview header,
+  .tabs,
+  .foot {
+    flex-shrink: 0;
   }
   .preview header {
     display: flex;

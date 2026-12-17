@@ -355,6 +355,7 @@ fn compare(args: &[String]) -> Result<u8, String> {
             std::env::temp_dir().join(format!("hoppin-compare-{}.state.json", std::process::id())),
         ),
         full: true,
+        progress: None,
     };
     let plan = runner::plan(&def, &opts)?;
     let [(out_name, out_end)] = &plan.outputs[..] else {

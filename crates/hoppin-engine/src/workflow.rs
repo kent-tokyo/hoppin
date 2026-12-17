@@ -1121,6 +1121,7 @@ impl Ctx<'_> {
             env_file: self.opts.env_file.clone(),
             state_file: Some(crate::checkpoint::state_file(path)),
             full: self.opts.full,
+            progress: None,
         })
     }
 }

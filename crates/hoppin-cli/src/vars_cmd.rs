@@ -88,6 +88,7 @@ pub fn run(args: &[String]) -> Result<u8, String> {
         env_file,
         state_file: None,
         full: false,
+        progress: None,
     };
     let vars = resolve(&declared, &opts, &src);
     let undefined = vars.iter().filter(|v| v.value.is_none()).count();
