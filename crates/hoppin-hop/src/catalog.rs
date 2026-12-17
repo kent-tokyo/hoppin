@@ -97,7 +97,7 @@ pub fn transform(type_id: &str) -> Support {
         "DetectEmptyStream" => eq("detect-empty"),
         "GetVariable" => eq("data-grid / constant"),
         "GetFileNames" => eq("file-list"),
-        "Rest" => eq("http"),
+        "Rest" | "Http" | "HttpPost" => eq("http"),
         "getXMLData" => eq("xml-input"),
         "PipelineExecutor" | "WorkflowExecutor" => eq("run-each"),
         "SynchronizeAfterMerge" => eq("db-sync"),
@@ -124,8 +124,6 @@ pub fn transform(type_id: &str) -> Support {
         "JsonOutput"
         | "EnhancedJsonOutput"
         | "JsonNormalizeInput"
-        | "Http"
-        | "HttpPost"
         | "XMLInputStream"
         | "XMLOutput"
         | "AdvancedXMLOutput"
