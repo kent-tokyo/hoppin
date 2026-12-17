@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- Linux: peak memory of `hoppin` was about 2.3× higher than needed (28–30 MB instead of 12–13 MB for `inspect` / `convert` of 10M CSV rows, 33 → 14 MB when writing a 200,000-row CSV to `.xlsx`) on systems where transparent huge pages are always on: mimalloc backed its arenas with 2 MB pages. mimalloc is now built without them; speed is unchanged and macOS / Windows are not affected ([#PRNUM])
+- Linux: peak memory of `hoppin` was about 2.3× higher than needed (28–30 MB instead of 12–13 MB for `inspect` / `convert` of 10M CSV rows, 33 → 14 MB when writing a 200,000-row CSV to `.xlsx`) on systems where transparent huge pages are always on: mimalloc backed its arenas with 2 MB pages. mimalloc is now built without them; speed is unchanged and macOS / Windows are not affected ([#86])
 
 ## [0.5.0] - 2026-12-17
 
@@ -371,6 +371,7 @@ First published release (`hoppin` (CLI, `cargo install hoppin`), `hoppin-core`, 
 [#72]: https://github.com/kent-tokyo/hoppin/pull/72
 [#73]: https://github.com/kent-tokyo/hoppin/pull/73
 [#80]: https://github.com/kent-tokyo/hoppin/pull/80
+[#86]: https://github.com/kent-tokyo/hoppin/pull/86
 [#79]: https://github.com/kent-tokyo/hoppin/pull/79
 [#78]: https://github.com/kent-tokyo/hoppin/pull/78
 [#77]: https://github.com/kent-tokyo/hoppin/pull/77
