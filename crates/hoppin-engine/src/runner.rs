@@ -394,7 +394,7 @@ fn prepare(def: &PipelineDef, opts: &RunOptions) -> Result<Plan, String> {
     }
     if !steps.iter().any(|s| s.kind.is_input()) {
         return Err(
-            "the pipeline has no input: add a csv-input, excel-input, json-input or db-input step"
+            "the pipeline has no input: add a csv-input, excel-input, json-input, parquet-input, rest-input or db-input step"
                 .into(),
         );
     }
@@ -404,7 +404,11 @@ fn prepare(def: &PipelineDef, opts: &RunOptions) -> Result<Plan, String> {
         | StepKind::CsvOutput { file, .. }
         | StepKind::ExcelOutput { file }
         | StepKind::JsonInput { file, .. }
-        | StepKind::JsonOutput { file, .. } => Endpoint::File(resolve_path(file, &opts.base_dir)),
+        | StepKind::JsonOutput { file, .. }
+        | StepKind::ParquetInput { file, .. }
+        | StepKind::ParquetOutput { file, .. } => {
+            Endpoint::File(resolve_path(file, &opts.base_dir))
+        }
         StepKind::RestInput { url, .. } => Endpoint::Url(url.clone()),
         StepKind::DbInput { url, table, .. } => Endpoint::Db {
             url: url.clone(),
@@ -626,6 +630,14 @@ fn map_text(k: &StepKind, f: &mut impl FnMut(&str) -> String) -> StepKind {
         StepKind::JsonOutput { file, format } => StepKind::JsonOutput {
             file: f(file),
             format: o(format, f),
+        },
+        StepKind::ParquetInput { file, columns } => StepKind::ParquetInput {
+            file: f(file),
+            columns: columns.iter().map(|c| f(c)).collect(),
+        },
+        StepKind::ParquetOutput { file, compression } => StepKind::ParquetOutput {
+            file: f(file),
+            compression: o(compression, f),
         },
         StepKind::RestInput {
             url,
@@ -1018,6 +1030,9 @@ pub(crate) fn open_source(
                 crate::json::JsonSource::open(path, format, at.as_deref(), columns).map_err(err)?,
             )
         }
+        StepKind::ParquetInput { columns, .. } => {
+            Box::new(crate::parquet::ParquetSource::open(path, columns).map_err(err)?)
+        }
         _ => unreachable!("checked"),
     })
 }
@@ -1291,6 +1306,10 @@ pub fn read_output(step: &StepDef, path: &Path) -> Result<Box<dyn RecordSource>,
             path: None,
             columns: Vec::new(),
         },
+        StepKind::ParquetOutput { .. } => StepKind::ParquetInput {
+            file: String::new(),
+            columns: Vec::new(),
+        },
         other => {
             return Err(format!(
                 "step `{}`: reading back a {} step is not supported",
@@ -1323,7 +1342,8 @@ pub fn with_output_file(def: &PipelineDef, path: &Path) -> Result<PipelineDef, S
     match &mut step.kind {
         StepKind::CsvOutput { file, .. }
         | StepKind::ExcelOutput { file }
-        | StepKind::JsonOutput { file, .. } => {
+        | StepKind::JsonOutput { file, .. }
+        | StepKind::ParquetOutput { file, .. } => {
             *file = path.to_string_lossy().into_owned();
             Ok(def)
         }

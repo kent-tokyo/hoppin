@@ -47,6 +47,7 @@ Without `[[hops]]`, steps run in the order written: an input first, transforms, 
 |---|---|
 | `csv-input` | `file`; `encoding` (detected if left out), `delimiter` (detected; `\t` for tab), `header` (`true` / `false`, detected) |
 | `json-input` | `file`; `format` (`lines`: one object per line, `array`; detected), `path` (where the array of rows is, `data.items`), `columns` (default: every key of the first 1,000 rows). Nested objects become columns with dots (`customer.name`), arrays stay JSON text; numbers keep their digits (`0.10`, `12345678901234.567`) |
+| `parquet-input` | `file`; `columns` (default: all, in the file's order). Parquet `DECIMAL(p,s)` reads as an exact decimal, integers as integers, `DATE` as dates, timestamps as timestamps (one stored with a time zone is read as UTC), other types (lists, structs, binary) as text |
 | `rest-input` | `url`; `headers` (`{ Authorization = "Bearer ${API_TOKEN}" }`), `method` (`GET` default, `POST` with `body`), `path` and `columns` as in `json-input`. Pages: `next` (where the response gives the next page's URL, `links.next`; with `cursor-param = "cursor"` the value is a cursor sent back as that query parameter), or `page-param = "page"` (from `page-start`, default 1, until a page has no rows), or else the `Link: rel="next"` header; `max-pages` (default 1000) stops a run that never ends. HTTP 429 and 5xx are retried 3 times (`Retry-After` is honored). Messages show the URL without its query; headers are never shown |
 | `excel-input` | `file`; `sheet` (first sheet if left out), `header-row` (1-based; `0`: no header; detected if left out), `range` (cells to read, `B3:F200`; `B3:F` to the last row) |
 | `db-input` | `url`; `query` (`SELECT ...`) or `table` (`schema.table`, read whole); `incremental` (a column: read only rows after the last run) |
@@ -80,6 +81,7 @@ Without `[[hops]]`, steps run in the order written: an input first, transforms, 
 | `csv-output` | `file`; `encoding` (UTF-8), `delimiter` (`,`) |
 | `excel-output` | `file` (`.xlsx`) |
 | `json-output` | `file`; `format` (`lines` default, or `array`). Numbers are written with their exact digits, dates as ISO text |
+| `parquet-output` | `file`; `compression` (`snappy` default, `zstd`, `none`). Column types come from the rows' types: `decimal(p,s)` → `DECIMAL(p,s)`, integer → `INT64`, date → `DATE`, timestamp → microseconds without a time zone, text → UTF-8 string. Add a `cast` step to set a type; a value with more decimals than its column is an error, never rounded. 1M rows in about 1.2 s (7 MB from a 37 MB CSV) |
 | `db-output` | `url`, `table`; `truncate` (`true`: delete the table's rows first); `mode` (`insert` default, `upsert`, `update`, `delete`) with `keys` and optional `update` |
 
 Every step has a `name` (unique) and may have a `note`. Input columns are text until a `cast` step converts them.

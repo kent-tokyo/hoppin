@@ -136,7 +136,8 @@ P2:
 | SQL Server | P1（完了: データベース機能すべて、`sqlserver://`。Hop の MSSQL 接続を取り込み） |
 | Oracle | P1（完了: データベース機能すべて、`oracle://`（サービス名）、Oracle Client 不要。Hop の Oracle 接続を取り込み） |
 | SFTP、Amazon S3 | P1 |
-| Parquet、XML | P1 |
+| Parquet | P1（完了: `parquet-input`、`parquet-output`。Hop の Parquet output を取り込み） |
+| XML | P1 |
 | Google Sheets、BigQuery、Azure Blob Storage | P2 |
 | Kafka | P3 |
 

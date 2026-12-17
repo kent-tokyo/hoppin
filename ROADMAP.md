@@ -136,7 +136,8 @@ Order of work: MySQL bulk load, PostgreSQL `COPY`, upsert / merge, incremental s
 | SQL Server | P1 (done: every database feature, `sqlserver://`; Hop MSSQL connections imported) |
 | Oracle | P1 (done: every database feature, `oracle://` by service name, no Oracle Client needed; Hop Oracle connections imported) |
 | SFTP, Amazon S3 | P1 |
-| Parquet, XML | P1 |
+| Parquet | P1 (done: `parquet-input`, `parquet-output`; Hop Parquet output imported) |
+| XML | P1 |
 | Google Sheets, BigQuery, Azure Blob Storage | P2 |
 | Kafka | P3 |
 

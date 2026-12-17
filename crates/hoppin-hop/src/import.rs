@@ -519,7 +519,9 @@ fn replace_text(k: &mut StepKind, f: &dyn Fn(&str) -> String) {
         | StepKind::CsvOutput { file, .. }
         | StepKind::ExcelOutput { file }
         | StepKind::JsonInput { file, .. }
-        | StepKind::JsonOutput { file, .. } => *file = f(file),
+        | StepKind::JsonOutput { file, .. }
+        | StepKind::ParquetInput { file, .. }
+        | StepKind::ParquetOutput { file, .. } => *file = f(file),
         _ => {}
     }
 }
@@ -842,6 +844,96 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
             });
             Ok(out)
         }
+        "ParquetFileOutput" => {
+            let base = e
+                .text_of("filename_base")
+                .map(str::trim)
+                .filter(|b| !b.is_empty())
+                .ok_or("no file name")?;
+            let ext = e
+                .text_of("filename_ext")
+                .map(str::trim)
+                .filter(|x| !x.is_empty())
+                .unwrap_or("parquet");
+            let file = format!("{base}.{}", ext.trim_start_matches('.'));
+            for (flag, what) in [
+                ("filename_include_date", "a date in the file name"),
+                ("filename_include_time", "a time in the file name"),
+                (
+                    "filename_include_datetime",
+                    "a date and time in the file name",
+                ),
+                ("filename_include_copy", "copy numbers in the file name"),
+                ("filename_include_split", "splitting into several files"),
+            ] {
+                if yes(e, flag) == Some(true) {
+                    return Err(format!("{what} is not supported yet"));
+                }
+            }
+            if e.child("partition_fields")
+                .is_some_and(|p| p.children_named("partition_field").next().is_some())
+            {
+                return Err(
+                    "partitioned output (one folder per value) is not supported yet".into(),
+                );
+            }
+            let codec = e.text_of("compression_codec").unwrap_or("").trim();
+            let compression = match codec.to_ascii_uppercase().as_str() {
+                "" | "SNAPPY" => None,
+                "ZSTD" => Some("zstd".to_string()),
+                "UNCOMPRESSED" => Some("none".to_string()),
+                other => {
+                    note(format!(
+                        "compression {other} is written as Snappy (Hoppin writes Snappy, ZSTD or uncompressed)"
+                    ));
+                    None
+                }
+            };
+            let mut out = Vec::new();
+            let mut keep = Vec::new();
+            let mut rename = Vec::new();
+            for fld in e
+                .child("fields")
+                .map(|f| f.children_named("field"))
+                .into_iter()
+                .flatten()
+            {
+                let source = fld.text_of("source_field").unwrap_or("").trim().to_string();
+                if source.is_empty() {
+                    continue;
+                }
+                let target = fld.text_of("target_field").unwrap_or("").trim().to_string();
+                if !target.is_empty() && target != source {
+                    rename.push((source.clone(), target));
+                }
+                keep.push(source);
+            }
+            if !keep.is_empty() {
+                note("Parquet column types follow Hoppin's types (decimal, integer, date, ...); add a cast step to change one".into());
+                out.push(StepDef {
+                    name: named(&s.name, "columns"),
+                    kind: StepKind::Select { columns: keep },
+                    note: None,
+                });
+            }
+            if !rename.is_empty() {
+                out.push(StepDef {
+                    name: named(&s.name, "field names"),
+                    kind: StepKind::Rename { columns: rename },
+                    note: None,
+                });
+            }
+            out.push(StepDef {
+                name: s.name.clone(),
+                kind: StepKind::ParquetOutput { file, compression },
+                note: None,
+            });
+            Ok(out)
+        }
+        "ParquetFileInput" => Err(format!(
+            "Hop reads the file names from field `{}` of the incoming rows; replace it with a parquet-input step and set its `file`",
+            e.text_of("filename_field").unwrap_or("?").trim()
+        )),
         "TypeExitExcelWriterTransform" => {
             let file = file_name(e).ok_or("no file name")?;
             if !file.to_ascii_lowercase().ends_with(".xlsx") {
