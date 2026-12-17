@@ -28,11 +28,39 @@ pub struct RunOptions {
     pub use_env: bool,
 }
 
+/// Where a pipeline reads or writes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Endpoint {
+    File(PathBuf),
+    /// A table or query in a database (`url` may hold a password).
+    Db {
+        url: String,
+        what: String,
+    },
+}
+
+impl Endpoint {
+    /// For messages: the path, or the table at the URL without its password.
+    pub fn display(&self) -> String {
+        match self {
+            Endpoint::File(p) => p.display().to_string(),
+            Endpoint::Db { url, what } => format!("{what} at {}", hoppin_db::redact_url(url)),
+        }
+    }
+
+    fn path(&self) -> Option<&Path> {
+        match self {
+            Endpoint::File(p) => Some(p),
+            Endpoint::Db { .. } => None,
+        }
+    }
+}
+
 /// What a run did.
 #[derive(Debug, Clone)]
 pub struct RunResult {
-    pub input: PathBuf,
-    pub output: PathBuf,
+    pub input: Endpoint,
+    pub output: Endpoint,
     pub report: RunReport,
 }
 
@@ -41,8 +69,8 @@ pub struct RunResult {
 #[derive(Debug, Clone)]
 pub struct Plan {
     pub steps: Vec<StepDef>,
-    pub input: PathBuf,
-    pub output: PathBuf,
+    pub input: Endpoint,
+    pub output: Endpoint,
     /// Schema after each step (same order as `steps`).
     pub schemas: Vec<Schema>,
 }
@@ -52,7 +80,7 @@ pub struct Plan {
 fn prepare(
     def: &PipelineDef,
     opts: &RunOptions,
-) -> Result<(Vec<StepDef>, PathBuf, PathBuf), String> {
+) -> Result<(Vec<StepDef>, Endpoint, Endpoint), String> {
     for (k, _) in &opts.params {
         if !def.parameters.iter().any(|(p, _)| p == k) {
             let hint = closest(k, def.parameters.iter().map(|(p, _)| p.as_str()))
@@ -69,20 +97,13 @@ fn prepare(
             ));
         }
     }
-    let lookup = |name: &str| -> Option<String> {
-        if let Some((_, v)) = opts.params.iter().rev().find(|(k, _)| k == name) {
-            return Some(v.clone());
-        }
-        if opts.use_env
-            && let Ok(v) = std::env::var(name)
-        {
-            return Some(v);
-        }
-        def.parameters
-            .iter()
-            .find(|(k, _)| k == name)
-            .map(|(_, v)| v.clone())
+    let values = Values {
+        def,
+        opts,
+        missing: std::cell::RefCell::new(Vec::new()),
     };
+    let inner_missing = &values.missing;
+    let lookup = |name: &str| values.get(name, 0);
     let mut missing: Vec<String> = Vec::new();
     let mut sub = |s: &str| -> String {
         substitute(s, &lookup).unwrap_or_else(|m| {
@@ -103,6 +124,11 @@ fn prepare(
             s
         })
         .collect();
+    for m in inner_missing.take() {
+        if !missing.contains(&m) {
+            missing.push(m);
+        }
+    }
     if !missing.is_empty() {
         let list: Vec<String> = missing.iter().map(|m| format!("${{{m}}}")).collect();
         return Err(format!(
@@ -115,14 +141,14 @@ fn prepare(
     let last = steps.last().expect("not empty");
     if !first.kind.is_input() {
         return Err(format!(
-            "the first step (`{}`) must read data (csv-input or excel-input), not {}",
+            "the first step (`{}`) must read data (csv-input, excel-input or db-input), not {}",
             first.name,
             first.kind.type_name()
         ));
     }
     if steps.len() < 2 || !last.kind.is_output() {
         return Err(format!(
-            "the last step (`{}`) must write data (csv-output or excel-output), not {}",
+            "the last step (`{}`) must write data (csv-output, excel-output or db-output), not {}",
             last.name,
             last.kind.type_name()
         ));
@@ -136,22 +162,75 @@ fn prepare(
             ));
         }
     }
-    let file_of = |k: &StepKind| match k {
+    let end = |k: &StepKind| match k {
         StepKind::CsvInput { file, .. }
         | StepKind::ExcelInput { file, .. }
         | StepKind::CsvOutput { file, .. }
-        | StepKind::ExcelOutput { file } => resolve_path(file, &opts.base_dir),
+        | StepKind::ExcelOutput { file } => Endpoint::File(resolve_path(file, &opts.base_dir)),
+        StepKind::DbInput { url, table, .. } => Endpoint::Db {
+            url: url.clone(),
+            what: table.clone().unwrap_or_else(|| "query".into()),
+        },
+        StepKind::DbOutput { url, table, .. } => Endpoint::Db {
+            url: url.clone(),
+            what: table.clone(),
+        },
         _ => unreachable!("checked"),
     };
-    let input = file_of(&first.kind);
-    let output = file_of(&last.kind);
-    if same_file(&input, &output) {
+    let input = end(&first.kind);
+    let output = end(&last.kind);
+    if let (Some(i), Some(o)) = (input.path(), output.path())
+        && same_file(i, o)
+    {
         return Err(format!(
             "the output {} is the input file; write to another file",
-            output.display()
+            o.display()
         ));
     }
     Ok((steps, input, output))
+}
+
+/// Parameter values: `--param`, then the environment, then the default in
+/// the file. A default may use other values, such as
+/// `DWH_URL = "postgres://etl:${DWH_PASSWORD}@${DWH_HOST}/dwh"`.
+struct Values<'a> {
+    def: &'a PipelineDef,
+    opts: &'a RunOptions,
+    /// Names used inside defaults that have no value.
+    missing: std::cell::RefCell<Vec<String>>,
+}
+
+impl Values<'_> {
+    fn get(&self, name: &str, depth: usize) -> Option<String> {
+        if let Some((_, v)) = self.opts.params.iter().rev().find(|(k, _)| k == name) {
+            return Some(v.clone());
+        }
+        if self.opts.use_env
+            && let Ok(v) = std::env::var(name)
+        {
+            return Some(v);
+        }
+        let default = self
+            .def
+            .parameters
+            .iter()
+            .find(|(k, _)| k == name)
+            .map(|(_, v)| v.clone())?;
+        if depth >= 8 {
+            return Some(default);
+        }
+        Some(
+            substitute(&default, &|n| self.get(n, depth + 1)).unwrap_or_else(|m| {
+                let mut missing = self.missing.borrow_mut();
+                for n in m {
+                    if !missing.contains(&n) {
+                        missing.push(n);
+                    }
+                }
+                default
+            }),
+        )
+    }
 }
 
 fn map_text(k: &StepKind, f: &mut impl FnMut(&str) -> String) -> StepKind {
@@ -187,6 +266,20 @@ fn map_text(k: &StepKind, f: &mut impl FnMut(&str) -> String) -> StepKind {
             delimiter: o(delimiter, f),
         },
         StepKind::ExcelOutput { file } => StepKind::ExcelOutput { file: f(file) },
+        StepKind::DbInput { url, query, table } => StepKind::DbInput {
+            url: f(url),
+            query: o(query, f),
+            table: o(table, f),
+        },
+        StepKind::DbOutput {
+            url,
+            table,
+            truncate,
+        } => StepKind::DbOutput {
+            url: f(url),
+            table: f(table),
+            truncate: *truncate,
+        },
         StepKind::Select { columns } => StepKind::Select {
             columns: columns.iter().map(|c| f(c)).collect(),
         },
@@ -231,7 +324,12 @@ fn delimiter(d: &Option<String>, step: &StepDef) -> Result<Option<u8>, String> {
     }
 }
 
-fn open_source(step: &StepDef, path: &Path) -> Result<Box<dyn RecordSource>, String> {
+fn open_source(step: &StepDef, input: &Endpoint) -> Result<Box<dyn RecordSource>, String> {
+    if let StepKind::DbInput { url, query, table } = &step.kind {
+        return crate::db_step::open_source(url, query.as_deref(), table.as_deref())
+            .map_err(|e| format!("step `{}`: {e}", step.name));
+    }
+    let path = input.path().expect("a file input");
     let err = |e: String| format!("step `{}`: {}: {e}", step.name, path.display());
     if !path.is_file() {
         return Err(err("the file does not exist".into()));
@@ -329,6 +427,14 @@ impl Transform for Chain {
 /// Opens the input and checks every step's columns without writing
 /// anything (`hoppin run --check`).
 pub fn plan(def: &PipelineDef, opts: &RunOptions) -> Result<Plan, String> {
+    plan_and_open(def, opts).map(|(plan, _)| plan)
+}
+
+/// The plan and the opened input (read once: a database query runs once).
+fn plan_and_open(
+    def: &PipelineDef,
+    opts: &RunOptions,
+) -> Result<(Plan, Box<dyn RecordSource>), String> {
     let (steps, input, output) = prepare(def, opts)?;
     let source = open_source(&steps[0], &input)?;
     let mut schema = source.schema().clone();
@@ -342,21 +448,23 @@ pub fn plan(def: &PipelineDef, opts: &RunOptions) -> Result<Plan, String> {
         schemas.push(schema.clone());
     }
     schemas.push(schema);
-    Ok(Plan {
-        steps,
-        input,
-        output,
-        schemas,
-    })
+    Ok((
+        Plan {
+            steps,
+            input,
+            output,
+            schemas,
+        },
+        source,
+    ))
 }
 
 /// Runs the pipeline. The output is written under a temporary name and
 /// moved into place at the end, so a failed run leaves no half-written
 /// file (CSV output).
 pub fn run(def: &PipelineDef, opts: &RunOptions) -> Result<RunResult, String> {
-    let plan = plan(def, opts)?;
+    let (plan, source) = plan_and_open(def, opts)?;
     let steps = &plan.steps;
-    let source = open_source(&steps[0], &plan.input)?;
     let mut pipeline = Pipeline::new(BoxedSource(source));
     for s in &steps[1..steps.len() - 1] {
         if let Some(t) = transform(s)? {
@@ -364,7 +472,22 @@ pub fn run(def: &PipelineDef, opts: &RunOptions) -> Result<RunResult, String> {
         }
     }
     let out_step = &steps[steps.len() - 1];
-    if let Some(dir) = plan.output.parent()
+    if let StepKind::DbOutput {
+        url,
+        table,
+        truncate,
+    } = &out_step.kind
+    {
+        let report = crate::db_step::run_into(pipeline, url, table, *truncate, &def.name)
+            .map_err(|e| format!("step `{}`: {e}", out_step.name))?;
+        return Ok(RunResult {
+            input: plan.input,
+            output: plan.output,
+            report,
+        });
+    }
+    let out_path = plan.output.path().expect("a file output").to_path_buf();
+    if let Some(dir) = out_path.parent()
         && !dir.as_os_str().is_empty()
     {
         std::fs::create_dir_all(dir).map_err(|e| {
@@ -375,7 +498,7 @@ pub fn run(def: &PipelineDef, opts: &RunOptions) -> Result<RunResult, String> {
             )
         })?;
     }
-    let werr = |e: String| format!("step `{}`: {}: {e}", out_step.name, plan.output.display());
+    let werr = |e: String| format!("step `{}`: {}: {e}", out_step.name, out_path.display());
     let report = match &out_step.kind {
         StepKind::CsvOutput {
             encoding: enc,
@@ -387,8 +510,8 @@ pub fn run(def: &PipelineDef, opts: &RunOptions) -> Result<RunResult, String> {
                 delimiter: delimiter(del, out_step)?.unwrap_or(b','),
                 ..ConvertOptions::default()
             };
-            let file = OutputFile::create(&plan.output).map_err(|e| werr(e.to_string()))?;
-            let mut sink = CsvSink::new(file, &options, plan.output.to_string_lossy());
+            let file = OutputFile::create(&out_path).map_err(|e| werr(e.to_string()))?;
+            let mut sink = CsvSink::new(file, &options, out_path.to_string_lossy());
             let report = pipeline.run(&mut sink).map_err(|e| e.to_string())?;
             sink.into_inner()
                 .commit()
@@ -396,7 +519,7 @@ pub fn run(def: &PipelineDef, opts: &RunOptions) -> Result<RunResult, String> {
             report
         }
         StepKind::ExcelOutput { .. } => {
-            let mut sink = XlsxSink::create(&plan.output).map_err(|e| werr(e.message))?;
+            let mut sink = XlsxSink::create(&out_path).map_err(|e| werr(e.message))?;
             pipeline.run(&mut sink).map_err(|e| e.to_string())?
         }
         _ => unreachable!("checked"),

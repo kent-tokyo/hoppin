@@ -47,6 +47,7 @@ Steps run in the order written. Phase 1 runs one chain: an input first, transfor
 |---|---|
 | `csv-input` | `file`; `encoding` (detected if left out), `delimiter` (detected; `\t` for tab), `header` (`true` / `false`, detected) |
 | `excel-input` | `file`; `sheet` (first sheet if left out), `header-row` (1-based; `0`: no header; detected if left out) |
+| `db-input` | `url`; `query` (`SELECT ...`) or `table` (`schema.table`, read whole) |
 | `select` | `columns = ["a", "b"]`: keep these columns, in this order |
 | `remove` | `columns = ["a"]`: drop these columns |
 | `rename` | `columns = { "old" = "new" }` |
@@ -56,8 +57,27 @@ Steps run in the order written. Phase 1 runs one chain: an input first, transfor
 | `pass` | nothing (keeps the place of a Hop Dummy transform) |
 | `csv-output` | `file`; `encoding` (UTF-8), `delimiter` (`,`) |
 | `excel-output` | `file` (`.xlsx`) |
+| `db-output` | `url`, `table`; `truncate` (`true`: delete the table's rows first) |
 
 Every step has a `name` (unique) and may have a `note`. Input columns are text until a `cast` step converts them.
+
+## Databases
+
+`db-input` and `db-output` work with PostgreSQL (`postgres://user:password@host:5432/db`), MySQL (`mysql://...`), MariaDB (`mariadb://...`) and SQLite (`sqlite://path/to/file.db`). Keep the password out of the file with a parameter whose value comes from the environment:
+
+```toml
+[parameters]
+DWH_URL = "postgres://etl:${DWH_PASSWORD}@db.example.com:5432/dwh"
+
+[[steps]]
+name = "売上"
+type = "db-output"
+url = "${DWH_URL}"
+table = "public.sales"
+truncate = true
+```
+
+`db-output` adds the rows to an existing table in one transaction: all rows or none. With `truncate = true` the old rows are deleted in the same transaction, so a failed run leaves the table as it was. Text values are converted to the column types (`12,000`, `▲300`, `令和8年11月4日`); a value that does not fit stops the load before the table is changed, with its row and column. Each load is recorded in `hoppin_load_history`. Columns are matched by name, with a hint when only the case differs.
 
 ## Conditions
 
@@ -71,7 +91,7 @@ not (`売上 日` < '2026-11-01') or 区分 starts with '返'
 
 ## Parameters
 
-`${NAME}` works in every text setting. The value comes from `--param NAME=VALUE`, then the environment variable `NAME`, then `[parameters]`. A name with no value stops the run before anything is read. `--param` only accepts names listed under `[parameters]`, so a typo is caught.
+`${NAME}` works in every text setting. The value comes from `--param NAME=VALUE`, then the environment variable `NAME`, then `[parameters]`. A default under `[parameters]` may itself use `${OTHER}`. A name with no value stops the run before anything is read. `--param` only accepts names listed under `[parameters]`, so a typo is caught.
 
 ## Results
 

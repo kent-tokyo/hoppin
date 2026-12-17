@@ -6,6 +6,7 @@
 //! and kept in the [`RunReport`] (and passed to an optional reject handler),
 //! never silently dropped.
 
+mod db_step;
 pub mod definition;
 pub mod expr;
 pub mod memory;

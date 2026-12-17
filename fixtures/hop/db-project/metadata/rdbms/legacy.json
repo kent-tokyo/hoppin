@@ -1,0 +1,17 @@
+{
+  "rdbms" : {
+    "ORACLE" : {
+      "databaseName" : "ORCL",
+      "pluginId" : "ORACLE",
+      "accessType" : 0,
+      "hostname" : "legacy.example.internal",
+      "password" : "${LEGACY_PASSWORD}",
+      "pluginName" : "Oracle",
+      "port" : "1521",
+      "attributes" : { },
+      "manualUrl" : "",
+      "username" : "etl"
+    }
+  },
+  "name" : "legacy"
+}

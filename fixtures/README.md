@@ -35,6 +35,11 @@ Select Values → Add Constants → text file output) and its input CSV, for
 data has a business-format amount (`12,000`, `▲300`) and a row whose amount
 is not a number, which is rejected.
 
+`hop/db-project/`: a Hop project with SQLite, PostgreSQL (encrypted
+password) and Oracle connections, and pipelines that load a CSV into a table
+(table output with truncate and field mapping) and read it back (table input
+with a `${MIN}` parameter), for `hoppin hop import` of database steps.
+
 The parser was also checked against every `.hpl` / `.hwf` in the Apache Hop
 2.20 source release (see [docs/hop-migration.md](../docs/hop-migration.md));
 those files are not copied here.

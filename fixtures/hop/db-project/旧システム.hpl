@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<pipeline>
+  <info>
+    <name>旧システム</name>
+    <parameters></parameters>
+  </info>
+  <order>
+    <hop><from>売上</from><to>出力</to><enabled>Y</enabled></hop>
+  </order>
+  <transform>
+    <name>売上</name>
+    <type>TableInput</type>
+    <connection>legacy</connection>
+    <sql>SELECT * FROM SALES</sql>
+    <limit>0</limit>
+    <execute_each_row>N</execute_each_row>
+    <variables_active>Y</variables_active>
+    <lazy_conversion_active>N</lazy_conversion_active>
+  </transform>
+  <transform>
+    <name>出力</name>
+    <type>TextFileOutput</type>
+    <separator>,</separator>
+    <enclosure>"</enclosure>
+    <header>Y</header>
+    <encoding>UTF-8</encoding>
+    <file>
+      <name>${Internal.Entry.Current.Folder}/out/抽出</name>
+      <extention>csv</extention>
+    </file>
+    <fields>
+    </fields>
+  </transform>
+  <transform_error_handling>
+  </transform_error_handling>
+</pipeline>
