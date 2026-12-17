@@ -48,6 +48,10 @@ pub struct FindAnswer {
     pub more: bool,
 }
 
+pub(crate) fn candidates_all(dir: &Path, out: &mut Vec<PathBuf>) {
+    candidates(dir, 0, out);
+}
+
 fn candidates(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
     let Ok(rd) = std::fs::read_dir(dir) else {
         return;

@@ -63,6 +63,7 @@ pub mod pipeline;
 pub mod run;
 pub mod schedule;
 pub mod secret;
+pub mod unit_tests;
 
 use std::fs::File;
 use std::io::{self, Write as _};
@@ -126,6 +127,8 @@ pub fn router() -> Router {
             "/api/schedules/{id}",
             get(schedule_pipeline).delete(schedule_delete),
         )
+        .route("/api/tests", get(tests_list))
+        .route("/api/tests/run", post(tests_run))
         .fallback(static_file)
         .layer(axum::middleware::from_fn(local_host_only))
 }
@@ -468,6 +471,30 @@ struct FileQuery {
 
 async fn pipeline_file(Query(f): Query<FileQuery>) -> Response {
     match tokio::task::spawn_blocking(move || files::open(&base_dir(), &f.path)).await {
+        Ok(Ok(a)) => Json(a).into_response(),
+        Ok(Err(e)) => bad_request(e),
+        Err(e) => server_error(e.to_string()),
+    }
+}
+
+async fn tests_list() -> Response {
+    match tokio::task::spawn_blocking(move || unit_tests::list(&base_dir())).await {
+        Ok(a) => Json(a).into_response(),
+        Err(e) => server_error(e.to_string()),
+    }
+}
+
+#[derive(Deserialize)]
+struct TestRun {
+    path: String,
+    #[serde(default)]
+    secrets: Vec<(String, String)>,
+}
+
+async fn tests_run(Json(r): Json<TestRun>) -> Response {
+    match tokio::task::spawn_blocking(move || unit_tests::run(&base_dir(), &r.path, &r.secrets))
+        .await
+    {
         Ok(Ok(a)) => Json(a).into_response(),
         Ok(Err(e)) => bad_request(e),
         Err(e) => server_error(e.to_string()),

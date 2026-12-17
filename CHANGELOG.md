@@ -21,6 +21,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Step `xml-input`: one row per element that a path finds (`/orders/order`), with columns from paths inside it (`customer`, `address/city`, `@id`); the file is read as a stream. `hoppin hop import` maps Apache Hop's Get data from XML (one file) to it. Transforms with an equivalent in the Hop 2.20 integration tests: 75.0 % (4,609 of 6,144); 121 pipelines import as ready. ([#124])
 - Step `run-each`: runs another pipeline or workflow once per row, with parameters from the row's columns (`params`) and fixed values (`values`); a failed child stops the run unless `result` / `errors` / `message` columns are requested. `hoppin hop import` maps Apache Hop's Pipeline executor and Workflow executor (one row per run) to it. Transforms with an equivalent in the Hop 2.20 integration tests: 76.2 % (4,681 of 6,144). ([#126])
 - Pipeline tests: a test file (`*.test.toml`) names a pipeline and the rows some of its steps must produce (CSV files, compared by value: `48` = `48.0`, `Y` = `true`, dates either way; optional sort order and column mapping), and can feed input steps from CSV files. `hoppin test` runs test files or folders (PASS / FAIL with the row and column that differ, `--json`), and the workflow action `run-tests` runs them. `hoppin hop import` converts Apache Hop pipeline unit tests with their data sets, and Run pipeline unit tests actions (the workflow import brings the tests and their pipelines). Actions with an equivalent in the Hop 2.20 integration tests: 90.8 % (was 82.1 %); 146 workflows import as ready (was 21). On Hop's `transforms` sample project, 31 of the 53 unit tests whose pipelines import pass (35 after [#129], 38 after [#130]) ([Pipeline tests](docs/tests.md)). ([#127])
+- The web editor's **Tests** panel lists the pipeline tests in the folder `hoppin serve` was started in, runs one or all of them and shows the rows and columns that differ; the tested pipeline opens from the list. The palette names the `run-tests` action. ([#128])
 
 ### Changed
 
@@ -572,6 +573,7 @@ First published release (`hoppin` (CLI, `cargo install hoppin`), `hoppin-core`, 
 [#130]: https://github.com/kent-tokyo/hoppin/pull/130
 [#129]: https://github.com/kent-tokyo/hoppin/pull/129
 [#127]: https://github.com/kent-tokyo/hoppin/pull/127
+[#128]: https://github.com/kent-tokyo/hoppin/pull/128
 [#126]: https://github.com/kent-tokyo/hoppin/pull/126
 [#124]: https://github.com/kent-tokyo/hoppin/pull/124
 [#123]: https://github.com/kent-tokyo/hoppin/pull/123

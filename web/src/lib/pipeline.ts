@@ -241,6 +241,26 @@ export const findFiles = (q: string) =>
   call<{ folder: string; files: FoundFile[]; more: boolean }>(`/api/pipeline/files?q=${encodeURIComponent(q)}`, {});
 export const openFile = (path: string) => call<Answer>(`/api/pipeline/file?path=${encodeURIComponent(path)}`, {});
 
+/** A pipeline unit test (`*.test.toml`) in the folder hoppin serve was started in. */
+export interface TestFile {
+  path: string;
+  name: string;
+  pipeline: string;
+  pipeline_path: string | null;
+  problem: string | null;
+}
+
+export interface TestResult {
+  path: string;
+  name: string;
+  ok: boolean;
+  failures: string[];
+  elapsed_ms: number;
+}
+
+export const listTests = () => call<{ folder: string; tests: TestFile[] }>('/api/tests', {});
+export const runTest = (path: string, secrets: Secrets) => call<TestResult>('/api/tests/run', json({ path, secrets }));
+
 /** Runs a failed workflow again from the action that failed. */
 export const resumeRun = (id: number, secrets: Secrets) =>
   call<{ id: number }>(`/api/pipeline/runs/${id}/resume`, json({ secrets }));
