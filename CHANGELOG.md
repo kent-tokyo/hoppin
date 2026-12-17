@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-17
+
+Roadmap Phase 4: workflows. Workflow files run pipelines, child workflows, SQL and file actions along success / failure / always hops, with retries, parallel branches and webhook notifications; Apache Hop workflows (`.hwf`) are imported with the pipelines they run. Variables follow one documented precedence, `hoppin vars` shows them, and `hoppin run --json` prints results as JSON.
+
 ### Added
 
 - Workflow retries, parallel branches and notifications (roadmap Phase 4): any action can have `retries` and `retry-wait`; `parallel = true` runs an action's branches at the same time and waits for all of them; `notify` actions post a message to a webhook. Imported Hop actions marked parallel keep it ([#80])
@@ -297,7 +301,8 @@ First published release (`hoppin` (CLI, `cargo install hoppin`), `hoppin-core`, 
 
 - `--on-missing delete`: months with no file are now deleted without being required in the stage checks, so the run no longer aborts; a run where every month is cleared skips the stage entirely. Cleared months are recorded in the new `cleared_periods` history column ([#7])
 
-[Unreleased]: https://github.com/kent-tokyo/hoppin/compare/v0.4.1...HEAD
+[Unreleased]: https://github.com/kent-tokyo/hoppin/compare/v0.5.0...HEAD
+[0.5.0]: https://github.com/kent-tokyo/hoppin/compare/v0.4.1...v0.5.0
 [0.4.1]: https://github.com/kent-tokyo/hoppin/compare/v0.4.0...v0.4.1
 [0.4.0]: https://github.com/kent-tokyo/hoppin/compare/v0.3.1...v0.4.0
 [0.3.1]: https://github.com/kent-tokyo/hoppin/compare/v0.3.0...v0.3.1
