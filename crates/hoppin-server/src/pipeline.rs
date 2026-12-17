@@ -151,7 +151,8 @@ pub fn step_types() -> Vec<StepType> {
         .map(|&ty| StepType {
             ty,
             kind: "pipeline",
-            role: if ty.ends_with("-input") {
+            // Inputs without the `-input` suffix read no rows from a hop.
+            role: if ty.ends_with("-input") || matches!(ty, "data-grid" | "file-list") {
                 "input"
             } else if ty.ends_with("-output") {
                 "output"
@@ -583,6 +584,9 @@ file = "out.csv"
             t.iter().find(|t| t.ty == "filter").unwrap().role,
             "transform"
         );
+        let grid = t.iter().find(|t| t.ty == "data-grid").unwrap();
+        assert_eq!(grid.role, "input");
+        assert!(grid.keys.contains(&"rows"));
     }
 
     /// Every Hop pipeline and workflow in `fixtures/hop`, imported.

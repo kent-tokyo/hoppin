@@ -444,3 +444,27 @@ test('the step list can be searched with full-width letters', async ({ page }) =
   await palette.getByRole('searchbox').fill('');
   await expect(palette.locator('li button').first()).toHaveText('CSV 入力');
 });
+
+test('a data grid is an input that can be run', async ({ page }) => {
+  await openWith(page, {
+    kind: 'pipeline',
+    name: '固定値',
+    description: null,
+    parameters: [],
+    steps: [
+      {
+        name: '表',
+        type: 'data-grid',
+        fields: [field('columns', '["店舗", "金額"]'), field('rows', '[["東京", "100"], ["大阪", "200"]]')],
+      },
+      { name: '出力', type: 'csv-output', fields: [field('file', '"固定値.csv"')] },
+    ],
+    hops: [{ from: '表', to: '出力', when: 'rows' }],
+    layout: {},
+  });
+  await expect(page.locator('.palette li button', { hasText: 'Data grid' })).toBeVisible();
+  page.on('dialog', (d) => d.accept());
+  await page.locator('.toolbar button', { hasText: /^\s*Run\s*$/ }).click();
+  await expect(page.locator('.banner.ok')).toContainText('wrote 2');
+  expect(readFileSync(join(WORK, '固定値.csv'), 'utf8')).toContain('東京');
+});

@@ -413,6 +413,10 @@ const en = {
   'st.diff': 'Compare (diff)',
   'st.dimension': 'Dimension (SCD2)',
   'st.pass': 'Pass through',
+  'st.data-grid': "Data grid",
+  'st.abort': "Stop the run",
+  'st.detect-empty': "Detect no rows",
+  'st.file-list': "File list",
 };
 
 type Key = keyof typeof en;
@@ -818,6 +822,10 @@ const ja: Dict = {
   'st.diff': '差分',
   'st.dimension': 'ディメンション（SCD2）',
   'st.pass': 'そのまま渡す',
+  'st.data-grid': "データグリッド",
+  'st.abort': "実行を中止",
+  'st.detect-empty': "行なしを検出",
+  'st.file-list': "ファイル一覧",
 };
 
 const zhHans: Dict = {
@@ -1220,6 +1228,10 @@ const zhHans: Dict = {
   'st.diff': '差异比较',
   'st.dimension': '维度（SCD2）',
   'st.pass': '直通',
+  'st.data-grid': "数据网格",
+  'st.abort': "中止运行",
+  'st.detect-empty': "检测无行",
+  'st.file-list': "文件列表",
 };
 
 const zhHant: Dict = {
@@ -1622,6 +1634,10 @@ const zhHant: Dict = {
   'st.diff': '差異比較',
   'st.dimension': '維度（SCD2）',
   'st.pass': '直接傳遞',
+  'st.data-grid': "資料表格",
+  'st.abort': "中止執行",
+  'st.detect-empty': "偵測無資料列",
+  'st.file-list': "檔案清單",
 };
 
 const ko: Dict = {
@@ -2024,6 +2040,10 @@ const ko: Dict = {
   'st.diff': '차이 비교',
   'st.dimension': '차원(SCD2)',
   'st.pass': '그대로 전달',
+  'st.data-grid': "데이터 그리드",
+  'st.abort': "실행 중단",
+  'st.detect-empty': "행 없음 감지",
+  'st.file-list': "파일 목록",
 };
 
 const DICTS: Record<Locale, Dict> = { en, ja, 'zh-Hans': zhHans, 'zh-Hant': zhHant, ko };
