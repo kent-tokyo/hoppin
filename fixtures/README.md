@@ -61,6 +61,9 @@ length, an integer range) with error handling, for importing validation
 rows (with a row number, the split field left out), Add sequence and Add
 value fields changing sequence (Phase 3).
 
+`hop/convert/月別売上横持ち.hpl` with `月別売上.csv`: Row denormaliser (sum
+per month, one group field) and Row normaliser back to rows (Phase 3).
+
 `hop/db-project/`: a Hop project with SQLite, PostgreSQL (encrypted
 password) and Oracle connections, and pipelines that load a CSV into a table
 (table output with truncate and field mapping) and read it back (table input

@@ -15,6 +15,7 @@ pub mod funcs;
 mod graph;
 pub mod join;
 pub mod memory;
+pub mod pivot;
 pub mod runner;
 pub mod spill;
 pub mod suggest;

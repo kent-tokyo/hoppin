@@ -592,6 +592,29 @@ fn map_text(k: &StepKind, f: &mut impl FnMut(&str) -> String) -> StepKind {
             max: *max,
             reset: reset.iter().map(|c| f(c)).collect(),
         },
+        StepKind::Pivot {
+            key,
+            group,
+            columns,
+            memory,
+        } => StepKind::Pivot {
+            key: f(key),
+            group: group.iter().map(|c| f(c)).collect(),
+            columns: columns
+                .iter()
+                .map(|c| crate::definition::PivotColumn {
+                    name: f(&c.name),
+                    key: f(&c.key),
+                    value: f(&c.value),
+                    aggregate: f(&c.aggregate),
+                })
+                .collect(),
+            memory: o(memory, f),
+        },
+        StepKind::Unpivot { key, columns } => StepKind::Unpivot {
+            key: f(key),
+            columns: columns.iter().map(|(a, b, c)| (f(a), f(b), f(c))).collect(),
+        },
         StepKind::Validate { rules, all } => StepKind::Validate {
             rules: rules
                 .iter()
@@ -800,6 +823,32 @@ pub(crate) fn transform(step: &StepDef) -> Result<Option<Box<dyn Transform + Sen
             *increment,
             *max,
             reset.clone(),
+        ))),
+        StepKind::Pivot {
+            key,
+            group,
+            columns,
+            memory,
+        } => Some(Box::new(crate::pivot::Pivot::new(
+            key.clone(),
+            group.clone(),
+            columns
+                .iter()
+                .map(|c| {
+                    Ok(crate::pivot::PivotTarget {
+                        name: c.name.clone(),
+                        key: c.key.clone(),
+                        value: c.value.clone(),
+                        func: crate::pivot::agg_fn(&c.aggregate)
+                            .map_err(|e| format!("step `{}`: {}: {e}", step.name, c.name))?,
+                    })
+                })
+                .collect::<Result<_, String>>()?,
+            mem(memory)?,
+        ))),
+        StepKind::Unpivot { key, columns } => Some(Box::new(crate::pivot::Unpivot::new(
+            key.clone(),
+            columns.clone(),
         ))),
         StepKind::Validate { rules, all } => Some(Box::new(crate::validate::Validate::new(
             rules.clone(),

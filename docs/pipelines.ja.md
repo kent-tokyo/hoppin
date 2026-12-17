@@ -69,6 +69,8 @@ file = "out/売上_${YM}.csv"
 | `sequence` | `column`（追加する整数の列）。`start`（1）、`increment`（1）、`max`（これを超えたら最初の値に戻る）、`reset = ["顧客"]`（この列の値が前の行から変わったら最初の値に戻る） |
 | `split` | `column`、`separator = ","` または `pattern`（正規表現）、`into = ["都道府県", "市区町村"]`：分けた部分をこの文字列の列に入れ、元の列は除く（`keep = true` で残す）。部分が足りなければ空、余った部分は捨てる |
 | `split-rows` | `column`、`separator` または `pattern`：部分ごとに 1 行にする。`to`（元の列を置き換えず、この新しい列に部分を入れる）、`number`（部分の位置 1, 2, ... を入れる新しい列） |
+| `pivot` | `key`（値で新しい列を決める列）、`columns = ["4月", "5月"]`（キーの値。それぞれが列になる）と `value = "金額"`、または `{ key = "4月", name = "4月売上", value = "金額", aggregate = "sum" }` の形の項目。`aggregate`（同じグループの値のまとめ方：既定の `last`、`sum`、`count`、`avg`、`min`、`max`、`first`、`concat`）、`group`（グループの列。省くとキーと値以外のすべての列）、`memory`。グループごとに 1 行で、グループの列の順に並ぶ。キーと値の列は除き、ほかの列はグループの最後の値になる |
+| `unpivot` | `key`（ラベルを入れる新しい列）、`columns = ["4月", "5月"]` と `value = "金額"`（列ごとに 1 行にし、列名を `key` に、値を `value` に入れる）、または `{ column = "4月売上", key = "4月", value = "売上" }` の形の項目（値の列が複数のとき。同じ `key` の列は同じ行になる）。挙げた列は除く。元の列の型が混ざる値の列は文字列になる |
 | `pass` | 何もしない（Hop の Dummy の位置を保つ） |
 | `csv-output` | `file`。`encoding`（UTF-8）、`delimiter`（`,`） |
 | `excel-output` | `file`（`.xlsx`） |

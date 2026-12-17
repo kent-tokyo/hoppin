@@ -2,7 +2,7 @@
 //! Replace in string, Value mapper, If null, ...) as `calc`, `map` and
 //! `if-null` steps.
 
-use hoppin_engine::definition::{StepDef, StepKind};
+use hoppin_engine::definition::{PivotColumn, StepDef, StepKind};
 
 use crate::import::{column, literal, named};
 use crate::model::Step;
@@ -99,6 +99,8 @@ pub(crate) fn standard(s: &Step, notes: &mut Vec<String>) -> Option<Result<Vec<S
         "Sequence" | "FieldsChangeSequence" => sequence(s),
         "FieldSplitter" => field_splitter(s, notes),
         "SplitFieldToRows3" => split_to_rows(s, notes),
+        "Normaliser" => normaliser(s),
+        "Denormaliser" => denormaliser(s, notes),
         "Append" => {
             let head = txt(e, "head_name").ok_or("no head transform");
             let tail = txt(e, "tail_name").ok_or("no tail transform");
@@ -956,6 +958,99 @@ fn field_splitter(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>, Str
             regex: false,
             into,
             keep: flag(e, "keep_split_field"),
+        },
+        note: None,
+    }])
+}
+
+fn normaliser(s: &Step) -> Result<Vec<StepDef>, String> {
+    let e = &s.element;
+    let key = txt(e, "typefield").ok_or("no type field name")?;
+    let mut columns = Vec::new();
+    for f in fields(e) {
+        let name = txt(f, "name").ok_or("a field without a name")?;
+        let label = txt(f, "value").unwrap_or(name);
+        let norm = txt(f, "norm").ok_or_else(|| format!("field `{name}` has no new field"))?;
+        columns.push((name.to_string(), label.to_string(), norm.to_string()));
+    }
+    if columns.is_empty() {
+        return Err("no fields to normalise".into());
+    }
+    Ok(vec![StepDef {
+        name: s.name.clone(),
+        kind: StepKind::Unpivot {
+            key: key.to_string(),
+            columns,
+        },
+        note: None,
+    }])
+}
+
+fn denormaliser(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>, String> {
+    let e = &s.element;
+    let key = txt(e, "key_field").ok_or("no key field")?;
+    let group: Vec<String> = e
+        .child("group")
+        .map(|g| {
+            g.children_named("field")
+                .filter_map(|f| txt(f, "name").map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default();
+    let mut columns = Vec::new();
+    let mut typed = false;
+    for f in fields(e) {
+        let name = txt(f, "target_name").ok_or("a target field without a name")?;
+        let value = txt(f, "field_name")
+            .ok_or_else(|| format!("target field `{name}` has no value field"))?;
+        let aggregate = match txt(f, "target_aggregation_type").unwrap_or("-") {
+            "-" | "NONE" => "last",
+            "SUM" => "sum",
+            "AVERAGE" => "avg",
+            "MIN" => "min",
+            "MAX" => "max",
+            "COUNT_ALL" => "count",
+            "CONCAT_COMMA" => "concat",
+            other => {
+                return Err(format!(
+                    "target field `{name}`: aggregation `{other}` is not supported yet"
+                ));
+            }
+        };
+        typed |= txt(f, "target_format").is_some();
+        columns.push(PivotColumn {
+            name: name.to_string(),
+            key: f.text_of("key_value").unwrap_or("").to_string(),
+            value: value.to_string(),
+            aggregate: aggregate.to_string(),
+        });
+    }
+    if columns.is_empty() {
+        return Err("no target fields".into());
+    }
+    if typed {
+        notes.push(format!(
+            "{}: the new columns keep the value column's type and the target formats are not used; add a cast step where it matters",
+            s.name
+        ));
+    }
+    if group.is_empty() {
+        notes.push(format!(
+            "{}: no group fields: Hop makes one row of all rows, Hoppin one row per combination of the columns other than the key and value fields",
+            s.name
+        ));
+    }
+    notes.push(format!(
+        "{}: rows are grouped over the whole input and come out sorted by the group fields (Hop combines only neighbouring rows, after a sort)",
+        s.name
+    ));
+    Ok(vec![StepDef {
+        name: s.name.clone(),
+        kind: StepKind::Pivot {
+            key: key.to_string(),
+            group,
+            columns,
+            memory: None,
         },
         note: None,
     }])
