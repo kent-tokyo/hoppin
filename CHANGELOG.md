@@ -17,7 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Workflow actions `delete-folder`, `compare-files`, `create-file`, `write-file`, `set-variables` (values for the actions after it), `check` (compare a value: equal, less, greater, contains, in, empty, ...), `row-count` (rows of a table or query against a number), `check-db` (connections open) and `shell` (run a command; `${NAME}` filled in, other `${...}` left to the shell). `hoppin hop import` maps Apache Hop's Delete folders, Check files exist, File compare, Create file, Write to file, Set variables, Simple evaluation, Evaluate table content, Check DB connections and Shell to them. Actions with an equivalent in the Hop 2.20 integration tests: 82.1 % (was 73.3 %). ([#118])
 - Step `db-sync`: applies the rows of a `diff` to a table by their flag (insert new, update changed, delete deleted; identical rows untouched), so a second run with the same input changes nothing. Tested on SQLite, PostgreSQL, MySQL, SQL Server and Oracle. `hoppin hop import` maps Apache Hop's Synchronize after merge to it. ([#120])
 
-- Step `xml-input`: one row per element that a path finds (`/orders/order`), with columns from paths inside it (`customer`, `address/city`, `@id`); the file is read as a stream. `hoppin hop import` maps Apache Hop's Get data from XML (one file) to it. Transforms with an equivalent in the Hop 2.20 integration tests: 75.0 % (4,609 of 6,144); 121 pipelines import as ready. ([#NN])
+- Step `xml-input`: one row per element that a path finds (`/orders/order`), with columns from paths inside it (`customer`, `address/city`, `@id`); the file is read as a stream. `hoppin hop import` maps Apache Hop's Get data from XML (one file) to it. Transforms with an equivalent in the Hop 2.20 integration tests: 75.0 % (4,609 of 6,144); 121 pipelines import as ready. ([#124])
 
 ### Changed
 
@@ -562,6 +562,7 @@ First published release (`hoppin` (CLI, `cargo install hoppin`), `hoppin-core`, 
 [#71]: https://github.com/kent-tokyo/hoppin/pull/71
 [#72]: https://github.com/kent-tokyo/hoppin/pull/72
 [#73]: https://github.com/kent-tokyo/hoppin/pull/73
+[#124]: https://github.com/kent-tokyo/hoppin/pull/124
 [#123]: https://github.com/kent-tokyo/hoppin/pull/123
 [#121]: https://github.com/kent-tokyo/hoppin/pull/121
 [#120]: https://github.com/kent-tokyo/hoppin/pull/120
