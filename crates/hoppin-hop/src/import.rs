@@ -9,7 +9,7 @@
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
-use hoppin_engine::definition::{PipelineDef, StepDef, StepKind, parse_type};
+use hoppin_engine::definition::{HopDef, PipelineDef, Route, StepDef, StepKind, parse_type};
 
 use crate::model::{HopFile, Kind, Step};
 use crate::project::Project;
@@ -77,18 +77,53 @@ pub fn convert(
     folder: &Path,
     env_values: &[(String, String)],
 ) -> Result<Imported, String> {
-    let order = chain(file)?;
     let mut notes = Vec::new();
     let mut problems = Vec::new();
     let mut steps = Vec::new();
+    // Each Hop transform becomes one or more steps: (first, main, last).
+    let mut spans: HashMap<&str, (String, String, String)> = HashMap::new();
+    let connected: HashSet<&str> = file
+        .enabled_hops()
+        .flat_map(|h| [h.from.as_str(), h.to.as_str()])
+        .chain(
+            file.error_routes
+                .iter()
+                .flat_map(|(a, b)| [a.as_str(), b.as_str()]),
+        )
+        .collect();
+    let mut order: Vec<&Step> = Vec::new();
+    for s in &file.steps {
+        if file.steps.len() > 1 && !connected.contains(s.name.as_str()) {
+            notes.push(format!("{}: not connected to any hop; left out", s.name));
+            continue;
+        }
+        order.push(s);
+    }
     let config = project_values(project);
     let mut db = DbCtx {
         project,
         urls: Vec::new(),
     };
+    let mut hops: Vec<HopDef> = Vec::new();
     for s in order {
         match step(s, &mut notes, &mut db) {
-            Ok(mut v) => steps.append(&mut v),
+            Ok(mut v) => {
+                let first = v[0].name.clone();
+                let last = v[v.len() - 1].name.clone();
+                let main = v
+                    .iter()
+                    .find(|d| d.name == s.name)
+                    .map_or(last.clone(), |d| d.name.clone());
+                for w in v.windows(2) {
+                    hops.push(HopDef {
+                        from: w[0].name.clone(),
+                        to: w[1].name.clone(),
+                        when: Route::Rows,
+                    });
+                }
+                spans.insert(s.name.as_str(), (first, main, last));
+                steps.append(&mut v);
+            }
             Err(e) => problems.push(format!("{} ({}): {e}", s.name, s.type_id)),
         }
     }
@@ -99,6 +134,75 @@ pub fn convert(
         ));
     }
 
+    // Hops between transforms, with the filter and error routes.
+    let mut distribute = std::collections::BTreeSet::new();
+    for h in file.enabled_hops() {
+        let (Some(from), Some(to)) = (spans.get(h.from.as_str()), spans.get(h.to.as_str())) else {
+            continue;
+        };
+        let src = file.step(&h.from).expect("listed");
+        let mut when = Route::Rows;
+        let is_error = file
+            .error_routes
+            .iter()
+            .any(|(a, b)| *a == h.from && *b == h.to);
+        if is_error {
+            // Hop's hop to the error target is the error route.
+            when = Route::Error;
+            notes.push(format!(
+                "{}: error rows go to {} with the columns error_step, error_column and error_reason (Hop's own error field names are not carried over)",
+                h.from, h.to
+            ));
+            hops.push(HopDef {
+                from: from.1.clone(),
+                to: to.0.clone(),
+                when,
+            });
+            continue;
+        }
+        if src.type_id == "FilterRows" {
+            if src.element.text_of("send_false_to") == Some(h.to.as_str()) {
+                when = Route::False;
+            } else if src.element.text_of("send_true_to") == Some(h.to.as_str()) {
+                when = Route::True;
+            }
+        }
+        hops.push(HopDef {
+            from: from.2.clone(),
+            to: to.0.clone(),
+            when,
+        });
+    }
+    for s in &file.steps {
+        let main_out = file
+            .enabled_hops()
+            .filter(|h| h.from == s.name)
+            .filter(|h| {
+                !file
+                    .error_routes
+                    .iter()
+                    .any(|(a, b)| *a == h.from && *b == h.to)
+            })
+            .filter(|h| {
+                s.type_id != "FilterRows"
+                    || ![
+                        s.element.text_of("send_false_to"),
+                        s.element.text_of("send_true_to"),
+                    ]
+                    .contains(&Some(h.to.as_str()))
+            })
+            .count();
+        if main_out > 1
+            && s.element.text_of("distribute").is_none_or(|d| d != "N")
+            && let Some(span) = spans.get(s.name.as_str())
+        {
+            distribute.insert(span.2.clone());
+            notes.push(format!(
+                "{}: rows are dealt out in turn to the next transforms (Hop: distribute); write `send = \"copy\"` to send every row to each",
+                s.name
+            ));
+        }
+    }
     // Parameters: the pipeline's own, then project and environment
     // variables that the steps use, then PROJECT_HOME.
     let mut parameters: Vec<(String, String)> = file
@@ -185,10 +289,12 @@ pub fn convert(
             description: None,
             parameters,
             steps,
-            hops: Vec::new(),
+            hops,
+            distribute,
         },
         notes,
     })
+    .and_then(tidy)
 }
 
 fn project_values(project: &Project) -> Vec<(String, String)> {
@@ -341,58 +447,28 @@ fn replace_text(k: &mut StepKind, f: &dyn Fn(&str) -> String) {
     }
 }
 
-/// Transforms in the order rows flow (enabled hops), one chain only.
-fn chain(file: &HopFile) -> Result<Vec<&Step>, String> {
-    let mut next: HashMap<&str, &str> = HashMap::new();
-    let mut has_input = HashSet::new();
-    for h in file.enabled_hops() {
-        if next.insert(h.from.as_str(), h.to.as_str()).is_some() {
-            return Err(format!(
-                "`{}` sends rows to more than one transform; branches need the graph engine (roadmap Phase 2)",
-                h.from
-            ));
-        }
-        if !has_input.insert(h.to.as_str()) {
-            return Err(format!(
-                "`{}` gets rows from more than one transform; merges need the graph engine (roadmap Phase 2)",
-                h.to
-            ));
-        }
-    }
-    if let Some((from, to)) = file.error_routes.first() {
-        return Err(format!(
-            "error rows from `{from}` go to `{to}`; error routes need the graph engine (roadmap Phase 2)"
-        ));
-    }
-    let starts: Vec<&Step> = file
-        .steps
+/// Steps in the order rows flow; hops left out when they only say "in the
+/// order written".
+fn tidy(mut imported: Imported) -> Result<Imported, String> {
+    let def = &mut imported.definition;
+    let order: Vec<String> = def
+        .order()
+        .map_err(|e| format!("cannot import: {e}"))?
         .iter()
-        .filter(|s| !has_input.contains(s.name.as_str()))
+        .map(|s| s.name.clone())
         .collect();
-    if starts.len() != 1 {
-        return Err(format!(
-            "the pipeline must be one chain from one input; it starts at: {}",
-            starts
+    def.steps
+        .sort_by_key(|s| order.iter().position(|n| *n == s.name));
+    let simple = def.hops.len() + 1 == def.steps.len()
+        && def.steps.windows(2).all(|w| {
+            def.hops
                 .iter()
-                .map(|s| s.name.as_str())
-                .collect::<Vec<_>>()
-                .join(", ")
-        ));
+                .any(|h| h.from == w[0].name && h.to == w[1].name && h.when == Route::Rows)
+        });
+    if simple {
+        def.hops.clear();
     }
-    let mut order = vec![starts[0]];
-    while let Some(n) = next.get(order[order.len() - 1].name.as_str()) {
-        if order.len() > file.steps.len() {
-            return Err("the hops form a loop".into());
-        }
-        order.push(
-            file.step(n)
-                .ok_or_else(|| format!("a hop goes to `{n}`, which does not exist"))?,
-        );
-    }
-    if order.len() != file.steps.len() {
-        return Err("some transforms are not connected to the chain".into());
-    }
-    Ok(order)
+    Ok(imported)
 }
 
 fn yes(e: &Element, name: &str) -> Option<bool> {
@@ -594,12 +670,6 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
         }
         "SelectValues" => select_values(s, notes),
         "FilterRows" => {
-            let t = e.text_of("send_true_to");
-            let f = e.text_of("send_false_to");
-            if f.is_some() {
-                return Err("sends false rows to another transform; branches need the graph engine (roadmap Phase 2)".into());
-            }
-            let _ = t;
             let c = e
                 .child("compare")
                 .and_then(|c| c.child("condition"))

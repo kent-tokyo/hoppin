@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Graph engine (roadmap Phase 2): pipeline definitions can have several inputs and outputs, branches (`send = "copy"` / `"distribute"`), merges, a filter's `when = "false"` route and `when = "error"` routes that get rejected rows with `error_step`, `error_column` and `error_reason`. Steps run in parallel over bounded queues (a plain chain stays on one thread, as fast as before); outputs are committed together at the end, so a failed run writes nothing. `hoppin run` lists each step's rows. `hoppin hop import` converts Hop pipelines with branches, merges, filter true / false targets and error handling ([#61])
 - `hoppin hop compare pipeline.hpl`: runs a pipeline with Apache Hop (`--hop` folder or `HOP_HOME`, parameters and extra `hop-run` arguments passed on) or takes the file Hop wrote (`--hop-output`), runs it with Hoppin into a temporary folder, and compares the outputs row by row: equal numbers in different formats match, the first differences are listed with row, column and values, `--ignore-order` sorts first. Exit status 0 same / 2 different ([#60])
 - `db-input` / `db-output` pipeline steps (PostgreSQL, MySQL, MariaDB, SQLite): read a query or table; add rows to a table in one transaction, optionally deleting the old rows in the same transaction (`truncate = true`), with values converted to the column types and a stop before the table is changed when one does not fit. `hoppin hop import` converts table input and table output, turning connections into `${NAME_URL}` parameters without copying passwords. Parameter defaults may use other parameters ([#59])
 - Pipeline definitions and `hoppin run`: a TOML file lists the steps of a pipeline (CSV / Excel input, select, remove, rename, constant, cast, filter, CSV / Excel output) with `${PARAMETERS}`; `hoppin run [--param NAME=VALUE] [--check] pipeline.toml` runs it, or with `--check` only checks the columns of every step. Filter conditions (`金額 >= 0 and 区分 in ('通常', '返品')`) compare numbers as exact decimals, including business formats in the data (`12,000`, `▲300`), and reject rows that cannot be compared instead of dropping them. Unknown settings, step types, columns and parameters get a “did you mean” hint. See `docs/pipelines.md` ([#58])
@@ -27,6 +28,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- The `hoppin` binary uses mimalloc: pipeline steps on several threads pass rows to each other, and the system allocator spent most of the time on locks (a 1M-row pipeline with a branch: 4.5 s → 0.9 s) ([#61])
 - Docs brought up to date with 0.1.3: README (Excel, Snowflake and database loads), ROADMAP status and checkboxes (Snowflake execution, webhooks, web UI preview), `docs/` (period replace, notifications, Excel output), `context.md`
 
 ### Changed
@@ -295,6 +297,7 @@ First published release (`hoppin` (CLI, `cargo install hoppin`), `hoppin-core`, 
 [#50]: https://github.com/kent-tokyo/hoppin/pull/50
 [#51]: https://github.com/kent-tokyo/hoppin/pull/51
 [#52]: https://github.com/kent-tokyo/hoppin/pull/52
+[#61]: https://github.com/kent-tokyo/hoppin/pull/61
 [#60]: https://github.com/kent-tokyo/hoppin/pull/60
 [#59]: https://github.com/kent-tokyo/hoppin/pull/59
 [#58]: https://github.com/kent-tokyo/hoppin/pull/58

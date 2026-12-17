@@ -11,20 +11,22 @@ hoppin run: run a pipeline definition (.toml)
 Usage:
   hoppin run [--param NAME=VALUE]... [--check] <pipeline.toml>
 
-A definition lists steps: an input (csv-input, excel-input, db-input),
-transforms (select, remove, rename, constant, cast, filter, pass) and an
-output (csv-output, excel-output, db-output). `hoppin hop import` writes one
-from an Apache Hop pipeline; see docs/pipelines.md for the format.
+A definition lists steps: inputs (csv-input, excel-input, db-input),
+transforms (select, remove, rename, constant, cast, filter, pass) and
+outputs (csv-output, excel-output, db-output), and [[hops]] between them
+for branches, merges, a filter's `false` rows and `error` rows. `hoppin hop
+import` writes one from an Apache Hop pipeline; see docs/pipelines.md.
+Every step runs on its own thread.
 
 Options:
   --param NAME=VALUE  value for ${NAME}; overrides the environment variable
                       and the default under [parameters]
-  --check             open the input and check every step's columns, then
+  --check             open the inputs and check every step's columns, then
                       print the columns after each step; nothing is written
 
-Relative paths in the file are relative to the file's folder. A file output
-is written under a temporary name and moved into place at the end; a
-db-output loads all rows in one transaction, or none.
+Relative paths in the file are relative to the file's folder. Outputs are
+all-or-nothing: files are written under temporary names and database rows
+held in an open transaction until every step has finished.
 
 Exit status: 0 success, 2 finished but some rows were rejected, 1 error.
 ";
@@ -77,11 +79,7 @@ pub fn run(args: &[String]) -> Result<u8, String> {
     };
     if check {
         let plan = runner::plan(&def, &opts)?;
-        println!(
-            "{label}: {} -> {}",
-            plan.input.display(),
-            plan.output.display()
-        );
+        println!("{label}: {} -> {}", ends(&plan.inputs), ends(&plan.outputs));
         for (s, schema) in plan.steps.iter().zip(&plan.schemas) {
             let cols: Vec<String> = schema
                 .fields
@@ -98,14 +96,39 @@ pub fn run(args: &[String]) -> Result<u8, String> {
     let n = hoppin_csv::inspect::thousands;
     println!(
         "{label}: {} -> {}: {} rows read, {} written, {} left out by filters, {} rejected ({:.2} s)",
-        r.input.display(),
-        r.output.display(),
+        ends(&r.inputs),
+        ends(&r.outputs),
         n(rep.read),
         n(rep.written),
         n(rep.skipped),
         n(rep.rejected),
         rep.elapsed.as_secs_f64()
     );
+    let graph = r.inputs.len() > 1
+        || r.outputs.len() > 1
+        || r.steps.iter().any(|s| s.to_false > 0 || s.to_error > 0);
+    if graph {
+        for s in &r.steps {
+            let mut extra = String::new();
+            for (k, v) in [
+                ("left out", s.skipped),
+                ("to false route", s.to_false),
+                ("to error route", s.to_error),
+                ("rejected", s.rejected),
+            ] {
+                if v > 0 {
+                    extra.push_str(&format!(", {} {k}", n(v)));
+                }
+            }
+            println!(
+                "  {} ({}): {} in, {} out{extra}",
+                s.name,
+                s.kind,
+                n(s.rows_in),
+                n(s.rows_out)
+            );
+        }
+    }
     for rej in rep.rejects.iter().take(10) {
         eprintln!("  rejected: {}: {}", rej.location, rej.reason);
     }
@@ -124,4 +147,11 @@ fn split_param(s: &str) -> Result<(String, String), String> {
         return Err(format!("--param {s}: the name is empty"));
     }
     Ok((k.to_string(), v.to_string()))
+}
+
+fn ends(list: &[(String, runner::Endpoint)]) -> String {
+    list.iter()
+        .map(|(_, e)| e.display())
+        .collect::<Vec<_>>()
+        .join(" + ")
 }

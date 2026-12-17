@@ -46,8 +46,49 @@ pub struct PipelineDef {
     pub parameters: Vec<(String, String)>,
     pub steps: Vec<StepDef>,
     /// Links between steps; empty means "in the order written".
-    pub hops: Vec<(String, String)>,
+    pub hops: Vec<HopDef>,
+    /// Steps that deal their rows out over their next steps in turn
+    /// (`send = "distribute"`) instead of sending every row to each
+    /// (`send = "copy"`, the default).
+    pub distribute: BTreeSet<String>,
 }
+
+/// A link between two steps.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HopDef {
+    pub from: String,
+    pub to: String,
+    pub when: Route,
+}
+
+/// Which rows a hop carries.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Route {
+    /// The step's rows (for a filter: the rows that match).
+    #[default]
+    Rows,
+    /// A filter's rows that match (same as `Rows`).
+    True,
+    /// A filter's rows that do not match (otherwise left out).
+    False,
+    /// Rows the step rejects (otherwise reported and left out), with
+    /// `error_step`, `error_column` and `error_reason` added.
+    Error,
+}
+
+impl Route {
+    pub fn name(self) -> &'static str {
+        match self {
+            Route::Rows => "rows",
+            Route::True => "true",
+            Route::False => "false",
+            Route::Error => "error",
+        }
+    }
+}
+
+/// Columns added to rows on an error route.
+pub const ERROR_COLUMNS: [&str; 3] = ["error_step", "error_column", "error_reason"];
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct StepDef {
@@ -320,11 +361,30 @@ pub fn parse(src: &str) -> Result<PipelineDef, String> {
     };
     let mut steps = Vec::new();
     let mut names = BTreeSet::new();
+    let mut distribute = BTreeSet::new();
     for (i, s) in steps_a.iter().enumerate() {
         let Value::Table(t) = s else {
             return Err(format!("step {} is not a [[steps]] section", i + 1));
         };
         let step = parse_step(t, i + 1)?;
+        match t
+            .get("send")
+            .map(|v| text(v, "send"))
+            .transpose()?
+            .as_deref()
+        {
+            None | Some("copy") => {}
+            Some("distribute") => {
+                distribute.insert(step.name.clone());
+            }
+            Some(other) => {
+                return Err(format!(
+                    "step {} (`{}`): unknown `send = \"{other}\"` (copy: every next step gets every row; distribute: the rows are dealt out in turn)",
+                    i + 1,
+                    step.name
+                ));
+            }
+        }
         if !names.insert(step.name.clone()) {
             return Err(format!(
                 "step {} (`{}`): another step has the same name; step names must be unique",
@@ -344,8 +404,12 @@ pub fn parse(src: &str) -> Result<PipelineDef, String> {
                 .as_table()
                 .ok_or_else(|| format!("hop {} is not a [[hops]] section", i + 1))?;
             for k in t.keys() {
-                if !["from", "to"].contains(&k.as_str()) {
-                    return Err(unknown_key(k, &["from", "to"], &format!("hop {}", i + 1)));
+                if !["from", "to", "when"].contains(&k.as_str()) {
+                    return Err(unknown_key(
+                        k,
+                        &["from", "to", "when"],
+                        &format!("hop {}", i + 1),
+                    ));
                 }
             }
             let get = |k: &str| -> Result<String, String> {
@@ -361,7 +425,26 @@ pub fn parse(src: &str) -> Result<PipelineDef, String> {
                 }
                 Ok(v)
             };
-            hops.push((get("from")?, get("to")?));
+            let when = match t.get("when").map(|v| text(v, "when")).transpose()? {
+                None => Route::Rows,
+                Some(w) => match w.to_ascii_lowercase().as_str() {
+                    "rows" | "" => Route::Rows,
+                    "true" => Route::True,
+                    "false" => Route::False,
+                    "error" | "errors" => Route::Error,
+                    other => {
+                        return Err(format!(
+                            "hop {}: unknown `when = \"{other}\"` (rows, true, false or error)",
+                            i + 1
+                        ));
+                    }
+                },
+            };
+            hops.push(HopDef {
+                from: get("from")?,
+                to: get("to")?,
+                when,
+            });
         }
     }
     Ok(PipelineDef {
@@ -370,6 +453,7 @@ pub fn parse(src: &str) -> Result<PipelineDef, String> {
         parameters,
         steps,
         hops,
+        distribute,
     })
 }
 
@@ -407,7 +491,9 @@ fn parse_step(t: &Table, n: usize) -> Result<StepDef, String> {
     };
     for k in t.keys() {
         let k2 = k.replace('_', "-");
-        if !["name", "type", "note"].contains(&k.as_str()) && !allowed.contains(&k2.as_str()) {
+        if !["name", "type", "note", "send"].contains(&k.as_str())
+            && !allowed.contains(&k2.as_str())
+        {
             return Err(format!(
                 "{what}: {}",
                 unknown_key(k, allowed, &format!("a {ty} step"))
@@ -651,62 +737,132 @@ impl PipelineDef {
                 }
                 StepKind::Pass => {}
             }
+            if self.distribute.contains(&s.name) {
+                let _ = writeln!(o, "send = \"distribute\"");
+            }
             opt(&mut o, "note", &s.note);
         }
-        for (a, b) in &self.hops {
-            let _ = writeln!(o, "\n[[hops]]\nfrom = {}\nto = {}", q(a), q(b));
+        for h in &self.hops {
+            let _ = writeln!(o, "\n[[hops]]\nfrom = {}\nto = {}", q(&h.from), q(&h.to));
+            if h.when != Route::Rows {
+                let _ = writeln!(o, "when = {}", q(h.when.name()));
+            }
         }
         o
     }
 
-    /// The steps in the order they run. Errors when the hops do not form a
-    /// single chain (branches and merges come with the graph engine).
-    pub fn chain(&self) -> Result<Vec<&StepDef>, String> {
-        if self.hops.is_empty() {
-            return Ok(self.steps.iter().collect());
+    /// The hops, with the order written standing in for missing hops.
+    pub fn links(&self) -> Vec<HopDef> {
+        if !self.hops.is_empty() {
+            return self.hops.clone();
         }
-        let n = self.steps.len();
-        let mut next = std::collections::HashMap::new();
-        let mut has_input = BTreeSet::new();
-        for (a, b) in &self.hops {
-            if next.insert(a.as_str(), b.as_str()).is_some() {
+        self.steps
+            .windows(2)
+            .map(|w| HopDef {
+                from: w[0].name.clone(),
+                to: w[1].name.clone(),
+                when: Route::Rows,
+            })
+            .collect()
+    }
+
+    /// The steps in an order where every step comes after the steps it
+    /// gets rows from; checks the shape of the graph: inputs start it,
+    /// outputs end it, no loops, every step connected, routes that fit
+    /// their step.
+    pub fn order(&self) -> Result<Vec<&StepDef>, String> {
+        let links = self.links();
+        let step = |n: &str| self.steps.iter().find(|s| s.name == n).expect("checked");
+        let incoming = |n: &str| links.iter().filter(|h| h.to == n).count();
+        let outgoing = |n: &str| {
+            links
+                .iter()
+                .filter(|h| h.from == n && matches!(h.when, Route::Rows | Route::True))
+                .count()
+        };
+        for s in &self.steps {
+            let (i, o) = (incoming(&s.name), outgoing(&s.name));
+            let ty = s.kind.type_name();
+            if s.kind.is_input() && i > 0 {
                 return Err(format!(
-                    "step `{a}` sends rows to more than one step; branches need the graph engine (roadmap Phase 2)"
+                    "step `{}` ({ty}) reads data, so no hop can lead to it",
+                    s.name
                 ));
             }
-            if !has_input.insert(b.as_str()) {
+            if !s.kind.is_input() && i == 0 {
                 return Err(format!(
-                    "step `{b}` gets rows from more than one step; merges need the graph engine (roadmap Phase 2)"
+                    "no rows reach step `{}` ({ty}); add a hop from an earlier step, for example\n\n[[hops]]\nfrom = \"...\"\nto = {}",
+                    s.name,
+                    q(&s.name)
+                ));
+            }
+            if s.kind.is_output() && links.iter().any(|h| h.from == s.name) {
+                return Err(format!(
+                    "step `{}` ({ty}) writes data, so no hop can start from it",
+                    s.name
+                ));
+            }
+            if !s.kind.is_output() && o == 0 {
+                return Err(format!(
+                    "the rows of step `{}` ({ty}) go nowhere; add a hop to an output (or to a `pass` step to drop them on purpose)",
+                    s.name
                 ));
             }
         }
-        let starts: Vec<&StepDef> = self
-            .steps
-            .iter()
-            .filter(|s| !has_input.contains(s.name.as_str()))
-            .collect();
-        if starts.len() != 1 {
-            let names: Vec<&str> = starts.iter().map(|s| s.name.as_str()).collect();
-            return Err(format!(
-                "the hops must connect every step in one chain; these steps start a chain: {}",
-                names.join(", ")
-            ));
-        }
-        let mut order = vec![starts[0]];
-        let mut cur = starts[0].name.as_str();
-        while let Some(nx) = next.get(cur) {
-            if order.len() > n {
-                return Err("the hops form a loop".into());
+        for h in &links {
+            let from = step(&h.from);
+            match h.when {
+                Route::True | Route::False if !matches!(from.kind, StepKind::Filter { .. }) => {
+                    return Err(format!(
+                        "hop `{}` -> `{}`: `when = \"{}\"` needs a filter step; `{}` is {}",
+                        h.from,
+                        h.to,
+                        h.when.name(),
+                        h.from,
+                        from.kind.type_name()
+                    ));
+                }
+                Route::Error if from.kind.is_output() => {
+                    return Err(format!(
+                        "hop `{}` -> `{}`: an output has no error route",
+                        h.from, h.to
+                    ));
+                }
+                _ => {}
             }
-            let s = self.steps.iter().find(|s| s.name == *nx).expect("checked");
-            order.push(s);
-            cur = nx;
+            if h.from == h.to {
+                return Err(format!(
+                    "hop `{}` -> `{}` leads back to the same step",
+                    h.from, h.to
+                ));
+            }
         }
-        if order.len() != n {
-            return Err(
-                "the hops must connect every step in one chain (some steps are not connected)"
-                    .into(),
-            );
+        // Kahn's algorithm, keeping the written order among ready steps.
+        let mut left: Vec<usize> = self.steps.iter().map(|s| incoming(&s.name)).collect();
+        let mut done = vec![false; self.steps.len()];
+        let mut order = Vec::new();
+        while order.len() < self.steps.len() {
+            let Some(i) = (0..self.steps.len()).find(|&i| !done[i] && left[i] == 0) else {
+                let names: Vec<&str> = (0..self.steps.len())
+                    .filter(|&i| !done[i])
+                    .map(|i| self.steps[i].name.as_str())
+                    .collect();
+                return Err(format!(
+                    "the hops form a loop through: {}",
+                    names.join(", ")
+                ));
+            };
+            done[i] = true;
+            let name = &self.steps[i].name;
+            for h in links.iter().filter(|h| h.from == *name) {
+                let j = self
+                    .steps
+                    .iter()
+                    .position(|s| s.name == h.to)
+                    .expect("checked");
+                left[j] -= 1;
+            }
+            order.push(&self.steps[i]);
         }
         Ok(order)
     }
@@ -817,7 +973,7 @@ file = "out.xlsx"
         );
         let again = parse(&d.to_toml()).unwrap();
         assert_eq!(again, d);
-        assert_eq!(d.chain().unwrap().len(), 5);
+        assert_eq!(d.order().unwrap().len(), 5);
     }
 
     #[test]
@@ -861,21 +1017,36 @@ file = "out.xlsx"
     }
 
     #[test]
-    fn chains() {
-        let base = "[[steps]]\nname='a'\ntype='pass'\n[[steps]]\nname='b'\ntype='pass'\n[[steps]]\nname='c'\ntype='pass'\n";
+    fn graphs() {
+        let steps = "[[steps]]\nname='in'\ntype='csv-input'\nfile='a.csv'\n[[steps]]\nname='f'\ntype='filter'\ncondition='x > 1'\nsend='distribute'\n[[steps]]\nname='a'\ntype='csv-output'\nfile='a'\n[[steps]]\nname='b'\ntype='csv-output'\nfile='b'\n";
         let d = parse(&format!(
-            "{base}[[hops]]\nfrom='c'\nto='a'\n[[hops]]\nfrom='a'\nto='b'"
+            "{steps}[[hops]]\nfrom='f'\nto='b'\nwhen='false'\n[[hops]]\nfrom='in'\nto='f'\n[[hops]]\nfrom='f'\nto='a'\n"
         ))
         .unwrap();
-        let names: Vec<_> = d.chain().unwrap().iter().map(|s| s.name.as_str()).collect();
-        assert_eq!(names, ["c", "a", "b"]);
-        let d = parse(&format!(
-            "{base}[[hops]]\nfrom='a'\nto='b'\n[[hops]]\nfrom='a'\nto='c'"
+        let names: Vec<_> = d.order().unwrap().iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(names, ["in", "f", "a", "b"]);
+        assert_eq!(parse(&d.to_toml()).unwrap(), d);
+        assert!(d.distribute.contains("f"));
+
+        let e = parse(&format!(
+            "{steps}[[hops]]\nfrom='in'\nto='f'\n[[hops]]\nfrom='f'\nto='a'\n"
         ))
-        .unwrap();
-        assert!(d.chain().unwrap_err().contains("Phase 2"));
-        let d = parse(&format!("{base}[[hops]]\nfrom='a'\nto='b'")).unwrap();
-        assert!(d.chain().unwrap_err().contains("one chain"));
+        .unwrap()
+        .order()
+        .unwrap_err();
+        assert!(e.contains("no rows reach step `b`"), "{e}");
+        let e = parse(&format!(
+            "{steps}[[hops]]\nfrom='in'\nto='f'\n[[hops]]\nfrom='f'\nto='a'\n[[hops]]\nfrom='in'\nto='b'\nwhen='true'\n"
+        ))
+        .unwrap()
+        .order()
+        .unwrap_err();
+        assert!(e.contains("needs a filter step"), "{e}");
+        let loopy = "[[steps]]\nname='in'\ntype='csv-input'\nfile='a'\n[[steps]]\nname='p'\ntype='pass'\n[[steps]]\nname='q'\ntype='pass'\n[[steps]]\nname='o'\ntype='csv-output'\nfile='o'\n[[hops]]\nfrom='in'\nto='p'\n[[hops]]\nfrom='p'\nto='q'\n[[hops]]\nfrom='q'\nto='p'\n[[hops]]\nfrom='q'\nto='o'\n";
+        let e = parse(loopy).unwrap().order().unwrap_err();
+        assert!(e.contains("loop through: p, q"), "{e}");
+        let e = parse("[[steps]]\nname='a'\ntype='pass'\nsend='copies'").unwrap_err();
+        assert!(e.contains("unknown `send"), "{e}");
     }
 
     #[test]

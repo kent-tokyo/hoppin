@@ -61,12 +61,12 @@ One definition for everything: pipelines imported from Hop, built in the Web GUI
 
 ## Phase 2 — Graph engine (0.3.0)
 
-- [ ] Several inputs and outputs per pipeline (a directed acyclic graph of steps)
-- [ ] Steps run in parallel, connected by bounded queues (back pressure)
-- [ ] Branch (copy and distribute), merge (append streams), conditional routes
-- [ ] Error routes per step (bad rows to a reject output instead of stopping the run)
-- [ ] Memory limit with spill to temporary disk for sorts, joins and aggregation
-- [ ] Deadlock-free lookups and joins by design (Hop pain point)
+- [x] Several inputs and outputs per pipeline (a directed acyclic graph of steps)
+- [x] Steps run in parallel, connected by bounded queues (back pressure); a plain chain stays on one thread
+- [x] Branch (copy and distribute), merge (append streams), conditional routes (filter true / false; Switch / Case with Phase 3)
+- [x] Error routes per step (bad rows to a reject output instead of stopping the run)
+- [ ] Memory limit with spill to temporary disk for sorts, joins and aggregation (with those transforms, Phase 3)
+- [ ] Deadlock-free lookups and joins by design (Hop pain point; with those transforms, Phase 3)
 
 ## Phase 3 — Standard transforms (0.4.0)
 

@@ -14,8 +14,6 @@ use hoppin_core::sql::{
 };
 use hoppin_db::{Db, redact_url};
 
-use crate::{Pipeline, RunReport};
-
 /// Rows in flight between the threads.
 const QUEUE: usize = 1024;
 
@@ -183,89 +181,139 @@ fn history_table(table: &str) -> String {
     }
 }
 
-/// `db-output`: runs `pipeline` and adds its rows to `table` in one
-/// transaction (with `truncate`, the old rows are deleted in the same
-/// transaction). Values are converted to the column types (`12,000`,
-/// `▲300`, `令和8年11月4日`); a value that does not fit stops the load
-/// before the table is touched. Returns the pipeline's report.
-pub fn run_into(
-    pipeline: Pipeline<'_>,
-    url: &str,
-    table: &str,
-    truncate: bool,
-    pipeline_name: &str,
-) -> Result<RunReport, String> {
-    let (tx, rx) = sync_channel(QUEUE);
-    let (url, table, source_name) = (
-        url.to_string(),
-        table.to_string(),
-        pipeline_name.to_string(),
-    );
-    let db_side: JoinHandle<Result<u64, String>> = thread::spawn(move || {
-        let rt = runtime()?;
-        rt.block_on(async {
-            let mut db = connect(&url).await?;
-            let types = db
-                .column_types(&table)
-                .await
-                .map_err(|e| format!("cannot read the columns of {table}: {e}"))?;
-            if types.is_empty() {
-                return Err(format!(
-                    "table {table} not found; create it first (db-output adds rows to an existing table)"
-                ));
-            }
-            let mut source = RecvSource::open(rx, source_name.clone())?;
-            let columns: Vec<String> =
-                source.schema.fields.iter().map(|f| f.name.clone()).collect();
-            let names: Vec<String> = types.iter().map(|(n, _)| n.clone()).collect();
-            let d = db.dialect();
-            check_columns(&table, &columns, &names, d == Dialect::Postgres)?;
-            source.types = columns
-                .iter()
-                .map(|c| {
-                    types
-                        .iter()
-                        .find(|(n, _)| n == c)
-                        .or_else(|| types.iter().find(|(n, _)| n.eq_ignore_ascii_case(c)))
-                        .map_or(ColumnType::Other, |(_, t)| *t)
-                })
-                .collect();
-            let target = Target {
-                table: table.clone(),
-                columns,
-                history_table: history_table(&table),
-                sum_columns: Vec::new(),
-                max_change: None,
-            };
-            let mut meta = LoadMeta::new(load_id());
-            meta.source_files = vec![source_name];
-            let mut plan = plan_append(d, &target, &meta).map_err(|e| e.to_string())?;
-            if truncate {
-                let at = plan
-                    .steps
-                    .iter()
-                    .position(|s| matches!(s, Step::Begin(_)))
-                    .expect("an append plan opens a transaction");
-                plan.steps
-                    .insert(at + 1, Step::Sql(format!("DELETE FROM {}", d.quote_name(&table))));
-            }
-            run_plan(&mut db, &plan, &mut source, RunOptions::default())
-                .await
-                .map(|r| r.rows)
-                .map_err(|e| e.to_string())
-        })
-    });
-    let mut sink = SendSink(tx);
-    let piped = pipeline.run(&mut sink);
-    drop(sink);
-    let loaded = db_side
-        .join()
-        .map_err(|_| "the database side crashed".to_string())?;
-    match (piped, loaded) {
-        // The pipeline only saw "stopped": the database has the reason.
-        (Err(e), Err(d)) if e.message == gone().message => Err(d),
-        (Err(e), _) => Err(e.to_string()),
-        (Ok(_), Err(d)) => Err(d),
-        (Ok(report), Ok(_)) => Ok(report),
+/// `db-output`: adds the rows it is given to `table`, in one transaction
+/// that commits only on [`DbWriter::commit`] (with `truncate`, the old rows
+/// are deleted in the same transaction). Values are converted to the column
+/// types (`12,000`, `▲300`, `令和8年11月4日`); a value that does not fit stops
+/// the load before the table is touched. Dropping the writer without
+/// committing rolls back.
+pub struct DbWriter {
+    tx: Option<SyncSender<Msg>>,
+    handle: JoinHandle<Result<u64, String>>,
+}
+
+impl DbWriter {
+    pub fn start(url: &str, table: &str, truncate: bool, source_name: &str) -> DbWriter {
+        let (tx, rx) = sync_channel(QUEUE);
+        let (url, table, source_name) =
+            (url.to_string(), table.to_string(), source_name.to_string());
+        let handle = thread::spawn(move || {
+            let rt = runtime()?;
+            rt.block_on(load(url, table, truncate, source_name, rx))
+        });
+        DbWriter {
+            tx: Some(tx),
+            handle,
+        }
     }
+
+    fn send(&mut self, m: Msg) -> Result<(), String> {
+        let tx = self.tx.as_ref().ok_or("the load is finished")?;
+        if tx.send(m).is_ok() {
+            return Ok(());
+        }
+        // The database side stopped: its reason is the one to report.
+        self.tx = None;
+        Err("the database side stopped".into())
+    }
+
+    pub fn begin(&mut self, schema: &Schema) -> Result<(), String> {
+        self.send(Msg::Begin(schema.clone()))
+    }
+
+    pub fn write(&mut self, row: Row) -> Result<(), String> {
+        self.send(Msg::Row(row))
+    }
+
+    /// The reason the database side stopped, after a failed `write`.
+    pub fn failure(self) -> String {
+        drop(self.tx);
+        match self.handle.join() {
+            Ok(Err(e)) => e,
+            Ok(Ok(_)) => "the database side stopped".into(),
+            Err(_) => "the database side crashed".into(),
+        }
+    }
+
+    /// Ends the rows and commits; returns the rows loaded.
+    pub fn commit(mut self) -> Result<u64, String> {
+        if let Err(e) = self.send(Msg::End) {
+            let _ = e;
+            return Err(self.failure());
+        }
+        drop(self.tx.take());
+        self.handle
+            .join()
+            .map_err(|_| "the database side crashed".to_string())?
+    }
+
+    /// Rolls back (nothing is loaded).
+    pub fn abort(mut self) {
+        drop(self.tx.take());
+        let _ = self.handle.join();
+    }
+}
+
+async fn load(
+    url: String,
+    table: String,
+    truncate: bool,
+    source_name: String,
+    rx: Receiver<Msg>,
+) -> Result<u64, String> {
+    let mut db = connect(&url).await?;
+    let types = db
+        .column_types(&table)
+        .await
+        .map_err(|e| format!("cannot read the columns of {table}: {e}"))?;
+    if types.is_empty() {
+        return Err(format!(
+            "table {table} not found; create it first (db-output adds rows to an existing table)"
+        ));
+    }
+    let mut source = RecvSource::open(rx, source_name.clone())?;
+    let columns: Vec<String> = source
+        .schema
+        .fields
+        .iter()
+        .map(|f| f.name.clone())
+        .collect();
+    let names: Vec<String> = types.iter().map(|(n, _)| n.clone()).collect();
+    let d = db.dialect();
+    check_columns(&table, &columns, &names, d == Dialect::Postgres)?;
+    source.types = columns
+        .iter()
+        .map(|c| {
+            types
+                .iter()
+                .find(|(n, _)| n == c)
+                .or_else(|| types.iter().find(|(n, _)| n.eq_ignore_ascii_case(c)))
+                .map_or(ColumnType::Other, |(_, t)| *t)
+        })
+        .collect();
+    let target = Target {
+        table: table.clone(),
+        columns,
+        history_table: history_table(&table),
+        sum_columns: Vec::new(),
+        max_change: None,
+    };
+    let mut meta = LoadMeta::new(load_id());
+    meta.source_files = vec![source_name];
+    let mut plan = plan_append(d, &target, &meta).map_err(|e| e.to_string())?;
+    if truncate {
+        let at = plan
+            .steps
+            .iter()
+            .position(|s| matches!(s, Step::Begin(_)))
+            .expect("an append plan opens a transaction");
+        plan.steps.insert(
+            at + 1,
+            Step::Sql(format!("DELETE FROM {}", d.quote_name(&table))),
+        );
+    }
+    run_plan(&mut db, &plan, &mut source, RunOptions::default())
+        .await
+        .map(|r| r.rows)
+        .map_err(|e| e.to_string())
 }
