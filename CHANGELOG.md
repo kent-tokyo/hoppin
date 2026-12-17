@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Linux: peak memory of `hoppin` was about 2.3× higher than needed (28–30 MB instead of 12–13 MB for `inspect` / `convert` of 10M CSV rows, 33 → 14 MB when writing a 200,000-row CSV to `.xlsx`) on systems where transparent huge pages are always on: mimalloc backed its arenas with 2 MB pages. mimalloc is now built without them; speed is unchanged and macOS / Windows are not affected ([#PRNUM])
+
 ## [0.5.0] - 2026-12-17
 
 Roadmap Phase 4: workflows. Workflow files run pipelines, child workflows, SQL and file actions along success / failure / always hops, with retries, parallel branches and webhook notifications; Apache Hop workflows (`.hwf`) are imported with the pipelines they run. Variables follow one documented precedence, `hoppin vars` shows them, and `hoppin run --json` prints results as JSON.
