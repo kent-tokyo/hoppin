@@ -500,6 +500,7 @@ pub const STEP_TYPES: &[&str] = &[
     "rest-input",
     "db-input",
     "db-output",
+    "db-sync",
     "select",
     "remove",
     "rename",
