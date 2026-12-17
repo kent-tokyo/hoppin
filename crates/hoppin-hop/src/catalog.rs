@@ -67,6 +67,8 @@ pub fn transform(type_id: &str) -> Support {
         "IfNull" => eq("if-null"),
         "SortRows" => eq("sort"),
         "GroupBy" | "MemoryGroupBy" => eq("group-by"),
+        "MergeJoin" => eq("join"),
+        "StreamLookup" => eq("lookup"),
         "Unique" | "UniqueRowsByHashSet" => eq("unique"),
 
         // Phase 2: graph engine (blocking, empty streams, aborting a run).
@@ -82,10 +84,8 @@ pub fn transform(type_id: &str) -> Support {
         | "SwitchCase"
         | "Append"
         | "SortedMerge"
-        | "MergeJoin"
         | "MultiwayMergeJoin"
         | "JoinRows"
-        | "StreamLookup"
         | "DBLookup"
         | "DBJoin"
         | "Validator"
@@ -251,7 +251,7 @@ mod tests {
     #[test]
     fn lookups() {
         assert_eq!(transform("CSVInput").ready_after(), Some(1));
-        assert_eq!(transform("MergeJoin"), Planned { phase: 3 });
+        assert_eq!(transform("MergeRows"), Planned { phase: 3 });
         assert_eq!(transform("ScriptValueMod").ready_after(), None);
         assert_eq!(transform("SomethingNew"), NotPlanned);
         assert_eq!(action("PIPELINE"), Planned { phase: 4 });

@@ -205,6 +205,31 @@ pub enum StepKind {
     Unique {
         columns: Vec<String>,
     },
+    /// Joins the rows of two steps on key columns.
+    Join {
+        /// The step whose rows come first in each output row.
+        left: String,
+        right: String,
+        /// Key columns of the left rows.
+        keys: Vec<String>,
+        /// Key columns of the right rows (the same names when empty).
+        right_keys: Vec<String>,
+        /// `inner`, `left`, `right` or `full`.
+        how: String,
+        memory: Option<String>,
+    },
+    /// Adds columns from the rows of another step (a lookup table).
+    Lookup {
+        /// The step with the lookup table.
+        from: String,
+        /// Main column, lookup column.
+        keys: Vec<(String, String)>,
+        /// Lookup column, new column.
+        values: Vec<(String, String)>,
+        /// New column, value when no row matches.
+        defaults: Vec<(String, String)>,
+        memory: Option<String>,
+    },
     /// Passes rows through unchanged.
     Pass,
 }
@@ -229,6 +254,8 @@ pub const STEP_TYPES: &[&str] = &[
     "sort",
     "group-by",
     "unique",
+    "join",
+    "lookup",
     "pass",
 ];
 
@@ -253,7 +280,18 @@ impl StepKind {
             StepKind::Sort { .. } => "sort",
             StepKind::GroupBy { .. } => "group-by",
             StepKind::Unique { .. } => "unique",
+            StepKind::Join { .. } => "join",
+            StepKind::Lookup { .. } => "lookup",
             StepKind::Pass => "pass",
+        }
+    }
+
+    /// For steps with two inputs: the step that feeds the second input.
+    pub fn second_input(&self) -> Option<&str> {
+        match self {
+            StepKind::Join { right, .. } => Some(right),
+            StepKind::Lookup { from, .. } => Some(from),
+            _ => None,
         }
     }
 
@@ -348,6 +386,14 @@ fn list(v: &Value, what: &str) -> Result<Vec<String>, String> {
         Value::Array(a) => a.iter().map(|x| text(x, what)).collect(),
         Value::String(s) => Ok(vec![s.clone()]),
         _ => Err(format!("{what} must be a list, for example [\"a\", \"b\"]")),
+    }
+}
+
+/// `["a", "b"]` (the same name on both sides) or `{ "a" = "x" }`.
+fn list_or_pairs(v: &Value, what: &str) -> Result<Vec<(String, String)>, String> {
+    match v {
+        Value::Table(_) => pairs(v, what),
+        _ => Ok(list(v, what)?.into_iter().map(|c| (c.clone(), c)).collect()),
     }
 }
 
@@ -548,6 +594,8 @@ fn parse_step(t: &Table, n: usize) -> Result<StepDef, String> {
         "sort" => &["columns", "memory"],
         "group-by" => &["group", "aggregates", "memory"],
         "unique" => &["columns"],
+        "join" => &["left", "right", "keys", "right-keys", "how", "memory"],
+        "lookup" => &["from", "keys", "values", "defaults", "memory"],
         "pass" => &[],
         _ => {
             let hint = closest(&ty, STEP_TYPES.iter().copied())
@@ -741,6 +789,68 @@ fn parse_step(t: &Table, n: usize) -> Result<StepDef, String> {
                 None => Vec::new(),
             },
         },
+        "join" => {
+            let names = |k: &str| -> Result<Vec<String>, String> {
+                let v = list(req(k)?, k).map_err(|e| format!("{what}: {e}"))?;
+                if v.is_empty() {
+                    return Err(format!("{what}: `{k}` is empty"));
+                }
+                Ok(v)
+            };
+            let left = text(req("left")?, "left").map_err(|e| format!("{what}: {e}"))?;
+            let right = text(req("right")?, "right").map_err(|e| format!("{what}: {e}"))?;
+            if left == right {
+                return Err(format!(
+                    "{what}: `left` and `right` are both `{left}`; a join needs two different steps"
+                ));
+            }
+            let keys = names("keys")?;
+            let right_keys = match get("right-keys") {
+                Some(_) => names("right-keys")?,
+                None => Vec::new(),
+            };
+            if !right_keys.is_empty() && right_keys.len() != keys.len() {
+                return Err(format!(
+                    "{what}: {} `keys` but {} `right-keys`; give one right key for each key",
+                    keys.len(),
+                    right_keys.len()
+                ));
+            }
+            let how = opt("how")?.unwrap_or_else(|| "inner".to_string());
+            if !how.contains("${") {
+                crate::join::JoinType::parse(&how).map_err(|e| format!("{what}: how: {e}"))?;
+            }
+            StepKind::Join {
+                left,
+                right,
+                keys,
+                right_keys,
+                how,
+                memory: memory(opt("memory")?)?,
+            }
+        }
+        "lookup" => {
+            let from = text(req("from")?, "from").map_err(|e| format!("{what}: {e}"))?;
+            let keys = list_or_pairs(req("keys")?, "keys").map_err(|e| format!("{what}: {e}"))?;
+            let values =
+                list_or_pairs(req("values")?, "values").map_err(|e| format!("{what}: {e}"))?;
+            if keys.is_empty() || values.is_empty() {
+                return Err(format!(
+                    "{what}: a lookup step needs `keys` (keys = {{ \"商品コード\" = \"コード\" }}) and `values` (values = [\"商品名\"])"
+                ));
+            }
+            let defaults = match get("defaults") {
+                Some(v) => pairs(v, "defaults").map_err(|e| format!("{what}: {e}"))?,
+                None => Vec::new(),
+            };
+            StepKind::Lookup {
+                from,
+                keys,
+                values,
+                defaults,
+                memory: memory(opt("memory")?)?,
+            }
+        }
         _ => StepKind::Pass,
     };
     Ok(StepDef {
@@ -920,6 +1030,58 @@ impl PipelineDef {
                         arr(&mut o, columns);
                     }
                 }
+                StepKind::Join {
+                    left,
+                    right,
+                    keys,
+                    right_keys,
+                    how,
+                    memory,
+                } => {
+                    let _ = writeln!(o, "left = {}\nright = {}", q(left), q(right));
+                    let list = |v: &[String]| -> String {
+                        v.iter().map(|a| q(a)).collect::<Vec<_>>().join(", ")
+                    };
+                    let _ = writeln!(o, "keys = [{}]", list(keys));
+                    if !right_keys.is_empty() {
+                        let _ = writeln!(o, "right-keys = [{}]", list(right_keys));
+                    }
+                    if how != "inner" {
+                        let _ = writeln!(o, "how = {}", q(how));
+                    }
+                    opt(&mut o, "memory", memory);
+                }
+                StepKind::Lookup {
+                    from,
+                    keys,
+                    values,
+                    defaults,
+                    memory,
+                } => {
+                    let _ = writeln!(o, "from = {}", q(from));
+                    let mut named = |k: &str, v: &[(String, String)]| {
+                        if v.iter().all(|(a, b)| a == b) {
+                            let items: Vec<String> = v.iter().map(|(a, _)| q(a)).collect();
+                            let _ = writeln!(o, "{k} = [{}]", items.join(", "));
+                        } else {
+                            let items: Vec<String> = v
+                                .iter()
+                                .map(|(a, b)| format!("{} = {}", key(a), q(b)))
+                                .collect();
+                            let _ = writeln!(o, "{k} = {{ {} }}", items.join(", "));
+                        }
+                    };
+                    named("keys", keys);
+                    named("values", values);
+                    if !defaults.is_empty() {
+                        let items: Vec<String> = defaults
+                            .iter()
+                            .map(|(a, b)| format!("{} = {}", key(a), q(b)))
+                            .collect();
+                        let _ = writeln!(o, "defaults = {{ {} }}", items.join(", "));
+                    }
+                    opt(&mut o, "memory", memory);
+                }
                 StepKind::Pass => {}
             }
             if self.distribute.contains(&s.name) {
@@ -992,6 +1154,60 @@ impl PipelineDef {
                     "the rows of step `{}` ({ty}) go nowhere; add a hop to an output (or to a `pass` step to drop them on purpose)",
                     s.name
                 ));
+            }
+        }
+        for s in &self.steps {
+            let second = match &s.kind {
+                StepKind::Join { left, right, .. } => Some((Some(left.as_str()), right.as_str())),
+                StepKind::Lookup { from, .. } => Some((None, from.as_str())),
+                _ => None,
+            };
+            let Some((first, second)) = second else {
+                continue;
+            };
+            let ty = s.kind.type_name();
+            let froms: Vec<&str> = links
+                .iter()
+                .filter(|h| h.to == s.name)
+                .map(|h| h.from.as_str())
+                .collect();
+            let hop = |from: &str| format!("[[hops]]\nfrom = {}\nto = {}", q(from), q(&s.name));
+            for need in first.into_iter().chain([second]) {
+                if !self.steps.iter().any(|x| x.name == need) {
+                    let hint = closest(need, self.steps.iter().map(|x| x.name.as_str()))
+                        .map(|c| format!(" (did you mean `{c}`?)"))
+                        .unwrap_or_default();
+                    return Err(format!(
+                        "step `{}` ({ty}) names step `{need}`, which does not exist{hint}",
+                        s.name
+                    ));
+                }
+                if froms.iter().filter(|f| **f == need).count() != 1 {
+                    return Err(format!(
+                        "step `{}` ({ty}) needs one hop from `{need}`:\n\n{}",
+                        s.name,
+                        hop(need)
+                    ));
+                }
+            }
+            match first {
+                Some(left) => {
+                    if let Some(other) = froms.iter().find(|f| **f != left && **f != second) {
+                        return Err(format!(
+                            "step `{}` (join) gets rows only from `{left}` (left) and `{second}` (right), not from `{other}`; put a merge step in front if several steps feed one side",
+                            s.name
+                        ));
+                    }
+                }
+                None => {
+                    if froms.len() < 2 {
+                        return Err(format!(
+                            "step `{}` (lookup) needs main rows besides the lookup table from `{second}`; add a hop from the main step:\n\n{}",
+                            s.name,
+                            hop("...")
+                        ));
+                    }
+                }
             }
         }
         for h in &links {

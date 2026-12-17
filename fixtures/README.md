@@ -44,6 +44,11 @@ constant, multiply, round, last day of month), String operations (trim),
 Value mapper to a new column with a default, If null and Replace in string
 with a regular expression, for importing value transforms (Phase 3).
 
+`hop/convert/売上照合.hpl` with `伝票担当.csv` and `担当マスター.csv`: a
+left outer Merge Join (the right side through Sort rows) and a Stream Lookup
+with a renamed value and a default, for importing joins and lookups
+(Phase 3).
+
 `hop/db-project/`: a Hop project with SQLite, PostgreSQL (encrypted
 password) and Oracle connections, and pipelines that load a CSV into a table
 (table output with truncate and field mapping) and read it back (table input

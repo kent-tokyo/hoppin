@@ -92,6 +92,8 @@ pub(crate) fn standard(s: &Step, notes: &mut Vec<String>) -> Option<Result<Vec<S
         "SortRows" => sort_rows(s, notes),
         "GroupBy" | "MemoryGroupBy" => group_by(s),
         "Unique" | "UniqueRowsByHashSet" => unique(s, notes),
+        "MergeJoin" => merge_join(s, notes),
+        "StreamLookup" => stream_lookup(s, notes),
         _ => return None,
     })
 }
@@ -586,6 +588,99 @@ fn unique(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>, String> {
     Ok(vec![StepDef {
         name: s.name.clone(),
         kind: StepKind::Unique { columns },
+        note: None,
+    }])
+}
+
+fn merge_join(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>, String> {
+    let e = &s.element;
+    let keys = |k: &str| -> Vec<String> {
+        e.child(k)
+            .map(|g| {
+                g.children_named("key")
+                    .map(|x| x.text.trim().to_string())
+                    .filter(|x| !x.is_empty())
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let (left_keys, right_keys) = (keys("keys_1"), keys("keys_2"));
+    if left_keys.is_empty() || left_keys.len() != right_keys.len() {
+        return Err(format!(
+            "{} left keys and {} right keys; a join needs the same number (at least one)",
+            left_keys.len(),
+            right_keys.len()
+        ));
+    }
+    let left = txt(e, "transform1").ok_or("no first transform")?;
+    let right = txt(e, "transform2").ok_or("no second transform")?;
+    let how = match txt(e, "join_type").unwrap_or("INNER") {
+        "INNER" => "inner",
+        "LEFT OUTER" => "left",
+        "RIGHT OUTER" => "right",
+        "FULL OUTER" => "full",
+        other => return Err(format!("join type {other} is not supported")),
+    };
+    notes.push(format!(
+        "{}: Hoppin sorts both inputs itself, so the sort steps in front of the merge join are no longer needed (they do no harm)",
+        s.name
+    ));
+    Ok(vec![StepDef {
+        name: s.name.clone(),
+        kind: StepKind::Join {
+            left: left.to_string(),
+            right: right.to_string(),
+            right_keys: if right_keys == left_keys {
+                Vec::new()
+            } else {
+                right_keys
+            },
+            keys: left_keys,
+            how: how.to_string(),
+            memory: None,
+        },
+        note: None,
+    }])
+}
+
+fn stream_lookup(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>, String> {
+    let e = &s.element;
+    let from = txt(e, "from").ok_or("no lookup transform (`from`)")?;
+    let lookup = e.child("lookup").ok_or("no lookup keys")?;
+    let mut keys = Vec::new();
+    for k in lookup.children_named("key") {
+        let main = txt(k, "name").ok_or("a key without a field")?;
+        let other = txt(k, "field").unwrap_or(main);
+        keys.push((main.to_string(), other.to_string()));
+    }
+    let mut values = Vec::new();
+    let mut defaults = Vec::new();
+    for v in lookup.children_named("value") {
+        let name = txt(v, "name").ok_or("a value without a field")?;
+        let to = txt(v, "rename").unwrap_or(name);
+        values.push((name.to_string(), to.to_string()));
+        if let Some(d) = txt(v, "default") {
+            defaults.push((to.to_string(), d.to_string()));
+        }
+        if txt(v, "type").is_some_and(|t| t != "String" && t != "None") {
+            notes.push(format!(
+                "{}: `{to}` keeps the lookup column's type (the type in the Hop dialog is not applied)",
+                s.name
+            ));
+        }
+    }
+    if keys.is_empty() || values.is_empty() {
+        return Err("a stream lookup needs at least one key and one value".into());
+    }
+    Ok(vec![StepDef {
+        name: s.name.clone(),
+        kind: StepKind::Lookup {
+            from: from.to_string(),
+            keys,
+            values,
+            defaults,
+            memory: None,
+        },
         note: None,
     }])
 }
