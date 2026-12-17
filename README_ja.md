@@ -150,6 +150,8 @@ CSV / TSV ファイルをドロップすると、Hoppin がどう読むかを表
 
 Windows では、[GitHub Release](https://github.com/kent-tokyo/hoppin/releases) の `hoppin-<version>-windows-x64.zip` を展開し、`start-hoppin.bat` をダブルクリックします。ブラウザーが開き、コンソール画面を閉じると Hoppin が終了します。`start-hoppin.bat 4581` で別のポートを使えます。
 
+定期実行を誰も起動しなくても動かすには、`hoppin service install --folder DIR` で `hoppin serve` をコンピューターの起動時に自分のアカウントで立ち上げます（Linux は systemd ユーザーユニット、macOS は launchd エージェント、Windows は起動時のタスク スケジューラ タスク。`--dry-run` で設定内容を確認、`hoppin service uninstall` で削除）。`hoppin serve --folder DIR` は現在のフォルダではなく DIR で動作します。
+
 UI の開発方法は [web/README.md](web/README.md) を参照してください。
 
 ## AI クライアント（MCP）

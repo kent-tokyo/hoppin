@@ -28,6 +28,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Schedules catch up on starts missed while `hoppin serve` was stopped (or the computer slept): each schedule either runs once when it is back (the default) or skips to its next start, and the Schedules panel shows how many starts it missed, when, and the run that caught up. ([#134])
 - Run history export: the History panel downloads every kept run as CSV (UTF-8 with BOM for spreadsheets; state, rows, outputs, trigger, problem) or JSON (`GET /api/pipeline/runs/export?format=csv|json`); passwords are never in it. ([#134])
 
+- `hoppin service install|uninstall|status` starts `hoppin serve` with the computer under the current user, so schedules run without anyone starting it: a systemd user unit (Linux), a launchd agent (macOS) or a Task Scheduler task at boot (Windows; Task Scheduler asks for the account's password). `--folder`, `--port`, `--name` and `-- <serve options>` choose what it runs; `--dry-run` shows the file and commands. `hoppin serve --folder DIR` works in DIR. ([#135])
+
 ### Changed
 
 - `hoppin hop import`, from differences Hop's own unit tests found: a CSV / text file input without a header row gets Hop's field names (a `rename` from `column_1`, ...; a byte order mark in a name is dropped); a field selected twice under two names in Select values is copied (it wrote an invalid definition before); several changes to one field in one transform (two replacements in Replace in string) become `calc` steps in a row (also an invalid definition before); Data grid and Generate rows dates with a format mask are read with it (`to_date` / `to_timestamp`; a time in the mask makes a timestamp). `hoppin test` also matches numbers with thousands separators (`444,444`) and dates in day-first or month-first order. ([#129])
@@ -587,6 +589,7 @@ First published release (`hoppin` (CLI, `cargo install hoppin`), `hoppin-core`, 
 [#128]: https://github.com/kent-tokyo/hoppin/pull/128
 [#132]: https://github.com/kent-tokyo/hoppin/pull/132
 [#134]: https://github.com/kent-tokyo/hoppin/pull/134
+[#135]: https://github.com/kent-tokyo/hoppin/pull/135
 [#126]: https://github.com/kent-tokyo/hoppin/pull/126
 [#124]: https://github.com/kent-tokyo/hoppin/pull/124
 [#123]: https://github.com/kent-tokyo/hoppin/pull/123
