@@ -611,6 +611,10 @@ fn map_text(k: &StepKind, f: &mut impl FnMut(&str) -> String) -> StepKind {
                 .collect(),
             memory: o(memory, f),
         },
+        StepKind::Window { group, columns } => StepKind::Window {
+            group: group.iter().map(|c| f(c)).collect(),
+            columns: columns.iter().map(|(a, b)| (f(a), f(b))).collect(),
+        },
         StepKind::Unpivot { key, columns } => StepKind::Unpivot {
             key: f(key),
             columns: columns.iter().map(|(a, b, c)| (f(a), f(b), f(c))).collect(),
@@ -845,6 +849,16 @@ pub(crate) fn transform(step: &StepDef) -> Result<Option<Box<dyn Transform + Sen
                 })
                 .collect::<Result<_, String>>()?,
             mem(memory)?,
+        ))),
+        StepKind::Window { group, columns } => Some(Box::new(crate::window::Window::new(
+            group.clone(),
+            columns
+                .iter()
+                .map(|(c, f)| {
+                    crate::window::WindowFn::parse(c, f)
+                        .map_err(|e| format!("step `{}`: columns.{c}: {e}", step.name))
+                })
+                .collect::<Result<_, _>>()?,
         ))),
         StepKind::Unpivot { key, columns } => Some(Box::new(crate::pivot::Unpivot::new(
             key.clone(),

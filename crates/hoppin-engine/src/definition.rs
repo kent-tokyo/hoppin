@@ -308,6 +308,13 @@ pub enum StepKind {
         /// Source column, label, target column.
         columns: Vec<(String, String, String)>,
     },
+    /// Values from earlier or later rows of the same group
+    /// (`"前月" = "lag(金額)"`).
+    Window {
+        group: Vec<String>,
+        /// New column, function.
+        columns: Vec<(String, String)>,
+    },
     /// Passes rows through unchanged.
     Pass,
 }
@@ -355,6 +362,7 @@ pub const STEP_TYPES: &[&str] = &[
     "split-rows",
     "pivot",
     "unpivot",
+    "window",
     "pass",
 ];
 
@@ -390,6 +398,7 @@ impl StepKind {
             StepKind::SplitRows { .. } => "split-rows",
             StepKind::Pivot { .. } => "pivot",
             StepKind::Unpivot { .. } => "unpivot",
+            StepKind::Window { .. } => "window",
             StepKind::Pass => "pass",
         }
     }
@@ -793,6 +802,7 @@ fn parse_step(t: &Table, n: usize) -> Result<StepDef, String> {
         "split-rows" => &["column", "separator", "pattern", "to", "number"],
         "pivot" => &["key", "value", "aggregate", "columns", "group", "memory"],
         "unpivot" => &["key", "value", "columns"],
+        "window" => &["group", "columns"],
         "db-lookup" => &[
             "url", "table", "query", "keys", "values", "defaults", "memory",
         ],
@@ -1184,6 +1194,20 @@ fn parse_step(t: &Table, n: usize) -> Result<StepDef, String> {
                     Some(v) => list(v, "reset").map_err(|e| format!("{what}: {e}"))?,
                     None => Vec::new(),
                 },
+            }
+        }
+        "window" => {
+            let columns = columns_pairs()?;
+            for (c, f) in &columns {
+                crate::window::WindowFn::parse(c, f)
+                    .map_err(|e| format!("{what}: columns.{c}: {e}"))?;
+            }
+            StepKind::Window {
+                group: match get("group") {
+                    Some(v) => list(v, "group").map_err(|e| format!("{what}: {e}"))?,
+                    None => Vec::new(),
+                },
+                columns,
             }
         }
         "pivot" | "unpivot" => {
@@ -1681,6 +1705,13 @@ impl PipelineDef {
                         let _ = writeln!(o, "group = [{}]", items.join(", "));
                     }
                     opt(&mut o, "memory", memory);
+                }
+                StepKind::Window { group, columns } => {
+                    table(&mut o, columns);
+                    if !group.is_empty() {
+                        let items: Vec<String> = group.iter().map(|a| q(a)).collect();
+                        let _ = writeln!(o, "group = [{}]", items.join(", "));
+                    }
                 }
                 StepKind::Unpivot { key: k, columns } => {
                     let _ = writeln!(o, "key = {}", q(k));

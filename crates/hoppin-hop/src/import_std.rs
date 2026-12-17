@@ -101,6 +101,7 @@ pub(crate) fn standard(s: &Step, notes: &mut Vec<String>) -> Option<Result<Vec<S
         "SplitFieldToRows3" => split_to_rows(s, notes),
         "Normaliser" => normaliser(s),
         "Denormaliser" => denormaliser(s, notes),
+        "AnalyticQuery" => analytic_query(s),
         "Append" => {
             let head = txt(e, "head_name").ok_or("no head transform");
             let tail = txt(e, "tail_name").ok_or("no tail transform");
@@ -1052,6 +1053,48 @@ fn denormaliser(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>, Strin
             columns,
             memory: None,
         },
+        note: None,
+    }])
+}
+
+fn analytic_query(s: &Step) -> Result<Vec<StepDef>, String> {
+    let e = &s.element;
+    let group: Vec<String> = e
+        .child("group")
+        .map(|g| {
+            g.children_named("field")
+                .filter_map(|f| txt(f, "name").map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default();
+    let mut columns = Vec::new();
+    for f in fields(e) {
+        let name = txt(f, "aggregate").ok_or("a field without a new field name")?;
+        let subject = txt(f, "subject").ok_or_else(|| format!("`{name}` has no subject field"))?;
+        let n = txt(f, "valuefield").unwrap_or("1");
+        let func = match txt(f, "type").unwrap_or("") {
+            "LAG" => "lag",
+            "LEAD" => "lead",
+            other => return Err(format!("`{name}`: type `{other}` is not supported yet")),
+        };
+        if n.parse::<usize>().map_or(true, |n| n == 0) {
+            return Err(format!(
+                "`{name}`: the offset `{n}` is not a whole number from 1"
+            ));
+        }
+        let text = if n == "1" {
+            format!("{func}({subject})")
+        } else {
+            format!("{func}({subject}, {n})")
+        };
+        columns.push((name.to_string(), text));
+    }
+    if columns.is_empty() {
+        return Err("no fields".into());
+    }
+    Ok(vec![StepDef {
+        name: s.name.clone(),
+        kind: StepKind::Window { group, columns },
         note: None,
     }])
 }
