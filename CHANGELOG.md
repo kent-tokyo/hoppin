@@ -23,6 +23,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Pipeline tests: a test file (`*.test.toml`) names a pipeline and the rows some of its steps must produce (CSV files, compared by value: `48` = `48.0`, `Y` = `true`, dates either way; optional sort order and column mapping), and can feed input steps from CSV files. `hoppin test` runs test files or folders (PASS / FAIL with the row and column that differ, `--json`), and the workflow action `run-tests` runs them. `hoppin hop import` converts Apache Hop pipeline unit tests with their data sets, and Run pipeline unit tests actions (the workflow import brings the tests and their pipelines). Actions with an equivalent in the Hop 2.20 integration tests: 90.8 % (was 82.1 %); 146 workflows import as ready (was 21). On Hop's `transforms` sample project, 31 of the 53 unit tests whose pipelines import pass (35 after [#129], 38 after [#130]) ([Pipeline tests](docs/tests.md)). ([#127])
 - The web editor's **Tests** panel lists the pipeline tests in the folder `hoppin serve` was started in, runs one or all of them and shows the rows and columns that differ; the tested pipeline opens from the list. The palette names the `run-tests` action. ([#128])
 
+- Web editor: a failed run says how it ended for what it writes: rolled back (nothing written), partly written (some outputs committed before another failed; each output is listed as written, rolled back or not uploaded, with how a rerun recovers it), or cancelled; a written run whose incremental checkpoint was not saved says so. The history shows the same states and marks a partly written run as recovered once a later run of it finishes. The engine reports what became of each output through `Progress::outputs()`. ([#132])
+
 ### Changed
 
 - `hoppin hop import`, from differences Hop's own unit tests found: a CSV / text file input without a header row gets Hop's field names (a `rename` from `column_1`, ...; a byte order mark in a name is dropped); a field selected twice under two names in Select values is copied (it wrote an invalid definition before); several changes to one field in one transform (two replacements in Replace in string) become `calc` steps in a row (also an invalid definition before); Data grid and Generate rows dates with a format mask are read with it (`to_date` / `to_timestamp`; a time in the mask makes a timestamp). `hoppin test` also matches numbers with thousands separators (`444,444`) and dates in day-first or month-first order. ([#129])
@@ -76,6 +78,7 @@ Snowflake gains seven mock failure cases. Real Snowflake is still untested.
 
 ### Fixed
 
+- Web editor: a stopped pipeline no longer says that nothing was written when outputs in two databases were partly committed, and a cancelled workflow no longer says that nothing was written when actions had finished. ([#132])
 - Web editor: the port field of a database connection sat on top of the password field
 - Web editor: a run or preview with a database password typed in the page stopped with `unknown parameter <NAME>_PASSWORD`, because the password is only named inside the connection URL
 - `hoppin run --param NAME=…` accepts a name the pipeline only uses as `${NAME}` (for example a password inside a URL default) instead of stopping with "unknown parameter". ([#110])
@@ -579,6 +582,7 @@ First published release (`hoppin` (CLI, `cargo install hoppin`), `hoppin-core`, 
 [#129]: https://github.com/kent-tokyo/hoppin/pull/129
 [#127]: https://github.com/kent-tokyo/hoppin/pull/127
 [#128]: https://github.com/kent-tokyo/hoppin/pull/128
+[#132]: https://github.com/kent-tokyo/hoppin/pull/132
 [#126]: https://github.com/kent-tokyo/hoppin/pull/126
 [#124]: https://github.com/kent-tokyo/hoppin/pull/124
 [#123]: https://github.com/kent-tokyo/hoppin/pull/123
