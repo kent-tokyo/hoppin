@@ -7,7 +7,7 @@ hoppin hop: Apache Hop projects (.hpl pipelines, .hwf workflows)
 
 Usage:
   hoppin hop analyze [--env FILE]... [--json] <project folder | file.hpl | file.hwf>
-  hoppin hop import  [--env FILE]... [-o FILE] [--force] <file.hpl>
+  hoppin hop import  [--env FILE]... [-o FILE] [--force] <file.hpl | file.hwf>
   hoppin hop compare [--env FILE]... [--param NAME=VALUE]... [--ignore-order]
                      (--hop HOP_FOLDER | --hop-output FILE) <file.hpl> [-- HOP_ARGS...]
 
@@ -25,7 +25,10 @@ import    converts a pipeline to a Hoppin pipeline definition (run it with
           text / Excel input, Select Values, Filter Rows (with true / false
           targets), Add Constants, Dummy, text / Excel output and table
           input / output, with branches, merges and error routes;
-          `analyze` says what other pipelines need.
+          `analyze` says what other pipelines need. A workflow becomes a
+          Hoppin workflow, and each pipeline and workflow it runs is
+          imported next to its Hop file (existing files are kept unless
+          --force).
 
 compare   runs a pipeline with Apache Hop and with Hoppin and compares the
           two outputs row by row. --hop names the Hop folder (or set
@@ -132,31 +135,123 @@ fn import(args: &[String]) -> Result<u8, String> {
             }
             s => {
                 if path.is_some() {
-                    return Err("give one .hpl file".into());
+                    return Err("give one .hpl or .hwf file".into());
                 }
                 path = Some(PathBuf::from(s));
             }
         }
     }
-    let path = path.ok_or("give a .hpl file, for example: hoppin hop import sales.hpl")?;
-    let imported = hoppin_hop::import::import(&path, &env)?;
-    let out = out.unwrap_or_else(|| {
-        let stem = path
-            .file_stem()
-            .map(|s| s.to_string_lossy().into_owned())
-            .unwrap_or_default();
-        path.with_file_name(format!("{stem}.hoppin.toml"))
-    });
+    let path = path.ok_or("give a .hpl or .hwf file, for example: hoppin hop import sales.hpl")?;
+    let kind = hoppin_hop::model::HopFile::read(&path)
+        .map_err(|e| format!("{}: {e}", path.display()))?
+        .kind;
+    let out = out.unwrap_or_else(|| default_output(&path));
     if out.exists() && !force {
         return Err(format!(
             "{} already exists; use --force to replace it or -o for another name",
             out.display()
         ));
     }
+    if kind == hoppin_hop::model::Kind::Pipeline {
+        let imported = hoppin_hop::import::import(&path, &env)?;
+        write_imported(
+            &path,
+            &out,
+            imported.definition.to_toml(),
+            &imported.notes,
+            &format!("{} steps", imported.definition.steps.len()),
+        )?;
+        println!("Run it with: hoppin run {}", out.display());
+        return Ok(0);
+    }
+    // A workflow, then every pipeline and workflow it runs.
+    let mut failed = 0;
+    let mut done: Vec<PathBuf> = Vec::new();
+    let mut queue = vec![(path.clone(), out.clone())];
+    while let Some((src, dst)) = queue.pop() {
+        let key = src.canonicalize().unwrap_or(src.clone());
+        if done.contains(&key) {
+            continue;
+        }
+        done.push(key);
+        let top = src == path;
+        if !top {
+            if !src.exists() {
+                eprintln!(
+                    "  warning: {} does not exist; it is run by the workflow",
+                    src.display()
+                );
+                failed += 1;
+                continue;
+            }
+            if dst.exists() && !force {
+                println!(
+                    "{} -> {} kept (it exists; --force replaces it)",
+                    src.display(),
+                    dst.display()
+                );
+                continue;
+            }
+        }
+        let result = match hoppin_hop::model::HopFile::read(&src).map(|f| f.kind) {
+            Ok(hoppin_hop::model::Kind::Pipeline) => {
+                hoppin_hop::import::import(&src, &env).map(|i| {
+                    let n = format!("{} steps", i.definition.steps.len());
+                    (i.definition.to_toml(), i.notes, n, Vec::new())
+                })
+            }
+            Ok(hoppin_hop::model::Kind::Workflow) => {
+                hoppin_hop::import_wf::import_workflow(&src, &env).map(|i| {
+                    let n = format!("{} actions", i.definition.actions.len());
+                    (i.definition.to_toml(), i.notes, n, i.runs)
+                })
+            }
+            Err(e) => Err(e),
+        };
+        match result {
+            Ok((text, notes, count, runs)) => {
+                write_imported(&src, &dst, text, &notes, &count)?;
+                for r in runs.into_iter().rev() {
+                    let d = default_output(&r);
+                    queue.push((r, d));
+                }
+            }
+            Err(e) if top => return Err(e),
+            Err(e) => {
+                eprintln!("  warning: {} was not imported: {e}", src.display());
+                failed += 1;
+            }
+        }
+    }
+    if failed > 0 {
+        eprintln!(
+            "{failed} file(s) the workflow runs were not imported; the workflow fails at those actions until they are"
+        );
+    }
+    println!("Run it with: hoppin run {}", out.display());
+    Ok(0)
+}
+
+/// `sales.hpl` -> `sales.hoppin.toml` in the same folder.
+fn default_output(path: &std::path::Path) -> PathBuf {
+    let stem = path
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    path.with_file_name(format!("{stem}.hoppin.toml"))
+}
+
+/// Writes an imported definition with its notes as a comment on top.
+fn write_imported(
+    path: &std::path::Path,
+    out: &std::path::Path,
+    mut text: String,
+    notes: &[String],
+    count: &str,
+) -> Result<(), String> {
     let same_folder =
         out.parent().map(|p| p.canonicalize().ok()) == path.parent().map(|p| p.canonicalize().ok());
-    let mut text = imported.definition.to_toml();
-    if !imported.notes.is_empty() {
+    if !notes.is_empty() {
         let mut head = String::from("# Imported from ");
         head.push_str(
             &path
@@ -165,21 +260,16 @@ fn import(args: &[String]) -> Result<u8, String> {
                 .unwrap_or_default(),
         );
         head.push_str(". Not carried over:\n");
-        for n in &imported.notes {
+        for n in notes {
             head.push_str("#   ");
             head.push_str(n);
             head.push('\n');
         }
         text = head + &text;
     }
-    std::fs::write(&out, text).map_err(|e| format!("{}: {e}", out.display()))?;
-    println!(
-        "{} -> {} ({} steps)",
-        path.display(),
-        out.display(),
-        imported.definition.steps.len()
-    );
-    for n in &imported.notes {
+    std::fs::write(out, text).map_err(|e| format!("{}: {e}", out.display()))?;
+    println!("{} -> {} ({count})", path.display(), out.display());
+    for n in notes {
         println!("  note: {n}");
     }
     if !same_folder {
@@ -190,8 +280,7 @@ fn import(args: &[String]) -> Result<u8, String> {
                 .unwrap_or_default()
         );
     }
-    println!("Run it with: hoppin run {}", out.display());
-    Ok(0)
+    Ok(())
 }
 
 fn compare(args: &[String]) -> Result<u8, String> {
@@ -242,7 +331,7 @@ fn compare(args: &[String]) -> Result<u8, String> {
             }
             s => {
                 if path.is_some() {
-                    return Err("give one .hpl file".into());
+                    return Err("give one .hpl or .hwf file".into());
                 }
                 path = Some(PathBuf::from(s));
             }

@@ -76,7 +76,7 @@ Every action has a `name`, a `type` and an optional `note`. Relative paths are r
 | `success` | | Ends the workflow successfully. |
 | `fail` | `message` | Ends the workflow with a failure and the message. |
 
-`files` takes a path whose last part may contain `*` and `?`, such as `inbox/sales_*.csv`.
+`files` takes a path whose last part may contain `*` and `?`, such as `inbox/sales_*.csv`, or a folder (the files in it).
 
 ## Parameters
 
@@ -84,6 +84,10 @@ Every action has a `name`, a `type` and an optional `note`. Relative paths are r
 
 A child pipeline or workflow gets the values of the parameters it declares that the parent also has, plus anything listed in `params`. Values in `params` can use the parent's parameters.
 
+## Importing from Apache Hop
+
+`hoppin hop import monthly.hwf` writes `monthly.hoppin.toml` and imports each pipeline and workflow it runs next to its Hop file (`load.hpl` → `load.hoppin.toml`); see [Moving from Apache Hop](hop-migration.md#hoppin-hop-import).
+
 ## Not yet
 
-Importing Apache Hop `.hwf` files, retries, parallel branches, notifications and JSON output follow in later releases (roadmap Phase 4).
+Retries, parallel branches, notifications and JSON output follow in later releases (roadmap Phase 4).

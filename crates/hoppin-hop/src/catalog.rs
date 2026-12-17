@@ -164,26 +164,25 @@ pub fn transform(type_id: &str) -> Support {
 /// Workflow actions, by Hop plugin id.
 pub fn action(type_id: &str) -> Support {
     match type_id {
-        "SPECIAL"
-        | "DUMMY"
-        | "PIPELINE"
-        | "WORKFLOW"
-        | "SUCCESS"
-        | "ABORT"
-        | "SQL"
-        | "FILE_EXISTS"
-        | "FILES_EXIST"
-        | "COPY_FILES"
-        | "MOVE_FILES"
-        | "DELETE_FILE"
-        | "DELETE_FILES"
+        "SPECIAL" => eq("start (actions no hop leads to)"),
+        "DUMMY" => eq("log"),
+        "PIPELINE" => eq("pipeline"),
+        "WORKFLOW" => eq("workflow"),
+        "SUCCESS" => eq("success"),
+        "ABORT" => eq("fail"),
+        "SQL" => eq("sql"),
+        "FILE_EXISTS" => eq("file-exists"),
+        "COPY_FILES" => eq("copy-files"),
+        "MOVE_FILES" => eq("move-files"),
+        "DELETE_FILE" | "DELETE_FILES" => eq("delete-files"),
+        "CREATE_FOLDER" => eq("create-folder"),
+        "WRITE_TO_LOG" => eq("log"),
+        "DELAY" => eq("wait"),
+        "FILES_EXIST"
         | "DELETE_FOLDERS"
-        | "CREATE_FOLDER"
         | "CREATE_FILE"
-        | "WRITE_TO_LOG"
         | "WRITE_TO_FILE"
         | "SET_VARIABLES"
-        | "DELAY"
         | "SIMPLE_EVAL"
         | "EVAL_TABLE_CONTENT"
         | "TABLE_EXISTS"
@@ -236,7 +235,8 @@ mod tests {
         assert_eq!(transform("CombinationLookup"), Planned { phase: 3 });
         assert_eq!(transform("ScriptValueMod").ready_after(), None);
         assert_eq!(transform("SomethingNew"), NotPlanned);
-        assert_eq!(action("PIPELINE"), Planned { phase: 4 });
+        assert_eq!(action("PIPELINE"), Equivalent { hoppin: "pipeline" });
+        assert_eq!(action("SET_VARIABLES"), Planned { phase: 4 });
         assert_eq!(database("snowflake").ready_after(), Some(1));
         assert_eq!(database("DB2"), NotPlanned);
     }

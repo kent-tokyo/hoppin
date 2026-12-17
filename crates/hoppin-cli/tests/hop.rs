@@ -182,7 +182,7 @@ fn import_explains_what_is_missing() {
     );
     let (ok, _, err) = hoppin(&["hop", "import", dir.join("main.hwf").to_str().unwrap()]);
     assert!(
-        !ok && err.contains("workflow engine (roadmap Phase 4)"),
+        !ok && err.contains("失敗通知 (EVAL): needs a rewrite (JavaScript)"),
         "{err}"
     );
 }
@@ -614,4 +614,45 @@ fn import_merge_rows_diff() {
          P4,もも,250,new\n"
     );
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A workflow and the pipeline it runs, imported together and run.
+#[test]
+fn import_workflow_then_run() {
+    let dir = temp_copy("import-wf");
+    let hwf = dir.join("月次処理.hwf");
+    let (ok, out, err) = hoppin(&["hop", "import", hwf.to_str().unwrap()]);
+    assert!(ok, "{err}");
+    assert!(
+        out.contains("(6 actions)") && out.contains("(6 steps)"),
+        "{out}"
+    );
+    let toml = dir.join("月次処理.hoppin.toml");
+    let text = std::fs::read_to_string(&toml).unwrap();
+    for want in [
+        r#"file = "売上変換.hoppin.toml""#,
+        r#"files = "売上_*.csv""#,
+        r#"to = "done""#,
+        r#"text = "月次処理: 売上_${YM}.csv がありません""#,
+        r#"when = "failure""#,
+    ] {
+        assert!(text.contains(want), "{want}\n{text}");
+    }
+    assert!(dir.join("売上変換.hoppin.toml").exists());
+
+    let (ok, out, err) = hoppin(&["run", toml.to_str().unwrap()]);
+    assert!(ok, "{out}\n{err}");
+    assert!(dir.join("out/売上_202611.csv").exists());
+    assert!(dir.join("done/売上_202611.csv").exists());
+
+    let (ok, _, err) = hoppin(&["run", toml.to_str().unwrap(), "--param", "YM=209901"]);
+    assert!(
+        !ok && err.contains("売上_209901.csv がないため中止"),
+        "{err}"
+    );
+
+    // A second import keeps the pipeline it already wrote.
+    let (ok, out, err) = hoppin(&["hop", "import", "--force", hwf.to_str().unwrap()]);
+    assert!(ok, "{err}");
+    assert!(out.contains("(6 actions)"), "{out}");
 }

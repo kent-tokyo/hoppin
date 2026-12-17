@@ -301,7 +301,12 @@ fn build(project: Project, parsed: Vec<(PathBuf, HopFile)>, unreadable: Vec<Unre
                 }
                 Kind::Workflow => summary.actions += 1,
             }
-            if f.kind == Kind::Workflow && support == (Support::Planned { phase: 4 }) {
+            if f.kind == Kind::Workflow
+                && matches!(
+                    support,
+                    Support::Planned { phase: 4 } | Support::Equivalent { .. }
+                )
+            {
                 workflow_engine += 1;
             } else if f.kind == Kind::Workflow || !matches!(support, Support::Equivalent { .. }) {
                 need(

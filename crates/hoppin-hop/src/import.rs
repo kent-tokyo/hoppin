@@ -46,7 +46,7 @@ pub fn import(path: &Path, env_files: &[std::path::PathBuf]) -> Result<Imported,
     convert(&file, &project, &folder, &env_vars)
 }
 
-fn environment_values(path: &Path) -> Result<Vec<(String, String)>, String> {
+pub(crate) fn environment_values(path: &Path) -> Result<Vec<(String, String)>, String> {
     let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
     let json: serde_json::Value = serde_json::from_str(&text)
         .map_err(|e| format!("{}: not valid JSON: {e}", path.display()))?;
@@ -246,8 +246,49 @@ pub fn convert(
             ));
         }
     }
-    // Parameters: the pipeline's own, then project and environment
-    // variables that the steps use, then PROJECT_HOME.
+    let parameters = parameters(file, project, &config, env_values, &db.urls, &mut notes);
+    // Hop's current-folder variables: the definition is written next to the
+    // .hpl file, and relative paths are relative to it.
+    let here = |s: &str| {
+        let mut s = s.to_string();
+        for v in [
+            "${Internal.Entry.Current.Folder}",
+            "${Internal.Pipeline.Filename.Directory}",
+        ] {
+            s = s.replace(&format!("{v}/"), "").replace(v, ".");
+        }
+        s
+    };
+    for st in &mut steps {
+        replace_text(&mut st.kind, &here);
+    }
+    let _ = folder;
+
+    Ok(Imported {
+        definition: PipelineDef {
+            name: file.name.clone(),
+            description: None,
+            parameters,
+            steps,
+            hops,
+            distribute,
+        },
+        notes,
+    })
+    .and_then(tidy)
+}
+
+/// Parameters of an imported file: its own, then the connection URLs, then
+/// the project and environment variables that its steps use (never
+/// secrets), then PROJECT_HOME.
+pub(crate) fn parameters(
+    file: &HopFile,
+    project: &Project,
+    config: &[(String, String)],
+    env_values: &[(String, String)],
+    urls: &[(String, String)],
+    notes: &mut Vec<String>,
+) -> Vec<(String, String)> {
     let mut parameters: Vec<(String, String)> = file
         .parameters
         .iter()
@@ -258,7 +299,7 @@ pub fn convert(
         .iter()
         .flat_map(|s| s.variables.iter().cloned())
         .collect();
-    for (k, v) in &db.urls {
+    for (k, v) in urls {
         if !parameters.iter().any(|(p, _)| p == k) {
             parameters.push((k.clone(), v.clone()));
         }
@@ -309,38 +350,10 @@ pub fn convert(
             project.root.display()
         ));
     }
-    // Hop's current-folder variables: the definition is written next to the
-    // .hpl file, and relative paths are relative to it.
-    let here = |s: &str| {
-        let mut s = s.to_string();
-        for v in [
-            "${Internal.Entry.Current.Folder}",
-            "${Internal.Pipeline.Filename.Directory}",
-        ] {
-            s = s.replace(&format!("{v}/"), "").replace(v, ".");
-        }
-        s
-    };
-    for st in &mut steps {
-        replace_text(&mut st.kind, &here);
-    }
-    let _ = folder;
-
-    Ok(Imported {
-        definition: PipelineDef {
-            name: file.name.clone(),
-            description: None,
-            parameters,
-            steps,
-            hops,
-            distribute,
-        },
-        notes,
-    })
-    .and_then(tidy)
+    parameters
 }
 
-fn project_values(project: &Project) -> Vec<(String, String)> {
+pub(crate) fn project_values(project: &Project) -> Vec<(String, String)> {
     let path = project.root.join("project-config.json");
     let Ok(text) = std::fs::read_to_string(path) else {
         return Vec::new();
@@ -374,17 +387,17 @@ fn is_secret(name: &str) -> bool {
 }
 
 /// Database connections met while converting, as `${NAME_URL}` parameters.
-struct DbCtx<'a> {
-    project: &'a Project,
+pub(crate) struct DbCtx<'a> {
+    pub(crate) project: &'a Project,
     /// (parameter, default URL) in the order met.
-    urls: Vec<(String, String)>,
+    pub(crate) urls: Vec<(String, String)>,
 }
 
 impl DbCtx<'_> {
     /// The `${..._URL}` parameter for Hop connection `name`; its default is
     /// built from `metadata/rdbms/<name>.json`, without a password unless the
     /// password is itself a variable.
-    fn url(&mut self, name: &str, notes: &mut Vec<String>) -> Result<String, String> {
+    pub(crate) fn url(&mut self, name: &str, notes: &mut Vec<String>) -> Result<String, String> {
         let param: String = name
             .chars()
             .map(|c| {
