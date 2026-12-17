@@ -341,3 +341,30 @@ test('a pipeline can be scheduled, paused and removed', async ({ page }) => {
   await row.getByRole('button', { name: 'Delete' }).click();
   await expect(panel).toContainText('No schedules yet');
 });
+
+test('a connection saved in one pipeline can be used in another', async ({ page }) => {
+  await openWith(page, FILTER);
+  page.on('dialog', (d) => d.accept());
+  await page.getByRole('button', { name: 'Add connection' }).click();
+  const insp = page.locator('.inspector');
+  await insp.getByRole('textbox', { name: /^Name/ }).fill('SHARED');
+  await insp.getByLabel('Save for other pipelines').check();
+  // No credential store here (hoppin serve --no-keychain): the password
+  // can only come from an environment variable.
+  await expect(insp.getByLabel("Keep the password in this computer's credential store")).toBeDisabled();
+  await expect(insp).toContainText('environment variable SHARED_PASSWORD');
+  await insp.getByLabel('Host').fill('db.example');
+  await insp.getByRole('textbox', { name: 'Database name' }).fill('売上');
+  await insp.getByLabel('User').fill('app');
+  await insp.getByRole('button', { name: 'Save', exact: true }).click();
+  await expect(insp.getByRole('button', { name: 'Remove from saved connections' })).toBeVisible();
+
+  // Another pipeline picks it from the saved connections.
+  await openWith(page, { ...FILTER, name: '別のパイプライン' });
+  await page.getByLabel('Use a saved connection').selectOption('SHARED');
+  await expect(page.locator('.inspector').getByRole('textbox', { name: /^Name/ })).toHaveValue('SHARED');
+  await toml(page);
+  await expect(page.locator('pre.toml')).toContainText('SHARED_URL = "postgres://app@db.example/%E5%A3%B2%E4%B8%8A"');
+  await page.getByRole('button', { name: 'Remove from saved connections' }).click();
+  await expect(page.getByLabel('Use a saved connection')).toHaveCount(0);
+});

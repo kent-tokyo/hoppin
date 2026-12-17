@@ -382,6 +382,8 @@ async fn start_job(
     drop(list);
     let handle = tokio::runtime::Handle::current();
     std::thread::spawn(move || {
+        // Passwords kept in the credential store for what was not typed.
+        let secrets = crate::secret::fill(&p, &secrets);
         let reject_file = rejected_file(id);
         if let Some(f) = &reject_file {
             let _ = std::fs::remove_file(f);
@@ -478,12 +480,26 @@ struct Watch {
     reject_file: Option<PathBuf>,
 }
 
+/// `p` with every secret declared as a parameter: passwords such as
+/// `SALES_PASSWORD` are only named inside `${...}` in the URL, and the
+/// engine refuses values for parameters it does not know.
+fn declared(p: &Pipeline, secrets: &[(String, String)]) -> Pipeline {
+    let mut p = p.clone();
+    for (k, _) in secrets {
+        if !p.parameters.iter().any(|(n, _)| n == k) {
+            p.parameters.push((k.clone(), String::new()));
+        }
+    }
+    p
+}
+
 fn run_with(
     p: &Pipeline,
     secrets: &[(String, String)],
     base_dir: &Path,
     watch: Watch,
 ) -> RunAnswer {
+    let p = &declared(p, secrets);
     let started = Instant::now();
     let mut answer = RunAnswer {
         base_dir: base_dir.display().to_string(),
@@ -727,6 +743,7 @@ pub fn preview(
     secrets: &[(String, String)],
     base_dir: &Path,
 ) -> PreviewAnswer {
+    let p = &declared(p, secrets);
     let started = Instant::now();
     let mut answer = PreviewAnswer {
         step: step.to_string(),
@@ -954,6 +971,21 @@ when = "false"
         assert_eq!(a.routes[0].to, None);
         assert_eq!(a.routes[0].rows, [["みかん", "3"]]);
         assert!(!dir.path().join("small.csv").exists());
+    }
+
+    #[test]
+    fn passwords_named_only_in_a_url_can_be_given() {
+        // The editor writes `${DB_PASSWORD}` into the URL without declaring
+        // DB_PASSWORD; the password typed in the page must still be used.
+        let (dir, mut p) = setup();
+        p.parameters
+            .push(("DB_URL".into(), "postgres://app:${DB_PASSWORD}@db/x".into()));
+        p.steps[2].fields[0].value = "\"big_${DB_PASSWORD}.csv\"".into();
+        let secrets = [("DB_PASSWORD".to_string(), "pw".to_string())];
+        let a = run(&p, &secrets, dir.path());
+        assert_eq!(a.problem, None);
+        assert!(dir.path().join("big_pw.csv").exists());
+        assert_eq!(preview(&p, "大口", &secrets, dir.path()).problem, None);
     }
 
     #[test]

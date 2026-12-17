@@ -262,6 +262,27 @@ export interface Connection {
   file: string;
 }
 
+/** A connection saved for other pipelines (no password). */
+export interface SavedConnection {
+  name: string;
+  url: string;
+  /** Its password is kept in the computer's credential store. */
+  password_kept: boolean;
+}
+
+export interface ConnectionLibrary {
+  connections: SavedConnection[];
+  /** Passwords can be kept in the credential store. */
+  keychain: boolean;
+}
+
+export const savedConnections = () => call<ConnectionLibrary>('/api/connections', {});
+/** `password`: keep it; '' forgets the kept one; undefined: no change. */
+export const keepConnection = (name: string, url: string, password?: string) =>
+  call<SavedConnection>('/api/connections', json({ name, url, password }));
+export const forgetConnection = (name: string) =>
+  call<{ deleted: boolean }>(`/api/connections/${encodeURIComponent(name)}`, { method: 'DELETE' });
+
 export interface DbAnswer {
   ok: boolean;
   dialect: string | null;

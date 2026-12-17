@@ -98,6 +98,11 @@ CREATE TABLE IF NOT EXISTS schedules (
     last_run INTEGER,
     created_at INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS connections (
+    name TEXT PRIMARY KEY,
+    url TEXT NOT NULL,
+    updated_at INTEGER NOT NULL
+);
 ";
 
 impl Store {

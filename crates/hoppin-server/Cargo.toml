@@ -28,6 +28,7 @@ hoppin-engine.workspace = true
 hoppin-excel.workspace = true
 hoppin-hop.workspace = true
 http-body-util = "0.1"
+keyring = "4"
 rust-embed = { version = "8", features = ["mime-guess"] }
 serde.workspace = true
 sqlx = { version = "0.9", default-features = false, features = ["sqlite", "runtime-tokio"] }

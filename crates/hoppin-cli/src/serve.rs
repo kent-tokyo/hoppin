@@ -10,7 +10,7 @@ hoppin serve: open the Hoppin web UI in a browser
 
 Usage:
   hoppin serve [--port N] [--host ADDR] [--open] [--history FILE]
-               [--keep-days N] [--no-history]
+               [--keep-days N] [--no-history] [--no-keychain]
 
 Options:
   --port N          port to listen on (default 4580)
@@ -21,7 +21,11 @@ Options:
                     .hoppin/history.sqlite in this folder); passwords are
                     never stored
   --keep-days N     delete runs older than N days (default 90; 0 keeps all)
-  --no-history      keep runs only until hoppin serve stops
+  --no-history      keep runs only until hoppin serve stops (and keep no
+                    schedules or saved connections)
+  --no-keychain     never read or keep database passwords in this
+                    computer's credential store (Keychain, Credential
+                    Manager, Secret Service)
 
 Exit status 3: the port is already in use.";
 
@@ -34,6 +38,7 @@ pub struct Args {
     pub history: Option<PathBuf>,
     pub no_history: bool,
     pub keep_days: u32,
+    pub no_keychain: bool,
 }
 
 pub fn parse(args: &[String]) -> Result<Option<Args>, String> {
@@ -44,6 +49,7 @@ pub fn parse(args: &[String]) -> Result<Option<Args>, String> {
         history: None,
         no_history: false,
         keep_days: hoppin_server::history::DEFAULT_KEEP_DAYS,
+        no_keychain: false,
     };
     let mut it = args.iter();
     while let Some(arg) = it.next() {
@@ -65,6 +71,7 @@ pub fn parse(args: &[String]) -> Result<Option<Args>, String> {
             "--open" => a.open = true,
             "--history" => a.history = Some(PathBuf::from(value(arg)?)),
             "--no-history" => a.no_history = true,
+            "--no-keychain" => a.no_keychain = true,
             "--keep-days" => {
                 let v = value(arg)?;
                 a.keep_days = v
@@ -109,6 +116,9 @@ pub fn run(args: &[String]) -> Result<u8, String> {
         println!("Hoppin {} web UI: {shown}", hoppin_core::VERSION);
         if !hoppin_server::has_ui() {
             println!("(this build has no web UI, only the API; see web/README.md)");
+        }
+        if a.no_keychain {
+            hoppin_server::secret::turn_off();
         }
         if !a.no_history {
             let path = a.history.clone().unwrap_or_else(|| {
@@ -200,6 +210,7 @@ mod tests {
         assert_eq!(a.history.as_deref(), Some(std::path::Path::new("h.sqlite")));
         assert_eq!(a.keep_days, 365);
         assert!(parse(&s(&["--no-history"])).unwrap().unwrap().no_history);
+        assert!(parse(&s(&["--no-keychain"])).unwrap().unwrap().no_keychain);
         assert!(parse(&s(&["--keep-days", "-1"])).is_err());
     }
 }

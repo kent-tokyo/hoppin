@@ -63,6 +63,9 @@
     runHistory,
     cancelRun,
     deleteSchedule,
+    forgetConnection,
+    keepConnection,
+    savedConnections,
     pipelineOfSchedule,
     saveSchedule,
     schedules as listSchedules,
@@ -82,6 +85,7 @@
     type PreviewAnswer,
     type RunAnswer,
     type RunEntry,
+    type ConnectionLibrary,
     type Schedule,
     type Timetable,
     type RunList,
@@ -144,6 +148,12 @@
   let draft = $state<Connection | null>(null);
   let draftFrom = $state<string | null>(null);
   let draftPassword = $state('');
+  /** Connections saved for other pipelines; null: not available. */
+  let library = $state<ConnectionLibrary | null>(null);
+  /** Save the connection being edited for other pipelines. */
+  let draftShare = $state(false);
+  /** Keep its password in the computer's credential store. */
+  let draftKeep = $state(false);
   let draftUsesPassword = $state(false);
   let connError = $state('');
   let dbTest = $state<DbAnswer | null>(null);
@@ -178,6 +188,7 @@
   );
 
   onMount(() => {
+    loadLibrary();
     stepTypes()
       .then((x) => (types = x))
       .catch(() => (loadError = t('error.server')));
@@ -762,6 +773,38 @@
   const conns = $derived(connections(p));
   const secretList = (): Secrets => Object.entries(secrets).filter(([, v]) => v !== '');
 
+  async function loadLibrary() {
+    try {
+      library = await savedConnections();
+    } catch {
+      library = null;
+    }
+  }
+
+  const savedOf = (name: string) => library?.connections.find((c) => c.name === name) ?? null;
+  /** Saved connections this pipeline does not have yet. */
+  const reusable = $derived(library?.connections.filter((c) => !p.parameters.some(([k]) => k === urlParam(c.name))) ?? []);
+
+  function useSaved(name: string) {
+    const c = savedOf(name);
+    if (!c) return;
+    update({ ...p, parameters: [...p.parameters, [urlParam(c.name), c.url]] });
+    const parsed = parseConnection(urlParam(c.name), c.url);
+    if (parsed) editConnection(parsed);
+  }
+
+  async function forgetSaved() {
+    if (!draftFrom || !confirm(t('pe.db.forgetConfirm', { name: draftFrom }))) return;
+    try {
+      await forgetConnection(draftFrom);
+      draftShare = false;
+      draftKeep = false;
+      await loadLibrary();
+    } catch (e) {
+      connError = failure(e);
+    }
+  }
+
   function editConnection(c: Connection | null) {
     let n = 1;
     while (!c && p.parameters.some(([k]) => k === urlParam(n === 1 ? 'DB' : `DB${n}`))) n++;
@@ -770,6 +813,9 @@
     draftPassword = c ? (secrets[passwordParam(c.name)] ?? '') : '';
     const old = c ? (p.parameters.find(([k]) => k === urlParam(c.name))?.[1] ?? '') : '';
     draftUsesPassword = old.includes(`\${${passwordParam(c?.name ?? '')}}`);
+    const saved = c ? savedOf(c.name) : null;
+    draftShare = !!saved;
+    draftKeep = !!saved?.password_kept;
     connError = '';
     dbTest = null;
     sel = { kind: 'conn' };
@@ -792,7 +838,7 @@
     }
   }
 
-  function saveConnection() {
+  async function saveConnection() {
     if (!draft) return;
     const d = draft;
     const name = d.name.trim();
@@ -805,7 +851,7 @@
       connError = t('pe.duplicate', { name: urlParam(name) });
       return;
     }
-    const url = connectionUrl({ ...d, name }, draftUsesPassword || draftPassword !== '');
+    const url = connectionUrl({ ...d, name }, draftUsesPassword || draftPassword !== '' || (draftKeep && !!savedOf(name)?.password_kept));
     let params = p.parameters.filter(([k]) => k !== urlParam(name) && k !== urlParam(draftFrom ?? name));
     const at = p.parameters.findIndex(([k]) => k === urlParam(draftFrom ?? name));
     params.splice(at < 0 ? params.length : at, 0, [urlParam(name), url]);
@@ -822,6 +868,15 @@
     update({ ...p, parameters: params, steps });
     draftFrom = name;
     draft = { ...d, name };
+    if (!draftShare) return;
+    const kept = savedOf(name)?.password_kept ?? false;
+    const password = draftKeep ? (draftPassword || undefined) : kept ? '' : undefined;
+    try {
+      await keepConnection(name, url, password);
+      await loadLibrary();
+    } catch (e) {
+      connError = failure(e);
+    }
   }
 
   function deleteConnection() {
@@ -1640,7 +1695,7 @@
               <span>{t('pe.db.host')}</span>
               <input class="input mono" bind:value={draft.host} placeholder="localhost" />
             </label>
-            <label class="field port">
+            <label class="field">
               <span>{t('pe.db.port')}</span>
               <input class="input mono" bind:value={draft.port} placeholder={DB_PORT[draft.kind]} inputmode="numeric" />
             </label>
@@ -1655,9 +1710,32 @@
           </label>
           <label class="field">
             <span>{t('pe.db.password')}</span>
-            <input class="input" type="password" bind:value={draftPassword} autocomplete="new-password" />
+            <input
+              class="input"
+              type="password"
+              bind:value={draftPassword}
+              autocomplete="new-password"
+              placeholder={savedOf(draft.name)?.password_kept ? t('pe.db.passwordKept') : ''}
+            />
             <span class="muted small">{t('pe.db.passwordNote', { name: passwordParam(draft.name || 'NAME') })}</span>
           </label>
+        {/if}
+        {#if library}
+          <label class="check">
+            <input type="checkbox" bind:checked={draftShare} />{t('pe.db.share')}
+          </label>
+          {#if draft.kind !== 'sqlite'}
+            <label class="check">
+              <input
+                type="checkbox"
+                bind:checked={draftKeep}
+                disabled={!draftShare || !library.keychain}
+              />{t('pe.db.keep')}
+            </label>
+            {#if !library.keychain}
+              <span class="muted small">{t('pe.db.noKeychain', { name: passwordParam(draft.name || 'NAME') })}</span>
+            {/if}
+          {/if}
         {/if}
         <p class="url mono">{draftUrl}</p>
         <div class="row">
@@ -1666,6 +1744,9 @@
           </button>
           <button class="btn primary" onclick={saveConnection}>{t('pe.db.save')}</button>
         </div>
+        {#if draftFrom && savedOf(draftFrom)}
+          <button class="link" onclick={forgetSaved}>{t('pe.db.forget')}</button>
+        {/if}
         {#if connError}<span class="err">{connError}</span>{/if}
         {#if dbTest}
           {#if dbTest.ok}
@@ -1731,6 +1812,21 @@
         <button class="link" onclick={() => editConnection(null)}>
           <Plus size={14} strokeWidth={1.5} />{t('pe.db.add')}
         </button>
+        {#if reusable.length}
+          <select
+            class="select reuse"
+            aria-label={t('pe.db.reuse')}
+            value=""
+            onchange={(e) => {
+              const el = e.currentTarget as HTMLSelectElement;
+              useSaved(el.value);
+              el.value = '';
+            }}
+          >
+            <option value="" disabled>{t('pe.db.reuse')}</option>
+            {#each reusable as c (c.name)}<option value={c.name}>{c.name}</option>{/each}
+          </select>
+        {/if}
         <h2>{t('pe.params')}</h2>
         {#each p.parameters as param, i (i)}
           {#if !parseConnection(param[0], param[1])}
@@ -2474,6 +2570,15 @@
   }
   .caution {
     color: var(--caution);
+  }
+  .pair {
+    display: grid;
+    grid-template-columns: 1fr 96px;
+    gap: 8px;
+  }
+  .reuse {
+    width: 100%;
+    color: var(--text-2);
   }
   .acts .link + .link {
     margin-left: 12px;

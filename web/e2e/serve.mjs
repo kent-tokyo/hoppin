@@ -1,4 +1,5 @@
-// Starts `hoppin serve` in e2e/.work with the sample files the tests use.
+// Starts `hoppin serve` in e2e/.work with the sample files the tests use
+// (never touching this computer's credential store).
 import { spawn } from 'node:child_process';
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
@@ -16,6 +17,6 @@ writeFileSync(
   '店舗,商品,金額\n東京,りんご,1200\n大阪,みかん,800\n東京,ぶどう,3000\n札幌,りんご,500\n',
 );
 
-const child = spawn(bin, ['serve', '--port', process.argv[2] ?? '4590'], { cwd: work, stdio: 'inherit' });
+const child = spawn(bin, ['serve', '--port', process.argv[2] ?? '4590', '--no-keychain'], { cwd: work, stdio: 'inherit' });
 child.on('exit', (code) => process.exit(code ?? 1));
 for (const sig of ['SIGINT', 'SIGTERM']) process.on(sig, () => child.kill(sig));

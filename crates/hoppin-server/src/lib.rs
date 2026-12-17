@@ -34,6 +34,10 @@
 //!   `GET /api/pipeline/runs/{id}/rejected`: the rows its steps rejected
 //!   (CSV); `POST /api/pipeline/run/{id}/cancel`: stop a run, writing
 //!   nothing
+//! - `GET /api/connections`, `POST /api/connections`,
+//!   `DELETE /api/connections/{name}`: connections saved for reuse, with
+//!   passwords in the operating system's credential store (see
+//!   [`connections`], [`secret`])
 //! - `GET /api/schedules`, `POST /api/schedules` (add or change),
 //!   `GET /api/schedules/{id}` (its pipeline), `DELETE /api/schedules/{id}`:
 //!   runs `hoppin serve` starts on a timetable (see [`schedule`])
@@ -44,6 +48,7 @@
 //! another name that points here), and bodies with JSON need the JSON
 //! content type, so other web sites cannot use the API.
 
+pub mod connections;
 pub mod db;
 pub mod excel;
 pub mod history;
@@ -51,6 +56,7 @@ pub mod messages;
 pub mod pipeline;
 pub mod run;
 pub mod schedule;
+pub mod secret;
 
 use std::fs::File;
 use std::io::{self, Write as _};
@@ -98,6 +104,14 @@ pub fn router() -> Router {
             get(pipeline_run_rejected),
         )
         .route("/api/db/test", post(db_test))
+        .route(
+            "/api/connections",
+            get(connections_list).post(connections_save),
+        )
+        .route(
+            "/api/connections/{name}",
+            axum::routing::delete(connection_delete),
+        )
         .route("/api/schedules", get(schedules_list).post(schedules_save))
         .route(
             "/api/schedules/{id}",
@@ -369,7 +383,8 @@ fn base_dir() -> PathBuf {
 
 async fn pipeline_preview(Json(req): Json<run::PreviewRequest>) -> Response {
     match tokio::task::spawn_blocking(move || {
-        run::preview(&req.pipeline, &req.step, &req.secrets, &base_dir())
+        let secrets = secret::fill(&req.pipeline, &req.secrets);
+        run::preview(&req.pipeline, &req.step, &secrets, &base_dir())
     })
     .await
     {
@@ -458,6 +473,32 @@ async fn pipeline_run_rejected(axum::extract::Path(id): axum::extract::Path<u64>
     }
 }
 
+async fn connections_list() -> Response {
+    match connections::list().await {
+        Ok(l) => Json(l).into_response(),
+        Err(e) => bad_request(e),
+    }
+}
+
+async fn connections_save(Json(r): Json<connections::SaveRequest>) -> Response {
+    match connections::save(r).await {
+        Ok(c) => Json(c).into_response(),
+        Err(e) => bad_request(e),
+    }
+}
+
+async fn connection_delete(axum::extract::Path(name): axum::extract::Path<String>) -> Response {
+    match connections::delete(&name).await {
+        Ok(true) => Json(serde_json::json!({ "deleted": true })).into_response(),
+        Ok(false) => (
+            StatusCode::NOT_FOUND,
+            Json(ApiError::new(format!("no saved connection {name}"))),
+        )
+            .into_response(),
+        Err(e) => bad_request(e),
+    }
+}
+
 async fn schedules_list() -> Response {
     match schedule::list().await {
         Ok(l) => Json(l).into_response(),
@@ -496,7 +537,15 @@ async fn schedule_delete(axum::extract::Path(id): axum::extract::Path<u64>) -> R
     }
 }
 
-async fn db_test(Json(r): Json<db::DbRequest>) -> Json<db::DbAnswer> {
+async fn db_test(Json(mut r): Json<db::DbRequest>) -> Json<db::DbAnswer> {
+    // Passwords kept in the credential store for what was not typed.
+    r = tokio::task::spawn_blocking(move || {
+        let names = secret::wanted_in(&r.parameters, std::iter::once(r.url.as_str()));
+        r.secrets = secret::fill_names(names, &r.secrets);
+        r
+    })
+    .await
+    .expect("the password lookup does not panic");
     Json(db::test(r).await)
 }
 

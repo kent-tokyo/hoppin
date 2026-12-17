@@ -149,20 +149,13 @@ fn next_millis(when: &When, after_ms: u64) -> Option<u64> {
     when.next_after(&after).map(|x| x.timestamp_millis() as u64)
 }
 
-/// Parameters a scheduled run cannot get from anyone: password-like names
-/// with no default.
+/// Passwords a scheduled run cannot get: password-like names given
+/// neither as environment variables nor in the credential store. May block.
 fn needs_env(p: &Pipeline) -> Vec<String> {
-    p.parameters
-        .iter()
-        .filter(|(k, v)| {
-            let k = k.to_ascii_uppercase();
-            v.is_empty()
-                && ["PASSWORD", "PASS", "PWD", "SECRET", "TOKEN", "KEY"]
-                    .iter()
-                    .any(|w| k.contains(w))
-        })
-        .map(|(k, _)| k.clone())
-        .filter(|k| std::env::var_os(k).is_none())
+    let have = crate::secret::fill(p, &[]);
+    crate::secret::wanted(p)
+        .into_iter()
+        .filter(|k| std::env::var_os(k).is_none() && !have.iter().any(|(n, _)| n == k))
         .collect()
 }
 
@@ -191,7 +184,7 @@ fn row_to_schedule(r: &sqlx::sqlite::SqliteRow) -> Option<(Schedule, Pipeline)> 
                 "pipeline"
             }
             .into(),
-            needs_env: needs_env(&p),
+            needs_env: Vec::new(),
         },
         p,
     ))
@@ -207,7 +200,17 @@ async fn all(s: &Store) -> Result<Vec<(Schedule, Pipeline)>, String> {
 
 /// Every schedule.
 pub async fn list() -> Result<Vec<Schedule>, String> {
-    Ok(all(store()?).await?.into_iter().map(|(s, _)| s).collect())
+    let all = all(store()?).await?;
+    tokio::task::spawn_blocking(move || {
+        all.into_iter()
+            .map(|(mut s, p)| {
+                s.needs_env = needs_env(&p);
+                s
+            })
+            .collect()
+    })
+    .await
+    .map_err(|e| e.to_string())
 }
 
 /// The pipeline schedule `id` runs.

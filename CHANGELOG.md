@@ -13,6 +13,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Web editor: rows per second for each step while a run goes, next to its row count; the history lists rejected rows and the definition each run ran
 - Web editor: **Stop** cancels a running pipeline or workflow; it ends after the current batch of rows (a workflow before its next action) and writes nothing. Every row a run rejects (not only the first ones in the report) can be downloaded as CSV (step, file, row, column, reason, then the row's values; UTF-8 with BOM for spreadsheets) from the run's banner or the history. New API `POST /api/pipeline/run/{id}/cancel` and `GET /api/pipeline/runs/{id}/rejected`. Engine: `RunOptions::cancel` and `RunOptions::reject_file`
 - Web editor: **Schedules** runs the open pipeline or workflow every N minutes (5–1440), every day, on chosen weekdays or on a day of each month, at a time on the computer's clock, while `hoppin serve` is running. Schedules are kept in the history database (without passwords; password parameters with no value are listed as environment variables `hoppin serve` needs), can be paused, edited, opened and deleted, and the runs they start are marked in the history. New API `GET/POST /api/schedules`, `GET/DELETE /api/schedules/{id}`
+- Web editor: database connections can be saved for other pipelines (name and URL, never the password) and picked from **Use a saved connection**. Their passwords can be kept in the computer's credential store (Keychain on macOS, Credential Manager on Windows, Secret Service on Linux) under `<NAME>_PASSWORD`; previews, runs, connection tests and scheduled runs use a kept password when none is typed or set as an environment variable. `hoppin serve --no-keychain` never touches the credential store. New API `GET/POST /api/connections`, `DELETE /api/connections/{name}`
+
+### Fixed
+
+- Web editor: the port field of a database connection sat on top of the password field
+- Web editor: a run or preview with a database password typed in the page stopped with `unknown parameter <NAME>_PASSWORD`, because the password is only named inside the connection URL
 
 ### Fixed
 
