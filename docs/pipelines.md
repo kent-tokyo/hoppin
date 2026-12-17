@@ -256,8 +256,23 @@ A `dimension` step keeps a slowly changing dimension (type 2) in a database tabl
 
 ## Parameters
 
-`${NAME}` works in every text setting. The value comes from `--param NAME=VALUE`, then the environment variable `NAME`, then `[parameters]`. A default under `[parameters]` may itself use `${OTHER}`. A name with no value stops the run before anything is read. `--param` only accepts names listed under `[parameters]`, so a typo is caught.
+`${NAME}` works in every text setting. The value comes from, in this order:
+
+1. `--param NAME=VALUE`
+2. the environment variable `NAME`
+3. an environment file given with `--env-file FILE` (`NAME=VALUE` lines; `#` comment lines, `export ` and quotes are allowed)
+4. the default under `[parameters]`
+
+A default under `[parameters]` may itself use `${OTHER}`. `${NAME:-text}` uses `text` when `NAME` has no value or an empty one. Any other name with no value stops the run before anything is read. `--param` only accepts names listed under `[parameters]`, so a typo is caught.
+
+`hoppin vars sales.toml` (with the same `--param` and `--env-file` options) lists every value the file would run with and where it came from, and names that have no value. Values of names with PASSWORD, PWD, SECRET, TOKEN, KEY or CREDENTIAL in them, and passwords inside URLs, are masked.
+
+```
+$ hoppin vars --env-file prod.env sales.toml
+YM      202612  (environment file)
+DWH_URL postgres://etl:********@db/dwh  (default)
+```
 
 ## Results
 
-`hoppin run` prints rows read, written, left out by filters and rejected, and the first rejected rows with file, row and reason. Exit status: 0, 2 when rows were rejected, 1 on an error. A CSV output is written under a temporary name and moved into place at the end.
+`hoppin run` prints rows read, written, left out by filters and rejected, and the first rejected rows with file, row and reason. Exit status: 0, 2 when rows were rejected, 1 on an error. With `--json` the result is printed as JSON (rows per step, rejected rows, inputs and outputs; `{"ok": false, "error": ...}` on an error). A CSV output is written under a temporary name and moved into place at the end.

@@ -36,6 +36,86 @@ pub struct RunOptions {
     /// Look up environment variables for `${NAME}` (after `params`, before
     /// the defaults in the file).
     pub use_env: bool,
+    /// Values from an environment file (`--env-file`): after the
+    /// environment variables, before the defaults in the file.
+    pub env_file: Vec<(String, String)>,
+}
+
+/// Where a parameter's value came from (`hoppin vars`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Source {
+    /// `--param NAME=VALUE`
+    Param,
+    /// An environment variable.
+    Environment,
+    /// `--env-file`
+    EnvFile,
+    /// The default under `[parameters]`.
+    Default,
+}
+
+impl Source {
+    pub fn name(self) -> &'static str {
+        match self {
+            Source::Param => "--param",
+            Source::Environment => "environment variable",
+            Source::EnvFile => "environment file",
+            Source::Default => "default",
+        }
+    }
+}
+
+impl RunOptions {
+    /// A value given outside the file: `--param`, then the environment
+    /// variable (with `use_env`), then the environment file.
+    pub fn given(&self, name: &str) -> Option<(String, Source)> {
+        if let Some((_, v)) = self.params.iter().rev().find(|(k, _)| k == name) {
+            return Some((v.clone(), Source::Param));
+        }
+        if self.use_env
+            && let Ok(v) = std::env::var(name)
+        {
+            return Some((v, Source::Environment));
+        }
+        self.env_file
+            .iter()
+            .rev()
+            .find(|(k, _)| k == name)
+            .map(|(_, v)| (v.clone(), Source::EnvFile))
+    }
+}
+
+/// Reads an environment file: `NAME=VALUE` lines; `#` starts a comment
+/// line, `export ` before a name and quotes around a value are allowed.
+pub fn read_env_file(path: &Path) -> Result<Vec<(String, String)>, String> {
+    let text = std::fs::read_to_string(path)
+        .map_err(|e| format!("cannot read the environment file {}: {e}", path.display()))?;
+    let mut out = Vec::new();
+    for (i, line) in text.lines().enumerate() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let line = line.strip_prefix("export ").unwrap_or(line);
+        let Some((k, v)) = line.split_once('=') else {
+            return Err(format!(
+                "{} line {}: write NAME=VALUE, for example YM=202611 (got `{line}`)",
+                path.display(),
+                i + 1
+            ));
+        };
+        let v = v.trim();
+        let v = if v.len() >= 2
+            && ((v.starts_with('"') && v.ends_with('"'))
+                || (v.starts_with('\'') && v.ends_with('\'')))
+        {
+            &v[1..v.len() - 1]
+        } else {
+            v
+        };
+        out.push((k.trim().to_string(), v.to_string()));
+    }
+    Ok(out)
 }
 
 /// Where a pipeline reads or writes.
@@ -360,12 +440,7 @@ struct Values<'a> {
 
 impl Values<'_> {
     fn get(&self, name: &str, depth: usize) -> Option<String> {
-        if let Some((_, v)) = self.opts.params.iter().rev().find(|(k, _)| k == name) {
-            return Some(v.clone());
-        }
-        if self.opts.use_env
-            && let Ok(v) = std::env::var(name)
-        {
+        if let Some((v, _)) = self.opts.given(name) {
             return Some(v);
         }
         let default = self

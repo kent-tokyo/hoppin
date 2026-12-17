@@ -55,7 +55,7 @@ hoppin run monthly.toml --check   # read the workflow and every pipeline it runs
 - After an action, the hops from it are followed in file order: `when = "success"` (the default) if the action succeeded, `"failure"` if it failed, `"always"` either way. The next action runs only after the previous branch has finished; nothing runs in parallel yet.
 - The workflow's result is the result of the last action that ran. A failed action with a `failure` hop is therefore handled: if the actions on that route succeed, so does the workflow.
 - `success` and `fail` actions stop the workflow at once with that result.
-- `hoppin run` prints one line per action and exits with 0 on success and 1 on failure.
+- `hoppin run` prints one line per action and exits with 0 on success and 1 on failure. With `--json` it prints the result as JSON: `ok`, `status`, and each action's `name`, `type`, `ok`, `message` and `seconds`.
 
 ## Actions
 
@@ -80,7 +80,7 @@ Every action has a `name`, a `type` and an optional `note`. Relative paths are r
 
 ## Parameters
 
-`${NAME}` in any value is replaced. A value comes from `--param NAME=VALUE`, then the environment variable `NAME`, then the default under `[parameters]`. An unknown `--param` is an error that suggests the closest name.
+`${NAME}` in any value is replaced, as in [pipelines](pipelines.md#parameters): `--param NAME=VALUE`, then the environment variable `NAME`, then `--env-file`, then the default under `[parameters]`; `${NAME:-text}` gives a fallback. An unknown `--param` is an error that suggests the closest name. `hoppin vars monthly.toml` shows every value and where it came from.
 
 A child pipeline or workflow gets the values of the parameters it declares that the parent also has, plus anything listed in `params`. Values in `params` can use the parent's parameters.
 
@@ -90,4 +90,4 @@ A child pipeline or workflow gets the values of the parameters it declares that 
 
 ## Not yet
 
-Retries, parallel branches, notifications and JSON output follow in later releases (roadmap Phase 4).
+Retries, parallel branches and notifications follow in later releases (roadmap Phase 4).

@@ -2143,7 +2143,8 @@ impl PipelineDef {
     }
 }
 
-/// Replaces `${NAME}` with values; errors list every unknown name.
+/// Replaces `${NAME}` (and `${NAME:-default}`) with values; errors list
+/// every unknown name.
 pub fn substitute(s: &str, lookup: &dyn Fn(&str) -> Option<String>) -> Result<String, Vec<String>> {
     let mut out = String::new();
     let mut rest = s;
@@ -2153,10 +2154,18 @@ pub fn substitute(s: &str, lookup: &dyn Fn(&str) -> Option<String>) -> Result<St
         let after = &rest[i + 2..];
         match after.find('}') {
             Some(j) => {
-                let name = after[..j].trim();
-                match lookup(name) {
-                    Some(v) => out.push_str(&v),
-                    None => missing.push(name.to_string()),
+                let inner = after[..j].trim();
+                // `${NAME:-default}`: the default when NAME has no value or
+                // an empty one.
+                let (name, default) = match inner.split_once(":-") {
+                    Some((n, d)) => (n.trim(), Some(d)),
+                    None => (inner, None),
+                };
+                match (lookup(name), default) {
+                    (Some(v), Some(d)) if v.is_empty() => out.push_str(d),
+                    (Some(v), _) => out.push_str(&v),
+                    (None, Some(d)) => out.push_str(d),
+                    (None, None) => missing.push(name.to_string()),
                 }
                 rest = &after[j + 1..];
             }
@@ -2183,6 +2192,23 @@ pub fn resolve_path(file: &str, base: &Path) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn substitute_with_defaults() {
+        let lookup = |n: &str| match n {
+            "YM" => Some("202611".to_string()),
+            "EMPTY" => Some(String::new()),
+            _ => None,
+        };
+        assert_eq!(
+            substitute("${YM:-0} ${EMPTY:-x} ${NONE:-out/dir} ${YM}", &lookup).unwrap(),
+            "202611 x out/dir 202611"
+        );
+        assert_eq!(
+            substitute("${A} ${B:-1} ${C}", &lookup).unwrap_err(),
+            ["A", "C"]
+        );
+    }
 
     const SAMPLE: &str = r#"
 name = "売上"

@@ -577,6 +577,7 @@ const MAX_DEPTH: usize = 16;
 struct Ctx<'a> {
     def: &'a WorkflowDef,
     base: &'a Path,
+    opts: &'a RunOptions,
     values: Vec<(String, String)>,
     reports: Vec<ActionReport>,
     runs: usize,
@@ -616,6 +617,7 @@ fn run_at(def: &WorkflowDef, opts: &RunOptions, depth: usize) -> Result<Workflow
     let mut ctx = Ctx {
         def,
         base: &opts.base_dir,
+        opts,
         values,
         reports: Vec::new(),
         runs: 0,
@@ -641,19 +643,16 @@ fn run_at(def: &WorkflowDef, opts: &RunOptions, depth: usize) -> Result<Workflow
 fn resolve(def: &WorkflowDef, opts: &RunOptions) -> Result<Vec<(String, String)>, String> {
     let mut out = Vec::new();
     for (k, default) in &def.parameters {
-        let v = if let Some((_, v)) = opts.params.iter().rev().find(|(p, _)| p == k) {
-            v.clone()
-        } else if let Some(v) = opts.use_env.then(|| std::env::var(k).ok()).flatten() {
-            v
-        } else {
-            default.clone()
+        let v = match opts.given(k) {
+            Some((v, _)) => v,
+            None => default.clone(),
         };
         out.push((k.clone(), v));
     }
     // Defaults may refer to other parameters.
     for _ in 0..8 {
         let snapshot = out.clone();
-        let lookup = |n: &str| lookup(&snapshot, opts.use_env, n);
+        let lookup = |n: &str| lookup(&snapshot, opts, n);
         for (_, v) in &mut out {
             if v.contains("${") {
                 *v = substitute(v, &lookup).unwrap_or_else(|_| v.clone());
@@ -663,17 +662,17 @@ fn resolve(def: &WorkflowDef, opts: &RunOptions) -> Result<Vec<(String, String)>
     Ok(out)
 }
 
-fn lookup(values: &[(String, String)], env: bool, name: &str) -> Option<String> {
+fn lookup(values: &[(String, String)], opts: &RunOptions, name: &str) -> Option<String> {
     values
         .iter()
         .find(|(k, _)| k == name)
         .map(|(_, v)| v.clone())
-        .or_else(|| env.then(|| std::env::var(name).ok()).flatten())
+        .or_else(|| opts.given(name).map(|(v, _)| v))
 }
 
 impl Ctx<'_> {
     fn sub(&self, s: &str) -> Result<String, String> {
-        substitute(s, &|n| lookup(&self.values, true, n)).map_err(|missing| {
+        substitute(s, &|n| lookup(&self.values, self.opts, n)).map_err(|missing| {
             format!(
                 "no value for {}; add it under [parameters] or set the environment variable",
                 missing.join(", ")
@@ -894,6 +893,7 @@ impl Ctx<'_> {
                 .unwrap_or_else(|| PathBuf::from(".")),
             params: out,
             use_env: true,
+            env_file: self.opts.env_file.clone(),
         })
     }
 }
