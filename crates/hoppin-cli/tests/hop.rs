@@ -249,6 +249,19 @@ fn import_database_steps() {
     let (ok, out, err) = hoppin(&["run", &p("売上登録.hoppin.toml")]);
     assert!(ok, "{out}{err}");
 
+    // Insert / update by key: running it twice changes nothing more.
+    let (ok, out, err) = hoppin(&["hop", "import", &p("売上更新.hpl")]);
+    assert!(ok && out.contains("upsert by key"), "{out}{err}");
+    let text = std::fs::read_to_string(dir.join("売上更新.hoppin.toml")).unwrap();
+    assert!(
+        text.contains("mode = \"upsert\"\nkeys = [\"sales_no\"]\nupdate = [\"amount\"]"),
+        "{text}"
+    );
+    for _ in 0..2 {
+        let (ok, out, err) = hoppin(&["run", &p("売上更新.hoppin.toml")]);
+        assert!(ok && out.contains("3 rows read, 3 written"), "{out}{err}");
+    }
+
     let (ok, _, err) = hoppin(&["hop", "import", &p("売上抽出.hpl")]);
     assert!(ok, "{err}");
     let (ok, out, err) = hoppin(&["run", "--param", "MIN=1", &p("売上抽出.hoppin.toml")]);
@@ -306,6 +319,18 @@ fn import_database_steps() {
         "{text}"
     );
     assert!(!text.contains("Encrypted"), "{text}");
+
+    // Delete by key empties the table; the extract then finds nothing.
+    let (ok, out, err) = hoppin(&["hop", "import", &p("売上削除.hpl")]);
+    assert!(ok, "{out}{err}");
+    let (ok, out, err) = hoppin(&["run", &p("売上削除.hoppin.toml")]);
+    assert!(ok, "{out}{err}");
+    let (ok, out, err) = hoppin(&["run", "--param", "MIN=1", &p("売上抽出.hoppin.toml")]);
+    assert!(ok, "{out}{err}");
+    assert_eq!(
+        std::fs::read_to_string(dir.join("out/抽出.csv")).unwrap(),
+        "sales_no,amount\n"
+    );
 
     let (ok, _, err) = hoppin(&["hop", "import", &p("旧システム.hpl")]);
     assert!(

@@ -77,7 +77,7 @@ Without `[[hops]]`, steps run in the order written: an input first, transforms, 
 | `pass` | nothing (keeps the place of a Hop Dummy transform) |
 | `csv-output` | `file`; `encoding` (UTF-8), `delimiter` (`,`) |
 | `excel-output` | `file` (`.xlsx`) |
-| `db-output` | `url`, `table`; `truncate` (`true`: delete the table's rows first) |
+| `db-output` | `url`, `table`; `truncate` (`true`: delete the table's rows first); `mode` (`insert` default, `upsert`, `update`, `delete`) with `keys` and optional `update` |
 
 Every step has a `name` (unique) and may have a `note`. Input columns are text until a `cast` step converts them.
 
@@ -135,6 +135,21 @@ truncate = true
 ```
 
 `db-output` adds the rows to an existing table in one transaction: all rows or none. With `truncate = true` the old rows are deleted in the same transaction, so a failed run leaves the table as it was. Text values are converted to the column types (`12,000`, `▲300`, `令和8年11月4日`); a value that does not fit stops the load and rolls it back, with its row and column. Rows go straight into the table inside the transaction (PostgreSQL uses `COPY`); with `truncate = true` they are staged first, so the old rows are deleted and the new ones copied in one short step. Each load is recorded in `hoppin_load_history`. Columns are matched by name, with a hint when only the case differs.
+
+Rows that may already be in the table are matched by key columns:
+
+```toml
+[[steps]]
+name = "売上"
+type = "db-output"
+url = "${DWH_URL}"
+table = "sales"
+mode = "upsert"          # update the rows whose key exists, insert the others
+keys = ["伝票番号"]
+update = ["金額"]        # optional: columns to overwrite (default: all but the keys)
+```
+
+`mode = "update"` only updates; a row whose key is not in the table stops the load before anything changes. `mode = "delete"` deletes the rows whose key is in the input. The rows are staged first, then the table is changed in one transaction. A key that appears twice in the input stops the load (remove duplicates first, for example with `unique`). Keys are compared with `=`, so a row with an empty key matches nothing (as in Apache Hop). No unique index is needed.
 
 ## Conditions
 
