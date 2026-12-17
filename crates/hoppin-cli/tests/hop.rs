@@ -576,3 +576,23 @@ fn import_lag_and_lead() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn import_merge_rows_diff() {
+    let dir = temp_copy("diff");
+    let hpl = dir.join("商品差分.hpl");
+    let (ok, _, err) = hoppin(&["hop", "import", hpl.to_str().unwrap()]);
+    assert!(ok, "{err}");
+    let toml = dir.join("商品差分.hoppin.toml");
+    let (ok, out, err) = hoppin(&["run", toml.to_str().unwrap()]);
+    assert!(ok, "{out}{err}");
+    assert_eq!(
+        std::fs::read_to_string(dir.join("out/商品差分.csv")).unwrap(),
+        "コード,商品名,単価,区分\n\
+         P1,りんご,100,identical\n\
+         P2,みかん,80,deleted\n\
+         P3,ぶどう,320,changed\n\
+         P4,もも,250,new\n"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

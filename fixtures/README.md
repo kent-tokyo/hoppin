@@ -67,6 +67,9 @@ per month, one group field) and Row normaliser back to rows (Phase 3).
 `hop/convert/売上推移.hpl` with `月別売上.csv`: Sort rows and an Analytic
 query with LAG and LEAD per customer (Phase 3).
 
+`hop/convert/商品差分.hpl` with `商品_旧.csv` and `商品_新.csv`: Merge rows
+(diff) with all four flags (Phase 3).
+
 `hop/db-project/`: a Hop project with SQLite, PostgreSQL (encrypted
 password) and Oracle connections, and pipelines that load a CSV into a table
 (table output with truncate and field mapping) and read it back (table input

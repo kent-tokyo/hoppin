@@ -102,6 +102,7 @@ pub(crate) fn standard(s: &Step, notes: &mut Vec<String>) -> Option<Result<Vec<S
         "Normaliser" => normaliser(s),
         "Denormaliser" => denormaliser(s, notes),
         "AnalyticQuery" => analytic_query(s),
+        "MergeRows" => merge_rows(s),
         "Append" => {
             let head = txt(e, "head_name").ok_or("no head transform");
             let tail = txt(e, "tail_name").ok_or("no tail transform");
@@ -1095,6 +1096,37 @@ fn analytic_query(s: &Step) -> Result<Vec<StepDef>, String> {
     Ok(vec![StepDef {
         name: s.name.clone(),
         kind: StepKind::Window { group, columns },
+        note: None,
+    }])
+}
+
+fn merge_rows(s: &Step) -> Result<Vec<StepDef>, String> {
+    let e = &s.element;
+    let names = |group: &str, item: &str| -> Vec<String> {
+        e.child(group)
+            .map(|g| {
+                g.children_named(item)
+                    .filter_map(|k| Some(k.text.trim().to_string()).filter(|t| !t.is_empty()))
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let keys = names("keys", "key");
+    if keys.is_empty() {
+        return Err("no key fields".into());
+    }
+    Ok(vec![StepDef {
+        name: s.name.clone(),
+        kind: StepKind::Diff {
+            reference: txt(e, "reference")
+                .ok_or("no reference transform")?
+                .to_string(),
+            compare: txt(e, "compare").ok_or("no compare transform")?.to_string(),
+            keys,
+            values: names("values", "value"),
+            flag: txt(e, "flag_field").unwrap_or("flagfield").to_string(),
+            memory: None,
+        },
         note: None,
     }])
 }

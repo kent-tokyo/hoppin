@@ -79,6 +79,7 @@ pub fn transform(type_id: &str) -> Support {
         "Normaliser" => eq("unpivot"),
         "Denormaliser" => eq("pivot"),
         "AnalyticQuery" => eq("window"),
+        "MergeRows" => eq("diff"),
         "Unique" | "UniqueRowsByHashSet" => eq("unique"),
 
         // Phase 2: graph engine (blocking, empty streams, aborting a run).
@@ -89,9 +90,9 @@ pub fn transform(type_id: &str) -> Support {
         // Phase 3: standard transforms.
         "Formula" | "RegexEval" | "ConcatFields" | "Coalesce" | "SortedMerge"
         | "MultiwayMergeJoin" | "JoinRows" | "DBJoin" | "RowGenerator" | "DataGrid"
-        | "MergeRows" | "DimensionLookup" | "CombinationLookup" | "SetValueField"
-        | "NumberRange" | "CloneRow" | "Flattener" | "SampleRows" | "ReservoirSampling"
-        | "CheckSum" | "DetectLastRow" | "RepeatFields" | "WriteToLog" | "MaskFields" => phase(3),
+        | "DimensionLookup" | "CombinationLookup" | "SetValueField" | "NumberRange"
+        | "CloneRow" | "Flattener" | "SampleRows" | "ReservoirSampling" | "CheckSum"
+        | "DetectLastRow" | "RepeatFields" | "WriteToLog" | "MaskFields" => phase(3),
 
         // Phase 4: workflows, variables, sub-pipelines.
         "GetVariable" | "SetVariable" | "PipelineExecutor" | "WorkflowExecutor"
@@ -231,7 +232,7 @@ mod tests {
     #[test]
     fn lookups() {
         assert_eq!(transform("CSVInput").ready_after(), Some(1));
-        assert_eq!(transform("MergeRows"), Planned { phase: 3 });
+        assert_eq!(transform("DimensionLookup"), Planned { phase: 3 });
         assert_eq!(transform("ScriptValueMod").ready_after(), None);
         assert_eq!(transform("SomethingNew"), NotPlanned);
         assert_eq!(action("PIPELINE"), Planned { phase: 4 });

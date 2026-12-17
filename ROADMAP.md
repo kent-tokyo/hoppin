@@ -20,7 +20,7 @@ Items marked “(Hop pain point)” come from recurring problems in Apache Hop's
 
 Current version: 0.3.1 ([releases](https://github.com/kent-tokyo/hoppin/releases); crates.io: `hoppin`, `hoppin-core`, `hoppin-encoding`, `hoppin-csv`, `hoppin-excel`, `hoppin-db`, `hoppin-engine`, `hoppin-hop`, `hoppin-server`, `hoppin-snowflake`). Implemented: CSV reading in CJK encodings with detection, exact business number formats and type inference, Excel reading (including files Apache POI cannot read) and `.xlsx` writing, `hoppin inspect` / `convert` / `doctor` / `serve`, period replace from CSV or Excel into Snowflake (`hoppin replace --execute`) and PostgreSQL / MySQL / MariaDB / SQLite (`hoppin db load`) with load fingerprints for `--skip-unchanged`, webhook notifications, a preview web UI (file inspection, five UI languages), an MCP server for AI clients (`hoppin mcp`). New in 0.3.0: column mapping on load, European encodings and number / date formats, a change guard for period replace (`--max-change`), Apache Hop project analysis, import and output comparison (`hoppin hop analyze` / `import` / `compare`), pipeline definition files (`hoppin run`) and the graph engine (branches, merges, error routes, parallel steps). Phases 0–2 shipped together in 0.3.0 (published as 0.3.1, since 0.3.0 could not be published); there is no 0.2.0. New in 0.3.1: expressions with `calc`, `map` and `if-null` steps, `sort`, `group-by` and `unique` with spill to disk (Phase 3).
 
-Not yet: Phase 3 P1 transforms (merge rows); workflows (`.hwf`). Next: Phase 3.
+Not yet: SCD Type 2 (Phase 3 P2); workflows (`.hwf`). Next: Phase 4.
 
 ## Plan
 
@@ -94,7 +94,7 @@ P1:
 - [x] Pivot, Unpivot (`pivot`, `unpivot`; month columns to rows on load: `--unpivot`, #56)
 - [x] Split a column, split into several rows (`split`, `split-rows`)
 - [x] Lag, Lead (`window`)
-- [ ] Merge Rows (diff), change detection (a change guard for period replace exists: `--max-change`, #53)
+- [x] Merge Rows (diff), change detection (`diff`; a change guard for period replace: `--max-change`, #53)
 
 P2:
 

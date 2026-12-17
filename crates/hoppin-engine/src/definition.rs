@@ -315,6 +315,19 @@ pub enum StepKind {
         /// New column, function.
         columns: Vec<(String, String)>,
     },
+    /// Compares the rows of two steps on key columns and flags each row
+    /// `identical`, `changed`, `new` or `deleted`.
+    Diff {
+        /// The old version (the main input).
+        reference: String,
+        /// The new version.
+        compare: String,
+        keys: Vec<String>,
+        /// Columns compared (all but the keys when empty).
+        values: Vec<String>,
+        flag: String,
+        memory: Option<String>,
+    },
     /// Passes rows through unchanged.
     Pass,
 }
@@ -363,6 +376,7 @@ pub const STEP_TYPES: &[&str] = &[
     "pivot",
     "unpivot",
     "window",
+    "diff",
     "pass",
 ];
 
@@ -399,6 +413,7 @@ impl StepKind {
             StepKind::Pivot { .. } => "pivot",
             StepKind::Unpivot { .. } => "unpivot",
             StepKind::Window { .. } => "window",
+            StepKind::Diff { .. } => "diff",
             StepKind::Pass => "pass",
         }
     }
@@ -409,6 +424,7 @@ impl StepKind {
             StepKind::Join { right, .. } => Some(right),
             StepKind::Lookup { from, .. } => Some(from),
             StepKind::Append { tail, .. } => Some(tail),
+            StepKind::Diff { compare, .. } => Some(compare),
             _ => None,
         }
     }
@@ -803,6 +819,7 @@ fn parse_step(t: &Table, n: usize) -> Result<StepDef, String> {
         "pivot" => &["key", "value", "aggregate", "columns", "group", "memory"],
         "unpivot" => &["key", "value", "columns"],
         "window" => &["group", "columns"],
+        "diff" => &["reference", "compare", "keys", "values", "flag", "memory"],
         "db-lookup" => &[
             "url", "table", "query", "keys", "values", "defaults", "memory",
         ],
@@ -1194,6 +1211,24 @@ fn parse_step(t: &Table, n: usize) -> Result<StepDef, String> {
                     Some(v) => list(v, "reset").map_err(|e| format!("{what}: {e}"))?,
                     None => Vec::new(),
                 },
+            }
+        }
+        "diff" => {
+            let step = |k: &str| text(req(k)?, k).map_err(|e| format!("{what}: {e}"));
+            let keys = list(req("keys")?, "keys").map_err(|e| format!("{what}: {e}"))?;
+            if keys.is_empty() {
+                return Err(format!("{what}: `keys` is empty"));
+            }
+            StepKind::Diff {
+                reference: step("reference")?,
+                compare: step("compare")?,
+                keys,
+                values: match get("values") {
+                    Some(v) => list(v, "values").map_err(|e| format!("{what}: {e}"))?,
+                    None => Vec::new(),
+                },
+                flag: opt("flag")?.unwrap_or_else(|| "flag".into()),
+                memory: memory(opt("memory")?)?,
             }
         }
         "window" => {
@@ -1706,6 +1741,27 @@ impl PipelineDef {
                     }
                     opt(&mut o, "memory", memory);
                 }
+                StepKind::Diff {
+                    reference,
+                    compare,
+                    keys,
+                    values,
+                    flag,
+                    memory,
+                } => {
+                    let list = |v: &[String]| -> String {
+                        v.iter().map(|a| q(a)).collect::<Vec<_>>().join(", ")
+                    };
+                    let _ = writeln!(o, "reference = {}\ncompare = {}", q(reference), q(compare));
+                    let _ = writeln!(o, "keys = [{}]", list(keys));
+                    if !values.is_empty() {
+                        let _ = writeln!(o, "values = [{}]", list(values));
+                    }
+                    if flag != "flag" {
+                        let _ = writeln!(o, "flag = {}", q(flag));
+                    }
+                    opt(&mut o, "memory", memory);
+                }
                 StepKind::Window { group, columns } => {
                     table(&mut o, columns);
                     if !group.is_empty() {
@@ -1848,6 +1904,9 @@ impl PipelineDef {
                 StepKind::Join { left, right, .. } => Some((Some(left.as_str()), right.as_str())),
                 StepKind::Lookup { from, .. } => Some((None, from.as_str())),
                 StepKind::Append { head, tail, .. } => Some((Some(head.as_str()), tail.as_str())),
+                StepKind::Diff {
+                    reference, compare, ..
+                } => Some((Some(reference.as_str()), compare.as_str())),
                 _ => None,
             };
             let Some((first, second)) = second else {

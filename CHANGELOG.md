@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Change detection (roadmap Phase 3): `diff` steps compare the rows of two steps on key columns and flag each row `identical`, `changed`, `new` or `deleted`, sorting both inputs within `memory`. `hoppin hop import` converts Merge rows (diff) ([#73])
 - Earlier and later rows (roadmap Phase 3): `window` steps add `lag(列, n)` and `lead(列, n)` columns within groups of neighbouring rows, holding only as many rows as the largest offset. `hoppin hop import` converts Analytic query ([#72])
 - Pivot and unpivot (roadmap Phase 3): `pivot` steps turn rows into columns (one row per group, a column per key value, values combined with `last`, `sum`, `count` and other aggregates) and `unpivot` steps turn columns into rows (a label column and one or more value columns). `hoppin hop import` converts Row denormaliser and Row normaliser ([#71])
 - Sequences and splitting (roadmap Phase 3): `sequence` steps number rows (start, increment, maximum, restart when columns change), `split` steps cut a column into several columns and `split-rows` steps into one row per part, at a separator or a regular expression. `hoppin hop import` converts Add sequence, Add value fields changing sequence, Field splitter and Split field to rows ([#70])
@@ -338,6 +339,7 @@ First published release (`hoppin` (CLI, `cargo install hoppin`), `hoppin-core`, 
 [#70]: https://github.com/kent-tokyo/hoppin/pull/70
 [#71]: https://github.com/kent-tokyo/hoppin/pull/71
 [#72]: https://github.com/kent-tokyo/hoppin/pull/72
+[#73]: https://github.com/kent-tokyo/hoppin/pull/73
 [#68]: https://github.com/kent-tokyo/hoppin/pull/68
 [#67]: https://github.com/kent-tokyo/hoppin/pull/67
 [#66]: https://github.com/kent-tokyo/hoppin/pull/66

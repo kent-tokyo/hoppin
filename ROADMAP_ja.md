@@ -20,7 +20,7 @@
 
 現行バージョンは 0.3.1（[リリース](https://github.com/kent-tokyo/hoppin/releases)。crates.io: `hoppin`・`hoppin-core`・`hoppin-encoding`・`hoppin-csv`・`hoppin-excel`・`hoppin-db`・`hoppin-engine`・`hoppin-hop`・`hoppin-server`・`hoppin-snowflake`）。実装済み: CJK 文字コードの CSV 読み込みと自動判定、業務の数値表記を含む正確な型推論、Excel 読み込み（Apache POI で読めないファイルを含む）と `.xlsx` 出力、`hoppin inspect` / `convert` / `doctor` / `serve`、CSV・Excel から Snowflake（`hoppin replace --execute`）と PostgreSQL / MySQL / MariaDB / SQLite（`hoppin db load`）への期間洗い替え（`--skip-unchanged` は取込のフィンガープリントで判定）、Webhook 通知、Web UI のプレビュー版（ファイルの確認、5 言語の画面）、AI クライアント向け MCP サーバー（`hoppin mcp`）。0.3.0 で追加: 取込時の列マッピング、欧州の文字コードと数値・日付書式、期間洗い替えの変化量ガード（`--max-change`）、Apache Hop プロジェクトの解析・変換・出力比較（`hoppin hop analyze` / `import` / `compare`）、パイプライン定義ファイル（`hoppin run`）、グラフ型エンジン（分岐・合流・エラー経路・ステップの並列実行）。Phase 0〜2 は 0.3.0 でまとめてリリースし（0.3.0 は crates.io に公開できなかったため 0.3.1 として公開）、0.2.0 は欠番。0.3.1 で追加: 計算式と `calc`・`map`・`if-null` ステップ、ディスク退避付きの `sort`・`group-by`・`unique`（Phase 3）。
 
-未実装: Phase 3 の P1 の変換（差分）、ワークフロー（`.hwf`）。次は Phase 3。
+未実装: SCD Type 2（Phase 3 の P2）、ワークフロー（`.hwf`）。次は Phase 4。
 
 ## 計画
 
@@ -94,7 +94,7 @@ P1:
 - [x] Pivot、Unpivot（`pivot`、`unpivot`。取込時に月の列を行へ変換する `--unpivot` は #56）
 - [x] 列分割、複数行への展開（`split`、`split-rows`）
 - [x] Lag、Lead（`window`）
-- [ ] Merge Rows（差分）、変更検出（期間洗い替えの変化量ガード `--max-change` は実装済み、#53）
+- [x] Merge Rows（差分）、変更検出（`diff`。期間洗い替えの変化量ガードは `--max-change`、#53）
 
 P2:
 

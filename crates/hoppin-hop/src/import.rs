@@ -148,6 +148,12 @@ pub fn convert(
                 last(right);
             }
             StepKind::Lookup { from, .. } => last(from),
+            StepKind::Diff {
+                reference, compare, ..
+            } => {
+                last(reference);
+                last(compare);
+            }
             StepKind::Append { head, tail, .. } => {
                 last(head);
                 last(tail);

@@ -611,6 +611,21 @@ fn map_text(k: &StepKind, f: &mut impl FnMut(&str) -> String) -> StepKind {
                 .collect(),
             memory: o(memory, f),
         },
+        StepKind::Diff {
+            reference,
+            compare,
+            keys,
+            values,
+            flag,
+            memory,
+        } => StepKind::Diff {
+            reference: f(reference),
+            compare: f(compare),
+            keys: keys.iter().map(|c| f(c)).collect(),
+            values: values.iter().map(|c| f(c)).collect(),
+            flag: f(flag),
+            memory: o(memory, f),
+        },
         StepKind::Window { group, columns } => StepKind::Window {
             group: group.iter().map(|c| f(c)).collect(),
             columns: columns.iter().map(|(a, b)| (f(a), f(b))).collect(),
@@ -848,6 +863,18 @@ pub(crate) fn transform(step: &StepDef) -> Result<Option<Box<dyn Transform + Sen
                     })
                 })
                 .collect::<Result<_, String>>()?,
+            mem(memory)?,
+        ))),
+        StepKind::Diff {
+            keys,
+            values,
+            flag,
+            memory,
+            ..
+        } => Some(Box::new(crate::join::Diff::new(
+            keys.clone(),
+            values.clone(),
+            flag.clone(),
             mem(memory)?,
         ))),
         StepKind::Window { group, columns } => Some(Box::new(crate::window::Window::new(
