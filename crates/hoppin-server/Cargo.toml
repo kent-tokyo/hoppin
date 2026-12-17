@@ -21,6 +21,7 @@ workspace = true
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "query", "tokio"] }
 hoppin-core.workspace = true
 hoppin-csv.workspace = true
+hoppin-db.workspace = true
 hoppin-encoding.workspace = true
 hoppin-engine.workspace = true
 hoppin-excel.workspace = true
@@ -31,7 +32,7 @@ serde.workspace = true
 serde_json.workspace = true
 tempfile = "3"
 toml = { version = "1", features = ["preserve_order"] }
-tokio = { version = "1", features = ["rt-multi-thread", "net", "macros"] }
+tokio = { version = "1", features = ["rt-multi-thread", "net", "macros", "time"] }
 
 [dev-dependencies]
 encoding_rs.workspace = true
