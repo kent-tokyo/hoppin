@@ -16,7 +16,7 @@ CREATE TABLE IF NOT EXISTS "数据库"."销售"."HOPPIN_LOAD_HISTORY" (
 ALTER TABLE "数据库"."销售"."HOPPIN_LOAD_HISTORY" ADD COLUMN IF NOT EXISTS fingerprint VARCHAR;
 CREATE OR REPLACE TEMPORARY TABLE "数据库"."销售"."HOPPIN_STAGE_销售明细_daily_20270105" LIKE "数据库"."销售"."销售明细";
 -- [load] source files are loaded into "数据库"."销售"."HOPPIN_STAGE_销售明细_daily_20270105" here (COPY INTO)
--- [check] must return 0, otherwise abort: stage has rows outside the months being loaded
+-- [check] must return 0, otherwise abort: stage has rows outside the months being loaded, or with an empty period column (total lines of reports often have one: --skip-total-rows or --skip-rows leaves them out)
 SELECT COUNT(*) FROM "数据库"."销售"."HOPPIN_STAGE_销售明细_daily_20270105" WHERE "销售日期" IS NULL OR NOT ("销售日期" >= '2026-12-01' AND "销售日期" < '2027-01-01');
 -- [check] must return 0, otherwise abort: a month being loaded has no rows in the source files
 SELECT COUNT(*) FROM (VALUES ('202612')) AS m(ym)

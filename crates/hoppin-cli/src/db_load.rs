@@ -1,6 +1,8 @@
 //! `hoppin db load`: load CSV files into PostgreSQL / MySQL / MariaDB /
 //! SQLite, by period replace (same options as `hoppin replace`) or append.
 
+use hoppin_core::rowfilter::{RowFilter, Rule};
+use hoppin_core::unpivot::Unpivot;
 use std::time::Instant;
 
 use hoppin_core::data::{
@@ -47,9 +49,10 @@ It deletes the selected months and inserts the files' rows in one
 transaction, with the same checks, reconciliation and load history.
 
 Append inserts every row of the files in one transaction (nothing is
-deleted). It takes --sum-columns, --encoding, --null, --add-column and
---match-columns too. --columns sales_no=売上番号 loads a file column into a
-target column with another name (sales_no=#2: the file's 2nd column).
+deleted). It takes --sum-columns, --encoding, --null, --add-column,
+--match-columns, --skip-rows, --skip-total-rows and --unpivot too.
+--columns sales_no=売上番号 loads a file column into a target column with
+another name (sales_no=#2: the file's 2nd column).
 
 --add-column NAME=VALUE loads a column that is not in the files, e.g.
 LOADED_AT=now(Asia/Shanghai) (time of the run in China time), SRC=file
@@ -97,6 +100,10 @@ struct Job {
     excel: hoppin_excel::ExcelOptions,
     /// How to read CSV / TSV files.
     csv: CsvOptions,
+    /// Rows left out of the files (`--skip-rows`, `--skip-total-rows`).
+    row_filter: RowFilter,
+    /// Columns turned into rows (`--unpivot`).
+    unpivot: Option<Unpivot>,
 }
 
 /// Splits off the arguments only `db load` knows.
@@ -159,6 +166,10 @@ fn append_job(url: String, d: Dialect, raw: &[String]) -> Result<Option<Job>, St
     let mut history = None;
     let mut load_id = None;
     let mut execute = false;
+    let mut skip_rules: Vec<Rule> = Vec::new();
+    let mut unpivot_cols: Option<String> = None;
+    let mut unpivot_to: Option<String> = None;
+    let mut unpivot_keep_empty = false;
     let mut job = None;
     let mut notify = NotifyConfig::default();
     let mut files = Vec::new();
@@ -214,6 +225,15 @@ fn append_job(url: String, d: Dialect, raw: &[String]) -> Result<Option<Job>, St
             "--match-columns" => by_position = crate::load_columns::parse_match(&val(arg)?)?,
             "--job" => job = Some(val(arg)?),
             "--execute" => execute = true,
+            "--skip-rows" => skip_rules.push(Rule::parse(&val(arg)?)?),
+            "--unpivot" => unpivot_cols = Some(val(arg)?),
+            "--unpivot-to" => unpivot_to = Some(val(arg)?),
+            "--unpivot-keep-empty" => unpivot_keep_empty = true,
+            "--skip-total-rows" => {
+                if !skip_rules.contains(&Rule::Totals) {
+                    skip_rules.push(Rule::Totals);
+                }
+            }
             "--max-change" => {
                 return Err(
                     "--max-change compares the months a period replace deletes with \
@@ -229,6 +249,11 @@ fn append_job(url: String, d: Dialect, raw: &[String]) -> Result<Option<Job>, St
             _ => files.push(arg.clone()),
         }
     }
+    let unpivot = crate::replace_plan::build_unpivot(
+        unpivot_cols.as_deref(),
+        unpivot_to.as_deref(),
+        unpivot_keep_empty,
+    )?;
     let table = table.ok_or("--table is required")?;
     if files.is_empty() {
         return Err("no input files".into());
@@ -256,8 +281,12 @@ fn append_job(url: String, d: Dialect, raw: &[String]) -> Result<Option<Job>, St
             Vec::new()
         },
         source_files: files.clone(),
-        read_options: read_options_label(&csv, &crate::excel_cmd::default_options())
-            + &column_map.label()
+        read_options: read_options_label(
+            &csv,
+            &crate::excel_cmd::default_options(),
+            &skip_rules,
+            unpivot.as_ref(),
+        ) + &column_map.label()
             + &crate::load_columns::label(&add_columns),
         ..LoadMeta::default()
     };
@@ -290,6 +319,8 @@ fn append_job(url: String, d: Dialect, raw: &[String]) -> Result<Option<Job>, St
         notify,
         excel: crate::excel_cmd::default_options(),
         csv,
+        row_filter: RowFilter::new(skip_rules),
+        unpivot,
     }))
 }
 
@@ -355,6 +386,8 @@ fn replace_job(url: String, d: Dialect, raw: &[String]) -> Result<Option<Job>, S
         notify: p.notify,
         excel: p.excel,
         csv: p.csv,
+        row_filter: p.row_filter,
+        unpivot: p.unpivot,
     }))
 }
 
@@ -455,7 +488,9 @@ fn execute(job: &Job) -> Result<(u64, bool), String> {
         .with_source_names(job.sources.clone())
         .with_added(job.added.clone())
         .with_excel_options(job.excel.clone())
-        .with_csv_options(job.csv.clone());
+        .with_csv_options(job.csv.clone())
+        .with_row_filter(job.row_filter.clone())
+        .with_unpivot(job.unpivot.clone());
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -501,6 +536,12 @@ fn execute(job: &Job) -> Result<(u64, bool), String> {
         sql::run_plan(&mut db, plan, &mut source, RunOptions::default())
             .await
             .map(|r| {
+                if let Some(s) = source.files.row_filter().summary() {
+                    println!("{s}");
+                }
+                if let Some(s) = source.files.unpivot_summary() {
+                    println!("{s}");
+                }
                 print_comparisons(&r.comparisons);
                 (r.rows, false)
             })

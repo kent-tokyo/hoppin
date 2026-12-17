@@ -2,6 +2,8 @@
 //! and build the Snowflake replace ("洗い替え") plan. `replace-plan` prints it;
 //! `replace --execute` runs it (see `replace_exec`).
 
+use hoppin_core::rowfilter::{RowFilter, Rule};
+use hoppin_core::unpivot::{LabelFormat, Unpivot};
 use std::collections::HashSet;
 
 use hoppin_csv::CsvOptions;
@@ -94,6 +96,31 @@ Options:
                           load (row counts are always checked). Amounts written as
                           1,234 / ▲234 / (234) / ¥1,234 load as numbers; any
                           other text in these columns stops the load
+  --skip-rows RULE        leave out rows while reading the files (repeatable):
+                            店舗=合計       the value is 合計
+                            区分=返品|テスト one of several values
+                            売上番号=       the value is empty (total lines often
+                                            have no code)
+                            品名~小計       the value contains 小計
+                          the column may be one that is not loaded
+  --skip-total-rows       leave out total and subtotal lines of reports: any cell
+                          that is, or ends with, 合計 / 小計 / 総計 / 計, 合计 / 小计 /
+                          总计 / 總計, 합계 / 소계 / 총계, Total / Subtotal
+                          (【小計】, 東京都 小計 and 11月合計 too). Skipped rows are
+                          counted, and the first few are listed after the load
+  --unpivot COLS          turn columns into rows, for reports with one column per
+                          month: COLS is a list (4月,5月,6月) or a range in the
+                          file's order (2026年4月..2027年3月)
+  --unpivot-to NAME,VALUE the two new columns: one for the column names, one for
+                          the values (--unpivot-to 対象月,金額). When NAME is the
+                          --month-column (or --date-column), names such as
+                          2026年4月, 令和8年4月, 2026/04 or 2026년 4월 become 202604
+                          (or 2026-04-01), and only the months being loaded are
+                          kept, so a report that also shows earlier months
+                          replaces just this month. --columns names the columns
+                          after the unpivot (店舗,対象月,金額)
+  --unpivot-keep-empty    load empty cells as NULL rows (default: leave them out,
+                          counted)
   --max-change PCT        before deleting anything, compare each month with the rows
                           already in the table: stop when its row count (or a
                           --sum-columns total) differs by more than PCT percent,
@@ -161,6 +188,11 @@ struct Args {
     columns: Vec<String>,
     sum_columns: Vec<String>,
     max_change: Option<u32>,
+    /// `--skip-rows` / `--skip-total-rows`.
+    skip_rules: Vec<Rule>,
+    unpivot_cols: Option<String>,
+    unpivot_to: Option<String>,
+    unpivot_keep_empty: bool,
     period: Option<String>,
     history_table: Option<String>,
     tz_offset: Option<String>,
@@ -178,6 +210,28 @@ struct Args {
     /// `--add-column NAME=VALUE`, in order.
     add_columns: Vec<AddColumn>,
     files: Vec<String>,
+}
+
+/// `--unpivot COLS --unpivot-to NAME,VALUE [--unpivot-keep-empty]`.
+pub(crate) fn build_unpivot(
+    cols: Option<&str>,
+    to: Option<&str>,
+    keep_empty: bool,
+) -> Result<Option<Unpivot>, String> {
+    match (cols, to) {
+        (None, None) if !keep_empty => Ok(None),
+        (None, _) => Err(
+            "--unpivot-to and --unpivot-keep-empty go with --unpivot COLUMNS, \
+             which names the columns to turn into rows (for example \
+             --unpivot 2026年4月..2027年3月 --unpivot-to 対象月,金額)"
+                .into(),
+        ),
+        (Some(c), t) => {
+            let mut u = Unpivot::parse(c, t)?;
+            u.keep_empty = keep_empty;
+            Ok(Some(u))
+        }
+    }
 }
 
 /// `--max-change 30` or `30%`.
@@ -265,6 +319,15 @@ fn parse_args(raw: &[String]) -> Result<Option<Args>, String> {
             "--load-id" => a.load_id = Some(val(arg)?),
             "--allow-missing" => a.on_missing = OnMissing::Delete,
             "--skip-unrecognized" => a.skip_unrecognized = true,
+            "--skip-rows" => a.skip_rules.push(Rule::parse(&val(arg)?)?),
+            "--unpivot" => a.unpivot_cols = Some(val(arg)?),
+            "--unpivot-to" => a.unpivot_to = Some(val(arg)?),
+            "--unpivot-keep-empty" => a.unpivot_keep_empty = true,
+            "--skip-total-rows" => {
+                if !a.skip_rules.contains(&Rule::Totals) {
+                    a.skip_rules.push(Rule::Totals);
+                }
+            }
             "--period-from-name" => {
                 a.name_rule = NameRule::parse(&val(arg)?).map_err(|e| format!("{arg}: {e}"))?
             }
@@ -357,6 +420,10 @@ pub struct Prepared {
     pub excel: ExcelOptions,
     /// How to read CSV / TSV source files.
     pub csv: CsvOptions,
+    /// Rows left out of the files (`--skip-rows`, `--skip-total-rows`).
+    pub row_filter: RowFilter,
+    /// Columns turned into rows (`--unpivot`).
+    pub unpivot: Option<Unpivot>,
     /// The plan's inputs, so other databases can build their own plan
     /// (`hoppin db load`). `None` when there is nothing to do.
     pub inputs: Option<PlanInputs>,
@@ -398,6 +465,8 @@ pub fn prepare(raw: &[String]) -> Result<Prepared, String> {
             notify: NotifyConfig::default(),
             excel: ExcelOptions::default(),
             csv: CsvOptions::default(),
+            row_filter: RowFilter::default(),
+            unpivot: None,
             inputs: None,
             header: HELP.to_string(),
         });
@@ -604,6 +673,13 @@ pub fn prepare(raw: &[String]) -> Result<Prepared, String> {
     for f in &picked {
         out.push_str(&format!("-- file: {} ({})\n", f.path, f.month));
     }
+    if !a.skip_rules.is_empty() {
+        let rules: Vec<String> = a.skip_rules.iter().map(|r| r.to_string()).collect();
+        out.push_str(&format!(
+            "-- rows skipped while reading: {} (counted and listed after the load)\n",
+            rules.join("; ")
+        ));
+    }
     for f in &duplicates {
         out.push_str(&format!(
             "-- duplicate input ignored (same file given twice): {f}\n"
@@ -674,6 +750,8 @@ pub fn prepare(raw: &[String]) -> Result<Prepared, String> {
             notify: a.notify,
             excel: a.excel.clone(),
             csv: a.csv.clone(),
+            row_filter: RowFilter::new(a.skip_rules.clone()),
+            unpivot: None,
         });
     }
     if load_months.is_empty() && !a.allow_delete_all {
@@ -684,6 +762,58 @@ pub fn prepare(raw: &[String]) -> Result<Prepared, String> {
         ));
     }
 
+    let mut unpivot = build_unpivot(
+        a.unpivot_cols.as_deref(),
+        a.unpivot_to.as_deref(),
+        a.unpivot_keep_empty,
+    )?;
+    if let Some(u) = &mut unpivot {
+        let period_name = match &period_column {
+            PeriodColumn::YearMonthText(c) | PeriodColumn::Date(c) => c,
+        };
+        if &u.name_column == period_name {
+            if days {
+                return Err(format!(
+                    "--unpivot-to {}: the unpivoted columns become months, but --period \
+                     selects days; use months in --period (for example this-month)",
+                    u.name_column
+                ));
+            }
+            u.labels = match &period_column {
+                PeriodColumn::YearMonthText(_) => LabelFormat::YearMonth,
+                PeriodColumn::Date(_) => LabelFormat::FirstDay,
+            };
+            // A report that also shows earlier months: only the months
+            // being replaced are loaded.
+            u.only = Some(
+                load_months
+                    .months()
+                    .iter()
+                    .map(|m| match (u.labels, m) {
+                        (LabelFormat::FirstDay, Period::Month { year, month }) => {
+                            format!("{year:04}-{month:02}-01")
+                        }
+                        _ => m.to_string(),
+                    })
+                    .collect(),
+            );
+        }
+        let rules: Vec<String> = vec![format!(
+            "-- unpivot: {} → rows of {}, {}{}\n",
+            match &u.columns {
+                hoppin_core::unpivot::Columns::List(l) => l.join(", "),
+                hoppin_core::unpivot::Columns::Range(x, y) => format!("{x}..{y}"),
+            },
+            u.name_column,
+            u.value_column,
+            if u.only.is_some() {
+                " (only the months being loaded)"
+            } else {
+                ""
+            }
+        )];
+        out.push_str(&rules.concat());
+    }
     let history_given = a.history_table.is_some();
     let history_table = a
         .history_table
@@ -719,8 +849,12 @@ pub fn prepare(raw: &[String]) -> Result<Prepared, String> {
         load_id,
         source_hashes,
         source_files,
-        read_options: crate::replace_exec::read_options_label(&a.csv, &a.excel)
-            + &a.column_map.label()
+        read_options: crate::replace_exec::read_options_label(
+            &a.csv,
+            &a.excel,
+            &a.skip_rules,
+            unpivot.as_ref(),
+        ) + &a.column_map.label()
             + &crate::load_columns::label(&a.add_columns),
         skipped,
         cleared,
@@ -756,6 +890,8 @@ pub fn prepare(raw: &[String]) -> Result<Prepared, String> {
         notify: a.notify,
         excel: a.excel,
         csv: a.csv,
+        row_filter: RowFilter::new(a.skip_rules),
+        unpivot,
     })
 }
 
@@ -840,6 +976,37 @@ mod tests {
         let e = run(&bad).unwrap_err();
         assert!(e.contains("--max-change 30"), "{e}");
         assert!(e.contains("三割"), "{e}");
+    }
+
+    #[test]
+    fn skip_rows_are_shown_in_the_plan_and_bad_rules_explained() {
+        let mut a = args(&BASE);
+        a.extend(args(&[
+            "--period",
+            "202611",
+            "--skip-total-rows",
+            "--skip-rows",
+            "売上番号=",
+            "売上明細表_202611.xlsx",
+        ]));
+        let p = prepare(&a).unwrap();
+        assert!(
+            p.text
+                .contains("-- rows skipped while reading: total row; 売上番号 is empty"),
+            "{}",
+            p.text
+        );
+        assert_eq!(p.row_filter.rules().len(), 2);
+        let mut bad = args(&BASE);
+        bad.extend(args(&[
+            "--period",
+            "202611",
+            "--skip-rows",
+            "合計",
+            "a_202611.csv",
+        ]));
+        let e = run(&bad).unwrap_err();
+        assert!(e.contains("--skip-rows 店舗=合計"), "{e}");
     }
 
     #[test]
