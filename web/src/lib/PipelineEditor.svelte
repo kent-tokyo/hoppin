@@ -1,6 +1,19 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { FilePlus, FolderOpen, Download, Code, Trash2, Plus, X, TriangleAlert, CircleCheck } from '@lucide/svelte';
+  import {
+    FilePlus,
+    FolderOpen,
+    Download,
+    Code,
+    Trash2,
+    Plus,
+    X,
+    TriangleAlert,
+    CircleCheck,
+    Play,
+    TableProperties,
+    RefreshCw,
+  } from '@lucide/svelte';
   import { i18n } from './i18n.svelte';
   import { listenForDrops } from './drop';
   import { ApiError } from './api';
@@ -18,11 +31,16 @@
     parseToml,
     placeMissing,
     plainString,
+    previewStep,
     removeStep,
     renameStep,
+    runPipeline,
     stepTypes,
     tomlString,
     type Answer,
+    type Count,
+    type PreviewAnswer,
+    type RunAnswer,
     type Pipeline,
     type Role,
     type StepType,
@@ -51,6 +69,14 @@
   let showToml = $state(false);
   let loadError = $state('');
   let nameError = $state('');
+  // Rows through each step, from the last preview or run.
+  let counts = $state<Record<string, Count>>({});
+  let preview = $state<PreviewAnswer | null>(null);
+  let previewTab = $state(0);
+  let previewStale = $state(false);
+  let previewing = $state<string | null>(null);
+  let running = $state(false);
+  let runResult = $state<RunAnswer | null>(null);
   let fileInput: HTMLInputElement;
   let canvas: HTMLDivElement;
 
@@ -95,8 +121,19 @@
   // Keep a copy, and check the pipeline with Hoppin's own parser after each change.
   let request = 0;
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let shape = '';
   $effect(() => {
     const snapshot = JSON.stringify(p);
+    // Counts and rows no longer match once a step or hop changes (moving a step does not count).
+    const next = JSON.stringify({ ...p, layout: {} });
+    if (next !== shape) {
+      if (shape) {
+        counts = {};
+        runResult = null;
+        if (preview) previewStale = true;
+      }
+      shape = next;
+    }
     try {
       localStorage.setItem(STORAGE_KEY, snapshot);
     } catch {
@@ -314,6 +351,61 @@
     setTimeout(() => URL.revokeObjectURL(a.href), 1000);
   }
 
+  // --- Preview and run ----------------------------------------------------
+
+  function failure(e: unknown): string {
+    return e instanceof ApiError && e.offline ? t('error.server') : String(e);
+  }
+
+  async function showPreview(step: string) {
+    previewing = step;
+    loadError = '';
+    try {
+      const a = await previewStep($state.snapshot(p), step);
+      if (preview?.step !== step) previewTab = 0;
+      preview = a;
+      previewStale = false;
+      previewTab = Math.min(previewTab, Math.max(0, a.routes.length - 1));
+      if (!a.problem) counts = { ...counts, ...Object.fromEntries(a.counts.map((c) => [c.step, c])) };
+    } catch (e) {
+      loadError = failure(e);
+    } finally {
+      previewing = null;
+    }
+  }
+
+  async function runNow() {
+    if (!confirm(t('pe.runConfirm'))) return;
+    running = true;
+    runResult = null;
+    counts = {};
+    loadError = '';
+    try {
+      const a = await runPipeline($state.snapshot(p));
+      runResult = a;
+      if (!a.problem) counts = Object.fromEntries(a.counts.map((c) => [c.step, c]));
+    } catch (e) {
+      loadError = failure(e);
+    } finally {
+      running = false;
+    }
+  }
+
+  function typeName(ty: string): string {
+    const base = ty.split('(')[0];
+    return i18n.has(`type.${base}`) ? t(`type.${base}`) : ty;
+  }
+
+  function routeLabel(r: PreviewAnswer['routes'][number], step: string): string {
+    if (!r.to) {
+      const s = p.steps.find((x) => x.name === step);
+      return s && roleOf(s.type) === 'output' ? t('pe.preview.writes') : t(`pe.route.${r.when}`);
+    }
+    return `${t(`pe.route.${r.when}`)} → ${r.to}`;
+  }
+
+  const seconds = (ms: number) => (ms / 1000).toFixed(ms < 10000 ? 2 : 1);
+
   const ROLES: Role[] = ['input', 'transform', 'output'];
 </script>
 
@@ -322,8 +414,14 @@
     <div class="title">
       <h1>{p.name || t('pe.untitled')}</h1>
       {#if p.steps.length}
-        <span class="status" data-state={checking ? 'checking' : problem ? 'bad' : 'ok'} role="status">
-          {#if checking}
+        <span
+          class="status"
+          data-state={running ? 'running' : checking ? 'checking' : problem ? 'bad' : 'ok'}
+          role="status"
+        >
+          {#if running}
+            {t('pe.running')}
+          {:else if checking}
             {t('pe.checking')}
           {:else if problem}
             <TriangleAlert size={14} strokeWidth={1.5} />{t('pe.invalid')}
@@ -340,6 +438,9 @@
       </button>
       <button class="btn" aria-pressed={showToml} onclick={() => (showToml = !showToml)} disabled={!answer}>
         <Code size={16} strokeWidth={1.5} />{t('pe.toml')}
+      </button>
+      <button class="btn" onclick={runNow} disabled={!answer || !!problem || running || checking}>
+        <Play size={16} strokeWidth={1.5} />{t('pe.runNow')}
       </button>
       <button class="btn primary" onclick={download} disabled={!answer}>
         <Download size={16} strokeWidth={1.5} />{t('pe.save')}
@@ -360,6 +461,42 @@
 
   {#if loadError}
     <div class="banner bad" role="alert"><TriangleAlert size={16} strokeWidth={1.5} /><p class="mono">{loadError}</p></div>
+  {/if}
+  {#if runResult?.problem}
+    {@const rp = runResult.problem}
+    <button
+      type="button"
+      class="banner bad"
+      onclick={() => {
+        if (rp.step) sel = { kind: 'step', name: rp.step };
+        else if (rp.hop !== null) sel = { kind: 'hop', index: rp.hop };
+      }}
+    >
+      <TriangleAlert size={16} strokeWidth={1.5} /><span><strong>{t('pe.runFailed')}</strong>
+        <span class="mono">{rp.message}</span></span>
+    </button>
+  {:else if runResult}
+    <div class="banner ok" role="status">
+      <CircleCheck size={16} strokeWidth={1.5} />
+      <div>
+        <p>
+          {t('pe.runDone', {
+            seconds: seconds(runResult.millis),
+            read: i18n.number(runResult.read),
+            written: i18n.number(runResult.written),
+          })}
+          {#if runResult.rejected}<span class="neg">{t('pe.rejected', { n: i18n.number(runResult.rejected) })}</span>{/if}
+        </p>
+        <ul class="outputs">
+          {#each runResult.outputs as [name, where] (name)}
+            <li><span>{name}</span> <span class="mono muted">{where}</span></li>
+          {/each}
+        </ul>
+      </div>
+      <button class="icon" aria-label={t('pe.close')} title={t('pe.close')} onclick={() => (runResult = null)}>
+        <X size={16} strokeWidth={1.5} />
+      </button>
+    </div>
   {/if}
   {#if problem && p.steps.length}
     <button
@@ -456,6 +593,7 @@
               data-role={role}
               class:selected={sel?.kind === 'step' && sel.name === s.name}
               class:bad={problem?.step === s.name}
+              class:running
               style:left="{at[0]}px"
               style:top="{at[1]}px"
               role="button"
@@ -467,6 +605,16 @@
             >
               <span class="node-type">{label(s.type)}</span>
               <span class="node-name">{s.name}</span>
+              {#if counts[s.name]}
+                {@const c = counts[s.name]}
+                <span class="count mono" title={t('pe.countTitle')}>
+                  {#if role === 'input'}{i18n.number(c.rows_out)}{:else if role === 'output'}{i18n.number(
+                      c.rows_in,
+                    )}{:else}{i18n.number(c.rows_in)} → {i18n.number(c.rows_out)}{/if}
+                  {#if c.to_false}<span class="muted">· {t('pe.count.false', { n: i18n.number(c.to_false) })}</span>{/if}
+                  {#if c.rejected + c.to_error}<span class="neg">· {t('pe.count.error', { n: i18n.number(c.rejected + c.to_error) })}</span>{/if}
+                </span>
+              {/if}
               {#if role !== 'input'}<span class="port in" aria-hidden="true"></span>{/if}
               {#if role !== 'output'}
                 <span class="port out" aria-hidden="true" onpointerdown={(e) => portDown(e, s.name)}></span>
@@ -482,6 +630,82 @@
         {/if}
       </div>
       {#if p.steps.length}<p class="canvas-hint">{t('pe.connectHint')}</p>{/if}
+      {#if preview}
+        {@const pv = preview}
+        {@const r = pv.routes[previewTab]}
+        <section class="preview" aria-label={t('pe.preview.title', { name: pv.step })}>
+          <header>
+            <h2>{t('pe.preview.title', { name: pv.step })}</h2>
+            {#if previewStale}<span class="stale">{t('pe.preview.stale')}</span>{/if}
+            <span class="spacer"></span>
+            <button
+              class="icon"
+              title={t('pe.preview.refresh')}
+              aria-label={t('pe.preview.refresh')}
+              disabled={!!previewing}
+              onclick={() => showPreview(pv.step)}
+            >
+              <RefreshCw size={16} strokeWidth={1.5} />
+            </button>
+            <button class="icon" title={t('pe.close')} aria-label={t('pe.close')} onclick={() => (preview = null)}>
+              <X size={16} strokeWidth={1.5} />
+            </button>
+          </header>
+          {#if pv.blocked}
+            <p class="note">{t('pe.preview.blocked')}</p>
+          {:else if pv.problem}
+            <p class="note bad mono">{pv.problem.message}</p>
+          {:else}
+            {#if pv.routes.length > 1}
+              <div class="tabs" role="tablist">
+                {#each pv.routes as rr, i (i)}
+                  <button
+                    role="tab"
+                    aria-selected={i === previewTab}
+                    data-when={rr.when}
+                    onclick={() => (previewTab = i)}
+                  >
+                    {routeLabel(rr, pv.step)} <span class="mono">{i18n.number(rr.total)}</span>
+                  </button>
+                {/each}
+              </div>
+            {/if}
+            {#if r}
+              <div class="rows">
+                {#if r.columns.length}
+                  <table class="data">
+                    <thead>
+                      <tr>
+                        <th class="ln mono" scope="col">#</th>
+                        {#each r.columns as c, i (i)}
+                          <th scope="col">
+                            <span class="col-name">{c.name}</span>
+                            <span class="col-type mono">{typeName(c.type)}</span>
+                          </th>
+                        {/each}
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {#each r.rows as row, i (i)}
+                        <tr>
+                          <td class="ln mono">{i + 1}</td>
+                          {#each row as v, j (j)}<td class:null={v === ''}>{v}</td>{/each}
+                        </tr>
+                      {/each}
+                    </tbody>
+                  </table>
+                {/if}
+                {#if !r.rows.length}<p class="note">{t('pe.preview.none')}</p>{/if}
+              </div>
+              <p class="foot">
+                {#if pv.routes.length === 1}{routeLabel(r, pv.step)} ·
+                {/if}{t('pe.preview.shown', { shown: i18n.number(r.rows.length), total: i18n.number(r.total) })}
+                · {seconds(pv.millis)} s · <span title={t('pe.baseDirTitle')}>{t('pe.baseDir', { dir: pv.base_dir })}</span>
+              </p>
+            {/if}
+          {/if}
+        </section>
+      {/if}
       {#if showToml && answer}
         <pre class="toml mono">{answer.toml}</pre>
       {/if}
@@ -497,6 +721,12 @@
             <Trash2 size={16} strokeWidth={1.5} />
           </button>
         </div>
+        <button class="btn preview-btn" onclick={() => showPreview(s.name)} disabled={!!previewing || running}>
+          <TableProperties size={16} strokeWidth={1.5} />{previewing === s.name
+            ? t('pe.preview.loading')
+            : t('pe.preview.button')}
+        </button>
+        <p class="muted small">{t('pe.preview.hint')}</p>
         <label class="field">
           <span>{t('pe.stepName')}</span>
           <input
@@ -927,6 +1157,34 @@
     background: color-mix(in srgb, var(--negative) 6%, var(--card));
   }
 
+  .node.running {
+    border-color: var(--accent);
+    animation: pulse 1.2s var(--ease) infinite;
+  }
+  @keyframes pulse {
+    50% {
+      border-color: var(--line-strong);
+    }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .node.running {
+      animation: none;
+    }
+  }
+
+  /* Rows through the step, under its card. */
+  .count {
+    position: absolute;
+    top: calc(100% + 4px);
+    left: 2px;
+    font-size: 11px;
+    color: var(--text-2);
+    white-space: nowrap;
+  }
+  .neg {
+    color: var(--negative);
+  }
+
   .node-type {
     font-size: 11px;
     color: var(--muted);
@@ -982,6 +1240,155 @@
   .empty p {
     color: var(--text-2);
     max-width: 32rem;
+  }
+
+  .preview {
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    max-height: 42%;
+    border-radius: var(--r-card);
+    border: 1px solid var(--line);
+    background: var(--card);
+  }
+  .preview header {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 8px 8px 8px 16px;
+    border-bottom: 1px solid var(--line);
+  }
+  .preview h2 {
+    font-size: 14px;
+    font-weight: 600;
+  }
+  .preview .stale {
+    font-size: 12px;
+    color: var(--caution);
+  }
+  .preview .spacer {
+    flex: 1;
+  }
+  .tabs {
+    display: flex;
+    gap: 4px;
+    padding: 8px 16px 0;
+    border-bottom: 1px solid var(--line);
+    overflow-x: auto;
+  }
+  .tabs button {
+    padding: 6px 12px;
+    border: 1px solid transparent;
+    border-bottom: none;
+    border-radius: var(--r-control) var(--r-control) 0 0;
+    background: none;
+    color: var(--text-2);
+    font: inherit;
+    font-size: 13px;
+    white-space: nowrap;
+    cursor: pointer;
+  }
+  .tabs button[aria-selected='true'] {
+    border-color: var(--line);
+    background: var(--raised);
+    color: var(--text);
+  }
+  .tabs button[data-when='error'] {
+    color: var(--negative);
+  }
+  .rows {
+    overflow: auto;
+    min-height: 0;
+  }
+  .note {
+    padding: 16px;
+    color: var(--text-2);
+  }
+  .note.bad {
+    color: var(--negative);
+  }
+  .foot {
+    padding: 6px 16px;
+    border-top: 1px solid var(--line);
+    font-size: 12px;
+    color: var(--muted);
+  }
+  .data {
+    border-collapse: separate;
+    border-spacing: 0;
+    min-width: 100%;
+    font-size: 13px;
+  }
+  .data th,
+  .data td {
+    padding: 0 12px;
+    height: 32px;
+    border-bottom: 1px solid var(--line);
+    white-space: nowrap;
+    text-align: left;
+    max-width: 280px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .data thead th {
+    position: sticky;
+    top: 0;
+    z-index: 1;
+    height: 44px;
+    background: var(--raised);
+    font-weight: 500;
+    border-bottom: 1px solid var(--line-strong);
+  }
+  .col-name,
+  .col-type {
+    display: block;
+    line-height: 1.35;
+  }
+  .col-type {
+    color: var(--muted);
+    font-size: 11px;
+    font-weight: 400;
+  }
+  .data .ln {
+    position: sticky;
+    left: 0;
+    width: 1%;
+    color: var(--muted);
+    font-size: 12px;
+    text-align: right;
+    background: var(--card);
+    border-right: 1px solid var(--line);
+  }
+  .data thead .ln {
+    z-index: 2;
+    background: var(--raised);
+  }
+  .data td.null {
+    background: color-mix(in srgb, var(--muted) 6%, transparent);
+  }
+
+  .banner.ok {
+    align-items: flex-start;
+    background: color-mix(in srgb, var(--positive) 8%, var(--card));
+    color: var(--positive);
+  }
+  .banner.ok > div {
+    flex: 1;
+    color: var(--text);
+  }
+  .banner .icon {
+    color: var(--text-2);
+  }
+  .outputs {
+    list-style: none;
+    padding: 0;
+    margin-top: 4px;
+    font-size: 13px;
+  }
+
+  .preview-btn {
+    width: 100%;
+    justify-content: center;
   }
 
   .canvas-hint {

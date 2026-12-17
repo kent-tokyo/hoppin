@@ -7,13 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+
+- `hoppin serve` answers only requests addressed to `localhost` or an IP address, so a web page on another site cannot reach the API by pointing its own name at the computer (DNS rebinding)
+
 ### Added
 
 - Pipeline editor in the web UI (roadmap Phase 6): build a pipeline on a canvas by adding steps from a list (all step types), dragging them into place and connecting them; set each hop's rows (all, rows that match, rows that do not match, error rows) and each step's settings; open a pipeline file or an Apache Hop `.hpl` pipeline (drawn where Hop drew it, with what was not carried over listed) and download the result as a `.hoppin.toml` file for `hoppin run`. Every change is checked with Hoppin's own parser and the step or hop at fault is highlighted. New API under `/api/pipeline/`
 - Pipeline files: an optional `[layout]` section keeps where the editor draws each step (filled from the Hop canvas by `hoppin hop import`, ignored when running), and `excel-input` takes `range = "B3:F200"`
-
-### Added
-
+- Pipeline editor: **Preview rows** runs the selected step and the steps before it (nothing is written; later steps are replaced by temporary CSV files) and shows the first 100 rows on each of its hops with column types; **Run** runs the whole pipeline. Both show the rows through each step on the canvas, and run problems point at the step. New API `POST /api/pipeline/preview` and `POST /api/pipeline/run`
 - Excel in the web UI (roadmap Phase 6): drop an `.xlsx`, `.xlsm`, `.xlsb`, `.xls` or `.ods` file to see the sheet with row numbers and column letters and the table as Hoppin reads it. Switch sheets with tabs, choose the header row (click a row number) and the number of header rows, and drag over cells to read only that range; errors such as a password-protected workbook are shown in the UI language. New API `POST /api/excel`. `--range B3:F200` reads only part of a sheet in `hoppin inspect`, `convert` and `replace` (`B3:F` to the last row, `A:F` whole columns)
 
 ## [0.5.1] - 2026-12-17
