@@ -55,6 +55,9 @@ pub struct RunOptions {
     /// Write every rejected row (not only the first ones kept in the
     /// report) to this CSV file, created at the first one.
     pub reject_file: Option<PathBuf>,
+    /// Workflows: start at this action instead of the start actions, to
+    /// resume after a failure (the actions before it are not run again).
+    pub resume_from: Option<String>,
 }
 
 /// Message of the error a cancelled run ends with.

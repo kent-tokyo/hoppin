@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 const WORK = join(import.meta.dirname, '.work');
@@ -118,7 +118,7 @@ test('a step can be previewed and the pipeline run', async ({ page }) => {
 test('a workflow can be built from the palette and run', async ({ page }) => {
   await openWith(page, null);
   await page.locator('.menu-wrap > .btn').click();
-  await page.locator('.menu button', { hasText: 'Workflow' }).click();
+  await page.locator('.menu button', { hasText: /^Workflow/ }).click();
   await page.locator('.palette button', { hasText: 'Write to log' }).first().click();
   const text = page.locator('.inspector label.field', { hasText: 'text' }).locator('input, textarea').first();
   await text.fill('月次処理');
@@ -317,4 +317,130 @@ test('rejected rows can be downloaded', async ({ page }) => {
   expect(rows[0]).toBe('step,file,row,column,reason,values');
   expect(rows).toHaveLength(3);
   expect(rows[2]).toContain('ぶどう,x');
+});
+
+test('a pipeline can be scheduled, paused and removed', async ({ page }) => {
+  await openWith(page, FILTER);
+  page.on('dialog', (d) => d.accept());
+  await page.locator('.toolbar button', { hasText: 'Schedules' }).click();
+  const panel = page.locator('section.schedules');
+  await panel.getByRole('button', { name: 'Add schedule' }).click();
+  await panel.getByLabel('Name').fill('毎週の売上');
+  await panel.getByLabel('Repeat').selectOption('week');
+  await panel.getByLabel('Fri').uncheck();
+  await panel.getByLabel('Time').fill('06:30');
+  await panel.getByRole('button', { name: 'Save schedule' }).click();
+  await expect(panel.locator('tbody tr')).toHaveCount(1);
+  const row = panel.locator('tbody tr').first();
+  await expect(row).toContainText('毎週の売上');
+  await expect(row).toContainText('東京の売上');
+  await expect(row).toContainText('Mon Tue Wed Thu 06:30');
+  await expect(row.locator('td.mono')).not.toHaveText('Off');
+  await row.getByRole('checkbox').uncheck();
+  await expect(row.locator('td.mono')).toHaveText('Off');
+  await row.getByRole('button', { name: 'Delete' }).click();
+  await expect(panel).toContainText('No schedules yet');
+});
+
+test('a connection saved in one pipeline can be used in another', async ({ page }) => {
+  await openWith(page, FILTER);
+  page.on('dialog', (d) => d.accept());
+  await page.getByRole('button', { name: 'Add connection' }).click();
+  const insp = page.locator('.inspector');
+  await insp.getByRole('textbox', { name: /^Name/ }).fill('SHARED');
+  await insp.getByLabel('Save for other pipelines').check();
+  // No credential store here (hoppin serve --no-keychain): the password
+  // can only come from an environment variable.
+  await expect(insp.getByLabel("Keep the password in this computer's credential store")).toBeDisabled();
+  await expect(insp).toContainText('environment variable SHARED_PASSWORD');
+  await insp.getByLabel('Host').fill('db.example');
+  await insp.getByRole('textbox', { name: 'Database name' }).fill('売上');
+  await insp.getByLabel('User').fill('app');
+  await insp.getByRole('button', { name: 'Save', exact: true }).click();
+  await expect(insp.getByRole('button', { name: 'Remove from saved connections' })).toBeVisible();
+
+  // Another pipeline picks it from the saved connections.
+  await openWith(page, { ...FILTER, name: '別のパイプライン' });
+  await page.getByLabel('Use a saved connection').selectOption('SHARED');
+  await expect(page.locator('.inspector').getByRole('textbox', { name: /^Name/ })).toHaveValue('SHARED');
+  await toml(page);
+  await expect(page.locator('pre.toml')).toContainText('SHARED_URL = "postgres://app@db.example/%E5%A3%B2%E4%B8%8A"');
+  await page.getByRole('button', { name: 'Remove from saved connections' }).click();
+  await expect(page.getByLabel('Use a saved connection')).toHaveCount(0);
+});
+
+test('a failed workflow resumes from the action that failed', async ({ page }) => {
+  await openWith(page, {
+    kind: 'workflow',
+    name: '月次',
+    description: null,
+    parameters: [],
+    steps: [
+      { name: '準備', type: 'log', fields: [field('text', '"開始"')] },
+      { name: '確認', type: 'file-exists', fields: [field('file', '"再開用.csv"')] },
+      { name: '完了', type: 'log', fields: [field('text', '"終了"')] },
+    ],
+    hops: [
+      { from: '準備', to: '確認', when: 'success' },
+      { from: '確認', to: '完了', when: 'success' },
+    ],
+    layout: {},
+  });
+  page.on('dialog', (d) => d.accept());
+  await page.locator('.toolbar button', { hasText: /^\s*Run\s*$/ }).click();
+  const resume = page.getByRole('button', { name: 'Resume from 確認' });
+  await expect(resume).toBeVisible();
+  writeFileSync(join(WORK, '再開用.csv'), 'a\n1\n');
+  await resume.click();
+  await expect(page.locator('.banner.ok')).toContainText('2 actions ran');
+});
+
+test('every template starts a valid definition', async ({ page }) => {
+  await openWith(page, null);
+  page.on('dialog', (d) => d.accept());
+  const names = [
+    'Clean a CSV file',
+    'Load Excel into a database',
+    'Monthly totals by store',
+    'Join two files',
+    'Copy a table between databases',
+    'Monthly run with failure notice',
+  ];
+  for (const name of names) {
+    await page.locator('.menu-wrap > .btn').click();
+    await page.locator('.menu button', { hasText: name }).click();
+    await expect(page.locator('h1')).toHaveText(name);
+    await expect(page.locator('.status')).toHaveAttribute('data-state', 'ok');
+  }
+});
+
+test('pipelines in the folder can be searched and opened', async ({ page }) => {
+  mkdirSync(join(WORK, '月次'), { recursive: true });
+  writeFileSync(
+    join(WORK, '月次', '大阪の売上.hoppin.toml'),
+    `name = "大阪の売上"\ndescription = "店舗別の集計"\n\n[[steps]]\nname = "読込"\ntype = "csv-input"\nfile = "売上.csv"\n\n[[steps]]\nname = "大阪"\ntype = "filter"\ncondition = "店舗 = '大阪'"\n\n[[steps]]\nname = "出力"\ntype = "csv-output"\nfile = "大阪.csv"\n`,
+  );
+  await openWith(page, null);
+  await page.locator('.toolbar button', { hasText: 'Find' }).click();
+  const panel = page.locator('section.find');
+  await expect(panel.locator('tbody tr', { hasText: '大阪の売上' })).toBeVisible();
+  await panel.getByRole('searchbox').fill('集計 filter');
+  await expect(panel.locator('tbody tr')).toHaveCount(1);
+  await panel.getByRole('searchbox').fill('札幌');
+  await expect(panel).toContainText('Nothing matches');
+  await panel.getByRole('searchbox').fill('大阪');
+  await panel.locator('tbody tr').first().getByRole('button', { name: 'Open' }).click();
+  await expect(page.locator('h1')).toHaveText('大阪の売上');
+  await expect(page.locator('.node[data-name="大阪"]')).toBeVisible();
+});
+
+test('the step list can be searched with full-width letters', async ({ page }) => {
+  await openWith(page, null);
+  await page.evaluate(() => localStorage.setItem('hoppin.locale', 'ja'));
+  await page.reload();
+  const palette = page.locator('nav.palette');
+  await palette.getByRole('searchbox').fill('ＣＳＶ');
+  await expect(palette.locator('li button')).toHaveText(['CSV 入力', 'CSV 出力']);
+  await palette.getByRole('searchbox').fill('');
+  await expect(palette.locator('li button').first()).toHaveText('CSV 入力');
 });

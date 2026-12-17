@@ -19,6 +19,9 @@
 //!   `POST /api/pipeline/compose` (the editor's model as JSON) and
 //!   `POST /api/pipeline/import-hop?name=<file name>` (an Apache Hop
 //!   `.hpl` file): the pipeline editor (see [`pipeline`])
+//! - `GET /api/pipeline/files?q=WORDS`: pipelines and workflows in the
+//!   folder `hoppin serve` was started in, searched; `GET
+//!   /api/pipeline/file?path=REL`: one of them, opened (see [`files`])
 //! - `POST /api/pipeline/preview` (`{pipeline, step}`) and
 //!   `POST /api/pipeline/run` (`{pipeline, secrets}`; answers `{id}`, then
 //!   `GET /api/pipeline/run/{id}` gives the counts so far and, once
@@ -31,9 +34,18 @@
 //!   retention) or, without one, since it started;
 //!   `GET /api/pipeline/runs/{id}`: the pipeline a run ran;
 //!   `POST /api/pipeline/runs/{id}/again` (`{secrets}`): run it again;
+//!   `POST /api/pipeline/runs/{id}/resume` (`{secrets}`): run a workflow
+//!   again from the action that failed;
 //!   `GET /api/pipeline/runs/{id}/rejected`: the rows its steps rejected
 //!   (CSV); `POST /api/pipeline/run/{id}/cancel`: stop a run, writing
 //!   nothing
+//! - `GET /api/connections`, `POST /api/connections`,
+//!   `DELETE /api/connections/{name}`: connections saved for reuse, with
+//!   passwords in the operating system's credential store (see
+//!   [`connections`], [`secret`])
+//! - `GET /api/schedules`, `POST /api/schedules` (add or change),
+//!   `GET /api/schedules/{id}` (its pipeline), `DELETE /api/schedules/{id}`:
+//!   runs `hoppin serve` starts on a timetable (see [`schedule`])
 //! - `POST /api/db/test` (`{url, parameters, secrets}`): connects and
 //!   lists the tables (see [`db`])
 //!
@@ -41,12 +53,16 @@
 //! another name that points here), and bodies with JSON need the JSON
 //! content type, so other web sites cannot use the API.
 
+pub mod connections;
 pub mod db;
 pub mod excel;
+pub mod files;
 pub mod history;
 pub mod messages;
 pub mod pipeline;
 pub mod run;
+pub mod schedule;
+pub mod secret;
 
 use std::fs::File;
 use std::io::{self, Write as _};
@@ -88,12 +104,28 @@ pub fn router() -> Router {
         .route("/api/pipeline/run/{id}/cancel", post(pipeline_run_cancel))
         .route("/api/pipeline/runs", get(pipeline_runs))
         .route("/api/pipeline/runs/{id}", get(pipeline_of_run))
+        .route("/api/pipeline/files", get(pipeline_files))
+        .route("/api/pipeline/file", get(pipeline_file))
         .route("/api/pipeline/runs/{id}/again", post(pipeline_run_again))
+        .route("/api/pipeline/runs/{id}/resume", post(pipeline_run_resume))
         .route(
             "/api/pipeline/runs/{id}/rejected",
             get(pipeline_run_rejected),
         )
         .route("/api/db/test", post(db_test))
+        .route(
+            "/api/connections",
+            get(connections_list).post(connections_save),
+        )
+        .route(
+            "/api/connections/{name}",
+            axum::routing::delete(connection_delete),
+        )
+        .route("/api/schedules", get(schedules_list).post(schedules_save))
+        .route(
+            "/api/schedules/{id}",
+            get(schedule_pipeline).delete(schedule_delete),
+        )
         .fallback(static_file)
         .layer(axum::middleware::from_fn(local_host_only))
 }
@@ -140,6 +172,7 @@ fn is_local_host(host: &str) -> bool {
 
 /// Serves until the process ends.
 pub async fn serve(listener: tokio::net::TcpListener) -> io::Result<()> {
+    schedule::spawn(base_dir());
     axum::serve(listener, router()).await
 }
 
@@ -359,7 +392,8 @@ fn base_dir() -> PathBuf {
 
 async fn pipeline_preview(Json(req): Json<run::PreviewRequest>) -> Response {
     match tokio::task::spawn_blocking(move || {
-        run::preview(&req.pipeline, &req.step, &req.secrets, &base_dir())
+        let secrets = secret::fill(&req.pipeline, &req.secrets);
+        run::preview(&req.pipeline, &req.step, &secrets, &base_dir())
     })
     .await
     {
@@ -414,6 +448,42 @@ async fn pipeline_run_again(
     }
 }
 
+#[derive(Deserialize)]
+struct FindQuery {
+    #[serde(default)]
+    q: String,
+}
+
+async fn pipeline_files(Query(f): Query<FindQuery>) -> Response {
+    match tokio::task::spawn_blocking(move || files::find(&base_dir(), &f.q)).await {
+        Ok(a) => Json(a).into_response(),
+        Err(e) => server_error(e.to_string()),
+    }
+}
+
+#[derive(Deserialize)]
+struct FileQuery {
+    path: String,
+}
+
+async fn pipeline_file(Query(f): Query<FileQuery>) -> Response {
+    match tokio::task::spawn_blocking(move || files::open(&base_dir(), &f.path)).await {
+        Ok(Ok(a)) => Json(a).into_response(),
+        Ok(Err(e)) => bad_request(e),
+        Err(e) => server_error(e.to_string()),
+    }
+}
+
+async fn pipeline_run_resume(
+    axum::extract::Path(id): axum::extract::Path<u64>,
+    Json(a): Json<Again>,
+) -> Response {
+    match run::resume(id, a.secrets, base_dir()).await {
+        Ok(id) => Json(Started { id }).into_response(),
+        Err(e) => bad_request(e),
+    }
+}
+
 #[derive(Serialize)]
 struct Cancelled {
     /// False: no such run is going.
@@ -448,7 +518,79 @@ async fn pipeline_run_rejected(axum::extract::Path(id): axum::extract::Path<u64>
     }
 }
 
-async fn db_test(Json(r): Json<db::DbRequest>) -> Json<db::DbAnswer> {
+async fn connections_list() -> Response {
+    match connections::list().await {
+        Ok(l) => Json(l).into_response(),
+        Err(e) => bad_request(e),
+    }
+}
+
+async fn connections_save(Json(r): Json<connections::SaveRequest>) -> Response {
+    match connections::save(r).await {
+        Ok(c) => Json(c).into_response(),
+        Err(e) => bad_request(e),
+    }
+}
+
+async fn connection_delete(axum::extract::Path(name): axum::extract::Path<String>) -> Response {
+    match connections::delete(&name).await {
+        Ok(true) => Json(serde_json::json!({ "deleted": true })).into_response(),
+        Ok(false) => (
+            StatusCode::NOT_FOUND,
+            Json(ApiError::new(format!("no saved connection {name}"))),
+        )
+            .into_response(),
+        Err(e) => bad_request(e),
+    }
+}
+
+async fn schedules_list() -> Response {
+    match schedule::list().await {
+        Ok(l) => Json(l).into_response(),
+        Err(e) => bad_request(e),
+    }
+}
+
+async fn schedules_save(Json(r): Json<schedule::ScheduleRequest>) -> Response {
+    match schedule::save(r).await {
+        Ok(s) => Json(s).into_response(),
+        Err(e) => bad_request(e),
+    }
+}
+
+async fn schedule_pipeline(axum::extract::Path(id): axum::extract::Path<u64>) -> Response {
+    match schedule::pipeline(id).await {
+        Ok(Some(p)) => Json(p).into_response(),
+        Ok(None) => (
+            StatusCode::NOT_FOUND,
+            Json(ApiError::new(format!("no schedule {id}"))),
+        )
+            .into_response(),
+        Err(e) => bad_request(e),
+    }
+}
+
+async fn schedule_delete(axum::extract::Path(id): axum::extract::Path<u64>) -> Response {
+    match schedule::delete(id).await {
+        Ok(true) => Json(serde_json::json!({ "deleted": true })).into_response(),
+        Ok(false) => (
+            StatusCode::NOT_FOUND,
+            Json(ApiError::new(format!("no schedule {id}"))),
+        )
+            .into_response(),
+        Err(e) => bad_request(e),
+    }
+}
+
+async fn db_test(Json(mut r): Json<db::DbRequest>) -> Json<db::DbAnswer> {
+    // Passwords kept in the credential store for what was not typed.
+    r = tokio::task::spawn_blocking(move || {
+        let names = secret::wanted_in(&r.parameters, std::iter::once(r.url.as_str()));
+        r.secrets = secret::fill_names(names, &r.secrets);
+        r
+    })
+    .await
+    .expect("the password lookup does not panic");
     Json(db::test(r).await)
 }
 

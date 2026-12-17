@@ -64,6 +64,33 @@ export const ROUTES: Record<Kind, When[]> = {
 
 export const kindOf = (p: Pipeline): Kind => p.kind ?? 'pipeline';
 
+/** Text for matching: full-width letters, digits and half-width katakana
+ * folded (NFKC), lower case, hiragana as katakana. */
+export function fold(s: string): string {
+  return s
+    .normalize('NFKC')
+    .toLowerCase()
+    .replace(/[\u3041-\u3096]/g, (c) => String.fromCharCode(c.charCodeAt(0) + 0x60));
+}
+
+/** Whether every word of `query` is in one of `texts` (see {@link fold}). */
+export function matchesAll(query: string, ...texts: string[]): boolean {
+  const hay = fold(texts.join('\n'));
+  return fold(query)
+    .split(/\s+/)
+    .filter(Boolean)
+    .every((w) => hay.includes(w));
+}
+
+/** A URL to show: percent-encoded names (`%E5%A3%B2`) as their letters. */
+export function shownUrl(url: string): string {
+  try {
+    return decodeURI(url);
+  } catch {
+    return url;
+  }
+}
+
 export function emptyPipeline(kind: Kind = 'pipeline'): Pipeline {
   return { kind, name: '', description: null, parameters: [], steps: [], hops: [], layout: {} };
 }
@@ -183,6 +210,8 @@ export interface RunEntry {
   kind: Kind;
   /** Fingerprint of the definition that ran. */
   version: string;
+  /** Name of the schedule that started it; null: started by hand. */
+  trigger: string | null;
 }
 
 export interface RunList {
@@ -195,7 +224,62 @@ export const runHistory = () => call<RunList>('/api/pipeline/runs', {});
 export const pipelineOfRun = (id: number) => call<Pipeline>(`/api/pipeline/runs/${id}`, {});
 export const runAgain = (id: number, secrets: Secrets) =>
   call<{ id: number }>(`/api/pipeline/runs/${id}/again`, json({ secrets }));
+/** A pipeline or workflow file in the folder hoppin serve was started in. */
+export interface FoundFile {
+  path: string;
+  name: string;
+  description: string;
+  kind: Kind;
+  format: 'hoppin' | 'hop';
+  steps: string[];
+  types: string[];
+  modified: number;
+  problem: string | null;
+}
+
+export const findFiles = (q: string) =>
+  call<{ folder: string; files: FoundFile[]; more: boolean }>(`/api/pipeline/files?q=${encodeURIComponent(q)}`, {});
+export const openFile = (path: string) => call<Answer>(`/api/pipeline/file?path=${encodeURIComponent(path)}`, {});
+
+/** Runs a failed workflow again from the action that failed. */
+export const resumeRun = (id: number, secrets: Secrets) =>
+  call<{ id: number }>(`/api/pipeline/runs/${id}/resume`, json({ secrets }));
 export const runStatus = (id: number) => call<RunStatus>(`/api/pipeline/run/${id}`, {});
+/** When a schedule runs; times are HH:MM on the server's clock. */
+export type Timetable =
+  | { every: 'minutes'; minutes: number }
+  | { every: 'day'; time: string }
+  | { every: 'week'; days: number[]; time: string }
+  | { every: 'month'; day: number; time: string };
+
+export interface Schedule {
+  id: number;
+  name: string;
+  enabled: boolean;
+  when: Timetable;
+  /** Milliseconds since 1970 of the next start; null when off. */
+  next_at: number | null;
+  last_run: number | null;
+  pipeline: string;
+  kind: Kind;
+  /** Password parameters hoppin serve must get from environment variables. */
+  needs_env: string[];
+}
+
+export interface ScheduleRequest {
+  id?: number;
+  name: string;
+  enabled: boolean;
+  when: Timetable;
+  pipeline?: Pipeline;
+}
+
+export const schedules = () => call<Schedule[]>('/api/schedules', {});
+export const saveSchedule = (r: ScheduleRequest) => call<Schedule>('/api/schedules', json(r));
+export const deleteSchedule = (id: number) =>
+  call<{ deleted: boolean }>(`/api/schedules/${id}`, { method: 'DELETE' });
+export const pipelineOfSchedule = (id: number) => call<Pipeline>(`/api/schedules/${id}`, {});
+
 export const cancelRun = (id: number) =>
   call<{ cancelled: boolean }>(`/api/pipeline/run/${id}/cancel`, { method: 'POST' });
 /** The rows run `id` rejected, as CSV. */
@@ -224,6 +308,27 @@ export interface Connection {
   /** For SQLite: the database file. */
   file: string;
 }
+
+/** A connection saved for other pipelines (no password). */
+export interface SavedConnection {
+  name: string;
+  url: string;
+  /** Its password is kept in the computer's credential store. */
+  password_kept: boolean;
+}
+
+export interface ConnectionLibrary {
+  connections: SavedConnection[];
+  /** Passwords can be kept in the credential store. */
+  keychain: boolean;
+}
+
+export const savedConnections = () => call<ConnectionLibrary>('/api/connections', {});
+/** `password`: keep it; '' forgets the kept one; undefined: no change. */
+export const keepConnection = (name: string, url: string, password?: string) =>
+  call<SavedConnection>('/api/connections', json({ name, url, password }));
+export const forgetConnection = (name: string) =>
+  call<{ deleted: boolean }>(`/api/connections/${encodeURIComponent(name)}`, { method: 'DELETE' });
 
 export interface DbAnswer {
   ok: boolean;
@@ -272,7 +377,8 @@ export function connectionUrl(c: Connection, withPassword: boolean): string {
   if (c.kind === 'sqlite') return `sqlite:${c.file}`;
   const user = c.user ? encodeURIComponent(c.user) : '';
   const auth = user ? (withPassword ? `${user}:\${${passwordParam(c.name)}}@` : `${user}@`) : '';
-  const port = c.port ? `:${c.port}` : '';
+  const portText = c.port.normalize('NFKC').trim();
+  const port = portText ? `:${portText}` : '';
   return `${c.kind}://${auth}${c.host}${port}/${encodeURIComponent(c.database)}`;
 }
 

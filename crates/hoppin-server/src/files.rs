@@ -1,0 +1,258 @@
+//! Finding pipeline and workflow files in the folder `hoppin serve` was
+//! started in, to search them and open them in the editor.
+//!
+//! Hoppin definitions (`*.toml` with `[[steps]]` or `[[actions]]`) and
+//! Apache Hop pipelines (`*.hpl`) are listed, up to [`MAX_FILES`], skipping
+//! hidden folders and build folders. Only files under the folder can be
+//! opened.
+
+use std::path::{Component, Path, PathBuf};
+use std::time::UNIX_EPOCH;
+
+use serde::Serialize;
+
+use crate::pipeline::{Answer, import_hop, parse_text};
+
+/// Most files listed.
+pub const MAX_FILES: usize = 500;
+/// Most folder levels searched below the start folder.
+const MAX_DEPTH: usize = 6;
+/// Folders never searched.
+const SKIP: &[&str] = &["node_modules", "target", "__pycache__"];
+
+/// One file found.
+#[derive(Debug, Clone, Serialize)]
+pub struct Found {
+    /// Relative to the folder, with `/`.
+    pub path: String,
+    pub name: String,
+    pub description: String,
+    /// `pipeline` or `workflow`.
+    pub kind: String,
+    /// `hoppin` or `hop`.
+    pub format: String,
+    pub steps: Vec<String>,
+    pub types: Vec<String>,
+    /// Milliseconds since 1970.
+    pub modified: u64,
+    /// The file could not be read as a pipeline.
+    pub problem: Option<String>,
+}
+
+/// Answer of `GET /api/pipeline/files`.
+#[derive(Debug, Serialize)]
+pub struct FindAnswer {
+    pub folder: String,
+    pub files: Vec<Found>,
+    /// More files than [`MAX_FILES`] matched.
+    pub more: bool,
+}
+
+fn candidates(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let mut entries: Vec<_> = rd.flatten().collect();
+    entries.sort_by_key(|e| e.file_name());
+    for e in entries {
+        let name = e.file_name();
+        let name = name.to_string_lossy();
+        let Ok(ft) = e.file_type() else { continue };
+        if ft.is_dir() {
+            if depth < MAX_DEPTH && !name.starts_with('.') && !SKIP.contains(&name.as_ref()) {
+                candidates(&e.path(), depth + 1, out);
+            }
+        } else if ft.is_file() {
+            let lower = name.to_ascii_lowercase();
+            if (lower.ends_with(".toml") && lower != "cargo.toml") || lower.ends_with(".hpl") {
+                out.push(e.path());
+            }
+        }
+    }
+}
+
+fn describe(base: &Path, path: &Path) -> Option<Found> {
+    let rel = path.strip_prefix(base).ok()?;
+    let rel = rel
+        .components()
+        .map(|c| c.as_os_str().to_string_lossy())
+        .collect::<Vec<_>>()
+        .join("/");
+    let modified = std::fs::metadata(path)
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map_or(0, |d| d.as_millis() as u64);
+    let hop = rel.to_ascii_lowercase().ends_with(".hpl");
+    let answer = if hop {
+        import_hop(path)
+    } else {
+        let text = std::fs::read_to_string(path).ok()?;
+        // Other TOML files (settings, lock files) are not listed.
+        let table: toml::Table = text.parse().ok()?;
+        if !table.contains_key("steps") && !table.contains_key("actions") {
+            return None;
+        }
+        parse_text(&text)
+    };
+    let stem = path
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_default();
+    let stem = stem
+        .strip_suffix(".hoppin.toml")
+        .or_else(|| stem.strip_suffix(".toml"))
+        .or_else(|| stem.strip_suffix(".hpl"))
+        .unwrap_or(&stem)
+        .to_string();
+    let p = answer.pipeline.unwrap_or_default();
+    Some(Found {
+        path: rel,
+        name: if p.name.is_empty() {
+            stem
+        } else {
+            p.name.clone()
+        },
+        description: p.description.clone().unwrap_or_default(),
+        kind: if p.is_workflow() {
+            "workflow"
+        } else {
+            "pipeline"
+        }
+        .into(),
+        format: if hop { "hop" } else { "hoppin" }.into(),
+        steps: p.steps.iter().map(|s| s.name.clone()).collect(),
+        types: {
+            let mut t: Vec<String> = p.steps.iter().map(|s| s.ty.clone()).collect();
+            t.sort();
+            t.dedup();
+            t
+        },
+        modified,
+        problem: answer.problem.map(|pr| pr.message),
+    })
+}
+
+/// Text for matching: NFKC (full-width letters and digits, half-width
+/// katakana), lower case, hiragana as katakana.
+fn fold(s: &str) -> String {
+    use unicode_normalization::UnicodeNormalization;
+    s.nfkc()
+        .flat_map(char::to_lowercase)
+        .map(|c| match c {
+            '\u{3041}'..='\u{3096}' => char::from_u32(c as u32 + 0x60).unwrap_or(c),
+            _ => c,
+        })
+        .collect()
+}
+
+/// Whether every word of `q` is in the file's path, name, description,
+/// step names or step types (case, width and kana do not matter).
+fn matches(f: &Found, q: &str) -> bool {
+    let hay = [
+        f.path.as_str(),
+        f.name.as_str(),
+        f.description.as_str(),
+        &f.steps.join("\n"),
+        &f.types.join("\n"),
+    ]
+    .join("\n");
+    let hay = fold(&hay);
+    fold(q).split_whitespace().all(|w| hay.contains(w))
+}
+
+/// Pipelines and workflows under `base` matching `q` (all when empty),
+/// newest first.
+pub fn find(base: &Path, q: &str) -> FindAnswer {
+    let mut paths = Vec::new();
+    candidates(base, 0, &mut paths);
+    let mut files: Vec<Found> = paths
+        .iter()
+        .filter_map(|p| describe(base, p))
+        .filter(|f| matches(f, q))
+        .collect();
+    files.sort_by(|a, b| b.modified.cmp(&a.modified).then(a.path.cmp(&b.path)));
+    let more = files.len() > MAX_FILES;
+    files.truncate(MAX_FILES);
+    FindAnswer {
+        folder: base.display().to_string(),
+        files,
+        more,
+    }
+}
+
+/// Opens `rel` (as listed by [`find`]) in the editor.
+pub fn open(base: &Path, rel: &str) -> Result<Answer, String> {
+    let p = Path::new(rel);
+    if p.components().any(|c| !matches!(c, Component::Normal(_))) {
+        return Err(format!(
+            "{rel}: only files in the folder hoppin serve was started in can be opened"
+        ));
+    }
+    let path = base.join(p);
+    if !path.is_file() {
+        return Err(format!("{rel}: no such file"));
+    }
+    if rel.to_ascii_lowercase().ends_with(".hpl") {
+        Ok(import_hop(&path))
+    } else {
+        let text = std::fs::read_to_string(&path).map_err(|e| format!("{rel}: {e}"))?;
+        Ok(parse_text(&text))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const DEF: &str = r#"
+name = "東京の売上"
+description = "店舗別の月次集計"
+
+[[steps]]
+name = "売上"
+type = "csv-input"
+file = "売上.csv"
+
+[[steps]]
+name = "出力"
+type = "csv-output"
+file = "out.csv"
+"#;
+
+    #[test]
+    fn pipelines_are_found_and_searched() {
+        let dir = tempfile::tempdir().unwrap();
+        let sub = dir.path().join("月次");
+        std::fs::create_dir_all(&sub).unwrap();
+        std::fs::create_dir_all(dir.path().join(".hoppin")).unwrap();
+        std::fs::create_dir_all(dir.path().join("node_modules")).unwrap();
+        std::fs::write(sub.join("tokyo.hoppin.toml"), DEF).unwrap();
+        std::fs::write(dir.path().join(".hoppin/hidden.toml"), DEF).unwrap();
+        std::fs::write(dir.path().join("node_modules/x.toml"), DEF).unwrap();
+        std::fs::write(dir.path().join("settings.toml"), "a = 1\n").unwrap();
+        std::fs::write(dir.path().join("Cargo.toml"), DEF).unwrap();
+
+        let all = find(dir.path(), "");
+        let paths: Vec<_> = all.files.iter().map(|f| f.path.as_str()).collect();
+        assert_eq!(paths, ["月次/tokyo.hoppin.toml"]);
+        let f = &all.files[0];
+        assert_eq!(f.name, "東京の売上");
+        assert_eq!(f.steps, ["売上", "出力"]);
+        assert_eq!(f.types, ["csv-input", "csv-output"]);
+        assert_eq!(f.problem, None);
+
+        assert_eq!(find(dir.path(), "月次 集計").files.len(), 1);
+        assert_eq!(find(dir.path(), "CSV-OUTPUT").files.len(), 1);
+        assert_eq!(find(dir.path(), "大阪").files.len(), 0);
+        // Width, case and kana do not matter.
+        assert_eq!(find(dir.path(), "ＣＳＶ－ＩＮＰＵＴ　集計").files.len(), 1);
+        assert_eq!(fold("ＣＳＶ　ｳﾘｱｹﾞ うりあげ"), "csv ウリアゲ ウリアゲ");
+
+        let a = open(dir.path(), "月次/tokyo.hoppin.toml").unwrap();
+        assert_eq!(a.pipeline.unwrap().name, "東京の売上");
+        assert!(open(dir.path(), "../x.toml").is_err());
+        assert!(open(dir.path(), "/etc/passwd").is_err());
+        assert!(open(dir.path(), "無い.toml").is_err());
+    }
+}

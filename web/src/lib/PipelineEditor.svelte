@@ -21,11 +21,15 @@
     Undo2,
     Redo2,
     Network,
+    CalendarClock,
+    StepForward,
+    Search,
   } from '@lucide/svelte';
   import { i18n } from './i18n.svelte';
   import { listenForDrops } from './drop';
   import { History as Changes } from './history';
   import ColumnMap from './ColumnMap.svelte';
+  import { TEMPLATE_IDS, template, type TemplateId } from './templates';
   import { ApiError } from './api';
   import {
     DB_KINDS,
@@ -59,8 +63,20 @@
     inputOf,
     pipelineOfRun,
     runAgain,
+    resumeRun,
     runHistory,
     cancelRun,
+    deleteSchedule,
+    findFiles,
+    matchesAll,
+    shownUrl,
+    openFile,
+    forgetConnection,
+    keepConnection,
+    savedConnections,
+    pipelineOfSchedule,
+    saveSchedule,
+    schedules as listSchedules,
     rejectedUrl,
     runStatus,
     startRun,
@@ -77,6 +93,10 @@
     type PreviewAnswer,
     type RunAnswer,
     type RunEntry,
+    type ConnectionLibrary,
+    type FoundFile,
+    type Schedule,
+    type Timetable,
     type RunList,
     type Pipeline,
     type Role,
@@ -115,6 +135,17 @@
   let running = $state(false);
   let runMillis = $state(0);
   let showHistory = $state(false);
+  let showSchedules = $state(false);
+  let scheduleList = $state<Schedule[]>([]);
+  /** The schedule form: a new one (id null) or a change to one. */
+  let schForm = $state<{
+    id: number | null;
+    name: string;
+    enabled: boolean;
+    when: Timetable;
+    replace: boolean;
+  } | null>(null);
+  let schError = $state('');
   let runs = $state<RunEntry[]>([]);
   /** The run shown in the banner (or going). */
   let runId = $state<number | null>(null);
@@ -126,6 +157,12 @@
   let draft = $state<Connection | null>(null);
   let draftFrom = $state<string | null>(null);
   let draftPassword = $state('');
+  /** Connections saved for other pipelines; null: not available. */
+  let library = $state<ConnectionLibrary | null>(null);
+  /** Save the connection being edited for other pipelines. */
+  let draftShare = $state(false);
+  /** Keep its password in the computer's credential store. */
+  let draftKeep = $state(false);
   let draftUsesPassword = $state(false);
   let connError = $state('');
   let dbTest = $state<DbAnswer | null>(null);
@@ -160,6 +197,7 @@
   );
 
   onMount(() => {
+    loadLibrary();
     stepTypes()
       .then((x) => (types = x))
       .catch(() => (loadError = t('error.server')));
@@ -427,6 +465,68 @@
   }
 
   let newMenu = $state(false);
+  /** Filters the step palette. */
+  let paletteQuery = $state('');
+
+  /** Starts from a template, after asking when the editor has steps. */
+  function startFrom(id: TemplateId) {
+    newMenu = false;
+    if (p.steps.length && !confirm(t('pe.newConfirm'))) return;
+    p = template(id, t);
+    preview = null;
+    runResult = null;
+    counts = {};
+    notes = [];
+    answer = null;
+    sel = null;
+  }
+
+  // --- Finding pipelines in the folder -----------------------------------
+
+  let showFind = $state(false);
+  let findQuery = $state('');
+  let found = $state<{ folder: string; files: FoundFile[]; more: boolean } | null>(null);
+  let findError = $state('');
+  let findTimer: ReturnType<typeof setTimeout> | undefined;
+
+  function search(now = false) {
+    clearTimeout(findTimer);
+    const q = findQuery;
+    findTimer = setTimeout(
+      async () => {
+        try {
+          const a = await findFiles(q);
+          if (q === findQuery) {
+            found = a;
+            findError = '';
+          }
+        } catch (e) {
+          findError = failure(e);
+        }
+      },
+      now ? 0 : 200,
+    );
+  }
+
+  async function openFound(f: FoundFile) {
+    if (p.steps.length && !confirm(t('pe.newConfirm'))) return;
+    try {
+      const a = await openFile(f.path);
+      if (!a.pipeline) {
+        loadError = a.problem?.message ?? 'error';
+        return;
+      }
+      p = a.pipeline;
+      notes = a.notes ?? [];
+      answer = a;
+      sel = null;
+      preview = null;
+      runResult = null;
+      counts = {};
+    } catch (e) {
+      findError = failure(e);
+    }
+  }
 
   function startNew(kind: Kind) {
     newMenu = false;
@@ -521,6 +621,17 @@
     }
   }
 
+  /** The top-level action a workflow run failed at, if any. */
+  function failedAction(a: RunAnswer | null | undefined): string | null {
+    return [...(a?.actions ?? [])].reverse().find((x) => !x.ok && x.depth === 0)?.name ?? null;
+  }
+
+  /** Runs a failed workflow again from the action that failed. */
+  async function resume(id: number) {
+    if (!confirm(t('pe.resumeConfirm'))) return;
+    await follow(() => resumeRun(id, secretList()));
+  }
+
   async function openRun(e: RunEntry) {
     try {
       const old = await pipelineOfRun(e.id);
@@ -530,6 +641,123 @@
       preview = null;
     } catch (err) {
       loadError = failure(err);
+    }
+  }
+
+  async function loadSchedules() {
+    try {
+      scheduleList = await listSchedules();
+      schError = '';
+    } catch (e) {
+      schError = failure(e);
+    }
+  }
+
+  function newSchedule() {
+    schError = '';
+    schForm = {
+      id: null,
+      name: p.name || t(isWf ? 'pe.untitledWf' : 'pe.untitled'),
+      enabled: true,
+      when: { every: 'day', time: '07:00' },
+      replace: true,
+    };
+  }
+
+  function editSchedule(x: Schedule) {
+    schError = '';
+    schForm = { id: x.id, name: x.name, enabled: x.enabled, when: structuredClone($state.snapshot(x.when)), replace: false };
+  }
+
+  /** Switches the form to another kind of timetable, keeping the time. */
+  function setEvery(every: Timetable['every']) {
+    if (!schForm) return;
+    const time = 'time' in schForm.when ? schForm.when.time : '07:00';
+    schForm.when =
+      every === 'minutes'
+        ? { every, minutes: 60 }
+        : every === 'day'
+          ? { every, time }
+          : every === 'week'
+            ? { every, days: [1, 2, 3, 4, 5], time }
+            : { every, day: 1, time };
+  }
+
+  async function submitSchedule() {
+    if (!schForm) return;
+    const f = $state.snapshot(schForm);
+    try {
+      await saveSchedule({
+        id: f.id ?? undefined,
+        name: f.name,
+        enabled: f.enabled,
+        when: f.when,
+        pipeline: f.id === null || f.replace ? $state.snapshot(p) : undefined,
+      });
+      schForm = null;
+      await loadSchedules();
+    } catch (e) {
+      schError = failure(e);
+    }
+  }
+
+  async function toggleSchedule(x: Schedule, enabled: boolean) {
+    try {
+      await saveSchedule({ id: x.id, name: x.name, enabled, when: $state.snapshot(x.when) });
+      await loadSchedules();
+    } catch (e) {
+      schError = failure(e);
+    }
+  }
+
+  async function removeSchedule(x: Schedule) {
+    if (!confirm(t('sch.deleteConfirm', { name: x.name }))) return;
+    try {
+      await deleteSchedule(x.id);
+      if (schForm?.id === x.id) schForm = null;
+      await loadSchedules();
+    } catch (e) {
+      schError = failure(e);
+    }
+  }
+
+  async function openSchedule(x: Schedule) {
+    try {
+      const old = await pipelineOfSchedule(x.id);
+      if (p.steps.length && !confirm(t('pe.history.replace', { name: x.pipeline || t('pe.untitled') }))) return;
+      p = old;
+      sel = null;
+      preview = null;
+    } catch (e) {
+      schError = failure(e);
+    }
+  }
+
+  /** Short weekday names, Monday first, in the page's language. */
+  const weekdays = $derived(
+    [1, 2, 3, 4, 5, 6, 7].map((d) => new Date(2024, 0, d).toLocaleDateString(i18n.locale, { weekday: 'short' })),
+  );
+
+  function nextAt(ms: number): string {
+    return new Date(ms).toLocaleString(i18n.locale, {
+      weekday: 'short',
+      month: 'numeric',
+      day: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+    });
+  }
+
+  function describe(w: Timetable): string {
+    switch (w.every) {
+      case 'minutes':
+        return t('sch.desc.minutes', { n: i18n.number(w.minutes) });
+      case 'day':
+        return t('sch.desc.day', { time: w.time });
+      case 'week':
+        return t('sch.desc.week', { days: w.days.map((d) => weekdays[d - 1]).join(' '), time: w.time });
+      case 'month':
+        return t('sch.desc.month', { day: i18n.number(w.day), time: w.time });
     }
   }
 
@@ -627,6 +855,38 @@
   const conns = $derived(connections(p));
   const secretList = (): Secrets => Object.entries(secrets).filter(([, v]) => v !== '');
 
+  async function loadLibrary() {
+    try {
+      library = await savedConnections();
+    } catch {
+      library = null;
+    }
+  }
+
+  const savedOf = (name: string) => library?.connections.find((c) => c.name === name) ?? null;
+  /** Saved connections this pipeline does not have yet. */
+  const reusable = $derived(library?.connections.filter((c) => !p.parameters.some(([k]) => k === urlParam(c.name))) ?? []);
+
+  function useSaved(name: string) {
+    const c = savedOf(name);
+    if (!c) return;
+    update({ ...p, parameters: [...p.parameters, [urlParam(c.name), c.url]] });
+    const parsed = parseConnection(urlParam(c.name), c.url);
+    if (parsed) editConnection(parsed);
+  }
+
+  async function forgetSaved() {
+    if (!draftFrom || !confirm(t('pe.db.forgetConfirm', { name: draftFrom }))) return;
+    try {
+      await forgetConnection(draftFrom);
+      draftShare = false;
+      draftKeep = false;
+      await loadLibrary();
+    } catch (e) {
+      connError = failure(e);
+    }
+  }
+
   function editConnection(c: Connection | null) {
     let n = 1;
     while (!c && p.parameters.some(([k]) => k === urlParam(n === 1 ? 'DB' : `DB${n}`))) n++;
@@ -635,6 +895,9 @@
     draftPassword = c ? (secrets[passwordParam(c.name)] ?? '') : '';
     const old = c ? (p.parameters.find(([k]) => k === urlParam(c.name))?.[1] ?? '') : '';
     draftUsesPassword = old.includes(`\${${passwordParam(c?.name ?? '')}}`);
+    const saved = c ? savedOf(c.name) : null;
+    draftShare = !!saved;
+    draftKeep = !!saved?.password_kept;
     connError = '';
     dbTest = null;
     sel = { kind: 'conn' };
@@ -657,7 +920,7 @@
     }
   }
 
-  function saveConnection() {
+  async function saveConnection() {
     if (!draft) return;
     const d = draft;
     const name = d.name.trim();
@@ -670,7 +933,7 @@
       connError = t('pe.duplicate', { name: urlParam(name) });
       return;
     }
-    const url = connectionUrl({ ...d, name }, draftUsesPassword || draftPassword !== '');
+    const url = connectionUrl({ ...d, name }, draftUsesPassword || draftPassword !== '' || (draftKeep && !!savedOf(name)?.password_kept));
     let params = p.parameters.filter(([k]) => k !== urlParam(name) && k !== urlParam(draftFrom ?? name));
     const at = p.parameters.findIndex(([k]) => k === urlParam(draftFrom ?? name));
     params.splice(at < 0 ? params.length : at, 0, [urlParam(name), url]);
@@ -687,6 +950,15 @@
     update({ ...p, parameters: params, steps });
     draftFrom = name;
     draft = { ...d, name };
+    if (!draftShare) return;
+    const kept = savedOf(name)?.password_kept ?? false;
+    const password = draftKeep ? (draftPassword || undefined) : kept ? '' : undefined;
+    try {
+      await keepConnection(name, url, password);
+      await loadLibrary();
+    } catch (e) {
+      connError = failure(e);
+    }
   }
 
   function deleteConnection() {
@@ -763,11 +1035,27 @@
             <button role="menuitem" onclick={() => startNew('workflow')}>
               <span>{t('pe.newWorkflow')}</span><span class="muted small">{t('pe.newWorkflowHint')}</span>
             </button>
+            <p class="menu-head">{t('pe.templates')}</p>
+            {#each TEMPLATE_IDS as id (id)}
+              <button role="menuitem" onclick={() => startFrom(id)}>
+                <span>{t(`tpl.${id}`)}</span><span class="muted small">{t(`tpl.${id}Hint`)}</span>
+              </button>
+            {/each}
           </div>
         {/if}
       </div>
       <button class="btn" onclick={() => fileInput.click()}>
         <FolderOpen size={16} strokeWidth={1.5} />{t('pe.open')}
+      </button>
+      <button
+        class="btn"
+        aria-pressed={showFind}
+        onclick={() => {
+          showFind = !showFind;
+          if (showFind) search(true);
+        }}
+      >
+        <Search size={16} strokeWidth={1.5} />{t('pe.find.button')}
       </button>
       <button class="btn" aria-pressed={showToml} onclick={() => (showToml = !showToml)} disabled={!answer}>
         <Code size={16} strokeWidth={1.5} />{t('pe.toml')}
@@ -781,6 +1069,16 @@
         }}
       >
         <History size={16} strokeWidth={1.5} />{t('pe.history.button')}
+      </button>
+      <button
+        class="btn"
+        aria-pressed={showSchedules}
+        onclick={() => {
+          showSchedules = !showSchedules;
+          if (showSchedules) loadSchedules();
+        }}
+      >
+        <CalendarClock size={16} strokeWidth={1.5} />{t('sch.button')}
       </button>
       {#if running && runId !== null}
         <button
@@ -843,11 +1141,18 @@
       <TriangleAlert size={16} strokeWidth={1.5} /><span><strong>{t('pe.runFailed')}</strong>
         <span class="mono">{rp.message}</span></span>
     </button>
+    {@const from = failedAction(runResult)}
     <div class="retry">
+      {#if from && runId !== null}
+        {@const failedRun = runId}
+        <button class="btn" onclick={() => resume(failedRun)} disabled={running}>
+          <StepForward size={16} strokeWidth={1.5} />{t('pe.resume', { name: from })}
+        </button>
+      {/if}
       <button class="btn" onclick={runNow} disabled={!answer || !!problem || running}>
         <RotateCcw size={16} strokeWidth={1.5} />{t('pe.history.again')}
       </button>
-      <span class="muted small">{t('pe.history.againHint')}</span>
+      <span class="muted small">{from ? t('pe.resumeHint') : t('pe.history.againHint')}</span>
     </div>
   {:else if runResult}
     <div class="banner ok" role="status">
@@ -897,10 +1202,20 @@
   <div class="body">
     <nav class="palette" aria-label={t('pe.palette')}>
       <p class="hint">{t('pe.paletteHint')}</p>
+      <input
+        class="input palette-q"
+        type="search"
+        bind:value={paletteQuery}
+        placeholder={t('pe.paletteSearch')}
+        aria-label={t('pe.paletteSearch')}
+      />
       {#each ROLES as role (role)}
-        <h2>{t(`pe.role.${role}`)}</h2>
+        {@const shown = types.filter(
+          (x) => x.role === role && x.kind === kind && matchesAll(paletteQuery, label(x.type), x.type),
+        )}
+        {#if shown.length}<h2>{t(`pe.role.${role}`)}</h2>{/if}
         <ul>
-          {#each types.filter((x) => x.role === role && x.kind === kind) as ty (ty.type)}
+          {#each shown as ty (ty.type)}
             <li>
               <button type="button" onclick={() => addStep(ty.type)} data-role={role}>
                 <Plus size={14} strokeWidth={1.5} />
@@ -1027,6 +1342,203 @@
         {/if}
       </div>
       {#if p.steps.length}<p class="canvas-hint">{t('pe.connectHint')}</p>{/if}
+      {#if showFind}
+        <section class="preview history find" aria-label={t('pe.find.title')}>
+          <header>
+            <h2>{t('pe.find.title')}</h2>
+            <input
+              class="input find-q"
+              type="search"
+              bind:value={findQuery}
+              oninput={() => search()}
+              placeholder={t('pe.find.placeholder')}
+              aria-label={t('pe.find.placeholder')}
+            />
+            <span class="muted small mono" title={found?.folder ?? ''}>{found?.folder ?? ''}</span>
+            <span class="spacer"></span>
+            <button class="icon" title={t('pe.close')} aria-label={t('pe.close')} onclick={() => (showFind = false)}>
+              <X size={16} strokeWidth={1.5} />
+            </button>
+          </header>
+          <div class="rows">
+            {#if findError}<p class="note bad">{findError}</p>{/if}
+            {#if found?.files.length}
+              <table class="data">
+                <thead>
+                  <tr>
+                    <th scope="col">{t('pe.find.name')}</th>
+                    <th scope="col">{t('pe.find.steps')}</th>
+                    <th scope="col">{t('pe.find.modified')}</th>
+                    <th scope="col"></th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {#each found.files as f (f.path)}
+                    <tr>
+                      <td class="what" title={f.description}>
+                        {f.name}
+                        <span class="muted small mono">{f.path}</span>
+                        {#if f.problem}<span class="neg small mono">{f.problem}</span>{/if}
+                      </td>
+                      <td class="what">
+                        <span class="muted small">{t(f.kind === 'workflow' ? 'pe.find.actionsN' : 'pe.find.stepsN', { n: i18n.number(f.steps.length) })}{f.format === 'hop' ? ` · ${t('pe.find.hop')}` : ''}</span>
+                        <span class="small">{f.steps.join(' · ')}</span>
+                      </td>
+                      <td class="mono">{when(f.modified)}</td>
+                      <td class="acts">
+                        <button class="link" onclick={() => openFound(f)}>
+                          <FolderOpen size={14} strokeWidth={1.5} />{t('pe.history.open')}
+                        </button>
+                      </td>
+                    </tr>
+                  {/each}
+                </tbody>
+              </table>
+              {#if found.more}<p class="note">{t('pe.find.more', { n: i18n.number(found.files.length) })}</p>{/if}
+            {:else if found}
+              <p class="note">{findQuery.trim() ? t('pe.find.none') : t('pe.find.empty')}</p>
+            {/if}
+          </div>
+        </section>
+      {/if}
+      {#if showSchedules}
+        <section class="preview history schedules" aria-label={t('sch.title')}>
+          <header>
+            <h2>{t('sch.title')}</h2>
+            <span class="muted small">{t('sch.hint')}</span>
+            <span class="spacer"></span>
+            {#if !schForm}
+              <button class="link" onclick={newSchedule} disabled={!answer || !!problem}>
+                <Plus size={14} strokeWidth={1.5} />{t('sch.add')}
+              </button>
+            {/if}
+            <button class="icon" title={t('pe.close')} aria-label={t('pe.close')} onclick={() => (showSchedules = false)}>
+              <X size={16} strokeWidth={1.5} />
+            </button>
+          </header>
+          <div class="rows">
+            {#if schError}<p class="note bad">{schError}</p>{/if}
+            {#if schForm}
+              {@const f = schForm}
+              <form
+                class="sch-form"
+                onsubmit={(e) => {
+                  e.preventDefault();
+                  submitSchedule();
+                }}
+              >
+                <label class="field">
+                  <span>{t('sch.name')}</span>
+                  <input class="input" bind:value={f.name} required />
+                </label>
+                <label class="field">
+                  <span>{t('sch.every')}</span>
+                  <select
+                    class="select"
+                    value={f.when.every}
+                    onchange={(e) => setEvery((e.currentTarget as HTMLSelectElement).value as Timetable['every'])}
+                  >
+                    <option value="minutes">{t('sch.kind.minutes')}</option>
+                    <option value="day">{t('sch.kind.day')}</option>
+                    <option value="week">{t('sch.kind.week')}</option>
+                    <option value="month">{t('sch.kind.month')}</option>
+                  </select>
+                </label>
+                {#if f.when.every === 'minutes'}
+                  <label class="field">
+                    <span>{t('sch.minutes')}</span>
+                    <input class="input mono" type="number" min="5" max="1440" bind:value={f.when.minutes} required />
+                  </label>
+                {:else}
+                  {#if f.when.every === 'week'}
+                    {@const w = f.when}
+                    <fieldset class="field days">
+                      <legend>{t('sch.days')}</legend>
+                      {#each weekdays as name, i (i)}
+                        <label class="day">
+                          <input
+                            type="checkbox"
+                            checked={w.days.includes(i + 1)}
+                            onchange={(e) => {
+                              const on = (e.currentTarget as HTMLInputElement).checked;
+                              w.days = on ? [...w.days, i + 1].sort() : w.days.filter((d) => d !== i + 1);
+                            }}
+                          />{name}
+                        </label>
+                      {/each}
+                    </fieldset>
+                  {:else if f.when.every === 'month'}
+                    <label class="field">
+                      <span>{t('sch.day')}</span>
+                      <input class="input mono" type="number" min="1" max="31" bind:value={f.when.day} required />
+                    </label>
+                  {/if}
+                  <label class="field">
+                    <span>{t('sch.time')}</span>
+                    <input class="input mono" type="time" bind:value={f.when.time} required />
+                  </label>
+                {/if}
+                {#if f.id !== null}
+                  <label class="check">
+                    <input type="checkbox" bind:checked={f.replace} disabled={!answer || !!problem} />{t('sch.replace')}
+                  </label>
+                {:else}
+                  <p class="muted small">{t('sch.what', { name: p.name || t(isWf ? 'pe.untitledWf' : 'pe.untitled') })}</p>
+                {/if}
+                <div class="sch-acts">
+                  <button class="btn" type="button" onclick={() => (schForm = null)}>{t('sch.cancel')}</button>
+                  <button class="btn" type="submit"><CalendarClock size={16} strokeWidth={1.5} />{t('sch.save')}</button>
+                </div>
+              </form>
+            {/if}
+            {#if scheduleList.length}
+              <table class="data">
+                <thead>
+                  <tr>
+                    <th scope="col">{t('sch.on')}</th>
+                    <th scope="col">{t('sch.name')}</th>
+                    <th scope="col">{t('sch.every')}</th>
+                    <th scope="col">{t('sch.next')}</th>
+                    <th scope="col"></th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {#each scheduleList as x (x.id)}
+                    <tr>
+                      <td>
+                        <input
+                          type="checkbox"
+                          checked={x.enabled}
+                          aria-label={t('sch.onFor', { name: x.name })}
+                          onchange={(e) => toggleSchedule(x, (e.currentTarget as HTMLInputElement).checked)}
+                        />
+                      </td>
+                      <td class="what">
+                        {x.name}
+                        <span class="muted small">{x.pipeline || t(x.kind === 'workflow' ? 'pe.untitledWf' : 'pe.untitled')}</span>
+                        {#if x.needs_env.length}
+                          <span class="caution small">{t('sch.needsEnv', { names: x.needs_env.join(', ') })}</span>
+                        {/if}
+                      </td>
+                      <td>{describe(x.when)}</td>
+                      <td class="mono">{x.enabled && x.next_at ? nextAt(x.next_at) : t('sch.off')}</td>
+                      <td class="acts">
+                        <button class="link" onclick={() => openSchedule(x)}>{t('pe.history.open')}</button>
+                        <button class="link" onclick={() => editSchedule(x)}>{t('sch.edit')}</button>
+                        <button class="link" onclick={() => removeSchedule(x)}>
+                          <Trash2 size={14} strokeWidth={1.5} />{t('sch.delete')}
+                        </button>
+                      </td>
+                    </tr>
+                  {/each}
+                </tbody>
+              </table>
+            {:else if !schForm && !schError}
+              <p class="note">{t('sch.empty')}</p>
+            {/if}
+          </div>
+        </section>
+      {/if}
       {#if showHistory}
         <section class="preview history" aria-label={t('pe.history.title')}>
           <header>
@@ -1075,6 +1587,7 @@
                         {e.name || t(e.kind === 'workflow' ? 'pe.untitledWf' : 'pe.untitled')}
                         <span class="muted small mono" title={e.version}>{t('pe.history.version', { v: e.version.slice(0, 7) })}</span>
                         {#if e.again_of}<span class="muted small">{t('pe.history.againOf', { id: e.again_of })}</span>{/if}
+                        {#if e.trigger}<span class="muted small">{t('pe.history.scheduled', { name: e.trigger })}</span>{/if}
                         {#if e.problem}<span class="neg small mono">{e.problem.message}</span>{/if}
                       </td>
                       <td class="num mono">{e.done && e.ok ? i18n.number(e.read) : ''}</td>
@@ -1356,7 +1869,7 @@
               <span>{t('pe.db.host')}</span>
               <input class="input mono" bind:value={draft.host} placeholder="localhost" />
             </label>
-            <label class="field port">
+            <label class="field">
               <span>{t('pe.db.port')}</span>
               <input class="input mono" bind:value={draft.port} placeholder={DB_PORT[draft.kind]} inputmode="numeric" />
             </label>
@@ -1371,17 +1884,43 @@
           </label>
           <label class="field">
             <span>{t('pe.db.password')}</span>
-            <input class="input" type="password" bind:value={draftPassword} autocomplete="new-password" />
+            <input
+              class="input"
+              type="password"
+              bind:value={draftPassword}
+              autocomplete="new-password"
+              placeholder={savedOf(draft.name)?.password_kept ? t('pe.db.passwordKept') : ''}
+            />
             <span class="muted small">{t('pe.db.passwordNote', { name: passwordParam(draft.name || 'NAME') })}</span>
           </label>
         {/if}
-        <p class="url mono">{draftUrl}</p>
+        {#if library}
+          <label class="check">
+            <input type="checkbox" bind:checked={draftShare} />{t('pe.db.share')}
+          </label>
+          {#if draft.kind !== 'sqlite'}
+            <label class="check">
+              <input
+                type="checkbox"
+                bind:checked={draftKeep}
+                disabled={!draftShare || !library.keychain}
+              />{t('pe.db.keep')}
+            </label>
+            {#if !library.keychain}
+              <span class="muted small">{t('pe.db.noKeychain', { name: passwordParam(draft.name || 'NAME') })}</span>
+            {/if}
+          {/if}
+        {/if}
+        <p class="url mono">{shownUrl(draftUrl)}</p>
         <div class="row">
           <button class="btn" onclick={testConnection} disabled={testing}>
             <Database size={16} strokeWidth={1.5} />{testing ? t('pe.db.testing') : t('pe.db.test')}
           </button>
           <button class="btn primary" onclick={saveConnection}>{t('pe.db.save')}</button>
         </div>
+        {#if draftFrom && savedOf(draftFrom)}
+          <button class="link" onclick={forgetSaved}>{t('pe.db.forget')}</button>
+        {/if}
         {#if connError}<span class="err">{connError}</span>{/if}
         {#if dbTest}
           {#if dbTest.ok}
@@ -1447,6 +1986,21 @@
         <button class="link" onclick={() => editConnection(null)}>
           <Plus size={14} strokeWidth={1.5} />{t('pe.db.add')}
         </button>
+        {#if reusable.length}
+          <select
+            class="select reuse"
+            aria-label={t('pe.db.reuse')}
+            value=""
+            onchange={(e) => {
+              const el = e.currentTarget as HTMLSelectElement;
+              useSaved(el.value);
+              el.value = '';
+            }}
+          >
+            <option value="" disabled>{t('pe.db.reuse')}</option>
+            {#each reusable as c (c.name)}<option value={c.name}>{c.name}</option>{/each}
+          </select>
+        {/if}
         <h2>{t('pe.params')}</h2>
         {#each p.parameters as param, i (i)}
           {#if !parseConnection(param[0], param[1])}
@@ -2152,6 +2706,54 @@
   .acts {
     white-space: nowrap;
   }
+  .sch-form {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: end;
+    gap: 12px;
+    padding: 12px 16px;
+    border-bottom: 1px solid var(--line);
+  }
+  .sch-form .field {
+    min-width: 120px;
+  }
+  .sch-form .days {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px 12px;
+    margin: 0;
+    padding: 0;
+    border: 0;
+  }
+  .days legend {
+    padding: 0;
+    margin-bottom: 4px;
+  }
+  .day,
+  .check {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    font-size: 13px;
+    color: var(--text);
+  }
+  .sch-acts {
+    display: flex;
+    gap: 8px;
+    margin-left: auto;
+  }
+  .caution {
+    color: var(--caution);
+  }
+  .pair {
+    display: grid;
+    grid-template-columns: 1fr 96px;
+    gap: 8px;
+  }
+  .reuse {
+    width: 100%;
+    color: var(--text-2);
+  }
   .acts .link + .link {
     margin-left: 12px;
   }
@@ -2186,6 +2788,35 @@
   }
   .menu button:hover {
     background: var(--raised);
+  }
+  .menu-head {
+    margin: 4px 0 0;
+    padding: 8px 12px 4px;
+    border-top: 1px solid var(--line);
+    font-size: 12px;
+    color: var(--muted);
+  }
+  .menu {
+    max-height: 70vh;
+    overflow-y: auto;
+  }
+  .palette-q {
+    height: 32px;
+    margin-bottom: 4px;
+  }
+  .find h2 {
+    white-space: nowrap;
+  }
+  .find-q {
+    flex: 0 1 280px;
+    min-width: 120px;
+    height: 32px;
+  }
+  .find header .mono {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
   .action-result {
     font-size: 12px;

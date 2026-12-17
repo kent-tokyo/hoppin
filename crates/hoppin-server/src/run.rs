@@ -163,6 +163,8 @@ struct Job {
     started_at: u64,
     /// The run this one repeats.
     again_of: Option<u64>,
+    /// What started it besides the editor (`schedule <name>`).
+    trigger: Option<String>,
     progress: Arc<Progress>,
     cancel: Arc<AtomicBool>,
     started: Instant,
@@ -190,6 +192,8 @@ pub struct RunEntry {
     /// Fingerprint of the definition that ran: runs of the same
     /// definition share it.
     pub version: String,
+    /// What started it besides the editor: `schedule <name>`.
+    pub trigger: Option<String>,
 }
 
 /// Answer of `GET /api/pipeline/runs`.
@@ -224,6 +228,7 @@ impl Job {
             problem: a.and_then(|a| a.problem),
             steps: self.pipeline.steps.len(),
             version: history::version(&self.pipeline),
+            trigger: self.trigger.clone(),
         }
     }
 }
@@ -253,6 +258,7 @@ fn entry_of(r: history::Record) -> RunEntry {
         problem: a.and_then(|a| a.problem),
         steps: r.steps,
         version: r.version,
+        trigger: r.trigger,
     }
 }
 
@@ -303,7 +309,37 @@ pub async fn pipeline_of(id: u64) -> Option<Pipeline> {
 /// Runs the pipeline of run `id` again.
 pub async fn again(id: u64, secrets: Vec<(String, String)>, base_dir: PathBuf) -> Option<u64> {
     let p = pipeline_of(id).await?;
-    Some(start_job(p, secrets, base_dir, Some(id)).await)
+    Some(start_job(p, secrets, base_dir, Some(id), None, None).await)
+}
+
+/// Runs the workflow of run `id` again from the action that failed, so the
+/// actions that succeeded before it are not run again.
+pub async fn resume(
+    id: u64,
+    secrets: Vec<(String, String)>,
+    base_dir: PathBuf,
+) -> Result<u64, String> {
+    let p = pipeline_of(id)
+        .await
+        .ok_or_else(|| format!("no run {id}"))?;
+    if !p.is_workflow() {
+        return Err(
+            "a pipeline that fails writes nothing, so there is nothing to resume: run it again"
+                .into(),
+        );
+    }
+    let answer = status(id)
+        .await
+        .and_then(|s| s.answer)
+        .ok_or_else(|| format!("run {id} has not ended"))?;
+    let failed = answer
+        .actions
+        .iter()
+        .rev()
+        .find(|a| !a.ok && a.depth == 0)
+        .map(|a| a.name.clone())
+        .ok_or_else(|| format!("run {id} has no failed action to resume from"))?;
+    Ok(start_job(p, secrets, base_dir, Some(id), None, Some(failed)).await)
 }
 
 /// Answer of `GET /api/pipeline/run/{id}`.
@@ -328,7 +364,18 @@ fn jobs() -> &'static Mutex<Vec<Arc<Job>>> {
 
 /// Starts the whole pipeline on its own thread; follow it with [`status`].
 pub async fn start(p: Pipeline, secrets: Vec<(String, String)>, base_dir: PathBuf) -> u64 {
-    start_job(p, secrets, base_dir, None).await
+    start_job(p, secrets, base_dir, None, None, None).await
+}
+
+/// Starts `p` for a schedule (no secrets: passwords come from environment
+/// variables); `trigger` names it in the history.
+pub async fn start_triggered(p: Pipeline, base_dir: PathBuf, trigger: String) -> u64 {
+    start_job(p, Vec::new(), base_dir, None, Some(trigger), None).await
+}
+
+/// Whether run `id` is still going.
+pub fn is_running(id: u64) -> bool {
+    job(id).is_some_and(|j| j.answer.lock().expect("not poisoned").is_none())
 }
 
 async fn start_job(
@@ -336,10 +383,15 @@ async fn start_job(
     secrets: Vec<(String, String)>,
     base_dir: PathBuf,
     again_of: Option<u64>,
+    trigger: Option<String>,
+    resume_from: Option<String>,
 ) -> u64 {
     let started_at = history::now_millis();
     let stored = match history::store() {
-        Some(s) => s.begin(&p, started_at, again_of).await.ok(),
+        Some(s) => s
+            .begin(&p, started_at, again_of, trigger.as_deref())
+            .await
+            .ok(),
         None => None,
     };
     let mut list = jobs().lock().expect("not poisoned");
@@ -349,6 +401,7 @@ async fn start_job(
         pipeline: p.clone(),
         started_at,
         again_of,
+        trigger,
         progress: Arc::new(Progress::new()),
         cancel: Arc::new(AtomicBool::new(false)),
         started: Instant::now(),
@@ -360,6 +413,8 @@ async fn start_job(
     drop(list);
     let handle = tokio::runtime::Handle::current();
     std::thread::spawn(move || {
+        // Passwords kept in the credential store for what was not typed.
+        let secrets = crate::secret::fill(&p, &secrets);
         let reject_file = rejected_file(id);
         if let Some(f) = &reject_file {
             let _ = std::fs::remove_file(f);
@@ -372,6 +427,7 @@ async fn start_job(
                 progress: Some(job.progress.clone()),
                 cancel: Some(job.cancel.clone()),
                 reject_file,
+                resume_from,
             },
         );
         a.cancelled = job.cancel.load(Ordering::Relaxed) && a.problem.is_some();
@@ -454,6 +510,21 @@ struct Watch {
     progress: Option<Arc<Progress>>,
     cancel: Option<Arc<AtomicBool>>,
     reject_file: Option<PathBuf>,
+    /// Workflows: the action to start at.
+    resume_from: Option<String>,
+}
+
+/// `p` with every secret declared as a parameter: passwords such as
+/// `SALES_PASSWORD` are only named inside `${...}` in the URL, and the
+/// engine refuses values for parameters it does not know.
+fn declared(p: &Pipeline, secrets: &[(String, String)]) -> Pipeline {
+    let mut p = p.clone();
+    for (k, _) in secrets {
+        if !p.parameters.iter().any(|(n, _)| n == k) {
+            p.parameters.push((k.clone(), String::new()));
+        }
+    }
+    p
 }
 
 fn run_with(
@@ -462,13 +533,14 @@ fn run_with(
     base_dir: &Path,
     watch: Watch,
 ) -> RunAnswer {
+    let p = &declared(p, secrets);
     let started = Instant::now();
     let mut answer = RunAnswer {
         base_dir: base_dir.display().to_string(),
         ..RunAnswer::default()
     };
     if p.is_workflow() {
-        run_workflow(p, secrets, base_dir, watch.cancel, &mut answer);
+        run_workflow(p, secrets, base_dir, watch, &mut answer);
         answer.millis = started.elapsed().as_millis() as u64;
         return answer;
     }
@@ -509,7 +581,7 @@ fn run_workflow(
     p: &Pipeline,
     secrets: &[(String, String)],
     base_dir: &Path,
-    cancel: Option<Arc<AtomicBool>>,
+    watch: Watch,
     answer: &mut RunAnswer,
 ) {
     let a = compose(p);
@@ -525,7 +597,8 @@ fn run_workflow(
         }
     };
     let opts = RunOptions {
-        cancel,
+        cancel: watch.cancel,
+        resume_from: watch.resume_from,
         ..options(base_dir, secrets)
     };
     match workflow::run(&def, &opts) {
@@ -705,6 +778,7 @@ pub fn preview(
     secrets: &[(String, String)],
     base_dir: &Path,
 ) -> PreviewAnswer {
+    let p = &declared(p, secrets);
     let started = Instant::now();
     let mut answer = PreviewAnswer {
         step: step.to_string(),
@@ -935,6 +1009,21 @@ when = "false"
     }
 
     #[test]
+    fn passwords_named_only_in_a_url_can_be_given() {
+        // The editor writes `${DB_PASSWORD}` into the URL without declaring
+        // DB_PASSWORD; the password typed in the page must still be used.
+        let (dir, mut p) = setup();
+        p.parameters
+            .push(("DB_URL".into(), "postgres://app:${DB_PASSWORD}@db/x".into()));
+        p.steps[2].fields[0].value = "\"big_${DB_PASSWORD}.csv\"".into();
+        let secrets = [("DB_PASSWORD".to_string(), "pw".to_string())];
+        let a = run(&p, &secrets, dir.path());
+        assert_eq!(a.problem, None);
+        assert!(dir.path().join("big_pw.csv").exists());
+        assert_eq!(preview(&p, "大口", &secrets, dir.path()).problem, None);
+    }
+
+    #[test]
     fn preview_ignores_problems_after_the_step() {
         let (dir, mut p) = setup();
         p.steps[3].fields.clear(); // 小口出力 without `file`
@@ -1022,6 +1111,61 @@ when = "false"
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
         }
         panic!("run {id} did not end");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn workflows_resume_from_the_failed_action() {
+        let dir = tempfile::tempdir().unwrap();
+        let wf = parse_text(
+            r#"
+format = 1
+name = "月次"
+
+[[actions]]
+name = "準備"
+type = "log"
+text = "開始"
+
+[[actions]]
+name = "確認"
+type = "file-exists"
+file = "入力.csv"
+
+[[actions]]
+name = "完了"
+type = "log"
+text = "終了"
+
+[[hops]]
+from = "準備"
+to = "確認"
+
+[[hops]]
+from = "確認"
+to = "完了"
+"#,
+        )
+        .pipeline
+        .unwrap();
+        let base = dir.path().to_path_buf();
+        let id = start(wf.clone(), Vec::new(), base.clone()).await;
+        let a = finished(id).await.answer.unwrap();
+        assert!(a.problem.is_some());
+        std::fs::write(dir.path().join("入力.csv"), "a\n").unwrap();
+        let id2 = resume(id, Vec::new(), base.clone()).await.unwrap();
+        let a = finished(id2).await.answer.unwrap();
+        assert_eq!(a.problem, None);
+        let ran: Vec<_> = a.actions.iter().map(|x| x.name.as_str()).collect();
+        assert_eq!(ran, ["確認", "完了"]);
+        // Nothing failed: nothing to resume.
+        let e = resume(id2, Vec::new(), base.clone()).await.unwrap_err();
+        assert!(e.contains("no failed action"), "{e}");
+        // Pipelines are run again instead.
+        let (_d, p) = setup();
+        let id3 = start(p, Vec::new(), base.clone()).await;
+        finished(id3).await;
+        let e = resume(id3, Vec::new(), base).await.unwrap_err();
+        assert!(e.contains("run it again"), "{e}");
     }
 
     #[tokio::test(flavor = "multi_thread")]
