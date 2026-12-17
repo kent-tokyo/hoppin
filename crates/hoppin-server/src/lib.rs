@@ -19,6 +19,9 @@
 //!   `POST /api/pipeline/compose` (the editor's model as JSON) and
 //!   `POST /api/pipeline/import-hop?name=<file name>` (an Apache Hop
 //!   `.hpl` file): the pipeline editor (see [`pipeline`])
+//! - `GET /api/pipeline/files?q=WORDS`: pipelines and workflows in the
+//!   folder `hoppin serve` was started in, searched; `GET
+//!   /api/pipeline/file?path=REL`: one of them, opened (see [`files`])
 //! - `POST /api/pipeline/preview` (`{pipeline, step}`) and
 //!   `POST /api/pipeline/run` (`{pipeline, secrets}`; answers `{id}`, then
 //!   `GET /api/pipeline/run/{id}` gives the counts so far and, once
@@ -53,6 +56,7 @@
 pub mod connections;
 pub mod db;
 pub mod excel;
+pub mod files;
 pub mod history;
 pub mod messages;
 pub mod pipeline;
@@ -100,6 +104,8 @@ pub fn router() -> Router {
         .route("/api/pipeline/run/{id}/cancel", post(pipeline_run_cancel))
         .route("/api/pipeline/runs", get(pipeline_runs))
         .route("/api/pipeline/runs/{id}", get(pipeline_of_run))
+        .route("/api/pipeline/files", get(pipeline_files))
+        .route("/api/pipeline/file", get(pipeline_file))
         .route("/api/pipeline/runs/{id}/again", post(pipeline_run_again))
         .route("/api/pipeline/runs/{id}/resume", post(pipeline_run_resume))
         .route(
@@ -439,6 +445,32 @@ async fn pipeline_run_again(
             Json(ApiError::new(format!("no run {id}"))),
         )
             .into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+struct FindQuery {
+    #[serde(default)]
+    q: String,
+}
+
+async fn pipeline_files(Query(f): Query<FindQuery>) -> Response {
+    match tokio::task::spawn_blocking(move || files::find(&base_dir(), &f.q)).await {
+        Ok(a) => Json(a).into_response(),
+        Err(e) => server_error(e.to_string()),
+    }
+}
+
+#[derive(Deserialize)]
+struct FileQuery {
+    path: String,
+}
+
+async fn pipeline_file(Query(f): Query<FileQuery>) -> Response {
+    match tokio::task::spawn_blocking(move || files::open(&base_dir(), &f.path)).await {
+        Ok(Ok(a)) => Json(a).into_response(),
+        Ok(Err(e)) => bad_request(e),
+        Err(e) => server_error(e.to_string()),
     }
 }
 

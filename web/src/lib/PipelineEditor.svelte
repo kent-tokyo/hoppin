@@ -23,11 +23,13 @@
     Network,
     CalendarClock,
     StepForward,
+    Search,
   } from '@lucide/svelte';
   import { i18n } from './i18n.svelte';
   import { listenForDrops } from './drop';
   import { History as Changes } from './history';
   import ColumnMap from './ColumnMap.svelte';
+  import { TEMPLATE_IDS, template, type TemplateId } from './templates';
   import { ApiError } from './api';
   import {
     DB_KINDS,
@@ -65,6 +67,8 @@
     runHistory,
     cancelRun,
     deleteSchedule,
+    findFiles,
+    openFile,
     forgetConnection,
     keepConnection,
     savedConnections,
@@ -88,6 +92,7 @@
     type RunAnswer,
     type RunEntry,
     type ConnectionLibrary,
+    type FoundFile,
     type Schedule,
     type Timetable,
     type RunList,
@@ -458,6 +463,66 @@
   }
 
   let newMenu = $state(false);
+
+  /** Starts from a template, after asking when the editor has steps. */
+  function startFrom(id: TemplateId) {
+    newMenu = false;
+    if (p.steps.length && !confirm(t('pe.newConfirm'))) return;
+    p = template(id, t);
+    preview = null;
+    runResult = null;
+    counts = {};
+    notes = [];
+    answer = null;
+    sel = null;
+  }
+
+  // --- Finding pipelines in the folder -----------------------------------
+
+  let showFind = $state(false);
+  let findQuery = $state('');
+  let found = $state<{ folder: string; files: FoundFile[]; more: boolean } | null>(null);
+  let findError = $state('');
+  let findTimer: ReturnType<typeof setTimeout> | undefined;
+
+  function search(now = false) {
+    clearTimeout(findTimer);
+    const q = findQuery;
+    findTimer = setTimeout(
+      async () => {
+        try {
+          const a = await findFiles(q);
+          if (q === findQuery) {
+            found = a;
+            findError = '';
+          }
+        } catch (e) {
+          findError = failure(e);
+        }
+      },
+      now ? 0 : 200,
+    );
+  }
+
+  async function openFound(f: FoundFile) {
+    if (p.steps.length && !confirm(t('pe.newConfirm'))) return;
+    try {
+      const a = await openFile(f.path);
+      if (!a.pipeline) {
+        loadError = a.problem?.message ?? 'error';
+        return;
+      }
+      p = a.pipeline;
+      notes = a.notes ?? [];
+      answer = a;
+      sel = null;
+      preview = null;
+      runResult = null;
+      counts = {};
+    } catch (e) {
+      findError = failure(e);
+    }
+  }
 
   function startNew(kind: Kind) {
     newMenu = false;
@@ -966,11 +1031,27 @@
             <button role="menuitem" onclick={() => startNew('workflow')}>
               <span>{t('pe.newWorkflow')}</span><span class="muted small">{t('pe.newWorkflowHint')}</span>
             </button>
+            <p class="menu-head">{t('pe.templates')}</p>
+            {#each TEMPLATE_IDS as id (id)}
+              <button role="menuitem" onclick={() => startFrom(id)}>
+                <span>{t(`tpl.${id}`)}</span><span class="muted small">{t(`tpl.${id}Hint`)}</span>
+              </button>
+            {/each}
           </div>
         {/if}
       </div>
       <button class="btn" onclick={() => fileInput.click()}>
         <FolderOpen size={16} strokeWidth={1.5} />{t('pe.open')}
+      </button>
+      <button
+        class="btn"
+        aria-pressed={showFind}
+        onclick={() => {
+          showFind = !showFind;
+          if (showFind) search(true);
+        }}
+      >
+        <Search size={16} strokeWidth={1.5} />{t('pe.find.button')}
       </button>
       <button class="btn" aria-pressed={showToml} onclick={() => (showToml = !showToml)} disabled={!answer}>
         <Code size={16} strokeWidth={1.5} />{t('pe.toml')}
@@ -1247,6 +1328,65 @@
         {/if}
       </div>
       {#if p.steps.length}<p class="canvas-hint">{t('pe.connectHint')}</p>{/if}
+      {#if showFind}
+        <section class="preview history find" aria-label={t('pe.find.title')}>
+          <header>
+            <h2>{t('pe.find.title')}</h2>
+            <input
+              class="input find-q"
+              type="search"
+              bind:value={findQuery}
+              oninput={() => search()}
+              placeholder={t('pe.find.placeholder')}
+              aria-label={t('pe.find.placeholder')}
+            />
+            <span class="muted small mono" title={found?.folder ?? ''}>{found?.folder ?? ''}</span>
+            <span class="spacer"></span>
+            <button class="icon" title={t('pe.close')} aria-label={t('pe.close')} onclick={() => (showFind = false)}>
+              <X size={16} strokeWidth={1.5} />
+            </button>
+          </header>
+          <div class="rows">
+            {#if findError}<p class="note bad">{findError}</p>{/if}
+            {#if found?.files.length}
+              <table class="data">
+                <thead>
+                  <tr>
+                    <th scope="col">{t('pe.find.name')}</th>
+                    <th scope="col">{t('pe.find.steps')}</th>
+                    <th scope="col">{t('pe.find.modified')}</th>
+                    <th scope="col"></th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {#each found.files as f (f.path)}
+                    <tr>
+                      <td class="what" title={f.description}>
+                        {f.name}
+                        <span class="muted small mono">{f.path}</span>
+                        {#if f.problem}<span class="neg small mono">{f.problem}</span>{/if}
+                      </td>
+                      <td class="what">
+                        <span class="muted small">{t(f.kind === 'workflow' ? 'pe.find.actionsN' : 'pe.find.stepsN', { n: i18n.number(f.steps.length) })}{f.format === 'hop' ? ` · ${t('pe.find.hop')}` : ''}</span>
+                        <span class="small">{f.steps.join(' · ')}</span>
+                      </td>
+                      <td class="mono">{when(f.modified)}</td>
+                      <td class="acts">
+                        <button class="link" onclick={() => openFound(f)}>
+                          <FolderOpen size={14} strokeWidth={1.5} />{t('pe.history.open')}
+                        </button>
+                      </td>
+                    </tr>
+                  {/each}
+                </tbody>
+              </table>
+              {#if found.more}<p class="note">{t('pe.find.more', { n: i18n.number(found.files.length) })}</p>{/if}
+            {:else if found}
+              <p class="note">{findQuery.trim() ? t('pe.find.none') : t('pe.find.empty')}</p>
+            {/if}
+          </div>
+        </section>
+      {/if}
       {#if showSchedules}
         <section class="preview history schedules" aria-label={t('sch.title')}>
           <header>
@@ -2634,6 +2774,31 @@
   }
   .menu button:hover {
     background: var(--raised);
+  }
+  .menu-head {
+    margin: 4px 0 0;
+    padding: 8px 12px 4px;
+    border-top: 1px solid var(--line);
+    font-size: 12px;
+    color: var(--muted);
+  }
+  .menu {
+    max-height: 70vh;
+    overflow-y: auto;
+  }
+  .find h2 {
+    white-space: nowrap;
+  }
+  .find-q {
+    flex: 0 1 280px;
+    min-width: 120px;
+    height: 32px;
+  }
+  .find header .mono {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
   .action-result {
     font-size: 12px;

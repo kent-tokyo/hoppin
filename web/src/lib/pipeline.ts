@@ -197,6 +197,23 @@ export const runHistory = () => call<RunList>('/api/pipeline/runs', {});
 export const pipelineOfRun = (id: number) => call<Pipeline>(`/api/pipeline/runs/${id}`, {});
 export const runAgain = (id: number, secrets: Secrets) =>
   call<{ id: number }>(`/api/pipeline/runs/${id}/again`, json({ secrets }));
+/** A pipeline or workflow file in the folder hoppin serve was started in. */
+export interface FoundFile {
+  path: string;
+  name: string;
+  description: string;
+  kind: Kind;
+  format: 'hoppin' | 'hop';
+  steps: string[];
+  types: string[];
+  modified: number;
+  problem: string | null;
+}
+
+export const findFiles = (q: string) =>
+  call<{ folder: string; files: FoundFile[]; more: boolean }>(`/api/pipeline/files?q=${encodeURIComponent(q)}`, {});
+export const openFile = (path: string) => call<Answer>(`/api/pipeline/file?path=${encodeURIComponent(path)}`, {});
+
 /** Runs a failed workflow again from the action that failed. */
 export const resumeRun = (id: number, secrets: Secrets) =>
   call<{ id: number }>(`/api/pipeline/runs/${id}/resume`, json({ secrets }));

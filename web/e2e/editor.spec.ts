@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 const WORK = join(import.meta.dirname, '.work');
@@ -118,7 +118,7 @@ test('a step can be previewed and the pipeline run', async ({ page }) => {
 test('a workflow can be built from the palette and run', async ({ page }) => {
   await openWith(page, null);
   await page.locator('.menu-wrap > .btn').click();
-  await page.locator('.menu button', { hasText: 'Workflow' }).click();
+  await page.locator('.menu button', { hasText: /^Workflow/ }).click();
   await page.locator('.palette button', { hasText: 'Write to log' }).first().click();
   const text = page.locator('.inspector label.field', { hasText: 'text' }).locator('input, textarea').first();
   await text.fill('月次処理');
@@ -393,4 +393,43 @@ test('a failed workflow resumes from the action that failed', async ({ page }) =
   writeFileSync(join(WORK, '再開用.csv'), 'a\n1\n');
   await resume.click();
   await expect(page.locator('.banner.ok')).toContainText('2 actions ran');
+});
+
+test('every template starts a valid definition', async ({ page }) => {
+  await openWith(page, null);
+  page.on('dialog', (d) => d.accept());
+  const names = [
+    'Clean a CSV file',
+    'Load Excel into a database',
+    'Monthly totals by store',
+    'Join two files',
+    'Copy a table between databases',
+    'Monthly run with failure notice',
+  ];
+  for (const name of names) {
+    await page.locator('.menu-wrap > .btn').click();
+    await page.locator('.menu button', { hasText: name }).click();
+    await expect(page.locator('h1')).toHaveText(name);
+    await expect(page.locator('.status')).toHaveAttribute('data-state', 'ok');
+  }
+});
+
+test('pipelines in the folder can be searched and opened', async ({ page }) => {
+  mkdirSync(join(WORK, '月次'), { recursive: true });
+  writeFileSync(
+    join(WORK, '月次', '大阪の売上.hoppin.toml'),
+    `name = "大阪の売上"\ndescription = "店舗別の集計"\n\n[[steps]]\nname = "読込"\ntype = "csv-input"\nfile = "売上.csv"\n\n[[steps]]\nname = "大阪"\ntype = "filter"\ncondition = "店舗 = '大阪'"\n\n[[steps]]\nname = "出力"\ntype = "csv-output"\nfile = "大阪.csv"\n`,
+  );
+  await openWith(page, null);
+  await page.locator('.toolbar button', { hasText: 'Find' }).click();
+  const panel = page.locator('section.find');
+  await expect(panel.locator('tbody tr', { hasText: '大阪の売上' })).toBeVisible();
+  await panel.getByRole('searchbox').fill('集計 filter');
+  await expect(panel.locator('tbody tr')).toHaveCount(1);
+  await panel.getByRole('searchbox').fill('札幌');
+  await expect(panel).toContainText('Nothing matches');
+  await panel.getByRole('searchbox').fill('大阪');
+  await panel.locator('tbody tr').first().getByRole('button', { name: 'Open' }).click();
+  await expect(page.locator('h1')).toHaveText('大阪の売上');
+  await expect(page.locator('.node[data-name="大阪"]')).toBeVisible();
 });
