@@ -243,7 +243,7 @@ regex_replace(電話, '[^0-9]', '')
 | 種類 | 関数 |
 |---|---|
 | 空の値 | `coalesce(a, b, ...)`（`nvl`、`if_null` も可）、`null_if(a, b)`、`if(条件, a, b)` |
-| 文字列 | `trim`、`ltrim`、`rtrim`（全角空白も除く）、`upper`、`lower`、`initcap`、`length`、`left(s, n)`、`right(s, n)`、`substr(s, 開始[, 長さ])`（1 始まり、文字単位）、`replace(s, 検索, 置換)`、`regex_replace(s, パターン, 置換)`（グループは `$1`）、`regex_match(s, パターン)`、`regex_extract(s, パターン[, グループ])`、`pad_left(s, n[, 文字])`、`pad_right`、`concat(...)`、`csv_line(区切り, 囲み文字, 値...)`（区切り・囲み文字・改行を含む値だけ囲み、囲み文字は二重にする。CSV の 1 行）、`only_digits`、`remove_digits`、`split_part(s, 区切り, n)`、`normalize_width`（全角英数を半角、半角カナを全角に） |
+| 文字列 | `trim`、`ltrim`、`rtrim`（全角空白も除く）、`upper`、`lower`、`initcap`、`length`、`left(s, n)`、`right(s, n)`、`substr(s, 開始[, 長さ])`（1 始まり、文字単位）、`replace(s, 検索, 置換)`、`regex_replace(s, パターン, 置換)`（グループは `$1`）、`regex_match(s, パターン)`、`regex_extract(s, パターン[, グループ])`、`pad_left(s, n[, 文字])`、`pad_right`、`concat(...)`、`csv_line(区切り, 囲み文字, 値...)`（区切り・囲み文字・改行を含む値だけ囲み、囲み文字は二重にする。CSV の 1 行）、`only_digits`、`remove_digits`、`split_part(s, 区切り, n)`、`json_value(json, パス)`（JSON の文字列から値を 1 つ取り出す: `$.data.items[0].name`。オブジェクトと配列は JSON の文字列、ないパスは空）、`normalize_width`（全角英数を半角、半角カナを全角に） |
 | 数値 | `round(x[, 桁])`（四捨五入。負の桁で十の位・百の位…に丸める）、`round_half_even(x[, 桁])`（銀行丸め）、`floor`、`ceil`、`abs`、`mod(a, b)` |
 | 日付 | `year`、`month`、`day`、`quarter`、`day_of_week`（月曜 = 1 … 日曜 = 7）、`day_of_year`、`week_of_year`（ISO 週番号）、`hour`、`minute`、`second`、`add_days(d, n)`、`add_months(d, n)`（31 日は月末日に合わせる）、`add_hours`、`add_minutes`、`add_seconds`、`days_between(開始, 終了)`、`first_day`、`last_day` |
 | 変換 | `to_date(s[, パターン])`、`to_timestamp(s[, パターン])`（パターン省略時は入力ファイルと同じ日付表記を読む: `2026/11/4`、`20261104`、`令和8年11月4日` など）、`format_date(d, パターン)`、`to_text`、`to_number`（業務表記を読む）、`to_integer`（小数はリジェクト） |
