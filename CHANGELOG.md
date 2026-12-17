@@ -9,17 +9,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- Incremental loads no longer miss rows that get the same time as the last row read. The checkpoint now saves the last row's key too (`incremental-key`, by default the table's primary key) and reads `updated > t OR (updated = t AND id > k)`. Dates and timestamps are written as typed literals on Oracle. ([#NN])
-- A pipeline with several database outputs no longer writes the first outputs when a later one fails on a missing table, a duplicate key or a value that does not fit. Every database output now loads and checks its rows before the first one commits. ([#NN])
+- Incremental loads no longer miss rows that get the same time as the last row read. The checkpoint now saves the last row's key too (`incremental-key`, by default the table's primary key) and reads `updated > t OR (updated = t AND id > k)`. Dates and timestamps are written as typed literals on Oracle. ([#110])
+- A pipeline with several database outputs no longer writes the first outputs when a later one fails on a missing table, a duplicate key or a value that does not fit. Every database output now loads and checks its rows before the first one commits. ([#110])
 
 ### Added
 
-- `lookback` on an incremental `db-input` reads again the rows from a window before the last value (`"30m"`, `"2d"`, or a number), for rows written late. `incremental-nulls = "every-run"` reads rows with no value on every run. Both stop with a hint when a `db-output` would add the rows twice. `hoppin db copy` gains `--incremental-key` and `--lookback`. ([#NN])
-- Tests for same-time, late and NULL rows on five databases, for running upserts again without changes, and for reruns after a partial failure. ([#NN])
+- `lookback` on an incremental `db-input` reads again the rows from a window before the last value (`"30m"`, `"2d"`, or a number), for rows written late. `incremental-nulls = "every-run"` reads rows with no value on every run. Both stop with a hint when a `db-output` would add the rows twice. `hoppin db copy` gains `--incremental-key` and `--lookback`. ([#110])
+- Tests for same-time, late and NULL rows on five databases, for running upserts again without changes, and for reruns after a partial failure. ([#110])
 
 ### Changed
 
-- A damaged checkpoint file stops the run with how to recover. `--full` then reads everything and keeps the damaged file as `.json.broken`. Checkpoints are flushed to disk before they replace the old file. ([#NN])
+- A damaged checkpoint file stops the run with how to recover. `--full` then reads everything and keeps the damaged file as `.json.broken`. Checkpoints are flushed to disk before they replace the old file. ([#110])
 
 ## [0.6.0] - 2026-12-17
 
@@ -488,6 +488,7 @@ First published release (`hoppin` (CLI, `cargo install hoppin`), `hoppin-core`, 
 [#71]: https://github.com/kent-tokyo/hoppin/pull/71
 [#72]: https://github.com/kent-tokyo/hoppin/pull/72
 [#73]: https://github.com/kent-tokyo/hoppin/pull/73
+[#110]: https://github.com/kent-tokyo/hoppin/pull/110
 [#108]: https://github.com/kent-tokyo/hoppin/pull/108
 [#107]: https://github.com/kent-tokyo/hoppin/pull/107
 [#106]: https://github.com/kent-tokyo/hoppin/pull/106
