@@ -252,7 +252,7 @@ fn compare(args: &[String]) -> Result<u8, String> {
         path.ok_or("give a .hpl file, for example: hoppin hop compare --hop ~/hop sales.hpl")?;
     let imported = hoppin_hop::import::import(&path, &env)?;
     let def = imported.definition;
-    let base_dir = std::fs::canonicalize(&path)
+    let base_dir = hoppin_core::paths::canonicalize(&path)
         .ok()
         .and_then(|p| p.parent().map(PathBuf::from))
         .unwrap_or_default();
@@ -377,7 +377,8 @@ fn run_hop(
             script.display()
         ));
     }
-    let hpl = std::fs::canonicalize(hpl).map_err(|e| format!("{}: {e}", hpl.display()))?;
+    let hpl =
+        hoppin_core::paths::canonicalize(hpl).map_err(|e| format!("{}: {e}", hpl.display()))?;
     let before = std::fs::metadata(out).and_then(|m| m.modified()).ok();
     let mut cmd = std::process::Command::new(&script);
     cmd.current_dir(dir)

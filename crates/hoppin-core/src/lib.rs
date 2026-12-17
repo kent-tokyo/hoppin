@@ -7,6 +7,7 @@ pub mod locale;
 pub mod notify;
 pub mod number;
 pub mod output;
+pub mod paths;
 pub mod period;
 pub mod rowfilter;
 pub mod sql;

@@ -39,7 +39,7 @@ pub fn import(path: &Path, env_files: &[std::path::PathBuf]) -> Result<Imported,
         env_vars.extend(environment_values(f)?);
         project.add_environment_file(f)?;
     }
-    let folder = std::fs::canonicalize(path)
+    let folder = hoppin_core::paths::canonicalize(path)
         .ok()
         .and_then(|p| p.parent().map(Path::to_path_buf))
         .unwrap_or_default();

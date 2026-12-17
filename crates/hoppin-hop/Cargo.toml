@@ -13,6 +13,7 @@ workspace = true
 
 
 [dependencies]
+hoppin-core.workspace = true
 hoppin-engine.workspace = true
 quick-xml.workspace = true
 serde.workspace = true

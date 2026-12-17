@@ -105,8 +105,8 @@ pub fn analyze(path: &Path, env_files: &[PathBuf]) -> Result<Report, String> {
     if !path.exists() {
         return Err(format!("{} does not exist", path.display()));
     }
-    let path =
-        &std::fs::canonicalize(path).map_err(|e| format!("cannot open {}: {e}", path.display()))?;
+    let path = &hoppin_core::paths::canonicalize(path)
+        .map_err(|e| format!("cannot open {}: {e}", path.display()))?;
     let mut project = Project::find(path);
     for f in env_files {
         project.add_environment_file(f)?;
@@ -196,7 +196,7 @@ fn collect_files(dir: &Path, out: &mut Vec<PathBuf>) {
 }
 
 fn relative(p: &Path, root: &Path) -> PathBuf {
-    p.strip_prefix(root).unwrap_or(p).to_path_buf()
+    hoppin_core::paths::slashed(p.strip_prefix(root).unwrap_or(p))
 }
 
 fn builtin(name: &str) -> bool {
@@ -476,7 +476,7 @@ fn build(project: Project, parsed: Vec<(PathBuf, HopFile)>, unreadable: Vec<Unre
 }
 
 fn normalize(p: &Path) -> PathBuf {
-    std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf())
+    hoppin_core::paths::canonicalize(p).unwrap_or_else(|_| p.to_path_buf())
 }
 
 /// One chain of transforms: at most one enabled hop into and out of each

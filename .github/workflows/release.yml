@@ -78,7 +78,7 @@ jobs:
           ref: ${{ needs.check.outputs.ref }}
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - run: cargo test --workspace --locked
+      - run: cargo test --workspace --locked --no-fail-fast
 
   publish:
     name: tag + crates.io + GitHub Release
