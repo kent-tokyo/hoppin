@@ -5,7 +5,7 @@ import { join } from 'node:path';
 const WORK = join(import.meta.dirname, '.work');
 
 /** Opens the editor with `pipeline` as the saved copy. */
-async function openWith(page: Page, pipeline: object | null) {
+async function openWith(page: Page, pipeline: object | null, valid = true) {
   await page.goto('/#pipeline');
   await page.evaluate((p) => {
     localStorage.setItem('hoppin.locale', 'en');
@@ -14,7 +14,7 @@ async function openWith(page: Page, pipeline: object | null) {
   }, pipeline);
   await page.reload();
   await expect(page.locator('.editor .toolbar')).toBeVisible();
-  if (pipeline) await expect(page.locator('.status')).toHaveAttribute('data-state', 'ok');
+  if (pipeline) await expect(page.locator('.status')).toHaveAttribute('data-state', valid ? 'ok' : 'bad');
 }
 
 const field = (key: string, value: string) => ({ key, value });
@@ -129,4 +129,105 @@ test('a workflow can be built from the palette and run', async ({ page }) => {
   await page.locator('.toolbar button', { hasText: /^\s*Run\s*$/ }).click();
   await expect(page.locator('.banner.ok')).toContainText('1 actions ran');
   expect(await toml(page)).toContain('[[actions]]');
+});
+
+test('the step a run stopped at is marked and selected', async ({ page }) => {
+  const broken = structuredClone(FILTER);
+  broken.steps[1].fields = [field('condition', '"地域 = \'東京\'"')];
+  await openWith(page, broken);
+  page.on('dialog', (d) => d.accept());
+  await page.locator('.toolbar button', { hasText: /^\s*Run\s*$/ }).click();
+  await expect(page.locator('.banner.bad')).toContainText('地域');
+  const node = page.locator('.node[data-name="東京"]');
+  await expect(node).toHaveClass(/bad/);
+  await expect(node).toContainText('Stopped here');
+  await expect(node).toHaveClass(/selected/);
+  await expect(page.locator('.node[data-name="出力"]')).not.toHaveClass(/bad/);
+});
+
+test('undo and redo', async ({ page }) => {
+  await openWith(page, FILTER);
+  const undo = page.locator('.toolbar button[aria-label^="Undo"]');
+  const redo = page.locator('.toolbar button[aria-label^="Redo"]');
+  await expect(undo).toBeDisabled();
+
+  await page.locator('.node[data-name="東京"]').click();
+  await page.keyboard.press('Delete');
+  await expect(page.locator('.node')).toHaveCount(2);
+  await page.locator('.node[data-name="出力"]').click();
+  const name = page.locator('.inspector label.field', { hasText: 'Step name' }).locator('input');
+  await name.fill('結果');
+  await name.press('Enter');
+  await expect(page.locator('.node[data-name="結果"]')).toBeVisible();
+
+  await page.locator('.canvas').click({ position: { x: 5, y: 5 } });
+  await page.keyboard.press('Control+z');
+  await expect(page.locator('.node[data-name="出力"]')).toBeVisible();
+  await undo.click();
+  await expect(page.locator('.node')).toHaveCount(3);
+  await expect(undo).toBeDisabled();
+  expect(await toml(page)).toContain('condition = "店舗 = \'東京\'"');
+
+  await redo.click();
+  await expect(page.locator('.node')).toHaveCount(2);
+  await page.keyboard.press('Control+Shift+z');
+  await expect(page.locator('.node[data-name="結果"]')).toBeVisible();
+  await expect(redo).toBeDisabled();
+});
+
+test('arrange lays the steps out along the hops, and can be undone', async ({ page }) => {
+  await openWith(page, { ...FILTER, layout: { 売上: [600, 300], 東京: [40, 40], 出力: [300, 500] } });
+  const left = (name: string) => page.locator(`.node[data-name="${name}"]`).evaluate((n) => (n as HTMLElement).offsetLeft);
+  await page.locator('.toolbar button[aria-label="Arrange the steps"]').click();
+  await expect.poll(() => left('売上')).toBe(48);
+  expect(await left('東京')).toBeGreaterThan(48);
+  expect(await left('出力')).toBeGreaterThan(await left('東京'));
+  await page.locator('.toolbar button[aria-label^="Undo"]').click();
+  await expect.poll(() => left('売上')).toBe(600);
+});
+
+test('columns are picked, renamed and typed from the columns coming in', async ({ page }) => {
+  await openWith(page, {
+    ...FILTER,
+    steps: [
+      FILTER.steps[0],
+      { name: '選択', type: 'select', fields: [] },
+      { name: '名前', type: 'rename', fields: [] },
+      { name: '型', type: 'cast', fields: [] },
+      { name: '出力', type: 'csv-output', fields: [field('file', '"列.csv"')] },
+    ],
+    hops: [
+      { from: '売上', to: '選択', when: 'rows' },
+      { from: '選択', to: '名前', when: 'rows' },
+      { from: '名前', to: '型', when: 'rows' },
+      { from: '型', to: '出力', when: 'rows' },
+    ],
+    layout: {},
+  }, false);
+  const map = page.locator('.colmap');
+
+  await page.locator('.node[data-name="選択"]').click();
+  await map.locator('button', { hasText: 'Read columns from 売上' }).click();
+  await map.getByLabel('Keep: 金額').check();
+  await map.getByLabel('Keep: 店舗').check();
+  await toml(page);
+  await expect(page.locator('pre.toml')).toContainText('columns = ["店舗", "金額"]');
+
+  await page.locator('.node[data-name="名前"]').click();
+  await map.locator('button', { hasText: 'Read columns from 選択' }).click();
+  await expect(map.locator('tbody tr')).toHaveCount(2);
+  await map.getByLabel('New name: 金額').fill('売上金額');
+  await map.getByLabel('New name: 金額').press('Enter');
+  await expect(page.locator('pre.toml')).toContainText('columns = { "金額" = "売上金額" }');
+
+  await page.locator('.node[data-name="型"]').click();
+  await map.locator('button', { hasText: 'Read columns from 名前' }).click();
+  await map.getByLabel('Type: 売上金額').fill('decimal(12,2)');
+  await map.getByLabel('Type: 売上金額').press('Enter');
+  await expect(page.locator('pre.toml')).toContainText('columns = { "売上金額" = "decimal(12,2)" }');
+
+  page.on('dialog', (d) => d.accept());
+  await page.locator('.toolbar button', { hasText: /^\s*Run\s*$/ }).click();
+  await expect(page.locator('.banner.ok')).toBeVisible();
+  expect(readFileSync(join(WORK, '列.csv'), 'utf8').split('\n')[0]).toBe('店舗,売上金額');
 });

@@ -16,9 +16,14 @@
     Database,
     History,
     RotateCcw,
+    Undo2,
+    Redo2,
+    Network,
   } from '@lucide/svelte';
   import { i18n } from './i18n.svelte';
   import { listenForDrops } from './drop';
+  import { History as Changes } from './history';
+  import ColumnMap from './ColumnMap.svelte';
   import { ApiError } from './api';
   import {
     DB_KINDS,
@@ -47,6 +52,9 @@
     previewStep,
     removeStep,
     renameStep,
+    arrange,
+    COLUMN_STEPS,
+    inputOf,
     pipelineOfRun,
     runAgain,
     runHistory,
@@ -133,6 +141,8 @@
   });
   const selectedHop = $derived(sel?.kind === 'hop' ? p.hops[sel.index] ?? null : null);
   const problem = $derived(answer?.problem ?? null);
+  /** The step a run or a preview stopped at. */
+  const stoppedAt = $derived(runResult?.problem?.step ?? preview?.problem?.step ?? null);
   const size = $derived(
     Object.values(layout).reduce(
       ([w, h], [x, y]) => [Math.max(w, x + NODE_W + 160), Math.max(h, y + NODE_H + 160)],
@@ -148,7 +158,12 @@
     const key = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement;
       if (target.closest('input, textarea, select')) return;
-      if ((e.key === 'Delete' || e.key === 'Backspace') && sel) {
+      const mod = e.ctrlKey || e.metaKey;
+      if (mod && !e.altKey && (e.key === 'z' || e.key === 'Z' || e.key === 'y')) {
+        e.preventDefault();
+        if (e.key === 'y' || e.shiftKey) redo();
+        else undo();
+      } else if ((e.key === 'Delete' || e.key === 'Backspace') && sel) {
         e.preventDefault();
         deleteSelection();
       } else if (e.key === 'Escape') {
@@ -168,6 +183,9 @@
   let shape = '';
   $effect(() => {
     const snapshot = JSON.stringify(p);
+    changes.record(snapshot, moving ? `move ${drags}` : undefined);
+    canUndo = changes.canUndo;
+    canRedo = changes.canRedo;
     // Counts and rows no longer match once a step or hop changes (moving a step does not count).
     const next = JSON.stringify({ ...p, layout: {} });
     if (next !== shape) {
@@ -205,6 +223,26 @@
   function update(next: Pipeline) {
     p = next;
   }
+
+  // --- Undo -----------------------------------------------------------------
+
+  const changes = new Changes();
+  /** Counts drags, so the moves of one drag are undone together. */
+  let drags = 0;
+  let canUndo = $state(false);
+  let canRedo = $state(false);
+
+  function restore(s: string | null) {
+    if (s === null) return;
+    p = JSON.parse(s);
+    if (sel?.kind === 'step' && !p.steps.some((x) => x.name === (sel as { name: string }).name)) sel = null;
+    if (sel?.kind === 'hop' && sel.index >= p.hops.length) sel = null;
+    nameError = '';
+    canUndo = changes.canUndo;
+    canRedo = changes.canRedo;
+  }
+  const undo = () => restore(changes.undo());
+  const redo = () => restore(changes.redo());
 
   function label(ty: string): string {
     return i18n.has(`st.${ty}`) ? t(`st.${ty}`) : ty;
@@ -296,6 +334,7 @@
     const [x, y] = point(e);
     const [nx, ny] = layout[name];
     moving = { name, dx: x - nx, dy: y - ny, moved: false };
+    drags++;
     sel = { kind: 'step', name };
     nameError = '';
     window.addEventListener('pointermove', move);
@@ -425,6 +464,31 @@
     }
   }
 
+  // Columns coming into a step, for the column table (read with a preview of the step before it).
+  let incoming = $state<Record<string, { name: string; type: string }[]>>({});
+  let incomingError = $state<Record<string, string>>({});
+  let readingColumns = $state<string | null>(null);
+
+  async function readColumns(step: string) {
+    const from = inputOf(p, step);
+    if (!from) return;
+    readingColumns = step;
+    try {
+      const a = await previewStep($state.snapshot(p), from, secretList());
+      const r = a.routes.find((x) => x.to === step) ?? a.routes[0];
+      if (a.problem || !r) incomingError = { ...incomingError, [step]: a.problem?.message ?? t('pe.preview.none') };
+      else {
+        incoming = { ...incoming, [step]: r.columns };
+        const { [step]: _, ...rest } = incomingError;
+        incomingError = rest;
+      }
+    } catch (e) {
+      incomingError = { ...incomingError, [step]: failure(e) };
+    } finally {
+      readingColumns = null;
+    }
+  }
+
   async function runNow() {
     if (!confirm(t('pe.runConfirm'))) return;
     await follow(() => startRun($state.snapshot(p), secretList()));
@@ -485,6 +549,8 @@
         counts = Object.fromEntries(st.counts.map((c) => [c.step, c]));
         if (st.answer) {
           runResult = st.answer;
+          const at = st.answer.problem?.step;
+          if (at && p.steps.some((s) => s.name === at)) sel = { kind: 'step', name: at };
           break;
         }
       }
@@ -635,6 +701,21 @@
       {/if}
     </div>
     <div class="actions">
+      <button class="btn icon-only" title={t('pe.undo')} aria-label={t('pe.undo')} onclick={undo} disabled={!canUndo}>
+        <Undo2 size={16} strokeWidth={1.5} />
+      </button>
+      <button class="btn icon-only" title={t('pe.redo')} aria-label={t('pe.redo')} onclick={redo} disabled={!canRedo}>
+        <Redo2 size={16} strokeWidth={1.5} />
+      </button>
+      <button
+        class="btn icon-only"
+        title={t('pe.arrange')}
+        aria-label={t('pe.arrange')}
+        onclick={() => update({ ...p, layout: arrange(p) })}
+        disabled={!p.steps.length}
+      >
+        <Network size={16} strokeWidth={1.5} />
+      </button>
       <div class="menu-wrap">
         <button class="btn" aria-expanded={newMenu} onclick={() => (newMenu = !newMenu)}>
           <FilePlus size={16} strokeWidth={1.5} />{t('pe.new')}
@@ -829,7 +910,7 @@
               data-name={s.name}
               data-role={role}
               class:selected={sel?.kind === 'step' && sel.name === s.name}
-              class:bad={problem?.step === s.name}
+              class:bad={problem?.step === s.name || stoppedAt === s.name}
               class:running
               style:left="{at[0]}px"
               style:top="{at[1]}px"
@@ -842,6 +923,11 @@
             >
               <span class="node-type">{label(s.type)}</span>
               <span class="node-name">{s.name}</span>
+              {#if stoppedAt === s.name && !actionResults.get(s.name)}
+                <span class="count mono neg" title={runResult?.problem?.message ?? preview?.problem?.message ?? ''}>
+                  {t('pe.stoppedHere')}
+                </span>
+              {/if}
               {#if actionResults.get(s.name)}
                 {@const ar = actionResults.get(s.name)!}
                 <span class="count mono" class:neg={!ar.ok} title={ar.message}>
@@ -1047,6 +1133,18 @@
           {#if nameError}<span class="err">{nameError}</span>{/if}
         </label>
         <h2>{t('pe.settings')} <span class="mono muted small">{s.type}</span></h2>
+        {#if COLUMN_STEPS[s.type]}
+          <ColumnMap
+            type={s.type}
+            value={fieldValue(s.name, 'columns')}
+            from={inputOf(p, s.name)}
+            columns={incoming[s.name] ?? null}
+            reading={readingColumns === s.name}
+            error={incomingError[s.name] ?? ''}
+            onread={() => readColumns(s.name)}
+            onchange={(v) => setField(s.name, 'columns', v)}
+          />
+        {/if}
         {#each [...(ty?.keys ?? []), ...s.fields.map((f) => f.key).filter((k) => !ty?.keys.includes(k))] as k (k)}
           {@const v = fieldValue(s.name, k)}
           {@const kind = fieldKind(s.type, k)}
@@ -1373,6 +1471,11 @@
     display: flex;
     gap: 8px;
     flex-wrap: wrap;
+  }
+  .btn.icon-only {
+    width: 36px;
+    padding: 0;
+    justify-content: center;
   }
 
   .btn[disabled] {
