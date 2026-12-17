@@ -105,9 +105,11 @@ pub fn convert(
         urls: Vec::new(),
     };
     let mut hops: Vec<HopDef> = Vec::new();
+    let mut layout = Vec::new();
     for s in order {
         match step(s, &mut notes, &mut db) {
             Ok(mut v) => {
+                place(s, &v, &mut layout);
                 let first = v[0].name.clone();
                 let last = v[v.len() - 1].name.clone();
                 let main = v
@@ -272,6 +274,7 @@ pub fn convert(
             steps,
             hops,
             distribute,
+            layout,
         },
         notes,
     })
@@ -505,6 +508,25 @@ fn replace_text(k: &mut StepKind, f: &dyn Fn(&str) -> String) {
 
 /// Steps in the order rows flow; hops left out when they only say "in the
 /// order written".
+/// Where Hop drew a transform (`<GUI><xloc>`, `<yloc>`): the steps it
+/// became are placed there for the web UI's editor, side by side when
+/// there are several. Hop's icons are small, the editor's steps are cards
+/// with names, so the canvas is spread out a little.
+fn place(s: &Step, made: &[StepDef], layout: &mut hoppin_engine::definition::Layout) {
+    let Some(gui) = s.element.child("GUI") else {
+        return;
+    };
+    let num = |k: &str| gui.text_of(k).and_then(|t| t.trim().parse::<i64>().ok());
+    let (Some(x), Some(y)) = (num("xloc"), num("yloc")) else {
+        return;
+    };
+    let (x, y) = (x * 2, y * 3 / 2);
+    let main = made.iter().position(|d| d.name == s.name).unwrap_or(0) as i64;
+    for (i, d) in made.iter().enumerate() {
+        layout.push((d.name.clone(), (x + (i as i64 - main) * 256, y)));
+    }
+}
+
 fn tidy(mut imported: Imported) -> Result<Imported, String> {
     let def = &mut imported.definition;
     let order: Vec<String> = def
@@ -669,6 +691,7 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
                 file: names[0].to_string(),
                 sheet,
                 header_row: Some(if header { start + 1 } else { 0 }),
+                range: None,
             })
         }
         "TextFileOutput" => {
@@ -1219,6 +1242,22 @@ fn hoppin_core_decimal(s: &str) -> bool {
 mod tests {
     use super::*;
     use crate::xml;
+
+    #[test]
+    fn hop_canvas_positions_become_the_layout() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/hop/convert/売上変換.hpl");
+        let d = import(&path, &[]).unwrap().definition;
+        assert!(!d.layout.is_empty());
+        for s in &d.steps {
+            assert!(
+                d.layout.iter().any(|(n, _)| n == &s.name),
+                "{} has no place",
+                s.name
+            );
+        }
+        assert!(d.to_toml().contains("[layout]"));
+    }
 
     #[test]
     fn secrets_stay_out() {

@@ -1244,13 +1244,16 @@ dependencies = [
  "hoppin-core",
  "hoppin-csv",
  "hoppin-encoding",
+ "hoppin-engine",
  "hoppin-excel",
+ "hoppin-hop",
  "http-body-util",
  "rust-embed",
  "serde",
  "serde_json",
  "tempfile",
  "tokio",
+ "toml",
  "tower",
 ]
 

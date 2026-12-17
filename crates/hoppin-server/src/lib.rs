@@ -14,9 +14,15 @@
 //! - `POST /api/excel?name=<file name>[&sheet=..][&header=..][&header_rows=..][&range=..][&lang=..]`
 //!   with a spreadsheet as the request body: the same for one sheet, plus
 //!   the raw top-left corner of the sheet (see [`excel`])
+//! - `GET  /api/pipeline/steps`: step types and their settings
+//! - `POST /api/pipeline/parse` (definition file text),
+//!   `POST /api/pipeline/compose` (the editor's model as JSON) and
+//!   `POST /api/pipeline/import-hop?name=<file name>` (an Apache Hop
+//!   `.hpl` file): the pipeline editor (see [`pipeline`])
 
 pub mod excel;
 pub mod messages;
+pub mod pipeline;
 
 use std::fs::File;
 use std::io::{self, Write as _};
@@ -48,6 +54,10 @@ pub fn router() -> Router {
         .route("/api/health", get(health))
         .route("/api/inspect", post(inspect))
         .route("/api/excel", post(excel_preview))
+        .route("/api/pipeline/steps", get(pipeline_steps))
+        .route("/api/pipeline/parse", post(pipeline_parse))
+        .route("/api/pipeline/compose", post(pipeline_compose))
+        .route("/api/pipeline/import-hop", post(pipeline_import_hop))
         .fallback(static_file)
 }
 
@@ -253,6 +263,48 @@ async fn excel_preview(Query(q): Query<excel::ExcelQuery>, body: Body) -> Respon
     }
 }
 
+async fn pipeline_steps() -> Json<Vec<pipeline::StepType>> {
+    Json(pipeline::step_types())
+}
+
+async fn pipeline_parse(body: String) -> Json<pipeline::Answer> {
+    Json(pipeline::parse_text(&body))
+}
+
+async fn pipeline_compose(Json(p): Json<pipeline::Pipeline>) -> Json<pipeline::Answer> {
+    Json(pipeline::compose(&p))
+}
+
+#[derive(Deserialize)]
+struct NameQuery {
+    name: Option<String>,
+}
+
+async fn pipeline_import_hop(Query(q): Query<NameQuery>, body: Body) -> Response {
+    let mut name = safe_file_name(q.name.as_deref());
+    if !name.to_ascii_lowercase().ends_with(".hpl") {
+        name.push_str(".hpl");
+    }
+    let dir = match tempfile::tempdir() {
+        Ok(d) => d,
+        Err(e) => return server_error(format!("cannot create a temporary folder: {e}")),
+    };
+    let path = dir.path().join(&name);
+    if let Err(e) = save_body(body, &path).await {
+        return bad_request(format!("upload failed: {e}"));
+    }
+    match tokio::task::spawn_blocking(move || {
+        let a = pipeline::import_hop(&path);
+        drop(dir);
+        a
+    })
+    .await
+    {
+        Ok(a) => Json(a).into_response(),
+        Err(e) => server_error(e.to_string()),
+    }
+}
+
 /// Streams the request body to `path` (files can be larger than memory).
 async fn save_body(body: Body, path: &Path) -> io::Result<()> {
     let mut file = File::create(path)?;
@@ -454,6 +506,37 @@ mod tests {
         assert_eq!(status, StatusCode::BAD_REQUEST);
         assert_eq!(v["code"], "excel_bad_range");
         assert_eq!(v["params"]["value"], "Z1:A1");
+    }
+
+    #[tokio::test]
+    async fn pipeline_api() {
+        let (status, v) = call(
+            Request::get("/api/pipeline/steps")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(v.as_array().unwrap().len() > 30);
+
+        let src = "[[steps]]\nname = \"in\"\ntype = \"csv-input\"\nfile = \"a.csv\"\n[[steps]]\nname = \"out\"\ntype = \"csv-output\"\nfile = \"b.csv\"\n";
+        let (status, v) = call(
+            Request::post("/api/pipeline/parse")
+                .body(Body::from(src))
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(v["problem"], serde_json::Value::Null);
+        assert_eq!(v["pipeline"]["hops"][0]["from"], "in");
+
+        let req = Request::post("/api/pipeline/compose")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(v["pipeline"].to_string()))
+            .unwrap();
+        let (status, c) = call(req).await;
+        assert_eq!(status, StatusCode::OK, "{c}");
+        assert!(c["toml"].as_str().unwrap().contains("name = \"out\""));
     }
 
     #[tokio::test]

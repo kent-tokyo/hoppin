@@ -1,0 +1,231 @@
+// The pipeline editor's model and API (`/api/pipeline/*`).
+
+import { ApiError } from './api';
+
+export type Role = 'input' | 'transform' | 'output';
+export type When = 'rows' | 'true' | 'false' | 'error';
+
+export interface StepType {
+  type: string;
+  role: Role;
+  keys: string[];
+}
+
+export interface Field {
+  key: string;
+  /** Inline TOML: `"a.csv"`, `true`, `["a", "b"]`. */
+  value: string;
+}
+
+export interface Step {
+  name: string;
+  type: string;
+  fields: Field[];
+}
+
+export interface Hop {
+  from: string;
+  to: string;
+  when: When;
+}
+
+export interface Pipeline {
+  name: string;
+  description: string | null;
+  parameters: [string, string][];
+  steps: Step[];
+  hops: Hop[];
+  layout: Record<string, [number, number]>;
+}
+
+export interface Problem {
+  message: string;
+  step: string | null;
+  key: string | null;
+  hop: number | null;
+}
+
+export interface Answer {
+  pipeline: Pipeline | null;
+  toml: string;
+  problem: Problem | null;
+  notes?: string[];
+}
+
+export const ROUTES: When[] = ['rows', 'true', 'false', 'error'];
+
+export function emptyPipeline(): Pipeline {
+  return { name: '', description: null, parameters: [], steps: [], hops: [], layout: {} };
+}
+
+async function call<T>(url: string, init: RequestInit): Promise<T> {
+  let res: Response;
+  try {
+    res = await fetch(url, init);
+  } catch {
+    throw new ApiError('offline', true);
+  }
+  const body = await res.json().catch(() => null);
+  if (!res.ok) throw new ApiError(body?.error ?? `HTTP ${res.status}`, false, body?.code, body?.params ?? {});
+  return body as T;
+}
+
+export const stepTypes = () => call<StepType[]>('/api/pipeline/steps', {});
+export const parseToml = (text: string) => call<Answer>('/api/pipeline/parse', { method: 'POST', body: text });
+export const compose = (p: Pipeline) =>
+  call<Answer>('/api/pipeline/compose', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(p),
+  });
+export const importHop = (f: File) =>
+  call<Answer>(`/api/pipeline/import-hop?${new URLSearchParams({ name: f.name })}`, { method: 'POST', body: f });
+
+// --- Values -------------------------------------------------------------
+
+export type FieldKind = 'text' | 'bool' | 'int' | 'raw';
+
+const BOOL_KEYS = new Set(['header', 'truncate', 'all', 'contains', 'reset']);
+const INT_KEYS = new Set(['header-row', 'start', 'increment', 'max']);
+
+/** How a setting is edited: text, a yes / no choice, a whole number or TOML. */
+export function fieldKind(type: string, key: string): FieldKind {
+  if (BOOL_KEYS.has(key) || (key === 'keep' && type === 'split')) return 'bool';
+  if (INT_KEYS.has(key)) return 'int';
+  if (RAW_KEYS.has(key)) return 'raw';
+  return 'text';
+}
+/** Settings that are lists or tables, edited as TOML. */
+export const RAW_KEYS = new Set([
+  'columns',
+  'values',
+  'cases',
+  'keys',
+  'right-keys',
+  'group',
+  'aggregates',
+  'rules',
+  'into',
+  'defaults',
+  'fields',
+  'update',
+  'update-all',
+]);
+
+/** Examples shown in empty TOML settings. */
+export const EXAMPLES: Record<string, string> = {
+  columns: '["店舗", "金額"]',
+  keys: '["得意先コード"]',
+  group: '["店舗"]',
+  aggregates: '{ "合計" = "sum(金額)" }',
+  values: '["得意先名"]',
+  rules: '[{ column = "金額", required = true }]',
+  cases: '{ "東京" = "東日本" }',
+};
+
+/** TOML basic string for `s`. */
+export function tomlString(s: string): string {
+  return (
+    '"' +
+    s.replace(/[\\"\u0000-\u001f\u007f]/g, (c) => {
+      const esc: Record<string, string> = { '\\': '\\\\', '"': '\\"', '\n': '\\n', '\t': '\\t', '\r': '\\r' };
+      return esc[c] ?? `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`;
+    }) +
+    '"'
+  );
+}
+
+/** The text of a TOML basic or literal string, or null for any other value. */
+export function plainString(v: string): string | null {
+  const t = v.trim();
+  if (/^'[^'\n]*'$/.test(t)) return t.slice(1, -1);
+  if (!/^"(?:[^"\\\n]|\\.)*"$/.test(t)) return null;
+  try {
+    // Basic strings use the same escapes as JSON, apart from \U and \e.
+    return JSON.parse(t.replace(/\\U([0-9a-fA-F]{8})/g, (_, h) => `\\u{${h}}`)) as string;
+  } catch {
+    return null;
+  }
+}
+
+// --- Layout -------------------------------------------------------------
+
+export const NODE_W = 184;
+export const NODE_H = 64;
+const GAP_X = 120;
+const GAP_Y = 40;
+const MARGIN = 48;
+
+/** Places steps without a position: by depth along the hops, left to right. */
+export function placeMissing(p: Pipeline): Record<string, [number, number]> {
+  const layout = { ...p.layout };
+  const missing = p.steps.filter((s) => !layout[s.name]);
+  if (!missing.length) return layout;
+  const depth = new Map<string, number>(p.steps.map((s) => [s.name, 0]));
+  for (let i = 0; i < p.steps.length; i++) {
+    let changed = false;
+    for (const h of p.hops) {
+      const d = (depth.get(h.from) ?? 0) + 1;
+      if (depth.has(h.to) && d > (depth.get(h.to) ?? 0)) {
+        depth.set(h.to, d);
+        changed = true;
+      }
+    }
+    if (!changed) break;
+  }
+  const used = new Map<number, number>();
+  for (const s of p.steps) {
+    if (!layout[s.name]) continue;
+    const d = depth.get(s.name) ?? 0;
+    used.set(d, (used.get(d) ?? 0) + 1);
+  }
+  // Placed steps of an imported file may sit anywhere; new ones go below them.
+  const bottom = Object.values(layout).reduce((m, [, y]) => Math.max(m, y + NODE_H + GAP_Y), MARGIN);
+  for (const s of missing) {
+    const d = depth.get(s.name) ?? 0;
+    const row = used.get(d) ?? 0;
+    used.set(d, row + 1);
+    const base = Object.keys(p.layout).length ? bottom : MARGIN;
+    layout[s.name] = [MARGIN + d * (NODE_W + GAP_X), base + row * (NODE_H + GAP_Y)];
+  }
+  return layout;
+}
+
+/** A name not used by any step: `CSV 入力`, `CSV 入力 2`, ... */
+export function freeName(p: Pipeline, base: string): string {
+  const names = new Set(p.steps.map((s) => s.name));
+  if (!names.has(base)) return base;
+  for (let i = 2; ; i++) if (!names.has(`${base} ${i}`)) return `${base} ${i}`;
+}
+
+/** Renames a step everywhere it is named: hops, layout and settings that name it. */
+export function renameStep(p: Pipeline, from: string, to: string): Pipeline {
+  const quoted = tomlString(from);
+  return {
+    ...p,
+    steps: p.steps.map((s) => ({
+      ...s,
+      name: s.name === from ? to : s.name,
+      fields: s.fields.map((f) => (f.value.trim() === quoted ? { ...f, value: tomlString(to) } : f)),
+    })),
+    hops: p.hops.map((h) => ({ ...h, from: h.from === from ? to : h.from, to: h.to === from ? to : h.to })),
+    layout: Object.fromEntries(Object.entries(p.layout).map(([k, v]) => [k === from ? to : k, v])),
+  };
+}
+
+export function removeStep(p: Pipeline, name: string): Pipeline {
+  const layout = { ...p.layout };
+  delete layout[name];
+  return {
+    ...p,
+    steps: p.steps.filter((s) => s.name !== name),
+    hops: p.hops.filter((h) => h.from !== name && h.to !== name),
+    layout,
+  };
+}
+
+/** File name for downloading: the pipeline's name, else `pipeline`. */
+export function fileName(p: Pipeline): string {
+  const base = (p.name || 'pipeline').replace(/[\\/:*?"<>|]/g, '_').trim() || 'pipeline';
+  return `${base}.hoppin.toml`;
+}

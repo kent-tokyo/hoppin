@@ -46,7 +46,7 @@ Without `[[hops]]`, steps run in the order written: an input first, transforms, 
 | Type | Settings |
 |---|---|
 | `csv-input` | `file`; `encoding` (detected if left out), `delimiter` (detected; `\t` for tab), `header` (`true` / `false`, detected) |
-| `excel-input` | `file`; `sheet` (first sheet if left out), `header-row` (1-based; `0`: no header; detected if left out) |
+| `excel-input` | `file`; `sheet` (first sheet if left out), `header-row` (1-based; `0`: no header; detected if left out), `range` (cells to read, `B3:F200`; `B3:F` to the last row) |
 | `db-input` | `url`; `query` (`SELECT ...`) or `table` (`schema.table`, read whole) |
 | `select` | `columns = ["a", "b"]`: keep these columns, in this order |
 | `remove` | `columns = ["a"]`: drop these columns |
@@ -253,6 +253,16 @@ A `dimension` step keeps a slowly changing dimension (type 2) in a database tabl
 - A row whose `date` falls within an older version with the same values changes nothing, so loading a file again adds no versions.
 - Each row gets the technical key of its version in `output`.
 - The changes are written in one transaction when the run succeeds, together with the outputs; a failed run writes nothing.
+
+## Layout
+
+The web UI's pipeline editor keeps where it draws each step in a `[layout]` section (`step name = [x, y]`); `hoppin hop import` fills it from the positions on the Hop canvas. Running ignores it, and it can be left out or deleted.
+
+```toml
+[layout]
+"売上明細" = [80, 120]
+"出力" = [320, 120]
+```
 
 ## Parameters
 

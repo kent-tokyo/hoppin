@@ -5,11 +5,14 @@
   import DropZone from './lib/DropZone.svelte';
   import Result from './lib/Result.svelte';
   import ExcelResult from './lib/ExcelResult.svelte';
+  import PipelineEditor from './lib/PipelineEditor.svelte';
   import { DEFAULT_EXCEL, EXCEL_NAME, inspectExcel, type ExcelOptions, type ExcelPreview } from './lib/excel';
 
   const t = i18n.t;
 
   let version = $state('');
+  // `#pipeline` opens the editor; anything else the file check.
+  let view = $state<'inspect' | 'pipeline'>(location.hash === '#pipeline' ? 'pipeline' : 'inspect');
   let file = $state<File | null>(null);
   let preview = $state<Preview | null>(null);
   let error = $state('');
@@ -25,8 +28,11 @@
     document.documentElement.lang = i18n.locale;
   });
 
-  onMount(async () => {
-    version = (await health())?.version ?? '';
+  onMount(() => {
+    health().then((h) => (version = h?.version ?? ''));
+    const onHash = () => (view = location.hash === '#pipeline' ? 'pipeline' : 'inspect');
+    window.addEventListener('hashchange', onHash);
+    return () => window.removeEventListener('hashchange', onHash);
   });
 
   /** The error in the UI language when the server gave a code for it. */
@@ -105,7 +111,7 @@
 
 <div class="shell">
   <header class="bar">
-    <a class="brand" href="/" onclick={(e) => { e.preventDefault(); reset(); }}>
+    <a class="brand" href="/" onclick={(e) => { e.preventDefault(); reset(); history.replaceState(null, '', '/'); view = 'inspect'; }}>
       <svg class="mark" viewBox="0 0 32 32" aria-hidden="true">
         <rect x="3" y="3" width="26" height="26" rx="6" />
         <path d="M11 9v14M21 9v14M11 16h10" />
@@ -113,7 +119,8 @@
       <span>Hoppin</span>
     </a>
     <nav class="crumbs" aria-label="Hoppin">
-      <span aria-current="page">{t('nav.inspect')}</span>
+      <a href="#inspect" aria-current={view === 'inspect' ? 'page' : undefined}>{t('nav.inspect')}</a>
+      <a href="#pipeline" aria-current={view === 'pipeline' ? 'page' : undefined}>{t('nav.pipeline')}</a>
     </nav>
     <div class="bar-end">
       <label class="lang">
@@ -132,8 +139,10 @@
     </div>
   </header>
 
-  <main>
-    {#if file && isExcel}
+  <main class:wide={view === 'pipeline'}>
+    {#if view === 'pipeline'}
+      <PipelineEditor />
+    {:else if file && isExcel}
       <ExcelResult
         {file}
         preview={excel}
@@ -189,10 +198,33 @@
   }
 
   .crumbs {
-    color: var(--text-2);
-    padding-left: 24px;
+    display: flex;
+    gap: 4px;
+    padding-left: 16px;
     border-left: 1px solid var(--line);
     line-height: 24px;
+  }
+
+  .crumbs a {
+    padding: 4px 8px;
+    border-radius: var(--r-control);
+    color: var(--text-2);
+    text-decoration: none;
+    transition: color var(--fast) var(--ease);
+  }
+  .crumbs a:hover {
+    color: var(--text);
+  }
+  .crumbs a[aria-current='page'] {
+    color: var(--text);
+    font-weight: 500;
+    box-shadow: inset 0 -2px 0 var(--accent);
+    border-radius: 0;
+  }
+
+  main.wide {
+    max-width: none;
+    padding-top: 24px;
   }
 
   .bar-end {
