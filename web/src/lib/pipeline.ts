@@ -128,8 +128,11 @@ const json = (body: unknown): RequestInit => ({
   body: JSON.stringify(body),
 });
 
-export const previewStep = (pipeline: Pipeline, step: string) =>
-  call<PreviewAnswer>('/api/pipeline/preview', json({ pipeline, step }));
+/** Values typed in the editor and never saved (passwords), as name/value pairs. */
+export type Secrets = [string, string][];
+
+export const previewStep = (pipeline: Pipeline, step: string, secrets: Secrets) =>
+  call<PreviewAnswer>('/api/pipeline/preview', json({ pipeline, step, secrets }));
 export interface RunStatus {
   id: number;
   done: boolean;
@@ -139,8 +142,91 @@ export interface RunStatus {
   answer: RunAnswer | null;
 }
 
-export const startRun = (pipeline: Pipeline) => call<{ id: number }>('/api/pipeline/run', json(pipeline));
+export const startRun = (pipeline: Pipeline, secrets: Secrets) =>
+  call<{ id: number }>('/api/pipeline/run', json({ pipeline, secrets }));
 export const runStatus = (id: number) => call<RunStatus>(`/api/pipeline/run/${id}`, {});
+
+// --- Database connections ------------------------------------------------
+
+export type DbKind = 'postgres' | 'mysql' | 'mariadb' | 'sqlite';
+export const DB_KINDS: DbKind[] = ['postgres', 'mysql', 'mariadb', 'sqlite'];
+export const DB_LABEL: Record<DbKind, string> = {
+  postgres: 'PostgreSQL',
+  mysql: 'MySQL',
+  mariadb: 'MariaDB',
+  sqlite: 'SQLite',
+};
+export const DB_PORT: Record<DbKind, string> = { postgres: '5432', mysql: '3306', mariadb: '3306', sqlite: '' };
+
+/** A connection is a parameter `NAME_URL` that holds a database URL. */
+export interface Connection {
+  name: string;
+  kind: DbKind;
+  host: string;
+  port: string;
+  database: string;
+  user: string;
+  /** For SQLite: the database file. */
+  file: string;
+}
+
+export interface DbAnswer {
+  ok: boolean;
+  dialect: string | null;
+  version: string | null;
+  tables: string[];
+  more: boolean;
+  missing: string[];
+  error: string | null;
+  url: string;
+}
+
+export const testDb = (url: string, parameters: [string, string][], secrets: Secrets) =>
+  call<DbAnswer>('/api/db/test', json({ url, parameters, secrets }));
+
+/** The parameter holding a connection's URL, and the one for its password. */
+export const urlParam = (name: string) => `${name}_URL`;
+export const passwordParam = (name: string) => `${name}_PASSWORD`;
+/** What a step's `url` holds to use a connection. */
+export const connectionRef = (name: string) => tomlString(`\${${urlParam(name)}}`);
+
+const SERVER_URL = /^(postgres|postgresql|mysql|mariadb):\/\/(?:([^:@/]*)(?::([^@]*))?@)?([^:/?]*)(?::(\d+))?(?:\/([^?]*))?/i;
+
+export function parseConnection(param: string, url: string): Connection | null {
+  if (!param.endsWith('_URL') || param.length <= 4) return null;
+  const name = param.slice(0, -4);
+  const lite = /^sqlite:(?:\/\/)?(.*)$/i.exec(url);
+  if (lite) return { name, kind: 'sqlite', host: '', port: '', database: '', user: '', file: lite[1] };
+  const m = SERVER_URL.exec(url);
+  if (!m) return null;
+  const scheme = m[1].toLowerCase();
+  const kind: DbKind = scheme.startsWith('postgres') ? 'postgres' : (scheme as DbKind);
+  return {
+    name,
+    kind,
+    host: m[4] ?? '',
+    port: m[5] ?? '',
+    database: decodeURIComponent(m[6] ?? ''),
+    user: decodeURIComponent(m[2] ?? ''),
+    file: '',
+  };
+}
+
+/** The URL, with the password as `${NAME_PASSWORD}` (never written into the file). */
+export function connectionUrl(c: Connection, withPassword: boolean): string {
+  if (c.kind === 'sqlite') return `sqlite:${c.file}`;
+  const user = c.user ? encodeURIComponent(c.user) : '';
+  const auth = user ? (withPassword ? `${user}:\${${passwordParam(c.name)}}@` : `${user}@`) : '';
+  const port = c.port ? `:${c.port}` : '';
+  return `${c.kind}://${auth}${c.host}${port}/${encodeURIComponent(c.database)}`;
+}
+
+export function connections(p: Pipeline): Connection[] {
+  return p.parameters.map(([k, v]) => parseConnection(k, v)).filter((c): c is Connection => !!c);
+}
+
+/** Step types whose `url` names a database. */
+export const DB_STEPS = new Set(['db-input', 'db-output', 'db-lookup', 'dimension']);
 
 // --- Values -------------------------------------------------------------
 

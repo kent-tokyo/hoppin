@@ -13,21 +13,31 @@
     Play,
     TableProperties,
     RefreshCw,
+    Database,
   } from '@lucide/svelte';
   import { i18n } from './i18n.svelte';
   import { listenForDrops } from './drop';
   import { ApiError } from './api';
   import {
+    DB_KINDS,
+    DB_LABEL,
+    DB_PORT,
+    DB_STEPS,
     EXAMPLES,
     NODE_H,
     NODE_W,
     ROUTES,
     compose,
+    connectionRef,
+    connectionUrl,
+    connections,
     emptyPipeline,
     fieldKind,
     fileName,
     freeName,
     importHop,
+    parseConnection,
+    passwordParam,
     parseToml,
     placeMissing,
     plainString,
@@ -37,8 +47,13 @@
     runStatus,
     startRun,
     stepTypes,
+    testDb,
     tomlString,
+    urlParam,
     type Answer,
+    type Connection,
+    type DbAnswer,
+    type Secrets,
     type Count,
     type PreviewAnswer,
     type RunAnswer,
@@ -63,7 +78,7 @@
 
   let p = $state<Pipeline>(load());
   let types = $state<StepType[]>([]);
-  let sel = $state<{ kind: 'step'; name: string } | { kind: 'hop'; index: number } | null>(null);
+  let sel = $state<{ kind: 'step'; name: string } | { kind: 'hop'; index: number } | { kind: 'conn' } | null>(null);
   let answer = $state<Answer | null>(null);
   let checking = $state(false);
   let notes = $state<string[]>([]);
@@ -79,6 +94,17 @@
   let running = $state(false);
   let runMillis = $state(0);
   let runResult = $state<RunAnswer | null>(null);
+  // Passwords typed for connections: kept in this page only, sent with previews and runs.
+  let secrets = $state<Record<string, string>>({});
+  let draft = $state<Connection | null>(null);
+  let draftFrom = $state<string | null>(null);
+  let draftPassword = $state('');
+  let draftUsesPassword = $state(false);
+  let connError = $state('');
+  let dbTest = $state<DbAnswer | null>(null);
+  let testing = $state(false);
+  // Tables of each connection URL used by a step (`${DWH_URL}` → names).
+  let tables = $state<Record<string, string[]>>({});
   let fileInput: HTMLInputElement;
   let canvas: HTMLDivElement;
 
@@ -197,6 +223,7 @@
   }
 
   function deleteSelection() {
+    if (sel?.kind === 'conn') return;
     if (sel?.kind === 'step') update(removeStep(p, sel.name));
     else if (sel?.kind === 'hop') update({ ...p, hops: p.hops.filter((_, i) => i !== (sel as { index: number }).index) });
     sel = null;
@@ -363,7 +390,7 @@
     previewing = step;
     loadError = '';
     try {
-      const a = await previewStep($state.snapshot(p), step);
+      const a = await previewStep($state.snapshot(p), step, secretList());
       if (preview?.step !== step) previewTab = 0;
       preview = a;
       previewStale = false;
@@ -384,7 +411,7 @@
     loadError = '';
     runMillis = 0;
     try {
-      const { id } = await startRun($state.snapshot(p));
+      const { id } = await startRun($state.snapshot(p), secretList());
       // Counts so far, until the run ends.
       for (;;) {
         await new Promise((ok) => setTimeout(ok, 250));
@@ -417,6 +444,94 @@
   }
 
   const seconds = (ms: number) => (ms / 1000).toFixed(ms < 10000 ? 2 : 1);
+
+  // --- Database connections ----------------------------------------------
+
+  const conns = $derived(connections(p));
+  const secretList = (): Secrets => Object.entries(secrets).filter(([, v]) => v !== '');
+
+  function editConnection(c: Connection | null) {
+    let n = 1;
+    while (!c && p.parameters.some(([k]) => k === urlParam(n === 1 ? 'DB' : `DB${n}`))) n++;
+    draft = c ? { ...c } : { name: n === 1 ? 'DB' : `DB${n}`, kind: 'postgres', host: 'localhost', port: '', database: '', user: '', file: '' };
+    draftFrom = c?.name ?? null;
+    draftPassword = c ? (secrets[passwordParam(c.name)] ?? '') : '';
+    const old = c ? (p.parameters.find(([k]) => k === urlParam(c.name))?.[1] ?? '') : '';
+    draftUsesPassword = old.includes(`\${${passwordParam(c?.name ?? '')}}`);
+    connError = '';
+    dbTest = null;
+    sel = { kind: 'conn' };
+  }
+
+  const draftUrl = $derived(draft ? connectionUrl(draft, draftUsesPassword || draftPassword !== '') : '');
+
+  async function testConnection() {
+    if (!draft) return;
+    testing = true;
+    connError = '';
+    try {
+      const list: Secrets = [...secretList().filter(([k]) => k !== passwordParam(draft!.name))];
+      if (draftPassword) list.push([passwordParam(draft.name), draftPassword]);
+      dbTest = await testDb(draftUrl, $state.snapshot(p.parameters), list);
+    } catch (e) {
+      connError = failure(e);
+    } finally {
+      testing = false;
+    }
+  }
+
+  function saveConnection() {
+    if (!draft) return;
+    const d = draft;
+    const name = d.name.trim();
+    connError = '';
+    if (!/^[A-Za-z][A-Za-z0-9_]*$/.test(name)) {
+      connError = t('pe.db.badName');
+      return;
+    }
+    if (name !== draftFrom && p.parameters.some(([k]) => k === urlParam(name))) {
+      connError = t('pe.duplicate', { name: urlParam(name) });
+      return;
+    }
+    const url = connectionUrl({ ...d, name }, draftUsesPassword || draftPassword !== '');
+    let params = p.parameters.filter(([k]) => k !== urlParam(name) && k !== urlParam(draftFrom ?? name));
+    const at = p.parameters.findIndex(([k]) => k === urlParam(draftFrom ?? name));
+    params.splice(at < 0 ? params.length : at, 0, [urlParam(name), url]);
+    let steps = p.steps;
+    if (draftFrom && draftFrom !== name) {
+      const from = connectionRef(draftFrom);
+      steps = p.steps.map((s) => ({
+        ...s,
+        fields: s.fields.map((f) => (f.key === 'url' && f.value.trim() === from ? { ...f, value: connectionRef(name) } : f)),
+      }));
+    }
+    if (draftPassword) secrets = { ...secrets, [passwordParam(name)]: draftPassword };
+    if (dbTest?.ok) tables = { ...tables, [`\${${urlParam(name)}}`]: dbTest.tables };
+    update({ ...p, parameters: params, steps });
+    draftFrom = name;
+    draft = { ...d, name };
+  }
+
+  function deleteConnection() {
+    if (!draftFrom) return;
+    const k = urlParam(draftFrom);
+    update({ ...p, parameters: p.parameters.filter(([n]) => n !== k) });
+    draft = null;
+    sel = null;
+  }
+
+  // Table names for the database step being edited.
+  $effect(() => {
+    const s = selectedStep;
+    if (!s || !DB_STEPS.has(s.type)) return;
+    const raw = s.fields.find((f) => f.key === 'url')?.value ?? '';
+    const url = plainString(raw);
+    if (!url || url in tables) return;
+    tables = { ...tables, [url]: [] };
+    testDb(url, $state.snapshot(p.parameters), secretList())
+      .then((a) => (tables = { ...tables, [url]: a.ok ? a.tables : [] }))
+      .catch(() => {});
+  });
 
   const ROLES: Role[] = ['input', 'transform', 'output'];
 </script>
@@ -756,7 +871,47 @@
           {@const bad = problem?.step === s.name && (problem.key === k || problem.message.includes(`\`${k}\``))}
           <label class="field" class:bad>
             <span class="mono">{k}</span>
-            {#if k === 'send'}
+            {#if k === 'url' && DB_STEPS.has(s.type)}
+              {@const isRef = conns.some((c) => connectionRef(c.name) === v.trim())}
+              <select
+                class="select"
+                value={isRef ? v.trim() : ''}
+                onchange={(e) => {
+                  const x = (e.currentTarget as HTMLSelectElement).value;
+                  if (x) setField(s.name, k, x);
+                }}
+              >
+                <option value="">{conns.length ? t('pe.db.pick') : t('pe.db.none')}</option>
+                {#each conns as c (c.name)}
+                  <option value={connectionRef(c.name)}>{c.name} · {DB_LABEL[c.kind]}</option>
+                {/each}
+              </select>
+              {#if !isRef}
+                <input
+                  class="input mono"
+                  placeholder="postgres://user:$&#123;PASSWORD&#125;@host/db"
+                  value={plain ?? v}
+                  onchange={(e) => {
+                    const x = (e.currentTarget as HTMLInputElement).value;
+                    setField(s.name, k, x ? tomlString(x) : '');
+                  }}
+                />
+              {/if}
+            {:else if k === 'table' && DB_STEPS.has(s.type)}
+              {@const url = plainString(fieldValue(s.name, 'url')) ?? ''}
+              <input
+                class="input"
+                list="tables-list"
+                value={plain ?? ''}
+                onchange={(e) => {
+                  const x = (e.currentTarget as HTMLInputElement).value;
+                  setField(s.name, k, x ? tomlString(x) : '');
+                }}
+              />
+              <datalist id="tables-list">
+                {#each tables[url] ?? [] as name (name)}<option value={name}></option>{/each}
+              </datalist>
+            {:else if k === 'send'}
               <select
                 class="select mono"
                 value={plain ?? ''}
@@ -808,6 +963,81 @@
             {/if}
           </label>
         {/each}
+      {:else if sel?.kind === 'conn' && draft}
+        <div class="insp-head">
+          <span class="kind">{t('pe.db.connection')}</span>
+          {#if draftFrom}
+            <button class="icon" title={t('pe.db.delete')} aria-label={t('pe.db.delete')} onclick={deleteConnection}>
+              <Trash2 size={16} strokeWidth={1.5} />
+            </button>
+          {/if}
+        </div>
+        <label class="field">
+          <span>{t('pe.db.name')}</span>
+          <input class="input mono" bind:value={draft.name} autocomplete="off" spellcheck="false" />
+          <span class="muted small">{t('pe.db.nameHint', { param: urlParam(draft.name || 'NAME') })}</span>
+        </label>
+        <label class="field">
+          <span>{t('pe.db.kind')}</span>
+          <select class="select" bind:value={draft.kind}>
+            {#each DB_KINDS as k (k)}<option value={k}>{DB_LABEL[k]}</option>{/each}
+          </select>
+        </label>
+        {#if draft.kind === 'sqlite'}
+          <label class="field">
+            <span>{t('pe.db.file')}</span>
+            <input class="input mono" bind:value={draft.file} placeholder="data/sales.db" />
+          </label>
+        {:else}
+          <div class="pair">
+            <label class="field">
+              <span>{t('pe.db.host')}</span>
+              <input class="input mono" bind:value={draft.host} placeholder="localhost" />
+            </label>
+            <label class="field port">
+              <span>{t('pe.db.port')}</span>
+              <input class="input mono" bind:value={draft.port} placeholder={DB_PORT[draft.kind]} inputmode="numeric" />
+            </label>
+          </div>
+          <label class="field">
+            <span>{t('pe.db.database')}</span>
+            <input class="input mono" bind:value={draft.database} />
+          </label>
+          <label class="field">
+            <span>{t('pe.db.user')}</span>
+            <input class="input mono" bind:value={draft.user} autocomplete="off" />
+          </label>
+          <label class="field">
+            <span>{t('pe.db.password')}</span>
+            <input class="input" type="password" bind:value={draftPassword} autocomplete="new-password" />
+            <span class="muted small">{t('pe.db.passwordNote', { name: passwordParam(draft.name || 'NAME') })}</span>
+          </label>
+        {/if}
+        <p class="url mono">{draftUrl}</p>
+        <div class="row">
+          <button class="btn" onclick={testConnection} disabled={testing}>
+            <Database size={16} strokeWidth={1.5} />{testing ? t('pe.db.testing') : t('pe.db.test')}
+          </button>
+          <button class="btn primary" onclick={saveConnection}>{t('pe.db.save')}</button>
+        </div>
+        {#if connError}<span class="err">{connError}</span>{/if}
+        {#if dbTest}
+          {#if dbTest.ok}
+            <div class="db-ok" role="status">
+              <CircleCheck size={16} strokeWidth={1.5} />
+              <span>{t('pe.db.ok', { db: [dbTest.dialect, dbTest.version].filter(Boolean).join(' '), n: i18n.number(dbTest.tables.length) + (dbTest.more ? '+' : '') })}</span>
+            </div>
+            {#if dbTest.tables.length}
+              <ul class="tables mono">
+                {#each dbTest.tables.slice(0, 50) as name (name)}<li>{name}</li>{/each}
+              </ul>
+            {/if}
+          {:else if dbTest.missing.length}
+            <p class="err">{t('pe.db.missing', { names: dbTest.missing.join(', ') })}</p>
+          {:else}
+            <p class="err mono">{dbTest.error}</p>
+          {/if}
+        {/if}
       {:else if selectedHop && sel?.kind === 'hop'}
         {@const i = sel.index}
         <div class="insp-head">
@@ -844,8 +1074,20 @@
             onchange={(e) => (p.description = (e.currentTarget as HTMLTextAreaElement).value || null)}
           ></textarea>
         </label>
+        <h2>{t('pe.db.title')}</h2>
+        {#each conns as c (c.name)}
+          <button class="conn" onclick={() => editConnection(c)}>
+            <Database size={16} strokeWidth={1.5} />
+            <span class="conn-name mono">{c.name}</span>
+            <span class="conn-where mono">{DB_LABEL[c.kind]} · {c.kind === 'sqlite' ? c.file : `${c.host}/${c.database}`}</span>
+          </button>
+        {/each}
+        <button class="link" onclick={() => editConnection(null)}>
+          <Plus size={14} strokeWidth={1.5} />{t('pe.db.add')}
+        </button>
         <h2>{t('pe.params')}</h2>
         {#each p.parameters as param, i (i)}
+          {#if !parseConnection(param[0], param[1])}
           <div class="param">
             <input
               class="input mono"
@@ -869,6 +1111,7 @@
               <X size={16} strokeWidth={1.5} />
             </button>
           </div>
+          {/if}
         {/each}
         <button class="link" onclick={() => (p.parameters = [...p.parameters, ['', '']])}>
           <Plus size={14} strokeWidth={1.5} />{t('pe.param.add')}
@@ -1402,6 +1645,80 @@
     padding: 0;
     margin-top: 4px;
     font-size: 13px;
+  }
+
+  .conn {
+    display: grid;
+    grid-template-columns: 16px 1fr;
+    column-gap: 8px;
+    align-items: center;
+    width: 100%;
+    padding: 8px 10px;
+    border: 1px solid var(--line);
+    border-radius: var(--r-control);
+    background: var(--card);
+    color: var(--text);
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+  }
+  .conn + .conn {
+    margin-top: 6px;
+  }
+  .conn:hover {
+    background: var(--raised);
+  }
+  .conn :global(svg) {
+    color: var(--accent);
+  }
+  .conn-name {
+    font-size: 13px;
+    font-weight: 500;
+  }
+  .conn-where {
+    grid-column: 2;
+    font-size: 11px;
+    color: var(--muted);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .pair {
+    display: grid;
+    grid-template-columns: 1fr 88px;
+    gap: 8px;
+  }
+  .url {
+    font-size: 11px;
+    color: var(--muted);
+    word-break: break-all;
+  }
+  .row {
+    display: flex;
+    gap: 8px;
+  }
+  .db-ok {
+    display: flex;
+    gap: 8px;
+    align-items: center;
+    color: var(--positive);
+    font-size: 13px;
+  }
+  .db-ok span {
+    color: var(--text);
+  }
+  .tables {
+    list-style: none;
+    padding: 0;
+    max-height: 200px;
+    overflow: auto;
+    font-size: 12px;
+    color: var(--text-2);
+    border-top: 1px solid var(--line);
+  }
+  .tables li {
+    padding: 3px 0;
+    border-bottom: 1px solid var(--line);
   }
 
   .preview-btn {

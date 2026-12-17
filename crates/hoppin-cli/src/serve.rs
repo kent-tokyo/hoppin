@@ -62,7 +62,7 @@ pub fn run(args: &[String]) -> Result<u8, String> {
         return Ok(0);
     };
     let rt = tokio::runtime::Builder::new_multi_thread()
-        .enable_io()
+        .enable_all()
         .build()
         .map_err(|e| e.to_string())?;
     rt.block_on(async move {

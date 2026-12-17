@@ -28,6 +28,18 @@ pub const PREVIEW_ROWS: usize = 100;
 pub struct PreviewRequest {
     pub pipeline: Pipeline,
     pub step: String,
+    /// Values typed in the editor and never saved (passwords), given like
+    /// `--param`.
+    #[serde(default)]
+    pub secrets: Vec<(String, String)>,
+}
+
+/// Body of `POST /api/pipeline/run`.
+#[derive(Debug, Deserialize)]
+pub struct RunRequest {
+    pub pipeline: Pipeline,
+    #[serde(default)]
+    pub secrets: Vec<(String, String)>,
 }
 
 /// Answer of `POST /api/pipeline/preview`.
@@ -108,9 +120,10 @@ pub struct RunAnswer {
     pub millis: u64,
 }
 
-fn options(base_dir: &Path) -> RunOptions {
+fn options(base_dir: &Path, secrets: &[(String, String)]) -> RunOptions {
     RunOptions {
         base_dir: base_dir.to_path_buf(),
+        params: secrets.to_vec(),
         use_env: true,
         ..RunOptions::default()
     }
@@ -145,7 +158,7 @@ fn jobs() -> &'static Mutex<Vec<Arc<Job>>> {
 }
 
 /// Starts the whole pipeline on its own thread; follow it with [`status`].
-pub fn start(p: Pipeline, base_dir: PathBuf) -> u64 {
+pub fn start(p: Pipeline, secrets: Vec<(String, String)>, base_dir: PathBuf) -> u64 {
     let mut list = jobs().lock().expect("not poisoned");
     let id = list.last().map_or(1, |j| j.id + 1);
     let job = Arc::new(Job {
@@ -159,7 +172,7 @@ pub fn start(p: Pipeline, base_dir: PathBuf) -> u64 {
     list.drain(..excess);
     drop(list);
     std::thread::spawn(move || {
-        let a = run_with(&p, &base_dir, Some(job.progress.clone()));
+        let a = run_with(&p, &secrets, &base_dir, Some(job.progress.clone()));
         *job.answer.lock().expect("not poisoned") = Some(a);
     });
     id
@@ -195,11 +208,16 @@ fn definition_of(p: &Pipeline) -> Result<PipelineDef, Problem> {
 }
 
 /// Runs the whole pipeline.
-pub fn run(p: &Pipeline, base_dir: &Path) -> RunAnswer {
-    run_with(p, base_dir, None)
+pub fn run(p: &Pipeline, secrets: &[(String, String)], base_dir: &Path) -> RunAnswer {
+    run_with(p, secrets, base_dir, None)
 }
 
-fn run_with(p: &Pipeline, base_dir: &Path, progress: Option<Arc<Progress>>) -> RunAnswer {
+fn run_with(
+    p: &Pipeline,
+    secrets: &[(String, String)],
+    base_dir: &Path,
+    progress: Option<Arc<Progress>>,
+) -> RunAnswer {
     let started = Instant::now();
     let mut answer = RunAnswer {
         base_dir: base_dir.display().to_string(),
@@ -214,7 +232,7 @@ fn run_with(p: &Pipeline, base_dir: &Path, progress: Option<Arc<Progress>>) -> R
     };
     let opts = RunOptions {
         progress,
-        ..options(base_dir)
+        ..options(base_dir, secrets)
     };
     match runner::run(&def, &opts) {
         Ok(r) => {
@@ -374,7 +392,12 @@ fn cut(p: &Pipeline, target: &str, dir: &Path) -> Result<Cut, String> {
 }
 
 /// Runs the steps `step` needs and returns what it sends on.
-pub fn preview(p: &Pipeline, step: &str, base_dir: &Path) -> PreviewAnswer {
+pub fn preview(
+    p: &Pipeline,
+    step: &str,
+    secrets: &[(String, String)],
+    base_dir: &Path,
+) -> PreviewAnswer {
     let started = Instant::now();
     let mut answer = PreviewAnswer {
         step: step.to_string(),
@@ -428,7 +451,7 @@ pub fn preview(p: &Pipeline, step: &str, base_dir: &Path) -> PreviewAnswer {
             return answer;
         }
     };
-    let opts = options(base_dir);
+    let opts = options(base_dir, secrets);
     let plan = match runner::plan(&def, &opts) {
         Ok(plan) => plan,
         Err(e) => {
@@ -573,7 +596,7 @@ when = "false"
     #[test]
     fn preview_shows_each_way_out_and_writes_nothing() {
         let (dir, p) = setup();
-        let a = preview(&p, "大口", dir.path());
+        let a = preview(&p, "大口", &[], dir.path());
         assert_eq!(a.problem, None);
         assert_eq!(a.routes.len(), 2);
         let big = &a.routes[0];
@@ -591,9 +614,9 @@ when = "false"
         assert!(!dir.path().join("small.csv").exists());
 
         // An input: its rows; an output: the rows it would write.
-        let a = preview(&p, "明細", dir.path());
+        let a = preview(&p, "明細", &[], dir.path());
         assert_eq!(a.routes[0].total, 3);
-        let a = preview(&p, "小口出力", dir.path());
+        let a = preview(&p, "小口出力", &[], dir.path());
         assert_eq!(a.problem, None);
         assert_eq!(a.routes[0].to, None);
         assert_eq!(a.routes[0].rows, [["みかん", "3"]]);
@@ -604,12 +627,12 @@ when = "false"
     fn preview_ignores_problems_after_the_step() {
         let (dir, mut p) = setup();
         p.steps[3].fields.clear(); // 小口出力 without `file`
-        assert!(run(&p, dir.path()).problem.is_some());
-        let a = preview(&p, "明細", dir.path());
+        assert!(run(&p, &[], dir.path()).problem.is_some());
+        let a = preview(&p, "明細", &[], dir.path());
         assert_eq!(a.problem, None);
         // A step with nothing after it still shows its rows.
         p.hops.retain(|h| h.from != "大口");
-        let a = preview(&p, "大口", dir.path());
+        let a = preview(&p, "大口", &[], dir.path());
         assert_eq!(a.problem, None);
         assert_eq!(a.routes[0].to, None);
         assert_eq!(a.routes[0].total, 2);
@@ -619,7 +642,7 @@ when = "false"
     fn preview_names_the_step_with_the_problem() {
         let (dir, mut p) = setup();
         p.steps[1].fields[0].value = "\"無い列 >= 10\"".into();
-        let a = preview(&p, "大口", dir.path());
+        let a = preview(&p, "大口", &[], dir.path());
         let pr = a.problem.unwrap();
         assert_eq!(pr.step.as_deref(), Some("大口"), "{}", pr.message);
     }
@@ -627,7 +650,7 @@ when = "false"
     #[test]
     fn started_runs_report_counts_then_the_answer() {
         let (dir, p) = setup();
-        let id = start(p, dir.path().to_path_buf());
+        let id = start(p, Vec::new(), dir.path().to_path_buf());
         let mut st = status(id).unwrap();
         for _ in 0..500 {
             if st.done {
@@ -647,7 +670,7 @@ when = "false"
     #[test]
     fn run_writes_the_outputs() {
         let (dir, p) = setup();
-        let a = run(&p, dir.path());
+        let a = run(&p, &[], dir.path());
         assert_eq!(a.problem, None);
         assert_eq!((a.read, a.written), (3, 3));
         assert_eq!(a.counts.len(), 4);
