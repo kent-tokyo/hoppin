@@ -1141,6 +1141,7 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
         "GetVariable" => get_variable(s, db.fed.contains(&s.name)),
         "GetFileNames" => get_file_names(s, &mut note),
         "Rest" => rest(s, &mut note),
+        "Http" | "HttpPost" => http_client(s, s.type_id == "HttpPost", &mut note),
         "getXMLData" => get_xml_data(s, &mut note),
         "PipelineExecutor" | "WorkflowExecutor" => executor(s, &mut note),
         "ScriptValueMod" => script_values(s, &mut note),
@@ -2553,6 +2554,84 @@ fn rest(s: &Step, note: &mut dyn FnMut(String)) -> Result<Vec<StepDef>, String> 
     }])
 }
 
+/// Hop's older HTTP client (GET) and HTTP post transforms as `http`.
+fn http_client(s: &Step, post: bool, note: &mut dyn FnMut(String)) -> Result<Vec<StepDef>, String> {
+    let e = &s.element;
+    let t = |e: &crate::xml::Element, k: &str| {
+        e.text_of(k)
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+            .map(str::to_string)
+    };
+    let (url, url_column) = if yes(e, "urlInField") == Some(true) {
+        (
+            None,
+            Some(t(e, "urlField").ok_or("the URL comes from a field, but no field is set")?),
+        )
+    } else {
+        (Some(t(e, "url").ok_or("no URL is set")?), None)
+    };
+    let mut params = Vec::new();
+    let mut header_columns = Vec::new();
+    if let Some(l) = e.child("lookup") {
+        for a in l.children_named("arg") {
+            let (Some(field), Some(name)) = (t(a, "name"), t(a, "parameter")) else {
+                continue;
+            };
+            if yes(a, "header") == Some(true) {
+                header_columns.push((name, field));
+            } else if post {
+                return Err(format!(
+                    "body parameter {name} (from field {field}) is not supported yet; build the body in a calc column and send it as the request body"
+                ));
+            } else {
+                params.push((name, field));
+            }
+        }
+        for q in l.children_named("query") {
+            if let (Some(field), Some(name)) = (t(q, "name"), t(q, "parameter")) {
+                params.push((name, field));
+            }
+        }
+    }
+    if post && yes(e, "postafile") == Some(true) {
+        return Err("posts a file named in a field; not supported yet".into());
+    }
+    if t(e, "httpLogin").is_some() {
+        note("the HTTP login and password are not carried over; send them in `headers`, for example headers = { Authorization = \"Basic ${API_BASIC}\" }".into());
+    }
+    if t(e, "proxyHost").is_some() {
+        note("the proxy is not carried over; set HTTPS_PROXY in the environment".into());
+    }
+    if yes(e, "ignoreSsl") == Some(true) {
+        note(
+            "ignore-SSL is not carried over; Hoppin checks certificates against the system's"
+                .into(),
+        );
+    }
+    let r = e.child("result");
+    let rt = |k: &str| r.and_then(|r| t(r, k));
+    Ok(vec![StepDef {
+        name: s.name.clone(),
+        kind: StepKind::Http(Box::new(hoppin_engine::http::HttpOptions {
+            url,
+            url_column,
+            method: post.then(|| "POST".to_string()),
+            method_column: None,
+            headers: Vec::new(),
+            header_columns,
+            params,
+            body_column: if post { t(e, "requestEntity") } else { None },
+            content_type: None,
+            result: rt("name").filter(|n| n != "result"),
+            status: rt("code"),
+            time: rt("response_time"),
+            response_headers: rt("response_header"),
+        })),
+        note: None,
+    }])
+}
+
 /// Modified JavaScript value with plain assignments as `calc` (+ `cast`).
 fn script_values(s: &Step, note: &mut dyn FnMut(String)) -> Result<Vec<StepDef>, String> {
     let e = &s.element;
@@ -2673,6 +2752,51 @@ mod tests {
             );
         }
         assert!(d.to_toml().contains("[layout]"));
+    }
+
+    #[test]
+    fn http_client_and_post_become_http() {
+        let dir = std::env::temp_dir().join(format!("hoppin-httpc-imp-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let hpl = dir.join("api.hpl");
+        std::fs::write(
+            &hpl,
+            r#"<pipeline><info><name>api</name></info>
+<order><hop><from>ids</from><to>get</to><enabled>Y</enabled></hop>
+<hop><from>get</from><to>post</to><enabled>Y</enabled></hop></order>
+<transform><name>ids</name><type>DataGrid</type>
+  <fields><field><name>code</name><type>String</type></field><field><name>token</name><type>String</type></field></fields>
+  <data><line><item>A1</item><item>t</item></line></data></transform>
+<transform><name>get</name><type>Http</type>
+  <url>https://example.com/items</url><urlInField>N</urlInField>
+  <lookup><arg><name>code</name><parameter>id</parameter></arg></lookup>
+  <result><name>item</name><code>item_status</code><response_time/><response_header/></result>
+</transform>
+<transform><name>post</name><type>HttpPost</type>
+  <url>https://example.com/post</url><urlInField>N</urlInField><postafile>N</postafile>
+  <requestEntity>item</requestEntity>
+  <lookup><arg><header>Y</header><name>token</name><parameter>X-Token</parameter></arg>
+  <query><name>code</name><parameter>code</parameter></query></lookup>
+  <result><name>answer</name><code/><response_time/><response_header/></result>
+</transform></pipeline>"#,
+        )
+        .unwrap();
+        let imported = import(&hpl, &[]).unwrap();
+        let toml = imported.definition.to_toml();
+        for want in [
+            "url = \"https://example.com/items\"",
+            "params = { id = \"code\" }",
+            "result = \"item\"",
+            "status = \"item_status\"",
+            "method = \"POST\"",
+            "header-columns = { X-Token = \"token\" }",
+            "params = { code = \"code\" }",
+            "body-column = \"item\"",
+            "result = \"answer\"",
+        ] {
+            assert!(toml.contains(want), "{want} missing in\n{toml}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
