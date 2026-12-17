@@ -6,6 +6,7 @@
 //! and kept in the [`RunReport`] (and passed to an optional reject handler),
 //! never silently dropped.
 
+pub mod blocking;
 pub mod compare;
 mod db_step;
 pub mod definition;
@@ -14,6 +15,7 @@ pub mod funcs;
 mod graph;
 pub mod memory;
 pub mod runner;
+pub mod spill;
 pub mod suggest;
 pub mod transform;
 
@@ -117,54 +119,89 @@ impl<'a> Pipeline<'a> {
             schema,
             ..RunReport::default()
         };
-        let mut reject = |report: &mut RunReport, r: Rejected| -> Result<(), DataError> {
-            report.rejected += 1;
-            if let Some(f) = self.on_reject.as_mut() {
-                f(&r)?;
-            }
-            if report.rejects.len() < self.keep_rejects {
-                report.rejects.push(r);
-            }
-            Ok(())
+        let keep = self.keep_rejects;
+        let mut on_reject = self.on_reject.take();
+        let mut out = Out {
+            sink,
+            report: &mut report,
+            on_reject: &mut on_reject,
+            keep,
+            name: &name,
         };
-        'rows: while let Some(item) = self.source.next_item()? {
-            report.read += 1;
-            let mut row = match item {
-                Item::Row(row) => row,
-                Item::Rejected(r) => {
-                    reject(&mut report, r)?;
-                    continue;
-                }
-            };
-            for t in &mut self.transforms {
-                match t.apply(row)? {
-                    Outcome::Keep(r) => row = r,
-                    Outcome::Skip => {
-                        report.skipped += 1;
-                        continue 'rows;
-                    }
-                    Outcome::Reject {
-                        row: r,
-                        reason,
-                        column,
-                    } => {
-                        let rej = rejected(&name, &r, reason, column);
-                        reject(&mut report, rej)?;
-                        continue 'rows;
-                    }
-                }
-            }
-            match sink.write(&row)? {
-                None => report.written += 1,
-                Some(reason) => {
-                    let rej = rejected(&name, &row, reason, None);
-                    reject(&mut report, rej)?;
-                }
+        while let Some(item) = self.source.next_item()? {
+            out.report.read += 1;
+            match item {
+                Item::Row(row) => out.through(&mut self.transforms, row)?,
+                Item::Rejected(r) => out.reject(r)?,
             }
         }
+        // Rows held back by sorts and aggregates, step by step.
+        for k in 0..self.transforms.len() {
+            let (head, tail) = self.transforms.split_at_mut(k + 1);
+            for row in head[k].finish()? {
+                out.through(tail, row?)?;
+            }
+        }
+        let sink = out.sink;
         sink.finish()?;
         report.elapsed = started.elapsed();
         Ok(report)
+    }
+}
+
+/// Where [`Pipeline::run`] sends rows and rejects.
+struct Out<'s, 'f> {
+    sink: &'s mut dyn RecordSink,
+    report: &'s mut RunReport,
+    on_reject: &'s mut Option<RejectHandler<'f>>,
+    keep: usize,
+    name: &'s str,
+}
+
+impl Out<'_, '_> {
+    fn reject(&mut self, r: Rejected) -> Result<(), DataError> {
+        self.report.rejected += 1;
+        if let Some(f) = self.on_reject.as_mut() {
+            f(&r)?;
+        }
+        if self.report.rejects.len() < self.keep {
+            self.report.rejects.push(r);
+        }
+        Ok(())
+    }
+
+    /// Runs a row through `transforms` and writes what comes out.
+    fn through<T: Transform + ?Sized>(
+        &mut self,
+        transforms: &mut [Box<T>],
+        mut row: Row,
+    ) -> Result<(), DataError> {
+        for t in transforms.iter_mut() {
+            match t.apply(row)? {
+                Outcome::Keep(r) => row = r,
+                Outcome::Hold => return Ok(()),
+                Outcome::Skip => {
+                    self.report.skipped += 1;
+                    return Ok(());
+                }
+                Outcome::Reject {
+                    row: r,
+                    reason,
+                    column,
+                } => {
+                    let rej = rejected(self.name, &r, reason, column);
+                    return self.reject(rej);
+                }
+            }
+        }
+        match self.sink.write(&row)? {
+            None => self.report.written += 1,
+            Some(reason) => {
+                let rej = rejected(self.name, &row, reason, None);
+                self.reject(rej)?;
+            }
+        }
+        Ok(())
     }
 }
 

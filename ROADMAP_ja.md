@@ -18,9 +18,9 @@
 
 ## 現状
 
-現行バージョンは 0.3.0（[リリース](https://github.com/kent-tokyo/hoppin/releases)。crates.io: `hoppin`・`hoppin-core`・`hoppin-encoding`・`hoppin-csv`・`hoppin-excel`・`hoppin-db`・`hoppin-engine`・`hoppin-hop`・`hoppin-server`・`hoppin-snowflake`）。実装済み: CJK 文字コードの CSV 読み込みと自動判定、業務の数値表記を含む正確な型推論、Excel 読み込み（Apache POI で読めないファイルを含む）と `.xlsx` 出力、`hoppin inspect` / `convert` / `doctor` / `serve`、CSV・Excel から Snowflake（`hoppin replace --execute`）と PostgreSQL / MySQL / MariaDB / SQLite（`hoppin db load`）への期間洗い替え（`--skip-unchanged` は取込のフィンガープリントで判定）、Webhook 通知、Web UI のプレビュー版（ファイルの確認、5 言語の画面）、AI クライアント向け MCP サーバー（`hoppin mcp`）。0.3.0 で追加: 取込時の列マッピング、欧州の文字コードと数値・日付書式、期間洗い替えの変化量ガード（`--max-change`）、Apache Hop プロジェクトの解析・変換・出力比較（`hoppin hop analyze` / `import` / `compare`）、パイプライン定義ファイル（`hoppin run`）、グラフ型エンジン（分岐・合流・エラー経路・ステップの並列実行）。Phase 0〜2 は 0.3.0 でまとめてリリースし、0.2.0 は欠番。
+現行バージョンは 0.3.1（[リリース](https://github.com/kent-tokyo/hoppin/releases)。crates.io: `hoppin`・`hoppin-core`・`hoppin-encoding`・`hoppin-csv`・`hoppin-excel`・`hoppin-db`・`hoppin-engine`・`hoppin-hop`・`hoppin-server`・`hoppin-snowflake`）。実装済み: CJK 文字コードの CSV 読み込みと自動判定、業務の数値表記を含む正確な型推論、Excel 読み込み（Apache POI で読めないファイルを含む）と `.xlsx` 出力、`hoppin inspect` / `convert` / `doctor` / `serve`、CSV・Excel から Snowflake（`hoppin replace --execute`）と PostgreSQL / MySQL / MariaDB / SQLite（`hoppin db load`）への期間洗い替え（`--skip-unchanged` は取込のフィンガープリントで判定）、Webhook 通知、Web UI のプレビュー版（ファイルの確認、5 言語の画面）、AI クライアント向け MCP サーバー（`hoppin mcp`）。0.3.0 で追加: 取込時の列マッピング、欧州の文字コードと数値・日付書式、期間洗い替えの変化量ガード（`--max-change`）、Apache Hop プロジェクトの解析・変換・出力比較（`hoppin hop analyze` / `import` / `compare`）、パイプライン定義ファイル（`hoppin run`）、グラフ型エンジン（分岐・合流・エラー経路・ステップの並列実行）。Phase 0〜2 は 0.3.0 でまとめてリリースし（0.3.0 は crates.io に公開できなかったため 0.3.1 として公開）、0.2.0 は欠番。0.3.1 で追加: 計算式と `calc`・`map`・`if-null` ステップ、ディスク退避付きの `sort`・`group-by`・`unique`（Phase 3）。
 
-未実装: JOIN・集計・並べ替えなど大半の標準変換、ディスクへの退避、ワークフロー（`.hwf`）。次は Phase 3。
+未実装: JOIN・ルックアップなどの標準変換、ワークフロー（`.hwf`）。次は Phase 3。
 
 ## 計画
 
@@ -65,7 +65,7 @@ Hop から取り込んだ処理、Web GUI で作った処理、手書きの定�
 - [x] ステップ間を上限付きキューでつなぎ並列実行（バックプレッシャー）。分岐のない流れは 1 スレッドのまま
 - [x] 分岐（コピー・振り分け）、合流（ストリームの結合）、条件による経路（フィルターの true / false。Switch / Case は Phase 3）
 - [x] ステップごとのエラー経路（不正行は止めずにリジェクト出力へ）
-- [ ] ソート・JOIN・集計のメモリ上限と一時ディスクへの退避（それらの Transform と合わせて Phase 3）
+- [ ] ソート・JOIN・集計のメモリ上限と一時ディスクへの退避（ソート・集計は対応済み。JOIN は Phase 3 で）
 - [ ] ルックアップと結合はデッドロックしない設計（Hop の不満点。それらの Transform と合わせて Phase 3）
 
 ## Phase 3 — 標準変換機能（0.4.0）
@@ -80,9 +80,9 @@ P0:
 - [x] 日付: 日付計算、年月抽出、書式変換
 - [ ] Filter Rows、Switch / Case（取込時の合計・小計・空行の除外は実装済み、`--skip-total-rows`、#56）
 - [ ] Append Streams、Union
-- [ ] Sort Rows
-- [ ] Unique Rows
-- [ ] Group By: 合計、件数、平均、最小、最大
+- [x] Sort Rows（`sort`）
+- [x] Unique Rows（`unique`）
+- [x] Group By: 合計、件数、平均、最小、最大（`group-by`。重複なし件数、最初・最後、連結も）
 - [ ] Merge Join: Inner / Left / Full
 - [ ] Stream Lookup、Database Lookup
 - [ ] Data Validator: 必須・範囲・形式

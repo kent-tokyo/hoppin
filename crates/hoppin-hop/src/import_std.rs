@@ -89,6 +89,9 @@ pub(crate) fn standard(s: &Step, notes: &mut Vec<String>) -> Option<Result<Vec<S
             .and_then(calc),
         "ValueMapper" => value_mapper(s),
         "IfNull" => if_null(s, notes),
+        "SortRows" => sort_rows(s, notes),
+        "GroupBy" | "MemoryGroupBy" => group_by(s),
+        "Unique" | "UniqueRowsByHashSet" => unique(s, notes),
         _ => return None,
     })
 }
@@ -447,6 +450,142 @@ fn if_null(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>, String> {
     Ok(vec![StepDef {
         name: s.name.clone(),
         kind: StepKind::IfNull { columns, all },
+        note: None,
+    }])
+}
+
+fn sort_rows(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>, String> {
+    let e = &s.element;
+    let mut columns = Vec::new();
+    let mut names = Vec::new();
+    for f in fields(e) {
+        let name = txt(f, "name").ok_or("a sort field without a name")?;
+        names.push(name.to_string());
+        columns.push(if txt(f, "ascending").is_some_and(|a| a == "N") {
+            format!("{name} desc")
+        } else {
+            name.to_string()
+        });
+        if txt(f, "case_sensitive").is_some_and(|c| c == "N") || flag(f, "collator_enabled") {
+            notes.push(format!(
+                "{}: `{name}` is sorted by character code (case-sensitive, no collator)",
+                s.name
+            ));
+        }
+    }
+    if columns.is_empty() {
+        return Err("no sort fields".into());
+    }
+    let mut out = vec![StepDef {
+        name: s.name.clone(),
+        kind: StepKind::Sort {
+            columns,
+            memory: None,
+        },
+        note: None,
+    }];
+    if flag(e, "unique_rows") {
+        out.push(StepDef {
+            name: named(&s.name, "unique"),
+            kind: StepKind::Unique { columns: names },
+            note: None,
+        });
+    }
+    Ok(out)
+}
+
+fn group_by(s: &Step) -> Result<Vec<StepDef>, String> {
+    let e = &s.element;
+    if flag(e, "all_rows") {
+        return Err("“include all rows” is not supported yet".into());
+    }
+    if flag(e, "add_linenr") {
+        return Err("adding a line number per group is not supported yet".into());
+    }
+    let group = e
+        .child("group")
+        .map(|g| {
+            g.children_named("field")
+                .filter_map(|f| txt(f, "name").map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default();
+    let mut aggregates = Vec::new();
+    for f in fields(e) {
+        let name = txt(f, "aggregate").ok_or("an aggregate without a name")?;
+        let ty = txt(f, "type").unwrap_or("");
+        let subject = || {
+            txt(f, "subject")
+                .map(column_arg)
+                .ok_or_else(|| format!("aggregate `{name}` ({ty}) has no subject field"))
+        };
+        let a = match ty {
+            "SUM" => format!("sum({})", subject()?),
+            "AVERAGE" => format!("avg({})", subject()?),
+            "MIN" => format!("min({})", subject()?),
+            "MAX" => format!("max({})", subject()?),
+            "COUNT_ALL" => format!("count({})", subject()?),
+            "COUNT_ANY" => "count()".to_string(),
+            "COUNT_DISTINCT" => format!("count_distinct({})", subject()?),
+            "FIRST" => format!("first({})", subject()?),
+            "LAST" => format!("last({})", subject()?),
+            "CONCAT_COMMA" => format!("concat({}, ', ')", subject()?),
+            "CONCAT_STRING" => format!(
+                "concat({}, {})",
+                subject()?,
+                text(f.text_of("valuefield").unwrap_or(""))
+            ),
+            other => {
+                return Err(format!("aggregate `{name}`: {other} is not supported yet"));
+            }
+        };
+        aggregates.push((name.to_string(), a));
+    }
+    Ok(vec![StepDef {
+        name: s.name.clone(),
+        kind: StepKind::GroupBy {
+            group,
+            aggregates,
+            memory: None,
+        },
+        note: None,
+    }])
+}
+
+/// A column inside an aggregate: backticks when it has `,` or `)`.
+fn column_arg(name: &str) -> String {
+    if name.contains([',', '(', ')', '`']) || name.trim() != name {
+        format!("`{name}`")
+    } else {
+        name.to_string()
+    }
+}
+
+fn unique(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>, String> {
+    let e = &s.element;
+    if flag(e, "count_rows") {
+        return Err("counting duplicates is not supported yet".into());
+    }
+    if flag(e, "reject_duplicate_row") {
+        return Err("sending duplicates to error handling is not supported yet".into());
+    }
+    let mut columns = Vec::new();
+    for f in fields(e) {
+        let name = txt(f, "name").ok_or("a field without a name")?;
+        if flag(f, "case_insensitive") {
+            notes.push(format!("{}: `{name}` is compared case-sensitively", s.name));
+        }
+        columns.push(name.to_string());
+    }
+    if s.type_id == "Unique" {
+        notes.push(format!(
+            "{}: duplicates are removed across all rows, not only next to each other (the same result on sorted input)",
+            s.name
+        ));
+    }
+    Ok(vec![StepDef {
+        name: s.name.clone(),
+        kind: StepKind::Unique { columns },
         note: None,
     }])
 }
