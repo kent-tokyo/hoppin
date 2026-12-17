@@ -222,6 +222,24 @@ pub enum StepKind {
         /// Columns to overwrite on a match (empty: all but the keys).
         update: Vec<String>,
     },
+    /// Applies the rows of a `diff` to a table by their flag: inserts the
+    /// new ones, updates the changed ones and deletes the deleted ones (as
+    /// Apache Hop's Synchronize after merge). Rows with another flag
+    /// (`identical`) are left out.
+    DbSync {
+        url: String,
+        table: String,
+        /// Columns that identify a row (default: the table's primary key).
+        keys: Vec<String>,
+        /// Columns to overwrite on an update (empty: all but the keys).
+        update: Vec<String>,
+        /// The column with the flag (default `flag`).
+        flag: String,
+        /// Flag values (defaults `new`, `changed`, `deleted`).
+        insert_when: String,
+        update_when: String,
+        delete_when: String,
+    },
     /// Keep these columns, in this order.
     Select {
         columns: Vec<String>,
@@ -522,6 +540,7 @@ impl StepKind {
             StepKind::ParquetOutput { .. } => "parquet-output",
             StepKind::DbInput { .. } => "db-input",
             StepKind::DbOutput { .. } => "db-output",
+            StepKind::DbSync { .. } => "db-sync",
             StepKind::Select { .. } => "select",
             StepKind::Remove { .. } => "remove",
             StepKind::Rename { .. } => "rename",
@@ -622,6 +641,7 @@ impl StepKind {
                 | StepKind::JsonOutput { .. }
                 | StepKind::ParquetOutput { .. }
                 | StepKind::DbOutput { .. }
+                | StepKind::DbSync { .. }
         )
     }
 }
@@ -1025,6 +1045,16 @@ pub fn step_keys(ty: &str) -> Option<&'static [&'static str]> {
             "incremental-nulls",
         ],
         "db-output" => &["url", "table", "truncate", "mode", "keys", "update"],
+        "db-sync" => &[
+            "url",
+            "table",
+            "keys",
+            "update",
+            "flag",
+            "insert-when",
+            "update-when",
+            "delete-when",
+        ],
         "select" | "remove" | "rename" | "constant" | "cast" => &["columns"],
         "filter" => &["condition"],
         "calc" => &["columns"],
@@ -1375,6 +1405,39 @@ fn parse_step(t: &Table, n: usize) -> Result<StepDef, String> {
                 keys,
                 update,
             }
+        }
+        "db-sync" => {
+            let names = |k: &str| -> Result<Vec<String>, String> {
+                match get(k) {
+                    Some(v) => list(v, k).map_err(|e| format!("{what}: {e}")),
+                    None => Ok(Vec::new()),
+                }
+            };
+            let kind = StepKind::DbSync {
+                url: text(req("url")?, "url").map_err(|e| format!("{what}: {e}"))?,
+                table: text(req("table")?, "table").map_err(|e| format!("{what}: {e}"))?,
+                keys: names("keys")?,
+                update: names("update")?,
+                flag: opt("flag")?.unwrap_or_else(|| "flag".into()),
+                insert_when: opt("insert-when")?.unwrap_or_else(|| "new".into()),
+                update_when: opt("update-when")?.unwrap_or_else(|| "changed".into()),
+                delete_when: opt("delete-when")?.unwrap_or_else(|| "deleted".into()),
+            };
+            if let StepKind::DbSync {
+                insert_when,
+                update_when,
+                delete_when,
+                ..
+            } = &kind
+                && (insert_when == update_when
+                    || insert_when == delete_when
+                    || update_when == delete_when)
+            {
+                return Err(format!(
+                    "{what}: `insert-when`, `update-when` and `delete-when` must be different values"
+                ));
+            }
+            kind
         }
         "select" => StepKind::Select {
             columns: columns_list()?,
@@ -2203,6 +2266,38 @@ impl PipelineDef {
                         }
                         if !update.is_empty() {
                             let _ = writeln!(o, "update = [{}]", list(update));
+                        }
+                    }
+                }
+                StepKind::DbSync {
+                    url,
+                    table,
+                    keys,
+                    update,
+                    flag,
+                    insert_when,
+                    update_when,
+                    delete_when,
+                } => {
+                    let list = |v: &[String]| -> String {
+                        v.iter().map(|a| q(a)).collect::<Vec<_>>().join(", ")
+                    };
+                    let _ = writeln!(o, "url = {}", q(url));
+                    let _ = writeln!(o, "table = {}", q(table));
+                    if !keys.is_empty() {
+                        let _ = writeln!(o, "keys = [{}]", list(keys));
+                    }
+                    if !update.is_empty() {
+                        let _ = writeln!(o, "update = [{}]", list(update));
+                    }
+                    for (k, v, d) in [
+                        ("flag", flag, "flag"),
+                        ("insert-when", insert_when, "new"),
+                        ("update-when", update_when, "changed"),
+                        ("delete-when", delete_when, "deleted"),
+                    ] {
+                        if v != d {
+                            let _ = writeln!(o, "{k} = {}", q(v));
                         }
                     }
                 }

@@ -98,6 +98,7 @@ pub fn transform(type_id: &str) -> Support {
         "GetVariable" => eq("data-grid / constant"),
         "GetFileNames" => eq("file-list"),
         "Rest" => eq("http"),
+        "SynchronizeAfterMerge" => eq("db-sync"),
         "BlockingTransform" | "BlockUntilTransformsFinish" => {
             eq("not needed (outputs commit at the end)")
         }
@@ -125,7 +126,6 @@ pub fn transform(type_id: &str) -> Support {
         | "XMLOutput"
         | "AdvancedXMLOutput"
         | "AddXML"
-        | "SynchronizeAfterMerge"
         | "SnowflakeBulkLoader"
         | "MsSqlServerBulkLoader"
         | "OraBulkLoader"

@@ -89,6 +89,7 @@ Without `[[hops]]`, steps run in the order written: an input first, transforms, 
 | `json-output` | `file`; `format` (`lines` default, or `array`). Numbers are written with their exact digits, dates as ISO text |
 | `parquet-output` | `file`; `compression` (`snappy` default, `zstd`, `none`). Column types come from the rows' types: `decimal(p,s)` → `DECIMAL(p,s)`, integer → `INT64`, date → `DATE`, timestamp → microseconds without a time zone, text → UTF-8 string. Add a `cast` step to set a type; a value with more decimals than its column is an error, never rounded. 1M rows in about 1.2 s (7 MB from a 37 MB CSV) |
 | `db-output` | `url`, `table`; `truncate` (`true`: delete the table's rows first); `mode` (`insert` default, `insert-new`, `upsert`, `update`, `delete`) with `keys` (default: the table's primary key) and optional `update` |
+| `db-sync` | `url`, `table`; `keys` (default: the table's primary key), `update` (columns overwritten on an update; default all but the keys), `flag` (default `flag`), `insert-when` (`new`), `update-when` (`changed`), `delete-when` (`deleted`): applies the rows of a `diff` to the table: inserts the new rows (keys already there are left alone), updates the changed ones, deletes the deleted ones and leaves the others out; the flag column is not written. Each operation is its own transaction; all are prepared before any commits. A second run with the same input changes nothing |
 
 Every step has a `name` (unique) and may have a `note`. Input columns are text until a `cast` step converts them.
 

@@ -299,7 +299,7 @@ fn expand(def: &PipelineDef) -> std::borrow::Cow<'_, PipelineDef> {
     if !def
         .steps
         .iter()
-        .any(|s| matches!(s.kind, StepKind::DbLookup { .. }))
+        .any(|s| matches!(s.kind, StepKind::DbLookup { .. } | StepKind::DbSync { .. }))
     {
         return std::borrow::Cow::Borrowed(def);
     }
@@ -307,6 +307,78 @@ fn expand(def: &PipelineDef) -> std::borrow::Cow<'_, PipelineDef> {
     d.hops = def.links();
     d.steps.clear();
     for s in &def.steps {
+        if let StepKind::DbSync {
+            url,
+            table,
+            keys,
+            update,
+            flag,
+            insert_when,
+            update_when,
+            delete_when,
+        } = &s.kind
+        {
+            // A switch on the flag, then for each operation the flag column
+            // is removed and the rows go to a db-output in that mode.
+            let mut cases = Vec::new();
+            for (value, mode, part) in [
+                (delete_when, crate::definition::MergeMode::Delete, "delete"),
+                (update_when, crate::definition::MergeMode::Update, "update"),
+                (
+                    insert_when,
+                    crate::definition::MergeMode::InsertNew,
+                    "insert",
+                ),
+            ] {
+                let drop = format!("{} ({part})", s.name);
+                let out = format!("{} ({part} rows)", s.name);
+                cases.push((value.clone(), drop.clone()));
+                d.steps.push(StepDef {
+                    name: drop.clone(),
+                    kind: StepKind::Remove {
+                        columns: vec![flag.clone()],
+                    },
+                    note: None,
+                });
+                d.steps.push(StepDef {
+                    name: out.clone(),
+                    kind: StepKind::DbOutput {
+                        url: url.clone(),
+                        table: table.clone(),
+                        truncate: false,
+                        mode: Some(mode),
+                        keys: keys.clone(),
+                        update: if mode == crate::definition::MergeMode::Update {
+                            update.clone()
+                        } else {
+                            Vec::new()
+                        },
+                    },
+                    note: None,
+                });
+                d.hops.push(HopDef {
+                    from: s.name.clone(),
+                    to: drop.clone(),
+                    when: Route::Rows,
+                });
+                d.hops.push(HopDef {
+                    from: drop,
+                    to: out,
+                    when: Route::Rows,
+                });
+            }
+            d.steps.push(StepDef {
+                name: s.name.clone(),
+                kind: StepKind::Switch {
+                    column: flag.clone(),
+                    cases,
+                    default: None,
+                    contains: false,
+                },
+                note: s.note.clone(),
+            });
+            continue;
+        }
         let StepKind::DbLookup {
             url,
             table,
@@ -839,6 +911,25 @@ fn map_text(k: &StepKind, f: &mut impl FnMut(&str) -> String) -> StepKind {
             incremental_key: incremental_key.iter().map(|c| f(c)).collect(),
             lookback: o(lookback, f),
             nulls_every_run: *nulls_every_run,
+        },
+        StepKind::DbSync {
+            url,
+            table,
+            keys,
+            update,
+            flag,
+            insert_when,
+            update_when,
+            delete_when,
+        } => StepKind::DbSync {
+            url: f(url),
+            table: f(table),
+            keys: keys.clone(),
+            update: update.clone(),
+            flag: flag.clone(),
+            insert_when: f(insert_when),
+            update_when: f(update_when),
+            delete_when: f(delete_when),
         },
         StepKind::DbOutput {
             url,

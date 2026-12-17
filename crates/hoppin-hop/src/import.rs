@@ -1385,7 +1385,22 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
             });
             Ok(out)
         }
-        "InsertUpdate" | "Update" | "Delete" => {
+        "InsertUpdate" | "Update" | "Delete" | "SynchronizeAfterMerge" => {
+            let sync = s.type_id == "SynchronizeAfterMerge";
+            if sync && yes(e, "tablename_in_field") == Some(true) {
+                return Err("the table name comes from a field; Hoppin writes to one table".into());
+            }
+            let flag = if sync {
+                Some(
+                    e.text_of("operation_order_field")
+                        .map(str::trim)
+                        .filter(|f| !f.is_empty())
+                        .ok_or("no operation field is set")?
+                        .to_string(),
+                )
+            } else {
+                None
+            };
             let conn = s
                 .connection
                 .as_deref()
@@ -1443,6 +1458,7 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
                 }
             }
             let mode = match s.type_id.as_str() {
+                "SynchronizeAfterMerge" => MergeMode::Upsert,
                 "InsertUpdate" => {
                     if yes(e, "update_bypassed") == Some(true) || update.is_empty() {
                         return Err(
@@ -1466,11 +1482,19 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
                 }
                 _ => MergeMode::Delete,
             };
-            note(format!(
-                "{} by key in one transaction; a key that appears twice in the input stops \
-                 the load",
-                mode.name()
-            ));
+            if sync {
+                note(
+                    "inserts, updates and deletes by key, each in its own transaction, committed \
+                     together at the end; a key that appears twice in the input stops the load"
+                        .into(),
+                );
+            } else {
+                note(format!(
+                    "{} by key in one transaction; a key that appears twice in the input stops \
+                     the load",
+                    mode.name()
+                ));
+            }
             let mut keep = Vec::new();
             let mut rename = Vec::new();
             for (stream, column) in keys.iter().chain(&values) {
@@ -1490,6 +1514,11 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
                 }
                 keep.push(stream.clone());
             }
+            if let Some(f) = &flag
+                && !keep.contains(f)
+            {
+                keep.push(f.clone());
+            }
             let mut out = vec![StepDef {
                 name: named(&s.name, "fields"),
                 kind: StepKind::Select { columns: keep },
@@ -1503,6 +1532,34 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
                 });
             }
             let all_values_updated = values.iter().all(|(_, c)| update.contains(c));
+            if let Some(flag) = flag {
+                let when = |k: &str, d: &str| {
+                    e.text_of(k)
+                        .map(str::trim)
+                        .filter(|v| !v.is_empty())
+                        .unwrap_or(d)
+                        .to_string()
+                };
+                out.push(StepDef {
+                    name: s.name.clone(),
+                    kind: StepKind::DbSync {
+                        url: db.url(conn, notes)?,
+                        table,
+                        keys: keys.into_iter().map(|(_, c)| c).collect(),
+                        update: if all_values_updated {
+                            Vec::new()
+                        } else {
+                            update
+                        },
+                        flag,
+                        insert_when: when("order_insert", "new"),
+                        update_when: when("order_update", "changed"),
+                        delete_when: when("order_delete", "deleted"),
+                    },
+                    note: None,
+                });
+                return Ok(out);
+            }
             out.push(StepDef {
                 name: s.name.clone(),
                 kind: StepKind::DbOutput {
@@ -2044,6 +2101,50 @@ mod tests {
         );
         hoppin_engine::definition::parse(&toml).unwrap();
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn synchronize_after_merge_becomes_db_sync() {
+        let dir = std::env::temp_dir().join(format!("hoppin-sync-imp-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let hpl = dir.join("sync.hpl");
+        std::fs::write(
+            &hpl,
+            r#"<pipeline><info><name>sync</name></info>
+<order><hop><from>rows</from><to>sync</to><enabled>Y</enabled></hop></order>
+<transform><name>rows</name><type>DataGrid</type>
+  <fields><field><name>id</name><type>String</type></field><field><name>v</name><type>String</type></field><field><name>op</name><type>String</type></field></fields>
+  <data><line><item>1</item><item>a</item><item>ins</item></line></data></transform>
+<transform><name>sync</name><type>SynchronizeAfterMerge</type><connection>dwh</connection>
+  <tablename_in_field>N</tablename_in_field><operation_order_field>op</operation_order_field>
+  <order_insert>ins</order_insert><order_update>upd</order_update><order_delete>del</order_delete>
+  <lookup><schema/><table>t</table>
+    <key><name>id</name><field>code</field><condition>=</condition></key>
+    <value><name>val</name><rename>v</rename><update>Y</update></value>
+  </lookup>
+</transform></pipeline>"#,
+        )
+        .unwrap();
+        let toml = import(&hpl, &[]).unwrap().definition.to_toml();
+        for want in [
+            "type = \"db-sync\"",
+            "url = \"${DWH_URL}\"",
+            "keys = [\"code\"]",
+            "flag = \"op\"",
+            "insert-when = \"ins\"",
+            "update-when = \"upd\"",
+            "delete-when = \"del\"",
+            "columns = [\"id\", \"v\", \"op\"]",
+            "columns = { id = \"code\", v = \"val\" }",
+        ] {
+            assert!(toml.contains(want), "{want} missing in\n{toml}");
+        }
+        crate::import::tests::parse_ok(&toml);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn parse_ok(toml: &str) {
+        hoppin_engine::definition::parse(toml).unwrap();
     }
 
     #[test]
