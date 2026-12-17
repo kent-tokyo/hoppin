@@ -158,8 +158,8 @@ the child's is smaller):
 
 0.6.0 is faster than the build measured on the Mac, so the 4.0–5.8× lead
 over Hop there still holds as a lower bound (Hop was not re-run). Memory
-grew to under 30 MB because the CLI now uses mimalloc, which made
-multi-threaded pipelines faster; that is still under 7 % of Hop's 450–550 MB.
+grew to under 30 MB, most likely from mimalloc, which the CLI has used since
+Phase 2 because it made multi-threaded pipelines faster; that is still under 7 % of Hop's 450–550 MB.
 All converted files are byte-identical to the generated UTF-8 file. The VM
 is noisy: single runs varied by up to 1 s.
 
