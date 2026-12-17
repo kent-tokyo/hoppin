@@ -52,14 +52,14 @@ hoppin run monthly.toml --check   # read the workflow and every pipeline it runs
 ## How a workflow runs
 
 - It starts at the actions that no hop leads to, in file order.
-- After an action, the hops from it are followed in file order: `when = "success"` (the default) if the action succeeded, `"failure"` if it failed, `"always"` either way. The next action runs only after the previous branch has finished; nothing runs in parallel yet.
+- After an action, the hops from it are followed in file order: `when = "success"` (the default) if the action succeeded, `"failure"` if it failed, `"always"` either way. The next action runs only after the previous branch has finished, unless the action has `parallel = true`: then its branches run at the same time, the workflow waits for all of them, and the result is a success only if every branch succeeded.
 - The workflow's result is the result of the last action that ran. A failed action with a `failure` hop is therefore handled: if the actions on that route succeed, so does the workflow.
 - `success` and `fail` actions stop the workflow at once with that result.
 - `hoppin run` prints one line per action and exits with 0 on success and 1 on failure. With `--json` it prints the result as JSON: `ok`, `status`, and each action's `name`, `type`, `ok`, `message` and `seconds`.
 
 ## Actions
 
-Every action has a `name`, a `type` and an optional `note`. Relative paths are relative to the workflow file.
+Every action has a `name`, a `type` and an optional `note`. Any action can also have `retries = N` (try again up to N times when it fails), `retry-wait = SECONDS` (wait between tries) and `parallel = true` (see above). Relative paths are relative to the workflow file.
 
 | Type | Keys | What it does |
 |---|---|---|
@@ -73,6 +73,7 @@ Every action has a `name`, a `type` and an optional `note`. Relative paths are r
 | `create-folder` | `folder` | Creates a folder (and its parents). |
 | `log` | `text` | Writes the text to the output. |
 | `wait` | `seconds` | Waits. |
+| `notify` | `url`, `text` | Posts `{"text": ..., "workflow": ...}` to a webhook (Slack, Teams, or your own). Fails if the webhook cannot be reached or answers with an error, so a failure hop can handle it. |
 | `success` | | Ends the workflow successfully. |
 | `fail` | `message` | Ends the workflow with a failure and the message. |
 
@@ -88,6 +89,3 @@ A child pipeline or workflow gets the values of the parameters it declares that 
 
 `hoppin hop import monthly.hwf` writes `monthly.hoppin.toml` and imports each pipeline and workflow it runs next to its Hop file (`load.hpl` → `load.hoppin.toml`); see [Moving from Apache Hop](hop-migration.md#hoppin-hop-import).
 
-## Not yet
-
-Retries, parallel branches and notifications follow in later releases (roadmap Phase 4).

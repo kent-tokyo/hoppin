@@ -199,3 +199,107 @@ fn pipeline_json() {
     assert_eq!(v["rows_written"], 2);
     assert_eq!(v["steps"][0]["name"], "in");
 }
+
+/// Retries, parallel branches and webhook notifications.
+#[test]
+fn retries_parallel_and_notify() {
+    use std::io::{Read, Write};
+    let dir = temp("par");
+    // A webhook that records one request body.
+    let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = server.local_addr().unwrap().port();
+    let got = std::thread::spawn(move || {
+        let (mut s, _) = server.accept().unwrap();
+        let mut buf = Vec::new();
+        let mut chunk = [0u8; 4096];
+        loop {
+            let n = s.read(&mut chunk).unwrap();
+            buf.extend_from_slice(&chunk[..n]);
+            let text = String::from_utf8_lossy(&buf).to_string();
+            if let Some(i) = text.find("\r\n\r\n") {
+                let len: usize = text
+                    .lines()
+                    .find_map(|l| {
+                        l.to_ascii_lowercase()
+                            .strip_prefix("content-length:")
+                            .map(|v| v.trim().parse().unwrap())
+                    })
+                    .unwrap_or(0);
+                if buf.len() >= i + 4 + len {
+                    s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")
+                        .unwrap();
+                    return String::from_utf8_lossy(&buf[i + 4..]).to_string();
+                }
+            }
+        }
+    });
+    std::fs::write(
+        dir.join("wf.toml"),
+        format!(
+            r#"
+name = "並列"
+[[actions]]
+name = "開始"
+type = "log"
+text = "start"
+parallel = true
+[[actions]]
+name = "待機A"
+type = "wait"
+seconds = 1
+[[actions]]
+name = "待機B"
+type = "wait"
+seconds = 1
+[[actions]]
+name = "確認"
+type = "file-exists"
+file = "none.csv"
+retries = 2
+[[actions]]
+name = "通知"
+type = "notify"
+url = "http://127.0.0.1:{port}/hook"
+text = "確認に失敗しました"
+[[hops]]
+from = "開始"
+to = "待機A"
+[[hops]]
+from = "開始"
+to = "待機B"
+[[hops]]
+from = "待機B"
+to = "確認"
+[[hops]]
+from = "確認"
+to = "通知"
+when = "failure"
+"#
+        ),
+    )
+    .unwrap();
+    let wf = dir.join("wf.toml");
+    let started = std::time::Instant::now();
+    let (code, out, err) = hoppin(&["run", wf.to_str().unwrap()]);
+    let took = started.elapsed().as_secs_f64();
+    assert_eq!(code, Some(0), "{out}{err}");
+    assert!(took < 1.9, "the waits ran one after the other ({took} s)");
+    assert!(err.contains("failed 3 times"), "{err}");
+    assert!(
+        out.contains("通知 (notify) ok") && out.contains("HTTP 200"),
+        "{out}"
+    );
+    let body = got.join().unwrap();
+    let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(v["text"], "確認に失敗しました");
+    assert_eq!(v["workflow"], "並列");
+
+    std::fs::write(
+        dir.join("bad.toml"),
+        "[[actions]]\nname = 'a'\ntype = 'log'\ntext = 'x'\nretires = 2\n",
+    )
+    .unwrap();
+    let (code, _, err) = hoppin(&["run", dir.join("bad.toml").to_str().unwrap()]);
+    assert_eq!(code, Some(1));
+    assert!(err.contains("did you mean `retries`"), "{err}");
+}

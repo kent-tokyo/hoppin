@@ -20,7 +20,7 @@
 
 現行バージョンは 0.4.1（[リリース](https://github.com/kent-tokyo/hoppin/releases)。crates.io: `hoppin`・`hoppin-core`・`hoppin-encoding`・`hoppin-csv`・`hoppin-excel`・`hoppin-db`・`hoppin-engine`・`hoppin-hop`・`hoppin-server`・`hoppin-snowflake`）。実装済み: CJK 文字コードの CSV 読み込みと自動判定、業務の数値表記を含む正確な型推論、Excel 読み込み（Apache POI で読めないファイルを含む）と `.xlsx` 出力、`hoppin inspect` / `convert` / `doctor` / `serve`、CSV・Excel から Snowflake（`hoppin replace --execute`）と PostgreSQL / MySQL / MariaDB / SQLite（`hoppin db load`）への期間洗い替え（`--skip-unchanged` は取込のフィンガープリントで判定）、Webhook 通知、Web UI のプレビュー版（ファイルの確認、5 言語の画面）、AI クライアント向け MCP サーバー（`hoppin mcp`）。0.3.0 で追加: 取込時の列マッピング、欧州の文字コードと数値・日付書式、期間洗い替えの変化量ガード（`--max-change`）、Apache Hop プロジェクトの解析・変換・出力比較（`hoppin hop analyze` / `import` / `compare`）、パイプライン定義ファイル（`hoppin run`）、グラフ型エンジン（分岐・合流・エラー経路・ステップの並列実行）。Phase 0〜2 は 0.3.0 でまとめてリリースし（0.3.0 は crates.io に公開できなかったため 0.3.1 として公開）、0.2.0 は欠番。0.3.1 で追加: 計算式と `calc`・`map`・`if-null` ステップ、ディスク退避付きの `sort`・`group-by`・`unique`（Phase 3）。0.4.0 で追加（Phase 3）: `join`・`lookup`・`db-lookup`・`switch`・`append`・`validate`・`sequence`・`split`・`split-rows`・`pivot`・`unpivot`・`window`（lag / lead）・`diff`。それぞれ Apache Hop の対応する Transform から変換できる。0.4.1 で追加: `dimension`（緩やかに変化するディメンション、タイプ 2）。これで Phase 3 は完了。
 
-未実装: リトライ、並列分岐、通知アクション。次: Phase 4 の残り（[ワークフロー](docs/workflows.ja.md)、`.hwf` の取り込み、`hoppin vars`、JSON 出力は実装済み）。
+Phase 4（ワークフロー）は完了: リトライ・並列分岐・Webhook 通知を含む[ワークフロー](docs/workflows.ja.md)、`.hwf` の取り込み、`hoppin vars`、JSON 出力。次: 0.5.0 のリリース、その後 Phase 5。
 
 ## 計画
 
@@ -104,9 +104,9 @@ P2:
 
 - [x] Hop と同じく、パイプラインエンジンとは別のワークフローエンジン
 - [x] 成功・失敗・無条件の分岐
-- [ ] アクション: ファイル存在確認、ファイル移動・コピー、SQL 実行、パイプライン実行、子ワークフロー実行、通知（Webhook）
+- [x] アクション: ファイル存在確認、ファイル移動・コピー、SQL 実行、パイプライン実行、子ワークフロー実行、通知（Webhook）
 - [x] 子パイプライン・子ワークフローへのパラメーター引き渡し
-- [ ] リトライ、並列実行と完了待ち
+- [x] リトライ、並列実行と完了待ち
 - [x] 取り込んだ `.hwf` の実行
 - [x] 変数の優先順位を 1 つに明文化（CLI > 環境変数 > 環境ファイル > 既定値。プロジェクト単位の値はプロジェクト機能とともに）し、`${VAR:-default}` に対応。未定義の変数はエラー（Hop の不満点）
 - [x] `hoppin vars`: 解決後のすべての値と出どころを表示、秘密情報はマスク（Hop の不満点）
