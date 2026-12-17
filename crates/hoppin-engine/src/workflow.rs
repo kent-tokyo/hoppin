@@ -1051,9 +1051,37 @@ impl Ctx<'_> {
                         to.display()
                     ));
                 }
+                let target_of = |rel: &Path| if *to_file { to.clone() } else { to.join(rel) };
+                // Look at every target before changing anything, so a
+                // conflict does not leave half of the files copied.
+                for (f, rel) in &list {
+                    let target = target_of(rel);
+                    if same_file(f, &target) && *if_exists != IfExists::Rename {
+                        return Err(format!(
+                            "{} would be {} onto itself; set `to` to another folder",
+                            f.display(),
+                            if moving { "moved" } else { "copied" }
+                        ));
+                    }
+                    if *if_exists == IfExists::Fail && target.exists() {
+                        return Err(format!(
+                            "{} already exists; set if-exists = \"overwrite\", \"skip\" or \"rename\" to go on (nothing was {})",
+                            target.display(),
+                            if moving { "moved" } else { "copied" }
+                        ));
+                    }
+                    if target.is_dir() {
+                        return Err(format!(
+                            "{} is a folder, so {} cannot be {} there",
+                            target.display(),
+                            f.display(),
+                            if moving { "moved" } else { "copied" }
+                        ));
+                    }
+                }
                 let (mut done, mut skipped) = (0, 0);
                 for (f, rel) in &list {
-                    let mut target = if *to_file { to.clone() } else { to.join(rel) };
+                    let mut target = target_of(rel);
                     if let Some(dir) = target.parent() {
                         std::fs::create_dir_all(dir)
                             .map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
@@ -1158,6 +1186,14 @@ impl Ctx<'_> {
 
 /// `path` with `_1`, `_2`, ... before the extension: the first name that is
 /// free.
+/// Whether two paths name the same existing file (`./a.csv` and `a.csv`).
+fn same_file(a: &Path, b: &Path) -> bool {
+    match (a.canonicalize(), b.canonicalize()) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => false,
+    }
+}
+
 fn free_name(path: &Path) -> PathBuf {
     let stem = path
         .file_stem()
@@ -1450,5 +1486,101 @@ mod file_tests {
         let e = parse("[[actions]]\nname = 'c'\ntype = 'copy-files'\nfiles = 'a'\nto = 'b'\nif-exists = 'skp'\n")
             .unwrap_err();
         assert!(e.contains("did you mean `skip`"), "{e}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn copy_failures() {
+        let dir = std::env::temp_dir().join(format!("hoppin-wf-copyfail-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("in")).unwrap();
+        std::fs::create_dir_all(dir.join("out")).unwrap();
+        std::fs::write(dir.join("in/a.csv"), "a").unwrap();
+        std::fs::write(dir.join("in/b.csv"), "b").unwrap();
+        std::fs::write(dir.join("out/b.csv"), "old").unwrap();
+        let act = |ty: &str, files: &str, to: &str, extra: &str| {
+            format!(
+                "[[actions]]\nname = 'x'\ntype = '{ty}'\nfiles = '{files}'\nto = '{to}'\n{extra}"
+            )
+        };
+        let msg = |r: &WorkflowResult| r.actions[0].message.clone();
+
+        // A conflict found before anything is copied or moved.
+        for ty in ["copy-files", "move-files"] {
+            let r = run_toml(&dir, &act(ty, "in/*.csv", "out", ""));
+            assert!(
+                !r.ok && msg(&r).contains("nothing was"),
+                "{ty}: {:?}",
+                r.actions
+            );
+            assert!(!dir.join("out/a.csv").exists(), "{ty}");
+            assert!(
+                dir.join("in/a.csv").is_file() && dir.join("in/b.csv").is_file(),
+                "{ty}"
+            );
+        }
+        assert_eq!(
+            std::fs::read_to_string(dir.join("out/b.csv")).unwrap(),
+            "old"
+        );
+
+        // Onto itself: would empty the file.
+        let r = run_toml(
+            &dir,
+            &act("copy-files", "in/*.csv", "in", "if-exists = 'overwrite'"),
+        );
+        assert!(!r.ok && msg(&r).contains("onto itself"), "{:?}", r.actions);
+        assert_eq!(std::fs::read_to_string(dir.join("in/a.csv")).unwrap(), "a");
+
+        // A file where a folder should be.
+        std::fs::write(dir.join("blocked"), "").unwrap();
+        let r = run_toml(&dir, &act("copy-files", "in/a.csv", "blocked/sub", ""));
+        assert!(
+            !r.ok && msg(&r).contains("cannot create"),
+            "{:?}",
+            r.actions
+        );
+
+        // A folder where the file should go.
+        std::fs::create_dir_all(dir.join("out2/a.csv")).unwrap();
+        let r = run_toml(
+            &dir,
+            &act("copy-files", "in/a.csv", "out2", "if-exists = 'overwrite'"),
+        );
+        assert!(!r.ok && msg(&r).contains("is a folder"), "{:?}", r.actions);
+
+        // Several files to one target file.
+        let r = run_toml(
+            &dir,
+            &act("copy-files", "in/*.csv", "one.csv", "to-file = true"),
+        );
+        assert!(!r.ok && msg(&r).contains("to-file"), "{:?}", r.actions);
+
+        // Nothing matches: nothing to do, as in Hop.
+        let r = run_toml(&dir, &act("copy-files", "in/*.xlsx", "out", ""));
+        assert!(
+            r.ok && msg(&r).contains("0 files copied"),
+            "{:?}",
+            r.actions
+        );
+        let r = run_toml(
+            &dir,
+            "[[actions]]\nname = 'd'\ntype = 'delete-files'\nfiles = 'in/*.xlsx'\n",
+        );
+        assert!(
+            r.ok && msg(&r).contains("0 files deleted"),
+            "{:?}",
+            r.actions
+        );
+
+        // Overwrite after the checks: both files arrive, the old one replaced.
+        let r = run_toml(
+            &dir,
+            &act("move-files", "in/*.csv", "out", "if-exists = 'overwrite'"),
+        );
+        assert!(r.ok && msg(&r).contains("2 files moved"), "{:?}", r.actions);
+        assert_eq!(std::fs::read_to_string(dir.join("out/b.csv")).unwrap(), "b");
+        assert!(!dir.join("in/a.csv").exists());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

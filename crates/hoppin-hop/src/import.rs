@@ -484,7 +484,7 @@ impl DbCtx<'_> {
             "SQLITE" => "sqlite",
             other => {
                 return Err(format!(
-                    "connection `{name}` is {other}; Hoppin connects to PostgreSQL, MySQL, MariaDB, SQL Server, Oracle and SQLite now (more databases: roadmap Phase 5)"
+                    "connection `{name}` is {other}; Hoppin connects to PostgreSQL, MySQL, MariaDB, SQL Server, Oracle and SQLite; export the data to CSV or Parquet, or tell us which database you need"
                 ));
             }
         };

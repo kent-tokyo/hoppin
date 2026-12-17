@@ -31,6 +31,9 @@ impl Support {
     pub fn label(self) -> String {
         match self {
             Support::Equivalent { hoppin } => format!("equivalent: {hoppin}"),
+            Support::Planned { phase } if phase <= crate::analyze::RELEASED_PHASE => {
+                format!("not yet (was planned for Phase {phase})")
+            }
             Support::Planned { phase } => format!("planned: Phase {phase}"),
             Support::Rewrite { note } => format!("needs a rewrite ({note})"),
             Support::NotPlanned => "not planned".to_string(),
