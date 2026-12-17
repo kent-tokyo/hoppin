@@ -34,6 +34,9 @@
 //!   `GET /api/pipeline/runs/{id}/rejected`: the rows its steps rejected
 //!   (CSV); `POST /api/pipeline/run/{id}/cancel`: stop a run, writing
 //!   nothing
+//! - `GET /api/schedules`, `POST /api/schedules` (add or change),
+//!   `GET /api/schedules/{id}` (its pipeline), `DELETE /api/schedules/{id}`:
+//!   runs `hoppin serve` starts on a timetable (see [`schedule`])
 //! - `POST /api/db/test` (`{url, parameters, secrets}`): connects and
 //!   lists the tables (see [`db`])
 //!
@@ -47,6 +50,7 @@ pub mod history;
 pub mod messages;
 pub mod pipeline;
 pub mod run;
+pub mod schedule;
 
 use std::fs::File;
 use std::io::{self, Write as _};
@@ -94,6 +98,11 @@ pub fn router() -> Router {
             get(pipeline_run_rejected),
         )
         .route("/api/db/test", post(db_test))
+        .route("/api/schedules", get(schedules_list).post(schedules_save))
+        .route(
+            "/api/schedules/{id}",
+            get(schedule_pipeline).delete(schedule_delete),
+        )
         .fallback(static_file)
         .layer(axum::middleware::from_fn(local_host_only))
 }
@@ -140,6 +149,7 @@ fn is_local_host(host: &str) -> bool {
 
 /// Serves until the process ends.
 pub async fn serve(listener: tokio::net::TcpListener) -> io::Result<()> {
+    schedule::spawn(base_dir());
     axum::serve(listener, router()).await
 }
 
@@ -445,6 +455,44 @@ async fn pipeline_run_rejected(axum::extract::Path(id): axum::extract::Path<u64>
             Json(ApiError::new(format!("run {id} has no rejected rows"))),
         )
             .into_response(),
+    }
+}
+
+async fn schedules_list() -> Response {
+    match schedule::list().await {
+        Ok(l) => Json(l).into_response(),
+        Err(e) => bad_request(e),
+    }
+}
+
+async fn schedules_save(Json(r): Json<schedule::ScheduleRequest>) -> Response {
+    match schedule::save(r).await {
+        Ok(s) => Json(s).into_response(),
+        Err(e) => bad_request(e),
+    }
+}
+
+async fn schedule_pipeline(axum::extract::Path(id): axum::extract::Path<u64>) -> Response {
+    match schedule::pipeline(id).await {
+        Ok(Some(p)) => Json(p).into_response(),
+        Ok(None) => (
+            StatusCode::NOT_FOUND,
+            Json(ApiError::new(format!("no schedule {id}"))),
+        )
+            .into_response(),
+        Err(e) => bad_request(e),
+    }
+}
+
+async fn schedule_delete(axum::extract::Path(id): axum::extract::Path<u64>) -> Response {
+    match schedule::delete(id).await {
+        Ok(true) => Json(serde_json::json!({ "deleted": true })).into_response(),
+        Ok(false) => (
+            StatusCode::NOT_FOUND,
+            Json(ApiError::new(format!("no schedule {id}"))),
+        )
+            .into_response(),
+        Err(e) => bad_request(e),
     }
 }
 

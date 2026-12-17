@@ -3,6 +3,7 @@
 use std::time::Duration;
 
 use hoppin_server::history::{self, Store};
+use hoppin_server::schedule::{self, ScheduleRequest, When};
 use hoppin_server::{pipeline, run};
 
 const SRC: &str = r#"
@@ -62,4 +63,62 @@ async fn runs_go_to_the_history_file() {
     for secret in [b"s3cret".as_slice(), b"typed-secret".as_slice()] {
         assert!(!raw.windows(secret.len()).any(|w| w == secret));
     }
+
+    // A schedule, due two days from now, starts the same pipeline.
+    let p = pipeline::parse_text(SRC).pipeline.unwrap();
+    let sch = schedule::save(ScheduleRequest {
+        id: None,
+        name: "毎朝".into(),
+        enabled: true,
+        when: When::Day {
+            time: "07:30".into(),
+        },
+        pipeline: Some(p),
+    })
+    .await
+    .unwrap();
+    assert!(sch.next_at.unwrap() > history::now_millis());
+    let later = history::now_millis() + 2 * 86_400_000;
+    let started = schedule::tick(later, dir.path()).await.unwrap();
+    assert_eq!(started.len(), 1);
+    let mut trigger = None;
+    for _ in 0..500 {
+        let e = run::history()
+            .await
+            .runs
+            .into_iter()
+            .find(|e| e.id == started[0])
+            .unwrap();
+        if e.done {
+            assert!(e.ok, "{:?}", e.problem);
+            trigger = e.trigger;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(trigger.as_deref(), Some("毎朝"));
+    let listed = schedule::list().await.unwrap();
+    assert_eq!(listed[0].last_run, Some(started[0]));
+    assert!(listed[0].next_at.unwrap() > later);
+    // Not due again until then; off: never.
+    assert!(schedule::tick(later, dir.path()).await.unwrap().is_empty());
+    schedule::save(ScheduleRequest {
+        id: Some(sch.id),
+        name: "毎朝".into(),
+        enabled: false,
+        when: sch.when.clone(),
+        pipeline: None,
+    })
+    .await
+    .unwrap();
+    assert!(
+        schedule::tick(later * 2, dir.path())
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    let kept = schedule::pipeline(sch.id).await.unwrap().unwrap();
+    assert_eq!(kept.parameters[0].1, "postgres://app:***@db/x");
+    assert!(schedule::delete(sch.id).await.unwrap());
+    assert!(schedule::list().await.unwrap().is_empty());
 }

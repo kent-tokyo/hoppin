@@ -34,7 +34,7 @@ pub struct StoreInfo {
 /// The history file.
 #[derive(Debug)]
 pub struct Store {
-    pool: SqlitePool,
+    pub(crate) pool: SqlitePool,
     info: StoreInfo,
 }
 
@@ -51,6 +51,8 @@ pub struct Record {
     pub steps: usize,
     /// Fingerprint of the definition that ran (16 hex digits).
     pub version: String,
+    /// What started it besides the editor: `schedule <name>`.
+    pub trigger: Option<String>,
 }
 
 static STORE: OnceLock<Store> = OnceLock::new();
@@ -67,7 +69,7 @@ pub fn install(s: Store) -> Result<(), String> {
         .map_err(|_| "the run history is already open".to_string())
 }
 
-pub(crate) fn now_millis() -> u64 {
+pub fn now_millis() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_millis() as u64)
@@ -86,6 +88,16 @@ CREATE TABLE IF NOT EXISTS runs (
     answer TEXT
 );
 CREATE INDEX IF NOT EXISTS runs_started_at ON runs (started_at);
+CREATE TABLE IF NOT EXISTS schedules (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL,
+    enabled INTEGER NOT NULL,
+    spec TEXT NOT NULL,
+    pipeline TEXT NOT NULL,
+    next_at INTEGER,
+    last_run INTEGER,
+    created_at INTEGER NOT NULL
+);
 ";
 
 impl Store {
@@ -107,6 +119,10 @@ impl Store {
             .await
             .map_err(what)?;
         sqlx::raw_sql(SCHEMA).execute(&pool).await.map_err(what)?;
+        // Added after the first version of the file: fails when already there.
+        let _ = sqlx::query("ALTER TABLE runs ADD COLUMN trigger TEXT")
+            .execute(&pool)
+            .await;
         let store = Store {
             pool,
             info: StoreInfo {
@@ -148,11 +164,12 @@ impl Store {
         p: &Pipeline,
         started_at: u64,
         again_of: Option<u64>,
+        trigger: Option<&str>,
     ) -> Result<u64, String> {
         let kept = without_passwords(p);
         let r = sqlx::query(
-            "INSERT INTO runs (name, kind, started_at, again_of, steps, version, pipeline) \
-             VALUES (?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO runs (name, kind, started_at, again_of, steps, version, pipeline, trigger) \
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
         )
         .bind(&p.name)
         .bind(if p.is_workflow() {
@@ -165,6 +182,7 @@ impl Store {
         .bind(p.steps.len() as i64)
         .bind(version(p))
         .bind(serde_json::to_string(&kept).map_err(|e| e.to_string())?)
+        .bind(trigger)
         .execute(&self.pool)
         .await
         .map_err(|e| e.to_string())?;
@@ -218,7 +236,7 @@ impl Store {
     /// The latest `limit` runs, newest first.
     pub async fn list(&self, limit: usize) -> Result<Vec<Record>, String> {
         let rows = sqlx::query(
-            "SELECT id, name, kind, started_at, again_of, steps, version, answer \
+            "SELECT id, name, kind, started_at, again_of, steps, version, answer, trigger \
              FROM runs ORDER BY id DESC LIMIT ?",
         )
         .bind(limit as i64)
@@ -238,6 +256,7 @@ impl Store {
                     .and_then(|a| serde_json::from_str(&a).ok()),
                 steps: r.get::<i64, _>("steps") as usize,
                 version: r.get("version"),
+                trigger: r.get("trigger"),
             })
             .collect())
     }
@@ -386,12 +405,15 @@ mod tests {
         let s = Store::open(&path, 90).await.unwrap();
         let now = now_millis();
         let old = s
-            .begin(&sample(), now - 91 * 86_400_000, None)
+            .begin(&sample(), now - 91 * 86_400_000, None, None)
             .await
             .unwrap();
         s.finish(old, &RunAnswer::default()).await.unwrap();
-        let id = s.begin(&sample(), now, None).await.unwrap();
-        let done = s.begin(&sample(), now, Some(id)).await.unwrap();
+        let id = s
+            .begin(&sample(), now, None, Some("schedule 毎朝"))
+            .await
+            .unwrap();
+        let done = s.begin(&sample(), now, Some(id), None).await.unwrap();
         s.finish(
             done,
             &RunAnswer {
@@ -410,6 +432,7 @@ mod tests {
         // The 91-day-old run is gone; the newest comes first.
         assert_eq!(list.iter().map(|r| r.id).collect::<Vec<_>>(), [done, id]);
         assert_eq!(list[0].again_of, Some(id));
+        assert_eq!(list[1].trigger.as_deref(), Some("schedule 毎朝"));
         assert_eq!(list[0].answer.as_ref().unwrap().written, 2);
         assert_eq!(list[0].version, version(&sample()));
         // A run that was going when the server stopped is marked so.

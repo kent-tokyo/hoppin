@@ -1712,6 +1712,7 @@ name = "hoppin-server"
 version = "0.6.0"
 dependencies = [
  "axum",
+ "chrono",
  "encoding_rs",
  "hoppin-core",
  "hoppin-csv",

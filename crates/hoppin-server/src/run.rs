@@ -163,6 +163,8 @@ struct Job {
     started_at: u64,
     /// The run this one repeats.
     again_of: Option<u64>,
+    /// What started it besides the editor (`schedule <name>`).
+    trigger: Option<String>,
     progress: Arc<Progress>,
     cancel: Arc<AtomicBool>,
     started: Instant,
@@ -190,6 +192,8 @@ pub struct RunEntry {
     /// Fingerprint of the definition that ran: runs of the same
     /// definition share it.
     pub version: String,
+    /// What started it besides the editor: `schedule <name>`.
+    pub trigger: Option<String>,
 }
 
 /// Answer of `GET /api/pipeline/runs`.
@@ -224,6 +228,7 @@ impl Job {
             problem: a.and_then(|a| a.problem),
             steps: self.pipeline.steps.len(),
             version: history::version(&self.pipeline),
+            trigger: self.trigger.clone(),
         }
     }
 }
@@ -253,6 +258,7 @@ fn entry_of(r: history::Record) -> RunEntry {
         problem: a.and_then(|a| a.problem),
         steps: r.steps,
         version: r.version,
+        trigger: r.trigger,
     }
 }
 
@@ -303,7 +309,7 @@ pub async fn pipeline_of(id: u64) -> Option<Pipeline> {
 /// Runs the pipeline of run `id` again.
 pub async fn again(id: u64, secrets: Vec<(String, String)>, base_dir: PathBuf) -> Option<u64> {
     let p = pipeline_of(id).await?;
-    Some(start_job(p, secrets, base_dir, Some(id)).await)
+    Some(start_job(p, secrets, base_dir, Some(id), None).await)
 }
 
 /// Answer of `GET /api/pipeline/run/{id}`.
@@ -328,7 +334,18 @@ fn jobs() -> &'static Mutex<Vec<Arc<Job>>> {
 
 /// Starts the whole pipeline on its own thread; follow it with [`status`].
 pub async fn start(p: Pipeline, secrets: Vec<(String, String)>, base_dir: PathBuf) -> u64 {
-    start_job(p, secrets, base_dir, None).await
+    start_job(p, secrets, base_dir, None, None).await
+}
+
+/// Starts `p` for a schedule (no secrets: passwords come from environment
+/// variables); `trigger` names it in the history.
+pub async fn start_triggered(p: Pipeline, base_dir: PathBuf, trigger: String) -> u64 {
+    start_job(p, Vec::new(), base_dir, None, Some(trigger)).await
+}
+
+/// Whether run `id` is still going.
+pub fn is_running(id: u64) -> bool {
+    job(id).is_some_and(|j| j.answer.lock().expect("not poisoned").is_none())
 }
 
 async fn start_job(
@@ -336,10 +353,14 @@ async fn start_job(
     secrets: Vec<(String, String)>,
     base_dir: PathBuf,
     again_of: Option<u64>,
+    trigger: Option<String>,
 ) -> u64 {
     let started_at = history::now_millis();
     let stored = match history::store() {
-        Some(s) => s.begin(&p, started_at, again_of).await.ok(),
+        Some(s) => s
+            .begin(&p, started_at, again_of, trigger.as_deref())
+            .await
+            .ok(),
         None => None,
     };
     let mut list = jobs().lock().expect("not poisoned");
@@ -349,6 +370,7 @@ async fn start_job(
         pipeline: p.clone(),
         started_at,
         again_of,
+        trigger,
         progress: Arc::new(Progress::new()),
         cancel: Arc::new(AtomicBool::new(false)),
         started: Instant::now(),

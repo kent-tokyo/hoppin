@@ -318,3 +318,26 @@ test('rejected rows can be downloaded', async ({ page }) => {
   expect(rows).toHaveLength(3);
   expect(rows[2]).toContain('ぶどう,x');
 });
+
+test('a pipeline can be scheduled, paused and removed', async ({ page }) => {
+  await openWith(page, FILTER);
+  page.on('dialog', (d) => d.accept());
+  await page.locator('.toolbar button', { hasText: 'Schedules' }).click();
+  const panel = page.locator('section.schedules');
+  await panel.getByRole('button', { name: 'Add schedule' }).click();
+  await panel.getByLabel('Name').fill('毎週の売上');
+  await panel.getByLabel('Repeat').selectOption('week');
+  await panel.getByLabel('Fri').uncheck();
+  await panel.getByLabel('Time').fill('06:30');
+  await panel.getByRole('button', { name: 'Save schedule' }).click();
+  await expect(panel.locator('tbody tr')).toHaveCount(1);
+  const row = panel.locator('tbody tr').first();
+  await expect(row).toContainText('毎週の売上');
+  await expect(row).toContainText('東京の売上');
+  await expect(row).toContainText('Mon Tue Wed Thu 06:30');
+  await expect(row.locator('td.mono')).not.toHaveText('Off');
+  await row.getByRole('checkbox').uncheck();
+  await expect(row.locator('td.mono')).toHaveText('Off');
+  await row.getByRole('button', { name: 'Delete' }).click();
+  await expect(panel).toContainText('No schedules yet');
+});

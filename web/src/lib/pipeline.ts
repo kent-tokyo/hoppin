@@ -183,6 +183,8 @@ export interface RunEntry {
   kind: Kind;
   /** Fingerprint of the definition that ran. */
   version: string;
+  /** Name of the schedule that started it; null: started by hand. */
+  trigger: string | null;
 }
 
 export interface RunList {
@@ -196,6 +198,41 @@ export const pipelineOfRun = (id: number) => call<Pipeline>(`/api/pipeline/runs/
 export const runAgain = (id: number, secrets: Secrets) =>
   call<{ id: number }>(`/api/pipeline/runs/${id}/again`, json({ secrets }));
 export const runStatus = (id: number) => call<RunStatus>(`/api/pipeline/run/${id}`, {});
+/** When a schedule runs; times are HH:MM on the server's clock. */
+export type Timetable =
+  | { every: 'minutes'; minutes: number }
+  | { every: 'day'; time: string }
+  | { every: 'week'; days: number[]; time: string }
+  | { every: 'month'; day: number; time: string };
+
+export interface Schedule {
+  id: number;
+  name: string;
+  enabled: boolean;
+  when: Timetable;
+  /** Milliseconds since 1970 of the next start; null when off. */
+  next_at: number | null;
+  last_run: number | null;
+  pipeline: string;
+  kind: Kind;
+  /** Password parameters hoppin serve must get from environment variables. */
+  needs_env: string[];
+}
+
+export interface ScheduleRequest {
+  id?: number;
+  name: string;
+  enabled: boolean;
+  when: Timetable;
+  pipeline?: Pipeline;
+}
+
+export const schedules = () => call<Schedule[]>('/api/schedules', {});
+export const saveSchedule = (r: ScheduleRequest) => call<Schedule>('/api/schedules', json(r));
+export const deleteSchedule = (id: number) =>
+  call<{ deleted: boolean }>(`/api/schedules/${id}`, { method: 'DELETE' });
+export const pipelineOfSchedule = (id: number) => call<Pipeline>(`/api/schedules/${id}`, {});
+
 export const cancelRun = (id: number) =>
   call<{ cancelled: boolean }>(`/api/pipeline/run/${id}/cancel`, { method: 'POST' });
 /** The rows run `id` rejected, as CSV. */
