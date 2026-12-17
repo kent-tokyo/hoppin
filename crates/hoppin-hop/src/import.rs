@@ -838,6 +838,12 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
             )
         }
         "JsonInput" => {
+            if yes(e, "IsInFields") == Some(true)
+                && yes(e, "IsAFile") != Some(true)
+                && yes(e, "readurl") != Some(true)
+            {
+                return json_in_field(s, &mut note);
+            }
             if yes(e, "IsInFields") == Some(true) || yes(e, "readurl") == Some(true) {
                 return Err("reads JSON from a field or a URL; only files for now".into());
             }
@@ -2019,6 +2025,88 @@ fn with_field_names(s: &Step, kind: StepKind) -> Result<Vec<StepDef>, String> {
         out.push(StepDef {
             name: named(&s.name, "trim"),
             kind: StepKind::Calc { columns: trims },
+            note: None,
+        });
+    }
+    Ok(out)
+}
+
+/// JSON input reading a field: one value per path for each row (a `calc`
+/// with `json_value`), then a `cast` for typed fields. Paths that give
+/// several values (`[*]`, `..`, functions) make more rows in Hop and are
+/// not converted.
+fn json_in_field(s: &Step, note: &mut impl FnMut(String)) -> Result<Vec<StepDef>, String> {
+    let e = &s.element;
+    let source = e
+        .text_of("valueField")
+        .map(str::trim)
+        .filter(|f| !f.is_empty())
+        .ok_or("reads JSON from a field, but the field is not set")?;
+    let mut columns = Vec::new();
+    let mut casts = Vec::new();
+    for f in e
+        .child("fields")
+        .map(|f| f.children_named("field").collect::<Vec<_>>())
+        .unwrap_or_default()
+    {
+        let name = f
+            .text_of("name")
+            .map(str::trim)
+            .filter(|n| !n.is_empty())
+            .ok_or("a field without a name")?
+            .to_string();
+        let path = f.text_of("path").unwrap_or("").trim();
+        if path.contains(['*', '(', '?']) || path.contains("..") {
+            return Err(format!(
+                "field `{name}`: path {path} gives several values (one row each in Hop); only paths to one value are converted"
+            ));
+        }
+        columns.push((
+            name.clone(),
+            format!(
+                "json_value({}, '{}')",
+                column(source),
+                path.replace('\'', "''")
+            ),
+        ));
+        if let Some(t) = f
+            .text_of("type")
+            .map(str::trim)
+            .filter(|t| !t.is_empty() && *t != "String" && *t != "None")
+        {
+            let ty = hop_type(t, f.text_of("length"), f.text_of("precision"))
+                .ok_or_else(|| format!("field `{name}`: type {t} is not supported"))?;
+            casts.push((name, parse_type(&ty)?));
+        }
+    }
+    if columns.is_empty() {
+        return Err("no fields are set".into());
+    }
+    if e.text_of("defaultPathLeafToNull")
+        .is_some_and(|t| t.trim() == "N")
+        || e.text_of("ignoreMissingPath")
+            .is_some_and(|t| t.trim() == "N")
+    {
+        note("a missing path gives an empty value; Hop stops on it with these settings".into());
+    }
+    let mut out = vec![StepDef {
+        name: s.name.clone(),
+        kind: StepKind::Calc { columns },
+        note: None,
+    }];
+    if !casts.is_empty() {
+        out.push(StepDef {
+            name: named(&s.name, "types"),
+            kind: StepKind::Cast { columns: casts },
+            note: None,
+        });
+    }
+    if yes(e, "removeSourceField") == Some(true) {
+        out.push(StepDef {
+            name: named(&s.name, "remove source"),
+            kind: StepKind::Remove {
+                columns: vec![source.to_string()],
+            },
             note: None,
         });
     }
