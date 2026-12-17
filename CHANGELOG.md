@@ -13,7 +13,7 @@ Snowflake bulk loads, the last part of roadmap Phase 5.
 
 ### Added
 
-- Snowflake bulk loads: `hoppin replace --execute --stage @DB.SCHEMA.STAGE --stage-url s3://bucket/folder` writes the rows as gzip CSV files (500,000 rows each, every value quoted, so empty strings, NULLs, line breaks and CJK text arrive unchanged) to a new folder of the run behind an external stage. It loads them into the temporary table with `COPY INTO … ON_ERROR = ABORT_STATEMENT`, checks that every row arrived, and deletes the files. When the copy fails, the files are kept so you can look at them. The exact amount totals, the transaction and the load history work as before. Uploads use the usual `AWS_*` settings. The dry run says which way the rows will be loaded ([#NN])
+- Snowflake bulk loads: `hoppin replace --execute --stage @DB.SCHEMA.STAGE --stage-url s3://bucket/folder` writes the rows as gzip CSV files (500,000 rows each, every value quoted, so empty strings, NULLs, line breaks and CJK text arrive unchanged) to a new folder of the run behind an external stage. It loads them into the temporary table with `COPY INTO … ON_ERROR = ABORT_STATEMENT`, checks that every row arrived, and deletes the files. When the copy fails, the files are kept so you can look at them. The exact amount totals, the transaction and the load history work as before. Uploads use the usual `AWS_*` settings. The dry run says which way the rows will be loaded ([#108])
 
 ## [0.6.0] - 2026-12-17
 
@@ -482,6 +482,7 @@ First published release (`hoppin` (CLI, `cargo install hoppin`), `hoppin-core`, 
 [#71]: https://github.com/kent-tokyo/hoppin/pull/71
 [#72]: https://github.com/kent-tokyo/hoppin/pull/72
 [#73]: https://github.com/kent-tokyo/hoppin/pull/73
+[#108]: https://github.com/kent-tokyo/hoppin/pull/108
 [#107]: https://github.com/kent-tokyo/hoppin/pull/107
 [#106]: https://github.com/kent-tokyo/hoppin/pull/106
 [#103]: https://github.com/kent-tokyo/hoppin/pull/103
