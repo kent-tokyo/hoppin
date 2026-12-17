@@ -16,8 +16,8 @@ use hoppin_core::data::{
 };
 use hoppin_core::date::Date;
 use hoppin_core::sql::{
-    Dialect, LoadMeta, PeriodColumn, RunErrorKind, RunOptions, Target, plan_append, plan_replace,
-    run_plan,
+    Dialect, LoadMeta, PeriodColumn, RunErrorKind, RunOptions, Target, plan_append,
+    plan_append_direct, plan_replace, run_plan,
 };
 use hoppin_core::{MonthSet, Period};
 use hoppin_db::{Db, Level};
@@ -357,6 +357,50 @@ async fn error_inside_the_transaction_rolls_back_the_delete() {
             .await
             .unwrap_err();
         assert!(matches!(e.kind, RunErrorKind::Sql(_)), "{name}: {e}");
+        assert!(e.rolled_back, "{name}: {e}");
+        assert_eq!(table_rows(&mut db).await, before, "{name}");
+    }
+}
+
+#[tokio::test]
+async fn direct_append_and_rollback() {
+    let _guard = LOCK.lock().await;
+    let mut tgt = target();
+    tgt.sum_columns.clear();
+    for (name, url) in urls() {
+        let mut db = Db::connect(&url).await.unwrap();
+        let d = db.dialect();
+        reset(&mut db, &format!(", UNIQUE ({})", d.quote_ident("店舗"))).await;
+        let before = table_rows(&mut db).await;
+        // Characters COPY and literal inserts must escape.
+        let shop = "タブ\t改行\n\\'q'\"d\"𠮷";
+        let plan = plan_append_direct(db.dialect(), &tgt, &meta("run-d"), false).unwrap();
+        let mut src = source(&[
+            ("202612", (2026, 12, 1), shop, "1.50"),
+            ("202612", (2026, 12, 2), "支店", "-0.01"),
+        ]);
+        let r = run_plan(&mut db, &plan, &mut src, RunOptions::default())
+            .await
+            .unwrap();
+        assert_eq!(r.rows, 2, "{name}");
+        let rows = table_rows(&mut db).await;
+        assert_eq!(rows.len(), before.len() + 2, "{name}");
+        assert!(rows.iter().any(|r| s(&r[2]) == shop), "{name}: {rows:?}");
+        let h = history(&mut db).await;
+        let last = h.last().unwrap();
+        assert_eq!((s(&last[0]), s(&last[2])), ("run-d", "success"), "{name}");
+
+        // The second row breaks the unique key after the old rows were
+        // deleted and the first row inserted: everything rolls back.
+        let before = table_rows(&mut db).await;
+        let plan = plan_append_direct(db.dialect(), &tgt, &meta("run-e"), true).unwrap();
+        let mut src = source(&[
+            ("202612", (2026, 12, 3), "本店", "5"),
+            ("202612", (2026, 12, 4), "本店", "6"),
+        ]);
+        let e = run_plan(&mut db, &plan, &mut src, RunOptions::default())
+            .await
+            .unwrap_err();
         assert!(e.rolled_back, "{name}: {e}");
         assert_eq!(table_rows(&mut db).await, before, "{name}");
     }

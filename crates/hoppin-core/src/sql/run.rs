@@ -38,6 +38,12 @@ pub trait Session {
         columns: &[String],
         rows: &[Vec<Value>],
     ) -> Result<(), String>;
+    /// Rows per [`Session::insert_rows`] call when the session loads in
+    /// bulk (PostgreSQL `COPY`, large MySQL inserts); `None` uses
+    /// [`RunOptions`].
+    fn bulk_batch_rows(&self, _columns: usize) -> Option<usize> {
+        None
+    }
 }
 
 /// Options for [`run_plan`].
@@ -195,6 +201,10 @@ pub async fn run_plan<S: Session>(
     for (i, step) in plan.steps.iter().enumerate() {
         let result = match step {
             Step::Sql(sql) => session.execute(sql).await.map_err(RunErrorKind::Sql),
+            Step::SqlWithRows(sql) => session
+                .execute(&format!("{sql}{}", report.rows))
+                .await
+                .map_err(RunErrorKind::Sql),
             Step::Begin(sql) => {
                 let r = session.execute(sql).await.map_err(RunErrorKind::Sql);
                 in_tx = r.is_ok();
@@ -312,9 +322,13 @@ async fn load_stage<S: Session>(
         .enumerate()
         .filter_map(|(t, (c, _))| columns.iter().position(|x| x == c).map(|i| (i, t)))
         .collect();
-    let per_batch = options
-        .batch_rows
-        .min(options.batch_values / columns.len().max(1))
+    let per_batch = session
+        .bulk_batch_rows(columns.len())
+        .unwrap_or_else(|| {
+            options
+                .batch_rows
+                .min(options.batch_values / columns.len().max(1))
+        })
         .max(1);
     let mut batch: Vec<Vec<Value>> = Vec::with_capacity(per_batch);
     loop {

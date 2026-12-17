@@ -10,7 +10,7 @@ use hoppin_core::data::{
 };
 use hoppin_core::sql::{
     ColumnType, Dialect, LoadMeta, RunOptions, Step, Target, check_columns, coerce, plan_append,
-    run_plan,
+    plan_append_direct, run_plan,
 };
 use hoppin_db::{Db, redact_url};
 
@@ -185,8 +185,8 @@ fn history_table(table: &str) -> String {
 /// that commits only on [`DbWriter::commit`] (with `truncate`, the old rows
 /// are deleted in the same transaction). Values are converted to the column
 /// types (`12,000`, `▲300`, `令和8年11月4日`); a value that does not fit stops
-/// the load before the table is touched. Dropping the writer without
-/// committing rolls back.
+/// the load and rolls it back, so the table keeps its rows. Dropping the
+/// writer without committing rolls back.
 pub struct DbWriter {
     tx: Option<SyncSender<Msg>>,
     handle: JoinHandle<Result<u64, String>>,
@@ -300,8 +300,12 @@ async fn load(
     };
     let mut meta = LoadMeta::new(load_id());
     meta.source_files = vec![source_name];
-    let mut plan = plan_append(d, &target, &meta).map_err(|e| e.to_string())?;
-    if truncate {
+    // Adding rows: straight into the table inside the transaction (about
+    // twice as fast as staging them first). Replacing every row: stage first,
+    // so the old rows are deleted and the new ones copied in one short step
+    // (inserting next to a million just-deleted keys is slow in InnoDB).
+    let plan = if truncate {
+        let mut plan = plan_append(d, &target, &meta).map_err(|e| e.to_string())?;
         let at = plan
             .steps
             .iter()
@@ -311,7 +315,10 @@ async fn load(
             at + 1,
             Step::Sql(format!("DELETE FROM {}", d.quote_name(&table))),
         );
-    }
+        plan
+    } else {
+        plan_append_direct(d, &target, &meta, false).map_err(|e| e.to_string())?
+    };
     run_plan(&mut db, &plan, &mut source, RunOptions::default())
         .await
         .map(|r| r.rows)

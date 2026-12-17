@@ -128,8 +128,8 @@ P2:
 | 接続先・形式 | 優先度 |
 |---|---|
 | Snowflake PUT・COPY INTO | P0（並行トラック） |
-| PostgreSQL `COPY` | P0 |
-| MySQL Bulk Load（`LOAD DATA LOCAL INFILE`） | P0 |
+| PostgreSQL `COPY` | P0（完了: `db-output`） |
+| MySQL Bulk Load | P0（完了: 1 つのトランザクションでテーブルに直接ロード。`LOAD DATA LOCAL INFILE` はドライバーが未対応のため後日） |
 | DB 間直接転送 | P0 |
 | JSON・JSON Lines | P0 |
 | REST API | P0 |
@@ -139,6 +139,7 @@ P2:
 | Google Sheets、BigQuery、Azure Blob Storage | P2 |
 | Kafka | P3 |
 
+- [x] 一括ロード: `db-output` は PostgreSQL で `COPY` を使い、行の追加ではステージテーブルを経由せず、トランザクション内でテーブルへ直接ロードする。100 万行で PostgreSQL 4.5 秒 → 2.8 秒、MySQL 8.4 秒 → 6.3 秒。Apache Hop の PostgreSQL / MySQL Bulk Loader は `db-output` に変換する
 - [ ] ロード方式: Append・Replace・Period Replace（実装済み）・Upsert・Merge
 - [ ] 増分同期（新規・変更されたファイル／行のみ）
 - [ ] スキーマ変更への追従（列追加・型変更。確認ステップ付き）

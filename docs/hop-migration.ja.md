@@ -69,7 +69,7 @@ Merge join は `join` ステップ、Stream lookup は `lookup` ステップに�
 
 Hoppin が引き継がない設定（フィールドの書式、Excel のテンプレートや書式、オフにしたヘッダー行など）は画面とファイルの先頭に一覧で示す。まだ取り込めないパイプラインは、Transform ごとに必要なこと（例:「branches need the graph engine (roadmap Phase 2)」）を示して止まり、何も書き出さない。既存の出力ファイルは `--force` がなければ上書きしない。
 
-データベース接続（`metadata/rdbms`）は `${名前_URL}` パラメーターになる（例: `DWH_URL = "postgres://etl@db.example.com:5432/dwh"`）。変数で書かれたパスワードは変数のまま（`${DWH_PASSWORD}`、実行時に環境変数から読む）。暗号化された、または平文のパスワードはファイルに書かないので、パスワード入りの `DWH_URL` を環境変数で設定する。名前に PASSWORD、SECRET、TOKEN、KEY を含むプロジェクト変数もコピーしない。対応するのは PostgreSQL（Redshift / Greenplum を含む）、MySQL、MariaDB、SQLite の接続で、それ以外は理由を示して止まる（他のデータベースは Phase 5）。「データベースフィールドを指定」した Table output は select と rename のステップになり、「テーブルを truncate」は取り込みと同じトランザクションの `truncate = true` になる。
+データベース接続（`metadata/rdbms`）は `${名前_URL}` パラメーターになる（例: `DWH_URL = "postgres://etl@db.example.com:5432/dwh"`）。変数で書かれたパスワードは変数のまま（`${DWH_PASSWORD}`、実行時に環境変数から読む）。暗号化された、または平文のパスワードはファイルに書かないので、パスワード入りの `DWH_URL` を環境変数で設定する。名前に PASSWORD、SECRET、TOKEN、KEY を含むプロジェクト変数もコピーしない。対応するのは PostgreSQL（Redshift / Greenplum を含む）、MySQL、MariaDB、SQLite の接続で、それ以外は理由を示して止まる（他のデータベースは Phase 5）。「データベースフィールドを指定」した Table output は select と rename のステップになり、「テーブルを truncate」は取り込みと同じトランザクションの `truncate = true` になる。PostgreSQL Bulk Loader と MySQL Bulk Loader はフィールドの対応付けを含めて `db-output` になる（ロードアクション TRUNCATE は `truncate = true`）。MySQL の REPLACE は Upsert（Phase 5）が必要なため変換を止め、IGNORE は注記を出す（Hoppin は重複キーでロールバックする）。
 
 ## `hoppin hop compare`
 

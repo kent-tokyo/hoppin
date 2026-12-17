@@ -509,6 +509,13 @@ impl Session for Db {
         self.first_i64(sql).await.map_err(|e| e.0)
     }
 
+    fn bulk_batch_rows(&self, columns: usize) -> Option<usize> {
+        match self.conn {
+            Conn::Pg(_) => Some((500_000 / columns.max(1)).clamp(1_000, 50_000)),
+            Conn::My(_) | Conn::Lite(_) => None,
+        }
+    }
+
     async fn insert_rows(
         &mut self,
         table: &str,
@@ -526,20 +533,19 @@ impl Session for Db {
             .join(", ");
         match &mut self.conn {
             Conn::Pg(c) => {
-                // One JSON parameter per batch: PostgreSQL converts each text
-                // value with the column type's own input function, so numbers,
-                // dates and text all load without per-type binding.
-                let json = value::rows_to_json(columns, rows);
-                let sql = format!(
-                    "INSERT INTO {table} ({cols})\n  \
-                     SELECT {cols} FROM json_populate_recordset(NULL::{table}, $1::json)"
-                );
-                sqlx::query(AssertSqlSafe(sql))
-                    .bind(json)
-                    .execute(c)
-                    .await
-                    .map(|_| ())
-                    .map_err(|e| e.to_string())
+                // COPY in text format: the server converts each value with
+                // the column type's own input function, as for an INSERT.
+                let mut data = Vec::with_capacity(rows.len() * columns.len() * 12);
+                for row in rows {
+                    value::copy_text_row(row, &mut data);
+                }
+                let sql = format!("COPY {table} ({cols}) FROM STDIN");
+                let mut copy = c.copy_in_raw(&sql).await.map_err(|e| e.to_string())?;
+                if let Err(e) = copy.send(data).await {
+                    let _ = copy.abort(e.to_string()).await;
+                    return Err(e.to_string());
+                }
+                copy.finish().await.map(|_| ()).map_err(|e| e.to_string())
             }
             Conn::My(c) => {
                 let one = format!("({})", vec!["?"; columns.len()].join(", "));

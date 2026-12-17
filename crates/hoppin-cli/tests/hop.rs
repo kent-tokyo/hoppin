@@ -238,6 +238,17 @@ fn import_database_steps() {
     assert!(ok, "{out}{err}");
     assert!(out.contains("3 rows read, 3 written"), "{out}");
 
+    // A MySQL bulk loader becomes db-output (adds the rows: 3 + 3).
+    let (ok, out, err) = hoppin(&["hop", "import", &p("売上一括登録.hpl")]);
+    assert!(ok && out.contains("bulk loads use db-output"), "{out}{err}");
+    let text = std::fs::read_to_string(dir.join("売上一括登録.hoppin.toml")).unwrap();
+    assert!(text.contains("type = \"db-output\""), "{text}");
+    assert!(!text.contains("truncate = true"), "{text}");
+    let (ok, out, err) = hoppin(&["run", &p("売上一括登録.hoppin.toml")]);
+    assert!(ok && out.contains("3 rows read, 3 written"), "{out}{err}");
+    let (ok, out, err) = hoppin(&["run", &p("売上登録.hoppin.toml")]);
+    assert!(ok, "{out}{err}");
+
     let (ok, _, err) = hoppin(&["hop", "import", &p("売上抽出.hpl")]);
     assert!(ok, "{err}");
     let (ok, out, err) = hoppin(&["run", "--param", "MIN=1", &p("売上抽出.hoppin.toml")]);

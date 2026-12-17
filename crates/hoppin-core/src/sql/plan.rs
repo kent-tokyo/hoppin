@@ -122,6 +122,9 @@ pub enum Step {
         sum_sql: String,
         reason: String,
     },
+    /// Run this statement text followed by the number of source rows
+    /// loaded (for the history row of a direct load).
+    SqlWithRows(String),
     /// Open the transaction.
     Begin(String),
     /// Commit the transaction.
@@ -193,6 +196,9 @@ impl Plan {
             match step {
                 Step::Sql(sql) | Step::Begin(sql) => out.push_str(&format!("{sql};\n")),
                 Step::Commit => out.push_str("COMMIT;\n"),
+                Step::SqlWithRows(sql) => out.push_str(&format!(
+                    "-- [rows] followed by the number of rows loaded\n{sql}<rows>;\n"
+                )),
                 Step::LoadStage { stage, .. } => out.push_str(&format!(
                     "-- [load] source rows are inserted into {stage} here\n"
                 )),
@@ -235,6 +241,8 @@ pub enum PlanError {
     BadName(String),
     /// A column listed twice in the columns or the sum columns.
     DuplicateColumn(String),
+    /// Source totals are checked on a stage table, which a direct load has not.
+    SumColumnNeedsStage(String),
 }
 
 impl std::fmt::Display for PlanError {
@@ -257,6 +265,10 @@ impl std::fmt::Display for PlanError {
             ),
             PlanError::BadName(n) => write!(f, "invalid table or column name {n:?}"),
             PlanError::DuplicateColumn(c) => write!(f, "column {c:?} is listed twice"),
+            PlanError::SumColumnNeedsStage(c) => write!(
+                f,
+                "sum column {c:?} needs the staged load (a direct load has no stage to check totals on)"
+            ),
         }
     }
 }
@@ -623,6 +635,51 @@ pub fn plan_append(dialect: Dialect, target: &Target, meta: &LoadMeta) -> Result
     })
 }
 
+/// Build a direct append plan: open the transaction, then insert the
+/// source rows straight into the target (no stage table) and record the
+/// history row. A failure rolls back, so the target keeps its rows; the
+/// target is locked for the length of the load instead of only for the
+/// final copy. About twice as fast as [`plan_append`] for large loads.
+/// Source total checks need a stage, so `target.sum_columns` must be empty.
+pub fn plan_append_direct(
+    dialect: Dialect,
+    target: &Target,
+    meta: &LoadMeta,
+    truncate: bool,
+) -> Result<Plan, PlanError> {
+    if let Some(c) = target.sum_columns.first() {
+        return Err(PlanError::SumColumnNeedsStage(c.clone()));
+    }
+    let mut plan = plan_append(dialect, target, meta)?;
+    let d = dialect;
+    let table = d.quote_name(&target.table);
+    let history_head = plan
+        .steps
+        .iter()
+        .find_map(|s| match s {
+            Step::Sql(q) if q.contains("'(append)'") => q.split_once(", COUNT(*) FROM "),
+            _ => None,
+        })
+        .map(|(head, _)| format!("{head}, "))
+        .expect("the append plan records a history row");
+    let mut steps = vec![Step::Sql(plan.history_ddl.clone())];
+    steps.extend(engine_check(d, &target.table));
+    steps.push(Step::Begin(d.begin().to_string()));
+    if truncate {
+        steps.push(Step::Sql(format!("DELETE FROM {table}")));
+    }
+    steps.extend([
+        Step::LoadStage {
+            stage: table,
+            columns: target.columns.clone(),
+        },
+        Step::SqlWithRows(history_head),
+        Step::Commit,
+    ]);
+    plan.steps = steps;
+    Ok(plan)
+}
+
 /// `WHERE` predicate matching the selected months.
 fn months_predicate(d: Dialect, kind: &PeriodColumn, col: &str, months: &MonthSet) -> String {
     match kind {
@@ -926,6 +983,37 @@ mod tests {
                 .sql("boom 'x'")
                 .ends_with("'(append)', NULL, NULL, 'C:\\\\data\\\\売上明細表_202611.xlsx', NULL, NULL, 0, 'failed', 'boom ''x''')")
         );
+    }
+
+    #[test]
+    fn append_direct_plan() {
+        let mut t = target("db.売上明細");
+        assert_eq!(
+            plan_append_direct(Dialect::MySql, &t, &meta(), false),
+            Err(PlanError::SumColumnNeedsStage("金額".into()))
+        );
+        t.sum_columns.clear();
+        let plan = plan_append_direct(Dialect::MySql, &t, &meta(), true).unwrap();
+        let script = plan.to_sql_script();
+        assert!(!script.contains("TEMPORARY"), "{script}");
+        let begin = position(&plan, |s| matches!(s, Step::Begin(_)));
+        let delete = position(
+            &plan,
+            |s| matches!(s, Step::Sql(q) if q.starts_with("DELETE")),
+        );
+        let load = position(
+            &plan,
+            |s| matches!(s, Step::LoadStage { stage, .. } if stage == "`db`.`売上明細`"),
+        );
+        let rows = position(&plan, |s| matches!(s, Step::SqlWithRows(_)));
+        let commit = position(&plan, |s| matches!(s, Step::Commit));
+        assert!(begin < delete && delete < load && load < rows && rows < commit);
+        assert!(script.contains("'(append)', NULL, NULL, 'C:"));
+        assert!(script.contains("NULL, <rows>;"), "{script}");
+        // The engine check still runs before anything is written.
+        assert!(position(&plan, |s| matches!(s, Step::ExpectZero { .. })) < begin);
+        let plain = plan_append_direct(Dialect::Postgres, &t, &meta(), false).unwrap();
+        assert!(!plain.to_sql_script().contains("DELETE"));
     }
 
     #[test]

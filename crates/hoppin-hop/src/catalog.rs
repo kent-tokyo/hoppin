@@ -57,6 +57,7 @@ pub fn transform(type_id: &str) -> Support {
         "TypeExitExcelWriterTransform" => eq(".xlsx writer"),
         "TableInput" => eq("hoppin db export (query)"),
         "TableOutput" => eq("hoppin db load / replace (append)"),
+        "PGBulkLoader" | "MySqlBulkLoader" => eq("db-output (bulk)"),
         "SelectValues" => eq("select, rename, cast"),
         "FilterRows" => eq("row filter"),
         "Constant" => eq("add constant"),
@@ -121,8 +122,6 @@ pub fn transform(type_id: &str) -> Support {
         | "Update"
         | "Delete"
         | "SynchronizeAfterMerge"
-        | "PGBulkLoader"
-        | "MySqlBulkLoader"
         | "SnowflakeBulkLoader"
         | "MsSqlServerBulkLoader"
         | "OraBulkLoader"

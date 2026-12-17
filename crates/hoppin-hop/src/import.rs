@@ -1027,6 +1027,89 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
             });
             Ok(out)
         }
+        "PGBulkLoader" | "MySqlBulkLoader" => {
+            let conn = s
+                .connection
+                .as_deref()
+                .ok_or("no database connection is set")?;
+            let table = e.text_of("table").unwrap_or("").trim();
+            if table.is_empty() {
+                return Err("no target table is set".into());
+            }
+            let table = match e.text_of("schema").map(str::trim).filter(|x| !x.is_empty()) {
+                Some(schema) => format!("{schema}.{table}"),
+                None => table.to_string(),
+            };
+            let truncate = if s.type_id == "PGBulkLoader" {
+                match e.text_of("load_action").map(str::trim).unwrap_or("INSERT") {
+                    "" | "INSERT" => false,
+                    "TRUNCATE" => true,
+                    other => return Err(format!("load action {other:?} is not supported")),
+                }
+            } else {
+                if yes(e, "replace") == Some(true) {
+                    return Err("replacing rows with the same key (REPLACE) needs upsert, \
+                         planned for roadmap Phase 5"
+                        .into());
+                }
+                if yes(e, "ignore") == Some(true) {
+                    note(
+                        "Hop skipped rows with duplicate keys (IGNORE); Hoppin stops and \
+                          rolls back on a duplicate key"
+                            .into(),
+                    );
+                }
+                false
+            };
+            note(
+                "bulk loads use db-output: COPY on PostgreSQL, batched inserts on MySQL, \
+                  in one transaction"
+                    .into(),
+            );
+            let mut keep = Vec::new();
+            let mut rename = Vec::new();
+            for m in e.children_named("mapping") {
+                let column = m.text_of("field_name").unwrap_or("").trim().to_string();
+                let stream = m
+                    .text_of("stream_name")
+                    .map(str::trim)
+                    .filter(|x| !x.is_empty())
+                    .unwrap_or(&column)
+                    .to_string();
+                if column.is_empty() {
+                    continue;
+                }
+                if stream != column {
+                    rename.push((stream.clone(), column));
+                }
+                keep.push(stream);
+            }
+            let mut out = Vec::new();
+            if !keep.is_empty() {
+                out.push(StepDef {
+                    name: named(&s.name, "fields"),
+                    kind: StepKind::Select { columns: keep },
+                    note: None,
+                });
+            }
+            if !rename.is_empty() {
+                out.push(StepDef {
+                    name: named(&s.name, "column names"),
+                    kind: StepKind::Rename { columns: rename },
+                    note: None,
+                });
+            }
+            out.push(StepDef {
+                name: s.name.clone(),
+                kind: StepKind::DbOutput {
+                    url: db.url(conn, notes)?,
+                    table,
+                    truncate,
+                },
+                note: None,
+            });
+            Ok(out)
+        }
         other => Err(match crate::catalog::transform(other).ready_after() {
             Some(p) if p > 1 => format!("planned for roadmap Phase {p}"),
             None => crate::catalog::transform(other).label(),
