@@ -1030,6 +1030,7 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
         "GetVariable" => get_variable(s, db.fed.contains(&s.name)),
         "GetFileNames" => get_file_names(s, &mut note),
         "Rest" => rest(s, &mut note),
+        "ScriptValueMod" => script_values(s, &mut note),
         "TableInput" => {
             let conn = s
                 .connection
@@ -2028,6 +2029,86 @@ fn rest(s: &Step, note: &mut dyn FnMut(String)) -> Result<Vec<StepDef>, String> 
         })),
         note: None,
     }])
+}
+
+/// Modified JavaScript value with plain assignments as `calc` (+ `cast`).
+fn script_values(s: &Step, note: &mut dyn FnMut(String)) -> Result<Vec<StepDef>, String> {
+    let e = &s.element;
+    let mut script = None;
+    for js in e
+        .child("jsScripts")
+        .map(|j| j.children_named("jsScript").collect::<Vec<_>>())
+        .unwrap_or_default()
+    {
+        let text = js.text_of("jsScript_script").unwrap_or("");
+        match js.text_of("jsScript_type").map(str::trim) {
+            Some("0") => script = Some(text.to_string()),
+            Some("1" | "2") if !text.trim().is_empty() => {
+                return Err(
+                    "has a start or end script; rewrite it (Hoppin translates only the row script)"
+                        .into(),
+                );
+            }
+            _ => {}
+        }
+    }
+    let script = script.ok_or("no script is set")?;
+    let (assignments, notes) = crate::js::translate(&script)?;
+    for n in notes {
+        note(n);
+    }
+    let mut columns = Vec::new();
+    let mut casts = Vec::new();
+    for f in e
+        .child("fields")
+        .map(|f| f.children_named("field").collect::<Vec<_>>())
+        .unwrap_or_default()
+    {
+        let var = f.text_of("name").map(str::trim).unwrap_or("");
+        if var.is_empty() {
+            continue;
+        }
+        let out = f
+            .text_of("rename")
+            .map(str::trim)
+            .filter(|r| !r.is_empty())
+            .unwrap_or(var)
+            .to_string();
+        let expr = match assignments.iter().find(|a| a.name == var) {
+            Some(a) => a.expr.clone(),
+            // Not assigned: the input field, under its new name.
+            None if out != var => format!("`{var}`"),
+            None => continue,
+        };
+        if let Some(t) = f
+            .text_of("type")
+            .map(str::trim)
+            .filter(|t| !t.is_empty() && *t != "String" && *t != "None")
+        {
+            let ty = hop_type(t, f.text_of("length"), f.text_of("precision"))
+                .ok_or_else(|| format!("field `{out}`: type {t} is not supported"))?;
+            casts.push((out.clone(), parse_type(&ty)?));
+        }
+        columns.push((out, expr));
+    }
+    note("the JavaScript was translated into calc expressions; compare the results with `hoppin hop compare`".into());
+    let mut v = vec![StepDef {
+        name: s.name.clone(),
+        kind: if columns.is_empty() {
+            StepKind::Pass
+        } else {
+            StepKind::Calc { columns }
+        },
+        note: None,
+    }];
+    if !casts.is_empty() {
+        v.push(StepDef {
+            name: named(&s.name, "types"),
+            kind: StepKind::Cast { columns: casts },
+            note: None,
+        });
+    }
+    Ok(v)
 }
 
 #[cfg(test)]

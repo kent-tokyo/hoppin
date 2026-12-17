@@ -23,10 +23,10 @@ Measured on 2026-12-17 with the `main` branch after 0.6.1 (Phase 7 in progress).
 | Status | Meaning | Pipelines (1,570) | Workflows (951) |
 | --- | --- | --- | --- |
 | Ready | imports and runs as it is | 104 | 21 |
-| Ready with warnings | imports; some settings differ (each is listed) | 189 | 123 |
-| Partial | every type is supported, but a setting in it is not yet | 486 | 338 |
-| Planned | uses a type on the roadmap | 5 | 310 |
-| Unsupported | uses a type Hoppin does not plan to support, or must be rewritten | 786 | 159 |
+| Ready with warnings | imports; some settings differ (each is listed) | 190 | 123 |
+| Partial | every type is supported, but a setting in it is not yet | 508 | 338 |
+| Planned | uses a type on the roadmap | 7 | 310 |
+| Unsupported | uses a type Hoppin does not plan to support, or must be rewritten | 761 | 159 |
 
 Most “planned” workflows only wait on `RunPipelineTests` (Hop's unit tests, 357 uses, roadmap Phase 6). Most “unsupported” pipelines use Neo4j, Beam, metadata injection or JavaScript.
 
@@ -37,7 +37,7 @@ Most “planned” workflows only wait on `RunPipelineTests` (Hop's unit tests, 
 | RunPipelineTests (action) | 357 | Phase 6: run Hop unit tests against data sets |
 | Neo4j transforms and actions | 599 | not planned |
 | Get data from XML | 98 | planned |
-| JavaScript (ScriptValueMod, EVAL) | 134 | rewrite with `calc` / `filter` expressions; import help planned |
+| JavaScript (ScriptValueMod, EVAL) | 134 | scripts made of plain assignments are translated to `calc` (about half of the samples); others are rewritten with `calc` / `filter` expressions |
 | Metadata injection | 70 | rewrite (Hoppin definitions are plain TOML, generate them instead) |
 | Pipeline / Workflow executor | 72 | planned |
 

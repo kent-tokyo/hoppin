@@ -1,0 +1,56 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<pipeline>
+  <info>
+    <name>スクリプト</name>
+  </info>
+  <order>
+    <hop><from>注文</from><to>計算</to><enabled>Y</enabled></hop>
+    <hop><from>計算</from><to>出力</to><enabled>Y</enabled></hop>
+  </order>
+  <transform>
+    <name>注文</name>
+    <type>DataGrid</type>
+    <data>
+      <line><item>山田</item><item>太郎</item><item>3</item><item>500</item></line>
+      <line><item>李</item><item>小龍</item><item>1</item><item>800</item></line>
+    </data>
+    <fields>
+      <field><name>姓</name><type>String</type><length>-1</length><precision>-1</precision></field>
+      <field><name>名</name><type>String</type><length>-1</length><precision>-1</precision></field>
+      <field><name>数量</name><type>Integer</type><length>-1</length><precision>-1</precision></field>
+      <field><name>単価</name><type>Integer</type><length>-1</length><precision>-1</precision></field>
+    </fields>
+  </transform>
+  <transform>
+    <name>計算</name>
+    <type>ScriptValueMod</type>
+    <optimizationLevel>9</optimizationLevel>
+    <jsScripts>
+      <jsScript>
+        <jsScript_type>0</jsScript_type>
+        <jsScript_name>Script 1</jsScript_name>
+        <jsScript_script>// 氏名と金額
+var 氏名 = 姓 + " " + 名;
+var 金額 = 数量 * 単価;
+var 区分 = 金額 &gt;= 1000
+  ? "大口" : "通常";
+</jsScript_script>
+      </jsScript>
+    </jsScripts>
+    <fields>
+      <field><name>氏名</name><rename>氏名</rename><type>String</type><length>-1</length><precision>-1</precision><replace>N</replace></field>
+      <field><name>金額</name><rename>金額</rename><type>Integer</type><length>-1</length><precision>-1</precision><replace>N</replace></field>
+      <field><name>区分</name><rename>区分</rename><type>String</type><length>-1</length><precision>-1</precision><replace>N</replace></field>
+    </fields>
+  </transform>
+  <transform>
+    <name>出力</name>
+    <type>TextFileOutput</type>
+    <separator>,</separator>
+    <enclosure>"</enclosure>
+    <header>Y</header>
+    <encoding>UTF-8</encoding>
+    <file><name>${Internal.Entry.Current.Folder}/out/スクリプト</name><extention>csv</extention></file>
+    <fields/>
+  </transform>
+</pipeline>

@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `hoppin hop import` translates Apache Hop JavaScript (Modified JavaScript value) made of plain assignments into a `calc` step: text joins, arithmetic, comparisons, `? :`, common string methods, `Math.round` / `floor` / `ceil` / `abs`, `getVariable`. Other scripts stop the import with the line to rewrite. About half of the JavaScript steps in Hop's own samples now translate, and `hoppin hop analyze` tries them instead of marking every script as a rewrite. ([#123])
 - [Apache Hop compatibility report](docs/hop-compat-report.md): how much of Hop 2.20's own sample projects Hoppin covers (transforms 73.4 %, actions 82.1 %; 85.7 % and 87.0 % without plugins Hoppin does not plan to support), file by file status, the largest gaps and how to reproduce it. ([#121])
 - Steps `data-grid` (rows written in the definition, sent `repeat` times), `abort` (stops the run with an error, writing nothing, when more than `threshold` rows arrive), `log` (prints rows to standard error and passes them on) and `detect-empty` (one row of NULLs when its input is empty). `hoppin hop import` maps Apache Hop's Data grid, Generate rows, Abort, Write to log, Detect empty stream and Blocking transform to them. On the Hop 2.20 integration-test pipelines, 69.8 % of transforms now have an equivalent (was 44.3 %), and 205 pipelines import as ready (was 17). ([#114])
 - Step `file-list`: one row per file or folder that matches a pattern (name, path, type, size, modified time, extension). `hoppin hop import` maps Apache Hop's Get file names (one folder) to it, and Get variables to a one-row `data-grid` or, when rows feed it, a `constant` step. Transforms with an equivalent in the Hop 2.20 integration tests: 72.3 % (4,444 of 6,144). ([#115])
@@ -559,6 +560,7 @@ First published release (`hoppin` (CLI, `cargo install hoppin`), `hoppin-core`, 
 [#71]: https://github.com/kent-tokyo/hoppin/pull/71
 [#72]: https://github.com/kent-tokyo/hoppin/pull/72
 [#73]: https://github.com/kent-tokyo/hoppin/pull/73
+[#123]: https://github.com/kent-tokyo/hoppin/pull/123
 [#121]: https://github.com/kent-tokyo/hoppin/pull/121
 [#120]: https://github.com/kent-tokyo/hoppin/pull/120
 [#118]: https://github.com/kent-tokyo/hoppin/pull/118
