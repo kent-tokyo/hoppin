@@ -29,6 +29,12 @@ after Phase 1), a pipeline with a merge join, a group by, a branch, an
 Oracle connection and an undefined variable, and a workflow with a
 JavaScript action and a pipeline file that does not exist.
 
+`hop/convert/`: `売上変換.hpl` (CSV input → Filter Rows with AND / IN LIST →
+Select Values → Add Constants → text file output) and its input CSV, for
+`hoppin hop import` + `hoppin run` (`crates/hoppin-cli/tests/hop.rs`). The
+data has a business-format amount (`12,000`, `▲300`) and a row whose amount
+is not a number, which is rejected.
+
 The parser was also checked against every `.hpl` / `.hwf` in the Apache Hop
 2.20 source release (see [docs/hop-migration.md](../docs/hop-migration.md));
 those files are not copied here.

@@ -31,10 +31,7 @@ pub trait Transform {
 fn missing(name: &str, schema: &Schema) -> DataError {
     DataError::new(
         Location::default(),
-        format!(
-            "no column `{name}` (columns: {})",
-            schema.names().collect::<Vec<_>>().join(", ")
-        ),
+        crate::suggest::unknown_column(name, schema),
     )
 }
 
@@ -337,6 +334,88 @@ pub fn cast(v: &Value, ty: DataType) -> Result<Value, String> {
             },
         },
     })
+}
+
+/// Drops the named columns.
+pub struct Remove {
+    names: Vec<String>,
+    keep: Vec<usize>,
+}
+
+impl Remove {
+    pub fn new<S: Into<String>>(names: impl IntoIterator<Item = S>) -> Remove {
+        Remove {
+            names: names.into_iter().map(Into::into).collect(),
+            keep: Vec::new(),
+        }
+    }
+}
+
+impl Transform for Remove {
+    fn output_schema(&mut self, input: &Schema) -> Result<Schema, DataError> {
+        let mut drop = Vec::new();
+        for n in &self.names {
+            drop.push(input.index_of(n).ok_or_else(|| missing(n, input))?);
+        }
+        self.keep = (0..input.len()).filter(|i| !drop.contains(i)).collect();
+        Ok(Schema::new(
+            self.keep.iter().map(|&i| input.fields[i].clone()).collect(),
+        ))
+    }
+
+    fn apply(&mut self, row: Row) -> Result<Outcome, DataError> {
+        let mut values: Vec<Option<Value>> = row.values.into_iter().map(Some).collect();
+        let values = self
+            .keep
+            .iter()
+            .map(|&i| {
+                values
+                    .get_mut(i)
+                    .and_then(Option::take)
+                    .unwrap_or(Value::Null)
+            })
+            .collect();
+        Ok(Outcome::Keep(Row {
+            row: row.row,
+            values,
+        }))
+    }
+}
+
+/// Keeps rows matching a condition ([`crate::expr`]); others are skipped.
+/// A row the condition cannot be checked on (a number compared with text)
+/// is rejected with the reason.
+pub struct Where {
+    expr: crate::expr::Expr,
+}
+
+impl Where {
+    pub fn new(condition: &str) -> Result<Where, String> {
+        Ok(Where {
+            expr: crate::expr::parse(condition)?,
+        })
+    }
+}
+
+impl Transform for Where {
+    fn output_schema(&mut self, input: &Schema) -> Result<Schema, DataError> {
+        self.expr
+            .resolve(input)
+            .map_err(|e| DataError::new(Location::default(), e))?;
+        Ok(input.clone())
+    }
+
+    fn apply(&mut self, row: Row) -> Result<Outcome, DataError> {
+        Ok(match self.expr.eval(&row.values) {
+            Ok(true) => Outcome::Keep(row),
+            Ok(false) => Outcome::Skip,
+            Err(reason) => Outcome::Reject {
+                row,
+                reason,
+                column: None,
+            },
+        })
+    }
 }
 
 #[cfg(test)]

@@ -88,9 +88,11 @@ hoppin db load --mode replace …同じオプション…
 ```sh
 hoppin hop analyze ./hop-project            # .hpl / .hwf 1 ファイルでも可
 hoppin hop analyze --json --env dev-env.json ./hop-project
+hoppin hop import sales.hpl                 # -> sales.hoppin.toml
+hoppin run sales.hoppin.toml                # パイプライン定義を実行
 ```
 
-すべてのパイプラインとワークフローを、プロジェクト設定（`project-config.json`、環境ファイル、`metadata/rdbms` の接続）と合わせて読み込み、Hoppin への移行に必要なことを報告します。Transform・アクションの種類ごとの Hoppin の対応状況、ロードマップの各 Phase で対応できるパイプライン・ワークフローの数、確認が必要な設定（未定義の変数、定義のない接続、実行対象なのに存在しないパイプライン）です。ファイルの変更や実行はしません。詳しくは [Apache Hop からの移行](docs/hop-migration.ja.md)。
+すべてのパイプラインとワークフローを、プロジェクト設定（`project-config.json`、環境ファイル、`metadata/rdbms` の接続）と合わせて読み込み、Hoppin への移行に必要なことを報告します。Transform・アクションの種類ごとの Hoppin の対応状況、ロードマップの各 Phase で対応できるパイプライン・ワークフローの数、確認が必要な設定（未定義の変数、定義のない接続、実行対象なのに存在しないパイプライン）です。ファイルの変更や実行はしません。`hoppin hop import` はパイプラインを [パイプライン定義](docs/pipelines.ja.md) に変換し、`hoppin run` で実行できます（Phase 1: 1 入力から 1 出力への 1 本の流れ）。詳しくは [Apache Hop からの移行](docs/hop-migration.ja.md)。
 
 ## Web UI（プレビュー版）
 

@@ -13,6 +13,7 @@ mod mcp;
 mod notify;
 mod replace_exec;
 mod replace_plan;
+mod run_cmd;
 mod serve;
 mod tz;
 
@@ -30,7 +31,8 @@ Usage:
   hoppin serve [--port N] [--open]           web UI in a browser (see `hoppin serve --help`)
   hoppin mcp [--root DIR] [--allow-execute]  MCP server for AI clients (see `hoppin mcp --help`)
   hoppin db check|export|load [options]      PostgreSQL / MySQL / MariaDB / SQLite (see `hoppin db --help`)
-  hoppin hop analyze <folder|file>           Apache Hop project migration report (see `hoppin hop --help`)";
+  hoppin hop analyze|import ...              Apache Hop projects: migration report, import (see `hoppin hop --help`)
+  hoppin run [--param K=V] <pipeline.toml>   run a pipeline definition (see `hoppin run --help`)";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -92,6 +94,13 @@ fn main() -> ExitCode {
             }
         },
         Some("db") => match db_cmd::run(&args[1..]) {
+            Ok(code) => ExitCode::from(code),
+            Err(e) => {
+                eprintln!("error: {e}");
+                ExitCode::FAILURE
+            }
+        },
+        Some("run") => match run_cmd::run(&args[1..]) {
             Ok(code) => ExitCode::from(code),
             Err(e) => {
                 eprintln!("error: {e}");

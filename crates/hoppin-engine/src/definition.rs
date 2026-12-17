@@ -1,0 +1,823 @@
+//! Pipeline definition files (`*.hoppin.toml`): the one format that
+//! pipelines imported from Apache Hop, built in the web UI or written by
+//! hand all share, and that `hoppin run` executes.
+//!
+//! ```toml
+//! name = "売上明細の取込"
+//!
+//! [parameters]
+//! YM = "202611"
+//!
+//! [[steps]]
+//! name = "売上明細"
+//! type = "excel-input"
+//! file = "data/売上明細表_${YM}.xlsx"
+//! sheet = "明細"
+//!
+//! [[steps]]
+//! name = "マイナス除外"
+//! type = "filter"
+//! condition = "金額 >= 0"
+//!
+//! [[steps]]
+//! name = "出力"
+//! type = "csv-output"
+//! file = "out/売上_${YM}.csv"
+//! ```
+//!
+//! Steps run in the order written unless `[[hops]]` (`from` / `to`) say
+//! otherwise. Relative file paths are relative to the definition file.
+
+use std::collections::BTreeSet;
+use std::fmt::Write as _;
+use std::path::{Path, PathBuf};
+
+use hoppin_core::data::DataType;
+use toml::{Table, Value};
+
+use crate::suggest::closest;
+
+/// A pipeline definition.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PipelineDef {
+    pub name: String,
+    pub description: Option<String>,
+    /// Parameters and their default values, in file order.
+    pub parameters: Vec<(String, String)>,
+    pub steps: Vec<StepDef>,
+    /// Links between steps; empty means "in the order written".
+    pub hops: Vec<(String, String)>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct StepDef {
+    pub name: String,
+    pub kind: StepKind,
+    /// Free text, e.g. what an import could not carry over.
+    pub note: Option<String>,
+}
+
+/// What a step does. Every text setting may use `${PARAMETER}`.
+#[derive(Debug, Clone, PartialEq)]
+pub enum StepKind {
+    CsvInput {
+        file: String,
+        /// `None`: detect.
+        encoding: Option<String>,
+        /// `None`: detect.
+        delimiter: Option<String>,
+        /// `None`: detect.
+        header: Option<bool>,
+    },
+    ExcelInput {
+        file: String,
+        /// Sheet name (`None`: the first sheet).
+        sheet: Option<String>,
+        /// 1-based header row (`None`: detect; 0: no header).
+        header_row: Option<u32>,
+    },
+    CsvOutput {
+        file: String,
+        /// Default UTF-8.
+        encoding: Option<String>,
+        /// Default `,`.
+        delimiter: Option<String>,
+    },
+    ExcelOutput {
+        file: String,
+    },
+    /// Keep these columns, in this order.
+    Select {
+        columns: Vec<String>,
+    },
+    /// Drop these columns.
+    Remove {
+        columns: Vec<String>,
+    },
+    /// Rename columns (old → new).
+    Rename {
+        columns: Vec<(String, String)>,
+    },
+    /// Add columns with a fixed text value.
+    Constant {
+        columns: Vec<(String, String)>,
+    },
+    /// Convert columns to types (`integer`, `decimal(12,2)`, `date`, ...).
+    Cast {
+        columns: Vec<(String, DataType)>,
+    },
+    /// Keep the rows matching the condition (see [`crate::expr`]).
+    Filter {
+        condition: String,
+    },
+    /// Passes rows through unchanged.
+    Pass,
+}
+
+/// Step types, as written in the file.
+pub const STEP_TYPES: &[&str] = &[
+    "csv-input",
+    "excel-input",
+    "csv-output",
+    "excel-output",
+    "select",
+    "remove",
+    "rename",
+    "constant",
+    "cast",
+    "filter",
+    "pass",
+];
+
+impl StepKind {
+    pub fn type_name(&self) -> &'static str {
+        match self {
+            StepKind::CsvInput { .. } => "csv-input",
+            StepKind::ExcelInput { .. } => "excel-input",
+            StepKind::CsvOutput { .. } => "csv-output",
+            StepKind::ExcelOutput { .. } => "excel-output",
+            StepKind::Select { .. } => "select",
+            StepKind::Remove { .. } => "remove",
+            StepKind::Rename { .. } => "rename",
+            StepKind::Constant { .. } => "constant",
+            StepKind::Cast { .. } => "cast",
+            StepKind::Filter { .. } => "filter",
+            StepKind::Pass => "pass",
+        }
+    }
+
+    pub fn is_input(&self) -> bool {
+        matches!(
+            self,
+            StepKind::CsvInput { .. } | StepKind::ExcelInput { .. }
+        )
+    }
+
+    pub fn is_output(&self) -> bool {
+        matches!(
+            self,
+            StepKind::CsvOutput { .. } | StepKind::ExcelOutput { .. }
+        )
+    }
+}
+
+/// Parses a data type: `string`, `integer`, `decimal(12,2)`, `float`,
+/// `boolean`, `date`, `timestamp` (any case; `text`, `int`, `number`, `bool`
+/// also accepted).
+pub fn parse_type(s: &str) -> Result<DataType, String> {
+    let t = s.trim().to_ascii_lowercase().replace(' ', "");
+    Ok(match t.as_str() {
+        "string" | "text" | "varchar" => DataType::String,
+        "integer" | "int" | "bigint" => DataType::Integer,
+        "float" | "double" => DataType::Float,
+        "boolean" | "bool" => DataType::Boolean,
+        "date" => DataType::Date,
+        "timestamp" | "datetime" => DataType::Timestamp,
+        "decimal" | "number" | "numeric" => DataType::Decimal {
+            precision: 38,
+            scale: 10,
+        },
+        _ => {
+            let inner = t
+                .strip_prefix("decimal(")
+                .or_else(|| t.strip_prefix("number("))
+                .or_else(|| t.strip_prefix("numeric("))
+                .and_then(|r| r.strip_suffix(')'));
+            let parsed = inner.and_then(|r| {
+                let (p, s) = r.split_once(',').unwrap_or((r, "0"));
+                Some((p.parse::<u8>().ok()?, s.parse::<u8>().ok()?))
+            });
+            match parsed {
+                Some((precision, scale)) if (1..=38).contains(&precision) && scale <= precision => {
+                    DataType::Decimal { precision, scale }
+                }
+                _ => {
+                    return Err(format!(
+                        "unknown type `{s}` (types: string, integer, decimal(12,2), float, boolean, date, timestamp)"
+                    ));
+                }
+            }
+        }
+    })
+}
+
+fn type_text(t: DataType) -> String {
+    t.to_string()
+}
+
+/// Reads a definition file.
+pub fn read(path: &Path) -> Result<PipelineDef, String> {
+    let text = std::fs::read_to_string(path)
+        .map_err(|e| format!("{}: cannot read the file: {e}", path.display()))?;
+    parse(&text).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+fn unknown_key(key: &str, allowed: &[&str], what: &str) -> String {
+    match closest(key, allowed.iter().copied()) {
+        Some(c) => format!("unknown setting `{key}` in {what} (did you mean `{c}`?)"),
+        None => format!(
+            "unknown setting `{key}` in {what} (settings: {})",
+            allowed.join(", ")
+        ),
+    }
+}
+
+fn text(v: &Value, what: &str) -> Result<String, String> {
+    match v {
+        Value::String(s) => Ok(s.clone()),
+        Value::Integer(i) => Ok(i.to_string()),
+        Value::Float(f) => Ok(f.to_string()),
+        Value::Boolean(b) => Ok(b.to_string()),
+        _ => Err(format!("{what} must be text, for example \"value\"")),
+    }
+}
+
+fn list(v: &Value, what: &str) -> Result<Vec<String>, String> {
+    match v {
+        Value::Array(a) => a.iter().map(|x| text(x, what)).collect(),
+        Value::String(s) => Ok(vec![s.clone()]),
+        _ => Err(format!("{what} must be a list, for example [\"a\", \"b\"]")),
+    }
+}
+
+fn pairs(v: &Value, what: &str) -> Result<Vec<(String, String)>, String> {
+    match v {
+        Value::Table(t) => t
+            .iter()
+            .map(|(k, v)| Ok((k.clone(), text(v, &format!("{what}.{k}"))?)))
+            .collect(),
+        _ => Err(format!(
+            "{what} must be a table, for example {{ \"old\" = \"new\" }}"
+        )),
+    }
+}
+
+/// Parses definition text.
+pub fn parse(src: &str) -> Result<PipelineDef, String> {
+    let root: Table = src.parse().map_err(|e: toml::de::Error| {
+        format!("not a valid definition file: {}", e.to_string().trim())
+    })?;
+    const TOP: &[&str] = &[
+        "format",
+        "name",
+        "description",
+        "parameters",
+        "steps",
+        "hops",
+    ];
+    for k in root.keys() {
+        if !TOP.contains(&k.as_str()) {
+            return Err(unknown_key(k, TOP, "the file"));
+        }
+    }
+    if let Some(f) = root.get("format")
+        && f.as_integer() != Some(1)
+    {
+        return Err("this file needs a newer Hoppin (`format` is not 1)".into());
+    }
+    let name = root
+        .get("name")
+        .map(|v| text(v, "name"))
+        .transpose()?
+        .unwrap_or_default();
+    let description = root
+        .get("description")
+        .map(|v| text(v, "description"))
+        .transpose()?;
+    let parameters = root
+        .get("parameters")
+        .map(|v| pairs(v, "parameters"))
+        .transpose()?
+        .unwrap_or_default();
+
+    let steps_v = root.get("steps").ok_or(
+        "no steps: add a [[steps]] section for each step (an input, transforms, an output)",
+    )?;
+    let Value::Array(steps_a) = steps_v else {
+        return Err("`steps` must be [[steps]] sections".into());
+    };
+    let mut steps = Vec::new();
+    let mut names = BTreeSet::new();
+    for (i, s) in steps_a.iter().enumerate() {
+        let Value::Table(t) = s else {
+            return Err(format!("step {} is not a [[steps]] section", i + 1));
+        };
+        let step = parse_step(t, i + 1)?;
+        if !names.insert(step.name.clone()) {
+            return Err(format!(
+                "step {} (`{}`): another step has the same name; step names must be unique",
+                i + 1,
+                step.name
+            ));
+        }
+        steps.push(step);
+    }
+    let mut hops = Vec::new();
+    if let Some(h) = root.get("hops") {
+        let Value::Array(a) = h else {
+            return Err("`hops` must be [[hops]] sections with `from` and `to`".into());
+        };
+        for (i, h) in a.iter().enumerate() {
+            let t = h
+                .as_table()
+                .ok_or_else(|| format!("hop {} is not a [[hops]] section", i + 1))?;
+            for k in t.keys() {
+                if !["from", "to"].contains(&k.as_str()) {
+                    return Err(unknown_key(k, &["from", "to"], &format!("hop {}", i + 1)));
+                }
+            }
+            let get = |k: &str| -> Result<String, String> {
+                let v = t
+                    .get(k)
+                    .ok_or_else(|| format!("hop {} needs `{k}`", i + 1))?;
+                let v = text(v, k)?;
+                if !names.contains(&v) {
+                    let hint = closest(&v, names.iter().map(String::as_str))
+                        .map(|c| format!(" (did you mean `{c}`?)"))
+                        .unwrap_or_default();
+                    return Err(format!("hop {}: no step named `{v}`{hint}", i + 1));
+                }
+                Ok(v)
+            };
+            hops.push((get("from")?, get("to")?));
+        }
+    }
+    Ok(PipelineDef {
+        name,
+        description,
+        parameters,
+        steps,
+        hops,
+    })
+}
+
+fn parse_step(t: &Table, n: usize) -> Result<StepDef, String> {
+    let name = match t.get("name") {
+        Some(v) => text(v, "name")?,
+        None => return Err(format!("step {n} needs a `name`")),
+    };
+    let what = format!("step {n} (`{name}`)");
+    let ty = match t.get("type") {
+        Some(v) => text(v, "type")?.replace('_', "-").to_ascii_lowercase(),
+        None => {
+            return Err(format!("{what} needs a `type` ({})", STEP_TYPES.join(", ")));
+        }
+    };
+    let allowed: &[&str] = match ty.as_str() {
+        "csv-input" => &["file", "encoding", "delimiter", "header"],
+        "excel-input" => &["file", "sheet", "header-row"],
+        "csv-output" => &["file", "encoding", "delimiter"],
+        "excel-output" => &["file"],
+        "select" | "remove" | "rename" | "constant" | "cast" => &["columns"],
+        "filter" => &["condition"],
+        "pass" => &[],
+        _ => {
+            let hint = closest(&ty, STEP_TYPES.iter().copied())
+                .map(|c| format!("did you mean `{c}`? "))
+                .unwrap_or_default();
+            return Err(format!(
+                "{what}: unknown type `{ty}` ({hint}types: {})",
+                STEP_TYPES.join(", ")
+            ));
+        }
+    };
+    for k in t.keys() {
+        let k2 = k.replace('_', "-");
+        if !["name", "type", "note"].contains(&k.as_str()) && !allowed.contains(&k2.as_str()) {
+            return Err(format!(
+                "{what}: {}",
+                unknown_key(k, allowed, &format!("a {ty} step"))
+            ));
+        }
+    }
+    let get = |k: &str| t.get(k).or_else(|| t.get(&k.replace('-', "_")));
+    let req = |k: &str| -> Result<&Value, String> {
+        get(k).ok_or_else(|| format!("{what}: a {ty} step needs `{k}`"))
+    };
+    let opt = |k: &str| -> Result<Option<String>, String> {
+        get(k)
+            .map(|v| text(v, k))
+            .transpose()
+            .map_err(|e| format!("{what}: {e}"))
+    };
+    let file = || -> Result<String, String> {
+        text(req("file")?, "file").map_err(|e| format!("{what}: {e}"))
+    };
+    let columns_list = || -> Result<Vec<String>, String> {
+        let v = list(req("columns")?, "columns").map_err(|e| format!("{what}: {e}"))?;
+        if v.is_empty() {
+            return Err(format!("{what}: `columns` is empty"));
+        }
+        Ok(v)
+    };
+    let columns_pairs = || -> Result<Vec<(String, String)>, String> {
+        let v = pairs(req("columns")?, "columns").map_err(|e| format!("{what}: {e}"))?;
+        if v.is_empty() {
+            return Err(format!("{what}: `columns` is empty"));
+        }
+        Ok(v)
+    };
+    let kind = match ty.as_str() {
+        "csv-input" => StepKind::CsvInput {
+            file: file()?,
+            encoding: opt("encoding")?,
+            delimiter: opt("delimiter")?,
+            header: match get("header") {
+                None => None,
+                Some(Value::Boolean(b)) => Some(*b),
+                Some(_) => return Err(format!("{what}: `header` must be true or false")),
+            },
+        },
+        "excel-input" => StepKind::ExcelInput {
+            file: file()?,
+            sheet: opt("sheet")?,
+            header_row: match get("header-row") {
+                None => None,
+                Some(Value::Integer(i)) if *i >= 0 => Some(*i as u32),
+                Some(_) => {
+                    return Err(format!(
+                        "{what}: `header-row` must be a row number (0: no header)"
+                    ));
+                }
+            },
+        },
+        "csv-output" => StepKind::CsvOutput {
+            file: file()?,
+            encoding: opt("encoding")?,
+            delimiter: opt("delimiter")?,
+        },
+        "excel-output" => StepKind::ExcelOutput { file: file()? },
+        "select" => StepKind::Select {
+            columns: columns_list()?,
+        },
+        "remove" => StepKind::Remove {
+            columns: columns_list()?,
+        },
+        "rename" => StepKind::Rename {
+            columns: columns_pairs()?,
+        },
+        "constant" => StepKind::Constant {
+            columns: columns_pairs()?,
+        },
+        "cast" => StepKind::Cast {
+            columns: columns_pairs()?
+                .into_iter()
+                .map(|(c, ty)| {
+                    parse_type(&ty)
+                        .map(|t| (c.clone(), t))
+                        .map_err(|e| format!("{what}: column `{c}`: {e}"))
+                })
+                .collect::<Result<_, _>>()?,
+        },
+        "filter" => {
+            let condition =
+                text(req("condition")?, "condition").map_err(|e| format!("{what}: {e}"))?;
+            crate::expr::parse(&condition).map_err(|e| format!("{what}: condition: {e}"))?;
+            StepKind::Filter { condition }
+        }
+        _ => StepKind::Pass,
+    };
+    Ok(StepDef {
+        name,
+        kind,
+        note: opt("note")?,
+    })
+}
+
+fn q(s: &str) -> String {
+    Value::String(s.to_string()).to_string()
+}
+
+fn key(s: &str) -> String {
+    if !s.is_empty()
+        && s.chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+    {
+        s.to_string()
+    } else {
+        q(s)
+    }
+}
+
+impl PipelineDef {
+    /// The definition as TOML text (the format [`parse`] reads).
+    pub fn to_toml(&self) -> String {
+        let mut o = String::new();
+        let _ = writeln!(
+            o,
+            "# Hoppin pipeline (run it with `hoppin run <this file>`)"
+        );
+        let _ = writeln!(o, "format = 1");
+        let _ = writeln!(o, "name = {}", q(&self.name));
+        if let Some(d) = &self.description {
+            let _ = writeln!(o, "description = {}", q(d));
+        }
+        if !self.parameters.is_empty() {
+            let _ = writeln!(o, "\n[parameters]");
+            for (k, v) in &self.parameters {
+                let _ = writeln!(o, "{} = {}", key(k), q(v));
+            }
+        }
+        for s in &self.steps {
+            let _ = writeln!(o, "\n[[steps]]");
+            let _ = writeln!(o, "name = {}", q(&s.name));
+            let _ = writeln!(o, "type = {}", q(s.kind.type_name()));
+            let opt = |o: &mut String, k: &str, v: &Option<String>| {
+                if let Some(v) = v {
+                    let _ = writeln!(o, "{k} = {}", q(v));
+                }
+            };
+            let table = |o: &mut String, v: &[(String, String)]| {
+                let items: Vec<String> = v
+                    .iter()
+                    .map(|(a, b)| format!("{} = {}", key(a), q(b)))
+                    .collect();
+                let _ = writeln!(o, "columns = {{ {} }}", items.join(", "));
+            };
+            let arr = |o: &mut String, v: &[String]| {
+                let items: Vec<String> = v.iter().map(|a| q(a)).collect();
+                let _ = writeln!(o, "columns = [{}]", items.join(", "));
+            };
+            match &s.kind {
+                StepKind::CsvInput {
+                    file,
+                    encoding,
+                    delimiter,
+                    header,
+                } => {
+                    let _ = writeln!(o, "file = {}", q(file));
+                    opt(&mut o, "encoding", encoding);
+                    opt(&mut o, "delimiter", delimiter);
+                    if let Some(h) = header {
+                        let _ = writeln!(o, "header = {h}");
+                    }
+                }
+                StepKind::ExcelInput {
+                    file,
+                    sheet,
+                    header_row,
+                } => {
+                    let _ = writeln!(o, "file = {}", q(file));
+                    opt(&mut o, "sheet", sheet);
+                    if let Some(h) = header_row {
+                        let _ = writeln!(o, "header-row = {h}");
+                    }
+                }
+                StepKind::CsvOutput {
+                    file,
+                    encoding,
+                    delimiter,
+                } => {
+                    let _ = writeln!(o, "file = {}", q(file));
+                    opt(&mut o, "encoding", encoding);
+                    opt(&mut o, "delimiter", delimiter);
+                }
+                StepKind::ExcelOutput { file } => {
+                    let _ = writeln!(o, "file = {}", q(file));
+                }
+                StepKind::Select { columns } | StepKind::Remove { columns } => arr(&mut o, columns),
+                StepKind::Rename { columns } | StepKind::Constant { columns } => {
+                    table(&mut o, columns)
+                }
+                StepKind::Cast { columns } => {
+                    let v: Vec<(String, String)> = columns
+                        .iter()
+                        .map(|(c, t)| (c.clone(), type_text(*t)))
+                        .collect();
+                    table(&mut o, &v);
+                }
+                StepKind::Filter { condition } => {
+                    let _ = writeln!(o, "condition = {}", q(condition));
+                }
+                StepKind::Pass => {}
+            }
+            opt(&mut o, "note", &s.note);
+        }
+        for (a, b) in &self.hops {
+            let _ = writeln!(o, "\n[[hops]]\nfrom = {}\nto = {}", q(a), q(b));
+        }
+        o
+    }
+
+    /// The steps in the order they run. Errors when the hops do not form a
+    /// single chain (branches and merges come with the graph engine).
+    pub fn chain(&self) -> Result<Vec<&StepDef>, String> {
+        if self.hops.is_empty() {
+            return Ok(self.steps.iter().collect());
+        }
+        let n = self.steps.len();
+        let mut next = std::collections::HashMap::new();
+        let mut has_input = BTreeSet::new();
+        for (a, b) in &self.hops {
+            if next.insert(a.as_str(), b.as_str()).is_some() {
+                return Err(format!(
+                    "step `{a}` sends rows to more than one step; branches need the graph engine (roadmap Phase 2)"
+                ));
+            }
+            if !has_input.insert(b.as_str()) {
+                return Err(format!(
+                    "step `{b}` gets rows from more than one step; merges need the graph engine (roadmap Phase 2)"
+                ));
+            }
+        }
+        let starts: Vec<&StepDef> = self
+            .steps
+            .iter()
+            .filter(|s| !has_input.contains(s.name.as_str()))
+            .collect();
+        if starts.len() != 1 {
+            let names: Vec<&str> = starts.iter().map(|s| s.name.as_str()).collect();
+            return Err(format!(
+                "the hops must connect every step in one chain; these steps start a chain: {}",
+                names.join(", ")
+            ));
+        }
+        let mut order = vec![starts[0]];
+        let mut cur = starts[0].name.as_str();
+        while let Some(nx) = next.get(cur) {
+            if order.len() > n {
+                return Err("the hops form a loop".into());
+            }
+            let s = self.steps.iter().find(|s| s.name == *nx).expect("checked");
+            order.push(s);
+            cur = nx;
+        }
+        if order.len() != n {
+            return Err(
+                "the hops must connect every step in one chain (some steps are not connected)"
+                    .into(),
+            );
+        }
+        Ok(order)
+    }
+}
+
+/// Replaces `${NAME}` with values; errors list every unknown name.
+pub fn substitute(s: &str, lookup: &dyn Fn(&str) -> Option<String>) -> Result<String, Vec<String>> {
+    let mut out = String::new();
+    let mut rest = s;
+    let mut missing = Vec::new();
+    while let Some(i) = rest.find("${") {
+        out.push_str(&rest[..i]);
+        let after = &rest[i + 2..];
+        match after.find('}') {
+            Some(j) => {
+                let name = after[..j].trim();
+                match lookup(name) {
+                    Some(v) => out.push_str(&v),
+                    None => missing.push(name.to_string()),
+                }
+                rest = &after[j + 1..];
+            }
+            None => {
+                out.push_str(&rest[i..]);
+                rest = "";
+            }
+        }
+    }
+    out.push_str(rest);
+    if missing.is_empty() {
+        Ok(out)
+    } else {
+        Err(missing)
+    }
+}
+
+/// Resolves a relative path against the definition file's folder.
+pub fn resolve_path(file: &str, base: &Path) -> PathBuf {
+    let p = PathBuf::from(file);
+    if p.is_relative() { base.join(p) } else { p }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SAMPLE: &str = r#"
+name = "売上"
+[parameters]
+YM = "202611"
+[[steps]]
+name = "読込"
+type = "csv_input"
+file = "data/売上_${YM}.csv"
+encoding = "Shift_JIS"
+header = true
+[[steps]]
+name = "名前"
+type = "rename"
+columns = { "伝票番号" = "SALES_NO", "金額" = "AMOUNT" }
+[[steps]]
+name = "型"
+type = "cast"
+columns = { AMOUNT = "decimal(12,2)" }
+[[steps]]
+name = "条件"
+type = "filter"
+condition = "AMOUNT >= 0"
+[[steps]]
+name = "出力"
+type = "excel-output"
+file = "out.xlsx"
+"#;
+
+    #[test]
+    fn parse_and_round_trip() {
+        let d = parse(SAMPLE).unwrap();
+        assert_eq!(d.name, "売上");
+        assert_eq!(d.parameters, [("YM".to_string(), "202611".to_string())]);
+        assert_eq!(d.steps.len(), 5);
+        assert!(matches!(
+            &d.steps[0].kind,
+            StepKind::CsvInput {
+                header: Some(true),
+                ..
+            }
+        ));
+        assert_eq!(
+            d.steps[1].kind,
+            StepKind::Rename {
+                columns: vec![
+                    ("伝票番号".into(), "SALES_NO".into()),
+                    ("金額".into(), "AMOUNT".into())
+                ]
+            }
+        );
+        let again = parse(&d.to_toml()).unwrap();
+        assert_eq!(again, d);
+        assert_eq!(d.chain().unwrap().len(), 5);
+    }
+
+    #[test]
+    fn friendly_errors() {
+        for (src, msg) in [
+            (
+                "[[steps]]\nname='a'\ntype='csv-inptu'\nfile='x'",
+                "did you mean `csv-input`?",
+            ),
+            (
+                "[[steps]]\nname='a'\ntype='select'\ncolums=['x']",
+                "did you mean `columns`?",
+            ),
+            (
+                "[[steps]]\nname='a'\ntype='select'",
+                "a select step needs `columns`",
+            ),
+            ("nmae='x'", "did you mean `name`?"),
+            ("name='x'", "no steps"),
+            (
+                "[[steps]]\nname='a'\ntype='cast'\ncolumns={x='money'}",
+                "unknown type `money`",
+            ),
+            (
+                "[[steps]]\nname='a'\ntype='filter'\ncondition='x >'",
+                "condition: a column or value is missing",
+            ),
+            (
+                "[[steps]]\nname='a'\ntype='pass'\n[[steps]]\nname='a'\ntype='pass'",
+                "same name",
+            ),
+            (
+                "[[steps]]\nname='読込'\ntype='pass'\n[[hops]]\nfrom='読み込み'\nto='読込'",
+                "no step named",
+            ),
+            ("name = ", "not a valid definition file"),
+        ] {
+            let e = parse(src).unwrap_err();
+            assert!(e.contains(msg), "{src}: {e}");
+        }
+    }
+
+    #[test]
+    fn chains() {
+        let base = "[[steps]]\nname='a'\ntype='pass'\n[[steps]]\nname='b'\ntype='pass'\n[[steps]]\nname='c'\ntype='pass'\n";
+        let d = parse(&format!(
+            "{base}[[hops]]\nfrom='c'\nto='a'\n[[hops]]\nfrom='a'\nto='b'"
+        ))
+        .unwrap();
+        let names: Vec<_> = d.chain().unwrap().iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(names, ["c", "a", "b"]);
+        let d = parse(&format!(
+            "{base}[[hops]]\nfrom='a'\nto='b'\n[[hops]]\nfrom='a'\nto='c'"
+        ))
+        .unwrap();
+        assert!(d.chain().unwrap_err().contains("Phase 2"));
+        let d = parse(&format!("{base}[[hops]]\nfrom='a'\nto='b'")).unwrap();
+        assert!(d.chain().unwrap_err().contains("one chain"));
+    }
+
+    #[test]
+    fn substitution_and_types() {
+        let look = |n: &str| (n == "YM").then(|| "202611".to_string());
+        assert_eq!(substitute("a_${YM}.csv", &look).unwrap(), "a_202611.csv");
+        assert_eq!(substitute("${X}${Y}", &look).unwrap_err(), ["X", "Y"]);
+        assert_eq!(
+            parse_type("DECIMAL(12, 2)").unwrap(),
+            DataType::Decimal {
+                precision: 12,
+                scale: 2
+            }
+        );
+        assert!(parse_type("decimal(2,5)").is_err());
+    }
+}

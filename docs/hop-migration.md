@@ -50,7 +50,21 @@ The project is the nearest folder at or above the given path that has `project-c
 
 The parser and the catalogue of transform and action types were checked against every `.hpl` and `.hwf` in the Apache Hop 2.20 source release (1,945 pipelines and 1,037 workflows, 249 transform types, 81 action types; mostly the integration tests). Analysing the integration tests (68 projects, 2,521 files) takes about 0.5 s. Only one file could not be read, a deliberately broken one used by Hop's linter tests.
 
+## `hoppin hop import`
+
+```sh
+hoppin hop import sales.hpl                 # writes sales.hoppin.toml next to it
+hoppin hop import -o jobs/sales.toml --env ./environments/prod.json sales.hpl
+hoppin run sales.hoppin.toml
+```
+
+Converts a pipeline to a [pipeline definition](pipelines.md). Phase 1 imports one chain from one input to one output, made of CSV input, text file input (one file), Microsoft Excel input (one sheet), Select Values (select, rename, remove, type changes), Filter Rows (true rows only; `=`, `<>`, `<`, `>`, `IS NULL`, `IN LIST`, `CONTAINS`, `STARTS WITH`, `ENDS WITH`, nested AND / OR / NOT), Add Constants, Dummy, text file output and Excel writer. The pipeline's parameters, and the project and `--env` variables it uses, become `[parameters]`; `${Internal.Entry.Current.Folder}` becomes the definition's own folder.
+
+What Hoppin does not carry over (field formats, Excel templates and styles, a header switched off, ...) is listed on the screen and at the top of the file. A pipeline Hoppin cannot import yet stops with each transform and what it needs (for example “branches need the graph engine (roadmap Phase 2)”); nothing is written then. An existing output file is kept unless `--force`.
+
+Table input and table output come in the next part of Phase 1.
+
 ## Coming next
 
-- `hoppin hop import sales.hpl`: convert a pipeline to Hoppin's pipeline definition (Phase 1)
+- Table input / output in `import` and `hoppin run`
 - `hoppin hop compare sales.hpl`: run on Hop and on Hoppin and compare the outputs
