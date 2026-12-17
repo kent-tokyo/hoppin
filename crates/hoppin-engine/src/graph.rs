@@ -61,6 +61,7 @@ impl From<DataError> for Fail {
 struct Shared {
     stop: Arc<AtomicBool>,
     rejects: Arc<Mutex<Vec<Rejected>>>,
+    progress: Option<Arc<crate::runner::Progress>>,
 }
 
 impl Shared {
@@ -69,6 +70,13 @@ impl Shared {
             Err(Fail::Gone)
         } else {
             Ok(())
+        }
+    }
+
+    /// Publishes counts so far (after a batch).
+    fn report(&self, rep: &StepReport) {
+        if let Some(p) = &self.progress {
+            p.set(rep);
         }
     }
 
@@ -527,6 +535,20 @@ impl Segment {
         }
     }
 
+    /// Counts so far, for a run watched live.
+    fn publish(&self, sink: &Sink) {
+        if self.shared.progress.is_none() {
+            return;
+        }
+        for u in &self.units {
+            self.shared.report(&u.rep);
+        }
+        match sink {
+            Sink::File { rep, .. } | Sink::Db { rep, .. } => self.shared.report(rep),
+            Sink::Outs(_) => {}
+        }
+    }
+
     fn reports(self, sink_rep: Option<StepReport>) -> Vec<StepReport> {
         self.units
             .into_iter()
@@ -685,6 +707,7 @@ fn run_segment(
     let result = (|| -> Result<(), Fail> {
         while next(&mut seg, &mut sink)? {
             seg.shared.check()?;
+            seg.publish(&sink);
         }
         seg.drain(&mut sink)
     })();
@@ -771,6 +794,7 @@ fn spawn_input(step: StepDef, endpoint: Endpoint) -> (InputThread, Result<Schema
                     },
                 }
             }
+            seg.shared.report(&rep);
             Ok(true)
         });
         reports.insert(0, rep);
@@ -790,6 +814,7 @@ pub(crate) fn build(mut plan: Plan) -> Result<Built, String> {
     let shared = Shared {
         stop: Arc::new(AtomicBool::new(false)),
         rejects: Arc::new(Mutex::new(Vec::new())),
+        progress: None,
     };
     let n = plan.steps.len();
     let mut built = Built {
@@ -922,8 +947,13 @@ fn delimiter(d: &Option<String>, step: &StepDef) -> Result<u8, String> {
 }
 
 /// Runs a built graph and commits its outputs.
-pub(crate) fn execute(mut built: Built, pipeline: &str) -> Result<RunResult, String> {
+pub(crate) fn execute(
+    mut built: Built,
+    pipeline: &str,
+    progress: Option<Arc<crate::runner::Progress>>,
+) -> Result<RunResult, String> {
     let started = Instant::now();
+    built.shared.progress = progress;
     let plan = built.plan.clone();
     let n = plan.steps.len();
     let incoming = |i: usize| -> Vec<usize> {
@@ -1123,10 +1153,12 @@ pub(crate) fn execute(mut built: Built, pipeline: &str) -> Result<RunResult, Str
     for h in handles {
         match h.join() {
             Ok(Ok((reps, p))) => {
+                reps.iter().for_each(|r| built.shared.report(r));
                 pending.extend(p);
                 reports.extend(reps);
             }
             Ok(Err((reps, f))) => {
+                reps.iter().for_each(|r| built.shared.report(r));
                 built.shared.stop.store(true, Ordering::Relaxed);
                 reports.extend(reps);
                 match f {

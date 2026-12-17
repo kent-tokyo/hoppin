@@ -113,6 +113,7 @@ fn execute(args: &[String], json: bool) -> Result<u8, String> {
             params,
             use_env: true,
             env_file,
+            progress: None,
         };
         return run_workflow(&file, &def, &opts, check, json);
     }
@@ -126,6 +127,7 @@ fn execute(args: &[String], json: bool) -> Result<u8, String> {
         params,
         use_env: true,
         env_file,
+        progress: None,
     };
     let label = if def.name.is_empty() {
         file.display().to_string()

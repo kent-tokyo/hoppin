@@ -350,6 +350,7 @@ fn compare(args: &[String]) -> Result<u8, String> {
         params: params.clone(),
         use_env: true,
         env_file: Vec::new(),
+        progress: None,
     };
     let plan = runner::plan(&def, &opts)?;
     let [(out_name, out_end)] = &plan.outputs[..] else {

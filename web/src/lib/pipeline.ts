@@ -130,7 +130,17 @@ const json = (body: unknown): RequestInit => ({
 
 export const previewStep = (pipeline: Pipeline, step: string) =>
   call<PreviewAnswer>('/api/pipeline/preview', json({ pipeline, step }));
-export const runPipeline = (pipeline: Pipeline) => call<RunAnswer>('/api/pipeline/run', json(pipeline));
+export interface RunStatus {
+  id: number;
+  done: boolean;
+  millis: number;
+  /** Counts so far, updated after every 1024 rows. */
+  counts: Count[];
+  answer: RunAnswer | null;
+}
+
+export const startRun = (pipeline: Pipeline) => call<{ id: number }>('/api/pipeline/run', json(pipeline));
+export const runStatus = (id: number) => call<RunStatus>(`/api/pipeline/run/${id}`, {});
 
 // --- Values -------------------------------------------------------------
 

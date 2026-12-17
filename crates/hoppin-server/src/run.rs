@@ -9,12 +9,13 @@
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Instant;
 
 use hoppin_csv::{CsvOptions, CsvReader, HeaderMode, Row};
 use hoppin_encoding::TextEncoding;
 use hoppin_engine::definition::{self, PipelineDef};
-use hoppin_engine::runner::{self, RunOptions, StepReport};
+use hoppin_engine::runner::{self, Progress, RunOptions, StepReport};
 use serde::{Deserialize, Serialize};
 
 use crate::pipeline::{Field, Hop, Pipeline, Problem, Step, compose};
@@ -68,7 +69,7 @@ pub struct Column {
 }
 
 /// Rows through one step.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 pub struct Count {
     pub step: String,
     pub rows_in: u64,
@@ -93,8 +94,8 @@ impl From<&StepReport> for Count {
     }
 }
 
-/// Answer of `POST /api/pipeline/run`.
-#[derive(Debug, Default, Serialize)]
+/// How a run ended (`answer` of `GET /api/pipeline/run/{id}`).
+#[derive(Debug, Clone, Default, Serialize)]
 pub struct RunAnswer {
     pub problem: Option<Problem>,
     pub counts: Vec<Count>,
@@ -115,6 +116,75 @@ fn options(base_dir: &Path) -> RunOptions {
     }
 }
 
+/// A run started from the editor, watched by polling.
+struct Job {
+    id: u64,
+    progress: Arc<Progress>,
+    started: Instant,
+    answer: Mutex<Option<RunAnswer>>,
+}
+
+/// Answer of `GET /api/pipeline/run/{id}`.
+#[derive(Debug, Serialize)]
+pub struct RunStatus {
+    pub id: u64,
+    pub done: bool,
+    pub millis: u64,
+    /// Counts so far (updated after every 1024 rows).
+    pub counts: Vec<Count>,
+    /// Once done.
+    pub answer: Option<RunAnswer>,
+}
+
+/// Runs kept for polling (the latest few).
+const KEEP_JOBS: usize = 8;
+
+fn jobs() -> &'static Mutex<Vec<Arc<Job>>> {
+    static JOBS: OnceLock<Mutex<Vec<Arc<Job>>>> = OnceLock::new();
+    JOBS.get_or_init(|| Mutex::new(Vec::new()))
+}
+
+/// Starts the whole pipeline on its own thread; follow it with [`status`].
+pub fn start(p: Pipeline, base_dir: PathBuf) -> u64 {
+    let mut list = jobs().lock().expect("not poisoned");
+    let id = list.last().map_or(1, |j| j.id + 1);
+    let job = Arc::new(Job {
+        id,
+        progress: Arc::new(Progress::new()),
+        started: Instant::now(),
+        answer: Mutex::new(None),
+    });
+    list.push(job.clone());
+    let excess = list.len().saturating_sub(KEEP_JOBS);
+    list.drain(..excess);
+    drop(list);
+    std::thread::spawn(move || {
+        let a = run_with(&p, &base_dir, Some(job.progress.clone()));
+        *job.answer.lock().expect("not poisoned") = Some(a);
+    });
+    id
+}
+
+/// Where run `id` is: counts so far, or the answer once done.
+pub fn status(id: u64) -> Option<RunStatus> {
+    let job = jobs()
+        .lock()
+        .expect("not poisoned")
+        .iter()
+        .find(|j| j.id == id)
+        .cloned()?;
+    let answer = job.answer.lock().expect("not poisoned").clone();
+    Some(RunStatus {
+        id,
+        done: answer.is_some(),
+        millis: answer
+            .as_ref()
+            .map_or(job.started.elapsed().as_millis() as u64, |a| a.millis),
+        counts: job.progress.snapshot().iter().map(Count::from).collect(),
+        answer,
+    })
+}
+
 /// Composes the model and checks it.
 fn definition_of(p: &Pipeline) -> Result<PipelineDef, Problem> {
     let a = compose(p);
@@ -126,6 +196,10 @@ fn definition_of(p: &Pipeline) -> Result<PipelineDef, Problem> {
 
 /// Runs the whole pipeline.
 pub fn run(p: &Pipeline, base_dir: &Path) -> RunAnswer {
+    run_with(p, base_dir, None)
+}
+
+fn run_with(p: &Pipeline, base_dir: &Path, progress: Option<Arc<Progress>>) -> RunAnswer {
     let started = Instant::now();
     let mut answer = RunAnswer {
         base_dir: base_dir.display().to_string(),
@@ -138,7 +212,11 @@ pub fn run(p: &Pipeline, base_dir: &Path) -> RunAnswer {
             return answer;
         }
     };
-    match runner::run(&def, &options(base_dir)) {
+    let opts = RunOptions {
+        progress,
+        ..options(base_dir)
+    };
+    match runner::run(&def, &opts) {
         Ok(r) => {
             answer.counts = r.steps.iter().map(Count::from).collect();
             answer.outputs = r
@@ -544,6 +622,26 @@ when = "false"
         let a = preview(&p, "大口", dir.path());
         let pr = a.problem.unwrap();
         assert_eq!(pr.step.as_deref(), Some("大口"), "{}", pr.message);
+    }
+
+    #[test]
+    fn started_runs_report_counts_then_the_answer() {
+        let (dir, p) = setup();
+        let id = start(p, dir.path().to_path_buf());
+        let mut st = status(id).unwrap();
+        for _ in 0..500 {
+            if st.done {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            st = status(id).unwrap();
+        }
+        assert!(st.done);
+        let a = st.answer.unwrap();
+        assert_eq!(a.problem, None);
+        assert_eq!(a.written, 3);
+        assert_eq!(st.counts.len(), 4);
+        assert!(status(id + 1000).is_none());
     }
 
     #[test]

@@ -20,7 +20,9 @@
 //!   `POST /api/pipeline/import-hop?name=<file name>` (an Apache Hop
 //!   `.hpl` file): the pipeline editor (see [`pipeline`])
 //! - `POST /api/pipeline/preview` (`{pipeline, step}`) and
-//!   `POST /api/pipeline/run` (the model): run from the editor, with
+//!   `POST /api/pipeline/run` (the model; answers `{id}`, then
+//!   `GET /api/pipeline/run/{id}` gives the counts so far and, once
+//!   done, how it ended): run from the editor, with
 //!   relative paths read from the folder `hoppin serve` was started in
 //!   (see [`run`])
 //!
@@ -69,6 +71,7 @@ pub fn router() -> Router {
         .route("/api/pipeline/import-hop", post(pipeline_import_hop))
         .route("/api/pipeline/preview", post(pipeline_preview))
         .route("/api/pipeline/run", post(pipeline_run))
+        .route("/api/pipeline/run/{id}", get(pipeline_run_status))
         .fallback(static_file)
         .layer(axum::middleware::from_fn(local_host_only))
 }
@@ -341,10 +344,25 @@ async fn pipeline_preview(Json(req): Json<run::PreviewRequest>) -> Response {
     }
 }
 
-async fn pipeline_run(Json(p): Json<pipeline::Pipeline>) -> Response {
-    match tokio::task::spawn_blocking(move || run::run(&p, &base_dir())).await {
-        Ok(a) => Json(a).into_response(),
-        Err(e) => server_error(e.to_string()),
+#[derive(Serialize)]
+struct Started {
+    id: u64,
+}
+
+async fn pipeline_run(Json(p): Json<pipeline::Pipeline>) -> Json<Started> {
+    Json(Started {
+        id: run::start(p, base_dir()),
+    })
+}
+
+async fn pipeline_run_status(axum::extract::Path(id): axum::extract::Path<u64>) -> Response {
+    match run::status(id) {
+        Some(s) => Json(s).into_response(),
+        None => (
+            StatusCode::NOT_FOUND,
+            Json(ApiError::new(format!("no run {id}"))),
+        )
+            .into_response(),
     }
 }
 

@@ -1119,6 +1119,7 @@ impl Ctx<'_> {
             params: out,
             use_env: true,
             env_file: self.opts.env_file.clone(),
+            progress: None,
         })
     }
 }
