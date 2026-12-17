@@ -50,7 +50,7 @@ Without `[[hops]]`, steps run in the order written: an input first, transforms, 
 | `parquet-input` | `file`; `columns` (default: all, in the file's order). Parquet `DECIMAL(p,s)` reads as an exact decimal, integers as integers, `DATE` as dates, timestamps as timestamps (one stored with a time zone is read as UTC), other types (lists, structs, binary) as text |
 | `rest-input` | `url`; `headers` (`{ Authorization = "Bearer ${API_TOKEN}" }`), `method` (`GET` default, `POST` with `body`), `path` and `columns` as in `json-input`. Pages: `next` (where the response gives the next page's URL, `links.next`; with `cursor-param = "cursor"` the value is a cursor sent back as that query parameter), or `page-param = "page"` (from `page-start`, default 1, until a page has no rows), or else the `Link: rel="next"` header; `max-pages` (default 1000) stops a run that never ends. HTTP 429 and 5xx are retried 3 times (`Retry-After` is honored). Messages show the URL without its query; headers are never shown |
 | `excel-input` | `file`; `sheet` (first sheet if left out), `header-row` (1-based; `0`: no header; detected if left out), `range` (cells to read, `B3:F200`; `B3:F` to the last row) |
-| `db-input` | `url`; `query` (`SELECT ...`) or `table` (`schema.table`, read whole); `incremental` (a column: read only rows after the last run) |
+| `db-input` | `url`; `query` (`SELECT ...`) or `table` (`schema.table`, read whole); `incremental` (a column: read only rows after the last run), `incremental-key`, `lookback`, `incremental-nulls` (see [Incremental loads](#incremental-loads)) |
 | `select` | `columns = ["a", "b"]`: keep these columns, in this order |
 | `remove` | `columns = ["a"]`: drop these columns |
 | `rename` | `columns = { "old" = "new" }` |
@@ -179,7 +179,28 @@ mode = "upsert"
 keys = ["注文番号"]
 ```
 
-The first run reads every row; each successful run saves the highest value of the column in a state file next to the definition (`注文同期.hoppin.toml` → `注文同期.hoppin.state.json`), and the next run reads only rows with a higher value (`WHERE 更新日時 > '2026-12-02 09:30:00'`). The checkpoint is saved only after every output has committed, so a failed run reads the same rows again. `hoppin run --full` reads everything and saves a new checkpoint. Use a column that only grows: an update time or an increasing id (rows written later with the same value as the checkpoint are not read). Pair it with `mode = "upsert"` so that changed rows replace their old version and a rerun does no harm.
+The first run reads every row. Each successful run saves the last row it read in a state file next to the definition (`注文同期.hoppin.toml` → `注文同期.hoppin.state.json`): its value in the column and its primary key. The next run reads only the rows after it:
+
+```sql
+WHERE 更新日時 > '2026-12-02 09:30:00'
+   OR (更新日時 = '2026-12-02 09:30:00' AND 注文番号 > 1042)
+```
+
+So a row written after the run with the same time as the last row is still read. The checkpoint is saved only after every output has committed, so a failed run reads the same rows again. `hoppin run --full` reads everything and saves a new checkpoint. Pair it with `mode = "upsert"` so that changed rows replace their old version and a rerun does no harm.
+
+| Key | Meaning |
+| --- | --- |
+| `incremental-key` | Columns that tell rows with the same value apart (`"id"` or `["店舗", "伝票番号"]`). Default: the primary key of `table`. A `query` has no primary key, so name it there; without a key, only rows with a later value are read, and rows added later with the same value as the last row are missed. |
+| `lookback` | Read again the rows from this long before the last value, on every run: `"30m"`, `"2h"`, `"3d"` (s, m, h, d) for a timestamp or date column, or a number for a number column. For rows that are written late with an older time (a slow transaction, a clock that lags). Rows are read twice, so a `db-output` must use `mode = "upsert"` or `"insert-new"`; Hoppin stops otherwise. |
+| `incremental-nulls` | Rows with no value (NULL) in the column are read by the first run only (`"first-run"`, the default). `"every-run"` reads them on every run (needs an upsert output, like `lookback`). |
+
+Without `lookback`, a row whose time is set to a moment before the last run (for example by a transaction that started earlier and committed later) is not read. Use an update time set by the database at commit, or a `lookback` a little longer than your longest transaction.
+
+Text keys are compared by the database's collation. If the state file is damaged, the run stops and says so; `hoppin run --full` reads everything and keeps the damaged file as `.json.broken`.
+
+### Several outputs
+
+Outputs commit one after the other at the end of the run. Before the first commits, every database output has loaded its rows and run its checks (a missing table, a duplicate key, a value that does not fit), so these stop the run with nothing written. Only a failure of the COMMIT itself can leave the first outputs written and a later one not. The error lists what was written, and the checkpoint is not saved, so the next run reads the same rows again: with upsert outputs this repairs the run. (Outputs into the same SQLite file wait for each other, because SQLite allows one writer at a time.)
 
 ## Conditions
 

@@ -749,13 +749,14 @@ pub fn date_at(unix_secs: i64, utc_offset_minutes: i32) -> (u16, u8, u8) {
     date_of_days(days)
 }
 
-fn date_of_days(days: i64) -> (u16, u8, u8) {
+/// Days since 1970-01-01 to `(year, month, day)`.
+pub fn date_of_days(days: i64) -> (u16, u8, u8) {
     let (y, m, d) = civil_from_days(days);
     (y as u16, m as u8, d as u8)
 }
 
 /// `(year, month, day)` to days since 1970-01-01 (Howard Hinnant's algorithm).
-fn days_from_civil(y: u16, m: u8, d: u8) -> i64 {
+pub fn days_from_civil(y: u16, m: u8, d: u8) -> i64 {
     let (m, d) = (i64::from(m), i64::from(d));
     let y = i64::from(y) - i64::from(m <= 2);
     let era = y.div_euclid(400);

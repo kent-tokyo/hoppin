@@ -206,9 +206,11 @@ fn execute(args: &[String], json: bool) -> Result<u8, String> {
             "outputs": ends(&r.outputs),
             "steps": steps,
             "rejects": rejects,
-            "checkpoints": r.checkpoints.iter().map(|(step, m)| serde_json::json!({
-                "step": step, "column": m.column, "value": m.value,
-            })).collect::<Vec<_>>(),
+            "checkpoints": r.checkpoints.iter().map(|(step, m)| {
+                let mut j = m.to_json();
+                j["step"] = serde_json::json!(step);
+                j
+            }).collect::<Vec<_>>(),
         });
         println!("{}", serde_json::to_string_pretty(&out).expect("JSON"));
         return Ok(if rep.rejected > 0 { 2 } else { 0 });
@@ -225,7 +227,7 @@ fn execute(args: &[String], json: bool) -> Result<u8, String> {
         rep.elapsed.as_secs_f64()
     );
     for (step, m) in &r.checkpoints {
-        println!("  checkpoint {step}: {} = {}", m.column, m.value);
+        println!("  checkpoint {step}: {m}");
     }
     let graph = r.inputs.len() > 1
         || r.outputs.len() > 1
