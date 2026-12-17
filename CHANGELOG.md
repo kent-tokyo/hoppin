@@ -7,10 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-12-17
+
+The first published release with the Phase 0–2 work: 0.3.0 was tagged but its crates could not be published (see Fixed), so it is not on crates.io and has no GitHub Release. 0.3.1 also starts roadmap Phase 3.
+
 ### Added
 
 - Value transforms (roadmap Phase 3): `calc` steps set columns from expressions (exact arithmetic, `case when`, more than 50 functions for text, numbers, dates, empty values and conversions such as `round`, `trim`, `regex_replace`, `add_months`, `format_date`, `coalesce`); `map` steps replace values by a table; `if-null` steps fill empty values. Filter conditions use the same expressions. `hoppin hop import` converts Calculator, String operations, Replace in string, Strings cut, Set field value to a constant, Null if, Value mapper and If null ([#64])
 - Sorting and aggregation (roadmap Phase 3): `sort` steps (several columns, descending, stable), `group-by` steps (`sum`, `avg`, `min`, `max`, `count`, `count_distinct`, `first`, `last`, `concat`, exact decimal sums) and `unique` steps. Sorts and aggregation keep at most `memory` (default 256 MB) and spill to temporary files beyond it, so input larger than memory works. `hoppin hop import` converts Sort rows, Group by, Memory group by, Unique rows and Unique rows (HashSet) ([#65])
+
+### Fixed
+
+- Publishing to crates.io: `hoppin-excel` used `hoppin-engine` in its tests while `hoppin-engine` now depends on `hoppin-excel`, which made `cargo publish` stop before uploading anything. The test-only dependency is no longer published ([#65])
 
 ## [0.3.0] - 2026-12-17
 
@@ -255,7 +263,8 @@ First published release (`hoppin` (CLI, `cargo install hoppin`), `hoppin-core`, 
 
 - `--on-missing delete`: months with no file are now deleted without being required in the stage checks, so the run no longer aborts; a run where every month is cleared skips the stage entirely. Cleared months are recorded in the new `cleared_periods` history column ([#7])
 
-[Unreleased]: https://github.com/kent-tokyo/hoppin/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/kent-tokyo/hoppin/compare/v0.3.1...HEAD
+[0.3.1]: https://github.com/kent-tokyo/hoppin/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/kent-tokyo/hoppin/compare/v0.1.3...v0.3.0
 [0.1.3]: https://github.com/kent-tokyo/hoppin/compare/v0.1.2...v0.1.3
 [0.1.2]: https://github.com/kent-tokyo/hoppin/compare/v0.1.1...v0.1.2

@@ -27,6 +27,8 @@ hoppin-csv.workspace = true
 hoppin-encoding.workspace = true
 
 [dev-dependencies]
-hoppin-engine.workspace = true
+# Path only: cargo publish drops it, so the hoppin-engine -> hoppin-excel
+# dependency does not make a publish cycle.
+hoppin-engine = { path = "../hoppin-engine" }
 sha2.workspace = true
 ureq.workspace = true
