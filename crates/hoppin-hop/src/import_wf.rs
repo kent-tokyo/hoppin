@@ -8,7 +8,9 @@
 
 use std::path::{Path, PathBuf};
 
-use hoppin_engine::workflow::{ActionDef, ActionKind, IfExists, When, WorkflowDef, WorkflowHop};
+use hoppin_engine::workflow::{
+    ActionDef, ActionKind, Compare, IfExists, When, WorkflowDef, WorkflowHop,
+};
 
 use crate::import::{DbCtx, environment_values, parameters, project_values};
 use crate::model::{Condition, HopFile, Kind, Step};
@@ -479,6 +481,204 @@ fn action(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<Actio
             ActionKind::Wait { seconds: n * scale }
         }
         "SUCCESS" => ActionKind::Success,
+        "DELETE_FOLDERS" => {
+            if yes(e, "arg_from_previous") {
+                return Err("takes the folders from the previous result; not supported yet".into());
+            }
+            if e.text_of("success_condition")
+                .is_some_and(|c| c != "success_if_no_errors")
+            {
+                notes.push(format!(
+                    "{name}: succeeds only when every folder is deleted (Hop's success condition is not carried over)"
+                ));
+            }
+            let out = fields(e)
+                .into_iter()
+                .map(|f| {
+                    Ok(ActionKind::DeleteFolder {
+                        folder: required(f, "name")?,
+                    })
+                })
+                .collect::<Result<Vec<_>, String>>()?;
+            if out.is_empty() {
+                return Err("no folder to delete".into());
+            }
+            return Ok(out);
+        }
+        "FILES_EXIST" => {
+            let mut out: Vec<ActionKind> = fields(e)
+                .into_iter()
+                .map(|f| {
+                    Ok(ActionKind::FileExists {
+                        file: required(f, "name")?,
+                    })
+                })
+                .collect::<Result<_, String>>()?;
+            if let Some(f) = e.text_of("filename").filter(|f| !f.trim().is_empty()) {
+                out.push(ActionKind::FileExists {
+                    file: f.to_string(),
+                });
+            }
+            if out.is_empty() {
+                return Err("no file to check".into());
+            }
+            return Ok(out);
+        }
+        "FILE_COMPARE" => ActionKind::CompareFiles {
+            file: required(e, "filename1")?,
+            other: required(e, "filename2")?,
+        },
+        "CREATE_FILE" => ActionKind::CreateFile {
+            file: required(e, "filename")?,
+            fail_if_exists: yes(e, "fail_if_file_exists"),
+        },
+        "WRITE_TO_FILE" => {
+            if let Some(enc) = e.text_of("encoding")
+                && !enc.trim().is_empty()
+                && !enc.eq_ignore_ascii_case("UTF-8")
+            {
+                notes.push(format!("{name}: written as UTF-8, not {enc}"));
+            }
+            ActionKind::WriteFile {
+                file: required(e, "filename")?,
+                text: text(e, "content"),
+                append: yes(e, "appendFile"),
+            }
+        }
+        "SET_VARIABLES" => {
+            if e.text_of("filename").is_some_and(|f| !f.trim().is_empty()) {
+                return Err("reads variables from a properties file; not supported yet (write them in the action)".into());
+            }
+            if e.text_of("replacevars") == Some("N") {
+                notes.push(format!(
+                    "{name}: Hoppin replaces ${{...}} in the values (Hop did not for this action)"
+                ));
+            }
+            let mut values = Vec::new();
+            for f in fields(e) {
+                let n = required(f, "variable_name")?;
+                if f.text_of("variable_type")
+                    .is_some_and(|t| t != "CURRENT_WORKFLOW")
+                {
+                    notes.push(format!(
+                        "{name}: {n} is set for this workflow and what it runs, not for the workflows that run it"
+                    ));
+                }
+                values.push((n, text(f, "variable_value")));
+            }
+            if values.is_empty() {
+                return Err("no variable to set".into());
+            }
+            ActionKind::SetVariables { values }
+        }
+        "SIMPLE_EVAL" => return simple_eval(e),
+        "EVAL_TABLE_CONTENT" => {
+            let conn = s
+                .connection
+                .as_deref()
+                .ok_or("the action has no database connection")?;
+            if yes(e, "add_rows_result") {
+                notes.push(format!(
+                    "{name}: the rows are not passed on as a result; only the count is checked"
+                ));
+            }
+            let (table, query) = if yes(e, "is_custom_sql") {
+                (None, Some(required(e, "custom_sql")?))
+            } else {
+                let t = required(e, "tablename")?;
+                (
+                    Some(match e.text_of("schemaname").map(str::trim) {
+                        Some(sc) if !sc.is_empty() => format!("{sc}.{t}"),
+                        _ => t,
+                    }),
+                    None,
+                )
+            };
+            let is = match e
+                .text_of("success_condition")
+                .unwrap_or("rows_count_greater")
+            {
+                "rows_count_equal" => Compare::Equal,
+                "rows_count_different" => Compare::NotEqual,
+                "rows_count_smaller" => Compare::Less,
+                "rows_count_smaller_equal" => Compare::LessOrEqual,
+                "rows_count_greater" => Compare::Greater,
+                "rows_count_greater_equal" => Compare::GreaterOrEqual,
+                other => return Err(format!("success condition {other} is not supported")),
+            };
+            let limit = text(e, "limit");
+            ActionKind::RowCount {
+                url: db.url(conn, notes)?,
+                table,
+                query,
+                is,
+                to: if limit.trim().is_empty() {
+                    0
+                } else {
+                    limit.trim().parse().map_err(|_| {
+                        format!("the row limit `{limit}` is not a whole number (variables are not supported here yet)")
+                    })?
+                },
+            }
+        }
+        "CHECK_DB_CONNECTIONS" => {
+            let names: Vec<String> = e
+                .child("connections")
+                .map(|c| {
+                    c.children_named("connection")
+                        .filter_map(|c| c.text_of("name").map(str::to_string))
+                        .collect()
+                })
+                .unwrap_or_default();
+            if names.is_empty() {
+                return Err("no connection to check".into());
+            }
+            let mut urls = Vec::new();
+            for n in &names {
+                urls.push(db.url(n, notes)?);
+            }
+            ActionKind::CheckDb { urls }
+        }
+        "SHELL" => {
+            if yes(e, "arg_from_previous") || yes(e, "exec_per_row") {
+                return Err("runs once per result row; not supported yet".into());
+            }
+            if yes(e, "set_logfile") {
+                notes.push(format!(
+                    "{name}: the log file is not written; the output goes to the run's log"
+                ));
+            }
+            let command = if yes(e, "insertScript") {
+                required(e, "script")?
+            } else {
+                let file = required(e, "filename")?;
+                let args: Vec<String> = e
+                    .child("arguments")
+                    .map(|a| {
+                        a.children_named("argument")
+                            .map(|x| x.text.trim().to_string())
+                            .filter(|x| !x.is_empty())
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let quote = |s: &str| format!("\"{}\"", s.replace('"', "\\\""));
+                std::iter::once(quote(&file))
+                    .chain(args.iter().map(|a| quote(a)))
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            };
+            notes.push(format!(
+                "{name}: the command runs with `sh -c` (`cmd /C` on Windows); check it before running"
+            ));
+            ActionKind::Shell {
+                command,
+                folder: e
+                    .text_of("work_directory")
+                    .map(str::trim)
+                    .filter(|d| !d.is_empty())
+                    .map(str::to_string),
+            }
+        }
         "ABORT" => ActionKind::Fail {
             message: e.text_of("message").map(str::to_string),
         },
@@ -491,6 +691,86 @@ fn action(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<Actio
             });
         }
     }])
+}
+
+fn fields(e: &Element) -> Vec<&Element> {
+    e.child("fields")
+        .map(|f| f.children_named("field").collect())
+        .unwrap_or_default()
+}
+
+/// Simple evaluation of a variable as `check` actions.
+fn simple_eval(e: &Element) -> Result<Vec<ActionKind>, String> {
+    if e.text_of("valuetype") == Some("field") {
+        return Err("evaluates a field of the previous result; not supported yet".into());
+    }
+    let var = required(e, "variablename")?;
+    let var = var.trim();
+    let value = if var.contains("${") {
+        var.to_string()
+    } else {
+        format!("${{{var}}}")
+    };
+    if yes(e, "successwhenvarset") {
+        let name = value.trim_start_matches("${").trim_end_matches('}');
+        return Ok(vec![ActionKind::Check {
+            value: format!("${{{name}:-}}"),
+            is: Compare::NotEmpty,
+            to: None,
+            numbers: false,
+        }]);
+    }
+    let to = Some(text(e, "comparevalue"));
+    let check = |is: Compare, to: Option<String>, numbers: bool| ActionKind::Check {
+        value: value.clone(),
+        is,
+        to,
+        numbers,
+    };
+    let field_type = e.text_of("fieldtype").unwrap_or("string");
+    if field_type == "boolean" {
+        let truthy = "Y,y,yes,Yes,YES,true,True,TRUE,1".to_string();
+        let is = if e.text_of("successbooleancondition") == Some("true") {
+            Compare::In
+        } else {
+            Compare::NotIn
+        };
+        return Ok(vec![check(is, Some(truthy), false)]);
+    }
+    let numbers = field_type == "number";
+    if field_type == "string" {
+        let is = match e.text_of("successcondition").unwrap_or("equal") {
+            "equal" => Compare::Equal,
+            "different" => Compare::NotEqual,
+            "contains" => Compare::Contains,
+            "notcontains" => Compare::NotContains,
+            "startswith" => Compare::StartsWith,
+            "endswith" => Compare::EndsWith,
+            "inlist" => Compare::In,
+            "notinlist" => Compare::NotIn,
+            other => return Err(format!("the condition {other} is not supported yet")),
+        };
+        return Ok(vec![check(is, to, false)]);
+    }
+    // Numbers and dates (ISO dates compare as text).
+    let is = match e.text_of("successnumbercondition").unwrap_or("equal") {
+        "equal" => Compare::Equal,
+        "different" => Compare::NotEqual,
+        "smaller" => Compare::Less,
+        "smallequal" => Compare::LessOrEqual,
+        "greater" => Compare::Greater,
+        "greaterequal" => Compare::GreaterOrEqual,
+        "inlist" => Compare::In,
+        "notinlist" => Compare::NotIn,
+        "between" => {
+            return Ok(vec![
+                check(Compare::GreaterOrEqual, Some(text(e, "minvalue")), numbers),
+                check(Compare::LessOrEqual, Some(text(e, "maxvalue")), numbers),
+            ]);
+        }
+        other => return Err(format!("the condition {other} is not supported yet")),
+    };
+    Ok(vec![check(is, to, numbers)])
 }
 
 /// `folder` + Hop's wildcard (a regular expression) as a Hoppin file
@@ -581,6 +861,39 @@ fn each_text(k: &mut ActionKind, f: &dyn Fn(&str) -> String) {
             g(text);
         }
         ActionKind::Fail { message: Some(m) } => g(m),
+        ActionKind::DeleteFolder { folder } => g(folder),
+        ActionKind::CompareFiles { file, other } => {
+            g(file);
+            g(other);
+        }
+        ActionKind::CreateFile { file, .. } => g(file),
+        ActionKind::WriteFile { file, text, .. } => {
+            g(file);
+            g(text);
+        }
+        ActionKind::SetVariables { values } => {
+            for (_, v) in values {
+                g(v);
+            }
+        }
+        ActionKind::Check { value, to, .. } => {
+            g(value);
+            if let Some(t) = to {
+                g(t);
+            }
+        }
+        ActionKind::RowCount { table, query, .. } => {
+            for t in [table, query].into_iter().flatten() {
+                g(t);
+            }
+        }
+        ActionKind::Shell { command, folder } => {
+            g(command);
+            if let Some(f) = folder {
+                g(f);
+            }
+        }
+        ActionKind::CheckDb { .. } => {}
         ActionKind::Wait { .. } | ActionKind::Success | ActionKind::Fail { message: None } => {}
     }
 }
@@ -665,5 +978,50 @@ mod import_tests {
             assert!(hops.contains(&want), "{want:?} in {hops:?}");
         }
         assert!(!hops.contains(&("copy", "move", When::Success)));
+    }
+
+    #[test]
+    fn checks_variables_and_shell() {
+        const W: &str = r#"<workflow><name>w</name>
+<actions>
+<action><name>Start</name><type>SPECIAL</type></action>
+<action><name>vars</name><type>SET_VARIABLES</type><replacevars>Y</replacevars>
+<fields><field><variable_name>N</variable_name><variable_value>5</variable_value><variable_type>ROOT_WORKFLOW</variable_type></field></fields></action>
+<action><name>range</name><type>SIMPLE_EVAL</type><valuetype>variable</valuetype><variablename>N</variablename>
+<fieldtype>number</fieldtype><minvalue>1</minvalue><maxvalue>9</maxvalue><successnumbercondition>between</successnumbercondition></action>
+<action><name>dirs</name><type>DELETE_FOLDERS</type><arg_from_previous>N</arg_from_previous>
+<fields><field><name>tmp/a</name></field><field><name>tmp/b</name></field></fields><success_condition>success_if_no_errors</success_condition></action>
+<action><name>sh</name><type>SHELL</type><insertScript>Y</insertScript><script>echo ${N} $HOME</script><work_directory/></action>
+</actions>
+<hops>
+<hop><from>Start</from><to>vars</to><enabled>Y</enabled><unconditional>Y</unconditional></hop>
+<hop><from>vars</from><to>range</to><enabled>Y</enabled><evaluation>Y</evaluation></hop>
+<hop><from>range</from><to>dirs</to><enabled>Y</enabled><evaluation>Y</evaluation></hop>
+<hop><from>dirs</from><to>sh</to><enabled>Y</enabled><evaluation>Y</evaluation></hop>
+</hops></workflow>"#;
+        let dir = std::env::temp_dir().join(format!("hoppin-wfimp2-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = HopFile::parse(W.as_bytes()).unwrap();
+        let project = Project::find(&dir.join("w.hwf"));
+        let r = convert(&file, &project, &dir, &[]).unwrap();
+        let toml = r.definition.to_toml();
+        for want in [
+            "type = \"set-variables\"\nvalues = { N = \"5\" }",
+            "value = \"${N}\"\nis = \"greater-or-equal\"\nto = \"1\"\nas = \"number\"",
+            "is = \"less-or-equal\"\nto = \"9\"",
+            "folder = \"tmp/a\"",
+            "folder = \"tmp/b\"",
+            "command = \"echo ${N} $HOME\"",
+        ] {
+            assert!(toml.contains(want), "{want} missing in\n{toml}");
+        }
+        assert!(
+            r.notes
+                .iter()
+                .any(|n| n.contains("not for the workflows that run it")),
+            "{:?}",
+            r.notes
+        );
+        hoppin_engine::workflow::parse(&toml).unwrap();
     }
 }
