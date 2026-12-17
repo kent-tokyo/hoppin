@@ -15,7 +15,7 @@ readme = "../../README.md"
 workspace = true
 
 [dependencies]
-mimalloc = { version = "0.1", default-features = false }
+mimalloc = { version = "0.1", default-features = false, features = ["no_thp"] }
 csv.workspace = true
 chrono = { workspace = true }
 glob.workspace = true

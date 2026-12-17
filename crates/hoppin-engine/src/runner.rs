@@ -48,7 +48,17 @@ pub struct RunOptions {
     pub full: bool,
     /// Counts while the run goes on (the web UI shows them live).
     pub progress: Option<std::sync::Arc<Progress>>,
+    /// Set to true from another thread to cancel the run: it stops after
+    /// the current batch with [`CANCELLED`] and writes
+    /// nothing. Workflows stop before their next action.
+    pub cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+    /// Write every rejected row (not only the first ones kept in the
+    /// report) to this CSV file, created at the first one.
+    pub reject_file: Option<PathBuf>,
 }
+
+/// Message of the error a cancelled run ends with.
+pub const CANCELLED: &str = "the run was cancelled; nothing was written";
 
 /// Each step's counts so far, updated after every batch of rows (1024)
 /// while a pipeline runs. Read with [`Progress::snapshot`] from another
@@ -617,7 +627,15 @@ pub fn plan(def: &PipelineDef, opts: &RunOptions) -> Result<Plan, String> {
 pub fn run(def: &PipelineDef, opts: &RunOptions) -> Result<RunResult, String> {
     let plan = prepare(def, opts)?;
     let built = graph::build(plan)?;
-    let r = graph::execute(built, &def.name, opts.progress.clone())?;
+    let r = graph::execute(
+        built,
+        &def.name,
+        graph::Watch {
+            progress: opts.progress.clone(),
+            cancel: opts.cancel.clone(),
+            reject_file: opts.reject_file.clone(),
+        },
+    )?;
     // Every output has committed: copy the staged files to their places.
     for (name, e) in &r.outputs {
         if let Endpoint::Remote { remote, local, .. } = e {

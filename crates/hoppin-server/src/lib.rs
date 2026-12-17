@@ -28,8 +28,12 @@
 //!   saved (passwords), given like `--param`
 //! - `GET /api/pipeline/runs`: `{runs, store}`, past runs newest first,
 //!   from the history file `hoppin serve` keeps (`store`: its path and
-//!   retention) or, without one, since it started; `GET /api/pipeline/runs/{id}`: the pipeline a run ran;
-//!   `POST /api/pipeline/runs/{id}/again` (`{secrets}`): run it again
+//!   retention) or, without one, since it started;
+//!   `GET /api/pipeline/runs/{id}`: the pipeline a run ran;
+//!   `POST /api/pipeline/runs/{id}/again` (`{secrets}`): run it again;
+//!   `GET /api/pipeline/runs/{id}/rejected`: the rows its steps rejected
+//!   (CSV); `POST /api/pipeline/run/{id}/cancel`: stop a run, writing
+//!   nothing
 //! - `POST /api/db/test` (`{url, parameters, secrets}`): connects and
 //!   lists the tables (see [`db`])
 //!
@@ -81,9 +85,14 @@ pub fn router() -> Router {
         .route("/api/pipeline/preview", post(pipeline_preview))
         .route("/api/pipeline/run", post(pipeline_run))
         .route("/api/pipeline/run/{id}", get(pipeline_run_status))
+        .route("/api/pipeline/run/{id}/cancel", post(pipeline_run_cancel))
         .route("/api/pipeline/runs", get(pipeline_runs))
         .route("/api/pipeline/runs/{id}", get(pipeline_of_run))
         .route("/api/pipeline/runs/{id}/again", post(pipeline_run_again))
+        .route(
+            "/api/pipeline/runs/{id}/rejected",
+            get(pipeline_run_rejected),
+        )
         .route("/api/db/test", post(db_test))
         .fallback(static_file)
         .layer(axum::middleware::from_fn(local_host_only))
@@ -400,6 +409,40 @@ async fn pipeline_run_again(
         None => (
             StatusCode::NOT_FOUND,
             Json(ApiError::new(format!("no run {id}"))),
+        )
+            .into_response(),
+    }
+}
+
+#[derive(Serialize)]
+struct Cancelled {
+    /// False: no such run is going.
+    cancelled: bool,
+}
+
+async fn pipeline_run_cancel(axum::extract::Path(id): axum::extract::Path<u64>) -> Json<Cancelled> {
+    Json(Cancelled {
+        cancelled: run::cancel(id),
+    })
+}
+
+async fn pipeline_run_rejected(axum::extract::Path(id): axum::extract::Path<u64>) -> Response {
+    let file = run::rejected_file(id).filter(|f| f.exists());
+    match file.map(std::fs::read) {
+        Some(Ok(bytes)) => (
+            [
+                (header::CONTENT_TYPE, "text/csv; charset=utf-8".to_string()),
+                (
+                    header::CONTENT_DISPOSITION,
+                    format!("attachment; filename=\"rejected-{id}.csv\""),
+                ),
+            ],
+            bytes,
+        )
+            .into_response(),
+        _ => (
+            StatusCode::NOT_FOUND,
+            Json(ApiError::new(format!("run {id} has no rejected rows"))),
         )
             .into_response(),
     }

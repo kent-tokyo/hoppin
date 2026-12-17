@@ -9,6 +9,7 @@
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Instant;
 
@@ -123,6 +124,13 @@ pub struct RunAnswer {
     /// Workflows: each action that ran, in order.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub actions: Vec<ActionResult>,
+    /// The rejected rows can be downloaded
+    /// (`GET /api/pipeline/runs/{id}/rejected`).
+    #[serde(default)]
+    pub rejected_rows: bool,
+    /// The run was cancelled.
+    #[serde(default)]
+    pub cancelled: bool,
 }
 
 /// One action of a workflow run.
@@ -156,6 +164,7 @@ struct Job {
     /// The run this one repeats.
     again_of: Option<u64>,
     progress: Arc<Progress>,
+    cancel: Arc<AtomicBool>,
     started: Instant,
     answer: Mutex<Option<RunAnswer>>,
 }
@@ -341,6 +350,7 @@ async fn start_job(
         started_at,
         again_of,
         progress: Arc::new(Progress::new()),
+        cancel: Arc::new(AtomicBool::new(false)),
         started: Instant::now(),
         answer: Mutex::new(None),
     });
@@ -350,7 +360,21 @@ async fn start_job(
     drop(list);
     let handle = tokio::runtime::Handle::current();
     std::thread::spawn(move || {
-        let a = run_with(&p, &secrets, &base_dir, Some(job.progress.clone()));
+        let reject_file = rejected_file(id);
+        if let Some(f) = &reject_file {
+            let _ = std::fs::remove_file(f);
+        }
+        let mut a = run_with(
+            &p,
+            &secrets,
+            &base_dir,
+            Watch {
+                progress: Some(job.progress.clone()),
+                cancel: Some(job.cancel.clone()),
+                reject_file,
+            },
+        );
+        a.cancelled = job.cancel.load(Ordering::Relaxed) && a.problem.is_some();
         if stored.is_some()
             && let Some(s) = history::store()
         {
@@ -386,6 +410,30 @@ pub async fn status(id: u64) -> Option<RunStatus> {
     })
 }
 
+/// Asks run `id` to stop: it ends after the current batch of rows (a
+/// workflow: before its next action) and writes nothing. False when no
+/// such run is going.
+pub fn cancel(id: u64) -> bool {
+    match job(id) {
+        Some(j) if j.answer.lock().expect("not poisoned").is_none() => {
+            j.cancel.store(true, Ordering::Relaxed);
+            true
+        }
+        _ => false,
+    }
+}
+
+/// Where run `id` writes the rows its steps reject: next to the history
+/// file (`rejected/<id>.csv`), or in a temporary folder without one.
+pub fn rejected_file(id: u64) -> Option<PathBuf> {
+    let dir = match history::store() {
+        Some(s) => s.rejected_dir(),
+        None => std::env::temp_dir().join(format!("hoppin-rejected-{}", std::process::id())),
+    };
+    std::fs::create_dir_all(&dir).ok()?;
+    Some(dir.join(format!("{id}.csv")))
+}
+
 /// Composes the model and checks it.
 fn definition_of(p: &Pipeline) -> Result<PipelineDef, Problem> {
     let a = compose(p);
@@ -397,14 +445,22 @@ fn definition_of(p: &Pipeline) -> Result<PipelineDef, Problem> {
 
 /// Runs the whole pipeline.
 pub fn run(p: &Pipeline, secrets: &[(String, String)], base_dir: &Path) -> RunAnswer {
-    run_with(p, secrets, base_dir, None)
+    run_with(p, secrets, base_dir, Watch::default())
+}
+
+/// How a run from the editor is watched and steered.
+#[derive(Default)]
+struct Watch {
+    progress: Option<Arc<Progress>>,
+    cancel: Option<Arc<AtomicBool>>,
+    reject_file: Option<PathBuf>,
 }
 
 fn run_with(
     p: &Pipeline,
     secrets: &[(String, String)],
     base_dir: &Path,
-    progress: Option<Arc<Progress>>,
+    watch: Watch,
 ) -> RunAnswer {
     let started = Instant::now();
     let mut answer = RunAnswer {
@@ -412,7 +468,7 @@ fn run_with(
         ..RunAnswer::default()
     };
     if p.is_workflow() {
-        run_workflow(p, secrets, base_dir, &mut answer);
+        run_workflow(p, secrets, base_dir, watch.cancel, &mut answer);
         answer.millis = started.elapsed().as_millis() as u64;
         return answer;
     }
@@ -423,8 +479,11 @@ fn run_with(
             return answer;
         }
     };
+    let reject_file = watch.reject_file.clone();
     let opts = RunOptions {
-        progress,
+        progress: watch.progress,
+        cancel: watch.cancel,
+        reject_file: watch.reject_file,
         ..options(base_dir, secrets)
     };
     match runner::run(&def, &opts) {
@@ -438,6 +497,7 @@ fn run_with(
             answer.read = r.report.read;
             answer.written = r.report.written;
             answer.rejected = r.report.rejected;
+            answer.rejected_rows = reject_file.is_some_and(|f| f.exists());
         }
         Err(e) => answer.problem = Some(Problem::from_engine(e, Some(p))),
     }
@@ -449,6 +509,7 @@ fn run_workflow(
     p: &Pipeline,
     secrets: &[(String, String)],
     base_dir: &Path,
+    cancel: Option<Arc<AtomicBool>>,
     answer: &mut RunAnswer,
 ) {
     let a = compose(p);
@@ -463,7 +524,11 @@ fn run_workflow(
             return;
         }
     };
-    match workflow::run(&def, &options(base_dir, secrets)) {
+    let opts = RunOptions {
+        cancel,
+        ..options(base_dir, secrets)
+    };
+    match workflow::run(&def, &opts) {
         Ok(r) => {
             answer.actions = r
                 .actions
@@ -946,6 +1011,76 @@ when = "false"
                 .await
                 .is_none()
         );
+    }
+
+    async fn finished(id: u64) -> RunStatus {
+        for _ in 0..1000 {
+            let st = status(id).await.unwrap();
+            if st.done {
+                return st;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        panic!("run {id} did not end");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn runs_can_be_cancelled_and_write_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut csv = String::from("番号,金額\n");
+        for i in 0..2_000_000 {
+            csv.push_str(&format!("{i},{}\n", i % 1000));
+        }
+        std::fs::write(dir.path().join("in.csv"), csv).unwrap();
+        let p = parse_text(
+            "[[steps]]\nname = \"読込\"\ntype = \"csv-input\"\nfile = \"in.csv\"\n\n\
+             [[steps]]\nname = \"出力\"\ntype = \"csv-output\"\nfile = \"out.csv\"\n",
+        )
+        .pipeline
+        .unwrap();
+        let id = start(p, Vec::new(), dir.path().to_path_buf()).await;
+        // Once rows flow.
+        while status(id).await.unwrap().counts.is_empty() {
+            tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+        }
+        assert!(cancel(id));
+        let a = finished(id).await.answer.unwrap();
+        assert!(a.cancelled);
+        assert_eq!(a.problem.unwrap().message, runner::CANCELLED);
+        assert!(!dir.path().join("out.csv").exists());
+        assert!(!cancel(id), "already over");
+        assert!(!cancel(id + 1000));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn rejected_rows_can_be_downloaded() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("in.csv"),
+            "品名,数量\nりんご,12\nみかん,3.5\nぶどう,x\n",
+        )
+        .unwrap();
+        let p = parse_text(
+            "[[steps]]\nname = \"読込\"\ntype = \"csv-input\"\nfile = \"in.csv\"\n\n\
+             [[steps]]\nname = \"型\"\ntype = \"cast\"\ncolumns = { \"数量\" = \"integer\" }\n\n\
+             [[steps]]\nname = \"出力\"\ntype = \"csv-output\"\nfile = \"out.csv\"\n",
+        )
+        .pipeline
+        .unwrap();
+        let id = start(p.clone(), Vec::new(), dir.path().to_path_buf()).await;
+        let a = finished(id).await.answer.unwrap();
+        assert_eq!((a.written, a.rejected), (1, 2));
+        assert!(a.rejected_rows);
+        let text = std::fs::read_to_string(rejected_file(id).unwrap()).unwrap();
+        assert_eq!(text.lines().count(), 3, "{text}");
+        assert!(text.contains("ぶどう,x"), "{text}");
+
+        // A run without rejected rows has no file.
+        std::fs::write(dir.path().join("in.csv"), "品名,数量\nりんご,12\n").unwrap();
+        let id = start(p, Vec::new(), dir.path().to_path_buf()).await;
+        let a = finished(id).await.answer.unwrap();
+        assert!(!a.rejected_rows);
+        assert!(!rejected_file(id).unwrap().exists());
     }
 
     #[test]

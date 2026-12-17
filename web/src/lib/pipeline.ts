@@ -140,6 +140,9 @@ export interface RunAnswer {
   rejected: number;
   base_dir: string;
   millis: number;
+  /** The rejected rows can be downloaded (`rejectedUrl`). */
+  rejected_rows?: boolean;
+  cancelled?: boolean;
 }
 
 const json = (body: unknown): RequestInit => ({
@@ -193,6 +196,10 @@ export const pipelineOfRun = (id: number) => call<Pipeline>(`/api/pipeline/runs/
 export const runAgain = (id: number, secrets: Secrets) =>
   call<{ id: number }>(`/api/pipeline/runs/${id}/again`, json({ secrets }));
 export const runStatus = (id: number) => call<RunStatus>(`/api/pipeline/run/${id}`, {});
+export const cancelRun = (id: number) =>
+  call<{ cancelled: boolean }>(`/api/pipeline/run/${id}/cancel`, { method: 'POST' });
+/** The rows run `id` rejected, as CSV. */
+export const rejectedUrl = (id: number) => `/api/pipeline/runs/${id}/rejected`;
 
 // --- Database connections ------------------------------------------------
 

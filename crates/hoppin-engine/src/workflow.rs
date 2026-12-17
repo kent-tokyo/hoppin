@@ -846,6 +846,17 @@ impl Ctx<'_> {
     /// Runs action `i`, then follows its hops; returns the result of the
     /// last action run.
     fn visit(&mut self, i: usize) -> Result<bool, String> {
+        if self
+            .opts
+            .cancel
+            .as_ref()
+            .is_some_and(|c| c.load(std::sync::atomic::Ordering::Relaxed))
+        {
+            return Err(format!(
+                "the run was cancelled before action `{}`",
+                self.def.actions[i].name
+            ));
+        }
         self.runs += 1;
         if self.runs > MAX_RUNS {
             return Err(format!(
@@ -1180,6 +1191,8 @@ impl Ctx<'_> {
             state_file: Some(crate::checkpoint::state_file(path)),
             full: self.opts.full,
             progress: None,
+            cancel: self.opts.cancel.clone(),
+            reject_file: None,
         })
     }
 }

@@ -157,9 +157,10 @@ the child's is smaller):
 | convert → utf-8 | gb18030 | 4.31 s | 3.36 s | 1.28× | ≤13 → 24 MB |
 
 0.6.0 is faster than the build measured on the Mac, so the 4.0–5.8× lead
-over Hop there still holds as a lower bound (Hop was not re-run). Memory
-grew to under 30 MB, most likely from mimalloc, which the CLI has used since
-Phase 2 because it made multi-threaded pipelines faster; that is still under 7 % of Hop's 450–550 MB.
+over Hop there still holds as a lower bound (Hop was not re-run). The higher
+memory in 0.6.0 came from mimalloc using 2 MB pages on Linux systems with
+transparent huge pages; it is back to 12–13 MB after 0.6.0, at the
+same speed.
 All converted files are byte-identical to the generated UTF-8 file. The VM
 is noisy: single runs varied by up to 1 s.
 

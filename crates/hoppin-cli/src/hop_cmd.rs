@@ -356,6 +356,8 @@ fn compare(args: &[String]) -> Result<u8, String> {
         ),
         full: true,
         progress: None,
+        cancel: None,
+        reject_file: None,
     };
     let plan = runner::plan(&def, &opts)?;
     let [(out_name, out_end)] = &plan.outputs[..] else {

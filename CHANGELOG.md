@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Linux: peak memory of `hoppin` was about 2.3× higher than needed (28–30 MB instead of 12–13 MB for `inspect` / `convert` of 10M CSV rows, 33 → 14 MB when writing a 200,000-row CSV to `.xlsx`) on systems where transparent huge pages are always on: mimalloc backed its arenas with 2 MB pages. mimalloc is now built without them; speed is unchanged and macOS / Windows are not affected ([#86])
 - Incremental loads no longer miss rows that get the same time as the last row read. The checkpoint now saves the last row's key too (`incremental-key`, by default the table's primary key) and reads `updated > t OR (updated = t AND id > k)`. Dates and timestamps are written as typed literals on Oracle. ([#110])
 - A pipeline with several database outputs no longer writes the first outputs when a later one fails on a missing table, a duplicate key or a value that does not fit. Every database output now loads and checks its rows before the first one commits. ([#110])
 
@@ -18,8 +19,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Web editor: rows per second for each step while a run goes, next to its row count; the history lists rejected rows and the definition each run ran
 - `lookback` on an incremental `db-input` reads again the rows from a window before the last value (`"30m"`, `"2d"`, or a number), for rows written late. `incremental-nulls = "every-run"` reads rows with no value on every run. Both stop with a hint when a `db-output` would add the rows twice. `hoppin db copy` gains `--incremental-key` and `--lookback`. ([#110])
 - Tests for same-time, late and NULL rows on five databases, for running upserts again without changes, and for reruns after a partial failure. ([#110])
-- CSV benchmarks re-measured on 0.6.0 (10M rows, cloud VM): 1.3–1.6× faster than the build behind the published Hop comparison, under 30 MB of memory. See `benchmarks/README.md`. ([#110])
+- CSV benchmarks re-measured on 0.6.0 (10M rows, cloud VM): 1.3–1.6× faster than the build behind the published Hop comparison. See `benchmarks/README.md`. ([#110])
 - More Snowflake mock tests for failures: a refused upload, a bad row after files went up, more than 1,000 files (two `COPY` statements), a failed second `COPY`, stage files that cannot be deleted, and a rollback after the copy. Files uploaded before a failure that stops the run ahead of `COPY` are now deleted. Files are kept only when Snowflake has seen them. ([#110])
+- Web editor: **Stop** cancels a running pipeline or workflow; it ends after the current batch of rows (a workflow before its next action) and writes nothing. Every row a run rejects (not only the first ones in the report) can be downloaded as CSV (step, file, row, column, reason, then the row's values; UTF-8 with BOM for spreadsheets) from the run's banner or the history. New API `POST /api/pipeline/run/{id}/cancel` and `GET /api/pipeline/runs/{id}/rejected`. Engine: `RunOptions::cancel` and `RunOptions::reject_file`
 
 ### Changed
 
@@ -510,6 +512,7 @@ First published release (`hoppin` (CLI, `cargo install hoppin`), `hoppin-core`, 
 [#84]: https://github.com/kent-tokyo/hoppin/pull/84
 [#82]: https://github.com/kent-tokyo/hoppin/pull/82
 [#80]: https://github.com/kent-tokyo/hoppin/pull/80
+[#86]: https://github.com/kent-tokyo/hoppin/pull/86
 [#79]: https://github.com/kent-tokyo/hoppin/pull/79
 [#78]: https://github.com/kent-tokyo/hoppin/pull/78
 [#77]: https://github.com/kent-tokyo/hoppin/pull/77
