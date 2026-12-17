@@ -865,3 +865,29 @@ fn import_simple_javascript() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn import_xml_data() {
+    let dir = temp_copy("xml");
+    let hpl = dir.join("XML読込.hpl");
+    let (ok, out, err) = hoppin(&["hop", "import", hpl.to_str().unwrap()]);
+    assert!(ok, "{out}{err}");
+    let toml = dir.join("XML読込.hoppin.toml");
+    let text = std::fs::read_to_string(&toml).unwrap();
+    assert!(
+        text.contains("type = \"xml-input\"") && text.contains(r#""番号" = "@番号""#),
+        "{text}"
+    );
+    let (ok, out, err) = hoppin(&["run", toml.to_str().unwrap()]);
+    assert!(ok, "{out}{err}");
+    assert_eq!(
+        std::fs::read_to_string(dir.join("out/注文.csv")).unwrap(),
+        "番号,状態,顧客,都市,金額\n1001,出荷済,山田 & 李,東京,1500\n1002,受付,<株式会社>,,800\n"
+    );
+    // A path the step cannot follow: the message says what is supported.
+    std::fs::write(&toml, text.replace("\"住所/都市\"", "\"../都市\"")).unwrap();
+    let (ok, out, err) = hoppin(&["run", toml.to_str().unwrap()]);
+    assert!(!ok, "{out}");
+    assert!(err.contains("`..`"), "{err}");
+    let _ = std::fs::remove_dir_all(&dir);
+}

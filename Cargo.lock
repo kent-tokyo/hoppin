@@ -1849,6 +1849,7 @@ dependencies = [
  "hoppin-excel",
  "object_store",
  "parquet",
+ "quick-xml 0.42.0",
  "regex",
  "russh",
  "russh-sftp",

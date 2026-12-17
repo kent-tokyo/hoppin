@@ -515,6 +515,7 @@ fn prepare(def: &PipelineDef, opts: &RunOptions) -> Result<Plan, String> {
             | StepKind::JsonInput { file, .. }
             | StepKind::JsonOutput { file, .. }
             | StepKind::ParquetInput { file, .. }
+            | StepKind::XmlInput { file, .. }
             | StepKind::ParquetOutput { file, .. } => match crate::remote::Remote::parse(file) {
                 None => Endpoint::File(resolve_path(file, &opts.base_dir)),
                 Some(remote) => {
@@ -861,6 +862,15 @@ fn map_text(k: &StepKind, f: &mut impl FnMut(&str) -> String) -> StepKind {
         StepKind::JsonOutput { file, format } => StepKind::JsonOutput {
             file: f(file),
             format: o(format, f),
+        },
+        StepKind::XmlInput {
+            file,
+            r#loop,
+            fields,
+        } => StepKind::XmlInput {
+            file: f(file),
+            r#loop: f(r#loop),
+            fields: fields.iter().map(|(a, b)| (a.clone(), f(b))).collect(),
         },
         StepKind::ParquetInput { file, columns } => StepKind::ParquetInput {
             file: f(file),
@@ -1375,6 +1385,9 @@ pub(crate) fn open_source(
         }
         StepKind::ParquetInput { columns, .. } => {
             Box::new(crate::parquet::ParquetSource::open(path, columns).map_err(err)?)
+        }
+        StepKind::XmlInput { r#loop, fields, .. } => {
+            Box::new(crate::xml::XmlSource::open(path, r#loop, fields).map_err(err)?)
         }
         _ => unreachable!("checked"),
     })

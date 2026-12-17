@@ -152,6 +152,14 @@ pub enum StepKind {
         /// `lines` (default) or `array`.
         format: Option<String>,
     },
+    /// One row per element that `loop` finds (see [`crate::xml`]).
+    XmlInput {
+        file: String,
+        /// `/orders/order`.
+        r#loop: String,
+        /// Column name and path relative to the loop element.
+        fields: Vec<(String, String)>,
+    },
     /// An Apache Parquet file (see [`crate::parquet`]).
     ParquetInput {
         file: String,
@@ -486,6 +494,7 @@ pub const STEP_TYPES: &[&str] = &[
     "excel-output",
     "json-input",
     "json-output",
+    "xml-input",
     "parquet-input",
     "parquet-output",
     "rest-input",
@@ -536,6 +545,7 @@ impl StepKind {
             StepKind::JsonInput { .. } => "json-input",
             StepKind::RestInput { .. } => "rest-input",
             StepKind::JsonOutput { .. } => "json-output",
+            StepKind::XmlInput { .. } => "xml-input",
             StepKind::ParquetInput { .. } => "parquet-input",
             StepKind::ParquetOutput { .. } => "parquet-output",
             StepKind::DbInput { .. } => "db-input",
@@ -626,6 +636,7 @@ impl StepKind {
                 | StepKind::ExcelInput { .. }
                 | StepKind::JsonInput { .. }
                 | StepKind::ParquetInput { .. }
+                | StepKind::XmlInput { .. }
                 | StepKind::RestInput { .. }
                 | StepKind::DbInput { .. }
                 | StepKind::DataGrid { .. }
@@ -1020,6 +1031,7 @@ pub fn step_keys(ty: &str) -> Option<&'static [&'static str]> {
         "excel-output" => &["file"],
         "json-input" => &["file", "format", "path", "columns"],
         "json-output" => &["file", "format"],
+        "xml-input" => &["file", "loop", "fields"],
         "parquet-input" => &["file", "columns"],
         "parquet-output" => &["file", "compression"],
         "rest-input" => &[
@@ -1229,6 +1241,23 @@ fn parse_step(t: &Table, n: usize) -> Result<StepDef, String> {
             StepKind::JsonOutput {
                 file: file()?,
                 format,
+            }
+        }
+        "xml-input" => {
+            let Some(lp) = opt("loop")? else {
+                return Err(format!(
+                    "{what}: `loop` is missing: the path of the element that makes one row, for example loop = \"/orders/order\""
+                ));
+            };
+            let fields = match get("fields") {
+                None => Vec::new(),
+                Some(v) => pairs(v, "fields").map_err(|e| format!("{what}: {e}"))?,
+            };
+            crate::xml::check(&lp, &fields).map_err(|e| format!("{what}: {e}"))?;
+            StepKind::XmlInput {
+                file: file()?,
+                r#loop: lp,
+                fields,
             }
         }
         "parquet-input" => StepKind::ParquetInput {
@@ -2173,6 +2202,19 @@ impl PipelineDef {
                 StepKind::JsonOutput { file, format } => {
                     let _ = writeln!(o, "file = {}", q(file));
                     opt(&mut o, "format", format);
+                }
+                StepKind::XmlInput {
+                    file,
+                    r#loop,
+                    fields,
+                } => {
+                    let _ = writeln!(o, "file = {}", q(file));
+                    let _ = writeln!(o, "loop = {}", q(r#loop));
+                    let items: Vec<String> = fields
+                        .iter()
+                        .map(|(a, b)| format!("{} = {}", key(a), q(b)))
+                        .collect();
+                    let _ = writeln!(o, "fields = {{ {} }}", items.join(", "));
                 }
                 StepKind::ParquetInput { file, columns } => {
                     let _ = writeln!(o, "file = {}", q(file));
