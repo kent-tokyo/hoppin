@@ -68,7 +68,8 @@ pub fn parse(args: &[String]) -> Result<Option<Config>, String> {
             "--allow-execute" => c.allow_execute = true,
             "--root" => {
                 let dir = it.next().ok_or("--root needs a folder")?;
-                let canon = std::fs::canonicalize(dir).map_err(|e| format!("--root {dir}: {e}"))?;
+                let canon =
+                    canonicalize(Path::new(dir)).map_err(|e| format!("--root {dir}: {e}"))?;
                 if !canon.is_dir() {
                     return Err(format!("--root {dir}: not a folder"));
                 }
@@ -361,7 +362,7 @@ impl Server {
         } else {
             self.config.roots.first().unwrap_or(&self.cwd).join(p)
         };
-        let has_glob = raw.contains(['*', '?', '[']);
+        let has_glob = abs.components().any(|c| is_pattern(&c));
         if new_file && has_glob {
             return Err(format!("{raw}: an output file cannot be a pattern"));
         }
@@ -372,7 +373,7 @@ impl Server {
             // The part before the first pattern character must be inside a root.
             let mut fixed = PathBuf::new();
             for c in abs.components() {
-                if c.as_os_str().to_string_lossy().contains(['*', '?', '[']) {
+                if is_pattern(&c) {
                     break;
                 }
                 fixed.push(c);
@@ -435,12 +436,37 @@ fn clip(s: &str) -> String {
     format!("{}\n… (output cut at {MAX_OUTPUT} bytes)", &s[..end])
 }
 
+/// Whether a path component holds a pattern character. Only file and
+/// folder names count: Windows' `\\?\` prefix is not a pattern.
+fn is_pattern(c: &Component) -> bool {
+    matches!(c, Component::Normal(n) if n.to_string_lossy().contains(['*', '?', '[']))
+}
+
+/// `std::fs::canonicalize` without Windows' verbatim prefix (`\\?\C:\x`
+/// becomes `C:\x`, `\\?\UNC\srv\x` becomes `\\srv\x`), so paths compare
+/// with, and print like, the paths users and clients write.
+fn canonicalize(p: &Path) -> std::io::Result<PathBuf> {
+    let c = std::fs::canonicalize(p)?;
+    if cfg!(windows) {
+        let s = c.to_string_lossy();
+        if let Some(rest) = s.strip_prefix(r"\\?\UNC\") {
+            return Ok(PathBuf::from(format!(r"\\{rest}")));
+        }
+        if let Some(rest) = s.strip_prefix(r"\\?\")
+            && rest.as_bytes().get(1) == Some(&b':')
+        {
+            return Ok(PathBuf::from(rest));
+        }
+    }
+    Ok(c)
+}
+
 /// The canonical form of the longest existing ancestor, with the rest appended.
 fn canonical_prefix(p: &Path) -> Option<PathBuf> {
     let mut rest = Vec::new();
     let mut cur = p.to_path_buf();
     loop {
-        if let Ok(c) = std::fs::canonicalize(&cur) {
+        if let Ok(c) = canonicalize(&cur) {
             let mut out = c;
             for r in rest.iter().rev() {
                 out.push(r);
@@ -938,7 +964,16 @@ mod tests {
         let d = std::env::temp_dir().join(format!("hoppin-mcp-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
-        std::fs::canonicalize(d).unwrap()
+        canonicalize(&d).unwrap()
+    }
+
+    /// An absolute path on this OS (`/tmp/a.csv`, `C:/tmp/a.csv` on Windows).
+    fn abs(p: &str) -> String {
+        if cfg!(windows) {
+            format!("C:{p}")
+        } else {
+            p.to_string()
+        }
     }
 
     #[test]
@@ -1016,7 +1051,7 @@ mod tests {
     fn options_are_checked() {
         let s = server(vec![], false);
         let args =
-            json!({"files": ["/tmp/a.csv"], "options": ["--encoding", "cp932", "--lang=ja"]});
+            json!({"files": [abs("/tmp/a.csv")], "options": ["--encoding", "cp932", "--lang=ja"]});
         let argv = s.command_line(tool("inspect"), &args).unwrap();
         assert_eq!(
             argv,
@@ -1027,7 +1062,7 @@ mod tests {
                 "--lang",
                 "ja",
                 "--json",
-                "/tmp/a.csv"
+                &abs("/tmp/a.csv")
             ]
         );
         for bad in [
@@ -1039,14 +1074,14 @@ mod tests {
             json!(["--encoding", "--execute"]),
             json!(["--crlf=1"]),
         ] {
-            let args = json!({"files": ["/tmp/a.csv"], "options": bad});
+            let args = json!({"files": [abs("/tmp/a.csv")], "options": bad});
             assert!(s.command_line(tool("inspect"), &args).is_err(), "{bad}");
         }
         // The plan tool never gets --execute, even as a value.
-        let args = json!({"files": ["/tmp/a.csv"], "table": "DB.S.T", "columns": ["A", "B"],
+        let args = json!({"files": [abs("/tmp/a.csv")], "table": "DB.S.T", "columns": ["A", "B"],
             "period": "202611", "month_column": "YM", "options": ["--execute"]});
         assert!(s.command_line(tool("replace_plan"), &args).is_err());
-        let args = json!({"files": ["/tmp/a.csv"], "table": "--execute", "columns": ["A"],
+        let args = json!({"files": [abs("/tmp/a.csv")], "table": "--execute", "columns": ["A"],
             "period": "202611", "month_column": "YM"});
         assert!(s.command_line(tool("replace_plan"), &args).is_err());
         // Unknown arguments and missing ones.
@@ -1064,7 +1099,7 @@ mod tests {
     #[test]
     fn replace_plan_command() {
         let s = server(vec![], false);
-        let args = json!({"files": ["/d/売上_202611.xlsx"], "table": "DB.S.SALES",
+        let args = json!({"files": [abs("/d/売上_202611.xlsx")], "table": "DB.S.SALES",
             "columns": ["YM", "STORE", "AMOUNT"], "period": "last-2-months",
             "month_column": "YM", "options": ["--sum-columns", "AMOUNT", "--today", "202612"]});
         let argv = s.command_line(tool("replace_plan"), &args).unwrap();
@@ -1084,10 +1119,10 @@ mod tests {
                 "AMOUNT",
                 "--today",
                 "202612",
-                "/d/売上_202611.xlsx"
+                &abs("/d/売上_202611.xlsx")
             ]
         );
-        let both = json!({"files": ["/d/a.csv"], "table": "T", "columns": ["A"], "period": "2026",
+        let both = json!({"files": [abs("/d/a.csv")], "table": "T", "columns": ["A"], "period": "2026",
             "month_column": "YM", "date_column": "D"});
         assert!(s.command_line(tool("replace_plan"), &both).is_err());
         let s = server(vec![], true);
