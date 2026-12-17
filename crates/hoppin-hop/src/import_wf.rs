@@ -259,6 +259,7 @@ pub fn convert(
             parameters,
             actions,
             hops,
+            layout: Vec::new(),
         },
         notes,
         runs,

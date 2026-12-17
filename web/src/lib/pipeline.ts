@@ -2,11 +2,14 @@
 
 import { ApiError } from './api';
 
-export type Role = 'input' | 'transform' | 'output';
-export type When = 'rows' | 'true' | 'false' | 'error';
+export type Role = 'input' | 'transform' | 'output' | 'action';
+/** Pipelines: rows, true, false, error. Workflows: success, failure, always. */
+export type When = 'rows' | 'true' | 'false' | 'error' | 'success' | 'failure' | 'always';
+export type Kind = 'pipeline' | 'workflow';
 
 export interface StepType {
   type: string;
+  kind: Kind;
   role: Role;
   keys: string[];
 }
@@ -30,6 +33,8 @@ export interface Hop {
 }
 
 export interface Pipeline {
+  /** A workflow's steps are its actions. */
+  kind?: Kind;
   name: string;
   description: string | null;
   parameters: [string, string][];
@@ -52,10 +57,15 @@ export interface Answer {
   notes?: string[];
 }
 
-export const ROUTES: When[] = ['rows', 'true', 'false', 'error'];
+export const ROUTES: Record<Kind, When[]> = {
+  pipeline: ['rows', 'true', 'false', 'error'],
+  workflow: ['success', 'failure', 'always'],
+};
 
-export function emptyPipeline(): Pipeline {
-  return { name: '', description: null, parameters: [], steps: [], hops: [], layout: {} };
+export const kindOf = (p: Pipeline): Kind => p.kind ?? 'pipeline';
+
+export function emptyPipeline(kind: Kind = 'pipeline'): Pipeline {
+  return { kind, name: '', description: null, parameters: [], steps: [], hops: [], layout: {} };
 }
 
 async function call<T>(url: string, init: RequestInit): Promise<T> {
@@ -111,7 +121,17 @@ export interface PreviewAnswer {
   millis: number;
 }
 
+export interface ActionResult {
+  name: string;
+  ok: boolean;
+  message: string;
+  millis: number;
+  depth: number;
+}
+
 export interface RunAnswer {
+  /** Workflows: each action that ran. */
+  actions?: ActionResult[];
   problem: Problem | null;
   counts: Count[];
   outputs: [string, string][];
@@ -245,14 +265,14 @@ export function connections(p: Pipeline): Connection[] {
 }
 
 /** Step types whose `url` names a database. */
-export const DB_STEPS = new Set(['db-input', 'db-output', 'db-lookup', 'dimension']);
+export const DB_STEPS = new Set(['db-input', 'db-output', 'db-lookup', 'dimension', 'sql']);
 
 // --- Values -------------------------------------------------------------
 
 export type FieldKind = 'text' | 'bool' | 'int' | 'raw';
 
-const BOOL_KEYS = new Set(['header', 'truncate', 'all', 'contains', 'reset']);
-const INT_KEYS = new Set(['header-row', 'start', 'increment', 'max']);
+const BOOL_KEYS = new Set(['header', 'truncate', 'all', 'contains', 'reset', 'parallel', 'subfolders', 'to-file', 'overwrite']);
+const INT_KEYS = new Set(['header-row', 'start', 'increment', 'max', 'retries', 'retry-wait', 'seconds']);
 
 /** How a setting is edited: text, a yes / no choice, a whole number or TOML. */
 export function fieldKind(type: string, key: string): FieldKind {
@@ -276,6 +296,7 @@ export const RAW_KEYS = new Set([
   'fields',
   'update',
   'update-all',
+  'params',
 ]);
 
 /** Examples shown in empty TOML settings. */
@@ -287,6 +308,7 @@ export const EXAMPLES: Record<string, string> = {
   values: '["得意先名"]',
   rules: '[{ column = "金額", required = true }]',
   cases: '{ "東京" = "東日本" }',
+  params: '{ YM = "${YM}" }',
 };
 
 /** TOML basic string for `s`. */

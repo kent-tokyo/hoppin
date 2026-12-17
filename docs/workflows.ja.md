@@ -85,6 +85,10 @@ hoppin run monthly.toml --check   # ワークフローと実行するパイプ�
 
 子パイプライン・子ワークフローには、子が宣言しているパラメーターのうち親にもあるものの値と、`params` に書いた値が渡されます。`params` の値には親のパラメーターを使えます。
 
+## レイアウト
+
+Web UI のエディター（「パイプライン」画面の「新規」→「ワークフロー」）は、各アクションを描く位置を `[layout]` セクション（`アクション名 = [x, y]`）に保存します。パイプラインファイルと同じで、実行時には使わず、省略や削除もできます。
+
 ## Apache Hop からの取り込み
 
 `hoppin hop import monthly.hwf` は `monthly.hoppin.toml` を書き、実行するパイプラインとワークフローもそれぞれの Hop ファイルの隣に取り込みます（`load.hpl` → `load.hoppin.toml`）。[Apache Hop からの移行](hop-migration.ja.md#hoppin-hop-import)を参照してください。
