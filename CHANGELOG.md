@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Web editor: renaming a step no longer rewrites settings that only happen to hold the same text, such as an output table or file called like the step (an output could have been written to another table). Only hops, the layout and settings that name a step (`left`/`right`, `from`, `head`/`tail`, `reference`/`compare`, a switch's next steps) follow the new name
 - `hoppin hop analyze`: a workflow that runs a workflow that runs a file needing changes is now reported as partial however deep the chain, also when workflows run each other ([#NN])
 - An upsert into MySQL or MariaDB with a key twice in the input now says so and how to fix it, instead of showing the database's duplicate-entry error for the stage table ([#NN])
 
@@ -42,10 +43,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Workflow editor in the web UI: **New** → **Workflow** builds a workflow on the same canvas (actions from a list; hops on success, on failure or always; retries and parallel settings), opens workflow files, checks every change with Hoppin's parser and runs it, showing how each action went. Workflow files take an optional `[layout]` section like pipeline files. The editor also names the JSON and REST API steps in every UI language
 - Excel in the web UI (roadmap Phase 6): drop an `.xlsx`, `.xlsm`, `.xlsb`, `.xls` or `.ods` file to see the sheet with row numbers and column letters and the table as Hoppin reads it. Switch sheets with tabs, choose the header row (click a row number) and the number of header rows, and drag over cells to read only that range; errors such as a password-protected workbook are shown in the UI language. New API `POST /api/excel`. `--range B3:F200` reads only part of a sheet in `hoppin inspect`, `convert` and `replace` (`B3:F` to the last row, `A:F` whole columns)
 - Bulk loads (roadmap Phase 5): `db-output` loads with `COPY` on PostgreSQL and, when adding rows, straight into the table inside the transaction instead of through a stage table (1M rows: PostgreSQL 4.5 s → 2.8 s, MySQL 8.4 s → 6.3 s). `hoppin hop import` converts Apache Hop's PostgreSQL and MySQL bulk loaders to `db-output` ([#88])
-
-### Fixed
-
-- Web editor: renaming a step no longer rewrites settings that only happen to hold the same text, such as an output table or file called like the step (an output could have been written to another table). Only hops, the layout and settings that name a step (`left`/`right`, `from`, `head`/`tail`, `reference`/`compare`, a switch's next steps) follow the new name
 
 ## [0.5.1] - 2026-12-17
 
