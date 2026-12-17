@@ -14,6 +14,7 @@
 
 use std::fmt;
 
+use super::change::{Comparison, enforce};
 use super::{Dialect, Plan, Step};
 use crate::data::{DataError, Item, RecordSource, Value};
 use crate::number::{DecimalTotal, parse_number};
@@ -69,6 +70,9 @@ pub struct RunReport {
     pub rejected: u64,
     /// Steps executed.
     pub steps: usize,
+    /// Each period compared with the rows the target held before
+    /// (`--max-change`), empty without it.
+    pub comparisons: Vec<Comparison>,
 }
 
 /// Why a run failed.
@@ -82,6 +86,9 @@ pub enum RunErrorKind {
     Source(String),
     /// The source lacks a column or has more rejected rows than allowed.
     BadSource(String),
+    /// The new rows differ from the existing ones by more than
+    /// `--max-change` (the message lists the periods).
+    TooMuchChange(String),
 }
 
 /// A failed run.
@@ -106,6 +113,13 @@ impl fmt::Display for RunError {
             RunErrorKind::Sql(e) => write!(f, "{} error: {e}", self.dialect)?,
             RunErrorKind::Source(e) => write!(f, "reading the source failed: {e}")?,
             RunErrorKind::BadSource(e) => write!(f, "bad source data: {e}")?,
+            RunErrorKind::TooMuchChange(e) => f.write_str(e.trim_end())?,
+        }
+        if let RunErrorKind::TooMuchChange(_) = &self.kind
+            && !self.rolled_back
+        {
+            // The message already says that nothing was changed.
+            return Ok(());
         }
         if self.rolled_back {
             f.write_str("; changes were rolled back")?;
@@ -120,6 +134,26 @@ impl fmt::Display for RunError {
 }
 
 impl std::error::Error for RunError {}
+
+/// Run the queries of one comparison.
+async fn compare<S: Session>(
+    session: &mut S,
+    check: &super::ChangeCheck,
+) -> Result<Comparison, RunErrorKind> {
+    let old = session
+        .query_i64(&check.old_sql)
+        .await
+        .map_err(RunErrorKind::Sql)?;
+    let new = session
+        .query_i64(&check.new_sql)
+        .await
+        .map_err(RunErrorKind::Sql)?;
+    let change = match &check.change_sql {
+        Some(sql) => Some(session.query_i64(sql).await.map_err(RunErrorKind::Sql)?),
+        None => None,
+    };
+    Ok(Comparison::new(check, old, new, change))
+}
 
 /// `--skip-unchanged`: whether the newest successful load into the target
 /// replaced the same months from files with the same contents. Always
@@ -156,6 +190,7 @@ pub async fn run_plan<S: Session>(
         rows: 0,
         rejected: 0,
         steps: 0,
+        comparisons: Vec::new(),
     };
     for (i, step) in plan.steps.iter().enumerate() {
         let result = match step {
@@ -216,6 +251,12 @@ pub async fn run_plan<S: Session>(
                     }),
                     Err(e) => Err(RunErrorKind::Sql(e)),
                 }
+            }
+            Step::CompareExisting(check) => compare(session, check)
+                .await
+                .map(|c| report.comparisons.push(c)),
+            Step::EnforceMaxChange { max_percent } => {
+                enforce(&report.comparisons, *max_percent).map_err(RunErrorKind::TooMuchChange)
             }
         };
         report.steps += 1;
@@ -454,6 +495,7 @@ mod tests {
             columns: vec!["対象月".into(), "金額".into()],
             history_table: "hoppin_load_history".into(),
             sum_columns: vec!["金額".into()],
+            max_change: None,
         }
     }
 

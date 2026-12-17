@@ -94,6 +94,12 @@ Options:
                           load (row counts are always checked). Amounts written as
                           1,234 / ▲234 / (234) / ¥1,234 load as numbers; any
                           other text in these columns stops the load
+  --max-change PCT        before deleting anything, compare each month with the rows
+                          already in the table: stop when its row count (or a
+                          --sum-columns total) differs by more than PCT percent,
+                          e.g. --max-change 30 stops when 12,000 rows would become
+                          3,000. Catches truncated files and files from another
+                          month. Months not in the table yet are not compared.
   --history-table NAME    load history table (default: <DB.SCHEMA>.HOPPIN_LOAD_HISTORY)
   --tz ZONE               time zone for relative periods (today, this-month, ...):
                           Asia/Tokyo, Asia/Shanghai, Asia/Taipei, Asia/Seoul, JST,
@@ -154,6 +160,7 @@ struct Args {
     date_column: Option<String>,
     columns: Vec<String>,
     sum_columns: Vec<String>,
+    max_change: Option<u32>,
     period: Option<String>,
     history_table: Option<String>,
     tz_offset: Option<String>,
@@ -171,6 +178,17 @@ struct Args {
     /// `--add-column NAME=VALUE`, in order.
     add_columns: Vec<AddColumn>,
     files: Vec<String>,
+}
+
+/// `--max-change 30` or `30%`.
+pub(crate) fn parse_max_change(v: &str) -> Result<u32, String> {
+    let n = v.trim().trim_end_matches('%').trim();
+    n.parse::<u32>().map_err(|_| {
+        format!(
+            "--max-change takes a whole percentage, such as --max-change 30 (stop when a month \
+             changes by more than 30%); got {v:?}"
+        )
+    })
 }
 
 fn parse_args(raw: &[String]) -> Result<Option<Args>, String> {
@@ -238,6 +256,7 @@ fn parse_args(raw: &[String]) -> Result<Option<Args>, String> {
                     .filter(|c| !c.is_empty())
                     .collect()
             }
+            "--max-change" => a.max_change = Some(parse_max_change(&val(arg)?)?),
             "--history-table" => a.history_table = Some(val(arg)?),
             "--tz" | "--tz-offset" => a.tz_offset = Some(val(arg)?),
             "--today" => a.today = Some(val(arg)?),
@@ -684,6 +703,7 @@ pub fn prepare(raw: &[String]) -> Result<Prepared, String> {
             .collect(),
         history_table,
         sum_columns: a.sum_columns,
+        max_change: a.max_change,
     };
     let load_id = a.load_id.unwrap_or_else(|| new_run_id(&months.label()));
     let source_files: Vec<String> = picked.iter().map(|f| f.path.clone()).collect();
@@ -788,6 +808,39 @@ mod tests {
         "--columns",
         "対象月,金額",
     ];
+
+    #[test]
+    fn max_change_compares_each_month_before_the_delete() {
+        let mut a = args(&BASE);
+        a.extend(args(&[
+            "--period",
+            "202611",
+            "--sum-columns",
+            "金額",
+            "--max-change",
+            "30%",
+            "売上明細表_202611.xlsx",
+        ]));
+        let out = run(&a).unwrap();
+        assert!(out.contains("-- [compare] 202611 rows"), "{out}");
+        assert!(out.contains("-- [compare] 202611 金額"), "{out}");
+        assert!(out.contains("changes by more than 30%"), "{out}");
+        let compare = out.find("-- [compare]").unwrap();
+        let delete = out.find("DELETE FROM").unwrap();
+        assert!(compare < delete);
+
+        let mut bad = args(&BASE);
+        bad.extend(args(&[
+            "--period",
+            "202611",
+            "--max-change",
+            "三割",
+            "a_202611.csv",
+        ]));
+        let e = run(&bad).unwrap_err();
+        assert!(e.contains("--max-change 30"), "{e}");
+        assert!(e.contains("三割"), "{e}");
+    }
 
     #[test]
     fn daily_job_this_and_last_month() {

@@ -1,6 +1,7 @@
 //! Load plans: period replace ("洗い替え") and append.
 
 use super::Dialect;
+use super::change::{ChangeCheck, change_checks};
 use crate::fingerprint::LoadFingerprint;
 use crate::{Granularity, MonthSet, Period};
 
@@ -69,6 +70,11 @@ pub struct Target {
     /// target after a period replace (for example `金額`). Row counts are
     /// always checked.
     pub sum_columns: Vec<String>,
+    /// Period replace: stop before deleting anything when a period's row
+    /// count or a sum column's total differs from the rows already in the
+    /// target by more than this percentage (`--max-change`). `None`: no
+    /// comparison.
+    pub max_change: Option<u32>,
 }
 
 /// What a load records in the history table.
@@ -120,6 +126,11 @@ pub enum Step {
     Begin(String),
     /// Commit the transaction.
     Commit,
+    /// Compare one period's rows in the target with the stage
+    /// (`--max-change`); the results are collected for [`Step::EnforceMaxChange`].
+    CompareExisting(ChangeCheck),
+    /// Stop when a comparison differs by more than `max_percent`.
+    EnforceMaxChange { max_percent: u32 },
 }
 
 /// The history row written when a run fails (after `ROLLBACK`).
@@ -195,6 +206,13 @@ impl Plan {
                 } => out.push_str(&format!(
                     "-- [check] must equal the total of {column} computed from the source files, \
                      otherwise abort: {reason}\n{sum_sql};\n"
+                )),
+                Step::CompareExisting(c) => out.push_str(&format!(
+                    "-- [compare] {} {}: rows in the table now vs the new files\n{};\n{};\n",
+                    c.period, c.measure, c.old_sql, c.new_sql
+                )),
+                Step::EnforceMaxChange { max_percent } => out.push_str(&format!(
+                    "-- [check] abort if any period above changes by more than {max_percent}%\n"
                 )),
             }
         }
@@ -472,6 +490,19 @@ pub fn plan_replace(
             },
         ]);
         steps.extend(source_total_checks(d, target, stage));
+        if let Some(max_percent) = target.max_change {
+            let checks = change_checks(
+                d,
+                table,
+                stage,
+                months,
+                &target.sum_columns,
+                |c| d.quote_ident(c),
+                |m| months_predicate(d, period_column, &col, m),
+            );
+            steps.extend(checks.into_iter().map(Step::CompareExisting));
+            steps.push(Step::EnforceMaxChange { max_percent });
+        }
     }
     steps.push(Step::Begin(d.begin().to_string()));
     steps.push(Step::Sql(format!("DELETE FROM {table} WHERE {in_deleted}")));
@@ -673,6 +704,7 @@ mod tests {
             columns: vec!["対象月".into(), "売上日".into(), "金額".into()],
             history_table: "hoppin_load_history".into(),
             sum_columns: vec!["金額".into()],
+            max_change: None,
         }
     }
 

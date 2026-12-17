@@ -169,6 +169,7 @@ fn target() -> Target {
         ],
         history_table: HISTORY.into(),
         sum_columns: vec!["金額".into()],
+        max_change: None,
     }
 }
 
@@ -446,6 +447,7 @@ async fn check_reports_cjk_settings() {
                 columns: vec!["name".into()],
                 history_table: HISTORY.into(),
                 sum_columns: vec![],
+                max_change: None,
             };
             let plan = plan_append(d, &tgt, &meta("run-m")).unwrap();
             let mut src = Rows {
@@ -874,5 +876,127 @@ async fn high_precision_amounts_load_exactly() {
         ] {
             assert!(coerce(ty, bad).is_err(), "{name} {bad}");
         }
+    }
+}
+
+#[tokio::test]
+async fn max_change_stops_a_truncated_month() {
+    let _guard = LOCK.lock().await;
+    let four = [
+        ("202611", (2026, 11, 3), "本店", "100.00"),
+        ("202611", (2026, 11, 4), "新宿店", "100.00"),
+        ("202611", (2026, 11, 5), "서울 지점", "100.00"),
+        ("202611", (2026, 11, 6), "臺北門市", "100.00"),
+    ];
+    let guarded = |pct| Target {
+        max_change: Some(pct),
+        ..target()
+    };
+    for (name, url) in urls() {
+        let mut db = Db::connect(&url).await.unwrap();
+        reset(&mut db, "").await;
+        let d = db.dialect();
+        let plan = plan_replace(
+            d,
+            &target(),
+            &PeriodColumn::YearMonthText("対象月".into()),
+            &november(),
+            &meta("run-1"),
+        )
+        .unwrap();
+        run_plan(&mut db, &plan, &mut source(&four), RunOptions::default())
+            .await
+            .unwrap();
+        let before = table_rows(&mut db).await;
+
+        // A truncated November file: 4 rows → 1, 400.00 → 100.00.
+        let plan = plan_replace(
+            d,
+            &guarded(30),
+            &PeriodColumn::YearMonthText("対象月".into()),
+            &november(),
+            &meta("run-truncated"),
+        )
+        .unwrap();
+        let e = run_plan(
+            &mut db,
+            &plan,
+            &mut source(&four[..1]),
+            RunOptions::default(),
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            matches!(e.kind, RunErrorKind::TooMuchChange(_)),
+            "{name}: {e}"
+        );
+        let msg = e.to_string();
+        assert!(
+            msg.contains("202611  rows  4 → 1  (-75.0%)"),
+            "{name}: {msg}"
+        );
+        assert!(
+            msg.contains("202611  金額  400 → 100  (-75.0%)"),
+            "{name}: {msg}"
+        );
+        assert!(msg.contains("--max-change 75"), "{name}: {msg}");
+        assert!(!e.rolled_back, "{name}");
+        assert_eq!(table_rows(&mut db).await, before, "{name}");
+        let h = history(&mut db).await;
+        assert_eq!(s(&h.last().unwrap()[2]), "failed", "{name}");
+
+        // Within the limit (+10% on the total), on a date period column.
+        let more: Vec<SourceRow> = four
+            .iter()
+            .map(|&(ym, day, shop, _)| (ym, day, shop, "110.00"))
+            .collect();
+        let plan = plan_replace(
+            d,
+            &guarded(30),
+            &PeriodColumn::Date("売上日".into()),
+            &november(),
+            &meta("run-ok"),
+        )
+        .unwrap();
+        let report = run_plan(&mut db, &plan, &mut source(&more), RunOptions::default())
+            .await
+            .unwrap();
+        let got: Vec<(String, i64, i64, Option<i64>)> = report
+            .comparisons
+            .iter()
+            .map(|c| (c.measure.to_string(), c.old, c.new, c.change_bp))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                ("rows".to_string(), 4, 4, Some(0)),
+                ("金額".to_string(), 400, 440, Some(1000)),
+            ],
+            "{name}"
+        );
+
+        // A month not in the table yet is loaded without comparison.
+        let december: MonthSet = Period::month(2026, 12).unwrap().into();
+        let plan = plan_replace(
+            d,
+            &guarded(0),
+            &PeriodColumn::YearMonthText("対象月".into()),
+            &december,
+            &meta("run-new"),
+        )
+        .unwrap();
+        let report = run_plan(
+            &mut db,
+            &plan,
+            &mut source(&[("202612", (2026, 12, 1), "本店", "5.00")]),
+            RunOptions::default(),
+        )
+        .await
+        .unwrap();
+        assert!(
+            report.comparisons.iter().all(|c| c.change_bp.is_none()),
+            "{name}: {:?}",
+            report.comparisons
+        );
     }
 }

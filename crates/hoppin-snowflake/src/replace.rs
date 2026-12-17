@@ -13,6 +13,7 @@
 //! and a failure before `COMMIT` leaves the target as it was.
 
 use hoppin_core::fingerprint::LoadFingerprint;
+use hoppin_core::sql::{ChangeCheck, Dialect, change_checks};
 use hoppin_core::{Granularity, MonthSet, Period};
 
 /// How the target table records which month a row belongs to.
@@ -39,6 +40,10 @@ pub struct ReplaceTarget {
     /// the target after the load (for example `金額`). Row counts are always
     /// checked.
     pub sum_columns: Vec<String>,
+    /// Stop before deleting anything when a month's row count or a sum
+    /// column's total differs from the rows already in the target by more
+    /// than this percentage (`--max-change`). `None`: no comparison.
+    pub max_change: Option<u32>,
 }
 
 /// One step of a replace plan, run in order by the executor.
@@ -63,6 +68,11 @@ pub enum Step {
     /// after the files are read, so content hashes computed while reading
     /// can be recorded.
     RecordLoad,
+    /// Compare one period's rows in the target with the stage
+    /// (`--max-change`); collected for [`Step::EnforceMaxChange`].
+    CompareExisting(ChangeCheck),
+    /// Stop when a comparison differs by more than `max_percent`.
+    EnforceMaxChange { max_percent: u32 },
 }
 
 /// A full replace plan.
@@ -193,6 +203,13 @@ impl ReplacePlan {
                 } => out.push_str(&format!(
                     "-- [check] must equal the total of {column} computed from the source files, \
                      otherwise abort: {reason}\n{sum_sql};\n"
+                )),
+                Step::CompareExisting(c) => out.push_str(&format!(
+                    "-- [compare] {} {}: rows in the table now vs the new files\n{};\n{};\n",
+                    c.period, c.measure, c.old_sql, c.new_sql
+                )),
+                Step::EnforceMaxChange { max_percent } => out.push_str(&format!(
+                    "-- [check] abort if any period above changes by more than {max_percent}%\n"
                 )),
                 Step::RecordLoad => {
                     if self.record.hashes(None).is_none() {
@@ -484,6 +501,19 @@ pub fn plan_replace(
             sum_sql: format!("SELECT SUM({}) FROM {stage}", quote_ident(c)),
             reason: format!("total of {c} in the stage does not match the source files"),
         }));
+        if let Some(max_percent) = target.max_change {
+            let checks = change_checks(
+                Dialect::Snowflake,
+                &table,
+                &stage,
+                months,
+                &target.sum_columns,
+                quote_ident,
+                |m| months_predicate(&target.period_column, &col, m),
+            );
+            steps.extend(checks.into_iter().map(Step::CompareExisting));
+            steps.push(Step::EnforceMaxChange { max_percent });
+        }
     }
     steps.push(Step::Sql("BEGIN TRANSACTION".into()));
     steps.push(Step::Sql(format!("DELETE FROM {table} WHERE {in_deleted}")));
@@ -612,6 +642,7 @@ mod tests {
             columns: vec!["対象月".into(), "売上日".into(), "金額".into()],
             history_table: "SALES.PUBLIC.HOPPIN_LOAD_HISTORY".into(),
             sum_columns: vec!["金額".into()],
+            max_change: None,
         }
     }
 

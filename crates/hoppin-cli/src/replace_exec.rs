@@ -130,9 +130,12 @@ fn execute(p: &Prepared) -> Result<Outcome, String> {
         hoppin_snowflake::check_target_columns(&mut session, &p.table, source.columns()).await?;
         run_plan(&mut session, plan, &mut source, RunOptions::default())
             .await
-            .map(|r| Outcome {
-                rows: r.rows,
-                unchanged: false,
+            .map(|r| {
+                crate::db_load::print_comparisons(&r.comparisons);
+                Outcome {
+                    rows: r.rows,
+                    unchanged: false,
+                }
             })
             .map_err(|e| e.to_string())
     })

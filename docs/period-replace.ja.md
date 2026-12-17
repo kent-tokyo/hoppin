@@ -82,6 +82,24 @@ hoppin replace --table SALES.PUBLIC.売上明細 --date-column 売上日 \
 
 期間列は 2 種類に対応: `--month-column 対象月`（`'202611'` 形式の文字列）と `--date-column 売上日`（日付。`>= '2026-11-01' AND < '2026-12-01'` の範囲条件で削除）。
 
+## 既存データとの差分ガード（`--max-change`）
+
+月次ファイルが途中で切れている、別の月のファイルを同じ名前で置いた、テスト用の出力を置いたままにした、といった場合でも、ファイル名の月が正しければほかのチェックはすべて通ってしまいます。`--max-change 30` を付けると、削除の前に、置き換える各月について「今テーブルにある行」と「新しいファイルの行」を比べ、件数または `--sum-columns` の合計が 30% を超えて変わる月があれば、何も削除・投入せずに止めます。
+
+```text
+error: the new data differs from the rows already in the table by more than --max-change 30% (old → new):
+  202611  rows  12,345 → 3,210  (-74.0%)
+  202611  金額  98,765,432 → 20,000,000  (-79.7%)
+This often means a truncated file, a file from another month, or a test export. Nothing was deleted or loaded.
+If the new files are right, run again with --max-change 80 (or leave --max-change out to skip this comparison).
+```
+
+- 比較はステージ（一時テーブル）への投入とチェックの後、トランザクションの前に行います。止まった場合も本テーブルは変わらず、取込履歴に `failed` として残ります。
+- まだテーブルに無い月（初回の取込）は比較しません。合計の比較は、元の合計が 0 の月も比較しません。
+- 成功した場合も、比較結果（前 → 後、増減率）を表示します。
+- `hoppin replace` と `hoppin db load`（期間指定の洗い替え）で使えます。`--mode append` は削除しないため使えません。
+- `30` と `30%` のどちらでも指定できます（整数のパーセント）。
+
 ## 例（ドライラン）
 
 ```sh
