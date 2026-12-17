@@ -1,6 +1,6 @@
 # Hoppin Roadmap
 
-English | [日本語](ROADMAP_ja.md)
+English | [Japanese](ROADMAP_ja.md)
 
 **First goal: catch up with Apache Hop.** Hoppin is already ahead in file reading, CJK support and safe loads, but a general ETL tool also needs data transforms, multi-step pipelines and workflow management, which it lacks today. Development therefore moves to the ETL core: Hop file compatibility, a shared pipeline definition and a graph engine. The gap analysis, transform list and acceptance criteria are in [Apache Hop parity plan](docs/hop-parity.md).
 
@@ -18,7 +18,7 @@ Items marked “(Hop pain point)” come from recurring problems in Apache Hop's
 
 ## Status
 
-Current version: 0.1.3 ([releases](https://github.com/kent-tokyo/hoppin/releases); crates.io: `hoppin`, `hoppin-core`, `hoppin-encoding`, `hoppin-csv`, `hoppin-excel`, `hoppin-db`, `hoppin-engine`, `hoppin-server`, `hoppin-snowflake`). Implemented: CSV reading in CJK encodings with detection, exact business number formats and type inference, Excel reading (including files Apache POI cannot read) and `.xlsx` writing, `hoppin inspect` / `convert` / `doctor` / `serve` / `mcp`, period replace from CSV or Excel into Snowflake (`hoppin replace --execute`) and PostgreSQL / MySQL / MariaDB / SQLite (`hoppin db load`), webhook notifications.
+Current version: 0.1.3 ([releases](https://github.com/kent-tokyo/hoppin/releases); crates.io: `hoppin`, `hoppin-core`, `hoppin-encoding`, `hoppin-csv`, `hoppin-excel`, `hoppin-db`, `hoppin-engine`, `hoppin-server`, `hoppin-snowflake`). Implemented: CSV reading in CJK encodings with detection, exact business number formats and type inference, Excel reading (including files Apache POI cannot read) and `.xlsx` writing, `hoppin inspect` / `convert` / `doctor` / `serve`, period replace from CSV or Excel into Snowflake (`hoppin replace --execute`) and PostgreSQL / MySQL / MariaDB / SQLite (`hoppin db load`) with load fingerprints for `--skip-unchanged`, webhook notifications, a preview web UI (file inspection, five UI languages), an MCP server for AI clients (`hoppin mcp`). On main since 0.1.3: column mapping on load, European encodings and number / date formats, a change guard for period replace (`--max-change`).
 
 Not yet: the engine runs one input → a chain of row transforms → one output; it has six transforms (select, rename, add constant, filter, width normalization, cast); `hoppin-hop` is an empty crate; there is no workflow runner. Next: Phase 0 and Phase 1.
 
@@ -78,7 +78,7 @@ P0:
 - [ ] If Null, default values
 - [ ] Value Mapper, code conversion
 - [ ] Dates: date arithmetic, year / month extraction, formatting
-- [ ] Filter Rows (including dropping total / subtotal / blank rows), Switch / Case
+- [ ] Filter Rows, Switch / Case (dropping total / subtotal / blank rows on load: in progress, #56)
 - [ ] Append Streams, Union
 - [ ] Sort Rows
 - [ ] Unique Rows
@@ -90,10 +90,10 @@ P0:
 P1:
 
 - [ ] Add Sequence, row numbers
-- [ ] Pivot, Unpivot (month columns to rows)
+- [ ] Pivot, Unpivot (month columns to rows on load: in progress, #56)
 - [ ] Split a column, split into several rows
 - [ ] Lag, Lead
-- [ ] Merge Rows (diff), change detection
+- [ ] Merge Rows (diff), change detection (a change guard for period replace exists: `--max-change`, #53)
 
 P2:
 
@@ -136,6 +136,8 @@ P2:
 
 The GUI is built step by step from Phase 1 and completed here. Goal: easier to use than Hop's GUI.
 
+A preview exists (`hoppin serve`: drag and drop, data preview, five languages).
+
 - [ ] Canvas: build pipelines and workflows by drag and drop
 - [ ] Step search in Japanese, English and Chinese
 - [ ] Data preview at any step; preview row limit pushed to the source (Hop pain point)
@@ -164,11 +166,9 @@ The GUI is built step by step from Phase 1 and completed here. Goal: easier to u
 
 Not blocked by the phases above.
 
-- [ ] Key-pair and OS keychain authentication; secrets never written to files, history or logs (Hop pain point)
+- [ ] Secrets from environment variables, key-pair file or OS keychain; never written to files, history or logs (Hop pain point; environment variables and key-pair file done, OS keychain later)
 - [ ] Compress and upload to stage (PUT), `COPY INTO`; remove stage files on success, keep them on failure (configurable) (Hop pain point)
-- [ ] Always quote identifiers and keep their case (CJK and lowercase names) (Hop pain point)
 - [ ] Round-trip tests for `DATE`, `TIMESTAMP_NTZ / LTZ / TZ`, `BOOLEAN` and null (Hop pain point)
-- [ ] Close connections and roll back on every error path (Hop pain point)
 
 ## Deferred
 
@@ -213,7 +213,7 @@ Carried over: speed comparison with Apache Hop on the baseline machine (Mac M4);
 - [x] Encoding auto-detection
 - [x] Report unmappable characters instead of dropping them
 - [x] Optional full-width / half-width normalization
-- [x] Japanese era date parsing (e.g. 令和8年11月)
+- [x] Japanese era date parsing (Reiwa, Heisei, ... in full or abbreviated as `R8.11`)
 - [x] CJK correctness test suite (ja / zh-Hans / zh-Hant / ko fixtures, round-trip per encoding)
 - [x] Delimiter detection
 - [x] Type inference
@@ -221,7 +221,7 @@ Carried over: speed comparison with Apache Hop on the baseline machine (Mac M4);
 - [x] Header detection and NULL handling
 - [x] `hoppin inspect` (encoding, delimiter, rows, invalid rows, period, column types) and `hoppin convert` (re-encode with a reject file)
 - [x] Benchmark harness (`benchmarks/run.sh`): 1M rows in about 1 s with 13 MB of memory on a cloud VM
-- [x] Speed comparison with Apache Hop (see the benchmark section)
+- [x] Speed comparison with Apache Hop (Mac M4: 1M and 10M rows, see [benchmarks](benchmarks/README.md))
 - [ ] `.hpl` / `.hwf` sample collection (moved to Phase 0)
 - [x] Quoted fields with line breaks (RFC 4180); type inference never yields an unknown type (Hop pain point)
 - [x] A file pattern that matches no file is an error by default; gzip input (Hop pain point)
@@ -239,13 +239,13 @@ Carried over: speed comparison with Apache Hop on the baseline machine (Mac M4);
 - [x] Read Excel files Apache POI (and so Hop) can't ([Excel compatibility](docs/excel-compat.md)):
   - [x] Strict OOXML `.xlsx`, `.xlsb`, Excel 95 (BIFF5) `.xls` with a code page option (CP932 / CP936 / CP949 / CP950)
   - [x] Large sheets without running out of memory; own size limits instead of POI's zip-bomb ratio check
-  - [x] Japanese era and CJK date formats detected as dates (`ggge"年"`, `[$-411]`, `[$-1030411]`, `[DBNum1]`)
+  - [x] Japanese era and CJK date formats detected as dates (`ggge` era formats, `[$-411]`, `[$-1030411]`, `[DBNum1]`)
   - [x] `.xls` files that are really HTML, SpreadsheetML 2003 or CSV (detected from the content)
 - [x] Password-protected workbooks (Hop parity): `.xlsx` / `.xlsm` / `.xlsb`, and `.xls` (RC4 and RC4 CryptoAPI, Excel's default `VelvetSweatshop` password without asking)
 - [x] Furigana kept out of cell values; 1904 date system; ODS dates
 - [x] Excel compatibility fixtures and tests (`fixtures/excel/`)
 - [x] Sheet and header-row selection
-- [x] Several sheets in one run (`--sheet all` or a list, with an optional sheet-name column), data start row, multi-row headers (`売上_数量`)
+- [x] Several sheets in one run (`--sheet all` or a list, with an optional sheet-name column), data start row, multi-row headers (joined as `Sales_Qty`)
 - [x] Merged-cell fill, skipping hidden rows and columns, formula values as saved (and a warning when a tool saved none)
 - [x] `hoppin convert` from Excel to CSV; outputs never overwrite the input, written to a temporary file and renamed
 - [x] Memory limit for formats read whole (`.xls`, `.ods`, encrypted workbooks)
@@ -255,12 +255,17 @@ Carried over: speed comparison with Apache Hop on the baseline machine (Mac M4);
 - [x] Connections: `postgres://`, `mysql://`, `mariadb://` (TLS; MariaDB detected from the server version)
 - [x] Destination: append and period replace (DELETE → INSERT in one transaction)
 - [x] Source: table or query to any writer, exact decimals (`hoppin db export` to UTF-8 CSV)
-- [x] CJK safety: UTF-8 / `utf8mb4` on the wire, MySQL strict mode (no silent truncation), `hoppin db check` (non-UTF-8 encodings, `utf8mb3` columns that cannot hold 𠮷 or emoji, collations where ハ = パ, non-InnoDB tables)
+- [x] CJK safety: UTF-8 / `utf8mb4` on the wire, MySQL strict mode (no silent truncation), `hoppin db check` (non-UTF-8 encodings, `utf8mb3` columns that cannot hold characters outside the BMP or emoji, collations that treat voiced and unvoiced kana as equal, non-InnoDB tables)
 - [x] SQLite as a fourth backend (`sqlite:` URLs): local files, and the shared load scenarios run on every PR without a server
 - [x] Tests against real PostgreSQL 17, MySQL 8.4 and MariaDB 11 in CI (service containers); the same 10 scenarios (replace, re-run, out-of-period abort, empty month abort, constraint and total-mismatch rollback, append, delete only, ...) on every backend
-- [x] `hoppin db load` from CSV files (append and period replace), sharing the Snowflake command options incl. `--skip-unchanged` and webhooks
-- [x] Period replace into Snowflake (`hoppin replace --execute`; batch INSERT into a temporary table, checks, rollback, load history)
-- [x] Success / failure webhook notifications (generic, Slack / Teams)
+- [x] `hoppin db load` from CSV files (append and period replace), sharing the Snowflake command options incl. `--skip-unchanged` and webhooks, and Excel files
+- [x] Snowflake authentication and connection (key pair, OAuth or password, from environment variables; [Snowflake](docs/snowflake.md))
+- [x] Period replace into Snowflake (`hoppin replace --execute`; batch INSERT into a temporary table; [period replace](docs/period-replace.md))
+- [x] Abort on failed checks, rollback, load history (file hash, run ID, `--skip-unchanged`)
+- [x] Always quote identifiers and keep their case (CJK and lowercase names) (Hop pain point)
+- [x] Close connections and roll back on every error path (Hop pain point)
+- [x] Success / failure webhook notifications (Slack / Teams; [notifications](docs/notifications.md))
+- [x] Preview web UI: `hoppin serve` (`start-hoppin.bat` on Windows) inspects a dropped CSV / TSV file; drag and drop, data preview, five UI languages
 - [x] MCP server for AI clients (`hoppin mcp`): inspect, convert, dry runs; loads only with `--allow-execute`
 
 ## Parity criteria

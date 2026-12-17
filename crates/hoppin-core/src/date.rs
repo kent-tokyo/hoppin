@@ -177,7 +177,7 @@ pub fn parse_date(s: &str) -> Option<Date> {
 /// `16.12.2026`, `16/12/2026`, `16-12-2026`, `16.12.2026.` ([`DateOrder::Dmy`])
 /// or `12/16/2026` ([`DateOrder::Mdy`]). The year has four digits.
 pub fn parse_date_with(s: &str, order: DateOrder) -> Option<Date> {
-    let s = s.trim();
+    let s = trim(s);
     // Hungarian: a dot after every part, often with a space after it.
     let compact;
     let s = if s.ends_with('.') || s.contains(". ") {
@@ -268,7 +268,7 @@ pub fn parse_timestamp(s: &str) -> Option<Timestamp> {
 /// Like [`parse_timestamp`], with the date read as [`parse_date_with`] does
 /// (`16.12.2026 14:30`, `2026. 12. 16. 14:30:00`).
 pub fn parse_timestamp_with(s: &str, order: DateOrder) -> Option<Timestamp> {
-    let s = s.trim();
+    let s = trim(s);
     let split = s.rfind([' ', 'T'])?;
     let (d, t) = (&s[..split], &s[split + 1..]);
     let date = parse_date_with(d, order)?;
@@ -304,9 +304,21 @@ pub fn parse_timestamp_with(s: &str, order: DateOrder) -> Option<Timestamp> {
 }
 
 /// ASCII digits only, with a length between `min` and `max`.
+/// `str::trim`, decoding only the first and last characters.
+fn trim(s: &str) -> &str {
+    let mut chars = s.chars();
+    match (chars.next(), chars.next_back()) {
+        (Some(a), Some(b)) if a.is_whitespace() || b.is_whitespace() => s.trim(),
+        (Some(a), None) if a.is_whitespace() => "",
+        _ => s,
+    }
+}
+
 fn num(s: &str, min: usize, max: usize) -> Option<u16> {
+    // At most 4 digits here, so the value always fits in a u16.
+    debug_assert!(max <= 4);
     if (min..=max).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_digit()) {
-        s.parse().ok()
+        Some(s.bytes().fold(0u16, |n, b| n * 10 + u16::from(b - b'0')))
     } else {
         None
     }

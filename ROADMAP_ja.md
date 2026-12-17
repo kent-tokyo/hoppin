@@ -18,7 +18,7 @@
 
 ## 現状
 
-現行バージョンは 0.1.3（[リリース](https://github.com/kent-tokyo/hoppin/releases)。crates.io: `hoppin`・`hoppin-core`・`hoppin-encoding`・`hoppin-csv`・`hoppin-excel`・`hoppin-db`・`hoppin-engine`・`hoppin-server`・`hoppin-snowflake`）。実装済み: CJK 文字コードの CSV 読み込みと自動判定、業務の数値表記を含む正確な型推論、Excel 読み込み（Apache POI で読めないファイルを含む）と `.xlsx` 出力、`hoppin inspect` / `convert` / `doctor` / `serve` / `mcp`、CSV・Excel から Snowflake（`hoppin replace --execute`）と PostgreSQL / MySQL / MariaDB / SQLite（`hoppin db load`）への期間洗い替え、Webhook 通知。
+現行バージョンは 0.1.3（[リリース](https://github.com/kent-tokyo/hoppin/releases)。crates.io: `hoppin`・`hoppin-core`・`hoppin-encoding`・`hoppin-csv`・`hoppin-excel`・`hoppin-db`・`hoppin-engine`・`hoppin-server`・`hoppin-snowflake`）。実装済み: CJK 文字コードの CSV 読み込みと自動判定、業務の数値表記を含む正確な型推論、Excel 読み込み（Apache POI で読めないファイルを含む）と `.xlsx` 出力、`hoppin inspect` / `convert` / `doctor` / `serve`、CSV・Excel から Snowflake（`hoppin replace --execute`）と PostgreSQL / MySQL / MariaDB / SQLite（`hoppin db load`）への期間洗い替え（`--skip-unchanged` は取込のフィンガープリントで判定）、Webhook 通知、Web UI のプレビュー版（ファイルの確認、5 言語の画面）、AI クライアント向け MCP サーバー（`hoppin mcp`）。0.1.3 以降 main に入ったもの: 取込時の列マッピング、欧州の文字コードと数値・日付書式、期間洗い替えの変化量ガード（`--max-change`）。
 
 未実装: エンジンは「1 入力 → 行単位の変換の連鎖 → 1 出力」だけ。変換は 6 種類（列選択、列名変更、定数追加、フィルター、全角半角の正規化、型変換）。`hoppin-hop` は中身のないクレート。ワークフロー実行はない。次は Phase 0 と Phase 1。
 
@@ -78,7 +78,7 @@ P0:
 - [ ] If Null、デフォルト値設定
 - [ ] Value Mapper、コード変換
 - [ ] 日付: 日付計算、年月抽出、書式変換
-- [ ] Filter Rows（合計・小計・空行の除外を含む）、Switch / Case
+- [ ] Filter Rows、Switch / Case（取込時の合計・小計・空行の除外は作業中、#56）
 - [ ] Append Streams、Union
 - [ ] Sort Rows
 - [ ] Unique Rows
@@ -90,10 +90,10 @@ P0:
 P1:
 
 - [ ] Add Sequence、行番号
-- [ ] Pivot、Unpivot（月の列を行へ）
+- [ ] Pivot、Unpivot（取込時に月の列を行へ変換する機能は作業中、#56）
 - [ ] 列分割、複数行への展開
 - [ ] Lag、Lead
-- [ ] Merge Rows（差分）、変更検出
+- [ ] Merge Rows（差分）、変更検出（期間洗い替えの変化量ガード `--max-change` は実装済み、#53）
 
 P2:
 
@@ -136,6 +136,8 @@ P2:
 
 GUI は Phase 1 から段階的に作り、ここで完成させる。目標は Apache Hop より使いやすい GUI。
 
+プレビュー版あり（`hoppin serve`: ドラッグ＆ドロップ、データプレビュー、5 言語）。
+
 - [ ] キャンバス: ドラッグ＆ドロップでパイプライン・ワークフローを構築
 - [ ] ステップ検索（日本語・英語・中国語）
 - [ ] 任意のステップの途中結果のプレビュー。行数制限は読み込み元まで渡す（Hop の不満点）
@@ -164,11 +166,9 @@ GUI は Phase 1 から段階的に作り、ここで完成させる。目標は 
 
 上の Phase を待たずに進める。
 
-- [ ] キーペア・OS キーチェーンによる認証。秘密情報はファイル・履歴・ログに書かない（Hop の不満点）
+- [ ] 秘密情報は環境変数・キーペアファイル・OS キーチェーンから読み、ファイル・履歴・ログに書かない（Hop の不満点。環境変数とキーペアファイルは対応済み、OS キーチェーンは今後）
 - [ ] 圧縮してステージへアップロード（PUT）、`COPY INTO`。成功時はステージファイルを削除、失敗時は残す（設定可能）（Hop の不満点）
-- [ ] 識別子を常に引用し、大文字小文字を保つ（CJK や小文字の名前）（Hop の不満点）
 - [ ] `DATE`、`TIMESTAMP_NTZ / LTZ / TZ`、`BOOLEAN`、null の往復テスト（Hop の不満点）
-- [ ] すべてのエラー経路で接続を閉じ、ロールバックする（Hop の不満点）
 
 ## 後回しにするもの
 
@@ -221,7 +221,7 @@ GUI は Phase 1 から段階的に作り、ここで完成させる。目標は 
 - [x] ヘッダー行の自動判定と NULL の扱い
 - [x] `hoppin inspect`（文字コード、区切り文字、行数、不正行、期間、列の型）と `hoppin convert`（リジェクトファイル付きの文字コード変換）
 - [x] ベンチマーク環境（`benchmarks/run.sh`）: クラウド VM で 100 万行を約 1 秒、メモリ 13 MB
-- [x] Apache Hop との速度比較（ベンチマークの節を参照）
+- [x] Apache Hop との速度比較（Mac M4 で 100 万行・1000 万行。[ベンチマーク](benchmarks/README.md)）
 - [ ] `.hpl` / `.hwf` サンプル収集（Phase 0 へ移動）
 - [x] 引用符内の改行（RFC 4180）に対応。型推論で「不明」な型を出さない（Hop の不満点）
 - [x] ファイルパターンに一致するファイルがなければ既定でエラー。gzip 入力（Hop の不満点）
@@ -258,9 +258,14 @@ GUI は Phase 1 から段階的に作り、ここで完成させる。目標は 
 - [x] CJK の安全性: 通信は UTF-8 / `utf8mb4`、MySQL は strict モード（黙って切り捨てない）、`hoppin db check`（UTF-8 以外のエンコーディング、𠮷 や絵文字が入らない `utf8mb3` 列、ハ = パ となる照合順序、InnoDB 以外のテーブル）
 - [x] 4 つ目のバックエンドとして SQLite（`sqlite:` URL）。ローカルファイル用で、共通の取込シナリオをサーバーなしで毎 PR 実行
 - [x] 実際の PostgreSQL 17・MySQL 8.4・MariaDB 11 を使うテストを CI で実行（サービスコンテナ）。同じ 10 シナリオ（洗い替え、再実行、期間外で中止、空の月で中止、制約違反・金額不一致のロールバック、追記、削除のみ など）を全バックエンドで確認
-- [x] CSV ファイルからの `hoppin db load`（追記・期間指定の洗い替え。`--skip-unchanged` や Webhook を含め Snowflake と同じオプション）
-- [x] Snowflake への期間洗い替え（`hoppin replace --execute`。一時テーブルへのバッチ INSERT、検証、ロールバック、取込履歴）
-- [x] 成功／失敗の Webhook 通知（汎用、Slack / Teams）
+- [x] CSV ファイルからの `hoppin db load`（追記・期間指定の洗い替え。`--skip-unchanged` や Webhook を含め Snowflake と同じオプション。Excel ファイルにも対応）
+- [x] Snowflake 認証・接続（キーペア・OAuth・パスワード。環境変数で指定。[Snowflake](docs/snowflake.ja.md)）
+- [x] Snowflake への期間洗い替え（`hoppin replace --execute`。一時テーブルへのバッチ INSERT。[期間指定の洗い替え](docs/period-replace.ja.md)）
+- [x] 検証失敗時の中止・ロールバック・履歴管理（ファイルハッシュ・実行 ID・`--skip-unchanged`）
+- [x] 識別子を常に引用し、大文字小文字を保つ（CJK や小文字の名前）（Hop の不満点）
+- [x] すべてのエラー経路で接続を閉じ、ロールバックする（Hop の不満点）
+- [x] 成功／失敗の Webhook 通知（Slack / Teams。[通知](docs/notifications.ja.md)）
+- [x] Web UI のプレビュー版: `hoppin serve`（Windows は `start-hoppin.bat`）でドロップした CSV / TSV を確認。ドラッグ＆ドロップ、データプレビュー、5 言語
 - [x] AI クライアント向け MCP サーバー（`hoppin mcp`）: 検査、変換、ドライラン。ロードは `--allow-execute` のときだけ
 
 ## Apache Hop に追いついたと判断する基準

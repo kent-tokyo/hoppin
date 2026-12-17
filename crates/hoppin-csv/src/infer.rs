@@ -205,6 +205,17 @@ fn is_decimal(v: &str) -> bool {
 }
 
 /// Statistics for one column.
+/// `str::trim`, decoding only the first and last characters: values
+/// rarely start or end with whitespace.
+fn trim(v: &str) -> &str {
+    let mut chars = v.chars();
+    match (chars.next(), chars.next_back()) {
+        (Some(a), Some(b)) if a.is_whitespace() || b.is_whitespace() => v.trim(),
+        (Some(a), None) if a.is_whitespace() => "",
+        _ => v,
+    }
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct ColumnStats {
     pub name: String,
@@ -284,7 +295,7 @@ impl ColumnInference {
         for (col, v) in self.columns.iter_mut().zip(fields) {
             let v = v.as_ref();
             // Trimmed once, for the NULL rule and the type checks.
-            let t = v.trim();
+            let t = trim(v);
             if options.null_values.iter().any(|n| n == t) {
                 col.nulls += 1;
                 continue;
@@ -341,6 +352,40 @@ impl ColumnInference {
 
     pub fn columns(&self) -> &[ColumnStats] {
         &self.columns
+    }
+
+    /// Splits the columns round-robin into `parts` inferences, with the
+    /// original index of every column, for inferring columns on threads.
+    pub(crate) fn split(self, parts: usize) -> Vec<(Vec<usize>, ColumnInference)> {
+        let parts = parts.max(1);
+        let mut out: Vec<(Vec<usize>, ColumnInference)> = (0..parts)
+            .map(|_| {
+                (
+                    Vec::new(),
+                    ColumnInference {
+                        columns: Vec::new(),
+                    },
+                )
+            })
+            .collect();
+        for (i, c) in self.columns.into_iter().enumerate() {
+            let (idx, part) = &mut out[i % parts];
+            idx.push(i);
+            part.columns.push(c);
+        }
+        out
+    }
+
+    /// Puts columns from [`split`](Self::split) back in their order.
+    pub(crate) fn join(parts: Vec<(Vec<usize>, ColumnInference)>) -> ColumnInference {
+        let mut all: Vec<(usize, ColumnStats)> = parts
+            .into_iter()
+            .flat_map(|(idx, part)| idx.into_iter().zip(part.columns))
+            .collect();
+        all.sort_by_key(|(i, _)| *i);
+        ColumnInference {
+            columns: all.into_iter().map(|(_, c)| c).collect(),
+        }
     }
 }
 
