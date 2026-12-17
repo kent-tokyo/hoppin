@@ -23,10 +23,10 @@
 | 状態 | 意味 | パイプライン（1,570） | ワークフロー（951） |
 | --- | --- | --- | --- |
 | Ready | そのまま取り込んで実行できる | 104 | 21 |
-| Ready with warnings | 取り込める。一部の設定の動作が異なる（すべて一覧表示） | 189 | 123 |
-| Partial | 種類はすべて対応しているが、まだ対応していない設定がある | 486 | 338 |
-| Planned | ロードマップにある種類を使っている | 5 | 310 |
-| Unsupported | 対応予定のない種類を使っている、または書き直しが必要 | 786 | 159 |
+| Ready with warnings | 取り込める。一部の設定の動作が異なる（すべて一覧表示） | 190 | 123 |
+| Partial | 種類はすべて対応しているが、まだ対応していない設定がある | 508 | 338 |
+| Planned | ロードマップにある種類を使っている | 7 | 310 |
+| Unsupported | 対応予定のない種類を使っている、または書き直しが必要 | 761 | 159 |
 
 「Planned」のワークフローのほとんどは `RunPipelineTests`（Hop のユニットテスト、357 回、ロードマップ Phase 6）待ち。「Unsupported」のパイプラインのほとんどは Neo4j、Beam、メタデータインジェクション、JavaScript を使っている。
 
@@ -37,7 +37,7 @@
 | RunPipelineTests（アクション） | 357 | Phase 6: データセットで Hop のユニットテストを実行 |
 | Neo4j の Transform とアクション | 599 | 予定なし |
 | Get data from XML | 98 | 予定あり |
-| JavaScript（ScriptValueMod、EVAL） | 134 | `calc` / `filter` の式で書き直す。取り込み支援を予定 |
+| JavaScript（ScriptValueMod、EVAL） | 134 | 代入だけのスクリプトは `calc` に変換する（サンプルの約半分）。それ以外は `calc` / `filter` の式で書き直す |
 | メタデータインジェクション | 70 | 書き直し（Hoppin の定義はただの TOML なので、生成すればよい） |
 | Pipeline / Workflow executor | 72 | 予定あり |
 

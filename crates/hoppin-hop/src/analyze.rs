@@ -368,11 +368,14 @@ fn build(
             {
                 workflow_engine += 1;
             } else if f.kind == Kind::Workflow || !matches!(support, Support::Equivalent { .. }) {
-                need(
-                    support.ready_after(),
-                    format!("{} ({})", s.name, s.type_id),
-                    &mut ready,
-                );
+                // JavaScript made of plain assignments is translated on
+                // import; the trial import below tells whether this one is.
+                let after = if s.type_id == "ScriptValueMod" {
+                    Some(1)
+                } else {
+                    support.ready_after()
+                };
+                need(after, format!("{} ({})", s.name, s.type_id), &mut ready);
             }
             if let Some(c) = &s.connection {
                 *connection_uses.entry(c.clone()).or_default() += 1;
@@ -896,7 +899,7 @@ mod tests {
             &dir,
             "js.hpl",
             &pipeline(
-                &[("js", "ScriptValueMod")],
+                &[("inject", "MetaInject")],
                 &[],
                 "<connection>nowhere</connection>",
             ),
@@ -993,7 +996,7 @@ mod tests {
         write(
             &dir,
             "c.hpl",
-            &pipeline(&[("js", "ScriptValueMod")], &[], ""),
+            &pipeline(&[("inject", "MetaInject")], &[], ""),
         );
         // x ⇄ y run each other and z is fine: the loop ends, both stay ready.
         write(

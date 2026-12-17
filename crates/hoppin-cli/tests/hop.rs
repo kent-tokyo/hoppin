@@ -848,3 +848,20 @@ fn import_file_names_and_variables() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn import_simple_javascript() {
+    let dir = temp_copy("js");
+    let hpl = dir.join("スクリプト.hpl");
+    let (ok, out, err) = hoppin(&["hop", "import", hpl.to_str().unwrap()]);
+    assert!(ok, "{out}{err}");
+    assert!(out.contains("translated into calc expressions"), "{out}");
+    let toml = dir.join("スクリプト.hoppin.toml");
+    let (ok, out, err) = hoppin(&["run", toml.to_str().unwrap()]);
+    assert!(ok, "{out}{err}");
+    assert_eq!(
+        std::fs::read_to_string(dir.join("out/スクリプト.csv")).unwrap(),
+        "姓,名,数量,単価,氏名,金額,区分\n山田,太郎,3,500,山田 太郎,1500,大口\n李,小龍,1,800,李 小龍,800,通常\n"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
