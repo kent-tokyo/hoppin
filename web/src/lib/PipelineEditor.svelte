@@ -73,6 +73,7 @@
     type PreviewAnswer,
     type RunAnswer,
     type RunEntry,
+    type RunList,
     type Pipeline,
     type Role,
     type StepType,
@@ -111,6 +112,7 @@
   let runMillis = $state(0);
   let showHistory = $state(false);
   let runs = $state<RunEntry[]>([]);
+  let runStore = $state<RunList['store']>(null);
   let runResult = $state<RunAnswer | null>(null);
   // Passwords typed for connections: kept in this page only, sent with previews and runs.
   let secrets = $state<Record<string, string>>({});
@@ -526,10 +528,21 @@
 
   async function loadRuns() {
     try {
-      runs = await runHistory();
+      const l = await runHistory();
+      runs = l.runs;
+      runStore = l.store;
     } catch (e) {
       loadError = failure(e);
     }
+  }
+
+  /** Rows per second through each step while a run goes. */
+  let rates = $state<Record<string, number>>({});
+
+  /** The rows a step has taken (an input: sent). */
+  function rowsOf(c: Count): number {
+    const s = p.steps.find((x) => x.name === c.step);
+    return s && roleOf(s.type) === 'input' ? c.rows_out : c.rows_in;
   }
 
   async function follow(begin: () => Promise<{ id: number }>) {
@@ -541,12 +554,25 @@
     try {
       const { id } = await begin();
       if (showHistory) loadRuns();
+      rates = {};
+      let last: { millis: number; rows: Record<string, number> } | null = null;
       // Counts so far, until the run ends.
       for (;;) {
         await new Promise((ok) => setTimeout(ok, 250));
         const st = await runStatus(id);
         runMillis = st.millis;
         counts = Object.fromEntries(st.counts.map((c) => [c.step, c]));
+        // Rows per second for each step, smoothed over about a second.
+        const rows = Object.fromEntries(st.counts.map((c) => [c.step, rowsOf(c)]));
+        if (last && st.millis > last.millis) {
+          const next: Record<string, number> = {};
+          for (const [step, n] of Object.entries(rows)) {
+            const now = ((n - (last.rows[step] ?? 0)) * 1000) / (st.millis - last.millis);
+            next[step] = rates[step] === undefined ? now : rates[step] * 0.6 + now * 0.4;
+          }
+          rates = next;
+        }
+        last = { millis: st.millis, rows };
         if (st.answer) {
           runResult = st.answer;
           const at = st.answer.problem?.step;
@@ -942,6 +968,9 @@
                     )}{:else}{i18n.number(c.rows_in)} → {i18n.number(c.rows_out)}{/if}
                   {#if c.to_false}<span class="muted">· {t('pe.count.false', { n: i18n.number(c.to_false) })}</span>{/if}
                   {#if c.rejected + c.to_error}<span class="neg">· {t('pe.count.error', { n: i18n.number(c.rejected + c.to_error) })}</span>{/if}
+                  {#if running && rates[s.name] !== undefined}<span class="muted rate">· {t('pe.count.rate', {
+                        n: i18n.number(Math.round(rates[s.name])),
+                      })}</span>{/if}
                 </span>
               {/if}
               {#if role !== 'input'}<span class="port in" aria-hidden="true"></span>{/if}
@@ -963,7 +992,12 @@
         <section class="preview history" aria-label={t('pe.history.title')}>
           <header>
             <h2>{t('pe.history.title')}</h2>
-            <span class="muted small">{t('pe.history.hint')}</span>
+            <span class="muted small" title={runStore?.path ?? ''}>
+              {#if !runStore}{t('pe.history.hint')}{:else if runStore.keep_days}{t('pe.history.kept', {
+                  days: i18n.number(runStore.keep_days),
+                  path: runStore.path,
+                })}{:else}{t('pe.history.keptAll', { path: runStore.path })}{/if}
+            </span>
             <span class="spacer"></span>
             <button class="icon" title={t('pe.preview.refresh')} aria-label={t('pe.preview.refresh')} onclick={loadRuns}>
               <RefreshCw size={16} strokeWidth={1.5} />
@@ -982,6 +1016,7 @@
                     <th scope="col">{t('pe.history.pipeline')}</th>
                     <th scope="col" class="num">{t('pe.history.read')}</th>
                     <th scope="col" class="num">{t('pe.history.written')}</th>
+                    <th scope="col" class="num">{t('pe.history.rejected')}</th>
                     <th scope="col" class="num">{t('pe.history.time')}</th>
                     <th scope="col"></th>
                   </tr>
@@ -998,12 +1033,14 @@
                       </td>
                       <td class="mono">{when(e.started_at)}</td>
                       <td class="what" title={e.problem?.message ?? ''}>
-                        {e.name || t('pe.untitled')}
+                        {e.name || t(e.kind === 'workflow' ? 'pe.untitledWf' : 'pe.untitled')}
+                        <span class="muted small mono" title={e.version}>{t('pe.history.version', { v: e.version.slice(0, 7) })}</span>
                         {#if e.again_of}<span class="muted small">{t('pe.history.againOf', { id: e.again_of })}</span>{/if}
                         {#if e.problem}<span class="neg small mono">{e.problem.message}</span>{/if}
                       </td>
                       <td class="num mono">{e.done && e.ok ? i18n.number(e.read) : ''}</td>
                       <td class="num mono">{e.done && e.ok ? i18n.number(e.written) : ''}</td>
+                      <td class="num mono" class:neg={e.rejected > 0}>{e.done && e.rejected ? i18n.number(e.rejected) : ''}</td>
                       <td class="num mono">{seconds(e.millis)} s</td>
                       <td class="acts">
                         <button class="link" onclick={() => openRun(e)}>{t('pe.history.open')}</button>

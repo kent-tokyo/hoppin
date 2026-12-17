@@ -29,6 +29,7 @@ hoppin-hop.workspace = true
 http-body-util = "0.1"
 rust-embed = { version = "8", features = ["mime-guess"] }
 serde.workspace = true
+sqlx = { version = "0.9", default-features = false, features = ["sqlite", "runtime-tokio"] }
 serde_json.workspace = true
 tempfile = "3"
 toml = { version = "1", features = ["preserve_order"] }

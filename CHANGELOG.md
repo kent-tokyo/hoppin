@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Run history on disk: `hoppin serve` keeps every run started from the web editor in `.hoppin/history.sqlite` (in the folder it was started in) for 90 days: start time, result, rows read, written and rejected, time, counts per step, a fingerprint of the definition, and the pipeline to open or run again. Passwords are never stored (a password written into a URL is masked); runs going when the server stopped are marked so. `--history FILE`, `--keep-days N` (0 keeps all) and `--no-history`; `GET /api/pipeline/runs` now answers `{runs, store}`
+- Web editor: rows per second for each step while a run goes, next to its row count; the history lists rejected rows and the definition each run ran
+
 ## [0.6.0] - 2026-12-17
 
 Roadmap Phase 5: connectors and bulk loads. Snowflake loads large files with `COPY INTO` through an external stage. Hoppin now reads and writes SQL Server, Oracle, JSON, REST APIs, Parquet, Amazon S3 and SFTP. It loads databases in bulk, upserts by key and reads incrementally. The web UI gains a pipeline and workflow editor, which was started early from Phase 6.
