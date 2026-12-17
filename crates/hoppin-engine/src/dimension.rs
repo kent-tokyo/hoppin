@@ -555,7 +555,7 @@ impl Commit for DimensionWrite {
                 }
                 .await;
                 if let Err(e) = result {
-                    let _ = Session::execute(&mut db, "ROLLBACK").await;
+                    let _ = Session::execute(&mut db, d.rollback()).await;
                     return Err(e);
                 }
                 Ok(())

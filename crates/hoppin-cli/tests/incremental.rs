@@ -190,3 +190,80 @@ fn copy_between_databases() {
     assert!(err.contains("--state FILE"), "{err}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// `db copy --create` and an incremental upsert into each server database
+/// whose test URL is set (HOPPIN_TEST_POSTGRES_URL, HOPPIN_TEST_MYSQL_URL,
+/// HOPPIN_TEST_SQLSERVER_URL), then the rows read back exactly.
+#[test]
+fn copy_into_server_databases() {
+    let dir = std::env::temp_dir().join(format!("hoppin-copy-srv-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let from = format!("sqlite://{}?mode=rwc", dir.join("店.db").display());
+    sql(
+        &from,
+        &[
+            "CREATE TABLE 注文 (注文番号 INTEGER NOT NULL, 顧客 VARCHAR(20), 金額 DECIMAL(14,2), 更新 TEXT)",
+            "INSERT INTO 注文 VALUES (1, '山田 太郎', 1234.50, '2026-12-01'), (2, '𠮷田', -5.00, '2026-12-02'), (3, '김민준', 0.01, '2026-12-02')",
+        ],
+    );
+    for var in [
+        "HOPPIN_TEST_POSTGRES_URL",
+        "HOPPIN_TEST_MYSQL_URL",
+        "HOPPIN_TEST_SQLSERVER_URL",
+    ] {
+        let Ok(to) = std::env::var(var) else {
+            eprintln!("skipping: {var} is not set");
+            continue;
+        };
+        sql(&to, &["DROP TABLE IF EXISTS hoppin_copy_注文"]);
+        let state = dir.join(format!("{var}.state.json"));
+        let run = |extra: &[&str]| {
+            let mut a = vec![
+                "db",
+                "copy",
+                "--from",
+                &from,
+                "--table",
+                "注文",
+                "--to",
+                &to,
+                "--to-table",
+                "hoppin_copy_注文",
+            ];
+            a.extend(extra);
+            hoppin(&a)
+        };
+        let (code, out, err) = run(&["--create", "--keys", "注文番号"]);
+        assert_eq!(code, Some(0), "{var}: {out}{err}");
+        assert!(out.contains("3 rows read, 3 written"), "{var}: {out}");
+        let inc = [
+            "--mode",
+            "upsert",
+            "--keys",
+            "注文番号",
+            "--incremental",
+            "更新",
+            "--state",
+            state.to_str().unwrap(),
+        ];
+        let (code, out, err) = run(&inc);
+        assert_eq!(code, Some(0), "{var}: {out}{err}");
+        let (code, out, err) = hoppin(&[
+            "db",
+            "export",
+            "--url",
+            &to,
+            "--query",
+            "SELECT 注文番号, 顧客, 金額 FROM hoppin_copy_注文 ORDER BY 注文番号",
+        ]);
+        assert_eq!(code, Some(0), "{var}: {out}{err}");
+        assert_eq!(
+            out.replace("\r\n", "\n"),
+            "注文番号,顧客,金額\n1,山田 太郎,1234.50\n2,𠮷田,-5.00\n3,김민준,0.01\n",
+            "{var}"
+        );
+        sql(&to, &["DROP TABLE hoppin_copy_注文"]);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

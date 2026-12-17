@@ -212,14 +212,15 @@ pub fn change_checks(
             let total = |from: &str| {
                 format!(
                     "SELECT {}",
-                    int_of(d, &format!("ROUND(COALESCE(SUM({q}), 0))"))
+                    int_of(d, &round(d, &format!("COALESCE(SUM({q}), 0)")))
                 ) + &format!(" FROM {from} WHERE {p}")
             };
             let bp = format!(
                 "CASE WHEN o.v IS NULL OR o.v = 0 THEN {NO_BASE}\n  \
                  WHEN ABS(COALESCE(n.v, 0) - o.v) >= 10000000000 * ABS(o.v) \
                  THEN SIGN(COALESCE(n.v, 0) - o.v) * {CLAMP_BP}\n  \
-                 ELSE ROUND((COALESCE(n.v, 0) - o.v) * 10000.0 / ABS(o.v)) END"
+                 ELSE {} END",
+                round(d, "(COALESCE(n.v, 0) - o.v) * 10000.0 / ABS(o.v)")
             );
             checks.push(ChangeCheck {
                 period,
@@ -237,6 +238,15 @@ pub fn change_checks(
     checks
 }
 
+/// `expr` rounded to a whole number (SQL Server's ROUND needs the digits).
+fn round(d: Dialect, expr: &str) -> String {
+    if d == Dialect::SqlServer {
+        format!("ROUND({expr}, 0)")
+    } else {
+        format!("ROUND({expr})")
+    }
+}
+
 /// `expr` as a 64-bit integer.
 fn int_of(d: Dialect, expr: &str) -> String {
     let ty = match d {
@@ -244,6 +254,7 @@ fn int_of(d: Dialect, expr: &str) -> String {
         Dialect::Postgres => "BIGINT",
         Dialect::MySql | Dialect::MariaDb => "SIGNED",
         Dialect::Sqlite => "INTEGER",
+        Dialect::SqlServer => "BIGINT",
     };
     format!("CAST({expr} AS {ty})")
 }

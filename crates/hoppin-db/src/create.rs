@@ -81,6 +81,9 @@ pub fn create_table(d: Dialect, table: &str, columns: &[ColumnDef], keys: &[Stri
 }
 
 fn sql_type(d: Dialect, c: &ColumnDef, is_key: bool) -> String {
+    if d == Dialect::SqlServer {
+        return sqlserver_type(c, is_key);
+    }
     let my = d.is_mysql_family();
     let lower = c.declared.to_ascii_lowercase();
     match c.ty {
@@ -116,6 +119,43 @@ fn sql_type(d: Dialect, c: &ColumnDef, is_key: bool) -> String {
             None if my && is_key => "VARCHAR(255)".into(),
             None if my => "LONGTEXT".into(),
             None => "TEXT".into(),
+        },
+    }
+}
+
+/// SQL Server types: text is always `nvarchar` (Unicode whatever the
+/// collation), decimals keep their precision up to 38.
+fn sqlserver_type(c: &ColumnDef, is_key: bool) -> String {
+    let lower = c.declared.to_ascii_lowercase();
+    match c.ty {
+        ColumnType::Integer => "BIGINT".into(),
+        ColumnType::Decimal { precision, scale } => match (precision, scale) {
+            (Some(p), s) if p <= 38 => format!("DECIMAL({p},{})", s.unwrap_or(0)),
+            (Some(_), Some(s)) => format!("DECIMAL(38,{})", s.min(38)),
+            _ => "DECIMAL(38,10)".into(),
+        },
+        ColumnType::Float => "FLOAT".into(),
+        ColumnType::Date => "DATE".into(),
+        ColumnType::Timestamp => "DATETIME2(6)".into(),
+        ColumnType::Other
+            if lower.starts_with("bool") || lower == "tinyint(1)" || lower == "bit" =>
+        {
+            "BIT".into()
+        }
+        ColumnType::Other => match c.length {
+            Some(n)
+                if n <= 4000
+                    && !lower.contains("var")
+                    && (lower.starts_with("char")
+                        || lower.starts_with("nchar")
+                        || lower == "bpchar") =>
+            {
+                format!("NCHAR({n})")
+            }
+            Some(n) if n <= 4000 => format!("NVARCHAR({n})"),
+            // An index key is at most 1,700 bytes.
+            _ if is_key => "NVARCHAR(450)".into(),
+            _ => "NVARCHAR(MAX)".into(),
         },
     }
 }
@@ -175,5 +215,12 @@ mod tests {
         assert!(pg.contains("\"率\" NUMERIC,"), "{pg}");
         assert!(pg.contains("\"備考\" TEXT"), "{pg}");
         assert!(!pg.contains("PRIMARY KEY"), "{pg}");
+        let ms = create_table(Dialect::SqlServer, "dbo.売上", &cols, &keys);
+        assert!(ms.starts_with("CREATE TABLE [dbo].[売上] ("), "{ms}");
+        assert!(ms.contains("[伝票番号] NVARCHAR(20) NOT NULL"), "{ms}");
+        assert!(ms.contains("[金額] DECIMAL(14,2)"), "{ms}");
+        assert!(ms.contains("[備考] NVARCHAR(MAX)"), "{ms}");
+        assert!(ms.contains("[済] BIT"), "{ms}");
+        assert!(ms.contains("[日時] DATETIME2(6)"), "{ms}");
     }
 }
