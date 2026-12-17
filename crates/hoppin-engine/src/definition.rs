@@ -152,6 +152,17 @@ pub enum StepKind {
         /// `lines` (default) or `array`.
         format: Option<String>,
     },
+    /// An Apache Parquet file (see [`crate::parquet`]).
+    ParquetInput {
+        file: String,
+        /// Columns to read, in this order (empty: all).
+        columns: Vec<String>,
+    },
+    ParquetOutput {
+        file: String,
+        /// `snappy` (default), `zstd` or `none`.
+        compression: Option<String>,
+    },
     /// Rows from a JSON web API, page by page (see [`crate::rest`]).
     RestInput {
         url: String,
@@ -411,6 +422,8 @@ pub const STEP_TYPES: &[&str] = &[
     "excel-output",
     "json-input",
     "json-output",
+    "parquet-input",
+    "parquet-output",
     "rest-input",
     "db-input",
     "db-output",
@@ -453,6 +466,8 @@ impl StepKind {
             StepKind::JsonInput { .. } => "json-input",
             StepKind::RestInput { .. } => "rest-input",
             StepKind::JsonOutput { .. } => "json-output",
+            StepKind::ParquetInput { .. } => "parquet-input",
+            StepKind::ParquetOutput { .. } => "parquet-output",
             StepKind::DbInput { .. } => "db-input",
             StepKind::DbOutput { .. } => "db-output",
             StepKind::Select { .. } => "select",
@@ -533,6 +548,7 @@ impl StepKind {
             StepKind::CsvInput { .. }
                 | StepKind::ExcelInput { .. }
                 | StepKind::JsonInput { .. }
+                | StepKind::ParquetInput { .. }
                 | StepKind::RestInput { .. }
                 | StepKind::DbInput { .. }
         )
@@ -544,6 +560,7 @@ impl StepKind {
             StepKind::CsvOutput { .. }
                 | StepKind::ExcelOutput { .. }
                 | StepKind::JsonOutput { .. }
+                | StepKind::ParquetOutput { .. }
                 | StepKind::DbOutput { .. }
         )
     }
@@ -923,6 +940,8 @@ pub fn step_keys(ty: &str) -> Option<&'static [&'static str]> {
         "excel-output" => &["file"],
         "json-input" => &["file", "format", "path", "columns"],
         "json-output" => &["file", "format"],
+        "parquet-input" => &["file", "columns"],
+        "parquet-output" => &["file", "compression"],
         "rest-input" => &[
             "url",
             "method",
@@ -1093,6 +1112,22 @@ fn parse_step(t: &Table, n: usize) -> Result<StepDef, String> {
             StepKind::JsonOutput {
                 file: file()?,
                 format,
+            }
+        }
+        "parquet-input" => StepKind::ParquetInput {
+            file: file()?,
+            columns: match get("columns") {
+                None => Vec::new(),
+                Some(v) => list(v, "columns").map_err(|e| format!("{what}: {e}"))?,
+            },
+        },
+        "parquet-output" => {
+            let compression = opt("compression")?;
+            crate::parquet::ParquetCompression::parse(compression.as_deref())
+                .map_err(|e| format!("{what}: {e}"))?;
+            StepKind::ParquetOutput {
+                file: file()?,
+                compression,
             }
         }
         "rest-input" => {
@@ -1819,6 +1854,16 @@ impl PipelineDef {
                 StepKind::JsonOutput { file, format } => {
                     let _ = writeln!(o, "file = {}", q(file));
                     opt(&mut o, "format", format);
+                }
+                StepKind::ParquetInput { file, columns } => {
+                    let _ = writeln!(o, "file = {}", q(file));
+                    if !columns.is_empty() {
+                        arr(&mut o, columns);
+                    }
+                }
+                StepKind::ParquetOutput { file, compression } => {
+                    let _ = writeln!(o, "file = {}", q(file));
+                    opt(&mut o, "compression", compression);
                 }
                 StepKind::RestInput {
                     url,

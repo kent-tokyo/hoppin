@@ -47,6 +47,7 @@ file = "out/売上_${YM}.csv"
 |---|---|
 | `csv-input` | `file`。`encoding`（省略時は自動判定）、`delimiter`（自動判定。タブは `\t`）、`header`（`true` / `false`。自動判定） |
 | `json-input` | `file`。`format`（`lines`: 1 行に 1 オブジェクト、`array`。自動判定）、`path`（行の配列の位置 `data.items`）、`columns`（既定は先頭 1,000 行に出てくる全キー）。入れ子のオブジェクトはドット区切りの列（`customer.name`）、配列は JSON テキストのまま。数値は書かれた桁のまま（`0.10`、`12345678901234.567`） |
+| `parquet-input` | `file`。`columns`（既定はすべて、ファイルの順）。Parquet の `DECIMAL(p,s)` は正確な小数、整数は整数、`DATE` は日付、タイムスタンプはタイムスタンプとして読む（タイムゾーン付きで保存された値は UTC として読む）。その他の型（リスト・構造体・バイナリ）はテキストとして読む |
 | `rest-input` | `url`。`headers`（`{ Authorization = "Bearer ${API_TOKEN}" }`）、`method`（既定 `GET`。`POST` は `body` と一緒に）、`path`・`columns` は `json-input` と同じ。ページ送り: `next`（次ページの URL がある応答内の位置 `links.next`。`cursor-param = "cursor"` を付けるとその値をカーソルとしてクエリに付けて送る）、または `page-param = "page"`（`page-start`、既定 1 から、行のないページまで）、どちらもなければ `Link: rel="next"` ヘッダー。`max-pages`（既定 1000）で終わらない取得を止める。HTTP 429・5xx は 3 回まで再試行（`Retry-After` に従う）。メッセージの URL はクエリを除いて表示し、ヘッダーは表示しない |
 | `excel-input` | `file`。`sheet`（省略時は先頭のシート）、`header-row`（1 始まり。`0` はヘッダーなし。省略時は自動判定）、`range`（読むセル範囲 `B3:F200`。`B3:F` は最終行まで） |
 | `db-input` | `url`。`query`（`SELECT ...`）または `table`（`schema.table`。全行を読む）。`incremental`（列名。前回以降の行だけを読む） |
@@ -80,6 +81,7 @@ file = "out/売上_${YM}.csv"
 | `csv-output` | `file`。`encoding`（UTF-8）、`delimiter`（`,`） |
 | `excel-output` | `file`（`.xlsx`） |
 | `json-output` | `file`。`format`（既定 `lines`、または `array`）。数値は正確な桁で、日付は ISO 形式の文字列で書く |
+| `parquet-output` | `file`。`compression`（既定 `snappy`、`zstd`、`none`）。列の型は行の型から決まる: `decimal(p,s)` → `DECIMAL(p,s)`、整数 → `INT64`、日付 → `DATE`、タイムスタンプ → タイムゾーンなしのマイクロ秒、テキスト → UTF-8 文字列。型は `cast` ステップで指定する。列の小数桁を超える値はエラーにし、丸めない。100 万行で約 1.2 秒（37 MB の CSV が 7 MB） |
 | `db-output` | `url`、`table`。`truncate`（`true`: 先にテーブルの行を削除）。`mode`（既定 `insert`、`upsert`、`update`、`delete`）と `keys`、任意で `update` |
 
 すべてのステップに `name`（重複不可）があり、`note` も書ける。入力の列は `cast` で変換するまで文字列。

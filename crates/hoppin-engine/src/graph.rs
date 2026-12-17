@@ -516,6 +516,15 @@ impl Segment {
                 let file = OutputFile::create(&path).map_err(|e| werr(e.to_string()))?;
                 Box::new(JsonOut(crate::json::JsonWriter::new(file, format)))
             }
+            StepKind::ParquetOutput { compression, .. } => {
+                let compression = crate::parquet::ParquetCompression::parse(compression.as_deref())
+                    .map_err(real)?;
+                let file = OutputFile::create(&path).map_err(|e| werr(e.to_string()))?;
+                Box::new(ParquetOut(crate::parquet::ParquetWriter::new(
+                    file,
+                    compression,
+                )))
+            }
             _ => unreachable!("only outputs"),
         };
         sink.begin(&spec.schema)?;
@@ -678,6 +687,30 @@ impl FileOut for JsonOut {
         self.0
             .finish()
             .map_err(|e| DataError::new(Location::default(), e.to_string()))
+    }
+    fn pending(&mut self) -> Option<Pending> {
+        self.0.into_file().map(Pending::File)
+    }
+}
+
+struct ParquetOut(crate::parquet::ParquetWriter);
+
+impl FileOut for ParquetOut {
+    fn begin(&mut self, schema: &Schema) -> Result<(), DataError> {
+        self.0
+            .begin(schema)
+            .map_err(|e| DataError::new(Location::default(), e))
+    }
+    fn write(&mut self, row: &Row) -> Result<Option<String>, DataError> {
+        self.0
+            .write(row)
+            .map(|_| None)
+            .map_err(|e| DataError::new(Location::default(), e))
+    }
+    fn finish(&mut self) -> Result<(), DataError> {
+        self.0
+            .finish()
+            .map_err(|e| DataError::new(Location::default(), e))
     }
     fn pending(&mut self) -> Option<Pending> {
         self.0.into_file().map(Pending::File)

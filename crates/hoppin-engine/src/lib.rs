@@ -18,6 +18,7 @@ mod graph;
 pub mod join;
 pub mod json;
 pub mod memory;
+pub mod parquet;
 pub mod pivot;
 pub mod rest;
 pub mod runner;

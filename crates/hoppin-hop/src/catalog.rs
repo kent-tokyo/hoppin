@@ -59,6 +59,8 @@ pub fn transform(type_id: &str) -> Support {
         "TableOutput" => eq("hoppin db load / replace (append)"),
         "PGBulkLoader" | "MySqlBulkLoader" => eq("db-output (bulk)"),
         "JsonInput" => eq("json-input"),
+        "ParquetFileInput" => eq("parquet-input"),
+        "ParquetFileOutput" => eq("parquet-output"),
         "InsertUpdate" | "Update" | "Delete" => eq("db-output upsert / update / delete"),
         "SelectValues" => eq("select, rename, cast"),
         "FilterRows" => eq("row filter"),
@@ -117,8 +119,6 @@ pub fn transform(type_id: &str) -> Support {
         | "XMLOutput"
         | "AdvancedXMLOutput"
         | "AddXML"
-        | "ParquetFileInput"
-        | "ParquetFileOutput"
         | "SynchronizeAfterMerge"
         | "SnowflakeBulkLoader"
         | "MsSqlServerBulkLoader"
