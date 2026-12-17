@@ -478,7 +478,10 @@ pub fn plan_replace(
                 sql: format!(
                     "SELECT COUNT(*) FROM {stage} WHERE {col} IS NULL OR NOT ({in_months})"
                 ),
-                reason: "stage has rows outside the months being loaded".into(),
+                reason: "stage has rows outside the months being loaded, or with an empty period column \
+                         (total lines of reports often have one: --skip-total-rows or \
+                         --skip-rows leaves them out)"
+                    .into(),
             },
             Step::ExpectZero {
                 sql: format!(

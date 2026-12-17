@@ -16,7 +16,7 @@ CREATE TABLE IF NOT EXISTS "資料庫"."銷售"."HOPPIN_LOAD_HISTORY" (
 ALTER TABLE "資料庫"."銷售"."HOPPIN_LOAD_HISTORY" ADD COLUMN IF NOT EXISTS fingerprint VARCHAR;
 CREATE OR REPLACE TEMPORARY TABLE "資料庫"."銷售"."HOPPIN_STAGE_銷售明細_year_2026" LIKE "資料庫"."銷售"."銷售明細";
 -- [load] source files are loaded into "資料庫"."銷售"."HOPPIN_STAGE_銷售明細_year_2026" here (COPY INTO)
--- [check] must return 0, otherwise abort: stage has rows outside the months being loaded
+-- [check] must return 0, otherwise abort: stage has rows outside the months being loaded, or with an empty period column (total lines of reports often have one: --skip-total-rows or --skip-rows leaves them out)
 SELECT COUNT(*) FROM "資料庫"."銷售"."HOPPIN_STAGE_銷售明細_year_2026" WHERE "年月" IS NULL OR NOT ("年月" IN ('202601', '202602', '202603', '202604', '202605', '202606', '202607', '202608', '202609', '202610'));
 -- [check] must return 0, otherwise abort: a month being loaded has no rows in the source files
 SELECT COUNT(*) FROM (VALUES ('202601'), ('202602'), ('202603'), ('202604'), ('202605'), ('202606'), ('202607'), ('202608'), ('202609'), ('202610')) AS m(ym)

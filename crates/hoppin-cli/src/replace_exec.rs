@@ -1,6 +1,8 @@
 //! `hoppin replace`: build the period replace plan and, with `--execute`, run
 //! it on Snowflake, then send the webhook notification.
 
+use hoppin_core::rowfilter::{RowFilter, Rule};
+use hoppin_core::unpivot::{Bound, Unpivot};
 use std::path::Path;
 use std::time::Instant;
 
@@ -108,7 +110,9 @@ fn execute(p: &Prepared) -> Result<Outcome, String> {
         .with_source_names(p.sources.clone())
         .with_added(p.added.clone())
         .with_excel_options(p.excel.clone())
-        .with_csv_options(p.csv.clone());
+        .with_csv_options(p.csv.clone())
+        .with_row_filter(p.row_filter.clone())
+        .with_unpivot(p.unpivot.clone());
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -131,6 +135,12 @@ fn execute(p: &Prepared) -> Result<Outcome, String> {
         run_plan(&mut session, plan, &mut source, RunOptions::default())
             .await
             .map(|r| {
+                if let Some(s) = source.row_filter().summary() {
+                    println!("{s}");
+                }
+                if let Some(s) = source.unpivot_summary() {
+                    println!("{s}");
+                }
                 crate::db_load::print_comparisons(&r.comparisons);
                 Outcome {
                     rows: r.rows,
@@ -173,6 +183,20 @@ pub struct CsvFiles {
     csv: CsvOptions,
     /// File and row (CSV line, sheet row) of the last row returned.
     last: Option<(String, u64)>,
+    /// Rows to leave out (`--skip-rows`, `--skip-total-rows`).
+    filter: RowFilter,
+    /// Column of each filter rule in the current file.
+    filter_pos: Vec<Option<usize>>,
+    /// Month columns turned into rows (`--unpivot`).
+    unpivot: Option<Unpivot>,
+    /// `unpivot` matched to the current file's header.
+    bound: Option<Bound>,
+    /// Rows from an unpivoted record not returned yet.
+    pending: std::collections::VecDeque<Vec<Option<String>>>,
+    /// Empty values left out by the unpivot.
+    unpivot_empty: u64,
+    /// Columns of other periods left out by the unpivot, per file.
+    unpivot_left_out: Vec<String>,
 }
 
 /// The file being read.
@@ -205,8 +229,20 @@ pub fn read_options() -> CsvOptions {
 /// How the files are read, as text, for the load fingerprint: the CSV
 /// settings and the Excel settings (sheet, header rows, ...; a password is
 /// never included).
-pub fn read_options_label(csv: &CsvOptions, excel: &ExcelOptions) -> String {
-    format!("csv {csv:?}; excel {excel:?}")
+pub fn read_options_label(
+    csv: &CsvOptions,
+    excel: &ExcelOptions,
+    skip: &[Rule],
+    unpivot: Option<&Unpivot>,
+) -> String {
+    let mut s = format!("csv {csv:?}; excel {excel:?}");
+    if !skip.is_empty() {
+        s.push_str(&format!("; skip {skip:?}"));
+    }
+    if let Some(u) = unpivot {
+        s.push_str(&format!("; unpivot {u:?}"));
+    }
+    s
 }
 
 /// Files `replace` can load: CSV / TSV / TXT (plain or gzip) and
@@ -276,7 +312,91 @@ impl CsvFiles {
             excel: crate::excel_cmd::default_options(),
             csv: read_options(),
             last: None,
+            filter: RowFilter::default(),
+            filter_pos: Vec::new(),
+            unpivot: None,
+            bound: None,
+            pending: std::collections::VecDeque::new(),
+            unpivot_empty: 0,
+            unpivot_left_out: Vec::new(),
         }
+    }
+
+    /// Turn columns into rows while reading (`--unpivot`).
+    pub fn with_unpivot(mut self, unpivot: Option<Unpivot>) -> CsvFiles {
+        self.unpivot = unpivot;
+        self
+    }
+
+    /// What the unpivot left out (empty values, columns of other periods).
+    pub fn unpivot_summary(&self) -> Option<String> {
+        let mut parts = Vec::new();
+        if self.unpivot_empty > 0 {
+            parts.push(format!(
+                "{} empty value{} not loaded (--unpivot-keep-empty loads them as NULL)",
+                self.unpivot_empty,
+                if self.unpivot_empty == 1 { "" } else { "s" }
+            ));
+        }
+        if !self.unpivot_left_out.is_empty() {
+            parts.push(format!(
+                "columns of periods not being loaded left out: {}",
+                self.unpivot_left_out.join("; ")
+            ));
+        }
+        (!parts.is_empty()).then(|| format!("unpivot: {}", parts.join("; ")))
+    }
+
+    /// The header used to find the columns to load: the file's, or the
+    /// one after unpivoting.
+    fn bind_header(&mut self, path: &str, headers: &[String]) -> Result<Vec<usize>, String> {
+        self.filter_pos = self.filter.bind(path, headers)?;
+        self.bound = match &self.unpivot {
+            Some(u) => Some(u.bind(path, headers)?),
+            None => None,
+        };
+        if let Some(b) = &self.bound
+            && !b.left_out.is_empty()
+        {
+            self.unpivot_left_out
+                .push(format!("{path} ({})", b.left_out.join(", ")));
+        }
+        let header = self.bound.as_ref().map_or(headers, |b| b.header.as_slice());
+        crate::load_columns::column_index(path, header, &self.read)
+    }
+
+    /// Unpivot a whole record into `pending`, keeping the loaded columns.
+    fn push_unpivoted(
+        &mut self,
+        full: &[Option<String>],
+        index: &[usize],
+        extra: &[Option<String>],
+    ) {
+        let (Some(u), Some(b)) = (&self.unpivot, &self.bound) else {
+            return;
+        };
+        let (rows, empty) = u.expand(b, full);
+        self.unpivot_empty += empty;
+        for r in rows {
+            self.pending.push_back(
+                index
+                    .iter()
+                    .map(|&i| r[i].clone())
+                    .chain(extra.iter().cloned())
+                    .collect(),
+            );
+        }
+    }
+
+    /// Rows to leave out while reading.
+    pub fn with_row_filter(mut self, filter: RowFilter) -> CsvFiles {
+        self.filter = filter;
+        self
+    }
+
+    /// The row filter, with the rows it skipped so far.
+    pub fn row_filter(&self) -> &RowFilter {
+        &self.filter
     }
 
     /// Read the columns from file columns with other names
@@ -332,7 +452,7 @@ impl CsvFiles {
                 .map_err(|e| format!("{path}: {e}"))?;
             let reader =
                 ExcelReader::open(&path, self.excel.clone()).map_err(|e| format!("{path}: {e}"))?;
-            let index = crate::load_columns::column_index(&path, reader.headers(), &self.read)?;
+            let index = self.bind_header(&path, reader.headers())?;
             self.current = Some(Current::Excel {
                 path,
                 reader: Box::new(reader),
@@ -342,7 +462,7 @@ impl CsvFiles {
         } else {
             let (reader, hasher) =
                 open_hashed(&path, &self.csv).map_err(|e| format!("{path}: {e}"))?;
-            let index = crate::load_columns::column_index(&path, reader.headers(), &self.read)?;
+            let index = self.bind_header(&path, reader.headers())?;
             self.current = Some(Current::Csv {
                 path,
                 reader: Box::new(reader),
@@ -352,6 +472,29 @@ impl CsvFiles {
         }
         Ok(true)
     }
+}
+
+/// A spreadsheet cell as loaded: `None` for empty, an error cell stops the
+/// load with its row and column.
+fn excel_value(
+    path: &str,
+    row: u32,
+    header: &str,
+    cell: Option<&Cell>,
+) -> Result<Option<String>, String> {
+    Ok(match cell {
+        None => None,
+        Some(Cell::Error(e)) => {
+            return Err(format!(
+                "{path} row {row} column {header}: the cell holds the Excel error {e}"
+            ));
+        }
+        Some(c) if c.is_null() => None,
+        // A date cell (midnight) as `YYYY-MM-DD`, which a DATE column and a
+        // TIMESTAMP column both accept.
+        Some(Cell::Timestamp(t)) if hoppin_excel::cell::is_midnight(t) => Some(t.date.to_string()),
+        Some(c) => Some(c.to_text()),
+    })
 }
 
 /// The hash of the whole file. The reader normally consumes every byte; if
@@ -376,6 +519,9 @@ impl RowSource for CsvFiles {
 
     fn next_row(&mut self) -> Result<Option<Vec<Option<String>>>, String> {
         loop {
+            if let Some(r) = self.pending.pop_front() {
+                return Ok(Some(r));
+            }
             if self.current.is_none() && !self.open_next()? {
                 return Ok(None);
             }
@@ -407,6 +553,32 @@ impl RowSource for CsvFiles {
                     }
                     Some(Ok(Row::Good(rec))) => {
                         let options = reader.options();
+                        if !self.filter.is_empty() {
+                            let all: Vec<Option<&str>> = rec
+                                .fields
+                                .iter()
+                                .map(|v| (!options.is_null(v)).then_some(v.as_str()))
+                                .collect();
+                            if self.filter.check(&self.filter_pos, &all, path, rec.line) {
+                                continue;
+                            }
+                        }
+                        self.last = Some((path.clone(), rec.line));
+                        if self.unpivot.is_some() {
+                            let full: Vec<Option<String>> = rec
+                                .fields
+                                .iter()
+                                .map(|v| (!options.is_null(v)).then(|| v.to_string()))
+                                .collect();
+                            let index = index.clone();
+                            let extra: Vec<Option<String>> = self
+                                .added
+                                .iter()
+                                .map(|a| a.value.for_file(path, None))
+                                .collect();
+                            self.push_unpivoted(&full, &index, &extra);
+                            continue;
+                        }
                         let mut row: Vec<Option<String>> = index
                             .iter()
                             .map(|&i| {
@@ -415,7 +587,6 @@ impl RowSource for CsvFiles {
                             })
                             .collect();
                         row.extend(self.added.iter().map(|a| a.value.for_file(path, None)));
-                        self.last = Some((path.clone(), rec.line));
                         return Ok(Some(row));
                     }
                 },
@@ -430,33 +601,46 @@ impl RowSource for CsvFiles {
                         self.current = None;
                     }
                     Some(row) => {
-                        let headers = reader.headers();
-                        let mut values = Vec::with_capacity(index.len());
-                        for &i in index.iter() {
-                            values.push(match row.cells.get(i) {
-                                None => None,
-                                Some(Cell::Error(e)) => {
-                                    return Err(format!(
-                                        "{path} row {} column {}: the cell holds the Excel error {e}",
-                                        row.row, headers[i]
-                                    ));
-                                }
-                                Some(c) if c.is_null() => None,
-                                // A date cell (midnight) as `YYYY-MM-DD`, which a
-                                // DATE column and a TIMESTAMP column both accept.
-                                Some(Cell::Timestamp(t)) if hoppin_excel::cell::is_midnight(t) => {
-                                    Some(t.date.to_string())
-                                }
-                                Some(c) => Some(c.to_text()),
-                            });
-                        }
-                        let sheet = reader.info().sheet.as_str();
-                        values.extend(
-                            self.added
+                        if !self.filter.is_empty() {
+                            let texts: Vec<Option<String>> = row
+                                .cells
                                 .iter()
-                                .map(|a| a.value.for_file(path, Some(sheet))),
-                        );
+                                .map(|c| match c {
+                                    Cell::Error(_) => None,
+                                    c if c.is_null() => None,
+                                    c => Some(c.to_text()),
+                                })
+                                .collect();
+                            let all: Vec<Option<&str>> =
+                                texts.iter().map(Option::as_deref).collect();
+                            if self
+                                .filter
+                                .check(&self.filter_pos, &all, path, row.row as u64)
+                            {
+                                continue;
+                            }
+                        }
+                        let headers = reader.headers();
+                        let sheet = reader.info().sheet.as_str();
+                        let extra: Vec<Option<String>> = self
+                            .added
+                            .iter()
+                            .map(|a| a.value.for_file(path, Some(sheet)))
+                            .collect();
                         self.last = Some((path.clone(), row.row as u64));
+                        if self.unpivot.is_some() {
+                            let full = (0..headers.len())
+                                .map(|i| excel_value(path, row.row, &headers[i], row.cells.get(i)))
+                                .collect::<Result<Vec<_>, _>>()?;
+                            let index = index.clone();
+                            self.push_unpivoted(&full, &index, &extra);
+                            continue;
+                        }
+                        let mut values = index
+                            .iter()
+                            .map(|&i| excel_value(path, row.row, &headers[i], row.cells.get(i)))
+                            .collect::<Result<Vec<_>, _>>()?;
+                        values.extend(extra);
                         return Ok(Some(values));
                     }
                 },
@@ -753,5 +937,81 @@ mod tests {
         assert!(is_csv("a/売上_202611.TSV.GZ"));
         assert!(!is_csv("売上_202611.gz"));
         assert!(!is_csv("売上_202611.xlsx"));
+    }
+
+    #[test]
+    fn skip_rows_leave_out_total_lines_in_csv_and_excel() {
+        let d = tempdir("skip-rows");
+        let c = write(
+            &d,
+            "売上_202611.csv",
+            "売上番号,年月,店舗,金額\n1,202611,本店,100\n,202611,【小計】,100\n\
+             2,202611,返品センター,-5\n,,合計,95\n"
+                .as_bytes(),
+        );
+        let filter = RowFilter::new(vec![
+            Rule::Totals,
+            Rule::parse("店舗=返品センター").unwrap(),
+        ]);
+        let mut src =
+            CsvFiles::new(vec![c], vec!["年月".into(), "金額".into()]).with_row_filter(filter);
+        let mut rows = Vec::new();
+        while let Some(r) = src.next_row().unwrap() {
+            rows.push(r);
+        }
+        assert_eq!(rows, vec![vec![Some("202611".into()), Some("100".into())]]);
+        let summary = src.row_filter().summary().unwrap();
+        assert!(summary.starts_with("skipped 3 rows: "), "{summary}");
+        assert!(
+            summary.contains("row 3 (total row (【小計】))"),
+            "{summary}"
+        );
+        assert!(summary.contains("row 4 (店舗=返品センター)"), "{summary}");
+
+        // The report layout fixture ends with a 合計 line under the data.
+        let x = excel_fixture(&d, "report_layout.xlsx", "売上明細表_202611.xlsx");
+        let mut opts = crate::excel_cmd::default_options();
+        opts.header = "4".parse().unwrap();
+        let cols = vec!["伝票番号".to_string(), "金額（税込）".to_string()];
+        let mut src = CsvFiles::new(vec![x], cols)
+            .with_excel_options(opts)
+            .with_row_filter(RowFilter::new(vec![Rule::Totals]));
+        let mut ids = Vec::new();
+        while let Some(r) = src.next_row().unwrap() {
+            ids.push(r[0].clone());
+        }
+        assert!(!ids.contains(&Some("合計".into())), "{ids:?}");
+        assert!(ids.contains(&Some("0003".into())), "{ids:?}");
+        assert_eq!(src.row_filter().skipped, 1);
+    }
+
+    #[test]
+    fn unpivot_month_columns_after_skipping_totals() {
+        let d = tempdir("unpivot");
+        let c = write(
+            &d,
+            "推移_202611.csv",
+            "店舗,2026年10月,2026年11月\n本店,110,120\n新宿,,220\n合計,110,340\n".as_bytes(),
+        );
+        let mut u = Unpivot::parse("2026年10月..2026年11月", Some("対象月,金額")).unwrap();
+        u.labels = hoppin_core::unpivot::LabelFormat::YearMonth;
+        let mut src = CsvFiles::new(vec![c], vec!["対象月".into(), "店舗".into(), "金額".into()])
+            .with_row_filter(RowFilter::new(vec![Rule::Totals]))
+            .with_unpivot(Some(u));
+        let mut rows = Vec::new();
+        while let Some(r) = src.next_row().unwrap() {
+            rows.push(r);
+        }
+        let s = |v: &[&str]| v.iter().map(|x| Some(x.to_string())).collect::<Vec<_>>();
+        assert_eq!(
+            rows,
+            vec![
+                s(&["202610", "本店", "110"]),
+                s(&["202611", "本店", "120"]),
+                s(&["202611", "新宿", "220"]),
+            ]
+        );
+        assert_eq!(src.row_filter().skipped, 1);
+        assert!(src.unpivot_summary().unwrap().contains("1 empty value"));
     }
 }

@@ -8,7 +8,9 @@ pub mod notify;
 pub mod number;
 pub mod output;
 pub mod period;
+pub mod rowfilter;
 pub mod sql;
+pub mod unpivot;
 
 pub use period::{Granularity, MonthSet, Period, PeriodSpec};
 
