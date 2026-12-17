@@ -22,6 +22,7 @@ use std::io::{BufRead, Write};
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
 
+use hoppin_core::paths::canonicalize;
 use serde_json::{Value, json};
 
 pub const HELP: &str = "\
@@ -440,25 +441,6 @@ fn clip(s: &str) -> String {
 /// folder names count: Windows' `\\?\` prefix is not a pattern.
 fn is_pattern(c: &Component) -> bool {
     matches!(c, Component::Normal(n) if n.to_string_lossy().contains(['*', '?', '[']))
-}
-
-/// `std::fs::canonicalize` without Windows' verbatim prefix (`\\?\C:\x`
-/// becomes `C:\x`, `\\?\UNC\srv\x` becomes `\\srv\x`), so paths compare
-/// with, and print like, the paths users and clients write.
-fn canonicalize(p: &Path) -> std::io::Result<PathBuf> {
-    let c = std::fs::canonicalize(p)?;
-    if cfg!(windows) {
-        let s = c.to_string_lossy();
-        if let Some(rest) = s.strip_prefix(r"\\?\UNC\") {
-            return Ok(PathBuf::from(format!(r"\\{rest}")));
-        }
-        if let Some(rest) = s.strip_prefix(r"\\?\")
-            && rest.as_bytes().get(1) == Some(&b':')
-        {
-            return Ok(PathBuf::from(rest));
-        }
-    }
-    Ok(c)
 }
 
 /// The canonical form of the longest existing ancestor, with the rest appended.

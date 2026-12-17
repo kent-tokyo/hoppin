@@ -1177,6 +1177,7 @@ dependencies = [
 name = "hoppin-hop"
 version = "0.3.0"
 dependencies = [
+ "hoppin-core",
  "hoppin-engine",
  "quick-xml 0.42.0",
  "serde",

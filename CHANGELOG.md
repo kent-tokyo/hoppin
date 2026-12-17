@@ -44,6 +44,10 @@ Apache Hop catch-up, roadmap Phases 0–2: Hop project analysis, import and comp
 
 - Roadmap reordered to catch up with Apache Hop first: Phase 0 Hop file analysis (`hoppin hop analyze / import / compare`), Phase 1 shared pipeline definition and `.hpl` execution, Phase 2 graph engine, Phase 3 standard transforms (joins, aggregation, sort, dedup, lookups, validation), Phase 4 workflows and `.hwf`, Phase 5 connectors and incremental loads, Phase 6 Web GUI and pipeline tests, Phase 7 migration validation. Snowflake bulk loading continues as a parallel track; advanced Python bindings, more MCP features, distributed execution and streaming are deferred. Gap analysis and parity criteria in `docs/hop-parity.md` ([#52])
 
+### Fixed
+
+- Windows: `hoppin hop analyze` found no connections and reported existing pipelines as missing (paths written with `/` under a `\\?\` path); reports now write file paths with `/` on every platform ([#63])
+
 ## [0.1.3] - 2026-12-17
 
 Exact high-precision amounts. 0.1.2 rounded decimals of more than 15 significant digits to 15 when they had more decimal places than the column keeps, so `12345678901234.560` was loaded as `12345678901234.6` and `12345678901234.567` was loaded instead of refused, and `--sum-columns` still passed (its total was taken after the rounding). Also: `hoppin convert a.csv b.xlsx` writes a real workbook, period replace by day (`today`, `yesterday`, `last-N-days`), `hoppin mcp` for AI clients, real date cells in `.xlsx` output, and faster reading (CSV 2–2.8×, Excel 2.3–2.8×).
@@ -302,6 +306,7 @@ First published release (`hoppin` (CLI, `cargo install hoppin`), `hoppin-core`, 
 [#50]: https://github.com/kent-tokyo/hoppin/pull/50
 [#51]: https://github.com/kent-tokyo/hoppin/pull/51
 [#52]: https://github.com/kent-tokyo/hoppin/pull/52
+[#63]: https://github.com/kent-tokyo/hoppin/pull/63
 [#61]: https://github.com/kent-tokyo/hoppin/pull/61
 [#60]: https://github.com/kent-tokyo/hoppin/pull/60
 [#59]: https://github.com/kent-tokyo/hoppin/pull/59
