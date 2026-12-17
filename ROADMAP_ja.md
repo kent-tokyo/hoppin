@@ -53,10 +53,10 @@
 
 Hop から取り込んだ処理、Web GUI で作った処理、手書きの定義、Python から作った処理を、すべて同じ Rust エンジンで実行する。
 
-- [ ] パイプライン定義ファイル（保存・バージョン管理・再利用）。ジョブファイル（`hoppin run job.toml`）を発展させる
-- [ ] 検証と実行計画（ステップごとの型、存在しないフィールド、循環）。エラーはステップとフィールドを示し、分かりやすく
-- [ ] 定義ファイルと取り込んだ `.hpl` を `hoppin run` で実行
-- [ ] 最初に対応する `.hpl` の Transform: CSV / Excel 入力、テキスト / Excel 出力、Select Values、Filter Rows、Add Constants、テーブル入力・出力
+- [x] パイプライン定義ファイル（保存・バージョン管理・再利用）: TOML、[docs/pipelines.ja.md](docs/pipelines.ja.md)
+- [x] 検証と実行計画（ステップごとの列、存在しない設定・列は「did you mean」付き、循環。`hoppin run --check`）
+- [x] 定義ファイルと取り込んだ `.hpl` を `hoppin run` で実行（`hoppin hop import`）
+- [ ] 最初に対応する `.hpl` の Transform: CSV / Excel 入力、テキスト / Excel 出力、Select Values、Filter Rows、Add Constants、Dummy（対応済み）。テーブル入力・出力（次）
 - [ ] 既存の高速な CSV 処理を維持。エンジンを汎用化しても単純な変換は遅くしない
 
 ## Phase 2 — グラフ型エンジン（0.3.0）

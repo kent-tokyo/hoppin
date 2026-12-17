@@ -6,7 +6,11 @@
 //! and kept in the [`RunReport`] (and passed to an optional reject handler),
 //! never silently dropped.
 
+pub mod definition;
+pub mod expr;
 pub mod memory;
+pub mod runner;
+pub mod suggest;
 pub mod transform;
 
 use std::time::{Duration, Instant};
@@ -64,6 +68,12 @@ impl<'a> Pipeline<'a> {
     /// Appends a transform.
     pub fn transform(mut self, t: impl Transform + 'a) -> Pipeline<'a> {
         self.transforms.push(Box::new(t));
+        self
+    }
+
+    /// Appends a boxed transform.
+    pub fn boxed_transform(mut self, t: Box<dyn Transform + 'a>) -> Pipeline<'a> {
+        self.transforms.push(t);
         self
     }
 

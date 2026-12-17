@@ -53,10 +53,10 @@ Estimates assume one full-time developer reusing the existing code, and cover ty
 
 One definition for everything: pipelines imported from Hop, built in the Web GUI, written by hand or created from Python all run on the same Rust engine.
 
-- [ ] Pipeline definition file (saved, versioned, reusable); grows out of the job file (`hoppin run job.toml`)
-- [ ] Validation and execution plan (types per step, unknown fields, cycles) with friendly errors that name the step and field
-- [ ] `hoppin run` for definition files and for imported `.hpl`
-- [ ] First `.hpl` transforms: CSV / Excel input, text / Excel output, Select Values, Filter Rows, Add Constants, table input / output
+- [x] Pipeline definition file (saved, versioned, reusable): TOML, [docs/pipelines.md](docs/pipelines.md)
+- [x] Validation and execution plan (columns per step, unknown settings and columns with “did you mean”, cycles; `hoppin run --check`)
+- [x] `hoppin run` for definition files and for imported `.hpl` (`hoppin hop import`)
+- [ ] First `.hpl` transforms: CSV / Excel input, text / Excel output, Select Values, Filter Rows, Add Constants, Dummy (done); table input / output (next)
 - [ ] Keep the fast CSV path: simple conversions must not slow down because the engine got more general
 
 ## Phase 2 — Graph engine (0.3.0)

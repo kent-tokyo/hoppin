@@ -50,7 +50,21 @@ Phase 1（`hoppin hop import`、`.hpl` の実行）はまだリリースして�
 
 解析処理と Transform・アクションの一覧は、Apache Hop 2.20 のソースリリースに含まれるすべての `.hpl` と `.hwf`（パイプライン 1,945、ワークフロー 1,037、Transform 249 種類、アクション 81 種類。大半は統合テスト）で確認した。統合テスト（68 プロジェクト、2,521 ファイル）の解析は約 0.5 秒。読み込めなかったのは、Hop のリンターのテスト用にわざと壊してある 1 ファイルだけ。
 
+## `hoppin hop import`
+
+```sh
+hoppin hop import sales.hpl                 # 同じフォルダーに sales.hoppin.toml を書く
+hoppin hop import -o jobs/sales.toml --env ./environments/prod.json sales.hpl
+hoppin run sales.hoppin.toml
+```
+
+パイプラインを [パイプライン定義](pipelines.ja.md) に変換する。Phase 1 で取り込めるのは、1 入力から 1 出力への 1 本の流れで、CSV input、Text file input（1 ファイル）、Microsoft Excel input（1 シート）、Select Values（選択・名前変更・削除・型変更）、Filter Rows（true の行のみ。`=`、`<>`、`<`、`>`、`IS NULL`、`IN LIST`、`CONTAINS`、`STARTS WITH`、`ENDS WITH`、入れ子の AND / OR / NOT）、Add Constants、Dummy、Text file output、Excel writer からなるもの。パイプラインのパラメーターと、使っているプロジェクト変数・`--env` の変数は `[parameters]` になる。`${Internal.Entry.Current.Folder}` は定義ファイル自身のフォルダーになる。
+
+Hoppin が引き継がない設定（フィールドの書式、Excel のテンプレートや書式、オフにしたヘッダー行など）は画面とファイルの先頭に一覧で示す。まだ取り込めないパイプラインは、Transform ごとに必要なこと（例:「branches need the graph engine (roadmap Phase 2)」）を示して止まり、何も書き出さない。既存の出力ファイルは `--force` がなければ上書きしない。
+
+Table input / Table output は Phase 1 の次の段階で対応する。
+
 ## 今後
 
-- `hoppin hop import sales.hpl`: パイプラインを Hoppin のパイプライン定義に変換（Phase 1）
+- `import` と `hoppin run` での Table input / output
 - `hoppin hop compare sales.hpl`: Hop と Hoppin で実行して出力を比較

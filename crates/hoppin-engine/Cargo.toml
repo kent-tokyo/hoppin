@@ -14,6 +14,9 @@ readme = "../../README.md"
 [dependencies]
 hoppin-core.workspace = true
 hoppin-encoding.workspace = true
+hoppin-csv.workspace = true
+hoppin-excel.workspace = true
+toml = { version = "1", features = ["preserve_order"] }
 
 [dev-dependencies]
 hoppin-csv.workspace = true

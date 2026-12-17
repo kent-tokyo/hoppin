@@ -83,8 +83,105 @@ fn friendly_errors() {
     );
     let (ok, _, err) = hoppin(&["hop", "analyze", "/no/such/folder"]);
     assert!(!ok && err.contains("does not exist"), "{err}");
-    let (ok, _, err) = hoppin(&["hop", "import", "x.hpl"]);
+    let (ok, _, err) = hoppin(&["hop", "compare", "x.hpl"]);
     assert!(!ok && err.contains("not available yet"), "{err}");
     let (ok, out, _) = hoppin(&["hop", "--help"]);
     assert!(ok && out.contains("hoppin hop analyze"));
+}
+
+fn temp_copy(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("hoppin-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let src = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/hop/convert");
+    for e in std::fs::read_dir(src).unwrap() {
+        let e = e.unwrap();
+        std::fs::copy(e.path(), dir.join(e.file_name())).unwrap();
+    }
+    dir
+}
+
+#[test]
+fn import_then_run() {
+    let dir = temp_copy("import");
+    let hpl = dir.join("売上変換.hpl");
+    let (ok, out, err) = hoppin(&["hop", "import", hpl.to_str().unwrap()]);
+    assert!(ok, "{err}");
+    assert!(out.contains("(6 steps)"), "{out}");
+    let toml = dir.join("売上変換.hoppin.toml");
+    let text = std::fs::read_to_string(&toml).unwrap();
+    assert!(
+        text.contains(r#"condition = '(金額 >= 0) and (区分 in ("通常", "返品"))'"#),
+        "{text}"
+    );
+    assert!(text.contains(r#"file = "out/売上_${YM}.csv""#), "{text}");
+
+    // A second import keeps the file unless --force.
+    let (ok, _, err) = hoppin(&["hop", "import", hpl.to_str().unwrap()]);
+    assert!(!ok && err.contains("--force"), "{err}");
+
+    let (ok, out, err) = hoppin(&["run", "--check", toml.to_str().unwrap()]);
+    assert!(ok, "{err}");
+    assert!(
+        out.contains(
+            "取込区分 (constant): SALES_NO string, AMOUNT string, 区分 string, 取込区分 string"
+        ),
+        "{out}"
+    );
+    assert!(!dir.join("out").exists());
+
+    let out_csv = dir.join("out/売上_202611.csv");
+    let res = Command::new(env!("CARGO_BIN_EXE_hoppin"))
+        .args(["run", toml.to_str().unwrap()])
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8(res.stdout).unwrap();
+    let stderr = String::from_utf8(res.stderr).unwrap();
+    assert_eq!(res.status.code(), Some(2), "{stdout}{stderr}");
+    assert!(
+        stdout.contains("6 rows read, 2 written, 3 left out by filters, 1 rejected"),
+        "{stdout}"
+    );
+    assert!(
+        stderr.contains("row 6: column `金額` is `abc`, not a number"),
+        "{stderr}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&out_csv).unwrap(),
+        "SALES_NO,AMOUNT,区分,取込区分\nS-0001,\"12,000\",通常,月次\nS-0006,1980,通常,月次\n"
+    );
+
+    let (ok, _, err) = hoppin(&["run", "--param", "YM=202612", toml.to_str().unwrap()]);
+    assert!(
+        !ok && err.contains("売上_202612.csv: the file does not exist"),
+        "{err}"
+    );
+    let (ok, _, err) = hoppin(&["run", "--param", "ym=1", toml.to_str().unwrap()]);
+    assert!(
+        !ok && err.contains("unknown parameter ym (did you mean YM?)"),
+        "{err}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn import_explains_what_is_missing() {
+    let dir = fixture();
+    let (ok, _, err) = hoppin(&[
+        "hop",
+        "import",
+        dir.join("pipelines/02-monthly-summary.hpl")
+            .to_str()
+            .unwrap(),
+    ]);
+    assert!(!ok, "{err}");
+    assert!(
+        err.contains("need the graph engine (roadmap Phase 2)"),
+        "{err}"
+    );
+    let (ok, _, err) = hoppin(&["hop", "import", dir.join("main.hwf").to_str().unwrap()]);
+    assert!(
+        !ok && err.contains("workflow engine (roadmap Phase 4)"),
+        "{err}"
+    );
 }
