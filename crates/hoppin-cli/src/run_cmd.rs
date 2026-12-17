@@ -12,9 +12,9 @@ Usage:
   hoppin run [--param NAME=VALUE]... [--env-file FILE] [--check] [--json]
              [--full] <pipeline.toml | workflow.toml>
 
-A definition lists steps: inputs (csv-input, excel-input, db-input),
+A definition lists steps: inputs (csv-input, excel-input, json-input, db-input),
 transforms (select, remove, rename, constant, cast, filter, pass) and
-outputs (csv-output, excel-output, db-output), and [[hops]] between them
+outputs (csv-output, excel-output, json-output, db-output), and [[hops]] between them
 for branches, merges, a filter's `false` rows and `error` rows. `hoppin hop
 import` writes one from an Apache Hop pipeline; see docs/pipelines.md.
 Every step runs on its own thread.

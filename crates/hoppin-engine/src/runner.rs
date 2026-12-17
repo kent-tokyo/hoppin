@@ -391,14 +391,17 @@ fn prepare(def: &PipelineDef, opts: &RunOptions) -> Result<Plan, String> {
     }
     if !steps.iter().any(|s| s.kind.is_input()) {
         return Err(
-            "the pipeline has no input: add a csv-input, excel-input or db-input step".into(),
+            "the pipeline has no input: add a csv-input, excel-input, json-input or db-input step"
+                .into(),
         );
     }
     let end = |k: &StepKind| match k {
         StepKind::CsvInput { file, .. }
         | StepKind::ExcelInput { file, .. }
         | StepKind::CsvOutput { file, .. }
-        | StepKind::ExcelOutput { file } => Endpoint::File(resolve_path(file, &opts.base_dir)),
+        | StepKind::ExcelOutput { file }
+        | StepKind::JsonInput { file, .. }
+        | StepKind::JsonOutput { file, .. } => Endpoint::File(resolve_path(file, &opts.base_dir)),
         StepKind::DbInput { url, table, .. } => Endpoint::Db {
             url: url.clone(),
             what: table.clone().unwrap_or_else(|| "query".into()),
@@ -605,6 +608,21 @@ fn map_text(k: &StepKind, f: &mut impl FnMut(&str) -> String) -> StepKind {
             delimiter: o(delimiter, f),
         },
         StepKind::ExcelOutput { file } => StepKind::ExcelOutput { file: f(file) },
+        StepKind::JsonInput {
+            file,
+            format,
+            path,
+            columns,
+        } => StepKind::JsonInput {
+            file: f(file),
+            format: o(format, f),
+            path: o(path, f),
+            columns: columns.iter().map(|c| f(c)).collect(),
+        },
+        StepKind::JsonOutput { file, format } => StepKind::JsonOutput {
+            file: f(file),
+            format: o(format, f),
+        },
         StepKind::DbInput {
             url,
             query,
@@ -949,6 +967,18 @@ pub(crate) fn open_source(
             };
             Box::new(ExcelSource::open(path, options).map_err(|e| err(e.to_string()))?)
         }
+        StepKind::JsonInput {
+            format,
+            path: at,
+            columns,
+            ..
+        } => {
+            let format = crate::json::JsonFormat::parse(format.as_deref())
+                .map_err(|e| format!("step `{}`: {e}", step.name))?;
+            Box::new(
+                crate::json::JsonSource::open(path, format, at.as_deref(), columns).map_err(err)?,
+            )
+        }
         _ => unreachable!("checked"),
     })
 }
@@ -1216,6 +1246,12 @@ pub fn read_output(step: &StepDef, path: &Path) -> Result<Box<dyn RecordSource>,
             header_row: Some(1),
             range: None,
         },
+        StepKind::JsonOutput { format, .. } => StepKind::JsonInput {
+            file: String::new(),
+            format: format.clone(),
+            path: None,
+            columns: Vec::new(),
+        },
         other => {
             return Err(format!(
                 "step `{}`: reading back a {} step is not supported",
@@ -1246,7 +1282,9 @@ pub fn with_output_file(def: &PipelineDef, path: &Path) -> Result<PipelineDef, S
     };
     let step = &mut def.steps[i];
     match &mut step.kind {
-        StepKind::CsvOutput { file, .. } | StepKind::ExcelOutput { file } => {
+        StepKind::CsvOutput { file, .. }
+        | StepKind::ExcelOutput { file }
+        | StepKind::JsonOutput { file, .. } => {
             *file = path.to_string_lossy().into_owned();
             Ok(def)
         }

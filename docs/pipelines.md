@@ -46,6 +46,7 @@ Without `[[hops]]`, steps run in the order written: an input first, transforms, 
 | Type | Settings |
 |---|---|
 | `csv-input` | `file`; `encoding` (detected if left out), `delimiter` (detected; `\t` for tab), `header` (`true` / `false`, detected) |
+| `json-input` | `file`; `format` (`lines`: one object per line, `array`; detected), `path` (where the array of rows is, `data.items`), `columns` (default: every key of the first 1,000 rows). Nested objects become columns with dots (`customer.name`), arrays stay JSON text; numbers keep their digits (`0.10`, `12345678901234.567`) |
 | `excel-input` | `file`; `sheet` (first sheet if left out), `header-row` (1-based; `0`: no header; detected if left out), `range` (cells to read, `B3:F200`; `B3:F` to the last row) |
 | `db-input` | `url`; `query` (`SELECT ...`) or `table` (`schema.table`, read whole); `incremental` (a column: read only rows after the last run) |
 | `select` | `columns = ["a", "b"]`: keep these columns, in this order |
@@ -77,6 +78,7 @@ Without `[[hops]]`, steps run in the order written: an input first, transforms, 
 | `pass` | nothing (keeps the place of a Hop Dummy transform) |
 | `csv-output` | `file`; `encoding` (UTF-8), `delimiter` (`,`) |
 | `excel-output` | `file` (`.xlsx`) |
+| `json-output` | `file`; `format` (`lines` default, or `array`). Numbers are written with their exact digits, dates as ISO text |
 | `db-output` | `url`, `table`; `truncate` (`true`: delete the table's rows first); `mode` (`insert` default, `upsert`, `update`, `delete`) with `keys` and optional `update` |
 
 Every step has a `name` (unique) and may have a `note`. Input columns are text until a `cast` step converts them.

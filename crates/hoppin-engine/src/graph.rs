@@ -509,6 +509,13 @@ impl Segment {
                 done: false,
                 temp_owned: true,
             }),
+            StepKind::JsonOutput { format, .. } => {
+                let format = crate::json::JsonFormat::parse(format.as_deref())
+                    .map_err(real)?
+                    .unwrap_or(crate::json::JsonFormat::Lines);
+                let file = OutputFile::create(&path).map_err(|e| werr(e.to_string()))?;
+                Box::new(JsonOut(crate::json::JsonWriter::new(file, format)))
+            }
             _ => unreachable!("only outputs"),
         };
         sink.begin(&spec.schema)?;
@@ -650,6 +657,30 @@ impl FileOut for CsvOut {
     }
     fn pending(&mut self) -> Option<Pending> {
         self.0.take().map(|s| Pending::File(s.into_inner()))
+    }
+}
+
+struct JsonOut(crate::json::JsonWriter);
+
+impl FileOut for JsonOut {
+    fn begin(&mut self, schema: &Schema) -> Result<(), DataError> {
+        self.0
+            .begin(schema)
+            .map_err(|e| DataError::new(Location::default(), e.to_string()))
+    }
+    fn write(&mut self, row: &Row) -> Result<Option<String>, DataError> {
+        self.0
+            .write(row)
+            .map(|_| None)
+            .map_err(|e| DataError::new(Location::default(), e.to_string()))
+    }
+    fn finish(&mut self) -> Result<(), DataError> {
+        self.0
+            .finish()
+            .map_err(|e| DataError::new(Location::default(), e.to_string()))
+    }
+    fn pending(&mut self) -> Option<Pending> {
+        self.0.into_file().map(Pending::File)
     }
 }
 

@@ -136,6 +136,22 @@ pub enum StepKind {
     ExcelOutput {
         file: String,
     },
+    /// JSON Lines (one object per line) or a JSON array of objects.
+    JsonInput {
+        file: String,
+        /// `lines` or `array` (`None`: detect).
+        format: Option<String>,
+        /// Dotted path to the array inside the document (`data.items`).
+        path: Option<String>,
+        /// Columns to read, in this order (empty: every key, in order of
+        /// first appearance).
+        columns: Vec<String>,
+    },
+    JsonOutput {
+        file: String,
+        /// `lines` (default) or `array`.
+        format: Option<String>,
+    },
     /// Read a table or the result of a query (PostgreSQL, MySQL, MariaDB,
     /// SQLite).
     DbInput {
@@ -370,6 +386,8 @@ pub const STEP_TYPES: &[&str] = &[
     "excel-input",
     "csv-output",
     "excel-output",
+    "json-input",
+    "json-output",
     "db-input",
     "db-output",
     "select",
@@ -408,6 +426,8 @@ impl StepKind {
             StepKind::ExcelInput { .. } => "excel-input",
             StepKind::CsvOutput { .. } => "csv-output",
             StepKind::ExcelOutput { .. } => "excel-output",
+            StepKind::JsonInput { .. } => "json-input",
+            StepKind::JsonOutput { .. } => "json-output",
             StepKind::DbInput { .. } => "db-input",
             StepKind::DbOutput { .. } => "db-output",
             StepKind::Select { .. } => "select",
@@ -454,14 +474,20 @@ impl StepKind {
     pub fn is_input(&self) -> bool {
         matches!(
             self,
-            StepKind::CsvInput { .. } | StepKind::ExcelInput { .. } | StepKind::DbInput { .. }
+            StepKind::CsvInput { .. }
+                | StepKind::ExcelInput { .. }
+                | StepKind::JsonInput { .. }
+                | StepKind::DbInput { .. }
         )
     }
 
     pub fn is_output(&self) -> bool {
         matches!(
             self,
-            StepKind::CsvOutput { .. } | StepKind::ExcelOutput { .. } | StepKind::DbOutput { .. }
+            StepKind::CsvOutput { .. }
+                | StepKind::ExcelOutput { .. }
+                | StepKind::JsonOutput { .. }
+                | StepKind::DbOutput { .. }
         )
     }
 }
@@ -838,6 +864,8 @@ pub fn step_keys(ty: &str) -> Option<&'static [&'static str]> {
         "excel-input" => &["file", "sheet", "header-row", "range"],
         "csv-output" => &["file", "encoding", "delimiter"],
         "excel-output" => &["file"],
+        "json-input" => &["file", "format", "path", "columns"],
+        "json-output" => &["file", "format"],
         "db-input" => &["url", "query", "table", "incremental"],
         "db-output" => &["url", "table", "truncate", "mode", "keys", "update"],
         "select" | "remove" | "rename" | "constant" | "cast" => &["columns"],
@@ -974,6 +1002,29 @@ fn parse_step(t: &Table, n: usize) -> Result<StepDef, String> {
             delimiter: opt("delimiter")?,
         },
         "excel-output" => StepKind::ExcelOutput { file: file()? },
+        "json-input" => {
+            let format = opt("format")?;
+            crate::json::JsonFormat::parse(format.as_deref())
+                .map_err(|e| format!("{what}: {e}"))?;
+            StepKind::JsonInput {
+                file: file()?,
+                format,
+                path: opt("path")?,
+                columns: match get("columns") {
+                    None => Vec::new(),
+                    Some(v) => list(v, "columns").map_err(|e| format!("{what}: {e}"))?,
+                },
+            }
+        }
+        "json-output" => {
+            let format = opt("format")?;
+            crate::json::JsonFormat::parse(format.as_deref())
+                .map_err(|e| format!("{what}: {e}"))?;
+            StepKind::JsonOutput {
+                file: file()?,
+                format,
+            }
+        }
         "db-input" => {
             let url = text(req("url")?, "url").map_err(|e| format!("{what}: {e}"))?;
             let query = opt("query")?;
@@ -1632,6 +1683,23 @@ impl PipelineDef {
                 }
                 StepKind::ExcelOutput { file } => {
                     let _ = writeln!(o, "file = {}", q(file));
+                }
+                StepKind::JsonInput {
+                    file,
+                    format,
+                    path,
+                    columns,
+                } => {
+                    let _ = writeln!(o, "file = {}", q(file));
+                    opt(&mut o, "format", format);
+                    opt(&mut o, "path", path);
+                    if !columns.is_empty() {
+                        arr(&mut o, columns);
+                    }
+                }
+                StepKind::JsonOutput { file, format } => {
+                    let _ = writeln!(o, "file = {}", q(file));
+                    opt(&mut o, "format", format);
                 }
                 StepKind::DbInput {
                     url,
