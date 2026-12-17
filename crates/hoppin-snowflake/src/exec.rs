@@ -478,6 +478,8 @@ struct StageWriter {
     names: Vec<String>,
     /// The files uploaded so far.
     uploaded: Vec<String>,
+    /// `COPY INTO` has seen the files.
+    copied: bool,
     current: Option<flate2::write::GzEncoder<std::io::BufWriter<std::fs::File>>>,
 }
 
@@ -493,6 +495,7 @@ impl StageWriter {
             dir,
             names: Vec::new(),
             uploaded: Vec::new(),
+            copied: false,
             current: None,
         })
     }
@@ -548,7 +551,6 @@ async fn load_stage_copy<E: Executor, S: RowSource>(
     files: &mut dyn StageFiles,
 ) -> Result<u64, RunErrorKind> {
     let mut writer = StageWriter::new().map_err(RunErrorKind::Source)?;
-    let mut copied = false;
     let result = copy_into(
         exec,
         stage_table,
@@ -557,13 +559,12 @@ async fn load_stage_copy<E: Executor, S: RowSource>(
         totals,
         files,
         &mut writer,
-        &mut copied,
     )
     .await;
     if writer.uploaded.is_empty() {
         return result;
     }
-    if result.is_ok() || !copied {
+    if result.is_ok() || !writer.copied {
         // Done, or stopped before COPY (a bad row, a refused upload): the
         // files are of no use.
         if let Err(e) = files.remove(&writer.uploaded) {
@@ -592,7 +593,6 @@ async fn copy_into<E: Executor, S: RowSource>(
     totals: &mut [(String, DecimalTotal)],
     files: &mut dyn StageFiles,
     writer: &mut StageWriter,
-    copied: &mut bool,
 ) -> Result<u64, RunErrorKind> {
     let columns = source.columns().to_vec();
     if columns.is_empty() {
@@ -624,7 +624,7 @@ async fn copy_into<E: Executor, S: RowSource>(
         .map(|c| crate::replace::quote_ident(c))
         .collect::<Vec<_>>()
         .join(", ");
-    *copied = true;
+    writer.copied = true;
     for chunk in writer.uploaded.chunks(COPY_MAX_FILES) {
         let names = chunk
             .iter()
