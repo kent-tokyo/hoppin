@@ -1,6 +1,6 @@
 # Apache Hop parity plan
 
-English | [日本語](hop-parity.ja.md)
+English | [Japanese](hop-parity.ja.md)
 
 Why the [roadmap](../ROADMAP.md) puts catching up with Apache Hop first, and how. Based on a review of Hoppin 0.1.3 (source, roadmap, open pull requests) against the Apache Hop user manual on 2026-12-16. This is a static review of features, not a measurement.
 
