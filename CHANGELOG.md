@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Database lookups (roadmap Phase 3): `db-lookup` steps add columns from a database table or query, read once at the start (first row per key, as in Apache Hop); `lookup` steps get `keep = "first"`. `hoppin hop import` converts Database lookup ([#69])
 - Data validation (roadmap Phase 3): `validate` steps check columns against rules (required, type, minimum / maximum, length, regular expression, allowed values) and reject rows that break one with the column and the reason, to an error route or the report. `hoppin hop import` converts Data validator ([#68])
 - Row routing (roadmap Phase 3): `switch` steps send each row to the next step named for its value (with a default, or matching on contained text) and `append` steps pass all rows of one step, then all rows of another. `hoppin hop import` converts Switch / case and Append streams ([#67])
 - Joins and lookups (roadmap Phase 3): `join` steps (inner, left, right and full joins on key columns, output sorted by the key, duplicate column names get `_1` as in Apache Hop) and `lookup` steps (add columns from a lookup table, with defaults for rows without a match). Both read their two inputs as rows arrive, so joining a step with itself cannot deadlock, and keep what they hold within `memory`, spilling to temporary files beyond it. `hoppin hop import` converts Merge join and Stream lookup ([#66])
@@ -330,6 +331,7 @@ First published release (`hoppin` (CLI, `cargo install hoppin`), `hoppin-core`, 
 [#50]: https://github.com/kent-tokyo/hoppin/pull/50
 [#51]: https://github.com/kent-tokyo/hoppin/pull/51
 [#52]: https://github.com/kent-tokyo/hoppin/pull/52
+[#69]: https://github.com/kent-tokyo/hoppin/pull/69
 [#68]: https://github.com/kent-tokyo/hoppin/pull/68
 [#67]: https://github.com/kent-tokyo/hoppin/pull/67
 [#66]: https://github.com/kent-tokyo/hoppin/pull/66

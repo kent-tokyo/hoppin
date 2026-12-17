@@ -141,8 +141,74 @@ impl Plan {
     }
 }
 
+/// The name of the input that reads a `db-lookup` step's table.
+pub fn lookup_table_step(name: &str) -> String {
+    format!("{name} (lookup table)")
+}
+
+/// A `db-lookup` step is a `lookup` whose table comes from a `db-input`:
+/// adds that input and its hop.
+fn expand(def: &PipelineDef) -> std::borrow::Cow<'_, PipelineDef> {
+    if !def
+        .steps
+        .iter()
+        .any(|s| matches!(s.kind, StepKind::DbLookup { .. }))
+    {
+        return std::borrow::Cow::Borrowed(def);
+    }
+    let mut d = def.clone();
+    d.hops = def.links();
+    d.steps.clear();
+    for s in &def.steps {
+        let StepKind::DbLookup {
+            url,
+            table,
+            query,
+            keys,
+            values,
+            defaults,
+            memory,
+        } = &s.kind
+        else {
+            d.steps.push(s.clone());
+            continue;
+        };
+        let from = lookup_table_step(&s.name);
+        d.steps.push(StepDef {
+            name: from.clone(),
+            kind: StepKind::DbInput {
+                url: url.clone(),
+                query: query.clone(),
+                table: table.clone(),
+            },
+            note: None,
+        });
+        d.hops.push(HopDef {
+            from: from.clone(),
+            to: s.name.clone(),
+            when: Route::Rows,
+        });
+        d.steps.push(StepDef {
+            name: s.name.clone(),
+            kind: StepKind::Lookup {
+                from,
+                keys: keys.clone(),
+                values: values.clone(),
+                defaults: defaults.clone(),
+                // As Apache Hop's database lookup: the first row a query
+                // returns for a key.
+                first: true,
+                memory: memory.clone(),
+            },
+            note: s.note.clone(),
+        });
+    }
+    std::borrow::Cow::Owned(d)
+}
+
 /// Replaces parameters, orders the steps and checks the shape of the graph.
 fn prepare(def: &PipelineDef, opts: &RunOptions) -> Result<Plan, String> {
+    let def = &*expand(def);
     for (k, _) in &opts.params {
         if !def.parameters.iter().any(|(p, _)| p == k) {
             let hint = closest(k, def.parameters.iter().map(|(p, _)| p.as_str()))
@@ -444,8 +510,10 @@ fn map_text(k: &StepKind, f: &mut impl FnMut(&str) -> String) -> StepKind {
             keys,
             values,
             defaults,
+            first,
             memory,
         } => StepKind::Lookup {
+            first: *first,
             from: f(from),
             keys: keys.iter().map(|(a, b)| (f(a), f(b))).collect(),
             values: values.iter().map(|(a, b)| (f(a), f(b))).collect(),
@@ -466,6 +534,23 @@ fn map_text(k: &StepKind, f: &mut impl FnMut(&str) -> String) -> StepKind {
         StepKind::Append { head, tail, memory } => StepKind::Append {
             head: f(head),
             tail: f(tail),
+            memory: o(memory, f),
+        },
+        StepKind::DbLookup {
+            url,
+            table,
+            query,
+            keys,
+            values,
+            defaults,
+            memory,
+        } => StepKind::DbLookup {
+            url: f(url),
+            table: o(table, f),
+            query: o(query, f),
+            keys: keys.iter().map(|(a, b)| (f(a), f(b))).collect(),
+            values: values.iter().map(|(a, b)| (f(a), f(b))).collect(),
+            defaults: defaults.iter().map(|(a, b)| (f(a), f(b))).collect(),
             memory: o(memory, f),
         },
         StepKind::Validate { rules, all } => StepKind::Validate {
@@ -649,14 +734,14 @@ pub(crate) fn transform(step: &StepDef) -> Result<Option<Box<dyn Transform + Sen
             keys,
             values,
             defaults,
+            first,
             memory,
             ..
-        } => Some(Box::new(Lookup::new(
-            keys.clone(),
-            values.clone(),
-            defaults.clone(),
-            mem(memory)?,
-        ))),
+        } => {
+            let mut l = Lookup::new(keys.clone(), values.clone(), defaults.clone(), mem(memory)?);
+            l.keep_first(*first);
+            Some(Box::new(l))
+        }
         StepKind::Constant { columns } => {
             // Several constants: one AddConstant each.
             let mut chain: Vec<Box<dyn Transform + Send>> = Vec::new();

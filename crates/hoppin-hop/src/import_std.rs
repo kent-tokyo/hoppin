@@ -693,6 +693,7 @@ fn stream_lookup(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>, Stri
             keys,
             values,
             defaults,
+            first: false,
             memory: None,
         },
         note: None,

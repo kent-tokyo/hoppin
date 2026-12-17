@@ -329,6 +329,7 @@ pub struct Lookup {
     fallback: Vec<Value>,
     table: HashMap<String, Vec<Value>>,
     complete: bool,
+    first: bool,
     held: Vec<Row>,
     size: usize,
     budget: usize,
@@ -354,12 +355,18 @@ impl Lookup {
             fallback: Vec::new(),
             table: HashMap::new(),
             complete: false,
+            first: false,
             held: Vec::new(),
             size: 0,
             budget: memory.unwrap_or(DEFAULT_MEMORY),
             dir: std::env::temp_dir(),
             runs: Vec::new(),
         }
+    }
+
+    /// A key found more than once takes its first row instead of its last.
+    pub fn keep_first(&mut self, first: bool) {
+        self.first = first;
     }
 
     fn add(&self, mut row: Row) -> Row {
@@ -444,6 +451,9 @@ impl Transform for Lookup {
     fn apply_second(&mut self, row: Row) -> Result<(), DataError> {
         let key: Vec<&Value> = self.li.iter().map(|&i| &row.values[i]).collect();
         let key = key_text(&key);
+        if self.first && self.table.contains_key(&key) {
+            return Ok(());
+        }
         let values = self.vi.iter().map(|&i| row.values[i].clone()).collect();
         self.table.insert(key, values);
         Ok(())
@@ -700,6 +710,26 @@ mod tests {
                 texts(out),
                 ["A,1,りんご", "B,1,ぶどう", "Z,1,不明", "A,2,りんご"]
             );
+        }
+    }
+
+    #[test]
+    fn lookup_keep_first() {
+        let mut l = Lookup::new(
+            vec![("k".into(), "k".into())],
+            vec![("v".into(), "v".into())],
+            Vec::new(),
+            None,
+        );
+        l.keep_first(true);
+        l.second_input(&schema(&["k", "v"])).unwrap();
+        l.output_schema(&schema(&["k"])).unwrap();
+        l.apply_second(row(0, &["A", "1"])).unwrap();
+        l.apply_second(row(0, &["A", "2"])).unwrap();
+        assert!(l.second_done().unwrap().next().is_none());
+        match l.apply(row(1, &["A"])).unwrap() {
+            Outcome::Keep(r) => assert_eq!(texts(vec![r]), ["A,1"]),
+            _ => panic!("kept"),
         }
     }
 }
