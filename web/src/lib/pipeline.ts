@@ -272,7 +272,7 @@ export const DB_STEPS = new Set(['db-input', 'db-output', 'db-lookup', 'dimensio
 export type FieldKind = 'text' | 'bool' | 'int' | 'raw';
 
 const BOOL_KEYS = new Set(['header', 'truncate', 'all', 'contains', 'reset', 'parallel', 'subfolders', 'to-file', 'overwrite']);
-const INT_KEYS = new Set(['header-row', 'start', 'increment', 'max', 'retries', 'retry-wait', 'seconds']);
+const INT_KEYS = new Set(['header-row', 'start', 'increment', 'max', 'retries', 'retry-wait', 'seconds', 'page-start', 'max-pages']);
 
 /** How a setting is edited: text, a yes / no choice, a whole number or TOML. */
 export function fieldKind(type: string, key: string): FieldKind {
@@ -297,6 +297,7 @@ export const RAW_KEYS = new Set([
   'update',
   'update-all',
   'params',
+  'headers',
 ]);
 
 /** Examples shown in empty TOML settings. */
@@ -309,6 +310,7 @@ export const EXAMPLES: Record<string, string> = {
   rules: '[{ column = "金額", required = true }]',
   cases: '{ "東京" = "東日本" }',
   params: '{ YM = "${YM}" }',
+  headers: '{ Authorization = "Bearer ${API_TOKEN}" }',
 };
 
 /** TOML basic string for `s`. */
