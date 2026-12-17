@@ -552,6 +552,12 @@ fn replace_text(k: &mut StepKind, f: &dyn Fn(&str) -> String) {
         | StepKind::JsonOutput { file, .. }
         | StepKind::ParquetInput { file, .. }
         | StepKind::ParquetOutput { file, .. } => *file = f(file),
+        StepKind::RunEach(r) => {
+            r.file = f(&r.file);
+            for (_, v) in &mut r.values {
+                *v = f(v);
+            }
+        }
         StepKind::XmlInput { file, r#loop, .. } => {
             *file = f(file);
             *r#loop = f(r#loop);
@@ -1035,6 +1041,7 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
         "GetFileNames" => get_file_names(s, &mut note),
         "Rest" => rest(s, &mut note),
         "getXMLData" => get_xml_data(s, &mut note),
+        "PipelineExecutor" | "WorkflowExecutor" => executor(s, &mut note),
         "ScriptValueMod" => script_values(s, &mut note),
         "TableInput" => {
             let conn = s
@@ -1840,6 +1847,100 @@ fn get_variable(s: &Step, fed: bool) -> Result<Vec<StepDef>, String> {
         });
     }
     Ok(out)
+}
+
+/// Pipeline executor and Workflow executor (one row per run) as
+/// `run-each`.
+fn executor(s: &Step, note: &mut dyn FnMut(String)) -> Result<Vec<StepDef>, String> {
+    let e = &s.element;
+    let text = |k: &str| e.text_of(k).map(str::trim).filter(|t| !t.is_empty());
+    if text("filenameInField").is_some_and(|t| t.eq_ignore_ascii_case("y")) {
+        return Err("takes the file name from a field; name the file in the transform".into());
+    }
+    let file = text("filename").ok_or("no file is set")?;
+    if text("group_size").is_some_and(|g| g != "1")
+        || text("group_field").is_some()
+        || text("group_time").is_some_and(|g| g != "0")
+    {
+        return Err(
+            "runs once per group of rows (Hop passes them as result rows); only one run per row is supported"
+                .into(),
+        );
+    }
+    let mut params = Vec::new();
+    let mut values = Vec::new();
+    for m in e
+        .child("parameters")
+        .map(|p| p.children_named("variablemapping").collect::<Vec<_>>())
+        .unwrap_or_default()
+    {
+        let Some(var) = m
+            .text_of("variable")
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+        else {
+            continue;
+        };
+        match (
+            m.text_of("field").map(str::trim).filter(|v| !v.is_empty()),
+            m.text_of("input").map(str::trim),
+        ) {
+            (Some(f), _) => params.push((var.to_string(), f.to_string())),
+            (None, v) => values.push((var.to_string(), v.unwrap_or("").to_string())),
+        }
+    }
+    if e.child("parameters")
+        .and_then(|p| p.text_of("inherit_all_vars"))
+        .is_some_and(|t| t.trim() == "N")
+    {
+        note("\"inherit all variables\" is off in Hop; Hoppin still passes this pipeline's values for the names the child uses".into());
+    }
+    let (mut result, mut errors) = (None, None);
+    if text("execution_result_target_transform").is_some() {
+        result = Some(
+            text("execution_result_field")
+                .unwrap_or("ExecutionResult")
+                .to_string(),
+        );
+        errors = Some(
+            text("execution_errors_field")
+                .unwrap_or("ExecutionNrErrors")
+                .to_string(),
+        );
+        note(format!(
+            "the execution results come as columns {} and {} added to the input rows; other result fields (time, line counts, log) are not produced",
+            result.as_deref().unwrap_or_default(),
+            errors.as_deref().unwrap_or_default()
+        ));
+    }
+    if text("result_rows_target_transform").is_some()
+        || text("result_files_target_transform").is_some()
+        || text("executors_output_transform").is_some()
+    {
+        note("the child's result rows and files are not passed back; its target transforms get the input rows".into());
+    }
+    if text("run_configuration").is_some_and(|r| r != "local") {
+        note("the run configuration is not carried over; the child runs locally".into());
+    }
+    let child = crate::import_wf::imported_name(file);
+    let short = |f: &str| f.rsplit(['/', '\\']).next().unwrap_or(f).to_string();
+    note(format!(
+        "runs {}: import {} too (hoppin hop import)",
+        short(&child),
+        short(file)
+    ));
+    Ok(vec![StepDef {
+        name: s.name.clone(),
+        kind: StepKind::RunEach(Box::new(hoppin_engine::run_each::RunEachOptions {
+            file: child,
+            params,
+            values,
+            result,
+            errors,
+            ..Default::default()
+        })),
+        note: None,
+    }])
 }
 
 /// Get data from XML (one file) as `xml-input`, then a `cast` for typed

@@ -143,3 +143,70 @@ fn pipeline_alone_env_file_and_mistakes() {
     assert!(err.contains("did you mean YM?"), "{err}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// `run-each`: the child pipeline runs once per row, with the row's
+/// columns, fixed values and the parent's values as its parameters.
+#[test]
+fn run_each_row() {
+    let dir = setup("run-each");
+    std::fs::write(
+        dir.join("each.toml"),
+        r#"
+[parameters]
+REGION = "north"
+[[steps]]
+name = "months"
+type = "data-grid"
+columns = ["月"]
+rows = [["202611"], ["202612"]]
+[[steps]]
+name = "load"
+type = "run-each"
+file = "p.toml"
+params = { YM = "月" }
+values = { SUFFIX = "${REGION}-each" }
+"#,
+    )
+    .unwrap();
+    let (code, out, err) = hoppin(&dir, &["run", "each.toml"]);
+    assert_eq!(code, Some(0), "{out}{err}");
+    for ym in ["202611", "202612"] {
+        assert_eq!(
+            std::fs::read_to_string(dir.join(format!("out/{ym}_north.csv"))).unwrap(),
+            format!("ym,region,suffix\n{ym},north,north-each\n")
+        );
+    }
+    // A child that fails stops the run, naming the row.
+    std::fs::write(
+        dir.join("bad.toml"),
+        "[[steps]]\nname = \"x\"\ntype = \"csv-input\"\nfile = \"missing_${YM}_${SUFFIX}.csv\"\n[[steps]]\nname = \"o\"\ntype = \"csv-output\"\nfile = \"o.csv\"\n",
+    )
+    .unwrap();
+    let each = std::fs::read_to_string(dir.join("each.toml")).unwrap();
+    std::fs::write(
+        dir.join("each.toml"),
+        each.replace("\"p.toml\"", "\"bad.toml\""),
+    )
+    .unwrap();
+    let (code, out, err) = hoppin(&dir, &["run", "each.toml"]);
+    assert_ne!(code, Some(0), "{out}");
+    assert!(
+        err.contains("bad.toml") && err.contains("missing_202611_north-each.csv"),
+        "{err}"
+    );
+    // With result columns every row goes on with the outcome.
+    let each = std::fs::read_to_string(dir.join("each.toml")).unwrap();
+    std::fs::write(
+        dir.join("each.toml"),
+        each.replace("values = {", "result = \"ok\"\nerrors = \"n\"\nvalues = {")
+            + "[[steps]]\nname = \"out\"\ntype = \"csv-output\"\nfile = \"results.csv\"\n",
+    )
+    .unwrap();
+    let (code, out, err) = hoppin(&dir, &["run", "each.toml"]);
+    assert_eq!(code, Some(0), "{out}{err}");
+    assert_eq!(
+        std::fs::read_to_string(dir.join("results.csv")).unwrap(),
+        "月,ok,n\n202611,false,1\n202612,false,1\n"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

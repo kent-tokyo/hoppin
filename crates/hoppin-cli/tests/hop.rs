@@ -891,3 +891,29 @@ fn import_xml_data() {
     assert!(err.contains("`..`"), "{err}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn import_pipeline_executor() {
+    let dir = temp_copy("executor");
+    for f in ["月別実行.hpl", "月別子.hpl"] {
+        let (ok, out, err) = hoppin(&["hop", "import", dir.join(f).to_str().unwrap()]);
+        assert!(ok, "{out}{err}");
+        if f == "月別実行.hpl" {
+            assert!(out.contains("import 月別子.hpl too"), "{out}");
+        }
+    }
+    let toml = dir.join("月別実行.hoppin.toml");
+    let (ok, out, err) = hoppin(&["run", toml.to_str().unwrap()]);
+    assert!(ok, "{out}{err}");
+    for ym in ["202611", "202612"] {
+        assert_eq!(
+            std::fs::read_to_string(dir.join(format!("out/月別_{ym}.csv"))).unwrap(),
+            format!("年月,部門\n{ym},営業\n")
+        );
+    }
+    assert_eq!(
+        std::fs::read_to_string(dir.join("out/結果.csv")).unwrap(),
+        "月,ExecutionResult,ExecutionNrErrors\n202611,true,0\n202612,true,0\n"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
