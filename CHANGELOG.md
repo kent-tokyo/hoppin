@@ -30,6 +30,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A pipeline run from a workflow now also gets the workflow's values for the `${NAME}`s it uses without declaring them (as Apache Hop variables reach child pipelines), so `set-variables` and workflow parameters reach it. Tests cover defaults, `--param`, action `params`, `set-variables`, child workflows and `--env-file`. ([#121])
 - A branch may end at a `pass`, `abort`, `log` or `filter` step; its rows are dropped, as at the end of a branch in Apache Hop. ([#114]) An `http` step may end a branch too. ([#117])
 
+### Fixed
+
+- The repository no longer tracks `.hoppin/history.sqlite` (the run history, schedules and saved connections of a `hoppin serve` started in the checkout; the committed copy was empty) or Playwright's `test-results/`. Both are in `.gitignore`, and CI fails when a file with local state (`.hoppin/`, test results, `*.state.json`, SQLite files) is committed. ([#NN])
+
 ## [0.6.1] - 2026-12-17
 
 Phase 5.1: reliability. Incremental loads no longer miss rows that share a timestamp with the last row read, and they can read late rows again. A pipeline with several database outputs checks all of them before any commits. The web editor can stop a run, download every rejected row, and keeps its run history on disk.
