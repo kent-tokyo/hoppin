@@ -22,12 +22,15 @@ axum = { version = "0.8", default-features = false, features = ["http1", "json",
 hoppin-core.workspace = true
 hoppin-csv.workspace = true
 hoppin-encoding.workspace = true
+hoppin-engine.workspace = true
 hoppin-excel.workspace = true
+hoppin-hop.workspace = true
 http-body-util = "0.1"
 rust-embed = { version = "8", features = ["mime-guess"] }
 serde.workspace = true
 serde_json.workspace = true
 tempfile = "3"
+toml = { version = "1", features = ["preserve_order"] }
 tokio = { version = "1", features = ["rt-multi-thread", "net", "macros"] }
 
 [dev-dependencies]

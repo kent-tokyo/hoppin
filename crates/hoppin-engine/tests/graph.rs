@@ -223,3 +223,37 @@ fn all_or_nothing() {
     assert!(leftovers.is_empty(), "{leftovers:?}");
     let _ = std::fs::remove_dir_all(&d);
 }
+
+/// An Excel input with a cell range reads only those cells.
+#[test]
+fn excel_input_range() {
+    let d = dir("excel-range");
+    let fixture =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/excel/report_layout.xlsx");
+    std::fs::copy(fixture, d.join("report.xlsx")).unwrap();
+    let def = parse(
+        r#"
+[[steps]]
+name = "明細"
+type = "excel-input"
+file = "report.xlsx"
+range = "B4:C6"
+
+[[steps]]
+name = "出力"
+type = "csv-output"
+file = "out.csv"
+"#,
+    )
+    .unwrap();
+    assert!(def.to_toml().contains("range = \"B4:C6\""));
+    run(&def, &opts(&d)).unwrap();
+    let out = read(&d, "out.csv");
+    let lines: Vec<&str> = out.lines().collect();
+    assert_eq!(lines[0], "日付,得意先名");
+    assert_eq!(lines.len(), 3, "{out}");
+
+    let bad = parse(&def.to_toml().replace("B4:C6", "C6:B4")).unwrap();
+    let e = run(&bad, &opts(&d)).unwrap_err();
+    assert!(e.contains("range"), "{e}");
+}

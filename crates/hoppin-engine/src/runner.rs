@@ -484,10 +484,12 @@ fn map_text(k: &StepKind, f: &mut impl FnMut(&str) -> String) -> StepKind {
             file,
             sheet,
             header_row,
+            range,
         } => StepKind::ExcelInput {
             file: f(file),
             sheet: o(sheet, f),
             header_row: *header_row,
+            range: o(range, f),
         },
         StepKind::CsvOutput {
             file,
@@ -805,9 +807,18 @@ pub(crate) fn open_source(
             Box::new(CsvSource::open(path, options).map_err(|e| err(e.message))?)
         }
         StepKind::ExcelInput {
-            sheet, header_row, ..
+            sheet,
+            header_row,
+            range,
+            ..
         } => {
+            let range = range
+                .as_deref()
+                .map(str::parse)
+                .transpose()
+                .map_err(|e: String| err(format!("`range`: {e}")))?;
             let options = ExcelOptions {
+                range,
                 sheet: sheet.clone().map(SheetRef::Name),
                 header: match header_row {
                     None => HeaderRow::Auto,
@@ -1083,6 +1094,7 @@ pub fn read_output(step: &StepDef, path: &Path) -> Result<Box<dyn RecordSource>,
             file: String::new(),
             sheet: None,
             header_row: Some(1),
+            range: None,
         },
         other => {
             return Err(format!(

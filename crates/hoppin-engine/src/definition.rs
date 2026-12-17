@@ -51,7 +51,13 @@ pub struct PipelineDef {
     /// (`send = "distribute"`) instead of sending every row to each
     /// (`send = "copy"`, the default).
     pub distribute: BTreeSet<String>,
+    /// Where each step is drawn in the web UI's editor (`[layout]`,
+    /// `step name = [x, y]`). Not used when running.
+    pub layout: Layout,
 }
+
+/// Step name and `(x, y)` on the editor's canvas, in file order.
+pub type Layout = Vec<(String, (i64, i64))>;
 
 /// A link between two steps.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -116,6 +122,8 @@ pub enum StepKind {
         sheet: Option<String>,
         /// 1-based header row (`None`: detect; 0: no header).
         header_row: Option<u32>,
+        /// Cells to read, `B3:F200` (`None`: the whole sheet).
+        range: Option<String>,
     },
     CsvOutput {
         file: String,
@@ -565,6 +573,7 @@ pub fn parse(src: &str) -> Result<PipelineDef, String> {
         "parameters",
         "steps",
         "hops",
+        "layout",
     ];
     for k in root.keys() {
         if !TOP.contains(&k.as_str()) {
@@ -685,6 +694,10 @@ pub fn parse(src: &str) -> Result<PipelineDef, String> {
             });
         }
     }
+    let layout = match root.get("layout") {
+        None => Vec::new(),
+        Some(v) => parse_layout(v)?,
+    };
     Ok(PipelineDef {
         name,
         description,
@@ -692,7 +705,29 @@ pub fn parse(src: &str) -> Result<PipelineDef, String> {
         steps,
         hops,
         distribute,
+        layout,
     })
+}
+
+/// `[layout]`: `step name = [x, y]`. Names of steps that are gone are
+/// kept but not written back.
+fn parse_layout(v: &Value) -> Result<Layout, String> {
+    let t = v
+        .as_table()
+        .ok_or("`layout` must be a [layout] section: step name = [x, y]")?;
+    let num = |v: &Value| {
+        v.as_integer()
+            .or_else(|| v.as_float().map(|f| f.round() as i64))
+    };
+    t.iter()
+        .map(|(k, v)| match v.as_array().map(|a| a.as_slice()) {
+            Some([x, y]) => match (num(x), num(y)) {
+                (Some(x), Some(y)) => Ok((k.clone(), (x, y))),
+                _ => Err(format!("layout of `{k}`: [x, y] must be numbers")),
+            },
+            _ => Err(format!("layout of `{k}` must be [x, y]")),
+        })
+        .collect()
 }
 
 /// Checks a `memory` setting (`512MB`); `${...}` is checked when it runs.
@@ -785,21 +820,12 @@ fn memory(m: Option<String>) -> Result<Option<String>, String> {
     Ok(m)
 }
 
-fn parse_step(t: &Table, n: usize) -> Result<StepDef, String> {
-    let name = match t.get("name") {
-        Some(v) => text(v, "name")?,
-        None => return Err(format!("step {n} needs a `name`")),
-    };
-    let what = format!("step {n} (`{name}`)");
-    let ty = match t.get("type") {
-        Some(v) => text(v, "type")?.replace('_', "-").to_ascii_lowercase(),
-        None => {
-            return Err(format!("{what} needs a `type` ({})", STEP_TYPES.join(", ")));
-        }
-    };
-    let allowed: &[&str] = match ty.as_str() {
+/// The settings a step type takes, besides `name`, `type`, `note` and
+/// `send`; `None` for an unknown type.
+pub fn step_keys(ty: &str) -> Option<&'static [&'static str]> {
+    Some(match ty {
         "csv-input" => &["file", "encoding", "delimiter", "header"],
-        "excel-input" => &["file", "sheet", "header-row"],
+        "excel-input" => &["file", "sheet", "header-row", "range"],
         "csv-output" => &["file", "encoding", "delimiter"],
         "excel-output" => &["file"],
         "db-input" => &["url", "query", "table"],
@@ -844,15 +870,30 @@ fn parse_step(t: &Table, n: usize) -> Result<StepDef, String> {
             "url", "table", "query", "keys", "values", "defaults", "memory",
         ],
         "pass" => &[],
-        _ => {
-            let hint = closest(&ty, STEP_TYPES.iter().copied())
-                .map(|c| format!("did you mean `{c}`? "))
-                .unwrap_or_default();
-            return Err(format!(
-                "{what}: unknown type `{ty}` ({hint}types: {})",
-                STEP_TYPES.join(", ")
-            ));
+        _ => return None,
+    })
+}
+
+fn parse_step(t: &Table, n: usize) -> Result<StepDef, String> {
+    let name = match t.get("name") {
+        Some(v) => text(v, "name")?,
+        None => return Err(format!("step {n} needs a `name`")),
+    };
+    let what = format!("step {n} (`{name}`)");
+    let ty = match t.get("type") {
+        Some(v) => text(v, "type")?.replace('_', "-").to_ascii_lowercase(),
+        None => {
+            return Err(format!("{what} needs a `type` ({})", STEP_TYPES.join(", ")));
         }
+    };
+    let Some(allowed) = step_keys(&ty) else {
+        let hint = closest(&ty, STEP_TYPES.iter().copied())
+            .map(|c| format!("did you mean `{c}`? "))
+            .unwrap_or_default();
+        return Err(format!(
+            "{what}: unknown type `{ty}` ({hint}types: {})",
+            STEP_TYPES.join(", ")
+        ));
     };
     for k in t.keys() {
         let k2 = k.replace('_', "-");
@@ -915,6 +956,7 @@ fn parse_step(t: &Table, n: usize) -> Result<StepDef, String> {
                     ));
                 }
             },
+            range: opt("range")?,
         },
         "csv-output" => StepKind::CsvOutput {
             file: file()?,
@@ -1501,12 +1543,14 @@ impl PipelineDef {
                     file,
                     sheet,
                     header_row,
+                    range,
                 } => {
                     let _ = writeln!(o, "file = {}", q(file));
                     opt(&mut o, "sheet", sheet);
                     if let Some(h) = header_row {
                         let _ = writeln!(o, "header-row = {h}");
                     }
+                    opt(&mut o, "range", range);
                 }
                 StepKind::CsvOutput {
                     file,
@@ -1925,6 +1969,18 @@ impl PipelineDef {
             let _ = writeln!(o, "\n[[hops]]\nfrom = {}\nto = {}", q(&h.from), q(&h.to));
             if h.when != Route::Rows {
                 let _ = writeln!(o, "when = {}", q(h.when.name()));
+            }
+        }
+        let placed: Vec<_> = self
+            .layout
+            .iter()
+            .filter(|(n, _)| self.steps.iter().any(|s| &s.name == n))
+            .collect();
+        if !placed.is_empty() {
+            let _ = writeln!(o, "\n# Where the web UI's editor draws each step");
+            let _ = writeln!(o, "[layout]");
+            for (n, (x, y)) in placed {
+                let _ = writeln!(o, "{} = [{x}, {y}]", key(n));
             }
         }
         o
@@ -2351,6 +2407,32 @@ file = "out.xlsx"
         ] {
             let e = parse(&format!("[[steps]]\nname='p'\n{src}")).unwrap_err();
             assert!(e.contains(msg), "{src}: {e}");
+        }
+    }
+
+    #[test]
+    fn layout_round_trip() {
+        let src = "[[steps]]\nname='入力'\ntype='csv-input'\nfile='a.csv'\n[[steps]]\nname='out'\ntype='csv-output'\nfile='b.csv'\n[layout]\n'入力' = [40, 120]\nout = [240.4, 120]\ngone = [0, 0]\n";
+        let d = parse(src).unwrap();
+        assert!(d.layout.contains(&("gone".to_string(), (0, 0))));
+        assert!(d.layout.contains(&("入力".to_string(), (40, 120))));
+        assert!(d.layout.contains(&("out".to_string(), (240, 120))));
+        let text = d.to_toml();
+        // Steps that are gone are not written back.
+        assert!(!text.contains("gone"), "{text}");
+        assert!(text.contains("[layout]\n\"入力\" = [40, 120]"), "{text}");
+        let again = parse(&text).unwrap();
+        assert_eq!(again.steps, d.steps);
+        assert_eq!(again.layout.len(), 2);
+        for bad in [
+            "[layout]\nout = 3\n",
+            "[layout]\nout = ['a', 1]\n",
+            "layout = 1\n",
+        ] {
+            assert!(
+                parse(&format!("[[steps]]\nname='out'\ntype='pass'\n{bad}")).is_err(),
+                "{bad}"
+            );
         }
     }
 
