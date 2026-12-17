@@ -36,6 +36,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- The [Hop compatibility report](docs/hop-compat-report.md) has new numbers (transforms 76.5 %, files that import 27.1 %, 41 of 53 Hop unit tests pass) and a table of why files are partial. ([#137])
 - ROADMAP: 0.6.2 finishes reliability (Phase 5.2), 0.7.0 concentrates on Apache Hop compatibility with measured targets (Phase 7), 0.8.0 brings the Python binding (Phase 8), 0.9.0 → 1.0.0 production operations and distribution (Phase 9); the web GUI ships in every release. ([#136])
 - `hoppin hop import`, from differences Hop's own unit tests found: a CSV / text file input without a header row gets Hop's field names (a `rename` from `column_1`, ...; a byte order mark in a name is dropped); a field selected twice under two names in Select values is copied (it wrote an invalid definition before); several changes to one field in one transform (two replacements in Replace in string) become `calc` steps in a row (also an invalid definition before); Data grid and Generate rows dates with a format mask are read with it (`to_date` / `to_timestamp`; a time in the mask makes a timestamp). `hoppin test` also matches numbers with thousands separators (`444,444`) and dates in day-first or month-first order. ([#129])
 - `cast` to boolean also reads `Y` and `N`, as Apache Hop writes booleans. ([#127])
