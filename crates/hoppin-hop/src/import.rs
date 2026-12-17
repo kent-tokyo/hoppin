@@ -823,6 +823,7 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
                 url,
                 query: Some(sql),
                 table: None,
+                incremental: None,
             })
         }
         "DBLookup" => {

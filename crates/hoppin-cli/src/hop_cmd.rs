@@ -350,6 +350,11 @@ fn compare(args: &[String]) -> Result<u8, String> {
         params: params.clone(),
         use_env: true,
         env_file: Vec::new(),
+        // A comparison reads everything and leaves the saved checkpoints alone.
+        state_file: Some(
+            std::env::temp_dir().join(format!("hoppin-compare-{}.state.json", std::process::id())),
+        ),
+        full: true,
     };
     let plan = runner::plan(&def, &opts)?;
     let [(out_name, out_end)] = &plan.outputs[..] else {

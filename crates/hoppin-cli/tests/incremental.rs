@@ -1,0 +1,127 @@
+//! `db-input` with `incremental`: checkpoints across runs.
+
+use std::process::Command;
+
+fn hoppin(args: &[&str]) -> (Option<i32>, String, String) {
+    let out = Command::new(env!("CARGO_BIN_EXE_hoppin"))
+        .args(args)
+        .output()
+        .unwrap();
+    (
+        out.status.code(),
+        String::from_utf8(out.stdout).unwrap(),
+        String::from_utf8(out.stderr).unwrap(),
+    )
+}
+
+fn sql(url: &str, statements: &[&str]) {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(async {
+            let mut db = hoppin_db::Db::connect(url).await.unwrap();
+            for s in statements {
+                db.execute(s).await.unwrap();
+            }
+        });
+}
+
+#[test]
+fn checkpoints_across_runs() {
+    let dir = std::env::temp_dir().join(format!("hoppin-incr-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let url = format!("sqlite://{}?mode=rwc", dir.join("shop.db").display());
+    sql(
+        &url,
+        &[
+            "CREATE TABLE 注文 (注文番号 INTEGER, 更新日時 TEXT, 金額 INTEGER)",
+            "INSERT INTO 注文 VALUES (1, '2026-12-01 09:00:00', 100), \
+             (2, '2026-12-01 10:00:00', 200), (3, '2026-12-01 10:00:00', 300)",
+            "CREATE TABLE 注文コピー (注文番号 INTEGER, 更新日時 TEXT, 金額 INTEGER)",
+        ],
+    );
+    let def = dir.join("注文同期.hoppin.toml");
+    let text = format!(
+        r#"
+[[steps]]
+name = "注文"
+type = "db-input"
+url = "{url}"
+table = "注文"
+incremental = "更新日時"
+[[steps]]
+name = "コピー"
+type = "db-output"
+url = "{url}"
+table = "${{TARGET:-注文コピー}}"
+mode = "upsert"
+keys = ["注文番号"]
+
+[parameters]
+TARGET = ""
+"#
+    );
+    std::fs::write(&def, text).unwrap();
+    let def = def.to_str().unwrap();
+    let state = dir.join("注文同期.hoppin.state.json");
+
+    let (code, out, err) = hoppin(&["run", def]);
+    assert_eq!(code, Some(0), "{out}{err}");
+    assert!(out.contains("3 rows read, 3 written"), "{out}");
+    assert!(
+        out.contains("checkpoint 注文: 更新日時 = 2026-12-01 10:00:00"),
+        "{out}"
+    );
+    assert!(
+        std::fs::read_to_string(&state)
+            .unwrap()
+            .contains("2026-12-01 10:00:00")
+    );
+
+    // Nothing new: nothing read, the checkpoint stays.
+    let (code, out, err) = hoppin(&["run", def]);
+    assert_eq!(code, Some(0), "{out}{err}");
+    assert!(out.contains("0 rows read"), "{out}");
+
+    // A changed row and a new one.
+    sql(
+        &url,
+        &[
+            "UPDATE 注文 SET 金額 = 250, 更新日時 = '2026-12-02 08:00:00' WHERE 注文番号 = 2",
+            "INSERT INTO 注文 VALUES (4, '2026-12-02 09:30:00', 400)",
+        ],
+    );
+    // A failed run (the target table is missing) keeps the old checkpoint.
+    let (code, out, err) = hoppin(&["run", "--param", "TARGET=ない", def]);
+    assert_eq!(code, Some(1), "{out}{err}");
+    assert!(err.contains("ない"), "{err}");
+    assert!(
+        std::fs::read_to_string(&state)
+            .unwrap()
+            .contains("2026-12-01 10:00:00")
+    );
+
+    let (code, out, err) = hoppin(&["run", "--json", def]);
+    assert_eq!(code, Some(0), "{out}{err}");
+    assert!(out.contains("\"rows_read\": 2"), "{out}");
+    assert!(out.contains("\"value\": \"2026-12-02 09:30:00\""), "{out}");
+
+    // --full reads everything again; the upsert keeps one row per order.
+    let (code, out, err) = hoppin(&["run", "--full", def]);
+    assert_eq!(code, Some(0), "{out}{err}");
+    assert!(out.contains("4 rows read, 4 written"), "{out}");
+
+    // A typo in the column name gets a hint.
+    let t = std::fs::read_to_string(def).unwrap();
+    std::fs::write(
+        def,
+        t.replace("incremental = \"更新日時\"", "incremental = \"更新日\""),
+    )
+    .unwrap();
+    let (code, out, err) = hoppin(&["run", "--full", def]);
+    assert_eq!(code, Some(1), "{out}{err}");
+    assert!(err.contains("did you mean `更新日時`?"), "{err}");
+    let _ = std::fs::remove_dir_all(&dir);
+}

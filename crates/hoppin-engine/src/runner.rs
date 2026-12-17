@@ -39,6 +39,13 @@ pub struct RunOptions {
     /// Values from an environment file (`--env-file`): after the
     /// environment variables, before the defaults in the file.
     pub env_file: Vec<(String, String)>,
+    /// Where incremental inputs keep their checkpoints (the definition's
+    /// [`crate::checkpoint::state_file`]); `None`: incremental inputs are an
+    /// error.
+    pub state_file: Option<PathBuf>,
+    /// `--full`: ignore saved checkpoints and read everything (the new
+    /// highest values are still saved).
+    pub full: bool,
 }
 
 /// Where a parameter's value came from (`hoppin vars`).
@@ -158,6 +165,8 @@ pub struct RunResult {
     pub report: RunReport,
     /// Each step's counts, in plan order.
     pub steps: Vec<StepReport>,
+    /// Checkpoints saved for incremental inputs: (step, mark).
+    pub checkpoints: Vec<(String, crate::checkpoint::Mark)>,
 }
 
 /// Counts for one step.
@@ -192,6 +201,8 @@ pub struct Plan {
     /// Columns each step produces (for an output: the columns it writes),
     /// same order as `steps`.
     pub schemas: Vec<Schema>,
+    /// Incremental inputs.
+    pub checkpoints: Vec<crate::checkpoint::Point>,
 }
 
 impl Plan {
@@ -260,6 +271,7 @@ fn expand(def: &PipelineDef) -> std::borrow::Cow<'_, PipelineDef> {
                 url: url.clone(),
                 query: query.clone(),
                 table: table.clone(),
+                incremental: None,
             },
             note: None,
         });
@@ -399,6 +411,7 @@ fn prepare(def: &PipelineDef, opts: &RunOptions) -> Result<Plan, String> {
             }
         }
     }
+    let checkpoints = checkpoints(&steps, opts)?;
     let mut distribute: Vec<String> = def.distribute.iter().cloned().collect();
     distribute.retain(|d| steps.iter().any(|s| s.name == *d));
     Ok(Plan {
@@ -408,7 +421,58 @@ fn prepare(def: &PipelineDef, opts: &RunOptions) -> Result<Plan, String> {
         inputs,
         outputs,
         schemas: Vec::new(),
+        checkpoints,
     })
+}
+
+/// The incremental inputs with their saved marks.
+fn checkpoints(
+    steps: &[StepDef],
+    opts: &RunOptions,
+) -> Result<Vec<crate::checkpoint::Point>, String> {
+    let mut points = Vec::new();
+    let mut saved = None;
+    for s in steps {
+        let StepKind::DbInput {
+            incremental: Some(column),
+            ..
+        } = &s.kind
+        else {
+            continue;
+        };
+        let Some(path) = &opts.state_file else {
+            return Err(format!(
+                "step `{}`: `incremental` keeps its checkpoint next to the definition file; \
+                 run the pipeline from a file",
+                s.name
+            ));
+        };
+        if saved.is_none() {
+            saved = Some(crate::checkpoint::load(path)?);
+        }
+        let mark = saved
+            .as_ref()
+            .and_then(|all| all.iter().find(|(step, _)| *step == s.name))
+            .map(|(_, m)| m.clone());
+        let since = match mark {
+            _ if opts.full => None,
+            Some(m) if m.column != *column => {
+                return Err(format!(
+                    "step `{}`: the saved checkpoint is on column `{}`, not `{column}`; \
+                     run once with --full to read everything and start over",
+                    s.name, m.column
+                ));
+            }
+            m => m,
+        };
+        points.push(crate::checkpoint::Point {
+            step: s.name.clone(),
+            column: column.clone(),
+            since,
+            max: Default::default(),
+        });
+    }
+    Ok(points)
 }
 
 /// Opens the inputs and checks every step's columns without writing
@@ -425,7 +489,18 @@ pub fn plan(def: &PipelineDef, opts: &RunOptions) -> Result<Plan, String> {
 pub fn run(def: &PipelineDef, opts: &RunOptions) -> Result<RunResult, String> {
     let plan = prepare(def, opts)?;
     let built = graph::build(plan)?;
-    graph::execute(built, &def.name)
+    let r = graph::execute(built, &def.name)?;
+    if let Some(path) = &opts.state_file
+        && !r.checkpoints.is_empty()
+    {
+        crate::checkpoint::save(path, &r.checkpoints).map_err(|e| {
+            format!(
+                "the outputs are written, but the checkpoint was not saved ({e}); \
+                 the next run reads the same rows again"
+            )
+        })?;
+    }
+    Ok(r)
 }
 
 /// Parameter values: `--param`, then the environment, then the default in
@@ -501,10 +576,16 @@ fn map_text(k: &StepKind, f: &mut impl FnMut(&str) -> String) -> StepKind {
             delimiter: o(delimiter, f),
         },
         StepKind::ExcelOutput { file } => StepKind::ExcelOutput { file: f(file) },
-        StepKind::DbInput { url, query, table } => StepKind::DbInput {
+        StepKind::DbInput {
+            url,
+            query,
+            table,
+            incremental,
+        } => StepKind::DbInput {
             url: f(url),
             query: o(query, f),
             table: o(table, f),
+            incremental: o(incremental, f),
         },
         StepKind::DbOutput {
             url,
@@ -783,9 +864,13 @@ fn delimiter(d: &Option<String>, step: &StepDef) -> Result<Option<u8>, String> {
 pub(crate) fn open_source(
     step: &StepDef,
     input: &Endpoint,
+    point: Option<crate::checkpoint::Point>,
 ) -> Result<Box<dyn RecordSource>, String> {
-    if let StepKind::DbInput { url, query, table } = &step.kind {
-        return crate::db_step::open_source(url, query.as_deref(), table.as_deref())
+    if let StepKind::DbInput {
+        url, query, table, ..
+    } = &step.kind
+    {
+        return crate::db_step::open_source(url, query.as_deref(), table.as_deref(), point)
             .map_err(|e| format!("step `{}`: {e}", step.name));
     }
     let path = input.path().expect("a file input");
@@ -1115,7 +1200,7 @@ pub fn read_output(step: &StepDef, path: &Path) -> Result<Box<dyn RecordSource>,
         kind,
         note: None,
     };
-    open_source(&reader, &Endpoint::File(path.to_path_buf()))
+    open_source(&reader, &Endpoint::File(path.to_path_buf()), None)
 }
 
 /// The same definition writing to `path` instead (its one file output).

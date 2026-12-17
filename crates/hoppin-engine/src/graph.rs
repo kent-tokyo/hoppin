@@ -720,13 +720,17 @@ fn run_segment(
     }
 }
 
-fn spawn_input(step: StepDef, endpoint: Endpoint) -> (InputThread, Result<Schema, String>) {
+fn spawn_input(
+    step: StepDef,
+    endpoint: Endpoint,
+    point: Option<crate::checkpoint::Point>,
+) -> (InputThread, Result<Schema, String>) {
     let name = step.name.clone();
     let (schema_tx, schema_rx) = sync_channel::<Result<Schema, String>>(1);
     let (go_tx, go_rx) = sync_channel::<Segment>(1);
     let handle = thread::spawn(move || -> Done {
         let mut rep = step_report(&step);
-        let mut source = match open_source(&step, &endpoint) {
+        let mut source = match open_source(&step, &endpoint, point) {
             Ok(s) => s,
             Err(e) => {
                 let _ = schema_tx.send(Err(e.clone()));
@@ -814,7 +818,12 @@ pub(crate) fn build(mut plan: Plan) -> Result<Built, String> {
             .find(|(s, _)| *s == step.name)
             .map(|(_, e)| e.clone())
             .expect("listed");
-        let (t, schema) = spawn_input(step.clone(), endpoint);
+        let point = plan
+            .checkpoints
+            .iter()
+            .find(|p| p.step == step.name)
+            .cloned();
+        let (t, schema) = spawn_input(step.clone(), endpoint, point);
         built.threads[i] = Some(t);
         built.inputs[i] = schema?;
     }
@@ -1186,10 +1195,16 @@ pub(crate) fn execute(mut built: Built, pipeline: &str) -> Result<RunResult, Str
     if let [(name, _)] = &plan.outputs[..] {
         report.schema = built.inputs[plan.index(name)].clone();
     }
+    let checkpoints = plan
+        .checkpoints
+        .iter()
+        .filter_map(|p| p.next().map(|m| (p.step.clone(), m)))
+        .collect();
     Ok(RunResult {
         inputs: plan.inputs.clone(),
         outputs: plan.outputs.clone(),
         report,
         steps: reports,
+        checkpoints,
     })
 }

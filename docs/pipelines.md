@@ -47,7 +47,7 @@ Without `[[hops]]`, steps run in the order written: an input first, transforms, 
 |---|---|
 | `csv-input` | `file`; `encoding` (detected if left out), `delimiter` (detected; `\t` for tab), `header` (`true` / `false`, detected) |
 | `excel-input` | `file`; `sheet` (first sheet if left out), `header-row` (1-based; `0`: no header; detected if left out), `range` (cells to read, `B3:F200`; `B3:F` to the last row) |
-| `db-input` | `url`; `query` (`SELECT ...`) or `table` (`schema.table`, read whole) |
+| `db-input` | `url`; `query` (`SELECT ...`) or `table` (`schema.table`, read whole); `incremental` (a column: read only rows after the last run) |
 | `select` | `columns = ["a", "b"]`: keep these columns, in this order |
 | `remove` | `columns = ["a"]`: drop these columns |
 | `rename` | `columns = { "old" = "new" }` |
@@ -150,6 +150,27 @@ update = ["金額"]        # optional: columns to overwrite (default: all but th
 ```
 
 `mode = "update"` only updates; a row whose key is not in the table stops the load before anything changes. `mode = "delete"` deletes the rows whose key is in the input. The rows are staged first, then the table is changed in one transaction. A key that appears twice in the input stops the load (remove duplicates first, for example with `unique`). Keys are compared with `=`, so a row with an empty key matches nothing (as in Apache Hop). No unique index is needed.
+
+### Incremental loads
+
+```toml
+[[steps]]
+name = "注文"
+type = "db-input"
+url = "${SHOP_URL}"
+table = "orders"
+incremental = "更新日時"   # read only rows with a later value than the last run
+
+[[steps]]
+name = "注文コピー"
+type = "db-output"
+url = "${DWH_URL}"
+table = "orders"
+mode = "upsert"
+keys = ["注文番号"]
+```
+
+The first run reads every row; each successful run saves the highest value of the column in a state file next to the definition (`注文同期.hoppin.toml` → `注文同期.hoppin.state.json`), and the next run reads only rows with a higher value (`WHERE 更新日時 > '2026-12-02 09:30:00'`). The checkpoint is saved only after every output has committed, so a failed run reads the same rows again. `hoppin run --full` reads everything and saves a new checkpoint. Use a column that only grows: an update time or an increasing id (rows written later with the same value as the checkpoint are not read). Pair it with `mode = "upsert"` so that changed rows replace their old version and a rerun does no harm.
 
 ## Conditions
 

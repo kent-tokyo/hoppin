@@ -7,6 +7,7 @@
 //! never silently dropped.
 
 pub mod blocking;
+pub mod checkpoint;
 pub mod compare;
 mod db_step;
 pub mod definition;
