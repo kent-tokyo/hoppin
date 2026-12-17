@@ -522,7 +522,6 @@ First published release (`hoppin` (CLI, `cargo install hoppin`), `hoppin-core`, 
 [0.1.0]: https://github.com/kent-tokyo/hoppin/releases/tag/v0.1.0
 [0.0.3]: https://github.com/kent-tokyo/hoppin/releases/tag/v0.0.3
 [0.0.2]: https://github.com/kent-tokyo/hoppin/releases/tag/v0.0.2
-[#133]: https://github.com/kent-tokyo/hoppin/pull/133
 [#1]: https://github.com/kent-tokyo/hoppin/pull/1
 [#2]: https://github.com/kent-tokyo/hoppin/pull/2
 [#3]: https://github.com/kent-tokyo/hoppin/pull/3
@@ -576,6 +575,7 @@ First published release (`hoppin` (CLI, `cargo install hoppin`), `hoppin-core`, 
 [#71]: https://github.com/kent-tokyo/hoppin/pull/71
 [#72]: https://github.com/kent-tokyo/hoppin/pull/72
 [#73]: https://github.com/kent-tokyo/hoppin/pull/73
+[#133]: https://github.com/kent-tokyo/hoppin/pull/133
 [#131]: https://github.com/kent-tokyo/hoppin/pull/131
 [#130]: https://github.com/kent-tokyo/hoppin/pull/130
 [#129]: https://github.com/kent-tokyo/hoppin/pull/129
