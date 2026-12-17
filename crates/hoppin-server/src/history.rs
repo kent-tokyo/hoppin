@@ -136,6 +136,12 @@ impl Store {
         &self.info
     }
 
+    /// Folder of the rejected rows of each run (`<id>.csv`), next to the
+    /// history file.
+    pub fn rejected_dir(&self) -> PathBuf {
+        Path::new(&self.info.path).with_extension("rejected")
+    }
+
     /// Notes a run that starts now; returns its id.
     pub async fn begin(
         &self,
@@ -187,6 +193,25 @@ impl Store {
             .execute(&self.pool)
             .await
             .map_err(|e| e.to_string())?;
+        // Rejected rows of runs no longer kept.
+        let oldest: Option<i64> = sqlx::query_scalar("SELECT MIN(id) FROM runs")
+            .fetch_one(&self.pool)
+            .await
+            .map_err(|e| e.to_string())?;
+        if let Ok(entries) = std::fs::read_dir(self.rejected_dir()) {
+            for e in entries.flatten() {
+                let id = e
+                    .path()
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .and_then(|s| s.parse::<i64>().ok());
+                if let Some(id) = id
+                    && oldest.is_none_or(|o| id < o)
+                {
+                    let _ = std::fs::remove_file(e.path());
+                }
+            }
+        }
         Ok(())
     }
 

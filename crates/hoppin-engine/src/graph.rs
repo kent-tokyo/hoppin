@@ -62,10 +62,99 @@ struct Shared {
     stop: Arc<AtomicBool>,
     rejects: Arc<Mutex<Vec<Rejected>>>,
     progress: Option<Arc<crate::runner::Progress>>,
+    /// Set from outside to cancel the run.
+    cancel: Option<Arc<AtomicBool>>,
+    /// Every rejected row, written as it comes (`RunOptions::reject_file`).
+    reject_log: Option<Arc<Mutex<RejectLog>>>,
+}
+
+/// What a run is watched and steered with from outside.
+#[derive(Default)]
+pub(crate) struct Watch {
+    pub progress: Option<Arc<crate::runner::Progress>>,
+    pub cancel: Option<Arc<AtomicBool>>,
+    pub reject_file: Option<std::path::PathBuf>,
+}
+
+use crate::runner::CANCELLED;
+
+/// Rejected rows as CSV (UTF-8 with BOM, for spreadsheets): `step`, `file`,
+/// `row`, `column`, `reason`, then the row's values. Created at the first
+/// rejected row.
+struct RejectLog {
+    path: std::path::PathBuf,
+    out: Option<std::io::BufWriter<std::fs::File>>,
+    failed: bool,
+}
+
+impl RejectLog {
+    fn write(&mut self, step: &str, r: &Rejected) {
+        use std::io::Write;
+        if self.failed {
+            return;
+        }
+        if self.out.is_none() {
+            let opened = std::fs::File::create(&self.path).map(std::io::BufWriter::new);
+            match opened {
+                Ok(mut w) => {
+                    if w.write_all(b"\xEF\xBB\xBFstep,file,row,column,reason,values\r\n")
+                        .is_err()
+                    {
+                        self.failed = true;
+                        return;
+                    }
+                    self.out = Some(w);
+                }
+                Err(_) => {
+                    self.failed = true;
+                    return;
+                }
+            }
+        }
+        let mut fields: Vec<String> = vec![
+            step.to_string(),
+            r.location.file.clone().unwrap_or_default(),
+            r.location.row.map(|x| x.to_string()).unwrap_or_default(),
+            r.location.column.clone().unwrap_or_default(),
+            r.reason.clone(),
+        ];
+        fields.extend(r.raw.iter().cloned());
+        let line = fields
+            .iter()
+            .map(|f| csv_field(f))
+            .collect::<Vec<_>>()
+            .join(",");
+        let w = self.out.as_mut().expect("opened above");
+        if write!(w, "{line}\r\n").is_err() {
+            self.failed = true;
+        }
+    }
+
+    fn finish(&mut self) {
+        use std::io::Write;
+        if let Some(w) = self.out.as_mut() {
+            let _ = w.flush();
+        }
+    }
+}
+
+fn csv_field(s: &str) -> String {
+    if s.contains([',', '"', '\n', '\r']) {
+        format!("\"{}\"", s.replace('"', "\"\""))
+    } else {
+        s.to_string()
+    }
 }
 
 impl Shared {
     fn check(&self) -> Result<(), Fail> {
+        if self
+            .cancel
+            .as_ref()
+            .is_some_and(|c| c.load(Ordering::Relaxed))
+        {
+            return Err(Fail::Real(CANCELLED.into()));
+        }
         if self.stop.load(Ordering::Relaxed) {
             Err(Fail::Gone)
         } else {
@@ -80,7 +169,10 @@ impl Shared {
         }
     }
 
-    fn reject(&self, r: Rejected) {
+    fn reject(&self, step: &str, r: Rejected) {
+        if let Some(log) = &self.reject_log {
+            log.lock().expect("not poisoned").write(step, &r);
+        }
         let mut v = self.rejects.lock().expect("not poisoned");
         if v.len() < KEEP_REJECTS {
             v.push(r);
@@ -378,11 +470,14 @@ impl Sink {
                     None => rep.rows_out += 1,
                     Some(reason) => {
                         rep.rejected += 1;
-                        shared.reject(Rejected {
-                            location: Location::file(step.as_str()).with_row(row.row),
-                            reason,
-                            raw: row.values.iter().map(ToString::to_string).collect(),
-                        });
+                        shared.reject(
+                            step,
+                            Rejected {
+                                location: Location::file(step.as_str()).with_row(row.row),
+                                reason,
+                                raw: row.values.iter().map(ToString::to_string).collect(),
+                            },
+                        );
                     }
                 }
                 Ok(())
@@ -630,11 +725,14 @@ fn push_through(
                         u.rep.rejected += 1;
                         let mut location = Location::file(&u.step.name).with_row(r.row);
                         location.column = column;
-                        shared.reject(Rejected {
-                            location,
-                            reason,
-                            raw: r.values.iter().map(ToString::to_string).collect(),
-                        });
+                        shared.reject(
+                            &u.step.name,
+                            Rejected {
+                                location,
+                                reason,
+                                raw: r.values.iter().map(ToString::to_string).collect(),
+                            },
+                        );
                     }
                 }
                 return Ok(());
@@ -857,7 +955,7 @@ fn spawn_input(
                         }
                         _ => {
                             rep.rejected += 1;
-                            seg.shared.reject(r);
+                            seg.shared.reject(&step.name, r);
                         }
                     },
                 }
@@ -883,6 +981,8 @@ pub(crate) fn build(mut plan: Plan) -> Result<Built, String> {
         stop: Arc::new(AtomicBool::new(false)),
         rejects: Arc::new(Mutex::new(Vec::new())),
         progress: None,
+        cancel: None,
+        reject_log: None,
     };
     let n = plan.steps.len();
     let mut built = Built {
@@ -1020,13 +1120,17 @@ fn delimiter(d: &Option<String>, step: &StepDef) -> Result<u8, String> {
 }
 
 /// Runs a built graph and commits its outputs.
-pub(crate) fn execute(
-    mut built: Built,
-    pipeline: &str,
-    progress: Option<Arc<crate::runner::Progress>>,
-) -> Result<RunResult, String> {
+pub(crate) fn execute(mut built: Built, pipeline: &str, watch: Watch) -> Result<RunResult, String> {
     let started = Instant::now();
-    built.shared.progress = progress;
+    built.shared.progress = watch.progress;
+    built.shared.cancel = watch.cancel;
+    built.shared.reject_log = watch.reject_file.map(|path| {
+        Arc::new(Mutex::new(RejectLog {
+            path,
+            out: None,
+            failed: false,
+        }))
+    });
     let plan = built.plan.clone();
     let n = plan.steps.len();
     let incoming = |i: usize| -> Vec<usize> {
@@ -1246,6 +1350,19 @@ pub(crate) fn execute(
                 failure.get_or_insert_with(|| "a step crashed".to_string());
             }
         }
+    }
+    if let Some(log) = &built.shared.reject_log {
+        log.lock().expect("not poisoned").finish();
+    }
+    // A cancel that came after the last batch still writes nothing.
+    if failure.is_none()
+        && built
+            .shared
+            .cancel
+            .as_ref()
+            .is_some_and(|c| c.load(Ordering::Relaxed))
+    {
+        failure = Some(CANCELLED.into());
     }
     if failure.is_some() || stopped {
         for (_, p) in pending {

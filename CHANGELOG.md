@@ -11,6 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Run history on disk: `hoppin serve` keeps every run started from the web editor in `.hoppin/history.sqlite` (in the folder it was started in) for 90 days: start time, result, rows read, written and rejected, time, counts per step, a fingerprint of the definition, and the pipeline to open or run again. Passwords are never stored (a password written into a URL is masked); runs going when the server stopped are marked so. `--history FILE`, `--keep-days N` (0 keeps all) and `--no-history`; `GET /api/pipeline/runs` now answers `{runs, store}`
 - Web editor: rows per second for each step while a run goes, next to its row count; the history lists rejected rows and the definition each run ran
+- Web editor: **Stop** cancels a running pipeline or workflow; it ends after the current batch of rows (a workflow before its next action) and writes nothing. Every row a run rejects (not only the first ones in the report) can be downloaded as CSV (step, file, row, column, reason, then the row's values; UTF-8 with BOM for spreadsheets) from the run's banner or the history. New API `POST /api/pipeline/run/{id}/cancel` and `GET /api/pipeline/runs/{id}/rejected`. Engine: `RunOptions::cancel` and `RunOptions::reject_file`
 
 ### Fixed
 
