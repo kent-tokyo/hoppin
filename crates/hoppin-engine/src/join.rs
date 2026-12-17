@@ -1,5 +1,6 @@
 //! Steps with two inputs: `join` (inner, left, right and full joins on
-//! key columns) and `lookup` (add columns from a lookup table).
+//! key columns), `lookup` (add columns from a lookup table) and `append`
+//! (one input after the other).
 //!
 //! Both take the rows of their two inputs in whatever order they arrive and
 //! never wait for one input while the other is blocked, so a pipeline where
@@ -453,39 +454,116 @@ impl Transform for Lookup {
         let held = std::mem::take(&mut self.held);
         let runs = std::mem::take(&mut self.runs);
         let this = &*self;
-        let mut run_rows = runs.into_iter().map(move |run| {
-            // Each run is read whole: it is at most the memory budget.
-            let mut rows = Vec::new();
-            let mut r = run.reader()?;
-            while let Some(row) = r.next_row()? {
-                rows.push(row);
-            }
-            Ok::<_, DataError>(rows)
-        });
-        let mut current: std::vec::IntoIter<Row> = Vec::new().into_iter();
-        let mut rest = Some(held);
-        Ok(Box::new(std::iter::from_fn(move || {
-            loop {
-                if let Some(r) = current.next() {
-                    return Some(Ok(this.add(r)));
-                }
-                match run_rows.next() {
-                    Some(Ok(rows)) => current = rows.into_iter(),
-                    Some(Err(e)) => return Some(Err(e)),
-                    None => current = rest.take()?.into_iter(),
-                }
-            }
-        })))
+        Ok(replay(runs, held, move |r| this.add(r)))
     }
 
     fn finish(&mut self) -> Result<Rows<'_>, DataError> {
         if self.complete {
             return Ok(Box::new(std::iter::empty()));
         }
-        // The lookup input never ended (it had no rows at all is still an
-        // end); only reached when the step runs without its second input.
+        // Only reached when the step runs without its second input.
         self.second_done()
     }
+}
+
+/// The rows of the first input (head), then those of the second (tail),
+/// as Apache Hop's append streams. Tail rows wait until the head ends,
+/// spilling to temporary files beyond the memory budget.
+pub struct Append {
+    tail_schema: Option<Schema>,
+    held: Vec<Row>,
+    size: usize,
+    budget: usize,
+    dir: PathBuf,
+    runs: Vec<Run>,
+}
+
+impl Append {
+    pub fn new(memory: Option<usize>) -> Append {
+        Append {
+            tail_schema: None,
+            held: Vec::new(),
+            size: 0,
+            budget: memory.unwrap_or(DEFAULT_MEMORY),
+            dir: std::env::temp_dir(),
+            runs: Vec::new(),
+        }
+    }
+}
+
+impl Transform for Append {
+    fn output_schema(&mut self, input: &Schema) -> Result<Schema, DataError> {
+        let tail = self
+            .tail_schema
+            .as_ref()
+            .ok_or_else(|| DataError::new(Location::default(), "an append needs a second input"))?;
+        let names =
+            |s: &Schema| -> Vec<String> { s.fields.iter().map(|f| f.name.clone()).collect() };
+        if names(input) != names(tail) {
+            return Err(DataError::new(
+                Location::default(),
+                format!(
+                    "head and tail send different columns:\n  head: {}\n  tail: {}\nAdd select / rename steps so that both send the same columns in the same order",
+                    names(input).join(", "),
+                    names(tail).join(", ")
+                ),
+            ));
+        }
+        Ok(input.clone())
+    }
+
+    fn second_input(&mut self, schema: &Schema) -> Result<(), DataError> {
+        self.tail_schema = Some(schema.clone());
+        Ok(())
+    }
+
+    fn apply(&mut self, row: Row) -> Result<Outcome, DataError> {
+        Ok(Outcome::Keep(row))
+    }
+
+    fn apply_second(&mut self, row: Row) -> Result<(), DataError> {
+        self.size += row_size(&row);
+        self.held.push(row);
+        if self.size > self.budget {
+            let run = Run::write(&self.dir, "append", self.held.drain(..))?;
+            self.runs.push(run);
+            self.size = 0;
+        }
+        Ok(())
+    }
+
+    fn finish(&mut self) -> Result<Rows<'_>, DataError> {
+        let held = std::mem::take(&mut self.held);
+        let runs = std::mem::take(&mut self.runs);
+        Ok(replay(runs, held, |r| r))
+    }
+}
+
+/// The rows of `runs` in order, then `held`, each through `f`.
+fn replay<'a>(runs: Vec<Run>, held: Vec<Row>, f: impl Fn(Row) -> Row + 'a) -> Rows<'a> {
+    let mut run_rows = runs.into_iter().map(|run| {
+        // Each run is read whole: it is at most the memory budget.
+        let mut rows = Vec::new();
+        let mut r = run.reader()?;
+        while let Some(row) = r.next_row()? {
+            rows.push(row);
+        }
+        Ok::<_, DataError>(rows)
+    });
+    let mut current: std::vec::IntoIter<Row> = Vec::new().into_iter();
+    let mut rest = Some(held);
+    Box::new(std::iter::from_fn(move || {
+        loop {
+            if let Some(r) = current.next() {
+                return Some(Ok(f(r)));
+            }
+            match run_rows.next() {
+                Some(Ok(rows)) => current = rows.into_iter(),
+                Some(Err(e)) => return Some(Err(e)),
+                None => current = rest.take()?.into_iter(),
+            }
+        }
+    }))
 }
 
 #[cfg(test)]

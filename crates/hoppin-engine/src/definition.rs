@@ -230,6 +230,22 @@ pub enum StepKind {
         defaults: Vec<(String, String)>,
         memory: Option<String>,
     },
+    /// Sends each row to one next step, chosen by the value of a column.
+    Switch {
+        column: String,
+        /// Value, next step. The value `""` matches empty values.
+        cases: Vec<(String, String)>,
+        /// The next step for other values (left out when not given).
+        default: Option<String>,
+        /// Match when the value contains the case text.
+        contains: bool,
+    },
+    /// All rows of `head`, then all rows of `tail`.
+    Append {
+        head: String,
+        tail: String,
+        memory: Option<String>,
+    },
     /// Passes rows through unchanged.
     Pass,
 }
@@ -256,6 +272,8 @@ pub const STEP_TYPES: &[&str] = &[
     "unique",
     "join",
     "lookup",
+    "switch",
+    "append",
     "pass",
 ];
 
@@ -282,6 +300,8 @@ impl StepKind {
             StepKind::Unique { .. } => "unique",
             StepKind::Join { .. } => "join",
             StepKind::Lookup { .. } => "lookup",
+            StepKind::Switch { .. } => "switch",
+            StepKind::Append { .. } => "append",
             StepKind::Pass => "pass",
         }
     }
@@ -291,6 +311,7 @@ impl StepKind {
         match self {
             StepKind::Join { right, .. } => Some(right),
             StepKind::Lookup { from, .. } => Some(from),
+            StepKind::Append { tail, .. } => Some(tail),
             _ => None,
         }
     }
@@ -596,6 +617,8 @@ fn parse_step(t: &Table, n: usize) -> Result<StepDef, String> {
         "unique" => &["columns"],
         "join" => &["left", "right", "keys", "right-keys", "how", "memory"],
         "lookup" => &["from", "keys", "values", "defaults", "memory"],
+        "switch" => &["column", "cases", "default", "contains"],
+        "append" => &["head", "tail", "memory"],
         "pass" => &[],
         _ => {
             let hint = closest(&ty, STEP_TYPES.iter().copied())
@@ -851,6 +874,40 @@ fn parse_step(t: &Table, n: usize) -> Result<StepDef, String> {
                 memory: memory(opt("memory")?)?,
             }
         }
+        "switch" => {
+            let column = text(req("column")?, "column").map_err(|e| format!("{what}: {e}"))?;
+            let cases = pairs(req("cases")?, "cases").map_err(|e| format!("{what}: {e}"))?;
+            if cases.is_empty() {
+                return Err(format!(
+                    "{what}: `cases` is empty; for example cases = {{ \"通常\" = \"通常処理\", \"返品\" = \"返品処理\" }}"
+                ));
+            }
+            let contains = match get("contains") {
+                None => false,
+                Some(Value::Boolean(b)) => *b,
+                Some(_) => return Err(format!("{what}: `contains` is true or false")),
+            };
+            StepKind::Switch {
+                column,
+                cases,
+                default: opt("default")?,
+                contains,
+            }
+        }
+        "append" => {
+            let head = text(req("head")?, "head").map_err(|e| format!("{what}: {e}"))?;
+            let tail = text(req("tail")?, "tail").map_err(|e| format!("{what}: {e}"))?;
+            if head == tail {
+                return Err(format!(
+                    "{what}: `head` and `tail` are both `{head}`; an append needs two different steps"
+                ));
+            }
+            StepKind::Append {
+                head,
+                tail,
+                memory: memory(opt("memory")?)?,
+            }
+        }
         _ => StepKind::Pass,
     };
     Ok(StepDef {
@@ -1082,6 +1139,27 @@ impl PipelineDef {
                     }
                     opt(&mut o, "memory", memory);
                 }
+                StepKind::Switch {
+                    column,
+                    cases,
+                    default,
+                    contains,
+                } => {
+                    let _ = writeln!(o, "column = {}", q(column));
+                    let items: Vec<String> = cases
+                        .iter()
+                        .map(|(a, b)| format!("{} = {}", key(a), q(b)))
+                        .collect();
+                    let _ = writeln!(o, "cases = {{ {} }}", items.join(", "));
+                    opt(&mut o, "default", default);
+                    if *contains {
+                        let _ = writeln!(o, "contains = true");
+                    }
+                }
+                StepKind::Append { head, tail, memory } => {
+                    let _ = writeln!(o, "head = {}\ntail = {}", q(head), q(tail));
+                    opt(&mut o, "memory", memory);
+                }
                 StepKind::Pass => {}
             }
             if self.distribute.contains(&s.name) {
@@ -1160,6 +1238,7 @@ impl PipelineDef {
             let second = match &s.kind {
                 StepKind::Join { left, right, .. } => Some((Some(left.as_str()), right.as_str())),
                 StepKind::Lookup { from, .. } => Some((None, from.as_str())),
+                StepKind::Append { head, tail, .. } => Some((Some(head.as_str()), tail.as_str())),
                 _ => None,
             };
             let Some((first, second)) = second else {
@@ -1194,7 +1273,7 @@ impl PipelineDef {
                 Some(left) => {
                     if let Some(other) = froms.iter().find(|f| **f != left && **f != second) {
                         return Err(format!(
-                            "step `{}` (join) gets rows only from `{left}` (left) and `{second}` (right), not from `{other}`; put a merge step in front if several steps feed one side",
+                            "step `{}` ({ty}) gets rows only from `{left}` and `{second}`, not from `{other}`; put a merge step in front if several steps feed one side",
                             s.name
                         ));
                     }
@@ -1208,6 +1287,44 @@ impl PipelineDef {
                         ));
                     }
                 }
+            }
+        }
+        for s in &self.steps {
+            let StepKind::Switch { cases, default, .. } = &s.kind else {
+                continue;
+            };
+            let targets: Vec<&str> = links
+                .iter()
+                .filter(|h| h.from == s.name && h.when == Route::Rows)
+                .map(|h| h.to.as_str())
+                .collect();
+            let named: Vec<&str> = cases
+                .iter()
+                .map(|(_, t)| t.as_str())
+                .chain(default.as_deref())
+                .collect();
+            for t in &named {
+                if !targets.contains(t) {
+                    let hint = match closest(t, targets.iter().copied()) {
+                        Some(c) => format!(" (did you mean `{c}`?)"),
+                        None if !targets.is_empty() => {
+                            format!(" (its hops lead to: {})", targets.join(", "))
+                        }
+                        None => String::new(),
+                    };
+                    return Err(format!(
+                        "step `{}` (switch) sends rows to `{t}`, but no hop leads there from it{hint}; add\n\n[[hops]]\nfrom = {}\nto = {}",
+                        s.name,
+                        q(&s.name),
+                        q(t)
+                    ));
+                }
+            }
+            if let Some(t) = targets.iter().find(|t| !named.contains(t)) {
+                return Err(format!(
+                    "step `{}` (switch) has a hop to `{t}`, but no case and not `default` names it",
+                    s.name
+                ));
             }
         }
         for h in &links {

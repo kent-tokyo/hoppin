@@ -450,3 +450,101 @@ to = "out"
     let e = parse(&base.replace("keys = [\"k\"]", "keys = [\"k\"]\nhow = \"outer\"")).unwrap_err();
     assert!(e.contains("inner, left, right, full"), "{e}");
 }
+
+#[test]
+fn switch_and_append() {
+    let d = dir("switch");
+    let mut csv = String::from("伝票,区分,金額\n");
+    for i in 0..6000 {
+        csv.push_str(&format!(
+            "S{i},{},{i}\n",
+            ["通常", "返品", "", "サンプル", "値引"][i % 5]
+        ));
+    }
+    std::fs::write(d.join("in.csv"), &csv).unwrap();
+    let src = |default: &str| {
+        format!(
+            r#"
+[[steps]]
+name = "明細"
+type = "csv-input"
+file = "in.csv"
+
+[[steps]]
+name = "振分"
+type = "switch"
+column = "区分"
+cases = {{ "通常" = "売上", "返品" = "戻り", "" = "戻り" }}
+{default}
+
+[[steps]]
+name = "売上"
+type = "pass"
+
+[[steps]]
+name = "戻り"
+type = "pass"
+
+[[steps]]
+name = "連結"
+type = "append"
+head = "戻り"
+tail = "売上"
+memory = "2KB"
+
+[[steps]]
+name = "出力"
+type = "csv-output"
+file = "out.csv"
+
+[[hops]]
+from = "明細"
+to = "振分"
+
+[[hops]]
+from = "振分"
+to = "売上"
+
+[[hops]]
+from = "振分"
+to = "戻り"
+
+[[hops]]
+from = "戻り"
+to = "連結"
+
+[[hops]]
+from = "売上"
+to = "連結"
+
+[[hops]]
+from = "連結"
+to = "出力"
+"#
+        )
+    };
+    let def = parse(&src("")).unwrap();
+    let r = run(&def, &opts(&d)).unwrap();
+    let out = std::fs::read_to_string(d.join("out.csv")).unwrap();
+    let lines: Vec<&str> = out.lines().collect();
+    assert_eq!(lines.len(), 1 + 3600);
+    // Head (返品 and empty) first, in input order, then the tail.
+    assert_eq!(&lines[1..4], ["S1,返品,1", "S2,,2", "S6,返品,6"]);
+    assert_eq!(lines[2401], "S0,通常,0");
+    assert_eq!(lines[3600], "S5995,通常,5995");
+    let sw = r.steps.iter().find(|s| s.name == "振分").unwrap();
+    assert_eq!((sw.rows_in, sw.rows_out, sw.skipped), (6000, 3600, 2400));
+
+    // With a default, the other values go to 売上.
+    let def = parse(&src("default = \"売上\"")).unwrap();
+    run(&def, &opts(&d)).unwrap();
+    let out = std::fs::read_to_string(d.join("out.csv")).unwrap();
+    assert_eq!(out.lines().count(), 6001);
+
+    // Targets need hops.
+    let e = plan(&parse(&src("default = \"売り上げ\"")).unwrap(), &opts(&d)).unwrap_err();
+    assert!(
+        e.contains("no hop leads there") && e.contains("売上, 戻り"),
+        "{e}"
+    );
+}

@@ -49,6 +49,10 @@ left outer Merge Join (the right side through Sort rows) and a Stream Lookup
 with a renamed value and a default, for importing joins and lookups
 (Phase 3).
 
+`hop/convert/売上区分振分.hpl`: Switch / Case on a trimmed column with a
+default target, and Append streams (head, then tail), for importing row
+routing (Phase 3).
+
 `hop/db-project/`: a Hop project with SQLite, PostgreSQL (encrypted
 password) and Oracle connections, and pipelines that load a CSV into a table
 (table output with truncate and field mapping) and read it back (table input
