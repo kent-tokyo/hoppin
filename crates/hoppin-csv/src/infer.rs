@@ -353,6 +353,40 @@ impl ColumnInference {
     pub fn columns(&self) -> &[ColumnStats] {
         &self.columns
     }
+
+    /// Splits the columns round-robin into `parts` inferences, with the
+    /// original index of every column, for inferring columns on threads.
+    pub(crate) fn split(self, parts: usize) -> Vec<(Vec<usize>, ColumnInference)> {
+        let parts = parts.max(1);
+        let mut out: Vec<(Vec<usize>, ColumnInference)> = (0..parts)
+            .map(|_| {
+                (
+                    Vec::new(),
+                    ColumnInference {
+                        columns: Vec::new(),
+                    },
+                )
+            })
+            .collect();
+        for (i, c) in self.columns.into_iter().enumerate() {
+            let (idx, part) = &mut out[i % parts];
+            idx.push(i);
+            part.columns.push(c);
+        }
+        out
+    }
+
+    /// Puts columns from [`split`](Self::split) back in their order.
+    pub(crate) fn join(parts: Vec<(Vec<usize>, ColumnInference)>) -> ColumnInference {
+        let mut all: Vec<(usize, ColumnStats)> = parts
+            .into_iter()
+            .flat_map(|(idx, part)| idx.into_iter().zip(part.columns))
+            .collect();
+        all.sort_by_key(|(i, _)| *i);
+        ColumnInference {
+            columns: all.into_iter().map(|(_, c)| c).collect(),
+        }
+    }
 }
 
 #[cfg(test)]
