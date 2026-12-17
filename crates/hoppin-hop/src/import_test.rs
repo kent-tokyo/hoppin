@@ -70,7 +70,11 @@ fn slash(p: &Path) -> String {
 }
 
 fn s<'a>(v: &'a Value, k: &str) -> &'a str {
-    v.get(k).and_then(Value::as_str).unwrap_or("").trim()
+    v.get(k)
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .trim_start_matches('\u{feff}')
 }
 
 /// Imports the unit test at `path`.
@@ -161,7 +165,8 @@ pub fn import_test(path: &Path) -> Result<ImportedTest, String> {
             .into_iter()
             .flatten()
             .filter_map(Value::as_str)
-            .filter(|d| !d.trim().is_empty())
+            .map(|d| d.trim().trim_start_matches('\u{feff}'))
+            .filter(|d| !d.is_empty())
             .map(|d| {
                 columns
                     .iter()

@@ -32,7 +32,7 @@ Most “unsupported” pipelines use Neo4j, Beam, metadata injection or JavaScri
 
 ## Output checks
 
-Hop's own unit tests compare a pipeline's rows with golden data sets; `hoppin hop import` converts them and `hoppin test` runs them ([Pipeline tests](tests.md)). On the `transforms` project of the integration tests, 182 of 184 unit tests import, the pipelines of 53 of them import today, and **31 of those 53 tests pass** (58 %). The rest find real differences to fix (value formats, rejected rows, steps the import does not carry over yet), and this is the number the roadmap's "output compare 100 %" goal tracks.
+Hop's own unit tests compare a pipeline's rows with golden data sets; `hoppin hop import` converts them and `hoppin test` runs them ([Pipeline tests](tests.md)). On the `transforms` project of the integration tests, 182 of 184 unit tests import, the pipelines of 53 of them import today, and **35 of those 53 tests pass** (66 %). The rest find real differences to fix (value formats, rejected rows, steps the import does not carry over yet), and this is the number the roadmap's "output compare 100 %" goal tracks.
 
 ## Largest gaps
 

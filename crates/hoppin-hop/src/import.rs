@@ -110,7 +110,7 @@ pub fn convert(
     let mut hops: Vec<HopDef> = Vec::new();
     let mut layout = Vec::new();
     for s in order {
-        match step(s, &mut notes, &mut db) {
+        match step(s, &mut notes, &mut db).map(split_repeated) {
             Ok(mut v) => {
                 place(s, &v, &mut layout);
                 let first = v[0].name.clone();
@@ -643,6 +643,42 @@ fn file_name(e: &Element) -> Option<String> {
     )
 }
 
+/// A `calc` that sets the same column twice (Hop applies its changes one
+/// after another, such as two replacements in one field) becomes several
+/// `calc` steps in a row.
+fn split_repeated(steps: Vec<StepDef>) -> Vec<StepDef> {
+    let mut out = Vec::new();
+    for st in steps {
+        let StepKind::Calc { columns } = &st.kind else {
+            out.push(st);
+            continue;
+        };
+        let mut parts: Vec<Vec<(String, String)>> = vec![Vec::new()];
+        for (k, v) in columns {
+            if parts.last().expect("one").iter().any(|(p, _)| p == k) {
+                parts.push(Vec::new());
+            }
+            parts.last_mut().expect("one").push((k.clone(), v.clone()));
+        }
+        if parts.len() == 1 {
+            out.push(st);
+            continue;
+        }
+        for (i, p) in parts.into_iter().enumerate() {
+            out.push(StepDef {
+                name: if i == 0 {
+                    st.name.clone()
+                } else {
+                    named(&st.name, &(i + 1).to_string())
+                },
+                kind: StepKind::Calc { columns: p },
+                note: if i == 0 { st.note.clone() } else { None },
+            });
+        }
+    }
+    out
+}
+
 /// Hop's type names → Hoppin types.
 pub(crate) fn hop_type(t: &str, length: Option<&str>, precision: Option<&str>) -> Option<String> {
     Some(match t {
@@ -692,12 +728,15 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
             }) {
                 note("field types are not applied: Hoppin reads text; add a cast step where types matter".into());
             }
-            one(StepKind::CsvInput {
-                file,
-                encoding: e.text_of("encoding").map(str::to_string),
-                delimiter: e.text_of("separator").map(str::to_string),
-                header: yes(e, "header"),
-            })
+            with_field_names(
+                s,
+                StepKind::CsvInput {
+                    file,
+                    encoding: e.text_of("encoding").map(str::to_string),
+                    delimiter: e.text_of("separator").map(str::to_string),
+                    header: yes(e, "header"),
+                },
+            )
         }
         "TextFileInput" | "TextFileInput2" => {
             let f = e.child("file").ok_or("no file")?;
@@ -715,12 +754,15 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
             if ty != "CSV" {
                 return Err(format!("file type {ty} (fixed width) is not supported yet"));
             }
-            one(StepKind::CsvInput {
-                file: names[0].to_string(),
-                encoding: e.text_of("encoding").map(str::to_string),
-                delimiter: e.text_of("separator").map(str::to_string),
-                header: yes(e, "header"),
-            })
+            with_field_names(
+                s,
+                StepKind::CsvInput {
+                    file: names[0].to_string(),
+                    encoding: e.text_of("encoding").map(str::to_string),
+                    delimiter: e.text_of("separator").map(str::to_string),
+                    header: yes(e, "header"),
+                },
+            )
         }
         "JsonInput" => {
             if yes(e, "IsInFields") == Some(true) || yes(e, "readurl") == Some(true) {
@@ -1666,7 +1708,31 @@ fn select_values(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>, Stri
             note: None,
         });
     };
-    if !select.is_empty() && !unspecified {
+    let copies = !unspecified
+        && select
+            .iter()
+            .enumerate()
+            .any(|(i, n)| select[..i].contains(n));
+    if copies {
+        // A field selected more than once (each time under another name):
+        // copy it with `calc`, then select the new names.
+        let mut targets = Vec::new();
+        let mut calc = Vec::new();
+        let mut pending = rename.clone();
+        for n in &select {
+            match pending.iter().position(|(f, _)| f == n) {
+                Some(k) => {
+                    let (_, t) = pending.remove(k);
+                    calc.push((t.clone(), column(n)));
+                    targets.push(t);
+                }
+                None => targets.push(n.clone()),
+            }
+        }
+        rename.clear();
+        push("copies", StepKind::Calc { columns: calc });
+        push("select", StepKind::Select { columns: targets });
+    } else if !select.is_empty() && !unspecified {
         push("", StepKind::Select { columns: select });
     }
     if !remove.is_empty() {
@@ -1790,6 +1856,45 @@ fn hoppin_core_decimal(s: &str) -> bool {
     !s.is_empty()
         && s.chars().all(|c| c.is_ascii_digit() || c == '.')
         && s.chars().filter(|c| *c == '.').count() <= 1
+}
+
+/// A CSV / text input; without a header row, Hop names the columns after
+/// its fields, so a `rename` follows (`column_1` → the first field).
+fn with_field_names(s: &Step, kind: StepKind) -> Result<Vec<StepDef>, String> {
+    let no_header = matches!(
+        kind,
+        StepKind::CsvInput {
+            header: Some(false),
+            ..
+        }
+    );
+    let mut out = vec![StepDef {
+        name: s.name.clone(),
+        kind,
+        note: None,
+    }];
+    if no_header {
+        let columns: Vec<(String, String)> = s
+            .element
+            .child("fields")
+            .map(|f| f.children_named("field").collect::<Vec<_>>())
+            .unwrap_or_default()
+            .iter()
+            .enumerate()
+            .filter_map(|(i, f)| {
+                let n = f.text_of("name")?.trim().trim_start_matches('\u{feff}');
+                (!n.is_empty()).then(|| (format!("column_{}", i + 1), n.to_string()))
+            })
+            .collect();
+        if !columns.is_empty() {
+            out.push(StepDef {
+                name: named(&s.name, "field names"),
+                kind: StepKind::Rename { columns },
+                note: None,
+            });
+        }
+    }
+    Ok(out)
 }
 
 /// Get variables: one row of `${...}` values when nothing feeds it (a
