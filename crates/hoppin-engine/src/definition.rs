@@ -152,6 +152,29 @@ pub enum StepKind {
         /// `lines` (default) or `array`.
         format: Option<String>,
     },
+    /// Rows from a JSON web API, page by page (see [`crate::rest`]).
+    RestInput {
+        url: String,
+        /// `GET` (default) or `POST`.
+        method: Option<String>,
+        /// Request headers, usually `{ Authorization = "Bearer ${API_TOKEN}" }`.
+        headers: Vec<(String, String)>,
+        /// Request body for POST.
+        body: Option<String>,
+        /// Dotted path to the rows in each response.
+        path: Option<String>,
+        columns: Vec<String>,
+        /// Dotted path to the next page's URL (or cursor) in the response.
+        next: Option<String>,
+        /// Send the value at `next` as this query parameter.
+        cursor_param: Option<String>,
+        /// Page number query parameter (stops at a page with no rows).
+        page_param: Option<String>,
+        /// First page number (default 1).
+        page_start: Option<i64>,
+        /// Stop with an error past this many pages (default 1000).
+        max_pages: Option<u64>,
+    },
     /// Read a table or the result of a query (PostgreSQL, MySQL, MariaDB,
     /// SQLite).
     DbInput {
@@ -388,6 +411,7 @@ pub const STEP_TYPES: &[&str] = &[
     "excel-output",
     "json-input",
     "json-output",
+    "rest-input",
     "db-input",
     "db-output",
     "select",
@@ -427,6 +451,7 @@ impl StepKind {
             StepKind::CsvOutput { .. } => "csv-output",
             StepKind::ExcelOutput { .. } => "excel-output",
             StepKind::JsonInput { .. } => "json-input",
+            StepKind::RestInput { .. } => "rest-input",
             StepKind::JsonOutput { .. } => "json-output",
             StepKind::DbInput { .. } => "db-input",
             StepKind::DbOutput { .. } => "db-output",
@@ -471,12 +496,44 @@ impl StepKind {
         }
     }
 
+    /// A `rest-input` step's settings.
+    pub fn rest_options(&self) -> Option<crate::rest::RestOptions> {
+        match self {
+            StepKind::RestInput {
+                url,
+                method,
+                headers,
+                body,
+                path,
+                next,
+                cursor_param,
+                page_param,
+                page_start,
+                max_pages,
+                ..
+            } => Some(crate::rest::RestOptions {
+                url: url.clone(),
+                method: method.clone(),
+                headers: headers.clone(),
+                body: body.clone(),
+                path: path.clone(),
+                next: next.clone(),
+                cursor_param: cursor_param.clone(),
+                page_param: page_param.clone(),
+                page_start: *page_start,
+                max_pages: *max_pages,
+            }),
+            _ => None,
+        }
+    }
+
     pub fn is_input(&self) -> bool {
         matches!(
             self,
             StepKind::CsvInput { .. }
                 | StepKind::ExcelInput { .. }
                 | StepKind::JsonInput { .. }
+                | StepKind::RestInput { .. }
                 | StepKind::DbInput { .. }
         )
     }
@@ -866,6 +923,19 @@ pub fn step_keys(ty: &str) -> Option<&'static [&'static str]> {
         "excel-output" => &["file"],
         "json-input" => &["file", "format", "path", "columns"],
         "json-output" => &["file", "format"],
+        "rest-input" => &[
+            "url",
+            "method",
+            "headers",
+            "body",
+            "path",
+            "columns",
+            "next",
+            "cursor-param",
+            "page-param",
+            "page-start",
+            "max-pages",
+        ],
         "db-input" => &["url", "query", "table", "incremental"],
         "db-output" => &["url", "table", "truncate", "mode", "keys", "update"],
         "select" | "remove" | "rename" | "constant" | "cast" => &["columns"],
@@ -1024,6 +1094,55 @@ fn parse_step(t: &Table, n: usize) -> Result<StepDef, String> {
                 file: file()?,
                 format,
             }
+        }
+        "rest-input" => {
+            let int = |k: &str| -> Result<Option<i64>, String> {
+                match get(k) {
+                    None => Ok(None),
+                    Some(Value::Integer(i)) => Ok(Some(*i)),
+                    Some(_) => Err(format!(
+                        "{what}: `{k}` must be a whole number, for example {k} = 1"
+                    )),
+                }
+            };
+            let kind = StepKind::RestInput {
+                url: text(req("url")?, "url").map_err(|e| format!("{what}: {e}"))?,
+                method: opt("method")?,
+                headers: match get("headers") {
+                    None => Vec::new(),
+                    Some(v) => pairs(v, "headers").map_err(|e| {
+                        format!("{what}: {e}; for example headers = {{ Authorization = \"Bearer ${{API_TOKEN}}\" }}")
+                    })?,
+                },
+                body: opt("body")?,
+                path: opt("path")?,
+                columns: match get("columns") {
+                    None => Vec::new(),
+                    Some(v) => list(v, "columns").map_err(|e| format!("{what}: {e}"))?,
+                },
+                next: opt("next")?,
+                cursor_param: opt("cursor-param")?,
+                page_param: opt("page-param")?,
+                page_start: int("page-start")?,
+                max_pages: match int("max-pages")? {
+                    None => None,
+                    Some(n) if n >= 1 => Some(n as u64),
+                    Some(_) => return Err(format!("{what}: `max-pages` must be 1 or more")),
+                },
+            };
+            if let Some(o) = kind.rest_options() {
+                // `${...}` is filled in at run time; check the rest now.
+                let o = crate::rest::RestOptions {
+                    url: if o.url.contains("${") {
+                        "https://x".into()
+                    } else {
+                        o.url
+                    },
+                    ..o
+                };
+                crate::rest::check(&o).map_err(|e| format!("{what}: {e}"))?;
+            }
+            kind
         }
         "db-input" => {
             let url = text(req("url")?, "url").map_err(|e| format!("{what}: {e}"))?;
@@ -1700,6 +1819,43 @@ impl PipelineDef {
                 StepKind::JsonOutput { file, format } => {
                     let _ = writeln!(o, "file = {}", q(file));
                     opt(&mut o, "format", format);
+                }
+                StepKind::RestInput {
+                    url,
+                    method,
+                    headers,
+                    body,
+                    path,
+                    columns,
+                    next,
+                    cursor_param,
+                    page_param,
+                    page_start,
+                    max_pages,
+                } => {
+                    let _ = writeln!(o, "url = {}", q(url));
+                    opt(&mut o, "method", method);
+                    if !headers.is_empty() {
+                        let items: Vec<String> = headers
+                            .iter()
+                            .map(|(a, b)| format!("{} = {}", key(a), q(b)))
+                            .collect();
+                        let _ = writeln!(o, "headers = {{ {} }}", items.join(", "));
+                    }
+                    opt(&mut o, "body", body);
+                    opt(&mut o, "path", path);
+                    if !columns.is_empty() {
+                        arr(&mut o, columns);
+                    }
+                    opt(&mut o, "next", next);
+                    opt(&mut o, "cursor-param", cursor_param);
+                    opt(&mut o, "page-param", page_param);
+                    if let Some(n) = page_start {
+                        let _ = writeln!(o, "page-start = {n}");
+                    }
+                    if let Some(n) = max_pages {
+                        let _ = writeln!(o, "max-pages = {n}");
+                    }
                 }
                 StepKind::DbInput {
                     url,

@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- REST APIs: `rest-input` reads rows from a JSON web API page by page (next-page URL or cursor in the response, page numbers, or the `Link` header), with request headers such as `Authorization = "Bearer ${API_TOKEN}"`, GET or POST, and retries on HTTP 429 / 5xx. URLs in messages leave out the query, and headers are never shown ([#97])
 - JSON and JSON Lines: `json-input` (an array, found with `path = "data.items"` if nested, or one object per line; nested objects become `a.b` columns, numbers keep their exact digits) and `json-output` (`lines` or `array`). `hoppin hop import` converts Hop's JSON input when its JSONPaths read one array (`$.data.items[*].name`) ([#96])
 - `hoppin db copy`: copy a table or query from one database to another (PostgreSQL, MySQL, MariaDB, SQLite) in one transaction; `--create` creates a missing target table with types mapped for the target database (exact decimals, text lengths, `--keys` as primary key); upsert, truncate and incremental options as in pipelines ([#94])
 - Incremental loads from databases: `db-input` `incremental = "<column>"` reads only rows above the highest value of the last successful run, kept in `<definition>.state.json` and saved only after every output has committed; `hoppin run --full` reads everything; `--json` lists the checkpoints ([#91])
@@ -404,6 +405,7 @@ First published release (`hoppin` (CLI, `cargo install hoppin`), `hoppin-core`, 
 [#71]: https://github.com/kent-tokyo/hoppin/pull/71
 [#72]: https://github.com/kent-tokyo/hoppin/pull/72
 [#73]: https://github.com/kent-tokyo/hoppin/pull/73
+[#97]: https://github.com/kent-tokyo/hoppin/pull/97
 [#96]: https://github.com/kent-tokyo/hoppin/pull/96
 [#94]: https://github.com/kent-tokyo/hoppin/pull/94
 [#91]: https://github.com/kent-tokyo/hoppin/pull/91
