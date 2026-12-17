@@ -452,6 +452,135 @@ fn same_time_late_and_null_rows() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Text keys under a collation that ignores case, accents or width: rows
+/// with the same time are told apart in binary order on both sides (Hoppin
+/// picks the last key, the database reads the keys after it), so none is
+/// missed and none read twice.
+#[test]
+fn text_keys_in_any_collation() {
+    let dir = std::env::temp_dir().join(format!("hoppin-incr-text-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut sources = vec![(
+        "sqlite".to_string(),
+        format!("sqlite://{}?mode=rwc", dir.join("src.db").display()),
+    )];
+    for var in [
+        "HOPPIN_TEST_POSTGRES_URL",
+        "HOPPIN_TEST_MYSQL_URL",
+        "HOPPIN_TEST_MARIADB_URL",
+        "HOPPIN_TEST_SQLSERVER_URL",
+        "HOPPIN_TEST_ORACLE_URL",
+    ] {
+        match std::env::var(var) {
+            Ok(url) => sources.push((var.to_string(), url)),
+            Err(_) => eprintln!("skipping: {var} is not set"),
+        }
+    }
+    for (name, url) in &sources {
+        // (setup, key column type, time type, time literal)
+        let (setup, code_type, ts_type, ts): (&[&str], &str, &str, &str) = match name.as_str() {
+            "sqlite" => (&[], "TEXT COLLATE NOCASE", "TEXT", "'2026-12-17 12:00:00'"),
+            "HOPPIN_TEST_POSTGRES_URL" => (
+                &[
+                    "CREATE COLLATION IF NOT EXISTS hoppin_ci (provider = icu, locale = 'und-u-ks-level1', deterministic = false)",
+                ],
+                "VARCHAR(20) COLLATE hoppin_ci",
+                "TIMESTAMP",
+                "TIMESTAMP '2026-12-17 12:00:00'",
+            ),
+            "HOPPIN_TEST_MYSQL_URL" => (
+                &[],
+                "VARCHAR(20) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci",
+                "DATETIME",
+                "TIMESTAMP '2026-12-17 12:00:00'",
+            ),
+            "HOPPIN_TEST_MARIADB_URL" => (
+                &[],
+                "VARCHAR(20) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci",
+                "DATETIME",
+                "TIMESTAMP '2026-12-17 12:00:00'",
+            ),
+            "HOPPIN_TEST_SQLSERVER_URL" => (
+                &[],
+                "NVARCHAR(20) COLLATE Latin1_General_100_CI_AI",
+                "DATETIME2",
+                "'2026-12-17 12:00:00'",
+            ),
+            _ => (
+                &[],
+                "VARCHAR2(20 CHAR)",
+                "TIMESTAMP",
+                "TIMESTAMP '2026-12-17 12:00:00'",
+            ),
+        };
+        let n = |s: &str| {
+            if name == "HOPPIN_TEST_SQLSERVER_URL" {
+                format!("N'{s}'")
+            } else {
+                format!("'{s}'")
+            }
+        };
+        sql(url, setup);
+        sql(url, &["DROP TABLE IF EXISTS hoppin_incr_text"]);
+        sql(
+            url,
+            &[&format!(
+                "CREATE TABLE hoppin_incr_text (code {code_type} NOT NULL PRIMARY KEY, updated {ts_type})"
+            )],
+        );
+        let add = |codes: &[&str]| {
+            for c in codes {
+                sql(
+                    url,
+                    &[&format!(
+                        "INSERT INTO hoppin_incr_text (code, updated) VALUES ({}, {ts})",
+                        n(c)
+                    )],
+                );
+            }
+        };
+        let def = dir.join(format!("{name}.hoppin.toml"));
+        let out = dir.join(format!("{name}.csv"));
+        std::fs::write(
+            &def,
+            format!(
+                "[[steps]]\nname = \"in\"\ntype = \"db-input\"\nurl = '{url}'\n\
+                 table = \"hoppin_incr_text\"\nincremental = \"updated\"\n\
+                 [[steps]]\nname = \"out\"\ntype = \"csv-output\"\nfile = '{}'\n",
+                out.display()
+            ),
+        )
+        .unwrap();
+        let read = || -> Vec<String> {
+            let (code, o, err) = hoppin(&["run", def.to_str().unwrap()]);
+            assert_eq!(code, Some(0), "{name}: {o}{err}");
+            let mut v: Vec<String> = std::fs::read_to_string(&out)
+                .unwrap()
+                .lines()
+                .skip(1)
+                .map(|l| l.split(',').next().unwrap_or_default().to_string())
+                .collect();
+            v.sort();
+            v
+        };
+        // In binary order `b` comes last; a case-insensitive collation puts
+        // `C` after it.
+        add(&["C", "b"]);
+        assert_eq!(read(), ["C", "b"], "{name}");
+        // All after `b` in binary order; `á` comes before it when accents
+        // are ignored.
+        let later = ["á", "Ｄ", "ア", "中", "𠮷"];
+        add(&later);
+        let mut want: Vec<String> = later.iter().map(|s| s.to_string()).collect();
+        want.sort();
+        assert_eq!(read(), want, "{name}: rows missed or read twice");
+        assert_eq!(read(), Vec::<String>::new(), "{name}");
+        sql(url, &["DROP TABLE hoppin_incr_text"]);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// Two outputs in two databases. A missing table or a failed check in the
 /// second stops the run before the first commits; a failure in the
 /// second's COMMIT itself (a deferred foreign key) comes after the first

@@ -15,6 +15,9 @@ on:
       - "crates/hoppin-core/src/data.rs"
       - "crates/hoppin-engine/src/remote.rs"
       - "crates/hoppin-engine/src/sftp.rs"
+      - "crates/hoppin-engine/src/checkpoint.rs"
+      - "crates/hoppin-engine/src/db_step.rs"
+      - "crates/hoppin-cli/tests/incremental.rs"
       - "Cargo.lock"
       - ".github/workflows/db.yml"
   pull_request:
@@ -25,6 +28,9 @@ on:
       - "crates/hoppin-core/src/data.rs"
       - "crates/hoppin-engine/src/remote.rs"
       - "crates/hoppin-engine/src/sftp.rs"
+      - "crates/hoppin-engine/src/checkpoint.rs"
+      - "crates/hoppin-engine/src/db_step.rs"
+      - "crates/hoppin-cli/tests/incremental.rs"
       - "Cargo.lock"
       - ".github/workflows/db.yml"
   workflow_dispatch:
