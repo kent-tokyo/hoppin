@@ -11,6 +11,8 @@ pub enum Dialect {
     MariaDb,
     /// SQLite 3 (local files; fast regression tests without a server).
     Sqlite,
+    /// Microsoft SQL Server 2016 or later (and Azure SQL).
+    SqlServer,
 }
 
 impl Dialect {
@@ -23,6 +25,7 @@ impl Dialect {
             "mysql" => Some(Dialect::MySql),
             "mariadb" => Some(Dialect::MariaDb),
             "sqlite" | "sqlite3" => Some(Dialect::Sqlite),
+            "sqlserver" | "mssql" | "sql-server" => Some(Dialect::SqlServer),
             _ => None,
         }
     }
@@ -37,6 +40,8 @@ impl Dialect {
     pub fn quote_ident(self, name: &str) -> String {
         if self.is_mysql_family() {
             format!("`{}`", name.replace('`', "``"))
+        } else if self == Dialect::SqlServer {
+            format!("[{}]", name.replace(']', "]]"))
         } else {
             format!("\"{}\"", name.replace('"', "\"\""))
         }
@@ -59,6 +64,8 @@ impl Dialect {
     pub fn quote_str(self, s: &str) -> String {
         match self {
             Dialect::Postgres | Dialect::Sqlite => format!("'{}'", s.replace('\'', "''")),
+            // N'...': Unicode, so 日本語 survives whatever the collation.
+            Dialect::SqlServer => format!("N'{}'", s.replace('\'', "''")),
             _ => format!("'{}'", s.replace('\\', "\\\\").replace('\'', "''")),
         }
     }
@@ -70,6 +77,7 @@ impl Dialect {
             Dialect::Postgres => format!("to_char({col}, 'YYYYMM')"),
             Dialect::MySql | Dialect::MariaDb => format!("DATE_FORMAT({col}, '%Y%m')"),
             Dialect::Sqlite => format!("strftime('%Y%m', {col})"),
+            Dialect::SqlServer => format!("CONVERT(CHAR(6), {col}, 112)"),
         }
     }
 
@@ -80,6 +88,7 @@ impl Dialect {
             Dialect::Postgres => format!("to_char({col}, 'YYYYMMDD')"),
             Dialect::MySql | Dialect::MariaDb => format!("DATE_FORMAT({col}, '%Y%m%d')"),
             Dialect::Sqlite => format!("strftime('%Y%m%d', {col})"),
+            Dialect::SqlServer => format!("CONVERT(CHAR(8), {col}, 112)"),
         }
     }
 
@@ -90,6 +99,7 @@ impl Dialect {
             Dialect::Snowflake => col.to_string(),
             Dialect::Postgres | Dialect::Sqlite => format!("CAST({col} AS TEXT)"),
             Dialect::MySql | Dialect::MariaDb => format!("CAST({col} AS CHAR)"),
+            Dialect::SqlServer => format!("CAST({col} AS NVARCHAR(20))"),
         }
     }
 
@@ -134,6 +144,8 @@ impl Dialect {
             Dialect::Sqlite => {
                 format!("CREATE TEMP TABLE {stage} AS SELECT * FROM {table} WHERE 0")
             }
+            // `#` names are temporary tables (see the stage name).
+            Dialect::SqlServer => format!("SELECT * INTO {stage} FROM {table} WHERE 1 = 0"),
         }
     }
 
@@ -149,9 +161,29 @@ impl Dialect {
     /// Statement opening a transaction.
     pub fn begin(self) -> &'static str {
         match self {
-            Dialect::Snowflake => "BEGIN TRANSACTION",
+            Dialect::Snowflake | Dialect::SqlServer => "BEGIN TRANSACTION",
             Dialect::Postgres | Dialect::Sqlite => "BEGIN",
             Dialect::MySql | Dialect::MariaDb => "START TRANSACTION",
+        }
+    }
+
+    /// Statement rolling back the open transaction. SQL Server (with
+    /// `XACT_ABORT ON`) may already have rolled it back after an error.
+    pub fn rollback(self) -> &'static str {
+        if self == Dialect::SqlServer {
+            "IF @@TRANCOUNT > 0 ROLLBACK"
+        } else {
+            "ROLLBACK"
+        }
+    }
+
+    /// `SELECT TOP 1 ...` / `SELECT ... LIMIT 1`: `cols`, `rest` (from
+    /// `FROM` on, ending with any `ORDER BY`).
+    pub fn select_first(self, cols: &str, rest: &str) -> String {
+        if self == Dialect::SqlServer {
+            format!("SELECT TOP 1 {cols} {rest}")
+        } else {
+            format!("SELECT {cols} {rest} LIMIT 1")
         }
     }
 
@@ -171,6 +203,12 @@ impl Dialect {
             Dialect::Sqlite => {
                 format!("SELECT CASE WHEN ROUND({a}, 6)\n  IS ROUND({b}, 6) THEN 0 ELSE 1 END")
             }
+            // Both sides as DECIMAL(38,10): comparing decimals of different
+            // scales directly can round the finer one (1.005 = 1.01).
+            Dialect::SqlServer => format!(
+                "SELECT CASE WHEN {a} IS NULL AND {b} IS NULL THEN 0\n  \
+                 WHEN CAST({a} AS DECIMAL(38,10)) = CAST({b} AS DECIMAL(38,10)) THEN 0 ELSE 1 END"
+            ),
         }
     }
 
@@ -207,9 +245,24 @@ impl Dialect {
                 "TEXT NOT NULL DEFAULT (strftime('%Y-%m-%d %H:%M:%f', 'now'))",
                 "",
             ),
+            Dialect::SqlServer => (
+                "NVARCHAR(MAX)",
+                "NVARCHAR(255)",
+                "BIGINT",
+                "DATETIMEOFFSET NOT NULL DEFAULT SYSDATETIMEOFFSET()",
+                "",
+            ),
+        };
+        let create = if self == Dialect::SqlServer {
+            format!(
+                "IF OBJECT_ID({}, N'U') IS NULL CREATE TABLE",
+                self.quote_str(history)
+            )
+        } else {
+            "CREATE TABLE IF NOT EXISTS".to_string()
         };
         format!(
-            "CREATE TABLE IF NOT EXISTS {history} (\n  \
+            "{create} {history} (\n  \
              load_id {short} NOT NULL,\n  \
              target_table {text} NOT NULL,\n  \
              periods {text} NOT NULL,\n  \
@@ -233,6 +286,7 @@ impl Dialect {
             Dialect::Postgres => 63,
             Dialect::MySql | Dialect::MariaDb => 64,
             Dialect::Sqlite => 255,
+            Dialect::SqlServer => 128,
         }
     }
 }
@@ -245,6 +299,7 @@ impl fmt::Display for Dialect {
             Dialect::MySql => "MySQL",
             Dialect::MariaDb => "MariaDB",
             Dialect::Sqlite => "SQLite",
+            Dialect::SqlServer => "SQL Server",
         })
     }
 }
@@ -265,6 +320,14 @@ mod tests {
         );
         assert_eq!(Dialect::MariaDb.quote_ident("a`b"), "`a``b`");
         assert_eq!(Dialect::Postgres.quote_ident(r#"a"b"#), r#""a""b""#);
+        assert_eq!(
+            Dialect::SqlServer.quote_name("dbo.売上]明細"),
+            "[dbo].[売上]]明細]"
+        );
+        assert_eq!(
+            Dialect::SqlServer.quote_str("O'Brien 東京"),
+            "N'O''Brien 東京'"
+        );
         // Windows paths keep their backslashes in each dialect's own way.
         let path = r"C:\売上\O'Brien.csv";
         assert_eq!(Dialect::Postgres.quote_str(path), r"'C:\売上\O''Brien.csv'");

@@ -279,7 +279,7 @@ pub async fn run_plan<S: Session>(
                 rollback_error: None,
             };
             if in_tx {
-                match session.execute("ROLLBACK").await {
+                match session.execute(plan.dialect.rollback()).await {
                     Ok(()) => err.rolled_back = true,
                     Err(e) => err.rollback_error = Some(e),
                 }

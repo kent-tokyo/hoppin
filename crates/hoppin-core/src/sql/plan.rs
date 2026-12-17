@@ -474,11 +474,16 @@ pub fn plan_replace(
         .filter(|_| !meta.source_files.is_empty())
         .map(|fp| {
             format!(
-                "SELECT COUNT(*) FROM (\n  \
-             SELECT fingerprint FROM {history}\n  \
-             WHERE target_table = {table_lit} AND status = 'success'\n  \
-             ORDER BY loaded_at DESC LIMIT 1\n) AS last_load \
+                "SELECT COUNT(*) FROM (\n  {}\n) AS last_load \
              WHERE fingerprint = {}",
+                d.select_first(
+                    "fingerprint",
+                    &format!(
+                        "FROM {history}\n  \
+                         WHERE target_table = {table_lit} AND status = 'success'\n  \
+                         ORDER BY loaded_at DESC"
+                    )
+                ),
                 d.quote_str(fp)
             )
         });
@@ -764,6 +769,13 @@ pub fn plan_merge(
                 .collect::<Vec<_>>()
                 .join(", ");
             format!("UPDATE {table} AS t JOIN {stage} AS s ON {on}\n  SET {set}")
+        } else if d == Dialect::SqlServer {
+            let set = set_cols
+                .iter()
+                .map(|c| format!("t.{} = s.{}", q(c), q(c)))
+                .collect::<Vec<_>>()
+                .join(", ");
+            format!("UPDATE t SET {set}\n  FROM {table} AS t JOIN {stage} AS s ON {on}")
         } else {
             let set = set_cols
                 .iter()
@@ -787,7 +799,7 @@ pub fn plan_merge(
         ));
     }
     if mode == MergeMode::Delete {
-        writes.push(if d.is_mysql_family() {
+        writes.push(if d.is_mysql_family() || d == Dialect::SqlServer {
             format!("DELETE t FROM {table} AS t JOIN {stage} AS s ON {on}")
         } else {
             format!(
@@ -909,6 +921,8 @@ fn stage_table_name(d: Dialect, table: &str, load_id: &str) -> String {
         (Dialect::MySql | Dialect::MariaDb, Some((db, _))) => {
             format!("{}.{}", d.quote_name(db), d.quote_ident(&name))
         }
+        // A `#` name is a temporary table, dropped with the session.
+        (Dialect::SqlServer, _) => d.quote_ident(&format!("#{name}")),
         _ => d.quote_ident(&name),
     }
 }

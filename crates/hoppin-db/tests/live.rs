@@ -8,6 +8,7 @@
 //! HOPPIN_TEST_POSTGRES_URL=postgres://postgres:hoppin@localhost:5432/hoppin
 //! HOPPIN_TEST_MYSQL_URL=mysql://root:hoppin@localhost:3306/hoppin
 //! HOPPIN_TEST_MARIADB_URL=mariadb://root:hoppin@localhost:3307/hoppin
+//! HOPPIN_TEST_SQLSERVER_URL=sqlserver://sa:Hoppin_pw1@localhost:1433/hoppin?trust_server_certificate=true
 //! ```
 
 use hoppin_core::data::{
@@ -32,6 +33,7 @@ fn urls() -> Vec<(&'static str, String)> {
             ("postgres", "HOPPIN_TEST_POSTGRES_URL"),
             ("mysql", "HOPPIN_TEST_MYSQL_URL"),
             ("mariadb", "HOPPIN_TEST_MARIADB_URL"),
+            ("sqlserver", "HOPPIN_TEST_SQLSERVER_URL"),
         ]
         .into_iter()
         .filter_map(|(name, var)| match std::env::var(var) {
@@ -128,9 +130,15 @@ fn create_table(d: Dialect, table: &str, extra: &str) -> String {
     } else {
         ""
     };
+    // SQL Server: NVARCHAR holds CJK text whatever the collation.
+    let text = if d == Dialect::SqlServer {
+        "NVARCHAR"
+    } else {
+        "VARCHAR"
+    };
     format!(
         "CREATE TABLE {t} (\
-           {} VARCHAR(6) NOT NULL, {} DATE NOT NULL, {} VARCHAR(20) NOT NULL, \
+           {} {text}(6) NOT NULL, {} DATE NOT NULL, {} {text}(20) NOT NULL, \
            {} DECIMAL(14,2) NOT NULL{extra}){tail}",
         d.quote_ident("対象月"),
         d.quote_ident("売上日"),
@@ -148,11 +156,15 @@ async fn reset(db: &mut Db, extra: &str) {
     }
     db.execute(&create_table(d, TABLE, extra)).await.unwrap();
     let t = d.quote_name(TABLE);
+    let q = |x: &str| d.quote_str(x);
     db.execute(&format!(
         "INSERT INTO {t} VALUES \
-         ('202610', '2026-10-31', '本店', 100.00), \
-         ('202611', '2026-11-01', '支店A', 999.99), \
-         ('202611', '2026-11-02', '支店B', 1.00)"
+         ('202610', '2026-10-31', {}, 100.00), \
+         ('202611', '2026-11-01', {}, 999.99), \
+         ('202611', '2026-11-02', {}, 1.00)",
+        q("本店"),
+        q("支店A"),
+        q("支店B")
     ))
     .await
     .unwrap();
@@ -229,7 +241,7 @@ async fn period_replace_with_cjk_text() {
     for (name, url) in urls() {
         let mut db = Db::connect(&url).await.unwrap();
         assert_eq!(
-            db.dialect().to_string().to_lowercase(),
+            db.dialect().to_string().to_lowercase().replace(' ', ""),
             name.replace("postgres", "postgresql")
         );
         reset(&mut db, "").await;
@@ -755,6 +767,15 @@ async fn total_mismatch_rolls_back() {
                  BEGIN NEW.{amount} := NEW.{amount} * 2; RETURN NEW; END $$ LANGUAGE plpgsql; \
                  CREATE TRIGGER hoppin_double BEFORE INSERT ON {t} \
                  FOR EACH ROW EXECUTE FUNCTION hoppin_double()"
+            ),
+            Dialect::SqlServer => format!(
+                "CREATE TRIGGER hoppin_double ON {t} AFTER INSERT AS \
+                 UPDATE {t} SET {amount} = {t}.{amount} * 2 FROM inserted i \
+                 WHERE {t}.{} = i.{} AND {t}.{} = i.{}",
+                d.quote_ident("売上日"),
+                d.quote_ident("売上日"),
+                d.quote_ident("店舗"),
+                d.quote_ident("店舗")
             ),
             Dialect::Sqlite => format!(
                 "CREATE TRIGGER hoppin_double AFTER INSERT ON {t} BEGIN \

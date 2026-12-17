@@ -37,6 +37,18 @@ pub fn data_type(d: Dialect, name: &str) -> DataType {
             DataType::String
         };
     }
+    if d == Dialect::SqlServer {
+        return match base {
+            "BIT" => DataType::Boolean,
+            "TINYINT" | "SMALLINT" | "INT" | "BIGINT" => DataType::Integer,
+            "DECIMAL" | "NUMERIC" | "MONEY" | "SMALLMONEY" => decimal,
+            "FLOAT" | "REAL" => DataType::Float,
+            "DATE" => DataType::Date,
+            "DATETIME" | "DATETIME2" | "SMALLDATETIME" => DataType::Timestamp,
+            // DATETIMEOFFSET, NVARCHAR, UNIQUEIDENTIFIER, ... keep their text.
+            _ => DataType::String,
+        };
+    }
     if d == Dialect::Postgres {
         match base {
             "BOOL" => DataType::Boolean,

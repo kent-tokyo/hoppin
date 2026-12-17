@@ -16,6 +16,7 @@
 
 mod check;
 mod create;
+mod mssql;
 mod value;
 
 use std::fmt;
@@ -53,6 +54,7 @@ enum Conn {
     Pg(PgConnection),
     My(MySqlConnection),
     Lite(SqliteConnection),
+    Ms(Box<mssql::MsClient>),
 }
 
 /// An open database connection.
@@ -73,6 +75,7 @@ pub fn dialect_of_url(url: &str) -> Option<Dialect> {
         "mysql" => Some(Dialect::MySql),
         "mariadb" => Some(Dialect::MariaDb),
         "sqlite" => Some(Dialect::Sqlite),
+        "sqlserver" | "mssql" => Some(Dialect::SqlServer),
         _ => None,
     }
 }
@@ -98,6 +101,7 @@ async fn run(conn: &mut Conn, sql: &str) -> Result<(), DbError> {
         Conn::Pg(c) => q.execute(c).await.map(|_| ()),
         Conn::My(c) => q.execute(c).await.map(|_| ()),
         Conn::Lite(c) => q.execute(c).await.map(|_| ()),
+        Conn::Ms(c) => return mssql::run(c, sql).await,
     }
     .map_err(DbError::from)
 }
@@ -106,6 +110,7 @@ async fn run(conn: &mut Conn, sql: &str) -> Result<(), DbError> {
 async fn query_texts(conn: &mut Conn, sql: &str) -> Result<Vec<Vec<Option<String>>>, DbError> {
     let q = sqlx::raw_sql(AssertSqlSafe(sql.to_string()));
     Ok(match conn {
+        Conn::Ms(c) => mssql::query_texts(c, sql).await?,
         Conn::Pg(c) => q
             .fetch_all(c)
             .await?
@@ -148,11 +153,17 @@ impl Db {
     pub async fn connect(url: &str) -> Result<Db, DbError> {
         let dialect = dialect_of_url(url).ok_or_else(|| {
             DbError(format!(
-                "unsupported database URL {}: use postgres://, mysql://, mariadb:// or sqlite:",
+                "unsupported database URL {}: use postgres://, mysql://, mariadb://, sqlserver:// or sqlite:",
                 redact_url(url)
             ))
         })?;
-        let mut db = if dialect == Dialect::Sqlite {
+        let mut db = if dialect == Dialect::SqlServer {
+            Db {
+                conn: Conn::Ms(Box::new(mssql::connect(url).await?)),
+                dialect,
+                version: String::new(),
+            }
+        } else if dialect == Dialect::Sqlite {
             Db {
                 conn: Conn::Lite(SqliteConnection::connect(url).await?),
                 dialect,
@@ -197,6 +208,8 @@ impl Db {
                 "SHOW server_version"
             } else if dialect == Dialect::Sqlite {
                 "SELECT sqlite_version()"
+            } else if dialect == Dialect::SqlServer {
+                "SELECT CAST(SERVERPROPERTY('ProductVersion') AS NVARCHAR(128)) + N' ' + CAST(SERVERPROPERTY('Edition') AS NVARCHAR(128))"
             } else {
                 "SELECT VERSION()"
             },
@@ -262,6 +275,14 @@ impl Db {
 
     /// Column names and types of a query's result, without running it.
     pub async fn describe(&mut self, sql: &str) -> Result<Schema, DbError> {
+        if let Conn::Ms(c) = &mut self.conn {
+            let cols = mssql::describe(c, sql).await?;
+            return Ok(Schema::new(
+                cols.into_iter()
+                    .map(|(n, t)| Field::new(n, value::data_type(Dialect::SqlServer, &t)))
+                    .collect(),
+            ));
+        }
         let sql = AssertSqlSafe(sql.to_string()).into_sql_str();
         let fields = match &mut self.conn {
             Conn::Pg(c) => c
@@ -300,6 +321,7 @@ impl Db {
                     )
                 })
                 .collect(),
+            Conn::Ms(_) => unreachable!("handled above"),
         };
         Ok(Schema::new(fields))
     }
@@ -352,6 +374,19 @@ impl Db {
                 Ok::<_, DbError>(())
             };
         match &mut self.conn {
+            Conn::Ms(c) => {
+                mssql::for_each_row(c, sql, |texts| {
+                    emit(
+                        texts
+                            .into_iter()
+                            .map(|t| t.map(String::into_bytes))
+                            .collect(),
+                        None,
+                        &mut report,
+                    )
+                })
+                .await?;
+            }
             Conn::Pg(c) => {
                 let mut s = q.fetch(c);
                 while let Some(r) = s.try_next().await? {
@@ -419,18 +454,28 @@ impl Db {
                 schema.map_or(String::new(), |s| format!(", {}", d.quote_str(s)))
             ),
             _ => {
-                let current = if d == Dialect::Postgres {
-                    "current_schema()"
-                } else {
-                    "DATABASE()"
+                let current = match d {
+                    Dialect::Postgres => "current_schema()",
+                    Dialect::SqlServer => "SCHEMA_NAME()",
+                    _ => "DATABASE()",
                 };
-                let full = if d == Dialect::Postgres {
-                    "data_type"
+                let full = match d {
+                    Dialect::Postgres => "data_type",
+                    // `decimal`, `nvarchar` ...; lengths and precision below.
+                    Dialect::SqlServer => {
+                        "data_type + CASE WHEN data_type IN ('decimal', 'numeric') \
+                         THEN '(' + CAST(numeric_precision AS VARCHAR(5)) + ',' + CAST(numeric_scale AS VARCHAR(5)) + ')' ELSE '' END"
+                    }
+                    _ => "column_type",
+                };
+                let nullable = if d == Dialect::SqlServer {
+                    "CASE WHEN is_nullable = 'YES' THEN 1 ELSE 0 END"
                 } else {
-                    "column_type"
+                    "is_nullable = 'YES'"
                 };
                 format!(
-                    "SELECT column_name, {full}, is_nullable = 'YES', character_maximum_length \
+                    "SELECT column_name, {full}, {nullable}, \
+                     CASE WHEN character_maximum_length > 0 THEN character_maximum_length END \
                      FROM information_schema.columns \
                      WHERE table_schema = {} AND table_name = {} ORDER BY ordinal_position",
                     schema.map_or(current.to_string(), |s| d.quote_str(s)),
@@ -482,10 +527,10 @@ impl Db {
                 schema.map_or(String::new(), |s| format!(", {}", d.quote_str(s)))
             ),
             _ => {
-                let current = if d == Dialect::Postgres {
-                    "current_schema()"
-                } else {
-                    "DATABASE()"
+                let current = match d {
+                    Dialect::Postgres => "current_schema()",
+                    Dialect::SqlServer => "SCHEMA_NAME()",
+                    _ => "DATABASE()",
                 };
                 format!(
                     "SELECT column_name, data_type, numeric_precision, numeric_scale \
@@ -574,6 +619,7 @@ impl Session for Db {
     fn bulk_batch_rows(&self, columns: usize) -> Option<usize> {
         match self.conn {
             Conn::Pg(_) => Some((500_000 / columns.max(1)).clamp(1_000, 50_000)),
+            Conn::Ms(_) => Some(mssql::ROWS_PER_INSERT),
             Conn::My(_) | Conn::Lite(_) => None,
         }
     }
@@ -594,6 +640,9 @@ impl Session for Db {
             .collect::<Vec<_>>()
             .join(", ");
         match &mut self.conn {
+            Conn::Ms(c) => mssql::insert_rows(c, table, &cols, columns.len(), rows)
+                .await
+                .map_err(|e| e.0),
             Conn::Pg(c) => {
                 // COPY in text format: the server converts each value with
                 // the column type's own input function, as for an INSERT.
@@ -651,7 +700,8 @@ mod tests {
     fn urls() {
         assert_eq!(dialect_of_url("postgresql://h/db"), Some(Dialect::Postgres));
         assert_eq!(dialect_of_url("MARIADB://h/db"), Some(Dialect::MariaDb));
-        assert_eq!(dialect_of_url("sqlserver://h"), None);
+        assert_eq!(dialect_of_url("sqlserver://h"), Some(Dialect::SqlServer));
+        assert_eq!(dialect_of_url("oracle://h"), None);
         assert_eq!(dialect_of_url("sqlite::memory:"), Some(Dialect::Sqlite));
         assert_eq!(dialect_of_url("sqlite://売上.db"), Some(Dialect::Sqlite));
         assert_eq!(

@@ -75,7 +75,7 @@ digits). SQLite keeps DECIMAL as binary floating point, so a value it
 would change (99999999999999.99) is refused there.
 
 Without --execute the plan is printed and nothing is changed.
-URL: --url or HOPPIN_DB_URL (postgres://, mysql://, mariadb://, sqlite://).
+URL: --url or HOPPIN_DB_URL (postgres://, mysql://, mariadb://, sqlserver://, sqlite://).
 The load history table defaults to hoppin_load_history next to the target.
 ";
 
@@ -401,7 +401,7 @@ pub fn run(raw: &[String]) -> Result<u8, String> {
     let url = resolve_url(url)?;
     let d = dialect_of_url(&url).ok_or_else(|| {
         format!(
-            "unsupported database URL {}: use postgres://, mysql://, mariadb:// or sqlite://",
+            "unsupported database URL {}: use postgres://, mysql://, mariadb://, sqlserver:// or sqlite://",
             redact_url(&url)
         )
     })?;

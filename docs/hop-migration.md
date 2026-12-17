@@ -18,7 +18,7 @@ It reads every `.hpl` (pipeline) and `.hwf` (workflow) below the folder, and the
 - **With this version of Hoppin**: how many pipelines and workflows are *Ready* (`hoppin hop import` converts them and leaves nothing out), *Ready with warnings* (they convert, but some settings are not carried over or a variable or file needs checking; the notes say which), *Partial* (every part is supported, but the import stops on a setting or a file the workflow runs is not ready, so a manual change is needed first), *Planned* (a later roadmap phase) or *Unsupported* (needs a rewrite). Ready, ready with warnings and partial come from converting each file as `hoppin hop import` would, without writing anything.
 - **Covered after each roadmap phase, including planned work**: how many pipelines and workflows Hoppin covers completely once each phase is done, cumulative. A file is covered after the latest phase any of its parts needs. *rewrite/other* counts files with a part that needs a rewrite (JavaScript, Java, shell scripts, metadata injection) or a plugin that is not on the roadmap.
 - **Transform and action types**: uses, files, and Hoppin's support: *equivalent* (Hoppin has it today and `hoppin hop import` maps it), *planned: Phase N*, *needs a rewrite*, or *not planned*.
-- **Connections**: name, uses, database type and Hoppin's support (PostgreSQL, MySQL, MariaDB, SQLite and Snowflake today; SQL Server, Oracle and BigQuery in Phase 5).
+- **Connections**: name, uses, database type and Hoppin's support (PostgreSQL, MySQL, MariaDB, SQL Server, SQLite and Snowflake today; Oracle and BigQuery in Phase 5).
 - **Files**: for each pipeline and workflow, its status with the notes behind it, what it needs by phase, and warnings.
 
 Nothing is changed or run, and no database is contacted.
@@ -32,7 +32,7 @@ Nothing is changed or run, and no database is contacted.
 | Error rows sent to another transform (error handling) | 2 |
 | A transform such as Merge Join, Group By, Sort Rows, Stream Lookup, Calculator | 3 |
 | Sub-pipelines, variables (Get / Set Variables, Pipeline Executor) | 4 |
-| JSON, XML, REST, Parquet, bulk loaders, Insert / Update; SQL Server or Oracle connections | 5 |
+| JSON, XML, REST, Parquet, bulk loaders, Insert / Update; Oracle connections | 5 |
 | Every workflow (the workflow engine is Phase 4) | 4 or later |
 
 ### Warnings
