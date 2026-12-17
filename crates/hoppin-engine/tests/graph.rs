@@ -257,3 +257,45 @@ file = "out.csv"
     let e = run(&bad, &opts(&d)).unwrap_err();
     assert!(e.contains("range"), "{e}");
 }
+
+#[test]
+fn progress_ends_with_the_final_counts() {
+    let d = dir("progress");
+    let mut csv = String::from("品名,数量\n");
+    for i in 0..3000 {
+        csv.push_str(&format!("品{i},{}\n", i % 7));
+    }
+    std::fs::write(d.join("in.csv"), csv).unwrap();
+    let def = parse(
+        r#"
+format = 1
+name = "進捗"
+
+[[steps]]
+name = "明細"
+type = "csv-input"
+file = "in.csv"
+
+[[steps]]
+name = "多い"
+type = "filter"
+condition = "数量 >= 3"
+
+[[steps]]
+name = "出力"
+type = "csv-output"
+file = "out.csv"
+"#,
+    )
+    .unwrap();
+    let progress = std::sync::Arc::new(hoppin_engine::runner::Progress::new());
+    let o = RunOptions {
+        progress: Some(progress.clone()),
+        ..opts(&d)
+    };
+    let result = run(&def, &o).unwrap();
+    let mut seen = progress.snapshot();
+    seen.sort_by_key(|r| def.steps.iter().position(|s| s.name == r.name));
+    assert_eq!(seen, result.steps);
+    assert_eq!(seen[0].rows_out, 3000);
+}
