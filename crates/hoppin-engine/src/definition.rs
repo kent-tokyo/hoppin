@@ -292,8 +292,36 @@ pub enum StepKind {
         to: Option<String>,
         number: Option<String>,
     },
+    /// Rows to columns: one row per group, a column per key value.
+    Pivot {
+        /// The column whose value picks the new column.
+        key: String,
+        /// Group columns (all columns but the key and values when empty).
+        group: Vec<String>,
+        columns: Vec<PivotColumn>,
+        memory: Option<String>,
+    },
+    /// Columns to rows: one row per label.
+    Unpivot {
+        /// New column with the label.
+        key: String,
+        /// Source column, label, target column.
+        columns: Vec<(String, String, String)>,
+    },
     /// Passes rows through unchanged.
     Pass,
+}
+
+/// One new column of a `pivot` step.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PivotColumn {
+    pub name: String,
+    /// The key value whose rows fill the column.
+    pub key: String,
+    /// The column with the values.
+    pub value: String,
+    /// How several values combine (`last`, `sum`, ...).
+    pub aggregate: String,
 }
 
 /// Step types, as written in the file.
@@ -325,6 +353,8 @@ pub const STEP_TYPES: &[&str] = &[
     "sequence",
     "split",
     "split-rows",
+    "pivot",
+    "unpivot",
     "pass",
 ];
 
@@ -358,6 +388,8 @@ impl StepKind {
             StepKind::Sequence { .. } => "sequence",
             StepKind::Split { .. } => "split",
             StepKind::SplitRows { .. } => "split-rows",
+            StepKind::Pivot { .. } => "pivot",
+            StepKind::Unpivot { .. } => "unpivot",
             StepKind::Pass => "pass",
         }
     }
@@ -759,6 +791,8 @@ fn parse_step(t: &Table, n: usize) -> Result<StepDef, String> {
         "sequence" => &["column", "start", "increment", "max", "reset"],
         "split" => &["column", "separator", "pattern", "into", "keep"],
         "split-rows" => &["column", "separator", "pattern", "to", "number"],
+        "pivot" => &["key", "value", "aggregate", "columns", "group", "memory"],
+        "unpivot" => &["key", "value", "columns"],
         "db-lookup" => &[
             "url", "table", "query", "keys", "values", "defaults", "memory",
         ],
@@ -1152,6 +1186,112 @@ fn parse_step(t: &Table, n: usize) -> Result<StepDef, String> {
                 },
             }
         }
+        "pivot" | "unpivot" => {
+            let key = text(req("key")?, "key").map_err(|e| format!("{what}: {e}"))?;
+            let value = opt("value")?;
+            let aggregate = opt("aggregate")?.unwrap_or_else(|| "last".into());
+            let example = if ty == "pivot" {
+                "columns = [\"4月\", \"5月\"] with value = \"金額\", or columns = [{ key = \"4月\", name = \"4月売上\", value = \"金額\", aggregate = \"sum\" }]"
+            } else {
+                "columns = [\"4月\", \"5月\"] with value = \"金額\", or columns = [{ column = \"4月売上\", key = \"4月\", value = \"売上\" }]"
+            };
+            let Some(Value::Array(items)) = get("columns") else {
+                return Err(format!(
+                    "{what}: a {ty} step needs `columns`, for example {example}"
+                ));
+            };
+            if items.is_empty() {
+                return Err(format!("{what}: `columns` is empty"));
+            }
+            let no_value = |w: &str| {
+                format!(
+                    "{what}: {w} needs a value column; set `value = \"金額\"` on the step or in the entry"
+                )
+            };
+            let mut entries = Vec::new();
+            for (k, item) in items.iter().enumerate() {
+                let w = format!("columns[{}]", k + 1);
+                let (column, label, val, agg, name) = match item {
+                    Value::Table(t) => {
+                        let allowed: &[&str] = if ty == "pivot" {
+                            &["key", "name", "value", "aggregate"]
+                        } else {
+                            &["column", "key", "value"]
+                        };
+                        if let Some(bad) = t.keys().find(|k| !allowed.contains(&k.as_str())) {
+                            return Err(format!(
+                                "{what}: {w}: {}",
+                                unknown_key(bad, allowed, "an entry")
+                            ));
+                        }
+                        let s = |k: &str| -> Result<Option<String>, String> {
+                            t.get(k)
+                                .map(|v| text(v, &format!("{w}.{k}")))
+                                .transpose()
+                                .map_err(|e| format!("{what}: {e}"))
+                        };
+                        let column = s("column")?;
+                        let label = match (s("key")?, &column) {
+                            (Some(l), _) => l,
+                            (None, Some(c)) if ty == "unpivot" => c.clone(),
+                            _ => {
+                                return Err(format!(
+                                    "{what}: {w} needs `key`, for example {example}"
+                                ));
+                            }
+                        };
+                        if ty == "unpivot" && column.is_none() {
+                            return Err(format!(
+                                "{what}: {w} needs `column`, for example {example}"
+                            ));
+                        }
+                        (column, label, s("value")?, s("aggregate")?, s("name")?)
+                    }
+                    v => {
+                        let c = text(v, &w).map_err(|e| format!("{what}: {e}"))?;
+                        (Some(c.clone()), c, None, None, None)
+                    }
+                };
+                let val = val.or_else(|| value.clone()).ok_or_else(|| no_value(&w))?;
+                entries.push((column, label, val, agg, name));
+            }
+            if ty == "pivot" {
+                let mut columns = Vec::new();
+                for (k, (_, label, val, agg, name)) in entries.into_iter().enumerate() {
+                    let agg = agg.unwrap_or_else(|| aggregate.clone());
+                    crate::pivot::agg_fn(&agg)
+                        .map_err(|e| format!("{what}: columns[{}]: {e}", k + 1))?;
+                    columns.push(PivotColumn {
+                        name: name.unwrap_or_else(|| label.clone()),
+                        key: label,
+                        value: val,
+                        aggregate: agg,
+                    });
+                }
+                StepKind::Pivot {
+                    key,
+                    group: match get("group") {
+                        Some(v) => list(v, "group").map_err(|e| format!("{what}: {e}"))?,
+                        None => Vec::new(),
+                    },
+                    columns,
+                    memory: memory(opt("memory")?)?,
+                }
+            } else {
+                if get("aggregate").is_some() || get("group").is_some() || get("memory").is_some() {
+                    return Err(format!(
+                        "{what}: `aggregate`, `group` and `memory` belong to pivot steps"
+                    ));
+                }
+                StepKind::Unpivot {
+                    key,
+                    columns: entries
+                        .into_iter()
+                        .map(|(c, l, v, _, _)| (c.unwrap_or_default(), l, v))
+                        .collect(),
+                }
+            }
+        }
         "validate" => {
             let Some(Value::Array(list)) = get("rules") else {
                 return Err(format!(
@@ -1495,6 +1635,77 @@ impl PipelineDef {
                         let items: Vec<String> = reset.iter().map(|a| q(a)).collect();
                         let _ = writeln!(o, "reset = [{}]", items.join(", "));
                     }
+                }
+                StepKind::Pivot {
+                    key: k,
+                    group,
+                    columns,
+                    memory,
+                } => {
+                    let _ = writeln!(o, "key = {}", q(k));
+                    let one = |f: fn(&PivotColumn) -> &String| {
+                        columns
+                            .iter()
+                            .all(|c| f(c) == f(&columns[0]))
+                            .then(|| f(&columns[0]).clone())
+                    };
+                    let value = one(|c| &c.value);
+                    let aggregate = one(|c| &c.aggregate);
+                    opt(&mut o, "value", &value);
+                    if let Some(a) = aggregate.as_ref().filter(|a| *a != "last") {
+                        let _ = writeln!(o, "aggregate = {}", q(a));
+                    }
+                    let items: Vec<String> = columns
+                        .iter()
+                        .map(|c| {
+                            let mut parts = vec![format!("key = {}", q(&c.key))];
+                            if c.name != c.key {
+                                parts.push(format!("name = {}", q(&c.name)));
+                            }
+                            if value.is_none() {
+                                parts.push(format!("value = {}", q(&c.value)));
+                            }
+                            if aggregate.is_none() {
+                                parts.push(format!("aggregate = {}", q(&c.aggregate)));
+                            }
+                            if parts.len() == 1 {
+                                q(&c.key)
+                            } else {
+                                format!("{{ {} }}", parts.join(", "))
+                            }
+                        })
+                        .collect();
+                    let _ = writeln!(o, "columns = [{}]", items.join(", "));
+                    if !group.is_empty() {
+                        let items: Vec<String> = group.iter().map(|a| q(a)).collect();
+                        let _ = writeln!(o, "group = [{}]", items.join(", "));
+                    }
+                    opt(&mut o, "memory", memory);
+                }
+                StepKind::Unpivot { key: k, columns } => {
+                    let _ = writeln!(o, "key = {}", q(k));
+                    let value = columns
+                        .iter()
+                        .all(|c| c.2 == columns[0].2)
+                        .then(|| columns[0].2.clone());
+                    opt(&mut o, "value", &value);
+                    let items: Vec<String> = columns
+                        .iter()
+                        .map(|(c, l, v)| {
+                            if c == l && value.is_some() {
+                                return q(c);
+                            }
+                            let mut parts = vec![format!("column = {}", q(c))];
+                            if c != l {
+                                parts.push(format!("key = {}", q(l)));
+                            }
+                            if value.is_none() {
+                                parts.push(format!("value = {}", q(v)));
+                            }
+                            format!("{{ {} }}", parts.join(", "))
+                        })
+                        .collect();
+                    let _ = writeln!(o, "columns = [{}]", items.join(", "));
                 }
                 StepKind::Validate { rules, all } => {
                     let _ = writeln!(o, "rules = [");
@@ -1897,6 +2108,43 @@ file = "out.xlsx"
             ("name = ", "not a valid definition file"),
         ] {
             let e = parse(src).unwrap_err();
+            assert!(e.contains(msg), "{src}: {e}");
+        }
+    }
+
+    #[test]
+    fn pivot_entries() {
+        let d = parse(
+            "[[steps]]\nname='p'\ntype='pivot'\nkey='月'\nvalue='金額'\ncolumns=['4月', { key='5月', name='5月計', aggregate='sum' }]\n\
+             [[steps]]\nname='u'\ntype='unpivot'\nkey='月'\ncolumns=[{ column='4月', value='金額' }, { column='5月計', key='5月', value='金額' }, { column='件数', key='5月', value='数' }]",
+        )
+        .unwrap();
+        let StepKind::Pivot { columns, .. } = &d.steps[0].kind else {
+            panic!("pivot")
+        };
+        assert_eq!(columns[1].name, "5月計");
+        assert_eq!(columns[1].aggregate, "sum");
+        assert_eq!(columns[0].aggregate, "last");
+        let StepKind::Unpivot { columns, .. } = &d.steps[1].kind else {
+            panic!("unpivot")
+        };
+        assert_eq!(columns[0], ("4月".into(), "4月".into(), "金額".into()));
+        assert_eq!(parse(&d.to_toml()).unwrap(), d);
+        for (src, msg) in [
+            (
+                "type='pivot'\nkey='月'\ncolumns=['4月']",
+                "needs a value column",
+            ),
+            (
+                "type='pivot'\nkey='月'\nvalue='x'\naggregate='sun'\ncolumns=['4月']",
+                "did you mean `sum`",
+            ),
+            (
+                "type='unpivot'\nkey='月'\ncolumns=[{ key='4月' }]",
+                "needs `column`",
+            ),
+        ] {
+            let e = parse(&format!("[[steps]]\nname='p'\n{src}")).unwrap_err();
             assert!(e.contains(msg), "{src}: {e}");
         }
     }
