@@ -18,6 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Step `db-sync`: applies the rows of a `diff` to a table by their flag (insert new, update changed, delete deleted; identical rows untouched), so a second run with the same input changes nothing. Tested on SQLite, PostgreSQL, MySQL, SQL Server and Oracle. `hoppin hop import` maps Apache Hop's Synchronize after merge to it. ([#120])
 
 - Step `xml-input`: one row per element that a path finds (`/orders/order`), with columns from paths inside it (`customer`, `address/city`, `@id`); the file is read as a stream. `hoppin hop import` maps Apache Hop's Get data from XML (one file) to it. Transforms with an equivalent in the Hop 2.20 integration tests: 75.0 % (4,609 of 6,144); 121 pipelines import as ready. ([#124])
+- Step `run-each`: runs another pipeline or workflow once per row, with parameters from the row's columns (`params`) and fixed values (`values`); a failed child stops the run unless `result` / `errors` / `message` columns are requested. `hoppin hop import` maps Apache Hop's Pipeline executor and Workflow executor (one row per run) to it. Transforms with an equivalent in the Hop 2.20 integration tests: 76.2 % (4,681 of 6,144). ([#NN])
 
 ### Changed
 

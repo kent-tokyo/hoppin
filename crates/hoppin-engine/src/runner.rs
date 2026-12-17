@@ -477,11 +477,35 @@ fn prepare(def: &PipelineDef, opts: &RunOptions) -> Result<Plan, String> {
         })
     };
     let order = def.order()?;
+    // The parent's values, for the pipelines and workflows `run-each` runs.
+    let mut inherit: Vec<(String, String)> = Vec::new();
+    let runs_others = def
+        .steps
+        .iter()
+        .any(|s| matches!(s.kind, StepKind::RunEach(_)));
+    for n in def
+        .parameters
+        .iter()
+        .map(|(k, _)| k)
+        .chain(used.iter())
+        .filter(|_| runs_others)
+    {
+        if !inherit.iter().any(|(k, _)| k == n)
+            && let Some(v) = values.get(n, 0)
+        {
+            inherit.push((n.clone(), v));
+        }
+    }
     let steps: Vec<StepDef> = order
         .into_iter()
         .map(|s| {
             let mut s = s.clone();
             s.kind = map_text(&s.kind, &mut sub);
+            if let StepKind::RunEach(r) = &mut s.kind {
+                r.inherit = inherit.clone();
+                r.base_dir = opts.base_dir.clone();
+                r.env_file = opts.env_file.clone();
+            }
             s
         })
         .collect();
@@ -1191,6 +1215,11 @@ fn map_text(k: &StepKind, f: &mut impl FnMut(&str) -> String) -> StepKind {
         },
         StepKind::Pass => StepKind::Pass,
         StepKind::DetectEmpty => StepKind::DetectEmpty,
+        StepKind::RunEach(r) => StepKind::RunEach(Box::new(crate::run_each::RunEachOptions {
+            file: f(&r.file),
+            values: r.values.iter().map(|(a, b)| (a.clone(), f(b))).collect(),
+            ..(**r).clone()
+        })),
         StepKind::Http(h) => {
             let url = h.url.as_deref().map(&mut *f);
             let method = h.method.as_deref().map(&mut *f);
@@ -1589,6 +1618,10 @@ pub(crate) fn transform(step: &StepDef) -> Result<Option<Box<dyn Transform + Sen
             }
             Some(Box::new(Chain(chain)))
         }
+        StepKind::RunEach(r) => Some(Box::new(crate::run_each::RunEach::new(
+            &step.name,
+            (**r).clone(),
+        ))),
         StepKind::Http(h) => Some(Box::new(
             crate::http::Http::new(&step.name, (**h).clone())
                 .map_err(|e| format!("step `{}`: {e}", step.name))?,
