@@ -8,6 +8,7 @@ pub mod analyze;
 pub mod catalog;
 pub mod import;
 mod import_std;
+pub mod import_wf;
 pub mod model;
 pub mod project;
 pub mod xml;

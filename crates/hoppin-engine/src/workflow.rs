@@ -904,6 +904,9 @@ fn matching(pattern: &Path) -> Result<Vec<PathBuf>, String> {
         .file_name()
         .map(|n| n.to_string_lossy().to_string())
         .unwrap_or_default();
+    if !name.contains(['*', '?']) && pattern.is_dir() {
+        return matching(&pattern.join("*"));
+    }
     if !name.contains(['*', '?']) {
         return Ok(if pattern.is_file() {
             vec![pattern.to_path_buf()]
