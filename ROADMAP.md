@@ -40,14 +40,14 @@ Estimates assume one full-time developer reusing the existing code, and cover ty
 
 ## Phase 0 — Apache Hop compatibility analysis (0.2.0)
 
-- [ ] Parse `.hpl` (transforms, hops, fields, error handling)
-- [ ] Parse `.hwf` (actions, success / failure / unconditional hops)
-- [ ] Parse connections, variables, parameters and project dependencies (`project-config.json`, environment files, metadata)
-- [ ] Detect unsupported transforms, actions and options automatically
-- [ ] `hoppin hop analyze ./hop-project/`: compatibility report (pipelines, workflows, transforms used, transforms supported, support rate, pipelines that run unchanged, pipelines that need changes)
+- [x] Parse `.hpl` (transforms, hops, error handling, parameters)
+- [x] Parse `.hwf` (actions, success / failure / unconditional hops)
+- [x] Parse connections, variables, parameters and project dependencies (`project-config.json`, environment files, `metadata/rdbms`, nested projects)
+- [x] Detect unsupported transforms and actions automatically (options: with `import`)
+- [x] `hoppin hop analyze ./hop-project/`: compatibility report (pipelines, workflows, transforms used, transforms supported, support rate, pipelines that run unchanged, pipelines that need changes)
 - [ ] `hoppin hop import sales.hpl`: convert to the Hoppin pipeline definition
 - [ ] `hoppin hop compare sales.hpl`: run on Hop and Hoppin and compare outputs
-- [ ] `.hpl` / `.hwf` samples from several Hop 2.x versions, including sub-pipeline parameter passing (Hop pain point)
+- [ ] `.hpl` / `.hwf` samples from several Hop 2.x versions (Hop 2.20's own 2,982 files checked), including sub-pipeline parameter passing (Hop pain point)
 
 ## Phase 1 — Shared pipeline definition and `.hpl` execution (0.2.0)
 
@@ -78,7 +78,7 @@ P0:
 - [ ] If Null, default values
 - [ ] Value Mapper, code conversion
 - [ ] Dates: date arithmetic, year / month extraction, formatting
-- [ ] Filter Rows, Switch / Case (dropping total / subtotal / blank rows on load: in progress, #56)
+- [ ] Filter Rows, Switch / Case (dropping total / subtotal / blank rows on load: done, `--skip-total-rows`, #56)
 - [ ] Append Streams, Union
 - [ ] Sort Rows
 - [ ] Unique Rows
@@ -90,7 +90,7 @@ P0:
 P1:
 
 - [ ] Add Sequence, row numbers
-- [ ] Pivot, Unpivot (month columns to rows on load: in progress, #56)
+- [ ] Pivot, Unpivot (month columns to rows on load: done, `--unpivot`, #56)
 - [ ] Split a column, split into several rows
 - [ ] Lag, Lead
 - [ ] Merge Rows (diff), change detection (a change guard for period replace exists: `--max-change`, #53)

@@ -40,14 +40,14 @@
 
 ## Phase 0 — Apache Hop 互換性の解析（0.2.0）
 
-- [ ] `.hpl` の解析（Transform、ホップ、フィールド、エラー処理）
-- [ ] `.hwf` の解析（アクション、成功・失敗・無条件のホップ）
-- [ ] 接続設定・変数・パラメーター・プロジェクトの依存関係の解析（`project-config.json`、環境ファイル、メタデータ）
-- [ ] 未対応の Transform・アクション・オプションの自動検出
-- [ ] `hoppin hop analyze ./hop-project/`: 互換性レポート（パイプライン数、ワークフロー数、使用ステップ数、対応ステップ数、ステップ対応率、無修正で実行できるパイプライン、要修正パイプライン）
+- [x] `.hpl` の解析（Transform、ホップ、エラー処理、パラメーター）
+- [x] `.hwf` の解析（アクション、成功・失敗・無条件のホップ）
+- [x] 接続設定・変数・パラメーター・プロジェクトの依存関係の解析（`project-config.json`、環境ファイル、`metadata/rdbms`、入れ子のプロジェクト）
+- [x] 未対応の Transform・アクションの自動検出（オプションは `import` で）
+- [x] `hoppin hop analyze ./hop-project/`: 互換性レポート（パイプライン数、ワークフロー数、使用ステップ数、対応ステップ数、ステップ対応率、無修正で実行できるパイプライン、要修正パイプライン）
 - [ ] `hoppin hop import sales.hpl`: Hoppin のパイプライン定義へ変換
 - [ ] `hoppin hop compare sales.hpl`: Hop と Hoppin で実行して出力を比較
-- [ ] 複数の Hop 2.x バージョンの `.hpl` / `.hwf` サンプル（サブパイプラインへのパラメータ受け渡しを含む）（Hop の不満点）
+- [ ] 複数の Hop 2.x バージョンの `.hpl` / `.hwf` サンプル（サブパイプラインへのパラメータ受け渡しを含む）（Hop の不満点。Hop 2.20 自身の 2,982 ファイルで確認済み）
 
 ## Phase 1 — 共通パイプライン定義・`.hpl` 実行（0.2.0）
 
@@ -78,7 +78,7 @@ P0:
 - [ ] If Null、デフォルト値設定
 - [ ] Value Mapper、コード変換
 - [ ] 日付: 日付計算、年月抽出、書式変換
-- [ ] Filter Rows、Switch / Case（取込時の合計・小計・空行の除外は作業中、#56）
+- [ ] Filter Rows、Switch / Case（取込時の合計・小計・空行の除外は実装済み、`--skip-total-rows`、#56）
 - [ ] Append Streams、Union
 - [ ] Sort Rows
 - [ ] Unique Rows
@@ -90,7 +90,7 @@ P0:
 P1:
 
 - [ ] Add Sequence、行番号
-- [ ] Pivot、Unpivot（取込時に月の列を行へ変換する機能は作業中、#56）
+- [ ] Pivot、Unpivot（取込時に月の列を行へ変換する機能は実装済み、`--unpivot`、#56）
 - [ ] 列分割、複数行への展開
 - [ ] Lag、Lead
 - [ ] Merge Rows（差分）、変更検出（期間洗い替えの変化量ガード `--max-change` は実装済み、#53）
