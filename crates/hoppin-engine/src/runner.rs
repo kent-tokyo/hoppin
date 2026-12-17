@@ -354,12 +354,19 @@ fn expand(def: &PipelineDef) -> std::borrow::Cow<'_, PipelineDef> {
 /// Replaces parameters, orders the steps and checks the shape of the graph.
 fn prepare(def: &PipelineDef, opts: &RunOptions) -> Result<Plan, String> {
     let def = &*expand(def);
+    let used = referenced(def);
     for (k, _) in &opts.params {
-        if !def.parameters.iter().any(|(p, _)| p == k) {
-            let hint = closest(k, def.parameters.iter().map(|(p, _)| p.as_str()))
+        // Declared, or used as `${NAME}` (a password inside a URL default).
+        if !def.parameters.iter().any(|(p, _)| p == k) && !used.contains(k) {
+            let mut known: Vec<&str> = def.parameters.iter().map(|(p, _)| p.as_str()).collect();
+            for u in &used {
+                if !known.contains(&u.as_str()) {
+                    known.push(u);
+                }
+            }
+            let hint = closest(k, known.iter().copied())
                 .map(|c| format!(" (did you mean {c}?)"))
                 .unwrap_or_default();
-            let known: Vec<&str> = def.parameters.iter().map(|(p, _)| p.as_str()).collect();
             return Err(format!(
                 "unknown parameter {k}{hint}; the pipeline's parameters: {}",
                 if known.is_empty() {
@@ -665,6 +672,29 @@ struct Values<'a> {
     opts: &'a RunOptions,
     /// Names used inside defaults that have no value.
     missing: std::cell::RefCell<Vec<String>>,
+}
+
+/// Every `${NAME}` the definition's steps and parameter defaults use.
+fn referenced(def: &PipelineDef) -> Vec<String> {
+    let names = std::cell::RefCell::new(Vec::<String>::new());
+    let note = |n: &str| {
+        let mut v = names.borrow_mut();
+        if !v.iter().any(|x| x == n) {
+            v.push(n.to_string());
+        }
+        None
+    };
+    let mut scan = |t: &str| {
+        let _ = substitute(t, &note);
+        t.to_string()
+    };
+    for s in &def.steps {
+        let _ = map_text(&s.kind, &mut scan);
+    }
+    for (_, v) in &def.parameters {
+        scan(v);
+    }
+    names.into_inner()
 }
 
 impl Values<'_> {

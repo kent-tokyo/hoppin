@@ -654,3 +654,39 @@ fn upsert_is_idempotent() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// `--param` also sets names the definition only uses as `${NAME}`, such
+/// as a password inside a URL, without declaring them.
+#[test]
+fn param_for_a_name_used_in_a_url() {
+    let dir = std::env::temp_dir().join(format!("hoppin-param-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let db = dir.join("a.db");
+    sql(
+        &format!("sqlite://{}?mode=rwc", db.display()),
+        &["CREATE TABLE t (x INTEGER)", "INSERT INTO t VALUES (1)"],
+    );
+    let def = dir.join("p.hoppin.toml");
+    std::fs::write(
+        &def,
+        format!(
+            "[[steps]]\nname = \"in\"\ntype = \"db-input\"\nurl = '${{DB_URL}}'\ntable = \"t\"\n\
+             [[steps]]\nname = \"out\"\ntype = \"csv-output\"\nfile = '{}'\n\
+             [parameters]\nDB_URL = \"sqlite://${{DB_FILE}}\"\n",
+            dir.join("o.csv").display()
+        ),
+    )
+    .unwrap();
+    let def = def.to_str().unwrap();
+    let (code, out, err) = hoppin(&["run", "--param", &format!("DB_FILE={}", db.display()), def]);
+    assert_eq!(code, Some(0), "{out}{err}");
+    assert!(out.contains("1 rows read"), "{out}");
+    let (code, _, err) = hoppin(&["run", "--param", "DB_FIEL=x", def]);
+    assert_eq!(code, Some(1));
+    assert!(
+        err.contains("unknown parameter DB_FIEL (did you mean DB_FILE?)"),
+        "{err}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

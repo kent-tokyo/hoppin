@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `hoppin run --param NAME=…` accepts a name the pipeline only uses as `${NAME}` (for example a password inside a URL default) instead of stopping with "unknown parameter". ([#110])
 - Linux: peak memory of `hoppin` was about 2.3× higher than needed (28–30 MB instead of 12–13 MB for `inspect` / `convert` of 10M CSV rows, 33 → 14 MB when writing a 200,000-row CSV to `.xlsx`) on systems where transparent huge pages are always on: mimalloc backed its arenas with 2 MB pages. mimalloc is now built without them; speed is unchanged and macOS / Windows are not affected ([#86])
 - Incremental loads no longer miss rows that get the same time as the last row read. The checkpoint now saves the last row's key too (`incremental-key`, by default the table's primary key) and reads `updated > t OR (updated = t AND id > k)`. Dates and timestamps are written as typed literals on Oracle. ([#110])
 - A pipeline with several database outputs no longer writes the first outputs when a later one fails on a missing table, a duplicate key or a value that does not fit. Every database output now loads and checks its rows before the first one commits. ([#110])
