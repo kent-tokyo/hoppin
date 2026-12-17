@@ -83,6 +83,7 @@ Snowflake gains seven mock failure cases. Real Snowflake is still untested.
 - Web editor: **Find** lists the pipelines and workflows in the folder `hoppin serve` was started in (Hoppin `.toml` definitions and Hop `.hpl` files, newest first), searched by name, description, path, step name or step type, and opens them. **New** offers templates in the page's language: clean a CSV file, load Excel into a database, monthly totals by store, join two files, copy a table between databases, and a monthly workflow with a failure notice. New API `GET /api/pipeline/files?q=`, `GET /api/pipeline/file?path=`
 - Web editor: the step list has the new steps **Data grid** (an input), **Stop the run**, **Write to log** and **Detect no rows**
 - Web editor: labels in 5 languages for the `http` step and the new workflow actions (delete folder, compare files, create / write file, set variables, check a value, check row count, check database connection, run command); yes / no switches for `fail-if-none`, `fail-if-exists` and `append`
+- Web editor: the `db-sync` step is listed with the outputs, as **Sync to database** (it was missing from the list of step types, so error messages for an unknown type did not name it either)
 - Web editor: CJK input: the step list has a search box, and searches (steps, **Find**) ignore full-width / half-width forms, case, and hiragana vs katakana (`ＣＳＶ` finds CSV, `うりあげ` finds ウリアゲ); a port typed with full-width digits works; connection URLs show database and user names in their own letters instead of `%E5%A3%B2…`
 
 ### Changed
