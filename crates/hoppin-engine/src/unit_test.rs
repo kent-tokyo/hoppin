@@ -566,6 +566,7 @@ fn prepare(
             .find(|s| s.name == set.step)
             .expect("found");
         step.kind = StepKind::CsvInput {
+            headers: Vec::new(),
             file: tmp.display().to_string(),
             encoding: Some("UTF-8".into()),
             delimiter: Some(",".into()),

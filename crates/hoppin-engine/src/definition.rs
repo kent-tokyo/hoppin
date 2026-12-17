@@ -116,6 +116,8 @@ pub enum StepKind {
         delimiter: Option<String>,
         /// `None`: detect.
         header: Option<bool>,
+        /// Request headers when `file` is an https:// URL.
+        headers: Vec<(String, String)>,
     },
     ExcelInput {
         file: String,
@@ -125,6 +127,8 @@ pub enum StepKind {
         header_row: Option<u32>,
         /// Cells to read, `B3:F200` (`None`: the whole sheet).
         range: Option<String>,
+        /// Request headers when `file` is an https:// URL.
+        headers: Vec<(String, String)>,
     },
     CsvOutput {
         file: String,
@@ -146,6 +150,8 @@ pub enum StepKind {
         /// Columns to read, in this order (empty: every key, in order of
         /// first appearance).
         columns: Vec<String>,
+        /// Request headers when `file` is an https:// URL.
+        headers: Vec<(String, String)>,
     },
     JsonOutput {
         file: String,
@@ -159,12 +165,16 @@ pub enum StepKind {
         r#loop: String,
         /// Column name and path relative to the loop element.
         fields: Vec<(String, String)>,
+        /// Request headers when `file` is an https:// URL.
+        headers: Vec<(String, String)>,
     },
     /// An Apache Parquet file (see [`crate::parquet`]).
     ParquetInput {
         file: String,
         /// Columns to read, in this order (empty: all).
         columns: Vec<String>,
+        /// Request headers when `file` is an https:// URL.
+        headers: Vec<(String, String)>,
     },
     ParquetOutput {
         file: String,
@@ -603,6 +613,18 @@ impl StepKind {
         }
     }
 
+    /// Request headers of a file input (for a file at an https:// URL).
+    pub fn file_headers(&self) -> &[(String, String)] {
+        match self {
+            StepKind::CsvInput { headers, .. }
+            | StepKind::ExcelInput { headers, .. }
+            | StepKind::JsonInput { headers, .. }
+            | StepKind::XmlInput { headers, .. }
+            | StepKind::ParquetInput { headers, .. } => headers,
+            _ => &[],
+        }
+    }
+
     /// A `rest-input` step's settings.
     pub fn rest_options(&self) -> Option<crate::rest::RestOptions> {
         match self {
@@ -1033,14 +1055,14 @@ fn memory(m: Option<String>) -> Result<Option<String>, String> {
 /// `send`; `None` for an unknown type.
 pub fn step_keys(ty: &str) -> Option<&'static [&'static str]> {
     Some(match ty {
-        "csv-input" => &["file", "encoding", "delimiter", "header"],
-        "excel-input" => &["file", "sheet", "header-row", "range"],
+        "csv-input" => &["file", "encoding", "delimiter", "header", "headers"],
+        "excel-input" => &["file", "sheet", "header-row", "range", "headers"],
         "csv-output" => &["file", "encoding", "delimiter"],
         "excel-output" => &["file"],
-        "json-input" => &["file", "format", "path", "columns"],
+        "json-input" => &["file", "format", "path", "columns", "headers"],
         "json-output" => &["file", "format"],
-        "xml-input" => &["file", "loop", "fields"],
-        "parquet-input" => &["file", "columns"],
+        "xml-input" => &["file", "loop", "fields", "headers"],
+        "parquet-input" => &["file", "columns", "headers"],
         "parquet-output" => &["file", "compression"],
         "rest-input" => &[
             "url",
@@ -1184,6 +1206,15 @@ fn parse_step(t: &Table, n: usize) -> Result<StepDef, String> {
     let file = || -> Result<String, String> {
         text(req("file")?, "file").map_err(|e| format!("{what}: {e}"))
     };
+    // Request headers for a file at an https:// URL.
+    let file_headers = || -> Result<Vec<(String, String)>, String> {
+        match get("headers") {
+            None => Ok(Vec::new()),
+            Some(v) => pairs(v, "headers").map_err(|e| {
+                format!("{what}: {e}; for example headers = {{ Authorization = \"Bearer ${{API_TOKEN}}\" }}")
+            }),
+        }
+    };
     let columns_list = || -> Result<Vec<String>, String> {
         let v = list(req("columns")?, "columns").map_err(|e| format!("{what}: {e}"))?;
         if v.is_empty() {
@@ -1208,6 +1239,7 @@ fn parse_step(t: &Table, n: usize) -> Result<StepDef, String> {
                 Some(Value::Boolean(b)) => Some(*b),
                 Some(_) => return Err(format!("{what}: `header` must be true or false")),
             },
+            headers: file_headers()?,
         },
         "excel-input" => StepKind::ExcelInput {
             file: file()?,
@@ -1222,6 +1254,7 @@ fn parse_step(t: &Table, n: usize) -> Result<StepDef, String> {
                 }
             },
             range: opt("range")?,
+            headers: file_headers()?,
         },
         "csv-output" => StepKind::CsvOutput {
             file: file()?,
@@ -1241,6 +1274,7 @@ fn parse_step(t: &Table, n: usize) -> Result<StepDef, String> {
                     None => Vec::new(),
                     Some(v) => list(v, "columns").map_err(|e| format!("{what}: {e}"))?,
                 },
+                headers: file_headers()?,
             }
         }
         "json-output" => {
@@ -1267,6 +1301,7 @@ fn parse_step(t: &Table, n: usize) -> Result<StepDef, String> {
                 file: file()?,
                 r#loop: lp,
                 fields,
+                headers: file_headers()?,
             }
         }
         "parquet-input" => StepKind::ParquetInput {
@@ -1275,6 +1310,7 @@ fn parse_step(t: &Table, n: usize) -> Result<StepDef, String> {
                 None => Vec::new(),
                 Some(v) => list(v, "columns").map_err(|e| format!("{what}: {e}"))?,
             },
+            headers: file_headers()?,
         },
         "parquet-output" => {
             let compression = opt("compression")?;
@@ -2179,12 +2215,22 @@ impl PipelineDef {
                 let items: Vec<String> = v.iter().map(|a| q(a)).collect();
                 let _ = writeln!(o, "columns = [{}]", items.join(", "));
             };
+            let hdrs = |o: &mut String, v: &[(String, String)]| {
+                if !v.is_empty() {
+                    let items: Vec<String> = v
+                        .iter()
+                        .map(|(a, b)| format!("{} = {}", key(a), q(b)))
+                        .collect();
+                    let _ = writeln!(o, "headers = {{ {} }}", items.join(", "));
+                }
+            };
             match &s.kind {
                 StepKind::CsvInput {
                     file,
                     encoding,
                     delimiter,
                     header,
+                    headers,
                 } => {
                     let _ = writeln!(o, "file = {}", q(file));
                     opt(&mut o, "encoding", encoding);
@@ -2192,12 +2238,14 @@ impl PipelineDef {
                     if let Some(h) = header {
                         let _ = writeln!(o, "header = {h}");
                     }
+                    hdrs(&mut o, headers);
                 }
                 StepKind::ExcelInput {
                     file,
                     sheet,
                     header_row,
                     range,
+                    headers,
                 } => {
                     let _ = writeln!(o, "file = {}", q(file));
                     opt(&mut o, "sheet", sheet);
@@ -2205,6 +2253,7 @@ impl PipelineDef {
                         let _ = writeln!(o, "header-row = {h}");
                     }
                     opt(&mut o, "range", range);
+                    hdrs(&mut o, headers);
                 }
                 StepKind::CsvOutput {
                     file,
@@ -2223,6 +2272,7 @@ impl PipelineDef {
                     format,
                     path,
                     columns,
+                    headers,
                 } => {
                     let _ = writeln!(o, "file = {}", q(file));
                     opt(&mut o, "format", format);
@@ -2230,6 +2280,7 @@ impl PipelineDef {
                     if !columns.is_empty() {
                         arr(&mut o, columns);
                     }
+                    hdrs(&mut o, headers);
                 }
                 StepKind::JsonOutput { file, format } => {
                     let _ = writeln!(o, "file = {}", q(file));
@@ -2239,6 +2290,7 @@ impl PipelineDef {
                     file,
                     r#loop,
                     fields,
+                    headers,
                 } => {
                     let _ = writeln!(o, "file = {}", q(file));
                     let _ = writeln!(o, "loop = {}", q(r#loop));
@@ -2247,12 +2299,18 @@ impl PipelineDef {
                         .map(|(a, b)| format!("{} = {}", key(a), q(b)))
                         .collect();
                     let _ = writeln!(o, "fields = {{ {} }}", items.join(", "));
+                    hdrs(&mut o, headers);
                 }
-                StepKind::ParquetInput { file, columns } => {
+                StepKind::ParquetInput {
+                    file,
+                    columns,
+                    headers,
+                } => {
                     let _ = writeln!(o, "file = {}", q(file));
                     if !columns.is_empty() {
                         arr(&mut o, columns);
                     }
+                    hdrs(&mut o, headers);
                 }
                 StepKind::ParquetOutput { file, compression } => {
                     let _ = writeln!(o, "file = {}", q(file));

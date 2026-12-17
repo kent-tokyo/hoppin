@@ -111,11 +111,15 @@ impl Refs {
 
     /// Records one path named in `file`.
     fn path(&mut self, raw: &str, base: &Path, scope: &Scope, file: &Path) -> Option<PathBuf> {
-        if remote::Remote::parse(raw).is_some() {
+        let not_local = |s: &str| {
+            remote::Remote::parse(s).is_some()
+                || hoppin_engine::download::WebFile::parse(s).is_some()
+        };
+        if not_local(raw) {
             return None;
         }
         match scope.fill(raw) {
-            Ok(s) if remote::Remote::parse(&s).is_some() => None,
+            Ok(s) if not_local(&s) => None,
             Ok(s) if s.is_empty() => None,
             Ok(s) => {
                 let p = resolve_path(&s, base);

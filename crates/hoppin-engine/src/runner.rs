@@ -580,9 +580,30 @@ fn prepare(def: &PipelineDef, opts: &RunOptions) -> Result<Plan, String> {
             | StepKind::ParquetInput { file, .. }
             | StepKind::XmlInput { file, .. }
             | StepKind::ParquetOutput { file, .. } => match crate::remote::Remote::parse(file) {
+                None if !k.file_headers().is_empty() => {
+                    return Err(format!(
+                        "`headers` are sent only when `file` is a web address (https://...), not {file}"
+                    ));
+                }
                 None => Endpoint::File(resolve_path(file, &opts.base_dir)),
                 Some(remote) => {
-                    let remote = remote?;
+                    let mut remote = remote?;
+                    match &mut remote {
+                        crate::remote::Remote::Web(w) => {
+                            if k.is_output() {
+                                return Err(format!(
+                                    "{w}: writing to a web address is not supported; write to a local file, s3:// or sftp://, or send rows with an `http` step"
+                                ));
+                            }
+                            w.headers = k.file_headers().to_vec();
+                        }
+                        _ if !k.file_headers().is_empty() => {
+                            return Err(format!(
+                                "`headers` are sent only when `file` is a web address (https://...), not {remote}"
+                            ));
+                        }
+                        _ => {}
+                    }
                     let s = match &staging {
                         Some(s) => s.clone(),
                         None => staging.insert(crate::remote::Staging::new()?).clone(),
@@ -883,6 +904,10 @@ impl Values<'_> {
     }
 }
 
+fn map_pairs(v: &[(String, String)], f: &mut impl FnMut(&str) -> String) -> Vec<(String, String)> {
+    v.iter().map(|(k, v)| (k.clone(), f(v))).collect()
+}
+
 fn map_text(k: &StepKind, f: &mut impl FnMut(&str) -> String) -> StepKind {
     let o = |v: &Option<String>, f: &mut dyn FnMut(&str) -> String| v.as_deref().map(f);
     match k {
@@ -891,22 +916,26 @@ fn map_text(k: &StepKind, f: &mut impl FnMut(&str) -> String) -> StepKind {
             encoding,
             delimiter,
             header,
+            headers,
         } => StepKind::CsvInput {
             file: f(file),
             encoding: o(encoding, f),
             delimiter: o(delimiter, f),
             header: *header,
+            headers: map_pairs(headers, f),
         },
         StepKind::ExcelInput {
             file,
             sheet,
             header_row,
             range,
+            headers,
         } => StepKind::ExcelInput {
             file: f(file),
             sheet: o(sheet, f),
             header_row: *header_row,
             range: o(range, f),
+            headers: map_pairs(headers, f),
         },
         StepKind::CsvOutput {
             file,
@@ -923,11 +952,13 @@ fn map_text(k: &StepKind, f: &mut impl FnMut(&str) -> String) -> StepKind {
             format,
             path,
             columns,
+            headers,
         } => StepKind::JsonInput {
             file: f(file),
             format: o(format, f),
             path: o(path, f),
             columns: columns.iter().map(|c| f(c)).collect(),
+            headers: map_pairs(headers, f),
         },
         StepKind::JsonOutput { file, format } => StepKind::JsonOutput {
             file: f(file),
@@ -937,14 +968,21 @@ fn map_text(k: &StepKind, f: &mut impl FnMut(&str) -> String) -> StepKind {
             file,
             r#loop,
             fields,
+            headers,
         } => StepKind::XmlInput {
             file: f(file),
             r#loop: f(r#loop),
             fields: fields.iter().map(|(a, b)| (a.clone(), f(b))).collect(),
+            headers: map_pairs(headers, f),
         },
-        StepKind::ParquetInput { file, columns } => StepKind::ParquetInput {
+        StepKind::ParquetInput {
+            file,
+            columns,
+            headers,
+        } => StepKind::ParquetInput {
             file: f(file),
             columns: columns.iter().map(|c| f(c)).collect(),
+            headers: map_pairs(headers, f),
         },
         StepKind::ParquetOutput { file, compression } => StepKind::ParquetOutput {
             file: f(file),
@@ -1763,24 +1801,28 @@ pub fn read_output(step: &StepDef, path: &Path) -> Result<Box<dyn RecordSource>,
             delimiter,
             ..
         } => StepKind::CsvInput {
+            headers: Vec::new(),
             file: String::new(),
             encoding: encoding.clone(),
             delimiter: delimiter.clone().or_else(|| Some(",".into())),
             header: Some(true),
         },
         StepKind::ExcelOutput { .. } => StepKind::ExcelInput {
+            headers: Vec::new(),
             file: String::new(),
             sheet: None,
             header_row: Some(1),
             range: None,
         },
         StepKind::JsonOutput { format, .. } => StepKind::JsonInput {
+            headers: Vec::new(),
             file: String::new(),
             format: format.clone(),
             path: None,
             columns: Vec::new(),
         },
         StepKind::ParquetOutput { .. } => StepKind::ParquetInput {
+            headers: Vec::new(),
             file: String::new(),
             columns: Vec::new(),
         },

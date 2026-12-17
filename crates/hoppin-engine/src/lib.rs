@@ -12,6 +12,7 @@ pub mod compare;
 mod db_step;
 pub mod definition;
 pub mod dimension;
+pub mod download;
 pub mod expr;
 pub mod flow;
 pub mod funcs;

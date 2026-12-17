@@ -10,11 +10,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - Function `json_value(json, path)`: one value from JSON text (`$.data.items[0].name`, negative positions count from the end; objects and arrays come back as JSON text). `hoppin hop import` turns Hop JSON input that reads a field into a `calc` with it (one value per path; paths with `[*]` still stop the import); in Hop 2.20's integration tests 20 more pipelines and 16 more workflows import. ([#139])
+- File inputs (`csv-input`, `excel-input`, `json-input`, `parquet-input`, `xml-input`) read `file = "https://..."`: the file is downloaded before the run, with optional `headers` (`{ Authorization = "Bearer ${API_TOKEN}" }`), retries on HTTP 429/5xx, and the URL shown without its query. ([#143])
 - `hoppin hop import` converts Hop's HTTP client (GET, query parameters from fields) and HTTP post (headers and query parameters from fields, the request body from a field) to `http` steps. ([#141])
 - `hoppin mcp` can check and run pipelines and workflows and work with Apache Hop projects: `pipeline_check` (`hoppin run --check`), `hop_analyze` and `hop_import` (new files only), and, with `--allow-execute`, `run_execute` and `test_execute`. With `--root`, the files a pipeline, workflow or test names, and the definitions it runs, must be inside the allowed folders too; workflows with `shell` actions are refused. ([#145])
 
 ### Changed
 
+- Web UI looks follow [shadcn/ui](https://ui.shadcn.com/): neutral colors, near-black primary buttons, outline / secondary / ghost / destructive buttons, 36px inputs with a focus ring, a tab list to switch between file check and pipelines, and cards with a light shadow. The vermilion accent stays for the encoding seal and the pipeline's inputs and outputs.
 - README (English, Japanese, Chinese) and the `hoppin` crate description now lead with Hoppin as a lightweight, fast ETL tool and Apache Hop migration target, with CJK and multilingual data as one strength instead of the headline; a new "Why Hoppin" section lists the general strengths ([#140])
 
 ## [0.6.2] - 2026-12-17
@@ -635,6 +637,7 @@ First published release (`hoppin` (CLI, `cargo install hoppin`), `hoppin-core`, 
 [#73]: https://github.com/kent-tokyo/hoppin/pull/73
 [#141]: https://github.com/kent-tokyo/hoppin/pull/141
 [#145]: https://github.com/kent-tokyo/hoppin/pull/145
+[#143]: https://github.com/kent-tokyo/hoppin/pull/143
 [#139]: https://github.com/kent-tokyo/hoppin/pull/139
 [#137]: https://github.com/kent-tokyo/hoppin/pull/137
 [#136]: https://github.com/kent-tokyo/hoppin/pull/136

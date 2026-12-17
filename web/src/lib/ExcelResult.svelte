@@ -491,6 +491,7 @@
   }
 
   .stats > div {
+    box-shadow: var(--shadow-xs);
     padding: 16px 20px;
     border-radius: var(--r-card);
     border: 1px solid var(--line);
@@ -517,6 +518,7 @@
   }
 
   .panel {
+    box-shadow: var(--shadow-xs);
     border-radius: var(--r-card);
     border: 1px solid var(--line);
     background: var(--card);
@@ -604,7 +606,7 @@
     position: sticky;
     top: 0;
     z-index: 1;
-    background: var(--raised);
+    background: var(--card);
     color: var(--muted);
     text-align: center;
     border-bottom: 1px solid var(--line-strong);
@@ -747,7 +749,7 @@
     top: 0;
     z-index: 1;
     height: 52px;
-    background: var(--raised);
+    background: var(--card);
     font-weight: 500;
     vertical-align: middle;
     border-bottom: 1px solid var(--line-strong);
@@ -783,7 +785,7 @@
 
   .data thead .ln {
     z-index: 2;
-    background: var(--raised);
+    background: var(--card);
     font-weight: 400;
   }
 
@@ -804,6 +806,7 @@
   }
 
   .seal-card {
+    box-shadow: var(--shadow-xs);
     display: flex;
     gap: 20px;
     align-items: center;

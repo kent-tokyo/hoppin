@@ -28,7 +28,7 @@
     <h1 id="drop-title">{t('drop.title')}</h1>
     <p class="body">{t('drop.body')}</p>
     <div class="actions">
-      <button class="btn primary" onclick={() => input.click()}>
+      <button class="btn primary lg" onclick={() => input.click()}>
         <FileUp size={18} strokeWidth={1.5} />
         {t('drop.choose')}
       </button>
