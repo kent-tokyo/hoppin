@@ -170,6 +170,19 @@ export interface RunAnswer {
   /** The rejected rows can be downloaded (`rejectedUrl`). */
   rejected_rows?: boolean;
   cancelled?: boolean;
+  /** How the run ended for what it writes (runs before 0.6.2 have none). */
+  state?: RunState;
+  /** Pipelines: what became of each output. */
+  output_states?: OutputStatus[];
+  /** The outputs were written but the incremental checkpoint was not saved. */
+  checkpoint_unsaved?: boolean;
+}
+
+export type RunState = 'ok' | 'rolled-back' | 'partial' | 'cancelled';
+
+export interface OutputStatus {
+  name: string;
+  state: 'written' | 'rolled-back' | 'not-uploaded';
 }
 
 const json = (body: unknown): RequestInit => ({
@@ -212,6 +225,10 @@ export interface RunEntry {
   version: string;
   /** Name of the schedule that started it; null: started by hand. */
   trigger: string | null;
+  state: RunState | null;
+  output_states: OutputStatus[];
+  /** A partly written run: the later run of it that finished. */
+  recovered_by: number | null;
 }
 
 export interface RunList {

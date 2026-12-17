@@ -131,6 +131,103 @@ pub struct RunAnswer {
     /// The run was cancelled.
     #[serde(default)]
     pub cancelled: bool,
+    /// How the run ended for what it writes (runs before 0.6.2 have none).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub state: Option<RunState>,
+    /// Pipelines: what became of each output.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub output_states: Vec<OutputStatus>,
+    /// The outputs were written but the incremental checkpoint was not
+    /// saved.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub checkpoint_unsaved: bool,
+}
+
+/// How a run ended, as far as its outputs go.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum RunState {
+    /// Everything was written.
+    Ok,
+    /// It failed and nothing was written.
+    RolledBack,
+    /// It failed after some outputs (a workflow: some actions) were
+    /// written; running it again (an upsert output) or resuming the
+    /// workflow brings the rest.
+    Partial,
+    /// It was stopped; nothing was written (a workflow: the actions
+    /// before the stop stay done).
+    Cancelled,
+}
+
+/// One output of a pipeline run.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OutputStatus {
+    pub name: String,
+    /// `written`, `rolled-back` or `not-uploaded`.
+    pub state: String,
+}
+
+/// Fills in `state` and `output_states` once the run has ended.
+fn settle(a: &mut RunAnswer, p: &Pipeline, progress: &Progress) {
+    use runner::OutputState;
+    let mut outs: Vec<OutputStatus> = progress
+        .outputs()
+        .into_iter()
+        .map(|(name, st)| OutputStatus {
+            name,
+            state: match st {
+                OutputState::Written => "written",
+                OutputState::RolledBack => "rolled-back",
+                OutputState::NotUploaded => "not-uploaded",
+            }
+            .into(),
+        })
+        .collect();
+    if !p.is_workflow() {
+        // Outputs that never got to write.
+        for s in &p.steps {
+            let writes = s.ty.ends_with("-output") || s.ty == "db-sync" || s.ty == "dimension";
+            let listed = outs
+                .iter()
+                .any(|o| o.name == s.name || o.name.starts_with(&format!("{} (", s.name)));
+            if writes && !listed {
+                outs.push(OutputStatus {
+                    name: s.name.clone(),
+                    state: if a.problem.is_some() {
+                        "rolled-back"
+                    } else {
+                        "written"
+                    }
+                    .into(),
+                });
+            }
+        }
+        // Plan order is not known here: keep the steps' order.
+        let pos = |n: &str| {
+            p.steps
+                .iter()
+                .position(|s| n == s.name || n.starts_with(&format!("{} (", s.name)))
+                .unwrap_or(usize::MAX)
+        };
+        outs.sort_by_key(|o| pos(&o.name));
+    }
+    a.checkpoint_unsaved = progress.checkpoint_unsaved();
+    let anything_written = if p.is_workflow() {
+        a.actions.iter().any(|x| x.ok && x.depth == 0)
+    } else {
+        outs.iter().any(|o| o.state != "rolled-back")
+    };
+    a.state = Some(if a.problem.is_none() {
+        RunState::Ok
+    } else if a.cancelled {
+        RunState::Cancelled
+    } else if anything_written {
+        RunState::Partial
+    } else {
+        RunState::RolledBack
+    });
+    a.output_states = outs;
 }
 
 /// One action of a workflow run.
@@ -194,6 +291,12 @@ pub struct RunEntry {
     pub version: String,
     /// What started it besides the editor: `schedule <name>`.
     pub trigger: Option<String>,
+    /// How it ended for what it writes (none: going, or before 0.6.2).
+    pub state: Option<RunState>,
+    pub output_states: Vec<OutputStatus>,
+    /// A partly written run: the later run of it (run again or resumed)
+    /// that finished.
+    pub recovered_by: Option<u64>,
 }
 
 /// Answer of `GET /api/pipeline/runs`.
@@ -225,6 +328,12 @@ impl Job {
             read: a.as_ref().map_or(0, |a| a.read),
             written: a.as_ref().map_or(0, |a| a.written),
             rejected: a.as_ref().map_or(0, |a| a.rejected),
+            state: a.as_ref().and_then(|a| a.state),
+            output_states: a
+                .as_ref()
+                .map(|a| a.output_states.clone())
+                .unwrap_or_default(),
+            recovered_by: None,
             problem: a.and_then(|a| a.problem),
             steps: self.pipeline.steps.len(),
             version: history::version(&self.pipeline),
@@ -255,6 +364,12 @@ fn entry_of(r: history::Record) -> RunEntry {
         read: a.as_ref().map_or(0, |a| a.read),
         written: a.as_ref().map_or(0, |a| a.written),
         rejected: a.as_ref().map_or(0, |a| a.rejected),
+        state: a.as_ref().and_then(|a| a.state),
+        output_states: a
+            .as_ref()
+            .map(|a| a.output_states.clone())
+            .unwrap_or_default(),
+        recovered_by: None,
         problem: a.and_then(|a| a.problem),
         steps: r.steps,
         version: r.version,
@@ -277,7 +392,7 @@ pub async fn history() -> RunList {
     let live: Vec<Arc<Job>> = jobs().lock().expect("not poisoned").clone();
     let Some(store) = history::store() else {
         return RunList {
-            runs: live.iter().rev().map(|j| j.entry()).collect(),
+            runs: recovered(live.iter().rev().map(|j| j.entry()).collect()),
             store: None,
         };
     };
@@ -293,9 +408,43 @@ pub async fn history() -> RunList {
         Err(_) => live.iter().rev().map(|j| j.entry()).collect(),
     };
     RunList {
-        runs,
+        runs: recovered(runs),
         store: Some(store.info().clone()),
     }
+}
+
+/// Marks each partly written run with the first later run that finished
+/// and makes it good: a run of the same definition, or a repeat of it
+/// (run again or resumed, following repeats of repeats).
+fn recovered(mut runs: Vec<RunEntry>) -> Vec<RunEntry> {
+    let repeats = |r: &RunEntry, of: u64| {
+        let mut at = r.again_of;
+        for _ in 0..50 {
+            match at {
+                Some(x) if x == of => return true,
+                Some(x) => at = runs.iter().find(|e| e.id == x).and_then(|e| e.again_of),
+                None => return false,
+            }
+        }
+        false
+    };
+    let found: Vec<(usize, u64)> = runs
+        .iter()
+        .enumerate()
+        .filter(|(_, r)| r.state == Some(RunState::Partial))
+        .filter_map(|(i, r)| {
+            runs.iter()
+                .filter(|x| x.id > r.id && x.done && x.ok)
+                .filter(|x| x.version == r.version || repeats(x, r.id))
+                .map(|x| x.id)
+                .min()
+                .map(|by| (i, by))
+        })
+        .collect();
+    for (i, by) in found {
+        runs[i].recovered_by = Some(by);
+    }
+    runs
 }
 
 /// The pipeline run `id` ran.
@@ -324,7 +473,8 @@ pub async fn resume(
         .ok_or_else(|| format!("no run {id}"))?;
     if !p.is_workflow() {
         return Err(
-            "a pipeline that fails writes nothing, so there is nothing to resume: run it again"
+            "only a workflow can be resumed; run the pipeline again (an upsert or insert-new \
+             output takes the rows it already wrote without adding them twice)"
                 .into(),
         );
     }
@@ -431,6 +581,7 @@ async fn start_job(
             },
         );
         a.cancelled = job.cancel.load(Ordering::Relaxed) && a.problem.is_some();
+        settle(&mut a, &p, &job.progress);
         if stored.is_some()
             && let Some(s) = history::store()
         {
@@ -1047,6 +1198,91 @@ when = "false"
         assert_eq!(pr.step.as_deref(), Some("大口"), "{}", pr.message);
     }
 
+    async fn sql(url: &str, statements: &[&'static str]) {
+        use sqlx::Connection;
+        let mut c = sqlx::SqliteConnection::connect(url).await.unwrap();
+        for q in statements {
+            sqlx::query(*q).execute(&mut c).await.unwrap();
+        }
+    }
+
+    async fn wait(id: u64) -> RunAnswer {
+        for _ in 0..1000 {
+            let st = status(id).await.unwrap();
+            if st.done {
+                return st.answer.unwrap();
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        panic!("run {id} did not end");
+    }
+
+    /// The second database's COMMIT fails (a deferred foreign key) after
+    /// the first committed: the run is partly written, says which output
+    /// holds rows, and a later run again that finishes marks it recovered.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn partly_written_runs_say_so_and_are_recovered_by_a_rerun() {
+        let dir = tempfile::tempdir().unwrap();
+        let url_a = format!("sqlite://{}?mode=rwc", dir.path().join("a.db").display());
+        let url_b = format!("sqlite://{}?mode=rwc", dir.path().join("b.db").display());
+        sql(
+            &url_a,
+            &["CREATE TABLE a (id INTEGER PRIMARY KEY, shop INTEGER)"],
+        )
+        .await;
+        sql(
+            &url_b,
+            &[
+                "CREATE TABLE shops (id INTEGER PRIMARY KEY)",
+                "CREATE TABLE b (id INTEGER PRIMARY KEY, \
+                 shop INTEGER REFERENCES shops(id) DEFERRABLE INITIALLY DEFERRED)",
+                "INSERT INTO shops VALUES (1)",
+            ],
+        )
+        .await;
+        std::fs::write(dir.path().join("in.csv"), "id,shop\n1,1\n2,2\n").unwrap();
+        let src = format!(
+            "name = \"二つのDB\"\n\
+             [[steps]]\nname = \"入力\"\ntype = \"csv-input\"\nfile = \"in.csv\"\n\
+             [[steps]]\nname = \"A\"\ntype = \"db-output\"\nurl = '{url_a}'\ntable = \"a\"\nmode = \"upsert\"\n\
+             [[steps]]\nname = \"B\"\ntype = \"db-output\"\nurl = '{url_b}'\ntable = \"b\"\nmode = \"upsert\"\n\
+             [[hops]]\nfrom = \"入力\"\nto = \"A\"\n[[hops]]\nfrom = \"入力\"\nto = \"B\"\n"
+        );
+        let p = crate::pipeline::parse_text(&src).pipeline.unwrap();
+        let id = start(p, Vec::new(), dir.path().to_path_buf()).await;
+        let a = wait(id).await;
+        assert!(a.problem.is_some());
+        assert_eq!(a.state, Some(RunState::Partial), "{:?}", a.problem);
+        let states: Vec<(&str, &str)> = a
+            .output_states
+            .iter()
+            .map(|o| (o.name.as_str(), o.state.as_str()))
+            .collect();
+        assert_eq!(states, [("A", "written"), ("B", "rolled-back")]);
+
+        sql(&url_b, &["INSERT INTO shops VALUES (2)"]).await;
+        let id2 = again(id, Vec::new(), dir.path().to_path_buf())
+            .await
+            .unwrap();
+        let a2 = wait(id2).await;
+        assert_eq!(a2.state, Some(RunState::Ok), "{:?}", a2.problem);
+        let runs = history().await.runs;
+        let first = runs.iter().find(|e| e.id == id).unwrap();
+        assert_eq!(first.state, Some(RunState::Partial));
+        assert_eq!(first.recovered_by, Some(id2));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn failures_before_any_commit_are_rolled_back() {
+        let (dir, mut p) = setup();
+        p.steps[3].fields.clear(); // 小口出力 without `file`
+        let id = start(p, Vec::new(), dir.path().to_path_buf()).await;
+        let a = wait(id).await;
+        assert_eq!(a.state, Some(RunState::RolledBack));
+        assert!(a.output_states.iter().all(|o| o.state == "rolled-back"));
+        assert!(!a.output_states.is_empty());
+    }
+
     #[tokio::test(flavor = "multi_thread")]
     async fn started_runs_report_counts_then_the_answer() {
         let (dir, p) = setup();
@@ -1165,7 +1401,7 @@ to = "完了"
         let id3 = start(p, Vec::new(), base.clone()).await;
         finished(id3).await;
         let e = resume(id3, Vec::new(), base).await.unwrap_err();
-        assert!(e.contains("run it again"), "{e}");
+        assert!(e.contains("run the pipeline again"), "{e}");
     }
 
     #[tokio::test(flavor = "multi_thread")]

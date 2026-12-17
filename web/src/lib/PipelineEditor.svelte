@@ -1177,7 +1177,7 @@
   {#if runResult?.cancelled}
     <div class="banner neutral" role="status">
       <Square size={16} strokeWidth={1.5} />
-      <p>{t('pe.runCancelled')}</p>
+      <p>{t(runResult.actions?.some((x) => x.ok && x.depth === 0) ? 'pe.runCancelledWf' : 'pe.runCancelled')}</p>
       <button class="icon" aria-label={t('pe.close')} title={t('pe.close')} onclick={() => (runResult = null)}>
         <X size={16} strokeWidth={1.5} />
       </button>
@@ -1208,6 +1208,21 @@
       </button>
       <span class="muted small">{from ? t('pe.resumeHint') : t('pe.history.againHint')}</span>
     </div>
+    {#if !runResult.actions && runResult.state}
+      <div class="run-state" data-state={runResult.state}>
+        <p class="small">
+          <strong>{t(runResult.state === 'partial' ? 'pe.state.partial' : 'pe.state.rolledBack')}</strong>
+          {t(runResult.state === 'partial' ? 'pe.state.partialHint' : 'pe.state.rolledBackHint')}
+        </p>
+        {#if runResult.output_states?.length}
+          <ul class="out-states">
+            {#each runResult.output_states as o (o.name)}
+              <li data-state={o.state}><span>{o.name}</span> <span class="small">{t(`pe.out.${o.state}`)}</span></li>
+            {/each}
+          </ul>
+        {/if}
+      </div>
+    {/if}
   {:else if runResult}
     <div class="banner ok" role="status">
       <CircleCheck size={16} strokeWidth={1.5} />
@@ -1223,6 +1238,7 @@
           })}
           {#if runResult.rejected}<span class="neg">{t('pe.rejected', { n: i18n.number(runResult.rejected) })}</span>{/if}
         </p>
+        {#if runResult.checkpoint_unsaved}<p class="neg small">{t('pe.state.checkpoint')}</p>{/if}
         {#if runResult.rejected_rows && runId !== null}
           <a class="download" href={rejectedUrl(runId)} download="rejected-{runId}.csv">
             <FileDown size={14} strokeWidth={1.5} />{t('pe.rejectedDownload')}
@@ -1711,11 +1727,17 @@
                   {#each runs as e (e.id)}
                     <tr>
                       <td>
-                        <span class="state" data-state={!e.done ? 'running' : e.ok ? 'ok' : 'bad'}>
+                        <span class="state" data-state={!e.done ? 'running' : e.ok ? 'ok' : e.state === 'cancelled' ? 'cancelled' : 'bad'}>
                           {#if !e.done}{t('pe.running')}{:else if e.ok}<CircleCheck size={14} strokeWidth={1.5} />{t(
                               'pe.history.ok',
+                            )}{:else if e.state === 'cancelled'}<Square size={14} strokeWidth={1.5} />{t('pe.state.cancelled')}{:else if e.state === 'partial'}<TriangleAlert
+                              size={14}
+                              strokeWidth={1.5}
+                            />{t('pe.state.partial')}{:else if e.state === 'rolled-back'}<TriangleAlert size={14} strokeWidth={1.5} />{t(
+                              'pe.state.rolledBack',
                             )}{:else}<TriangleAlert size={14} strokeWidth={1.5} />{t('pe.history.failed')}{/if}
                         </span>
+                        {#if e.recovered_by}<span class="muted small recovered">{t('pe.state.recovered', { id: e.recovered_by })}</span>{/if}
                       </td>
                       <td class="mono">{when(e.started_at)}</td>
                       <td class="what" title={e.problem?.message ?? ''}>
@@ -1724,6 +1746,11 @@
                         {#if e.again_of}<span class="muted small">{t('pe.history.againOf', { id: e.again_of })}</span>{/if}
                         {#if e.trigger}<span class="muted small">{t('pe.history.scheduled', { name: e.trigger })}</span>{/if}
                         {#if e.problem}<span class="neg small mono">{e.problem.message}</span>{/if}
+                        {#if e.state === 'partial' && e.output_states.length}
+                          <span class="small out-line">
+                            {#each e.output_states as o, i (o.name)}{i ? ' · ' : ''}{o.name}: <span data-state={o.state}>{t(`pe.out.${o.state}`)}</span>{/each}
+                          </span>
+                        {/if}
                       </td>
                       <td class="num mono">{e.done && e.ok ? i18n.number(e.read) : ''}</td>
                       <td class="num mono">{e.done && e.ok ? i18n.number(e.written) : ''}</td>
@@ -2523,6 +2550,43 @@
   }
   .pos {
     color: var(--positive);
+  }
+  .run-state {
+    padding: 8px 16px;
+    border: 1px solid var(--line-strong);
+    border-radius: var(--r-card);
+    color: var(--text-2);
+  }
+  .run-state[data-state='partial'] {
+    border-color: var(--caution);
+  }
+  .run-state strong {
+    color: var(--text);
+  }
+  .run-state p {
+    margin: 0;
+  }
+  .out-states {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px 16px;
+    margin: 6px 0 0;
+    padding: 0;
+    list-style: none;
+  }
+  .out-states [data-state='written'] .small,
+  .out-line [data-state='written'] {
+    color: var(--positive);
+  }
+  .out-states [data-state='rolled-back'] .small {
+    color: var(--muted);
+  }
+  .out-states [data-state='not-uploaded'] .small,
+  .out-line [data-state='not-uploaded'] {
+    color: var(--negative);
+  }
+  .recovered {
+    display: block;
   }
   .test-mark {
     display: inline-flex;

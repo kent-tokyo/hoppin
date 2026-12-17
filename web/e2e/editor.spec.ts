@@ -1,6 +1,7 @@
 import { expect, test, type Page } from '@playwright/test';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 
 const WORK = join(import.meta.dirname, '.work');
 
@@ -495,4 +496,57 @@ test('pipeline tests in the folder run and show what differs', async ({ page }) 
   await expect(panel).toContainText('1 passed · 1 failed');
   await panel.locator('tbody tr').first().getByRole('button', { name: '東京.hoppin.toml' }).click();
   await expect(page.locator('h1')).toHaveText('東京だけ');
+});
+
+test('a run that wrote some outputs says which, and a rerun recovers it', async ({ page }) => {
+  const dir = join(WORK, '部分');
+  mkdirSync(dir, { recursive: true });
+  const a = new DatabaseSync(join(dir, 'a.db'));
+  a.exec('CREATE TABLE a (id INTEGER PRIMARY KEY, shop INTEGER)');
+  a.close();
+  const b = new DatabaseSync(join(dir, 'b.db'));
+  b.exec(
+    'CREATE TABLE shops (id INTEGER PRIMARY KEY); INSERT INTO shops VALUES (1); ' +
+      'CREATE TABLE b (id INTEGER PRIMARY KEY, shop INTEGER REFERENCES shops(id) DEFERRABLE INITIALLY DEFERRED)',
+  );
+  b.close();
+  writeFileSync(join(dir, 'in.csv'), 'id,shop\n1,1\n2,2\n');
+  const out = (name: string, db: string) => ({
+    name,
+    type: 'db-output',
+    fields: [
+      field('url', `'sqlite://${join(dir, db)}'`),
+      field('table', `"${name.toLowerCase()}"`),
+      field('mode', '"upsert"'),
+    ],
+  });
+  await openWith(page, {
+    kind: 'pipeline',
+    name: '二つのDB',
+    description: null,
+    parameters: [],
+    steps: [{ name: '入力', type: 'csv-input', fields: [field('file', '"部分/in.csv"')] }, out('A', 'a.db'), out('B', 'b.db')],
+    hops: [
+      { from: '入力', to: 'A', when: 'rows' },
+      { from: '入力', to: 'B', when: 'rows' },
+    ],
+    layout: { 入力: [40, 40], A: [280, 40], B: [280, 160] },
+  });
+  page.on('dialog', (d) => d.accept());
+  await page.locator('.toolbar button', { hasText: /^\s*Run\s*$/ }).click();
+  const state = page.locator('.run-state');
+  await expect(state).toHaveAttribute('data-state', 'partial');
+  await expect(state).toContainText('Partly written');
+  await expect(state.locator('li[data-state="written"]')).toContainText('A');
+  await expect(state.locator('li[data-state="rolled-back"]')).toContainText('B');
+
+  const fix = new DatabaseSync(join(dir, 'b.db'));
+  fix.exec('INSERT INTO shops VALUES (2)');
+  fix.close();
+  await page.locator('.retry').getByRole('button', { name: 'Run again' }).click();
+  await expect(page.locator('.banner.ok')).toBeVisible();
+  await page.locator('.toolbar button', { hasText: 'History' }).click();
+  const row = page.locator('section.history tbody tr', { hasText: 'Partly written' }).first();
+  await expect(row).toContainText(/Recovered by #\d+/);
+  await expect(row).toContainText('A: written · B: rolled back');
 });

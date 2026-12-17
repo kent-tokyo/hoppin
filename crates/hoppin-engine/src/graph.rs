@@ -1364,8 +1364,15 @@ pub(crate) fn execute(mut built: Built, pipeline: &str, watch: Watch) -> Result<
     {
         failure = Some(CANCELLED.into());
     }
+    let note = |name: &str, state: crate::runner::OutputState| {
+        if let Some(p) = &built.shared.progress {
+            p.set_output(name, state);
+        }
+    };
+    use crate::runner::OutputState::{RolledBack, Written};
     if failure.is_some() || stopped {
-        for (_, p) in pending {
+        for (name, p) in pending {
+            note(&name, RolledBack);
             p.abort();
         }
         return Err(failure.unwrap_or_else(|| "a step stopped; nothing was written".into()));
@@ -1394,7 +1401,9 @@ pub(crate) fn execute(mut built: Built, pipeline: &str, watch: Watch) -> Result<
             Pending::Db(w) => w.failure(),
             _ => unreachable!("only database outputs prepare"),
         };
-        for (_, rest) in pending {
+        note(&name, RolledBack);
+        for (n, rest) in pending {
+            note(&n, RolledBack);
             rest.abort();
         }
         return Err(format!("output `{name}`: {e} (nothing was written)"));
@@ -1403,7 +1412,9 @@ pub(crate) fn execute(mut built: Built, pipeline: &str, watch: Watch) -> Result<
     let mut it = pending.into_iter();
     while let Some((name, p)) = it.next() {
         if let Err(e) = p.commit() {
-            for (_, rest) in it {
+            note(&name, RolledBack);
+            for (n, rest) in it {
+                note(&n, RolledBack);
                 rest.abort();
             }
             let done = if committed.is_empty() {
@@ -1418,6 +1429,7 @@ pub(crate) fn execute(mut built: Built, pipeline: &str, watch: Watch) -> Result<
             };
             return Err(format!("output `{name}`: {e}{done}"));
         }
+        note(&name, Written);
         committed.push(name);
     }
     reports.sort_by_key(|r| plan.index(&r.name));

@@ -69,6 +69,22 @@ pub const CANCELLED: &str = "the run was cancelled; nothing was written";
 #[derive(Debug, Default)]
 pub struct Progress {
     steps: std::sync::Mutex<Vec<StepReport>>,
+    /// Outputs as the run ended: written, rolled back or not uploaded.
+    outputs: std::sync::Mutex<Vec<(String, OutputState)>>,
+    /// The outputs were written but the checkpoint was not saved.
+    checkpoint_unsaved: std::sync::atomic::AtomicBool,
+}
+
+/// What became of one output (or a step that writes, such as `dimension`)
+/// when the run ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OutputState {
+    /// Committed: its rows are in the file or table.
+    Written,
+    /// Nothing of it was written.
+    RolledBack,
+    /// Committed to the staging copy, but the upload (S3, SFTP) failed.
+    NotUploaded,
 }
 
 impl Progress {
@@ -79,6 +95,29 @@ impl Progress {
     /// The counts so far, in the order steps first reported.
     pub fn snapshot(&self) -> Vec<StepReport> {
         self.steps.lock().map(|v| v.clone()).unwrap_or_default()
+    }
+
+    /// What became of each output, once the run has ended (outputs that
+    /// never got to write are not listed).
+    pub fn outputs(&self) -> Vec<(String, OutputState)> {
+        self.outputs.lock().map(|v| v.clone()).unwrap_or_default()
+    }
+
+    /// Whether the outputs were written but the incremental checkpoint was
+    /// not saved (the next run reads the same rows again).
+    pub fn checkpoint_unsaved(&self) -> bool {
+        self.checkpoint_unsaved
+            .load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    pub(crate) fn set_output(&self, name: &str, state: OutputState) {
+        let Ok(mut v) = self.outputs.lock() else {
+            return;
+        };
+        match v.iter_mut().find(|(n, _)| n == name) {
+            Some(o) => o.1 = state,
+            None => v.push((name.to_string(), state)),
+        }
     }
 
     pub(crate) fn set(&self, rep: &StepReport) {
@@ -759,6 +798,9 @@ pub fn run(def: &PipelineDef, opts: &RunOptions) -> Result<RunResult, String> {
     for (name, e) in &r.outputs {
         if let Endpoint::Remote { remote, local, .. } = e {
             remote.upload(local).map_err(|e| {
+                if let Some(p) = &opts.progress {
+                    p.set_output(name, OutputState::NotUploaded);
+                }
                 format!("step `{name}`: {e} (the other outputs are written; run again to upload)")
             })?;
         }
@@ -767,6 +809,10 @@ pub fn run(def: &PipelineDef, opts: &RunOptions) -> Result<RunResult, String> {
         && !r.checkpoints.is_empty()
     {
         crate::checkpoint::save(path, &r.checkpoints).map_err(|e| {
+            if let Some(p) = &opts.progress {
+                p.checkpoint_unsaved
+                    .store(true, std::sync::atomic::Ordering::Relaxed);
+            }
             format!(
                 "the outputs are written, but the checkpoint was not saved ({e}); \
                  the next run reads the same rows again"
