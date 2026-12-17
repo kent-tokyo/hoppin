@@ -815,3 +815,36 @@ fn import_test_data_and_abort() {
     assert!(!dir.join("out/店舗.csv").exists());
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn import_file_names_and_variables() {
+    let dir = temp_copy("files");
+    let hpl = dir.join("ファイル一覧.hpl");
+    let (ok, out, err) = hoppin(&["hop", "import", hpl.to_str().unwrap()]);
+    assert!(ok, "{out}{err}");
+    let toml = dir.join("ファイル一覧.hoppin.toml");
+    let text = std::fs::read_to_string(&toml).unwrap();
+    assert!(
+        text.contains("type = \"file-list\"") && text.contains("pattern = \"商品_*.csv\""),
+        "{text}"
+    );
+    let (ok, out, err) = hoppin(&["run", toml.to_str().unwrap(), "--param", "区分=臨時"]);
+    assert!(ok, "{out}{err}");
+    assert_eq!(
+        std::fs::read_to_string(dir.join("out/一覧.csv")).unwrap(),
+        "ファイル,区分\n商品_新.csv,臨時\n商品_旧.csv,臨時\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(dir.join("out/変数.csv")).unwrap(),
+        "区分,件数\n臨時,3\n"
+    );
+    // No match and fail-if-none: a clear error.
+    std::fs::write(&toml, text.replace("商品_*.csv", "無い_*.csv")).unwrap();
+    let (ok, out, err) = hoppin(&["run", toml.to_str().unwrap()]);
+    assert!(!ok, "{out}");
+    assert!(
+        err.contains("CSV一覧") && err.contains("無い_*.csv"),
+        "{err}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

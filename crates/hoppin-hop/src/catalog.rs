@@ -95,6 +95,8 @@ pub fn transform(type_id: &str) -> Support {
         "Abort" => eq("abort"),
         "WriteToLog" => eq("log"),
         "DetectEmptyStream" => eq("detect-empty"),
+        "GetVariable" => eq("data-grid / constant"),
+        "GetFileNames" => eq("file-list"),
         "BlockingTransform" | "BlockUntilTransformsFinish" => {
             eq("not needed (outputs commit at the end)")
         }
@@ -106,11 +108,10 @@ pub fn transform(type_id: &str) -> Support {
         | "CheckSum" | "DetectLastRow" | "RepeatFields" | "MaskFields" => phase(3),
 
         // Phase 4: workflows, variables, sub-pipelines.
-        "GetVariable" | "SetVariable" | "PipelineExecutor" | "WorkflowExecutor"
-        | "SimpleMapping" | "MappingInput" | "MappingOutput" | "RowsToResult"
-        | "RowsFromResult" | "FilesFromResult" | "FilesToResult" | "GetFileNames"
-        | "FileExists" | "ExecSql" | "ExecSqlRow" | "SystemInfo" | "ProcessFiles"
-        | "GetSubFolders" | "GetFilesRowsCount" => phase(4),
+        "SetVariable" | "PipelineExecutor" | "WorkflowExecutor" | "SimpleMapping"
+        | "MappingInput" | "MappingOutput" | "RowsToResult" | "RowsFromResult"
+        | "FilesFromResult" | "FilesToResult" | "FileExists" | "ExecSql" | "ExecSqlRow"
+        | "SystemInfo" | "ProcessFiles" | "GetSubFolders" | "GetFilesRowsCount" => phase(4),
 
         // Phase 5: connectors and load strategies.
         "JsonOutput"

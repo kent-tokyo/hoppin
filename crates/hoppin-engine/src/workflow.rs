@@ -1310,7 +1310,7 @@ fn matching(pattern: &Path) -> Result<Vec<PathBuf>, String> {
     Ok(out)
 }
 
-fn wildcard(p: &str, s: &str) -> bool {
+pub(crate) fn wildcard(p: &str, s: &str) -> bool {
     let (p, s): (Vec<char>, Vec<char>) = (p.chars().collect(), s.chars().collect());
     let (mut i, mut j, mut star, mut mark) = (0, 0, None, 0);
     while j < s.len() {

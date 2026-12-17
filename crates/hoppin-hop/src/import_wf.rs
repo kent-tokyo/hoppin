@@ -69,6 +69,7 @@ pub fn convert(
     let mut db = DbCtx {
         project,
         urls: Vec::new(),
+        fed: Default::default(),
     };
     let starts: Vec<&str> = file
         .steps

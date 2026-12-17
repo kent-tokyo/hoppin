@@ -294,3 +294,224 @@ mod tests {
         assert_eq!(d.finish().unwrap().count(), 0);
     }
 }
+
+/// Which entries `file-list` lists.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ListTypes {
+    Files,
+    Folders,
+    All,
+}
+
+impl ListTypes {
+    pub fn parse(s: &str) -> Result<ListTypes, String> {
+        match s {
+            "files" => Ok(ListTypes::Files),
+            "folders" => Ok(ListTypes::Folders),
+            "all" => Ok(ListTypes::All),
+            _ => Err(format!(
+                "`types = \"{s}\"` is not known; use \"files\" (the default), \"folders\" or \"all\""
+            )),
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            ListTypes::Files => "files",
+            ListTypes::Folders => "folders",
+            ListTypes::All => "all",
+        }
+    }
+}
+
+/// `file-list`: one row per file (or folder) in `folder` whose name
+/// matches `pattern`, sorted by path, with Apache Hop's column names.
+pub struct FileListSource {
+    schema: Schema,
+    rows: std::vec::IntoIter<Vec<Value>>,
+    count: u64,
+    name: String,
+}
+
+/// The columns of a `file-list` step.
+pub fn file_list_schema() -> Schema {
+    let text = |n: &str| Field::new(n, DataType::String);
+    Schema::new(vec![
+        text("filename"),
+        text("short_filename"),
+        text("path"),
+        text("type"),
+        Field::new("size", DataType::Integer),
+        Field::new("lastmodifiedtime", DataType::Timestamp),
+        text("extension"),
+    ])
+}
+
+impl FileListSource {
+    pub fn open(
+        folder: &std::path::Path,
+        pattern: &str,
+        subfolders: bool,
+        types: ListTypes,
+        fail_if_none: bool,
+    ) -> Result<FileListSource, String> {
+        if !folder.is_dir() {
+            return Err(format!("folder {} does not exist", folder.display()));
+        }
+        let mut found = Vec::new();
+        walk(folder, pattern, subfolders, types, &mut found)?;
+        found.sort();
+        if found.is_empty() && fail_if_none {
+            return Err(format!(
+                "no {} in {} match `{pattern}`",
+                if types == ListTypes::Folders {
+                    "folders"
+                } else {
+                    "files"
+                },
+                folder.display()
+            ));
+        }
+        let rows: Vec<Vec<Value>> = found
+            .into_iter()
+            .map(|p| {
+                let meta = std::fs::metadata(&p).ok();
+                let is_dir = meta.as_ref().is_some_and(|m| m.is_dir());
+                let text = |s: Option<&std::ffi::OsStr>| {
+                    s.map_or(Value::Null, |s| {
+                        Value::Text(s.to_string_lossy().into_owned())
+                    })
+                };
+                let modified = meta
+                    .as_ref()
+                    .and_then(|m| m.modified().ok())
+                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                    .map_or(Value::Null, |d| timestamp(d.as_secs() as i64));
+                vec![
+                    Value::Text(p.display().to_string()),
+                    text(p.file_name()),
+                    text(p.parent().map(|q| q.as_os_str())),
+                    Value::Text(if is_dir { "folder" } else { "file" }.into()),
+                    meta.as_ref()
+                        .filter(|_| !is_dir)
+                        .map_or(Value::Null, |m| Value::Int(m.len() as i64)),
+                    modified,
+                    if is_dir {
+                        Value::Null
+                    } else {
+                        text(p.extension())
+                    },
+                ]
+            })
+            .collect();
+        Ok(FileListSource {
+            schema: file_list_schema(),
+            rows: rows.into_iter(),
+            count: 0,
+            name: folder.display().to_string(),
+        })
+    }
+}
+
+/// A UTC timestamp from seconds since 1970.
+fn timestamp(secs: i64) -> Value {
+    let (y, m, d) = hoppin_core::period::date_of_days(secs.div_euclid(86_400));
+    let rest = secs.rem_euclid(86_400);
+    match hoppin_core::date::Date::new(y, m, d) {
+        Some(date) => Value::Timestamp(hoppin_core::date::Timestamp {
+            date,
+            hour: (rest / 3600) as u8,
+            minute: (rest % 3600 / 60) as u8,
+            second: (rest % 60) as u8,
+            nanos: 0,
+        }),
+        None => Value::Null,
+    }
+}
+
+fn walk(
+    dir: &std::path::Path,
+    pattern: &str,
+    subfolders: bool,
+    types: ListTypes,
+    out: &mut Vec<std::path::PathBuf>,
+) -> Result<(), String> {
+    let entries = std::fs::read_dir(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    for e in entries {
+        let e = e.map_err(|e| format!("{}: {e}", dir.display()))?;
+        let path = e.path();
+        let is_dir = path.is_dir();
+        let name = e.file_name().to_string_lossy().into_owned();
+        let wanted = match types {
+            ListTypes::Files => !is_dir,
+            ListTypes::Folders => is_dir,
+            ListTypes::All => true,
+        };
+        if wanted && crate::workflow::wildcard(pattern, &name) {
+            out.push(path.clone());
+        }
+        if is_dir && subfolders {
+            walk(&path, pattern, subfolders, types, out)?;
+        }
+    }
+    Ok(())
+}
+
+impl RecordSource for FileListSource {
+    fn schema(&self) -> &Schema {
+        &self.schema
+    }
+
+    fn next_item(&mut self) -> Result<Option<Item>, DataError> {
+        Ok(self.rows.next().map(|values| {
+            self.count += 1;
+            Item::Row(Row {
+                row: self.count,
+                values,
+            })
+        }))
+    }
+
+    fn name(&self) -> String {
+        self.name.clone()
+    }
+}
+
+#[cfg(test)]
+mod file_list_tests {
+    use super::*;
+
+    #[test]
+    fn lists_matching_files() {
+        let dir = std::env::temp_dir().join(format!("hoppin-fl-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("sub")).unwrap();
+        for f in [
+            "売上_202611.csv",
+            "売上_202612.csv",
+            "memo.txt",
+            "sub/売上_202610.csv",
+        ] {
+            std::fs::write(dir.join(f), "x").unwrap();
+        }
+        let names = |pattern: &str, sub: bool, types: ListTypes| {
+            let mut s = FileListSource::open(&dir, pattern, sub, types, false).unwrap();
+            let mut v = Vec::new();
+            while let Some(Item::Row(r)) = s.next_item().unwrap() {
+                v.push(r.values[1].to_string());
+            }
+            v
+        };
+        assert_eq!(
+            names("売上_*.csv", false, ListTypes::Files),
+            ["売上_202611.csv", "売上_202612.csv"]
+        );
+        assert_eq!(names("売上_*.csv", true, ListTypes::Files).len(), 3);
+        assert_eq!(names("*", false, ListTypes::Folders), ["sub"]);
+        let e = FileListSource::open(&dir, "*.xlsx", false, ListTypes::Files, true)
+            .err()
+            .unwrap();
+        assert!(e.contains("match `*.xlsx`"), "{e}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

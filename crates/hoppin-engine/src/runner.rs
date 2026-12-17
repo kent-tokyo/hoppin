@@ -461,6 +461,14 @@ fn prepare(def: &PipelineDef, opts: &RunOptions) -> Result<Plan, String> {
             },
             StepKind::RestInput { url, .. } => Endpoint::Url(url.clone()),
             StepKind::DataGrid { .. } => Endpoint::Inline,
+            StepKind::FileList { folder, .. } => {
+                if crate::remote::Remote::parse(folder).is_some() {
+                    return Err(format!(
+                        "file-list reads local folders only for now, not {folder}"
+                    ));
+                }
+                Endpoint::File(resolve_path(folder, &opts.base_dir))
+            }
             StepKind::DbInput { url, table, .. } => Endpoint::Db {
                 url: url.clone(),
                 what: table.clone().unwrap_or_else(|| "query".into()),
@@ -1082,6 +1090,19 @@ fn map_text(k: &StepKind, f: &mut impl FnMut(&str) -> String) -> StepKind {
         },
         StepKind::Pass => StepKind::Pass,
         StepKind::DetectEmpty => StepKind::DetectEmpty,
+        StepKind::FileList {
+            folder,
+            pattern,
+            subfolders,
+            types,
+            fail_if_none,
+        } => StepKind::FileList {
+            folder: f(folder),
+            pattern: f(pattern),
+            subfolders: *subfolders,
+            types: *types,
+            fail_if_none: *fail_if_none,
+        },
         StepKind::DataGrid {
             columns,
             rows,
@@ -1156,6 +1177,20 @@ pub(crate) fn open_source(
             rows.clone(),
             *repeat,
         )));
+    }
+    if let StepKind::FileList {
+        pattern,
+        subfolders,
+        types,
+        fail_if_none,
+        ..
+    } = &step.kind
+    {
+        let folder = input.path().expect("a folder");
+        return Ok(Box::new(
+            crate::flow::FileListSource::open(folder, pattern, *subfolders, *types, *fail_if_none)
+                .map_err(|e| format!("step `{}`: {e}", step.name))?,
+        ));
     }
     if let StepKind::RestInput { columns, .. } = &step.kind {
         let o = step.kind.rest_options().expect("a rest-input step");
