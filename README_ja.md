@@ -5,11 +5,19 @@
 
 [English](README.md) | 日本語 | [简体中文](README_zh-Hans.md)
 
-**CJK に強い ETL ツール。** Hoppin は、日本語・中国語・韓国語の業務データを前提に作った、軽量・高速な Rust 製 ETL ツールです。Apache Hop からの乗り換え先として設計しています。
+**シングルバイナリで動く、軽量・高速な ETL ツール。** Hoppin は Rust 製の ETL ツールで、Apache Hop からの乗り換え先として設計しています。CSV・Excel・JSON・Parquet・データベース・REST API から Snowflake・PostgreSQL・MySQL・SQL Server・Oracle などへデータを取り込み、Hop から変換したパイプラインとワークフローを実行し、指定した期間のデータを安全に洗い替えます。どんな文字コードの業務ファイルも読め、日本語・中国語・韓国語のデータには特に強く対応しています。
 
-> Hoppin は開発中（0.x、現在のリリースは 0.5.0）です。「プレビュー版」と書いたもの以外は、以下はすべて現在使えます。今後の予定は [ROADMAP_ja.md](ROADMAP_ja.md)、リリースごとの変更点は [CHANGELOG.md](CHANGELOG.md)（英語）を参照してください。
+> Hoppin は開発中（0.x、現在のリリースは 0.6.2）です。「プレビュー版」と書いたもの以外は、以下はすべて現在使えます。今後の予定は [ROADMAP_ja.md](ROADMAP_ja.md)、リリースごとの変更点は [CHANGELOG.md](CHANGELOG.md)（英語）を参照してください。
 
-## CJK データに Hoppin を選ぶ理由
+## Hoppin の特長
+
+- **軽量・高速**: JVM 不要のシングルバイナリ。[ベンチマーク](benchmarks/README.md)では 1,000 万行の CSV の読み込み・変換が Apache Hop の 4〜6 倍速く、メモリは約 9 MiB
+- **Apache Hop からの移行先**: `hoppin hop analyze` で Hop プロジェクトの移行に必要な作業を報告し、`hoppin hop import` で `.hpl` / `.hwf` を Hoppin のパイプライン・ワークフローに変換、`hoppin hop compare` で出力が一致するかを確認
+- **ファイルから DB・DWH へ**: CSV、Excel（Apache POI で読めないファイルを含む）、JSON、Parquet、REST API、S3、SFTP から Snowflake、PostgreSQL、MySQL / MariaDB、SQL Server、Oracle、SQLite へ。一括ロード、upsert、増分読み込みに対応
+- **安全な洗い替え**: 新しいデータを検証したうえで、指定した月（または日）だけを 1 トランザクションで入れ替え。取込履歴と Webhook 通知付き
+- **パイプライン・ワークフロー・Web エディター**: 結合、ルックアップ、集計、ピボット、緩やかに変化するディメンション、リトライ、スケジュール実行を TOML ファイルまたはビジュアルなキャンバスで
+
+## 多言語・CJK データ
 
 - **レガシー文字コードの判定と変換**: Shift_JIS / CP932、EUC-JP、GBK / GB18030、Big5、EUC-KR / CP949、欧州のコードページ（ハンガリー語・ポーランド語・チェコ語の Windows-1250、Windows-1252 / Latin-1、ISO-8859-2、キリル文字、ギリシャ語、トルコ語、バルト語）、UTF-16、UTF-8（BOM 有無）に対応。ストリーミングで読み、メモリ使用量はファイルサイズに依存しない（0.1.0）
 - **文字化け・データ欠損を出さない**: 不正なバイトや出力先の文字コードにない文字は行番号付きで報告し、黙って落としたり `?` に置き換えたりしない。`縺ゅ≠` のような文字化けらしき値も検出（0.1.0）

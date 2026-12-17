@@ -1,7 +1,7 @@
 //! Multilingual text handling and character encodings for Hoppin.
 //!
-//! Hoppin is CJK-first: Japanese, Chinese (Simplified / Traditional) and
-//! Korean files in legacy encodings are read without mojibake. European
+//! Japanese, Chinese (Simplified / Traditional) and Korean files in legacy
+//! encodings are read without mojibake. European
 //! files in the Windows / ISO code pages (Hungarian and Polish Windows-1250,
 //! Western Windows-1252, Cyrillic Windows-1251, ...) are read too. Anything
 //! that cannot be decoded or encoded is reported instead of being silently
