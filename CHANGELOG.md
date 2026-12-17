@@ -10,7 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - Excel in the web UI (roadmap Phase 6): drop an `.xlsx`, `.xlsm`, `.xlsb`, `.xls` or `.ods` file to see the sheet with row numbers and column letters and the table as Hoppin reads it. Switch sheets with tabs, choose the header row (click a row number) and the number of header rows, and drag over cells to read only that range; errors such as a password-protected workbook are shown in the UI language. New API `POST /api/excel`. `--range B3:F200` reads only part of a sheet in `hoppin inspect`, `convert` and `replace` (`B3:F` to the last row, `A:F` whole columns)
-- Bulk loads (roadmap Phase 5): `db-output` loads with `COPY` on PostgreSQL and, when adding rows, straight into the table inside the transaction instead of through a stage table (1M rows: PostgreSQL 4.5 s → 2.8 s, MySQL 8.4 s → 6.3 s). `hoppin hop import` converts Apache Hop's PostgreSQL and MySQL bulk loaders to `db-output` ([#84])
+- Bulk loads (roadmap Phase 5): `db-output` loads with `COPY` on PostgreSQL and, when adding rows, straight into the table inside the transaction instead of through a stage table (1M rows: PostgreSQL 4.5 s → 2.8 s, MySQL 8.4 s → 6.3 s). `hoppin hop import` converts Apache Hop's PostgreSQL and MySQL bulk loaders to `db-output` ([#88])
 
 ## [0.5.1] - 2026-12-17
 
@@ -23,7 +23,7 @@ Roadmap Phase 4.1: migration accuracy. `hoppin hop analyze` reports what runs wi
 
 ### Changed
 
-- Documentation brought up to date with 0.5.0: the READMEs (English, Japanese, Simplified Chinese) describe pipelines and workflows, and the English period replace page gets the row filter, unpivot and `--max-change` sections ([#84])
+- Documentation brought up to date with 0.5.0: the READMEs (English, Japanese, Simplified Chinese) describe pipelines and workflows, and the English period replace page gets the row filter, unpivot and `--max-change` sections ([#88])
 
 ### Fixed
 
@@ -391,6 +391,7 @@ First published release (`hoppin` (CLI, `cargo install hoppin`), `hoppin-core`, 
 [#72]: https://github.com/kent-tokyo/hoppin/pull/72
 [#73]: https://github.com/kent-tokyo/hoppin/pull/73
 [#84]: https://github.com/kent-tokyo/hoppin/pull/84
+[#88]: https://github.com/kent-tokyo/hoppin/pull/88
 [#82]: https://github.com/kent-tokyo/hoppin/pull/82
 [#80]: https://github.com/kent-tokyo/hoppin/pull/80
 [#79]: https://github.com/kent-tokyo/hoppin/pull/79
