@@ -1,0 +1,399 @@
+//! Run history kept in a SQLite file, so past runs survive a restart of
+//! `hoppin serve`.
+//!
+//! Each run is a row: when it started, how it ended (rows read and written,
+//! rejected rows, time, the problem), its counts per step, and the pipeline
+//! it ran, to open it or run it again. Secrets are never stored: passwords
+//! typed in the editor are not part of the pipeline, and a password written
+//! into a URL (`postgres://user:secret@host`) is masked before saving. Rows
+//! older than the retention period are deleted when the file is opened and
+//! after each run.
+
+use std::path::{Path, PathBuf};
+use std::str::FromStr;
+use std::sync::OnceLock;
+
+use serde::Serialize;
+use sqlx::Row;
+use sqlx::sqlite::{SqliteConnectOptions, SqlitePool, SqlitePoolOptions};
+
+use crate::pipeline::{Pipeline, Problem, compose};
+use crate::run::RunAnswer;
+
+/// Default retention, in days.
+pub const DEFAULT_KEEP_DAYS: u32 = 90;
+
+/// Where the history is kept and for how long (`GET /api/pipeline/runs`).
+#[derive(Debug, Clone, Serialize)]
+pub struct StoreInfo {
+    pub path: String,
+    /// 0: forever.
+    pub keep_days: u32,
+}
+
+/// The history file.
+#[derive(Debug)]
+pub struct Store {
+    pool: SqlitePool,
+    info: StoreInfo,
+}
+
+/// One stored run.
+#[derive(Debug, Clone)]
+pub struct Record {
+    pub id: u64,
+    pub name: String,
+    pub kind: String,
+    pub started_at: u64,
+    pub again_of: Option<u64>,
+    /// Set when the run ended.
+    pub answer: Option<RunAnswer>,
+    pub steps: usize,
+    /// Fingerprint of the definition that ran (16 hex digits).
+    pub version: String,
+}
+
+static STORE: OnceLock<Store> = OnceLock::new();
+
+/// The history `hoppin serve` keeps, if any.
+pub fn store() -> Option<&'static Store> {
+    STORE.get()
+}
+
+/// Makes `s` the history for this process (once).
+pub fn install(s: Store) -> Result<(), String> {
+    STORE
+        .set(s)
+        .map_err(|_| "the run history is already open".to_string())
+}
+
+pub(crate) fn now_millis() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as u64)
+}
+
+const SCHEMA: &str = "
+CREATE TABLE IF NOT EXISTS runs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    started_at INTEGER NOT NULL,
+    again_of INTEGER,
+    steps INTEGER NOT NULL,
+    version TEXT NOT NULL,
+    pipeline TEXT NOT NULL,
+    answer TEXT
+);
+CREATE INDEX IF NOT EXISTS runs_started_at ON runs (started_at);
+";
+
+impl Store {
+    /// Opens (or creates) the history at `path`, keeping `keep_days` days
+    /// of runs (0: all). Runs left unfinished by a stop of `hoppin serve`
+    /// are marked as interrupted.
+    pub async fn open(path: &Path, keep_days: u32) -> Result<Store, String> {
+        if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
+            std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        }
+        let what = |e: sqlx::Error| format!("run history {}: {e}", path.display());
+        let opts = SqliteConnectOptions::from_str("sqlite:")
+            .map_err(what)?
+            .filename(path)
+            .create_if_missing(true);
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(opts)
+            .await
+            .map_err(what)?;
+        sqlx::raw_sql(SCHEMA).execute(&pool).await.map_err(what)?;
+        let store = Store {
+            pool,
+            info: StoreInfo {
+                path: path.display().to_string(),
+                keep_days,
+            },
+        };
+        let stopped = RunAnswer {
+            problem: Some(Problem {
+                message: "hoppin serve stopped while this run was going".into(),
+                step: None,
+                key: None,
+                hop: None,
+            }),
+            ..RunAnswer::default()
+        };
+        sqlx::query("UPDATE runs SET answer = ? WHERE answer IS NULL")
+            .bind(serde_json::to_string(&stopped).unwrap_or_default())
+            .execute(&store.pool)
+            .await
+            .map_err(what)?;
+        store.purge(now_millis()).await?;
+        Ok(store)
+    }
+
+    pub fn info(&self) -> &StoreInfo {
+        &self.info
+    }
+
+    /// Notes a run that starts now; returns its id.
+    pub async fn begin(
+        &self,
+        p: &Pipeline,
+        started_at: u64,
+        again_of: Option<u64>,
+    ) -> Result<u64, String> {
+        let kept = without_passwords(p);
+        let r = sqlx::query(
+            "INSERT INTO runs (name, kind, started_at, again_of, steps, version, pipeline) \
+             VALUES (?, ?, ?, ?, ?, ?, ?)",
+        )
+        .bind(&p.name)
+        .bind(if p.is_workflow() {
+            "workflow"
+        } else {
+            "pipeline"
+        })
+        .bind(started_at as i64)
+        .bind(again_of.map(|x| x as i64))
+        .bind(p.steps.len() as i64)
+        .bind(version(p))
+        .bind(serde_json::to_string(&kept).map_err(|e| e.to_string())?)
+        .execute(&self.pool)
+        .await
+        .map_err(|e| e.to_string())?;
+        Ok(r.last_insert_rowid() as u64)
+    }
+
+    /// Notes how run `id` ended.
+    pub async fn finish(&self, id: u64, answer: &RunAnswer) -> Result<(), String> {
+        sqlx::query("UPDATE runs SET answer = ? WHERE id = ?")
+            .bind(serde_json::to_string(answer).map_err(|e| e.to_string())?)
+            .bind(id as i64)
+            .execute(&self.pool)
+            .await
+            .map_err(|e| e.to_string())?;
+        self.purge(now_millis()).await
+    }
+
+    /// Deletes runs older than the retention period.
+    pub async fn purge(&self, now: u64) -> Result<(), String> {
+        if self.info.keep_days == 0 {
+            return Ok(());
+        }
+        let cutoff = now.saturating_sub(u64::from(self.info.keep_days) * 86_400_000);
+        sqlx::query("DELETE FROM runs WHERE started_at < ? AND answer IS NOT NULL")
+            .bind(cutoff as i64)
+            .execute(&self.pool)
+            .await
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    /// The latest `limit` runs, newest first.
+    pub async fn list(&self, limit: usize) -> Result<Vec<Record>, String> {
+        let rows = sqlx::query(
+            "SELECT id, name, kind, started_at, again_of, steps, version, answer \
+             FROM runs ORDER BY id DESC LIMIT ?",
+        )
+        .bind(limit as i64)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|e| e.to_string())?;
+        Ok(rows
+            .iter()
+            .map(|r| Record {
+                id: r.get::<i64, _>("id") as u64,
+                name: r.get("name"),
+                kind: r.get("kind"),
+                started_at: r.get::<i64, _>("started_at") as u64,
+                again_of: r.get::<Option<i64>, _>("again_of").map(|x| x as u64),
+                answer: r
+                    .get::<Option<String>, _>("answer")
+                    .and_then(|a| serde_json::from_str(&a).ok()),
+                steps: r.get::<i64, _>("steps") as usize,
+                version: r.get("version"),
+            })
+            .collect())
+    }
+
+    /// The pipeline run `id` ran.
+    pub async fn pipeline(&self, id: u64) -> Result<Option<Pipeline>, String> {
+        let row = sqlx::query("SELECT pipeline FROM runs WHERE id = ?")
+            .bind(id as i64)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(|e| e.to_string())?;
+        Ok(row.and_then(|r| serde_json::from_str(&r.get::<String, _>("pipeline")).ok()))
+    }
+
+    /// How run `id` ended, if it did.
+    pub async fn answer(&self, id: u64) -> Result<Option<RunAnswer>, String> {
+        let row = sqlx::query("SELECT answer FROM runs WHERE id = ?")
+            .bind(id as i64)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(|e| e.to_string())?;
+        Ok(row
+            .and_then(|r| r.get::<Option<String>, _>("answer"))
+            .and_then(|a| serde_json::from_str(&a).ok()))
+    }
+}
+
+/// Fingerprint of the definition `p` describes: FNV-1a over the TOML the
+/// editor would save, so runs of the same definition share it.
+pub fn version(p: &Pipeline) -> String {
+    let text = compose(p).toml;
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in text.as_bytes() {
+        h ^= u64::from(*b);
+        h = h.wrapping_mul(0x0100_0000_01b3);
+    }
+    format!("{h:016x}")
+}
+
+/// `p` with every password written into a URL replaced by `***`.
+pub fn without_passwords(p: &Pipeline) -> Pipeline {
+    let mut p = p.clone();
+    for (_, v) in &mut p.parameters {
+        *v = mask_urls(v);
+    }
+    for s in &mut p.steps {
+        for f in &mut s.fields {
+            f.value = mask_urls(&f.value);
+        }
+    }
+    p
+}
+
+/// Masks the password of each `scheme://user:password@host` in `s`.
+/// `${NAME}` references are left as they are: they are not secrets.
+pub fn mask_urls(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut rest = s;
+    while let Some(at) = rest.find("://") {
+        let (head, tail) = rest.split_at(at + 3);
+        out.push_str(head);
+        // The user info ends at the last `@` before the host part.
+        let end = tail
+            .find(|c: char| c == '/' || c == '"' || c == '\'' || c.is_whitespace())
+            .unwrap_or(tail.len());
+        let auth_host = &tail[..end];
+        match auth_host.rsplit_once('@') {
+            Some((auth, host)) => match auth.split_once(':') {
+                Some((user, pw))
+                    if !pw.is_empty() && !(pw.starts_with("${") && pw.ends_with('}')) =>
+                {
+                    out.push_str(user);
+                    out.push_str(":***@");
+                    out.push_str(host);
+                }
+                _ => out.push_str(auth_host),
+            },
+            None => out.push_str(auth_host),
+        }
+        rest = &tail[end..];
+    }
+    out.push_str(rest);
+    out
+}
+
+/// Default history file: `.hoppin/history.sqlite` in `dir`.
+pub fn default_path(dir: &Path) -> PathBuf {
+    dir.join(".hoppin").join("history.sqlite")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::pipeline::{Field, Step};
+
+    fn sample() -> Pipeline {
+        Pipeline {
+            name: "売上".into(),
+            parameters: vec![("DB_URL".into(), "postgres://app:s3cret@db/sales".into())],
+            steps: vec![Step {
+                name: "読込".into(),
+                ty: "db-input".into(),
+                fields: vec![
+                    Field {
+                        key: "url".into(),
+                        value: "\"mysql://root:pw@localhost:3306/x\"".into(),
+                    },
+                    Field {
+                        key: "query".into(),
+                        value: "\"SELECT 1\"".into(),
+                    },
+                ],
+            }],
+            ..Pipeline::default()
+        }
+    }
+
+    #[test]
+    fn passwords_are_masked() {
+        assert_eq!(
+            mask_urls("postgres://app:s3cret@db/sales"),
+            "postgres://app:***@db/sales"
+        );
+        assert_eq!(
+            mask_urls("\"mysql://root:p@ss@h:1/x\" and https://example.com/a"),
+            "\"mysql://root:***@h:1/x\" and https://example.com/a"
+        );
+        assert_eq!(
+            mask_urls("postgres://app:${DB_PASSWORD}@db/x"),
+            "postgres://app:${DB_PASSWORD}@db/x"
+        );
+        assert_eq!(mask_urls("sqlite://売上.db"), "sqlite://売上.db");
+        let p = without_passwords(&sample());
+        assert_eq!(p.parameters[0].1, "postgres://app:***@db/sales");
+        assert_eq!(
+            p.steps[0].fields[0].value,
+            "\"mysql://root:***@localhost:3306/x\""
+        );
+        assert_eq!(p.steps[0].fields[1].value, "\"SELECT 1\"");
+    }
+
+    #[tokio::test]
+    async fn runs_survive_reopening_and_expire() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = default_path(dir.path());
+        let s = Store::open(&path, 90).await.unwrap();
+        let now = now_millis();
+        let old = s
+            .begin(&sample(), now - 91 * 86_400_000, None)
+            .await
+            .unwrap();
+        s.finish(old, &RunAnswer::default()).await.unwrap();
+        let id = s.begin(&sample(), now, None).await.unwrap();
+        let done = s.begin(&sample(), now, Some(id)).await.unwrap();
+        s.finish(
+            done,
+            &RunAnswer {
+                read: 3,
+                written: 2,
+                millis: 40,
+                ..RunAnswer::default()
+            },
+        )
+        .await
+        .unwrap();
+        drop(s);
+
+        let s = Store::open(&path, 90).await.unwrap();
+        let list = s.list(10).await.unwrap();
+        // The 91-day-old run is gone; the newest comes first.
+        assert_eq!(list.iter().map(|r| r.id).collect::<Vec<_>>(), [done, id]);
+        assert_eq!(list[0].again_of, Some(id));
+        assert_eq!(list[0].answer.as_ref().unwrap().written, 2);
+        assert_eq!(list[0].version, version(&sample()));
+        // A run that was going when the server stopped is marked so.
+        let stopped = list[1].answer.as_ref().unwrap().problem.as_ref().unwrap();
+        assert!(stopped.message.contains("stopped"), "{}", stopped.message);
+        // What is kept has no password.
+        let kept = s.pipeline(id).await.unwrap().unwrap();
+        assert_eq!(kept.parameters[0].1, "postgres://app:***@db/sales");
+        let raw = std::fs::read(&path).unwrap();
+        assert!(!raw.windows(6).any(|w| w == b"s3cret"));
+    }
+}

@@ -68,7 +68,7 @@ fn rows() -> String {
 }
 
 /// What is wrong, and where when it can be told.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Problem {
     pub message: String,
     /// The step the message is about.
