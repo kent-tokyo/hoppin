@@ -47,6 +47,7 @@ file = "out/売上_${YM}.csv"
 |---|---|
 | `csv-input` | `file`。`encoding`（省略時は自動判定）、`delimiter`（自動判定。タブは `\t`）、`header`（`true` / `false`。自動判定） |
 | `json-input` | `file`。`format`（`lines`: 1 行に 1 オブジェクト、`array`。自動判定）、`path`（行の配列の位置 `data.items`）、`columns`（既定は先頭 1,000 行に出てくる全キー）。入れ子のオブジェクトはドット区切りの列（`customer.name`）、配列は JSON テキストのまま。数値は書かれた桁のまま（`0.10`、`12345678901234.567`） |
+| `rest-input` | `url`。`headers`（`{ Authorization = "Bearer ${API_TOKEN}" }`）、`method`（既定 `GET`。`POST` は `body` と一緒に）、`path`・`columns` は `json-input` と同じ。ページ送り: `next`（次ページの URL がある応答内の位置 `links.next`。`cursor-param = "cursor"` を付けるとその値をカーソルとしてクエリに付けて送る）、または `page-param = "page"`（`page-start`、既定 1 から、行のないページまで）、どちらもなければ `Link: rel="next"` ヘッダー。`max-pages`（既定 1000）で終わらない取得を止める。HTTP 429・5xx は 3 回まで再試行（`Retry-After` に従う）。メッセージの URL はクエリを除いて表示し、ヘッダーは表示しない |
 | `excel-input` | `file`。`sheet`（省略時は先頭のシート）、`header-row`（1 始まり。`0` はヘッダーなし。省略時は自動判定）、`range`（読むセル範囲 `B3:F200`。`B3:F` は最終行まで） |
 | `db-input` | `url`。`query`（`SELECT ...`）または `table`（`schema.table`。全行を読む）。`incremental`（列名。前回以降の行だけを読む） |
 | `select` | `columns = ["a", "b"]`: この列だけをこの順で残す |

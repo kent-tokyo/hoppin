@@ -19,6 +19,7 @@ pub mod join;
 pub mod json;
 pub mod memory;
 pub mod pivot;
+pub mod rest;
 pub mod runner;
 pub mod spill;
 pub mod suggest;

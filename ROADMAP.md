@@ -132,7 +132,7 @@ Order of work: MySQL bulk load, PostgreSQL `COPY`, upsert / merge, incremental s
 | MySQL bulk load | P0 (done: rows go straight into the table in one transaction; `LOAD DATA LOCAL INFILE` later, the driver does not support it yet) |
 | Database-to-database transfer | P0 (done: `hoppin db copy`) |
 | JSON, JSON Lines | P0 (done: `json-input`, `json-output`) |
-| REST API | P0 |
+| REST API | P0 (done: `rest-input`, JSON APIs with cursor, page-number and `Link` header paging) |
 | SQL Server, Oracle | P1 |
 | SFTP, Amazon S3 | P1 |
 | Parquet, XML | P1 |

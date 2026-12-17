@@ -132,7 +132,7 @@ P2:
 | MySQL Bulk Load | P0（完了: 1 つのトランザクションでテーブルに直接ロード。`LOAD DATA LOCAL INFILE` はドライバーが未対応のため後日） |
 | DB 間直接転送 | P0（完了: `hoppin db copy`） |
 | JSON・JSON Lines | P0（完了: `json-input`・`json-output`） |
-| REST API | P0 |
+| REST API | P0（完了: `rest-input`。カーソル・ページ番号・`Link` ヘッダーでのページ送りに対応した JSON API） |
 | SQL Server、Oracle | P1 |
 | SFTP、Amazon S3 | P1 |
 | Parquet、XML | P1 |
