@@ -19,6 +19,7 @@ pub mod runner;
 pub mod spill;
 pub mod suggest;
 pub mod transform;
+pub mod validate;
 
 use std::time::{Duration, Instant};
 

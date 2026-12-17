@@ -468,6 +468,20 @@ fn map_text(k: &StepKind, f: &mut impl FnMut(&str) -> String) -> StepKind {
             tail: f(tail),
             memory: o(memory, f),
         },
+        StepKind::Validate { rules, all } => StepKind::Validate {
+            rules: rules
+                .iter()
+                .map(|r| crate::validate::Rule {
+                    column: f(&r.column),
+                    min: o(&r.min, f),
+                    max: o(&r.max, f),
+                    pattern: o(&r.pattern, f),
+                    allowed: r.allowed.iter().map(|a| f(a)).collect(),
+                    ..r.clone()
+                })
+                .collect(),
+            all: *all,
+        },
         StepKind::Pass => StepKind::Pass,
     }
 }
@@ -625,6 +639,10 @@ pub(crate) fn transform(step: &StepDef) -> Result<Option<Box<dyn Transform + Sen
             cases.clone(),
             default.is_some(),
             *contains,
+        ))),
+        StepKind::Validate { rules, all } => Some(Box::new(crate::validate::Validate::new(
+            rules.clone(),
+            *all,
         ))),
         StepKind::Append { memory, .. } => Some(Box::new(Append::new(mem(memory)?))),
         StepKind::Lookup {

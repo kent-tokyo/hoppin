@@ -95,6 +95,7 @@ pub(crate) fn standard(s: &Step, notes: &mut Vec<String>) -> Option<Result<Vec<S
         "MergeJoin" => merge_join(s, notes),
         "StreamLookup" => stream_lookup(s, notes),
         "SwitchCase" => switch_case(s),
+        "Validator" => validator(s, notes),
         "Append" => {
             let head = txt(e, "head_name").ok_or("no head transform");
             let tail = txt(e, "tail_name").ok_or("no tail transform");
@@ -724,6 +725,129 @@ fn switch_case(s: &Step) -> Result<Vec<StepDef>, String> {
             cases,
             default: txt(e, "default_target_transform").map(str::to_string),
             contains: flag(e, "use_contains"),
+        },
+        note: None,
+    }])
+}
+
+/// `s` as a regular expression that matches it literally.
+fn escape_regex(s: &str) -> String {
+    let mut o = String::new();
+    for c in s.chars() {
+        if r"\.+*?()|[]{}^$#&-~".contains(c) {
+            o.push('\\');
+        }
+        o.push(c);
+    }
+    o
+}
+
+fn validator(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>, String> {
+    let e = &s.element;
+    let mut rules = Vec::new();
+    for v in e.children_named("validator_field") {
+        let column = txt(v, "name").ok_or("a validation without a field")?;
+        let what = txt(v, "validation_name").unwrap_or(column);
+        for k in [
+            "only_null_allowed",
+            "is_sourcing_values",
+            "start_string_not_allowed",
+            "end_string_not_allowed",
+            "regular_expression_not_allowed",
+        ] {
+            let set = if k.ends_with("allowed") && k != "only_null_allowed" {
+                txt(v, k).is_some()
+            } else {
+                flag(v, k)
+            };
+            if set {
+                return Err(format!("validation `{what}`: `{k}` is not supported yet"));
+            }
+        }
+        let mut patterns = Vec::new();
+        if let Some(p) = txt(v, "regular_expression") {
+            patterns.push(p.to_string());
+        }
+        if let Some(p) = txt(v, "start_string") {
+            patterns.push(format!("{}.*", escape_regex(p)));
+        }
+        if let Some(p) = txt(v, "end_string") {
+            patterns.push(format!(".*{}", escape_regex(p)));
+        }
+        if patterns.len() > 1 {
+            return Err(format!(
+                "validation `{what}`: a regular expression and start / end texts together are not supported yet"
+            ));
+        }
+        let ty = if flag(v, "data_type_verified") {
+            let t = txt(v, "data_type").unwrap_or("String");
+            let t = crate::import::hop_type(t, None, None)
+                .ok_or_else(|| format!("validation `{what}`: type {t} is not supported"))?;
+            Some(hoppin_engine::definition::parse_type(&t)?)
+        } else if flag(v, "only_numeric_allowed") {
+            Some(hoppin_core::data::DataType::Float)
+        } else {
+            None
+        };
+        if txt(v, "conversion_mask").is_some() {
+            notes.push(format!(
+                "{}: validation `{what}`: the conversion mask is not used (values are read like input data)",
+                s.name
+            ));
+        }
+        let length = |k: &str| -> Option<usize> {
+            txt(v, k)
+                .and_then(|x| x.parse::<i64>().ok())
+                .filter(|n| *n >= 0)
+                .map(|n| n as usize)
+        };
+        let allowed: Vec<String> = v
+            .child("allowed_value")
+            .map(|a| {
+                a.children_named("value")
+                    .map(|x| x.text.trim().to_string())
+                    .filter(|x| !x.is_empty())
+                    .collect()
+            })
+            .unwrap_or_default();
+        let rule = hoppin_engine::validate::Rule {
+            column: column.to_string(),
+            required: txt(v, "null_allowed").is_some_and(|n| n == "N"),
+            ty,
+            min: txt(v, "min_value").map(str::to_string),
+            max: txt(v, "max_value").map(str::to_string),
+            min_length: length("min_length"),
+            max_length: length("max_length"),
+            pattern: patterns.pop(),
+            allowed,
+        };
+        if rule
+            != (hoppin_engine::validate::Rule {
+                column: rule.column.clone(),
+                ..Default::default()
+            })
+        {
+            rules.push(rule);
+        }
+    }
+    if rules.is_empty() {
+        return Ok(vec![StepDef {
+            name: s.name.clone(),
+            kind: StepKind::Pass,
+            note: None,
+        }]);
+    }
+    if flag(e, "concat_errors") {
+        notes.push(format!(
+            "{}: the reasons of a row are joined with `; ` (Hop's separator and error codes are not carried over)",
+            s.name
+        ));
+    }
+    Ok(vec![StepDef {
+        name: s.name.clone(),
+        kind: StepKind::Validate {
+            rules,
+            all: flag(e, "validate_all"),
         },
         note: None,
     }])

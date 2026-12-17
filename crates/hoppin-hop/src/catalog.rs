@@ -71,6 +71,7 @@ pub fn transform(type_id: &str) -> Support {
         "StreamLookup" => eq("lookup"),
         "SwitchCase" => eq("switch"),
         "Append" => eq("append"),
+        "Validator" => eq("validate"),
         "Unique" | "UniqueRowsByHashSet" => eq("unique"),
 
         // Phase 2: graph engine (blocking, empty streams, aborting a run).
@@ -88,7 +89,6 @@ pub fn transform(type_id: &str) -> Support {
         | "JoinRows"
         | "DBLookup"
         | "DBJoin"
-        | "Validator"
         | "Sequence"
         | "RowGenerator"
         | "DataGrid"
