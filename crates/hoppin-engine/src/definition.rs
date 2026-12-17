@@ -1206,8 +1206,9 @@ fn parse_step(t: &Table, n: usize) -> Result<StepDef, String> {
                 Some("upsert") => Some(MergeMode::Upsert),
                 Some("update") => Some(MergeMode::Update),
                 Some("delete") => Some(MergeMode::Delete),
+                Some("insert-new") => Some(MergeMode::InsertNew),
                 Some(other) => {
-                    const MODES: [&str; 4] = ["insert", "upsert", "update", "delete"];
+                    const MODES: [&str; 5] = ["insert", "insert-new", "upsert", "update", "delete"];
                     let hint = closest(other, MODES.iter().copied())
                         .map(|c| format!("did you mean `{c}`? "))
                         .unwrap_or_default();
@@ -1224,14 +1225,8 @@ fn parse_step(t: &Table, n: usize) -> Result<StepDef, String> {
                 }
             };
             let (keys, update) = (names("keys")?, names("update")?);
+            // No `keys`: the table's primary key, looked up when the step runs.
             match mode {
-                Some(m) if keys.is_empty() => {
-                    return Err(format!(
-                        "{what}: mode = \"{}\" needs `keys`, the columns that identify a row \
-                         (keys = [\"伝票番号\"])",
-                        m.name()
-                    ));
-                }
                 Some(m) if truncate => {
                     return Err(format!(
                         "{what}: `truncate` deletes every row first, so mode = \"{}\" has nothing \
@@ -1239,12 +1234,15 @@ fn parse_step(t: &Table, n: usize) -> Result<StepDef, String> {
                         m.name()
                     ));
                 }
-                Some(MergeMode::Delete) if !update.is_empty() => {
-                    return Err(format!("{what}: mode = \"delete\" does not use `update`"));
+                Some(m @ (MergeMode::Delete | MergeMode::InsertNew)) if !update.is_empty() => {
+                    return Err(format!(
+                        "{what}: mode = \"{}\" does not use `update`",
+                        m.name()
+                    ));
                 }
                 None if !keys.is_empty() || !update.is_empty() => {
                     return Err(format!(
-                        "{what}: `keys` and `update` are for mode = \"upsert\", \"update\" or \"delete\""
+                        "{what}: `keys` and `update` are for mode = \"upsert\", \"update\", \"delete\" or \"insert-new\""
                     ));
                 }
                 _ => {}
@@ -1931,7 +1929,9 @@ impl PipelineDef {
                         let list = |v: &[String]| -> String {
                             v.iter().map(|a| q(a)).collect::<Vec<_>>().join(", ")
                         };
-                        let _ = writeln!(o, "keys = [{}]", list(keys));
+                        if !keys.is_empty() {
+                            let _ = writeln!(o, "keys = [{}]", list(keys));
+                        }
                         if !update.is_empty() {
                             let _ = writeln!(o, "update = [{}]", list(update));
                         }
@@ -2673,9 +2673,19 @@ file = "out.xlsx"
                 if keys == &["伝票番号"] && update == &["金額"]
         ));
         assert_eq!(parse(&d.to_toml()).unwrap(), d);
+        // No keys: the table's primary key, found when the step runs.
+        let d = parse(&format!("{base}mode='insert-new'")).unwrap();
+        assert!(matches!(
+            &d.steps[1].kind,
+            StepKind::DbOutput { mode: Some(MergeMode::InsertNew), keys, .. } if keys.is_empty()
+        ));
+        assert_eq!(parse(&d.to_toml()).unwrap(), d);
         for (extra, want) in [
             ("mode='upsret'\nkeys=['k']", "did you mean `upsert`?"),
-            ("mode='update'", "needs `keys`"),
+            (
+                "mode='insert-new'\nupdate=['v']",
+                "mode = \"insert-new\" does not use `update`",
+            ),
             (
                 "mode='delete'\nkeys=['k']\ntruncate=true",
                 "has nothing to match",

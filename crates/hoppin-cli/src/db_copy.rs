@@ -13,7 +13,7 @@ hoppin db copy: copy a table or query from one database to another
 Usage:
   hoppin db copy --from URL (--table NAME | --query SQL) --to URL
                  [--to-table NAME] [--create] [--truncate]
-                 [--mode insert|upsert|update|delete --keys A,B [--update C,D]]
+                 [--mode insert|insert-new|upsert|update|delete [--keys A,B] [--update C,D]]
                  [--incremental COLUMN --state FILE [--full]] [--json]
 
 Reads from --from and writes to --to in one transaction (all rows or none),
@@ -28,7 +28,9 @@ passwords out of your shell history.
                     stays exact, VARCHAR(20) keeps its length; --keys
                     become the primary key)
   --truncate        delete the target's rows first (same transaction)
-  --mode, --keys    upsert / update / delete by key (see docs/pipelines.md)
+  --mode, --keys    upsert / update / delete by key, or insert-new (add only
+                    keys not there yet); without --keys: the target's
+                    primary key (see docs/pipelines.md)
   --incremental COL read only rows with a higher COL than the last run;
                     the checkpoint is kept in --state FILE and saved only
                     after the copy committed (--full: read everything)

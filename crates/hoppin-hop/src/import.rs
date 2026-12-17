@@ -1286,26 +1286,32 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
                 Some(schema) => format!("{schema}.{table}"),
                 None => table.to_string(),
             };
-            let truncate = if s.type_id == "PGBulkLoader" {
+            let (truncate, mode) = if s.type_id == "PGBulkLoader" {
                 match e.text_of("load_action").map(str::trim).unwrap_or("INSERT") {
-                    "" | "INSERT" => false,
-                    "TRUNCATE" => true,
+                    "" | "INSERT" => (false, None),
+                    "TRUNCATE" => (true, None),
                     other => return Err(format!("load action {other:?} is not supported")),
                 }
+            } else if yes(e, "replace") == Some(true) {
+                // LOAD DATA … REPLACE: a row whose key exists replaces it.
+                note(
+                    "REPLACE became mode = \"upsert\" on the table's primary key: \
+                      existing rows are updated in place instead of deleted and inserted again; \
+                      two rows with the same key in the file stop the load (MySQL kept the last)"
+                        .into(),
+                );
+                (false, Some(MergeMode::Upsert))
+            } else if yes(e, "ignore") == Some(true) {
+                // LOAD DATA … IGNORE: a row whose key exists is skipped.
+                note(
+                    "IGNORE became mode = \"insert-new\" on the table's primary key; \
+                      Hop also kept the first of two rows with the same key in the file, \
+                      Hoppin stops on such rows instead (add a unique step to keep one)"
+                        .into(),
+                );
+                (false, Some(MergeMode::InsertNew))
             } else {
-                if yes(e, "replace") == Some(true) {
-                    return Err("replacing rows with the same key (REPLACE) needs upsert, \
-                         planned for roadmap Phase 5"
-                        .into());
-                }
-                if yes(e, "ignore") == Some(true) {
-                    note(
-                        "Hop skipped rows with duplicate keys (IGNORE); Hoppin stops and \
-                          rolls back on a duplicate key"
-                            .into(),
-                    );
-                }
-                false
+                (false, None)
             };
             note(
                 "bulk loads use db-output: COPY on PostgreSQL, batched inserts on MySQL, \
@@ -1351,7 +1357,7 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
                     url: db.url(conn, notes)?,
                     table,
                     truncate,
-                    mode: None,
+                    mode,
                     keys: Vec::new(),
                     update: Vec::new(),
                 },

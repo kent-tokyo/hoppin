@@ -7,12 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Web editor: renaming a step no longer rewrites settings that only happen to hold the same text, such as an output table or file called like the step (an output could have been written to another table). Only hops, the layout and settings that name a step (`left`/`right`, `from`, `head`/`tail`, `reference`/`compare`, a switch's next steps) follow the new name
+- `hoppin hop analyze`: a workflow that runs a workflow that runs a file needing changes is now reported as partial however deep the chain, also when workflows run each other ([#106])
+- An upsert into MySQL or MariaDB with a key twice in the input now says so and how to fix it, instead of showing the database's duplicate-entry error for the stage table ([#106])
+
 ### Security
 
 - `hoppin serve` answers only requests addressed to `localhost` or an IP address, so a web page on another site cannot reach the API by pointing its own name at the computer (DNS rebinding)
 
 ### Added
 
+- Load tests (`benchmarks/load/load_tests.py`): 1M rows with Japanese and Chinese table and column names and `DECIMAL(18,4)` amounts into SQLite, PostgreSQL, MySQL, SQL Server and Oracle, checking the exact total, duplicate keys in an upsert, a reload killed halfway, incremental reruns and peak memory; results in `benchmarks/README.md` ([#106])
+- `db-output` `mode = "insert-new"` adds only rows whose key is not in the table yet (like `INSERT IGNORE`), and `keys` may be left out to use the table's primary key, also in `hoppin db copy`. `hoppin hop import` converts the MySQL bulk loader's REPLACE (upsert) and IGNORE (insert-new) options instead of stopping ([#106])
 - Web editor: a column table for select, remove, rename and cast steps (read the columns coming in, then tick, rename or type them; columns no longer coming in are flagged), the step a run or preview stopped at is marked on the canvas and selected, undo / redo (buttons, Ctrl+Z, Ctrl+Shift+Z or Ctrl+Y; one drag is one step) and **Arrange** to lay the steps out along the hops. Parquet steps get their names in every UI language
 - Tests for the web editor: unit tests (`npm test`), a check that opening and saving every Hop sample in the editor keeps what the engine reads, and browser tests (`npm run e2e`, Playwright) for renaming, TOML download and reopen, preview, runs and workflows, run in CI when the web UI or its server changes
 - SFTP: every file step reads and writes `sftp://user@host[:port]/path` (`/~/` for the home folder). The host key must be in known_hosts (an unknown key stops with its fingerprint and the `ssh-keyscan` line; a changed key always stops); sign in with a password (URL or `HOPPIN_SFTP_PASSWORD`) or a private key (`HOPPIN_SFTP_KEY` or `~/.ssh/id_*`). Uploads go to a temporary name and are renamed into place; missing folders are created. `hoppin hop import` keeps `sftp://` file names but drops their passwords ([#103])
@@ -35,10 +43,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Workflow editor in the web UI: **New** → **Workflow** builds a workflow on the same canvas (actions from a list; hops on success, on failure or always; retries and parallel settings), opens workflow files, checks every change with Hoppin's parser and runs it, showing how each action went. Workflow files take an optional `[layout]` section like pipeline files. The editor also names the JSON and REST API steps in every UI language
 - Excel in the web UI (roadmap Phase 6): drop an `.xlsx`, `.xlsm`, `.xlsb`, `.xls` or `.ods` file to see the sheet with row numbers and column letters and the table as Hoppin reads it. Switch sheets with tabs, choose the header row (click a row number) and the number of header rows, and drag over cells to read only that range; errors such as a password-protected workbook are shown in the UI language. New API `POST /api/excel`. `--range B3:F200` reads only part of a sheet in `hoppin inspect`, `convert` and `replace` (`B3:F` to the last row, `A:F` whole columns)
 - Bulk loads (roadmap Phase 5): `db-output` loads with `COPY` on PostgreSQL and, when adding rows, straight into the table inside the transaction instead of through a stage table (1M rows: PostgreSQL 4.5 s → 2.8 s, MySQL 8.4 s → 6.3 s). `hoppin hop import` converts Apache Hop's PostgreSQL and MySQL bulk loaders to `db-output` ([#88])
-
-### Fixed
-
-- Web editor: renaming a step no longer rewrites settings that only happen to hold the same text, such as an output table or file called like the step (an output could have been written to another table). Only hops, the layout and settings that name a step (`left`/`right`, `from`, `head`/`tail`, `reference`/`compare`, a switch's next steps) follow the new name
 
 ## [0.5.1] - 2026-12-17
 
@@ -418,6 +422,7 @@ First published release (`hoppin` (CLI, `cargo install hoppin`), `hoppin-core`, 
 [#71]: https://github.com/kent-tokyo/hoppin/pull/71
 [#72]: https://github.com/kent-tokyo/hoppin/pull/72
 [#73]: https://github.com/kent-tokyo/hoppin/pull/73
+[#106]: https://github.com/kent-tokyo/hoppin/pull/106
 [#103]: https://github.com/kent-tokyo/hoppin/pull/103
 [#102]: https://github.com/kent-tokyo/hoppin/pull/102
 [#101]: https://github.com/kent-tokyo/hoppin/pull/101

@@ -702,3 +702,73 @@ fn import_workflow_then_run() {
     assert!(ok, "{err}");
     assert!(out.contains("(6 actions)"), "{out}");
 }
+
+/// MySQL bulk loader REPLACE / IGNORE: upsert / insert-new on the table's
+/// primary key (SQLite stands in for MySQL).
+#[test]
+fn import_bulk_loader_replace_and_ignore() {
+    let src = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/hop/db-project");
+    let dir = std::env::temp_dir().join(format!("hoppin-hop-bulk-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    copy_dir(&src, &dir);
+    let url = format!("sqlite://{}?mode=rwc", dir.join("sales.db").display());
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let sql = |statement: &str| -> Vec<Vec<Option<String>>> {
+        rt.block_on(async {
+            let mut db = hoppin_db::Db::connect(&url).await.unwrap();
+            db.query_text(statement).await.unwrap()
+        })
+    };
+    let p = |n: &str| dir.join(n).to_str().unwrap().to_string();
+    let original = std::fs::read_to_string(dir.join("売上一括登録.hpl")).unwrap();
+    for (flag, mode, s0001) in [
+        ("replace", "upsert", "12000"),
+        ("ignore", "insert-new", "1"),
+    ] {
+        sql("DROP TABLE IF EXISTS sales");
+        sql("CREATE TABLE sales (sales_no TEXT PRIMARY KEY, amount INTEGER)");
+        sql("INSERT INTO sales VALUES ('S-0001', 1)");
+        let name = format!("bulk_{flag}.hpl");
+        std::fs::write(
+            dir.join(&name),
+            original.replace(
+                &format!("<{flag}>N</{flag}>"),
+                &format!("<{flag}>Y</{flag}>"),
+            ),
+        )
+        .unwrap();
+        let (ok, out, err) = hoppin(&["hop", "import", &p(&name)]);
+        assert!(
+            ok && out.contains(&format!("mode = \"{mode}\"")),
+            "{out}{err}"
+        );
+        let toml = p(&name.replace(".hpl", ".hoppin.toml"));
+        let text = std::fs::read_to_string(&toml).unwrap();
+        assert!(text.contains(&format!("mode = \"{mode}\"\n")), "{text}");
+        assert!(!text.contains("keys ="), "{text}");
+        // Twice: the second run finds every key already there.
+        for _ in 0..2 {
+            let (ok, out, err) = hoppin(&["run", &toml]);
+            assert!(ok, "{out}{err}");
+        }
+        let rows =
+            sql("SELECT COUNT(*), MAX(CASE WHEN sales_no = 'S-0001' THEN amount END) FROM sales");
+        assert_eq!(
+            rows[0],
+            vec![Some("3".to_string()), Some(s0001.to_string())],
+            "{flag}"
+        );
+    }
+    // No primary key: says how to fix it.
+    sql("DROP TABLE sales");
+    sql("CREATE TABLE sales (sales_no TEXT, amount INTEGER)");
+    let (ok, out, err) = hoppin(&["run", &p("bulk_ignore.hoppin.toml")]);
+    assert!(
+        !ok && err.contains("primary key of sales, but it has none"),
+        "{out}{err}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

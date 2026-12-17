@@ -709,6 +709,10 @@ pub enum MergeMode {
     Update,
     /// Delete the rows whose key is in the source.
     Delete,
+    /// Insert the rows whose key is not in the table yet and leave the
+    /// existing ones as they are (MySQL `INSERT IGNORE`, Hop bulk loader
+    /// `IGNORE`).
+    InsertNew,
 }
 
 impl MergeMode {
@@ -717,6 +721,7 @@ impl MergeMode {
             MergeMode::Upsert => "upsert",
             MergeMode::Update => "update",
             MergeMode::Delete => "delete",
+            MergeMode::InsertNew => "insert-new",
         }
     }
 }
@@ -762,7 +767,7 @@ pub fn plan_merge(
         update.iter().collect()
     };
     let mut writes = Vec::new();
-    if mode != MergeMode::Delete && !set_cols.is_empty() {
+    if matches!(mode, MergeMode::Upsert | MergeMode::Update) && !set_cols.is_empty() {
         writes.push(if d.is_mysql_family() {
             let set = set_cols
                 .iter()
@@ -796,7 +801,7 @@ pub fn plan_merge(
             format!("UPDATE {table} AS t SET {set}\n  FROM {stage} AS s WHERE {on}")
         });
     }
-    if mode == MergeMode::Upsert {
+    if matches!(mode, MergeMode::Upsert | MergeMode::InsertNew) {
         let s_cols = target
             .columns
             .iter()

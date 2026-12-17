@@ -616,6 +616,54 @@ impl Db {
             .collect())
     }
 
+    /// The primary key columns of `table` (optionally `schema.table`), in
+    /// key order; empty if it has none or does not exist.
+    pub async fn primary_key(&mut self, table: &str) -> Result<Vec<String>, DbError> {
+        let d = self.dialect;
+        let (schema, name) = match table.rsplit_once('.') {
+            Some((s, t)) => (Some(s), t),
+            None => (None, table),
+        };
+        let sql = match d {
+            Dialect::Oracle => format!(
+                "SELECT cc.column_name FROM all_constraints c \
+                 JOIN all_cons_columns cc ON cc.owner = c.owner AND cc.constraint_name = c.constraint_name \
+                 WHERE c.constraint_type = 'P' AND c.owner = {} AND c.table_name = {} ORDER BY cc.position",
+                schema.map_or(oracle::CURRENT_SCHEMA.to_string(), |s| {
+                    d.quote_str(&oracle::stored_name(s))
+                }),
+                d.quote_str(&oracle::stored_name(name))
+            ),
+            Dialect::Sqlite => format!(
+                "SELECT name FROM pragma_table_info({}{}) WHERE pk > 0 ORDER BY pk",
+                d.quote_str(name),
+                schema.map_or(String::new(), |s| format!(", {}", d.quote_str(s)))
+            ),
+            _ => {
+                let current = match d {
+                    Dialect::Postgres => "current_schema()",
+                    Dialect::SqlServer => "SCHEMA_NAME()",
+                    _ => "DATABASE()",
+                };
+                format!(
+                    "SELECT k.column_name FROM information_schema.table_constraints c \
+                     JOIN information_schema.key_column_usage k \
+                     ON k.constraint_name = c.constraint_name AND k.table_schema = c.table_schema \
+                     AND k.table_name = c.table_name \
+                     WHERE c.constraint_type = 'PRIMARY KEY' AND c.table_schema = {} AND c.table_name = {} \
+                     ORDER BY k.ordinal_position",
+                    schema.map_or(current.to_string(), |s| d.quote_str(s)),
+                    d.quote_str(name)
+                )
+            }
+        };
+        let rows = self.query_text(&sql).await?;
+        Ok(rows
+            .into_iter()
+            .filter_map(|r| r.into_iter().next().flatten())
+            .collect())
+    }
+
     /// Settings that lose or confuse CJK text, for `hoppin db check`.
     /// With `table`, also checks that table.
     pub async fn check(&mut self, table: Option<&str>) -> Result<Vec<Finding>, DbError> {
