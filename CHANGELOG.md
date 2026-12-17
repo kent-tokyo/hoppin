@@ -32,6 +32,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Incremental `db-input` with text keys (or a text `incremental` column) under a collation that ignores case, accents, width or kana (MySQL's default `utf8mb4_0900_ai_ci`, SQL Server `CI_AI`, SQLite `NOCASE`, PostgreSQL non-deterministic ICU): the database compared the keys in another order than Hoppin, so the next run could read rows twice or miss them. The condition now makes the database compare in binary order (code points; UTF-16 code units on SQL Server, which Hoppin follows there). Tested on SQLite, PostgreSQL, MySQL, SQL Server and Oracle with `a`/`Z`, `á`, full-width, kana, CJK and characters beyond U+FFFF. When no key tells rows with the same value apart (a table without a primary key, a query without `incremental-key`) and there is no `lookback`, each run prints a warning with the fix. ([#NN])
 - The repository no longer tracks `.hoppin/history.sqlite` (the run history, schedules and saved connections of a `hoppin serve` started in the checkout; the committed copy was empty) or Playwright's `test-results/`. Both are in `.gitignore`, and CI fails when a file with local state (`.hoppin/`, test results, `*.state.json`, SQLite files) is committed. ([#131])
 
 ## [0.6.1] - 2026-12-17

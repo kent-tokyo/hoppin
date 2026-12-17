@@ -267,6 +267,9 @@ struct State {
     key: Vec<String>,
     /// The last row so far: column value and key values.
     max: Option<(Value, Vec<Value>)>,
+    /// Text compares by UTF-16 code units (the database's binary order),
+    /// not by code points.
+    utf16: bool,
 }
 
 /// One incremental input in a run.
@@ -284,6 +287,7 @@ impl Point {
         let state = State {
             key: settings.key.clone(),
             max: None,
+            utf16: false,
         };
         Point {
             step: step.to_string(),
@@ -310,12 +314,41 @@ impl Point {
         }
     }
 
+    /// Why rows can be missed: no key tells rows with the same value
+    /// apart and no `lookback` reads them again (`None`: nothing to say).
+    /// `table`: the table read (`None` for a query).
+    pub fn no_key_warning(&self, table: Option<&str>) -> Option<String> {
+        if !self.key().is_empty() || self.settings.lookback.is_some() {
+            return None;
+        }
+        let c = &self.settings.column;
+        let why = match table {
+            Some(t) => format!("table `{t}` has no primary key Hoppin could read"),
+            None => "a query has no primary key".to_string(),
+        };
+        Some(format!(
+            "step `{}`: {why}, so rows are told apart by `{c}` alone; a row added later with the same `{c}` as the last row read is missed. \
+             Name the key (incremental-key = \"id\") or read the last stretch again (lookback = \"10m\", with an upsert output)",
+            self.step
+        ))
+    }
+
+    /// Text values compare by UTF-16 code units, as the database's binary
+    /// order does (SQL Server).
+    pub fn utf16_text(&self) {
+        self.state.lock().expect("not poisoned").utf16 = true;
+    }
+
     /// `WHERE` condition for the rows to read (`None`: all rows); `ident`
-    /// quotes a column, `lit` writes a text, date or timestamp literal.
+    /// quotes a column, `lit` writes a text, date or timestamp literal, and
+    /// `text` wraps both sides of a text comparison so that the database
+    /// compares in binary order, as Hoppin does when it picks the last row
+    /// (its collation may ignore letter case, width or accents).
     pub fn condition(
         &self,
         ident: impl Fn(&str) -> String,
         lit: impl Fn(&str, Kind) -> String,
+        text: impl Fn(&str) -> String,
     ) -> Result<Option<String>, String> {
         let Some(m) = &self.since else {
             return Ok(None);
@@ -328,16 +361,26 @@ impl Point {
                 lit(v, kind)
             }
         };
+        let cmp_col = if m.kind == Kind::Text {
+            text(&c)
+        } else {
+            c.clone()
+        };
         let cond = if let Some(lb) = &self.settings.lookback {
             let (from, kind) = lb.before(&m.value, m.kind)?;
             format!("{c} >= {}", value(&from, kind))
         } else {
             let v = value(&m.value, m.kind);
+            let v = if m.kind == Kind::Text { text(&v) } else { v };
+            let c = &cmp_col;
             let key = self.key();
             let same_key = !key.is_empty()
                 && m.key.len() == key.len()
                 && m.key.iter().zip(&key).all(|(s, k)| s.column == *k);
-            match same_key.then(|| after_key(&m.key, &ident, &lit)).flatten() {
+            match same_key
+                .then(|| after_key(&m.key, &ident, &lit, &text))
+                .flatten()
+            {
                 Some(k) => format!("({c} > {v} OR ({c} = {v} AND {k}))"),
                 None => format!("{c} > {v}"),
             }
@@ -356,12 +399,13 @@ impl Point {
             return;
         }
         let mut st = self.state.lock().expect("not poisoned");
+        let utf16 = st.utf16;
         let later = match &st.max {
             None => true,
-            Some((mv, mk)) => match compare(v, mv) {
+            Some((mv, mk)) => match compare_in(v, mv, utf16) {
                 Ordering::Greater => true,
                 Ordering::Less => false,
-                Ordering::Equal => compare_keys(&key, mk) == Ordering::Greater,
+                Ordering::Equal => compare_keys(&key, mk, utf16) == Ordering::Greater,
             },
         };
         if later {
@@ -390,7 +434,7 @@ impl Point {
         };
         if let Some(old) = &self.since
             && old.column == mark.column
-            && compare(&as_value(old), &as_value(&mark)) == Ordering::Greater
+            && compare_in(&as_value(old), &as_value(&mark), st.utf16) == Ordering::Greater
         {
             return Some(old.clone());
         }
@@ -407,30 +451,36 @@ fn as_value(m: &Mark) -> Value {
 }
 
 /// `k1 > a OR (k1 = a AND (k2 > b))`; `None` when a saved key is NULL.
+/// Text keys compare in binary order (`text`).
 fn after_key(
     key: &[Saved],
     ident: &impl Fn(&str) -> String,
     lit: &impl Fn(&str, Kind) -> String,
+    text: &impl Fn(&str) -> String,
 ) -> Option<String> {
     let (first, rest) = key.split_first()?;
-    let (k, v) = (ident(&first.column), first.sql(lit)?);
+    let (mut k, mut v) = (ident(&first.column), first.sql(lit)?);
+    if first.kind == Kind::Text {
+        k = text(&k);
+        v = text(&v);
+    }
     Some(if rest.is_empty() {
         format!("{k} > {v}")
     } else {
         format!(
             "({k} > {v} OR ({k} = {v} AND {}))",
-            after_key(rest, ident, lit)?
+            after_key(rest, ident, lit, text)?
         )
     })
 }
 
-fn compare_keys(a: &[Value], b: &[Value]) -> Ordering {
+fn compare_keys(a: &[Value], b: &[Value], utf16: bool) -> Ordering {
     for (x, y) in a.iter().zip(b) {
         let o = match (x, y) {
             (Value::Null, Value::Null) => Ordering::Equal,
             (Value::Null, _) => Ordering::Less,
             (_, Value::Null) => Ordering::Greater,
-            _ => compare(x, y),
+            _ => compare_in(x, y, utf16),
         };
         if o != Ordering::Equal {
             return o;
@@ -451,8 +501,18 @@ fn number(v: &Value) -> Option<Decimal> {
 /// Order of two values of one column: numbers by value, everything else by
 /// text (ISO dates and timestamps sort as text).
 pub fn compare(a: &Value, b: &Value) -> Ordering {
+    compare_in(a, b, false)
+}
+
+/// [`compare`], with text by UTF-16 code units when `utf16` (code points
+/// otherwise, the binary order of UTF-8).
+fn compare_in(a: &Value, b: &Value, utf16: bool) -> Ordering {
     match (number(a), number(b)) {
         (Some(x), Some(y)) => x.cmp(&y),
+        _ if utf16 => a
+            .to_string()
+            .encode_utf16()
+            .cmp(b.to_string().encode_utf16()),
         _ => a.to_string().cmp(&b.to_string()),
     }
 }
@@ -579,11 +639,84 @@ mod tests {
         format!("\"{s}\"")
     }
 
+    fn same(e: &str) -> String {
+        e.to_string()
+    }
+
     fn lit(s: &str, k: Kind) -> String {
         match k {
             Kind::Timestamp => format!("TIMESTAMP '{s}'"),
             _ => format!("'{s}'"),
         }
+    }
+
+    /// Text keys and text columns compare in binary order on both sides.
+    #[test]
+    fn text_in_binary_order() {
+        let bin = |e: &str| format!("BIN({e})");
+        let ts = |s: &str| Value::Timestamp(parse_timestamp(s).unwrap());
+        let p = Point::new("s", settings("updated", &["shop", "no"]), None);
+        // Code points: `b` after `C`, `é` after `z`.
+        p.see(
+            &ts("2026-12-17 12:00:00"),
+            vec![Value::Text("C".into()), Value::Int(1)],
+        );
+        p.see(
+            &ts("2026-12-17 12:00:00"),
+            vec![Value::Text("b".into()), Value::Int(1)],
+        );
+        assert_eq!(p.next().unwrap().key[0].value.as_deref(), Some("b"));
+        let p = Point::new("s", settings("updated", &["shop", "no"]), p.next());
+        assert_eq!(
+            p.condition(q, lit, bin).unwrap().unwrap(),
+            "(\"updated\" > TIMESTAMP '2026-12-17 12:00:00' OR (\"updated\" = TIMESTAMP '2026-12-17 12:00:00' AND (BIN(\"shop\") > BIN('b') OR (BIN(\"shop\") = BIN('b') AND \"no\" > 1))))"
+        );
+        // A text column itself.
+        let p = Point::new("s", settings("code", &[]), None);
+        for v in ["z", "é", "Z"] {
+            p.see(&Value::Text(v.into()), vec![]);
+        }
+        let m = p.next().unwrap();
+        assert_eq!(m.value, "é");
+        let p = Point::new("s", settings("code", &[]), Some(m));
+        assert_eq!(
+            p.condition(q, lit, bin).unwrap().unwrap(),
+            "BIN(\"code\") > BIN('é')"
+        );
+        // UTF-16 code units (SQL Server): U+FF71 after U+20BB7.
+        for (utf16, want) in [(false, "𠮷"), (true, "ｱ")] {
+            let p = Point::new("s", settings("code", &[]), None);
+            if utf16 {
+                p.utf16_text();
+            }
+            for v in ["ｱ", "𠮷"] {
+                p.see(&Value::Text(v.into()), vec![]);
+            }
+            assert_eq!(p.next().unwrap().value, want);
+        }
+    }
+
+    #[test]
+    fn warns_without_a_key() {
+        let p = Point::new("在庫", settings("updated", &[]), None);
+        let w = p.no_key_warning(Some("stock")).unwrap();
+        assert!(w.contains("table `stock` has no primary key"), "{w}");
+        assert!(
+            w.contains("incremental-key") && w.contains("lookback"),
+            "{w}"
+        );
+        assert!(
+            p.no_key_warning(None)
+                .unwrap()
+                .contains("a query has no primary key")
+        );
+        p.default_key(vec!["id".into()]);
+        assert_eq!(p.no_key_warning(Some("stock")), None);
+        let s = Settings {
+            lookback: Some(Lookback::parse("10m").unwrap()),
+            ..settings("updated", &[])
+        };
+        assert_eq!(Point::new("x", s, None).no_key_warning(None), None);
     }
 
     #[test]
@@ -611,7 +744,7 @@ mod tests {
         let m = p.next().unwrap();
         assert_eq!((m.value.as_str(), m.kind), ("12", Kind::Number));
         let p = Point::new("s", settings("id", &[]), Some(m));
-        assert_eq!(p.condition(q, lit).unwrap().unwrap(), "\"id\" > 12");
+        assert_eq!(p.condition(q, lit, same).unwrap().unwrap(), "\"id\" > 12");
     }
 
     /// Rows with the same timestamp as the last row are told apart by the
@@ -627,7 +760,7 @@ mod tests {
         assert_eq!(m.key[0].value.as_deref(), Some("1"));
         let p = Point::new("s", settings("updated", &["id"]), Some(m.clone()));
         assert_eq!(
-            p.condition(q, lit).unwrap().unwrap(),
+            p.condition(q, lit, same).unwrap().unwrap(),
             "(\"updated\" > TIMESTAMP '2026-12-17 12:00:00' OR (\"updated\" = TIMESTAMP '2026-12-17 12:00:00' AND \"id\" > 1))"
         );
         // Same value: the higher key wins.
@@ -644,7 +777,7 @@ mod tests {
         ];
         let p = Point::new("s", settings("updated", &["shop", "no"]), Some(m2));
         assert!(
-            p.condition(q, lit)
+            p.condition(q, lit, same)
                 .unwrap()
                 .unwrap()
                 .ends_with("AND (\"shop\" > '東京' OR (\"shop\" = '東京' AND \"no\" > 7))))")
@@ -655,13 +788,18 @@ mod tests {
         old.key.clear();
         let p = Point::new("s", settings("updated", &["id"]), Some(old));
         assert_eq!(
-            p.condition(q, lit).unwrap().unwrap(),
+            p.condition(q, lit, same).unwrap().unwrap(),
             "\"updated\" > TIMESTAMP '2026-12-17 12:00:00'"
         );
         // The primary key comes in when no key was given.
         let p = Point::new("s", settings("updated", &[]), Some(m));
         p.default_key(vec!["id".into()]);
-        assert!(p.condition(q, lit).unwrap().unwrap().contains("\"id\" > 1"));
+        assert!(
+            p.condition(q, lit, same)
+                .unwrap()
+                .unwrap()
+                .contains("\"id\" > 1")
+        );
     }
 
     #[test]
@@ -679,7 +817,7 @@ mod tests {
                 nulls_every_run: nulls,
                 ..Settings::default()
             };
-            Point::new("s", s, Some(m)).condition(q, lit)
+            Point::new("s", s, Some(m)).condition(q, lit, same)
         };
         assert_eq!(
             with("30m", mark("2026-12-17 00:10:00.5", false), false)
@@ -722,7 +860,7 @@ mod tests {
 
         // Nothing saved yet: read everything (NULLs too).
         let p = Point::new("s", settings("c", &[]), None);
-        assert_eq!(p.condition(q, lit).unwrap(), None);
+        assert_eq!(p.condition(q, lit, same).unwrap(), None);
     }
 
     #[test]

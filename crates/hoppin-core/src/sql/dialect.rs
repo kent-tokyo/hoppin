@@ -90,6 +90,34 @@ impl Dialect {
         }
     }
 
+    /// `expr` (a text column or literal) as a value that compares in
+    /// binary order whatever the column's collation: by code point (UTF-8
+    /// bytes), or by UTF-16 code unit on SQL Server (see
+    /// [`Dialect::text_order_utf16`]). Case-insensitive, width-insensitive
+    /// or accent-insensitive collations would otherwise put `a` and `Z`,
+    /// `A` and `Ａ`, or `e` and `é` in another order than Hoppin does.
+    pub fn binary_text(self, expr: &str) -> String {
+        match self {
+            Dialect::Postgres => format!("convert_to(CAST({expr} AS TEXT), 'UTF8')"),
+            Dialect::MySql | Dialect::MariaDb => {
+                format!("CAST(CONVERT({expr} USING utf8mb4) AS BINARY)")
+            }
+            Dialect::Sqlite => format!("{expr} COLLATE BINARY"),
+            Dialect::SqlServer => {
+                format!("CAST({expr} AS NVARCHAR(4000)) COLLATE Latin1_General_BIN2")
+            }
+            Dialect::Oracle => format!("UTL_RAW.CAST_TO_RAW(CONVERT({expr}, 'AL32UTF8'))"),
+            Dialect::Snowflake => format!("COLLATE({expr}, 'utf8')"),
+        }
+    }
+
+    /// Whether [`Dialect::binary_text`] orders by UTF-16 code units (which
+    /// differs from code points only between U+E000–U+FFFF and characters
+    /// above U+FFFF).
+    pub fn text_order_utf16(self) -> bool {
+        self == Dialect::SqlServer
+    }
+
     /// Expression giving the `YYYYMM` text of a date column.
     pub fn year_month_of_date(self, col: &str) -> String {
         match self {

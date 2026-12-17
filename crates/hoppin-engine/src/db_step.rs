@@ -203,6 +203,9 @@ pub fn open_source(
                             // Not fatal: without one, `>` on the column alone.
                             p.default_key(db.primary_key(t).await.unwrap_or_default());
                         }
+                        if let Some(w) = p.no_key_warning(table.as_deref()) {
+                            eprintln!("warning: {w}");
+                        }
                         let d = db.dialect();
                         let lit = |v: &str, kind: crate::checkpoint::Kind| {
                             use crate::checkpoint::Kind;
@@ -215,7 +218,10 @@ pub fn open_source(
                                 _ => d.quote_str(v),
                             }
                         };
-                        match p.condition(|c| d.quote_ident(c), lit)? {
+                        if d.text_order_utf16() {
+                            p.utf16_text();
+                        }
+                        match p.condition(|c| d.quote_ident(c), lit, |e| d.binary_text(e))? {
                             Some(cond) => {
                                 format!("SELECT * FROM ({sql}) hoppin_since WHERE {cond}")
                             }
