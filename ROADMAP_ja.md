@@ -18,16 +18,16 @@
 
 ## 現状
 
-現行バージョンは 0.1.3（[リリース](https://github.com/kent-tokyo/hoppin/releases)。crates.io: `hoppin`・`hoppin-core`・`hoppin-encoding`・`hoppin-csv`・`hoppin-excel`・`hoppin-db`・`hoppin-engine`・`hoppin-server`・`hoppin-snowflake`）。実装済み: CJK 文字コードの CSV 読み込みと自動判定、業務の数値表記を含む正確な型推論、Excel 読み込み（Apache POI で読めないファイルを含む）と `.xlsx` 出力、`hoppin inspect` / `convert` / `doctor` / `serve`、CSV・Excel から Snowflake（`hoppin replace --execute`）と PostgreSQL / MySQL / MariaDB / SQLite（`hoppin db load`）への期間洗い替え（`--skip-unchanged` は取込のフィンガープリントで判定）、Webhook 通知、Web UI のプレビュー版（ファイルの確認、5 言語の画面）、AI クライアント向け MCP サーバー（`hoppin mcp`）。0.1.3 以降 main に入ったもの: 取込時の列マッピング、欧州の文字コードと数値・日付書式、期間洗い替えの変化量ガード（`--max-change`）。
+現行バージョンは 0.3.0（[リリース](https://github.com/kent-tokyo/hoppin/releases)。crates.io: `hoppin`・`hoppin-core`・`hoppin-encoding`・`hoppin-csv`・`hoppin-excel`・`hoppin-db`・`hoppin-engine`・`hoppin-hop`・`hoppin-server`・`hoppin-snowflake`）。実装済み: CJK 文字コードの CSV 読み込みと自動判定、業務の数値表記を含む正確な型推論、Excel 読み込み（Apache POI で読めないファイルを含む）と `.xlsx` 出力、`hoppin inspect` / `convert` / `doctor` / `serve`、CSV・Excel から Snowflake（`hoppin replace --execute`）と PostgreSQL / MySQL / MariaDB / SQLite（`hoppin db load`）への期間洗い替え（`--skip-unchanged` は取込のフィンガープリントで判定）、Webhook 通知、Web UI のプレビュー版（ファイルの確認、5 言語の画面）、AI クライアント向け MCP サーバー（`hoppin mcp`）。0.3.0 で追加: 取込時の列マッピング、欧州の文字コードと数値・日付書式、期間洗い替えの変化量ガード（`--max-change`）、Apache Hop プロジェクトの解析・変換・出力比較（`hoppin hop analyze` / `import` / `compare`）、パイプライン定義ファイル（`hoppin run`）、グラフ型エンジン（分岐・合流・エラー経路・ステップの並列実行）。Phase 0〜2 は 0.3.0 でまとめてリリースし、0.2.0 は欠番。
 
-未実装: エンジンは「1 入力 → 行単位の変換の連鎖 → 1 出力」だけ。変換は 6 種類（列選択、列名変更、定数追加、フィルター、全角半角の正規化、型変換）。`hoppin-hop` は中身のないクレート。ワークフロー実行はない。次は Phase 0 と Phase 1。
+未実装: JOIN・集計・並べ替えなど大半の標準変換、ディスクへの退避、ワークフロー（`.hwf`）。次は Phase 3。
 
 ## 計画
 
 | Phase | 開発内容 | リリース | 期間目安 |
 |---|---|---|---|
-| 0 | Apache Hop 互換性の解析・比較基盤 | 0.2.0 | 1〜2 週 |
-| 1 | 共通パイプライン定義・`.hpl` 実行 | 0.2.0 | 2〜3 週 |
+| 0 | Apache Hop 互換性の解析・比較基盤 | 0.3.0 | 1〜2 週 |
+| 1 | 共通パイプライン定義・`.hpl` 実行 | 0.3.0 | 2〜3 週 |
 | 2 | グラフ型エンジン・分岐・合流 | 0.3.0 | 3〜4 週 |
 | 3 | JOIN・集計・標準変換機能 | 0.4.0 | 4〜6 週 |
 | 4 | ワークフロー・`.hwf` 実行・変数 | 0.5.0 | 3〜4 週 |
@@ -38,7 +38,7 @@
 
 1 名専任・既存コードを活用した場合の概算。代表的なバッチ ETL 業務を対象とし、Hop の全プラグインの網羅は含めない。Snowflake の一括投入は並行トラック（後述）として進め、準備ができたリリースに入れる。
 
-## Phase 0 — Apache Hop 互換性の解析（0.2.0）
+## Phase 0 — Apache Hop 互換性の解析（0.3.0）
 
 - [x] `.hpl` の解析（Transform、ホップ、エラー処理、パラメーター）
 - [x] `.hwf` の解析（アクション、成功・失敗・無条件のホップ）
@@ -49,7 +49,7 @@
 - [x] `hoppin hop compare sales.hpl`: Hop と Hoppin で実行して出力を比較（テキスト / Excel 出力。テーブルは今後）
 - [ ] 複数の Hop 2.x バージョンの `.hpl` / `.hwf` サンプル（サブパイプラインへのパラメータ受け渡しを含む）（Hop の不満点。Hop 2.20 自身の 2,982 ファイルで確認済み）
 
-## Phase 1 — 共通パイプライン定義・`.hpl` 実行（0.2.0）
+## Phase 1 — 共通パイプライン定義・`.hpl` 実行（0.3.0）
 
 Hop から取り込んだ処理、Web GUI で作った処理、手書きの定義、Python から作った処理を、すべて同じ Rust エンジンで実行する。
 
@@ -267,6 +267,14 @@ GUI は Phase 1 から段階的に作り、ここで完成させる。目標は 
 - [x] 成功／失敗の Webhook 通知（Slack / Teams。[通知](docs/notifications.ja.md)）
 - [x] Web UI のプレビュー版: `hoppin serve`（Windows は `start-hoppin.bat`）でドロップした CSV / TSV を確認。ドラッグ＆ドロップ、データプレビュー、5 言語
 - [x] AI クライアント向け MCP サーバー（`hoppin mcp`）: 検査、変換、ドライラン。ロードは `--allow-execute` のときだけ
+
+### 0.3.0 — Hop 解析・パイプライン定義・グラフ型エンジン
+
+Phase 0・1・2（上記。未完了の項目は各 Phase に残す）。0.2.0 と 0.3.0 に分けて計画していたものを 0.3.0 でまとめてリリース。
+
+- [x] `hoppin hop analyze` / `import` / `compare`
+- [x] パイプライン定義ファイルと `hoppin run`（CSV・Excel・データベースの入出力、6 種類の変換）
+- [x] グラフ型エンジン: 複数の入出力、分岐、合流、フィルター・エラー経路、ステップの並列実行、出力の一括確定
 
 ## Apache Hop に追いついたと判断する基準
 
