@@ -256,7 +256,7 @@ fn import(args: &[String]) -> Result<u8, String> {
 
 /// `sales.hpl` -> `sales.hoppin.toml` in the same folder (a unit test
 /// `x.json` -> `x.test.toml`).
-fn default_output(path: &std::path::Path) -> PathBuf {
+pub(crate) fn default_output(path: &std::path::Path) -> PathBuf {
     if path.extension().is_some_and(|e| e == "json") {
         return hoppin_hop::import_test::test_file_name(path);
     }

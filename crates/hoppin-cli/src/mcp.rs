@@ -31,14 +31,17 @@ hoppin mcp: Model Context Protocol server for AI clients (standard input / outpu
 Usage:
   hoppin mcp [--root DIR]... [--allow-execute]
 
-Tools: doctor, inspect, convert, replace_plan, db_check, db_load_plan
-(dry runs only). With --allow-execute also replace_execute (Snowflake) and
-db_load_execute, which change data.
+Tools: doctor, inspect, convert, replace_plan, db_check, db_load_plan,
+pipeline_check, hop_analyze, hop_import (dry runs, or new files only).
+With --allow-execute also replace_execute (Snowflake), db_load_execute,
+run_execute (pipelines and workflows) and test_execute, which change data.
 
 Options:
   --root DIR        allow only files inside DIR (repeatable); relative paths
-                    are resolved against the first DIR. Default: any file
-                    this user can read; relative paths from the current folder
+                    are resolved against the first DIR. Pipelines, workflows
+                    and tests may only name files inside DIR too. Default:
+                    any file this user can read; relative paths from the
+                    current folder
   --allow-execute   offer the tools that change data in Snowflake or a database
 
 Connection settings come from the environment only: HOPPIN_DB_URL,
@@ -172,18 +175,22 @@ impl Server {
              detected), converts them, and plans period replace loads into Snowflake or \
              PostgreSQL / MySQL / MariaDB / SQLite. Start with `inspect` to see how a file \
              is read (encoding, header, column types, invalid rows). `replace_plan` and \
-             `db_load_plan` are dry runs: they show the SQL and checks without changing data.",
+             `db_load_plan` are dry runs: they show the SQL and checks without changing data. \
+             Pipelines and workflows (.hoppin.toml): `pipeline_check` checks one without \
+             running it. Apache Hop projects: `hop_analyze` reports what moves to Hoppin, \
+             `hop_import` writes Hoppin definitions (new files only).",
         );
         if self.config.allow_execute {
             instructions.push_str(
-                " `replace_execute` and `db_load_execute` change data: show the user the plan \
-                 first and run them only when the user asks.",
+                " `replace_execute`, `db_load_execute`, `run_execute` and `test_execute` change \
+                 data: show the user the plan or `pipeline_check` first and run them only when \
+                 the user asks.",
             );
         } else {
             instructions.push_str(
                 " Loads that change data are not available here (the server was started \
                  without --allow-execute); give the user the `hoppin replace ... --execute` \
-                 command to run instead.",
+                 or `hoppin run FILE` command to run instead.",
             );
         }
         json!({
@@ -233,6 +240,9 @@ impl Server {
         }
         let mut argv: Vec<String> = tool.command.iter().map(|s| s.to_string()).collect();
         let mut positional = Vec::new();
+        // For the deep check: --param values and --env-file files.
+        let mut given: Vec<(String, String)> = Vec::new();
+        let mut env_files: Vec<String> = Vec::new();
         for p in tool.params {
             let v = args.get(p.name).filter(|v| !v.is_null());
             let Some(v) = v else {
@@ -270,6 +280,27 @@ impl Server {
                     argv.push(flag.into());
                     argv.push(plain_value(p.name, &list.join(","))?);
                 }
+                Kind::InputFlag(flag) => {
+                    for f in string_list(p.name, v)? {
+                        let path = self.path(&f, false)?;
+                        if flag == "--env-file" {
+                            env_files.push(path.clone());
+                        }
+                        argv.push(flag.into());
+                        argv.push(path);
+                    }
+                }
+                Kind::OutputFlag(flag) => {
+                    argv.push(flag.into());
+                    argv.push(self.path(&string(p.name, v)?, true)?);
+                }
+                Kind::Params => {
+                    for (k, val) in params(p.name, v)? {
+                        argv.push("--param".into());
+                        argv.push(format!("{k}={val}"));
+                        given.push((k, val));
+                    }
+                }
                 Kind::Options => {
                     let list = string_list(p.name, v)?;
                     argv.extend(self.options(tool.options, &list)?);
@@ -284,9 +315,169 @@ impl Server {
                 return Err(format!("give exactly one of `{}`", one_of.join("`, `")));
             }
         }
+        match tool.deep {
+            Deep::None => {}
+            Deep::Definitions => self.check_definitions(&positional, &given, &env_files)?,
+            Deep::HopImport => {
+                let out = argv
+                    .iter()
+                    .position(|a| a == "-o")
+                    .map(|i| PathBuf::from(&argv[i + 1]));
+                let env: Vec<PathBuf> = argv
+                    .windows(2)
+                    .filter(|w| w[0] == "--env")
+                    .map(|w| PathBuf::from(&w[1]))
+                    .collect();
+                for f in &positional {
+                    self.check_hop_import(Path::new(f), out.as_deref(), &env)?;
+                }
+            }
+        }
         argv.extend(tool.fixed.iter().map(|s| s.to_string()));
         argv.extend(positional);
         Ok(argv)
+    }
+
+    /// The files the definitions read and write, and the definitions they
+    /// run, must be inside --root too; `shell` actions are refused.
+    fn check_definitions(
+        &self,
+        files: &[String],
+        given: &[(String, String)],
+        env_files: &[String],
+    ) -> Result<(), String> {
+        let mut env_file = Vec::new();
+        for f in env_files {
+            env_file.extend(hoppin_engine::runner::read_env_file(Path::new(f))?);
+        }
+        let mut defs = Vec::new();
+        for f in files {
+            let p = Path::new(f);
+            if p.is_dir() {
+                crate::test_cmd::collect(p, &mut defs)?;
+            } else {
+                defs.push(p.to_path_buf());
+            }
+        }
+        for d in &defs {
+            let refs = crate::mcp_refs::walk(d, given, &env_file);
+            if let Some(s) = refs.shell.first() {
+                return Err(format!(
+                    "{s} runs a shell command; Hoppin's MCP server does not run shell \
+                     actions (run this workflow from the command line)"
+                ));
+            }
+            if self.config.roots.is_empty() {
+                continue;
+            }
+            if let Some(u) = refs.unresolved.first() {
+                return Err(format!(
+                    "{u}: the path cannot be checked against --root; give the value \
+                     with `params` or run it from the command line"
+                ));
+            }
+            for p in &refs.paths {
+                self.inside_roots(p)
+                    .map_err(|e| format!("{} refers to {e}", d.display()))?;
+            }
+        }
+        Ok(())
+    }
+
+    /// `hop import` of a workflow or unit test also imports the files it
+    /// runs, each next to its Hop file: all of them must be inside --root.
+    fn check_hop_import(
+        &self,
+        file: &Path,
+        out: Option<&Path>,
+        env: &[PathBuf],
+    ) -> Result<(), String> {
+        use hoppin_hop::{import_test, import_wf, model};
+        let mut pairs: Vec<(PathBuf, PathBuf)> = Vec::new();
+        let top_out = out
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| crate::hop_cmd::default_output(file));
+        if out.is_none() && std::fs::symlink_metadata(&top_out).is_ok() {
+            return Err(format!(
+                "{} exists; Hoppin's MCP server keeps existing definitions: give `output` \
+                 for a new file",
+                top_out.display()
+            ));
+        }
+        let is_test = import_test::is_unit_test(file);
+        let mut queue = vec![(file.to_path_buf(), top_out)];
+        let mut done: Vec<PathBuf> = Vec::new();
+        while let Some((src, dst)) = queue.pop() {
+            if done.contains(&src) || done.len() > 1000 {
+                continue;
+            }
+            done.push(src.clone());
+            let runs = if src.extension().is_some_and(|e| e == "json") {
+                if !is_test && src == file {
+                    Vec::new()
+                } else {
+                    import_test::import_test(&src)
+                        .map(|i| i.runs)
+                        .unwrap_or_default()
+                }
+            } else {
+                match model::HopFile::read(&src).map(|f| f.kind) {
+                    Ok(model::Kind::Workflow) => import_wf::import_workflow(&src, env)
+                        .map(|i| i.runs)
+                        .unwrap_or_default(),
+                    _ => Vec::new(),
+                }
+            };
+            for r in runs {
+                let d = crate::hop_cmd::default_output(&r);
+                queue.push((r, d));
+            }
+            pairs.push((src, dst));
+        }
+        for (src, dst) in &pairs {
+            if src.as_path() == file && out.is_some() {
+                // -o was checked as a new file already.
+            } else if std::fs::symlink_metadata(dst).is_ok() && !dst.exists() {
+                return Err(format!(
+                    "{}: a link to a missing file; Hoppin's MCP server does not write through it",
+                    dst.display()
+                ));
+            }
+            if self.config.roots.is_empty() {
+                continue;
+            }
+            self.inside_roots(src)
+                .map_err(|e| format!("{} imports {e}", file.display()))?;
+            self.inside_roots(dst)
+                .map_err(|e| format!("{} would write {e}", file.display()))?;
+        }
+        Ok(())
+    }
+
+    /// Whether an absolute path (a pattern allowed in its last parts) is
+    /// inside one of the --root folders, links followed.
+    fn inside_roots(&self, abs: &Path) -> Result<(), String> {
+        if self.config.roots.is_empty() {
+            return Ok(());
+        }
+        let mut fixed = PathBuf::new();
+        for c in abs.components() {
+            if is_pattern(&c) {
+                break;
+            }
+            fixed.push(c);
+        }
+        let real = canonical_prefix(&fixed)
+            .ok_or_else(|| format!("{}: cannot resolve the path", abs.display()))?;
+        if real.components().any(|c| c == Component::ParentDir)
+            || !self.config.roots.iter().any(|r| real.starts_with(r))
+        {
+            return Err(format!(
+                "{}: outside the allowed folders (--root)",
+                abs.display()
+            ));
+        }
+        Ok(())
     }
 
     /// Checks `--option [value]` items against the tool's list.
@@ -372,18 +563,13 @@ impl Server {
                 return Err(format!("{raw}: `..` is not allowed with --root"));
             }
             // The part before the first pattern character must be inside a root.
-            let mut fixed = PathBuf::new();
-            for c in abs.components() {
-                if is_pattern(&c) {
-                    break;
+            self.inside_roots(&abs).map_err(|e| {
+                if e.ends_with("(--root)") {
+                    format!("{raw}: outside the allowed folders (--root)")
+                } else {
+                    format!("{raw}: cannot resolve the path")
                 }
-                fixed.push(c);
-            }
-            let real = canonical_prefix(&fixed)
-                .ok_or_else(|| format!("{raw}: cannot resolve the path"))?;
-            if !self.config.roots.iter().any(|r| real.starts_with(r)) {
-                return Err(format!("{raw}: outside the allowed folders (--root)"));
-            }
+            })?;
         }
         if new_file && std::fs::symlink_metadata(&abs).is_ok() {
             return Err(format!(
@@ -476,6 +662,31 @@ fn string_list(name: &str, v: &Value) -> Result<Vec<String>, String> {
     }
 }
 
+/// `{"YM": "202611"}` or `["YM=202611"]` as name / value pairs.
+fn params(name: &str, v: &Value) -> Result<Vec<(String, String)>, String> {
+    let pairs: Vec<(String, String)> = match v {
+        Value::Object(m) => m
+            .iter()
+            .map(|(k, v)| Ok((k.clone(), string(name, v)?)))
+            .collect::<Result<_, String>>()?,
+        _ => string_list(name, v)?
+            .iter()
+            .map(|s| crate::run_cmd::split_param(s))
+            .collect::<Result<_, String>>()?,
+    };
+    for (k, _) in &pairs {
+        let ok = k
+            .chars()
+            .all(|c| c.is_alphanumeric() || matches!(c, '_' | '.' | '-'))
+            && !k.is_empty()
+            && !k.starts_with('-');
+        if !ok {
+            return Err(format!("`{name}`: `{k}` is not a parameter name"));
+        }
+    }
+    Ok(pairs)
+}
+
 /// A value must not be read as another option by the command line parser.
 fn plain_value(name: &str, v: &str) -> Result<String, String> {
     if v.starts_with('-') && v.parse::<f64>().is_err() {
@@ -511,6 +722,12 @@ pub enum Kind {
     OutputFile,
     Flag(&'static str),
     ListFlag(&'static str),
+    /// A file read through an option (`--env-file FILE`); a list repeats it.
+    InputFlag(&'static str),
+    /// A new file written through an option (`-o FILE`).
+    OutputFlag(&'static str),
+    /// `--param NAME=VALUE` for each entry of an object (or `NAME=VALUE` list).
+    Params,
     Options,
 }
 
@@ -543,6 +760,20 @@ pub struct Tool {
     read_only: bool,
     /// Changes data; offered only with --allow-execute.
     pub execute: bool,
+    /// Files named inside the files the tool is given, checked too.
+    deep: Deep,
+}
+
+/// What the files a tool is given refer to.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Deep {
+    None,
+    /// Pipeline, workflow or test definitions: the files they read and
+    /// write, and the definitions they run.
+    Definitions,
+    /// An Apache Hop file: the files `hop import` writes, and the
+    /// pipelines and workflows it imports with it.
+    HopImport,
 }
 
 const INSPECT_OPTS: &[Opt] = &[
@@ -757,6 +988,32 @@ const DB_LOAD_PARAMS: &[Param] = &[
     p("options", Kind::Options, false, OPTIONS_DOC),
 ];
 
+const DEFINITION: Param = p(
+    "definition",
+    Kind::InputFile,
+    true,
+    "Pipeline or workflow definition (.hoppin.toml / .toml).",
+);
+const RUN_PARAMS: Param = p(
+    "params",
+    Kind::Params,
+    false,
+    "Parameter values, e.g. {\"YM\": \"202611\"} (as --param NAME=VALUE).",
+);
+const ENV_FILE: Param = p(
+    "env_file",
+    Kind::InputFlag("--env-file"),
+    false,
+    "A file of NAME=VALUE lines for the parameters (as --env-file).",
+);
+const HOP_ENV: Param = p(
+    "env",
+    Kind::InputFlag("--env"),
+    false,
+    "Apache Hop environment files (JSON with \"variables\").",
+);
+const RUN_OPTS: &[Opt] = &[o("--full", Val::None)];
+
 pub const TOOLS: &[Tool] = &[
     Tool {
         name: "doctor",
@@ -769,6 +1026,7 @@ pub const TOOLS: &[Tool] = &[
         one_of: None,
         read_only: true,
         execute: false,
+        deep: Deep::None,
     },
     Tool {
         name: "inspect",
@@ -788,6 +1046,7 @@ pub const TOOLS: &[Tool] = &[
         one_of: None,
         read_only: true,
         execute: false,
+        deep: Deep::None,
     },
     Tool {
         name: "convert",
@@ -814,6 +1073,7 @@ pub const TOOLS: &[Tool] = &[
         one_of: None,
         read_only: false,
         execute: false,
+        deep: Deep::None,
     },
     Tool {
         name: "replace_plan",
@@ -832,6 +1092,7 @@ pub const TOOLS: &[Tool] = &[
         one_of: Some(&["month_column", "date_column"]),
         read_only: true,
         execute: false,
+        deep: Deep::None,
     },
     Tool {
         name: "db_check",
@@ -852,6 +1113,7 @@ pub const TOOLS: &[Tool] = &[
         one_of: None,
         read_only: true,
         execute: false,
+        deep: Deep::None,
     },
     Tool {
         name: "db_load_plan",
@@ -866,6 +1128,129 @@ pub const TOOLS: &[Tool] = &[
         one_of: None,
         read_only: true,
         execute: false,
+        deep: Deep::None,
+    },
+    Tool {
+        name: "pipeline_check",
+        title: "Check a pipeline or workflow (dry run)",
+        description: "Dry run of `hoppin run --check`: reads a pipeline definition, opens its \
+            inputs and checks every step's columns, then lists the columns after each step. \
+            For a workflow, checks that the pipelines and workflows it runs read correctly. \
+            Nothing is written or run. The files the definition names (and the definitions \
+            it runs) must be inside --root too; workflows with `shell` actions are refused.",
+        command: &["run", "--check"],
+        fixed: &[],
+        params: &[DEFINITION, RUN_PARAMS, ENV_FILE],
+        options: &[],
+        one_of: None,
+        read_only: true,
+        execute: false,
+        deep: Deep::Definitions,
+    },
+    Tool {
+        name: "hop_analyze",
+        title: "Analyze an Apache Hop project",
+        description: "Runs `hoppin hop analyze --json` on an Apache Hop project folder or a \
+            .hpl / .hwf file: transform and action types with Hoppin's support (Ready, \
+            Partial, Planned, Unsupported), how many files each roadmap phase covers, and \
+            settings to check (undefined variables, missing connections, pipelines that are \
+            run but do not exist). Reads only.",
+        command: &["hop", "analyze", "--json"],
+        fixed: &[],
+        params: &[
+            p(
+                "path",
+                Kind::InputFile,
+                true,
+                "Hop project folder, .hpl or .hwf file.",
+            ),
+            HOP_ENV,
+        ],
+        options: &[],
+        one_of: None,
+        read_only: true,
+        execute: false,
+        deep: Deep::None,
+    },
+    Tool {
+        name: "hop_import",
+        title: "Import an Apache Hop pipeline or workflow",
+        description: "Runs `hoppin hop import`: converts a .hpl pipeline, a .hwf workflow (with \
+            every pipeline and workflow it runs) or a Hop unit test (metadata/unit-test/*.json) \
+            to Hoppin definitions, written next to each Hop file as <name>.hoppin.toml \
+            (<name>.test.toml for a test), or to `output`. Only writes new files: existing \
+            definitions are kept, never replaced. Settings that are not carried over are \
+            listed. Then check the result with pipeline_check.",
+        command: &["hop", "import"],
+        fixed: &[],
+        params: &[
+            p(
+                "file",
+                Kind::InputFile,
+                true,
+                ".hpl, .hwf or unit test .json file.",
+            ),
+            p(
+                "output",
+                Kind::OutputFlag("-o"),
+                false,
+                "New file for the top definition (default: next to the Hop file).",
+            ),
+            HOP_ENV,
+        ],
+        options: &[],
+        one_of: None,
+        read_only: false,
+        execute: false,
+        deep: Deep::HopImport,
+    },
+    Tool {
+        name: "run_execute",
+        title: "Run a pipeline or workflow",
+        description: "CHANGES DATA. Runs `hoppin run --json`: a pipeline writes its outputs \
+            (files, database tables; all-or-nothing) and a workflow runs its actions (which \
+            may copy, move or delete files and run SQL). Show the user pipeline_check first \
+            and run this only when the user asks. The files the definition names must be \
+            inside --root; `shell` actions are refused. Options: --full (incremental inputs \
+            read every row).",
+        command: &["run", "--json"],
+        fixed: &[],
+        params: &[
+            DEFINITION,
+            RUN_PARAMS,
+            ENV_FILE,
+            p("options", Kind::Options, false, OPTIONS_DOC),
+        ],
+        options: RUN_OPTS,
+        one_of: None,
+        read_only: false,
+        execute: true,
+        deep: Deep::Definitions,
+    },
+    Tool {
+        name: "test_execute",
+        title: "Run pipeline tests",
+        description: "CHANGES DATA. Runs `hoppin test --json` on test files (*.test.toml) or \
+            folders of them: each test runs its pipeline (its outputs are written) and \
+            compares the rows of the expected steps with CSV files. Run it only when the \
+            user asks. The files the tests and pipelines name must be inside --root.",
+        command: &["test", "--json"],
+        fixed: &[],
+        params: &[
+            p(
+                "tests",
+                Kind::Files,
+                true,
+                "Test files (*.test.toml) or folders of them.",
+            ),
+            RUN_PARAMS,
+            ENV_FILE,
+        ],
+        options: &[],
+        one_of: None,
+        read_only: false,
+        execute: true,
+        deep: Deep::Definitions,
     },
     Tool {
         name: "replace_execute",
@@ -883,6 +1268,7 @@ pub const TOOLS: &[Tool] = &[
         one_of: Some(&["month_column", "date_column"]),
         read_only: false,
         execute: true,
+        deep: Deep::None,
     },
     Tool {
         name: "db_load_execute",
@@ -899,6 +1285,7 @@ pub const TOOLS: &[Tool] = &[
         one_of: None,
         read_only: false,
         execute: true,
+        deep: Deep::None,
     },
 ];
 
@@ -908,8 +1295,15 @@ impl Tool {
         let mut required = Vec::new();
         for p in self.params {
             let schema = match p.kind {
-                Kind::Files | Kind::ListFlag(_) | Kind::Options => json!({
-                    "type": "array", "items": {"type": "string"}, "description": p.description
+                Kind::Files | Kind::ListFlag(_) | Kind::Options | Kind::InputFlag("--env") => {
+                    json!({
+                        "type": "array", "items": {"type": "string"}, "description": p.description
+                    })
+                }
+                Kind::Params => json!({
+                    "type": "object",
+                    "additionalProperties": {"type": "string"},
+                    "description": p.description
                 }),
                 _ => json!({"type": "string", "description": p.description}),
             };
@@ -1011,7 +1405,10 @@ mod tests {
                 "convert",
                 "replace_plan",
                 "db_check",
-                "db_load_plan"
+                "db_load_plan",
+                "pipeline_check",
+                "hop_analyze",
+                "hop_import"
             ]
         );
         let r = s
@@ -1037,6 +1434,15 @@ mod tests {
             .collect();
         assert!(names.contains(&"replace_execute".to_string()));
         assert!(names.contains(&"db_load_execute".to_string()));
+        assert!(names.contains(&"run_execute".to_string()));
+        assert!(names.contains(&"test_execute".to_string()));
+        let s = server(vec![], false);
+        let r = s
+            .handle(&json!({"jsonrpc":"2.0","id":1,"method":"tools/call",
+                "params":{"name":"run_execute","arguments":{"definition":"p.toml"}}}))
+            .unwrap();
+        assert_eq!(r["error"]["code"], -32602);
+        let s = server(vec![], true);
         let t = s
             .tools()
             .into_iter()
@@ -1173,6 +1579,184 @@ mod tests {
         }
         let _ = std::fs::remove_dir_all(&root);
         let _ = std::fs::remove_dir_all(&other);
+    }
+
+    const PIPELINE: &str = "name = \"p\"
+[parameters]
+YM = \"202611\"
+[[steps]]
+name = \"in\"
+type = \"csv-input\"
+file = \"sales_${YM}.csv\"
+[[steps]]
+name = \"out\"
+type = \"csv-output\"
+file = \"${OUT:-out}/sales.csv\"
+[[hops]]
+from = \"in\"
+to = \"out\"
+";
+
+    #[test]
+    fn run_and_test_commands() {
+        let root = tmpdir("run");
+        let other = tmpdir("run-other");
+        std::fs::write(root.join("p.hoppin.toml"), PIPELINE).unwrap();
+        std::fs::write(root.join("vars.env"), "YM=202612\n").unwrap();
+        let s = server(vec![root.clone()], true);
+        let def = root.join("p.hoppin.toml").to_string_lossy().into_owned();
+        let env = root.join("vars.env").to_string_lossy().into_owned();
+        let args = json!({"definition": "p.hoppin.toml", "params": {"YM": "202611"},
+            "env_file": "vars.env"});
+        let argv = s.command_line(tool("pipeline_check"), &args).unwrap();
+        assert_eq!(
+            argv,
+            [
+                "run",
+                "--check",
+                "--param",
+                "YM=202611",
+                "--env-file",
+                env.as_str(),
+                def.as_str()
+            ]
+        );
+        let args = json!({"definition": "p.hoppin.toml", "params": ["YM=202611"],
+            "options": ["--full"]});
+        let argv = s.command_line(tool("run_execute"), &args).unwrap();
+        assert_eq!(
+            argv,
+            [
+                "run",
+                "--json",
+                "--param",
+                "YM=202611",
+                "--full",
+                def.as_str()
+            ]
+        );
+        // Parameter names cannot smuggle options.
+        for bad in [
+            json!({"--execute": "1"}),
+            json!(["=x"]),
+            json!({"A B": "1"}),
+        ] {
+            let args = json!({"definition": "p.hoppin.toml", "params": bad});
+            assert!(s.command_line(tool("run_execute"), &args).is_err(), "{bad}");
+        }
+        // A value that sends an output outside the root.
+        let out = other.to_string_lossy().into_owned();
+        let args = json!({"definition": "p.hoppin.toml", "params": {"OUT": out}});
+        let e = s.command_line(tool("pipeline_check"), &args).unwrap_err();
+        assert!(e.contains("outside the allowed folders"), "{e}");
+        // A path only known at run time cannot be checked.
+        std::fs::write(
+            root.join("q.hoppin.toml"),
+            "[[steps]]\nname = \"in\"\ntype = \"csv-input\"\nfile = \"${HOPPIN_MCP_TEST_NOPE}\"\n",
+        )
+        .unwrap();
+        let e = s
+            .command_line(tool("run_execute"), &json!({"definition": "q.hoppin.toml"}))
+            .unwrap_err();
+        assert!(e.contains("cannot be checked"), "{e}");
+        // Workflows with shell actions are refused, with or without --root.
+        std::fs::write(
+            root.join("wf.toml"),
+            "[[actions]]\nname = \"sh\"\ntype = \"shell\"\ncommand = \"echo hi\"\n",
+        )
+        .unwrap();
+        let e = s
+            .command_line(tool("run_execute"), &json!({"definition": "wf.toml"}))
+            .unwrap_err();
+        assert!(e.contains("shell"), "{e}");
+        let open = server(vec![], true);
+        let wf = root.join("wf.toml").to_string_lossy().into_owned();
+        assert!(
+            open.command_line(tool("pipeline_check"), &json!({"definition": wf}))
+                .is_err()
+        );
+        // Tests: a folder of *.test.toml files.
+        std::fs::create_dir_all(root.join("tests")).unwrap();
+        std::fs::write(
+            root.join("tests/p.test.toml"),
+            format!(
+                "pipeline = \"../p.hoppin.toml\"\n[[expect]]\nstep = \"in\"\nfile = \"{}/x.csv\"\n",
+                other.display()
+            ),
+        )
+        .unwrap();
+        let e = s
+            .command_line(tool("test_execute"), &json!({"tests": ["tests"]}))
+            .unwrap_err();
+        assert!(e.contains("outside the allowed folders"), "{e}");
+        std::fs::write(
+            root.join("tests/p.test.toml"),
+            "pipeline = \"../p.hoppin.toml\"\n[[expect]]\nstep = \"in\"\nfile = \"x.csv\"\n",
+        )
+        .unwrap();
+        let argv = s
+            .command_line(tool("test_execute"), &json!({"tests": ["tests"]}))
+            .unwrap();
+        assert_eq!(argv[..2], ["test", "--json"]);
+        let _ = std::fs::remove_dir_all(&root);
+        let _ = std::fs::remove_dir_all(&other);
+    }
+
+    #[test]
+    fn hop_commands() {
+        let root = tmpdir("hop");
+        let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/hop/convert");
+        for f in ["月次処理.hwf", "売上変換.hpl"] {
+            std::fs::copy(fixtures.join(f), root.join(f)).unwrap();
+        }
+        let s = server(vec![root.clone()], false);
+        let argv = s
+            .command_line(
+                tool("hop_analyze"),
+                &json!({"path": ".", "env": ["dev.json"]}),
+            )
+            .unwrap();
+        assert_eq!(
+            argv[..5],
+            [
+                "hop",
+                "analyze",
+                "--json",
+                "--env",
+                &root.join("dev.json").to_string_lossy()
+            ]
+        );
+        let argv = s
+            .command_line(tool("hop_import"), &json!({"file": "月次処理.hwf"}))
+            .unwrap();
+        assert_eq!(
+            argv,
+            [
+                "hop",
+                "import",
+                &root.join("月次処理.hwf").to_string_lossy()
+            ]
+        );
+        let args = json!({"file": "月次処理.hwf", "output": "月次処理.hwf"});
+        assert!(s.command_line(tool("hop_import"), &args).is_err());
+        assert!(
+            s.command_line(tool("hop_import"), &json!({"file": "x.hwf", "force": true}))
+                .is_err()
+        );
+        #[cfg(unix)]
+        {
+            // The workflow runs a pipeline that is really outside the root.
+            let other = tmpdir("hop-other");
+            std::fs::rename(root.join("売上変換.hpl"), other.join("売上変換.hpl")).unwrap();
+            std::os::unix::fs::symlink(other.join("売上変換.hpl"), root.join("売上変換.hpl"))
+                .unwrap();
+            let e = s
+                .command_line(tool("hop_import"), &json!({"file": "月次処理.hwf"}))
+                .unwrap_err();
+            assert!(e.contains("outside the allowed folders"), "{e}");
+            let _ = std::fs::remove_dir_all(&other);
+        }
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
