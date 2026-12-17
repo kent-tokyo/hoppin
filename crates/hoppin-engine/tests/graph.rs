@@ -299,3 +299,145 @@ file = "out.csv"
     assert_eq!(seen, result.steps);
     assert_eq!(seen[0].rows_out, 3000);
 }
+
+const BIG: &str = r#"
+format = 1
+name = "大量"
+
+[[steps]]
+name = "明細"
+type = "csv-input"
+file = "in.csv"
+
+[[steps]]
+name = "出力"
+type = "csv-output"
+file = "out.csv"
+"#;
+
+#[test]
+fn cancelled_runs_write_nothing() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let d = dir("cancel");
+    let mut csv = String::from("番号,金額\n");
+    for i in 0..300_000 {
+        csv.push_str(&format!("{i},{}\n", i % 1000));
+    }
+    std::fs::write(d.join("in.csv"), csv).unwrap();
+    let def = parse(BIG).unwrap();
+
+    // Cancelled before it starts.
+    let cancel = Arc::new(AtomicBool::new(true));
+    let o = RunOptions {
+        cancel: Some(cancel.clone()),
+        ..opts(&d)
+    };
+    let e = run(&def, &o).unwrap_err();
+    assert_eq!(e, hoppin_engine::runner::CANCELLED);
+    assert!(!d.join("out.csv").exists());
+
+    // Cancelled while rows flow.
+    cancel.store(false, Ordering::Relaxed);
+    let progress = Arc::new(hoppin_engine::runner::Progress::new());
+    let o = RunOptions {
+        cancel: Some(cancel.clone()),
+        progress: Some(progress.clone()),
+        ..opts(&d)
+    };
+    let watcher = {
+        let (cancel, progress) = (cancel.clone(), progress.clone());
+        std::thread::spawn(move || {
+            while progress.snapshot().iter().all(|r| r.rows_out == 0) {
+                std::thread::yield_now();
+            }
+            cancel.store(true, Ordering::Relaxed);
+        })
+    };
+    let e = run(&def, &o).unwrap_err();
+    watcher.join().unwrap();
+    assert_eq!(e, hoppin_engine::runner::CANCELLED);
+    assert!(!d.join("out.csv").exists());
+}
+
+#[test]
+fn every_rejected_row_goes_to_the_reject_file() {
+    let d = dir("rejects");
+    let mut csv = String::from("品名,数量\n");
+    for i in 0..40 {
+        // Every other row has a quantity that is not a whole number.
+        let q = if i % 2 == 0 {
+            format!("{i}")
+        } else {
+            format!("\"{i},5\"")
+        };
+        csv.push_str(&format!("品{i},{q}\n"));
+    }
+    std::fs::write(d.join("in.csv"), csv).unwrap();
+    let def = parse(
+        r#"
+format = 1
+name = "除外"
+
+[[steps]]
+name = "明細"
+type = "csv-input"
+file = "in.csv"
+
+[[steps]]
+name = "型"
+type = "cast"
+columns = { "数量" = "integer" }
+
+[[steps]]
+name = "出力"
+type = "csv-output"
+file = "out.csv"
+"#,
+    )
+    .unwrap();
+    let file = d.join("rejected.csv");
+    let o = RunOptions {
+        reject_file: Some(file.clone()),
+        ..opts(&d)
+    };
+    let r = run(&def, &o).unwrap();
+    assert_eq!(r.report.rejected, 20);
+    let text = std::fs::read_to_string(&file).unwrap();
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(lines[0], "\u{feff}step,file,row,column,reason,values");
+    assert_eq!(lines.len(), 21, "{text}");
+    assert!(lines[1].starts_with("型,型,"), "{}", lines[1]);
+    assert!(lines[1].ends_with(",品1,\"1,5\""), "{}", lines[1]);
+
+    // No rejected rows: no file.
+    std::fs::remove_file(&file).unwrap();
+    std::fs::write(d.join("in.csv"), "品名,数量\n品,1\n").unwrap();
+    run(&def, &o).unwrap();
+    assert!(!file.exists());
+}
+
+#[test]
+fn cancelled_workflows_stop_before_the_next_action() {
+    let d = dir("cancel-wf");
+    let wf = hoppin_engine::workflow::parse(
+        r#"
+format = 1
+name = "月次"
+
+[[actions]]
+name = "記録"
+type = "log"
+text = "開始"
+"#,
+    )
+    .unwrap();
+    let o = RunOptions {
+        cancel: Some(std::sync::Arc::new(std::sync::atomic::AtomicBool::new(
+            true,
+        ))),
+        ..opts(&d)
+    };
+    let e = hoppin_engine::workflow::run(&wf, &o).unwrap_err();
+    assert!(e.contains("cancelled before action `記録`"), "{e}");
+}

@@ -16,6 +16,8 @@
     Database,
     History,
     RotateCcw,
+    Square,
+    FileDown,
     Undo2,
     Redo2,
     Network,
@@ -58,6 +60,8 @@
     pipelineOfRun,
     runAgain,
     runHistory,
+    cancelRun,
+    rejectedUrl,
     runStatus,
     startRun,
     stepTypes,
@@ -112,6 +116,9 @@
   let runMillis = $state(0);
   let showHistory = $state(false);
   let runs = $state<RunEntry[]>([]);
+  /** The run shown in the banner (or going). */
+  let runId = $state<number | null>(null);
+  let cancelling = $state(false);
   let runStore = $state<RunList['store']>(null);
   let runResult = $state<RunAnswer | null>(null);
   // Passwords typed for connections: kept in this page only, sent with previews and runs.
@@ -553,6 +560,8 @@
     runMillis = 0;
     try {
       const { id } = await begin();
+      runId = id;
+      cancelling = false;
       if (showHistory) loadRuns();
       rates = {};
       let last: { millis: number; rows: Record<string, number> } | null = null;
@@ -773,9 +782,26 @@
       >
         <History size={16} strokeWidth={1.5} />{t('pe.history.button')}
       </button>
-      <button class="btn" onclick={runNow} disabled={!answer || !!problem || running || checking}>
-        <Play size={16} strokeWidth={1.5} />{t('pe.runNow')}
-      </button>
+      {#if running && runId !== null}
+        <button
+          class="btn"
+          onclick={async () => {
+            cancelling = true;
+            try {
+              await cancelRun(runId!);
+            } catch (e) {
+              loadError = failure(e);
+            }
+          }}
+          disabled={cancelling}
+        >
+          <Square size={16} strokeWidth={1.5} />{cancelling ? t('pe.cancelling') : t('pe.cancel')}
+        </button>
+      {:else}
+        <button class="btn" onclick={runNow} disabled={!answer || !!problem || running || checking}>
+          <Play size={16} strokeWidth={1.5} />{t('pe.runNow')}
+        </button>
+      {/if}
       <button class="btn primary" onclick={download} disabled={!answer}>
         <Download size={16} strokeWidth={1.5} />{t('pe.save')}
       </button>
@@ -796,7 +822,15 @@
   {#if loadError}
     <div class="banner bad" role="alert"><TriangleAlert size={16} strokeWidth={1.5} /><p class="mono">{loadError}</p></div>
   {/if}
-  {#if runResult?.problem}
+  {#if runResult?.cancelled}
+    <div class="banner neutral" role="status">
+      <Square size={16} strokeWidth={1.5} />
+      <p>{t('pe.runCancelled')}</p>
+      <button class="icon" aria-label={t('pe.close')} title={t('pe.close')} onclick={() => (runResult = null)}>
+        <X size={16} strokeWidth={1.5} />
+      </button>
+    </div>
+  {:else if runResult?.problem}
     {@const rp = runResult.problem}
     <button
       type="button"
@@ -830,6 +864,11 @@
           })}
           {#if runResult.rejected}<span class="neg">{t('pe.rejected', { n: i18n.number(runResult.rejected) })}</span>{/if}
         </p>
+        {#if runResult.rejected_rows && runId !== null}
+          <a class="download" href={rejectedUrl(runId)} download="rejected-{runId}.csv">
+            <FileDown size={14} strokeWidth={1.5} />{t('pe.rejectedDownload')}
+          </a>
+        {/if}
         <ul class="outputs">
           {#each runResult.outputs as [name, where] (name)}
             <li><span>{name}</span> <span class="mono muted">{where}</span></li>
@@ -1044,6 +1083,11 @@
                       <td class="num mono">{seconds(e.millis)} s</td>
                       <td class="acts">
                         <button class="link" onclick={() => openRun(e)}>{t('pe.history.open')}</button>
+                        {#if e.rejected > 0}
+                          <a class="link" href={rejectedUrl(e.id)} download="rejected-{e.id}.csv" title={t('pe.rejectedDownload')}>
+                            <FileDown size={14} strokeWidth={1.5} />{t('pe.history.rejectedFile')}
+                          </a>
+                        {/if}
                         <button class="link" onclick={() => again(e)} disabled={running || !e.done}>
                           <RotateCcw size={14} strokeWidth={1.5} />{t('pe.history.again')}
                         </button>
@@ -1536,6 +1580,24 @@
     text-align: left;
     font-size: 13px;
     cursor: pointer;
+  }
+  .banner.neutral {
+    background: var(--raised);
+    color: var(--muted);
+    cursor: default;
+    align-items: center;
+  }
+  .banner.neutral p {
+    flex: 1;
+    margin: 0;
+  }
+  .download {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    margin-top: 4px;
+    color: var(--accent);
+    font-size: 13px;
   }
   .banner span,
   .banner p {

@@ -123,6 +123,8 @@ fn execute(args: &[String], json: bool) -> Result<u8, String> {
             state_file: None,
             full,
             progress: None,
+            cancel: None,
+            reject_file: None,
         };
         return run_workflow(&file, &def, &opts, check, json);
     }
@@ -139,6 +141,8 @@ fn execute(args: &[String], json: bool) -> Result<u8, String> {
         state_file: Some(hoppin_engine::checkpoint::state_file(&file)),
         full,
         progress: None,
+        cancel: None,
+        reject_file: None,
     };
     let label = if def.name.is_empty() {
         file.display().to_string()

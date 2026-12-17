@@ -267,3 +267,54 @@ test('a long run shows rows per second for each step', async ({ page }) => {
   await expect(page.locator('.banner.ok')).toContainText('wrote 1,500,000', { timeout: 30_000 });
   await expect(page.locator('.rate')).toHaveCount(0);
 });
+
+test('a run can be stopped and writes nothing', async ({ page }) => {
+  const lines = ['番号,店舗,金額'];
+  for (let i = 0; i < 3_000_000; i++) lines.push(`${i},大阪,${i % 1000}`);
+  writeFileSync(join(WORK, '中断.csv'), lines.join('\n') + '\n');
+  await openWith(page, {
+    ...FILTER,
+    name: '中断',
+    steps: [
+      { name: '読込', type: 'csv-input', fields: [field('file', '"中断.csv"')] },
+      { name: '出力', type: 'csv-output', fields: [field('file', '"中断_out.csv"')] },
+    ],
+    hops: [{ from: '読込', to: '出力', when: 'rows' }],
+    layout: {},
+  });
+  page.on('dialog', (d) => d.accept());
+  await page.locator('.toolbar button', { hasText: /^\s*Run\s*$/ }).click();
+  await expect(page.locator('.node[data-name="出力"] .rate')).toBeVisible({ timeout: 15_000 });
+  await page.locator('.toolbar button', { hasText: 'Stop' }).click();
+  await expect(page.locator('.banner.neutral')).toContainText('Nothing was written', { timeout: 30_000 });
+  expect(existsSync(join(WORK, '中断_out.csv'))).toBe(false);
+  await expect(page.locator('.toolbar button', { hasText: /^\s*Run\s*$/ })).toBeEnabled();
+});
+
+test('rejected rows can be downloaded', async ({ page }) => {
+  writeFileSync(join(WORK, '数量.csv'), '品名,数量\nりんご,12\nみかん,3.5\nぶどう,x\n');
+  await openWith(page, {
+    ...FILTER,
+    name: '数量',
+    steps: [
+      { name: '読込', type: 'csv-input', fields: [field('file', '"数量.csv"')] },
+      { name: '型', type: 'cast', fields: [field('columns', '{ "数量" = "integer" }')] },
+      { name: '出力', type: 'csv-output', fields: [field('file', '"数量_out.csv"')] },
+    ],
+    hops: [
+      { from: '読込', to: '型', when: 'rows' },
+      { from: '型', to: '出力', when: 'rows' },
+    ],
+    layout: {},
+  });
+  page.on('dialog', (d) => d.accept());
+  await page.locator('.toolbar button', { hasText: /^\s*Run\s*$/ }).click();
+  await expect(page.locator('.banner.ok')).toContainText('wrote 1');
+  const download = page.waitForEvent('download');
+  await page.locator('.banner.ok a', { hasText: 'Download the rejected rows' }).click();
+  const csv = readFileSync(await (await download).path(), 'utf8');
+  const rows = csv.replace(/^\uFEFF/, '').trim().split(/\r?\n/);
+  expect(rows[0]).toBe('step,file,row,column,reason,values');
+  expect(rows).toHaveLength(3);
+  expect(rows[2]).toContain('ぶどう,x');
+});
