@@ -18,7 +18,7 @@
 
 ## 現状
 
-現行バージョンは 0.6.1（[リリース](https://github.com/kent-tokyo/hoppin/releases)。crates.io: `hoppin`・`hoppin-core`・`hoppin-encoding`・`hoppin-csv`・`hoppin-excel`・`hoppin-db`・`hoppin-engine`・`hoppin-hop`・`hoppin-server`・`hoppin-snowflake`）。実装済み: CJK 文字コードの CSV 読み込みと自動判定、業務の数値表記を含む正確な型推論、Excel 読み込み（Apache POI で読めないファイルを含む）と `.xlsx` 出力、`hoppin inspect` / `convert` / `doctor` / `serve`、CSV・Excel から Snowflake（`hoppin replace --execute`）と PostgreSQL / MySQL / MariaDB / SQLite（`hoppin db load`）への期間洗い替え（`--skip-unchanged` は取込のフィンガープリントで判定）、Webhook 通知、Web UI のプレビュー版（ファイルの確認、5 言語の画面）、AI クライアント向け MCP サーバー（`hoppin mcp`）。0.3.0 で追加: 取込時の列マッピング、欧州の文字コードと数値・日付書式、期間洗い替えの変化量ガード（`--max-change`）、Apache Hop プロジェクトの解析・変換・出力比較（`hoppin hop analyze` / `import` / `compare`）、パイプライン定義ファイル（`hoppin run`）、グラフ型エンジン（分岐・合流・エラー経路・ステップの並列実行）。Phase 0〜2 は 0.3.0 でまとめてリリースし（0.3.0 は crates.io に公開できなかったため 0.3.1 として公開）、0.2.0 は欠番。0.3.1 で追加: 計算式と `calc`・`map`・`if-null` ステップ、ディスク退避付きの `sort`・`group-by`・`unique`（Phase 3）。0.4.0 で追加（Phase 3）: `join`・`lookup`・`db-lookup`・`switch`・`append`・`validate`・`sequence`・`split`・`split-rows`・`pivot`・`unpivot`・`window`（lag / lead）・`diff`。それぞれ Apache Hop の対応する Transform から変換できる。0.4.1 で追加: `dimension`（緩やかに変化するディメンション、タイプ 2）。これで Phase 3 は完了。0.5.0 で追加（Phase 4）: リトライ・並列分岐・通知付きのワークフロー、`.hwf` の取り込み、`--env-file`、`${NAME:-default}`、`hoppin vars`、`hoppin run --json`。0.5.1 で追加（Phase 4.1）: `hoppin hop analyze` のファイルごとの移行状態（Ready / Ready with warnings / Partial / Planned / Unsupported）と、Hop のコピー・移動設定の引き継ぎ。0.6.0 で追加（Phase 5）: SQL Server、Oracle、JSON、REST API 入力、Parquet、Amazon S3、SFTP。PostgreSQL の `COPY`、キーによる upsert / update / delete / insert-new、チェックポイント付きの増分読み込み、`hoppin db copy`。Web のパイプライン・ワークフローエディター。0.6.1 で追加（Phase 5.1）: 同じ時刻の行をキーで区別する増分チェックポイント、遅れて届く行を読み直す `lookback`、最初のコミット前にすべての DB 出力を検証。Web GUI では SQLite に残る実行履歴、スケジュール実行、キャンセル、接続設定の保存、ワークフローの途中再開。
+現行バージョンは 0.6.2（[リリース](https://github.com/kent-tokyo/hoppin/releases)。crates.io: `hoppin`・`hoppin-core`・`hoppin-encoding`・`hoppin-csv`・`hoppin-excel`・`hoppin-db`・`hoppin-engine`・`hoppin-hop`・`hoppin-server`・`hoppin-snowflake`）。実装済み: CJK 文字コードの CSV 読み込みと自動判定、業務の数値表記を含む正確な型推論、Excel 読み込み（Apache POI で読めないファイルを含む）と `.xlsx` 出力、`hoppin inspect` / `convert` / `doctor` / `serve`、CSV・Excel から Snowflake（`hoppin replace --execute`）と PostgreSQL / MySQL / MariaDB / SQLite（`hoppin db load`）への期間洗い替え（`--skip-unchanged` は取込のフィンガープリントで判定）、Webhook 通知、Web UI のプレビュー版（ファイルの確認、5 言語の画面）、AI クライアント向け MCP サーバー（`hoppin mcp`）。0.3.0 で追加: 取込時の列マッピング、欧州の文字コードと数値・日付書式、期間洗い替えの変化量ガード（`--max-change`）、Apache Hop プロジェクトの解析・変換・出力比較（`hoppin hop analyze` / `import` / `compare`）、パイプライン定義ファイル（`hoppin run`）、グラフ型エンジン（分岐・合流・エラー経路・ステップの並列実行）。Phase 0〜2 は 0.3.0 でまとめてリリースし（0.3.0 は crates.io に公開できなかったため 0.3.1 として公開）、0.2.0 は欠番。0.3.1 で追加: 計算式と `calc`・`map`・`if-null` ステップ、ディスク退避付きの `sort`・`group-by`・`unique`（Phase 3）。0.4.0 で追加（Phase 3）: `join`・`lookup`・`db-lookup`・`switch`・`append`・`validate`・`sequence`・`split`・`split-rows`・`pivot`・`unpivot`・`window`（lag / lead）・`diff`。それぞれ Apache Hop の対応する Transform から変換できる。0.4.1 で追加: `dimension`（緩やかに変化するディメンション、タイプ 2）。これで Phase 3 は完了。0.5.0 で追加（Phase 4）: リトライ・並列分岐・通知付きのワークフロー、`.hwf` の取り込み、`--env-file`、`${NAME:-default}`、`hoppin vars`、`hoppin run --json`。0.5.1 で追加（Phase 4.1）: `hoppin hop analyze` のファイルごとの移行状態（Ready / Ready with warnings / Partial / Planned / Unsupported）と、Hop のコピー・移動設定の引き継ぎ。0.6.0 で追加（Phase 5）: SQL Server、Oracle、JSON、REST API 入力、Parquet、Amazon S3、SFTP。PostgreSQL の `COPY`、キーによる upsert / update / delete / insert-new、チェックポイント付きの増分読み込み、`hoppin db copy`。Web のパイプライン・ワークフローエディター。0.6.1 で追加（Phase 5.1）: 同じ時刻の行をキーで区別する増分チェックポイント、遅れて届く行を読み直す `lookback`、最初のコミット前にすべての DB 出力を検証。Web GUI では SQLite に残る実行履歴、スケジュール実行、キャンセル、接続設定の保存、ワークフローの途中再開。0.6.2 で追加（Phase 5.2）: 照合順序に関係なくバイナリ順で比べる増分の文字列キー、キーが分からないときの警告、ローカル状態を Git から除外、実際の Snowflake アカウントでのテスト（任意実行）。Web GUI では出力ごとの実行結果、停止中に過ぎたスケジュールの実行、実行履歴のエクスポート、コンピューター起動時に開始する `hoppin service`。Hop 移行では複数ファイルの一括入力、パイプラインのテスト、対応 Transform の追加。
 
 次: 0.6.2 で信頼性を仕上げ（Phase 5.2）、0.7.0 は Apache Hop 互換性に集中する（Phase 7）。0.8.0 で Python バインディング（Phase 8）、0.9.0 → 1.0.0 で本番運用・配布（Phase 9）。Web GUI（Phase 6）は毎リリースで少しずつ出す。この順序は 0.6.1 の外部評価（総合 84.3、Apache Hop 83.6。残る大きな差は Hop 互換性 −23、Snowflake −11）に従う。
 
@@ -34,7 +34,7 @@
 | 4.1 | 移行の精度: 診断の状態表示、ファイル操作の設定、異常系テスト | 0.5.1 | 1 週 |
 | 5 | DB・外部接続・差分更新 | 0.6.0 | 4〜6 週 |
 | 5.1 | 信頼性: 増分チェックポイント、コミット前の出力検証 | 0.6.1 | 完了 |
-| 5.2 | 信頼性の仕上げ: 文字列キーの順序、出力ごとの実行結果、停止中のスケジュール、Snowflake 実機テスト | 0.6.2 | 1 週 |
+| 5.2 | 信頼性の仕上げ: 文字列キーの順序、出力ごとの実行結果、停止中のスケジュール、Snowflake 実機テスト | 0.6.2 | 完了 |
 | 6 | Web GUI・テスト・運用管理（並行。毎リリースで出す） | 0.6.x → 0.7.0 | 継続 |
 | 7 | Apache Hop 互換性: ファイル取り込み率、出力の一致、Hop 自身のテスト | 0.7.0 | 3〜4 週 |
 | 8 | Python バインディング | 0.8.0 | 3〜4 週 |
@@ -162,8 +162,8 @@ P2:
 
 - [x] ローカルの状態（`.hoppin/` の実行履歴、テスト結果）を Git に入れない。CI で確認
 - [x] 文字列キーは列の照合順序に関係なく両側ともバイナリ順で比べる（大文字小文字、アクセント、全角半角、かな、CJK、複合キー）。キーが分からないときは警告
-- [ ] GUI に出力ごとの実行結果を表示: すべて書き込み済み、ロールバック、一部だけ書き込み（再実行が必要）、キャンセル
-- [ ] `hoppin serve` 停止中に過ぎたスケジュールを起動時に一度実行。実行履歴のエクスポート
+- [x] GUI に出力ごとの実行結果を表示: すべて書き込み済み、ロールバック、一部だけ書き込み（再実行が必要）、キャンセル
+- [x] `hoppin serve` 停止中に過ぎたスケジュールを起動時に一度実行。実行履歴のエクスポート
 - [x] 実際の Snowflake アカウントでのテスト（明示的に有効にしたときだけ。通常の CI では実行しない）
 
 ## Phase 6 — Web GUI・テスト・運用管理（0.6.x → 0.7.0）

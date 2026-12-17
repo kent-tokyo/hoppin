@@ -7,6 +7,39 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.2] - 2026-12-17
+
+Phase 5.2: reliability finished, and a large step in Apache Hop migration. Incremental loads with text keys no longer skip or repeat rows under case-, accent- or width-insensitive collations. The web editor shows what each output did when a run fails, catches up on schedules missed while it was stopped, exports run history, and can start with the computer (`hoppin service install`). Hop pipelines import far more often: several files as one input, Hop's own unit tests, JavaScript made of plain assignments, Get data from XML, Pipeline / Workflow executor, and more.
+
+These notes also describe the Phase 7 work from #114–#127 (data grid, abort, log, file list, variables, REST, workflow checks, shell, synchronize after merge, JavaScript to `calc`, XML input, `run-each`, pipeline tests). Up to #123 it already shipped in the 0.6.1 packages, because the 0.6.1 tag was made after those merges, but the 0.6.1 notes did not list it.
+
+**What you can do now**
+
+- Read a month's files as one input:
+
+  ```toml
+  [[steps]]
+  name = "売上"
+  type = "csv-input"
+  file = "data/売上_2026*.csv"
+  ```
+
+- Test a pipeline against expected rows with `hoppin test`, or from a workflow with the `run-tests` action; Hop unit tests import as such tests.
+- See in the web editor whether a failed run wrote nothing, part of its outputs (rerun needed) or was cancelled.
+- Start `hoppin serve` with the computer: `hoppin service install --folder ~/etl`.
+
+**Hop 2.20 sample projects:** transforms with an equivalent 76.5 % (89.3 % without plugins Hoppin does not plan to support), actions 90.8 %, files that import 27.1 % (17.4 % at 0.6.1), 41 of 53 Hop unit tests with an importable pipeline pass ([report](docs/hop-compat-report.md)).
+
+**Tests:** text keys in any collation on SQLite, PostgreSQL, MySQL, MariaDB, SQL Server and Oracle. Real Snowflake tests exist now but run only when started by hand with an account; they have not been run yet.
+
+**Known limits**
+
+- Real Snowflake remains untested until the opt-in tests are run on an account.
+- A failure of a COMMIT itself can still leave earlier outputs written; the web editor now shows which.
+- Hop Partial files: about 250 workflows only because of a child pipeline; JSON input from a field, rows to / from result, set variables and mappings are next ([report](docs/hop-compat-report.md#why-files-are-partial)).
+
+**Pull requests:** #114, #115, #117, #118, #120, #121, #123, #124, #126, #127, #128, #129, #130, #131, #132, #133, #134, #135, #136, #137.
+
 ### Added
 
 - Workflow action `sql` takes `file` instead of `sql`: the statements are read from a `.sql` file when the action runs (`${...}` replaced). `hoppin hop import` converts Hop SQL actions that read their SQL from a file, and reads Hop's `T` / `F` flags in workflow actions. ([#137])
@@ -521,7 +554,8 @@ First published release (`hoppin` (CLI, `cargo install hoppin`), `hoppin-core`, 
 
 - `--on-missing delete`: months with no file are now deleted without being required in the stage checks, so the run no longer aborts; a run where every month is cleared skips the stage entirely. Cleared months are recorded in the new `cleared_periods` history column ([#7])
 
-[Unreleased]: https://github.com/kent-tokyo/hoppin/compare/v0.6.1...HEAD
+[Unreleased]: https://github.com/kent-tokyo/hoppin/compare/v0.6.2...HEAD
+[0.6.2]: https://github.com/kent-tokyo/hoppin/compare/v0.6.1...v0.6.2
 [0.6.1]: https://github.com/kent-tokyo/hoppin/compare/v0.6.0...v0.6.1
 [0.6.0]: https://github.com/kent-tokyo/hoppin/compare/v0.5.1...v0.6.0
 [0.5.1]: https://github.com/kent-tokyo/hoppin/compare/v0.5.0...v0.5.1
