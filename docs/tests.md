@@ -52,6 +52,8 @@ type = "run-tests"
 files = ["tests/sales.test.toml", "tests/stock.test.toml"]
 ```
 
+In the web editor (`hoppin serve`), **Tests** lists the test files in the folder `hoppin serve` was started in, runs one or all of them and shows what differs; the tested pipeline opens from its name. Passwords typed in the editor and kept in the credential store are used.
+
 ## From Apache Hop
 
 `hoppin hop import` converts Hop pipeline unit tests (`metadata/unit-test/<name>.json`) into `<name>.test.toml` next to them, with their golden and input data sets (`metadata/dataset/*.json`, CSV files in the project's data sets folder) and field mappings; the pipeline the test runs is imported too. Importing a workflow that runs tests (`Run pipeline unit tests`) imports its tests as well and turns the action into `run-tests`. Variable values carry over as `[parameters]`. Database replacements are not carried over (a note says so), and tests with tweaks (removing or bypassing transforms) are not imported yet.
