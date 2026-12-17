@@ -19,7 +19,9 @@ use crate::RunReport;
 use crate::definition::{HopDef, PipelineDef, Route, StepDef, StepKind, resolve_path, substitute};
 use crate::graph;
 use crate::suggest::closest;
-use crate::transform::{AddConstant, Cast, Remove, Rename, Select, Transform, Where};
+use crate::transform::{
+    AddConstant, Calc, Cast, IfNull, MapValues, Remove, Rename, Select, Transform, Where,
+};
 
 /// How to run a definition.
 #[derive(Debug, Clone, Default)]
@@ -386,6 +388,24 @@ fn map_text(k: &StepKind, f: &mut impl FnMut(&str) -> String) -> StepKind {
         StepKind::Filter { condition } => StepKind::Filter {
             condition: f(condition),
         },
+        StepKind::Calc { columns } => StepKind::Calc {
+            columns: columns.iter().map(|(a, b)| (f(a), f(b))).collect(),
+        },
+        StepKind::Map {
+            column,
+            to,
+            values,
+            default,
+        } => StepKind::Map {
+            column: f(column),
+            to: o(to, f),
+            values: values.iter().map(|(a, b)| (f(a), f(b))).collect(),
+            default: o(default, f),
+        },
+        StepKind::IfNull { columns, all } => StepKind::IfNull {
+            columns: columns.iter().map(|(a, b)| (f(a), f(b))).collect(),
+            all: o(all, f),
+        },
         StepKind::Pass => StepKind::Pass,
     }
 }
@@ -472,6 +492,23 @@ pub(crate) fn transform(step: &StepDef) -> Result<Option<Box<dyn Transform + Sen
             Some(Box::new(Where::new(condition).map_err(|e| {
                 format!("step `{}`: condition: {e}", step.name)
             })?))
+        }
+        StepKind::Calc { columns } => Some(Box::new(
+            Calc::new(columns.clone()).map_err(|e| format!("step `{}`: {e}", step.name))?,
+        )),
+        StepKind::Map {
+            column,
+            to,
+            values,
+            default,
+        } => Some(Box::new(MapValues::new(
+            column.clone(),
+            to.clone(),
+            values.clone(),
+            default.clone(),
+        ))),
+        StepKind::IfNull { columns, all } => {
+            Some(Box::new(IfNull::new(columns.clone(), all.clone())))
         }
         StepKind::Constant { columns } => {
             // Several constants: one AddConstant each.

@@ -422,6 +422,238 @@ impl Transform for Where {
     }
 }
 
+/// Sets columns from expressions ([`crate::expr`]): an existing column is
+/// replaced, a new one is added at the end. Later expressions can use
+/// columns set by earlier ones.
+pub struct Calc {
+    columns: Vec<(String, String)>,
+    exprs: Vec<(Option<usize>, crate::expr::Expr, DataType, String)>,
+}
+
+impl Calc {
+    /// `(column, expression)` pairs; checks the expressions' syntax.
+    pub fn new(columns: Vec<(String, String)>) -> Result<Calc, String> {
+        for (c, e) in &columns {
+            crate::expr::parse(e).map_err(|err| format!("column `{c}`: {err}"))?;
+        }
+        Ok(Calc {
+            columns,
+            exprs: Vec::new(),
+        })
+    }
+}
+
+impl Transform for Calc {
+    fn output_schema(&mut self, input: &Schema) -> Result<Schema, DataError> {
+        let mut out = input.clone();
+        self.exprs.clear();
+        for (name, text) in &self.columns {
+            let mut e = crate::expr::parse(text).map_err(|err| {
+                DataError::new(Location::default(), format!("column `{name}`: {err}"))
+            })?;
+            e.resolve(&out).map_err(|err| {
+                DataError::new(Location::default(), format!("column `{name}`: {err}"))
+            })?;
+            let ty = e.data_type();
+            let at = out.index_of(name);
+            match at {
+                Some(i) => {
+                    out.fields[i].ty = ty;
+                    out.fields[i].nullable = true;
+                }
+                None => out.fields.push(Field {
+                    name: name.clone(),
+                    ty,
+                    nullable: true,
+                }),
+            }
+            self.exprs.push((at, e, ty, name.clone()));
+        }
+        Ok(out)
+    }
+
+    fn apply(&mut self, mut row: Row) -> Result<Outcome, DataError> {
+        for (at, e, ty, name) in &self.exprs {
+            let v = match e.value(&row.values) {
+                Ok(v) => {
+                    let v = v.into_owned();
+                    crate::expr::conform(&v, *ty).unwrap_or(v)
+                }
+                Err(reason) => {
+                    let column = reason
+                        .split_once("column `")
+                        .and_then(|(_, r)| r.split_once('`'))
+                        .map(|(c, _)| c.to_string())
+                        .unwrap_or_else(|| name.clone());
+                    return Ok(Outcome::Reject {
+                        row,
+                        reason: format!("{name}: {reason}"),
+                        column: Some(column),
+                    });
+                }
+            };
+            match at {
+                Some(i) => row.values[*i] = v,
+                None => row.values.push(v),
+            }
+        }
+        Ok(Outcome::Keep(row))
+    }
+}
+
+/// Replaces values by a table (Hop's Value Mapper): `"A" → "法人"`. The
+/// key `""` matches NULL and empty text.
+pub struct MapValues {
+    column: String,
+    to: Option<String>,
+    values: std::collections::HashMap<String, String>,
+    default: Option<String>,
+    source: usize,
+    target: Option<usize>,
+}
+
+impl MapValues {
+    pub fn new(
+        column: String,
+        to: Option<String>,
+        values: Vec<(String, String)>,
+        default: Option<String>,
+    ) -> MapValues {
+        MapValues {
+            column,
+            to,
+            values: values.into_iter().collect(),
+            default,
+            source: 0,
+            target: None,
+        }
+    }
+}
+
+impl Transform for MapValues {
+    fn output_schema(&mut self, input: &Schema) -> Result<Schema, DataError> {
+        self.source = input
+            .index_of(&self.column)
+            .ok_or_else(|| missing(&self.column, input))?;
+        let mut out = input.clone();
+        match &self.to {
+            None => {
+                out.fields[self.source].ty = DataType::String;
+                self.target = Some(self.source);
+            }
+            Some(to) => {
+                if let Some(i) = input.index_of(to) {
+                    out.fields[i].ty = DataType::String;
+                    self.target = Some(i);
+                } else {
+                    out.fields.push(Field {
+                        name: to.clone(),
+                        ty: DataType::String,
+                        nullable: true,
+                    });
+                    self.target = None;
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    fn apply(&mut self, mut row: Row) -> Result<Outcome, DataError> {
+        let v = &row.values[self.source];
+        let key = v.to_string();
+        let new = match self.values.get(&key) {
+            Some(m) if m.is_empty() && key.is_empty() => Value::Null,
+            Some(m) => Value::Text(m.clone()),
+            None => match &self.default {
+                Some(d) if !v.is_null() => Value::Text(d.clone()),
+                _ if self.to.is_none() => Value::Text(key).pipe_null(v),
+                _ => Value::Null,
+            },
+        };
+        match self.target {
+            Some(i) => row.values[i] = new,
+            None => row.values.push(new),
+        }
+        Ok(Outcome::Keep(row))
+    }
+}
+
+trait PipeNull {
+    fn pipe_null(self, original: &Value) -> Value;
+}
+
+impl PipeNull for Value {
+    /// NULL when the original was NULL.
+    fn pipe_null(self, original: &Value) -> Value {
+        if original.is_null() {
+            Value::Null
+        } else {
+            self
+        }
+    }
+}
+
+/// Replaces NULL (and, for text columns, empty text) with a value given as
+/// text and converted to each column's type.
+pub struct IfNull {
+    columns: Vec<(String, String)>,
+    all: Option<String>,
+    resolved: Vec<(usize, Value, bool)>,
+}
+
+impl IfNull {
+    pub fn new(columns: Vec<(String, String)>, all: Option<String>) -> IfNull {
+        IfNull {
+            columns,
+            all,
+            resolved: Vec::new(),
+        }
+    }
+}
+
+impl Transform for IfNull {
+    fn output_schema(&mut self, input: &Schema) -> Result<Schema, DataError> {
+        self.resolved.clear();
+        let mut targets: Vec<(usize, &str)> = Vec::new();
+        for (c, v) in &self.columns {
+            let i = input.index_of(c).ok_or_else(|| missing(c, input))?;
+            targets.push((i, v));
+        }
+        if let Some(all) = &self.all {
+            for i in 0..input.len() {
+                if !targets.iter().any(|(j, _)| *j == i) {
+                    targets.push((i, all));
+                }
+            }
+        }
+        for (i, text) in targets {
+            let f = &input.fields[i];
+            let v = cast(&Value::Text(text.to_string()), f.ty).map_err(|e| {
+                DataError::new(
+                    Location::default(),
+                    format!("column `{}` is {}: the value for NULL {e}", f.name, f.ty),
+                )
+            })?;
+            self.resolved.push((i, v, f.ty == DataType::String));
+        }
+        Ok(input.clone())
+    }
+
+    fn apply(&mut self, mut row: Row) -> Result<Outcome, DataError> {
+        for (i, v, text) in &self.resolved {
+            let empty = match &row.values[*i] {
+                Value::Null => true,
+                Value::Text(s) => *text && s.is_empty(),
+                _ => false,
+            };
+            if empty {
+                row.values[*i] = v.clone();
+            }
+        }
+        Ok(Outcome::Keep(row))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -435,6 +667,81 @@ mod tests {
             precision: 7,
             scale: 2,
         }
+    }
+
+    #[test]
+    fn if_null_converts_to_the_column_type() {
+        let schema = Schema::new(vec![
+            Field::new("数量", DataType::Integer),
+            Field::new("備考", DataType::String),
+        ]);
+        let mut f = IfNull::new(vec![("数量".into(), "0".into())], Some("なし".into()));
+        f.output_schema(&schema).unwrap();
+        let row = Row {
+            row: 1,
+            values: vec![Value::Null, t("")],
+        };
+        assert_eq!(
+            f.apply(row).unwrap(),
+            Outcome::Keep(Row {
+                row: 1,
+                values: vec![Value::Int(0), t("なし")],
+            })
+        );
+        let mut bad = IfNull::new(vec![("数量".into(), "なし".into())], None);
+        let e = bad.output_schema(&schema).unwrap_err().to_string();
+        assert!(
+            e.contains(
+                "column `数量` is integer: the value for NULL `なし` is not a valid integer"
+            ),
+            "{e}"
+        );
+    }
+
+    #[test]
+    fn map_values() {
+        let schema = Schema::new(vec![Field::new("区分", DataType::String)]);
+        let rows = |m: &mut MapValues| -> Vec<Vec<Value>> {
+            m.output_schema(&schema).unwrap();
+            [t("A"), t("C"), Value::Null]
+                .into_iter()
+                .map(|v| {
+                    match m
+                        .apply(Row {
+                            row: 1,
+                            values: vec![v],
+                        })
+                        .unwrap()
+                    {
+                        Outcome::Keep(r) => r.values,
+                        o => panic!("{o:?}"),
+                    }
+                })
+                .collect()
+        };
+        let table = vec![
+            ("A".to_string(), "法人".to_string()),
+            ("".into(), "不明".into()),
+        ];
+        let mut m = MapValues::new("区分".into(), None, table.clone(), None);
+        assert_eq!(
+            rows(&mut m),
+            [vec![t("法人")], vec![t("C")], vec![t("不明")]]
+        );
+        let mut m = MapValues::new(
+            "区分".into(),
+            Some("名".into()),
+            table,
+            Some("その他".into()),
+        );
+        assert_eq!(
+            rows(&mut m),
+            [
+                vec![t("A"), t("法人")],
+                vec![t("C"), t("その他")],
+                vec![Value::Null, t("不明")]
+            ]
+        );
     }
 
     #[test]

@@ -54,6 +54,9 @@ file = "out/売上_${YM}.csv"
 | `constant` | `columns = { "列名" = "値" }`: 固定の文字列の列を追加 |
 | `cast` | `columns = { "金額" = "decimal(12,2)" }`: `string`、`integer`、`decimal(p,s)`、`float`、`boolean`、`date`、`timestamp`。変換できない値の行はリジェクト |
 | `filter` | `condition`: 条件に合う行を残す |
+| `calc` | `columns = { "税込" = "round(金額 * 1.1)" }`: [計算式](#計算式)で列を設定。既存の列は置き換え、新しい列は末尾に追加。後の列は前の列を使える |
+| `map` | `column`、`values = { "A" = "法人", "B" = "個人" }`。`to`（この列に書く）、`default`（表にない値の置き換え先。省略時は元の値のまま、`to` を指定したときは空）。キー `""` は空の値に一致 |
+| `if-null` | `columns = { "備考" = "なし", "数量" = "0" }` または `all = "0"`（両方も可）: 空の値を埋める。値は列の型に変換する（合わない値なら実行前に停止） |
 | `pass` | 何もしない（Hop の Dummy の位置を保つ） |
 | `csv-output` | `file`。`encoding`（UTF-8）、`delimiter`（`,`） |
 | `excel-output` | `file`（`.xlsx`） |
@@ -124,6 +127,35 @@ not (`売上 日` < '2026-11-01') or 区分 starts with '返'
 ```
 
 `=`、`!=`（`<>`）、`<`、`<=`、`>`、`>=`、`is null`、`is not null`、`in (...)`、`contains`、`starts with`、`ends with`、`and`、`or`、`not`、かっこ。空白を含む列名はバッククォートで囲む。数値は正確な小数として比較し、データ中の業務表記（`12,000`、`▲300`、`(500)`）も数値として扱う。それ以外は文字列として比較し、日付は ISO 形式の順。空の値（NULL）との比較は偽。数値が必要な比較で値が数値でない行は、黙って除外せずリジェクトして報告する。
+
+## 計算式
+
+`calc` の列と `filter` の条件は同じ書き方を使う。
+
+```text
+数量 * 単価
+round(金額 * 1.1)                          -- 四捨五入
+trim(姓) || ' ' || trim(名)
+case when 金額 < 0 then '返品' when 金額 = 0 then '無償' else '売上' end
+coalesce(備考, 'なし')
+format_date(売上日, 'yyyyMM')
+add_months(first_day(売上日), 1)
+regex_replace(電話, '[^0-9]', '')
+```
+
+演算子: `+`、`-`、`*`、`/`、`%`、`||`（文字列の連結。空の値は何もないものとして連結）、比較と `and` / `or` / `not`（[条件式](#条件式)と同じ）、`case when ... then ... else ... end`。名前の間の演算子は前後に空白を入れる（`数量/箱` は 1 つの列名、`数量 / 箱` は割り算）。計算は浮動小数点ではなく正確な小数で行い、`/` は小数点以下 10 桁まで。業務表記（`1,234`、`▲500`）の文字列の列も数値として扱う。空の値を含む計算の結果は空。値が使えない行（数値や日付が必要な所に文字列、ゼロ除算）は黙って変えず、列名つきでリジェクトして報告する。
+
+| 種類 | 関数 |
+|---|---|
+| 空の値 | `coalesce(a, b, ...)`（`nvl`、`if_null` も可）、`null_if(a, b)`、`if(条件, a, b)` |
+| 文字列 | `trim`、`ltrim`、`rtrim`（全角空白も除く）、`upper`、`lower`、`initcap`、`length`、`left(s, n)`、`right(s, n)`、`substr(s, 開始[, 長さ])`（1 始まり、文字単位）、`replace(s, 検索, 置換)`、`regex_replace(s, パターン, 置換)`（グループは `$1`）、`regex_match(s, パターン)`、`regex_extract(s, パターン[, グループ])`、`pad_left(s, n[, 文字])`、`pad_right`、`concat(...)`、`only_digits`、`remove_digits`、`split_part(s, 区切り, n)`、`normalize_width`（全角英数を半角、半角カナを全角に） |
+| 数値 | `round(x[, 桁])`（四捨五入。負の桁で十の位・百の位…に丸める）、`round_half_even(x[, 桁])`（銀行丸め）、`floor`、`ceil`、`abs`、`mod(a, b)` |
+| 日付 | `year`、`month`、`day`、`quarter`、`day_of_week`（月曜 = 1 … 日曜 = 7）、`day_of_year`、`week_of_year`（ISO 週番号）、`hour`、`minute`、`second`、`add_days(d, n)`、`add_months(d, n)`（31 日は月末日に合わせる）、`add_hours`、`add_minutes`、`add_seconds`、`days_between(開始, 終了)`、`first_day`、`last_day` |
+| 変換 | `to_date(s[, パターン])`、`to_timestamp(s[, パターン])`（パターン省略時は入力ファイルと同じ日付表記を読む: `2026/11/4`、`20261104`、`令和8年11月4日` など）、`format_date(d, パターン)`、`to_text`、`to_number`（業務表記を読む）、`to_integer`（小数はリジェクト） |
+
+日付パターン: `yyyy`、`yy`、`MM`、`M`、`dd`、`d`、`HH`、`mm`、`ss`、`SSS`。それ以外の文字（`/`、`-`、`年`）はそのまま。英字はシングルクォートで囲む（`'T'`）。正規表現と日付パターンは引用符で囲んだ文字列で書き、実行前に検査する。
+
+`calc` の列の型は式から決まる。整数の列で `数量 * 2` なら整数、`数量 * 単価` は小数、`format_date(...)` は文字列、`coalesce(数量, '0')` は整数（`'0'` を数値として読む）。
 
 ## パラメーター
 

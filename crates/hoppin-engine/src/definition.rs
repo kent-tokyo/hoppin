@@ -169,6 +169,25 @@ pub enum StepKind {
     Filter {
         condition: String,
     },
+    /// Set columns from expressions (see [`crate::expr`]); new columns are
+    /// added at the end.
+    Calc {
+        columns: Vec<(String, String)>,
+    },
+    /// Replace values by a table (`"A" = "法人"`); `""` stands for empty.
+    Map {
+        column: String,
+        /// Write to this column instead of replacing `column`.
+        to: Option<String>,
+        values: Vec<(String, String)>,
+        /// For values not in the table (default: keep them; with `to`: empty).
+        default: Option<String>,
+    },
+    /// Replace empty values (per column, or `all` columns).
+    IfNull {
+        columns: Vec<(String, String)>,
+        all: Option<String>,
+    },
     /// Passes rows through unchanged.
     Pass,
 }
@@ -187,6 +206,9 @@ pub const STEP_TYPES: &[&str] = &[
     "constant",
     "cast",
     "filter",
+    "calc",
+    "map",
+    "if-null",
     "pass",
 ];
 
@@ -205,6 +227,9 @@ impl StepKind {
             StepKind::Constant { .. } => "constant",
             StepKind::Cast { .. } => "cast",
             StepKind::Filter { .. } => "filter",
+            StepKind::Calc { .. } => "calc",
+            StepKind::Map { .. } => "map",
+            StepKind::IfNull { .. } => "if-null",
             StepKind::Pass => "pass",
         }
     }
@@ -318,7 +343,13 @@ fn pairs(v: &Value, what: &str) -> Result<Vec<(String, String)>, String> {
 /// Parses definition text.
 pub fn parse(src: &str) -> Result<PipelineDef, String> {
     let root: Table = src.parse().map_err(|e: toml::de::Error| {
-        format!("not a valid definition file: {}", e.to_string().trim())
+        let msg = e.to_string();
+        let hint = if msg.contains("invalid unquoted key") {
+            "\n(names with characters other than A-Z, 0-9, `-` and `_` need quotes: { \"金額\" = \"数量 * 単価\" })"
+        } else {
+            ""
+        };
+        format!("not a valid definition file: {}{hint}", msg.trim())
     })?;
     const TOP: &[&str] = &[
         "format",
@@ -478,6 +509,9 @@ fn parse_step(t: &Table, n: usize) -> Result<StepDef, String> {
         "db-output" => &["url", "table", "truncate"],
         "select" | "remove" | "rename" | "constant" | "cast" => &["columns"],
         "filter" => &["condition"],
+        "calc" => &["columns"],
+        "map" => &["column", "to", "values", "default"],
+        "if-null" => &["columns", "all"],
         "pass" => &[],
         _ => {
             let hint = closest(&ty, STEP_TYPES.iter().copied())
@@ -604,6 +638,38 @@ fn parse_step(t: &Table, n: usize) -> Result<StepDef, String> {
                 text(req("condition")?, "condition").map_err(|e| format!("{what}: {e}"))?;
             crate::expr::parse(&condition).map_err(|e| format!("{what}: condition: {e}"))?;
             StepKind::Filter { condition }
+        }
+        "calc" => {
+            let columns = columns_pairs()?;
+            for (c, e) in &columns {
+                crate::expr::parse(e).map_err(|err| format!("{what}: column `{c}`: {err}"))?;
+            }
+            StepKind::Calc { columns }
+        }
+        "map" => StepKind::Map {
+            column: text(req("column")?, "column").map_err(|e| format!("{what}: {e}"))?,
+            to: opt("to")?,
+            values: {
+                let v = pairs(req("values")?, "values").map_err(|e| format!("{what}: {e}"))?;
+                if v.is_empty() {
+                    return Err(format!("{what}: `values` is empty"));
+                }
+                v
+            },
+            default: opt("default")?,
+        },
+        "if-null" => {
+            let columns = match get("columns") {
+                Some(v) => pairs(v, "columns").map_err(|e| format!("{what}: {e}"))?,
+                None => Vec::new(),
+            };
+            let all = opt("all")?;
+            if columns.is_empty() && all.is_none() {
+                return Err(format!(
+                    "{what}: an if-null step needs `columns` (columns = {{ \"備考\" = \"なし\" }}) or `all` (all = \"0\")"
+                ));
+            }
+            StepKind::IfNull { columns, all }
         }
         _ => StepKind::Pass,
     };
@@ -734,6 +800,28 @@ impl PipelineDef {
                 }
                 StepKind::Filter { condition } => {
                     let _ = writeln!(o, "condition = {}", q(condition));
+                }
+                StepKind::Calc { columns } => table(&mut o, columns),
+                StepKind::Map {
+                    column,
+                    to,
+                    values,
+                    default,
+                } => {
+                    let _ = writeln!(o, "column = {}", q(column));
+                    opt(&mut o, "to", to);
+                    let items: Vec<String> = values
+                        .iter()
+                        .map(|(a, b)| format!("{} = {}", key(a), q(b)))
+                        .collect();
+                    let _ = writeln!(o, "values = {{ {} }}", items.join(", "));
+                    opt(&mut o, "default", default);
+                }
+                StepKind::IfNull { columns, all } => {
+                    if !columns.is_empty() {
+                        table(&mut o, columns);
+                    }
+                    opt(&mut o, "all", all);
                 }
                 StepKind::Pass => {}
             }

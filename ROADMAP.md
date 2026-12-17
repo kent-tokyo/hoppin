@@ -72,12 +72,12 @@ One definition for everything: pipelines imported from Hop, built in the Web GUI
 
 P0:
 
-- [ ] Columns: Select Values, Rename, Add Constants (column mapping and added columns already exist for loads)
-- [ ] Calculator, arithmetic, conditional expressions
-- [ ] Strings: trim, replace, substring, regular expressions
-- [ ] If Null, default values
-- [ ] Value Mapper, code conversion
-- [ ] Dates: date arithmetic, year / month extraction, formatting
+- [x] Columns: Select Values, Rename, Add Constants (`select`, `remove`, `rename`, `constant`, `cast`; column mapping and added columns also exist for loads)
+- [x] Calculator, arithmetic, conditional expressions (`calc` step, [expressions](docs/pipelines.md#expressions))
+- [x] Strings: trim, replace, substring, regular expressions
+- [x] If Null, default values (`if-null`, `coalesce`)
+- [x] Value Mapper, code conversion (`map`)
+- [x] Dates: date arithmetic, year / month extraction, formatting
 - [ ] Filter Rows, Switch / Case (dropping total / subtotal / blank rows on load: done, `--skip-total-rows`, #56)
 - [ ] Append Streams, Union
 - [ ] Sort Rows

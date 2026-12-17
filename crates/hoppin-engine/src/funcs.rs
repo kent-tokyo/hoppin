@@ -1,0 +1,1158 @@
+//! Functions for expressions ([`crate::expr`]): text, numbers, dates,
+//! NULL handling and conversions.
+
+use hoppin_core::data::{DataType, Value};
+use hoppin_core::date::{Date, Timestamp, parse_date, parse_timestamp};
+use regex::Regex;
+use rust_decimal::{Decimal, RoundingStrategy};
+
+use crate::expr::{Expr, Num, conform, dec_value, num, numeric, truth, unify};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum F {
+    Coalesce,
+    NullIf,
+    If,
+    Trim,
+    Ltrim,
+    Rtrim,
+    Upper,
+    Lower,
+    InitCap,
+    Length,
+    Left,
+    Right,
+    Substr,
+    Replace,
+    RegexReplace,
+    RegexMatch,
+    RegexExtract,
+    PadLeft,
+    PadRight,
+    Concat,
+    OnlyDigits,
+    RemoveDigits,
+    SplitPart,
+    NormalizeWidth,
+    Round,
+    RoundHalfEven,
+    Floor,
+    Ceil,
+    Abs,
+    Mod,
+    Year,
+    Month,
+    Day,
+    Quarter,
+    DayOfWeek,
+    DayOfYear,
+    WeekOfYear,
+    Hour,
+    Minute,
+    Second,
+    AddDays,
+    AddMonths,
+    AddHours,
+    AddMinutes,
+    AddSeconds,
+    DaysBetween,
+    FirstDay,
+    LastDay,
+    ToDate,
+    ToTimestamp,
+    FormatDate,
+    ToText,
+    ToNumber,
+    ToInteger,
+}
+
+/// Name, other accepted names, function, fewest and most arguments.
+const FUNCS: &[(&str, &[&str], F, usize, usize)] = &[
+    (
+        "coalesce",
+        &["nvl", "if_null", "ifnull"],
+        F::Coalesce,
+        2,
+        64,
+    ),
+    ("null_if", &["nullif"], F::NullIf, 2, 2),
+    ("if", &["iif"], F::If, 3, 3),
+    ("trim", &[], F::Trim, 1, 1),
+    ("ltrim", &["trim_left"], F::Ltrim, 1, 1),
+    ("rtrim", &["trim_right"], F::Rtrim, 1, 1),
+    ("upper", &["ucase"], F::Upper, 1, 1),
+    ("lower", &["lcase"], F::Lower, 1, 1),
+    ("initcap", &["init_cap", "proper"], F::InitCap, 1, 1),
+    ("length", &["len", "char_length"], F::Length, 1, 1),
+    ("left", &[], F::Left, 2, 2),
+    ("right", &[], F::Right, 2, 2),
+    ("substr", &["substring", "mid"], F::Substr, 2, 3),
+    ("replace", &[], F::Replace, 3, 3),
+    ("regex_replace", &["regexp_replace"], F::RegexReplace, 3, 3),
+    (
+        "regex_match",
+        &["regexp_like", "regex_like"],
+        F::RegexMatch,
+        2,
+        2,
+    ),
+    (
+        "regex_extract",
+        &["regexp_substr", "regexp_extract"],
+        F::RegexExtract,
+        2,
+        3,
+    ),
+    ("pad_left", &["lpad"], F::PadLeft, 2, 3),
+    ("pad_right", &["rpad"], F::PadRight, 2, 3),
+    ("concat", &[], F::Concat, 1, 64),
+    ("only_digits", &["digits"], F::OnlyDigits, 1, 1),
+    ("remove_digits", &[], F::RemoveDigits, 1, 1),
+    ("split_part", &[], F::SplitPart, 3, 3),
+    ("normalize_width", &[], F::NormalizeWidth, 1, 1),
+    ("round", &[], F::Round, 1, 2),
+    (
+        "round_half_even",
+        &["bankers_round"],
+        F::RoundHalfEven,
+        1,
+        2,
+    ),
+    ("floor", &[], F::Floor, 1, 1),
+    ("ceil", &["ceiling"], F::Ceil, 1, 1),
+    ("abs", &[], F::Abs, 1, 1),
+    ("mod", &[], F::Mod, 2, 2),
+    ("year", &[], F::Year, 1, 1),
+    ("month", &[], F::Month, 1, 1),
+    ("day", &["day_of_month"], F::Day, 1, 1),
+    ("quarter", &[], F::Quarter, 1, 1),
+    ("day_of_week", &["weekday", "dayofweek"], F::DayOfWeek, 1, 1),
+    ("day_of_year", &["dayofyear"], F::DayOfYear, 1, 1),
+    ("week_of_year", &["week", "iso_week"], F::WeekOfYear, 1, 1),
+    ("hour", &[], F::Hour, 1, 1),
+    ("minute", &[], F::Minute, 1, 1),
+    ("second", &[], F::Second, 1, 1),
+    ("add_days", &[], F::AddDays, 2, 2),
+    ("add_months", &[], F::AddMonths, 2, 2),
+    ("add_hours", &[], F::AddHours, 2, 2),
+    ("add_minutes", &[], F::AddMinutes, 2, 2),
+    ("add_seconds", &[], F::AddSeconds, 2, 2),
+    (
+        "days_between",
+        &["date_diff", "datediff"],
+        F::DaysBetween,
+        2,
+        2,
+    ),
+    ("first_day", &["first_day_of_month"], F::FirstDay, 1, 1),
+    ("last_day", &["last_day_of_month"], F::LastDay, 1, 1),
+    ("to_date", &["date"], F::ToDate, 1, 2),
+    ("to_timestamp", &["timestamp"], F::ToTimestamp, 1, 2),
+    ("format_date", &["date_format"], F::FormatDate, 2, 2),
+    ("to_text", &["to_string", "text", "string"], F::ToText, 1, 1),
+    ("to_number", &["to_decimal", "number"], F::ToNumber, 1, 1),
+    ("to_integer", &["to_int", "integer"], F::ToInteger, 1, 1),
+];
+
+/// Names of all functions (for documentation and hints).
+pub fn names() -> impl Iterator<Item = &'static str> {
+    FUNCS.iter().map(|f| f.0)
+}
+
+/// A function in an expression, with its regular expression or date
+/// pattern prepared.
+#[derive(Debug, Clone)]
+pub struct Func {
+    f: F,
+    name: &'static str,
+    re: Option<Regex>,
+    pattern: Option<Vec<Pat>>,
+}
+
+impl Func {
+    /// Looks up `name` and checks the number of arguments.
+    pub fn new(name: &str, args: &[Expr]) -> Result<Func, String> {
+        let lower = name.to_ascii_lowercase();
+        let Some(&(canon, _, f, min, max)) = FUNCS
+            .iter()
+            .find(|(n, alt, ..)| *n == lower || alt.contains(&lower.as_str()))
+        else {
+            let hint = crate::suggest::closest(&lower, names())
+                .map(|c| format!("did you mean `{c}`? "))
+                .unwrap_or_default();
+            return Err(format!(
+                "unknown function `{name}` ({hint}functions: {})",
+                names().collect::<Vec<_>>().join(", ")
+            ));
+        };
+        if args.len() < min || args.len() > max {
+            let want = if min == max {
+                format!("{min}")
+            } else if max >= 64 {
+                format!("{min} or more")
+            } else {
+                format!("{min} to {max}")
+            };
+            return Err(format!(
+                "{canon}() takes {want} arguments, not {}{}",
+                args.len(),
+                usage(f)
+                    .map(|u| format!(" (for example {u})"))
+                    .unwrap_or_default()
+            ));
+        }
+        let lit = |i: usize, what: &str| -> Result<String, String> {
+            match args.get(i) {
+                Some(Expr::Lit(Value::Text(s))) => Ok(s.clone()),
+                _ => Err(format!("{canon}(): the {what} must be text in quotes")),
+            }
+        };
+        let mut func = Func {
+            f,
+            name: canon,
+            re: None,
+            pattern: None,
+        };
+        match f {
+            F::RegexReplace | F::RegexMatch | F::RegexExtract => {
+                let p = lit(1, "pattern")?;
+                func.re =
+                    Some(Regex::new(&p).map_err(|e| format!("{canon}(): bad pattern `{p}`: {e}"))?);
+            }
+            F::FormatDate => func.pattern = Some(date_pattern(&lit(1, "date pattern")?)?),
+            F::ToDate | F::ToTimestamp if args.len() == 2 => {
+                func.pattern = Some(date_pattern(&lit(1, "date pattern")?)?)
+            }
+            _ => {}
+        }
+        Ok(func)
+    }
+
+    pub fn name(&self) -> &'static str {
+        self.name
+    }
+
+    /// Checks resolved arguments (nothing to check yet beyond parsing).
+    pub fn check(&self, _args: &[Expr]) -> Result<(), String> {
+        Ok(())
+    }
+
+    pub fn data_type(&self, args: &[Expr]) -> DataType {
+        let a = || args[0].data_type();
+        match self.f {
+            F::Coalesce => unify(&args.iter().collect::<Vec<_>>()),
+            F::If => unify(&[&args[1], &args[2]]),
+            F::NullIf => a(),
+            F::Trim
+            | F::Ltrim
+            | F::Rtrim
+            | F::Upper
+            | F::Lower
+            | F::InitCap
+            | F::Left
+            | F::Right
+            | F::Substr
+            | F::Replace
+            | F::RegexReplace
+            | F::RegexExtract
+            | F::PadLeft
+            | F::PadRight
+            | F::Concat
+            | F::OnlyDigits
+            | F::RemoveDigits
+            | F::SplitPart
+            | F::NormalizeWidth
+            | F::FormatDate
+            | F::ToText => DataType::String,
+            F::RegexMatch => DataType::Boolean,
+            F::Length
+            | F::Year
+            | F::Month
+            | F::Day
+            | F::Quarter
+            | F::DayOfWeek
+            | F::DayOfYear
+            | F::WeekOfYear
+            | F::Hour
+            | F::Minute
+            | F::Second
+            | F::DaysBetween
+            | F::ToInteger => DataType::Integer,
+            F::Round | F::RoundHalfEven => match numeric(a()) {
+                DataType::Decimal { .. } => DataType::Decimal {
+                    precision: 38,
+                    scale: match args.get(1) {
+                        Some(Expr::Lit(Value::Int(n))) => (*n).clamp(0, 28) as u8,
+                        None => 0,
+                        _ => crate::expr::DIV_SCALE as u8,
+                    },
+                },
+                t => t,
+            },
+            F::Floor | F::Ceil => match numeric(a()) {
+                DataType::Decimal { .. } => DataType::Decimal {
+                    precision: 38,
+                    scale: 0,
+                },
+                t => t,
+            },
+            F::Abs => numeric(a()),
+            F::Mod => {
+                let (x, y) = (numeric(a()), numeric(args[1].data_type()));
+                if x == y { x } else { numeric(DataType::String) }
+            }
+            F::AddDays | F::AddMonths | F::FirstDay | F::LastDay => match a() {
+                DataType::Timestamp => DataType::Timestamp,
+                _ => DataType::Date,
+            },
+            F::AddHours | F::AddMinutes | F::AddSeconds | F::ToTimestamp => DataType::Timestamp,
+            F::ToDate => DataType::Date,
+            F::ToNumber => match a() {
+                t @ (DataType::Decimal { .. } | DataType::Integer | DataType::Float) => t,
+                _ => numeric(DataType::String),
+            },
+        }
+    }
+
+    /// Calls the function on a row. The result has [`Func::data_type`].
+    pub fn call(&self, args: &[Expr], row: &[Value]) -> Result<Value, String> {
+        let v = self.raw(args, row)?;
+        let ty = self.data_type(args);
+        Ok(conform(&v, ty).unwrap_or(v))
+    }
+
+    fn raw(&self, args: &[Expr], row: &[Value]) -> Result<Value, String> {
+        let arg = |i: usize| args[i].value(row).map(|v| v.into_owned());
+        // Text of argument `i`; `None` for NULL.
+        let text = |i: usize| -> Result<Option<String>, String> {
+            let v = args[i].value(row)?;
+            Ok((!v.is_null()).then(|| v.to_string()))
+        };
+        let int = |i: usize| -> Result<Option<i64>, String> {
+            let v = args[i].value(row)?;
+            match num(&args[i], &v)? {
+                None => Ok(None),
+                Some(Num::Int(n)) => Ok(Some(n)),
+                Some(n) => match n.dec() {
+                    Some(d) if d.fract().is_zero() => Ok(d.to_string().parse().ok()),
+                    _ => Err(format!(
+                        "{}(): {} is `{v}`, not a whole number",
+                        self.name,
+                        args[i].describe()
+                    )),
+                },
+            }
+        };
+        let s = |f: &dyn Fn(String) -> String| -> Result<Value, String> {
+            Ok(match text(0)? {
+                Some(t) => Value::Text(f(t)),
+                None => Value::Null,
+            })
+        };
+        let date = |i: usize| -> Result<Option<Timestamp>, String> {
+            let v = args[i].value(row)?;
+            to_ts(&v).map_err(|_| {
+                format!(
+                    "{}(): {} is `{v}`, not a date",
+                    self.name,
+                    args[i].describe()
+                )
+            })
+        };
+        let part = |f: &dyn Fn(Timestamp) -> i64| -> Result<Value, String> {
+            Ok(date(0)?.map(|t| Value::Int(f(t))).unwrap_or(Value::Null))
+        };
+        let keep = |orig: &Value, t: Timestamp| -> Value {
+            match orig {
+                Value::Timestamp(_) => Value::Timestamp(t),
+                Value::Text(s) if parse_date(s).is_none() => Value::Timestamp(t),
+                _ => Value::Date(t.date),
+            }
+        };
+        Ok(match self.f {
+            F::Coalesce => {
+                for a in args {
+                    let v = a.value(row)?;
+                    if !v.is_null() {
+                        return Ok(v.into_owned());
+                    }
+                }
+                Value::Null
+            }
+            F::NullIf => {
+                let v = arg(0)?;
+                let same = crate::expr::Expr::Compare(
+                    Box::new(args[0].clone()),
+                    crate::expr::Op::Eq,
+                    Box::new(args[1].clone()),
+                )
+                .eval(row)?;
+                if same { Value::Null } else { v }
+            }
+            F::If => {
+                if truth(&args[0], &arg(0)?)? {
+                    arg(1)?
+                } else {
+                    arg(2)?
+                }
+            }
+            F::Trim => s(&|t| t.trim().to_string())?,
+            F::Ltrim => s(&|t| t.trim_start().to_string())?,
+            F::Rtrim => s(&|t| t.trim_end().to_string())?,
+            F::Upper => s(&|t| t.to_uppercase())?,
+            F::Lower => s(&|t| t.to_lowercase())?,
+            F::InitCap => s(&initcap)?,
+            F::Length => match text(0)? {
+                Some(t) => Value::Int(t.chars().count() as i64),
+                None => Value::Null,
+            },
+            F::Left | F::Right => {
+                let (Some(t), Some(n)) = (text(0)?, int(1)?) else {
+                    return Ok(Value::Null);
+                };
+                let n = n.max(0) as usize;
+                let len = t.chars().count();
+                Value::Text(if self.f == F::Left {
+                    t.chars().take(n).collect()
+                } else {
+                    t.chars().skip(len.saturating_sub(n)).collect()
+                })
+            }
+            F::Substr => {
+                let (Some(t), Some(start)) = (text(0)?, int(1)?) else {
+                    return Ok(Value::Null);
+                };
+                let skip = (start.max(1) - 1) as usize;
+                let it = t.chars().skip(skip);
+                Value::Text(match args.get(2) {
+                    Some(_) => match int(2)? {
+                        Some(n) => it.take(n.max(0) as usize).collect(),
+                        None => return Ok(Value::Null),
+                    },
+                    None => it.collect(),
+                })
+            }
+            F::Replace => {
+                let (Some(t), Some(from)) = (text(0)?, text(1)?) else {
+                    return Ok(Value::Null);
+                };
+                let to = text(2)?.unwrap_or_default();
+                if from.is_empty() {
+                    Value::Text(t)
+                } else {
+                    Value::Text(t.replace(&from, &to))
+                }
+            }
+            F::RegexReplace => {
+                let Some(t) = text(0)? else {
+                    return Ok(Value::Null);
+                };
+                let to = text(2)?.unwrap_or_default();
+                Value::Text(self.re().replace_all(&t, to.as_str()).into_owned())
+            }
+            F::RegexMatch => match text(0)? {
+                Some(t) => Value::Bool(self.re().is_match(&t)),
+                None => Value::Null,
+            },
+            F::RegexExtract => {
+                let Some(t) = text(0)? else {
+                    return Ok(Value::Null);
+                };
+                let re = self.re();
+                let group = match args.get(2) {
+                    Some(_) => int(2)?.unwrap_or(0).max(0) as usize,
+                    None if re.captures_len() > 1 => 1,
+                    None => 0,
+                };
+                re.captures(&t)
+                    .and_then(|c| c.get(group))
+                    .map(|m| Value::Text(m.as_str().to_string()))
+                    .unwrap_or(Value::Null)
+            }
+            F::PadLeft | F::PadRight => {
+                let (Some(t), Some(n)) = (text(0)?, int(1)?) else {
+                    return Ok(Value::Null);
+                };
+                let fill = match args.get(2) {
+                    Some(_) => text(2)?.unwrap_or_default(),
+                    None => " ".into(),
+                };
+                let Some(c) = fill.chars().next() else {
+                    return Ok(Value::Text(t));
+                };
+                let len = t.chars().count();
+                let pad: String =
+                    std::iter::repeat_n(c, (n.max(0) as usize).saturating_sub(len)).collect();
+                Value::Text(if self.f == F::PadLeft {
+                    pad + &t
+                } else {
+                    t + &pad
+                })
+            }
+            F::Concat => {
+                let mut out = String::new();
+                for i in 0..args.len() {
+                    out.push_str(&text(i)?.unwrap_or_default());
+                }
+                Value::Text(out)
+            }
+            F::OnlyDigits => s(&|t| t.chars().filter(char::is_ascii_digit).collect())?,
+            F::RemoveDigits => s(&|t| t.chars().filter(|c| !c.is_ascii_digit()).collect())?,
+            F::SplitPart => {
+                let (Some(t), Some(sep), Some(n)) = (text(0)?, text(1)?, int(2)?) else {
+                    return Ok(Value::Null);
+                };
+                if n < 1 || sep.is_empty() {
+                    return Err(format!(
+                        "split_part(): the part number starts at 1 and the separator can't be empty (for example {})",
+                        usage(F::SplitPart).unwrap_or_default()
+                    ));
+                }
+                t.split(sep.as_str())
+                    .nth(n as usize - 1)
+                    .map(|p| Value::Text(p.to_string()))
+                    .unwrap_or(Value::Null)
+            }
+            F::NormalizeWidth => {
+                s(&|t| hoppin_encoding::normalize::normalize_width(&t).into_owned())?
+            }
+            F::Round | F::RoundHalfEven => {
+                let v = arg(0)?;
+                let Some(n) = num(&args[0], &v)? else {
+                    return Ok(Value::Null);
+                };
+                let places = match args.get(1) {
+                    Some(_) => match int(1)? {
+                        Some(p) => p,
+                        None => return Ok(Value::Null),
+                    },
+                    None => 0,
+                };
+                let strategy = if self.f == F::Round {
+                    RoundingStrategy::MidpointAwayFromZero
+                } else {
+                    RoundingStrategy::MidpointNearestEven
+                };
+                round(n, places, strategy)?
+            }
+            F::Floor | F::Ceil => {
+                let v = arg(0)?;
+                match num(&args[0], &v)? {
+                    None => Value::Null,
+                    Some(Num::Int(i)) => Value::Int(i),
+                    Some(Num::Float(f)) => Value::Float(if self.f == F::Floor {
+                        f.floor()
+                    } else {
+                        f.ceil()
+                    }),
+                    Some(Num::Dec(d)) => dec_value(if self.f == F::Floor {
+                        d.floor()
+                    } else {
+                        d.ceil()
+                    }),
+                }
+            }
+            F::Abs => {
+                let v = arg(0)?;
+                match num(&args[0], &v)? {
+                    None => Value::Null,
+                    Some(Num::Int(i)) => match i.checked_abs() {
+                        Some(a) => Value::Int(a),
+                        None => dec_value(Decimal::from(i).abs()),
+                    },
+                    Some(Num::Float(f)) => Value::Float(f.abs()),
+                    Some(Num::Dec(d)) => dec_value(d.abs()),
+                }
+            }
+            F::Mod => {
+                let e = Expr::Arith(
+                    Box::new(args[0].clone()),
+                    crate::expr::Arith::Rem,
+                    Box::new(args[1].clone()),
+                );
+                e.value(row)?.into_owned()
+            }
+            F::Year => part(&|t| t.date.year as i64)?,
+            F::Month => part(&|t| t.date.month as i64)?,
+            F::Day => part(&|t| t.date.day as i64)?,
+            F::Quarter => part(&|t| (t.date.month as i64 - 1) / 3 + 1)?,
+            F::DayOfWeek => part(&|t| iso_weekday(t.date))?,
+            F::DayOfYear => {
+                part(&|t| days(t.date) - days(Date::new(t.date.year, 1, 1).unwrap()) + 1)?
+            }
+            F::WeekOfYear => part(&|t| iso_week(t.date))?,
+            F::Hour => part(&|t| t.hour as i64)?,
+            F::Minute => part(&|t| t.minute as i64)?,
+            F::Second => part(&|t| t.second as i64)?,
+            F::AddDays | F::AddMonths => {
+                let orig = arg(0)?;
+                let (Some(t), Some(n)) = (date(0)?, int(1)?) else {
+                    return Ok(Value::Null);
+                };
+                let d = if self.f == F::AddDays {
+                    from_days(days(t.date) + n)
+                } else {
+                    add_months(t.date, n)
+                }
+                .ok_or_else(|| format!("{}(): the date is out of range", self.name))?;
+                keep(&orig, Timestamp { date: d, ..t })
+            }
+            F::AddHours | F::AddMinutes | F::AddSeconds => {
+                let (Some(t), Some(n)) = (date(0)?, int(1)?) else {
+                    return Ok(Value::Null);
+                };
+                let unit = match self.f {
+                    F::AddHours => 3600,
+                    F::AddMinutes => 60,
+                    _ => 1,
+                };
+                let secs = days(t.date) * 86400
+                    + t.hour as i64 * 3600
+                    + t.minute as i64 * 60
+                    + t.second as i64
+                    + n.saturating_mul(unit);
+                let d = from_days(secs.div_euclid(86400))
+                    .ok_or_else(|| format!("{}(): the date is out of range", self.name))?;
+                let r = secs.rem_euclid(86400);
+                Value::Timestamp(Timestamp {
+                    date: d,
+                    hour: (r / 3600) as u8,
+                    minute: (r % 3600 / 60) as u8,
+                    second: (r % 60) as u8,
+                    nanos: t.nanos,
+                })
+            }
+            F::DaysBetween => {
+                let (Some(a), Some(b)) = (date(0)?, date(1)?) else {
+                    return Ok(Value::Null);
+                };
+                Value::Int(days(b.date) - days(a.date))
+            }
+            F::FirstDay | F::LastDay => {
+                let orig = arg(0)?;
+                let Some(t) = date(0)? else {
+                    return Ok(Value::Null);
+                };
+                let d = t.date;
+                let day = if self.f == F::FirstDay {
+                    1
+                } else {
+                    month_days(d.year, d.month)
+                };
+                keep(
+                    &orig,
+                    Timestamp {
+                        date: Date::new(d.year, d.month, day).unwrap_or(d),
+                        ..t
+                    },
+                )
+            }
+            F::ToDate | F::ToTimestamp => {
+                let v = arg(0)?;
+                if v.is_null() {
+                    return Ok(Value::Null);
+                }
+                let t = match (&self.pattern, &v) {
+                    (Some(p), _) => {
+                        let s = v.to_string();
+                        parse_with(p, s.trim()).ok_or_else(|| {
+                            format!(
+                                "{}(): {} is `{s}`, which does not match the pattern",
+                                self.name,
+                                args[0].describe()
+                            )
+                        })?
+                    }
+                    _ => match to_ts(&v) {
+                        Ok(Some(t)) => t,
+                        _ => {
+                            return Err(format!(
+                                "{}(): {} is `{v}`, not a date (give the pattern, for example to_date(列, 'yyyy/MM/dd'))",
+                                self.name,
+                                args[0].describe()
+                            ));
+                        }
+                    },
+                };
+                if self.f == F::ToDate {
+                    Value::Date(t.date)
+                } else {
+                    Value::Timestamp(t)
+                }
+            }
+            F::FormatDate => match date(0)? {
+                Some(t) => Value::Text(format_with(self.pattern.as_deref().unwrap_or(&[]), t)),
+                None => Value::Null,
+            },
+            F::ToText => match arg(0)? {
+                Value::Null => Value::Null,
+                v => Value::Text(v.to_string()),
+            },
+            F::ToNumber => {
+                let v = arg(0)?;
+                match num(&args[0], &v)? {
+                    None => Value::Null,
+                    Some(n) => n.value(),
+                }
+            }
+            F::ToInteger => match int(0)? {
+                Some(i) => Value::Int(i),
+                None => Value::Null,
+            },
+        })
+    }
+
+    fn re(&self) -> &Regex {
+        self.re.as_ref().expect("compiled in Func::new")
+    }
+}
+
+fn usage(f: F) -> Option<&'static str> {
+    Some(match f {
+        F::Coalesce => "coalesce(備考, '')",
+        F::NullIf => "null_if(区分, '-')",
+        F::If => "if(金額 < 0, '返品', '売上')",
+        F::Left => "left(コード, 3)",
+        F::Right => "right(コード, 3)",
+        F::Substr => "substr(コード, 2, 3)",
+        F::Replace => "replace(電話, '-', '')",
+        F::RegexReplace => "regex_replace(電話, '[^0-9]', '')",
+        F::RegexMatch => "regex_match(コード, '^[A-Z]{2}[0-9]+$')",
+        F::RegexExtract => "regex_extract(住所, '(東京都|大阪府)')",
+        F::PadLeft => "pad_left(コード, 6, '0')",
+        F::PadRight => "pad_right(名前, 10)",
+        F::SplitPart => "split_part(氏名, ' ', 1)",
+        F::Round | F::RoundHalfEven => "round(金額 * 1.1, 0)",
+        F::Mod => "mod(番号, 2)",
+        F::AddDays => "add_days(売上日, 30)",
+        F::AddMonths => "add_months(売上日, -1)",
+        F::DaysBetween => "days_between(受注日, 出荷日)",
+        F::FormatDate => "format_date(売上日, 'yyyyMM')",
+        _ => return None,
+    })
+}
+
+fn initcap(t: String) -> String {
+    let mut out = String::with_capacity(t.len());
+    let mut start = true;
+    for c in t.chars() {
+        if start {
+            out.extend(c.to_uppercase());
+        } else {
+            out.extend(c.to_lowercase());
+        }
+        start = !c.is_alphanumeric();
+    }
+    out
+}
+
+fn round(n: Num, places: i64, strategy: RoundingStrategy) -> Result<Value, String> {
+    let shift = |d: Decimal, p: i64| -> Option<Decimal> {
+        if p >= 0 {
+            return Some(d.round_dp_with_strategy(p.min(28) as u32, strategy));
+        }
+        let f = Decimal::from(10i64.checked_pow((-p).min(18) as u32)?);
+        Some((d / f).round_dp_with_strategy(0, strategy) * f)
+    };
+    Ok(match n {
+        Num::Int(i) if places >= 0 => Value::Int(i),
+        Num::Int(i) => {
+            let d = shift(Decimal::from(i), places).ok_or("round(): too many places")?;
+            Value::Int(d.to_string().parse().map_err(|_| "round(): out of range")?)
+        }
+        Num::Float(f) => {
+            let d = Decimal::try_from(f).map_err(|_| "round(): the number is out of range")?;
+            let r = shift(d, places).ok_or("round(): too many places")?;
+            Value::Float(r.to_string().parse().unwrap_or(f))
+        }
+        Num::Dec(d) => dec_value(shift(d, places).ok_or("round(): too many places")?),
+    })
+}
+
+/// Midnight on `d`.
+pub(crate) fn midnight(d: Date) -> Timestamp {
+    Timestamp {
+        date: d,
+        hour: 0,
+        minute: 0,
+        second: 0,
+        nanos: 0,
+    }
+}
+
+/// A date or timestamp from a value; text is read like input files
+/// (`2026/11/4`, `令和8年11月4日`, ...).
+fn to_ts(v: &Value) -> Result<Option<Timestamp>, ()> {
+    Ok(Some(match v {
+        Value::Null => return Ok(None),
+        Value::Date(d) => midnight(*d),
+        Value::Timestamp(t) => *t,
+        Value::Text(s) if s.trim().is_empty() => return Ok(None),
+        Value::Text(s) => match parse_date(s) {
+            Some(d) => midnight(d),
+            None => parse_timestamp(s).ok_or(())?,
+        },
+        Value::Int(i) if (10000101..=99991231).contains(i) => {
+            midnight(parse_date(&i.to_string()).ok_or(())?)
+        }
+        _ => return Err(()),
+    }))
+}
+
+fn month_days(y: u16, m: u8) -> u8 {
+    (28..=31)
+        .rev()
+        .find(|&d| Date::new(y, m, d).is_some())
+        .unwrap_or(28)
+}
+
+/// Days since 1970-01-01.
+fn days(d: Date) -> i64 {
+    let (y, m, d) = (d.year as i64, d.month as i64, d.day as i64);
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146097 + doe - 719468
+}
+
+fn from_days(z: i64) -> Option<Date> {
+    let z = z + 719468;
+    let era = z.div_euclid(146097);
+    let doe = z - era * 146097;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + if m <= 2 { 1 } else { 0 };
+    Date::new(u16::try_from(y).ok()?, m as u8, d as u8)
+}
+
+fn add_months(d: Date, n: i64) -> Option<Date> {
+    let total = d.year as i64 * 12 + (d.month as i64 - 1) + n;
+    let y = u16::try_from(total.div_euclid(12)).ok()?;
+    let m = (total.rem_euclid(12) + 1) as u8;
+    Date::new(y, m, d.day.min(month_days(y, m)))
+}
+
+/// Monday = 1 … Sunday = 7.
+fn iso_weekday(d: Date) -> i64 {
+    (days(d) + 3).rem_euclid(7) + 1
+}
+
+fn iso_week(d: Date) -> i64 {
+    let wd = iso_weekday(d);
+    let thursday = days(d) - wd + 4;
+    let y = from_days(thursday).map(|t| t.year).unwrap_or(d.year);
+    let jan1 = Date::new(y, 1, 1).map(days).unwrap_or(thursday);
+    (thursday - jan1) / 7 + 1
+}
+
+/// A piece of a date pattern.
+#[derive(Debug, Clone, PartialEq)]
+enum Pat {
+    Year4,
+    Year2,
+    Month(bool),
+    Day(bool),
+    Hour(bool),
+    Minute(bool),
+    Second(bool),
+    Fraction(usize),
+    Lit(String),
+}
+
+/// Parses a Java-style date pattern: `yyyy`, `yy`, `MM`, `M`, `dd`, `d`,
+/// `HH`, `mm`, `ss`, `SSS`, text in single quotes; other characters
+/// (`/`, `-`, `年`, ...) stand for themselves.
+fn date_pattern(p: &str) -> Result<Vec<Pat>, String> {
+    let chars: Vec<char> = p.chars().collect();
+    let mut out = Vec::new();
+    let mut i = 0;
+    let lit = |out: &mut Vec<Pat>, c: char| match out.last_mut() {
+        Some(Pat::Lit(s)) => s.push(c),
+        _ => out.push(Pat::Lit(c.to_string())),
+    };
+    while i < chars.len() {
+        let c = chars[i];
+        let mut n = 1;
+        while i + n < chars.len() && chars[i + n] == c {
+            n += 1;
+        }
+        let two = n >= 2;
+        let pat = match c {
+            'y' if n == 2 => Pat::Year2,
+            'y' => Pat::Year4,
+            'M' => Pat::Month(two),
+            'd' => Pat::Day(two),
+            'H' => Pat::Hour(two),
+            'm' => Pat::Minute(two),
+            's' => Pat::Second(two),
+            'S' => Pat::Fraction(n),
+            '\'' => {
+                let end = chars[i + 1..]
+                    .iter()
+                    .position(|&d| d == '\'')
+                    .ok_or_else(|| format!("date pattern `{p}`: a ' is missing its closing '"))?;
+                if end == 0 {
+                    lit(&mut out, '\'');
+                } else {
+                    for &d in &chars[i + 1..i + 1 + end] {
+                        lit(&mut out, d);
+                    }
+                }
+                i += end + 2;
+                continue;
+            }
+            c if c.is_ascii_alphabetic() => {
+                return Err(format!(
+                    "date pattern `{p}`: unknown letter `{c}` (yyyy, yy, MM, M, dd, d, HH, mm, ss, SSS; put other text in single quotes)"
+                ));
+            }
+            c => {
+                lit(&mut out, c);
+                i += 1;
+                continue;
+            }
+        };
+        out.push(pat);
+        i += n;
+    }
+    Ok(out)
+}
+
+fn format_with(p: &[Pat], t: Timestamp) -> String {
+    let mut s = String::new();
+    for x in p {
+        let (v, two) = match x {
+            Pat::Year4 => {
+                s.push_str(&format!("{:04}", t.date.year));
+                continue;
+            }
+            Pat::Year2 => (t.date.year as u32 % 100, true),
+            Pat::Month(w) => (t.date.month as u32, *w),
+            Pat::Day(w) => (t.date.day as u32, *w),
+            Pat::Hour(w) => (t.hour as u32, *w),
+            Pat::Minute(w) => (t.minute as u32, *w),
+            Pat::Second(w) => (t.second as u32, *w),
+            Pat::Fraction(n) => {
+                let f = format!("{:09}", t.nanos);
+                s.push_str(&f[..(*n).min(9)]);
+                continue;
+            }
+            Pat::Lit(l) => {
+                s.push_str(l);
+                continue;
+            }
+        };
+        if two {
+            s.push_str(&format!("{v:02}"));
+        } else {
+            s.push_str(&v.to_string());
+        }
+    }
+    s
+}
+
+fn parse_with(p: &[Pat], s: &str) -> Option<Timestamp> {
+    let mut rest = s;
+    let (mut y, mut mo, mut d) = (1970u16, 1u8, 1u8);
+    let (mut h, mut mi, mut se, mut ns) = (0u8, 0u8, 0u8, 0u32);
+    let digits = |rest: &mut &str, min: usize, max: usize| -> Option<u32> {
+        let n = rest
+            .bytes()
+            .take(max)
+            .take_while(u8::is_ascii_digit)
+            .count();
+        if n < min {
+            return None;
+        }
+        let v = rest[..n].parse().ok()?;
+        *rest = &rest[n..];
+        Some(v)
+    };
+    for x in p {
+        match x {
+            Pat::Year4 => y = digits(&mut rest, 4, 4)? as u16,
+            Pat::Year2 => y = 2000 + digits(&mut rest, 2, 2)? as u16,
+            Pat::Month(w) => mo = digits(&mut rest, if *w { 2 } else { 1 }, 2)? as u8,
+            Pat::Day(w) => d = digits(&mut rest, if *w { 2 } else { 1 }, 2)? as u8,
+            Pat::Hour(w) => h = digits(&mut rest, if *w { 2 } else { 1 }, 2)? as u8,
+            Pat::Minute(w) => mi = digits(&mut rest, if *w { 2 } else { 1 }, 2)? as u8,
+            Pat::Second(w) => se = digits(&mut rest, if *w { 2 } else { 1 }, 2)? as u8,
+            Pat::Fraction(n) => {
+                let before = rest.len();
+                let v = digits(&mut rest, 1, 9)?;
+                let got = before - rest.len();
+                ns = v * 10u32.pow(9 - got as u32);
+                let _ = n;
+            }
+            Pat::Lit(l) => rest = rest.strip_prefix(l.as_str())?,
+        }
+    }
+    if !rest.is_empty() || h > 23 || mi > 59 || se > 59 {
+        return None;
+    }
+    Some(Timestamp {
+        date: Date::new(y, mo, d)?,
+        hour: h,
+        minute: mi,
+        second: se,
+        nanos: ns,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::expr::parse;
+    use hoppin_core::data::{Field, Schema};
+
+    fn schema() -> Schema {
+        Schema::new(vec![
+            Field::new("名", DataType::String),
+            Field::new(
+                "金額",
+                DataType::Decimal {
+                    precision: 12,
+                    scale: 2,
+                },
+            ),
+            Field::new("日", DataType::Date),
+            Field::new("空", DataType::String),
+            Field::new("数", DataType::Integer),
+        ])
+    }
+
+    fn row() -> Vec<Value> {
+        vec![
+            Value::Text("　山田 太郎 ".into()),
+            Value::Decimal("1234.565".into()),
+            Value::Date(Date::new(2024, 1, 31).unwrap()),
+            Value::Null,
+            Value::Int(-7),
+        ]
+    }
+
+    fn calc(e: &str) -> Value {
+        let mut x = parse(e).unwrap_or_else(|err| panic!("{e}: {err}"));
+        x.resolve(&schema())
+            .unwrap_or_else(|err| panic!("{e}: {err}"));
+        x.value(&row())
+            .unwrap_or_else(|err| panic!("{e}: {err}"))
+            .into_owned()
+    }
+
+    fn t(s: &str) -> Value {
+        Value::Text(s.into())
+    }
+
+    #[test]
+    fn text() {
+        assert_eq!(calc("trim(名)"), t("山田 太郎"));
+        assert_eq!(calc("upper('abc') || lower('DEF')"), t("ABCdef"));
+        assert_eq!(calc("initcap('hello wORLD')"), t("Hello World"));
+        assert_eq!(calc("length(trim(名))"), Value::Int(5));
+        assert_eq!(calc("left('東京都港区', 3)"), t("東京都"));
+        assert_eq!(calc("right('東京都港区', 2)"), t("港区"));
+        assert_eq!(calc("substr('ABCDEF', 2, 3)"), t("BCD"));
+        assert_eq!(calc("substr('ABCDEF', 4)"), t("DEF"));
+        assert_eq!(calc("replace('03-1234-5678', '-', '')"), t("0312345678"));
+        assert_eq!(
+            calc("regex_replace('Tel: 03-1234', '[^0-9]', '')"),
+            t("031234")
+        );
+        assert_eq!(
+            calc("regex_match('AB123', '^[A-Z]+[0-9]+$')"),
+            Value::Bool(true)
+        );
+        assert_eq!(
+            calc("regex_extract('大阪府大阪市', '(東京都|大阪府)')"),
+            t("大阪府")
+        );
+        assert_eq!(calc("pad_left('42', 5, '0')"), t("00042"));
+        assert_eq!(calc("pad_right('ab', 4)"), t("ab  "));
+        assert_eq!(calc("concat('a', 空, 'b')"), t("ab"));
+        assert_eq!(calc("only_digits('A1-2b3')"), t("123"));
+        assert_eq!(calc("split_part('a,b,c', ',', 2)"), t("b"));
+        assert_eq!(calc("split_part('a,b', ',', 5)"), Value::Null);
+        assert_eq!(
+            calc("normalize_width('ＡＢＣ１２３ｱｲｳ')"),
+            t("ABC123アイウ")
+        );
+        assert_eq!(calc("trim(空)"), Value::Null);
+    }
+
+    #[test]
+    fn numbers() {
+        let d = |s: &str| Value::Decimal(s.into());
+        assert_eq!(calc("round(金額, 2)"), d("1234.57"));
+        assert_eq!(calc("round(-2.5)"), d("-3"));
+        assert_eq!(calc("round_half_even(2.5)"), d("2"));
+        assert_eq!(calc("round(1234, -2)"), Value::Int(1200));
+        assert_eq!(calc("floor(金額)"), d("1234"));
+        assert_eq!(calc("ceil(金額)"), d("1235"));
+        assert_eq!(calc("abs(数)"), Value::Int(7));
+        assert_eq!(calc("mod(数, 3)"), Value::Int(-1));
+        assert_eq!(calc("to_number('▲1,200')"), d("-1200"));
+        assert_eq!(calc("to_integer('12')"), Value::Int(12));
+        assert_eq!(calc("coalesce(空, 名, 'x')"), t("　山田 太郎 "));
+        assert_eq!(calc("coalesce(空, '0') "), t("0"));
+        assert_eq!(calc("null_if(数, -7)"), Value::Null);
+        assert_eq!(calc("if(数 < 0, '返品', '売上')"), t("返品"));
+    }
+
+    #[test]
+    fn dates() {
+        let date = |y, m, d| Value::Date(Date::new(y, m, d).unwrap());
+        assert_eq!(calc("year(日) * 100 + month(日)"), Value::Int(202401));
+        assert_eq!(calc("add_months(日, 1)"), date(2024, 2, 29));
+        assert_eq!(calc("add_months(日, -13)"), date(2022, 12, 31));
+        assert_eq!(calc("add_days(日, 1)"), date(2024, 2, 1));
+        assert_eq!(calc("add_days('2024/03/01', -1)"), date(2024, 2, 29));
+        assert_eq!(calc("days_between('2024-01-01', 日)"), Value::Int(30));
+        assert_eq!(calc("first_day(日)"), date(2024, 1, 1));
+        assert_eq!(calc("last_day('2023-02-10')"), date(2023, 2, 28));
+        assert_eq!(calc("day_of_week(日)"), Value::Int(3));
+        assert_eq!(calc("week_of_year('2021-01-03')"), Value::Int(53));
+        assert_eq!(calc("quarter(日)"), Value::Int(1));
+        assert_eq!(calc("day_of_year('2024-12-31')"), Value::Int(366));
+        assert_eq!(calc("format_date(日, 'yyyyMM')"), t("202401"));
+        assert_eq!(calc("format_date(日, 'yyyy年M月d日')"), t("2024年1月31日"));
+        assert_eq!(
+            calc("to_date('31.01.2024', 'dd.MM.yyyy')"),
+            date(2024, 1, 31)
+        );
+        assert_eq!(calc("to_date('令和6年1月31日')"), date(2024, 1, 31));
+        assert_eq!(
+            calc(
+                "format_date(add_hours(to_timestamp('2024-01-31 23:30:00'), 1), 'yyyy-MM-dd HH:mm')"
+            ),
+            t("2024-02-01 00:30")
+        );
+    }
+
+    #[test]
+    fn errors() {
+        let err = |e: &str| {
+            let mut x = match parse(e) {
+                Ok(x) => x,
+                Err(err) => return err,
+            };
+            if let Err(err) = x.resolve(&schema()) {
+                return err;
+            }
+            x.value(&row()).unwrap_err()
+        };
+        assert!(err("round()").contains("round() takes 1 to 2 arguments, not 0"));
+        assert!(err("left('a')").contains("for example left(コード, 3)"));
+        assert!(err("year(名)").contains("year(): column `名` is `　山田 太郎 `, not a date"));
+        assert!(err("regex_replace(名, 空, '')").contains("must be text in quotes"));
+        assert!(err("regex_match(名, '(')").contains("bad pattern"));
+        assert!(err("format_date(日, 'yyyy-QQ')").contains("unknown letter `Q`"));
+        assert!(err("to_date('2024-13-01', 'yyyy-MM-dd')").contains("does not match the pattern"));
+        assert!(err("to_integer(1.5)").contains("not a whole number"));
+    }
+}

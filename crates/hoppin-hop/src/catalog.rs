@@ -61,6 +61,10 @@ pub fn transform(type_id: &str) -> Support {
         "FilterRows" => eq("row filter"),
         "Constant" => eq("add constant"),
         "Dummy" => eq("no-op"),
+        "Calculator" | "StringOperations" | "ReplaceString" | "StringCut" | "SetValueConstant"
+        | "NullIf" => eq("calc (expressions)"),
+        "ValueMapper" => eq("map"),
+        "IfNull" => eq("if-null"),
 
         // Phase 2: graph engine (blocking, empty streams, aborting a run).
         "Abort" | "BlockingTransform" | "BlockUntilTransformsFinish" | "DetectEmptyStream" => {
@@ -68,17 +72,10 @@ pub fn transform(type_id: &str) -> Support {
         }
 
         // Phase 3: standard transforms.
-        "Calculator"
-        | "Formula"
-        | "StringOperations"
-        | "ReplaceString"
-        | "StringCut"
+        "Formula"
         | "RegexEval"
         | "ConcatFields"
-        | "IfNull"
         | "Coalesce"
-        | "NullIf"
-        | "ValueMapper"
         | "SwitchCase"
         | "Append"
         | "SortRows"
@@ -105,7 +102,6 @@ pub fn transform(type_id: &str) -> Support {
         | "MergeRows"
         | "DimensionLookup"
         | "CombinationLookup"
-        | "SetValueConstant"
         | "SetValueField"
         | "NumberRange"
         | "CloneRow"

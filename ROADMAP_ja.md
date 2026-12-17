@@ -72,12 +72,12 @@ Hop から取り込んだ処理、Web GUI で作った処理、手書きの定�
 
 P0:
 
-- [ ] 列操作: Select Values、Rename、Add Constants（取込時の列マッピング・列追加は実装済み）
-- [ ] Calculator、四則演算、条件式
-- [ ] 文字列: Trim、Replace、Substring、正規表現
-- [ ] If Null、デフォルト値設定
-- [ ] Value Mapper、コード変換
-- [ ] 日付: 日付計算、年月抽出、書式変換
+- [x] 列操作: Select Values、Rename、Add Constants（`select`・`remove`・`rename`・`constant`・`cast`。取込時の列マッピング・列追加もある）
+- [x] Calculator、四則演算、条件式（`calc` ステップ、[計算式](docs/pipelines.ja.md#計算式)）
+- [x] 文字列: Trim、Replace、Substring、正規表現
+- [x] If Null、デフォルト値設定（`if-null`、`coalesce`）
+- [x] Value Mapper、コード変換（`map`）
+- [x] 日付: 日付計算、年月抽出、書式変換
 - [ ] Filter Rows、Switch / Case（取込時の合計・小計・空行の除外は実装済み、`--skip-total-rows`、#56）
 - [ ] Append Streams、Union
 - [ ] Sort Rows

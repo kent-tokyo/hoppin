@@ -475,7 +475,7 @@ fn yes(e: &Element, name: &str) -> Option<bool> {
     e.text_of(name).map(|v| matches!(v, "Y" | "y" | "true"))
 }
 
-fn named(name: &str, suffix: &str) -> String {
+pub(crate) fn named(name: &str, suffix: &str) -> String {
     if suffix.is_empty() {
         name.to_string()
     } else {
@@ -527,6 +527,9 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
             note: None,
         }])
     };
+    if let Some(r) = crate::import_std::standard(s, notes) {
+        return r;
+    }
     let mut note = |text: String| notes.push(format!("{}: {text}", s.name));
     match s.type_id.as_str() {
         "CSVInput" | "CsvInput" => {
@@ -964,14 +967,15 @@ pub fn condition(c: &Element) -> Result<String, String> {
     })
 }
 
-fn column(name: &str) -> String {
+pub(crate) fn column(name: &str) -> String {
     let plain = !name.is_empty()
         && !name
             .chars()
             .any(|c| c.is_whitespace() || "=<>!(),\"'`".contains(c))
+        && !name.starts_with(['+', '-', '*', '/', '%', '|'])
         && ![
             "and", "or", "not", "is", "in", "null", "true", "false", "contains", "starts", "ends",
-            "with",
+            "with", "case", "when", "then", "else", "end",
         ]
         .contains(&name.to_ascii_lowercase().as_str())
         && !name
@@ -984,7 +988,7 @@ fn column(name: &str) -> String {
     }
 }
 
-fn literal(text: &str, ty: &str) -> String {
+pub(crate) fn literal(text: &str, ty: &str) -> String {
     let numeric =
         matches!(ty, "Integer" | "Number" | "BigNumber") && hoppin_core_decimal(text.trim());
     if numeric {
