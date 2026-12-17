@@ -82,6 +82,7 @@ Without `[[hops]]`, steps run in the order written: an input first, transforms, 
 | `abort` | `threshold` (rows allowed through, default 0), `message`: when more rows arrive, the run stops with an error and nothing is written (for checks: a filter's `false` route into `abort`). May end a branch |
 | `log` | `columns` (default: all), `limit` (rows printed), `message`: prints the rows that pass to standard error and passes them on. May end a branch |
 | `detect-empty` | nothing: sends one row of NULLs when its input has no rows, and nothing when it has some |
+| `file-list` | `folder`; `pattern` (`*` and `?`, default `*`), `subfolders` (false), `types` (`files`, `folders` or `all`; default `files`), `fail-if-none` (false): one row per match, sorted, with `filename` (full path), `short_filename`, `path`, `type` (`file` or `folder`), `size`, `lastmodifiedtime` (UTC) and `extension` (an input) |
 | `csv-output` | `file`; `encoding` (UTF-8), `delimiter` (`,`) |
 | `excel-output` | `file` (`.xlsx`) |
 | `json-output` | `file`; `format` (`lines` default, or `array`). Numbers are written with their exact digits, dates as ISO text |

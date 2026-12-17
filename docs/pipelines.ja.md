@@ -82,6 +82,7 @@ file = "out/売上_${YM}.csv"
 | `abort` | `threshold`（通してよい行数。既定 0）、`message`: それより多くの行が届くと、エラーで実行を止め、何も書き込まない（チェック用。フィルターの `false` 側を `abort` へ）。分岐の終わりに置ける |
 | `log` | `columns`（既定はすべて）、`limit`（表示する行数）、`message`: 通る行を標準エラーに表示し、そのまま次へ送る。分岐の終わりに置ける |
 | `detect-empty` | なし: 入力に行がなければ NULL の行を 1 行送り、あれば何も送らない |
+| `file-list` | `folder`。`pattern`（`*` と `?`。既定 `*`）、`subfolders`（false）、`types`（`files`、`folders`、`all`。既定 `files`）、`fail-if-none`（false）: 一致したものを 1 件 1 行で、並べ替えて送る。列は `filename`（フルパス）、`short_filename`、`path`、`type`（`file` か `folder`）、`size`、`lastmodifiedtime`（UTC）、`extension`（入力） |
 | `csv-output` | `file`。`encoding`（UTF-8）、`delimiter`（`,`） |
 | `excel-output` | `file`（`.xlsx`） |
 | `json-output` | `file`。`format`（既定 `lines`、または `array`）。数値は正確な桁で、日付は ISO 形式の文字列で書く |

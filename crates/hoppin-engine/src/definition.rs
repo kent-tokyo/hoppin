@@ -433,6 +433,16 @@ pub enum StepKind {
     },
     /// Sends one row of NULLs when its input has no rows, nothing otherwise.
     DetectEmpty,
+    /// One row per file in a folder (Hop's Get file names).
+    FileList {
+        folder: String,
+        /// `*` and `?` wildcards (default `*`).
+        pattern: String,
+        subfolders: bool,
+        types: crate::flow::ListTypes,
+        /// Stop when nothing matches (default: no rows).
+        fail_if_none: bool,
+    },
 }
 
 /// One new column of a `pivot` step.
@@ -491,6 +501,7 @@ pub const STEP_TYPES: &[&str] = &[
     "abort",
     "log",
     "detect-empty",
+    "file-list",
 ];
 
 impl StepKind {
@@ -538,6 +549,7 @@ impl StepKind {
             StepKind::Abort { .. } => "abort",
             StepKind::Log { .. } => "log",
             StepKind::DetectEmpty => "detect-empty",
+            StepKind::FileList { .. } => "file-list",
         }
     }
 
@@ -593,6 +605,7 @@ impl StepKind {
                 | StepKind::RestInput { .. }
                 | StepKind::DbInput { .. }
                 | StepKind::DataGrid { .. }
+                | StepKind::FileList { .. }
         )
     }
 
@@ -1050,6 +1063,7 @@ pub fn step_keys(ty: &str) -> Option<&'static [&'static str]> {
         "data-grid" => &["columns", "rows", "repeat"],
         "abort" => &["threshold", "message"],
         "log" => &["columns", "limit", "message"],
+        "file-list" => &["folder", "pattern", "subfolders", "types", "fail-if-none"],
         _ => return None,
     })
 }
@@ -1903,6 +1917,27 @@ fn parse_step(t: &Table, n: usize) -> Result<StepDef, String> {
             message: opt("message")?,
         },
         "detect-empty" => StepKind::DetectEmpty,
+        "file-list" => {
+            let flag = |k: &str| -> Result<bool, String> {
+                match get(k) {
+                    None => Ok(false),
+                    Some(Value::Boolean(b)) => Ok(*b),
+                    Some(_) => Err(format!("{what}: `{k}` must be true or false")),
+                }
+            };
+            StepKind::FileList {
+                folder: text(req("folder")?, "folder").map_err(|e| format!("{what}: {e}"))?,
+                pattern: opt("pattern")?.unwrap_or_else(|| "*".into()),
+                subfolders: flag("subfolders")?,
+                types: match opt("types")? {
+                    None => crate::flow::ListTypes::Files,
+                    Some(t) => {
+                        crate::flow::ListTypes::parse(&t).map_err(|e| format!("{what}: {e}"))?
+                    }
+                },
+                fail_if_none: flag("fail-if-none")?,
+            }
+        }
         _ => StepKind::Pass,
     };
     Ok(StepDef {
@@ -2512,6 +2547,27 @@ impl PipelineDef {
                     let _ = writeln!(o, "]");
                     if *repeat != 1 {
                         let _ = writeln!(o, "repeat = {repeat}");
+                    }
+                }
+                StepKind::FileList {
+                    folder,
+                    pattern,
+                    subfolders,
+                    types,
+                    fail_if_none,
+                } => {
+                    let _ = writeln!(o, "folder = {}", q(folder));
+                    if pattern != "*" {
+                        let _ = writeln!(o, "pattern = {}", q(pattern));
+                    }
+                    if *subfolders {
+                        let _ = writeln!(o, "subfolders = true");
+                    }
+                    if *types != crate::flow::ListTypes::Files {
+                        let _ = writeln!(o, "types = {}", q(types.name()));
+                    }
+                    if *fail_if_none {
+                        let _ = writeln!(o, "fail-if-none = true");
                     }
                 }
                 StepKind::Abort { threshold, message } => {

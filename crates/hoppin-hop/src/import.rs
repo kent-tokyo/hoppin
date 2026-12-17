@@ -105,6 +105,7 @@ pub fn convert(
     let mut db = DbCtx {
         project,
         urls: Vec::new(),
+        fed: file.enabled_hops().map(|h| h.to.clone()).collect(),
     };
     let mut hops: Vec<HopDef> = Vec::new();
     let mut layout = Vec::new();
@@ -423,6 +424,8 @@ pub(crate) struct DbCtx<'a> {
     pub(crate) project: &'a Project,
     /// (parameter, default URL) in the order met.
     pub(crate) urls: Vec<(String, String)>,
+    /// Transforms with an incoming hop.
+    pub(crate) fed: std::collections::HashSet<String>,
 }
 
 impl DbCtx<'_> {
@@ -549,6 +552,17 @@ fn replace_text(k: &mut StepKind, f: &dyn Fn(&str) -> String) {
         | StepKind::JsonOutput { file, .. }
         | StepKind::ParquetInput { file, .. }
         | StepKind::ParquetOutput { file, .. } => *file = f(file),
+        StepKind::FileList { folder, .. } => *folder = f(folder),
+        StepKind::DataGrid { rows, .. } => {
+            for v in rows.iter_mut().flatten() {
+                *v = f(v);
+            }
+        }
+        StepKind::Constant { columns } => {
+            for (_, v) in columns {
+                *v = f(v);
+            }
+        }
         _ => {}
     }
 }
@@ -1013,6 +1027,8 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
             Ok(out)
         }
         "Dummy" => one(StepKind::Pass),
+        "GetVariable" => get_variable(s, db.fed.contains(&s.name)),
+        "GetFileNames" => get_file_names(s, &mut note),
         "TableInput" => {
             let conn = s
                 .connection
@@ -1705,6 +1721,148 @@ fn hoppin_core_decimal(s: &str) -> bool {
         && s.chars().filter(|c| *c == '.').count() <= 1
 }
 
+/// Get variables: one row of `${...}` values when nothing feeds it (a
+/// `data-grid`), the values added to each row otherwise (a `constant`);
+/// then a `cast` for typed fields.
+fn get_variable(s: &Step, fed: bool) -> Result<Vec<StepDef>, String> {
+    let mut columns = Vec::new();
+    let mut casts = Vec::new();
+    for f in s
+        .element
+        .child("fields")
+        .map(|f| f.children_named("field").collect::<Vec<_>>())
+        .unwrap_or_default()
+    {
+        let name = f
+            .text_of("name")
+            .map(str::trim)
+            .filter(|n| !n.is_empty())
+            .ok_or("a field without a name")?
+            .to_string();
+        let value = f.text_of("variable").unwrap_or("").trim().to_string();
+        if let Some(t) = f
+            .text_of("type")
+            .map(str::trim)
+            .filter(|t| !t.is_empty() && *t != "String" && *t != "None")
+        {
+            let ty = hop_type(t, f.text_of("length"), f.text_of("precision"))
+                .ok_or_else(|| format!("field `{name}`: type {t} is not supported"))?;
+            casts.push((name.clone(), parse_type(&ty)?));
+        }
+        columns.push((name, value));
+    }
+    if columns.is_empty() {
+        return Err("no fields are set".into());
+    }
+    let kind = if fed {
+        StepKind::Constant { columns }
+    } else {
+        StepKind::DataGrid {
+            rows: vec![columns.iter().map(|(_, v)| v.clone()).collect()],
+            columns: columns.into_iter().map(|(n, _)| n).collect(),
+            repeat: 1,
+        }
+    };
+    let mut out = vec![StepDef {
+        name: s.name.clone(),
+        kind,
+        note: None,
+    }];
+    if !casts.is_empty() {
+        out.push(StepDef {
+            name: named(&s.name, "types"),
+            kind: StepKind::Cast { columns: casts },
+            note: None,
+        });
+    }
+    Ok(out)
+}
+
+/// Get file names (one folder, files listed in the transform) as `file-list`.
+fn get_file_names(s: &Step, note: &mut dyn FnMut(String)) -> Result<Vec<StepDef>, String> {
+    let e = &s.element;
+    let yes = |e: &crate::xml::Element, k: &str| {
+        matches!(
+            e.text_of(k)
+                .map(|t| t.trim().to_ascii_uppercase())
+                .as_deref(),
+            Some("Y" | "YES" | "TRUE")
+        )
+    };
+    if yes(e, "filefield") {
+        return Err(
+            "the folder names come from an incoming field; Hoppin lists folders written in the definition only"
+                .into(),
+        );
+    }
+    let files: Vec<_> = e.children_named("file").collect();
+    let file = match files.as_slice() {
+        [f] => *f,
+        [] => return Err("no folder is set".into()),
+        _ => {
+            return Err(format!(
+                "{} folders are listed; Hoppin lists one folder per step (use one file-list step per folder and an append step)",
+                files.len()
+            ));
+        }
+    };
+    let folder = file
+        .text_of("name")
+        .map(str::trim)
+        .filter(|n| !n.is_empty())
+        .ok_or("no folder is set")?
+        .to_string();
+    let mask = file.text_of("filemask").map(str::trim).unwrap_or("");
+    let pattern = if mask.is_empty() {
+        "*".to_string()
+    } else {
+        crate::import_wf::regex_to_glob(mask).ok_or_else(|| {
+            format!(
+                "the file mask `{mask}` is a regular expression Hoppin cannot turn into `*` and `?`; write the pattern with `*` and `?`"
+            )
+        })?
+    };
+    if file
+        .text_of("exclude_filemask")
+        .is_some_and(|m| !m.trim().is_empty())
+    {
+        return Err("an exclude mask is set; Hoppin's file-list has no exclude pattern yet".into());
+    }
+    let types = match e
+        .child("filter")
+        .and_then(|f| f.text_of("filterfiletype"))
+        .map(str::trim)
+    {
+        Some("only_folders") => hoppin_engine::flow::ListTypes::Folders,
+        Some("all_files") => hoppin_engine::flow::ListTypes::All,
+        _ => hoppin_engine::flow::ListTypes::Files,
+    };
+    if yes(e, "rownum") {
+        note("the row number field is not added; add a `sequence` step after it".into());
+    }
+    if e.text_of("limit")
+        .map(str::trim)
+        .is_some_and(|l| !l.is_empty() && l != "0")
+    {
+        note("the row limit is not applied; all matching files are listed".into());
+    }
+    note(
+        "columns are filename, short_filename, path, type, size, lastmodifiedtime and extension (Hop's exists/ishidden/isreadable/iswriteable/uri/rooturi are not added)"
+            .into(),
+    );
+    Ok(vec![StepDef {
+        name: s.name.clone(),
+        kind: StepKind::FileList {
+            folder,
+            pattern,
+            subfolders: yes(file, "include_subfolders"),
+            types,
+            fail_if_none: yes(e, "raiseAnExceptionIfNoFile") || yes(file, "file_required"),
+        },
+        note: None,
+    }])
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1748,6 +1906,7 @@ mod tests {
         let mut ctx = DbCtx {
             project: &project,
             urls: vec![],
+            fed: Default::default(),
         };
         let mut notes = vec![];
         assert_eq!(ctx.url("erp", &mut notes).unwrap(), "${ERP_URL}");
