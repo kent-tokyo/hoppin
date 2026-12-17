@@ -24,6 +24,7 @@
     CalendarClock,
     StepForward,
     Search,
+    FlaskConical,
   } from '@lucide/svelte';
   import { i18n } from './i18n.svelte';
   import { listenForDrops } from './drop';
@@ -68,6 +69,8 @@
     cancelRun,
     deleteSchedule,
     findFiles,
+    listTests,
+    runTest,
     matchesAll,
     shownUrl,
     openFile,
@@ -95,6 +98,8 @@
     type RunEntry,
     type ConnectionLibrary,
     type FoundFile,
+    type TestFile,
+    type TestResult,
     type Schedule,
     type Timetable,
     type RunList,
@@ -526,6 +531,45 @@
     } catch (e) {
       findError = failure(e);
     }
+  }
+
+  // --- Pipeline unit tests ------------------------------------------------
+
+  let showTests = $state(false);
+  let tests = $state<{ folder: string; tests: TestFile[] } | null>(null);
+  let testResults = $state<Record<string, TestResult | 'running'>>({});
+  let testsError = $state('');
+
+  async function loadTests() {
+    try {
+      tests = await listTests();
+      testsError = '';
+    } catch (e) {
+      testsError = failure(e);
+    }
+  }
+
+  async function runOneTest(path: string) {
+    testResults = { ...testResults, [path]: 'running' };
+    try {
+      const r = await runTest(path, secretList());
+      testResults = { ...testResults, [path]: r };
+      testsError = '';
+    } catch (e) {
+      testResults = Object.fromEntries(Object.entries(testResults).filter(([k]) => k !== path));
+      testsError = failure(e);
+    }
+  }
+
+  async function runAllTests() {
+    for (const tf of tests?.tests ?? []) if (!tf.problem) await runOneTest(tf.path);
+  }
+
+  const testsDone = $derived(Object.values(testResults).filter((r): r is TestResult => r !== 'running'));
+  const testsRunning = $derived(Object.values(testResults).includes('running'));
+
+  function openTested(tf: TestFile) {
+    if (tf.pipeline_path) openFound({ path: tf.pipeline_path } as FoundFile);
   }
 
   function startNew(kind: Kind) {
@@ -1057,6 +1101,16 @@
       >
         <Search size={16} strokeWidth={1.5} />{t('pe.find.button')}
       </button>
+      <button
+        class="btn"
+        aria-pressed={showTests}
+        onclick={() => {
+          showTests = !showTests;
+          if (showTests) loadTests();
+        }}
+      >
+        <FlaskConical size={16} strokeWidth={1.5} />{t('pe.tests.button')}
+      </button>
       <button class="btn" aria-pressed={showToml} onclick={() => (showToml = !showToml)} disabled={!answer}>
         <Code size={16} strokeWidth={1.5} />{t('pe.toml')}
       </button>
@@ -1397,6 +1451,87 @@
               {#if found.more}<p class="note">{t('pe.find.more', { n: i18n.number(found.files.length) })}</p>{/if}
             {:else if found}
               <p class="note">{findQuery.trim() ? t('pe.find.none') : t('pe.find.empty')}</p>
+            {/if}
+          </div>
+        </section>
+      {/if}
+      {#if showTests}
+        <section class="preview history find tests" aria-label={t('pe.tests.title')}>
+          <header>
+            <h2>{t('pe.tests.title')}</h2>
+            <span class="muted small mono" title={tests?.folder ?? ''}>{tests?.folder ?? ''}</span>
+            {#if testsDone.length}
+              <span class="small" class:neg={testsDone.some((r) => !r.ok)}>
+                {t('pe.tests.summary', {
+                  ok: i18n.number(testsDone.filter((r) => r.ok).length),
+                  bad: i18n.number(testsDone.filter((r) => !r.ok).length),
+                })}
+              </span>
+            {/if}
+            <span class="spacer"></span>
+            <button class="btn" onclick={runAllTests} disabled={testsRunning || !tests?.tests.some((x) => !x.problem)}>
+              <Play size={16} strokeWidth={1.5} />{t('pe.tests.runAll')}
+            </button>
+            <button class="icon" title={t('pe.tests.reload')} aria-label={t('pe.tests.reload')} onclick={loadTests}>
+              <RefreshCw size={16} strokeWidth={1.5} />
+            </button>
+            <button class="icon" title={t('pe.close')} aria-label={t('pe.close')} onclick={() => (showTests = false)}>
+              <X size={16} strokeWidth={1.5} />
+            </button>
+          </header>
+          <div class="rows">
+            {#if testsError}<p class="note bad">{testsError}</p>{/if}
+            {#if tests?.tests.length}
+              <table class="data">
+                <thead>
+                  <tr>
+                    <th scope="col">{t('pe.tests.name')}</th>
+                    <th scope="col">{t('pe.tests.pipeline')}</th>
+                    <th scope="col">{t('pe.tests.result')}</th>
+                    <th scope="col"></th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {#each tests.tests as tf (tf.path)}
+                    {@const r = testResults[tf.path]}
+                    <tr>
+                      <td class="what">
+                        {tf.name}
+                        <span class="muted small mono">{tf.path}</span>
+                        {#if tf.problem}<span class="neg small mono">{tf.problem}</span>{/if}
+                      </td>
+                      <td class="what">
+                        {#if tf.pipeline_path}
+                          <button class="link" onclick={() => openTested(tf)}>
+                            <FolderOpen size={14} strokeWidth={1.5} /><span class="mono">{tf.pipeline}</span>
+                          </button>
+                        {:else}<span class="mono">{tf.pipeline}</span>{/if}
+                      </td>
+                      <td class="what">
+                        {#if r === 'running'}
+                          <span class="muted">{t('pe.tests.running')}</span>
+                        {:else if r?.ok}
+                          <span class="pos test-mark"><CircleCheck size={14} strokeWidth={1.5} />{t('pe.tests.passed')}</span>
+                          <span class="muted small mono">{t('pe.tests.ms', { n: i18n.number(r.elapsed_ms) })}</span>
+                        {:else if r}
+                          <span class="neg test-mark"><TriangleAlert size={14} strokeWidth={1.5} />{t('pe.tests.failed', { n: i18n.number(r.failures.length) })}</span>
+                          <ul class="failures">
+                            {#each r.failures as f, i (i)}<li class="small mono">{f}</li>{/each}
+                          </ul>
+                          <span class="muted small mono">{t('pe.tests.ms', { n: i18n.number(r.elapsed_ms) })}</span>
+                        {/if}
+                      </td>
+                      <td class="acts">
+                        <button class="link" onclick={() => runOneTest(tf.path)} disabled={!!tf.problem || r === 'running'}>
+                          <Play size={14} strokeWidth={1.5} />{t('pe.tests.run')}
+                        </button>
+                      </td>
+                    </tr>
+                  {/each}
+                </tbody>
+              </table>
+            {:else if tests}
+              <p class="note">{t('pe.tests.empty')}</p>
             {/if}
           </div>
         </section>
@@ -2385,6 +2520,19 @@
   }
   .neg {
     color: var(--negative);
+  }
+  .pos {
+    color: var(--positive);
+  }
+  .test-mark {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+  }
+  .failures {
+    margin: 4px 0;
+    padding-left: 16px;
+    word-break: break-word;
   }
 
   .node-type {

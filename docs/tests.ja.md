@@ -52,6 +52,8 @@ type = "run-tests"
 files = ["tests/sales.test.toml", "tests/stock.test.toml"]
 ```
 
+Web エディター（`hoppin serve`）の「テスト」では、`hoppin serve` を起動したフォルダのテストファイルを一覧し、1 つまたはすべてを実行して違いを表示します。テスト対象のパイプラインは名前から開けます。エディターで入力したパスワードと資格情報ストアに保存したパスワードが使われます。
+
 ## Apache Hop から
 
 `hoppin hop import` は、Hop のパイプラインユニットテスト（`metadata/unit-test/<名前>.json`）を、隣の `<名前>.test.toml` に変換します。ゴールデン・入力データセット（`metadata/dataset/*.json` と、プロジェクトのデータセットフォルダーの CSV）とフィールドの対応も引き継ぎ、テスト対象のパイプラインも取り込みます。テストを実行するワークフロー（`Run pipeline unit tests`）を取り込むと、そのテストも取り込み、アクションは `run-tests` になります。変数の値は `[parameters]` になります。データベースの置き換えは引き継がず（注記が出ます）、Transform を除外・迂回する tweak のあるテストはまだ取り込めません。

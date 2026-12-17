@@ -468,3 +468,31 @@ test('a data grid is an input that can be run', async ({ page }) => {
   await expect(page.locator('.banner.ok')).toContainText('wrote 2');
   expect(readFileSync(join(WORK, '固定値.csv'), 'utf8')).toContain('東京');
 });
+
+test('pipeline tests in the folder run and show what differs', async ({ page }) => {
+  const dir = join(WORK, '検証');
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(
+    join(dir, '東京.hoppin.toml'),
+    `name = "東京だけ"\n\n[[steps]]\nname = "読込"\ntype = "csv-input"\nfile = "../売上.csv"\n\n[[steps]]\nname = "東京"\ntype = "filter"\ncondition = "店舗 = '東京'"\n\n[[steps]]\nname = "出力"\ntype = "csv-output"\nfile = "東京.csv"\n`,
+  );
+  writeFileSync(join(dir, '入力.csv'), '店舗,商品,金額\n東京,なし,10\n大阪,もも,20\n');
+  writeFileSync(join(dir, '期待.csv'), '店舗,商品,金額\n東京,なし,10\n');
+  writeFileSync(join(dir, '誤り.csv'), '店舗,商品,金額\n東京,なし,11\n');
+  const testFile = (name: string, want: string) =>
+    `name = "${name}"\npipeline = "東京.hoppin.toml"\n\n[[input]]\nstep = "読込"\nfile = "入力.csv"\n\n[[expect]]\nstep = "出力"\nfile = "${want}"\n`;
+  writeFileSync(join(dir, 'a.test.toml'), testFile('東京の行だけ残る', '期待.csv'));
+  writeFileSync(join(dir, 'b.test.toml'), testFile('金額が違う', '誤り.csv'));
+  await openWith(page, null);
+  await page.locator('.toolbar button', { hasText: 'Tests' }).click();
+  const panel = page.locator('section.tests');
+  await expect(panel.locator('tbody tr')).toHaveCount(2);
+  await panel.getByRole('button', { name: 'Run all' }).click();
+  await expect(panel.locator('tbody tr', { hasText: '東京の行だけ残る' })).toContainText('Passed');
+  const bad = panel.locator('tbody tr', { hasText: '金額が違う' });
+  await expect(bad).toContainText('differences');
+  await expect(bad.locator('.failures li').first()).toBeVisible();
+  await expect(panel).toContainText('1 passed · 1 failed');
+  await panel.locator('tbody tr').first().getByRole('button', { name: '東京.hoppin.toml' }).click();
+  await expect(page.locator('h1')).toHaveText('東京だけ');
+});
