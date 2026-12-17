@@ -68,6 +68,8 @@
     cancelRun,
     deleteSchedule,
     findFiles,
+    matchesAll,
+    shownUrl,
     openFile,
     forgetConnection,
     keepConnection,
@@ -463,6 +465,8 @@
   }
 
   let newMenu = $state(false);
+  /** Filters the step palette. */
+  let paletteQuery = $state('');
 
   /** Starts from a template, after asking when the editor has steps. */
   function startFrom(id: TemplateId) {
@@ -1198,10 +1202,20 @@
   <div class="body">
     <nav class="palette" aria-label={t('pe.palette')}>
       <p class="hint">{t('pe.paletteHint')}</p>
+      <input
+        class="input palette-q"
+        type="search"
+        bind:value={paletteQuery}
+        placeholder={t('pe.paletteSearch')}
+        aria-label={t('pe.paletteSearch')}
+      />
       {#each ROLES as role (role)}
-        <h2>{t(`pe.role.${role}`)}</h2>
+        {@const shown = types.filter(
+          (x) => x.role === role && x.kind === kind && matchesAll(paletteQuery, label(x.type), x.type),
+        )}
+        {#if shown.length}<h2>{t(`pe.role.${role}`)}</h2>{/if}
         <ul>
-          {#each types.filter((x) => x.role === role && x.kind === kind) as ty (ty.type)}
+          {#each shown as ty (ty.type)}
             <li>
               <button type="button" onclick={() => addStep(ty.type)} data-role={role}>
                 <Plus size={14} strokeWidth={1.5} />
@@ -1897,7 +1911,7 @@
             {/if}
           {/if}
         {/if}
-        <p class="url mono">{draftUrl}</p>
+        <p class="url mono">{shownUrl(draftUrl)}</p>
         <div class="row">
           <button class="btn" onclick={testConnection} disabled={testing}>
             <Database size={16} strokeWidth={1.5} />{testing ? t('pe.db.testing') : t('pe.db.test')}
@@ -2785,6 +2799,10 @@
   .menu {
     max-height: 70vh;
     overflow-y: auto;
+  }
+  .palette-q {
+    height: 32px;
+    margin-bottom: 4px;
   }
   .find h2 {
     white-space: nowrap;

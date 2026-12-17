@@ -433,3 +433,14 @@ test('pipelines in the folder can be searched and opened', async ({ page }) => {
   await expect(page.locator('h1')).toHaveText('大阪の売上');
   await expect(page.locator('.node[data-name="大阪"]')).toBeVisible();
 });
+
+test('the step list can be searched with full-width letters', async ({ page }) => {
+  await openWith(page, null);
+  await page.evaluate(() => localStorage.setItem('hoppin.locale', 'ja'));
+  await page.reload();
+  const palette = page.locator('nav.palette');
+  await palette.getByRole('searchbox').fill('ＣＳＶ');
+  await expect(palette.locator('li button')).toHaveText(['CSV 入力', 'CSV 出力']);
+  await palette.getByRole('searchbox').fill('');
+  await expect(palette.locator('li button').first()).toHaveText('CSV 入力');
+});

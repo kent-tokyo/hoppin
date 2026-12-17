@@ -64,6 +64,33 @@ export const ROUTES: Record<Kind, When[]> = {
 
 export const kindOf = (p: Pipeline): Kind => p.kind ?? 'pipeline';
 
+/** Text for matching: full-width letters, digits and half-width katakana
+ * folded (NFKC), lower case, hiragana as katakana. */
+export function fold(s: string): string {
+  return s
+    .normalize('NFKC')
+    .toLowerCase()
+    .replace(/[\u3041-\u3096]/g, (c) => String.fromCharCode(c.charCodeAt(0) + 0x60));
+}
+
+/** Whether every word of `query` is in one of `texts` (see {@link fold}). */
+export function matchesAll(query: string, ...texts: string[]): boolean {
+  const hay = fold(texts.join('\n'));
+  return fold(query)
+    .split(/\s+/)
+    .filter(Boolean)
+    .every((w) => hay.includes(w));
+}
+
+/** A URL to show: percent-encoded names (`%E5%A3%B2`) as their letters. */
+export function shownUrl(url: string): string {
+  try {
+    return decodeURI(url);
+  } catch {
+    return url;
+  }
+}
+
 export function emptyPipeline(kind: Kind = 'pipeline'): Pipeline {
   return { kind, name: '', description: null, parameters: [], steps: [], hops: [], layout: {} };
 }
@@ -350,7 +377,8 @@ export function connectionUrl(c: Connection, withPassword: boolean): string {
   if (c.kind === 'sqlite') return `sqlite:${c.file}`;
   const user = c.user ? encodeURIComponent(c.user) : '';
   const auth = user ? (withPassword ? `${user}:\${${passwordParam(c.name)}}@` : `${user}@`) : '';
-  const port = c.port ? `:${c.port}` : '';
+  const portText = c.port.normalize('NFKC').trim();
+  const port = portText ? `:${portText}` : '';
   return `${c.kind}://${auth}${c.host}${port}/${encodeURIComponent(c.database)}`;
 }
 

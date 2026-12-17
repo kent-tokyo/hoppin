@@ -133,8 +133,21 @@ fn describe(base: &Path, path: &Path) -> Option<Found> {
     })
 }
 
+/// Text for matching: NFKC (full-width letters and digits, half-width
+/// katakana), lower case, hiragana as katakana.
+fn fold(s: &str) -> String {
+    use unicode_normalization::UnicodeNormalization;
+    s.nfkc()
+        .flat_map(char::to_lowercase)
+        .map(|c| match c {
+            '\u{3041}'..='\u{3096}' => char::from_u32(c as u32 + 0x60).unwrap_or(c),
+            _ => c,
+        })
+        .collect()
+}
+
 /// Whether every word of `q` is in the file's path, name, description,
-/// step names or step types (case does not matter).
+/// step names or step types (case, width and kana do not matter).
 fn matches(f: &Found, q: &str) -> bool {
     let hay = [
         f.path.as_str(),
@@ -143,10 +156,9 @@ fn matches(f: &Found, q: &str) -> bool {
         &f.steps.join("\n"),
         &f.types.join("\n"),
     ]
-    .join("\n")
-    .to_lowercase();
-    q.split_whitespace()
-        .all(|w| hay.contains(&w.to_lowercase()))
+    .join("\n");
+    let hay = fold(&hay);
+    fold(q).split_whitespace().all(|w| hay.contains(w))
 }
 
 /// Pipelines and workflows under `base` matching `q` (all when empty),
@@ -233,6 +245,9 @@ file = "out.csv"
         assert_eq!(find(dir.path(), "月次 集計").files.len(), 1);
         assert_eq!(find(dir.path(), "CSV-OUTPUT").files.len(), 1);
         assert_eq!(find(dir.path(), "大阪").files.len(), 0);
+        // Width, case and kana do not matter.
+        assert_eq!(find(dir.path(), "ＣＳＶ－ＩＮＰＵＴ　集計").files.len(), 1);
+        assert_eq!(fold("ＣＳＶ　ｳﾘｱｹﾞ うりあげ"), "csv ウリアゲ ウリアゲ");
 
         let a = open(dir.path(), "月次/tokyo.hoppin.toml").unwrap();
         assert_eq!(a.pipeline.unwrap().name, "東京の売上");
