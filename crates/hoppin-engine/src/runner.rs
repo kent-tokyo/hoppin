@@ -262,6 +262,8 @@ pub struct RunResult {
     pub steps: Vec<StepReport>,
     /// Checkpoints saved for incremental inputs: (step, mark).
     pub checkpoints: Vec<(String, crate::checkpoint::Mark)>,
+    /// Values kept by `set-variables` steps: (variable, value).
+    pub variables: Vec<(String, String)>,
 }
 
 /// Counts for one step.
@@ -1300,6 +1302,10 @@ fn map_text(k: &StepKind, f: &mut impl FnMut(&str) -> String) -> StepKind {
         },
         StepKind::Pass => StepKind::Pass,
         StepKind::DetectEmpty => StepKind::DetectEmpty,
+        StepKind::SetVariables { columns, defaults } => StepKind::SetVariables {
+            columns: columns.clone(),
+            defaults: defaults.iter().map(|(k, v)| (k.clone(), f(v))).collect(),
+        },
         StepKind::RunEach(r) => StepKind::RunEach(Box::new(crate::run_each::RunEachOptions {
             file: f(&r.file),
             values: r.values.iter().map(|(a, b)| (a.clone(), f(b))).collect(),

@@ -612,3 +612,95 @@ to = "空"
     assert!(!dir.join("out").exists());
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A pipeline's `set-variables` step gives values to the actions after it.
+#[test]
+fn pipeline_sets_variables() {
+    let dir = temp("setvars");
+    std::fs::write(
+        dir.join("inbox/売上.csv"),
+        "店舗,金額\n東京,100\n大阪,250\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("count.toml"),
+        r#"
+[[steps]]
+name = "in"
+type = "csv-input"
+file = "inbox/売上.csv"
+[[steps]]
+name = "合計"
+type = "group-by"
+aggregates = { "合計" = "sum(金額)", "件数" = "count()" }
+[[steps]]
+name = "変数"
+type = "set-variables"
+columns = { "合計" = "TOTAL", "件数" = "ROWS" }
+defaults = { NONE = "0" }
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("empty.toml"),
+        r#"
+[[steps]]
+name = "in"
+type = "csv-input"
+file = "inbox/売上.csv"
+[[steps]]
+name = "なし"
+type = "filter"
+condition = "金額 > 1000"
+[[steps]]
+name = "変数"
+type = "set-variables"
+columns = { "店舗" = "STORE" }
+defaults = { STORE = "none" }
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("wf.toml"),
+        r#"
+[[actions]]
+name = "数える"
+type = "pipeline"
+file = "count.toml"
+[[actions]]
+name = "空"
+type = "pipeline"
+file = "empty.toml"
+[[actions]]
+name = "書く"
+type = "write-file"
+file = "out/total.txt"
+text = "${TOTAL}/${ROWS}/${STORE}"
+"#,
+    )
+    .unwrap();
+    let (code, out, err) = hoppin(&["run", dir.join("wf.toml").to_str().unwrap()]);
+    assert_eq!(code, Some(0), "{out}{err}");
+    let got = std::fs::read_to_string(dir.join("out/total.txt")).unwrap();
+    assert_eq!(got, "350/2/none");
+
+    // More than one row stops the pipeline.
+    std::fs::write(
+        dir.join("many.toml"),
+        r#"
+[[steps]]
+name = "in"
+type = "csv-input"
+file = "inbox/売上.csv"
+[[steps]]
+name = "変数"
+type = "set-variables"
+columns = { "店舗" = "STORE" }
+"#,
+    )
+    .unwrap();
+    let (code, out, err) = hoppin(&["run", dir.join("many.toml").to_str().unwrap()]);
+    assert_ne!(code, Some(0), "{out}{err}");
+    assert!(err.contains("more than one row"), "{err}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
