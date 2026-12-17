@@ -81,6 +81,7 @@ file = "out/売上_${YM}.csv"
 | `data-grid` | `columns = ["店舗", "金額"]`、`rows = [["東京", "1200"], ["大阪", ""]]`: 定義に書いた行（入力。すべて文字列で、空の値は NULL。数値や日付は `cast` で変換）。`repeat`（行を送る回数。既定 1） |
 | `abort` | `threshold`（通してよい行数。既定 0）、`message`: それより多くの行が届くと、エラーで実行を止め、何も書き込まない（チェック用。フィルターの `false` 側を `abort` へ）。分岐の終わりに置ける |
 | `log` | `columns`（既定はすべて）、`limit`（表示する行数）、`message`: 通る行を標準エラーに表示し、そのまま次へ送る。分岐の終わりに置ける |
+| `http` | 行ごとに 1 回リクエストを送り、応答を列として追加する。`url`（全行で同じ。`${...}` を使える）か `url-column`。`method`（既定 `GET`。`POST`、`PUT`、`PATCH`、`DELETE`、`HEAD`、`OPTIONS`）か `method-column`。`headers`（固定。`{ Authorization = "Bearer ${API_TOKEN}" }`）、`header-columns`（`{ X-Request-Id = "id" }`: ヘッダー = 列）、`params`（`{ q = "商品名" }`: クエリパラメーター = 列。NULL なら付けない）、`body-column`（本文として送る列。`content-type` の既定は `application/json`）。追加する列は `result`（応答本文。`result = "..."` で名前を変えられる）と、名前を指定したときの `status`（HTTP コード）、`time`（ミリ秒）、`response-headers`（JSON オブジェクト）。HTTP ステータスはそのまま残す（429・5xx は先に 3 回まで再試行）。送れなかったリクエスト（ホストが見つからない、接続拒否、タイムアウト）の行は不正行になる（`when = "error"` のホップで残せる）。リクエストは実行の途中で送るため、失敗した実行でも一部は送信済みのことがある。分岐の終わりに置ける |
 | `detect-empty` | なし: 入力に行がなければ NULL の行を 1 行送り、あれば何も送らない |
 | `file-list` | `folder`。`pattern`（`*` と `?`。既定 `*`）、`subfolders`（false）、`types`（`files`、`folders`、`all`。既定 `files`）、`fail-if-none`（false）: 一致したものを 1 件 1 行で、並べ替えて送る。列は `filename`（フルパス）、`short_filename`、`path`、`type`（`file` か `folder`）、`size`、`lastmodifiedtime`（UTC）、`extension`（入力） |
 | `csv-output` | `file`。`encoding`（UTF-8）、`delimiter`（`,`） |

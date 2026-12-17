@@ -1029,6 +1029,7 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
         "Dummy" => one(StepKind::Pass),
         "GetVariable" => get_variable(s, db.fed.contains(&s.name)),
         "GetFileNames" => get_file_names(s, &mut note),
+        "Rest" => rest(s, &mut note),
         "TableInput" => {
             let conn = s
                 .connection
@@ -1863,6 +1864,115 @@ fn get_file_names(s: &Step, note: &mut dyn FnMut(String)) -> Result<Vec<StepDef>
     }])
 }
 
+/// REST client as an `http` step.
+fn rest(s: &Step, note: &mut dyn FnMut(String)) -> Result<Vec<StepDef>, String> {
+    let e = &s.element;
+    let t = |e: &crate::xml::Element, k: &str| {
+        e.text_of(k)
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+            .map(str::to_string)
+    };
+    let yes = |e: &crate::xml::Element, k: &str| {
+        matches!(
+            e.text_of(k)
+                .map(|v| v.trim().to_ascii_uppercase())
+                .as_deref(),
+            Some("Y" | "YES" | "TRUE")
+        )
+    };
+    let pairs = |list: &str, item: &str| -> Vec<(String, String)> {
+        e.child(list)
+            .map(|l| {
+                l.children_named(item)
+                    .filter_map(|p| Some((t(p, "name")?, t(p, "field")?)))
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    if !pairs("matrixParameters", "matrixParameter").is_empty() {
+        return Err("matrix parameters are set; put them in the URL column instead".into());
+    }
+    let (url, url_column) = if yes(e, "urlInField") {
+        (
+            None,
+            Some(t(e, "urlField").ok_or("the URL comes from a field, but no field is set")?),
+        )
+    } else {
+        (Some(t(e, "url").ok_or("no URL is set")?), None)
+    };
+    let (method, method_column) = if yes(e, "dynamicMethod") {
+        (
+            None,
+            Some(
+                t(e, "methodFieldName")
+                    .ok_or("the method comes from a field, but no field is set")?,
+            ),
+        )
+    } else {
+        (t(e, "method").filter(|m| m != "GET"), None)
+    };
+    if let Some(m) = &method
+        && !hoppin_engine::http::METHODS.contains(&m.to_ascii_uppercase().as_str())
+    {
+        return Err(format!(
+            "the method {m} is not supported (use one of {})",
+            hoppin_engine::http::METHODS.join(", ")
+        ));
+    }
+    let content_type = match t(e, "applicationType").as_deref() {
+        None | Some("JSON") => None,
+        Some("TEXT PLAIN") => Some("text/plain; charset=utf-8".to_string()),
+        Some("XML") => Some("application/xml".to_string()),
+        Some("TEXT XML") => Some("text/xml".to_string()),
+        Some("XHTML") => Some("application/xhtml+xml".to_string()),
+        Some("FORM URLENCODED") => Some("application/x-www-form-urlencoded".to_string()),
+        Some("OCTET STREAM") => Some("application/octet-stream".to_string()),
+        Some("ATOM XML") => Some("application/atom+xml".to_string()),
+        Some("SVG XML") => Some("application/svg+xml".to_string()),
+        Some("TEXT HTML") => Some("text/html".to_string()),
+        Some(other) => {
+            note(format!(
+                "application type {other} is sent as application/json"
+            ));
+            None
+        }
+    };
+    if t(e, "httpLogin").is_some() {
+        note("the HTTP login and password are not carried over; send them in `headers`, for example headers = { Authorization = \"Basic ${API_BASIC}\" }".into());
+    }
+    if t(e, "proxyHost").is_some() {
+        note("the proxy is not carried over; set HTTPS_PROXY in the environment".into());
+    }
+    if t(e, "trustStoreFile").is_some() || yes(e, "ignoreSsl") {
+        note("trust store and ignore-SSL settings are not carried over; Hoppin checks certificates against the system's".into());
+    }
+    let r = e.child("result");
+    let rt = |k: &str| r.and_then(|r| t(r, k));
+    if r.is_some_and(|r| yes(r, "binary")) {
+        note("the response is read as text, not binary".into());
+    }
+    Ok(vec![StepDef {
+        name: s.name.clone(),
+        kind: StepKind::Http(Box::new(hoppin_engine::http::HttpOptions {
+            url,
+            url_column,
+            method,
+            method_column,
+            headers: Vec::new(),
+            header_columns: pairs("headers", "header"),
+            params: pairs("parameters", "parameter"),
+            body_column: t(e, "bodyField"),
+            content_type,
+            result: rt("name").filter(|n| n != "result"),
+            status: rt("code"),
+            time: rt("response_time"),
+            response_headers: rt("response_header"),
+        })),
+        note: None,
+    }])
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1882,6 +1992,58 @@ mod tests {
             );
         }
         assert!(d.to_toml().contains("[layout]"));
+    }
+
+    #[test]
+    fn rest_client_becomes_http() {
+        let dir = std::env::temp_dir().join(format!("hoppin-rest-imp-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let hpl = dir.join("api.hpl");
+        std::fs::write(
+            &hpl,
+            r#"<pipeline><info><name>api</name></info>
+<order><hop><from>ids</from><to>call</to><enabled>Y</enabled></hop></order>
+<transform><name>ids</name><type>DataGrid</type>
+  <fields><field><name>url</name><type>String</type></field><field><name>token</name><type>String</type></field></fields>
+  <data><line><item>https://example.com/a</item><item>t</item></line></data></transform>
+<transform><name>call</name><type>Rest</type>
+  <applicationType>TEXT PLAIN</applicationType><method>POST</method>
+  <urlInField>Y</urlInField><urlField>url</urlField><dynamicMethod>N</dynamicMethod>
+  <bodyField>token</bodyField><httpLogin>me</httpLogin><httpPassword>Encrypted 2be98</httpPassword>
+  <headers><header><field>token</field><name>X-Token</name></header></headers>
+  <parameters><parameter><field>token</field><name>t</name></parameter></parameters>
+  <matrixParameters></matrixParameters>
+  <result><name>body</name><code>result_status</code><response_time>ms</response_time><response_header/></result>
+</transform></pipeline>"#,
+        )
+        .unwrap();
+        let imported = import(&hpl, &[]).unwrap();
+        let toml = imported.definition.to_toml();
+        for want in [
+            "type = \"http\"",
+            "url-column = \"url\"",
+            "method = \"POST\"",
+            "header-columns = { X-Token = \"token\" }",
+            "params = { t = \"token\" }",
+            "body-column = \"token\"",
+            "content-type = \"text/plain; charset=utf-8\"",
+            "result = \"body\"",
+            "status = \"result_status\"",
+            "time = \"ms\"",
+        ] {
+            assert!(toml.contains(want), "{want} missing in\n{toml}");
+        }
+        assert!(
+            !toml.contains("2be98") && !toml.contains("\"me\""),
+            "{toml}"
+        );
+        assert!(
+            imported.notes.iter().any(|n| n.contains("login")),
+            "{:?}",
+            imported.notes
+        );
+        hoppin_engine::definition::parse(&toml).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

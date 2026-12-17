@@ -97,6 +97,7 @@ pub fn transform(type_id: &str) -> Support {
         "DetectEmptyStream" => eq("detect-empty"),
         "GetVariable" => eq("data-grid / constant"),
         "GetFileNames" => eq("file-list"),
+        "Rest" => eq("http"),
         "BlockingTransform" | "BlockUntilTransformsFinish" => {
             eq("not needed (outputs commit at the end)")
         }
@@ -117,7 +118,6 @@ pub fn transform(type_id: &str) -> Support {
         "JsonOutput"
         | "EnhancedJsonOutput"
         | "JsonNormalizeInput"
-        | "Rest"
         | "Http"
         | "HttpPost"
         | "getXMLData"

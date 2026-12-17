@@ -1090,6 +1090,27 @@ fn map_text(k: &StepKind, f: &mut impl FnMut(&str) -> String) -> StepKind {
         },
         StepKind::Pass => StepKind::Pass,
         StepKind::DetectEmpty => StepKind::DetectEmpty,
+        StepKind::Http(h) => {
+            let url = h.url.as_deref().map(&mut *f);
+            let method = h.method.as_deref().map(&mut *f);
+            let content_type = h.content_type.as_deref().map(&mut *f);
+            let headers = h.headers.iter().map(|(a, b)| (a.clone(), f(b))).collect();
+            StepKind::Http(Box::new(crate::http::HttpOptions {
+                url,
+                url_column: h.url_column.clone(),
+                method,
+                method_column: h.method_column.clone(),
+                headers,
+                header_columns: h.header_columns.clone(),
+                params: h.params.clone(),
+                body_column: h.body_column.clone(),
+                content_type,
+                result: h.result.clone(),
+                status: h.status.clone(),
+                time: h.time.clone(),
+                response_headers: h.response_headers.clone(),
+            }))
+        }
         StepKind::FileList {
             folder,
             pattern,
@@ -1464,6 +1485,10 @@ pub(crate) fn transform(step: &StepDef) -> Result<Option<Box<dyn Transform + Sen
             }
             Some(Box::new(Chain(chain)))
         }
+        StepKind::Http(h) => Some(Box::new(
+            crate::http::Http::new(&step.name, (**h).clone())
+                .map_err(|e| format!("step `{}`: {e}", step.name))?,
+        )),
         StepKind::Abort { threshold, message } => Some(Box::new(crate::flow::Abort::new(
             &step.name,
             *threshold,

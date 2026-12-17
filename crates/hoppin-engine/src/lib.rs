@@ -16,6 +16,7 @@ pub mod expr;
 pub mod flow;
 pub mod funcs;
 mod graph;
+pub mod http;
 pub mod join;
 pub mod json;
 pub mod memory;

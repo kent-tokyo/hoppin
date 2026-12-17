@@ -35,7 +35,7 @@ pub struct RestOptions {
 
 /// Pages fetched without `max-pages`.
 pub const DEFAULT_MAX_PAGES: u64 = 1000;
-const RETRIES: u32 = 3;
+pub(crate) const RETRIES: u32 = 3;
 
 /// The URL without its query and fragment, for messages.
 pub fn redact(url: &str) -> String {

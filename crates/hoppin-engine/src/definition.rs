@@ -433,6 +433,9 @@ pub enum StepKind {
     },
     /// Sends one row of NULLs when its input has no rows, nothing otherwise.
     DetectEmpty,
+    /// One web request per row; the response is added as columns (see
+    /// [`crate::http`]).
+    Http(Box<crate::http::HttpOptions>),
     /// One row per file in a folder (Hop's Get file names).
     FileList {
         folder: String,
@@ -502,6 +505,7 @@ pub const STEP_TYPES: &[&str] = &[
     "log",
     "detect-empty",
     "file-list",
+    "http",
 ];
 
 impl StepKind {
@@ -550,6 +554,7 @@ impl StepKind {
             StepKind::Log { .. } => "log",
             StepKind::DetectEmpty => "detect-empty",
             StepKind::FileList { .. } => "file-list",
+            StepKind::Http(_) => "http",
         }
     }
 
@@ -1063,6 +1068,21 @@ pub fn step_keys(ty: &str) -> Option<&'static [&'static str]> {
         "data-grid" => &["columns", "rows", "repeat"],
         "abort" => &["threshold", "message"],
         "log" => &["columns", "limit", "message"],
+        "http" => &[
+            "url",
+            "url-column",
+            "method",
+            "method-column",
+            "headers",
+            "header-columns",
+            "params",
+            "body-column",
+            "content-type",
+            "result",
+            "status",
+            "time",
+            "response-headers",
+        ],
         "file-list" => &["folder", "pattern", "subfolders", "types", "fail-if-none"],
         _ => return None,
     })
@@ -1917,6 +1937,40 @@ fn parse_step(t: &Table, n: usize) -> Result<StepDef, String> {
             message: opt("message")?,
         },
         "detect-empty" => StepKind::DetectEmpty,
+        "http" => {
+            let o = crate::http::HttpOptions {
+                url: opt("url")?,
+                url_column: opt("url-column")?,
+                method: opt("method")?,
+                method_column: opt("method-column")?,
+                headers: match get("headers") {
+                    None => Vec::new(),
+                    Some(v) => pairs(v, "headers").map_err(|e| {
+                        format!("{what}: {e}; for example headers = {{ Authorization = \"Bearer ${{API_TOKEN}}\" }}")
+                    })?,
+                },
+                header_columns: match get("header-columns") {
+                    None => Vec::new(),
+                    Some(v) => pairs(v, "header-columns").map_err(|e| {
+                        format!("{what}: {e}; for example header-columns = {{ X-Request-Id = \"id\" }} (header = column)")
+                    })?,
+                },
+                params: match get("params") {
+                    None => Vec::new(),
+                    Some(v) => pairs(v, "params").map_err(|e| {
+                        format!("{what}: {e}; for example params = {{ q = \"商品名\" }} (query parameter = column)")
+                    })?,
+                },
+                body_column: opt("body-column")?,
+                content_type: opt("content-type")?,
+                result: opt("result")?,
+                status: opt("status")?,
+                time: opt("time")?,
+                response_headers: opt("response-headers")?,
+            };
+            crate::http::check(&o).map_err(|e| format!("{what}: {e}"))?;
+            StepKind::Http(Box::new(o))
+        }
         "file-list" => {
             let flag = |k: &str| -> Result<bool, String> {
                 match get(k) {
@@ -2549,6 +2603,30 @@ impl PipelineDef {
                         let _ = writeln!(o, "repeat = {repeat}");
                     }
                 }
+                StepKind::Http(h) => {
+                    let map = |o: &mut String, k: &str, v: &[(String, String)]| {
+                        if !v.is_empty() {
+                            let items: Vec<String> = v
+                                .iter()
+                                .map(|(a, b)| format!("{} = {}", key(a), q(b)))
+                                .collect();
+                            let _ = writeln!(o, "{k} = {{ {} }}", items.join(", "));
+                        }
+                    };
+                    opt(&mut o, "url", &h.url);
+                    opt(&mut o, "url-column", &h.url_column);
+                    opt(&mut o, "method", &h.method);
+                    opt(&mut o, "method-column", &h.method_column);
+                    map(&mut o, "headers", &h.headers);
+                    map(&mut o, "header-columns", &h.header_columns);
+                    map(&mut o, "params", &h.params);
+                    opt(&mut o, "body-column", &h.body_column);
+                    opt(&mut o, "content-type", &h.content_type);
+                    opt(&mut o, "result", &h.result);
+                    opt(&mut o, "status", &h.status);
+                    opt(&mut o, "time", &h.time);
+                    opt(&mut o, "response-headers", &h.response_headers);
+                }
                 StepKind::FileList {
                     folder,
                     pattern,
@@ -2668,14 +2746,17 @@ impl PipelineDef {
                     s.name
                 ));
             }
-            // `pass`, `abort`, `log` and `filter` may end a branch: their
-            // rows are dropped (as at the end of a branch in Apache Hop).
+            // `pass`, `abort`, `log`, `filter` and `http` (whose requests
+            // may be the point, such as a POST per row) may end a branch:
+            // their rows are dropped (as at the end of a branch in Apache
+            // Hop).
             let may_end = matches!(
                 s.kind,
                 StepKind::Pass
                     | StepKind::Abort { .. }
                     | StepKind::Log { .. }
                     | StepKind::Filter { .. }
+                    | StepKind::Http(_)
             );
             if !s.kind.is_output() && o == 0 && !may_end {
                 return Err(format!(
