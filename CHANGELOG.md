@@ -7,6 +7,46 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.1] - 2026-12-17
+
+Phase 5.1: reliability. Incremental loads no longer miss rows that share a timestamp with the last row read, and they can read late rows again. A pipeline with several database outputs checks all of them before any commits. The web editor can stop a run, download every rejected row, and keeps its run history on disk.
+
+**What you can do now**
+
+- Sync by update time without losing rows written in the same second. The checkpoint keeps the last row's key, which is the table's primary key by default:
+
+  ```toml
+  [[steps]]
+  name = "注文"
+  type = "db-input"
+  url = "${SHOP_URL}"
+  table = "orders"
+  incremental = "更新日時"
+  lookback = "10m"        # also read rows written late, up to 10 minutes back
+  ```
+
+- Stop a run from the web editor, and download its rejected rows as CSV.
+- Pass `--param DB_PASSWORD=…` for a name the pipeline only uses inside a URL.
+
+**Tests** cover the following on SQLite, PostgreSQL, MySQL, SQL Server and Oracle:
+
+- same-time, late and NULL rows;
+- upserts run again (with `--full` too), which leave the table unchanged;
+- a rerun after a COMMIT that failed in the second of two outputs;
+- a damaged checkpoint file.
+
+Snowflake gains seven mock failure cases. Real Snowflake is still untested.
+
+**Performance:** CSV read/convert of 10M rows, re-measured on 0.6.0 on a cloud VM, is 1.3–1.6× faster than the build behind the published Hop comparison (4.0–5.8× Hop on a Mac M4). Peak memory on Linux is back to 12–13 MB.
+
+**Known limits**
+
+- Without `lookback`, a row committed late with a time before the last run is not read.
+- Text keys compare by the database's collation.
+- A failure of a COMMIT itself (not of loading or checks) can still leave earlier outputs written. The error says which outputs were written, and the next run repairs them when the outputs are upserts.
+
+**Pull requests:** #86, #109, #110, #111.
+
 ### Fixed
 
 - `hoppin run --param NAME=…` accepts a name the pipeline only uses as `${NAME}` (for example a password inside a URL default) instead of stopping with "unknown parameter". ([#110])
@@ -428,7 +468,8 @@ First published release (`hoppin` (CLI, `cargo install hoppin`), `hoppin-core`, 
 
 - `--on-missing delete`: months with no file are now deleted without being required in the stage checks, so the run no longer aborts; a run where every month is cleared skips the stage entirely. Cleared months are recorded in the new `cleared_periods` history column ([#7])
 
-[Unreleased]: https://github.com/kent-tokyo/hoppin/compare/v0.6.0...HEAD
+[Unreleased]: https://github.com/kent-tokyo/hoppin/compare/v0.6.1...HEAD
+[0.6.1]: https://github.com/kent-tokyo/hoppin/compare/v0.6.0...v0.6.1
 [0.6.0]: https://github.com/kent-tokyo/hoppin/compare/v0.5.1...v0.6.0
 [0.5.1]: https://github.com/kent-tokyo/hoppin/compare/v0.5.0...v0.5.1
 [0.5.0]: https://github.com/kent-tokyo/hoppin/compare/v0.4.1...v0.5.0
