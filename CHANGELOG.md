@@ -13,7 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Step `file-list`: one row per file or folder that matches a pattern (name, path, type, size, modified time, extension). `hoppin hop import` maps Apache Hop's Get file names (one folder) to it, and Get variables to a one-row `data-grid` or, when rows feed it, a `constant` step. Transforms with an equivalent in the Hop 2.20 integration tests: 72.3 % (4,444 of 6,144). ([#115])
 - Step `http`: one web request per row (URL, method, headers, query parameters and body fixed or from columns), adding the response body, status code, time and headers as columns; 429 and 5xx are retried, and a request that cannot be sent rejects the row. `hoppin hop import` maps Apache Hop's REST client to it. Transforms with an equivalent in the Hop 2.20 integration tests: 73.4 % (4,507 of 6,144); 104 pipelines import as ready and 188 as ready with warnings. ([#117])
 - Workflow actions `delete-folder`, `compare-files`, `create-file`, `write-file`, `set-variables` (values for the actions after it), `check` (compare a value: equal, less, greater, contains, in, empty, ...), `row-count` (rows of a table or query against a number), `check-db` (connections open) and `shell` (run a command; `${NAME}` filled in, other `${...}` left to the shell). `hoppin hop import` maps Apache Hop's Delete folders, Check files exist, File compare, Create file, Write to file, Set variables, Simple evaluation, Evaluate table content, Check DB connections and Shell to them. Actions with an equivalent in the Hop 2.20 integration tests: 82.1 % (was 73.3 %). ([#118])
-- Step `db-sync`: applies the rows of a `diff` to a table by their flag (insert new, update changed, delete deleted; identical rows untouched), so a second run with the same input changes nothing. Tested on SQLite, PostgreSQL, MySQL, SQL Server and Oracle. `hoppin hop import` maps Apache Hop's Synchronize after merge to it. ([#NN])
+- Step `db-sync`: applies the rows of a `diff` to a table by their flag (insert new, update changed, delete deleted; identical rows untouched), so a second run with the same input changes nothing. Tested on SQLite, PostgreSQL, MySQL, SQL Server and Oracle. `hoppin hop import` maps Apache Hop's Synchronize after merge to it. ([#120])
 
 ### Changed
 
@@ -556,6 +556,7 @@ First published release (`hoppin` (CLI, `cargo install hoppin`), `hoppin-core`, 
 [#71]: https://github.com/kent-tokyo/hoppin/pull/71
 [#72]: https://github.com/kent-tokyo/hoppin/pull/72
 [#73]: https://github.com/kent-tokyo/hoppin/pull/73
+[#120]: https://github.com/kent-tokyo/hoppin/pull/120
 [#118]: https://github.com/kent-tokyo/hoppin/pull/118
 [#117]: https://github.com/kent-tokyo/hoppin/pull/117
 [#115]: https://github.com/kent-tokyo/hoppin/pull/115
