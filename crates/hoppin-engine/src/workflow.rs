@@ -1497,6 +1497,13 @@ impl Ctx<'_> {
                 }
                 let opts = self.child_opts(&path, params, &wanted)?;
                 let r = runner::run(&def, &opts)?;
+                // `set-variables` steps give values to the actions after it.
+                for (k, v) in &r.variables {
+                    match self.values.iter_mut().find(|(n, _)| n == k) {
+                        Some(slot) => slot.1 = v.clone(),
+                        None => self.values.push((k.clone(), v.clone())),
+                    }
+                }
                 let n = hoppin_core::sql::thousands;
                 let mut m = format!(
                     "{} rows read, {} written",

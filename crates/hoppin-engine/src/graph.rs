@@ -66,6 +66,8 @@ struct Shared {
     cancel: Option<Arc<AtomicBool>>,
     /// Every rejected row, written as it comes (`RunOptions::reject_file`).
     reject_log: Option<Arc<Mutex<RejectLog>>>,
+    /// Values kept by `set-variables` steps.
+    variables: Arc<Mutex<Vec<(String, String)>>>,
 }
 
 /// What a run is watched and steered with from outside.
@@ -983,6 +985,7 @@ pub(crate) fn build(mut plan: Plan) -> Result<Built, String> {
         progress: None,
         cancel: None,
         reject_log: None,
+        variables: Arc::new(Mutex::new(Vec::new())),
     };
     let n = plan.steps.len();
     let mut built = Built {
@@ -1059,7 +1062,18 @@ pub(crate) fn build(mut plan: Plan) -> Result<Built, String> {
         }
         let (_, input) = input.expect("checked: every step but the inputs gets rows");
         built.inputs[i] = input.clone();
-        let mut t = transform(&step)?;
+        let mut t = match &step.kind {
+            StepKind::SetVariables { columns, defaults } => {
+                Some(Box::new(crate::flow::SetVariables::new(
+                    &step.name,
+                    columns.clone(),
+                    defaults.clone(),
+                    shared.variables.clone(),
+                ))
+                    as Box<dyn crate::transform::Transform + Send>)
+            }
+            _ => transform(&step)?,
+        };
         if let (Some(t), Some(second)) = (&mut t, &second) {
             t.second_input(second)
                 .map_err(|e| format!("step `{}`: {}", step.name, e.message))?;
@@ -1463,5 +1477,6 @@ pub(crate) fn execute(mut built: Built, pipeline: &str, watch: Watch) -> Result<
         report,
         steps: reports,
         checkpoints,
+        variables: std::mem::take(&mut *built.shared.variables.lock().expect("not poisoned")),
     })
 }

@@ -98,6 +98,7 @@ pub fn transform(type_id: &str) -> Support {
         "GetVariable" => eq("data-grid / constant"),
         "GetFileNames" => eq("file-list"),
         "Rest" | "Http" | "HttpPost" => eq("http"),
+        "SetVariable" => eq("set-variables"),
         "getXMLData" => eq("xml-input"),
         "PipelineExecutor" | "WorkflowExecutor" => eq("run-each"),
         "SynchronizeAfterMerge" => eq("db-sync"),
@@ -114,11 +115,9 @@ pub fn transform(type_id: &str) -> Support {
         | "MaskFields" => phase(3),
 
         // Phase 4: workflows, variables, sub-pipelines.
-        "SetVariable" | "SimpleMapping" | "MappingInput" | "MappingOutput" | "RowsToResult"
-        | "RowsFromResult" | "FilesFromResult" | "FilesToResult" | "FileExists" | "ExecSql"
-        | "ExecSqlRow" | "SystemInfo" | "ProcessFiles" | "GetSubFolders" | "GetFilesRowsCount" => {
-            phase(4)
-        }
+        "SimpleMapping" | "MappingInput" | "MappingOutput" | "RowsToResult" | "RowsFromResult"
+        | "FilesFromResult" | "FilesToResult" | "FileExists" | "ExecSql" | "ExecSqlRow"
+        | "SystemInfo" | "ProcessFiles" | "GetSubFolders" | "GetFilesRowsCount" => phase(4),
 
         // Phase 5: connectors and load strategies.
         "JsonOutput"

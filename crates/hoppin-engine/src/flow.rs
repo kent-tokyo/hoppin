@@ -211,6 +211,111 @@ impl Transform for Log {
     }
 }
 
+/// `set-variables`: passes rows through and keeps the values of the one
+/// row it gets as variables (the workflow gives them to the actions after
+/// the pipeline).
+pub struct SetVariables {
+    step: String,
+    columns: Vec<(String, String)>,
+    defaults: Vec<(String, String)>,
+    at: Vec<usize>,
+    out: std::sync::Arc<std::sync::Mutex<Vec<(String, String)>>>,
+    seen: u64,
+}
+
+impl SetVariables {
+    pub fn new(
+        step: &str,
+        columns: Vec<(String, String)>,
+        defaults: Vec<(String, String)>,
+        out: std::sync::Arc<std::sync::Mutex<Vec<(String, String)>>>,
+    ) -> SetVariables {
+        SetVariables {
+            step: step.to_string(),
+            columns,
+            defaults,
+            at: Vec::new(),
+            out,
+            seen: 0,
+        }
+    }
+}
+
+impl Transform for SetVariables {
+    fn output_schema(&mut self, input: &Schema) -> Result<Schema, DataError> {
+        self.at = self
+            .columns
+            .iter()
+            .map(|(c, _)| {
+                input.index_of(c).ok_or_else(|| {
+                    DataError::new(
+                        Location::default(),
+                        crate::suggest::unknown_column(c, input),
+                    )
+                })
+            })
+            .collect::<Result<_, _>>()?;
+        Ok(input.clone())
+    }
+
+    fn apply(&mut self, row: Row) -> Result<Outcome, DataError> {
+        self.seen += 1;
+        if self.seen > 1 {
+            return Err(DataError::new(
+                Location::default().with_row(row.row),
+                format!(
+                    "step `{}` (set-variables) got more than one row; variables take the values of one row (add a filter, group-by or unique step before it)",
+                    self.step
+                ),
+            ));
+        }
+        let values: Vec<(String, String)> = self
+            .columns
+            .iter()
+            .zip(&self.at)
+            .map(|((_, var), &i)| {
+                let v = match &row.values[i] {
+                    Value::Null => String::new(),
+                    v => v.to_string(),
+                };
+                (var.clone(), v)
+            })
+            .collect();
+        self.keep(values);
+        Ok(Outcome::Keep(row))
+    }
+
+    fn finish(&mut self) -> Result<Rows<'_>, DataError> {
+        if self.seen == 0 {
+            let values = self
+                .columns
+                .iter()
+                .map(|(_, var)| (var.clone(), String::new()))
+                .collect();
+            self.keep(values);
+        }
+        Ok(Box::new(std::iter::empty()))
+    }
+}
+
+impl SetVariables {
+    /// Keeps the values, an empty one replaced by its default.
+    fn keep(&self, values: Vec<(String, String)>) {
+        let mut out = self.out.lock().expect("not poisoned");
+        for (var, mut v) in values {
+            if v.is_empty()
+                && let Some((_, d)) = self.defaults.iter().find(|(k, _)| *k == var)
+            {
+                v = d.clone();
+            }
+            match out.iter_mut().find(|(n, _)| *n == var) {
+                Some(slot) => slot.1 = v,
+                None => out.push((var, v)),
+            }
+        }
+    }
+}
+
 /// `detect-empty`: one row of NULLs when no row arrived; nothing otherwise.
 #[derive(Default)]
 pub struct DetectEmpty {
