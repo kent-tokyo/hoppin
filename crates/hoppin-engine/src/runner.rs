@@ -510,10 +510,16 @@ fn map_text(k: &StepKind, f: &mut impl FnMut(&str) -> String) -> StepKind {
             url,
             table,
             truncate,
+            mode,
+            keys,
+            update,
         } => StepKind::DbOutput {
             url: f(url),
             table: f(table),
             truncate: *truncate,
+            mode: *mode,
+            keys: keys.iter().map(|c| f(c)).collect(),
+            update: update.iter().map(|c| f(c)).collect(),
         },
         StepKind::Select { columns } => StepKind::Select {
             columns: columns.iter().map(|c| f(c)).collect(),

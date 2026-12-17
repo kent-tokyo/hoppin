@@ -9,8 +9,8 @@ use hoppin_core::data::{
     DataError, Item, Location, RecordSink, RecordSource, Rejected, Row, Schema, Value,
 };
 use hoppin_core::sql::{
-    ColumnType, Dialect, LoadMeta, RunOptions, Step, Target, check_columns, coerce, plan_append,
-    plan_append_direct, run_plan,
+    ColumnType, Dialect, LoadMeta, MergeMode, RunOptions, Step, Target, check_columns, coerce,
+    plan_append, plan_append_direct, plan_merge, run_plan,
 };
 use hoppin_db::{Db, redact_url};
 
@@ -187,19 +187,29 @@ fn history_table(table: &str) -> String {
 /// types (`12,000`, `▲300`, `令和8年11月4日`); a value that does not fit stops
 /// the load and rolls it back, so the table keeps its rows. Dropping the
 /// writer without committing rolls back.
+/// How `db-output` writes: add rows (optionally after deleting all), or
+/// upsert / update / delete by key.
+#[derive(Debug, Clone, Default)]
+pub struct Write {
+    pub truncate: bool,
+    pub mode: Option<MergeMode>,
+    pub keys: Vec<String>,
+    pub update: Vec<String>,
+}
+
 pub struct DbWriter {
     tx: Option<SyncSender<Msg>>,
     handle: JoinHandle<Result<u64, String>>,
 }
 
 impl DbWriter {
-    pub fn start(url: &str, table: &str, truncate: bool, source_name: &str) -> DbWriter {
+    pub fn start(url: &str, table: &str, how: Write, source_name: &str) -> DbWriter {
         let (tx, rx) = sync_channel(QUEUE);
         let (url, table, source_name) =
             (url.to_string(), table.to_string(), source_name.to_string());
         let handle = thread::spawn(move || {
             let rt = runtime()?;
-            rt.block_on(load(url, table, truncate, source_name, rx))
+            rt.block_on(load(url, table, how, source_name, rx))
         });
         DbWriter {
             tx: Some(tx),
@@ -257,7 +267,7 @@ impl DbWriter {
 async fn load(
     url: String,
     table: String,
-    truncate: bool,
+    how: Write,
     source_name: String,
     rx: Receiver<Msg>,
 ) -> Result<u64, String> {
@@ -304,7 +314,9 @@ async fn load(
     // twice as fast as staging them first). Replacing every row: stage first,
     // so the old rows are deleted and the new ones copied in one short step
     // (inserting next to a million just-deleted keys is slow in InnoDB).
-    let plan = if truncate {
+    let plan = if let Some(mode) = how.mode {
+        plan_merge(d, &target, &meta, mode, &how.keys, &how.update).map_err(|e| e.to_string())?
+    } else if how.truncate {
         let mut plan = plan_append(d, &target, &meta).map_err(|e| e.to_string())?;
         let at = plan
             .steps

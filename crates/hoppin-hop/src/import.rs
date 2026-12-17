@@ -9,7 +9,9 @@
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
-use hoppin_engine::definition::{HopDef, PipelineDef, Route, StepDef, StepKind, parse_type};
+use hoppin_engine::definition::{
+    HopDef, MergeMode, PipelineDef, Route, StepDef, StepKind, parse_type,
+};
 
 use crate::model::{HopFile, Kind, Step};
 use crate::project::Project;
@@ -1045,6 +1047,9 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
                     url: db.url(conn, notes)?,
                     table,
                     truncate: yes(e, "truncate") == Some(true),
+                    mode: None,
+                    keys: Vec::new(),
+                    update: Vec::new(),
                 },
                 note: None,
             });
@@ -1128,6 +1133,145 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
                     url: db.url(conn, notes)?,
                     table,
                     truncate,
+                    mode: None,
+                    keys: Vec::new(),
+                    update: Vec::new(),
+                },
+                note: None,
+            });
+            Ok(out)
+        }
+        "InsertUpdate" | "Update" | "Delete" => {
+            let conn = s
+                .connection
+                .as_deref()
+                .ok_or("no database connection is set")?;
+            let lookup = e.child("lookup").ok_or("no target table is set")?;
+            let table = lookup.text_of("table").unwrap_or("").trim();
+            if table.is_empty() {
+                return Err("no target table is set".into());
+            }
+            let table = match lookup
+                .text_of("schema")
+                .map(str::trim)
+                .filter(|x| !x.is_empty())
+            {
+                Some(schema) => format!("{schema}.{table}"),
+                None => table.to_string(),
+            };
+            // (stream field, table column) pairs: keys, then values.
+            let mut keys = Vec::new();
+            for k in lookup.children_named("key") {
+                let stream = k.text_of("name").unwrap_or("").trim().to_string();
+                let column = k.text_of("field").unwrap_or("").trim().to_string();
+                let cond = k.text_of("condition").unwrap_or("=").trim();
+                if cond != "=" {
+                    return Err(format!(
+                        "key condition {cond:?} on {column}: only = keys are supported"
+                    ));
+                }
+                if stream.is_empty() || column.is_empty() {
+                    continue;
+                }
+                keys.push((stream, column));
+            }
+            if keys.is_empty() {
+                return Err("no key fields are set".into());
+            }
+            let mut values = Vec::new();
+            let mut update = Vec::new();
+            if s.type_id != "Delete" {
+                for v in lookup.children_named("value") {
+                    let column = v.text_of("name").unwrap_or("").trim().to_string();
+                    let stream = v
+                        .text_of("rename")
+                        .map(str::trim)
+                        .filter(|x| !x.is_empty())
+                        .unwrap_or(&column)
+                        .to_string();
+                    if column.is_empty() {
+                        continue;
+                    }
+                    if s.type_id == "Update" || yes(v, "update") != Some(false) {
+                        update.push(column.clone());
+                    }
+                    values.push((stream, column));
+                }
+            }
+            let mode = match s.type_id.as_str() {
+                "InsertUpdate" => {
+                    if yes(e, "update_bypassed") == Some(true) || update.is_empty() {
+                        return Err(
+                            "inserting only new rows (no updates) is not supported yet".into()
+                        );
+                    }
+                    MergeMode::Upsert
+                }
+                "Update" => {
+                    if yes(e, "error_ignored") == Some(true) {
+                        note(
+                            "Hop ignored rows with no matching key; Hoppin stops before \
+                              changing anything when a key is missing"
+                                .into(),
+                        );
+                    }
+                    if update.is_empty() {
+                        return Err("no fields to update are set".into());
+                    }
+                    MergeMode::Update
+                }
+                _ => MergeMode::Delete,
+            };
+            note(format!(
+                "{} by key in one transaction; a key that appears twice in the input stops \
+                 the load",
+                mode.name()
+            ));
+            let mut keep = Vec::new();
+            let mut rename = Vec::new();
+            for (stream, column) in keys.iter().chain(&values) {
+                if keep.contains(stream) {
+                    if rename
+                        .iter()
+                        .any(|(st, c): &(String, String)| st == stream && c != column)
+                    {
+                        return Err(format!(
+                            "field {stream} is written to two columns; Hoppin writes each field once"
+                        ));
+                    }
+                    continue;
+                }
+                if stream != column {
+                    rename.push((stream.clone(), column.clone()));
+                }
+                keep.push(stream.clone());
+            }
+            let mut out = vec![StepDef {
+                name: named(&s.name, "fields"),
+                kind: StepKind::Select { columns: keep },
+                note: None,
+            }];
+            if !rename.is_empty() {
+                out.push(StepDef {
+                    name: named(&s.name, "column names"),
+                    kind: StepKind::Rename { columns: rename },
+                    note: None,
+                });
+            }
+            let all_values_updated = values.iter().all(|(_, c)| update.contains(c));
+            out.push(StepDef {
+                name: s.name.clone(),
+                kind: StepKind::DbOutput {
+                    url: db.url(conn, notes)?,
+                    table,
+                    truncate: false,
+                    mode: Some(mode),
+                    keys: keys.into_iter().map(|(_, c)| c).collect(),
+                    update: if mode == MergeMode::Delete || all_values_updated {
+                        Vec::new()
+                    } else {
+                        update
+                    },
                 },
                 note: None,
             });

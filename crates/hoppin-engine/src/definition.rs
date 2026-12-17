@@ -33,6 +33,7 @@ use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
 use hoppin_core::data::DataType;
+pub use hoppin_core::sql::MergeMode;
 use toml::{Table, Value};
 
 use crate::suggest::closest;
@@ -152,6 +153,12 @@ pub enum StepKind {
         table: String,
         /// Delete the table's rows first (in the same transaction).
         truncate: bool,
+        /// `None`: add the rows; otherwise upsert / update / delete by `keys`.
+        mode: Option<MergeMode>,
+        /// Columns that identify a row (for `mode`).
+        keys: Vec<String>,
+        /// Columns to overwrite on a match (empty: all but the keys).
+        update: Vec<String>,
     },
     /// Keep these columns, in this order.
     Select {
@@ -829,7 +836,7 @@ pub fn step_keys(ty: &str) -> Option<&'static [&'static str]> {
         "csv-output" => &["file", "encoding", "delimiter"],
         "excel-output" => &["file"],
         "db-input" => &["url", "query", "table"],
-        "db-output" => &["url", "table", "truncate"],
+        "db-output" => &["url", "table", "truncate", "mode", "keys", "update"],
         "select" | "remove" | "rename" | "constant" | "cast" => &["columns"],
         "filter" => &["condition"],
         "calc" => &["columns"],
@@ -975,15 +982,69 @@ fn parse_step(t: &Table, n: usize) -> Result<StepDef, String> {
             }
             StepKind::DbInput { url, query, table }
         }
-        "db-output" => StepKind::DbOutput {
-            url: text(req("url")?, "url").map_err(|e| format!("{what}: {e}"))?,
-            table: text(req("table")?, "table").map_err(|e| format!("{what}: {e}"))?,
-            truncate: match get("truncate") {
+        "db-output" => {
+            let truncate = match get("truncate") {
                 None => false,
                 Some(Value::Boolean(b)) => *b,
                 Some(_) => return Err(format!("{what}: `truncate` must be true or false")),
-            },
-        },
+            };
+            let mode = match opt("mode")?.as_deref() {
+                None | Some("insert") => None,
+                Some("upsert") => Some(MergeMode::Upsert),
+                Some("update") => Some(MergeMode::Update),
+                Some("delete") => Some(MergeMode::Delete),
+                Some(other) => {
+                    const MODES: [&str; 4] = ["insert", "upsert", "update", "delete"];
+                    let hint = closest(other, MODES.iter().copied())
+                        .map(|c| format!("did you mean `{c}`? "))
+                        .unwrap_or_default();
+                    return Err(format!(
+                        "{what}: unknown mode `{other}` ({hint}modes: {})",
+                        MODES.join(", ")
+                    ));
+                }
+            };
+            let names = |k: &str| -> Result<Vec<String>, String> {
+                match get(k) {
+                    Some(v) => list(v, k).map_err(|e| format!("{what}: {e}")),
+                    None => Ok(Vec::new()),
+                }
+            };
+            let (keys, update) = (names("keys")?, names("update")?);
+            match mode {
+                Some(m) if keys.is_empty() => {
+                    return Err(format!(
+                        "{what}: mode = \"{}\" needs `keys`, the columns that identify a row \
+                         (keys = [\"伝票番号\"])",
+                        m.name()
+                    ));
+                }
+                Some(m) if truncate => {
+                    return Err(format!(
+                        "{what}: `truncate` deletes every row first, so mode = \"{}\" has nothing \
+                         to match; remove one of them",
+                        m.name()
+                    ));
+                }
+                Some(MergeMode::Delete) if !update.is_empty() => {
+                    return Err(format!("{what}: mode = \"delete\" does not use `update`"));
+                }
+                None if !keys.is_empty() || !update.is_empty() => {
+                    return Err(format!(
+                        "{what}: `keys` and `update` are for mode = \"upsert\", \"update\" or \"delete\""
+                    ));
+                }
+                _ => {}
+            }
+            StepKind::DbOutput {
+                url: text(req("url")?, "url").map_err(|e| format!("{what}: {e}"))?,
+                table: text(req("table")?, "table").map_err(|e| format!("{what}: {e}"))?,
+                truncate,
+                mode,
+                keys,
+                update,
+            }
+        }
         "select" => StepKind::Select {
             columns: columns_list()?,
         },
@@ -1573,11 +1634,24 @@ impl PipelineDef {
                     url,
                     table,
                     truncate,
+                    mode,
+                    keys,
+                    update,
                 } => {
                     let _ = writeln!(o, "url = {}", q(url));
                     let _ = writeln!(o, "table = {}", q(table));
                     if *truncate {
                         let _ = writeln!(o, "truncate = true");
+                    }
+                    if let Some(m) = mode {
+                        let _ = writeln!(o, "mode = {}", q(m.name()));
+                        let list = |v: &[String]| -> String {
+                            v.iter().map(|a| q(a)).collect::<Vec<_>>().join(", ")
+                        };
+                        let _ = writeln!(o, "keys = [{}]", list(keys));
+                        if !update.is_empty() {
+                            let _ = writeln!(o, "update = [{}]", list(update));
+                        }
                     }
                 }
                 StepKind::Select { columns } | StepKind::Remove { columns } => arr(&mut o, columns),
@@ -2304,6 +2378,34 @@ file = "out.xlsx"
         assert!(e.contains("either `query`"), "{e}");
         let e = parse("[[steps]]\nname='a'\ntype='db-output'\nurl='x'\ntabel='t'").unwrap_err();
         assert!(e.contains("did you mean `table`?"), "{e}");
+
+        let base = "[[steps]]\nname='i'\ntype='csv-input'\nfile='a.csv'\n[[steps]]\nname='o'\ntype='db-output'\nurl='x'\ntable='t'\n";
+        let d = parse(&format!(
+            "{base}mode='upsert'\nkeys=['伝票番号']\nupdate=['金額']"
+        ))
+        .unwrap();
+        assert!(matches!(
+            &d.steps[1].kind,
+            StepKind::DbOutput { mode: Some(MergeMode::Upsert), keys, update, .. }
+                if keys == &["伝票番号"] && update == &["金額"]
+        ));
+        assert_eq!(parse(&d.to_toml()).unwrap(), d);
+        for (extra, want) in [
+            ("mode='upsret'\nkeys=['k']", "did you mean `upsert`?"),
+            ("mode='update'", "needs `keys`"),
+            (
+                "mode='delete'\nkeys=['k']\ntruncate=true",
+                "has nothing to match",
+            ),
+            ("keys=['k']", "are for mode"),
+            (
+                "mode='delete'\nkeys=['k']\nupdate=['v']",
+                "does not use `update`",
+            ),
+        ] {
+            let e = parse(&format!("{base}{extra}")).unwrap_err();
+            assert!(e.contains(want), "{extra}: {e}");
+        }
     }
 
     #[test]

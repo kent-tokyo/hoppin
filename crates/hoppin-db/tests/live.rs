@@ -16,8 +16,8 @@ use hoppin_core::data::{
 };
 use hoppin_core::date::Date;
 use hoppin_core::sql::{
-    Dialect, LoadMeta, PeriodColumn, RunErrorKind, RunOptions, Target, plan_append,
-    plan_append_direct, plan_replace, run_plan,
+    Dialect, LoadMeta, MergeMode, PeriodColumn, RunErrorKind, RunOptions, Target, plan_append,
+    plan_append_direct, plan_merge, plan_replace, run_plan,
 };
 use hoppin_core::{MonthSet, Period};
 use hoppin_db::{Db, Level};
@@ -403,6 +403,105 @@ async fn direct_append_and_rollback() {
             .unwrap_err();
         assert!(e.rolled_back, "{name}: {e}");
         assert_eq!(table_rows(&mut db).await, before, "{name}");
+    }
+}
+
+#[tokio::test]
+async fn upsert_update_delete() {
+    let _guard = LOCK.lock().await;
+    let keys = vec!["店舗".to_string()];
+    for (name, url) in urls() {
+        let mut db = Db::connect(&url).await.unwrap();
+        let d = db.dialect();
+        reset(&mut db, "").await;
+        let run = |mode, update: Vec<String>, rows: Vec<SourceRow>, id: &'static str| {
+            let plan = plan_merge(d, &target(), &meta(id), mode, &keys, &update).unwrap();
+            (plan, source(&rows))
+        };
+        let shop = |rows: &[Vec<Option<String>>]| -> Vec<String> {
+            rows.iter()
+                .map(|r| format!("{} {} {} {}", s(&r[0]), s(&r[1]), s(&r[2]), s(&r[3])))
+                .collect()
+        };
+
+        // Upsert: 支店A is updated, 新店 is added.
+        let (plan, mut src) = run(
+            MergeMode::Upsert,
+            vec![],
+            vec![
+                ("202611", (2026, 11, 5), "支店A", "5"),
+                ("202612", (2026, 12, 1), "新店", "7"),
+            ],
+            "run-u",
+        );
+        run_plan(&mut db, &plan, &mut src, RunOptions::default())
+            .await
+            .unwrap();
+        assert_eq!(
+            shop(&table_rows(&mut db).await),
+            [
+                "202610 2026-10-31 本店 100.00",
+                "202611 2026-11-02 支店B 1.00",
+                "202611 2026-11-05 支店A 5.00",
+                "202612 2026-12-01 新店 7.00",
+            ],
+            "{name}"
+        );
+        let h = history(&mut db).await;
+        let row = h.iter().find(|r| s(&r[0]) == "run-u").unwrap();
+        assert_eq!((s(&row[1]), s(&row[2])), ("(upsert)", "success"), "{name}");
+
+        // Update of one column only.
+        let (plan, mut src) = run(
+            MergeMode::Update,
+            vec!["金額".into()],
+            vec![("209901", (2099, 1, 1), "本店", "123.45")],
+            "run-p",
+        );
+        run_plan(&mut db, &plan, &mut src, RunOptions::default())
+            .await
+            .unwrap();
+        assert!(
+            shop(&table_rows(&mut db).await).contains(&"202610 2026-10-31 本店 123.45".to_string()),
+            "{name}"
+        );
+
+        // Update with a key the table does not have, or a key twice: nothing changes.
+        let before = table_rows(&mut db).await;
+        for (rows, want) in [
+            (
+                vec![("202611", (2026, 11, 1), "不明", "1")],
+                "no matching key",
+            ),
+            (
+                vec![
+                    ("202611", (2026, 11, 1), "本店", "1"),
+                    ("202611", (2026, 11, 2), "本店", "2"),
+                ],
+                "more than once",
+            ),
+        ] {
+            let (plan, mut src) = run(MergeMode::Update, vec![], rows, "run-x");
+            let e = run_plan(&mut db, &plan, &mut src, RunOptions::default())
+                .await
+                .unwrap_err();
+            assert!(e.to_string().contains(want), "{name}: {e}");
+            assert_eq!(table_rows(&mut db).await, before, "{name}");
+        }
+
+        // Delete by key.
+        let (plan, mut src) = run(
+            MergeMode::Delete,
+            vec![],
+            vec![("000000", (2000, 1, 1), "支店B", "0")],
+            "run-del",
+        );
+        run_plan(&mut db, &plan, &mut src, RunOptions::default())
+            .await
+            .unwrap();
+        let rows = shop(&table_rows(&mut db).await);
+        assert_eq!(rows.len(), 3, "{name}: {rows:?}");
+        assert!(!rows.iter().any(|r| r.contains("支店B")), "{name}");
     }
 }
 

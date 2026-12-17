@@ -451,9 +451,18 @@ impl Segment {
             url,
             table,
             truncate,
+            mode,
+            keys,
+            update,
         } = &step.kind
         {
-            let mut w = DbWriter::start(url, table, *truncate, &spec.pipeline);
+            let how = crate::db_step::Write {
+                truncate: *truncate,
+                mode: *mode,
+                keys: keys.clone(),
+                update: update.clone(),
+            };
+            let mut w = DbWriter::start(url, table, how, &spec.pipeline);
             if w.begin(&spec.schema).is_err() {
                 return Err(real(w.failure()));
             }
