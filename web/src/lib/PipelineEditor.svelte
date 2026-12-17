@@ -2314,7 +2314,7 @@
   }
   .btn[aria-pressed='true'] {
     background: var(--raised);
-    border-color: var(--accent);
+    border-color: var(--line-strong);
   }
 
   .banner {
@@ -3176,17 +3176,26 @@
     gap: 4px;
   }
 
+  /* shadcn ghost button, small. */
   .link {
     justify-self: start;
     display: inline-flex;
     align-items: center;
     gap: 4px;
+    height: 28px;
+    margin-left: -8px;
     border: 0;
-    padding: 0;
+    border-radius: var(--r-control);
+    padding: 0 8px;
     background: none;
-    color: var(--accent);
+    color: var(--text);
     font-size: 13px;
+    font-weight: 500;
     cursor: pointer;
+    transition: background-color var(--fast) var(--ease);
+  }
+  .link:hover {
+    background: var(--raised);
   }
 
   .hop-ends {

@@ -341,6 +341,7 @@
   }
 
   .stats > div {
+    box-shadow: var(--shadow-xs);
     padding: 16px 20px;
     border-radius: var(--r-card);
     border: 1px solid var(--line);
@@ -364,6 +365,7 @@
   }
 
   .panel {
+    box-shadow: var(--shadow-xs);
     border-radius: var(--r-card);
     border: 1px solid var(--line);
     background: var(--card);
@@ -430,7 +432,7 @@
     top: 0;
     z-index: 1;
     height: 52px;
-    background: var(--raised);
+    background: var(--card);
     font-weight: 500;
     vertical-align: middle;
     border-bottom: 1px solid var(--line-strong);
@@ -466,7 +468,7 @@
 
   .data thead .ln {
     z-index: 2;
-    background: var(--raised);
+    background: var(--card);
     font-weight: 400;
   }
 
@@ -496,6 +498,7 @@
 
   /* Signature: a seal in vermilion ink, the way business forms are checked. */
   .seal-card {
+    box-shadow: var(--shadow-xs);
     display: flex;
     gap: 20px;
     align-items: center;

@@ -197,29 +197,38 @@
     stroke-linecap: round;
   }
 
+  /* shadcn Tabs: a muted track, the current tab raised on it. */
   .crumbs {
-    display: flex;
-    gap: 4px;
-    padding-left: 16px;
-    border-left: 1px solid var(--line);
-    line-height: 24px;
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    height: 36px;
+    padding: 3px;
+    border-radius: var(--radius);
+    background: var(--raised);
   }
 
   .crumbs a {
-    padding: 4px 8px;
-    border-radius: var(--r-control);
-    color: var(--text-2);
+    height: 100%;
+    display: inline-flex;
+    align-items: center;
+    padding: 0 12px;
+    border-radius: calc(var(--radius) - 3px);
+    color: var(--muted);
+    font-size: 14px;
+    font-weight: 500;
     text-decoration: none;
-    transition: color var(--fast) var(--ease);
+    transition:
+      color var(--fast) var(--ease),
+      background-color var(--fast) var(--ease);
   }
   .crumbs a:hover {
     color: var(--text);
   }
   .crumbs a[aria-current='page'] {
+    background: var(--card);
     color: var(--text);
-    font-weight: 500;
-    box-shadow: inset 0 -2px 0 var(--accent);
-    border-radius: 0;
+    box-shadow: var(--shadow-sm);
   }
 
   main.wide {
