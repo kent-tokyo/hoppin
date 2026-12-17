@@ -20,9 +20,25 @@ npm run dev
 
 ```sh
 npm run check   # svelte-check, warnings fail
+npm test        # unit tests (vitest), src/**/*.test.ts
 npm run build   # → crates/hoppin-server/ui-dist/
 cargo build -p hoppin   # embeds the built UI (release builds; debug builds read the folder)
 ```
+
+## Browser tests
+
+`e2e/` drives the pipeline editor in Chromium against `target/debug/hoppin
+serve`, started in `e2e/.work` with a sample CSV: renaming steps, TOML
+download and reopen, preview, runs and workflows. CI runs them when `web/`
+or `crates/hoppin-server/` changes.
+
+```sh
+npm run build && cargo build -p hoppin
+npx playwright install chromium   # once
+npm run e2e
+```
+
+`HOPPIN_BIN` runs another binary, `PW_CHROMIUM` another Chromium.
 
 Without a build, `hoppin serve` still answers the API and shows a short page
 saying how to build the UI.

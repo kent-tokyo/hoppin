@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Tests for the web editor: unit tests (`npm test`), a check that opening and saving every Hop sample in the editor keeps what the engine reads, and browser tests (`npm run e2e`, Playwright) for renaming, TOML download and reopen, preview, runs and workflows, run in CI when the web UI or its server changes
 - SFTP: every file step reads and writes `sftp://user@host[:port]/path` (`/~/` for the home folder). The host key must be in known_hosts (an unknown key stops with its fingerprint and the `ssh-keyscan` line; a changed key always stops); sign in with a password (URL or `HOPPIN_SFTP_PASSWORD`) or a private key (`HOPPIN_SFTP_KEY` or `~/.ssh/id_*`). Uploads go to a temporary name and are renamed into place; missing folders are created. `hoppin hop import` keeps `sftp://` file names but drops their passwords ([#103])
 - Amazon S3: every file step reads and writes `s3://bucket/key` (CSV, Excel, JSON, Parquet). Inputs are downloaded before the run; outputs are uploaded only after every output has committed. Credentials and region come from the usual AWS environment variables; `AWS_ENDPOINT_URL` points at MinIO or other S3-compatible storage; large files go up in parts ([#102])
 - Apache Parquet: `parquet-input` (pick `columns`; `DECIMAL`, integers, dates and timestamps keep their types and digits) and `parquet-output` (`compression` = `snappy`, `zstd` or `none`; types from the rows, decimals never rounded). 1M rows convert from CSV in about 1.2 s. `hoppin hop import` converts Hop's Parquet output ([#101])
@@ -33,6 +34,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Workflow editor in the web UI: **New** → **Workflow** builds a workflow on the same canvas (actions from a list; hops on success, on failure or always; retries and parallel settings), opens workflow files, checks every change with Hoppin's parser and runs it, showing how each action went. Workflow files take an optional `[layout]` section like pipeline files. The editor also names the JSON and REST API steps in every UI language
 - Excel in the web UI (roadmap Phase 6): drop an `.xlsx`, `.xlsm`, `.xlsb`, `.xls` or `.ods` file to see the sheet with row numbers and column letters and the table as Hoppin reads it. Switch sheets with tabs, choose the header row (click a row number) and the number of header rows, and drag over cells to read only that range; errors such as a password-protected workbook are shown in the UI language. New API `POST /api/excel`. `--range B3:F200` reads only part of a sheet in `hoppin inspect`, `convert` and `replace` (`B3:F` to the last row, `A:F` whole columns)
 - Bulk loads (roadmap Phase 5): `db-output` loads with `COPY` on PostgreSQL and, when adding rows, straight into the table inside the transaction instead of through a stage table (1M rows: PostgreSQL 4.5 s → 2.8 s, MySQL 8.4 s → 6.3 s). `hoppin hop import` converts Apache Hop's PostgreSQL and MySQL bulk loaders to `db-output` ([#88])
+
+### Fixed
+
+- Web editor: renaming a step no longer rewrites settings that only happen to hold the same text, such as an output table or file called like the step (an output could have been written to another table). Only hops, the layout and settings that name a step (`left`/`right`, `from`, `head`/`tail`, `reference`/`compare`, a switch's next steps) follow the new name
 
 ## [0.5.1] - 2026-12-17
 
