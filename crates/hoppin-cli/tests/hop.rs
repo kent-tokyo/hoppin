@@ -1026,6 +1026,28 @@ fn import_file_mask() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// JSON input that reads a field: one value per path for each row.
+#[test]
+fn import_json_in_field() {
+    let dir = temp_copy("jsonfield");
+    let hpl = dir.join("JSON項目.hpl");
+    let (ok, out, err) = hoppin(&["hop", "import", hpl.to_str().unwrap()]);
+    assert!(ok, "{out}{err}");
+    let toml = dir.join("JSON項目.hoppin.toml");
+    assert!(
+        std::fs::read_to_string(&toml)
+            .unwrap()
+            .contains("json_value(応答, '$.data.name')"),
+        "{}",
+        std::fs::read_to_string(&toml).unwrap()
+    );
+    let (ok, out, err) = hoppin(&["run", toml.to_str().unwrap()]);
+    assert!(ok, "{out}{err}");
+    let got = std::fs::read_to_string(dir.join("out/JSON項目.csv")).unwrap();
+    assert_eq!(got, "番号,状態,店舗,最終売上\n1,ok,東京店,800\n2,error,,\n");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// A workflow SQL action that reads its statements from a file.
 #[test]
 fn import_sql_from_file() {

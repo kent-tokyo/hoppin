@@ -31,6 +31,7 @@ enum F {
     PadRight,
     Concat,
     CsvLine,
+    JsonValue,
     OnlyDigits,
     RemoveDigits,
     SplitPart,
@@ -108,6 +109,7 @@ const FUNCS: &[(&str, &[&str], F, usize, usize)] = &[
     ("pad_right", &["rpad"], F::PadRight, 2, 3),
     ("concat", &[], F::Concat, 1, 64),
     ("csv_line", &["join_fields"], F::CsvLine, 3, 64),
+    ("json_value", &[], F::JsonValue, 2, 2),
     ("only_digits", &["digits"], F::OnlyDigits, 1, 1),
     ("remove_digits", &[], F::RemoveDigits, 1, 1),
     ("split_part", &[], F::SplitPart, 3, 3),
@@ -261,6 +263,7 @@ impl Func {
             | F::PadRight
             | F::Concat
             | F::CsvLine
+            | F::JsonValue
             | F::OnlyDigits
             | F::RemoveDigits
             | F::SplitPart
@@ -525,6 +528,39 @@ impl Func {
                 }
                 Value::Text(out)
             }
+            F::JsonValue => {
+                let (Some(doc), Some(path)) = (text(0)?, text(1)?) else {
+                    return Ok(Value::Null);
+                };
+                let steps = json_path(&path).map_err(|e| {
+                    format!(
+                        "json_value(): {e} (for example {})",
+                        usage(F::JsonValue).unwrap_or_default()
+                    )
+                })?;
+                let parsed: serde_json::Value = serde_json::from_str(&doc)
+                    .map_err(|e| format!("json_value(): the text is not JSON: {e}"))?;
+                let mut cur = &parsed;
+                for st in &steps {
+                    let next = match (st, cur) {
+                        (JsonStep::Key(k), serde_json::Value::Object(m)) => m.get(k),
+                        (JsonStep::Index(i), serde_json::Value::Array(a)) => {
+                            let i = if *i < 0 { a.len() as i64 + i } else { *i };
+                            usize::try_from(i).ok().and_then(|i| a.get(i))
+                        }
+                        _ => None,
+                    };
+                    match next {
+                        Some(v) => cur = v,
+                        None => return Ok(Value::Null),
+                    }
+                }
+                match cur {
+                    serde_json::Value::Null => Value::Null,
+                    serde_json::Value::String(t) => Value::Text(t.clone()),
+                    other => Value::Text(other.to_string()),
+                }
+            }
             F::OnlyDigits => s(&|t| t.chars().filter(char::is_ascii_digit).collect())?,
             F::RemoveDigits => s(&|t| t.chars().filter(|c| !c.is_ascii_digit()).collect())?,
             F::SplitPart => {
@@ -752,6 +788,7 @@ fn usage(f: F) -> Option<&'static str> {
         F::PadLeft => "pad_left(コード, 6, '0')",
         F::PadRight => "pad_right(名前, 10)",
         F::SplitPart => "split_part(氏名, ' ', 1)",
+        F::JsonValue => "json_value(応答, '$.data.items[0].name')",
         F::Round | F::RoundHalfEven => "round(金額 * 1.1, 0)",
         F::Mod => "mod(番号, 2)",
         F::AddDays => "add_days(売上日, 30)",
@@ -1040,6 +1077,69 @@ fn parse_with(p: &[Pat], s: &str) -> Option<Timestamp> {
     })
 }
 
+/// One step of a `json_value` path.
+#[derive(Debug, PartialEq)]
+enum JsonStep {
+    Key(String),
+    Index(i64),
+}
+
+/// `$.a.b[0]`, `a.b`, `$['a b'][-1]`: keys and array positions (negative
+/// counts from the end). Wildcards and functions are not paths of one value.
+fn json_path(path: &str) -> Result<Vec<JsonStep>, String> {
+    let p = path.trim();
+    let p = p.strip_prefix('$').unwrap_or(p);
+    let mut out = Vec::new();
+    let mut chars = p.chars().peekable();
+    let mut key = String::new();
+    let flush = |key: &mut String, out: &mut Vec<JsonStep>| {
+        if !key.is_empty() {
+            out.push(JsonStep::Key(std::mem::take(key)));
+        }
+    };
+    while let Some(c) = chars.next() {
+        match c {
+            '.' if chars.peek() == Some(&'.') => {
+                return Err(format!(
+                    "path `{path}` searches at every depth (`..`); name each key instead"
+                ));
+            }
+            '.' => flush(&mut key, &mut out),
+            '[' => {
+                flush(&mut key, &mut out);
+                let mut inner = String::new();
+                for c in chars.by_ref() {
+                    if c == ']' {
+                        break;
+                    }
+                    inner.push(c);
+                }
+                let inner = inner.trim();
+                if let Some(q) = inner
+                    .strip_prefix('\'')
+                    .and_then(|x| x.strip_suffix('\''))
+                    .or_else(|| inner.strip_prefix('"').and_then(|x| x.strip_suffix('"')))
+                {
+                    out.push(JsonStep::Key(q.to_string()));
+                } else {
+                    let n = inner
+                        .parse::<i64>()
+                        .map_err(|_| format!("`[{inner}]` in path `{path}` is not one position"))?;
+                    out.push(JsonStep::Index(n));
+                }
+            }
+            '*' | '(' | '?' => {
+                return Err(format!(
+                    "path `{path}` names several values; use a path to one value"
+                ));
+            }
+            c => key.push(c),
+        }
+    }
+    flush(&mut key, &mut out);
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1083,6 +1183,24 @@ mod tests {
 
     fn t(s: &str) -> Value {
         Value::Text(s.into())
+    }
+
+    #[test]
+    fn json_value() {
+        let doc = r#"'{"a":{"b":[1,{"c":"x"},3]},"n":null,"k y":true}'"#;
+        assert_eq!(calc(&format!("json_value({doc}, '$.a.b[1].c')")), t("x"));
+        assert_eq!(calc(&format!("json_value({doc}, 'a.b[-1]')")), t("3"));
+        assert_eq!(
+            calc(&format!("json_value({doc}, '$.a.b')")),
+            t("[1,{\"c\":\"x\"},3]")
+        );
+        assert_eq!(calc(&format!("json_value({doc}, \"$['k y']\")")), t("true"));
+        assert_eq!(calc(&format!("json_value({doc}, '$.n')")), Value::Null);
+        assert_eq!(calc(&format!("json_value({doc}, '$.none.x')")), Value::Null);
+        assert_eq!(calc("json_value(空, '$.a')"), Value::Null);
+        assert!(json_path("$.a[*].b").is_err());
+        assert!(json_path("$..b").is_err());
+        assert!(json_path("$.a.length()").is_err());
     }
 
     #[test]
