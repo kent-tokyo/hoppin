@@ -45,8 +45,8 @@
 - [x] 接続設定・変数・パラメーター・プロジェクトの依存関係の解析（`project-config.json`、環境ファイル、`metadata/rdbms`、入れ子のプロジェクト）
 - [x] 未対応の Transform・アクションの自動検出（オプションは `import` で）
 - [x] `hoppin hop analyze ./hop-project/`: 互換性レポート（パイプライン数、ワークフロー数、使用ステップ数、対応ステップ数、ステップ対応率、無修正で実行できるパイプライン、要修正パイプライン）
-- [ ] `hoppin hop import sales.hpl`: Hoppin のパイプライン定義へ変換
-- [ ] `hoppin hop compare sales.hpl`: Hop と Hoppin で実行して出力を比較
+- [x] `hoppin hop import sales.hpl`: Hoppin のパイプライン定義へ変換
+- [x] `hoppin hop compare sales.hpl`: Hop と Hoppin で実行して出力を比較（テキスト / Excel 出力。テーブルは今後）
 - [ ] 複数の Hop 2.x バージョンの `.hpl` / `.hwf` サンプル（サブパイプラインへのパラメータ受け渡しを含む）（Hop の不満点。Hop 2.20 自身の 2,982 ファイルで確認済み）
 
 ## Phase 1 — 共通パイプライン定義・`.hpl` 実行（0.2.0）
@@ -56,7 +56,7 @@ Hop から取り込んだ処理、Web GUI で作った処理、手書きの定�
 - [x] パイプライン定義ファイル（保存・バージョン管理・再利用）: TOML、[docs/pipelines.ja.md](docs/pipelines.ja.md)
 - [x] 検証と実行計画（ステップごとの列、存在しない設定・列は「did you mean」付き、循環。`hoppin run --check`）
 - [x] 定義ファイルと取り込んだ `.hpl` を `hoppin run` で実行（`hoppin hop import`）
-- [ ] 最初に対応する `.hpl` の Transform: CSV / Excel 入力、テキスト / Excel 出力、Select Values、Filter Rows、Add Constants、Dummy、テーブル入力・出力
+- [x] 最初に対応する `.hpl` の Transform: CSV / Excel 入力、テキスト / Excel 出力、Select Values、Filter Rows、Add Constants、Dummy、テーブル入力・出力
 - [ ] 既存の高速な CSV 処理を維持。エンジンを汎用化しても単純な変換は遅くしない
 
 ## Phase 2 — グラフ型エンジン（0.3.0）

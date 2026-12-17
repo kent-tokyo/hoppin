@@ -90,9 +90,10 @@ hoppin hop analyze ./hop-project            # 也可以是单个 .hpl / .hwf 文
 hoppin hop analyze --json --env dev-env.json ./hop-project
 hoppin hop import sales.hpl                 # -> sales.hoppin.toml
 hoppin run sales.hoppin.toml                # 运行管道定义
+hoppin hop compare --hop ~/tools/hop sales.hpl  # 比较 Hop 与 Hoppin 的输出
 ```
 
-结合项目设置（`project-config.json`、环境文件、`metadata/rdbms` 中的连接）读取所有管道和工作流，报告迁移到 Hoppin 需要做什么：每种 Transform 和动作类型在 Hoppin 中的支持情况、路线图各阶段能覆盖多少管道和工作流，以及需要检查的设置（未定义的变量、未定义的连接、被调用但不存在的管道）。不会修改或运行任何文件。`hoppin hop import` 把管道转换为 `hoppin run` 可执行的[管道定义](docs/pipelines.md)（英文；阶段 1：从一个输入到一个输出的单条流程）。详见 [从 Apache Hop 迁移](docs/hop-migration.md)（英文）。
+结合项目设置（`project-config.json`、环境文件、`metadata/rdbms` 中的连接）读取所有管道和工作流，报告迁移到 Hoppin 需要做什么：每种 Transform 和动作类型在 Hoppin 中的支持情况、路线图各阶段能覆盖多少管道和工作流，以及需要检查的设置（未定义的变量、未定义的连接、被调用但不存在的管道）。不会修改或运行任何文件。`hoppin hop import` 把管道转换为 `hoppin run` 可执行的[管道定义](docs/pipelines.md)（英文；阶段 1：从一个输入到一个输出的单条流程）。`hoppin hop compare` 分别用 Hop 和 Hoppin 运行并比较输出。详见 [从 Apache Hop 迁移](docs/hop-migration.md)（英文）。
 
 ## Web 界面（预览版）
 

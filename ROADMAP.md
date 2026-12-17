@@ -45,8 +45,8 @@ Estimates assume one full-time developer reusing the existing code, and cover ty
 - [x] Parse connections, variables, parameters and project dependencies (`project-config.json`, environment files, `metadata/rdbms`, nested projects)
 - [x] Detect unsupported transforms and actions automatically (options: with `import`)
 - [x] `hoppin hop analyze ./hop-project/`: compatibility report (pipelines, workflows, transforms used, transforms supported, support rate, pipelines that run unchanged, pipelines that need changes)
-- [ ] `hoppin hop import sales.hpl`: convert to the Hoppin pipeline definition
-- [ ] `hoppin hop compare sales.hpl`: run on Hop and Hoppin and compare outputs
+- [x] `hoppin hop import sales.hpl`: convert to the Hoppin pipeline definition
+- [x] `hoppin hop compare sales.hpl`: run on Hop and Hoppin and compare outputs (text / Excel outputs; tables later)
 - [ ] `.hpl` / `.hwf` samples from several Hop 2.x versions (Hop 2.20's own 2,982 files checked), including sub-pipeline parameter passing (Hop pain point)
 
 ## Phase 1 — Shared pipeline definition and `.hpl` execution (0.2.0)
@@ -56,7 +56,7 @@ One definition for everything: pipelines imported from Hop, built in the Web GUI
 - [x] Pipeline definition file (saved, versioned, reusable): TOML, [docs/pipelines.md](docs/pipelines.md)
 - [x] Validation and execution plan (columns per step, unknown settings and columns with “did you mean”, cycles; `hoppin run --check`)
 - [x] `hoppin run` for definition files and for imported `.hpl` (`hoppin hop import`)
-- [ ] First `.hpl` transforms: CSV / Excel input, text / Excel output, Select Values, Filter Rows, Add Constants, Dummy, table input / output
+- [x] First `.hpl` transforms: CSV / Excel input, text / Excel output, Select Values, Filter Rows, Add Constants, Dummy, table input / output
 - [ ] Keep the fast CSV path: simple conversions must not slow down because the engine got more general
 
 ## Phase 2 — Graph engine (0.3.0)

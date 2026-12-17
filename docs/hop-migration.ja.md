@@ -64,6 +64,11 @@ Hoppin が引き継がない設定（フィールドの書式、Excel のテン�
 
 データベース接続（`metadata/rdbms`）は `${名前_URL}` パラメーターになる（例: `DWH_URL = "postgres://etl@db.example.com:5432/dwh"`）。変数で書かれたパスワードは変数のまま（`${DWH_PASSWORD}`、実行時に環境変数から読む）。暗号化された、または平文のパスワードはファイルに書かないので、パスワード入りの `DWH_URL` を環境変数で設定する。名前に PASSWORD、SECRET、TOKEN、KEY を含むプロジェクト変数もコピーしない。対応するのは PostgreSQL（Redshift / Greenplum を含む）、MySQL、MariaDB、SQLite の接続で、それ以外は理由を示して止まる（他のデータベースは Phase 5）。「データベースフィールドを指定」した Table output は select と rename のステップになり、「テーブルを truncate」は取り込みと同じトランザクションの `truncate = true` になる。
 
-## 今後
+## `hoppin hop compare`
 
-- `hoppin hop compare sales.hpl`: Hop と Hoppin で実行して出力を比較
+```sh
+hoppin hop compare --hop ~/tools/hop --param YM=202611 sales.hpl -- -j sales -e dev
+hoppin hop compare --hop-output out/sales_202611.csv sales.hpl   # Hop は実行済み
+```
+
+パイプラインを Apache Hop（`--hop` のフォルダーまたは `HOP_HOME` の `hop-run` を、`--runconfig local`、`--param` の値、`--` 以降の引数で実行）と Hoppin の両方で実行し、2 つの出力を行ごとに比較する。Hoppin の出力は一時フォルダーに書くので、Hop のファイルはそのまま残る。値は文字列として比較するが、数値として等しいものは等しいとみなす（`12000`、`12,000`、`12000.00`）。Hop はフィールドの書式で数値を整形するため。最初のいくつかの違いを行・列・両方の値で示す。`--ignore-order` は両方を並べ替えてから比較する（Transform を複数コピーで動かすと Hop で行の順序が変わる場合）。終了コード: 0 一致、2 違いあり、1 エラー。比較できるのはテキストと Excel の出力で、テーブルの比較は今後対応する。

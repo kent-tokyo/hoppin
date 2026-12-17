@@ -83,8 +83,8 @@ fn friendly_errors() {
     );
     let (ok, _, err) = hoppin(&["hop", "analyze", "/no/such/folder"]);
     assert!(!ok && err.contains("does not exist"), "{err}");
-    let (ok, _, err) = hoppin(&["hop", "compare", "x.hpl"]);
-    assert!(!ok && err.contains("not available yet"), "{err}");
+    let (ok, _, err) = hoppin(&["hop", "compair", "x.hpl"]);
+    assert!(!ok && err.contains("did you mean `compare`?"), "{err}");
     let (ok, out, _) = hoppin(&["hop", "--help"]);
     assert!(ok && out.contains("hoppin hop analyze"));
 }
@@ -264,4 +264,104 @@ fn copy_dir(from: &std::path::Path, to: &std::path::Path) {
             std::fs::copy(e.path(), to.join(e.file_name())).unwrap();
         }
     }
+}
+
+#[test]
+fn compare_with_hop_output() {
+    let dir = temp_copy("compare");
+    let hpl = dir.join("売上変換.hpl");
+    let hop_out = dir.join("hop.csv");
+    // What Hop wrote: plain numbers where Hoppin keeps `12,000`.
+    std::fs::write(
+        &hop_out,
+        "SALES_NO,AMOUNT,区分,取込区分\nS-0001,12000,通常,月次\nS-0006,1980,通常,月次\n",
+    )
+    .unwrap();
+    let args = |extra: &[&str]| {
+        let mut a = vec!["hop", "compare", "--hop-output", hop_out.to_str().unwrap()];
+        a.extend_from_slice(extra);
+        a.push(hpl.to_str().unwrap());
+        a.iter().map(|s| s.to_string()).collect::<Vec<_>>()
+    };
+    let run = |a: Vec<String>| {
+        let o = Command::new(env!("CARGO_BIN_EXE_hoppin"))
+            .args(a)
+            .output()
+            .unwrap();
+        (
+            o.status.code(),
+            String::from_utf8(o.stdout).unwrap() + &String::from_utf8(o.stderr).unwrap(),
+        )
+    };
+    let (code, out) = run(args(&[]));
+    assert_eq!(code, Some(0), "{out}");
+    assert!(out.contains("same: every row matches"), "{out}");
+    // Hop's own output file is not touched; Hoppin wrote elsewhere.
+    assert!(!dir.join("out").exists());
+
+    std::fs::write(
+        &hop_out,
+        "SALES_NO,AMOUNT,区分,取込区分\nS-0006,1980,通常,月次\nS-0001,12001,通常,月次\n",
+    )
+    .unwrap();
+    let (code, out) = run(args(&[]));
+    assert_eq!(code, Some(2), "{out}");
+    assert!(out.contains("2 row(s) differ"), "{out}");
+    assert!(out.contains("try --ignore-order"), "{out}");
+    let (code, out) = run(args(&["--ignore-order"]));
+    assert_eq!(code, Some(2), "{out}");
+    assert!(
+        out.contains(r#"row 1, column `AMOUNT`: "12001" vs "12,000""#),
+        "{out}"
+    );
+
+    let (ok, _, err) = hoppin(&["hop", "compare", hpl.to_str().unwrap()]);
+    assert!(!ok && err.contains("--hop-output"), "{err}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// `--hop`: runs hop-run.sh (here a stand-in script) with the parameters.
+#[cfg(unix)]
+#[test]
+fn compare_runs_hop() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = temp_copy("compare-run");
+    let hop = dir.join("hop");
+    std::fs::create_dir_all(&hop).unwrap();
+    let script = hop.join("hop-run.sh");
+    std::fs::write(
+        &script,
+        format!(
+            "#!/bin/sh\necho \"$@\" > '{args}'\nmkdir -p '{out}'\nprintf 'SALES_NO,AMOUNT,区分,取込区分\\nS-0001,12000,通常,月次\\nS-0006,1980,通常,月次\\n' > '{out}/売上_202611.csv'\n",
+            args = dir.join("args.txt").display(),
+            out = dir.join("out").display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let hpl = dir.join("売上変換.hpl");
+    let o = Command::new(env!("CARGO_BIN_EXE_hoppin"))
+        .args([
+            "hop",
+            "compare",
+            "--hop",
+            hop.to_str().unwrap(),
+            "--param",
+            "YM=202611",
+            hpl.to_str().unwrap(),
+            "--",
+            "-j",
+            "sales",
+        ])
+        .output()
+        .unwrap();
+    let out = String::from_utf8(o.stdout).unwrap() + &String::from_utf8(o.stderr).unwrap();
+    assert_eq!(o.status.code(), Some(0), "{out}");
+    let args = std::fs::read_to_string(dir.join("args.txt")).unwrap();
+    assert!(
+        args.contains("--runconfig=local --parameters=YM=202611 -j sales"),
+        "{args}"
+    );
+    assert!(args.contains("売上変換.hpl"), "{args}");
+    let _ = std::fs::remove_dir_all(&dir);
 }
