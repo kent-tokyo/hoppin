@@ -506,6 +506,38 @@ async fn upsert_update_delete() {
 }
 
 #[tokio::test]
+async fn create_table_like_another() {
+    let _guard = LOCK.lock().await;
+    for (name, url) in urls() {
+        let mut db = Db::connect(&url).await.unwrap();
+        let d = db.dialect();
+        reset(&mut db, "").await;
+        let defs = db.column_defs(TABLE).await.unwrap();
+        let names: Vec<&str> = defs.iter().map(|c| c.name.as_str()).collect();
+        assert_eq!(names, ["対象月", "売上日", "店舗", "金額"], "{name}");
+        assert_eq!(defs[2].length, Some(20), "{name}: {defs:?}");
+        assert!(!defs[0].nullable, "{name}");
+        let copy = "hoppin_test_copy";
+        db.execute(&format!("DROP TABLE IF EXISTS {}", d.quote_name(copy)))
+            .await
+            .unwrap();
+        let sql = hoppin_db::create_table(d, copy, &defs, &["店舗".to_string()]);
+        db.execute(&sql).await.unwrap();
+        let again = db.column_defs(copy).await.unwrap();
+        for (a, b) in defs.iter().zip(&again) {
+            assert_eq!(
+                (&a.name, a.ty, a.length),
+                (&b.name, b.ty, b.length),
+                "{name}: {sql}"
+            );
+        }
+        db.execute(&format!("DROP TABLE {}", d.quote_name(copy)))
+            .await
+            .unwrap();
+    }
+}
+
+#[tokio::test]
 async fn append_and_read_back() {
     let _guard = LOCK.lock().await;
     for (name, url) in urls() {

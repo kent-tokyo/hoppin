@@ -45,6 +45,21 @@ Values are converted to the target's column types before they are loaded (types 
 
 The error names the file, row and column, and nothing has been changed yet. Every digit of a CSV value counts: trailing zeros past the scale are dropped (`12345678901234.560` → `12345678901234.56`), anything else that would be rounded is refused (`12345678901234.567`, `0.30000000000000004`). Excel number cells are read as Excel shows them (15 significant digits). `--encoding ENC` and `--null VALUE` (repeatable) set how CSV files are read.
 
+## Copying between databases
+
+`hoppin db copy` copies a table or query from one database to another in one transaction (PostgreSQL uses `COPY`). `--create` creates a missing target table with types mapped for the target: `NUMERIC(14,2)` stays exact, `VARCHAR(20)` keeps its length, MySQL tables get `utf8mb4` with a binary collation (so ハ and パ stay different), and `--keys` become the primary key. With `--query` the source types come from the result, so decimals are created without precision (`NUMERIC`, or `DECIMAL(65,30)` on MySQL); copy with `--table` to keep them.
+
+```sh
+export HOPPIN_DB_FROM_URL='mysql://etl:secret@shop:3306/shop'
+export HOPPIN_DB_TO_URL='postgres://etl:secret@dwh:5432/dwh'
+hoppin db copy --table 注文 --to-table raw.注文 --create --keys 注文番号
+# Then every hour: only rows changed since the last run, by key.
+hoppin db copy --table 注文 --to-table raw.注文 --mode upsert --keys 注文番号 \
+  --incremental 更新日時 --state 注文.state.json
+```
+
+`--truncate`, `--mode upsert|update|delete`, `--keys`, `--update` and `--incremental` work as in a pipeline's `db-input` / `db-output` steps (see [pipelines](pipelines.md)); `--full` reads everything once. 1M rows from MySQL 8.0 to PostgreSQL 16 on one machine take about 4 seconds.
+
 ## Period replace
 
 Same steps on every database:

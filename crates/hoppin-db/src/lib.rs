@@ -15,6 +15,7 @@
 //! does not fit is an error instead of being silently cut.
 
 mod check;
+mod create;
 mod value;
 
 use std::fmt;
@@ -28,6 +29,7 @@ use sqlx::{
 };
 
 pub use check::{Finding, Level};
+pub use create::{ColumnDef, create_table};
 
 /// Error from the database or the driver.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -399,6 +401,66 @@ impl Db {
         }
         sink.finish().map_err(data_err)?;
         Ok(report)
+    }
+
+    /// The columns of `table` for creating a copy of it elsewhere
+    /// ([`create_table`]); empty if the table does not exist.
+    pub async fn column_defs(&mut self, table: &str) -> Result<Vec<ColumnDef>, DbError> {
+        let d = self.dialect;
+        let (schema, name) = match table.rsplit_once('.') {
+            Some((s, t)) => (Some(s), t),
+            None => (None, table),
+        };
+        let types = self.column_types(table).await?;
+        let sql = match d {
+            Dialect::Sqlite => format!(
+                "SELECT name, type, \"notnull\" = 0 FROM pragma_table_info({}{}) ORDER BY cid",
+                d.quote_str(name),
+                schema.map_or(String::new(), |s| format!(", {}", d.quote_str(s)))
+            ),
+            _ => {
+                let current = if d == Dialect::Postgres {
+                    "current_schema()"
+                } else {
+                    "DATABASE()"
+                };
+                let full = if d == Dialect::Postgres {
+                    "data_type"
+                } else {
+                    "column_type"
+                };
+                format!(
+                    "SELECT column_name, {full}, is_nullable = 'YES', character_maximum_length \
+                     FROM information_schema.columns \
+                     WHERE table_schema = {} AND table_name = {} ORDER BY ordinal_position",
+                    schema.map_or(current.to_string(), |s| d.quote_str(s)),
+                    d.quote_str(name)
+                )
+            }
+        };
+        let rows = self.query_text(&sql).await?;
+        Ok(rows
+            .into_iter()
+            .zip(types)
+            .map(|(r, (_, ty))| {
+                let get = |i: usize| r.get(i).cloned().flatten().unwrap_or_default();
+                let declared = get(1);
+                // SQLite: VARCHAR(20) is only in the declared type.
+                let length = get(3).parse().ok().or_else(|| {
+                    let l = declared.to_ascii_lowercase();
+                    (l.starts_with("varchar") || l.starts_with("char"))
+                        .then(|| l.split_once('(')?.1.split_once(')')?.0.trim().parse().ok())
+                        .flatten()
+                });
+                ColumnDef {
+                    name: get(0),
+                    ty,
+                    declared,
+                    length,
+                    nullable: matches!(get(2).as_str(), "1" | "t" | "true"),
+                }
+            })
+            .collect())
     }
 
     /// The columns of `table` (optionally `schema.table`) with their types,

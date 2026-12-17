@@ -130,7 +130,7 @@ Order of work: MySQL bulk load, PostgreSQL `COPY`, upsert / merge, incremental s
 | Snowflake PUT + COPY INTO | P0 (parallel track) |
 | PostgreSQL `COPY` | P0 (done: `db-output`) |
 | MySQL bulk load | P0 (done: rows go straight into the table in one transaction; `LOAD DATA LOCAL INFILE` later, the driver does not support it yet) |
-| Database-to-database transfer | P0 |
+| Database-to-database transfer | P0 (done: `hoppin db copy`) |
 | JSON, JSON Lines | P0 |
 | REST API | P0 |
 | SQL Server, Oracle | P1 |
@@ -143,6 +143,7 @@ Order of work: MySQL bulk load, PostgreSQL `COPY`, upsert / merge, incremental s
 - [x] Upsert, update and delete by key (`db-output` `mode`; Hop Insert / update, Update, Delete imported)
 - [ ] Load strategies: Append, Replace, Period Replace (done), Upsert (done), Merge (synchronize after merge)
 - [x] Incremental sync from databases: `db-input` `incremental` with checkpoints saved after a successful run, `hoppin run --full`
+- [x] Database-to-database copy: `hoppin db copy` with `--create` (types mapped per database), upsert and incremental
 - [ ] Incremental sync of files (only new or changed files)
 - [ ] Schema evolution (new columns, type changes) with a confirmation step
 
