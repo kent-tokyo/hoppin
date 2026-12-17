@@ -64,6 +64,11 @@ What Hoppin does not carry over (field formats, Excel templates and styles, a he
 
 Database connections (`metadata/rdbms`) become `${NAME_URL}` parameters, such as `DWH_URL = "postgres://etl@db.example.com:5432/dwh"`. A password that is a variable stays a variable (`${DWH_PASSWORD}`, read from the environment); an encrypted or plain password is never written to the file, so set `DWH_URL` with the password in the environment. Project variables with PASSWORD, SECRET, TOKEN or KEY in their name are not copied either. PostgreSQL (and Redshift / Greenplum), MySQL, MariaDB and SQLite connections are supported; others stop with the reason (more databases: Phase 5). Table output with “specify database fields” becomes select + rename steps; “truncate table” becomes `truncate = true`, in the same transaction as the load.
 
-## Coming next
+## `hoppin hop compare`
 
-- `hoppin hop compare sales.hpl`: run on Hop and on Hoppin and compare the outputs
+```sh
+hoppin hop compare --hop ~/tools/hop --param YM=202611 sales.hpl -- -j sales -e dev
+hoppin hop compare --hop-output out/sales_202611.csv sales.hpl   # Hop already ran
+```
+
+Runs the pipeline with Apache Hop (`hop-run` from the `--hop` folder or `HOP_HOME`, with `--runconfig local`, the `--param` values and everything after `--`) and with Hoppin, and compares the two outputs row by row. Hoppin writes its output to a temporary folder, so Hop's file is kept. Values are compared as text, except that equal numbers are equal (`12000`, `12,000`, `12000.00`), since Hop formats numbers with the field's format mask. The first differences are listed with row, column and both values. `--ignore-order` sorts both outputs first, for pipelines where Hop changes the row order (several copies of a transform). Exit status: 0 same, 2 different, 1 error. Text and Excel outputs are compared; comparing tables comes later.

@@ -424,6 +424,64 @@ impl Transform for Chain {
     }
 }
 
+/// Opens a file that an output step wrote, for reading back (`hoppin hop
+/// compare`): the same encoding and delimiter, a header row.
+pub fn read_output(step: &StepDef, path: &Path) -> Result<Box<dyn RecordSource>, String> {
+    let kind = match &step.kind {
+        StepKind::CsvOutput {
+            encoding,
+            delimiter,
+            ..
+        } => StepKind::CsvInput {
+            file: String::new(),
+            encoding: encoding.clone(),
+            delimiter: delimiter.clone().or_else(|| Some(",".into())),
+            header: Some(true),
+        },
+        StepKind::ExcelOutput { .. } => StepKind::ExcelInput {
+            file: String::new(),
+            sheet: None,
+            header_row: Some(1),
+        },
+        other => {
+            return Err(format!(
+                "step `{}`: reading back a {} step is not supported",
+                step.name,
+                other.type_name()
+            ));
+        }
+    };
+    let reader = StepDef {
+        name: step.name.clone(),
+        kind,
+        note: None,
+    };
+    open_source(&reader, &Endpoint::File(path.to_path_buf()))
+}
+
+/// The same definition writing to `path` instead (the last step's file).
+pub fn with_output_file(def: &PipelineDef, path: &Path) -> Result<PipelineDef, String> {
+    let mut def = def.clone();
+    let order: Vec<String> = def.chain()?.iter().map(|s| s.name.clone()).collect();
+    let last = order.last().ok_or("the pipeline has no steps")?;
+    let step = def
+        .steps
+        .iter_mut()
+        .find(|s| s.name == *last)
+        .expect("in the chain");
+    match &mut step.kind {
+        StepKind::CsvOutput { file, .. } | StepKind::ExcelOutput { file } => {
+            *file = path.to_string_lossy().into_owned();
+            Ok(def)
+        }
+        other => Err(format!(
+            "the last step (`{}`) is {}; only file outputs can be redirected",
+            step.name,
+            other.type_name()
+        )),
+    }
+}
+
 /// Opens the input and checks every step's columns without writing
 /// anything (`hoppin run --check`).
 pub fn plan(def: &PipelineDef, opts: &RunOptions) -> Result<Plan, String> {

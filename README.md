@@ -90,9 +90,10 @@ hoppin hop analyze ./hop-project            # or a single .hpl / .hwf file
 hoppin hop analyze --json --env dev-env.json ./hop-project
 hoppin hop import sales.hpl                 # -> sales.hoppin.toml
 hoppin run sales.hoppin.toml                # run a pipeline definition
+hoppin hop compare --hop ~/tools/hop sales.hpl  # compare outputs of Hop and Hoppin
 ```
 
-Reads every pipeline and workflow with the project settings (`project-config.json`, environment files, `metadata/rdbms` connections) and reports what it takes to move them to Hoppin: each transform and action type with Hoppin's support, how many pipelines and workflows each roadmap phase covers, and settings to check (undefined variables, missing connections, pipelines that are run but do not exist). Nothing is changed or run. `hoppin hop import` converts a pipeline to a [pipeline definition](docs/pipelines.md) that `hoppin run` executes (Phase 1: one chain from one input to one output). See [Moving from Apache Hop](docs/hop-migration.md).
+Reads every pipeline and workflow with the project settings (`project-config.json`, environment files, `metadata/rdbms` connections) and reports what it takes to move them to Hoppin: each transform and action type with Hoppin's support, how many pipelines and workflows each roadmap phase covers, and settings to check (undefined variables, missing connections, pipelines that are run but do not exist). Nothing is changed or run. `hoppin hop import` converts a pipeline to a [pipeline definition](docs/pipelines.md) that `hoppin run` executes (Phase 1: one chain from one input to one output), and `hoppin hop compare` runs it on Hop and on Hoppin and compares the outputs. See [Moving from Apache Hop](docs/hop-migration.md).
 
 ## Web UI (preview)
 
