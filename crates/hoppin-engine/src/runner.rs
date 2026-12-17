@@ -19,6 +19,7 @@ use crate::RunReport;
 use crate::blocking::{Aggregate, GroupBy, Sort, Unique, sort_key};
 use crate::definition::{HopDef, PipelineDef, Route, StepDef, StepKind, resolve_path, substitute};
 use crate::graph;
+use crate::join::{Join, JoinType, Lookup};
 use crate::suggest::closest;
 use crate::transform::{
     AddConstant, Calc, Cast, IfNull, MapValues, Remove, Rename, Select, Transform, Where,
@@ -423,6 +424,34 @@ fn map_text(k: &StepKind, f: &mut impl FnMut(&str) -> String) -> StepKind {
         StepKind::Unique { columns } => StepKind::Unique {
             columns: columns.iter().map(|c| f(c)).collect(),
         },
+        StepKind::Join {
+            left,
+            right,
+            keys,
+            right_keys,
+            how,
+            memory,
+        } => StepKind::Join {
+            left: f(left),
+            right: f(right),
+            keys: keys.iter().map(|c| f(c)).collect(),
+            right_keys: right_keys.iter().map(|c| f(c)).collect(),
+            how: f(how),
+            memory: o(memory, f),
+        },
+        StepKind::Lookup {
+            from,
+            keys,
+            values,
+            defaults,
+            memory,
+        } => StepKind::Lookup {
+            from: f(from),
+            keys: keys.iter().map(|(a, b)| (f(a), f(b))).collect(),
+            values: values.iter().map(|(a, b)| (f(a), f(b))).collect(),
+            defaults: defaults.iter().map(|(a, b)| (f(a), f(b))).collect(),
+            memory: o(memory, f),
+        },
         StepKind::Pass => StepKind::Pass,
     }
 }
@@ -554,6 +583,34 @@ pub(crate) fn transform(step: &StepDef) -> Result<Option<Box<dyn Transform + Sen
             mem(memory)?,
         ))),
         StepKind::Unique { columns } => Some(Box::new(Unique::new(columns.clone()))),
+        StepKind::Join {
+            keys,
+            right_keys,
+            how,
+            memory,
+            ..
+        } => Some(Box::new(Join::new(
+            JoinType::parse(how).map_err(|e| format!("step `{}`: how: {e}", step.name))?,
+            keys.clone(),
+            if right_keys.is_empty() {
+                keys.clone()
+            } else {
+                right_keys.clone()
+            },
+            mem(memory)?,
+        ))),
+        StepKind::Lookup {
+            keys,
+            values,
+            defaults,
+            memory,
+            ..
+        } => Some(Box::new(Lookup::new(
+            keys.clone(),
+            values.clone(),
+            defaults.clone(),
+            mem(memory)?,
+        ))),
         StepKind::Constant { columns } => {
             // Several constants: one AddConstant each.
             let mut chain: Vec<Box<dyn Transform + Send>> = Vec::new();

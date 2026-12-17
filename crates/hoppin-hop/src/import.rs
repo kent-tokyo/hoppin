@@ -134,6 +134,24 @@ pub fn convert(
         ));
     }
 
+    // Joins and lookups name the steps that feed them: the last step a
+    // Hop transform became.
+    for d in &mut steps {
+        let last = |n: &mut String| {
+            if let Some(span) = spans.get(n.as_str()) {
+                *n = span.2.clone();
+            }
+        };
+        match &mut d.kind {
+            StepKind::Join { left, right, .. } => {
+                last(left);
+                last(right);
+            }
+            StepKind::Lookup { from, .. } => last(from),
+            _ => {}
+        }
+    }
+
     // Hops between transforms, with the filter and error routes.
     let mut distribute = std::collections::BTreeSet::new();
     for h in file.enabled_hops() {

@@ -35,9 +35,11 @@ const QUEUE: usize = 4;
 /// Rejected rows kept for the report.
 const KEEP_REJECTS: usize = 10;
 
+/// Rows for a step's first (0) or second (1) input: joins and lookups
+/// have two.
 enum Msg {
-    Rows(Vec<Row>),
-    End,
+    Rows(u8, Vec<Row>),
+    End(u8),
 }
 
 /// Why a step stopped.
@@ -81,6 +83,7 @@ impl Shared {
 struct Target {
     tx: SyncSender<Msg>,
     buf: Vec<Row>,
+    side: u8,
 }
 
 impl Target {
@@ -97,12 +100,14 @@ impl Target {
             return Ok(());
         }
         let rows = std::mem::replace(&mut self.buf, Vec::with_capacity(BATCH));
-        self.tx.send(Msg::Rows(rows)).map_err(|_| Fail::Gone)
+        self.tx
+            .send(Msg::Rows(self.side, rows))
+            .map_err(|_| Fail::Gone)
     }
 
     fn end(mut self) -> Result<(), Fail> {
         self.flush()?;
-        self.tx.send(Msg::End).map_err(|_| Fail::Gone)
+        self.tx.send(Msg::End(self.side)).map_err(|_| Fail::Gone)
     }
 }
 
@@ -161,17 +166,33 @@ impl Outs {
     }
 }
 
+/// The queue in front of a segment. Rows of both inputs of a join come
+/// through the same queue, in the order they are sent, so the step never
+/// waits for one input while the other is stuck: no deadlock.
 struct Inbox {
     rx: Receiver<Msg>,
-    open: usize,
+    /// Hops still sending, per input.
+    open: [usize; 2],
+}
+
+enum Event {
+    Rows(u8, Vec<Row>),
+    /// Every hop into the second input ended.
+    SecondDone,
 }
 
 impl Inbox {
-    fn next(&mut self) -> Result<Option<Vec<Row>>, Fail> {
-        while self.open > 0 {
+    fn next(&mut self) -> Result<Option<Event>, Fail> {
+        while self.open[0] + self.open[1] > 0 {
             match self.rx.recv() {
-                Ok(Msg::Rows(v)) => return Ok(Some(v)),
-                Ok(Msg::End) => self.open -= 1,
+                Ok(Msg::Rows(side, v)) => return Ok(Some(Event::Rows(side, v))),
+                Ok(Msg::End(side)) => {
+                    let n = &mut self.open[side as usize];
+                    *n -= 1;
+                    if side == 1 && *n == 0 {
+                        return Ok(Some(Event::SecondDone));
+                    }
+                }
                 Err(_) => return Err(Fail::Gone),
             }
         }
@@ -346,6 +367,28 @@ impl Segment {
     /// Runs one row through the transforms and on to the sink.
     fn push(&mut self, row: Row, sink: &mut Sink) -> Result<(), Fail> {
         push_through(&mut self.units, &self.shared, row, sink)
+    }
+
+    /// A row for the second input of the first step (a join or lookup).
+    fn push_second(&mut self, row: Row) -> Result<(), Fail> {
+        let u = &mut self.units[0];
+        u.rep.rows_in += 1;
+        u.t.as_mut().expect("a join or lookup").apply_second(row)?;
+        Ok(())
+    }
+
+    /// The second input of the first step ended: the rows it held back go
+    /// on through the steps after it.
+    fn second_done(&mut self, sink: &mut Sink) -> Result<(), Fail> {
+        let (head, tail) = self.units.split_at_mut(1);
+        let u = &mut head[0];
+        let t = u.t.as_mut().expect("a join or lookup");
+        for row in t.second_done()? {
+            u.rep.rows_out += 1;
+            push_through(tail, &self.shared, row?, sink)?;
+            self.shared.check()?;
+        }
+        Ok(())
     }
 
     /// After the last row: the rows sorts and aggregates held back, each
@@ -729,8 +772,15 @@ pub(crate) fn build(mut plan: Plan) -> Result<Built, String> {
             .filter(|h| h.to == step.name)
             .map(|h| (h.from.clone(), h.when))
             .collect();
+        let second_name = step.kind.second_input().map(str::to_string);
+        let mut second: Option<Schema> = None;
         let mut input: Option<(String, Schema)> = None;
         for (from, when) in &incoming {
+            if Some(from) == second_name.as_ref() {
+                let j = plan.index(from);
+                second = Some(plan.route_schema(j, *when, &built.inputs));
+                continue;
+            }
             let j = plan.index(from);
             let s = plan.route_schema(j, *when, &built.inputs);
             match &input {
@@ -753,6 +803,10 @@ pub(crate) fn build(mut plan: Plan) -> Result<Built, String> {
         let (_, input) = input.expect("checked: every step but the inputs gets rows");
         built.inputs[i] = input.clone();
         let mut t = transform(&step)?;
+        if let (Some(t), Some(second)) = (&mut t, &second) {
+            t.second_input(second)
+                .map_err(|e| format!("step `{}`: {}", step.name, e.message))?;
+        }
         plan.schemas[i] = match &mut t {
             Some(t) => t.output_schema(&input).map_err(|e| {
                 format!(
@@ -845,9 +899,14 @@ pub(crate) fn execute(mut built: Built, pipeline: &str) -> Result<RunResult, Str
         }
         let (tx, rx) = sync_channel(QUEUE);
         senders[i] = Some(tx);
+        let ins = incoming(i);
+        let second = ins
+            .iter()
+            .filter(|&&k| Some(plan.links[k].from.as_str()) == plan.steps[i].kind.second_input())
+            .count();
         inboxes[i] = Some(Inbox {
             rx,
-            open: incoming(i).len(),
+            open: [ins.len() - second, second],
         });
     }
 
@@ -905,9 +964,11 @@ pub(crate) fn execute(mut built: Built, pipeline: &str) -> Result<RunResult, Str
                 for k in outgoing(cur) {
                     let h = &plan.links[k];
                     let to = plan.index(&h.to);
+                    let second = plan.steps[to].kind.second_input() == Some(h.from.as_str());
                     let target = Target {
                         tx: senders[to].clone().expect("starts a segment"),
                         buf: Vec::with_capacity(BATCH),
+                        side: u8::from(second),
                     };
                     match h.when {
                         Route::Rows | Route::True => o.rows.push(target),
@@ -939,11 +1000,19 @@ pub(crate) fn execute(mut built: Built, pipeline: &str) -> Result<RunResult, Str
             let mut inbox = inboxes[start].take().expect("has a queue");
             handles.push(thread::spawn(move || -> Done {
                 let (reports, result) = run_segment(seg, |seg, sink| {
-                    let Some(batch) = inbox.next()? else {
-                        return Ok(false);
-                    };
-                    for row in batch {
-                        seg.push(row, sink)?;
+                    match inbox.next()? {
+                        None => return Ok(false),
+                        Some(Event::Rows(0, batch)) => {
+                            for row in batch {
+                                seg.push(row, sink)?;
+                            }
+                        }
+                        Some(Event::Rows(_, batch)) => {
+                            for row in batch {
+                                seg.push_second(row)?;
+                            }
+                        }
+                        Some(Event::SecondDone) => seg.second_done(sink)?,
                     }
                     Ok(true)
                 });

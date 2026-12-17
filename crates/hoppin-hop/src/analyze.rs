@@ -569,7 +569,7 @@ impl Report {
         );
         let _ = writeln!(
             o,
-            "  (Phase 1 is not released yet: today Hoppin cannot run .hpl files itself.)"
+            "  (Phases 1 and 2 are released: `hoppin hop import` converts covered pipelines for `hoppin run`.)"
         );
         let _ = writeln!(o);
 
@@ -691,7 +691,7 @@ mod tests {
             &dir,
             "sub/branch.hpl",
             &pipeline(
-                &[("in", "CSVInput"), ("a", "Dummy"), ("b", "MergeJoin")],
+                &[("in", "CSVInput"), ("a", "Dummy"), ("b", "MergeRows")],
                 &[("in", "a"), ("in", "b")],
                 "<filename>${MISSING}/x.csv</filename>",
             ),

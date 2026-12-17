@@ -13,6 +13,7 @@ pub mod definition;
 pub mod expr;
 pub mod funcs;
 mod graph;
+pub mod join;
 pub mod memory;
 pub mod runner;
 pub mod spill;

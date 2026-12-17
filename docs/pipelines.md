@@ -60,6 +60,8 @@ Without `[[hops]]`, steps run in the order written: an input first, transforms, 
 | `sort` | `columns = ["支店", "金額 desc"]`: sort rows (`desc` for descending; empty values first, numbers by value, text by code point; equal rows keep their order); `memory` (see [sorting and grouping](#sorting-and-grouping)) |
 | `group-by` | `group = ["支店", "月"]`, `aggregates = { "売上" = "sum(金額)", "件数" = "count()" }`: one row per group, sorted by the group columns; without `group`, one row for all rows; `memory` |
 | `unique` | `columns = ["伝票番号"]` (all columns if left out): keep the first row of each value, drop the rest |
+| `join` | `left`, `right` (step names), `keys = ["商品コード"]`; `right-keys` (when the right columns have other names), `how` (`inner`, the default; `left`, `right`, `full`), `memory`. See [joins and lookups](#joins-and-lookups) |
+| `lookup` | `from` (the step with the lookup table), `keys = { "商品コード" = "コード" }` (main column = lookup column; `["コード"]` when the names are the same), `values = ["商品名"]` or `{ "名前" = "商品名" }` (lookup column = new column), `defaults = { "商品名" = "不明" }`, `memory` |
 | `pass` | nothing (keeps the place of a Hop Dummy transform) |
 | `csv-output` | `file`; `encoding` (UTF-8), `delimiter` (`,`) |
 | `excel-output` | `file` (`.xlsx`) |
@@ -174,6 +176,41 @@ memory = "512MB"
 Aggregates: `sum(column)`, `avg(column)`, `min`, `max`, `count(column)` (rows where the column is not empty), `count()` (all rows), `count_distinct(column)`, `first(column)`, `last(column)` (the first / last non-empty value), `concat(column[, separator])` (`, ` if left out). `sum` and `avg` are exact decimals; a value that is not a number (business formats such as `1,234` count) rejects the row. `min` and `max` compare numbers by value, dates in order, text by code point.
 
 `sort` and `group-by` keep rows in memory up to `memory` (default `256MB`; `KB`, `MB`, `GB`). Beyond that they write sorted parts to temporary files and merge them, so input larger than memory works, at the cost of disk I/O. Temporary files go to the system temporary folder (`TMPDIR` / `TEMP`) and are deleted at the end of the run, also when it fails.
+
+## Joins and lookups
+
+```toml
+[[steps]]
+name = "商品照合"
+type = "join"
+left = "明細"
+right = "商品マスター"
+keys = ["商品コード"]
+how = "left"
+
+[[steps]]
+name = "担当者名"
+type = "lookup"
+from = "担当者マスター"
+keys = { "担当" = "社員番号" }
+values = { "氏名" = "担当者名" }
+defaults = { "担当者名" = "不明" }
+
+[[hops]]
+from = "明細"
+to = "商品照合"
+
+[[hops]]
+from = "商品マスター"
+to = "商品照合"
+```
+
+Both steps need a hop from each of their two inputs (a join: from `left` and `right`; a lookup: from `from` and from the main step).
+
+- **`join`** pairs every left row with every right row that has equal keys: `inner` keeps only pairs, `left` also keeps left rows without a partner, `right` right rows, `full` both (the missing side is empty). The output has the left columns, then the right columns; a right column whose name is already taken gets `_1` (`商品コード_1`), as in Apache Hop. Rows come out sorted by the key, so inputs need no sort step. Empty keys match each other, as in Hop's merge join. Both inputs are kept within `memory` (default `256MB`, half per side) and spill to temporary files beyond it.
+- **`lookup`** adds the `values` columns to every main row from the lookup row with the same keys; main rows keep their order, and rows without a match get the `defaults` (empty if none). When a key is in the lookup table more than once, the last row counts, as in Hop's stream lookup. The lookup table is kept in memory; main rows that arrive before it is complete wait, within `memory`, then in temporary files.
+- Key columns must have the same type on both sides (add a `cast` step otherwise; the error says which).
+- **No deadlocks.** The two inputs of a join or lookup are read as their rows arrive, never one after the other, so a join of a step with itself (or with something computed from it, such as a group-by) does not stop the run, a known pitfall in Apache Hop.
 
 ## Parameters
 

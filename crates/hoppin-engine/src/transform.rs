@@ -38,6 +38,22 @@ pub trait Transform {
     fn finish(&mut self) -> Result<Rows<'_>, DataError> {
         Ok(Box::new(std::iter::empty()))
     }
+
+    /// Steps with two inputs (joins, lookups): the columns of the second
+    /// input, given before [`Transform::output_schema`].
+    fn second_input(&mut self, _schema: &Schema) -> Result<(), DataError> {
+        Ok(())
+    }
+
+    /// A row from the second input.
+    fn apply_second(&mut self, _row: Row) -> Result<(), DataError> {
+        Ok(())
+    }
+
+    /// The second input ended: the rows held back until then, in order.
+    fn second_done(&mut self) -> Result<Rows<'_>, DataError> {
+        Ok(Box::new(std::iter::empty()))
+    }
 }
 
 fn missing(name: &str, schema: &Schema) -> DataError {

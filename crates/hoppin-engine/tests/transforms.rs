@@ -274,3 +274,179 @@ to = "単価表"
     }
     assert!(first.unwrap().contains(&format!("A,{n},{total},")));
 }
+
+/// Both inputs of the join come from the same step, and the right one only
+/// after an aggregate: a step that read one input to the end before the
+/// other would wait forever once the queues fill up.
+#[test]
+fn join_and_lookup_from_one_input() {
+    let d = dir("join");
+    let mut csv = String::from("伝票,区分,金額\n");
+    for i in 0..20_000 {
+        csv.push_str(&format!(
+            "S{i},{},{}\n",
+            ["A", "B", "C", "D"][i % 4],
+            i % 10
+        ));
+    }
+    std::fs::write(d.join("in.csv"), &csv).unwrap();
+    std::fs::write(
+        d.join("master.csv"),
+        "コード,名称\nA,法人\nB,個人\nB,個人(新)\n",
+    )
+    .unwrap();
+    let src = |memory: &str, how: &str| {
+        format!(
+            r#"
+[[steps]]
+name = "明細"
+type = "csv-input"
+file = "in.csv"
+
+[[steps]]
+name = "区分別"
+type = "group-by"
+group = ["区分"]
+aggregates = {{ "件数" = "count()" }}
+
+[[steps]]
+name = "一部"
+type = "filter"
+condition = "区分 != 'C'"
+
+[[steps]]
+name = "結合"
+type = "join"
+left = "明細"
+right = "一部"
+keys = ["区分"]
+how = "{how}"
+memory = "{memory}"
+
+[[steps]]
+name = "マスター"
+type = "csv-input"
+file = "master.csv"
+
+[[steps]]
+name = "名称"
+type = "lookup"
+from = "マスター"
+keys = {{ "区分" = "コード" }}
+values = ["名称"]
+defaults = {{ "名称" = "不明" }}
+memory = "{memory}"
+
+[[steps]]
+name = "出力"
+type = "csv-output"
+file = "out.csv"
+
+[[hops]]
+from = "明細"
+to = "区分別"
+
+[[hops]]
+from = "区分別"
+to = "一部"
+
+[[hops]]
+from = "明細"
+to = "結合"
+
+[[hops]]
+from = "一部"
+to = "結合"
+
+[[hops]]
+from = "結合"
+to = "名称"
+
+[[hops]]
+from = "マスター"
+to = "名称"
+
+[[hops]]
+from = "名称"
+to = "出力"
+"#
+        )
+    };
+    for memory in ["256MB", "4KB"] {
+        let def = parse(&src(memory, "left")).unwrap();
+        let r = run(&def, &opts(&d)).unwrap();
+        assert_eq!(r.report.rejected, 0);
+        let out = std::fs::read_to_string(d.join("out.csv")).unwrap();
+        let lines: Vec<&str> = out.lines().collect();
+        assert_eq!(lines[0], "伝票,区分,金額,区分_1,件数,名称");
+        assert_eq!(lines.len(), 20_001);
+        // Sorted by the key, input order kept within a key.
+        assert_eq!(lines[1], "S0,A,0,A,5000,法人");
+        assert_eq!(lines[5001], "S1,B,1,B,5000,個人(新)");
+        assert_eq!(lines[10_001], "S2,C,2,,,不明");
+        assert_eq!(lines[20_000], "S19999,D,9,D,5000,不明");
+        let def = parse(&src(memory, "inner")).unwrap();
+        run(&def, &opts(&d)).unwrap();
+        let out = std::fs::read_to_string(d.join("out.csv")).unwrap();
+        assert_eq!(out.lines().count(), 15_001);
+    }
+}
+
+#[test]
+fn join_definition_errors() {
+    let d = dir("join-errors");
+    std::fs::write(d.join("a.csv"), "k,v\n1,x\n").unwrap();
+    let base = r#"
+[[steps]]
+name = "a"
+type = "csv-input"
+file = "a.csv"
+
+[[steps]]
+name = "b"
+type = "csv-input"
+file = "a.csv"
+
+[[steps]]
+name = "j"
+type = "join"
+left = "a"
+right = "bb"
+keys = ["k"]
+
+[[steps]]
+name = "out"
+type = "csv-output"
+file = "o.csv"
+
+[[hops]]
+from = "a"
+to = "j"
+
+[[hops]]
+from = "b"
+to = "j"
+
+[[hops]]
+from = "j"
+to = "out"
+"#;
+    let e = plan(&parse(base).unwrap(), &opts(&d)).unwrap_err();
+    assert!(
+        e.contains("`bb`, which does not exist (did you mean `b`?)"),
+        "{e}"
+    );
+    let e = plan(
+        &parse(
+            &base
+                .replace("\"bb\"", "\"b\"")
+                .replace("keys = [\"k\"]", "keys = [\"kk\"]"),
+        )
+        .unwrap(),
+        &opts(&d),
+    )
+    .unwrap_err();
+    assert!(e.contains("kk") && e.contains("did you mean"), "{e}");
+    let e = parse(&base.replace("keys = [\"k\"]", "keys = [\"k\"]\nhow = \"outer\"")).unwrap_err();
+    assert!(e.contains("inner, left, right, full"), "{e}");
+}

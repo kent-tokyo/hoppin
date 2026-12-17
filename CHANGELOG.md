@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Joins and lookups (roadmap Phase 3): `join` steps (inner, left, right and full joins on key columns, output sorted by the key, duplicate column names get `_1` as in Apache Hop) and `lookup` steps (add columns from a lookup table, with defaults for rows without a match). Both read their two inputs as rows arrive, so joining a step with itself cannot deadlock, and keep what they hold within `memory`, spilling to temporary files beyond it. `hoppin hop import` converts Merge join and Stream lookup ([#66])
+
+### Fixed
+
+- `hoppin hop analyze` no longer says that Phase 1 is unreleased ([#66])
+
 ## [0.3.1] - 2026-12-17
 
 The first published release with the Phase 0–2 work: 0.3.0 was tagged but its crates could not be published (see Fixed), so it is not on crates.io and has no GitHub Release. 0.3.1 also starts roadmap Phase 3.
@@ -320,6 +328,7 @@ First published release (`hoppin` (CLI, `cargo install hoppin`), `hoppin-core`, 
 [#50]: https://github.com/kent-tokyo/hoppin/pull/50
 [#51]: https://github.com/kent-tokyo/hoppin/pull/51
 [#52]: https://github.com/kent-tokyo/hoppin/pull/52
+[#66]: https://github.com/kent-tokyo/hoppin/pull/66
 [#65]: https://github.com/kent-tokyo/hoppin/pull/65
 [#64]: https://github.com/kent-tokyo/hoppin/pull/64
 [#63]: https://github.com/kent-tokyo/hoppin/pull/63

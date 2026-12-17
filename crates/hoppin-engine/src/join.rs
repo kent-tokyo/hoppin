@@ -1,0 +1,627 @@
+//! Steps with two inputs: `join` (inner, left, right and full joins on
+//! key columns) and `lookup` (add columns from a lookup table).
+//!
+//! Both take the rows of their two inputs in whatever order they arrive and
+//! never wait for one input while the other is blocked, so a pipeline where
+//! both inputs come from the same step cannot deadlock. What they hold back
+//! is kept within a memory budget and spills to temporary files beyond it.
+
+use std::cmp::Ordering;
+use std::collections::HashMap;
+use std::path::PathBuf;
+
+use hoppin_core::data::{DataError, DataType, Field, Location, Row, Schema, Value};
+
+use crate::blocking::{Sort, key_text};
+use crate::spill::{DEFAULT_MEMORY, Run, cmp_values, row_size};
+use crate::transform::{Outcome, Rows, Transform, cast};
+
+fn missing(name: &str, schema: &Schema, side: &str) -> DataError {
+    let msg = crate::suggest::unknown_column(name, schema);
+    DataError::new(Location::default(), format!("{side}: {msg}"))
+}
+
+fn index(names: &[String], schema: &Schema, side: &str) -> Result<Vec<usize>, DataError> {
+    names
+        .iter()
+        .map(|n| schema.index_of(n).ok_or_else(|| missing(n, schema, side)))
+        .collect()
+}
+
+/// Key columns of both sides must have the same type, or no row would match.
+fn same_types(
+    a: &Schema,
+    ai: &[usize],
+    b: &Schema,
+    bi: &[usize],
+    names: (&str, &str),
+) -> Result<(), DataError> {
+    for (&i, &j) in ai.iter().zip(bi) {
+        let (fa, fb) = (&a.fields[i], &b.fields[j]);
+        let num = |t: DataType| {
+            matches!(
+                t,
+                DataType::Integer | DataType::Decimal { .. } | DataType::Float
+            )
+        };
+        if fa.ty != fb.ty && !(num(fa.ty) && num(fb.ty)) {
+            return Err(DataError::new(
+                Location::default(),
+                format!(
+                    "key `{}` ({}) is {} but `{}` ({}) is {}, so no row would match; add a cast step so that both are the same type, for example columns = {{ \"{}\" = \"{}\" }}",
+                    fa.name, names.0, fa.ty, fb.name, names.1, fb.ty, fb.name, fa.ty
+                ),
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// How a [`Join`] treats rows without a partner.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum JoinType {
+    Inner,
+    Left,
+    Right,
+    Full,
+}
+
+impl JoinType {
+    pub fn parse(s: &str) -> Result<JoinType, String> {
+        Ok(match s.trim().to_ascii_lowercase().as_str() {
+            "inner" => JoinType::Inner,
+            "left" | "left outer" => JoinType::Left,
+            "right" | "right outer" => JoinType::Right,
+            "full" | "full outer" => JoinType::Full,
+            _ => {
+                return Err(format!(
+                    "unknown join type `{s}` (inner, left, right, full)"
+                ));
+            }
+        })
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            JoinType::Inner => "inner",
+            JoinType::Left => "left",
+            JoinType::Right => "right",
+            JoinType::Full => "full",
+        }
+    }
+}
+
+/// Joins the main (left) rows with the rows of the second (right) input
+/// on key columns. The output has the left columns, then the right
+/// columns (a name that is already taken gets `_1`, `_2`, ... as in
+/// Apache Hop), sorted by the key; rows with equal keys keep their order.
+/// Empty keys match each other, as in Apache Hop's merge join.
+pub struct Join {
+    how: JoinType,
+    left_keys: Vec<String>,
+    right_keys: Vec<String>,
+    li: Vec<usize>,
+    ri: Vec<usize>,
+    right_schema: Option<Schema>,
+    left: Sort,
+    right: Sort,
+    lw: usize,
+    rw: usize,
+}
+
+impl Join {
+    pub fn new(
+        how: JoinType,
+        left_keys: Vec<String>,
+        right_keys: Vec<String>,
+        memory: Option<usize>,
+    ) -> Join {
+        // Each side gets half of the budget.
+        let half = memory.unwrap_or(DEFAULT_MEMORY) / 2;
+        let sort =
+            |k: &[String]| Sort::new(k.iter().map(|c| (c.clone(), false)).collect(), Some(half));
+        Join {
+            how,
+            left: sort(&left_keys),
+            right: sort(&right_keys),
+            left_keys,
+            right_keys,
+            li: Vec::new(),
+            ri: Vec::new(),
+            right_schema: None,
+            lw: 0,
+            rw: 0,
+        }
+    }
+}
+
+/// `name`, or `name_1`, `name_2`, ... when it is taken (ignoring case).
+fn free_name(name: &str, taken: &[Field]) -> String {
+    let used = |n: &str| taken.iter().any(|f| f.name.eq_ignore_ascii_case(n));
+    if !used(name) {
+        return name.to_string();
+    }
+    (1..)
+        .map(|i| format!("{name}_{i}"))
+        .find(|n| !used(n))
+        .expect("some name is free")
+}
+
+fn cmp_keys(a: &Row, ai: &[usize], b: &Row, bi: &[usize]) -> Ordering {
+    for (&i, &j) in ai.iter().zip(bi) {
+        match cmp_values(&a.values[i], &b.values[j]) {
+            Ordering::Equal => {}
+            o => return o,
+        }
+    }
+    Ordering::Equal
+}
+
+/// Reads the next group of rows with equal keys.
+struct Groups<'a> {
+    rows: Rows<'a>,
+    keys: Vec<usize>,
+    next: Option<Row>,
+}
+
+impl<'a> Groups<'a> {
+    fn new(mut rows: Rows<'a>, keys: Vec<usize>) -> Result<Groups<'a>, DataError> {
+        let next = rows.next().transpose()?;
+        Ok(Groups { rows, keys, next })
+    }
+
+    fn group(&mut self) -> Result<Vec<Row>, DataError> {
+        let Some(first) = self.next.take() else {
+            return Ok(Vec::new());
+        };
+        let mut g = vec![first];
+        loop {
+            match self.rows.next().transpose()? {
+                Some(r) if cmp_keys(&r, &self.keys, &g[0], &self.keys) == Ordering::Equal => {
+                    g.push(r)
+                }
+                other => {
+                    self.next = other;
+                    return Ok(g);
+                }
+            }
+        }
+    }
+}
+
+impl Transform for Join {
+    fn output_schema(&mut self, input: &Schema) -> Result<Schema, DataError> {
+        let right = self
+            .right_schema
+            .clone()
+            .ok_or_else(|| DataError::new(Location::default(), "a join needs a second input"))?;
+        if self.left_keys.len() != self.right_keys.len() {
+            return Err(DataError::new(
+                Location::default(),
+                format!(
+                    "{} left keys but {} right keys; give one right key for each left key",
+                    self.left_keys.len(),
+                    self.right_keys.len()
+                ),
+            ));
+        }
+        self.li = index(&self.left_keys, input, "left input")?;
+        self.ri = index(&self.right_keys, &right, "right input")?;
+        same_types(input, &self.li, &right, &self.ri, ("left", "right"))?;
+        self.left.output_schema(input)?;
+        self.right.output_schema(&right)?;
+        self.lw = input.len();
+        self.rw = right.len();
+        let mut fields = input.fields.clone();
+        for f in &right.fields {
+            let name = free_name(&f.name, &fields);
+            fields.push(Field { name, ..f.clone() });
+        }
+        Ok(Schema::new(fields))
+    }
+
+    fn second_input(&mut self, schema: &Schema) -> Result<(), DataError> {
+        self.right_schema = Some(schema.clone());
+        Ok(())
+    }
+
+    fn apply(&mut self, row: Row) -> Result<Outcome, DataError> {
+        self.left.apply(row)
+    }
+
+    fn apply_second(&mut self, row: Row) -> Result<(), DataError> {
+        self.right.apply(row).map(|_| ())
+    }
+
+    fn finish(&mut self) -> Result<Rows<'_>, DataError> {
+        let (how, lw, rw) = (self.how, self.lw, self.rw);
+        let (li, ri) = (self.li.clone(), self.ri.clone());
+        let mut l = Groups::new(self.left.finish()?, li.clone())?;
+        let mut r = Groups::new(self.right.finish()?, ri.clone())?;
+        let keep_left = matches!(how, JoinType::Left | JoinType::Full);
+        let keep_right = matches!(how, JoinType::Right | JoinType::Full);
+        let mut lg = l.group()?;
+        let mut rg = r.group()?;
+        let mut out: std::vec::IntoIter<Row> = Vec::new().into_iter();
+        let pad_right = move |a: Row| {
+            let mut values = a.values;
+            values.resize(lw + rw, Value::Null);
+            Row { row: a.row, values }
+        };
+        let pad_left = move |b: Row| {
+            let mut values = vec![Value::Null; lw];
+            values.extend(b.values);
+            Row { row: b.row, values }
+        };
+        Ok(Box::new(std::iter::from_fn(move || {
+            loop {
+                if let Some(row) = out.next() {
+                    return Some(Ok(row));
+                }
+                let mut step = || -> Result<Option<Vec<Row>>, DataError> {
+                    let order = match (lg.first(), rg.first()) {
+                        (None, None) => return Ok(None),
+                        (Some(_), None) => Ordering::Less,
+                        (None, Some(_)) => Ordering::Greater,
+                        (Some(a), Some(b)) => cmp_keys(a, &li, b, &ri),
+                    };
+                    let rows = match order {
+                        Ordering::Less => {
+                            let g = std::mem::replace(&mut lg, l.group()?);
+                            if keep_left {
+                                g.into_iter().map(pad_right).collect()
+                            } else {
+                                Vec::new()
+                            }
+                        }
+                        Ordering::Greater => {
+                            let g = std::mem::replace(&mut rg, r.group()?);
+                            if keep_right {
+                                g.into_iter().map(pad_left).collect()
+                            } else {
+                                Vec::new()
+                            }
+                        }
+                        Ordering::Equal => {
+                            let a = std::mem::replace(&mut lg, l.group()?);
+                            let b = std::mem::replace(&mut rg, r.group()?);
+                            let mut rows = Vec::with_capacity(a.len() * b.len());
+                            for x in &a {
+                                for y in &b {
+                                    let mut values = x.values.clone();
+                                    values.extend(y.values.iter().cloned());
+                                    rows.push(Row { row: x.row, values });
+                                }
+                            }
+                            rows
+                        }
+                    };
+                    Ok(Some(rows))
+                };
+                match step() {
+                    Ok(Some(rows)) => out = rows.into_iter(),
+                    Ok(None) => return None,
+                    Err(e) => return Some(Err(e)),
+                }
+            }
+        })))
+    }
+}
+
+/// Adds columns from a lookup table (the second input) to every main row,
+/// matched on key columns. A key found more than once takes the last
+/// lookup row, as in Apache Hop's stream lookup. Main rows without a match
+/// get the default values (empty if none). Main rows that arrive before
+/// the lookup table is complete wait, spilling to temporary files beyond
+/// the memory budget.
+pub struct Lookup {
+    /// Main column, lookup column.
+    keys: Vec<(String, String)>,
+    /// Lookup column, output column.
+    values: Vec<(String, String)>,
+    /// Output column, value.
+    defaults: Vec<(String, String)>,
+    lookup_schema: Option<Schema>,
+    mi: Vec<usize>,
+    li: Vec<usize>,
+    vi: Vec<usize>,
+    fallback: Vec<Value>,
+    table: HashMap<String, Vec<Value>>,
+    complete: bool,
+    held: Vec<Row>,
+    size: usize,
+    budget: usize,
+    dir: PathBuf,
+    runs: Vec<Run>,
+}
+
+impl Lookup {
+    pub fn new(
+        keys: Vec<(String, String)>,
+        values: Vec<(String, String)>,
+        defaults: Vec<(String, String)>,
+        memory: Option<usize>,
+    ) -> Lookup {
+        Lookup {
+            keys,
+            values,
+            defaults,
+            lookup_schema: None,
+            mi: Vec::new(),
+            li: Vec::new(),
+            vi: Vec::new(),
+            fallback: Vec::new(),
+            table: HashMap::new(),
+            complete: false,
+            held: Vec::new(),
+            size: 0,
+            budget: memory.unwrap_or(DEFAULT_MEMORY),
+            dir: std::env::temp_dir(),
+            runs: Vec::new(),
+        }
+    }
+
+    fn add(&self, mut row: Row) -> Row {
+        let key: Vec<&Value> = self.mi.iter().map(|&i| &row.values[i]).collect();
+        match self.table.get(&key_text(&key)) {
+            Some(v) => row.values.extend(v.iter().cloned()),
+            None => row.values.extend(self.fallback.iter().cloned()),
+        }
+        row
+    }
+}
+
+impl Transform for Lookup {
+    fn output_schema(&mut self, input: &Schema) -> Result<Schema, DataError> {
+        let look = self
+            .lookup_schema
+            .clone()
+            .ok_or_else(|| DataError::new(Location::default(), "a lookup needs a second input"))?;
+        let (main, other): (Vec<String>, Vec<String>) = self.keys.iter().cloned().unzip();
+        self.mi = index(&main, input, "main input")?;
+        self.li = index(&other, &look, "lookup input")?;
+        same_types(input, &self.mi, &look, &self.li, ("main", "lookup"))?;
+        let (from, to): (Vec<String>, Vec<String>) = self.values.iter().cloned().unzip();
+        self.vi = index(&from, &look, "lookup input")?;
+        let mut fields = input.fields.clone();
+        self.fallback.clear();
+        for (&i, name) in self.vi.iter().zip(&to) {
+            if input.index_of(name).is_some() {
+                return Err(DataError::new(
+                    Location::default(),
+                    format!(
+                        "the main input already has a column `{name}`; give the looked-up column another name, for example values = {{ \"{}\" = \"{name}_2\" }}",
+                        look.fields[i].name
+                    ),
+                ));
+            }
+            let ty = look.fields[i].ty;
+            let default = match self.defaults.iter().find(|(c, _)| c == name) {
+                Some((_, text)) => cast(&Value::Text(text.clone()), ty).map_err(|e| {
+                    DataError::new(
+                        Location::default(),
+                        format!("column `{name}` is {ty}: the default {e}"),
+                    )
+                })?,
+                None => Value::Null,
+            };
+            self.fallback.push(default);
+            fields.push(Field::new(name.clone(), ty));
+        }
+        for (c, _) in &self.defaults {
+            if !to.contains(c) {
+                let known = Schema::new(
+                    to.iter()
+                        .map(|n| Field::new(n.clone(), DataType::String))
+                        .collect(),
+                );
+                return Err(missing(c, &known, "defaults"));
+            }
+        }
+        Ok(Schema::new(fields))
+    }
+
+    fn second_input(&mut self, schema: &Schema) -> Result<(), DataError> {
+        self.lookup_schema = Some(schema.clone());
+        Ok(())
+    }
+
+    fn apply(&mut self, row: Row) -> Result<Outcome, DataError> {
+        if self.complete {
+            return Ok(Outcome::Keep(self.add(row)));
+        }
+        self.size += row_size(&row);
+        self.held.push(row);
+        if self.size > self.budget {
+            let run = Run::write(&self.dir, "lookup", self.held.drain(..))?;
+            self.runs.push(run);
+            self.size = 0;
+        }
+        Ok(Outcome::Hold)
+    }
+
+    fn apply_second(&mut self, row: Row) -> Result<(), DataError> {
+        let key: Vec<&Value> = self.li.iter().map(|&i| &row.values[i]).collect();
+        let key = key_text(&key);
+        let values = self.vi.iter().map(|&i| row.values[i].clone()).collect();
+        self.table.insert(key, values);
+        Ok(())
+    }
+
+    fn second_done(&mut self) -> Result<Rows<'_>, DataError> {
+        self.complete = true;
+        let held = std::mem::take(&mut self.held);
+        let runs = std::mem::take(&mut self.runs);
+        let this = &*self;
+        let mut run_rows = runs.into_iter().map(move |run| {
+            // Each run is read whole: it is at most the memory budget.
+            let mut rows = Vec::new();
+            let mut r = run.reader()?;
+            while let Some(row) = r.next_row()? {
+                rows.push(row);
+            }
+            Ok::<_, DataError>(rows)
+        });
+        let mut current: std::vec::IntoIter<Row> = Vec::new().into_iter();
+        let mut rest = Some(held);
+        Ok(Box::new(std::iter::from_fn(move || {
+            loop {
+                if let Some(r) = current.next() {
+                    return Some(Ok(this.add(r)));
+                }
+                match run_rows.next() {
+                    Some(Ok(rows)) => current = rows.into_iter(),
+                    Some(Err(e)) => return Some(Err(e)),
+                    None => current = rest.take()?.into_iter(),
+                }
+            }
+        })))
+    }
+
+    fn finish(&mut self) -> Result<Rows<'_>, DataError> {
+        if self.complete {
+            return Ok(Box::new(std::iter::empty()));
+        }
+        // The lookup input never ended (it had no rows at all is still an
+        // end); only reached when the step runs without its second input.
+        self.second_done()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn schema(names: &[&str]) -> Schema {
+        Schema::new(
+            names
+                .iter()
+                .map(|n| Field::new(*n, DataType::String))
+                .collect(),
+        )
+    }
+
+    fn row(n: u64, v: &[&str]) -> Row {
+        Row {
+            row: n,
+            values: v
+                .iter()
+                .map(|s| {
+                    if s.is_empty() {
+                        Value::Null
+                    } else {
+                        Value::Text(s.to_string())
+                    }
+                })
+                .collect(),
+        }
+    }
+
+    fn texts(rows: Vec<Row>) -> Vec<String> {
+        rows.into_iter()
+            .map(|r| {
+                r.values
+                    .iter()
+                    .map(|v| {
+                        if v.is_null() {
+                            "-".into()
+                        } else {
+                            v.to_string()
+                        }
+                    })
+                    .collect::<Vec<_>>()
+                    .join(",")
+            })
+            .collect()
+    }
+
+    fn join(how: JoinType, memory: Option<usize>) -> Vec<String> {
+        let mut j = Join::new(how, vec!["k".into()], vec!["k".into()], memory);
+        j.second_input(&schema(&["k", "b"])).unwrap();
+        let s = j.output_schema(&schema(&["k", "a"])).unwrap();
+        assert_eq!(
+            s.fields.iter().map(|f| f.name.as_str()).collect::<Vec<_>>(),
+            ["k", "a", "k_1", "b"]
+        );
+        for (i, (k, a)) in [("2", "x"), ("1", "y"), ("2", "z"), ("4", "w")]
+            .iter()
+            .enumerate()
+        {
+            assert!(matches!(
+                j.apply(row(i as u64, &[k, a])).unwrap(),
+                Outcome::Hold
+            ));
+        }
+        for (k, b) in [("3", "p"), ("2", "q"), ("1", "r"), ("2", "s")] {
+            j.apply_second(row(0, &[k, b])).unwrap();
+        }
+        let rows: Vec<Row> = j.finish().unwrap().map(Result::unwrap).collect();
+        texts(rows)
+    }
+
+    #[test]
+    fn join_types() {
+        let inner = ["1,y,1,r", "2,x,2,q", "2,x,2,s", "2,z,2,q", "2,z,2,s"];
+        assert_eq!(join(JoinType::Inner, None), inner);
+        assert_eq!(join(JoinType::Inner, Some(64)), inner);
+        let mut left = inner.to_vec();
+        left.push("4,w,-,-");
+        assert_eq!(join(JoinType::Left, None), left);
+        let mut right = inner.to_vec();
+        right.insert(5, "-,-,3,p");
+        assert_eq!(join(JoinType::Right, None), right);
+        let full = [
+            "1,y,1,r", "2,x,2,q", "2,x,2,s", "2,z,2,q", "2,z,2,s", "-,-,3,p", "4,w,-,-",
+        ];
+        assert_eq!(join(JoinType::Full, Some(64)), full);
+    }
+
+    #[test]
+    fn join_key_errors() {
+        let mut j = Join::new(JoinType::Inner, vec!["k".into()], vec!["kk".into()], None);
+        j.second_input(&schema(&["key", "b"])).unwrap();
+        let e = j.output_schema(&schema(&["k"])).unwrap_err().message;
+        assert!(e.contains("right input") && e.contains("kk"), "{e}");
+        let mut j = Join::new(JoinType::Inner, vec!["k".into()], vec!["k".into()], None);
+        let mut s = schema(&["k"]);
+        s.fields[0].ty = DataType::Integer;
+        j.second_input(&s).unwrap();
+        let e = j.output_schema(&schema(&["k"])).unwrap_err().message;
+        assert!(e.contains("cast"), "{e}");
+    }
+
+    #[test]
+    fn lookup_waits_for_the_table() {
+        for memory in [None, Some(64)] {
+            let mut l = Lookup::new(
+                vec![("code".into(), "コード".into())],
+                vec![("名前".into(), "商品名".into())],
+                vec![("商品名".into(), "不明".into())],
+                memory,
+            );
+            l.second_input(&schema(&["コード", "名前"])).unwrap();
+            let s = l.output_schema(&schema(&["code", "qty"])).unwrap();
+            assert_eq!(s.fields[2].name, "商品名");
+            let mut out = Vec::new();
+            for (i, c) in ["A", "B", "Z"].iter().enumerate() {
+                assert!(matches!(
+                    l.apply(row(i as u64, &[c, "1"])).unwrap(),
+                    Outcome::Hold
+                ));
+            }
+            l.apply_second(row(0, &["A", "りんご"])).unwrap();
+            l.apply_second(row(0, &["B", "みかん"])).unwrap();
+            l.apply_second(row(0, &["B", "ぶどう"])).unwrap();
+            out.extend(l.second_done().unwrap().map(Result::unwrap));
+            match l.apply(row(9, &["A", "2"])).unwrap() {
+                Outcome::Keep(r) => out.push(r),
+                _ => panic!("kept"),
+            }
+            assert!(l.finish().unwrap().next().is_none());
+            assert_eq!(
+                texts(out),
+                ["A,1,りんご", "B,1,ぶどう", "Z,1,不明", "A,2,りんご"]
+            );
+        }
+    }
+}
