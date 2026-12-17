@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- [Apache Hop compatibility report](docs/hop-compat-report.md): how much of Hop 2.20's own sample projects Hoppin covers (transforms 73.4 %, actions 82.1 %; 85.7 % and 87.0 % without plugins Hoppin does not plan to support), file by file status, the largest gaps and how to reproduce it. ([#NN])
+- [Apache Hop compatibility report](docs/hop-compat-report.md): how much of Hop 2.20's own sample projects Hoppin covers (transforms 73.4 %, actions 82.1 %; 85.7 % and 87.0 % without plugins Hoppin does not plan to support), file by file status, the largest gaps and how to reproduce it. ([#121])
 - Steps `data-grid` (rows written in the definition, sent `repeat` times), `abort` (stops the run with an error, writing nothing, when more than `threshold` rows arrive), `log` (prints rows to standard error and passes them on) and `detect-empty` (one row of NULLs when its input is empty). `hoppin hop import` maps Apache Hop's Data grid, Generate rows, Abort, Write to log, Detect empty stream and Blocking transform to them. On the Hop 2.20 integration-test pipelines, 69.8 % of transforms now have an equivalent (was 44.3 %), and 205 pipelines import as ready (was 17). ([#114])
 - Step `file-list`: one row per file or folder that matches a pattern (name, path, type, size, modified time, extension). `hoppin hop import` maps Apache Hop's Get file names (one folder) to it, and Get variables to a one-row `data-grid` or, when rows feed it, a `constant` step. Transforms with an equivalent in the Hop 2.20 integration tests: 72.3 % (4,444 of 6,144). ([#115])
 - Step `http`: one web request per row (URL, method, headers, query parameters and body fixed or from columns), adding the response body, status code, time and headers as columns; 429 and 5xx are retried, and a request that cannot be sent rejects the row. `hoppin hop import` maps Apache Hop's REST client to it. Transforms with an equivalent in the Hop 2.20 integration tests: 73.4 % (4,507 of 6,144); 104 pipelines import as ready and 188 as ready with warnings. ([#117])
@@ -18,7 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- A pipeline run from a workflow now also gets the workflow's values for the `${NAME}`s it uses without declaring them (as Apache Hop variables reach child pipelines), so `set-variables` and workflow parameters reach it. Tests cover defaults, `--param`, action `params`, `set-variables`, child workflows and `--env-file`. ([#NN])
+- A pipeline run from a workflow now also gets the workflow's values for the `${NAME}`s it uses without declaring them (as Apache Hop variables reach child pipelines), so `set-variables` and workflow parameters reach it. Tests cover defaults, `--param`, action `params`, `set-variables`, child workflows and `--env-file`. ([#121])
 - A branch may end at a `pass`, `abort`, `log` or `filter` step; its rows are dropped, as at the end of a branch in Apache Hop. ([#114]) An `http` step may end a branch too. ([#117])
 
 ## [0.6.1] - 2026-12-17
@@ -559,6 +559,7 @@ First published release (`hoppin` (CLI, `cargo install hoppin`), `hoppin-core`, 
 [#71]: https://github.com/kent-tokyo/hoppin/pull/71
 [#72]: https://github.com/kent-tokyo/hoppin/pull/72
 [#73]: https://github.com/kent-tokyo/hoppin/pull/73
+[#121]: https://github.com/kent-tokyo/hoppin/pull/121
 [#120]: https://github.com/kent-tokyo/hoppin/pull/120
 [#118]: https://github.com/kent-tokyo/hoppin/pull/118
 [#117]: https://github.com/kent-tokyo/hoppin/pull/117
