@@ -950,7 +950,8 @@ fn import_and_run_unit_tests() {
     ]);
     assert!(ok, "{out}{err}");
     let test = dir.join("metadata/unit-test/売上集計 UNIT.test.toml");
-    let text = std::fs::read_to_string(&test).unwrap();
+    let text = std::fs::read_to_string(&test)
+        .unwrap_or_else(|e| panic!("{}: {e}\n{out}{err}", test.display()));
     assert!(
         text.contains(r#"pipeline = "../../売上集計.hoppin.toml""#)
             && text.contains(r#"columns = { "金額" = "売上金額" }"#),

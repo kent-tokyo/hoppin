@@ -606,7 +606,9 @@ mod tests {
             "\t\t<string>serve</string>\n\t\t<string>--port</string>\n\t\t<string>4580</string>"
         ));
         assert!(p.contains("<string>/Users/kei/R&amp;D</string>"));
-        assert!(p.contains("<string>/Users/kei/R&amp;D/.hoppin/serve.log</string>"));
+        let log = s.folder.join(".hoppin").join("serve.log");
+        let log = log.display().to_string().replace('&', "&amp;");
+        assert!(p.contains(&format!("<string>{log}</string>")), "{p}");
     }
 
     #[test]
