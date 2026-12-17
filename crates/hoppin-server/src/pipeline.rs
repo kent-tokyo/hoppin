@@ -584,4 +584,87 @@ file = "out.csv"
             "transform"
         );
     }
+
+    /// Every Hop pipeline and workflow in `fixtures/hop`, imported.
+    fn fixture_definitions() -> Vec<(std::path::PathBuf, String)> {
+        fn walk(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
+            for e in std::fs::read_dir(dir).unwrap() {
+                let p = e.unwrap().path();
+                if p.is_dir() {
+                    walk(&p, out);
+                } else if matches!(p.extension().and_then(|e| e.to_str()), Some("hpl" | "hwf")) {
+                    out.push(p);
+                }
+            }
+        }
+        let mut files = Vec::new();
+        walk(
+            &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/hop"),
+            &mut files,
+        );
+        files.sort();
+        assert!(files.len() > 20, "{files:?}");
+        files
+            .into_iter()
+            .filter_map(|f| {
+                let toml = if f.extension().is_some_and(|e| e == "hwf") {
+                    hoppin_hop::import_wf::import_workflow(&f, &[])
+                        .ok()?
+                        .definition
+                        .to_toml()
+                } else {
+                    hoppin_hop::import::import(&f, &[])
+                        .ok()?
+                        .definition
+                        .to_toml()
+                };
+                Some((f, toml))
+            })
+            .collect()
+    }
+
+    /// The steps in the order written, as explicit hops.
+    fn explicit(
+        mut d: hoppin_engine::definition::PipelineDef,
+    ) -> hoppin_engine::definition::PipelineDef {
+        if d.hops.is_empty() {
+            d.hops = d
+                .steps
+                .windows(2)
+                .map(|w| hoppin_engine::definition::HopDef {
+                    from: w[0].name.clone(),
+                    to: w[1].name.clone(),
+                    when: Default::default(),
+                })
+                .collect();
+        }
+        d
+    }
+
+    #[test]
+    fn opening_and_saving_keeps_the_meaning() {
+        // Open in the editor, save, open the saved file and save again: the
+        // definition the engine reads stays the same and the second save
+        // writes the same text as the first.
+        let defs = fixture_definitions();
+        assert!(defs.len() >= 20, "{}", defs.len());
+        assert!(defs.iter().any(|(_, t)| t.contains("[[actions]]")));
+        for (file, toml) in defs {
+            let opened = parse_text(&toml);
+            assert_eq!(opened.problem, None, "{}", file.display());
+            let saved = compose(&opened.pipeline.unwrap());
+            assert_eq!(saved.problem, None, "{}", file.display());
+            let again = compose(&parse_text(&saved.toml).pipeline.unwrap());
+            assert_eq!(again.toml, saved.toml, "{}", file.display());
+            if toml.contains("[[actions]]") {
+                let before = hoppin_engine::workflow::parse(&toml).unwrap();
+                let after = hoppin_engine::workflow::parse(&saved.toml).unwrap();
+                assert_eq!(after, before, "{}", file.display());
+            } else {
+                let before = explicit(hoppin_engine::definition::parse(&toml).unwrap());
+                let after = explicit(hoppin_engine::definition::parse(&saved.toml).unwrap());
+                assert_eq!(after, before, "{}", file.display());
+            }
+        }
+    }
 }

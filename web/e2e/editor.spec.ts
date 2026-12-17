@@ -1,0 +1,132 @@
+import { expect, test, type Page } from '@playwright/test';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+
+const WORK = join(import.meta.dirname, '.work');
+
+/** Opens the editor with `pipeline` as the saved copy. */
+async function openWith(page: Page, pipeline: object | null) {
+  await page.goto('/#pipeline');
+  await page.evaluate((p) => {
+    localStorage.setItem('hoppin.locale', 'en');
+    if (p) localStorage.setItem('hoppin.pipeline', JSON.stringify(p));
+    else localStorage.removeItem('hoppin.pipeline');
+  }, pipeline);
+  await page.reload();
+  await expect(page.locator('.editor .toolbar')).toBeVisible();
+  if (pipeline) await expect(page.locator('.status')).toHaveAttribute('data-state', 'ok');
+}
+
+const field = (key: string, value: string) => ({ key, value });
+
+/** csv-input → filter → csv-output, read from and written to e2e/.work. */
+const FILTER = {
+  kind: 'pipeline',
+  name: '東京の売上',
+  description: null,
+  parameters: [],
+  steps: [
+    { name: '売上', type: 'csv-input', fields: [field('file', '"売上.csv"')] },
+    { name: '東京', type: 'filter', fields: [field('condition', '"店舗 = \'東京\'"')] },
+    { name: '出力', type: 'csv-output', fields: [field('file', '"東京.csv"')] },
+  ],
+  hops: [
+    { from: '売上', to: '東京', when: 'rows' },
+    { from: '東京', to: '出力', when: 'rows' },
+  ],
+  layout: { 売上: [40, 40], 東京: [280, 40], 出力: [520, 40] },
+};
+
+async function toml(page: Page): Promise<string> {
+  const button = page.locator('.toolbar button', { hasText: 'TOML' });
+  if ((await button.getAttribute('aria-pressed')) !== 'true') await button.click();
+  const pre = page.locator('pre.toml');
+  await expect(pre).toBeVisible();
+  return pre.innerText();
+}
+
+test('renaming a step keeps a table with the same name', async ({ page }) => {
+  await openWith(page, {
+    kind: 'pipeline',
+    name: '売上登録',
+    description: null,
+    parameters: [['DB_URL', 'sqlite://売上.db']],
+    steps: [
+      { name: '売上', type: 'csv-input', fields: [field('file', '"売上.csv"')] },
+      { name: '登録', type: 'db-output', fields: [field('url', '"${DB_URL}"'), field('table', '"売上"')] },
+    ],
+    hops: [{ from: '売上', to: '登録', when: 'rows' }],
+    layout: { 売上: [40, 40], 登録: [280, 40] },
+  });
+  await page.locator('.node[data-name="売上"]').click();
+  const name = page.locator('.inspector label.field', { hasText: 'Step name' }).locator('input');
+  await name.fill('売上読込');
+  await name.press('Enter');
+  await expect(page.locator('.node[data-name="売上読込"]')).toBeVisible();
+
+  await toml(page);
+  // The TOML follows the edit once the server has checked it.
+  await expect(page.locator('pre.toml')).toContainText('name = "売上読込"');
+  const text = await toml(page);
+  expect(text).toContain('table = "売上"');
+  expect(text).toContain('file = "売上.csv"');
+  expect(text).not.toContain('table = "売上読込"');
+  expect(text).toMatch(/from = "売上読込"\s*\nto = "登録"/);
+});
+
+test('the TOML shown, downloaded and reopened is the same', async ({ page }) => {
+  await openWith(page, FILTER);
+  const shown = await toml(page);
+
+  const download = page.waitForEvent('download');
+  await page.locator('.toolbar button', { hasText: 'Download' }).click();
+  const saved = readFileSync(await (await download).path(), 'utf8');
+  expect(saved).toBe(shown);
+  expect(saved).toContain('[layout]');
+
+  // Open the downloaded file in a fresh editor.
+  await openWith(page, null);
+  await page.locator('input[type=file]').setInputFiles({
+    name: 'pipeline.hoppin.toml',
+    mimeType: 'text/plain',
+    buffer: Buffer.from(saved),
+  });
+  await expect(page.locator('.node[data-name="東京"]')).toBeVisible();
+  expect(await toml(page)).toBe(saved);
+
+  // And after a reload, from the copy the page keeps.
+  await page.reload();
+  expect(await toml(page)).toBe(saved);
+});
+
+test('a step can be previewed and the pipeline run', async ({ page }) => {
+  await openWith(page, FILTER);
+  await page.locator('.node[data-name="東京"]').click();
+  await page.locator('.inspector button', { hasText: 'Preview rows' }).click();
+  const preview = page.locator('section.preview', { hasText: 'Rows from 東京' });
+  await expect(preview).toBeVisible();
+  await expect(preview.locator('tbody tr')).toHaveCount(2);
+  await expect(preview).toContainText('ぶどう');
+  await expect(preview).not.toContainText('みかん');
+
+  page.on('dialog', (d) => d.accept());
+  await page.locator('.toolbar button', { hasText: /^\s*Run\s*$/ }).click();
+  await expect(page.locator('.banner.ok')).toContainText('read 4 rows, wrote 2');
+  expect(readFileSync(join(WORK, '東京.csv'), 'utf8')).toBe('店舗,商品,金額\n東京,りんご,1200\n東京,ぶどう,3000\n');
+});
+
+test('a workflow can be built from the palette and run', async ({ page }) => {
+  await openWith(page, null);
+  await page.locator('.menu-wrap > .btn').click();
+  await page.locator('.menu button', { hasText: 'Workflow' }).click();
+  await page.locator('.palette button', { hasText: 'Write to log' }).first().click();
+  const text = page.locator('.inspector label.field', { hasText: 'text' }).locator('input, textarea').first();
+  await text.fill('月次処理');
+  await text.press('Tab');
+  await expect(page.locator('.status')).toHaveAttribute('data-state', 'ok');
+
+  page.on('dialog', (d) => d.accept());
+  await page.locator('.toolbar button', { hasText: /^\s*Run\s*$/ }).click();
+  await expect(page.locator('.banner.ok')).toContainText('1 actions ran');
+  expect(await toml(page)).toContain('[[actions]]');
+});

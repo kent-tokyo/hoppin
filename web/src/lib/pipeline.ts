@@ -389,18 +389,66 @@ export function freeName(p: Pipeline, base: string): string {
 }
 
 /** Renames a step everywhere it is named: hops, layout and settings that name it. */
+/** Settings that name another step, by step type. */
+export const STEP_REFS: Record<string, string[]> = {
+  join: ['left', 'right'],
+  lookup: ['from'],
+  append: ['head', 'tail'],
+  diff: ['reference', 'compare'],
+  switch: ['default'],
+};
+
+/**
+ * Renames the step `from` to `to`: in hops, the layout and the settings that
+ * name a step (`STEP_REFS`, and the next steps in a switch's `cases`). Other
+ * settings are left alone even when they hold the same text, such as a table
+ * or a file called like the step.
+ */
 export function renameStep(p: Pipeline, from: string, to: string): Pipeline {
-  const quoted = tomlString(from);
+  const wf = kindOf(p) === 'workflow';
+  const field = (type: string, f: Field): Field => {
+    if (wf) return f;
+    if (STEP_REFS[type]?.includes(f.key)) return plainString(f.value) === from ? { ...f, value: tomlString(to) } : f;
+    if (type === 'switch' && f.key === 'cases') return { ...f, value: renameCaseTargets(f.value, from, to) };
+    return f;
+  };
   return {
     ...p,
     steps: p.steps.map((s) => ({
       ...s,
       name: s.name === from ? to : s.name,
-      fields: s.fields.map((f) => (f.value.trim() === quoted ? { ...f, value: tomlString(to) } : f)),
+      fields: s.fields.map((f) => field(s.type, f)),
     })),
     hops: p.hops.map((h) => ({ ...h, from: h.from === from ? to : h.from, to: h.to === from ? to : h.to })),
     layout: Object.fromEntries(Object.entries(p.layout).map(([k, v]) => [k === from ? to : k, v])),
   };
+}
+
+/**
+ * In an inline TOML table such as `{ "通常" = "売上処理" }`, replaces the
+ * values (not the keys) that are the string `from`.
+ */
+export function renameCaseTargets(table: string, from: string, to: string): string {
+  let out = '';
+  let i = 0;
+  let afterEquals = false;
+  while (i < table.length) {
+    const c = table[i];
+    if (c === '"' || c === "'") {
+      let j = i + 1;
+      while (j < table.length && table[j] !== c && table[j] !== '\n') j += c === '"' && table[j] === '\\' ? 2 : 1;
+      const token = table.slice(i, j + 1);
+      out += afterEquals && plainString(token) === from ? tomlString(to) : token;
+      afterEquals = false;
+      i = j + 1;
+      continue;
+    }
+    if (c === '=') afterEquals = true;
+    else if (c === ',' || c === '{' || c === '}') afterEquals = false;
+    out += c;
+    i++;
+  }
+  return out;
 }
 
 export function removeStep(p: Pipeline, name: string): Pipeline {
