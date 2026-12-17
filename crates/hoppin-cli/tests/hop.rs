@@ -143,7 +143,7 @@ fn import_then_run() {
         "{stdout}"
     );
     assert!(
-        stderr.contains("row 6: column `金額` is `abc`, not a number"),
+        stderr.contains("金額チェック, row 6, column 金額: column `金額` is `abc`, not a number"),
         "{stderr}"
     );
     assert_eq!(
@@ -176,7 +176,7 @@ fn import_explains_what_is_missing() {
     ]);
     assert!(!ok, "{err}");
     assert!(
-        err.contains("need the graph engine (roadmap Phase 2)"),
+        err.contains("月次集計 (GroupBy): planned for roadmap Phase 3"),
         "{err}"
     );
     let (ok, _, err) = hoppin(&["hop", "import", dir.join("main.hwf").to_str().unwrap()]);
@@ -363,5 +363,30 @@ fn compare_runs_hop() {
         "{args}"
     );
     assert!(args.contains("売上変換.hpl"), "{args}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Filter routes (true / false), an error route and a copy branch.
+#[test]
+fn import_branches_and_routes() {
+    let dir = temp_copy("branches");
+    let hpl = dir.join("売上振分.hpl");
+    let (ok, _, err) = hoppin(&["hop", "import", hpl.to_str().unwrap()]);
+    assert!(ok, "{err}");
+    let text = std::fs::read_to_string(dir.join("売上振分.hoppin.toml")).unwrap();
+    assert!(text.contains("when = \"false\""), "{text}");
+    assert!(text.contains("when = \"error\""), "{text}");
+    assert!(!text.contains("send = "), "{text}");
+    let (ok, out, err) = hoppin(&["run", dir.join("売上振分.hoppin.toml").to_str().unwrap()]);
+    assert!(ok, "{out}{err}");
+    assert!(
+        out.contains("金額チェック (filter): 6 in, 3 out, 2 to false route, 1 to error route"),
+        "{out}"
+    );
+    let read = |f: &str| std::fs::read_to_string(dir.join("out").join(f)).unwrap();
+    assert_eq!(read("通常.csv").lines().count(), 4);
+    assert_eq!(read("マイナス.csv").lines().count(), 3);
+    assert_eq!(read("控え.csv").lines().count(), 7);
+    assert!(read("エラー.csv").contains("S-0005,返品,abc,金額が数字でない,金額チェック,金額,"));
     let _ = std::fs::remove_dir_all(&dir);
 }

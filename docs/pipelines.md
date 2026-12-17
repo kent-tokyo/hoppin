@@ -39,7 +39,7 @@ type = "csv-output"
 file = "out/売上_${YM}.csv"
 ```
 
-Steps run in the order written. Phase 1 runs one chain: an input first, transforms, an output last. `[[hops]]` (`from` / `to`) can give another order; branches and merges come with the graph engine (roadmap Phase 2). Relative paths are relative to the definition file.
+Without `[[hops]]`, steps run in the order written: an input first, transforms, an output last. With `[[hops]]` a pipeline is a graph (see [Graphs](#graphs)). Relative paths are relative to the definition file.
 
 ## Steps
 
@@ -60,6 +60,42 @@ Steps run in the order written. Phase 1 runs one chain: an input first, transfor
 | `db-output` | `url`, `table`; `truncate` (`true`: delete the table's rows first) |
 
 Every step has a `name` (unique) and may have a `note`. Input columns are text until a `cast` step converts them.
+
+## Graphs
+
+```toml
+[[hops]]
+from = "東京"
+to = "金額チェック"
+
+[[hops]]
+from = "大阪"            # a merge: both inputs feed the filter
+to = "金額チェック"
+
+[[hops]]
+from = "金額チェック"
+to = "通常"
+
+[[hops]]
+from = "金額チェック"
+to = "マイナス"
+when = "false"          # the rows the condition leaves out
+
+[[hops]]
+from = "金額チェック"
+to = "エラー"
+when = "error"          # rows the step rejects
+```
+
+- **Several inputs and outputs.** Every step without hops into it must be an input; every output ends the flow. A step whose rows go nowhere, or a hop that makes a loop, is reported before anything is read.
+- **Branches.** A step with several next steps sends every row to each (`send = "copy"`, the default). `send = "distribute"` on the step deals the rows out in turn instead.
+- **Merges.** A step with several previous steps takes their rows as they come; they must send the same columns in the same order (add `select` / `rename` steps otherwise; the error names both column lists).
+- **Filter routes.** `when = "false"` gets the rows a filter leaves out (`when = "true"` is the same as no `when`).
+- **Error routes.** `when = "error"` gets the rows a step rejects (a value that is not a number, ...) instead of reporting them, with three columns added: `error_step`, `error_column`, `error_reason`. Write them to a file or a table to look at later.
+- **Threads.** Steps run in parallel, passing rows in batches through bounded queues, so memory stays bounded and a slow output holds back the steps before it. A plain chain of steps runs on one thread.
+- **All or nothing.** Outputs are committed together at the end: files are written under temporary names, database rows stay in an open transaction. If any step fails, nothing is written. (Several databases commit one after the other; if one of those commits fails, the message names the outputs already written.)
+
+`hoppin run` lists each step's rows in and out, rows sent to the false and error routes, and rows rejected, when the pipeline is more than one chain.
 
 ## Databases
 

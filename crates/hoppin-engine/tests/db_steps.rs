@@ -120,7 +120,7 @@ truncate = true
     .unwrap();
     let r = run(&def, &opts).unwrap();
     assert_eq!((r.report.read, r.report.written), (2, 1));
-    assert!(r.input.display().contains("query at sqlite:"));
+    assert!(r.inputs[0].1.display().contains("query at sqlite:"));
     assert_eq!(
         std::fs::read_to_string(dir.join("out.csv")).unwrap(),
         "sales_no,amount\nA001,12000\n"

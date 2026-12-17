@@ -411,8 +411,12 @@ impl Transform for Where {
             Ok(false) => Outcome::Skip,
             Err(reason) => Outcome::Reject {
                 row,
+                // The condition's messages start with the column they are about.
+                column: reason
+                    .strip_prefix("column `")
+                    .and_then(|r| r.split_once('`'))
+                    .map(|(c, _)| c.to_string()),
                 reason,
-                column: None,
             },
         })
     }

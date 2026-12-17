@@ -1,19 +1,25 @@
-//! Runs a [`PipelineDef`]: opens the input, chains the transforms and
-//! writes the output (Phase 1: one chain from one input to one output).
+//! Runs a [`PipelineDef`]: a graph of steps (several inputs and outputs,
+//! branches, merges, filter and error routes). Every step runs on its own
+//! thread; steps pass rows in batches over bounded queues, so memory stays
+//! bounded and a slow step holds back the steps before it.
+//!
+//! Outputs are all-or-nothing: files are written under temporary names and
+//! database rows are held in an open transaction until every step has
+//! finished; then all outputs are committed.
 
 use std::path::{Path, PathBuf};
 
 use hoppin_core::data::{RecordSource, Schema, Value};
-use hoppin_core::output::{OutputFile, same_file};
-use hoppin_csv::write::ConvertOptions;
-use hoppin_csv::{CsvOptions, CsvSink, CsvSource, HeaderMode};
+use hoppin_core::output::same_file;
+use hoppin_csv::{CsvOptions, CsvSource, HeaderMode};
 use hoppin_encoding::TextEncoding;
-use hoppin_excel::{ExcelOptions, ExcelSource, HeaderRow, SheetRef, XlsxSink};
+use hoppin_excel::{ExcelOptions, ExcelSource, HeaderRow, SheetRef};
 
-use crate::definition::{PipelineDef, StepDef, StepKind, resolve_path, substitute};
+use crate::RunReport;
+use crate::definition::{HopDef, PipelineDef, Route, StepDef, StepKind, resolve_path, substitute};
+use crate::graph;
 use crate::suggest::closest;
 use crate::transform::{AddConstant, Cast, Remove, Rename, Select, Transform, Where};
-use crate::{Pipeline, RunReport};
 
 /// How to run a definition.
 #[derive(Debug, Clone, Default)]
@@ -48,7 +54,7 @@ impl Endpoint {
         }
     }
 
-    fn path(&self) -> Option<&Path> {
+    pub(crate) fn path(&self) -> Option<&Path> {
         match self {
             Endpoint::File(p) => Some(p),
             Endpoint::Db { .. } => None,
@@ -59,28 +65,80 @@ impl Endpoint {
 /// What a run did.
 #[derive(Debug, Clone)]
 pub struct RunResult {
-    pub input: Endpoint,
-    pub output: Endpoint,
+    /// Input steps and where they read.
+    pub inputs: Vec<(String, Endpoint)>,
+    /// Output steps and where they wrote.
+    pub outputs: Vec<(String, Endpoint)>,
+    /// Totals: rows read by the inputs, written by the outputs, left out by
+    /// filters, rejected (not sent to an error route).
     pub report: RunReport,
+    /// Each step's counts, in plan order.
+    pub steps: Vec<StepReport>,
 }
 
-/// A checked plan: the steps in order with every `${...}` replaced, and the
-/// schema after each step.
+/// Counts for one step.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct StepReport {
+    pub name: String,
+    pub kind: &'static str,
+    /// Rows received (for an input: rows read).
+    pub rows_in: u64,
+    /// Rows sent on (for an output: rows written).
+    pub rows_out: u64,
+    /// Rows a filter left out (with no `false` route).
+    pub skipped: u64,
+    /// Rows rejected and reported (no `error` route).
+    pub rejected: u64,
+    /// Rows sent to the `false` route.
+    pub to_false: u64,
+    /// Rows sent to the `error` route.
+    pub to_error: u64,
+}
+
+/// A checked plan: the steps in run order with every `${...}` replaced, the
+/// links between them and the columns each step produces.
 #[derive(Debug, Clone)]
 pub struct Plan {
     pub steps: Vec<StepDef>,
-    pub input: Endpoint,
-    pub output: Endpoint,
-    /// Schema after each step (same order as `steps`).
+    pub links: Vec<HopDef>,
+    /// Steps that deal rows out in turn instead of copying.
+    pub distribute: Vec<String>,
+    pub inputs: Vec<(String, Endpoint)>,
+    pub outputs: Vec<(String, Endpoint)>,
+    /// Columns each step produces (for an output: the columns it writes),
+    /// same order as `steps`.
     pub schemas: Vec<Schema>,
 }
 
-/// Replaces parameters, orders the steps and checks the shape: one input
-/// first, one output last, transforms between.
-fn prepare(
-    def: &PipelineDef,
-    opts: &RunOptions,
-) -> Result<(Vec<StepDef>, Endpoint, Endpoint), String> {
+impl Plan {
+    pub(crate) fn index(&self, name: &str) -> usize {
+        self.steps
+            .iter()
+            .position(|s| s.name == name)
+            .expect("checked")
+    }
+
+    /// Columns on a route out of step `i`.
+    pub(crate) fn route_schema(&self, i: usize, when: Route, inputs: &[Schema]) -> Schema {
+        match when {
+            Route::Rows | Route::True => self.schemas[i].clone(),
+            Route::False => inputs[i].clone(),
+            Route::Error => {
+                let mut fields = inputs[i].fields.clone();
+                for c in crate::definition::ERROR_COLUMNS {
+                    fields.push(hoppin_core::data::Field::new(
+                        c,
+                        hoppin_core::data::DataType::String,
+                    ));
+                }
+                Schema::new(fields)
+            }
+        }
+    }
+}
+
+/// Replaces parameters, orders the steps and checks the shape of the graph.
+fn prepare(def: &PipelineDef, opts: &RunOptions) -> Result<Plan, String> {
     for (k, _) in &opts.params {
         if !def.parameters.iter().any(|(p, _)| p == k) {
             let hint = closest(k, def.parameters.iter().map(|(p, _)| p.as_str()))
@@ -96,6 +154,9 @@ fn prepare(
                 }
             ));
         }
+    }
+    if def.steps.is_empty() {
+        return Err("the pipeline has no steps".into());
     }
     let values = Values {
         def,
@@ -115,8 +176,8 @@ fn prepare(
             s.to_string()
         })
     };
-    let chain = def.chain()?;
-    let steps: Vec<StepDef> = chain
+    let order = def.order()?;
+    let steps: Vec<StepDef> = order
         .into_iter()
         .map(|s| {
             let mut s = s.clone();
@@ -137,30 +198,10 @@ fn prepare(
             missing[0]
         ));
     }
-    let first = steps.first().ok_or("the pipeline has no steps")?;
-    let last = steps.last().expect("not empty");
-    if !first.kind.is_input() {
-        return Err(format!(
-            "the first step (`{}`) must read data (csv-input, excel-input or db-input), not {}",
-            first.name,
-            first.kind.type_name()
-        ));
-    }
-    if steps.len() < 2 || !last.kind.is_output() {
-        return Err(format!(
-            "the last step (`{}`) must write data (csv-output, excel-output or db-output), not {}",
-            last.name,
-            last.kind.type_name()
-        ));
-    }
-    for s in &steps[1..steps.len() - 1] {
-        if s.kind.is_input() || s.kind.is_output() {
-            return Err(format!(
-                "step `{}` ({}) is in the middle of the chain; several inputs or outputs need the graph engine (roadmap Phase 2)",
-                s.name,
-                s.kind.type_name()
-            ));
-        }
+    if !steps.iter().any(|s| s.kind.is_input()) {
+        return Err(
+            "the pipeline has no input: add a csv-input, excel-input or db-input step".into(),
+        );
     }
     let end = |k: &StepKind| match k {
         StepKind::CsvInput { file, .. }
@@ -175,19 +216,66 @@ fn prepare(
             url: url.clone(),
             what: table.clone(),
         },
-        _ => unreachable!("checked"),
+        _ => unreachable!("only inputs and outputs"),
     };
-    let input = end(&first.kind);
-    let output = end(&last.kind);
-    if let (Some(i), Some(o)) = (input.path(), output.path())
-        && same_file(i, o)
-    {
-        return Err(format!(
-            "the output {} is the input file; write to another file",
-            o.display()
-        ));
+    let inputs: Vec<(String, Endpoint)> = steps
+        .iter()
+        .filter(|s| s.kind.is_input())
+        .map(|s| (s.name.clone(), end(&s.kind)))
+        .collect();
+    let outputs: Vec<(String, Endpoint)> = steps
+        .iter()
+        .filter(|s| s.kind.is_output())
+        .map(|s| (s.name.clone(), end(&s.kind)))
+        .collect();
+    for (i, (name, o)) in outputs.iter().enumerate() {
+        let Some(o) = o.path() else { continue };
+        for (input, e) in &inputs {
+            if let Some(p) = e.path()
+                && same_file(p, o)
+            {
+                return Err(format!(
+                    "output `{name}` would write {}, which input `{input}` reads; write to another file",
+                    o.display()
+                ));
+            }
+        }
+        for (other, e) in &outputs[..i] {
+            if e.path().is_some_and(|p| p == o || same_file(p, o)) {
+                return Err(format!(
+                    "outputs `{other}` and `{name}` both write {}",
+                    o.display()
+                ));
+            }
+        }
     }
-    Ok((steps, input, output))
+    let mut distribute: Vec<String> = def.distribute.iter().cloned().collect();
+    distribute.retain(|d| steps.iter().any(|s| s.name == *d));
+    Ok(Plan {
+        steps,
+        links: def.links(),
+        distribute,
+        inputs,
+        outputs,
+        schemas: Vec::new(),
+    })
+}
+
+/// Opens the inputs and checks every step's columns without writing
+/// anything (`hoppin run --check`).
+pub fn plan(def: &PipelineDef, opts: &RunOptions) -> Result<Plan, String> {
+    let plan = prepare(def, opts)?;
+    let built = graph::build(plan)?;
+    Ok(built.into_plan())
+}
+
+/// Runs the pipeline. Outputs are committed together at the end, so a
+/// failed run leaves no half-written file and no partial table load
+/// (several databases commit one after the other).
+pub fn run(def: &PipelineDef, opts: &RunOptions) -> Result<RunResult, String> {
+    let plan = prepare(def, opts)?;
+    let built = graph::build(plan)?;
+    graph::execute(built, &def.name)
 }
 
 /// Parameter values: `--param`, then the environment, then the default in
@@ -324,7 +412,10 @@ fn delimiter(d: &Option<String>, step: &StepDef) -> Result<Option<u8>, String> {
     }
 }
 
-fn open_source(step: &StepDef, input: &Endpoint) -> Result<Box<dyn RecordSource>, String> {
+pub(crate) fn open_source(
+    step: &StepDef,
+    input: &Endpoint,
+) -> Result<Box<dyn RecordSource>, String> {
     if let StepKind::DbInput { url, query, table } = &step.kind {
         return crate::db_step::open_source(url, query.as_deref(), table.as_deref())
             .map_err(|e| format!("step `{}`: {e}", step.name));
@@ -371,7 +462,7 @@ fn open_source(step: &StepDef, input: &Endpoint) -> Result<Box<dyn RecordSource>
     })
 }
 
-fn transform(step: &StepDef) -> Result<Option<Box<dyn Transform>>, String> {
+pub(crate) fn transform(step: &StepDef) -> Result<Option<Box<dyn Transform + Send>>, String> {
     Ok(match &step.kind {
         StepKind::Select { columns } => Some(Box::new(Select::new(columns.clone()))),
         StepKind::Remove { columns } => Some(Box::new(Remove::new(columns.clone()))),
@@ -384,7 +475,7 @@ fn transform(step: &StepDef) -> Result<Option<Box<dyn Transform>>, String> {
         }
         StepKind::Constant { columns } => {
             // Several constants: one AddConstant each.
-            let mut chain: Vec<Box<dyn Transform>> = Vec::new();
+            let mut chain: Vec<Box<dyn Transform + Send>> = Vec::new();
             for (c, v) in columns {
                 chain.push(Box::new(AddConstant::new(
                     c.clone(),
@@ -393,13 +484,13 @@ fn transform(step: &StepDef) -> Result<Option<Box<dyn Transform>>, String> {
             }
             Some(Box::new(Chain(chain)))
         }
-        StepKind::Pass => None,
-        _ => unreachable!("checked"),
+        // Inputs and outputs pass their rows unchanged.
+        _ => None,
     })
 }
 
 /// Several transforms as one step.
-struct Chain(Vec<Box<dyn Transform>>);
+struct Chain(Vec<Box<dyn Transform + Send>>);
 
 impl Transform for Chain {
     fn output_schema(&mut self, input: &Schema) -> Result<Schema, hoppin_core::data::DataError> {
@@ -459,150 +550,28 @@ pub fn read_output(step: &StepDef, path: &Path) -> Result<Box<dyn RecordSource>,
     open_source(&reader, &Endpoint::File(path.to_path_buf()))
 }
 
-/// The same definition writing to `path` instead (the last step's file).
+/// The same definition writing to `path` instead (its one file output).
 pub fn with_output_file(def: &PipelineDef, path: &Path) -> Result<PipelineDef, String> {
     let mut def = def.clone();
-    let order: Vec<String> = def.chain()?.iter().map(|s| s.name.clone()).collect();
-    let last = order.last().ok_or("the pipeline has no steps")?;
-    let step = def
-        .steps
-        .iter_mut()
-        .find(|s| s.name == *last)
-        .expect("in the chain");
+    let outputs: Vec<usize> = (0..def.steps.len())
+        .filter(|&i| def.steps[i].kind.is_output())
+        .collect();
+    let [i] = outputs[..] else {
+        return Err(format!(
+            "the pipeline has {} outputs; comparing needs exactly one",
+            outputs.len()
+        ));
+    };
+    let step = &mut def.steps[i];
     match &mut step.kind {
         StepKind::CsvOutput { file, .. } | StepKind::ExcelOutput { file } => {
             *file = path.to_string_lossy().into_owned();
             Ok(def)
         }
         other => Err(format!(
-            "the last step (`{}`) is {}; only file outputs can be redirected",
+            "the output step (`{}`) is {}; only file outputs can be redirected",
             step.name,
             other.type_name()
         )),
-    }
-}
-
-/// Opens the input and checks every step's columns without writing
-/// anything (`hoppin run --check`).
-pub fn plan(def: &PipelineDef, opts: &RunOptions) -> Result<Plan, String> {
-    plan_and_open(def, opts).map(|(plan, _)| plan)
-}
-
-/// The plan and the opened input (read once: a database query runs once).
-fn plan_and_open(
-    def: &PipelineDef,
-    opts: &RunOptions,
-) -> Result<(Plan, Box<dyn RecordSource>), String> {
-    let (steps, input, output) = prepare(def, opts)?;
-    let source = open_source(&steps[0], &input)?;
-    let mut schema = source.schema().clone();
-    let mut schemas = vec![schema.clone()];
-    for s in &steps[1..steps.len() - 1] {
-        if let Some(mut t) = transform(s)? {
-            schema = t.output_schema(&schema).map_err(|e| {
-                format!("step `{}` ({}): {}", s.name, s.kind.type_name(), e.message)
-            })?;
-        }
-        schemas.push(schema.clone());
-    }
-    schemas.push(schema);
-    Ok((
-        Plan {
-            steps,
-            input,
-            output,
-            schemas,
-        },
-        source,
-    ))
-}
-
-/// Runs the pipeline. The output is written under a temporary name and
-/// moved into place at the end, so a failed run leaves no half-written
-/// file (CSV output).
-pub fn run(def: &PipelineDef, opts: &RunOptions) -> Result<RunResult, String> {
-    let (plan, source) = plan_and_open(def, opts)?;
-    let steps = &plan.steps;
-    let mut pipeline = Pipeline::new(BoxedSource(source));
-    for s in &steps[1..steps.len() - 1] {
-        if let Some(t) = transform(s)? {
-            pipeline = pipeline.boxed_transform(t);
-        }
-    }
-    let out_step = &steps[steps.len() - 1];
-    if let StepKind::DbOutput {
-        url,
-        table,
-        truncate,
-    } = &out_step.kind
-    {
-        let report = crate::db_step::run_into(pipeline, url, table, *truncate, &def.name)
-            .map_err(|e| format!("step `{}`: {e}", out_step.name))?;
-        return Ok(RunResult {
-            input: plan.input,
-            output: plan.output,
-            report,
-        });
-    }
-    let out_path = plan.output.path().expect("a file output").to_path_buf();
-    if let Some(dir) = out_path.parent()
-        && !dir.as_os_str().is_empty()
-    {
-        std::fs::create_dir_all(dir).map_err(|e| {
-            format!(
-                "step `{}`: cannot create {}: {e}",
-                out_step.name,
-                dir.display()
-            )
-        })?;
-    }
-    let werr = |e: String| format!("step `{}`: {}: {e}", out_step.name, out_path.display());
-    let report = match &out_step.kind {
-        StepKind::CsvOutput {
-            encoding: enc,
-            delimiter: del,
-            ..
-        } => {
-            let options = ConvertOptions {
-                encoding: encoding(enc, out_step)?.unwrap_or(TextEncoding::Utf8),
-                delimiter: delimiter(del, out_step)?.unwrap_or(b','),
-                ..ConvertOptions::default()
-            };
-            let file = OutputFile::create(&out_path).map_err(|e| werr(e.to_string()))?;
-            let mut sink = CsvSink::new(file, &options, out_path.to_string_lossy());
-            let report = pipeline.run(&mut sink).map_err(|e| e.to_string())?;
-            sink.into_inner()
-                .commit()
-                .map_err(|e| werr(e.to_string()))?;
-            report
-        }
-        StepKind::ExcelOutput { .. } => {
-            let mut sink = XlsxSink::create(&out_path).map_err(|e| werr(e.message))?;
-            pipeline.run(&mut sink).map_err(|e| e.to_string())?
-        }
-        _ => unreachable!("checked"),
-    };
-    Ok(RunResult {
-        input: plan.input,
-        output: plan.output,
-        report,
-    })
-}
-
-struct BoxedSource(Box<dyn RecordSource>);
-
-impl RecordSource for BoxedSource {
-    fn schema(&self) -> &Schema {
-        self.0.schema()
-    }
-
-    fn next_item(
-        &mut self,
-    ) -> Result<Option<hoppin_core::data::Item>, hoppin_core::data::DataError> {
-        self.0.next_item()
-    }
-
-    fn name(&self) -> String {
-        self.0.name()
     }
 }

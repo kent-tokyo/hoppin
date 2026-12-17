@@ -1,5 +1,11 @@
 //! `hoppin` command line interface.
 
+// Pipeline steps run on their own threads and pass rows to each other: the
+// system allocator then spends its time on locks when one thread frees what
+// another allocated. mimalloc frees such memory without them.
+#[global_allocator]
+static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 mod csv_cmd;
 mod db_cmd;
 mod db_load;

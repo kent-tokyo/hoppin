@@ -21,11 +21,11 @@ analyze   reads every pipeline and workflow (and project-config.json,
 import    converts a pipeline to a Hoppin pipeline definition (run it with
           `hoppin run`). Written next to the .hpl as <name>.hoppin.toml
           unless -o says otherwise; an existing file is kept unless --force.
-          Settings Hoppin does not carry over are listed. Phase 1 imports one
-          chain from one input to one output (CSV / text / Excel input,
-          Select Values, Filter Rows, Add Constants, Dummy, text / Excel
-          output, table input / output); `analyze` says what other
-          pipelines need.
+          Settings Hoppin does not carry over are listed. Imports CSV /
+          text / Excel input, Select Values, Filter Rows (with true / false
+          targets), Add Constants, Dummy, text / Excel output and table
+          input / output, with branches, merges and error routes;
+          `analyze` says what other pipelines need.
 
 compare   runs a pipeline with Apache Hop and with Hoppin and compares the
           two outputs row by row. --hop names the Hop folder (or set
@@ -262,13 +262,24 @@ fn compare(args: &[String]) -> Result<u8, String> {
         use_env: true,
     };
     let plan = runner::plan(&def, &opts)?;
-    let Endpoint::File(hop_file) = plan.output.clone() else {
+    let [(out_name, out_end)] = &plan.outputs[..] else {
+        return Err(format!(
+            "the pipeline has {} outputs; compare works with one output now",
+            plan.outputs.len()
+        ));
+    };
+    let Endpoint::File(hop_file) = out_end.clone() else {
         return Err(
             "compare works with file outputs (text / Excel) now; comparing tables comes later"
                 .into(),
         );
     };
-    let out_step = plan.steps.last().expect("checked").clone();
+    let out_step = plan
+        .steps
+        .iter()
+        .find(|s| s.name == *out_name)
+        .expect("listed")
+        .clone();
 
     // Hop's side.
     let hop_file = match (hop_output, hop) {

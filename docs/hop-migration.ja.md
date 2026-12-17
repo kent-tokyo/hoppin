@@ -22,7 +22,7 @@ hoppin hop analyze --env ./environments/dev.json --json ./hop-project > report.j
 
 ファイルの変更や実行、データベースへの接続はしない。
 
-Phase 1（`hoppin hop import`、`.hpl` の実行）はまだリリースしていない。「ready after Phase 1」はすべての部分に Hoppin の同等機能があるという意味で、現時点で Hoppin がそのファイルを実行できるという意味ではない。
+`hoppin hop import` と `hoppin run` は Phase 1 と Phase 2 に対応する（次のリリース）。「ready after Phase 1」「ready after Phase 2」のパイプラインは取り込んで実行できる。
 
 ### パイプラインが後の Phase を必要とする理由
 
@@ -58,7 +58,7 @@ hoppin hop import -o jobs/sales.toml --env ./environments/prod.json sales.hpl
 hoppin run sales.hoppin.toml
 ```
 
-パイプラインを [パイプライン定義](pipelines.ja.md) に変換する。Phase 1 で取り込めるのは、1 入力から 1 出力への 1 本の流れで、CSV input、Text file input（1 ファイル）、Microsoft Excel input（1 シート）、Select Values（選択・名前変更・削除・型変更）、Filter Rows（true の行のみ。`=`、`<>`、`<`、`>`、`IS NULL`、`IN LIST`、`CONTAINS`、`STARTS WITH`、`ENDS WITH`、入れ子の AND / OR / NOT）、Add Constants、Dummy、Text file output、Excel writer、Table input、Table output からなるもの。パイプラインのパラメーターと、使っているプロジェクト変数・`--env` の変数は `[parameters]` になる。`${Internal.Entry.Current.Folder}` は定義ファイル自身のフォルダーになる。
+パイプラインを [パイプライン定義](pipelines.ja.md) に変換する。取り込めるのは CSV input、Text file input（1 ファイル）、Microsoft Excel input（1 シート）、Select Values（選択・名前変更・削除・型変更）、Filter Rows（`=`、`<>`、`<`、`>`、`IS NULL`、`IN LIST`、`CONTAINS`、`STARTS WITH`、`ENDS WITH`、入れ子の AND / OR / NOT。true / false の送り先は `when = "true"` / `when = "false"` のホップになる）、Add Constants、Dummy、Text file output、Excel writer、Table input、Table output で、つなぎ方は自由（複数の入力・出力、分岐、合流、エラー処理）。行を振り分ける（distribute）Transform は `send = "distribute"` になり、コピーが既定。エラー処理は `when = "error"` のホップになり、エラー行には Hop のエラーフィールド名の代わりに `error_step`、`error_column`、`error_reason` の列が付く。どのホップにもつながっていない Transform は、注記を付けて除外する。パイプラインのパラメーターと、使っているプロジェクト変数・`--env` の変数は `[parameters]` になる。`${Internal.Entry.Current.Folder}` は定義ファイル自身のフォルダーになる。
 
 Hoppin が引き継がない設定（フィールドの書式、Excel のテンプレートや書式、オフにしたヘッダー行など）は画面とファイルの先頭に一覧で示す。まだ取り込めないパイプラインは、Transform ごとに必要なこと（例:「branches need the graph engine (roadmap Phase 2)」）を示して止まり、何も書き出さない。既存の出力ファイルは `--force` がなければ上書きしない。
 

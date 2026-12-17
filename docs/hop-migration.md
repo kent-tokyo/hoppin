@@ -22,7 +22,7 @@ It reads every `.hpl` (pipeline) and `.hwf` (workflow) below the folder, and the
 
 Nothing is changed or run, and no database is contacted.
 
-Phase 1 (`hoppin hop import`, running `.hpl`) is not released yet, so “ready after Phase 1” means that every part has a Hoppin equivalent, not that Hoppin runs the file today.
+`hoppin hop import` and `hoppin run` cover Phase 1 and Phase 2 (in the next release): a pipeline “ready after Phase 1” or “ready after Phase 2” can be imported and run.
 
 ### What makes a pipeline need a later phase
 
@@ -58,7 +58,7 @@ hoppin hop import -o jobs/sales.toml --env ./environments/prod.json sales.hpl
 hoppin run sales.hoppin.toml
 ```
 
-Converts a pipeline to a [pipeline definition](pipelines.md). Phase 1 imports one chain from one input to one output, made of CSV input, text file input (one file), Microsoft Excel input (one sheet), Select Values (select, rename, remove, type changes), Filter Rows (true rows only; `=`, `<>`, `<`, `>`, `IS NULL`, `IN LIST`, `CONTAINS`, `STARTS WITH`, `ENDS WITH`, nested AND / OR / NOT), Add Constants, Dummy, text file output, Excel writer, table input and table output. The pipeline's parameters, and the project and `--env` variables it uses, become `[parameters]`; `${Internal.Entry.Current.Folder}` becomes the definition's own folder.
+Converts a pipeline to a [pipeline definition](pipelines.md). It imports CSV input, text file input (one file), Microsoft Excel input (one sheet), Select Values (select, rename, remove, type changes), Filter Rows (`=`, `<>`, `<`, `>`, `IS NULL`, `IN LIST`, `CONTAINS`, `STARTS WITH`, `ENDS WITH`, nested AND / OR / NOT; “send true / false data to” become `when = "true"` / `when = "false"` hops), Add Constants, Dummy, text file output, Excel writer, table input and table output, connected in any graph: several inputs and outputs, branches (a transform that distributes its rows becomes `send = "distribute"`; copying stays the default), merges and error handling (`when = "error"` hops; the error rows get `error_step`, `error_column` and `error_reason` columns instead of Hop's own error field names). Transforms that are not connected to any hop are left out, with a note. The pipeline's parameters, and the project and `--env` variables it uses, become `[parameters]`; `${Internal.Entry.Current.Folder}` becomes the definition's own folder.
 
 What Hoppin does not carry over (field formats, Excel templates and styles, a header switched off, ...) is listed on the screen and at the top of the file. A pipeline Hoppin cannot import yet stops with each transform and what it needs (for example “branches need the graph engine (roadmap Phase 2)”); nothing is written then. An existing output file is kept unless `--force`.
 

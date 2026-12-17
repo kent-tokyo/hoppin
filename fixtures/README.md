@@ -35,6 +35,10 @@ Select Values → Add Constants → text file output) and its input CSV, for
 data has a business-format amount (`12,000`, `▲300`) and a row whose amount
 is not a number, which is rejected.
 
+`hop/convert/売上振分.hpl`: the same data through a Filter Rows with true /
+false targets and error handling, plus a copy of every row to a fourth
+output, for importing and running a graph.
+
 `hop/db-project/`: a Hop project with SQLite, PostgreSQL (encrypted
 password) and Oracle connections, and pipelines that load a CSV into a table
 (table output with truncate and field mapping) and read it back (table input

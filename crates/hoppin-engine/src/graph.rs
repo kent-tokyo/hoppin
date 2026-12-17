@@ -1,0 +1,1011 @@
+//! The graph executor behind [`crate::runner`]: one thread per step, rows
+//! in batches over bounded queues.
+//!
+//! * A step with several next steps copies each row to all of them, or
+//!   deals the rows out in turn (`send = "distribute"`).
+//! * A step with several previous steps takes their rows as they come
+//!   (their columns must match).
+//! * A filter's `false` route gets the rows that do not match; an `error`
+//!   route gets the rows a step rejects, with the reason added.
+//! * When a step fails, every step stops and no output is committed.
+
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
+use std::sync::{Arc, Mutex};
+use std::thread::{self, JoinHandle};
+use std::time::Instant;
+
+use hoppin_core::data::{DataError, Item, Location, RecordSink, Rejected, Row, Schema, Value};
+use hoppin_core::output::OutputFile;
+use hoppin_csv::CsvSink;
+use hoppin_csv::write::ConvertOptions;
+use hoppin_encoding::TextEncoding;
+use hoppin_excel::XlsxSink;
+
+use crate::db_step::DbWriter;
+use crate::definition::{Route, StepDef, StepKind};
+use crate::runner::{Endpoint, Plan, RunResult, StepReport, open_source, transform};
+use crate::{Outcome, RunReport, Transform};
+
+/// Rows per batch sent between steps.
+const BATCH: usize = 1024;
+/// Batches waiting in front of a step before the steps before it wait.
+const QUEUE: usize = 4;
+/// Rejected rows kept for the report.
+const KEEP_REJECTS: usize = 10;
+
+enum Msg {
+    Rows(Vec<Row>),
+    End,
+}
+
+/// Why a step stopped.
+enum Fail {
+    /// The step's own error.
+    Real(String),
+    /// Another step stopped first.
+    Gone,
+}
+
+impl From<DataError> for Fail {
+    fn from(e: DataError) -> Fail {
+        Fail::Real(e.to_string())
+    }
+}
+
+/// Shared by every step of a run.
+#[derive(Clone)]
+struct Shared {
+    stop: Arc<AtomicBool>,
+    rejects: Arc<Mutex<Vec<Rejected>>>,
+}
+
+impl Shared {
+    fn check(&self) -> Result<(), Fail> {
+        if self.stop.load(Ordering::Relaxed) {
+            Err(Fail::Gone)
+        } else {
+            Ok(())
+        }
+    }
+
+    fn reject(&self, r: Rejected) {
+        let mut v = self.rejects.lock().expect("not poisoned");
+        if v.len() < KEEP_REJECTS {
+            v.push(r);
+        }
+    }
+}
+
+struct Target {
+    tx: SyncSender<Msg>,
+    buf: Vec<Row>,
+}
+
+impl Target {
+    fn push(&mut self, row: Row) -> Result<(), Fail> {
+        self.buf.push(row);
+        if self.buf.len() >= BATCH {
+            self.flush()?;
+        }
+        Ok(())
+    }
+
+    fn flush(&mut self) -> Result<(), Fail> {
+        if self.buf.is_empty() {
+            return Ok(());
+        }
+        let rows = std::mem::replace(&mut self.buf, Vec::with_capacity(BATCH));
+        self.tx.send(Msg::Rows(rows)).map_err(|_| Fail::Gone)
+    }
+
+    fn end(mut self) -> Result<(), Fail> {
+        self.flush()?;
+        self.tx.send(Msg::End).map_err(|_| Fail::Gone)
+    }
+}
+
+fn to_all(targets: &mut [Target], row: Row) -> Result<(), Fail> {
+    if let Some((last, rest)) = targets.split_last_mut() {
+        for t in rest {
+            t.push(row.clone())?;
+        }
+        last.push(row)?;
+    }
+    Ok(())
+}
+
+/// Where a step's rows go.
+#[derive(Default)]
+struct Outs {
+    rows: Vec<Target>,
+    falses: Vec<Target>,
+    errors: Vec<Target>,
+    distribute: bool,
+    turn: usize,
+}
+
+impl Outs {
+    fn send(&mut self, row: Row) -> Result<(), Fail> {
+        if self.distribute && !self.rows.is_empty() {
+            let i = self.turn % self.rows.len();
+            self.turn += 1;
+            self.rows[i].push(row)
+        } else {
+            to_all(&mut self.rows, row)
+        }
+    }
+
+    fn send_error(
+        &mut self,
+        mut values: Vec<Value>,
+        width: usize,
+        row: u64,
+        step: &str,
+        column: Option<String>,
+        reason: String,
+    ) -> Result<(), Fail> {
+        values.resize(width, Value::Null);
+        values.push(Value::Text(step.to_string()));
+        values.push(column.map_or(Value::Null, Value::Text));
+        values.push(Value::Text(reason));
+        to_all(&mut self.errors, Row { row, values })
+    }
+
+    fn end(self) -> Result<(), Fail> {
+        for t in self.rows.into_iter().chain(self.falses).chain(self.errors) {
+            t.end()?;
+        }
+        Ok(())
+    }
+}
+
+struct Inbox {
+    rx: Receiver<Msg>,
+    open: usize,
+}
+
+impl Inbox {
+    fn next(&mut self) -> Result<Option<Vec<Row>>, Fail> {
+        while self.open > 0 {
+            match self.rx.recv() {
+                Ok(Msg::Rows(v)) => return Ok(Some(v)),
+                Ok(Msg::End) => self.open -= 1,
+                Err(_) => return Err(Fail::Gone),
+            }
+        }
+        Ok(None)
+    }
+}
+
+/// An output written but not yet committed.
+enum Pending {
+    File(OutputFile),
+    Rename { temp: PathBuf, target: PathBuf },
+    Db(DbWriter),
+}
+
+impl Pending {
+    fn commit(self) -> Result<(), String> {
+        match self {
+            Pending::File(f) => {
+                let target = f.target().to_path_buf();
+                f.commit().map_err(|e| format!("{}: {e}", target.display()))
+            }
+            Pending::Rename { temp, target } => {
+                std::fs::rename(&temp, &target).map_err(|e| format!("{}: {e}", target.display()))
+            }
+            Pending::Db(w) => w.commit().map(|_| ()),
+        }
+    }
+
+    fn abort(self) {
+        match self {
+            Pending::File(f) => drop(f),
+            Pending::Rename { temp, .. } => {
+                let _ = std::fs::remove_file(temp);
+            }
+            Pending::Db(w) => w.abort(),
+        }
+    }
+}
+
+/// Each step's counts (in segment order) and the output to commit.
+type Done = Result<(Vec<StepReport>, Option<Pending>), (Vec<StepReport>, Fail)>;
+
+/// An input step's thread: opened (to learn its columns), waiting for the
+/// rest of its segment.
+struct InputThread {
+    go: SyncSender<Segment>,
+    handle: JoinHandle<Done>,
+}
+
+/// A checked graph, inputs open.
+pub(crate) struct Built {
+    plan: Plan,
+    /// Columns each step receives (for an input: the columns it reads).
+    inputs: Vec<Schema>,
+    transforms: Vec<Option<Box<dyn Transform + Send>>>,
+    threads: Vec<Option<InputThread>>,
+    shared: Shared,
+}
+
+impl Built {
+    pub(crate) fn into_plan(mut self) -> Plan {
+        self.stop_inputs();
+        self.plan.clone()
+    }
+
+    fn stop_inputs(&mut self) {
+        for t in self.threads.iter_mut().filter_map(Option::take) {
+            drop(t.go);
+            let _ = t.handle.join();
+        }
+    }
+}
+
+impl Drop for Built {
+    fn drop(&mut self) {
+        self.stop_inputs();
+    }
+}
+
+fn step_report(s: &StepDef) -> StepReport {
+    StepReport {
+        name: s.name.clone(),
+        kind: s.kind.type_name(),
+        ..StepReport::default()
+    }
+}
+
+/// A transform step run inside a segment.
+struct Unit {
+    step: StepDef,
+    t: Option<Box<dyn Transform + Send>>,
+    /// Columns the step receives (for error rows).
+    width: usize,
+    rep: StepReport,
+}
+
+/// An output at the end of a segment, opened on the segment's thread.
+struct OutputSpec {
+    step: StepDef,
+    endpoint: Endpoint,
+    schema: Schema,
+    pipeline: String,
+}
+
+enum Tail {
+    Outs(Outs),
+    Output(OutputSpec),
+}
+
+/// Steps that run on one thread: rows from an input or a queue, through a
+/// run of transforms with one way in and one way out each, to the next
+/// steps' queues or to an output. A plain chain is one segment, so it
+/// pays nothing for the graph.
+struct Segment {
+    units: Vec<Unit>,
+    tail: Tail,
+    shared: Shared,
+}
+
+/// Where a segment's rows end up.
+enum Sink {
+    Outs(Outs),
+    File {
+        sink: Box<dyn FileOut>,
+        rep: StepReport,
+        step: String,
+    },
+    Db {
+        w: Option<DbWriter>,
+        rep: StepReport,
+    },
+}
+
+impl Sink {
+    fn has_false(&self) -> bool {
+        matches!(self, Sink::Outs(o) if !o.falses.is_empty())
+    }
+
+    fn deliver(&mut self, row: Row, shared: &Shared) -> Result<(), Fail> {
+        match self {
+            Sink::Outs(o) => o.send(row),
+            Sink::File { sink, rep, step } => {
+                rep.rows_in += 1;
+                match sink.write(&row)? {
+                    None => rep.rows_out += 1,
+                    Some(reason) => {
+                        rep.rejected += 1;
+                        shared.reject(Rejected {
+                            location: Location::file(step.as_str()).with_row(row.row),
+                            reason,
+                            raw: row.values.iter().map(ToString::to_string).collect(),
+                        });
+                    }
+                }
+                Ok(())
+            }
+            Sink::Db { w, rep } => {
+                rep.rows_in += 1;
+                let writer = w.as_mut().expect("open until the end");
+                if writer.write(row).is_err() {
+                    let failed = w.take().expect("open");
+                    return Err(Fail::Real(failed.failure()));
+                }
+                rep.rows_out += 1;
+                Ok(())
+            }
+        }
+    }
+}
+
+impl Segment {
+    /// Runs one row through the transforms and on to the sink.
+    fn push(&mut self, mut row: Row, sink: &mut Sink) -> Result<(), Fail> {
+        let n = self.units.len();
+        for (k, u) in self.units.iter_mut().enumerate() {
+            u.rep.rows_in += 1;
+            let Some(t) = u.t.as_mut() else {
+                u.rep.rows_out += 1;
+                continue;
+            };
+            let last = k + 1 == n;
+            let original = (last && sink.has_false()).then(|| row.clone());
+            match t.apply(row)? {
+                Outcome::Keep(r) => {
+                    u.rep.rows_out += 1;
+                    row = r;
+                }
+                Outcome::Skip => {
+                    match (original, &mut *sink) {
+                        (Some(r), Sink::Outs(o)) => {
+                            u.rep.to_false += 1;
+                            to_all(&mut o.falses, r)?;
+                        }
+                        _ => u.rep.skipped += 1,
+                    }
+                    return Ok(());
+                }
+                Outcome::Reject {
+                    row: r,
+                    reason,
+                    column,
+                } => {
+                    match &mut *sink {
+                        Sink::Outs(o) if last && !o.errors.is_empty() => {
+                            u.rep.to_error += 1;
+                            let at = r.row;
+                            o.send_error(r.values, u.width, at, &u.step.name, column, reason)?;
+                        }
+                        _ => {
+                            u.rep.rejected += 1;
+                            let mut location = Location::file(&u.step.name).with_row(r.row);
+                            location.column = column;
+                            self.shared.reject(Rejected {
+                                location,
+                                reason,
+                                raw: r.values.iter().map(ToString::to_string).collect(),
+                            });
+                        }
+                    }
+                    return Ok(());
+                }
+            }
+        }
+        sink.deliver(row, &self.shared)
+    }
+
+    /// Opens the tail: the next steps' queues or the output.
+    fn open(&mut self) -> Result<Sink, Fail> {
+        let tail = std::mem::replace(&mut self.tail, Tail::Outs(Outs::default()));
+        let spec = match tail {
+            Tail::Outs(o) => return Ok(Sink::Outs(o)),
+            Tail::Output(spec) => spec,
+        };
+        let step = &spec.step;
+        let real = |e: String| Fail::Real(format!("step `{}`: {e}", step.name));
+        let rep = step_report(step);
+        if let StepKind::DbOutput {
+            url,
+            table,
+            truncate,
+        } = &step.kind
+        {
+            let mut w = DbWriter::start(url, table, *truncate, &spec.pipeline);
+            if w.begin(&spec.schema).is_err() {
+                return Err(real(w.failure()));
+            }
+            return Ok(Sink::Db { w: Some(w), rep });
+        }
+        let path = spec.endpoint.path().expect("a file output").to_path_buf();
+        if let Some(dir) = path.parent()
+            && !dir.as_os_str().is_empty()
+        {
+            std::fs::create_dir_all(dir)
+                .map_err(|e| real(format!("cannot create {}: {e}", dir.display())))?;
+        }
+        let werr = |e: String| real(format!("{}: {e}", path.display()));
+        let mut sink: Box<dyn FileOut> = match &step.kind {
+            StepKind::CsvOutput {
+                encoding: enc,
+                delimiter: del,
+                ..
+            } => {
+                let options = ConvertOptions {
+                    encoding: encoding(enc, step).map_err(Fail::Real)?,
+                    delimiter: delimiter(del, step).map_err(Fail::Real)?,
+                    ..ConvertOptions::default()
+                };
+                let file = OutputFile::create(&path).map_err(|e| werr(e.to_string()))?;
+                Box::new(CsvOut(Some(CsvSink::new(
+                    file,
+                    &options,
+                    path.to_string_lossy(),
+                ))))
+            }
+            StepKind::ExcelOutput { .. } => Box::new(XlsxOut {
+                sink: XlsxSink::create(temp_name(&path)).map_err(|e| werr(e.message))?,
+                temp: temp_name(&path),
+                target: path.clone(),
+                done: false,
+                temp_owned: true,
+            }),
+            _ => unreachable!("only outputs"),
+        };
+        sink.begin(&spec.schema)?;
+        Ok(Sink::File {
+            sink,
+            rep,
+            step: step.name.clone(),
+        })
+    }
+
+    /// Ends the rows: queues get `End`, an output is finished (not yet
+    /// committed).
+    fn close(sink: Sink) -> Result<(Option<StepReport>, Option<Pending>), Fail> {
+        match sink {
+            Sink::Outs(o) => {
+                o.end()?;
+                Ok((None, None))
+            }
+            Sink::File { mut sink, rep, .. } => {
+                sink.finish()?;
+                Ok((Some(rep), sink.pending()))
+            }
+            Sink::Db { w, rep } => Ok((Some(rep), w.map(Pending::Db))),
+        }
+    }
+
+    fn reports(self, sink_rep: Option<StepReport>) -> Vec<StepReport> {
+        self.units
+            .into_iter()
+            .map(|u| u.rep)
+            .chain(sink_rep)
+            .collect()
+    }
+}
+
+/// A file output that hands back what is left to commit.
+trait FileOut {
+    fn begin(&mut self, schema: &Schema) -> Result<(), DataError>;
+    fn write(&mut self, row: &Row) -> Result<Option<String>, DataError>;
+    fn finish(&mut self) -> Result<(), DataError>;
+    fn pending(&mut self) -> Option<Pending>;
+}
+
+struct CsvOut(Option<CsvSink<OutputFile>>);
+
+impl FileOut for CsvOut {
+    fn begin(&mut self, schema: &Schema) -> Result<(), DataError> {
+        RecordSink::begin(self.0.as_mut().expect("open"), schema)
+    }
+    fn write(&mut self, row: &Row) -> Result<Option<String>, DataError> {
+        RecordSink::write(self.0.as_mut().expect("open"), row)
+    }
+    fn finish(&mut self) -> Result<(), DataError> {
+        RecordSink::finish(self.0.as_mut().expect("open"))
+    }
+    fn pending(&mut self) -> Option<Pending> {
+        self.0.take().map(|s| Pending::File(s.into_inner()))
+    }
+}
+
+struct XlsxOut {
+    sink: XlsxSink,
+    temp: PathBuf,
+    target: PathBuf,
+    done: bool,
+    /// The temporary file is removed on drop (not handed to a commit).
+    temp_owned: bool,
+}
+
+impl FileOut for XlsxOut {
+    fn begin(&mut self, schema: &Schema) -> Result<(), DataError> {
+        RecordSink::begin(&mut self.sink, schema)
+    }
+    fn write(&mut self, row: &Row) -> Result<Option<String>, DataError> {
+        RecordSink::write(&mut self.sink, row)
+    }
+    fn finish(&mut self) -> Result<(), DataError> {
+        RecordSink::finish(&mut self.sink)?;
+        self.done = true;
+        Ok(())
+    }
+    fn pending(&mut self) -> Option<Pending> {
+        // From here the pending rename owns the temporary file.
+        let handed = std::mem::replace(&mut self.done, false);
+        handed.then(|| {
+            self.temp_owned = false;
+            Pending::Rename {
+                temp: self.temp.clone(),
+                target: self.target.clone(),
+            }
+        })
+    }
+}
+
+impl Drop for XlsxOut {
+    fn drop(&mut self) {
+        if self.temp_owned {
+            let _ = std::fs::remove_file(&self.temp);
+        }
+    }
+}
+
+/// Runs a segment's rows from `next` (batches) and closes it.
+fn run_segment(
+    mut seg: Segment,
+    mut next: impl FnMut(&mut Segment, &mut Sink) -> Result<bool, Fail>,
+) -> (Vec<StepReport>, Result<Option<Pending>, Fail>) {
+    let mut sink = match seg.open() {
+        Ok(s) => s,
+        Err(f) => return (seg.reports(None), Err(f)),
+    };
+    let result = (|| -> Result<(), Fail> {
+        while next(&mut seg, &mut sink)? {
+            seg.shared.check()?;
+        }
+        Ok(())
+    })();
+    match result {
+        Ok(()) => match Segment::close(sink) {
+            Ok((rep, pending)) => (seg.reports(rep), Ok(pending)),
+            Err(f) => (seg.reports(None), Err(f)),
+        },
+        Err(f) => {
+            let rep = match sink {
+                Sink::File { rep, .. } => Some(rep),
+                Sink::Db { w, rep } => {
+                    if let Some(w) = w {
+                        w.abort();
+                    }
+                    Some(rep)
+                }
+                Sink::Outs(_) => None,
+            };
+            (seg.reports(rep), Err(f))
+        }
+    }
+}
+
+fn spawn_input(step: StepDef, endpoint: Endpoint) -> (InputThread, Result<Schema, String>) {
+    let name = step.name.clone();
+    let (schema_tx, schema_rx) = sync_channel::<Result<Schema, String>>(1);
+    let (go_tx, go_rx) = sync_channel::<Segment>(1);
+    let handle = thread::spawn(move || -> Done {
+        let mut rep = step_report(&step);
+        let mut source = match open_source(&step, &endpoint) {
+            Ok(s) => s,
+            Err(e) => {
+                let _ = schema_tx.send(Err(e.clone()));
+                return Err((vec![rep], Fail::Real(e)));
+            }
+        };
+        let schema = source.schema().clone();
+        let width = schema.fields.len();
+        let _ = schema_tx.send(Ok(schema));
+        let Ok(seg) = go_rx.recv() else {
+            // Only checking (`--check`) or another step failed to open.
+            return Ok((vec![rep], None));
+        };
+        let (mut reports, result) = run_segment(seg, |seg, sink| {
+            for _ in 0..BATCH {
+                let Some(item) = source.next_item()? else {
+                    return Ok(false);
+                };
+                rep.rows_in += 1;
+                match item {
+                    Item::Row(r) => {
+                        rep.rows_out += 1;
+                        seg.push(r, sink)?;
+                    }
+                    Item::Rejected(r) => match sink {
+                        Sink::Outs(o) if seg.units.is_empty() && !o.errors.is_empty() => {
+                            rep.to_error += 1;
+                            let values = r.raw.into_iter().map(Value::Text).collect();
+                            o.send_error(
+                                values,
+                                width,
+                                r.location.row.unwrap_or(0),
+                                &step.name,
+                                r.location.column,
+                                r.reason,
+                            )?;
+                        }
+                        _ => {
+                            rep.rejected += 1;
+                            seg.shared.reject(r);
+                        }
+                    },
+                }
+            }
+            Ok(true)
+        });
+        reports.insert(0, rep);
+        match result {
+            Ok(p) => Ok((reports, p)),
+            Err(f) => Err((reports, f)),
+        }
+    });
+    let schema = schema_rx
+        .recv()
+        .unwrap_or_else(|_| Err(format!("step `{name}`: the input stopped before opening")));
+    (InputThread { go: go_tx, handle }, schema)
+}
+
+/// Opens the inputs and works out the columns of every step and route.
+pub(crate) fn build(mut plan: Plan) -> Result<Built, String> {
+    let shared = Shared {
+        stop: Arc::new(AtomicBool::new(false)),
+        rejects: Arc::new(Mutex::new(Vec::new())),
+    };
+    let n = plan.steps.len();
+    let mut built = Built {
+        plan: Plan {
+            schemas: Vec::new(),
+            ..plan.clone()
+        },
+        inputs: vec![Schema::new(Vec::new()); n],
+        transforms: (0..n).map(|_| None).collect(),
+        threads: (0..n).map(|_| None).collect(),
+        shared: shared.clone(),
+    };
+    // Open every input first (each on its own thread).
+    for i in 0..n {
+        let step = &plan.steps[i];
+        if !step.kind.is_input() {
+            continue;
+        }
+        let endpoint = plan
+            .inputs
+            .iter()
+            .find(|(s, _)| *s == step.name)
+            .map(|(_, e)| e.clone())
+            .expect("listed");
+        let (t, schema) = spawn_input(step.clone(), endpoint);
+        built.threads[i] = Some(t);
+        built.inputs[i] = schema?;
+    }
+    plan.schemas = vec![Schema::new(Vec::new()); n];
+    for i in 0..n {
+        let step = plan.steps[i].clone();
+        if step.kind.is_input() {
+            plan.schemas[i] = built.inputs[i].clone();
+            continue;
+        }
+        let incoming: Vec<(String, Route)> = plan
+            .links
+            .iter()
+            .filter(|h| h.to == step.name)
+            .map(|h| (h.from.clone(), h.when))
+            .collect();
+        let mut input: Option<(String, Schema)> = None;
+        for (from, when) in &incoming {
+            let j = plan.index(from);
+            let s = plan.route_schema(j, *when, &built.inputs);
+            match &input {
+                None => input = Some((from.clone(), s)),
+                Some((first, f)) => {
+                    let names = |s: &Schema| -> Vec<String> {
+                        s.fields.iter().map(|f| f.name.clone()).collect()
+                    };
+                    if names(f) != names(&s) {
+                        return Err(format!(
+                            "step `{}` gets rows from `{first}` and `{from}` with different columns:\n  {first}: {}\n  {from}: {}\nAdd select / rename steps so that both send the same columns in the same order",
+                            step.name,
+                            names(f).join(", "),
+                            names(&s).join(", ")
+                        ));
+                    }
+                }
+            }
+        }
+        let (_, input) = input.expect("checked: every step but the inputs gets rows");
+        built.inputs[i] = input.clone();
+        let mut t = transform(&step)?;
+        plan.schemas[i] = match &mut t {
+            Some(t) => t.output_schema(&input).map_err(|e| {
+                format!(
+                    "step `{}` ({}): {}",
+                    step.name,
+                    step.kind.type_name(),
+                    e.message
+                )
+            })?,
+            None => input,
+        };
+        built.transforms[i] = t;
+    }
+    built.plan = plan;
+    Ok(built)
+}
+
+/// A temporary name next to `target`, for a file renamed into place at the
+/// end.
+fn temp_name(target: &std::path::Path) -> PathBuf {
+    let name = target
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let ext = target
+        .extension()
+        .map(|e| format!(".{}", e.to_string_lossy()))
+        .unwrap_or_default();
+    target.with_file_name(format!(".{name}.hoppin-{}{ext}", std::process::id()))
+}
+
+fn encoding(name: &Option<String>, step: &StepDef) -> Result<TextEncoding, String> {
+    match name.as_deref() {
+        None | Some("" | "auto") => Ok(TextEncoding::Utf8),
+        Some(e) => e.parse::<TextEncoding>().map_err(|_| {
+            format!(
+                "step `{}`: unknown encoding `{e}` (for example UTF-8, Shift_JIS, CP932, EUC-JP, GB18030, Big5, EUC-KR)",
+                step.name
+            )
+        }),
+    }
+}
+
+fn delimiter(d: &Option<String>, step: &StepDef) -> Result<u8, String> {
+    match d.as_deref() {
+        None | Some("" | "auto") => Ok(b','),
+        Some("\\t" | "tab" | "\t") => Ok(b'\t'),
+        Some(s) if s.len() == 1 && s.is_ascii() => Ok(s.as_bytes()[0]),
+        Some(s) => Err(format!(
+            "step `{}`: the delimiter must be one character (`,`, `;`, `|` or tab), not `{s}`",
+            step.name
+        )),
+    }
+}
+
+/// Runs a built graph and commits its outputs.
+pub(crate) fn execute(mut built: Built, pipeline: &str) -> Result<RunResult, String> {
+    let started = Instant::now();
+    let plan = built.plan.clone();
+    let n = plan.steps.len();
+    let incoming = |i: usize| -> Vec<usize> {
+        (0..plan.links.len())
+            .filter(|&k| plan.links[k].to == plan.steps[i].name)
+            .collect()
+    };
+    let outgoing = |i: usize| -> Vec<usize> {
+        (0..plan.links.len())
+            .filter(|&k| plan.links[k].from == plan.steps[i].name)
+            .collect()
+    };
+    // A step joins the segment of the step before it when that is its only
+    // way in and the step before has no other way out.
+    let fused = |j: usize| -> bool {
+        let s = &plan.steps[j];
+        if s.kind.is_input() {
+            return false;
+        }
+        let ins = incoming(j);
+        let [k] = ins[..] else { return false };
+        let link = &plan.links[k];
+        matches!(link.when, Route::Rows | Route::True)
+            && outgoing(plan.index(&link.from)).len() == 1
+    };
+    // One queue in front of every segment that does not start at an input.
+    let mut senders: Vec<Option<SyncSender<Msg>>> = (0..n).map(|_| None).collect();
+    let mut inboxes: Vec<Option<Inbox>> = (0..n).map(|_| None).collect();
+    for i in 0..n {
+        if plan.steps[i].kind.is_input() || fused(i) {
+            continue;
+        }
+        let (tx, rx) = sync_channel(QUEUE);
+        senders[i] = Some(tx);
+        inboxes[i] = Some(Inbox {
+            rx,
+            open: incoming(i).len(),
+        });
+    }
+
+    let mut handles: Vec<JoinHandle<Done>> = Vec::new();
+    #[allow(clippy::needless_range_loop)] // several vectors share the index
+    for start in 0..n {
+        let s = &plan.steps[start];
+        if fused(start) {
+            continue;
+        }
+        // Follow the run of steps that share this thread.
+        let mut units = Vec::new();
+        let mut cur = start;
+        if !s.kind.is_input() && !s.kind.is_output() {
+            units.push(cur);
+        }
+        let tail_out = loop {
+            if plan.steps[cur].kind.is_output() {
+                break Some(cur);
+            }
+            let outs = outgoing(cur);
+            if let [k] = outs[..] {
+                let j = plan.index(&plan.links[k].to);
+                if fused(j) {
+                    cur = j;
+                    if !plan.steps[j].kind.is_output() {
+                        units.push(j);
+                    }
+                    continue;
+                }
+            }
+            break None;
+        };
+        let tail = match tail_out {
+            Some(o) => {
+                let step = plan.steps[o].clone();
+                let endpoint = plan
+                    .outputs
+                    .iter()
+                    .find(|(name, _)| *name == step.name)
+                    .map(|(_, e)| e.clone())
+                    .expect("listed");
+                Tail::Output(OutputSpec {
+                    step,
+                    endpoint,
+                    schema: built.inputs[o].clone(),
+                    pipeline: pipeline.to_string(),
+                })
+            }
+            None => {
+                let mut o = Outs {
+                    distribute: plan.distribute.contains(&plan.steps[cur].name),
+                    ..Outs::default()
+                };
+                for k in outgoing(cur) {
+                    let h = &plan.links[k];
+                    let to = plan.index(&h.to);
+                    let target = Target {
+                        tx: senders[to].clone().expect("starts a segment"),
+                        buf: Vec::with_capacity(BATCH),
+                    };
+                    match h.when {
+                        Route::Rows | Route::True => o.rows.push(target),
+                        Route::False => o.falses.push(target),
+                        Route::Error => o.errors.push(target),
+                    }
+                }
+                Tail::Outs(o)
+            }
+        };
+        let seg = Segment {
+            units: units
+                .iter()
+                .map(|&u| Unit {
+                    step: plan.steps[u].clone(),
+                    t: built.transforms[u].take(),
+                    width: built.inputs[u].fields.len(),
+                    rep: step_report(&plan.steps[u]),
+                })
+                .collect(),
+            tail,
+            shared: built.shared.clone(),
+        };
+        if s.kind.is_input() {
+            let t = built.threads[start].take().expect("opened");
+            let _ = t.go.send(seg);
+            handles.push(t.handle);
+        } else {
+            let mut inbox = inboxes[start].take().expect("has a queue");
+            handles.push(thread::spawn(move || -> Done {
+                let (reports, result) = run_segment(seg, |seg, sink| {
+                    let Some(batch) = inbox.next()? else {
+                        return Ok(false);
+                    };
+                    for row in batch {
+                        seg.push(row, sink)?;
+                    }
+                    Ok(true)
+                });
+                match result {
+                    Ok(p) => Ok((reports, p)),
+                    Err(f) => Err((reports, f)),
+                }
+            }));
+        }
+    }
+    drop(senders);
+
+    let mut reports: Vec<StepReport> = Vec::with_capacity(n);
+    let mut pending = Vec::new();
+    let mut failure: Option<String> = None;
+    let mut stopped = false;
+    for h in handles {
+        match h.join() {
+            Ok(Ok((reps, p))) => {
+                if let Some(p) = p {
+                    let name = reps.last().map(|r| r.name.clone()).unwrap_or_default();
+                    pending.push((name, p));
+                }
+                reports.extend(reps);
+            }
+            Ok(Err((reps, f))) => {
+                built.shared.stop.store(true, Ordering::Relaxed);
+                reports.extend(reps);
+                match f {
+                    Fail::Real(e) => {
+                        failure.get_or_insert(e);
+                    }
+                    Fail::Gone => stopped = true,
+                }
+            }
+            Err(_) => {
+                built.shared.stop.store(true, Ordering::Relaxed);
+                failure.get_or_insert_with(|| "a step crashed".to_string());
+            }
+        }
+    }
+    if failure.is_some() || stopped {
+        for (_, p) in pending {
+            p.abort();
+        }
+        return Err(failure.unwrap_or_else(|| "a step stopped; nothing was written".into()));
+    }
+    // Commit in plan order.
+    pending.sort_by_key(|(name, _)| plan.index(name));
+    let mut committed: Vec<String> = Vec::new();
+    let mut it = pending.into_iter();
+    while let Some((name, p)) = it.next() {
+        if let Err(e) = p.commit() {
+            for (_, rest) in it {
+                rest.abort();
+            }
+            let done = if committed.is_empty() {
+                String::new()
+            } else {
+                format!(" (already written: {})", committed.join(", "))
+            };
+            return Err(format!("output `{name}`: {e}{done}"));
+        }
+        committed.push(name);
+    }
+    reports.sort_by_key(|r| plan.index(&r.name));
+
+    let mut report = RunReport {
+        elapsed: started.elapsed(),
+        ..RunReport::default()
+    };
+    for (s, r) in plan.steps.iter().zip(&reports) {
+        if s.kind.is_input() {
+            report.read += r.rows_in;
+        }
+        if s.kind.is_output() {
+            report.written += r.rows_out;
+        }
+        report.skipped += r.skipped;
+        report.rejected += r.rejected;
+    }
+    report.rejects = std::mem::take(&mut *built.shared.rejects.lock().expect("not poisoned"));
+    if let [(name, _)] = &plan.outputs[..] {
+        report.schema = built.inputs[plan.index(name)].clone();
+    }
+    Ok(RunResult {
+        inputs: plan.inputs.clone(),
+        outputs: plan.outputs.clone(),
+        report,
+        steps: reports,
+    })
+}
