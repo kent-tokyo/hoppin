@@ -476,6 +476,8 @@ fn csv_line(row: &[Option<String>], out: &mut Vec<u8>) {
 struct StageWriter {
     dir: std::path::PathBuf,
     names: Vec<String>,
+    /// The files uploaded so far.
+    uploaded: Vec<String>,
     current: Option<flate2::write::GzEncoder<std::io::BufWriter<std::fs::File>>>,
 }
 
@@ -490,6 +492,7 @@ impl StageWriter {
         Ok(StageWriter {
             dir,
             names: Vec::new(),
+            uploaded: Vec::new(),
             current: None,
         })
     }
@@ -521,7 +524,9 @@ impl StageWriter {
             .and_then(|f| f.sync_all())
             .map_err(|e| format!("writing a stage file: {e}"))?;
         let name = self.names.last().expect("a file is open").clone();
-        files.upload(&name, &self.dir.join(&name))
+        files.upload(&name, &self.dir.join(&name))?;
+        self.uploaded.push(name);
+        Ok(())
     }
 }
 
@@ -543,6 +548,7 @@ async fn load_stage_copy<E: Executor, S: RowSource>(
     files: &mut dyn StageFiles,
 ) -> Result<u64, RunErrorKind> {
     let mut writer = StageWriter::new().map_err(RunErrorKind::Source)?;
+    let mut copied = false;
     let result = copy_into(
         exec,
         stage_table,
@@ -551,13 +557,16 @@ async fn load_stage_copy<E: Executor, S: RowSource>(
         totals,
         files,
         &mut writer,
+        &mut copied,
     )
     .await;
-    if writer.names.is_empty() {
+    if writer.uploaded.is_empty() {
         return result;
     }
-    if result.is_ok() {
-        if let Err(e) = files.remove(&writer.names) {
+    if result.is_ok() || !copied {
+        // Done, or stopped before COPY (a bad row, a refused upload): the
+        // files are of no use.
+        if let Err(e) = files.remove(&writer.uploaded) {
             // The rows are in; leftover files only cost storage.
             eprintln!(
                 "warning: could not delete the stage files in {}: {e}",
@@ -583,6 +592,7 @@ async fn copy_into<E: Executor, S: RowSource>(
     totals: &mut [(String, DecimalTotal)],
     files: &mut dyn StageFiles,
     writer: &mut StageWriter,
+    copied: &mut bool,
 ) -> Result<u64, RunErrorKind> {
     let columns = source.columns().to_vec();
     if columns.is_empty() {
@@ -614,7 +624,8 @@ async fn copy_into<E: Executor, S: RowSource>(
         .map(|c| crate::replace::quote_ident(c))
         .collect::<Vec<_>>()
         .join(", ");
-    for chunk in writer.names.chunks(COPY_MAX_FILES) {
+    *copied = true;
+    for chunk in writer.uploaded.chunks(COPY_MAX_FILES) {
         let names = chunk
             .iter()
             .map(|n| crate::replace::quote_str(n))
@@ -636,7 +647,7 @@ async fn copy_into<E: Executor, S: RowSource>(
         return Err(RunErrorKind::Check {
             reason: format!(
                 "COPY INTO loaded {loaded} rows from {} files, but {total} were written",
-                writer.names.len()
+                writer.uploaded.len()
             ),
             value: loaded,
         });
@@ -1167,6 +1178,9 @@ mod tests {
         uploaded: Vec<(String, String)>,
         removed: Vec<String>,
         fail_upload: bool,
+        /// Refuse uploads after this many files.
+        fail_upload_after: Option<usize>,
+        fail_remove: bool,
     }
 
     impl StageFiles for FakeStage {
@@ -1174,7 +1188,7 @@ mod tests {
             "@DB.S.HOPPIN_STAGE/load-1/"
         }
         fn upload(&mut self, name: &str, path: &Path) -> Result<(), String> {
-            if self.fail_upload {
+            if self.fail_upload || self.fail_upload_after == Some(self.uploaded.len()) {
                 return Err("access denied".into());
             }
             let mut text = String::new();
@@ -1187,6 +1201,9 @@ mod tests {
             Ok(())
         }
         fn remove(&mut self, names: &[String]) -> Result<(), String> {
+            if self.fail_remove {
+                return Err("access denied".into());
+            }
             self.removed.extend(names.iter().cloned());
             Ok(())
         }
@@ -1319,5 +1336,104 @@ mod tests {
             "{e}"
         );
         assert!(!m.log.iter().any(|l| l.starts_with("COPY INTO")));
+    }
+
+    #[test]
+    fn stage_failures_before_copy_clean_up() {
+        // The second upload is refused: the first file is deleted, nothing
+        // is copied, the target is not touched.
+        let mut m = Mock::default();
+        let mut stage = FakeStage {
+            fail_upload_after: Some(1),
+            ..FakeStage::default()
+        };
+        let e = staged(&mut m, &mut stage, &mut source(5), 2).unwrap_err();
+        assert!(e.to_string().contains("access denied"), "{e}");
+        assert_eq!(stage.removed, ["part-00001.csv.gz"]);
+        assert!(!m.log.iter().any(|l| l.starts_with("COPY INTO")));
+        assert!(!m.log.iter().any(|l| l.starts_with("DELETE")));
+        assert!(!m.log.contains(&"BEGIN TRANSACTION".to_string()));
+
+        // A bad row after two files went up: same.
+        let mut m = Mock::default();
+        let mut stage = FakeStage::default();
+        let mut rows: Vec<Vec<Option<String>>> = (0..5)
+            .map(|i| vec![Some("202611".into()), Some(i.to_string())])
+            .collect();
+        rows[4].pop();
+        let mut src = VecSource::new(vec!["年月".into(), "金額".into()], rows);
+        let e = staged(&mut m, &mut stage, &mut src, 2).unwrap_err();
+        assert!(matches!(e.kind, RunErrorKind::BadSource(_)), "{e}");
+        assert_eq!(stage.removed.len(), 2);
+        assert!(!m.log.iter().any(|l| l.starts_with("COPY INTO")));
+
+        // No rows: nothing uploaded or copied.
+        let mut m = Mock::default();
+        let mut stage = FakeStage::default();
+        let mut src = VecSource::new(vec!["年月".into(), "金額".into()], vec![]);
+        let r = staged(&mut m, &mut stage, &mut src, 2).unwrap();
+        assert_eq!(r.rows, 0);
+        assert!(stage.uploaded.is_empty());
+        assert!(!m.log.iter().any(|l| l.starts_with("COPY INTO")));
+    }
+
+    #[test]
+    fn copy_in_chunks_and_failures_after_copy() {
+        // 1,001 files: two COPY statements (Snowflake takes at most 1,000
+        // names in FILES).
+        let mut m = Mock {
+            copied: Some(1001),
+            ..Mock::default()
+        };
+        let mut stage = FakeStage::default();
+        let r = staged(&mut m, &mut stage, &mut source(1001), 1).unwrap();
+        assert_eq!(r.rows, 1001);
+        let copies: Vec<&String> = m
+            .log
+            .iter()
+            .filter(|l| l.starts_with("COPY INTO"))
+            .collect();
+        assert_eq!(copies.len(), 2);
+        assert!(copies[1].contains("FILES = ('part-01001.csv.gz')"));
+        assert_eq!(stage.removed.len(), 1001);
+
+        // The second COPY fails: the run stops before the target changes
+        // and every file is kept to look at.
+        let mut m = Mock {
+            fail_on: Some("part-01001".into()),
+            ..Mock::default()
+        };
+        let mut stage = FakeStage::default();
+        let e = staged(&mut m, &mut stage, &mut source(1001), 1).unwrap_err();
+        assert!(e.to_string().contains("boom"), "{e}");
+        assert!(stage.removed.is_empty());
+        assert!(!m.log.iter().any(|l| l.starts_with("DELETE")));
+        assert!(m.log.last().unwrap().contains("'failed'"));
+
+        // The rows are in but the files cannot be deleted: only a warning.
+        let mut m = Mock {
+            copied: Some(3),
+            ..Mock::default()
+        };
+        let mut stage = FakeStage {
+            fail_remove: true,
+            ..FakeStage::default()
+        };
+        assert_eq!(
+            staged(&mut m, &mut stage, &mut source(3), 2).unwrap().rows,
+            3
+        );
+        assert!(m.log.contains(&"COMMIT".to_string()));
+
+        // Replacing the month fails inside the transaction: rolled back.
+        let mut m = Mock {
+            copied: Some(3),
+            fail_on: Some("DELETE FROM".into()),
+            ..Mock::default()
+        };
+        let mut stage = FakeStage::default();
+        let e = staged(&mut m, &mut stage, &mut source(3), 2).unwrap_err();
+        assert!(e.rolled_back, "{e}");
+        assert!(!m.log.contains(&"COMMIT".to_string()));
     }
 }
