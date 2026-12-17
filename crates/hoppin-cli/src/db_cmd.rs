@@ -14,6 +14,8 @@ Usage:
   hoppin db export [--url URL] (--table NAME | --query SQL) [-o FILE] [--bom]
   hoppin db load   [--url URL] [--mode replace|append] ... <files...>
                    (see `hoppin db load --help`)
+  hoppin db copy   --from URL (--table NAME | --query SQL) --to URL ...
+                   (see `hoppin db copy --help`)
 
 URL (or the HOPPIN_DB_URL environment variable, which keeps the password
 out of your shell history):
@@ -30,6 +32,8 @@ export  writes a table or query as UTF-8 CSV (standard output by default).
         --bom adds a byte order mark so Excel opens it as UTF-8.
 load    loads CSV files: period replace (same options as `hoppin replace`)
         or append, in one transaction with checks and load history.
+copy    copies a table or query to another database (--create makes the
+        table), optionally by key (--mode upsert) and incrementally.
 ";
 
 #[derive(Default)]
@@ -93,6 +97,9 @@ pub fn run(raw: &[String]) -> Result<u8, String> {
     if cmd == "load" {
         return crate::db_load::run(rest);
     }
+    if cmd == "copy" {
+        return crate::db_copy::run(rest);
+    }
     let Some(a) = parse(rest)? else {
         print!("{HELP}");
         return Ok(0);
@@ -104,7 +111,9 @@ pub fn run(raw: &[String]) -> Result<u8, String> {
             print!("{HELP}");
             Ok(0)
         }
-        other => Err(format!("unknown db command {other} (check, export, load)")),
+        other => Err(format!(
+            "unknown db command {other} (check, export, load, copy)"
+        )),
     }
 }
 

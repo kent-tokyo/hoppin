@@ -45,6 +45,21 @@ hoppin db load --mode append --table 売上明細 --columns 対象月,売上日,
 
 エラーにはファイル・行・列が表示され、この時点ではまだ何も変更されていない。CSV の値は全桁を有効とし、スケールを超える末尾のゼロだけを除く（`12345678901234.560` → `12345678901234.56`）。それ以外に丸めが必要な値（`12345678901234.567`、`0.30000000000000004`）はエラーにする。Excel の数値セルは Excel の表示どおり（有効数字 15 桁）に読む。CSV の読み方は `--encoding ENC` と `--null VALUE`（複数指定可）で指定できる。
 
+## データベース間のコピー
+
+`hoppin db copy` は、あるデータベースのテーブルまたはクエリ結果を、別のデータベースへ 1 つのトランザクションでコピーする（PostgreSQL には `COPY` を使う）。`--create` を付けると、コピー先にテーブルがない場合は、コピー先に合わせた型で作成する。`NUMERIC(14,2)` は正確なまま、`VARCHAR(20)` は長さを保ち、MySQL のテーブルは `utf8mb4` とバイナリ照合順序（ハとパを区別する）にし、`--keys` を主キーにする。`--query` の場合は結果の型しか分からないため、小数は精度なし（`NUMERIC`、MySQL では `DECIMAL(65,30)`）で作成する。型を保つには `--table` でコピーする。
+
+```sh
+export HOPPIN_DB_FROM_URL='mysql://etl:secret@shop:3306/shop'
+export HOPPIN_DB_TO_URL='postgres://etl:secret@dwh:5432/dwh'
+hoppin db copy --table 注文 --to-table raw.注文 --create --keys 注文番号
+# 以後は毎時: 前回以降に変わった行だけをキーで反映
+hoppin db copy --table 注文 --to-table raw.注文 --mode upsert --keys 注文番号 \
+  --incremental 更新日時 --state 注文.state.json
+```
+
+`--truncate`、`--mode upsert|update|delete`、`--keys`、`--update`、`--incremental` は、パイプラインの `db-input` / `db-output` ステップと同じ動作をする（[パイプライン](pipelines.ja.md) を参照）。`--full` を付けると一度だけ全件を読む。同じマシン上の MySQL 8.0 から PostgreSQL 16 への 100 万行のコピーは約 4 秒。
+
 ## 期間指定の洗い替え
 
 どの DB でも同じ手順:

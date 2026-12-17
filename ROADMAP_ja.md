@@ -130,7 +130,7 @@ P2:
 | Snowflake PUT・COPY INTO | P0（並行トラック） |
 | PostgreSQL `COPY` | P0（完了: `db-output`） |
 | MySQL Bulk Load | P0（完了: 1 つのトランザクションでテーブルに直接ロード。`LOAD DATA LOCAL INFILE` はドライバーが未対応のため後日） |
-| DB 間直接転送 | P0 |
+| DB 間直接転送 | P0（完了: `hoppin db copy`） |
 | JSON・JSON Lines | P0 |
 | REST API | P0 |
 | SQL Server、Oracle | P1 |
@@ -143,6 +143,7 @@ P2:
 - [x] キーによる Upsert・更新・削除（`db-output` の `mode`。Hop の Insert / update・Update・Delete を変換）
 - [ ] ロード方式: Append・Replace・Period Replace（実装済み）・Upsert（実装済み）・Merge（Synchronize after merge）
 - [x] データベースからの増分同期: `db-input` の `incremental`。チェックポイントは実行成功後に保存、`hoppin run --full` で全件
+- [x] データベース間のコピー: `hoppin db copy`。`--create`（DB ごとに型を対応付け）、Upsert、増分に対応
 - [ ] ファイルの増分同期（新規・変更されたファイルのみ）
 - [ ] スキーマ変更への追従（列追加・型変更。確認ステップ付き）
 

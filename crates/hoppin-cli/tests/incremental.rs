@@ -125,3 +125,68 @@ TARGET = ""
     assert!(err.contains("did you mean `更新日時`?"), "{err}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn copy_between_databases() {
+    let dir = std::env::temp_dir().join(format!("hoppin-copy-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let from = format!("sqlite://{}?mode=rwc", dir.join("店.db").display());
+    let to = format!("sqlite://{}?mode=rwc", dir.join("集計.db").display());
+    sql(
+        &from,
+        &[
+            "CREATE TABLE 注文 (注文番号 INTEGER NOT NULL, 顧客 VARCHAR(20), 金額 DECIMAL(14,2), 更新 TEXT)",
+            "INSERT INTO 注文 VALUES (1, '山田', 1234.50, '2026-12-01'), (2, '𠮷田', -5.00, '2026-12-02')",
+        ],
+    );
+    let state = dir.join("注文.state.json");
+    let args = |extra: &[&str]| -> Vec<String> {
+        let mut v: Vec<String> = [
+            "db", "copy", "--from", &from, "--table", "注文", "--to", &to,
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        v.extend(extra.iter().map(|s| s.to_string()));
+        v
+    };
+    let run = |extra: &[&str]| {
+        let a = args(extra);
+        hoppin(&a.iter().map(String::as_str).collect::<Vec<_>>())
+    };
+    let (code, out, err) = run(&["--create", "--keys", "注文番号"]);
+    assert_eq!(code, Some(0), "{out}{err}");
+    assert!(
+        out.contains("created 注文") && out.contains("2 rows read, 2 written"),
+        "{out}"
+    );
+    // Upsert with a checkpoint: a second copy changes nothing.
+    let inc = [
+        "--mode",
+        "upsert",
+        "--keys",
+        "注文番号",
+        "--incremental",
+        "更新",
+        "--state",
+        state.to_str().unwrap(),
+    ];
+    let (code, out, err) = run(&inc);
+    assert_eq!(code, Some(0), "{out}{err}");
+    assert!(out.contains("checkpoint: 更新 = 2026-12-02"), "{out}");
+    sql(
+        &from,
+        &["UPDATE 注文 SET 金額 = 0, 更新 = '2026-12-03' WHERE 注文番号 = 1"],
+    );
+    let (code, out, err) = run(&inc);
+    assert_eq!(code, Some(0), "{out}{err}");
+    assert!(out.contains("1 rows read, 1 written"), "{out}");
+    // Without a key mode the primary key stops a second plain copy.
+    let (code, out, err) = run(&[]);
+    assert_eq!(code, Some(1), "{out}{err}");
+    let (code, _, err) = run(&["--incremental", "更新"]);
+    assert_eq!(code, Some(1));
+    assert!(err.contains("--state FILE"), "{err}");
+    let _ = std::fs::remove_dir_all(&dir);
+}

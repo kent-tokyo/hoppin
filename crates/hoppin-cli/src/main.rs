@@ -8,6 +8,7 @@ static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 mod csv_cmd;
 mod db_cmd;
+mod db_copy;
 mod db_load;
 mod doctor;
 mod excel_cmd;
