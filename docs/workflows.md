@@ -78,7 +78,7 @@ Every action has a `name`, a `type` and an optional `note`. Any action can also 
 | `compare-files` | `file`, `other` | Succeeds when the two files have the same bytes. |
 | `create-file` | `file`; `fail-if-exists` | Creates an empty file. An existing file is kept, or fails the action with `fail-if-exists = true`. |
 | `write-file` | `file`, `text`; `append` | Writes `text` (UTF-8, `${...}` filled in) to the file, creating its folder; `append = true` adds to the end. |
-| `set-variables` | `values` | `values = { YM = "202612" }`: sets values for the actions after it, and for the pipelines and workflows they run (for the parameters those declare). |
+| `set-variables` | `values` | `values = { YM = "202612" }`: sets values for the actions after it, and for the pipelines and workflows they run (for the parameters those declare, and for the `${NAME}`s a pipeline uses without declaring them). |
 | `check` | `value`, `is`; `to`, `as` | Succeeds when `value` (usually `"${COUNT}"`) compares with `to` as `is` says: `equal`, `not-equal`, `less`, `less-or-equal`, `greater`, `greater-or-equal`, `contains`, `not-contains`, `starts-with`, `ends-with`, `empty`, `not-empty`, `in`, `not-in` (`to` is a comma-separated list). `as = "number"` compares as numbers (otherwise as numbers when both are numbers, else as text). |
 | `row-count` | `url`, `table` or `query`; `is`, `to` | Counts the rows and compares the count with `to` (default 0) as `is` says (default `greater`: succeeds when there are rows). |
 | `check-db` | `url` or `urls` | Succeeds when every connection opens. |
@@ -92,7 +92,7 @@ Every action has a `name`, a `type` and an optional `note`. Any action can also 
 
 `${NAME}` in any value is replaced, as in [pipelines](pipelines.md#parameters): `--param NAME=VALUE`, then the environment variable `NAME`, then `--env-file`, then the default under `[parameters]`; `${NAME:-text}` gives a fallback. An unknown `--param` is an error that suggests the closest name. `hoppin vars monthly.toml` shows every value and where it came from.
 
-A child pipeline or workflow gets the values of the parameters it declares that the parent also has, plus anything listed in `params`. Values in `params` can use the parent's parameters.
+A child pipeline or workflow gets the values of the parameters it declares that the parent also has (a pipeline also those it uses as `${NAME}` without declaring them, as Hop variables reach child pipelines), plus anything listed in `params`. Values in `params` can use the parent's parameters.
 
 ## Layout
 

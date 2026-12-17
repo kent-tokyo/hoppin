@@ -78,7 +78,7 @@ hoppin run monthly.toml --check   # ワークフローと実行するパイプ�
 | `compare-files` | `file`, `other` | 2 つのファイルの中身（バイト）が同じなら成功です。 |
 | `create-file` | `file`、`fail-if-exists` | 空のファイルを作ります。既にあるファイルはそのまま残します（`fail-if-exists = true` なら失敗）。 |
 | `write-file` | `file`, `text`、`append` | `text`（UTF-8。`${...}` は置き換え）をファイルに書きます。フォルダーがなければ作ります。`append = true` なら末尾に追加します。 |
-| `set-variables` | `values` | `values = { YM = "202612" }`: 後のアクションと、それが実行するパイプライン・ワークフロー（宣言しているパラメーター）に値を設定します。 |
+| `set-variables` | `values` | `values = { YM = "202612" }`: 後のアクションと、それが実行するパイプライン・ワークフロー（宣言しているパラメーターと、パイプラインが宣言せずに `${NAME}` で使っている名前）に値を設定します。 |
 | `check` | `value`, `is`、`to`, `as` | `value`（ふつうは `"${COUNT}"`）を `to` と `is` の方法で比べ、成り立てば成功です: `equal`、`not-equal`、`less`、`less-or-equal`、`greater`、`greater-or-equal`、`contains`、`not-contains`、`starts-with`、`ends-with`、`empty`、`not-empty`、`in`、`not-in`（`to` はカンマ区切りの一覧）。`as = "number"` で数値として比べます（指定がなければ、両方が数値なら数値、それ以外は文字列として比べます）。 |
 | `row-count` | `url`、`table` か `query`、`is`, `to` | 行数を数え、`to`（既定 0）と `is`（既定 `greater`: 行があれば成功）で比べます。 |
 | `check-db` | `url` か `urls` | すべての接続を開ければ成功です。 |
@@ -92,7 +92,7 @@ hoppin run monthly.toml --check   # ワークフローと実行するパイプ�
 
 値の中の `${NAME}` は[パイプライン](pipelines.ja.md#パラメーター)と同じく置き換えられます。値は `--param NAME=VALUE`、環境変数 `NAME`、`--env-file`、`[parameters]` の既定値の順に決まり、`${NAME:-文字列}` で代わりの値を書けます。知らない名前の `--param` はエラーになり、近い名前を提案します。`hoppin vars monthly.toml` で、すべての値と出どころを確認できます。
 
-子パイプライン・子ワークフローには、子が宣言しているパラメーターのうち親にもあるものの値と、`params` に書いた値が渡されます。`params` の値には親のパラメーターを使えます。
+子パイプライン・子ワークフローには、子が宣言しているパラメーターのうち親にもあるものの値（パイプラインでは、宣言せずに `${NAME}` で使っている名前も。Hop の変数が子パイプラインに届くのと同じ）と、`params` に書いた値が渡されます。`params` の値には親のパラメーターを使えます。
 
 ## レイアウト
 

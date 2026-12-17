@@ -1419,7 +1419,16 @@ impl Ctx<'_> {
             ActionKind::Pipeline { file, params } => {
                 let path = self.path(file)?;
                 let def = definition::read(&path)?;
-                let opts = self.child_opts(&path, params, &def.parameters)?;
+                // A pipeline gets this workflow's values for the parameters
+                // it declares and for the `${NAME}`s it uses without
+                // declaring them (as Hop's variables reach child pipelines).
+                let mut wanted = def.parameters.clone();
+                for n in runner::referenced(&def) {
+                    if !wanted.iter().any(|(k, _)| *k == n) {
+                        wanted.push((n, String::new()));
+                    }
+                }
+                let opts = self.child_opts(&path, params, &wanted)?;
                 let r = runner::run(&def, &opts)?;
                 let n = hoppin_core::sql::thousands;
                 let mut m = format!(
