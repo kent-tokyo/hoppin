@@ -129,10 +129,30 @@ struct Outs {
     errors: Vec<Target>,
     distribute: bool,
     turn: usize,
+    /// A switch step: picks one of `rows` by a column's value.
+    switch: Option<Router>,
+}
+
+struct Router {
+    switch: crate::transform::Switch,
+    /// Target step, index in `rows`.
+    targets: Vec<(String, usize)>,
+    default: Option<usize>,
 }
 
 impl Outs {
     fn send(&mut self, row: Row) -> Result<(), Fail> {
+        if let Some(r) = &self.switch {
+            let to = match r.switch.route(&row) {
+                Some(name) => r.targets.iter().find(|(t, _)| t == name).map(|(_, i)| *i),
+                None => r.default,
+            };
+            return match to {
+                Some(i) => self.rows[i].push(row),
+                // Left out by the switch step already.
+                None => Ok(()),
+            };
+        }
         if self.distribute && !self.rows.is_empty() {
             let i = self.turn % self.rows.len();
             self.turn += 1;
@@ -887,8 +907,10 @@ pub(crate) fn execute(mut built: Built, pipeline: &str) -> Result<RunResult, Str
         let ins = incoming(j);
         let [k] = ins[..] else { return false };
         let link = &plan.links[k];
+        let from = plan.index(&link.from);
         matches!(link.when, Route::Rows | Route::True)
-            && outgoing(plan.index(&link.from)).len() == 1
+            && outgoing(from).len() == 1
+            && !matches!(plan.steps[from].kind, StepKind::Switch { .. })
     };
     // One queue in front of every segment that does not start at an input.
     let mut senders: Vec<Option<SyncSender<Msg>>> = (0..n).map(|_| None).collect();
@@ -961,6 +983,7 @@ pub(crate) fn execute(mut built: Built, pipeline: &str) -> Result<RunResult, Str
                     distribute: plan.distribute.contains(&plan.steps[cur].name),
                     ..Outs::default()
                 };
+                let mut names: Vec<String> = Vec::new();
                 for k in outgoing(cur) {
                     let h = &plan.links[k];
                     let to = plan.index(&h.to);
@@ -971,10 +994,39 @@ pub(crate) fn execute(mut built: Built, pipeline: &str) -> Result<RunResult, Str
                         side: u8::from(second),
                     };
                     match h.when {
-                        Route::Rows | Route::True => o.rows.push(target),
+                        Route::Rows | Route::True => {
+                            names.push(h.to.clone());
+                            o.rows.push(target)
+                        }
                         Route::False => o.falses.push(target),
                         Route::Error => o.errors.push(target),
                     }
+                }
+                if let StepKind::Switch {
+                    column,
+                    cases,
+                    default,
+                    contains,
+                } = &plan.steps[cur].kind
+                {
+                    let mut switch = crate::transform::Switch::new(
+                        column.clone(),
+                        cases.clone(),
+                        default.is_some(),
+                        *contains,
+                    );
+                    switch
+                        .output_schema(&built.inputs[cur])
+                        .map_err(|e| e.message)?;
+                    let index = |n: &str| names.iter().position(|t| t == n);
+                    o.switch = Some(Router {
+                        targets: cases
+                            .iter()
+                            .filter_map(|(_, t)| Some((t.clone(), index(t)?)))
+                            .collect(),
+                        default: default.as_deref().and_then(index),
+                        switch,
+                    });
                 }
                 Tail::Outs(o)
             }

@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Row routing (roadmap Phase 3): `switch` steps send each row to the next step named for its value (with a default, or matching on contained text) and `append` steps pass all rows of one step, then all rows of another. `hoppin hop import` converts Switch / case and Append streams ([#67])
 - Joins and lookups (roadmap Phase 3): `join` steps (inner, left, right and full joins on key columns, output sorted by the key, duplicate column names get `_1` as in Apache Hop) and `lookup` steps (add columns from a lookup table, with defaults for rows without a match). Both read their two inputs as rows arrive, so joining a step with itself cannot deadlock, and keep what they hold within `memory`, spilling to temporary files beyond it. `hoppin hop import` converts Merge join and Stream lookup ([#66])
 
 ### Fixed
@@ -328,6 +329,7 @@ First published release (`hoppin` (CLI, `cargo install hoppin`), `hoppin-core`, 
 [#50]: https://github.com/kent-tokyo/hoppin/pull/50
 [#51]: https://github.com/kent-tokyo/hoppin/pull/51
 [#52]: https://github.com/kent-tokyo/hoppin/pull/52
+[#67]: https://github.com/kent-tokyo/hoppin/pull/67
 [#66]: https://github.com/kent-tokyo/hoppin/pull/66
 [#65]: https://github.com/kent-tokyo/hoppin/pull/65
 [#64]: https://github.com/kent-tokyo/hoppin/pull/64

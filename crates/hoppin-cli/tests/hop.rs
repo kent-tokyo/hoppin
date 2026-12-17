@@ -442,3 +442,30 @@ fn import_join_and_lookup() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn import_switch_and_append() {
+    let dir = temp_copy("switch");
+    let hpl = dir.join("売上区分振分.hpl");
+    let (ok, _, err) = hoppin(&["hop", "import", hpl.to_str().unwrap()]);
+    assert!(ok, "{err}");
+    let toml = dir.join("売上区分振分.hoppin.toml");
+    let text = std::fs::read_to_string(&toml).unwrap();
+    assert!(
+        text.contains("type = \"switch\"") && !text.contains("distribute"),
+        "{text}"
+    );
+    let (ok, out, err) = hoppin(&["run", toml.to_str().unwrap()]);
+    assert!(ok, "{out}{err}");
+    assert_eq!(
+        std::fs::read_to_string(dir.join("out/売上返品_202611.csv")).unwrap(),
+        "伝票番号,区分,数量,単価,売上日,備考\n\
+         S-0002,返品,1,-500,2026/11/15,至急\n\
+         S-0001,通常,3,\"1,200\",2026/11/04,\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(dir.join("out/その他_202611.csv")).unwrap(),
+        "伝票番号,区分,数量,単価,売上日,備考\nS-0003,サンプル,2,0,2026/11/30,\n"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

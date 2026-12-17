@@ -148,6 +148,24 @@ pub fn convert(
                 last(right);
             }
             StepKind::Lookup { from, .. } => last(from),
+            StepKind::Append { head, tail, .. } => {
+                last(head);
+                last(tail);
+            }
+            StepKind::Switch { cases, default, .. } => {
+                // Rows go to the first step a target became.
+                let first = |n: &mut String| {
+                    if let Some(span) = spans.get(n.as_str()) {
+                        *n = span.0.clone();
+                    }
+                };
+                for (_, t) in cases.iter_mut() {
+                    first(t);
+                }
+                if let Some(d) = default {
+                    first(d);
+                }
+            }
             _ => {}
         }
     }
@@ -211,6 +229,7 @@ pub fn convert(
             })
             .count();
         if main_out > 1
+            && s.type_id != "SwitchCase"
             && s.element.text_of("distribute").is_none_or(|d| d != "N")
             && let Some(span) = spans.get(s.name.as_str())
         {

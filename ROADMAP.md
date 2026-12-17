@@ -20,7 +20,7 @@ Items marked “(Hop pain point)” come from recurring problems in Apache Hop's
 
 Current version: 0.3.1 ([releases](https://github.com/kent-tokyo/hoppin/releases); crates.io: `hoppin`, `hoppin-core`, `hoppin-encoding`, `hoppin-csv`, `hoppin-excel`, `hoppin-db`, `hoppin-engine`, `hoppin-hop`, `hoppin-server`, `hoppin-snowflake`). Implemented: CSV reading in CJK encodings with detection, exact business number formats and type inference, Excel reading (including files Apache POI cannot read) and `.xlsx` writing, `hoppin inspect` / `convert` / `doctor` / `serve`, period replace from CSV or Excel into Snowflake (`hoppin replace --execute`) and PostgreSQL / MySQL / MariaDB / SQLite (`hoppin db load`) with load fingerprints for `--skip-unchanged`, webhook notifications, a preview web UI (file inspection, five UI languages), an MCP server for AI clients (`hoppin mcp`). New in 0.3.0: column mapping on load, European encodings and number / date formats, a change guard for period replace (`--max-change`), Apache Hop project analysis, import and output comparison (`hoppin hop analyze` / `import` / `compare`), pipeline definition files (`hoppin run`) and the graph engine (branches, merges, error routes, parallel steps). Phases 0–2 shipped together in 0.3.0 (published as 0.3.1, since 0.3.0 could not be published); there is no 0.2.0. New in 0.3.1: expressions with `calc`, `map` and `if-null` steps, `sort`, `group-by` and `unique` with spill to disk (Phase 3).
 
-Not yet: Switch / Case, database lookups and other standard transforms; workflows (`.hwf`). Next: Phase 3.
+Not yet: database lookups, data validation and other standard transforms; workflows (`.hwf`). Next: Phase 3.
 
 ## Plan
 
@@ -63,7 +63,7 @@ One definition for everything: pipelines imported from Hop, built in the Web GUI
 
 - [x] Several inputs and outputs per pipeline (a directed acyclic graph of steps)
 - [x] Steps run in parallel, connected by bounded queues (back pressure); a plain chain stays on one thread
-- [x] Branch (copy and distribute), merge (append streams), conditional routes (filter true / false; Switch / Case with Phase 3)
+- [x] Branch (copy and distribute), merge (append streams), conditional routes (filter true / false, Switch / Case)
 - [x] Error routes per step (bad rows to a reject output instead of stopping the run)
 - [x] Memory limit with spill to temporary disk for sorts, joins and aggregation
 - [x] Deadlock-free lookups and joins by design (Hop pain point): both inputs are read as rows arrive
@@ -78,8 +78,8 @@ P0:
 - [x] If Null, default values (`if-null`, `coalesce`)
 - [x] Value Mapper, code conversion (`map`)
 - [x] Dates: date arithmetic, year / month extraction, formatting
-- [ ] Filter Rows, Switch / Case (dropping total / subtotal / blank rows on load: done, `--skip-total-rows`, #56)
-- [ ] Append Streams, Union
+- [x] Filter Rows, Switch / Case (`filter`, `switch`; dropping total / subtotal / blank rows on load: done, `--skip-total-rows`, #56)
+- [x] Append Streams, Union (`append`; merges for a union)
 - [x] Sort Rows (`sort`)
 - [x] Unique Rows (`unique`)
 - [x] Group By: sum, count, average, min, max (`group-by`; also count distinct, first, last, concatenate)

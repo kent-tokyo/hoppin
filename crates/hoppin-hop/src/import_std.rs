@@ -94,6 +94,19 @@ pub(crate) fn standard(s: &Step, notes: &mut Vec<String>) -> Option<Result<Vec<S
         "Unique" | "UniqueRowsByHashSet" => unique(s, notes),
         "MergeJoin" => merge_join(s, notes),
         "StreamLookup" => stream_lookup(s, notes),
+        "SwitchCase" => switch_case(s),
+        "Append" => {
+            let head = txt(e, "head_name").ok_or("no head transform");
+            let tail = txt(e, "tail_name").ok_or("no tail transform");
+            match (head, tail) {
+                (Ok(head), Ok(tail)) => Ok(vec![step(StepKind::Append {
+                    head: head.to_string(),
+                    tail: tail.to_string(),
+                    memory: None,
+                })]),
+                (Err(e), _) | (_, Err(e)) => Err(e.to_string()),
+            }
+        }
         _ => return None,
     })
 }
@@ -680,6 +693,37 @@ fn stream_lookup(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>, Stri
             values,
             defaults,
             memory: None,
+        },
+        note: None,
+    }])
+}
+
+fn switch_case(s: &Step) -> Result<Vec<StepDef>, String> {
+    let e = &s.element;
+    let column = txt(e, "fieldname").ok_or("no field to switch on")?;
+    let mut cases: Vec<(String, String)> = Vec::new();
+    if let Some(list) = e.child("cases") {
+        for c in list.children_named("case") {
+            let value = c.text_of("value").map(str::trim).unwrap_or("").to_string();
+            let target = txt(c, "target_transform").ok_or("a case without a target")?;
+            if let Some((_, other)) = cases.iter().find(|(v, _)| *v == value) {
+                return Err(format!(
+                    "the value `{value}` goes to both {other} and {target}; sending one row to several targets is not supported yet"
+                ));
+            }
+            cases.push((value, target.to_string()));
+        }
+    }
+    if cases.is_empty() {
+        return Err("no cases".into());
+    }
+    Ok(vec![StepDef {
+        name: s.name.clone(),
+        kind: StepKind::Switch {
+            column: column.to_string(),
+            cases,
+            default: txt(e, "default_target_transform").map(str::to_string),
+            contains: flag(e, "use_contains"),
         },
         note: None,
     }])

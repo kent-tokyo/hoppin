@@ -682,6 +682,99 @@ impl Transform for IfNull {
     }
 }
 
+/// Checks the column of a `switch` step and leaves out the rows that no
+/// case (and no default) takes; the graph sends the others on by
+/// [`Switch::route`].
+pub struct Switch {
+    column: String,
+    cases: Vec<(String, String)>,
+    has_default: bool,
+    contains: bool,
+    index: usize,
+    /// Case key (or text for `contains`), target.
+    keys: Vec<(String, String)>,
+}
+
+impl Switch {
+    pub fn new(
+        column: String,
+        cases: Vec<(String, String)>,
+        has_default: bool,
+        contains: bool,
+    ) -> Switch {
+        Switch {
+            column,
+            cases,
+            has_default,
+            contains,
+            index: 0,
+            keys: Vec::new(),
+        }
+    }
+
+    /// The target for `row`: the first case that matches, `None` for the
+    /// default.
+    pub fn route(&self, row: &Row) -> Option<&str> {
+        let v = &row.values[self.index];
+        let empty = matches!(v, Value::Null) || matches!(v, Value::Text(t) if t.is_empty());
+        if self.contains {
+            let text = v.to_string();
+            return self
+                .keys
+                .iter()
+                .find(|(k, _)| {
+                    if k.is_empty() {
+                        empty
+                    } else {
+                        !empty && text.contains(k.as_str())
+                    }
+                })
+                .map(|(_, t)| t.as_str());
+        }
+        let key = if empty {
+            String::new()
+        } else {
+            crate::blocking::key_text(&[v])
+        };
+        self.keys
+            .iter()
+            .find(|(k, _)| *k == key)
+            .map(|(_, t)| t.as_str())
+    }
+}
+
+impl Transform for Switch {
+    fn output_schema(&mut self, input: &Schema) -> Result<Schema, DataError> {
+        self.index = input
+            .index_of(&self.column)
+            .ok_or_else(|| missing(&self.column, input))?;
+        let ty = input.fields[self.index].ty;
+        self.keys.clear();
+        for (value, target) in &self.cases {
+            let key = if value.is_empty() || self.contains {
+                value.clone()
+            } else {
+                let v = cast(&Value::Text(value.clone()), ty).map_err(|e| {
+                    DataError::new(
+                        Location::default(),
+                        format!("column `{}` is {ty}: the case value {e}", self.column),
+                    )
+                })?;
+                crate::blocking::key_text(&[&v])
+            };
+            self.keys.push((key, target.clone()));
+        }
+        Ok(input.clone())
+    }
+
+    fn apply(&mut self, row: Row) -> Result<Outcome, DataError> {
+        if !self.has_default && self.route(&row).is_none() {
+            return Ok(Outcome::Skip);
+        }
+        Ok(Outcome::Keep(row))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -839,6 +932,52 @@ mod tests {
             AddConstant::new("年月", t("202611"))
                 .output_schema(&schema)
                 .is_err()
+        );
+    }
+
+    #[test]
+    fn switch_routes() {
+        let schema = Schema::new(vec![
+            Field::new("n", DataType::Integer),
+            Field::new("s", DataType::String),
+        ]);
+        let row = |n: Value, s: &str| Row {
+            row: 1,
+            values: vec![n, t(s)],
+        };
+        let mut sw = Switch::new(
+            "n".into(),
+            vec![("1".into(), "one".into()), ("".into(), "none".into())],
+            false,
+            false,
+        );
+        sw.output_schema(&schema).unwrap();
+        assert_eq!(sw.route(&row(Value::Int(1), "")), Some("one"));
+        assert_eq!(sw.route(&row(Value::Null, "")), Some("none"));
+        assert!(matches!(
+            sw.apply(row(Value::Int(2), "")).unwrap(),
+            Outcome::Skip
+        ));
+        let mut sw = Switch::new(
+            "s".into(),
+            vec![("返".into(), "back".into()), ("品".into(), "goods".into())],
+            true,
+            true,
+        );
+        sw.output_schema(&schema).unwrap();
+        assert_eq!(sw.route(&row(Value::Null, "返品")), Some("back"));
+        assert_eq!(sw.route(&row(Value::Null, "商品")), Some("goods"));
+        assert_eq!(sw.route(&row(Value::Null, "通常")), None);
+        assert!(matches!(
+            sw.apply(row(Value::Null, "通常")).unwrap(),
+            Outcome::Keep(_)
+        ));
+        let mut bad = Switch::new("n".into(), vec![("x".into(), "a".into())], false, false);
+        assert!(
+            bad.output_schema(&schema)
+                .unwrap_err()
+                .message
+                .contains("case value")
         );
     }
 }

@@ -62,6 +62,8 @@ Without `[[hops]]`, steps run in the order written: an input first, transforms, 
 | `unique` | `columns = ["伝票番号"]` (all columns if left out): keep the first row of each value, drop the rest |
 | `join` | `left`, `right` (step names), `keys = ["商品コード"]`; `right-keys` (when the right columns have other names), `how` (`inner`, the default; `left`, `right`, `full`), `memory`. See [joins and lookups](#joins-and-lookups) |
 | `lookup` | `from` (the step with the lookup table), `keys = { "商品コード" = "コード" }` (main column = lookup column; `["コード"]` when the names are the same), `values = ["商品名"]` or `{ "名前" = "商品名" }` (lookup column = new column), `defaults = { "商品名" = "不明" }`, `memory` |
+| `switch` | `column`, `cases = { "通常" = "売上処理", "返品" = "返品処理" }` (value = next step; `""` matches empty values); `default` (the next step for other values; without it they are left out), `contains = true` (a case matches when the value contains it; the first matching case wins). Every step named needs a hop from the switch |
+| `append` | `head`, `tail` (step names): all rows of `head`, then all rows of `tail` (the same columns); `memory` (tail rows wait within it, then in temporary files) |
 | `pass` | nothing (keeps the place of a Hop Dummy transform) |
 | `csv-output` | `file`; `encoding` (UTF-8), `delimiter` (`,`) |
 | `excel-output` | `file` (`.xlsx`) |
@@ -99,6 +101,7 @@ when = "error"          # rows the step rejects
 - **Branches.** A step with several next steps sends every row to each (`send = "copy"`, the default). `send = "distribute"` on the step deals the rows out in turn instead.
 - **Merges.** A step with several previous steps takes their rows as they come; they must send the same columns in the same order (add `select` / `rename` steps otherwise; the error names both column lists).
 - **Filter routes.** `when = "false"` gets the rows a filter leaves out (`when = "true"` is the same as no `when`).
+- **Switch.** A `switch` step sends each row to the one next step its `cases` name for the row's value (see [steps](#steps)). A merge takes rows in the order they come; an `append` step keeps one input before the other.
 - **Error routes.** `when = "error"` gets the rows a step rejects (a value that is not a number, ...) instead of reporting them, with three columns added: `error_step`, `error_column`, `error_reason`. Write them to a file or a table to look at later.
 - **Threads.** Steps run in parallel, passing rows in batches through bounded queues, so memory stays bounded and a slow output holds back the steps before it. A plain chain of steps runs on one thread.
 - **All or nothing.** Outputs are committed together at the end: files are written under temporary names, database rows stay in an open transaction. If any step fails, nothing is written. (Several databases commit one after the other; if one of those commits fails, the message names the outputs already written.)

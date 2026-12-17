@@ -69,6 +69,8 @@ pub fn transform(type_id: &str) -> Support {
         "GroupBy" | "MemoryGroupBy" => eq("group-by"),
         "MergeJoin" => eq("join"),
         "StreamLookup" => eq("lookup"),
+        "SwitchCase" => eq("switch"),
+        "Append" => eq("append"),
         "Unique" | "UniqueRowsByHashSet" => eq("unique"),
 
         // Phase 2: graph engine (blocking, empty streams, aborting a run).
@@ -81,8 +83,6 @@ pub fn transform(type_id: &str) -> Support {
         | "RegexEval"
         | "ConcatFields"
         | "Coalesce"
-        | "SwitchCase"
-        | "Append"
         | "SortedMerge"
         | "MultiwayMergeJoin"
         | "JoinRows"

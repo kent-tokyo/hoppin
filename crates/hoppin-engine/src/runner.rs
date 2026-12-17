@@ -19,7 +19,7 @@ use crate::RunReport;
 use crate::blocking::{Aggregate, GroupBy, Sort, Unique, sort_key};
 use crate::definition::{HopDef, PipelineDef, Route, StepDef, StepKind, resolve_path, substitute};
 use crate::graph;
-use crate::join::{Join, JoinType, Lookup};
+use crate::join::{Append, Join, JoinType, Lookup};
 use crate::suggest::closest;
 use crate::transform::{
     AddConstant, Calc, Cast, IfNull, MapValues, Remove, Rename, Select, Transform, Where,
@@ -452,6 +452,22 @@ fn map_text(k: &StepKind, f: &mut impl FnMut(&str) -> String) -> StepKind {
             defaults: defaults.iter().map(|(a, b)| (f(a), f(b))).collect(),
             memory: o(memory, f),
         },
+        StepKind::Switch {
+            column,
+            cases,
+            default,
+            contains,
+        } => StepKind::Switch {
+            column: f(column),
+            cases: cases.iter().map(|(a, b)| (f(a), f(b))).collect(),
+            default: o(default, f),
+            contains: *contains,
+        },
+        StepKind::Append { head, tail, memory } => StepKind::Append {
+            head: f(head),
+            tail: f(tail),
+            memory: o(memory, f),
+        },
         StepKind::Pass => StepKind::Pass,
     }
 }
@@ -599,6 +615,18 @@ pub(crate) fn transform(step: &StepDef) -> Result<Option<Box<dyn Transform + Sen
             },
             mem(memory)?,
         ))),
+        StepKind::Switch {
+            column,
+            cases,
+            default,
+            contains,
+        } => Some(Box::new(crate::transform::Switch::new(
+            column.clone(),
+            cases.clone(),
+            default.is_some(),
+            *contains,
+        ))),
+        StepKind::Append { memory, .. } => Some(Box::new(Append::new(mem(memory)?))),
         StepKind::Lookup {
             keys,
             values,
