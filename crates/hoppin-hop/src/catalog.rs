@@ -78,6 +78,7 @@ pub fn transform(type_id: &str) -> Support {
         "SplitFieldToRows3" => eq("split-rows"),
         "Normaliser" => eq("unpivot"),
         "Denormaliser" => eq("pivot"),
+        "AnalyticQuery" => eq("window"),
         "Unique" | "UniqueRowsByHashSet" => eq("unique"),
 
         // Phase 2: graph engine (blocking, empty streams, aborting a run).
@@ -88,10 +89,9 @@ pub fn transform(type_id: &str) -> Support {
         // Phase 3: standard transforms.
         "Formula" | "RegexEval" | "ConcatFields" | "Coalesce" | "SortedMerge"
         | "MultiwayMergeJoin" | "JoinRows" | "DBJoin" | "RowGenerator" | "DataGrid"
-        | "AnalyticQuery" | "MergeRows" | "DimensionLookup" | "CombinationLookup"
-        | "SetValueField" | "NumberRange" | "CloneRow" | "Flattener" | "SampleRows"
-        | "ReservoirSampling" | "CheckSum" | "DetectLastRow" | "RepeatFields" | "WriteToLog"
-        | "MaskFields" => phase(3),
+        | "MergeRows" | "DimensionLookup" | "CombinationLookup" | "SetValueField"
+        | "NumberRange" | "CloneRow" | "Flattener" | "SampleRows" | "ReservoirSampling"
+        | "CheckSum" | "DetectLastRow" | "RepeatFields" | "WriteToLog" | "MaskFields" => phase(3),
 
         // Phase 4: workflows, variables, sub-pipelines.
         "GetVariable" | "SetVariable" | "PipelineExecutor" | "WorkflowExecutor"

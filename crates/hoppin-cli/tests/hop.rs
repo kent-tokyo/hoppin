@@ -556,3 +556,23 @@ fn import_pivot_and_unpivot() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn import_lag_and_lead() {
+    let dir = temp_copy("window");
+    let hpl = dir.join("売上推移.hpl");
+    let (ok, _, err) = hoppin(&["hop", "import", hpl.to_str().unwrap()]);
+    assert!(ok, "{err}");
+    let toml = dir.join("売上推移.hoppin.toml");
+    let (ok, out, err) = hoppin(&["run", toml.to_str().unwrap()]);
+    assert!(ok, "{out}{err}");
+    assert_eq!(
+        std::fs::read_to_string(dir.join("out/売上推移.csv")).unwrap(),
+        "顧客,支店,月,金額,前回金額,次の月\n\
+         A,東京,4月,100,,4月\n\
+         A,東京,4月,50,100,5月\n\
+         A,新宿,5月,70,50,\n\
+         B,大阪,4月,30,,\n"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
