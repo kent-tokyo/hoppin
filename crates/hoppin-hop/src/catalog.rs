@@ -181,36 +181,23 @@ pub fn action(type_id: &str) -> Support {
         "CREATE_FOLDER" => eq("create-folder"),
         "WRITE_TO_LOG" => eq("log"),
         "DELAY" => eq("wait"),
-        "FILES_EXIST"
-        | "DELETE_FOLDERS"
-        | "CREATE_FILE"
-        | "WRITE_TO_FILE"
-        | "SET_VARIABLES"
-        | "SIMPLE_EVAL"
-        | "EVAL_TABLE_CONTENT"
-        | "TABLE_EXISTS"
-        | "COLUMNS_EXIST"
-        | "WAIT_FOR_FILE"
-        | "WAIT_FOR_SQL"
-        | "CHECK_DB_CONNECTIONS"
-        | "FOLDER_IS_EMPTY"
-        | "ZIP_FILE"
-        | "UNZIP"
-        | "HTTP"
-        | "MAIL"
-        | "TRUNCATE_TABLES"
-        | "Repeat"
-        | "EndRepeat"
-        | "JOIN"
-        | "FILE_COMPARE"
-        | "EVAL_FILES_METRICS" => phase(4),
+        "FILES_EXIST" => eq("file-exists"),
+        "DELETE_FOLDERS" => eq("delete-folder"),
+        "CREATE_FILE" => eq("create-file"),
+        "WRITE_TO_FILE" => eq("write-file"),
+        "SET_VARIABLES" => eq("set-variables"),
+        "SIMPLE_EVAL" => eq("check"),
+        "EVAL_TABLE_CONTENT" => eq("row-count"),
+        "CHECK_DB_CONNECTIONS" => eq("check-db"),
+        "FILE_COMPARE" => eq("compare-files"),
+        "SHELL" => eq("shell"),
+        "TABLE_EXISTS" | "COLUMNS_EXIST" | "WAIT_FOR_FILE" | "WAIT_FOR_SQL" | "FOLDER_IS_EMPTY"
+        | "ZIP_FILE" | "UNZIP" | "HTTP" | "MAIL" | "TRUNCATE_TABLES" | "Repeat" | "EndRepeat"
+        | "JOIN" | "EVAL_FILES_METRICS" => phase(4),
         "SFTP" | "SFTPPUT" | "FTP" | "FTP_PUT" | "FTP_DELETE" | "MYSQL_BULK_LOAD"
         | "MYSQL_BULK_FILE" | "MSSQL_BULK_LOAD" => phase(5),
         "RunPipelineTests" => phase(6),
         "EVAL" => Rewrite { note: "JavaScript" },
-        "SHELL" => Rewrite {
-            note: "shell script",
-        },
         _ => NotPlanned,
     }
 }
@@ -241,7 +228,7 @@ mod tests {
         assert_eq!(transform("ScriptValueMod").ready_after(), None);
         assert_eq!(transform("SomethingNew"), NotPlanned);
         assert_eq!(action("PIPELINE"), Equivalent { hoppin: "pipeline" });
-        assert_eq!(action("SET_VARIABLES"), Planned { phase: 4 });
+        assert_eq!(action("ZIP_FILE"), Planned { phase: 4 });
         assert_eq!(database("snowflake").ready_after(), Some(1));
         assert_eq!(database("DB2"), NotPlanned);
     }

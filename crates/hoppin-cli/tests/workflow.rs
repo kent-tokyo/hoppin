@@ -447,3 +447,161 @@ to = "bad"
         "{names:?}"
     );
 }
+
+/// File, variable, check, row-count, connection and shell actions.
+#[test]
+fn file_check_and_shell_actions() {
+    let dir = temp("checks");
+    let db = format!("sqlite://{}?mode=rwc", dir.join("dwh.db").display());
+    let shell = if cfg!(windows) {
+        "echo ${件数}> out\\shell.txt"
+    } else {
+        "X=sh; echo \"${件数}-$X-${X}\" > out/shell.txt"
+    };
+    std::fs::write(
+        dir.join("wf.toml"),
+        format!(
+            r#"
+[parameters]
+DB = ""
+[[actions]]
+name = "値"
+type = "set-variables"
+values = {{ "件数" = "12", "名前" = "売上" }}
+[[actions]]
+name = "書く"
+type = "write-file"
+file = "out/a.txt"
+text = "${{名前}}"
+[[actions]]
+name = "足す"
+type = "write-file"
+file = "out/a.txt"
+text = "!"
+append = true
+[[actions]]
+name = "見本"
+type = "write-file"
+file = "out/b.txt"
+text = "売上!"
+[[actions]]
+name = "比較"
+type = "compare-files"
+file = "out/a.txt"
+other = "out/b.txt"
+[[actions]]
+name = "件数確認"
+type = "check"
+value = "${{件数}}"
+is = "greater"
+to = "9"
+as = "number"
+[[actions]]
+name = "表"
+type = "sql"
+url = "${{DB}}"
+sql = "CREATE TABLE t (a INTEGER); INSERT INTO t VALUES (1); INSERT INTO t VALUES (2)"
+[[actions]]
+name = "行数"
+type = "row-count"
+url = "${{DB}}"
+table = "t"
+is = "equal"
+to = 2
+[[actions]]
+name = "接続"
+type = "check-db"
+url = "${{DB}}"
+[[actions]]
+name = "コマンド"
+type = "shell"
+command = '{shell}'
+[[actions]]
+name = "空"
+type = "create-file"
+file = "out/empty.txt"
+[[hops]]
+from = "値"
+to = "書く"
+[[hops]]
+from = "書く"
+to = "足す"
+[[hops]]
+from = "足す"
+to = "見本"
+[[hops]]
+from = "見本"
+to = "比較"
+[[hops]]
+from = "比較"
+to = "件数確認"
+[[hops]]
+from = "件数確認"
+to = "表"
+[[hops]]
+from = "表"
+to = "行数"
+[[hops]]
+from = "行数"
+to = "接続"
+[[hops]]
+from = "接続"
+to = "コマンド"
+[[hops]]
+from = "コマンド"
+to = "空"
+"#
+        ),
+    )
+    .unwrap();
+    let wf = dir.join("wf.toml");
+    let (code, out, err) = hoppin(&["run", wf.to_str().unwrap(), "--param", &format!("DB={db}")]);
+    assert_eq!(code, Some(0), "{out}{err}");
+    let shell_out = std::fs::read_to_string(dir.join("out/shell.txt")).unwrap();
+    if cfg!(windows) {
+        assert_eq!(shell_out.trim(), "12");
+    } else {
+        assert_eq!(shell_out, "12-sh-sh\n");
+    }
+    assert!(dir.join("out/empty.txt").is_file());
+
+    // Each failing check stops with a clear message.
+    let one = |body: &str| {
+        std::fs::write(
+            dir.join("one.toml"),
+            format!("[parameters]\nDB = \"\"\n[[actions]]\nname = \"x\"\n{body}"),
+        )
+        .unwrap();
+        let one = dir.join("one.toml");
+        hoppin(&["run", one.to_str().unwrap(), "--param", &format!("DB={db}")])
+    };
+    let (code, out, err) =
+        one("type = \"check\"\nvalue = \"10\"\nis = \"less\"\nto = \"9\"\nas = \"number\"");
+    assert_eq!(code, Some(1));
+    assert!(
+        format!("{out}{err}").contains("not true: `10` < `9`"),
+        "{out}{err}"
+    );
+    let (code, out, err) = one(
+        "type = \"row-count\"\nurl = \"${DB}\"\nquery = \"SELECT * FROM t WHERE a > 1\"\nis = \"greater\"\nto = 1",
+    );
+    assert_eq!(code, Some(1));
+    assert!(
+        format!("{out}{err}").contains("not true: 1 rows > 1"),
+        "{out}{err}"
+    );
+    let (code, out, err) =
+        one("type = \"compare-files\"\nfile = \"out/a.txt\"\nother = \"out/shell.txt\"");
+    assert_eq!(code, Some(1));
+    assert!(format!("{out}{err}").contains("differ"), "{out}{err}");
+    let (code, out, err) = one("type = \"shell\"\ncommand = \"exit 3\"");
+    assert_eq!(code, Some(1));
+    assert!(format!("{out}{err}").contains("exit code 3"), "{out}{err}");
+    let (code, out, err) = one("type = \"check\"\nvalue = \"1\"\nis = \"greter\"\nto = \"1\"");
+    assert_eq!(code, Some(1));
+    assert!(err.contains("did you mean `greater`"), "{out}{err}");
+    let (code, out, err) = one("type = \"delete-folder\"\nfolder = \"out\"");
+    assert_eq!(code, Some(0), "{out}{err}");
+    assert!(!dir.join("out").exists());
+    let _ = std::fs::remove_dir_all(&dir);
+}

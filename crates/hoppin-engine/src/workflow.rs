@@ -31,7 +31,148 @@ pub const ACTION_TYPES: &[&str] = &[
     "notify",
     "success",
     "fail",
+    "delete-folder",
+    "compare-files",
+    "create-file",
+    "write-file",
+    "set-variables",
+    "check",
+    "row-count",
+    "check-db",
+    "shell",
 ];
+
+/// How `check` and `row-count` compare.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Compare {
+    Equal,
+    NotEqual,
+    Less,
+    LessOrEqual,
+    Greater,
+    GreaterOrEqual,
+    Contains,
+    NotContains,
+    StartsWith,
+    EndsWith,
+    Empty,
+    NotEmpty,
+    In,
+    NotIn,
+}
+
+impl Compare {
+    pub const NAMES: &[&str] = &[
+        "equal",
+        "not-equal",
+        "less",
+        "less-or-equal",
+        "greater",
+        "greater-or-equal",
+        "contains",
+        "not-contains",
+        "starts-with",
+        "ends-with",
+        "empty",
+        "not-empty",
+        "in",
+        "not-in",
+    ];
+    const ALL: &[Compare] = &[
+        Compare::Equal,
+        Compare::NotEqual,
+        Compare::Less,
+        Compare::LessOrEqual,
+        Compare::Greater,
+        Compare::GreaterOrEqual,
+        Compare::Contains,
+        Compare::NotContains,
+        Compare::StartsWith,
+        Compare::EndsWith,
+        Compare::Empty,
+        Compare::NotEmpty,
+        Compare::In,
+        Compare::NotIn,
+    ];
+
+    pub fn name(self) -> &'static str {
+        Compare::NAMES[Compare::ALL.iter().position(|c| *c == self).unwrap()]
+    }
+
+    pub fn parse(s: &str) -> Option<Compare> {
+        Compare::NAMES
+            .iter()
+            .position(|n| *n == s)
+            .map(|i| Compare::ALL[i])
+    }
+
+    /// Whether this needs a `to` value.
+    pub fn needs_value(self) -> bool {
+        !matches!(self, Compare::Empty | Compare::NotEmpty)
+    }
+
+    /// Compares `v` with `to`: as numbers when `numbers` (or when both are
+    /// numbers for the order comparisons), as text otherwise. `in` takes a
+    /// comma-separated list.
+    pub fn test(self, v: &str, to: &str, numbers: bool) -> Result<bool, String> {
+        let num = |s: &str| -> Result<rust_decimal::Decimal, String> {
+            s.trim()
+                .parse::<rust_decimal::Decimal>()
+                .or_else(|_| rust_decimal::Decimal::from_scientific(s.trim()))
+                .map_err(|_| format!("`{s}` is not a number"))
+        };
+        let both = num(v).is_ok() && num(to).is_ok();
+        let order = |f: fn(std::cmp::Ordering) -> bool| -> Result<bool, String> {
+            if numbers || both {
+                Ok(f(num(v)?.cmp(&num(to)?)))
+            } else {
+                Ok(f(v.cmp(to)))
+            }
+        };
+        let list = || to.split(',').map(str::trim).collect::<Vec<_>>();
+        let member = |v: &str| -> Result<bool, String> {
+            if numbers {
+                let x = num(v)?;
+                for item in list() {
+                    if num(item)? == x {
+                        return Ok(true);
+                    }
+                }
+                Ok(false)
+            } else {
+                Ok(list().contains(&v.trim()))
+            }
+        };
+        Ok(match self {
+            Compare::Equal => order(|o| o.is_eq())?,
+            Compare::NotEqual => order(|o| o.is_ne())?,
+            Compare::Less => order(|o| o.is_lt())?,
+            Compare::LessOrEqual => order(|o| o.is_le())?,
+            Compare::Greater => order(|o| o.is_gt())?,
+            Compare::GreaterOrEqual => order(|o| o.is_ge())?,
+            Compare::Contains => v.contains(to),
+            Compare::NotContains => !v.contains(to),
+            Compare::StartsWith => v.starts_with(to),
+            Compare::EndsWith => v.ends_with(to),
+            Compare::Empty => v.is_empty(),
+            Compare::NotEmpty => !v.is_empty(),
+            Compare::In => member(v)?,
+            Compare::NotIn => !member(v)?,
+        })
+    }
+
+    fn sign(self) -> &'static str {
+        match self {
+            Compare::Equal => "=",
+            Compare::NotEqual => "<>",
+            Compare::Less => "<",
+            Compare::LessOrEqual => "<=",
+            Compare::Greater => ">",
+            Compare::GreaterOrEqual => ">=",
+            other => other.name(),
+        }
+    }
+}
 
 /// Keys every action may have.
 const COMMON_KEYS: &[&str] = &["name", "type", "note", "retries", "retry-wait", "parallel"];
@@ -149,6 +290,60 @@ pub enum ActionKind {
         url: String,
         text: String,
     },
+    /// Deletes a folder and everything in it; a missing folder is a
+    /// success.
+    DeleteFolder {
+        folder: String,
+    },
+    /// Succeeds when the two files have the same bytes.
+    CompareFiles {
+        file: String,
+        other: String,
+    },
+    /// Creates an empty file.
+    CreateFile {
+        file: String,
+        /// Fail when it exists (default: keep it as it is).
+        fail_if_exists: bool,
+    },
+    /// Writes `text` (UTF-8) to a file.
+    WriteFile {
+        file: String,
+        text: String,
+        append: bool,
+    },
+    /// Sets values for the actions after it (and the workflows and
+    /// pipelines they run, for the parameters those declare).
+    SetVariables {
+        values: Vec<(String, String)>,
+    },
+    /// Succeeds when `value` compares with `to` as `is` says.
+    Check {
+        value: String,
+        is: Compare,
+        to: Option<String>,
+        /// Compare as numbers.
+        numbers: bool,
+    },
+    /// Counts the rows of a table or query and compares the count.
+    RowCount {
+        url: String,
+        table: Option<String>,
+        query: Option<String>,
+        is: Compare,
+        to: i64,
+    },
+    /// Succeeds when every connection opens.
+    CheckDb {
+        urls: Vec<String>,
+    },
+    /// Runs a command (`sh -c` on Linux and macOS, `cmd /C` on Windows);
+    /// succeeds when it exits with 0.
+    Shell {
+        command: String,
+        /// Working folder (default: the workflow's folder).
+        folder: Option<String>,
+    },
     /// Ends the workflow with success.
     Success,
     /// Ends the workflow with a failure and `message`.
@@ -173,6 +368,15 @@ impl ActionKind {
             ActionKind::Notify { .. } => "notify",
             ActionKind::Success => "success",
             ActionKind::Fail { .. } => "fail",
+            ActionKind::DeleteFolder { .. } => "delete-folder",
+            ActionKind::CompareFiles { .. } => "compare-files",
+            ActionKind::CreateFile { .. } => "create-file",
+            ActionKind::WriteFile { .. } => "write-file",
+            ActionKind::SetVariables { .. } => "set-variables",
+            ActionKind::Check { .. } => "check",
+            ActionKind::RowCount { .. } => "row-count",
+            ActionKind::CheckDb { .. } => "check-db",
+            ActionKind::Shell { .. } => "shell",
         }
     }
 }
@@ -356,6 +560,15 @@ pub fn action_keys(ty: &str) -> Option<&'static [&'static str]> {
         "notify" => &["url", "text"],
         "success" => &[],
         "fail" => &["message"],
+        "delete-folder" => &["folder"],
+        "compare-files" => &["file", "other"],
+        "create-file" => &["file", "fail-if-exists"],
+        "write-file" => &["file", "text", "append"],
+        "set-variables" => &["values"],
+        "check" => &["value", "is", "to", "as"],
+        "row-count" => &["url", "table", "query", "is", "to"],
+        "check-db" => &["url", "urls"],
+        "shell" => &["command", "folder"],
         _ => return None,
     })
 }
@@ -506,6 +719,141 @@ fn action(t: &Table, i: usize) -> Result<ActionDef, String> {
             text: req("text")?,
         },
         "success" => ActionKind::Success,
+        "delete-folder" => ActionKind::DeleteFolder {
+            folder: req("folder")?,
+        },
+        "compare-files" => ActionKind::CompareFiles {
+            file: req("file")?,
+            other: req("other")?,
+        },
+        "create-file" => ActionKind::CreateFile {
+            file: req("file")?,
+            fail_if_exists: flag("fail-if-exists")?,
+        },
+        "write-file" => ActionKind::WriteFile {
+            file: req("file")?,
+            text: req("text")?,
+            append: flag("append")?,
+        },
+        "set-variables" => match get("values") {
+            Some(Value::Table(p)) if !p.is_empty() => ActionKind::SetVariables {
+                values: p
+                    .iter()
+                    .map(|(k, v)| Ok((k.clone(), text(v, &format!("values.{k}"))?)))
+                    .collect::<Result<_, String>>()
+                    .map_err(|e| format!("{what}: {e}"))?,
+            },
+            _ => {
+                return Err(format!(
+                    "{what}: a set-variables action needs `values`, for example values = {{ YM = \"202611\" }}"
+                ));
+            }
+        },
+        "check" | "row-count" => {
+            let is = match opt("is")? {
+                None if ty == "row-count" => Compare::Greater,
+                None => {
+                    return Err(format!(
+                        "{what}: a check action needs `is` ({})",
+                        Compare::NAMES.join(", ")
+                    ));
+                }
+                Some(v) => Compare::parse(&v.to_ascii_lowercase()).ok_or_else(|| {
+                    let hint = closest(&v, Compare::NAMES.iter().copied())
+                        .map(|c| format!("did you mean `{c}`? "))
+                        .unwrap_or_default();
+                    format!(
+                        "{what}: is = `{v}` is not known ({hint}write one of {})",
+                        Compare::NAMES.join(", ")
+                    )
+                })?,
+            };
+            if ty == "check" {
+                let to = opt("to")?;
+                if is.needs_value() && to.is_none() {
+                    return Err(format!(
+                        "{what}: is = \"{}\" needs `to`, the value to compare with",
+                        is.name()
+                    ));
+                }
+                let numbers = match opt("as")?.as_deref() {
+                    None | Some("text") => false,
+                    Some("number") => true,
+                    Some(other) => {
+                        return Err(format!(
+                            "{what}: as = `{other}` is not known (write \"text\" or \"number\")"
+                        ));
+                    }
+                };
+                ActionKind::Check {
+                    value: req("value")?,
+                    is,
+                    to,
+                    numbers,
+                }
+            } else {
+                if !matches!(
+                    is,
+                    Compare::Equal
+                        | Compare::NotEqual
+                        | Compare::Less
+                        | Compare::LessOrEqual
+                        | Compare::Greater
+                        | Compare::GreaterOrEqual
+                ) {
+                    return Err(format!(
+                        "{what}: a row count compares with equal, not-equal, less, less-or-equal, greater or greater-or-equal, not {}",
+                        is.name()
+                    ));
+                }
+                let (table, query) = (opt("table")?, opt("query")?);
+                if table.is_some() == query.is_some() {
+                    return Err(format!("{what}: set `table` or `query` (one of them)"));
+                }
+                ActionKind::RowCount {
+                    url: req("url")?,
+                    table,
+                    query,
+                    is,
+                    to: match get("to") {
+                        None => 0,
+                        Some(Value::Integer(n)) => *n,
+                        Some(_) => {
+                            return Err(format!(
+                                "{what}: `to` takes a whole number, for example to = 0"
+                            ));
+                        }
+                    },
+                }
+            }
+        }
+        "check-db" => {
+            let mut urls = Vec::new();
+            if let Some(u) = opt("url")? {
+                urls.push(u);
+            }
+            match get("urls") {
+                None => {}
+                Some(Value::Array(a)) => {
+                    for v in a {
+                        urls.push(text(v, "urls").map_err(|e| format!("{what}: {e}"))?);
+                    }
+                }
+                Some(_) => {
+                    return Err(format!(
+                        "{what}: `urls` is a list, for example urls = [\"${{DWH_URL}}\"]"
+                    ));
+                }
+            }
+            if urls.is_empty() {
+                return Err(format!("{what}: a check-db action needs `url` or `urls`"));
+            }
+            ActionKind::CheckDb { urls }
+        }
+        "shell" => ActionKind::Shell {
+            command: req("command")?,
+            folder: opt("folder")?,
+        },
         _ => ActionKind::Fail {
             message: opt("message")?,
         },
@@ -672,6 +1020,78 @@ impl WorkflowDef {
                 ActionKind::Fail { message } => {
                     if let Some(m) = message {
                         let _ = writeln!(o, "message = {}", q(m));
+                    }
+                }
+                ActionKind::DeleteFolder { folder } => {
+                    let _ = writeln!(o, "folder = {}", q(folder));
+                }
+                ActionKind::CompareFiles { file, other } => {
+                    let _ = writeln!(o, "file = {}\nother = {}", q(file), q(other));
+                }
+                ActionKind::CreateFile {
+                    file,
+                    fail_if_exists,
+                } => {
+                    let _ = writeln!(o, "file = {}", q(file));
+                    if *fail_if_exists {
+                        let _ = writeln!(o, "fail-if-exists = true");
+                    }
+                }
+                ActionKind::WriteFile { file, text, append } => {
+                    let _ = writeln!(o, "file = {}\ntext = {}", q(file), q(text));
+                    if *append {
+                        let _ = writeln!(o, "append = true");
+                    }
+                }
+                ActionKind::SetVariables { values } => {
+                    let items: Vec<String> = values
+                        .iter()
+                        .map(|(k, v)| format!("{} = {}", key(k), q(v)))
+                        .collect();
+                    let _ = writeln!(o, "values = {{ {} }}", items.join(", "));
+                }
+                ActionKind::Check {
+                    value,
+                    is,
+                    to,
+                    numbers,
+                } => {
+                    let _ = writeln!(o, "value = {}\nis = {}", q(value), q(is.name()));
+                    if let Some(t) = to {
+                        let _ = writeln!(o, "to = {}", q(t));
+                    }
+                    if *numbers {
+                        let _ = writeln!(o, "as = \"number\"");
+                    }
+                }
+                ActionKind::RowCount {
+                    url,
+                    table,
+                    query,
+                    is,
+                    to,
+                } => {
+                    let _ = writeln!(o, "url = {}", q(url));
+                    if let Some(t) = table {
+                        let _ = writeln!(o, "table = {}", q(t));
+                    }
+                    if let Some(t) = query {
+                        let _ = writeln!(o, "query = {}", q(t));
+                    }
+                    let _ = writeln!(o, "is = {}\nto = {to}", q(is.name()));
+                }
+                ActionKind::CheckDb { urls } => {
+                    if let [u] = urls.as_slice() {
+                        let _ = writeln!(o, "url = {}", q(u));
+                    } else {
+                        let items: Vec<String> = urls.iter().map(|u| q(u)).collect();
+                        let _ = writeln!(o, "urls = [{}]", items.join(", "));
+                    }
+                }
+                ActionKind::Shell { command, folder } => {
+                    let _ = writeln!(o, "command = {}", q(command));
+                    if let Some(f) = folder {
+                        let _ = writeln!(o, "folder = {}", q(f));
                     }
                 }
             }
@@ -1171,6 +1591,210 @@ impl Ctx<'_> {
                 Some(m) => self.sub(m)?,
                 None => "the workflow was ended as failed".into(),
             }),
+            ActionKind::DeleteFolder { folder } => {
+                let p = self.path(folder)?;
+                if !p.exists() {
+                    return Ok(format!("{} does not exist", p.display()));
+                }
+                if !p.is_dir() {
+                    return Err(format!(
+                        "{} is a file, not a folder (use a delete-files action)",
+                        p.display()
+                    ));
+                }
+                std::fs::remove_dir_all(&p)
+                    .map_err(|e| format!("cannot delete {}: {e}", p.display()))?;
+                Ok(format!("{} deleted", p.display()))
+            }
+            ActionKind::CompareFiles { file, other } => {
+                let (a, b) = (self.path(file)?, self.path(other)?);
+                let read = |p: &Path| {
+                    std::fs::read(p).map_err(|e| format!("cannot read {}: {e}", p.display()))
+                };
+                if read(&a)? == read(&b)? {
+                    Ok(format!("{} and {} are the same", a.display(), b.display()))
+                } else {
+                    Err(format!("{} and {} differ", a.display(), b.display()))
+                }
+            }
+            ActionKind::CreateFile {
+                file,
+                fail_if_exists,
+            } => {
+                let p = self.path(file)?;
+                if p.exists() {
+                    return if *fail_if_exists {
+                        Err(format!("{} already exists", p.display()))
+                    } else {
+                        Ok(format!("{} already exists", p.display()))
+                    };
+                }
+                std::fs::File::create(&p)
+                    .map_err(|e| format!("cannot create {}: {e}", p.display()))?;
+                Ok(String::new())
+            }
+            ActionKind::WriteFile { file, text, append } => {
+                use std::io::Write as _;
+                let (p, text) = (self.path(file)?, self.sub(text)?);
+                if let Some(parent) = p.parent().filter(|d| !d.as_os_str().is_empty()) {
+                    std::fs::create_dir_all(parent)
+                        .map_err(|e| format!("cannot create {}: {e}", parent.display()))?;
+                }
+                let mut f = std::fs::OpenOptions::new()
+                    .create(true)
+                    .write(true)
+                    .append(*append)
+                    .truncate(!*append)
+                    .open(&p)
+                    .map_err(|e| format!("cannot open {}: {e}", p.display()))?;
+                f.write_all(text.as_bytes())
+                    .map_err(|e| format!("cannot write {}: {e}", p.display()))?;
+                Ok(String::new())
+            }
+            ActionKind::SetVariables { values } => {
+                let mut set = Vec::new();
+                for (k, v) in values {
+                    let v = self.sub(v)?;
+                    match self.values.iter_mut().find(|(n, _)| n == k) {
+                        Some(slot) => slot.1 = v,
+                        None => self.values.push((k.clone(), v)),
+                    }
+                    set.push(k.as_str());
+                }
+                Ok(format!("set {}", set.join(", ")))
+            }
+            ActionKind::Check {
+                value,
+                is,
+                to,
+                numbers,
+            } => {
+                let v = self.sub(value)?;
+                let t = match to {
+                    Some(t) => self.sub(t)?,
+                    None => String::new(),
+                };
+                let shown = if is.needs_value() {
+                    format!("`{v}` {} `{t}`", is.sign())
+                } else {
+                    format!("`{v}` is {}", is.name())
+                };
+                if is.test(&v, &t, *numbers)? {
+                    Ok(shown)
+                } else {
+                    Err(format!("not true: {shown}"))
+                }
+            }
+            ActionKind::RowCount {
+                url,
+                table,
+                query,
+                is,
+                to,
+            } => {
+                let url = self.sub(url)?;
+                let table = table.as_deref().map(|t| self.sub(t)).transpose()?;
+                let query = query.as_deref().map(|t| self.sub(t)).transpose()?;
+                let n = std::thread::spawn(move || -> Result<i64, String> {
+                    crate::db_step::runtime()?.block_on(async move {
+                        let mut db = crate::db_step::connect(&url).await?;
+                        let sql = match (table, query) {
+                            (Some(t), _) => {
+                                format!("SELECT COUNT(*) FROM {}", db.dialect().quote_name(&t))
+                            }
+                            (None, Some(q)) => format!("SELECT COUNT(*) FROM ({q}) hoppin_count"),
+                            (None, None) => unreachable!("checked when read"),
+                        };
+                        let rows = db.query_text(&sql).await.map_err(|e| e.to_string())?;
+                        rows.first()
+                            .and_then(|r| r.first().cloned().flatten())
+                            .and_then(|v| v.trim().parse::<i64>().ok())
+                            .ok_or_else(|| "the row count query returned no number".to_string())
+                    })
+                })
+                .join()
+                .map_err(|_| "the database side crashed".to_string())??;
+                let shown = format!("{n} rows {} {to}", is.sign());
+                if is.test(&n.to_string(), &to.to_string(), true)? {
+                    Ok(shown)
+                } else {
+                    Err(format!("not true: {shown}"))
+                }
+            }
+            ActionKind::CheckDb { urls } => {
+                let urls = urls
+                    .iter()
+                    .map(|u| self.sub(u))
+                    .collect::<Result<Vec<_>, _>>()?;
+                let n = urls.len();
+                std::thread::spawn(move || -> Result<(), String> {
+                    crate::db_step::runtime()?.block_on(async move {
+                        for u in &urls {
+                            let mut db = crate::db_step::connect(u).await?;
+                            let sql = if db.dialect() == hoppin_core::sql::Dialect::Oracle {
+                                "SELECT 1 FROM DUAL"
+                            } else {
+                                "SELECT 1"
+                            };
+                            db.query_text(sql).await.map_err(|e| e.to_string())?;
+                        }
+                        Ok(())
+                    })
+                })
+                .join()
+                .map_err(|_| "the database side crashed".to_string())??;
+                Ok(format!("{n} connections open"))
+            }
+            ActionKind::Shell { command, folder } => {
+                // Known values are filled in; other `${...}` are the
+                // shell's own variables and stay as they are.
+                let command = substitute(command, &|n| {
+                    lookup(&self.values, self.opts, n).or_else(|| Some(format!("${{{n}}}")))
+                })
+                .unwrap_or_else(|_| command.clone());
+                let dir = match folder {
+                    Some(f) => self.path(f)?,
+                    None => self.base.to_path_buf(),
+                };
+                let mut cmd = if cfg!(windows) {
+                    let mut c = std::process::Command::new("cmd");
+                    c.arg("/C").arg(&command);
+                    c
+                } else {
+                    let mut c = std::process::Command::new("sh");
+                    c.arg("-c").arg(&command);
+                    c
+                };
+                for (k, v) in &self.values {
+                    cmd.env(k, v);
+                }
+                let out = cmd
+                    .current_dir(&dir)
+                    .output()
+                    .map_err(|e| format!("cannot run the command: {e}"))?;
+                let text = |b: &[u8]| String::from_utf8_lossy(b).trim().to_string();
+                let (so, se) = (text(&out.stdout), text(&out.stderr));
+                // The last lines say what went wrong.
+                let lines: Vec<&str> = se.lines().collect();
+                let se = lines[lines.len().saturating_sub(20)..].join("\n");
+                if out.status.success() {
+                    Ok(so)
+                } else {
+                    let code = out
+                        .status
+                        .code()
+                        .map(|c| format!("exit code {c}"))
+                        .unwrap_or_else(|| "stopped by a signal".into());
+                    Err(format!(
+                        "the command failed ({code}){}",
+                        if se.is_empty() {
+                            String::new()
+                        } else {
+                            format!(": {se}")
+                        }
+                    ))
+                }
+            }
         }
     }
 

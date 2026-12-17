@@ -74,6 +74,15 @@ hoppin run monthly.toml --check   # ワークフローと実行するパイプ�
 | `log` | `text` | テキストを出力します。 |
 | `wait` | `seconds` | 待ちます。 |
 | `notify` | `url`, `text` | Webhook（Slack、Teams、独自のもの）に `{"text": ..., "workflow": ...}` を送ります。届かないときやエラーが返ったときは失敗するので、失敗のホップで扱えます。 |
+| `delete-folder` | `folder` | フォルダーを中身ごと削除します。フォルダーがなければ成功です。 |
+| `compare-files` | `file`, `other` | 2 つのファイルの中身（バイト）が同じなら成功です。 |
+| `create-file` | `file`、`fail-if-exists` | 空のファイルを作ります。既にあるファイルはそのまま残します（`fail-if-exists = true` なら失敗）。 |
+| `write-file` | `file`, `text`、`append` | `text`（UTF-8。`${...}` は置き換え）をファイルに書きます。フォルダーがなければ作ります。`append = true` なら末尾に追加します。 |
+| `set-variables` | `values` | `values = { YM = "202612" }`: 後のアクションと、それが実行するパイプライン・ワークフロー（宣言しているパラメーター）に値を設定します。 |
+| `check` | `value`, `is`、`to`, `as` | `value`（ふつうは `"${COUNT}"`）を `to` と `is` の方法で比べ、成り立てば成功です: `equal`、`not-equal`、`less`、`less-or-equal`、`greater`、`greater-or-equal`、`contains`、`not-contains`、`starts-with`、`ends-with`、`empty`、`not-empty`、`in`、`not-in`（`to` はカンマ区切りの一覧）。`as = "number"` で数値として比べます（指定がなければ、両方が数値なら数値、それ以外は文字列として比べます）。 |
+| `row-count` | `url`、`table` か `query`、`is`, `to` | 行数を数え、`to`（既定 0）と `is`（既定 `greater`: 行があれば成功）で比べます。 |
+| `check-db` | `url` か `urls` | すべての接続を開ければ成功です。 |
+| `shell` | `command`、`folder` | コマンドを `sh -c`（Linux、macOS）か `cmd /C`（Windows）で `folder`（既定はワークフローのフォルダー）で実行し、終了コード 0 なら成功です。`${NAME}` にはワークフローの値を入れ、環境変数としても渡します。それ以外の `${...}` はシェルの変数としてそのまま残します。失敗したときは標準エラーを表示します。 |
 | `success` | | ワークフローを成功で終えます。 |
 | `fail` | `message` | ワークフローを失敗で終え、メッセージを表示します。 |
 
