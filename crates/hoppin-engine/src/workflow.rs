@@ -36,6 +36,42 @@ pub const ACTION_TYPES: &[&str] = &[
 /// Keys every action may have.
 const COMMON_KEYS: &[&str] = &["name", "type", "note", "retries", "retry-wait", "parallel"];
 
+/// What copying or moving does when the target file exists.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum IfExists {
+    /// The action fails (nothing more is copied).
+    #[default]
+    Fail,
+    Overwrite,
+    /// Leaves both files as they are and goes on.
+    Skip,
+    /// Copies under a free name: `name_1.csv`, `name_2.csv`, ...
+    Rename,
+}
+
+impl IfExists {
+    pub const NAMES: [&'static str; 4] = ["fail", "overwrite", "skip", "rename"];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            IfExists::Fail => "fail",
+            IfExists::Overwrite => "overwrite",
+            IfExists::Skip => "skip",
+            IfExists::Rename => "rename",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<IfExists> {
+        Some(match s {
+            "fail" | "error" => IfExists::Fail,
+            "overwrite" | "replace" => IfExists::Overwrite,
+            "skip" | "keep" => IfExists::Skip,
+            "rename" | "unique" => IfExists::Rename,
+            _ => return None,
+        })
+    }
+}
+
 /// When a hop is followed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum When {
@@ -75,17 +111,24 @@ pub enum ActionKind {
     FileExists {
         file: String,
     },
-    /// Copies the files matching `files` (`*` and `?` in the last part)
-    /// into the folder `to`.
+    /// Copies the files matching `files` (`*` and `?` in the last part, or
+    /// a folder: the files in it) into the folder `to`.
     CopyFiles {
         files: String,
         to: String,
-        overwrite: bool,
+        /// When a file of the same name is already there.
+        if_exists: IfExists,
+        /// Also files in folders below, into the same folders below `to`.
+        subfolders: bool,
+        /// `to` names the target file (exactly one file may match).
+        to_file: bool,
     },
     MoveFiles {
         files: String,
         to: String,
-        overwrite: bool,
+        if_exists: IfExists,
+        subfolders: bool,
+        to_file: bool,
     },
     /// Deletes the files matching `files`; none matching is a success.
     DeleteFiles {
@@ -305,7 +348,14 @@ fn action(t: &Table, i: usize) -> Result<ActionDef, String> {
         "pipeline" | "workflow" => &["file", "params"],
         "sql" => &["url", "sql"],
         "file-exists" => &["file"],
-        "copy-files" | "move-files" => &["files", "to", "overwrite"],
+        "copy-files" | "move-files" => &[
+            "files",
+            "to",
+            "if-exists",
+            "overwrite",
+            "subfolders",
+            "to-file",
+        ],
         "delete-files" => &["files"],
         "create-folder" => &["folder"],
         "log" => &["text"],
@@ -380,18 +430,41 @@ fn action(t: &Table, i: usize) -> Result<ActionDef, String> {
         },
         "file-exists" => ActionKind::FileExists { file: req("file")? },
         "copy-files" | "move-files" => {
-            let (files, to, overwrite) = (req("files")?, req("to")?, flag("overwrite")?);
+            let (files, to) = (req("files")?, req("to")?);
+            let if_exists = match (opt("if-exists")?, flag("overwrite")?) {
+                (Some(v), _) => IfExists::parse(&v.to_ascii_lowercase()).ok_or_else(|| {
+                    let hint = closest(&v, IfExists::NAMES.iter().copied())
+                        .map(|c| format!("did you mean `{c}`? "))
+                        .unwrap_or_default();
+                    format!(
+                        "{what}: if-exists `{v}` is not known ({hint}write one of {})",
+                        IfExists::NAMES.join(", ")
+                    )
+                })?,
+                (None, true) => IfExists::Overwrite,
+                (None, false) => IfExists::Fail,
+            };
+            let (subfolders, to_file) = (flag("subfolders")?, flag("to-file")?);
+            if subfolders && to_file {
+                return Err(format!(
+                    "{what}: `to-file` copies one file, so `subfolders` cannot be used with it"
+                ));
+            }
             if ty == "copy-files" {
                 ActionKind::CopyFiles {
                     files,
                     to,
-                    overwrite,
+                    if_exists,
+                    subfolders,
+                    to_file,
                 }
             } else {
                 ActionKind::MoveFiles {
                     files,
                     to,
-                    overwrite,
+                    if_exists,
+                    subfolders,
+                    to_file,
                 }
             }
         }
@@ -540,16 +613,26 @@ impl WorkflowDef {
                 ActionKind::CopyFiles {
                     files,
                     to,
-                    overwrite,
+                    if_exists,
+                    subfolders,
+                    to_file,
                 }
                 | ActionKind::MoveFiles {
                     files,
                     to,
-                    overwrite,
+                    if_exists,
+                    subfolders,
+                    to_file,
                 } => {
                     let _ = writeln!(o, "files = {}\nto = {}", q(files), q(to));
-                    if *overwrite {
-                        let _ = writeln!(o, "overwrite = true");
+                    if *if_exists != IfExists::Fail {
+                        let _ = writeln!(o, "if-exists = {}", q(if_exists.name()));
+                    }
+                    if *subfolders {
+                        let _ = writeln!(o, "subfolders = true");
+                    }
+                    if *to_file {
+                        let _ = writeln!(o, "to-file = true");
                     }
                 }
                 ActionKind::DeleteFiles { files } => {
@@ -917,25 +1000,49 @@ impl Ctx<'_> {
             ActionKind::CopyFiles {
                 files,
                 to,
-                overwrite,
+                if_exists,
+                subfolders,
+                to_file,
             }
             | ActionKind::MoveFiles {
                 files,
                 to,
-                overwrite,
+                if_exists,
+                subfolders,
+                to_file,
             } => {
                 let moving = matches!(k, ActionKind::MoveFiles { .. });
-                let list = matching(&self.path(files)?)?;
+                let list = matching_tree(&self.path(files)?, *subfolders)?;
                 let to = self.path(to)?;
-                std::fs::create_dir_all(&to)
-                    .map_err(|e| format!("cannot create {}: {e}", to.display()))?;
-                for f in &list {
-                    let target = to.join(f.file_name().expect("a file"));
-                    if target.exists() && !overwrite {
-                        return Err(format!(
-                            "{} already exists; set overwrite = true to replace it",
-                            target.display()
-                        ));
+                if *to_file && list.len() > 1 {
+                    return Err(format!(
+                        "{} files match, but `to-file` names one target file ({})",
+                        list.len(),
+                        to.display()
+                    ));
+                }
+                let (mut done, mut skipped) = (0, 0);
+                for (f, rel) in &list {
+                    let mut target = if *to_file { to.clone() } else { to.join(rel) };
+                    if let Some(dir) = target.parent() {
+                        std::fs::create_dir_all(dir)
+                            .map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
+                    }
+                    if target.exists() {
+                        match if_exists {
+                            IfExists::Fail => {
+                                return Err(format!(
+                                    "{} already exists; set if-exists = \"overwrite\", \"skip\" or \"rename\" to go on",
+                                    target.display()
+                                ));
+                            }
+                            IfExists::Skip => {
+                                skipped += 1;
+                                continue;
+                            }
+                            IfExists::Rename => target = free_name(&target),
+                            IfExists::Overwrite => {}
+                        }
                     }
                     if moving {
                         if std::fs::rename(f, &target).is_err() {
@@ -947,12 +1054,13 @@ impl Ctx<'_> {
                         std::fs::copy(f, &target)
                             .map_err(|e| format!("cannot copy {}: {e}", f.display()))?;
                     }
+                    done += 1;
                 }
-                Ok(format!(
-                    "{} files {}",
-                    list.len(),
-                    if moving { "moved" } else { "copied" }
-                ))
+                let mut m = format!("{done} files {}", if moving { "moved" } else { "copied" });
+                if skipped > 0 {
+                    m.push_str(&format!(", {skipped} skipped (already there)"));
+                }
+                Ok(m)
             }
             ActionKind::DeleteFiles { files } => {
                 let list = matching(&self.path(files)?)?;
@@ -1013,6 +1121,67 @@ impl Ctx<'_> {
             env_file: self.opts.env_file.clone(),
         })
     }
+}
+
+/// `path` with `_1`, `_2`, ... before the extension: the first name that is
+/// free.
+fn free_name(path: &Path) -> PathBuf {
+    let stem = path
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let ext = path
+        .extension()
+        .map(|e| format!(".{}", e.to_string_lossy()))
+        .unwrap_or_default();
+    (1..)
+        .map(|n| path.with_file_name(format!("{stem}_{n}{ext}")))
+        .find(|p| !p.exists())
+        .expect("a free name")
+}
+
+/// The files `pattern` names, each with its path below the pattern's
+/// folder (just the file name unless `subfolders`).
+fn matching_tree(pattern: &Path, subfolders: bool) -> Result<Vec<(PathBuf, PathBuf)>, String> {
+    let name = pattern
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_default();
+    let (dir, mask) = if pattern.is_dir() && !name.contains(['*', '?']) {
+        (pattern.to_path_buf(), "*".to_string())
+    } else {
+        (
+            pattern.parent().unwrap_or(Path::new(".")).to_path_buf(),
+            name,
+        )
+    };
+    if !subfolders {
+        return Ok(matching(pattern)?
+            .into_iter()
+            .map(|p| {
+                let rel = PathBuf::from(p.file_name().expect("a file"));
+                (p, rel)
+            })
+            .collect());
+    }
+    let mut out = Vec::new();
+    let mut stack = vec![dir.clone()];
+    while let Some(d) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&d) else {
+            continue;
+        };
+        for e in entries.flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                stack.push(p);
+            } else if wildcard(&mask, &e.file_name().to_string_lossy()) {
+                let rel = p.strip_prefix(&dir).unwrap_or(&p).to_path_buf();
+                out.push((p, rel));
+            }
+        }
+    }
+    out.sort();
+    Ok(out)
 }
 
 /// The files `pattern` names: one path, or `*` / `?` in its last part.
@@ -1171,5 +1340,71 @@ when = "failure"
             let e = parse(src).unwrap_err();
             assert!(e.contains(msg), "{src}: {e}");
         }
+    }
+}
+
+#[cfg(test)]
+mod file_tests {
+    use super::*;
+
+    fn run_toml(dir: &Path, src: &str) -> WorkflowResult {
+        let def = parse(src).unwrap();
+        let opts = RunOptions {
+            base_dir: dir.to_path_buf(),
+            ..RunOptions::default()
+        };
+        run(&def, &opts).unwrap()
+    }
+
+    #[test]
+    fn copy_options() {
+        let dir = std::env::temp_dir().join(format!("hoppin-wf-copy-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("in/sub")).unwrap();
+        std::fs::create_dir_all(dir.join("out")).unwrap();
+        std::fs::write(dir.join("in/a.csv"), "new").unwrap();
+        std::fs::write(dir.join("in/sub/b.csv"), "b").unwrap();
+        std::fs::write(dir.join("out/a.csv"), "old").unwrap();
+        let wf = |extra: &str| {
+            format!(
+                "[[actions]]\nname = 'c'\ntype = 'copy-files'\nfiles = 'in/*.csv'\nto = 'out'\n{extra}"
+            )
+        };
+        // Fails by default, and says how to go on.
+        let r = run_toml(&dir, &wf(""));
+        assert!(
+            !r.ok && r.actions[0].message.contains("if-exists"),
+            "{:?}",
+            r.actions
+        );
+        let r = run_toml(&dir, &wf("if-exists = 'skip'"));
+        assert!(
+            r.ok && r.actions[0].message.contains("1 skipped"),
+            "{:?}",
+            r.actions
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.join("out/a.csv")).unwrap(),
+            "old"
+        );
+        let r = run_toml(&dir, &wf("if-exists = 'rename'\nsubfolders = true"));
+        assert!(r.ok, "{:?}", r.actions);
+        assert_eq!(
+            std::fs::read_to_string(dir.join("out/a_1.csv")).unwrap(),
+            "new"
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.join("out/sub/b.csv")).unwrap(),
+            "b"
+        );
+        let r = run_toml(
+            &dir,
+            "[[actions]]\nname = 'm'\ntype = 'move-files'\nfiles = 'in/a.csv'\nto = 'done/売上.csv'\nto-file = true\n",
+        );
+        assert!(r.ok, "{:?}", r.actions);
+        assert!(dir.join("done/売上.csv").is_file() && !dir.join("in/a.csv").exists());
+        let e = parse("[[actions]]\nname = 'c'\ntype = 'copy-files'\nfiles = 'a'\nto = 'b'\nif-exists = 'skp'\n")
+            .unwrap_err();
+        assert!(e.contains("did you mean `skip`"), "{e}");
     }
 }

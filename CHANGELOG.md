@@ -7,9 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Migration status (roadmap Phase 4.1): `hoppin hop analyze` sorts pipelines and workflows into Ready, Ready with warnings, Partial, Planned and Unsupported for the current version, by converting each file as `hoppin hop import` would, and shows the reasons; the cumulative table is labelled as including planned work. A workflow that runs a file that is not ready is Partial ([#82])
+- Copy and move settings: `if-exists` (`fail`, `overwrite`, `skip`, `rename`), `subfolders` and `to-file` for `copy-files` and `move-files`; Hop Copy / Move files keep these settings, and an action with several source folders becomes one action per source ([#82])
+
 ### Changed
 
 - Documentation brought up to date with 0.5.0: the READMEs (English, Japanese, Simplified Chinese) describe pipelines and workflows, and the English period replace page gets the row filter, unpivot and `--max-change` sections ([#84])
+
+### Fixed
+
+- `hoppin hop analyze` no longer says that only Phases 1 and 2 are released ([#82])
+- Hop Copy files without “replace existing files” now leaves existing files alone, as Hop does, instead of failing ([#82])
 
 ## [0.5.0] - 2026-12-17
 
@@ -371,6 +381,7 @@ First published release (`hoppin` (CLI, `cargo install hoppin`), `hoppin-core`, 
 [#72]: https://github.com/kent-tokyo/hoppin/pull/72
 [#73]: https://github.com/kent-tokyo/hoppin/pull/73
 [#84]: https://github.com/kent-tokyo/hoppin/pull/84
+[#82]: https://github.com/kent-tokyo/hoppin/pull/82
 [#80]: https://github.com/kent-tokyo/hoppin/pull/80
 [#79]: https://github.com/kent-tokyo/hoppin/pull/79
 [#78]: https://github.com/kent-tokyo/hoppin/pull/78

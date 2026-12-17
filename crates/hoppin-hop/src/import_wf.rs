@@ -8,7 +8,7 @@
 
 use std::path::{Path, PathBuf};
 
-use hoppin_engine::workflow::{ActionDef, ActionKind, When, WorkflowDef, WorkflowHop};
+use hoppin_engine::workflow::{ActionDef, ActionKind, IfExists, When, WorkflowDef, WorkflowHop};
 
 use crate::import::{DbCtx, environment_values, parameters, project_values};
 use crate::model::{Condition, HopFile, Kind, Step};
@@ -77,6 +77,8 @@ pub fn convert(
         .map(|s| s.name.as_str())
         .collect();
     let mut actions = Vec::new();
+    // Hop actions that became several (one per source folder).
+    let mut split: Vec<(String, Vec<String>)> = Vec::new();
     for s in &file.steps {
         if s.type_id == "SPECIAL" {
             if yes(&s.element, "repeat") {
@@ -88,14 +90,34 @@ pub fn convert(
             continue;
         }
         match action(s, &mut notes, &mut db) {
-            Ok(kind) => actions.push(ActionDef {
-                name: s.name.clone(),
-                kind,
-                note: None,
-                retries: 0,
-                retry_wait: 0,
-                parallel: yes(&s.element, "parallel"),
-            }),
+            Ok(kinds) => {
+                let n = kinds.len();
+                let mut names = Vec::new();
+                for (i, kind) in kinds.into_iter().enumerate() {
+                    let name = if i == 0 {
+                        s.name.clone()
+                    } else {
+                        format!("{} ({})", s.name, i + 1)
+                    };
+                    names.push(name.clone());
+                    actions.push(ActionDef {
+                        name,
+                        kind,
+                        note: None,
+                        retries: 0,
+                        retry_wait: 0,
+                        parallel: i + 1 == n && yes(&s.element, "parallel"),
+                    });
+                }
+                if n > 1 {
+                    notes.push(format!(
+                        "{}: one action per source ({}), run one after the other",
+                        s.name,
+                        names.join(", ")
+                    ));
+                    split.push((s.name.clone(), names));
+                }
+            }
             Err(e) => problems.push(format!("{} ({}): {e}", s.name, s.type_id)),
         }
     }
@@ -122,6 +144,46 @@ pub fn convert(
                 Condition::Failure => When::Failure,
             },
         });
+    }
+    // A split action: the parts run in turn; its success hops leave from
+    // the last part, its failure hops from every part.
+    for (orig, parts) in &split {
+        let last = parts.last().expect("parts").clone();
+        let mut out = Vec::new();
+        for h in hops.drain(..) {
+            if &h.from != orig {
+                out.push(h);
+                continue;
+            }
+            match h.when {
+                When::Success => out.push(WorkflowHop {
+                    from: last.clone(),
+                    ..h
+                }),
+                When::Failure | When::Always => {
+                    for (i, p) in parts.iter().enumerate() {
+                        let when = if i + 1 == parts.len() {
+                            h.when
+                        } else {
+                            When::Failure
+                        };
+                        out.push(WorkflowHop {
+                            from: p.clone(),
+                            to: h.to.clone(),
+                            when,
+                        });
+                    }
+                }
+            }
+        }
+        for w in parts.windows(2) {
+            out.push(WorkflowHop {
+                from: w[0].clone(),
+                to: w[1].clone(),
+                when: When::Success,
+            });
+        }
+        hops = out;
     }
     // Actions that only the start action led to run first; others that
     // nothing leads to (left unconnected in Hop) would run too.
@@ -217,10 +279,10 @@ fn required(e: &Element, name: &str) -> Result<String, String> {
         .ok_or_else(|| format!("<{name}> is empty"))
 }
 
-fn action(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<ActionKind, String> {
+fn action(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<ActionKind>, String> {
     let e = &s.element;
     let name = &s.name;
-    Ok(match s.type_id.as_str() {
+    Ok(vec![match s.type_id.as_str() {
         "PIPELINE" | "WORKFLOW" => {
             let file = required(e, "filename")?;
             if yes(e, "exec_per_row") || yes(e, "params_from_previous") {
@@ -286,52 +348,68 @@ fn action(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<ActionKin
                 .child("fields")
                 .map(|f| f.children_named("field").collect())
                 .unwrap_or_default();
-            let [field] = fields.as_slice() else {
-                return Err(format!(
-                    "{} source folders; Hoppin takes one per action, split it into several actions",
-                    fields.len()
-                ));
-            };
+            if fields.is_empty() {
+                return Err("no source folder or file".into());
+            }
             if yes(e, "arg_from_previous") {
                 return Err("takes the files from the previous result; not supported yet".into());
             }
-            if yes(e, "include_subfolders") {
-                notes.push(format!("{name}: subfolders are not included"));
-            }
-            if yes(e, "destination_is_a_file") {
-                return Err("the destination is a file; Hoppin copies into a folder".into());
-            }
-            let src = required(field, "source_filefolder")?;
-            let to = required(field, "destination_filefolder")?;
-            let files = with_wildcard(&src, field.text_of("wildcard"))?;
-            let moving = s.type_id == "MOVE_FILES";
-            let overwrite = if moving {
+            let moving = s.type_id == "MOVE_FILES" || yes(e, "remove_source_files");
+            let if_exists = if s.type_id == "MOVE_FILES" {
                 match e.text_of("if_file_exists").unwrap_or("do_nothing") {
-                    "overwrite_file" => true,
-                    "fail" => false,
+                    "overwrite_file" => IfExists::Overwrite,
+                    "unique_name" => IfExists::Rename,
+                    "fail" => IfExists::Fail,
+                    "do_nothing" => IfExists::Skip,
                     other => {
+                        let what = match other {
+                            "delete_file" => "deletes the source file".to_string(),
+                            "move_file" => format!(
+                                "moves the source file to {}",
+                                e.text_of("destinationFolder").unwrap_or("another folder")
+                            ),
+                            o => format!("does `{o}`"),
+                        };
                         notes.push(format!(
-                            "{name}: when a file exists Hop does `{other}`; Hoppin fails (set overwrite = true to replace)"
+                            "{name}: when the target file exists Hop {what}; Hoppin leaves it where it is (if-exists = \"skip\")"
                         ));
-                        false
+                        IfExists::Skip
                     }
                 }
+            } else if yes(e, "overwrite_files") {
+                IfExists::Overwrite
             } else {
-                yes(e, "overwrite_files")
+                IfExists::Skip
             };
-            if moving || yes(e, "remove_source_files") {
-                ActionKind::MoveFiles {
-                    files,
-                    to,
-                    overwrite,
-                }
-            } else {
-                ActionKind::CopyFiles {
-                    files,
-                    to,
-                    overwrite,
-                }
+            let subfolders = yes(e, "include_subfolders");
+            let to_file = yes(e, "destination_is_a_file");
+            if subfolders && to_file {
+                return Err("copies subfolders into one destination file; not supported".into());
             }
+            let mut out = Vec::new();
+            for field in fields {
+                let src = required(field, "source_filefolder")?;
+                let to = required(field, "destination_filefolder")?;
+                let files = with_wildcard(&src, field.text_of("wildcard"))?;
+                out.push(if moving {
+                    ActionKind::MoveFiles {
+                        files,
+                        to,
+                        if_exists,
+                        subfolders,
+                        to_file,
+                    }
+                } else {
+                    ActionKind::CopyFiles {
+                        files,
+                        to,
+                        if_exists,
+                        subfolders,
+                        to_file,
+                    }
+                });
+            }
+            return Ok(out);
         }
         "DELETE_FILE" => {
             if yes(e, "fail_if_file_not_exists") {
@@ -349,18 +427,19 @@ fn action(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<ActionKin
                 .child("fields")
                 .map(|f| f.children_named("field").collect())
                 .unwrap_or_default();
-            let [field] = fields.as_slice() else {
-                return Err(format!(
-                    "{} paths; Hoppin takes one per action, split it into several actions",
-                    fields.len()
-                ));
-            };
+            if fields.is_empty() {
+                return Err("no file or folder to delete".into());
+            }
             if yes(e, "include_subfolders") {
-                notes.push(format!("{name}: subfolders are not included"));
+                return Err("deletes files in subfolders too; not supported yet".into());
             }
-            ActionKind::DeleteFiles {
-                files: with_wildcard(&required(field, "name")?, field.text_of("filemask"))?,
+            let mut out = Vec::new();
+            for field in fields {
+                out.push(ActionKind::DeleteFiles {
+                    files: with_wildcard(&required(field, "name")?, field.text_of("filemask"))?,
+                });
             }
+            return Ok(out);
         }
         "CREATE_FOLDER" => {
             if yes(e, "fail_of_folder_exists") {
@@ -409,7 +488,7 @@ fn action(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<ActionKin
                 s => s.label(),
             });
         }
-    })
+    }])
 }
 
 /// `folder` + Hop's wildcard (a regular expression) as a Hoppin file
@@ -521,5 +600,68 @@ mod tests {
             imported_name("${PROJECT_HOME}/x.hpl"),
             "${PROJECT_HOME}/x.hoppin.toml"
         );
+    }
+}
+
+#[cfg(test)]
+mod import_tests {
+    use super::*;
+
+    const HWF: &str = r#"<workflow><name>w</name>
+<actions>
+<action><name>Start</name><type>SPECIAL</type></action>
+<action><name>copy</name><type>COPY_FILES</type>
+<overwrite_files>N</overwrite_files><include_subfolders>Y</include_subfolders>
+<fields>
+<field><source_filefolder>in/a</source_filefolder><destination_filefolder>out/a</destination_filefolder><wildcard>.*\.csv</wildcard></field>
+<field><source_filefolder>in/b</source_filefolder><destination_filefolder>out/b</destination_filefolder></field>
+</fields></action>
+<action><name>move</name><type>MOVE_FILES</type><if_file_exists>unique_name</if_file_exists>
+<fields><field><source_filefolder>out/a/x.csv</source_filefolder><destination_filefolder>done/x.csv</destination_filefolder></field></fields>
+<destination_is_a_file>Y</destination_is_a_file></action>
+<action><name>ng</name><type>ABORT</type></action>
+</actions>
+<hops>
+<hop><from>Start</from><to>copy</to><enabled>Y</enabled><unconditional>Y</unconditional></hop>
+<hop><from>copy</from><to>move</to><enabled>Y</enabled><evaluation>Y</evaluation></hop>
+<hop><from>copy</from><to>ng</to><enabled>Y</enabled><evaluation>N</evaluation></hop>
+</hops></workflow>"#;
+
+    #[test]
+    fn file_actions() {
+        let dir = std::env::temp_dir().join(format!("hoppin-wfimp-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = HopFile::parse(HWF.as_bytes()).unwrap();
+        let project = Project::find(&dir.join("w.hwf"));
+        let r = convert(&file, &project, &dir, &[]).unwrap();
+        let d = &r.definition;
+        let names: Vec<&str> = d.actions.iter().map(|a| a.name.as_str()).collect();
+        assert_eq!(names, ["copy", "copy (2)", "move", "ng"]);
+        assert!(matches!(
+            &d.actions[0].kind,
+            ActionKind::CopyFiles { files, if_exists: IfExists::Skip, subfolders: true, .. } if files == "in/a/*.csv"
+        ));
+        assert!(matches!(
+            &d.actions[2].kind,
+            ActionKind::MoveFiles {
+                if_exists: IfExists::Rename,
+                to_file: true,
+                ..
+            }
+        ));
+        let hops: Vec<(&str, &str, When)> = d
+            .hops
+            .iter()
+            .map(|h| (h.from.as_str(), h.to.as_str(), h.when))
+            .collect();
+        for want in [
+            ("copy (2)", "move", When::Success),
+            ("copy", "ng", When::Failure),
+            ("copy (2)", "ng", When::Failure),
+            ("copy", "copy (2)", When::Success),
+        ] {
+            assert!(hops.contains(&want), "{want:?} in {hops:?}");
+        }
+        assert!(!hops.contains(&("copy", "move", When::Success)));
     }
 }
