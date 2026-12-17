@@ -9,7 +9,9 @@
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
-use hoppin_engine::definition::{HopDef, PipelineDef, Route, StepDef, StepKind, parse_type};
+use hoppin_engine::definition::{
+    HopDef, MergeMode, PipelineDef, Route, StepDef, StepKind, parse_type,
+};
 
 use crate::model::{HopFile, Kind, Step};
 use crate::project::Project;
@@ -105,9 +107,11 @@ pub fn convert(
         urls: Vec::new(),
     };
     let mut hops: Vec<HopDef> = Vec::new();
+    let mut layout = Vec::new();
     for s in order {
         match step(s, &mut notes, &mut db) {
             Ok(mut v) => {
+                place(s, &v, &mut layout);
                 let first = v[0].name.clone();
                 let last = v[v.len() - 1].name.clone();
                 let main = v
@@ -262,6 +266,23 @@ pub fn convert(
     for st in &mut steps {
         replace_text(&mut st.kind, &here);
     }
+    // A password in an sftp:// file name stays out of the definition.
+    let had_password = std::cell::Cell::new(false);
+    let strip = |s: &str| match sftp_password(s) {
+        Some(clean) => {
+            had_password.set(true);
+            clean
+        }
+        None => s.to_string(),
+    };
+    for st in &mut steps {
+        replace_text(&mut st.kind, &strip);
+    }
+    if had_password.get() {
+        notes.push(
+            "an sftp:// file name had a password; it is not written to the file: set HOPPIN_SFTP_PASSWORD, or sign in with a key (HOPPIN_SFTP_KEY)".into(),
+        );
+    }
     let _ = folder;
 
     Ok(Imported {
@@ -272,10 +293,21 @@ pub fn convert(
             steps,
             hops,
             distribute,
+            layout,
         },
         notes,
     })
     .and_then(tidy)
+}
+
+/// `sftp://user:secret@host/x` → `sftp://user@host/x`; `None` when there is
+/// no password.
+fn sftp_password(s: &str) -> Option<String> {
+    let rest = s.strip_prefix("sftp://")?;
+    let (authority, path) = rest.split_once('/').unwrap_or((rest, ""));
+    let (auth, host) = authority.rsplit_once('@')?;
+    let (user, _) = auth.split_once(':')?;
+    Some(format!("sftp://{user}@{host}/{path}"))
 }
 
 /// Parameters of an imported file: its own, then the connection URLs, then
@@ -447,19 +479,33 @@ impl DbCtx<'_> {
             "POSTGRESQL" | "REDSHIFT" | "GREENPLUM" => "postgres",
             "MYSQL" => "mysql",
             "MARIADB" => "mariadb",
+            "MSSQL" | "MSSQLNATIVE" => "sqlserver",
+            "ORACLE" => "oracle",
             "SQLITE" => "sqlite",
             other => {
                 return Err(format!(
-                    "connection `{name}` is {other}; Hoppin connects to PostgreSQL, MySQL, MariaDB and SQLite now (more databases: roadmap Phase 5)"
+                    "connection `{name}` is {other}; Hoppin connects to PostgreSQL, MySQL, MariaDB, SQL Server, Oracle and SQLite; export the data to CSV or Parquet, or tell us which database you need"
                 ));
             }
         };
+        if scheme == "sqlserver" {
+            notes.push(format!(
+                "connection `{name}` (SQL Server): if the server uses a self-signed certificate, add ?trust_server_certificate=true to {param}"
+            ));
+        }
+        if scheme == "oracle" {
+            notes.push(format!(
+                "connection `{name}` (Oracle): Hoppin connects by service name; if `{}` is a SID, put the service name in {param}",
+                get("databaseName").trim_start_matches('/')
+            ));
+        }
         if !get("manualUrl").is_empty() {
             notes.push(format!(
                 "connection `{name}` uses a manual JDBC URL; check the default of {param}"
             ));
         }
-        let db = get("databaseName");
+        // Hop writes Oracle service names as `/SERVICE`.
+        let db = get("databaseName").trim_start_matches('/').to_string();
         let url = if scheme == "sqlite" {
             format!("sqlite://{db}")
         } else {
@@ -498,13 +544,36 @@ fn replace_text(k: &mut StepKind, f: &dyn Fn(&str) -> String) {
         StepKind::CsvInput { file, .. }
         | StepKind::ExcelInput { file, .. }
         | StepKind::CsvOutput { file, .. }
-        | StepKind::ExcelOutput { file } => *file = f(file),
+        | StepKind::ExcelOutput { file }
+        | StepKind::JsonInput { file, .. }
+        | StepKind::JsonOutput { file, .. }
+        | StepKind::ParquetInput { file, .. }
+        | StepKind::ParquetOutput { file, .. } => *file = f(file),
         _ => {}
     }
 }
 
 /// Steps in the order rows flow; hops left out when they only say "in the
 /// order written".
+/// Where Hop drew a transform (`<GUI><xloc>`, `<yloc>`): the steps it
+/// became are placed there for the web UI's editor, side by side when
+/// there are several. Hop's icons are small, the editor's steps are cards
+/// with names, so the canvas is spread out a little.
+fn place(s: &Step, made: &[StepDef], layout: &mut hoppin_engine::definition::Layout) {
+    let Some(gui) = s.element.child("GUI") else {
+        return;
+    };
+    let num = |k: &str| gui.text_of(k).and_then(|t| t.trim().parse::<i64>().ok());
+    let (Some(x), Some(y)) = (num("xloc"), num("yloc")) else {
+        return;
+    };
+    let (x, y) = (x * 2, y * 3 / 2);
+    let main = made.iter().position(|d| d.name == s.name).unwrap_or(0) as i64;
+    for (i, d) in made.iter().enumerate() {
+        layout.push((d.name.clone(), (x + (i as i64 - main) * 256, y)));
+    }
+}
+
 fn tidy(mut imported: Imported) -> Result<Imported, String> {
     let def = &mut imported.definition;
     let order: Vec<String> = def
@@ -629,6 +698,88 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
                 header: yes(e, "header"),
             })
         }
+        "JsonInput" => {
+            if yes(e, "IsInFields") == Some(true) || yes(e, "readurl") == Some(true) {
+                return Err("reads JSON from a field or a URL; only files for now".into());
+            }
+            let f = e.child("file").ok_or("no file")?;
+            let names: Vec<&str> = f
+                .children_named("name")
+                .map(|n| n.text.trim())
+                .filter(|n| !n.is_empty())
+                .collect();
+            if names.len() != 1 || f.text_of("filemask").is_some() {
+                return Err(
+                    "reads several files or a file mask; one file per pipeline for now".into(),
+                );
+            }
+            // `$.data.items[*].customer.name` → path `data.items`, column
+            // `customer.name` (renamed to the Hop field name).
+            let mut root: Option<String> = None;
+            let mut keep = Vec::new();
+            let mut rename = Vec::new();
+            for fld in e
+                .child("fields")
+                .map(|f| f.children_named("field"))
+                .into_iter()
+                .flatten()
+            {
+                let name = fld.text_of("name").unwrap_or("").trim().to_string();
+                let path = fld.text_of("path").unwrap_or("").trim();
+                let (prefix, column) = json_path(path).ok_or_else(|| {
+                    format!(
+                        "JSONPath {path:?} of field {name}: only paths like $.items[*].name \
+                         or $[*].name are supported"
+                    )
+                })?;
+                match &root {
+                    None => root = Some(prefix),
+                    Some(r) if *r != prefix => {
+                        return Err(format!(
+                            "fields read from two arrays ({r} and {prefix}); one array per step"
+                        ));
+                    }
+                    _ => {}
+                }
+                if column != name {
+                    rename.push((column.clone(), name));
+                }
+                keep.push(column);
+            }
+            if keep.is_empty() {
+                return Err("no fields are set".into());
+            }
+            if e.text_of("limit").is_some_and(|l| l.trim() != "0") {
+                note("the row limit is not carried over".into());
+            }
+            if e.child("fields").is_some_and(|f| {
+                f.children_named("field")
+                    .any(|x| x.text_of("type").is_some_and(|t| t != "String"))
+            }) {
+                note(
+                    "field types come from the JSON values; add a cast step where a type matters"
+                        .into(),
+                );
+            }
+            let mut out = vec![StepDef {
+                name: s.name.clone(),
+                kind: StepKind::JsonInput {
+                    file: names[0].to_string(),
+                    format: None,
+                    path: root.filter(|r| !r.is_empty()),
+                    columns: keep,
+                },
+                note: None,
+            }];
+            if !rename.is_empty() {
+                out.push(StepDef {
+                    name: named(&s.name, "field names"),
+                    kind: StepKind::Rename { columns: rename },
+                    note: None,
+                });
+            }
+            Ok(out)
+        }
         "ExcelInput" => {
             let f = e.child("file").ok_or("no file")?;
             let names: Vec<&str> = f
@@ -669,6 +820,7 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
                 file: names[0].to_string(),
                 sheet,
                 header_row: Some(if header { start + 1 } else { 0 }),
+                range: None,
             })
         }
         "TextFileOutput" => {
@@ -719,6 +871,96 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
             });
             Ok(out)
         }
+        "ParquetFileOutput" => {
+            let base = e
+                .text_of("filename_base")
+                .map(str::trim)
+                .filter(|b| !b.is_empty())
+                .ok_or("no file name")?;
+            let ext = e
+                .text_of("filename_ext")
+                .map(str::trim)
+                .filter(|x| !x.is_empty())
+                .unwrap_or("parquet");
+            let file = format!("{base}.{}", ext.trim_start_matches('.'));
+            for (flag, what) in [
+                ("filename_include_date", "a date in the file name"),
+                ("filename_include_time", "a time in the file name"),
+                (
+                    "filename_include_datetime",
+                    "a date and time in the file name",
+                ),
+                ("filename_include_copy", "copy numbers in the file name"),
+                ("filename_include_split", "splitting into several files"),
+            ] {
+                if yes(e, flag) == Some(true) {
+                    return Err(format!("{what} is not supported yet"));
+                }
+            }
+            if e.child("partition_fields")
+                .is_some_and(|p| p.children_named("partition_field").next().is_some())
+            {
+                return Err(
+                    "partitioned output (one folder per value) is not supported yet".into(),
+                );
+            }
+            let codec = e.text_of("compression_codec").unwrap_or("").trim();
+            let compression = match codec.to_ascii_uppercase().as_str() {
+                "" | "SNAPPY" => None,
+                "ZSTD" => Some("zstd".to_string()),
+                "UNCOMPRESSED" => Some("none".to_string()),
+                other => {
+                    note(format!(
+                        "compression {other} is written as Snappy (Hoppin writes Snappy, ZSTD or uncompressed)"
+                    ));
+                    None
+                }
+            };
+            let mut out = Vec::new();
+            let mut keep = Vec::new();
+            let mut rename = Vec::new();
+            for fld in e
+                .child("fields")
+                .map(|f| f.children_named("field"))
+                .into_iter()
+                .flatten()
+            {
+                let source = fld.text_of("source_field").unwrap_or("").trim().to_string();
+                if source.is_empty() {
+                    continue;
+                }
+                let target = fld.text_of("target_field").unwrap_or("").trim().to_string();
+                if !target.is_empty() && target != source {
+                    rename.push((source.clone(), target));
+                }
+                keep.push(source);
+            }
+            if !keep.is_empty() {
+                note("Parquet column types follow Hoppin's types (decimal, integer, date, ...); add a cast step to change one".into());
+                out.push(StepDef {
+                    name: named(&s.name, "columns"),
+                    kind: StepKind::Select { columns: keep },
+                    note: None,
+                });
+            }
+            if !rename.is_empty() {
+                out.push(StepDef {
+                    name: named(&s.name, "field names"),
+                    kind: StepKind::Rename { columns: rename },
+                    note: None,
+                });
+            }
+            out.push(StepDef {
+                name: s.name.clone(),
+                kind: StepKind::ParquetOutput { file, compression },
+                note: None,
+            });
+            Ok(out)
+        }
+        "ParquetFileInput" => Err(format!(
+            "Hop reads the file names from field `{}` of the incoming rows; replace it with a parquet-input step and set its `file`",
+            e.text_of("filename_field").unwrap_or("?").trim()
+        )),
         "TypeExitExcelWriterTransform" => {
             let file = file_name(e).ok_or("no file name")?;
             if !file.to_ascii_lowercase().ends_with(".xlsx") {
@@ -798,6 +1040,7 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
                 url,
                 query: Some(sql),
                 table: None,
+                incremental: None,
             })
         }
         "DBLookup" => {
@@ -1022,6 +1265,237 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
                     url: db.url(conn, notes)?,
                     table,
                     truncate: yes(e, "truncate") == Some(true),
+                    mode: None,
+                    keys: Vec::new(),
+                    update: Vec::new(),
+                },
+                note: None,
+            });
+            Ok(out)
+        }
+        "PGBulkLoader" | "MySqlBulkLoader" => {
+            let conn = s
+                .connection
+                .as_deref()
+                .ok_or("no database connection is set")?;
+            let table = e.text_of("table").unwrap_or("").trim();
+            if table.is_empty() {
+                return Err("no target table is set".into());
+            }
+            let table = match e.text_of("schema").map(str::trim).filter(|x| !x.is_empty()) {
+                Some(schema) => format!("{schema}.{table}"),
+                None => table.to_string(),
+            };
+            let (truncate, mode) = if s.type_id == "PGBulkLoader" {
+                match e.text_of("load_action").map(str::trim).unwrap_or("INSERT") {
+                    "" | "INSERT" => (false, None),
+                    "TRUNCATE" => (true, None),
+                    other => return Err(format!("load action {other:?} is not supported")),
+                }
+            } else if yes(e, "replace") == Some(true) {
+                // LOAD DATA … REPLACE: a row whose key exists replaces it.
+                note(
+                    "REPLACE became mode = \"upsert\" on the table's primary key: \
+                      existing rows are updated in place instead of deleted and inserted again; \
+                      two rows with the same key in the file stop the load (MySQL kept the last)"
+                        .into(),
+                );
+                (false, Some(MergeMode::Upsert))
+            } else if yes(e, "ignore") == Some(true) {
+                // LOAD DATA … IGNORE: a row whose key exists is skipped.
+                note(
+                    "IGNORE became mode = \"insert-new\" on the table's primary key; \
+                      Hop also kept the first of two rows with the same key in the file, \
+                      Hoppin stops on such rows instead (add a unique step to keep one)"
+                        .into(),
+                );
+                (false, Some(MergeMode::InsertNew))
+            } else {
+                (false, None)
+            };
+            note(
+                "bulk loads use db-output: COPY on PostgreSQL, batched inserts on MySQL, \
+                  in one transaction"
+                    .into(),
+            );
+            let mut keep = Vec::new();
+            let mut rename = Vec::new();
+            for m in e.children_named("mapping") {
+                let column = m.text_of("field_name").unwrap_or("").trim().to_string();
+                let stream = m
+                    .text_of("stream_name")
+                    .map(str::trim)
+                    .filter(|x| !x.is_empty())
+                    .unwrap_or(&column)
+                    .to_string();
+                if column.is_empty() {
+                    continue;
+                }
+                if stream != column {
+                    rename.push((stream.clone(), column));
+                }
+                keep.push(stream);
+            }
+            let mut out = Vec::new();
+            if !keep.is_empty() {
+                out.push(StepDef {
+                    name: named(&s.name, "fields"),
+                    kind: StepKind::Select { columns: keep },
+                    note: None,
+                });
+            }
+            if !rename.is_empty() {
+                out.push(StepDef {
+                    name: named(&s.name, "column names"),
+                    kind: StepKind::Rename { columns: rename },
+                    note: None,
+                });
+            }
+            out.push(StepDef {
+                name: s.name.clone(),
+                kind: StepKind::DbOutput {
+                    url: db.url(conn, notes)?,
+                    table,
+                    truncate,
+                    mode,
+                    keys: Vec::new(),
+                    update: Vec::new(),
+                },
+                note: None,
+            });
+            Ok(out)
+        }
+        "InsertUpdate" | "Update" | "Delete" => {
+            let conn = s
+                .connection
+                .as_deref()
+                .ok_or("no database connection is set")?;
+            let lookup = e.child("lookup").ok_or("no target table is set")?;
+            let table = lookup.text_of("table").unwrap_or("").trim();
+            if table.is_empty() {
+                return Err("no target table is set".into());
+            }
+            let table = match lookup
+                .text_of("schema")
+                .map(str::trim)
+                .filter(|x| !x.is_empty())
+            {
+                Some(schema) => format!("{schema}.{table}"),
+                None => table.to_string(),
+            };
+            // (stream field, table column) pairs: keys, then values.
+            let mut keys = Vec::new();
+            for k in lookup.children_named("key") {
+                let stream = k.text_of("name").unwrap_or("").trim().to_string();
+                let column = k.text_of("field").unwrap_or("").trim().to_string();
+                let cond = k.text_of("condition").unwrap_or("=").trim();
+                if cond != "=" {
+                    return Err(format!(
+                        "key condition {cond:?} on {column}: only = keys are supported"
+                    ));
+                }
+                if stream.is_empty() || column.is_empty() {
+                    continue;
+                }
+                keys.push((stream, column));
+            }
+            if keys.is_empty() {
+                return Err("no key fields are set".into());
+            }
+            let mut values = Vec::new();
+            let mut update = Vec::new();
+            if s.type_id != "Delete" {
+                for v in lookup.children_named("value") {
+                    let column = v.text_of("name").unwrap_or("").trim().to_string();
+                    let stream = v
+                        .text_of("rename")
+                        .map(str::trim)
+                        .filter(|x| !x.is_empty())
+                        .unwrap_or(&column)
+                        .to_string();
+                    if column.is_empty() {
+                        continue;
+                    }
+                    if s.type_id == "Update" || yes(v, "update") != Some(false) {
+                        update.push(column.clone());
+                    }
+                    values.push((stream, column));
+                }
+            }
+            let mode = match s.type_id.as_str() {
+                "InsertUpdate" => {
+                    if yes(e, "update_bypassed") == Some(true) || update.is_empty() {
+                        return Err(
+                            "inserting only new rows (no updates) is not supported yet".into()
+                        );
+                    }
+                    MergeMode::Upsert
+                }
+                "Update" => {
+                    if yes(e, "error_ignored") == Some(true) {
+                        note(
+                            "Hop ignored rows with no matching key; Hoppin stops before \
+                              changing anything when a key is missing"
+                                .into(),
+                        );
+                    }
+                    if update.is_empty() {
+                        return Err("no fields to update are set".into());
+                    }
+                    MergeMode::Update
+                }
+                _ => MergeMode::Delete,
+            };
+            note(format!(
+                "{} by key in one transaction; a key that appears twice in the input stops \
+                 the load",
+                mode.name()
+            ));
+            let mut keep = Vec::new();
+            let mut rename = Vec::new();
+            for (stream, column) in keys.iter().chain(&values) {
+                if keep.contains(stream) {
+                    if rename
+                        .iter()
+                        .any(|(st, c): &(String, String)| st == stream && c != column)
+                    {
+                        return Err(format!(
+                            "field {stream} is written to two columns; Hoppin writes each field once"
+                        ));
+                    }
+                    continue;
+                }
+                if stream != column {
+                    rename.push((stream.clone(), column.clone()));
+                }
+                keep.push(stream.clone());
+            }
+            let mut out = vec![StepDef {
+                name: named(&s.name, "fields"),
+                kind: StepKind::Select { columns: keep },
+                note: None,
+            }];
+            if !rename.is_empty() {
+                out.push(StepDef {
+                    name: named(&s.name, "column names"),
+                    kind: StepKind::Rename { columns: rename },
+                    note: None,
+                });
+            }
+            let all_values_updated = values.iter().all(|(_, c)| update.contains(c));
+            out.push(StepDef {
+                name: s.name.clone(),
+                kind: StepKind::DbOutput {
+                    url: db.url(conn, notes)?,
+                    table,
+                    truncate: false,
+                    mode: Some(mode),
+                    keys: keys.into_iter().map(|(_, c)| c).collect(),
+                    update: if mode == MergeMode::Delete || all_values_updated {
+                        Vec::new()
+                    } else {
+                        update
+                    },
                 },
                 note: None,
             });
@@ -1033,6 +1507,19 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
             _ => "not supported by import yet".into(),
         }),
     }
+}
+
+/// A JSONPath of the form `$.a.b[*].c.d` (or `$[*].c`): (`a.b`, `c.d`).
+fn json_path(path: &str) -> Option<(String, String)> {
+    let rest = path.strip_prefix('$')?;
+    let (prefix, column) = rest.split_once("[*]")?;
+    let prefix = prefix.strip_prefix('.').unwrap_or(prefix);
+    let column = column.strip_prefix('.')?;
+    let ok = |s: &str| {
+        !s.contains(['[', ']', '*', '?', '(', '@']) && !s.contains("..") && !s.starts_with('.')
+    };
+    (ok(prefix) && ok(column) && !column.is_empty())
+        .then(|| (prefix.to_string(), column.to_string()))
 }
 
 fn select_values(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>, String> {
@@ -1219,6 +1706,66 @@ fn hoppin_core_decimal(s: &str) -> bool {
 mod tests {
     use super::*;
     use crate::xml;
+
+    #[test]
+    fn hop_canvas_positions_become_the_layout() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/hop/convert/売上変換.hpl");
+        let d = import(&path, &[]).unwrap().definition;
+        assert!(!d.layout.is_empty());
+        for s in &d.steps {
+            assert!(
+                d.layout.iter().any(|(n, _)| n == &s.name),
+                "{} has no place",
+                s.name
+            );
+        }
+        assert!(d.to_toml().contains("[layout]"));
+    }
+
+    #[test]
+    fn oracle_connections_use_the_service_name() {
+        let dir = std::env::temp_dir().join(format!("hoppin-ora-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("erp.json");
+        std::fs::write(
+            &file,
+            r#"{"name":"erp","rdbms":{"ORACLE":{"hostname":"db.example","port":"1521",
+               "databaseName":"/ORCLPDB1","username":"scott","password":"Encrypted 2be98afc86aa7f2e4cb79ce10df90acde"}}}"#,
+        )
+        .unwrap();
+        let project = Project {
+            connections: vec![crate::project::Connection {
+                name: "erp".into(),
+                database: "ORACLE".into(),
+                file,
+            }],
+            ..Project::default()
+        };
+        let mut ctx = DbCtx {
+            project: &project,
+            urls: vec![],
+        };
+        let mut notes = vec![];
+        assert_eq!(ctx.url("erp", &mut notes).unwrap(), "${ERP_URL}");
+        assert_eq!(ctx.urls[0].1, "oracle://scott@db.example:1521/ORCLPDB1");
+        assert!(
+            notes.iter().any(|n| n.contains("service name")),
+            "{notes:?}"
+        );
+        assert!(notes.iter().any(|n| n.contains("password")), "{notes:?}");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn sftp_passwords_stay_out() {
+        assert_eq!(
+            sftp_password("sftp://etl:p@ss@h:22/in/a.csv").as_deref(),
+            Some("sftp://etl@h:22/in/a.csv")
+        );
+        assert_eq!(sftp_password("sftp://etl@h/a.csv"), None);
+        assert_eq!(sftp_password("/data/a.csv"), None);
+    }
 
     #[test]
     fn secrets_stay_out() {

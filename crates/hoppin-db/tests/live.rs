@@ -8,6 +8,8 @@
 //! HOPPIN_TEST_POSTGRES_URL=postgres://postgres:hoppin@localhost:5432/hoppin
 //! HOPPIN_TEST_MYSQL_URL=mysql://root:hoppin@localhost:3306/hoppin
 //! HOPPIN_TEST_MARIADB_URL=mariadb://root:hoppin@localhost:3307/hoppin
+//! HOPPIN_TEST_ORACLE_URL=oracle://hoppin:hoppin@localhost:1521/FREEPDB1
+//! HOPPIN_TEST_SQLSERVER_URL=sqlserver://sa:Hoppin_pw1@localhost:1433/hoppin?trust_server_certificate=true
 //! ```
 
 use hoppin_core::data::{
@@ -16,8 +18,8 @@ use hoppin_core::data::{
 };
 use hoppin_core::date::Date;
 use hoppin_core::sql::{
-    Dialect, LoadMeta, PeriodColumn, RunErrorKind, RunOptions, Target, plan_append, plan_replace,
-    run_plan,
+    Dialect, LoadMeta, MergeMode, PeriodColumn, RunErrorKind, RunOptions, Target, plan_append,
+    plan_append_direct, plan_merge, plan_replace, run_plan,
 };
 use hoppin_core::{MonthSet, Period};
 use hoppin_db::{Db, Level};
@@ -32,6 +34,8 @@ fn urls() -> Vec<(&'static str, String)> {
             ("postgres", "HOPPIN_TEST_POSTGRES_URL"),
             ("mysql", "HOPPIN_TEST_MYSQL_URL"),
             ("mariadb", "HOPPIN_TEST_MARIADB_URL"),
+            ("sqlserver", "HOPPIN_TEST_SQLSERVER_URL"),
+            ("oracle", "HOPPIN_TEST_ORACLE_URL"),
         ]
         .into_iter()
         .filter_map(|(name, var)| match std::env::var(var) {
@@ -128,9 +132,16 @@ fn create_table(d: Dialect, table: &str, extra: &str) -> String {
     } else {
         ""
     };
+    // SQL Server: NVARCHAR holds CJK text whatever the collation.
+    // Oracle: VARCHAR2(n CHAR) counts characters, not bytes.
+    let (text, unit) = match d {
+        Dialect::SqlServer => ("NVARCHAR", ""),
+        Dialect::Oracle => ("VARCHAR2", " CHAR"),
+        _ => ("VARCHAR", ""),
+    };
     format!(
         "CREATE TABLE {t} (\
-           {} VARCHAR(6) NOT NULL, {} DATE NOT NULL, {} VARCHAR(20) NOT NULL, \
+           {} {text}(6{unit}) NOT NULL, {} DATE NOT NULL, {} {text}(20{unit}) NOT NULL, \
            {} DECIMAL(14,2) NOT NULL{extra}){tail}",
         d.quote_ident("対象月"),
         d.quote_ident("売上日"),
@@ -148,11 +159,15 @@ async fn reset(db: &mut Db, extra: &str) {
     }
     db.execute(&create_table(d, TABLE, extra)).await.unwrap();
     let t = d.quote_name(TABLE);
+    let q = |x: &str| d.quote_str(x);
     db.execute(&format!(
         "INSERT INTO {t} VALUES \
-         ('202610', '2026-10-31', '本店', 100.00), \
-         ('202611', '2026-11-01', '支店A', 999.99), \
-         ('202611', '2026-11-02', '支店B', 1.00)"
+         ('202610', '2026-10-31', {}, 100.00), \
+         ('202611', '2026-11-01', {}, 999.99), \
+         ('202611', '2026-11-02', {}, 1.00)",
+        q("本店"),
+        q("支店A"),
+        q("支店B")
     ))
     .await
     .unwrap();
@@ -203,6 +218,9 @@ async fn table_rows(db: &mut Db) -> Vec<Vec<Option<String>>> {
 fn amount_text(d: Dialect, col: &str) -> String {
     if d == Dialect::Sqlite {
         format!("printf('%.2f', {col})")
+    } else if d == Dialect::Oracle {
+        // Oracle's TO_CHAR drops trailing zeros and the leading 0.
+        format!("TO_CHAR({col}, 'FM99999999999999999990.00')")
     } else {
         d.year_month_of_text(col)
     }
@@ -229,7 +247,7 @@ async fn period_replace_with_cjk_text() {
     for (name, url) in urls() {
         let mut db = Db::connect(&url).await.unwrap();
         assert_eq!(
-            db.dialect().to_string().to_lowercase(),
+            db.dialect().to_string().to_lowercase().replace(' ', ""),
             name.replace("postgres", "postgresql")
         );
         reset(&mut db, "").await;
@@ -359,6 +377,181 @@ async fn error_inside_the_transaction_rolls_back_the_delete() {
         assert!(matches!(e.kind, RunErrorKind::Sql(_)), "{name}: {e}");
         assert!(e.rolled_back, "{name}: {e}");
         assert_eq!(table_rows(&mut db).await, before, "{name}");
+    }
+}
+
+#[tokio::test]
+async fn direct_append_and_rollback() {
+    let _guard = LOCK.lock().await;
+    let mut tgt = target();
+    tgt.sum_columns.clear();
+    for (name, url) in urls() {
+        let mut db = Db::connect(&url).await.unwrap();
+        let d = db.dialect();
+        reset(&mut db, &format!(", UNIQUE ({})", d.quote_ident("店舗"))).await;
+        let before = table_rows(&mut db).await;
+        // Characters COPY and literal inserts must escape.
+        let shop = "タブ\t改行\n\\'q'\"d\"𠮷";
+        let plan = plan_append_direct(db.dialect(), &tgt, &meta("run-d"), false).unwrap();
+        let mut src = source(&[
+            ("202612", (2026, 12, 1), shop, "1.50"),
+            ("202612", (2026, 12, 2), "支店", "-0.01"),
+        ]);
+        let r = run_plan(&mut db, &plan, &mut src, RunOptions::default())
+            .await
+            .unwrap();
+        assert_eq!(r.rows, 2, "{name}");
+        let rows = table_rows(&mut db).await;
+        assert_eq!(rows.len(), before.len() + 2, "{name}");
+        assert!(rows.iter().any(|r| s(&r[2]) == shop), "{name}: {rows:?}");
+        let h = history(&mut db).await;
+        let last = h.last().unwrap();
+        assert_eq!((s(&last[0]), s(&last[2])), ("run-d", "success"), "{name}");
+
+        // The second row breaks the unique key after the old rows were
+        // deleted and the first row inserted: everything rolls back.
+        let before = table_rows(&mut db).await;
+        let plan = plan_append_direct(db.dialect(), &tgt, &meta("run-e"), true).unwrap();
+        let mut src = source(&[
+            ("202612", (2026, 12, 3), "本店", "5"),
+            ("202612", (2026, 12, 4), "本店", "6"),
+        ]);
+        let e = run_plan(&mut db, &plan, &mut src, RunOptions::default())
+            .await
+            .unwrap_err();
+        assert!(e.rolled_back, "{name}: {e}");
+        assert_eq!(table_rows(&mut db).await, before, "{name}");
+    }
+}
+
+#[tokio::test]
+async fn upsert_update_delete() {
+    let _guard = LOCK.lock().await;
+    let keys = vec!["店舗".to_string()];
+    for (name, url) in urls() {
+        let mut db = Db::connect(&url).await.unwrap();
+        let d = db.dialect();
+        reset(&mut db, "").await;
+        let run = |mode, update: Vec<String>, rows: Vec<SourceRow>, id: &'static str| {
+            let plan = plan_merge(d, &target(), &meta(id), mode, &keys, &update).unwrap();
+            (plan, source(&rows))
+        };
+        let shop = |rows: &[Vec<Option<String>>]| -> Vec<String> {
+            rows.iter()
+                .map(|r| format!("{} {} {} {}", s(&r[0]), s(&r[1]), s(&r[2]), s(&r[3])))
+                .collect()
+        };
+
+        // Upsert: 支店A is updated, 新店 is added.
+        let (plan, mut src) = run(
+            MergeMode::Upsert,
+            vec![],
+            vec![
+                ("202611", (2026, 11, 5), "支店A", "5"),
+                ("202612", (2026, 12, 1), "新店", "7"),
+            ],
+            "run-u",
+        );
+        run_plan(&mut db, &plan, &mut src, RunOptions::default())
+            .await
+            .unwrap();
+        assert_eq!(
+            shop(&table_rows(&mut db).await),
+            [
+                "202610 2026-10-31 本店 100.00",
+                "202611 2026-11-02 支店B 1.00",
+                "202611 2026-11-05 支店A 5.00",
+                "202612 2026-12-01 新店 7.00",
+            ],
+            "{name}"
+        );
+        let h = history(&mut db).await;
+        let row = h.iter().find(|r| s(&r[0]) == "run-u").unwrap();
+        assert_eq!((s(&row[1]), s(&row[2])), ("(upsert)", "success"), "{name}");
+
+        // Update of one column only.
+        let (plan, mut src) = run(
+            MergeMode::Update,
+            vec!["金額".into()],
+            vec![("209901", (2099, 1, 1), "本店", "123.45")],
+            "run-p",
+        );
+        run_plan(&mut db, &plan, &mut src, RunOptions::default())
+            .await
+            .unwrap();
+        assert!(
+            shop(&table_rows(&mut db).await).contains(&"202610 2026-10-31 本店 123.45".to_string()),
+            "{name}"
+        );
+
+        // Update with a key the table does not have, or a key twice: nothing changes.
+        let before = table_rows(&mut db).await;
+        for (rows, want) in [
+            (
+                vec![("202611", (2026, 11, 1), "不明", "1")],
+                "no matching key",
+            ),
+            (
+                vec![
+                    ("202611", (2026, 11, 1), "本店", "1"),
+                    ("202611", (2026, 11, 2), "本店", "2"),
+                ],
+                "more than once",
+            ),
+        ] {
+            let (plan, mut src) = run(MergeMode::Update, vec![], rows, "run-x");
+            let e = run_plan(&mut db, &plan, &mut src, RunOptions::default())
+                .await
+                .unwrap_err();
+            assert!(e.to_string().contains(want), "{name}: {e}");
+            assert_eq!(table_rows(&mut db).await, before, "{name}");
+        }
+
+        // Delete by key.
+        let (plan, mut src) = run(
+            MergeMode::Delete,
+            vec![],
+            vec![("000000", (2000, 1, 1), "支店B", "0")],
+            "run-del",
+        );
+        run_plan(&mut db, &plan, &mut src, RunOptions::default())
+            .await
+            .unwrap();
+        let rows = shop(&table_rows(&mut db).await);
+        assert_eq!(rows.len(), 3, "{name}: {rows:?}");
+        assert!(!rows.iter().any(|r| r.contains("支店B")), "{name}");
+    }
+}
+
+#[tokio::test]
+async fn create_table_like_another() {
+    let _guard = LOCK.lock().await;
+    for (name, url) in urls() {
+        let mut db = Db::connect(&url).await.unwrap();
+        let d = db.dialect();
+        reset(&mut db, "").await;
+        let defs = db.column_defs(TABLE).await.unwrap();
+        let names: Vec<&str> = defs.iter().map(|c| c.name.as_str()).collect();
+        assert_eq!(names, ["対象月", "売上日", "店舗", "金額"], "{name}");
+        assert_eq!(defs[2].length, Some(20), "{name}: {defs:?}");
+        assert!(!defs[0].nullable, "{name}");
+        let copy = "hoppin_test_copy";
+        db.execute(&format!("DROP TABLE IF EXISTS {}", d.quote_name(copy)))
+            .await
+            .unwrap();
+        let sql = hoppin_db::create_table(d, copy, &defs, &["店舗".to_string()]);
+        db.execute(&sql).await.unwrap();
+        let again = db.column_defs(copy).await.unwrap();
+        for (a, b) in defs.iter().zip(&again) {
+            assert_eq!(
+                (&a.name, a.ty, a.length),
+                (&b.name, b.ty, b.length),
+                "{name}: {sql}"
+            );
+        }
+        db.execute(&format!("DROP TABLE {}", d.quote_name(copy)))
+            .await
+            .unwrap();
     }
 }
 
@@ -581,6 +774,19 @@ async fn total_mismatch_rolls_back() {
                  CREATE TRIGGER hoppin_double BEFORE INSERT ON {t} \
                  FOR EACH ROW EXECUTE FUNCTION hoppin_double()"
             ),
+            Dialect::SqlServer => format!(
+                "CREATE TRIGGER hoppin_double ON {t} AFTER INSERT AS \
+                 UPDATE {t} SET {amount} = {t}.{amount} * 2 FROM inserted i \
+                 WHERE {t}.{} = i.{} AND {t}.{} = i.{}",
+                d.quote_ident("売上日"),
+                d.quote_ident("売上日"),
+                d.quote_ident("店舗"),
+                d.quote_ident("店舗")
+            ),
+            Dialect::Oracle => format!(
+                "CREATE OR REPLACE TRIGGER hoppin_double BEFORE INSERT ON {t} \
+                 FOR EACH ROW BEGIN :NEW.{amount} := :NEW.{amount} * 2; END;"
+            ),
             Dialect::Sqlite => format!(
                 "CREATE TRIGGER hoppin_double AFTER INSERT ON {t} BEGIN \
                  UPDATE {t} SET {amount} = {amount} * 2 WHERE rowid = NEW.rowid; END"
@@ -671,7 +877,7 @@ async fn november_total(db: &mut Db) -> String {
     let d = db.dialect();
     let rows = db
         .query_text(&format!(
-            "SELECT {} FROM (SELECT SUM({}) AS t FROM {} WHERE {} = '202611') AS s",
+            "SELECT {} FROM (SELECT SUM({}) AS t FROM {} WHERE {} = '202611') s",
             amount_text(d, "t"),
             d.quote_ident("金額"),
             d.quote_name(TABLE),

@@ -76,5 +76,5 @@ Rules:
   or the period column (those come from the files).
 - `--skip-unchanged` compares the column definitions, not their values: a
   new run time alone does not reload, a changed definition does.
-- Calculations on other columns are planned with the transform steps
-  (0.3.0).
+- Calculations on other columns: use a `calc` step in a
+  [pipeline definition](pipelines.md#expressions).

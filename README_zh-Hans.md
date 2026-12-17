@@ -7,7 +7,7 @@
 
 **面向中日韩（CJK）数据的 ETL 工具。** Hoppin 是一款用 Rust 编写的轻量、高速 ETL 工具，专为中文、日文和韩文业务数据而设计，同时可作为 Apache Hop 的迁移目标。
 
-> Hoppin 仍处于早期开发阶段（0.x）。以下为设计目标，具体计划和时间请参阅 [ROADMAP.md](ROADMAP.md)（英文）。
+> Hoppin 仍在开发中（0.x，当前版本为 0.5.0）。除标注为预览版的功能外，以下内容现在均可使用。后续计划请参阅 [ROADMAP.md](ROADMAP.md)，各版本的变更请参阅 [CHANGELOG.md](CHANGELOG.md)（均为英文）。
 
 ## 为什么用 Hoppin 处理 CJK 数据
 
@@ -83,17 +83,60 @@ hoppin db load --mode replace …相同选项…
 
 详见 [按期间替换](docs/period-replace.md)、[Snowflake](docs/snowflake.md)、[数据库](docs/databases.md)、[通知](docs/notifications.md)（均为英文）。
 
+## 管道与工作流
+
+管道是一个列出各个步骤（输入、转换、输出）的 TOML 文件，以图的方式运行，支持分支、合并和错误路径。工作流按顺序运行管道、子工作流、SQL 和文件操作。
+
+```toml
+format = 1
+name = "销售明细导入"
+
+[parameters]
+YM = "202611"
+
+[[steps]]
+name = "销售明细"
+type = "excel-input"
+file = "data/销售明细表_${YM}.xlsx"
+
+[[steps]]
+name = "有效行"
+type = "filter"
+condition = "金额 >= 0"
+
+[[steps]]
+name = "输出"
+type = "csv-output"
+file = "out/销售_${YM}.csv"
+```
+
+```sh
+hoppin run sales.toml --param YM=202612     # 运行管道或工作流
+hoppin run --check sales.toml               # 检查每个步骤的列，不写入任何内容
+hoppin run --json --env-file prod.env monthly.toml
+hoppin vars --env-file prod.env monthly.toml  # 列出运行时使用的每个值及其来源
+```
+
+- **步骤**：CSV、Excel 和数据库的输入与输出；`select`、`rename`、`cast`、`filter`、`calc`（精确十进制运算和 50 多个函数）、`map`、`if-null`；`sort`、`group-by`、`unique`；`join`、`lookup`、`db-lookup`；`switch`、`append`；`validate`；`sequence`、`split`、`split-rows`；`pivot`、`unpivot`；`window`（`lag` / `lead`）；`diff`（相同 / 变更 / 新增 / 删除）；`dimension`（缓慢变化维度，类型 2）。需要缓存行的步骤控制在 `memory`（默认 256 MB）以内，超出部分写入临时文件。
+- **输出要么全部成功，要么什么都不写**：文件先以临时名称写入，数据库写入在一个事务中进行，最后统一提交。
+- **工作流**：运行管道或子工作流、SQL、检查 / 复制 / 移动 / 删除文件、创建文件夹、日志、等待、Webhook 通知、成功、失败；成功、失败或始终执行的跳转；`retries`、`retry-wait` 重试以及 `parallel = true` 并行分支。
+- **变量**：优先级依次为 `--param`、环境变量、`--env-file`、文件中的默认值；`${NAME:-默认值}` 可指定备用值。`hoppin vars` 会隐藏密码等敏感值。
+- **结果**：退出码 0（成功）、2（有被拒绝的行）、1（错误）；`--json` 以 JSON 输出结果，便于调度器和脚本处理。
+
+详见 [管道定义](docs/pipelines.md) 和 [工作流](docs/workflows.md)（均为英文）。
+
 ## 从 Apache Hop 迁移
 
 ```sh
 hoppin hop analyze ./hop-project            # 也可以是单个 .hpl / .hwf 文件
 hoppin hop analyze --json --env dev-env.json ./hop-project
 hoppin hop import sales.hpl                 # -> sales.hoppin.toml
-hoppin run sales.hoppin.toml                # 运行管道定义
+hoppin hop import monthly.hwf               # 工作流及其运行的所有管道
+hoppin run sales.hoppin.toml                # 运行转换后的管道
 hoppin hop compare --hop ~/tools/hop sales.hpl  # 比较 Hop 与 Hoppin 的输出
 ```
 
-结合项目设置（`project-config.json`、环境文件、`metadata/rdbms` 中的连接）读取所有管道和工作流，报告迁移到 Hoppin 需要做什么：每种 Transform 和动作类型在 Hoppin 中的支持情况、路线图各阶段能覆盖多少管道和工作流，以及需要检查的设置（未定义的变量、未定义的连接、被调用但不存在的管道）。不会修改或运行任何文件。`hoppin hop import` 把管道转换为 `hoppin run` 可执行的[管道定义](docs/pipelines.md)（英文；支持多个输入和输出、分支、合并、过滤与错误路径）。`hoppin hop compare` 分别用 Hop 和 Hoppin 运行并比较输出。详见 [从 Apache Hop 迁移](docs/hop-migration.md)（英文）。
+结合项目设置（`project-config.json`、环境文件、`metadata/rdbms` 中的连接）读取所有管道和工作流，报告迁移到 Hoppin 需要做什么：每个管道和工作流在当前版本下的迁移状态（Ready / Ready with warnings / Partial / Planned / Unsupported）、每种 Transform 和动作类型在 Hoppin 中的支持情况、路线图各阶段能覆盖多少管道和工作流，以及需要检查的设置（未定义的变量、未定义的连接、被调用但不存在的管道）。不会修改或运行任何文件。`hoppin hop import` 把管道转换为[管道定义](docs/pipelines.md)，把工作流转换为[工作流](docs/workflows.md)（连同其运行的所有管道和工作流；均为英文），之后可用 `hoppin run` 执行。`hoppin hop compare` 分别用 Hop 和 Hoppin 运行并比较输出。详见 [从 Apache Hop 迁移](docs/hop-migration.md)（英文）。
 
 ## Web 界面（预览版）
 
@@ -101,7 +144,9 @@ hoppin hop compare --hop ~/tools/hop sales.hpl  # 比较 Hop 与 Hoppin 的输�
 hoppin serve --open        # http://localhost:4580/
 ```
 
-拖入 CSV / TSV 文件，即可查看 Hoppin 的读取结果：检测到的编码及其可信度、分隔符、列类型、被剔除的行、疑似乱码以及前 200 行。编码和分隔符可以在页面上修改。数据中的文字会按其语言的字形显示（日文、简体中文、繁体中文、韩文），界面支持 ja / en / zh-Hans / zh-Hant / ko。服务器只监听 `127.0.0.1`，文件不会离开本机。
+拖入 CSV / TSV 文件，即可查看 Hoppin 的读取结果：检测到的编码及其可信度、分隔符、列类型、被剔除的行、疑似乱码以及前 200 行。编码和分隔符可以在页面上修改。Excel 文件（`.xlsx`、`.xlsm`、`.xlsb`、`.xls`、`.ods`）会带行号和列标显示工作表本身：用标签切换工作表，点击行号选择标题行，拖动选择单元格则只读取该区域（`B3:F200`），旁边同时显示 Hoppin 的读取结果。
+
+“管道”页面是可视化编辑器：从列表添加步骤，拖动摆放并连接（每条连线可选择发送的行：所有行、符合条件的行、不符合条件的行、出错的行），再填写每个步骤的设置。可以打开 Hoppin 管道文件和 Apache Hop 的 `.hpl`（按 Hop 中的位置绘制），每次修改都用 Hoppin 自身的解析器检查，并可下载供 `hoppin run` 运行的 `.hoppin.toml`。步骤的“预览行”只运行该步骤及其之前的步骤，并按每条连线显示前几行（不写入任何内容）；“运行”会运行整个管道，并在运行过程中于画布上实时显示通过每个步骤的行数；过去的运行列在“历史”中，可打开或再次运行。通过“新建”→“工作流”，可在同一画布上编辑和运行工作流。选择列、删除列、重命名列和类型转换步骤会列出输入的列，可在表格中选择、重命名或指定类型；运行失败时会突出显示停止的步骤；修改可以撤销和重做（Ctrl+Z / Ctrl+Shift+Z），也可以自动排列步骤。数据库连接（PostgreSQL、MySQL、MariaDB、SQLite）也可在界面中设置并测试连接，密码只保留在页面中，不会写入文件。相对路径从启动 `hoppin serve` 的文件夹读取。数据中的文字会按其语言的字形显示（日文、简体中文、繁体中文、韩文），界面支持 ja / en / zh-Hans / zh-Hant / ko。服务器只监听 `127.0.0.1`，文件不会离开本机。
 
 在 Windows 上，从 [GitHub Release](https://github.com/kent-tokyo/hoppin/releases) 下载并解压 `hoppin-<version>-windows-x64.zip`，双击 `start-hoppin.bat` 即可。它会打开浏览器，关闭控制台窗口即停止 Hoppin。`start-hoppin.bat 4581` 可使用其他端口。
 

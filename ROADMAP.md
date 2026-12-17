@@ -18,9 +18,9 @@ Items marked “(Hop pain point)” come from recurring problems in Apache Hop's
 
 ## Status
 
-Current version: 0.5.0 ([releases](https://github.com/kent-tokyo/hoppin/releases); crates.io: `hoppin`, `hoppin-core`, `hoppin-encoding`, `hoppin-csv`, `hoppin-excel`, `hoppin-db`, `hoppin-engine`, `hoppin-hop`, `hoppin-server`, `hoppin-snowflake`). Implemented: CSV reading in CJK encodings with detection, exact business number formats and type inference, Excel reading (including files Apache POI cannot read) and `.xlsx` writing, `hoppin inspect` / `convert` / `doctor` / `serve`, period replace from CSV or Excel into Snowflake (`hoppin replace --execute`) and PostgreSQL / MySQL / MariaDB / SQLite (`hoppin db load`) with load fingerprints for `--skip-unchanged`, webhook notifications, a preview web UI (file inspection, five UI languages), an MCP server for AI clients (`hoppin mcp`). New in 0.3.0: column mapping on load, European encodings and number / date formats, a change guard for period replace (`--max-change`), Apache Hop project analysis, import and output comparison (`hoppin hop analyze` / `import` / `compare`), pipeline definition files (`hoppin run`) and the graph engine (branches, merges, error routes, parallel steps). Phases 0–2 shipped together in 0.3.0 (published as 0.3.1, since 0.3.0 could not be published); there is no 0.2.0. New in 0.3.1: expressions with `calc`, `map` and `if-null` steps, `sort`, `group-by` and `unique` with spill to disk (Phase 3). New in 0.4.0 (Phase 3): `join`, `lookup`, `db-lookup`, `switch`, `append`, `validate`, `sequence`, `split`, `split-rows`, `pivot`, `unpivot`, `window` (lag / lead) and `diff`, each imported from its Apache Hop transform. New in 0.4.1: `dimension` (slowly changing dimensions, type 2), completing Phase 3. New in 0.5.0 (Phase 4): workflows with retries, parallel branches and notifications, `.hwf` import, `--env-file`, `${NAME:-default}`, `hoppin vars` and `hoppin run --json`.
+Current version: 0.6.0 ([releases](https://github.com/kent-tokyo/hoppin/releases); crates.io: `hoppin`, `hoppin-core`, `hoppin-encoding`, `hoppin-csv`, `hoppin-excel`, `hoppin-db`, `hoppin-engine`, `hoppin-hop`, `hoppin-server`, `hoppin-snowflake`). Implemented: CSV reading in CJK encodings with detection, exact business number formats and type inference, Excel reading (including files Apache POI cannot read) and `.xlsx` writing, `hoppin inspect` / `convert` / `doctor` / `serve`, period replace from CSV or Excel into Snowflake (`hoppin replace --execute`) and PostgreSQL / MySQL / MariaDB / SQLite (`hoppin db load`) with load fingerprints for `--skip-unchanged`, webhook notifications, a preview web UI (file inspection, five UI languages), an MCP server for AI clients (`hoppin mcp`). New in 0.3.0: column mapping on load, European encodings and number / date formats, a change guard for period replace (`--max-change`), Apache Hop project analysis, import and output comparison (`hoppin hop analyze` / `import` / `compare`), pipeline definition files (`hoppin run`) and the graph engine (branches, merges, error routes, parallel steps). Phases 0–2 shipped together in 0.3.0 (published as 0.3.1, since 0.3.0 could not be published); there is no 0.2.0. New in 0.3.1: expressions with `calc`, `map` and `if-null` steps, `sort`, `group-by` and `unique` with spill to disk (Phase 3). New in 0.4.0 (Phase 3): `join`, `lookup`, `db-lookup`, `switch`, `append`, `validate`, `sequence`, `split`, `split-rows`, `pivot`, `unpivot`, `window` (lag / lead) and `diff`, each imported from its Apache Hop transform. New in 0.4.1: `dimension` (slowly changing dimensions, type 2), completing Phase 3. New in 0.5.0 (Phase 4): workflows with retries, parallel branches and notifications, `.hwf` import, `--env-file`, `${NAME:-default}`, `hoppin vars` and `hoppin run --json`. New in 0.5.1 (Phase 4.1): migration status per file in `hoppin hop analyze` (Ready / Ready with warnings / Partial / Planned / Unsupported) and Hop copy / move settings. New in 0.6.0 (Phase 5): SQL Server, Oracle, JSON, REST API input, Parquet, Amazon S3 and SFTP; PostgreSQL `COPY`, upsert / update / delete / insert-new by key, incremental reads with checkpoints, `hoppin db copy`; the web pipeline and workflow editor.
 
-Phase 4 (workflows) is complete: [workflows](docs/workflows.md) with retries, parallel branches and webhook notifications, `.hwf` import, `hoppin vars` and JSON results. Next: Phase 5 (connectors).
+Phase 5 (connectors) is complete; Snowflake bulk loads through an external stage (`COPY INTO`) came in 0.6.0. Next: Phase 6 (Web GUI: run, preview and debug in the browser) for 0.7.0.
 
 ## Plan
 
@@ -31,8 +31,9 @@ Phase 4 (workflows) is complete: [workflows](docs/workflows.md) with retries, pa
 | 2 | Graph engine: branches, merges, error routes | 0.3.0 | 3–4 weeks |
 | 3 | Joins, aggregation and the standard transforms | 0.4.0 | 4–6 weeks |
 | 4 | Workflows, running `.hwf`, variables | 0.5.0 | 3–4 weeks |
+| 4.1 | Migration accuracy: analysis status, file action settings, failure tests | 0.5.1 | 1 week |
 | 5 | Databases, external connectors, incremental loads | 0.6.0 | 4–6 weeks |
-| 6 | Web GUI, pipeline tests, operations | 0.7.0 | 4–6 weeks |
+| 6 | Web GUI, pipeline tests, operations (started in parallel with Phase 5) | 0.7.0 | 4–6 weeks |
 | 7 | Hop migration validation, performance | 0.8.0 → 1.0.0 | 2–4 weeks |
 | | Total | | 23–35 person-weeks |
 
@@ -113,29 +114,45 @@ P2:
 - [x] Exit codes for success / partial failure / failure; no silent failures (Hop pain point)
 - [x] JSON output of run results
 
+## Phase 4.1 — Migration accuracy (0.5.1)
+
+- [x] `hoppin hop analyze` shows what runs with the current version (Ready / Ready with warnings / Partial / Planned / Unsupported, from a trial import) apart from planned coverage
+- [x] Copy / Move files settings: several source folders, subfolders, destination file, what to do when the target exists
+- [x] Tests: workflow failure exit codes, retries that load once, a failing parallel branch
+- [ ] Migration tests with Hop projects from outside this repository
+
 ## Phase 5 — Connectors and incremental loads (0.6.0)
+
+Order of work: MySQL bulk load, PostgreSQL `COPY`, upsert / merge, incremental sync with checkpoints, database-to-database transfer, JSON / JSON Lines, REST API, then Oracle, SQL Server, SFTP / S3 / Parquet. Snowflake PUT + COPY runs in parallel (tested against mocks). Shared load tests: 1M and 10M rows, Japanese table and Chinese column names, DECIMAL precision, duplicate keys, a period replace that stops halfway, rerunning an incremental load, peak memory.
 
 | Connector / format | Priority |
 |---|---|
-| Snowflake PUT + COPY INTO | P0 (parallel track) |
-| PostgreSQL `COPY` | P0 |
-| MySQL bulk load (`LOAD DATA LOCAL INFILE`) | P0 |
-| Database-to-database transfer | P0 |
-| JSON, JSON Lines | P0 |
-| REST API | P0 |
-| SQL Server, Oracle | P1 |
-| SFTP, Amazon S3 | P1 |
-| Parquet, XML | P1 |
+| Snowflake PUT + COPY INTO | P0 (parallel track; done in 0.6.0: `COPY INTO` through an external stage on S3) |
+| PostgreSQL `COPY` | P0 (done: `db-output`) |
+| MySQL bulk load | P0 (done: rows go straight into the table in one transaction; `LOAD DATA LOCAL INFILE` later, the driver does not support it yet) |
+| Database-to-database transfer | P0 (done: `hoppin db copy`) |
+| JSON, JSON Lines | P0 (done: `json-input`, `json-output`) |
+| REST API | P0 (done: `rest-input`, JSON APIs with cursor, page-number and `Link` header paging) |
+| SQL Server | P1 (done: every database feature, `sqlserver://`; Hop MSSQL connections imported) |
+| Oracle | P1 (done: every database feature, `oracle://` by service name, no Oracle Client needed; Hop Oracle connections imported) |
+| Amazon S3 | P1 (done: `s3://` in every file step; AWS environment credentials, S3-compatible endpoints) |
+| SFTP | P1 (done: `sftp://` in every file step; known_hosts check, password or key sign-in) |
+| Parquet | P1 (done: `parquet-input`, `parquet-output`; Hop Parquet output imported) |
+| XML | P1 |
 | Google Sheets, BigQuery, Azure Blob Storage | P2 |
 | Kafka | P3 |
 
-- [ ] Load strategies: Append, Replace, Period Replace (done), Upsert, Merge
-- [ ] Incremental sync (only new or changed files / rows)
+- [x] Bulk loads: `db-output` uses `COPY` on PostgreSQL and loads straight into the table inside the transaction (no stage table) when adding rows; 1M rows: PostgreSQL 4.5 s → 2.8 s, MySQL 8.4 s → 6.3 s. Apache Hop's PostgreSQL and MySQL bulk loaders are imported as `db-output`
+- [x] Upsert, update and delete by key (`db-output` `mode`; Hop Insert / update, Update, Delete imported)
+- [ ] Load strategies: Append, Replace, Period Replace (done), Upsert (done), Merge (synchronize after merge)
+- [x] Incremental sync from databases: `db-input` `incremental` with checkpoints saved after a successful run, `hoppin run --full`
+- [x] Database-to-database copy: `hoppin db copy` with `--create` (types mapped per database), upsert and incremental
+- [ ] Incremental sync of files (only new or changed files)
 - [ ] Schema evolution (new columns, type changes) with a confirmation step
 
 ## Phase 6 — Web GUI, tests and operations (0.7.0)
 
-The GUI is built step by step from Phase 1 and completed here. Goal: easier to use than Hop's GUI.
+The GUI is built step by step from Phase 1 and completed here. Goal: easier to use than Hop's GUI. Work on it starts now, in parallel with Phase 5.
 
 A preview exists (`hoppin serve`: drag and drop, data preview, five languages).
 
@@ -168,7 +185,7 @@ A preview exists (`hoppin serve`: drag and drop, data preview, five languages).
 Not blocked by the phases above.
 
 - [ ] Secrets from environment variables, key-pair file or OS keychain; never written to files, history or logs (Hop pain point; environment variables and key-pair file done, OS keychain later)
-- [ ] Compress and upload to stage (PUT), `COPY INTO`; remove stage files on success, keep them on failure (configurable) (Hop pain point)
+- [x] Compress and upload to a stage, `COPY INTO`; remove stage files on success, keep them on failure (Hop pain point; done in 0.6.0 with `--stage` through an external stage on S3; internal stages with `PUT` are not possible with the current driver)
 - [ ] Round-trip tests for `DATE`, `TIMESTAMP_NTZ / LTZ / TZ`, `BOOLEAN` and null (Hop pain point)
 
 ## Deferred

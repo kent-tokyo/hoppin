@@ -6,7 +6,7 @@ pub mod replace;
 
 pub use connect::{SnowflakeConfig, SnowflakeSession, connect};
 pub use exec::{
-    Executor, RowSource, RunError, RunOptions, RunReport, VecSource, check_target_columns,
-    columns_query, is_unchanged, run_plan,
+    COPY_FILE_FORMAT, Executor, RowSource, RunError, RunOptions, RunReport, StageFiles, VecSource,
+    check_target_columns, columns_query, is_unchanged, run_plan, run_plan_staged,
 };
 pub use replace::{LoadMeta, PeriodColumn, ReplacePlan, ReplaceTarget, Step, plan_replace};

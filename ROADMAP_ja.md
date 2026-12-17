@@ -18,9 +18,9 @@
 
 ## 現状
 
-現行バージョンは 0.5.0（[リリース](https://github.com/kent-tokyo/hoppin/releases)。crates.io: `hoppin`・`hoppin-core`・`hoppin-encoding`・`hoppin-csv`・`hoppin-excel`・`hoppin-db`・`hoppin-engine`・`hoppin-hop`・`hoppin-server`・`hoppin-snowflake`）。実装済み: CJK 文字コードの CSV 読み込みと自動判定、業務の数値表記を含む正確な型推論、Excel 読み込み（Apache POI で読めないファイルを含む）と `.xlsx` 出力、`hoppin inspect` / `convert` / `doctor` / `serve`、CSV・Excel から Snowflake（`hoppin replace --execute`）と PostgreSQL / MySQL / MariaDB / SQLite（`hoppin db load`）への期間洗い替え（`--skip-unchanged` は取込のフィンガープリントで判定）、Webhook 通知、Web UI のプレビュー版（ファイルの確認、5 言語の画面）、AI クライアント向け MCP サーバー（`hoppin mcp`）。0.3.0 で追加: 取込時の列マッピング、欧州の文字コードと数値・日付書式、期間洗い替えの変化量ガード（`--max-change`）、Apache Hop プロジェクトの解析・変換・出力比較（`hoppin hop analyze` / `import` / `compare`）、パイプライン定義ファイル（`hoppin run`）、グラフ型エンジン（分岐・合流・エラー経路・ステップの並列実行）。Phase 0〜2 は 0.3.0 でまとめてリリースし（0.3.0 は crates.io に公開できなかったため 0.3.1 として公開）、0.2.0 は欠番。0.3.1 で追加: 計算式と `calc`・`map`・`if-null` ステップ、ディスク退避付きの `sort`・`group-by`・`unique`（Phase 3）。0.4.0 で追加（Phase 3）: `join`・`lookup`・`db-lookup`・`switch`・`append`・`validate`・`sequence`・`split`・`split-rows`・`pivot`・`unpivot`・`window`（lag / lead）・`diff`。それぞれ Apache Hop の対応する Transform から変換できる。0.4.1 で追加: `dimension`（緩やかに変化するディメンション、タイプ 2）。これで Phase 3 は完了。0.5.0 で追加（Phase 4）: リトライ・並列分岐・通知付きのワークフロー、`.hwf` の取り込み、`--env-file`、`${NAME:-default}`、`hoppin vars`、`hoppin run --json`。
+現行バージョンは 0.6.0（[リリース](https://github.com/kent-tokyo/hoppin/releases)。crates.io: `hoppin`・`hoppin-core`・`hoppin-encoding`・`hoppin-csv`・`hoppin-excel`・`hoppin-db`・`hoppin-engine`・`hoppin-hop`・`hoppin-server`・`hoppin-snowflake`）。実装済み: CJK 文字コードの CSV 読み込みと自動判定、業務の数値表記を含む正確な型推論、Excel 読み込み（Apache POI で読めないファイルを含む）と `.xlsx` 出力、`hoppin inspect` / `convert` / `doctor` / `serve`、CSV・Excel から Snowflake（`hoppin replace --execute`）と PostgreSQL / MySQL / MariaDB / SQLite（`hoppin db load`）への期間洗い替え（`--skip-unchanged` は取込のフィンガープリントで判定）、Webhook 通知、Web UI のプレビュー版（ファイルの確認、5 言語の画面）、AI クライアント向け MCP サーバー（`hoppin mcp`）。0.3.0 で追加: 取込時の列マッピング、欧州の文字コードと数値・日付書式、期間洗い替えの変化量ガード（`--max-change`）、Apache Hop プロジェクトの解析・変換・出力比較（`hoppin hop analyze` / `import` / `compare`）、パイプライン定義ファイル（`hoppin run`）、グラフ型エンジン（分岐・合流・エラー経路・ステップの並列実行）。Phase 0〜2 は 0.3.0 でまとめてリリースし（0.3.0 は crates.io に公開できなかったため 0.3.1 として公開）、0.2.0 は欠番。0.3.1 で追加: 計算式と `calc`・`map`・`if-null` ステップ、ディスク退避付きの `sort`・`group-by`・`unique`（Phase 3）。0.4.0 で追加（Phase 3）: `join`・`lookup`・`db-lookup`・`switch`・`append`・`validate`・`sequence`・`split`・`split-rows`・`pivot`・`unpivot`・`window`（lag / lead）・`diff`。それぞれ Apache Hop の対応する Transform から変換できる。0.4.1 で追加: `dimension`（緩やかに変化するディメンション、タイプ 2）。これで Phase 3 は完了。0.5.0 で追加（Phase 4）: リトライ・並列分岐・通知付きのワークフロー、`.hwf` の取り込み、`--env-file`、`${NAME:-default}`、`hoppin vars`、`hoppin run --json`。0.5.1 で追加（Phase 4.1）: `hoppin hop analyze` のファイルごとの移行状態（Ready / Ready with warnings / Partial / Planned / Unsupported）と、Hop のコピー・移動設定の引き継ぎ。0.6.0 で追加（Phase 5）: SQL Server、Oracle、JSON、REST API 入力、Parquet、Amazon S3、SFTP。PostgreSQL の `COPY`、キーによる upsert / update / delete / insert-new、チェックポイント付きの増分読み込み、`hoppin db copy`。Web のパイプライン・ワークフローエディター。
 
-Phase 4（ワークフロー）は完了: リトライ・並列分岐・Webhook 通知を含む[ワークフロー](docs/workflows.ja.md)、`.hwf` の取り込み、`hoppin vars`、JSON 出力。次: Phase 5（接続先の拡充）。
+Phase 5（接続先の拡充）は完了。外部ステージ経由の Snowflake 一括ロード（`COPY INTO`）は 0.6.0 で追加した。次: Phase 6（Web GUI: ブラウザでの実行・プレビュー・デバッグ）を 0.7.0 で。
 
 ## 計画
 
@@ -31,8 +31,9 @@ Phase 4（ワークフロー）は完了: リトライ・並列分岐・Webhook 
 | 2 | グラフ型エンジン・分岐・合流 | 0.3.0 | 3〜4 週 |
 | 3 | JOIN・集計・標準変換機能 | 0.4.0 | 4〜6 週 |
 | 4 | ワークフロー・`.hwf` 実行・変数 | 0.5.0 | 3〜4 週 |
+| 4.1 | 移行の精度: 診断の状態表示、ファイル操作の設定、異常系テスト | 0.5.1 | 1 週 |
 | 5 | DB・外部接続・差分更新 | 0.6.0 | 4〜6 週 |
-| 6 | Web GUI・テスト・運用管理 | 0.7.0 | 4〜6 週 |
+| 6 | Web GUI・テスト・運用管理（Phase 5 と並行して着手） | 0.7.0 | 4〜6 週 |
 | 7 | Hop 移行検証・性能改善 | 0.8.0 → 1.0.0 | 2〜4 週 |
 | | 合計 | | 23〜35 人週 |
 
@@ -113,29 +114,45 @@ P2:
 - [x] 成功・一部失敗・失敗を終了コードで区別。黙って失敗しない（Hop の不満点）
 - [x] 実行結果の JSON 出力
 
+## Phase 4.1 — 移行の精度（0.5.1）
+
+- [x] `hoppin hop analyze` で、現行版で動くもの（試しの変換による Ready / Ready with warnings / Partial / Planned / Unsupported）を、予定を含む対応範囲と分けて表示
+- [x] Copy / Move files の設定: 複数の元フォルダー、サブフォルダー、コピー先がファイル、同名ファイルがあるときの動作
+- [x] テスト: ワークフロー失敗時の終了コード、リトライで二重に書き込まないこと、並列分岐の失敗
+- [ ] このリポジトリ外の Hop プロジェクトでの移行テスト
+
 ## Phase 5 — 接続先の拡充・差分更新（0.6.0）
+
+作業の順番: MySQL Bulk Load、PostgreSQL `COPY`、Upsert・Merge、チェックポイント付きの増分同期、DB 間直接転送、JSON・JSON Lines、REST API、その後 Oracle、SQL Server、SFTP・S3・Parquet。Snowflake PUT・COPY は並行して進める（モックで検証）。共通のロード試験: 100 万行・1,000 万行、日本語のテーブル名・中国語の列名、DECIMAL の精度、主キーの重複、期間洗い替えの途中停止、増分ロードの再実行、最大メモリ使用量。
 
 | 接続先・形式 | 優先度 |
 |---|---|
-| Snowflake PUT・COPY INTO | P0（並行トラック） |
-| PostgreSQL `COPY` | P0 |
-| MySQL Bulk Load（`LOAD DATA LOCAL INFILE`） | P0 |
-| DB 間直接転送 | P0 |
-| JSON・JSON Lines | P0 |
-| REST API | P0 |
-| SQL Server、Oracle | P1 |
-| SFTP、Amazon S3 | P1 |
-| Parquet、XML | P1 |
+| Snowflake PUT・COPY INTO | P0（並行トラック。0.6.0 で S3 の外部ステージ経由の `COPY INTO` として対応） |
+| PostgreSQL `COPY` | P0（完了: `db-output`） |
+| MySQL Bulk Load | P0（完了: 1 つのトランザクションでテーブルに直接ロード。`LOAD DATA LOCAL INFILE` はドライバーが未対応のため後日） |
+| DB 間直接転送 | P0（完了: `hoppin db copy`） |
+| JSON・JSON Lines | P0（完了: `json-input`・`json-output`） |
+| REST API | P0（完了: `rest-input`。カーソル・ページ番号・`Link` ヘッダーでのページ送りに対応した JSON API） |
+| SQL Server | P1（完了: データベース機能すべて、`sqlserver://`。Hop の MSSQL 接続を取り込み） |
+| Oracle | P1（完了: データベース機能すべて、`oracle://`（サービス名）、Oracle Client 不要。Hop の Oracle 接続を取り込み） |
+| Amazon S3 | P1（完了: すべてのファイルステップで `s3://`。AWS の環境変数の認証情報、S3 互換のエンドポイント） |
+| SFTP | P1（完了: すべてのファイルステップで `sftp://`。known_hosts で検証、パスワードまたは鍵でサインイン） |
+| Parquet | P1（完了: `parquet-input`、`parquet-output`。Hop の Parquet output を取り込み） |
+| XML | P1 |
 | Google Sheets、BigQuery、Azure Blob Storage | P2 |
 | Kafka | P3 |
 
-- [ ] ロード方式: Append・Replace・Period Replace（実装済み）・Upsert・Merge
-- [ ] 増分同期（新規・変更されたファイル／行のみ）
+- [x] 一括ロード: `db-output` は PostgreSQL で `COPY` を使い、行の追加ではステージテーブルを経由せず、トランザクション内でテーブルへ直接ロードする。100 万行で PostgreSQL 4.5 秒 → 2.8 秒、MySQL 8.4 秒 → 6.3 秒。Apache Hop の PostgreSQL / MySQL Bulk Loader は `db-output` に変換する
+- [x] キーによる Upsert・更新・削除（`db-output` の `mode`。Hop の Insert / update・Update・Delete を変換）
+- [ ] ロード方式: Append・Replace・Period Replace（実装済み）・Upsert（実装済み）・Merge（Synchronize after merge）
+- [x] データベースからの増分同期: `db-input` の `incremental`。チェックポイントは実行成功後に保存、`hoppin run --full` で全件
+- [x] データベース間のコピー: `hoppin db copy`。`--create`（DB ごとに型を対応付け）、Upsert、増分に対応
+- [ ] ファイルの増分同期（新規・変更されたファイルのみ）
 - [ ] スキーマ変更への追従（列追加・型変更。確認ステップ付き）
 
 ## Phase 6 — Web GUI・テスト・運用管理（0.7.0）
 
-GUI は Phase 1 から段階的に作り、ここで完成させる。目標は Apache Hop より使いやすい GUI。
+GUI は Phase 1 から段階的に作り、ここで完成させる。目標は Apache Hop より使いやすい GUI。Phase 5 と並行して、いまから着手する。
 
 プレビュー版あり（`hoppin serve`: ドラッグ＆ドロップ、データプレビュー、5 言語）。
 
@@ -168,7 +185,7 @@ GUI は Phase 1 から段階的に作り、ここで完成させる。目標は 
 上の Phase を待たずに進める。
 
 - [ ] 秘密情報は環境変数・キーペアファイル・OS キーチェーンから読み、ファイル・履歴・ログに書かない（Hop の不満点。環境変数とキーペアファイルは対応済み、OS キーチェーンは今後）
-- [ ] 圧縮してステージへアップロード（PUT）、`COPY INTO`。成功時はステージファイルを削除、失敗時は残す（設定可能）（Hop の不満点）
+- [x] 圧縮してステージへアップロード、`COPY INTO`。成功時はステージファイルを削除、失敗時は残す（Hop の不満点。0.6.0 で S3 の外部ステージを使う `--stage` として対応。`PUT` を使う内部ステージは現在のドライバーでは不可）
 - [ ] `DATE`、`TIMESTAMP_NTZ / LTZ / TZ`、`BOOLEAN`、null の往復テスト（Hop の不満点）
 
 ## 後回しにするもの

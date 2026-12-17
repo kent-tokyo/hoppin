@@ -30,11 +30,21 @@ fn analyze_text() {
         "{out}"
     );
     assert!(
-        out.contains("pipelines/01-load-sales.hpl  [ready after Phase 1]"),
+        out.contains("pipelines/01-load-sales.hpl  [Ready with warnings]"),
+        "{out}"
+    );
+    assert!(
+        out.contains("02-monthly-summary.hpl  [Partial]")
+            && out.contains("main.hwf  [Unsupported]")
+            && out.contains("roadmap Phases 1-5 released")
+            && !out.contains("Phases 1 and 2 are released"),
         "{out}"
     );
     assert!(!out.contains("Phase 3:"), "{out}");
-    assert!(out.contains("connection \"legacy\" (ORACLE)"), "{out}");
+    assert!(
+        out.contains("connection `legacy` is GOOGLEBIGQUERY"),
+        "{out}"
+    );
     assert!(
         out.contains("03-inventory.hpl, which does not exist"),
         "{out}"
@@ -176,7 +186,7 @@ fn import_explains_what_is_missing() {
     ]);
     assert!(!ok, "{err}");
     assert!(
-        err.contains("商品マスター (TableInput): connection `legacy` is ORACLE")
+        err.contains("商品マスター (TableInput): connection `legacy` is GOOGLEBIGQUERY")
             && !err.contains("MergeJoin"),
         "{err}"
     );
@@ -230,6 +240,30 @@ fn import_database_steps() {
     let (ok, out, err) = hoppin(&["run", &p("売上登録.hoppin.toml")]);
     assert!(ok, "{out}{err}");
     assert!(out.contains("3 rows read, 3 written"), "{out}");
+
+    // A MySQL bulk loader becomes db-output (adds the rows: 3 + 3).
+    let (ok, out, err) = hoppin(&["hop", "import", &p("売上一括登録.hpl")]);
+    assert!(ok && out.contains("bulk loads use db-output"), "{out}{err}");
+    let text = std::fs::read_to_string(dir.join("売上一括登録.hoppin.toml")).unwrap();
+    assert!(text.contains("type = \"db-output\""), "{text}");
+    assert!(!text.contains("truncate = true"), "{text}");
+    let (ok, out, err) = hoppin(&["run", &p("売上一括登録.hoppin.toml")]);
+    assert!(ok && out.contains("3 rows read, 3 written"), "{out}{err}");
+    let (ok, out, err) = hoppin(&["run", &p("売上登録.hoppin.toml")]);
+    assert!(ok, "{out}{err}");
+
+    // Insert / update by key: running it twice changes nothing more.
+    let (ok, out, err) = hoppin(&["hop", "import", &p("売上更新.hpl")]);
+    assert!(ok && out.contains("upsert by key"), "{out}{err}");
+    let text = std::fs::read_to_string(dir.join("売上更新.hoppin.toml")).unwrap();
+    assert!(
+        text.contains("mode = \"upsert\"\nkeys = [\"sales_no\"]\nupdate = [\"amount\"]"),
+        "{text}"
+    );
+    for _ in 0..2 {
+        let (ok, out, err) = hoppin(&["run", &p("売上更新.hoppin.toml")]);
+        assert!(ok && out.contains("3 rows read, 3 written"), "{out}{err}");
+    }
 
     let (ok, _, err) = hoppin(&["hop", "import", &p("売上抽出.hpl")]);
     assert!(ok, "{err}");
@@ -289,9 +323,21 @@ fn import_database_steps() {
     );
     assert!(!text.contains("Encrypted"), "{text}");
 
+    // Delete by key empties the table; the extract then finds nothing.
+    let (ok, out, err) = hoppin(&["hop", "import", &p("売上削除.hpl")]);
+    assert!(ok, "{out}{err}");
+    let (ok, out, err) = hoppin(&["run", &p("売上削除.hoppin.toml")]);
+    assert!(ok, "{out}{err}");
+    let (ok, out, err) = hoppin(&["run", "--param", "MIN=1", &p("売上抽出.hoppin.toml")]);
+    assert!(ok, "{out}{err}");
+    assert_eq!(
+        std::fs::read_to_string(dir.join("out/抽出.csv")).unwrap(),
+        "sales_no,amount\n"
+    );
+
     let (ok, _, err) = hoppin(&["hop", "import", &p("旧システム.hpl")]);
     assert!(
-        !ok && err.contains("connection `legacy` is ORACLE"),
+        !ok && err.contains("connection `legacy` is GOOGLEBIGQUERY"),
         "{err}"
     );
     let _ = std::fs::remove_dir_all(&dir);
@@ -655,4 +701,74 @@ fn import_workflow_then_run() {
     let (ok, out, err) = hoppin(&["hop", "import", "--force", hwf.to_str().unwrap()]);
     assert!(ok, "{err}");
     assert!(out.contains("(6 actions)"), "{out}");
+}
+
+/// MySQL bulk loader REPLACE / IGNORE: upsert / insert-new on the table's
+/// primary key (SQLite stands in for MySQL).
+#[test]
+fn import_bulk_loader_replace_and_ignore() {
+    let src = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/hop/db-project");
+    let dir = std::env::temp_dir().join(format!("hoppin-hop-bulk-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    copy_dir(&src, &dir);
+    let url = format!("sqlite://{}?mode=rwc", dir.join("sales.db").display());
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let sql = |statement: &str| -> Vec<Vec<Option<String>>> {
+        rt.block_on(async {
+            let mut db = hoppin_db::Db::connect(&url).await.unwrap();
+            db.query_text(statement).await.unwrap()
+        })
+    };
+    let p = |n: &str| dir.join(n).to_str().unwrap().to_string();
+    let original = std::fs::read_to_string(dir.join("売上一括登録.hpl")).unwrap();
+    for (flag, mode, s0001) in [
+        ("replace", "upsert", "12000"),
+        ("ignore", "insert-new", "1"),
+    ] {
+        sql("DROP TABLE IF EXISTS sales");
+        sql("CREATE TABLE sales (sales_no TEXT PRIMARY KEY, amount INTEGER)");
+        sql("INSERT INTO sales VALUES ('S-0001', 1)");
+        let name = format!("bulk_{flag}.hpl");
+        std::fs::write(
+            dir.join(&name),
+            original.replace(
+                &format!("<{flag}>N</{flag}>"),
+                &format!("<{flag}>Y</{flag}>"),
+            ),
+        )
+        .unwrap();
+        let (ok, out, err) = hoppin(&["hop", "import", &p(&name)]);
+        assert!(
+            ok && out.contains(&format!("mode = \"{mode}\"")),
+            "{out}{err}"
+        );
+        let toml = p(&name.replace(".hpl", ".hoppin.toml"));
+        let text = std::fs::read_to_string(&toml).unwrap();
+        assert!(text.contains(&format!("mode = \"{mode}\"\n")), "{text}");
+        assert!(!text.contains("keys ="), "{text}");
+        // Twice: the second run finds every key already there.
+        for _ in 0..2 {
+            let (ok, out, err) = hoppin(&["run", &toml]);
+            assert!(ok, "{out}{err}");
+        }
+        let rows =
+            sql("SELECT COUNT(*), MAX(CASE WHEN sales_no = 'S-0001' THEN amount END) FROM sales");
+        assert_eq!(
+            rows[0],
+            vec![Some("3".to_string()), Some(s0001.to_string())],
+            "{flag}"
+        );
+    }
+    // No primary key: says how to fix it.
+    sql("DROP TABLE sales");
+    sql("CREATE TABLE sales (sales_no TEXT, amount INTEGER)");
+    let (ok, out, err) = hoppin(&["run", &p("bulk_ignore.hoppin.toml")]);
+    assert!(
+        !ok && err.contains("primary key of sales, but it has none"),
+        "{out}{err}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
 }

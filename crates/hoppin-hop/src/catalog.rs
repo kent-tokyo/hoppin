@@ -31,6 +31,9 @@ impl Support {
     pub fn label(self) -> String {
         match self {
             Support::Equivalent { hoppin } => format!("equivalent: {hoppin}"),
+            Support::Planned { phase } if phase <= crate::analyze::RELEASED_PHASE => {
+                format!("not yet (was planned for Phase {phase})")
+            }
             Support::Planned { phase } => format!("planned: Phase {phase}"),
             Support::Rewrite { note } => format!("needs a rewrite ({note})"),
             Support::NotPlanned => "not planned".to_string(),
@@ -57,6 +60,11 @@ pub fn transform(type_id: &str) -> Support {
         "TypeExitExcelWriterTransform" => eq(".xlsx writer"),
         "TableInput" => eq("hoppin db export (query)"),
         "TableOutput" => eq("hoppin db load / replace (append)"),
+        "PGBulkLoader" | "MySqlBulkLoader" => eq("db-output (bulk)"),
+        "JsonInput" => eq("json-input"),
+        "ParquetFileInput" => eq("parquet-input"),
+        "ParquetFileOutput" => eq("parquet-output"),
+        "InsertUpdate" | "Update" | "Delete" => eq("db-output upsert / update / delete"),
         "SelectValues" => eq("select, rename, cast"),
         "FilterRows" => eq("row filter"),
         "Constant" => eq("add constant"),
@@ -103,8 +111,7 @@ pub fn transform(type_id: &str) -> Support {
         | "GetSubFolders" | "GetFilesRowsCount" => phase(4),
 
         // Phase 5: connectors and load strategies.
-        "JsonInput"
-        | "JsonOutput"
+        "JsonOutput"
         | "EnhancedJsonOutput"
         | "JsonNormalizeInput"
         | "Rest"
@@ -115,14 +122,7 @@ pub fn transform(type_id: &str) -> Support {
         | "XMLOutput"
         | "AdvancedXMLOutput"
         | "AddXML"
-        | "ParquetFileInput"
-        | "ParquetFileOutput"
-        | "InsertUpdate"
-        | "Update"
-        | "Delete"
         | "SynchronizeAfterMerge"
-        | "PGBulkLoader"
-        | "MySqlBulkLoader"
         | "SnowflakeBulkLoader"
         | "MsSqlServerBulkLoader"
         | "OraBulkLoader"
@@ -220,7 +220,9 @@ pub fn database(plugin_id: &str) -> Support {
         "MARIADB" => eq("mariadb://"),
         "SQLITE" => eq("sqlite:"),
         "SNOWFLAKE" => eq("Snowflake"),
-        "MSSQL" | "MSSQLNATIVE" | "ORACLE" | "GOOGLEBIGQUERY" => phase(5),
+        "MSSQL" | "MSSQLNATIVE" => eq("sqlserver://"),
+        "ORACLE" => eq("oracle://"),
+        "GOOGLEBIGQUERY" => phase(5),
         _ => NotPlanned,
     }
 }

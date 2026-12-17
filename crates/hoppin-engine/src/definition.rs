@@ -33,6 +33,7 @@ use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
 use hoppin_core::data::DataType;
+pub use hoppin_core::sql::MergeMode;
 use toml::{Table, Value};
 
 use crate::suggest::closest;
@@ -51,7 +52,13 @@ pub struct PipelineDef {
     /// (`send = "distribute"`) instead of sending every row to each
     /// (`send = "copy"`, the default).
     pub distribute: BTreeSet<String>,
+    /// Where each step is drawn in the web UI's editor (`[layout]`,
+    /// `step name = [x, y]`). Not used when running.
+    pub layout: Layout,
 }
+
+/// Step name and `(x, y)` on the editor's canvas, in file order.
+pub type Layout = Vec<(String, (i64, i64))>;
 
 /// A link between two steps.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -116,6 +123,8 @@ pub enum StepKind {
         sheet: Option<String>,
         /// 1-based header row (`None`: detect; 0: no header).
         header_row: Option<u32>,
+        /// Cells to read, `B3:F200` (`None`: the whole sheet).
+        range: Option<String>,
     },
     CsvOutput {
         file: String,
@@ -127,6 +136,56 @@ pub enum StepKind {
     ExcelOutput {
         file: String,
     },
+    /// JSON Lines (one object per line) or a JSON array of objects.
+    JsonInput {
+        file: String,
+        /// `lines` or `array` (`None`: detect).
+        format: Option<String>,
+        /// Dotted path to the array inside the document (`data.items`).
+        path: Option<String>,
+        /// Columns to read, in this order (empty: every key, in order of
+        /// first appearance).
+        columns: Vec<String>,
+    },
+    JsonOutput {
+        file: String,
+        /// `lines` (default) or `array`.
+        format: Option<String>,
+    },
+    /// An Apache Parquet file (see [`crate::parquet`]).
+    ParquetInput {
+        file: String,
+        /// Columns to read, in this order (empty: all).
+        columns: Vec<String>,
+    },
+    ParquetOutput {
+        file: String,
+        /// `snappy` (default), `zstd` or `none`.
+        compression: Option<String>,
+    },
+    /// Rows from a JSON web API, page by page (see [`crate::rest`]).
+    RestInput {
+        url: String,
+        /// `GET` (default) or `POST`.
+        method: Option<String>,
+        /// Request headers, usually `{ Authorization = "Bearer ${API_TOKEN}" }`.
+        headers: Vec<(String, String)>,
+        /// Request body for POST.
+        body: Option<String>,
+        /// Dotted path to the rows in each response.
+        path: Option<String>,
+        columns: Vec<String>,
+        /// Dotted path to the next page's URL (or cursor) in the response.
+        next: Option<String>,
+        /// Send the value at `next` as this query parameter.
+        cursor_param: Option<String>,
+        /// Page number query parameter (stops at a page with no rows).
+        page_param: Option<String>,
+        /// First page number (default 1).
+        page_start: Option<i64>,
+        /// Stop with an error past this many pages (default 1000).
+        max_pages: Option<u64>,
+    },
     /// Read a table or the result of a query (PostgreSQL, MySQL, MariaDB,
     /// SQLite).
     DbInput {
@@ -137,6 +196,9 @@ pub enum StepKind {
         query: Option<String>,
         /// a table (`schema.table`) to read whole.
         table: Option<String>,
+        /// Read only rows whose value in this column is above the highest
+        /// value of the last successful run (saved in the state file).
+        incremental: Option<String>,
     },
     /// Add the rows to a table, in one transaction: all rows or none.
     DbOutput {
@@ -144,6 +206,12 @@ pub enum StepKind {
         table: String,
         /// Delete the table's rows first (in the same transaction).
         truncate: bool,
+        /// `None`: add the rows; otherwise upsert / update / delete by `keys`.
+        mode: Option<MergeMode>,
+        /// Columns that identify a row (for `mode`).
+        keys: Vec<String>,
+        /// Columns to overwrite on a match (empty: all but the keys).
+        update: Vec<String>,
     },
     /// Keep these columns, in this order.
     Select {
@@ -352,6 +420,11 @@ pub const STEP_TYPES: &[&str] = &[
     "excel-input",
     "csv-output",
     "excel-output",
+    "json-input",
+    "json-output",
+    "parquet-input",
+    "parquet-output",
+    "rest-input",
     "db-input",
     "db-output",
     "select",
@@ -390,6 +463,11 @@ impl StepKind {
             StepKind::ExcelInput { .. } => "excel-input",
             StepKind::CsvOutput { .. } => "csv-output",
             StepKind::ExcelOutput { .. } => "excel-output",
+            StepKind::JsonInput { .. } => "json-input",
+            StepKind::RestInput { .. } => "rest-input",
+            StepKind::JsonOutput { .. } => "json-output",
+            StepKind::ParquetInput { .. } => "parquet-input",
+            StepKind::ParquetOutput { .. } => "parquet-output",
             StepKind::DbInput { .. } => "db-input",
             StepKind::DbOutput { .. } => "db-output",
             StepKind::Select { .. } => "select",
@@ -433,17 +511,57 @@ impl StepKind {
         }
     }
 
+    /// A `rest-input` step's settings.
+    pub fn rest_options(&self) -> Option<crate::rest::RestOptions> {
+        match self {
+            StepKind::RestInput {
+                url,
+                method,
+                headers,
+                body,
+                path,
+                next,
+                cursor_param,
+                page_param,
+                page_start,
+                max_pages,
+                ..
+            } => Some(crate::rest::RestOptions {
+                url: url.clone(),
+                method: method.clone(),
+                headers: headers.clone(),
+                body: body.clone(),
+                path: path.clone(),
+                next: next.clone(),
+                cursor_param: cursor_param.clone(),
+                page_param: page_param.clone(),
+                page_start: *page_start,
+                max_pages: *max_pages,
+            }),
+            _ => None,
+        }
+    }
+
     pub fn is_input(&self) -> bool {
         matches!(
             self,
-            StepKind::CsvInput { .. } | StepKind::ExcelInput { .. } | StepKind::DbInput { .. }
+            StepKind::CsvInput { .. }
+                | StepKind::ExcelInput { .. }
+                | StepKind::JsonInput { .. }
+                | StepKind::ParquetInput { .. }
+                | StepKind::RestInput { .. }
+                | StepKind::DbInput { .. }
         )
     }
 
     pub fn is_output(&self) -> bool {
         matches!(
             self,
-            StepKind::CsvOutput { .. } | StepKind::ExcelOutput { .. } | StepKind::DbOutput { .. }
+            StepKind::CsvOutput { .. }
+                | StepKind::ExcelOutput { .. }
+                | StepKind::JsonOutput { .. }
+                | StepKind::ParquetOutput { .. }
+                | StepKind::DbOutput { .. }
         )
     }
 }
@@ -565,6 +683,7 @@ pub fn parse(src: &str) -> Result<PipelineDef, String> {
         "parameters",
         "steps",
         "hops",
+        "layout",
     ];
     for k in root.keys() {
         if !TOP.contains(&k.as_str()) {
@@ -685,6 +804,10 @@ pub fn parse(src: &str) -> Result<PipelineDef, String> {
             });
         }
     }
+    let layout = match root.get("layout") {
+        None => Vec::new(),
+        Some(v) => parse_layout(v)?,
+    };
     Ok(PipelineDef {
         name,
         description,
@@ -692,7 +815,29 @@ pub fn parse(src: &str) -> Result<PipelineDef, String> {
         steps,
         hops,
         distribute,
+        layout,
     })
+}
+
+/// `[layout]`: `step name = [x, y]`. Names of steps that are gone are
+/// kept but not written back.
+pub(crate) fn parse_layout(v: &Value) -> Result<Layout, String> {
+    let t = v
+        .as_table()
+        .ok_or("`layout` must be a [layout] section: step name = [x, y]")?;
+    let num = |v: &Value| {
+        v.as_integer()
+            .or_else(|| v.as_float().map(|f| f.round() as i64))
+    };
+    t.iter()
+        .map(|(k, v)| match v.as_array().map(|a| a.as_slice()) {
+            Some([x, y]) => match (num(x), num(y)) {
+                (Some(x), Some(y)) => Ok((k.clone(), (x, y))),
+                _ => Err(format!("layout of `{k}`: [x, y] must be numbers")),
+            },
+            _ => Err(format!("layout of `{k}` must be [x, y]")),
+        })
+        .collect()
 }
 
 /// Checks a `memory` setting (`512MB`); `${...}` is checked when it runs.
@@ -785,25 +930,33 @@ fn memory(m: Option<String>) -> Result<Option<String>, String> {
     Ok(m)
 }
 
-fn parse_step(t: &Table, n: usize) -> Result<StepDef, String> {
-    let name = match t.get("name") {
-        Some(v) => text(v, "name")?,
-        None => return Err(format!("step {n} needs a `name`")),
-    };
-    let what = format!("step {n} (`{name}`)");
-    let ty = match t.get("type") {
-        Some(v) => text(v, "type")?.replace('_', "-").to_ascii_lowercase(),
-        None => {
-            return Err(format!("{what} needs a `type` ({})", STEP_TYPES.join(", ")));
-        }
-    };
-    let allowed: &[&str] = match ty.as_str() {
+/// The settings a step type takes, besides `name`, `type`, `note` and
+/// `send`; `None` for an unknown type.
+pub fn step_keys(ty: &str) -> Option<&'static [&'static str]> {
+    Some(match ty {
         "csv-input" => &["file", "encoding", "delimiter", "header"],
-        "excel-input" => &["file", "sheet", "header-row"],
+        "excel-input" => &["file", "sheet", "header-row", "range"],
         "csv-output" => &["file", "encoding", "delimiter"],
         "excel-output" => &["file"],
-        "db-input" => &["url", "query", "table"],
-        "db-output" => &["url", "table", "truncate"],
+        "json-input" => &["file", "format", "path", "columns"],
+        "json-output" => &["file", "format"],
+        "parquet-input" => &["file", "columns"],
+        "parquet-output" => &["file", "compression"],
+        "rest-input" => &[
+            "url",
+            "method",
+            "headers",
+            "body",
+            "path",
+            "columns",
+            "next",
+            "cursor-param",
+            "page-param",
+            "page-start",
+            "max-pages",
+        ],
+        "db-input" => &["url", "query", "table", "incremental"],
+        "db-output" => &["url", "table", "truncate", "mode", "keys", "update"],
         "select" | "remove" | "rename" | "constant" | "cast" => &["columns"],
         "filter" => &["condition"],
         "calc" => &["columns"],
@@ -844,15 +997,30 @@ fn parse_step(t: &Table, n: usize) -> Result<StepDef, String> {
             "url", "table", "query", "keys", "values", "defaults", "memory",
         ],
         "pass" => &[],
-        _ => {
-            let hint = closest(&ty, STEP_TYPES.iter().copied())
-                .map(|c| format!("did you mean `{c}`? "))
-                .unwrap_or_default();
-            return Err(format!(
-                "{what}: unknown type `{ty}` ({hint}types: {})",
-                STEP_TYPES.join(", ")
-            ));
+        _ => return None,
+    })
+}
+
+fn parse_step(t: &Table, n: usize) -> Result<StepDef, String> {
+    let name = match t.get("name") {
+        Some(v) => text(v, "name")?,
+        None => return Err(format!("step {n} needs a `name`")),
+    };
+    let what = format!("step {n} (`{name}`)");
+    let ty = match t.get("type") {
+        Some(v) => text(v, "type")?.replace('_', "-").to_ascii_lowercase(),
+        None => {
+            return Err(format!("{what} needs a `type` ({})", STEP_TYPES.join(", ")));
         }
+    };
+    let Some(allowed) = step_keys(&ty) else {
+        let hint = closest(&ty, STEP_TYPES.iter().copied())
+            .map(|c| format!("did you mean `{c}`? "))
+            .unwrap_or_default();
+        return Err(format!(
+            "{what}: unknown type `{ty}` ({hint}types: {})",
+            STEP_TYPES.join(", ")
+        ));
     };
     for k in t.keys() {
         let k2 = k.replace('_', "-");
@@ -915,6 +1083,7 @@ fn parse_step(t: &Table, n: usize) -> Result<StepDef, String> {
                     ));
                 }
             },
+            range: opt("range")?,
         },
         "csv-output" => StepKind::CsvOutput {
             file: file()?,
@@ -922,6 +1091,94 @@ fn parse_step(t: &Table, n: usize) -> Result<StepDef, String> {
             delimiter: opt("delimiter")?,
         },
         "excel-output" => StepKind::ExcelOutput { file: file()? },
+        "json-input" => {
+            let format = opt("format")?;
+            crate::json::JsonFormat::parse(format.as_deref())
+                .map_err(|e| format!("{what}: {e}"))?;
+            StepKind::JsonInput {
+                file: file()?,
+                format,
+                path: opt("path")?,
+                columns: match get("columns") {
+                    None => Vec::new(),
+                    Some(v) => list(v, "columns").map_err(|e| format!("{what}: {e}"))?,
+                },
+            }
+        }
+        "json-output" => {
+            let format = opt("format")?;
+            crate::json::JsonFormat::parse(format.as_deref())
+                .map_err(|e| format!("{what}: {e}"))?;
+            StepKind::JsonOutput {
+                file: file()?,
+                format,
+            }
+        }
+        "parquet-input" => StepKind::ParquetInput {
+            file: file()?,
+            columns: match get("columns") {
+                None => Vec::new(),
+                Some(v) => list(v, "columns").map_err(|e| format!("{what}: {e}"))?,
+            },
+        },
+        "parquet-output" => {
+            let compression = opt("compression")?;
+            crate::parquet::ParquetCompression::parse(compression.as_deref())
+                .map_err(|e| format!("{what}: {e}"))?;
+            StepKind::ParquetOutput {
+                file: file()?,
+                compression,
+            }
+        }
+        "rest-input" => {
+            let int = |k: &str| -> Result<Option<i64>, String> {
+                match get(k) {
+                    None => Ok(None),
+                    Some(Value::Integer(i)) => Ok(Some(*i)),
+                    Some(_) => Err(format!(
+                        "{what}: `{k}` must be a whole number, for example {k} = 1"
+                    )),
+                }
+            };
+            let kind = StepKind::RestInput {
+                url: text(req("url")?, "url").map_err(|e| format!("{what}: {e}"))?,
+                method: opt("method")?,
+                headers: match get("headers") {
+                    None => Vec::new(),
+                    Some(v) => pairs(v, "headers").map_err(|e| {
+                        format!("{what}: {e}; for example headers = {{ Authorization = \"Bearer ${{API_TOKEN}}\" }}")
+                    })?,
+                },
+                body: opt("body")?,
+                path: opt("path")?,
+                columns: match get("columns") {
+                    None => Vec::new(),
+                    Some(v) => list(v, "columns").map_err(|e| format!("{what}: {e}"))?,
+                },
+                next: opt("next")?,
+                cursor_param: opt("cursor-param")?,
+                page_param: opt("page-param")?,
+                page_start: int("page-start")?,
+                max_pages: match int("max-pages")? {
+                    None => None,
+                    Some(n) if n >= 1 => Some(n as u64),
+                    Some(_) => return Err(format!("{what}: `max-pages` must be 1 or more")),
+                },
+            };
+            if let Some(o) = kind.rest_options() {
+                // `${...}` is filled in at run time; check the rest now.
+                let o = crate::rest::RestOptions {
+                    url: if o.url.contains("${") {
+                        "https://x".into()
+                    } else {
+                        o.url
+                    },
+                    ..o
+                };
+                crate::rest::check(&o).map_err(|e| format!("{what}: {e}"))?;
+            }
+            kind
+        }
         "db-input" => {
             let url = text(req("url")?, "url").map_err(|e| format!("{what}: {e}"))?;
             let query = opt("query")?;
@@ -931,17 +1188,74 @@ fn parse_step(t: &Table, n: usize) -> Result<StepDef, String> {
                     "{what}: a db-input step needs either `query` (query = \"SELECT ...\") or `table` (table = \"sales\"), not both"
                 ));
             }
-            StepKind::DbInput { url, query, table }
+            StepKind::DbInput {
+                url,
+                query,
+                table,
+                incremental: opt("incremental")?,
+            }
         }
-        "db-output" => StepKind::DbOutput {
-            url: text(req("url")?, "url").map_err(|e| format!("{what}: {e}"))?,
-            table: text(req("table")?, "table").map_err(|e| format!("{what}: {e}"))?,
-            truncate: match get("truncate") {
+        "db-output" => {
+            let truncate = match get("truncate") {
                 None => false,
                 Some(Value::Boolean(b)) => *b,
                 Some(_) => return Err(format!("{what}: `truncate` must be true or false")),
-            },
-        },
+            };
+            let mode = match opt("mode")?.as_deref() {
+                None | Some("insert") => None,
+                Some("upsert") => Some(MergeMode::Upsert),
+                Some("update") => Some(MergeMode::Update),
+                Some("delete") => Some(MergeMode::Delete),
+                Some("insert-new") => Some(MergeMode::InsertNew),
+                Some(other) => {
+                    const MODES: [&str; 5] = ["insert", "insert-new", "upsert", "update", "delete"];
+                    let hint = closest(other, MODES.iter().copied())
+                        .map(|c| format!("did you mean `{c}`? "))
+                        .unwrap_or_default();
+                    return Err(format!(
+                        "{what}: unknown mode `{other}` ({hint}modes: {})",
+                        MODES.join(", ")
+                    ));
+                }
+            };
+            let names = |k: &str| -> Result<Vec<String>, String> {
+                match get(k) {
+                    Some(v) => list(v, k).map_err(|e| format!("{what}: {e}")),
+                    None => Ok(Vec::new()),
+                }
+            };
+            let (keys, update) = (names("keys")?, names("update")?);
+            // No `keys`: the table's primary key, looked up when the step runs.
+            match mode {
+                Some(m) if truncate => {
+                    return Err(format!(
+                        "{what}: `truncate` deletes every row first, so mode = \"{}\" has nothing \
+                         to match; remove one of them",
+                        m.name()
+                    ));
+                }
+                Some(m @ (MergeMode::Delete | MergeMode::InsertNew)) if !update.is_empty() => {
+                    return Err(format!(
+                        "{what}: mode = \"{}\" does not use `update`",
+                        m.name()
+                    ));
+                }
+                None if !keys.is_empty() || !update.is_empty() => {
+                    return Err(format!(
+                        "{what}: `keys` and `update` are for mode = \"upsert\", \"update\", \"delete\" or \"insert-new\""
+                    ));
+                }
+                _ => {}
+            }
+            StepKind::DbOutput {
+                url: text(req("url")?, "url").map_err(|e| format!("{what}: {e}"))?,
+                table: text(req("table")?, "table").map_err(|e| format!("{what}: {e}"))?,
+                truncate,
+                mode,
+                keys,
+                update,
+            }
+        }
         "select" => StepKind::Select {
             columns: columns_list()?,
         },
@@ -1501,12 +1815,14 @@ impl PipelineDef {
                     file,
                     sheet,
                     header_row,
+                    range,
                 } => {
                     let _ = writeln!(o, "file = {}", q(file));
                     opt(&mut o, "sheet", sheet);
                     if let Some(h) = header_row {
                         let _ = writeln!(o, "header-row = {h}");
                     }
+                    opt(&mut o, "range", range);
                 }
                 StepKind::CsvOutput {
                     file,
@@ -1520,20 +1836,105 @@ impl PipelineDef {
                 StepKind::ExcelOutput { file } => {
                     let _ = writeln!(o, "file = {}", q(file));
                 }
-                StepKind::DbInput { url, query, table } => {
+                StepKind::JsonInput {
+                    file,
+                    format,
+                    path,
+                    columns,
+                } => {
+                    let _ = writeln!(o, "file = {}", q(file));
+                    opt(&mut o, "format", format);
+                    opt(&mut o, "path", path);
+                    if !columns.is_empty() {
+                        arr(&mut o, columns);
+                    }
+                }
+                StepKind::JsonOutput { file, format } => {
+                    let _ = writeln!(o, "file = {}", q(file));
+                    opt(&mut o, "format", format);
+                }
+                StepKind::ParquetInput { file, columns } => {
+                    let _ = writeln!(o, "file = {}", q(file));
+                    if !columns.is_empty() {
+                        arr(&mut o, columns);
+                    }
+                }
+                StepKind::ParquetOutput { file, compression } => {
+                    let _ = writeln!(o, "file = {}", q(file));
+                    opt(&mut o, "compression", compression);
+                }
+                StepKind::RestInput {
+                    url,
+                    method,
+                    headers,
+                    body,
+                    path,
+                    columns,
+                    next,
+                    cursor_param,
+                    page_param,
+                    page_start,
+                    max_pages,
+                } => {
+                    let _ = writeln!(o, "url = {}", q(url));
+                    opt(&mut o, "method", method);
+                    if !headers.is_empty() {
+                        let items: Vec<String> = headers
+                            .iter()
+                            .map(|(a, b)| format!("{} = {}", key(a), q(b)))
+                            .collect();
+                        let _ = writeln!(o, "headers = {{ {} }}", items.join(", "));
+                    }
+                    opt(&mut o, "body", body);
+                    opt(&mut o, "path", path);
+                    if !columns.is_empty() {
+                        arr(&mut o, columns);
+                    }
+                    opt(&mut o, "next", next);
+                    opt(&mut o, "cursor-param", cursor_param);
+                    opt(&mut o, "page-param", page_param);
+                    if let Some(n) = page_start {
+                        let _ = writeln!(o, "page-start = {n}");
+                    }
+                    if let Some(n) = max_pages {
+                        let _ = writeln!(o, "max-pages = {n}");
+                    }
+                }
+                StepKind::DbInput {
+                    url,
+                    query,
+                    table,
+                    incremental,
+                } => {
                     let _ = writeln!(o, "url = {}", q(url));
                     opt(&mut o, "query", query);
                     opt(&mut o, "table", table);
+                    opt(&mut o, "incremental", incremental);
                 }
                 StepKind::DbOutput {
                     url,
                     table,
                     truncate,
+                    mode,
+                    keys,
+                    update,
                 } => {
                     let _ = writeln!(o, "url = {}", q(url));
                     let _ = writeln!(o, "table = {}", q(table));
                     if *truncate {
                         let _ = writeln!(o, "truncate = true");
+                    }
+                    if let Some(m) = mode {
+                        let _ = writeln!(o, "mode = {}", q(m.name()));
+                        let list = |v: &[String]| -> String {
+                            v.iter().map(|a| q(a)).collect::<Vec<_>>().join(", ")
+                        };
+                        if !keys.is_empty() {
+                            let _ = writeln!(o, "keys = [{}]", list(keys));
+                        }
+                        if !update.is_empty() {
+                            let _ = writeln!(o, "update = [{}]", list(update));
+                        }
                     }
                 }
                 StepKind::Select { columns } | StepKind::Remove { columns } => arr(&mut o, columns),
@@ -1927,6 +2328,18 @@ impl PipelineDef {
                 let _ = writeln!(o, "when = {}", q(h.when.name()));
             }
         }
+        let placed: Vec<_> = self
+            .layout
+            .iter()
+            .filter(|(n, _)| self.steps.iter().any(|s| &s.name == n))
+            .collect();
+        if !placed.is_empty() {
+            let _ = writeln!(o, "\n# Where the web UI's editor draws each step");
+            let _ = writeln!(o, "[layout]");
+            for (n, (x, y)) in placed {
+                let _ = writeln!(o, "{} = [{x}, {y}]", key(n));
+            }
+        }
         o
     }
 
@@ -2248,6 +2661,44 @@ file = "out.xlsx"
         assert!(e.contains("either `query`"), "{e}");
         let e = parse("[[steps]]\nname='a'\ntype='db-output'\nurl='x'\ntabel='t'").unwrap_err();
         assert!(e.contains("did you mean `table`?"), "{e}");
+
+        let base = "[[steps]]\nname='i'\ntype='csv-input'\nfile='a.csv'\n[[steps]]\nname='o'\ntype='db-output'\nurl='x'\ntable='t'\n";
+        let d = parse(&format!(
+            "{base}mode='upsert'\nkeys=['伝票番号']\nupdate=['金額']"
+        ))
+        .unwrap();
+        assert!(matches!(
+            &d.steps[1].kind,
+            StepKind::DbOutput { mode: Some(MergeMode::Upsert), keys, update, .. }
+                if keys == &["伝票番号"] && update == &["金額"]
+        ));
+        assert_eq!(parse(&d.to_toml()).unwrap(), d);
+        // No keys: the table's primary key, found when the step runs.
+        let d = parse(&format!("{base}mode='insert-new'")).unwrap();
+        assert!(matches!(
+            &d.steps[1].kind,
+            StepKind::DbOutput { mode: Some(MergeMode::InsertNew), keys, .. } if keys.is_empty()
+        ));
+        assert_eq!(parse(&d.to_toml()).unwrap(), d);
+        for (extra, want) in [
+            ("mode='upsret'\nkeys=['k']", "did you mean `upsert`?"),
+            (
+                "mode='insert-new'\nupdate=['v']",
+                "mode = \"insert-new\" does not use `update`",
+            ),
+            (
+                "mode='delete'\nkeys=['k']\ntruncate=true",
+                "has nothing to match",
+            ),
+            ("keys=['k']", "are for mode"),
+            (
+                "mode='delete'\nkeys=['k']\nupdate=['v']",
+                "does not use `update`",
+            ),
+        ] {
+            let e = parse(&format!("{base}{extra}")).unwrap_err();
+            assert!(e.contains(want), "{extra}: {e}");
+        }
     }
 
     #[test]
@@ -2351,6 +2802,32 @@ file = "out.xlsx"
         ] {
             let e = parse(&format!("[[steps]]\nname='p'\n{src}")).unwrap_err();
             assert!(e.contains(msg), "{src}: {e}");
+        }
+    }
+
+    #[test]
+    fn layout_round_trip() {
+        let src = "[[steps]]\nname='入力'\ntype='csv-input'\nfile='a.csv'\n[[steps]]\nname='out'\ntype='csv-output'\nfile='b.csv'\n[layout]\n'入力' = [40, 120]\nout = [240.4, 120]\ngone = [0, 0]\n";
+        let d = parse(src).unwrap();
+        assert!(d.layout.contains(&("gone".to_string(), (0, 0))));
+        assert!(d.layout.contains(&("入力".to_string(), (40, 120))));
+        assert!(d.layout.contains(&("out".to_string(), (240, 120))));
+        let text = d.to_toml();
+        // Steps that are gone are not written back.
+        assert!(!text.contains("gone"), "{text}");
+        assert!(text.contains("[layout]\n\"入力\" = [40, 120]"), "{text}");
+        let again = parse(&text).unwrap();
+        assert_eq!(again.steps, d.steps);
+        assert_eq!(again.layout.len(), 2);
+        for bad in [
+            "[layout]\nout = 3\n",
+            "[layout]\nout = ['a', 1]\n",
+            "layout = 1\n",
+        ] {
+            assert!(
+                parse(&format!("[[steps]]\nname='out'\ntype='pass'\n{bad}")).is_err(),
+                "{bad}"
+            );
         }
     }
 

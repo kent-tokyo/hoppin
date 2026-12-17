@@ -11,7 +11,16 @@ pub enum Dialect {
     MariaDb,
     /// SQLite 3 (local files; fast regression tests without a server).
     Sqlite,
+    /// Microsoft SQL Server 2016 or later (and Azure SQL).
+    SqlServer,
+    /// Oracle Database 12.2 or later.
+    Oracle,
 }
+
+/// What [`Dialect::begin`] gives for Oracle, which has no `BEGIN`
+/// statement: the Oracle session commits what came before (stage rows) and
+/// then stops committing after each statement until `COMMIT` / `ROLLBACK`.
+pub const ORACLE_BEGIN: &str = "/* hoppin: begin transaction */ COMMIT";
 
 impl Dialect {
     /// Parse a name: `snowflake`, `postgres` / `postgresql`, `mysql`,
@@ -23,6 +32,8 @@ impl Dialect {
             "mysql" => Some(Dialect::MySql),
             "mariadb" => Some(Dialect::MariaDb),
             "sqlite" | "sqlite3" => Some(Dialect::Sqlite),
+            "sqlserver" | "mssql" | "sql-server" => Some(Dialect::SqlServer),
+            "oracle" => Some(Dialect::Oracle),
             _ => None,
         }
     }
@@ -37,6 +48,18 @@ impl Dialect {
     pub fn quote_ident(self, name: &str) -> String {
         if self.is_mysql_family() {
             format!("`{}`", name.replace('`', "``"))
+        } else if self == Dialect::SqlServer {
+            format!("[{}]", name.replace(']', "]]"))
+        } else if self == Dialect::Oracle
+            && name.starts_with(char::is_alphabetic)
+            && !name.chars().any(|c| c.is_ascii_uppercase())
+            && name
+                .chars()
+                .all(|c| c.is_alphanumeric() || matches!(c, '_' | '$' | '#'))
+        {
+            // `sales` or `sales_注文` means the table Oracle made from the
+            // unquoted name: SALES, SALES_注文. Mixed-case names stay exact.
+            format!("\"{}\"", name.to_ascii_uppercase())
         } else {
             format!("\"{}\"", name.replace('"', "\"\""))
         }
@@ -58,7 +81,11 @@ impl Dialect {
     /// connector turns MySQL's `NO_BACKSLASH_ESCAPES` off).
     pub fn quote_str(self, s: &str) -> String {
         match self {
-            Dialect::Postgres | Dialect::Sqlite => format!("'{}'", s.replace('\'', "''")),
+            Dialect::Postgres | Dialect::Sqlite | Dialect::Oracle => {
+                format!("'{}'", s.replace('\'', "''"))
+            }
+            // N'...': Unicode, so 日本語 survives whatever the collation.
+            Dialect::SqlServer => format!("N'{}'", s.replace('\'', "''")),
             _ => format!("'{}'", s.replace('\\', "\\\\").replace('\'', "''")),
         }
     }
@@ -70,6 +97,8 @@ impl Dialect {
             Dialect::Postgres => format!("to_char({col}, 'YYYYMM')"),
             Dialect::MySql | Dialect::MariaDb => format!("DATE_FORMAT({col}, '%Y%m')"),
             Dialect::Sqlite => format!("strftime('%Y%m', {col})"),
+            Dialect::SqlServer => format!("CONVERT(CHAR(6), {col}, 112)"),
+            Dialect::Oracle => format!("TO_CHAR({col}, 'YYYYMM')"),
         }
     }
 
@@ -80,6 +109,8 @@ impl Dialect {
             Dialect::Postgres => format!("to_char({col}, 'YYYYMMDD')"),
             Dialect::MySql | Dialect::MariaDb => format!("DATE_FORMAT({col}, '%Y%m%d')"),
             Dialect::Sqlite => format!("strftime('%Y%m%d', {col})"),
+            Dialect::SqlServer => format!("CONVERT(CHAR(8), {col}, 112)"),
+            Dialect::Oracle => format!("TO_CHAR({col}, 'YYYYMMDD')"),
         }
     }
 
@@ -90,34 +121,37 @@ impl Dialect {
             Dialect::Snowflake => col.to_string(),
             Dialect::Postgres | Dialect::Sqlite => format!("CAST({col} AS TEXT)"),
             Dialect::MySql | Dialect::MariaDb => format!("CAST({col} AS CHAR)"),
+            Dialect::SqlServer => format!("CAST({col} AS NVARCHAR(20))"),
+            Dialect::Oracle => format!("TO_CHAR({col})"),
         }
     }
 
     /// A one-column derived table `m(ym)` holding the given texts.
     pub fn text_list_table(self, values: &[String]) -> String {
-        if self.is_mysql_family() || self == Dialect::Sqlite {
+        if self.is_mysql_family() || self == Dialect::Sqlite || self == Dialect::Oracle {
             // Portable across MySQL 5.7 / 8.x and MariaDB, which spell
             // table value constructors differently.
+            let dual = self.from_dual();
             let rows = values
                 .iter()
                 .enumerate()
                 .map(|(i, v)| {
                     if i == 0 {
-                        format!("SELECT {} AS ym", self.quote_str(v))
+                        format!("SELECT {} AS ym{dual}", self.quote_str(v))
                     } else {
-                        format!("SELECT {}", self.quote_str(v))
+                        format!("SELECT {}{dual}", self.quote_str(v))
                     }
                 })
                 .collect::<Vec<_>>()
                 .join(" UNION ALL ");
-            format!("({rows}) AS m")
+            format!("({rows}) m")
         } else {
             let rows = values
                 .iter()
                 .map(|v| format!("({})", self.quote_str(v)))
                 .collect::<Vec<_>>()
                 .join(", ");
-            format!("(VALUES {rows}) AS m(ym)")
+            format!("(VALUES {rows}) m(ym)")
         }
     }
 
@@ -134,11 +168,29 @@ impl Dialect {
             Dialect::Sqlite => {
                 format!("CREATE TEMP TABLE {stage} AS SELECT * FROM {table} WHERE 0")
             }
+            // `#` names are temporary tables (see the stage name).
+            Dialect::SqlServer => format!("SELECT * INTO {stage} FROM {table} WHERE 1 = 0"),
+            // Rows stay until the session ends or the table is truncated.
+            Dialect::Oracle => format!(
+                "CREATE GLOBAL TEMPORARY TABLE {stage} ON COMMIT PRESERVE ROWS \
+                 AS SELECT * FROM {table} WHERE 1 = 0"
+            ),
         }
     }
 
     /// Statement dropping the temporary stage table.
     pub fn drop_stage(self, stage: &str) -> String {
+        if self == Dialect::Oracle {
+            // A temporary table with rows in this session must be emptied
+            // before it can be dropped; ORA-00942: it does not exist.
+            return oracle_ignore(
+                &[
+                    format!("TRUNCATE TABLE {stage}"),
+                    format!("DROP TABLE {stage} PURGE"),
+                ],
+                -942,
+            );
+        }
         if self.is_mysql_family() {
             format!("DROP TEMPORARY TABLE IF EXISTS {stage}")
         } else {
@@ -149,9 +201,41 @@ impl Dialect {
     /// Statement opening a transaction.
     pub fn begin(self) -> &'static str {
         match self {
-            Dialect::Snowflake => "BEGIN TRANSACTION",
+            Dialect::Snowflake | Dialect::SqlServer => "BEGIN TRANSACTION",
             Dialect::Postgres | Dialect::Sqlite => "BEGIN",
             Dialect::MySql | Dialect::MariaDb => "START TRANSACTION",
+            Dialect::Oracle => ORACLE_BEGIN,
+        }
+    }
+
+    /// Statement rolling back the open transaction. SQL Server (with
+    /// `XACT_ABORT ON`) may already have rolled it back after an error.
+    pub fn rollback(self) -> &'static str {
+        if self == Dialect::SqlServer {
+            "IF @@TRANCOUNT > 0 ROLLBACK"
+        } else {
+            "ROLLBACK"
+        }
+    }
+
+    /// `SELECT TOP 1 ...` / `SELECT ... LIMIT 1`: `cols`, `rest` (from
+    /// `FROM` on, ending with any `ORDER BY`).
+    pub fn select_first(self, cols: &str, rest: &str) -> String {
+        if self == Dialect::SqlServer {
+            format!("SELECT TOP 1 {cols} {rest}")
+        } else if self == Dialect::Oracle {
+            format!("SELECT {cols} {rest} FETCH FIRST 1 ROWS ONLY")
+        } else {
+            format!("SELECT {cols} {rest} LIMIT 1")
+        }
+    }
+
+    /// ` FROM DUAL` where a `SELECT` needs a table (Oracle), else nothing.
+    pub fn from_dual(self) -> &'static str {
+        if self == Dialect::Oracle {
+            " FROM DUAL"
+        } else {
+            ""
         }
     }
 
@@ -171,11 +255,41 @@ impl Dialect {
             Dialect::Sqlite => {
                 format!("SELECT CASE WHEN ROUND({a}, 6)\n  IS ROUND({b}, 6) THEN 0 ELSE 1 END")
             }
+            // Both sides as DECIMAL(38,10): comparing decimals of different
+            // scales directly can round the finer one (1.005 = 1.01).
+            // DECODE treats two NULLs as equal.
+            Dialect::Oracle => format!("SELECT DECODE({a},\n  {b}, 0, 1) FROM DUAL"),
+            Dialect::SqlServer => format!(
+                "SELECT CASE WHEN {a} IS NULL AND {b} IS NULL THEN 0\n  \
+                 WHEN CAST({a} AS DECIMAL(38,10)) = CAST({b} AS DECIMAL(38,10)) THEN 0 ELSE 1 END"
+            ),
         }
     }
 
     /// `CREATE TABLE IF NOT EXISTS` for the load history table (quoted name).
     pub fn create_history(self, history: &str) -> String {
+        if self == Dialect::Oracle {
+            // ORA-00955: the table already exists. Lists and errors can be
+            // longer than a VARCHAR2.
+            return oracle_ignore(
+                &[format!(
+                    "CREATE TABLE {history} (\n  \
+                     load_id VARCHAR2(255 CHAR) NOT NULL,\n  \
+                     target_table VARCHAR2(1000 CHAR) NOT NULL,\n  \
+                     periods VARCHAR2(4000 CHAR) NOT NULL,\n  \
+                     skipped_periods VARCHAR2(4000 CHAR),\n  \
+                     cleared_periods VARCHAR2(4000 CHAR),\n  \
+                     source_files CLOB,\n  \
+                     source_hashes CLOB,\n  \
+                     fingerprint VARCHAR2(255 CHAR),\n  \
+                     row_count NUMBER(19) NOT NULL,\n  \
+                     status VARCHAR2(255 CHAR) DEFAULT 'success' NOT NULL,\n  \
+                     error CLOB,\n  \
+                     loaded_at TIMESTAMP WITH TIME ZONE DEFAULT SYSTIMESTAMP NOT NULL\n)"
+                )],
+                -955,
+            );
+        }
         let (text, short, count, at, tail) = match self {
             Dialect::Snowflake => (
                 "VARCHAR",
@@ -207,9 +321,25 @@ impl Dialect {
                 "TEXT NOT NULL DEFAULT (strftime('%Y-%m-%d %H:%M:%f', 'now'))",
                 "",
             ),
+            Dialect::Oracle => unreachable!("handled above"),
+            Dialect::SqlServer => (
+                "NVARCHAR(MAX)",
+                "NVARCHAR(255)",
+                "BIGINT",
+                "DATETIMEOFFSET NOT NULL DEFAULT SYSDATETIMEOFFSET()",
+                "",
+            ),
+        };
+        let create = if self == Dialect::SqlServer {
+            format!(
+                "IF OBJECT_ID({}, N'U') IS NULL CREATE TABLE",
+                self.quote_str(history)
+            )
+        } else {
+            "CREATE TABLE IF NOT EXISTS".to_string()
         };
         format!(
-            "CREATE TABLE IF NOT EXISTS {history} (\n  \
+            "{create} {history} (\n  \
              load_id {short} NOT NULL,\n  \
              target_table {text} NOT NULL,\n  \
              periods {text} NOT NULL,\n  \
@@ -233,8 +363,19 @@ impl Dialect {
             Dialect::Postgres => 63,
             Dialect::MySql | Dialect::MariaDb => 64,
             Dialect::Sqlite => 255,
+            Dialect::SqlServer | Dialect::Oracle => 128,
         }
     }
+}
+
+/// A PL/SQL block running `statements` that ignores Oracle error `code`
+/// (such as -942, the table does not exist).
+fn oracle_ignore(statements: &[String], code: i32) -> String {
+    let body: String = statements
+        .iter()
+        .map(|s| format!("EXECUTE IMMEDIATE '{}'; ", s.replace('\'', "''")))
+        .collect();
+    format!("BEGIN {body}EXCEPTION WHEN OTHERS THEN IF SQLCODE != {code} THEN RAISE; END IF; END;")
 }
 
 impl fmt::Display for Dialect {
@@ -245,6 +386,8 @@ impl fmt::Display for Dialect {
             Dialect::MySql => "MySQL",
             Dialect::MariaDb => "MariaDB",
             Dialect::Sqlite => "SQLite",
+            Dialect::SqlServer => "SQL Server",
+            Dialect::Oracle => "Oracle",
         })
     }
 }
@@ -265,6 +408,25 @@ mod tests {
         );
         assert_eq!(Dialect::MariaDb.quote_ident("a`b"), "`a``b`");
         assert_eq!(Dialect::Postgres.quote_ident(r#"a"b"#), r#""a""b""#);
+        assert_eq!(
+            Dialect::SqlServer.quote_name("dbo.売上]明細"),
+            "[dbo].[売上]]明細]"
+        );
+        assert_eq!(
+            Dialect::SqlServer.quote_str("O'Brien 東京"),
+            "N'O''Brien 東京'"
+        );
+        assert_eq!(
+            Dialect::Oracle.quote_name("sales.売上明細"),
+            r#""SALES"."売上明細""#
+        );
+        assert_eq!(Dialect::Oracle.quote_ident("Sales"), r#""Sales""#);
+        assert_eq!(
+            Dialect::Oracle.quote_ident("hoppin_copy_注文"),
+            r#""HOPPIN_COPY_注文""#
+        );
+        assert_eq!(Dialect::Oracle.quote_ident("a b"), r#""a b""#);
+        assert_eq!(Dialect::Oracle.quote_str(r"C:\x'y"), r"'C:\x''y'");
         // Windows paths keep their backslashes in each dialect's own way.
         let path = r"C:\売上\O'Brien.csv";
         assert_eq!(Dialect::Postgres.quote_str(path), r"'C:\売上\O''Brien.csv'");
@@ -279,7 +441,8 @@ mod tests {
     fn names() {
         assert_eq!(Dialect::from_name("PostgreSQL"), Some(Dialect::Postgres));
         assert_eq!(Dialect::from_name("mariadb"), Some(Dialect::MariaDb));
-        assert_eq!(Dialect::from_name("oracle"), None);
+        assert_eq!(Dialect::from_name("oracle"), Some(Dialect::Oracle));
+        assert_eq!(Dialect::from_name("db2"), None);
         assert_eq!(Dialect::MariaDb.to_string(), "MariaDB");
     }
 
@@ -288,11 +451,11 @@ mod tests {
         let v = vec!["202611".to_string(), "202612".to_string()];
         assert_eq!(
             Dialect::Postgres.text_list_table(&v),
-            "(VALUES ('202611'), ('202612')) AS m(ym)"
+            "(VALUES ('202611'), ('202612')) m(ym)"
         );
         assert_eq!(
             Dialect::MySql.text_list_table(&v),
-            "(SELECT '202611' AS ym UNION ALL SELECT '202612') AS m"
+            "(SELECT '202611' AS ym UNION ALL SELECT '202612') m"
         );
     }
 

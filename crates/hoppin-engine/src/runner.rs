@@ -39,6 +39,42 @@ pub struct RunOptions {
     /// Values from an environment file (`--env-file`): after the
     /// environment variables, before the defaults in the file.
     pub env_file: Vec<(String, String)>,
+    /// Where incremental inputs keep their checkpoints (the definition's
+    /// [`crate::checkpoint::state_file`]); `None`: incremental inputs are an
+    /// error.
+    pub state_file: Option<PathBuf>,
+    /// `--full`: ignore saved checkpoints and read everything (the new
+    /// highest values are still saved).
+    pub full: bool,
+    /// Counts while the run goes on (the web UI shows them live).
+    pub progress: Option<std::sync::Arc<Progress>>,
+}
+
+/// Each step's counts so far, updated after every batch of rows (1024)
+/// while a pipeline runs. Read with [`Progress::snapshot`] from another
+/// thread.
+#[derive(Debug, Default)]
+pub struct Progress {
+    steps: std::sync::Mutex<Vec<StepReport>>,
+}
+
+impl Progress {
+    pub fn new() -> Progress {
+        Progress::default()
+    }
+
+    /// The counts so far, in the order steps first reported.
+    pub fn snapshot(&self) -> Vec<StepReport> {
+        self.steps.lock().map(|v| v.clone()).unwrap_or_default()
+    }
+
+    pub(crate) fn set(&self, rep: &StepReport) {
+        let Ok(mut v) = self.steps.lock() else { return };
+        match v.iter_mut().find(|r| r.name == rep.name) {
+            Some(r) => r.clone_from(rep),
+            None => v.push(rep.clone()),
+        }
+    }
 }
 
 /// Where a parameter's value came from (`hoppin vars`).
@@ -119,14 +155,23 @@ pub fn read_env_file(path: &Path) -> Result<Vec<(String, String)>, String> {
 }
 
 /// Where a pipeline reads or writes.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub enum Endpoint {
     File(PathBuf),
+    /// A file in object storage, read from or written to `local` (a
+    /// temporary copy that lives as long as the endpoint).
+    Remote {
+        remote: Box<crate::remote::Remote>,
+        local: PathBuf,
+        staging: std::sync::Arc<crate::remote::Staging>,
+    },
     /// A table or query in a database (`url` may hold a password).
     Db {
         url: String,
         what: String,
     },
+    /// A web API (`url` may hold a key in its query).
+    Url(String),
 }
 
 impl Endpoint {
@@ -134,14 +179,16 @@ impl Endpoint {
     pub fn display(&self) -> String {
         match self {
             Endpoint::File(p) => p.display().to_string(),
+            Endpoint::Remote { remote, .. } => remote.to_string(),
             Endpoint::Db { url, what } => format!("{what} at {}", hoppin_db::redact_url(url)),
+            Endpoint::Url(url) => crate::rest::redact(url),
         }
     }
 
     pub(crate) fn path(&self) -> Option<&Path> {
         match self {
-            Endpoint::File(p) => Some(p),
-            Endpoint::Db { .. } => None,
+            Endpoint::File(p) | Endpoint::Remote { local: p, .. } => Some(p),
+            Endpoint::Db { .. } | Endpoint::Url(_) => None,
         }
     }
 }
@@ -158,6 +205,8 @@ pub struct RunResult {
     pub report: RunReport,
     /// Each step's counts, in plan order.
     pub steps: Vec<StepReport>,
+    /// Checkpoints saved for incremental inputs: (step, mark).
+    pub checkpoints: Vec<(String, crate::checkpoint::Mark)>,
 }
 
 /// Counts for one step.
@@ -192,6 +241,8 @@ pub struct Plan {
     /// Columns each step produces (for an output: the columns it writes),
     /// same order as `steps`.
     pub schemas: Vec<Schema>,
+    /// Incremental inputs.
+    pub checkpoints: Vec<crate::checkpoint::Point>,
 }
 
 impl Plan {
@@ -260,6 +311,7 @@ fn expand(def: &PipelineDef) -> std::borrow::Cow<'_, PipelineDef> {
                 url: url.clone(),
                 query: query.clone(),
                 table: table.clone(),
+                incremental: None,
             },
             note: None,
         });
@@ -350,34 +402,80 @@ fn prepare(def: &PipelineDef, opts: &RunOptions) -> Result<Plan, String> {
     }
     if !steps.iter().any(|s| s.kind.is_input()) {
         return Err(
-            "the pipeline has no input: add a csv-input, excel-input or db-input step".into(),
+            "the pipeline has no input: add a csv-input, excel-input, json-input, parquet-input, rest-input or db-input step"
+                .into(),
         );
     }
-    let end = |k: &StepKind| match k {
-        StepKind::CsvInput { file, .. }
-        | StepKind::ExcelInput { file, .. }
-        | StepKind::CsvOutput { file, .. }
-        | StepKind::ExcelOutput { file } => Endpoint::File(resolve_path(file, &opts.base_dir)),
-        StepKind::DbInput { url, table, .. } => Endpoint::Db {
-            url: url.clone(),
-            what: table.clone().unwrap_or_else(|| "query".into()),
-        },
-        StepKind::DbOutput { url, table, .. } => Endpoint::Db {
-            url: url.clone(),
-            what: table.clone(),
-        },
-        _ => unreachable!("only inputs and outputs"),
+    let mut staging: Option<std::sync::Arc<crate::remote::Staging>> = None;
+    let mut staged = 0;
+    let mut end = |k: &StepKind| -> Result<Endpoint, String> {
+        Ok(match k {
+            StepKind::CsvInput { file, .. }
+            | StepKind::ExcelInput { file, .. }
+            | StepKind::CsvOutput { file, .. }
+            | StepKind::ExcelOutput { file }
+            | StepKind::JsonInput { file, .. }
+            | StepKind::JsonOutput { file, .. }
+            | StepKind::ParquetInput { file, .. }
+            | StepKind::ParquetOutput { file, .. } => match crate::remote::Remote::parse(file) {
+                None => Endpoint::File(resolve_path(file, &opts.base_dir)),
+                Some(remote) => {
+                    let remote = remote?;
+                    let s = match &staging {
+                        Some(s) => s.clone(),
+                        None => staging.insert(crate::remote::Staging::new()?).clone(),
+                    };
+                    staged += 1;
+                    Endpoint::Remote {
+                        local: s.path(staged, &remote),
+                        remote: Box::new(remote),
+                        staging: s,
+                    }
+                }
+            },
+            StepKind::RestInput { url, .. } => Endpoint::Url(url.clone()),
+            StepKind::DbInput { url, table, .. } => Endpoint::Db {
+                url: url.clone(),
+                what: table.clone().unwrap_or_else(|| "query".into()),
+            },
+            StepKind::DbOutput { url, table, .. } => Endpoint::Db {
+                url: url.clone(),
+                what: table.clone(),
+            },
+            _ => unreachable!("only inputs and outputs"),
+        })
     };
-    let inputs: Vec<(String, Endpoint)> = steps
-        .iter()
-        .filter(|s| s.kind.is_input())
-        .map(|s| (s.name.clone(), end(&s.kind)))
-        .collect();
-    let outputs: Vec<(String, Endpoint)> = steps
-        .iter()
-        .filter(|s| s.kind.is_output())
-        .map(|s| (s.name.clone(), end(&s.kind)))
-        .collect();
+    let mut inputs: Vec<(String, Endpoint)> = Vec::new();
+    let mut outputs: Vec<(String, Endpoint)> = Vec::new();
+    for s in &steps {
+        if s.kind.is_input() {
+            let e = end(&s.kind).map_err(|e| format!("step `{}`: {e}", s.name))?;
+            if let Endpoint::Remote { remote, local, .. } = &e {
+                crate::remote::prepare_parent(local)?;
+                remote
+                    .download(local)
+                    .map_err(|e| format!("step `{}`: {e}", s.name))?;
+            }
+            inputs.push((s.name.clone(), e));
+        } else if s.kind.is_output() {
+            let e = end(&s.kind).map_err(|e| format!("step `{}`: {e}", s.name))?;
+            outputs.push((s.name.clone(), e));
+        }
+    }
+    for (i, (name, o)) in outputs.iter().enumerate() {
+        let Endpoint::Remote { remote: r, .. } = o else {
+            continue;
+        };
+        for (other, e) in inputs.iter().chain(&outputs[..i]) {
+            if let Endpoint::Remote { remote, .. } = e
+                && remote == r
+            {
+                return Err(format!(
+                    "`{name}` and `{other}` both use {r}; write to another file"
+                ));
+            }
+        }
+    }
     for (i, (name, o)) in outputs.iter().enumerate() {
         let Some(o) = o.path() else { continue };
         for (input, e) in &inputs {
@@ -399,6 +497,7 @@ fn prepare(def: &PipelineDef, opts: &RunOptions) -> Result<Plan, String> {
             }
         }
     }
+    let checkpoints = checkpoints(&steps, opts)?;
     let mut distribute: Vec<String> = def.distribute.iter().cloned().collect();
     distribute.retain(|d| steps.iter().any(|s| s.name == *d));
     Ok(Plan {
@@ -408,7 +507,58 @@ fn prepare(def: &PipelineDef, opts: &RunOptions) -> Result<Plan, String> {
         inputs,
         outputs,
         schemas: Vec::new(),
+        checkpoints,
     })
+}
+
+/// The incremental inputs with their saved marks.
+fn checkpoints(
+    steps: &[StepDef],
+    opts: &RunOptions,
+) -> Result<Vec<crate::checkpoint::Point>, String> {
+    let mut points = Vec::new();
+    let mut saved = None;
+    for s in steps {
+        let StepKind::DbInput {
+            incremental: Some(column),
+            ..
+        } = &s.kind
+        else {
+            continue;
+        };
+        let Some(path) = &opts.state_file else {
+            return Err(format!(
+                "step `{}`: `incremental` keeps its checkpoint next to the definition file; \
+                 run the pipeline from a file",
+                s.name
+            ));
+        };
+        if saved.is_none() {
+            saved = Some(crate::checkpoint::load(path)?);
+        }
+        let mark = saved
+            .as_ref()
+            .and_then(|all| all.iter().find(|(step, _)| *step == s.name))
+            .map(|(_, m)| m.clone());
+        let since = match mark {
+            _ if opts.full => None,
+            Some(m) if m.column != *column => {
+                return Err(format!(
+                    "step `{}`: the saved checkpoint is on column `{}`, not `{column}`; \
+                     run once with --full to read everything and start over",
+                    s.name, m.column
+                ));
+            }
+            m => m,
+        };
+        points.push(crate::checkpoint::Point {
+            step: s.name.clone(),
+            column: column.clone(),
+            since,
+            max: Default::default(),
+        });
+    }
+    Ok(points)
 }
 
 /// Opens the inputs and checks every step's columns without writing
@@ -425,7 +575,26 @@ pub fn plan(def: &PipelineDef, opts: &RunOptions) -> Result<Plan, String> {
 pub fn run(def: &PipelineDef, opts: &RunOptions) -> Result<RunResult, String> {
     let plan = prepare(def, opts)?;
     let built = graph::build(plan)?;
-    graph::execute(built, &def.name)
+    let r = graph::execute(built, &def.name, opts.progress.clone())?;
+    // Every output has committed: copy the staged files to their places.
+    for (name, e) in &r.outputs {
+        if let Endpoint::Remote { remote, local, .. } = e {
+            remote.upload(local).map_err(|e| {
+                format!("step `{name}`: {e} (the other outputs are written; run again to upload)")
+            })?;
+        }
+    }
+    if let Some(path) = &opts.state_file
+        && !r.checkpoints.is_empty()
+    {
+        crate::checkpoint::save(path, &r.checkpoints).map_err(|e| {
+            format!(
+                "the outputs are written, but the checkpoint was not saved ({e}); \
+                 the next run reads the same rows again"
+            )
+        })?;
+    }
+    Ok(r)
 }
 
 /// Parameter values: `--param`, then the environment, then the default in
@@ -484,10 +653,12 @@ fn map_text(k: &StepKind, f: &mut impl FnMut(&str) -> String) -> StepKind {
             file,
             sheet,
             header_row,
+            range,
         } => StepKind::ExcelInput {
             file: f(file),
             sheet: o(sheet, f),
             header_row: *header_row,
+            range: o(range, f),
         },
         StepKind::CsvOutput {
             file,
@@ -499,19 +670,79 @@ fn map_text(k: &StepKind, f: &mut impl FnMut(&str) -> String) -> StepKind {
             delimiter: o(delimiter, f),
         },
         StepKind::ExcelOutput { file } => StepKind::ExcelOutput { file: f(file) },
-        StepKind::DbInput { url, query, table } => StepKind::DbInput {
+        StepKind::JsonInput {
+            file,
+            format,
+            path,
+            columns,
+        } => StepKind::JsonInput {
+            file: f(file),
+            format: o(format, f),
+            path: o(path, f),
+            columns: columns.iter().map(|c| f(c)).collect(),
+        },
+        StepKind::JsonOutput { file, format } => StepKind::JsonOutput {
+            file: f(file),
+            format: o(format, f),
+        },
+        StepKind::ParquetInput { file, columns } => StepKind::ParquetInput {
+            file: f(file),
+            columns: columns.iter().map(|c| f(c)).collect(),
+        },
+        StepKind::ParquetOutput { file, compression } => StepKind::ParquetOutput {
+            file: f(file),
+            compression: o(compression, f),
+        },
+        StepKind::RestInput {
+            url,
+            method,
+            headers,
+            body,
+            path,
+            columns,
+            next,
+            cursor_param,
+            page_param,
+            page_start,
+            max_pages,
+        } => StepKind::RestInput {
+            url: f(url),
+            method: o(method, f),
+            headers: headers.iter().map(|(k, v)| (k.clone(), f(v))).collect(),
+            body: o(body, f),
+            path: o(path, f),
+            columns: columns.iter().map(|c| f(c)).collect(),
+            next: o(next, f),
+            cursor_param: o(cursor_param, f),
+            page_param: o(page_param, f),
+            page_start: *page_start,
+            max_pages: *max_pages,
+        },
+        StepKind::DbInput {
+            url,
+            query,
+            table,
+            incremental,
+        } => StepKind::DbInput {
             url: f(url),
             query: o(query, f),
             table: o(table, f),
+            incremental: o(incremental, f),
         },
         StepKind::DbOutput {
             url,
             table,
             truncate,
+            mode,
+            keys,
+            update,
         } => StepKind::DbOutput {
             url: f(url),
             table: f(table),
             truncate: *truncate,
+            mode: *mode,
+            keys: keys.iter().map(|c| f(c)).collect(),
+            update: update.iter().map(|c| f(c)).collect(),
         },
         StepKind::Select { columns } => StepKind::Select {
             columns: columns.iter().map(|c| f(c)).collect(),
@@ -775,10 +1006,24 @@ fn delimiter(d: &Option<String>, step: &StepDef) -> Result<Option<u8>, String> {
 pub(crate) fn open_source(
     step: &StepDef,
     input: &Endpoint,
+    point: Option<crate::checkpoint::Point>,
 ) -> Result<Box<dyn RecordSource>, String> {
-    if let StepKind::DbInput { url, query, table } = &step.kind {
-        return crate::db_step::open_source(url, query.as_deref(), table.as_deref())
+    if let StepKind::DbInput {
+        url, query, table, ..
+    } = &step.kind
+    {
+        return crate::db_step::open_source(url, query.as_deref(), table.as_deref(), point)
             .map_err(|e| format!("step `{}`: {e}", step.name));
+    }
+    if let StepKind::RestInput { columns, .. } = &step.kind {
+        let o = step.kind.rest_options().expect("a rest-input step");
+        let err = |e: String| format!("step `{}`: {e}", step.name);
+        let mut pager = crate::rest::Pager::new(o).map_err(err)?;
+        let name = input.display();
+        return Ok(Box::new(
+            crate::json::JsonSource::from_pages(name, Box::new(move || pager.next_page()), columns)
+                .map_err(err)?,
+        ));
     }
     let path = input.path().expect("a file input");
     let err = |e: String| format!("step `{}`: {}: {e}", step.name, path.display());
@@ -805,9 +1050,18 @@ pub(crate) fn open_source(
             Box::new(CsvSource::open(path, options).map_err(|e| err(e.message))?)
         }
         StepKind::ExcelInput {
-            sheet, header_row, ..
+            sheet,
+            header_row,
+            range,
+            ..
         } => {
+            let range = range
+                .as_deref()
+                .map(str::parse)
+                .transpose()
+                .map_err(|e: String| err(format!("`range`: {e}")))?;
             let options = ExcelOptions {
+                range,
                 sheet: sheet.clone().map(SheetRef::Name),
                 header: match header_row {
                     None => HeaderRow::Auto,
@@ -817,6 +1071,21 @@ pub(crate) fn open_source(
                 ..ExcelOptions::default()
             };
             Box::new(ExcelSource::open(path, options).map_err(|e| err(e.to_string()))?)
+        }
+        StepKind::JsonInput {
+            format,
+            path: at,
+            columns,
+            ..
+        } => {
+            let format = crate::json::JsonFormat::parse(format.as_deref())
+                .map_err(|e| format!("step `{}`: {e}", step.name))?;
+            Box::new(
+                crate::json::JsonSource::open(path, format, at.as_deref(), columns).map_err(err)?,
+            )
+        }
+        StepKind::ParquetInput { columns, .. } => {
+            Box::new(crate::parquet::ParquetSource::open(path, columns).map_err(err)?)
         }
         _ => unreachable!("checked"),
     })
@@ -1083,6 +1352,17 @@ pub fn read_output(step: &StepDef, path: &Path) -> Result<Box<dyn RecordSource>,
             file: String::new(),
             sheet: None,
             header_row: Some(1),
+            range: None,
+        },
+        StepKind::JsonOutput { format, .. } => StepKind::JsonInput {
+            file: String::new(),
+            format: format.clone(),
+            path: None,
+            columns: Vec::new(),
+        },
+        StepKind::ParquetOutput { .. } => StepKind::ParquetInput {
+            file: String::new(),
+            columns: Vec::new(),
         },
         other => {
             return Err(format!(
@@ -1097,7 +1377,7 @@ pub fn read_output(step: &StepDef, path: &Path) -> Result<Box<dyn RecordSource>,
         kind,
         note: None,
     };
-    open_source(&reader, &Endpoint::File(path.to_path_buf()))
+    open_source(&reader, &Endpoint::File(path.to_path_buf()), None)
 }
 
 /// The same definition writing to `path` instead (its one file output).
@@ -1114,7 +1394,10 @@ pub fn with_output_file(def: &PipelineDef, path: &Path) -> Result<PipelineDef, S
     };
     let step = &mut def.steps[i];
     match &mut step.kind {
-        StepKind::CsvOutput { file, .. } | StepKind::ExcelOutput { file } => {
+        StepKind::CsvOutput { file, .. }
+        | StepKind::ExcelOutput { file }
+        | StepKind::JsonOutput { file, .. }
+        | StepKind::ParquetOutput { file, .. } => {
             *file = path.to_string_lossy().into_owned();
             Ok(def)
         }

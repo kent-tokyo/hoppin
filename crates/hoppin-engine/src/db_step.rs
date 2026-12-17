@@ -9,8 +9,8 @@ use hoppin_core::data::{
     DataError, Item, Location, RecordSink, RecordSource, Rejected, Row, Schema, Value,
 };
 use hoppin_core::sql::{
-    ColumnType, Dialect, LoadMeta, RunOptions, Step, Target, check_columns, coerce, plan_append,
-    run_plan,
+    ColumnType, Dialect, LoadMeta, MergeMode, RunOptions, Step, Target, check_columns, coerce,
+    plan_append, plan_append_direct, plan_merge, run_plan,
 };
 use hoppin_db::{Db, redact_url};
 
@@ -35,6 +35,44 @@ pub(crate) async fn connect(url: &str) -> Result<Db, String> {
     Db::connect(url)
         .await
         .map_err(|e| format!("cannot connect to {}: {e}", redact_url(url)))
+}
+
+/// `keys` left out: the target's primary key, named as the loaded columns
+/// name it (Oracle stores unquoted names in upper case).
+async fn primary_key(
+    db: &mut Db,
+    table: &str,
+    columns: &[String],
+    mode: MergeMode,
+) -> Result<Vec<String>, String> {
+    let pk = db
+        .primary_key(table)
+        .await
+        .map_err(|e| format!("cannot read the primary key of {table}: {e}"))?;
+    if pk.is_empty() {
+        return Err(format!(
+            "mode = \"{}\" without `keys` uses the primary key of {table}, but it has none; \
+             list the columns that identify a row, for example keys = [\"伝票番号\"]",
+            mode.name()
+        ));
+    }
+    pk.iter()
+        .map(|k| {
+            columns
+                .iter()
+                .find(|c| *c == k)
+                .or_else(|| columns.iter().find(|c| c.eq_ignore_ascii_case(k)))
+                .cloned()
+                .ok_or_else(|| {
+                    format!(
+                        "mode = \"{}\" matches rows by the primary key of {table} ({}), \
+                         but column {k:?} is not loaded; add it to the rows or set `keys`",
+                        mode.name(),
+                        pk.join(", ")
+                    )
+                })
+        })
+        .collect()
 }
 
 /// Sends what a pipeline (or a query) produces to the other thread.
@@ -136,12 +174,14 @@ pub fn open_source(
     url: &str,
     query: Option<&str>,
     table: Option<&str>,
+    point: Option<crate::checkpoint::Point>,
 ) -> Result<Box<dyn RecordSource>, String> {
     let (tx, rx) = sync_channel(QUEUE);
     let url = url.to_string();
     let query = query.map(str::to_string);
     let table = table.map(str::to_string);
     let name = table.clone().unwrap_or_else(|| "query".into());
+    let since = point.as_ref().and_then(|p| p.since.clone());
     thread::spawn(move || {
         let result = runtime().and_then(|rt| {
             rt.block_on(async {
@@ -150,6 +190,17 @@ pub fn open_source(
                     (Some(q), _) => q.clone(),
                     (None, Some(t)) => db.select_all(t),
                     (None, None) => unreachable!("checked when parsing"),
+                };
+                // Only the rows after the last checkpoint.
+                let sql = match &since {
+                    Some(m) => {
+                        let d = db.dialect();
+                        format!(
+                            "SELECT * FROM ({sql}) hoppin_since WHERE {}",
+                            m.condition(&d.quote_ident(&m.column), |v| d.quote_str(v))
+                        )
+                    }
+                    None => sql,
                 };
                 db.copy_query(&sql, &mut SendSink(tx.clone()))
                     .await
@@ -160,7 +211,53 @@ pub fn open_source(
             let _ = tx.send(Msg::Error(e));
         }
     });
-    Ok(Box::new(RecvSource::open(rx, name)?))
+    let source = RecvSource::open(rx, name)?;
+    let Some(point) = point else {
+        return Ok(Box::new(source));
+    };
+    let Some(column) = source.schema.index_of(&point.column) else {
+        let names: Vec<&str> = source.schema.names().collect();
+        let hint = crate::suggest::closest(&point.column, names.iter().copied())
+            .map(|c| format!(" (did you mean `{c}`?)"))
+            .unwrap_or_default();
+        return Err(format!(
+            "incremental column `{}` is not in the result{hint}; columns: {}",
+            point.column,
+            names.join(", ")
+        ));
+    };
+    Ok(Box::new(Watch {
+        inner: source,
+        column,
+        point,
+    }))
+}
+
+/// Notes the highest value of the incremental column while rows pass.
+struct Watch {
+    inner: RecvSource,
+    column: usize,
+    point: crate::checkpoint::Point,
+}
+
+impl RecordSource for Watch {
+    fn schema(&self) -> &Schema {
+        self.inner.schema()
+    }
+
+    fn next_item(&mut self) -> Result<Option<Item>, DataError> {
+        let item = self.inner.next_item()?;
+        if let Some(Item::Row(r)) = &item
+            && let Some(v) = r.values.get(self.column)
+        {
+            self.point.see(v);
+        }
+        Ok(item)
+    }
+
+    fn name(&self) -> String {
+        self.inner.name()
+    }
 }
 
 fn load_id() -> String {
@@ -185,21 +282,31 @@ fn history_table(table: &str) -> String {
 /// that commits only on [`DbWriter::commit`] (with `truncate`, the old rows
 /// are deleted in the same transaction). Values are converted to the column
 /// types (`12,000`, `▲300`, `令和8年11月4日`); a value that does not fit stops
-/// the load before the table is touched. Dropping the writer without
-/// committing rolls back.
+/// the load and rolls it back, so the table keeps its rows. Dropping the
+/// writer without committing rolls back.
+/// How `db-output` writes: add rows (optionally after deleting all), or
+/// upsert / update / delete by key.
+#[derive(Debug, Clone, Default)]
+pub struct Write {
+    pub truncate: bool,
+    pub mode: Option<MergeMode>,
+    pub keys: Vec<String>,
+    pub update: Vec<String>,
+}
+
 pub struct DbWriter {
     tx: Option<SyncSender<Msg>>,
     handle: JoinHandle<Result<u64, String>>,
 }
 
 impl DbWriter {
-    pub fn start(url: &str, table: &str, truncate: bool, source_name: &str) -> DbWriter {
+    pub fn start(url: &str, table: &str, how: Write, source_name: &str) -> DbWriter {
         let (tx, rx) = sync_channel(QUEUE);
         let (url, table, source_name) =
             (url.to_string(), table.to_string(), source_name.to_string());
         let handle = thread::spawn(move || {
             let rt = runtime()?;
-            rt.block_on(load(url, table, truncate, source_name, rx))
+            rt.block_on(load(url, table, how, source_name, rx))
         });
         DbWriter {
             tx: Some(tx),
@@ -257,7 +364,7 @@ impl DbWriter {
 async fn load(
     url: String,
     table: String,
-    truncate: bool,
+    how: Write,
     source_name: String,
     rx: Receiver<Msg>,
 ) -> Result<u64, String> {
@@ -300,8 +407,19 @@ async fn load(
     };
     let mut meta = LoadMeta::new(load_id());
     meta.source_files = vec![source_name];
-    let mut plan = plan_append(d, &target, &meta).map_err(|e| e.to_string())?;
-    if truncate {
+    // Adding rows: straight into the table inside the transaction (about
+    // twice as fast as staging them first). Replacing every row: stage first,
+    // so the old rows are deleted and the new ones copied in one short step
+    // (inserting next to a million just-deleted keys is slow in InnoDB).
+    let plan = if let Some(mode) = how.mode {
+        let keys = if how.keys.is_empty() {
+            primary_key(&mut db, &table, &target.columns, mode).await?
+        } else {
+            how.keys.clone()
+        };
+        plan_merge(d, &target, &meta, mode, &keys, &how.update).map_err(|e| e.to_string())?
+    } else if how.truncate {
+        let mut plan = plan_append(d, &target, &meta).map_err(|e| e.to_string())?;
         let at = plan
             .steps
             .iter()
@@ -311,7 +429,10 @@ async fn load(
             at + 1,
             Step::Sql(format!("DELETE FROM {}", d.quote_name(&table))),
         );
-    }
+        plan
+    } else {
+        plan_append_direct(d, &target, &meta, false).map_err(|e| e.to_string())?
+    };
     run_plan(&mut db, &plan, &mut source, RunOptions::default())
         .await
         .map(|r| r.rows)

@@ -53,6 +53,10 @@ pub async fn run(db: &mut Db, table: Option<&str>) -> Result<Vec<Finding>, DbErr
         sqlite(db, table, &mut out).await?;
     } else if db.dialect() == Dialect::Postgres {
         postgres(db, table, &mut out).await?;
+    } else if db.dialect() == Dialect::SqlServer {
+        sqlserver(db, table, &mut out).await?;
+    } else if db.dialect() == Dialect::Oracle {
+        oracle(db, table, &mut out).await?;
     } else {
         mysql(db, table, &mut out).await?;
     }
@@ -148,6 +152,206 @@ async fn postgres(db: &mut Db, table: Option<&str>, out: &mut Vec<Finding>) -> R
         } else {
             Finding::new(Level::Ok, format!("table {t}: {n} columns"))
         });
+    }
+    Ok(())
+}
+
+/// `varchar` / `char` / `text` keep text in the collation's code page
+/// (932 for Japanese_*, 936 Chinese_PRC_*, 949 Korean_*, 1252 Latin1 ...):
+/// a character outside it is stored as `?`. `nvarchar` and the `_UTF8`
+/// collations (code page 65001) keep every character.
+fn code_page_note(cp: &str) -> &'static str {
+    match cp {
+        "65001" => "UTF-8",
+        "932" => "Japanese Shift_JIS",
+        "936" => "Simplified Chinese GBK",
+        "949" => "Korean",
+        "950" => "Traditional Chinese Big5",
+        "1252" => "Western European",
+        _ => "a single-language code page",
+    }
+}
+
+async fn sqlserver(
+    db: &mut Db,
+    table: Option<&str>,
+    out: &mut Vec<Finding>,
+) -> Result<(), DbError> {
+    let d = Dialect::SqlServer;
+    let r = db
+        .query_text(
+            "SELECT CAST(DATABASEPROPERTYEX(DB_NAME(), 'Collation') AS NVARCHAR(128)), \
+             CAST(COLLATIONPROPERTY(CAST(DATABASEPROPERTYEX(DB_NAME(), 'Collation') AS NVARCHAR(128)), 'CodePage') AS NVARCHAR(10)), DB_NAME()",
+        )
+        .await?;
+    let r = one(&r);
+    let (coll, cp) = (r[0].clone(), r[1].clone());
+    out.push(Finding::new(
+        Level::Ok,
+        "text is sent as Unicode (nvarchar parameters, N'...' literals)",
+    ));
+    out.push(if cp == "65001" {
+        Finding::new(
+            Level::Ok,
+            format!("database collation {coll} (UTF-8): varchar columns hold any CJK text"),
+        )
+    } else {
+        Finding::new(
+            Level::Info,
+            format!(
+                "database collation {coll} uses code page {cp} ({}): varchar / char columns \
+                 store characters outside it as '?'; use nvarchar columns (or a _UTF8 collation) \
+                 for Japanese, Chinese and Korean text",
+                code_page_note(&cp)
+            ),
+        )
+    });
+    let upper = coll.to_ascii_uppercase();
+    if upper.starts_with("JAPANESE") && (!upper.contains("_KS") || !upper.contains("_WS")) {
+        out.push(Finding::new(
+            Level::Info,
+            format!(
+                "collation {coll} compares {} as equal, so keys such as カブ / かぶ / ｶﾌﾞ match \
+                 each other (a _KS_WS collation tells them apart)",
+                match (upper.contains("_KS"), upper.contains("_WS")) {
+                    (false, false) => "hiragana and katakana, and half- and full-width forms,",
+                    (false, true) => "hiragana and katakana",
+                    _ => "half- and full-width forms",
+                }
+            ),
+        ));
+    }
+    let Some(t) = table else {
+        return Ok(());
+    };
+    let id = format!("OBJECT_ID({})", d.quote_str(&d.quote_name(t)));
+    let n = db
+        .first_i64(&format!(
+            "SELECT COUNT(*) FROM sys.columns WHERE object_id = {id}"
+        ))
+        .await?;
+    if n == 0 {
+        out.push(Finding::new(
+            Level::Error,
+            format!("table {t} not found (write schema.table, for example dbo.{t})"),
+        ));
+        return Ok(());
+    }
+    out.push(Finding::new(Level::Ok, format!("table {t}: {n} columns")));
+    let rows = db
+        .query_text(&format!(
+            "SELECT c.name, ty.name, CAST(COLLATIONPROPERTY(c.collation_name, 'CodePage') AS NVARCHAR(10)) \
+             FROM sys.columns c JOIN sys.types ty ON c.user_type_id = ty.user_type_id \
+             WHERE c.object_id = {id} AND ty.name IN ('varchar', 'char', 'text') \
+             AND COLLATIONPROPERTY(c.collation_name, 'CodePage') <> 65001 \
+             ORDER BY c.column_id"
+        ))
+        .await?;
+    if !rows.is_empty() {
+        let cols: Vec<String> = rows
+            .iter()
+            .map(|r| {
+                let g = |i: usize| r.get(i).cloned().flatten().unwrap_or_default();
+                format!("{} {} (code page {})", g(0), g(1), g(2))
+            })
+            .collect();
+        out.push(Finding::new(
+            Level::Warn,
+            format!(
+                "columns that store characters outside their code page as '?': {}; \
+                 change them to nvarchar to keep any CJK text",
+                cols.join(", ")
+            ),
+        ));
+    }
+    Ok(())
+}
+
+async fn oracle(db: &mut Db, table: Option<&str>, out: &mut Vec<Finding>) -> Result<(), DbError> {
+    let r = db
+        .query_text(
+            "SELECT \
+             (SELECT value FROM nls_database_parameters WHERE parameter = 'NLS_CHARACTERSET'), \
+             (SELECT value FROM nls_database_parameters WHERE parameter = 'NLS_NCHAR_CHARACTERSET'), \
+             (SELECT value FROM nls_session_parameters WHERE parameter = 'NLS_LENGTH_SEMANTICS') \
+             FROM DUAL",
+        )
+        .await?;
+    let r = one(&r);
+    let (cs, ncs, sem) = (r[0].clone(), r[1].clone(), r[2].clone());
+    out.push(if cs == "AL32UTF8" {
+        Finding::new(Level::Ok, "database character set AL32UTF8: VARCHAR2 holds any CJK text")
+    } else if cs == "UTF8" {
+        Finding::new(
+            Level::Warn,
+            "database character set UTF8 (CESU-8): 4-byte characters such as 𠮷 and emoji take 6 bytes; AL32UTF8 is the standard choice",
+        )
+    } else {
+        Finding::new(
+            Level::Warn,
+            format!(
+                "database character set {cs}: VARCHAR2 / CLOB columns cannot hold every Japanese, Chinese and Korean character \
+                 (they become '?' or ¿); use NVARCHAR2 ({ncs}) columns for that text"
+            ),
+        )
+    });
+    if sem != "CHAR" {
+        out.push(Finding::new(
+            Level::Info,
+            format!(
+                "length semantics {sem}: VARCHAR2(20) means 20 bytes, about 6 Japanese characters in AL32UTF8; \
+                 declare lengths as VARCHAR2(20 CHAR)"
+            ),
+        ));
+    }
+    out.push(Finding::new(
+        Level::Info,
+        "Oracle stores an empty text as NULL: an empty cell arrives as NULL, and a NOT NULL text column rejects it",
+    ));
+    let Some(t) = table else {
+        return Ok(());
+    };
+    let d = Dialect::Oracle;
+    let (owner, name) = match t.rsplit_once('.') {
+        Some((s, n)) => (d.quote_str(&crate::oracle::stored_name(s)), n),
+        None => (crate::oracle::CURRENT_SCHEMA.to_string(), t),
+    };
+    let rows = db
+        .query_text(&format!(
+            "SELECT column_name, data_type, data_length, char_used FROM all_tab_columns \
+             WHERE owner = {owner} AND table_name = {} ORDER BY column_id",
+            d.quote_str(&crate::oracle::stored_name(name))
+        ))
+        .await?;
+    if rows.is_empty() {
+        out.push(Finding::new(
+            Level::Error,
+            format!(
+                "table {t} not found (unquoted names are stored in upper case: {})",
+                crate::oracle::stored_name(name).to_uppercase()
+            ),
+        ));
+        return Ok(());
+    }
+    out.push(Finding::new(
+        Level::Ok,
+        format!("table {t}: {} columns", rows.len()),
+    ));
+    let g = |r: &Vec<Option<String>>, i: usize| r.get(i).cloned().flatten().unwrap_or_default();
+    let bytes: Vec<String> = rows
+        .iter()
+        .filter(|r| matches!(g(r, 1).as_str(), "VARCHAR2" | "CHAR") && g(r, 3) == "B")
+        .map(|r| format!("{} {}({} BYTE)", g(r, 0), g(r, 1), g(r, 2)))
+        .collect();
+    if !bytes.is_empty() {
+        out.push(Finding::new(
+            Level::Warn,
+            format!(
+                "columns sized in bytes: {}; a Japanese character takes 3 bytes, so values may not fit \
+                 (ORA-12899); declare them in CHAR",
+                bytes.join(", ")
+            ),
+        ));
     }
     Ok(())
 }

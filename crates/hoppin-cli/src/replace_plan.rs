@@ -45,6 +45,12 @@ Run it (hoppin replace … --execute):
                           (SHA-256, recorded in the load history)
   --notify URL / --notify-success URL / --notify-failure URL
                           webhook for the result (Slack / Teams compatible)
+  --stage @DB.SCHEMA.STAGE --stage-url s3://bucket/folder
+                          bulk load: write the rows as gzip CSV files to the S3
+                          folder behind this external stage and load them with
+                          COPY INTO (much faster than INSERT for large files).
+                          The files are deleted afterwards. S3 access comes from
+                          the AWS_* variables.
 
 CSV / TSV files (plain or .gz):
   --encoding ENC          utf-8, cp932, gb18030, big5, cp949, windows-1250, ... (default: detect)
@@ -59,6 +65,7 @@ Excel files (.xlsx, .xlsm, .xlsb, .xls, .ods) are read like `hoppin inspect`:
   --header-row auto|none|N  row with the column names (default auto: skips title rows)
   --header-rows N         the header has N rows; names are joined with _
   --data-start N          first data row
+  --range B3:F200         read only these cells
   --merged keep|fill      fill merged cells with their value
   --skip-hidden           leave out hidden rows and columns
   --xls-codepage N        code page of old .xls files (932, 936, 949, 950)
@@ -180,6 +187,8 @@ struct Args {
     nulls_given: bool,
     execute: bool,
     skip_unchanged: bool,
+    stage: Option<String>,
+    stage_url: Option<String>,
     job: Option<String>,
     notify: NotifyConfig,
     table: Option<String>,
@@ -265,6 +274,8 @@ fn parse_args(raw: &[String]) -> Result<Option<Args>, String> {
             "-h" | "--help" => return Ok(None),
             "--execute" => a.execute = true,
             "--skip-unchanged" => a.skip_unchanged = true,
+            "--stage" => a.stage = Some(val(arg)?),
+            "--stage-url" => a.stage_url = Some(val(arg)?),
             "--skip-hidden" => a.excel.skip_hidden = true,
             "--password-env" => {
                 a.excel.password = Some(crate::excel_cmd::password_from(&val(arg)?, |v| {
@@ -396,6 +407,54 @@ fn local_offset_minutes() -> i32 {
     chrono::Local::now().offset().local_minus_utc() / 60
 }
 
+/// An external stage and the S3 folder it reads (`--stage`, `--stage-url`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StageTarget {
+    /// `@DB.SCHEMA.STAGE`, optionally with a folder of the stage.
+    pub stage: String,
+    /// `s3://bucket/folder`, the same place as the stage's URL (and folder).
+    pub url: String,
+}
+
+/// `--stage` and `--stage-url` go together.
+fn stage_target(stage: Option<&str>, url: Option<&str>) -> Result<Option<StageTarget>, String> {
+    let example = "--stage @SALES.PUBLIC.HOPPIN_STAGE --stage-url s3://my-bucket/hoppin";
+    match (stage, url) {
+        (None, None) => Ok(None),
+        (Some(_), None) | (None, Some(_)) => Err(format!(
+            "--stage and --stage-url go together: the external stage, and the S3 folder its \
+             URL points at (for example {example})"
+        )),
+        (Some(stage), Some(url)) => {
+            let stage = stage.trim().trim_end_matches('/');
+            let url = url.trim().trim_end_matches('/');
+            if !stage.starts_with('@') || stage.len() < 2 {
+                return Err(format!(
+                    "--stage {stage:?}: write the stage name with @, for example {example}"
+                ));
+            }
+            if stage.contains(['\'', ' ', ';']) {
+                return Err(format!(
+                    "--stage {stage:?}: a stage name has no quotes, spaces or semicolons"
+                ));
+            }
+            match url.strip_prefix("s3://") {
+                Some(rest) if !rest.is_empty() => {}
+                _ => {
+                    return Err(format!(
+                        "--stage-url {url:?}: give the S3 folder of the stage, for example {example} \
+                         (only Amazon S3 and S3-compatible storage for now)"
+                    ));
+                }
+            }
+            Ok(Some(StageTarget {
+                stage: stage.to_string(),
+                url: url.to_string(),
+            }))
+        }
+    }
+}
+
 /// Everything needed to print or execute a replace load.
 pub struct Prepared {
     /// Dry-run report and SQL.
@@ -414,6 +473,8 @@ pub struct Prepared {
     pub skipped: Vec<String>,
     pub execute: bool,
     pub skip_unchanged: bool,
+    /// `--stage` and `--stage-url`: load through this external stage.
+    pub stage: Option<StageTarget>,
     pub job: Option<String>,
     pub notify: NotifyConfig,
     /// How to read Excel source files.
@@ -461,6 +522,7 @@ pub fn prepare(raw: &[String]) -> Result<Prepared, String> {
             skipped: Vec::new(),
             execute: false,
             skip_unchanged: false,
+            stage: None,
             job: None,
             notify: NotifyConfig::default(),
             excel: ExcelOptions::default(),
@@ -475,6 +537,7 @@ pub fn prepare(raw: &[String]) -> Result<Prepared, String> {
         a.column_map = std::mem::take(&mut a.column_map).by_position();
     }
     let table = a.table.ok_or("--table is required")?;
+    let stage = stage_target(a.stage.as_deref(), a.stage_url.as_deref())?;
     let period_column = match (a.month_column, a.date_column) {
         (Some(c), None) => PeriodColumn::YearMonthText(c),
         (None, Some(c)) => PeriodColumn::Date(c),
@@ -746,6 +809,7 @@ pub fn prepare(raw: &[String]) -> Result<Prepared, String> {
             skipped: skipped_keys,
             execute: a.execute,
             skip_unchanged: a.skip_unchanged,
+            stage: stage.clone(),
             job: a.job,
             notify: a.notify,
             excel: a.excel.clone(),
@@ -866,6 +930,16 @@ pub fn prepare(raw: &[String]) -> Result<Prepared, String> {
     out.push_str(&a.column_map.report());
     out.push_str(&crate::load_columns::report(&added));
     let header = out.clone();
+    out.push_str(&match &stage {
+        Some(t) => format!(
+            "-- load: rows written as gzip CSV files to {}/<folder of this run>/, loaded with \
+             COPY INTO through {} and deleted afterwards\n",
+            t.url, t.stage
+        ),
+        None => "-- load: INSERT statements (--stage and --stage-url load large files faster \
+                 with COPY INTO)\n"
+            .to_string(),
+    });
     out.push_str(&plan.to_sql_script());
     let inputs = PlanInputs {
         target,
@@ -886,6 +960,7 @@ pub fn prepare(raw: &[String]) -> Result<Prepared, String> {
         skipped: skipped_keys,
         execute: a.execute,
         skip_unchanged: a.skip_unchanged,
+        stage,
         job: a.job,
         notify: a.notify,
         excel: a.excel,
@@ -1619,5 +1694,28 @@ mod tests {
             )
         );
         assert!(took < std::time::Duration::from_secs(2), "{took:?}");
+    }
+
+    #[test]
+    fn stage_options() {
+        assert_eq!(stage_target(None, None), Ok(None));
+        let t = stage_target(Some("@DB.S.HOPPIN_STAGE/"), Some("s3://b/hoppin/")).unwrap();
+        assert_eq!(
+            t,
+            Some(StageTarget {
+                stage: "@DB.S.HOPPIN_STAGE".into(),
+                url: "s3://b/hoppin".into()
+            })
+        );
+        for (stage, url, want) in [
+            (Some("@S"), None, "go together"),
+            (None, Some("s3://b"), "go together"),
+            (Some("DB.S.STAGE"), Some("s3://b"), "with @"),
+            (Some("@S'; DROP"), Some("s3://b"), "no quotes"),
+            (Some("@S"), Some("gs://b/x"), "only Amazon S3"),
+        ] {
+            let e = stage_target(stage, url).unwrap_err();
+            assert!(e.contains(want), "{e}");
+        }
     }
 }

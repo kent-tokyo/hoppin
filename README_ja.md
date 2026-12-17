@@ -7,7 +7,7 @@
 
 **CJK に強い ETL ツール。** Hoppin は、日本語・中国語・韓国語の業務データを前提に作った、軽量・高速な Rust 製 ETL ツールです。Apache Hop からの乗り換え先として設計しています。
 
-> Hoppin は開発初期（0.x）です。以下は設計上の目標で、時期は [ROADMAP_ja.md](ROADMAP_ja.md) を参照してください。
+> Hoppin は開発中（0.x、現在のリリースは 0.5.0）です。「プレビュー版」と書いたもの以外は、以下はすべて現在使えます。今後の予定は [ROADMAP_ja.md](ROADMAP_ja.md)、リリースごとの変更点は [CHANGELOG.md](CHANGELOG.md)（英語）を参照してください。
 
 ## CJK データに Hoppin を選ぶ理由
 
@@ -83,17 +83,60 @@ hoppin db load --mode replace …同じオプション…
 
 詳細は [期間指定の洗い替え](docs/period-replace.ja.md)、[Snowflake](docs/snowflake.ja.md)、[データベース](docs/databases.ja.md)、[通知](docs/notifications.ja.md)。
 
+## パイプラインとワークフロー
+
+パイプラインは、入力・変換・出力のステップを並べた TOML ファイルです。分岐・合流・エラー経路を持つグラフとして実行します。ワークフローは、パイプライン、子ワークフロー、SQL、ファイル操作を順に実行します。
+
+```toml
+format = 1
+name = "売上明細の取込"
+
+[parameters]
+YM = "202611"
+
+[[steps]]
+name = "売上明細"
+type = "excel-input"
+file = "data/売上明細表_${YM}.xlsx"
+
+[[steps]]
+name = "対象行"
+type = "filter"
+condition = "金額 >= 0"
+
+[[steps]]
+name = "出力"
+type = "csv-output"
+file = "out/売上_${YM}.csv"
+```
+
+```sh
+hoppin run 売上.toml --param YM=202612      # パイプラインまたはワークフローを実行
+hoppin run --check 売上.toml                # 各ステップの列を検査（何も書き込まない）
+hoppin run --json --env-file prod.env 月次.toml
+hoppin vars --env-file prod.env 月次.toml   # 実行時に使う値と、その値の出どころを一覧表示
+```
+
+- **ステップ**: CSV・Excel・データベースの入力と出力、`select`、`rename`、`cast`、`filter`、`calc`（正確な 10 進数の計算と 50 以上の関数）、`map`、`if-null`、`sort`、`group-by`、`unique`、`join`、`lookup`、`db-lookup`、`switch`、`append`、`validate`、`sequence`、`split`、`split-rows`、`pivot`、`unpivot`、`window`（`lag` / `lead`）、`diff`（一致・変更・新規・削除の判定）、`dimension`（緩やかに変化するディメンション、タイプ 2）。行をためるステップは `memory`（既定 256 MB）の範囲に収め、超えた分は一時ファイルに書き出します。
+- **出力はすべて成功するか、何も書かないか**: ファイルは一時的な名前で書き、データベースへの書き込みは 1 トランザクションで行い、最後にまとめて確定します。
+- **ワークフロー**: パイプライン・子ワークフローの実行、SQL、ファイルの確認・コピー・移動・削除、フォルダー作成、ログ、待機、Webhook 通知、成功、失敗。成功時・失敗時・常に進むホップ、`retries`・`retry-wait` による再試行、`parallel = true` による並列実行。
+- **変数**: `--param`、環境変数、`--env-file`、ファイルの既定値の順に優先。`${NAME:-既定値}` で代わりの値を指定できます。`hoppin vars` ではパスワードなどを伏せて表示します。
+- **結果**: 終了コードは 0（成功）、2（除外された行あり）、1（エラー）。`--json` で結果を JSON で出力し、スケジューラーやスクリプトから扱えます。
+
+詳しくは [パイプライン定義](docs/pipelines.ja.md) と [ワークフロー](docs/workflows.ja.md)。
+
 ## Apache Hop からの移行
 
 ```sh
 hoppin hop analyze ./hop-project            # .hpl / .hwf 1 ファイルでも可
 hoppin hop analyze --json --env dev-env.json ./hop-project
 hoppin hop import sales.hpl                 # -> sales.hoppin.toml
-hoppin run sales.hoppin.toml                # パイプライン定義を実行
+hoppin hop import monthly.hwf               # ワークフローと、そこから実行するパイプラインをすべて変換
+hoppin run sales.hoppin.toml                # 変換したパイプラインを実行
 hoppin hop compare --hop ~/tools/hop sales.hpl  # Hop と Hoppin の出力を比較
 ```
 
-すべてのパイプラインとワークフローを、プロジェクト設定（`project-config.json`、環境ファイル、`metadata/rdbms` の接続）と合わせて読み込み、Hoppin への移行に必要なことを報告します。Transform・アクションの種類ごとの Hoppin の対応状況、ロードマップの各 Phase で対応できるパイプライン・ワークフローの数、確認が必要な設定（未定義の変数、定義のない接続、実行対象なのに存在しないパイプライン）です。ファイルの変更や実行はしません。`hoppin hop import` はパイプラインを [パイプライン定義](docs/pipelines.ja.md) に変換し、`hoppin run` で実行できます（複数の入力・出力、分岐、合流、フィルター・エラー経路に対応）。`hoppin hop compare` は Hop と Hoppin の両方で実行して出力を比較します。詳しくは [Apache Hop からの移行](docs/hop-migration.ja.md)。
+すべてのパイプラインとワークフローを、プロジェクト設定（`project-config.json`、環境ファイル、`metadata/rdbms` の接続）と合わせて読み込み、Hoppin への移行に必要なことを報告します。各パイプライン・ワークフローが現在のバージョンでそのまま移行できるか（Ready / Ready with warnings / Partial / Planned / Unsupported）、Transform・アクションの種類ごとの Hoppin の対応状況、ロードマップの各 Phase で対応できるパイプライン・ワークフローの数、確認が必要な設定（未定義の変数、定義のない接続、実行対象なのに存在しないパイプライン）です。ファイルの変更や実行はしません。`hoppin hop import` はパイプラインを [パイプライン定義](docs/pipelines.ja.md) に、ワークフローを [ワークフロー](docs/workflows.ja.md)（そこから実行するパイプライン・ワークフローも含む）に変換し、`hoppin run` で実行できます。`hoppin hop compare` は Hop と Hoppin の両方で実行して出力を比較します。詳しくは [Apache Hop からの移行](docs/hop-migration.ja.md)。
 
 ## Web UI（プレビュー版）
 
@@ -101,7 +144,9 @@ hoppin hop compare --hop ~/tools/hop sales.hpl  # Hop と Hoppin の出力を比
 hoppin serve --open        # http://localhost:4580/
 ```
 
-CSV / TSV ファイルをドロップすると、Hoppin がどう読むかを表示します。判定した文字コードとその確度、区切り文字、列の型、取り分けた行、文字化けの疑い、先頭 200 行です。文字コードと区切り文字は画面で変更できます。データ中の文字はその言語の字形（日本語・簡体字・繁体字・韓国語）で表示し、画面は ja / en / zh-Hans / zh-Hant / ko に対応しています。サーバーは `127.0.0.1` だけで待ち受け、ファイルがコンピューターの外に出ることはありません。
+CSV / TSV ファイルをドロップすると、Hoppin がどう読むかを表示します。判定した文字コードとその確度、区切り文字、列の型、取り分けた行、文字化けの疑い、先頭 200 行です。文字コードと区切り文字は画面で変更できます。Excel ファイル（`.xlsx`・`.xlsm`・`.xlsb`・`.xls`・`.ods`）では、行番号と列記号つきでシートそのものを表示します。タブでシートを切り替え、行番号のクリックで見出し行を選び、セルをドラッグするとその範囲（`B3:F200`）だけを読みます。Hoppin の読み取り結果も並べて表示します。
+
+「パイプライン」画面はビジュアルエディターです。一覧からステップを追加し、ドラッグで配置してつなぎ（ホップごとに送る行を「すべて・条件に合う行・合わない行・エラーの行」から選択）、各ステップの設定を入力します。Hoppin のパイプラインファイルや Apache Hop の `.hpl`（Hop での配置どおりに描画）を開けます。変更のたびに Hoppin 自身のパーサーで確認し、`hoppin run` で実行できる `.hoppin.toml` をダウンロードできます。ステップの「行をプレビュー」は、そのステップと前のステップだけを実行し、ホップごとに先頭の行を表示します（何も書き込みません）。「実行」はパイプライン全体を実行し、各ステップを通った行数を実行中からキャンバスに表示します。過去の実行は「履歴」に並び、開いたり再実行したりできます。「新規」→「ワークフロー」で、ワークフローも同じキャンバスで編集・実行できます。列の選択・削除・名前変更・型変換のステップでは、入ってくる列を一覧表示し、表で選択・名前変更・型指定ができます。実行が失敗すると止まったステップを強調表示します。変更は元に戻す・やり直す（Ctrl+Z / Ctrl+Shift+Z）ことができ、ステップを自動で並べ直すこともできます。データベース接続（PostgreSQL・MySQL・MariaDB・SQLite）も接続テスト付きで画面から設定でき、パスワードは画面内だけに保持してファイルには書きません。相対パスは `hoppin serve` を起動したフォルダから読みます。データ中の文字はその言語の字形（日本語・簡体字・繁体字・韓国語）で表示し、画面は ja / en / zh-Hans / zh-Hant / ko に対応しています。サーバーは `127.0.0.1` だけで待ち受け、ファイルがコンピューターの外に出ることはありません。
 
 Windows では、[GitHub Release](https://github.com/kent-tokyo/hoppin/releases) の `hoppin-<version>-windows-x64.zip` を展開し、`start-hoppin.bat` をダブルクリックします。ブラウザーが開き、コンソール画面を閉じると Hoppin が終了します。`start-hoppin.bat 4581` で別のポートを使えます。
 

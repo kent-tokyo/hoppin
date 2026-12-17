@@ -1,0 +1,903 @@
+//! Running pipelines from the editor: a preview of the rows one step sends
+//! on, and a full run.
+//!
+//! A preview runs only the steps the chosen step needs (the steps before
+//! it), never writes anywhere but a temporary folder, and returns the first
+//! rows on each of the step's ways out. Every step after it is swapped for
+//! a CSV output in that folder, so the rows the earlier steps send
+//! elsewhere still go somewhere and every route keeps its meaning.
+
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::Instant;
+
+use hoppin_csv::{CsvOptions, CsvReader, HeaderMode, Row};
+use hoppin_encoding::TextEncoding;
+use hoppin_engine::definition::{self, PipelineDef};
+use hoppin_engine::runner::{self, Progress, RunOptions, StepReport};
+use hoppin_engine::workflow;
+use serde::{Deserialize, Serialize};
+
+use crate::pipeline::{Field, Hop, Pipeline, Problem, Step, compose};
+
+/// Rows returned for each way out of the previewed step.
+pub const PREVIEW_ROWS: usize = 100;
+
+/// Body of `POST /api/pipeline/preview`.
+#[derive(Debug, Deserialize)]
+pub struct PreviewRequest {
+    pub pipeline: Pipeline,
+    pub step: String,
+    /// Values typed in the editor and never saved (passwords), given like
+    /// `--param`.
+    #[serde(default)]
+    pub secrets: Vec<(String, String)>,
+}
+
+/// Body of `POST /api/pipeline/run`.
+#[derive(Debug, Deserialize)]
+pub struct RunRequest {
+    pub pipeline: Pipeline,
+    #[serde(default)]
+    pub secrets: Vec<(String, String)>,
+}
+
+/// Answer of `POST /api/pipeline/preview`.
+#[derive(Debug, Default, Serialize)]
+pub struct PreviewAnswer {
+    pub step: String,
+    /// What stopped the preview.
+    pub problem: Option<Problem>,
+    /// `writes`: a step before this one writes to a database as it runs
+    /// (`dimension`), so it cannot be previewed.
+    pub blocked: Option<String>,
+    /// One entry for each way out of the step (an output step: the rows it
+    /// would write).
+    pub routes: Vec<RouteRows>,
+    /// Counts for the steps that ran.
+    pub counts: Vec<Count>,
+    /// Folder that relative paths are read from.
+    pub base_dir: String,
+    pub millis: u64,
+}
+
+#[derive(Debug, Serialize)]
+pub struct RouteRows {
+    /// The next step, or `None` where the step has no next step.
+    pub to: Option<String>,
+    /// `rows`, `true`, `false` or `error`.
+    pub when: String,
+    pub columns: Vec<Column>,
+    pub rows: Vec<Vec<String>>,
+    /// Rows sent on this way out in all.
+    pub total: u64,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Column {
+    pub name: String,
+    #[serde(rename = "type")]
+    pub ty: String,
+}
+
+/// Rows through one step.
+#[derive(Debug, Clone, Serialize)]
+pub struct Count {
+    pub step: String,
+    pub rows_in: u64,
+    pub rows_out: u64,
+    pub skipped: u64,
+    pub rejected: u64,
+    pub to_false: u64,
+    pub to_error: u64,
+}
+
+impl From<&StepReport> for Count {
+    fn from(r: &StepReport) -> Count {
+        Count {
+            step: r.name.clone(),
+            rows_in: r.rows_in,
+            rows_out: r.rows_out,
+            skipped: r.skipped,
+            rejected: r.rejected,
+            to_false: r.to_false,
+            to_error: r.to_error,
+        }
+    }
+}
+
+/// How a run ended (`answer` of `GET /api/pipeline/run/{id}`).
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct RunAnswer {
+    pub problem: Option<Problem>,
+    pub counts: Vec<Count>,
+    /// Output steps and where they wrote.
+    pub outputs: Vec<(String, String)>,
+    pub read: u64,
+    pub written: u64,
+    pub rejected: u64,
+    pub base_dir: String,
+    pub millis: u64,
+    /// Workflows: each action that ran, in order.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub actions: Vec<ActionResult>,
+}
+
+/// One action of a workflow run.
+#[derive(Debug, Clone, Serialize)]
+pub struct ActionResult {
+    pub name: String,
+    pub ok: bool,
+    /// A summary (rows, files) or the error.
+    pub message: String,
+    pub millis: u64,
+    /// Inside child workflows: how deep.
+    pub depth: usize,
+}
+
+fn options(base_dir: &Path, secrets: &[(String, String)]) -> RunOptions {
+    RunOptions {
+        base_dir: base_dir.to_path_buf(),
+        params: secrets.to_vec(),
+        use_env: true,
+        ..RunOptions::default()
+    }
+}
+
+/// A run started from the editor, watched by polling.
+struct Job {
+    id: u64,
+    /// What ran (without secrets), to open or run again.
+    pipeline: Pipeline,
+    /// Milliseconds since 1970 when it started.
+    started_at: u64,
+    /// The run this one repeats.
+    again_of: Option<u64>,
+    progress: Arc<Progress>,
+    started: Instant,
+    answer: Mutex<Option<RunAnswer>>,
+}
+
+/// One entry of `GET /api/pipeline/runs`.
+#[derive(Debug, Serialize)]
+pub struct RunEntry {
+    pub id: u64,
+    pub name: String,
+    pub started_at: u64,
+    pub again_of: Option<u64>,
+    pub done: bool,
+    pub ok: bool,
+    pub millis: u64,
+    pub read: u64,
+    pub written: u64,
+    pub rejected: u64,
+    /// Why it stopped.
+    pub problem: Option<Problem>,
+    pub steps: usize,
+}
+
+/// Runs started since `hoppin serve` started, newest first.
+pub fn history() -> Vec<RunEntry> {
+    let list = jobs().lock().expect("not poisoned").clone();
+    list.iter()
+        .rev()
+        .map(|j| {
+            let a = j.answer.lock().expect("not poisoned").clone();
+            RunEntry {
+                id: j.id,
+                name: j.pipeline.name.clone(),
+                started_at: j.started_at,
+                again_of: j.again_of,
+                done: a.is_some(),
+                ok: a.as_ref().is_some_and(|a| a.problem.is_none()),
+                millis: a
+                    .as_ref()
+                    .map_or(j.started.elapsed().as_millis() as u64, |a| a.millis),
+                read: a.as_ref().map_or(0, |a| a.read),
+                written: a.as_ref().map_or(0, |a| a.written),
+                rejected: a.as_ref().map_or(0, |a| a.rejected),
+                problem: a.and_then(|a| a.problem),
+                steps: j.pipeline.steps.len(),
+            }
+        })
+        .collect()
+}
+
+/// The pipeline run `id` ran.
+pub fn pipeline_of(id: u64) -> Option<Pipeline> {
+    jobs()
+        .lock()
+        .expect("not poisoned")
+        .iter()
+        .find(|j| j.id == id)
+        .map(|j| j.pipeline.clone())
+}
+
+/// Runs the pipeline of run `id` again.
+pub fn again(id: u64, secrets: Vec<(String, String)>, base_dir: PathBuf) -> Option<u64> {
+    let p = pipeline_of(id)?;
+    Some(start_job(p, secrets, base_dir, Some(id)))
+}
+
+/// Answer of `GET /api/pipeline/run/{id}`.
+#[derive(Debug, Serialize)]
+pub struct RunStatus {
+    pub id: u64,
+    pub done: bool,
+    pub millis: u64,
+    /// Counts so far (updated after every 1024 rows).
+    pub counts: Vec<Count>,
+    /// Once done.
+    pub answer: Option<RunAnswer>,
+}
+
+/// Runs kept for polling and the history (the latest ones).
+const KEEP_JOBS: usize = 50;
+
+fn jobs() -> &'static Mutex<Vec<Arc<Job>>> {
+    static JOBS: OnceLock<Mutex<Vec<Arc<Job>>>> = OnceLock::new();
+    JOBS.get_or_init(|| Mutex::new(Vec::new()))
+}
+
+/// Starts the whole pipeline on its own thread; follow it with [`status`].
+pub fn start(p: Pipeline, secrets: Vec<(String, String)>, base_dir: PathBuf) -> u64 {
+    start_job(p, secrets, base_dir, None)
+}
+
+fn start_job(
+    p: Pipeline,
+    secrets: Vec<(String, String)>,
+    base_dir: PathBuf,
+    again_of: Option<u64>,
+) -> u64 {
+    let mut list = jobs().lock().expect("not poisoned");
+    let id = list.last().map_or(1, |j| j.id + 1);
+    let job = Arc::new(Job {
+        id,
+        pipeline: p.clone(),
+        started_at: std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_millis() as u64),
+        again_of,
+        progress: Arc::new(Progress::new()),
+        started: Instant::now(),
+        answer: Mutex::new(None),
+    });
+    list.push(job.clone());
+    let excess = list.len().saturating_sub(KEEP_JOBS);
+    list.drain(..excess);
+    drop(list);
+    std::thread::spawn(move || {
+        let a = run_with(&p, &secrets, &base_dir, Some(job.progress.clone()));
+        *job.answer.lock().expect("not poisoned") = Some(a);
+    });
+    id
+}
+
+/// Where run `id` is: counts so far, or the answer once done.
+pub fn status(id: u64) -> Option<RunStatus> {
+    let job = jobs()
+        .lock()
+        .expect("not poisoned")
+        .iter()
+        .find(|j| j.id == id)
+        .cloned()?;
+    let answer = job.answer.lock().expect("not poisoned").clone();
+    Some(RunStatus {
+        id,
+        done: answer.is_some(),
+        millis: answer
+            .as_ref()
+            .map_or(job.started.elapsed().as_millis() as u64, |a| a.millis),
+        counts: job.progress.snapshot().iter().map(Count::from).collect(),
+        answer,
+    })
+}
+
+/// Composes the model and checks it.
+fn definition_of(p: &Pipeline) -> Result<PipelineDef, Problem> {
+    let a = compose(p);
+    if let Some(problem) = a.problem {
+        return Err(problem);
+    }
+    definition::parse(&a.toml).map_err(|e| Problem::from_engine(e, Some(p)))
+}
+
+/// Runs the whole pipeline.
+pub fn run(p: &Pipeline, secrets: &[(String, String)], base_dir: &Path) -> RunAnswer {
+    run_with(p, secrets, base_dir, None)
+}
+
+fn run_with(
+    p: &Pipeline,
+    secrets: &[(String, String)],
+    base_dir: &Path,
+    progress: Option<Arc<Progress>>,
+) -> RunAnswer {
+    let started = Instant::now();
+    let mut answer = RunAnswer {
+        base_dir: base_dir.display().to_string(),
+        ..RunAnswer::default()
+    };
+    if p.is_workflow() {
+        run_workflow(p, secrets, base_dir, &mut answer);
+        answer.millis = started.elapsed().as_millis() as u64;
+        return answer;
+    }
+    let def = match definition_of(p) {
+        Ok(d) => d,
+        Err(problem) => {
+            answer.problem = Some(problem);
+            return answer;
+        }
+    };
+    let opts = RunOptions {
+        progress,
+        ..options(base_dir, secrets)
+    };
+    match runner::run(&def, &opts) {
+        Ok(r) => {
+            answer.counts = r.steps.iter().map(Count::from).collect();
+            answer.outputs = r
+                .outputs
+                .iter()
+                .map(|(n, e)| (n.clone(), e.display()))
+                .collect();
+            answer.read = r.report.read;
+            answer.written = r.report.written;
+            answer.rejected = r.report.rejected;
+        }
+        Err(e) => answer.problem = Some(Problem::from_engine(e, Some(p))),
+    }
+    answer.millis = started.elapsed().as_millis() as u64;
+    answer
+}
+
+fn run_workflow(
+    p: &Pipeline,
+    secrets: &[(String, String)],
+    base_dir: &Path,
+    answer: &mut RunAnswer,
+) {
+    let a = compose(p);
+    if let Some(problem) = a.problem {
+        answer.problem = Some(problem);
+        return;
+    }
+    let def = match workflow::parse(&a.toml) {
+        Ok(d) => d,
+        Err(e) => {
+            answer.problem = Some(Problem::from_engine(e, Some(p)));
+            return;
+        }
+    };
+    match workflow::run(&def, &options(base_dir, secrets)) {
+        Ok(r) => {
+            answer.actions = r
+                .actions
+                .iter()
+                .map(|a| ActionResult {
+                    name: a.name.clone(),
+                    ok: a.ok,
+                    message: a.message.clone(),
+                    millis: a.elapsed.as_millis() as u64,
+                    depth: a.depth,
+                })
+                .collect();
+            if !r.ok {
+                // The last action that failed at the top level says why.
+                let failed = r.actions.iter().rev().find(|a| !a.ok && a.depth == 0);
+                answer.problem = Some(Problem {
+                    message: failed.map_or_else(
+                        || "the workflow failed".to_string(),
+                        |a| format!("action `{}`: {}", a.name, a.message),
+                    ),
+                    step: failed.map(|a| a.name.clone()),
+                    key: None,
+                    hop: None,
+                });
+            }
+        }
+        Err(e) => answer.problem = Some(Problem::from_engine(e, Some(p))),
+    }
+}
+
+/// The links of the model: every hop, or the steps in order when it has
+/// none.
+fn links(p: &Pipeline) -> Vec<Hop> {
+    if !p.hops.is_empty() || p.steps.len() < 2 {
+        return p.hops.clone();
+    }
+    p.steps
+        .windows(2)
+        .map(|w| Hop {
+            from: w[0].name.clone(),
+            to: w[1].name.clone(),
+            when: "rows".into(),
+        })
+        .collect()
+}
+
+/// A step that writes as it runs, which a preview must not run.
+fn writes_while_running(ty: &str) -> bool {
+    ty == "dimension"
+}
+
+/// The pipeline cut down to `target` and the steps before it.
+struct Cut {
+    pipeline: Pipeline,
+    /// For each way out of `target`: the sink's name, the next step in the
+    /// full pipeline and the route.
+    taps: Vec<(String, Option<String>, String)>,
+    /// Position of each hop of the cut in the full pipeline.
+    hop_index: Vec<Option<usize>>,
+    /// The steps of the full pipeline that run.
+    keep: BTreeSet<String>,
+}
+
+fn cut(p: &Pipeline, target: &str, dir: &Path) -> Result<Cut, String> {
+    let hops = links(p);
+    let by_name = |n: &str| p.steps.iter().find(|s| s.name == n);
+    let Some(target_step) = by_name(target) else {
+        return Err(format!("there is no step `{target}`"));
+    };
+    // The steps before `target` (the second input of a join, lookup, …
+    // comes over a hop too).
+    let mut keep: BTreeSet<String> = BTreeSet::new();
+    let mut todo = vec![target.to_string()];
+    while let Some(n) = todo.pop() {
+        if keep.insert(n.clone()) {
+            todo.extend(hops.iter().filter(|h| h.to == n).map(|h| h.from.clone()));
+        }
+    }
+    let mut out = Pipeline {
+        name: p.name.clone(),
+        description: None,
+        parameters: p.parameters.clone(),
+        ..Pipeline::default()
+    };
+    let mut sinks = 0usize;
+    let mut sink = |name: String, out: &mut Pipeline| {
+        sinks += 1;
+        let file = dir.join(format!("{sinks}.csv"));
+        out.steps.push(Step {
+            name,
+            ty: "csv-output".into(),
+            fields: vec![Field {
+                key: "file".into(),
+                value: toml::Value::String(file.display().to_string()).to_string(),
+            }],
+        });
+        file
+    };
+    let mut taps = Vec::new();
+    let mut hop_index = Vec::new();
+    for s in &p.steps {
+        if !keep.contains(&s.name) {
+            continue;
+        }
+        if s.ty.ends_with("-output") && s.name == target {
+            // The rows it would write.
+            sink(s.name.clone(), &mut out);
+            taps.push((s.name.clone(), None, "rows".to_string()));
+        } else {
+            out.steps.push(s.clone());
+        }
+    }
+    // Steps after the kept ones become CSV outputs; one for each hop when
+    // several kept steps send to the same step (their columns can differ).
+    let mut seen: BTreeSet<String> = BTreeSet::new();
+    for (i, h) in hops.iter().enumerate() {
+        if !keep.contains(&h.from) {
+            continue;
+        }
+        if keep.contains(&h.to) {
+            out.hops.push(h.clone());
+            hop_index.push(Some(i));
+            continue;
+        }
+        let shared = hops
+            .iter()
+            .filter(|o| o.to == h.to && keep.contains(&o.from))
+            .count()
+            > 1;
+        let name = if shared {
+            format!("{} \u{2192} {}", h.from, h.to)
+        } else {
+            h.to.clone()
+        };
+        if seen.insert(name.clone()) {
+            sink(name.clone(), &mut out);
+        }
+        if h.from == target {
+            taps.push((name.clone(), Some(h.to.clone()), h.when.clone()));
+        }
+        out.hops.push(Hop {
+            from: h.from.clone(),
+            to: name,
+            when: h.when.clone(),
+        });
+        hop_index.push(Some(i));
+    }
+    // A step with no next step for its rows: show them anyway (a switch
+    // sends only where its cases say).
+    let has_rows = taps.iter().any(|(_, _, w)| w == "rows" || w == "true");
+    if !has_rows && !target_step.ty.ends_with("-output") && target_step.ty != "switch" {
+        let name = format!("{target} \u{2192}");
+        sink(name.clone(), &mut out);
+        taps.insert(0, (name.clone(), None, "rows".to_string()));
+        out.hops.push(Hop {
+            from: target.to_string(),
+            to: name,
+            when: "rows".into(),
+        });
+        hop_index.push(None);
+    }
+    Ok(Cut {
+        pipeline: out,
+        taps,
+        hop_index,
+        keep,
+    })
+}
+
+/// Runs the steps `step` needs and returns what it sends on.
+pub fn preview(
+    p: &Pipeline,
+    step: &str,
+    secrets: &[(String, String)],
+    base_dir: &Path,
+) -> PreviewAnswer {
+    let started = Instant::now();
+    let mut answer = PreviewAnswer {
+        step: step.to_string(),
+        base_dir: base_dir.display().to_string(),
+        ..PreviewAnswer::default()
+    };
+    let fail = |message: String| Problem {
+        message,
+        step: None,
+        key: None,
+        hop: None,
+    };
+    if p.is_workflow() {
+        answer.blocked = Some("workflow".into());
+        return answer;
+    }
+    let dir = match tempfile::tempdir() {
+        Ok(d) => d,
+        Err(e) => {
+            answer.problem = Some(fail(e.to_string()));
+            return answer;
+        }
+    };
+    let cut = match cut(p, step, dir.path()) {
+        Ok(c) => c,
+        Err(e) => {
+            answer.problem = Some(fail(e));
+            return answer;
+        }
+    };
+    if cut
+        .pipeline
+        .steps
+        .iter()
+        .any(|s| writes_while_running(&s.ty))
+    {
+        answer.blocked = Some("writes".into());
+        return answer;
+    }
+    // Messages name the steps as in the full pipeline; hops by their
+    // position there.
+    let fix = |mut problem: Problem| {
+        if let Some(h) = problem.hop {
+            problem.hop = cut.hop_index.get(h).copied().flatten();
+        }
+        if problem.step.is_none() {
+            problem.step = Some(step.to_string());
+        }
+        problem
+    };
+    let def = match definition_of(&cut.pipeline) {
+        Ok(d) => d,
+        Err(problem) => {
+            answer.problem = Some(fix(problem));
+            return answer;
+        }
+    };
+    let opts = options(base_dir, secrets);
+    let plan = match runner::plan(&def, &opts) {
+        Ok(plan) => plan,
+        Err(e) => {
+            answer.problem = Some(fix(Problem::from_engine(e, Some(&cut.pipeline))));
+            return answer;
+        }
+    };
+    let result = match runner::run(&def, &opts) {
+        Ok(r) => r,
+        Err(e) => {
+            answer.problem = Some(fix(Problem::from_engine(e, Some(&cut.pipeline))));
+            return answer;
+        }
+    };
+    answer.counts = result
+        .steps
+        .iter()
+        .filter(|r| cut.keep.contains(&r.name))
+        .map(Count::from)
+        .collect();
+    for (name, to, when) in &cut.taps {
+        let columns = plan
+            .steps
+            .iter()
+            .position(|s| &s.name == name)
+            .map(|i| {
+                plan.schemas[i]
+                    .fields
+                    .iter()
+                    .map(|f| Column {
+                        name: f.name.clone(),
+                        ty: f.ty.to_string(),
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let total = result
+            .steps
+            .iter()
+            .find(|r| &r.name == name)
+            .map_or(0, |r| r.rows_in);
+        let file = sink_file(&cut.pipeline, name);
+        let rows = file.map(|f| first_rows(&f)).unwrap_or_default();
+        answer.routes.push(RouteRows {
+            to: to.clone(),
+            when: when.clone(),
+            columns,
+            rows,
+            total,
+        });
+    }
+    answer.millis = started.elapsed().as_millis() as u64;
+    answer
+}
+
+fn sink_file(p: &Pipeline, name: &str) -> Option<PathBuf> {
+    let s = p.steps.iter().find(|s| s.name == name)?;
+    let f = s.fields.iter().find(|f| f.key == "file")?;
+    let t = format!("x = {}", f.value).parse::<toml::Table>().ok()?;
+    Some(PathBuf::from(t.get("x")?.as_str()?))
+}
+
+fn first_rows(path: &Path) -> Vec<Vec<String>> {
+    let opts = CsvOptions {
+        encoding: Some(TextEncoding::Utf8),
+        delimiter: Some(b','),
+        header: HeaderMode::Yes,
+        ..CsvOptions::default()
+    };
+    let Ok(reader) = CsvReader::open(path, opts) else {
+        return Vec::new();
+    };
+    let mut rows = Vec::new();
+    for row in reader {
+        match row {
+            Ok(Row::Good(rec)) => rows.push(rec.fields),
+            Ok(_) => {}
+            Err(_) => break,
+        }
+        if rows.len() >= PREVIEW_ROWS {
+            break;
+        }
+    }
+    rows
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::pipeline::parse_text;
+
+    const SRC: &str = r#"
+format = 1
+name = "振分"
+
+[[steps]]
+name = "明細"
+type = "csv-input"
+file = "in.csv"
+
+[[steps]]
+name = "大口"
+type = "filter"
+condition = "数量 >= 10"
+
+[[steps]]
+name = "大口出力"
+type = "csv-output"
+file = "big.csv"
+
+[[steps]]
+name = "小口出力"
+type = "csv-output"
+file = "small.csv"
+
+[[hops]]
+from = "明細"
+to = "大口"
+
+[[hops]]
+from = "大口"
+to = "大口出力"
+
+[[hops]]
+from = "大口"
+to = "小口出力"
+when = "false"
+"#;
+
+    fn setup() -> (tempfile::TempDir, Pipeline) {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("in.csv"),
+            "品名,数量\nりんご,12\nみかん,3\nぶどう,20\n",
+        )
+        .unwrap();
+        let a = parse_text(SRC);
+        assert_eq!(a.problem, None);
+        (dir, a.pipeline.unwrap())
+    }
+
+    #[test]
+    fn preview_shows_each_way_out_and_writes_nothing() {
+        let (dir, p) = setup();
+        let a = preview(&p, "大口", &[], dir.path());
+        assert_eq!(a.problem, None);
+        assert_eq!(a.routes.len(), 2);
+        let big = &a.routes[0];
+        assert_eq!(big.to.as_deref(), Some("大口出力"));
+        assert_eq!(big.when, "rows");
+        assert_eq!(big.total, 2);
+        assert_eq!(big.columns[0].name, "品名");
+        assert_eq!(big.rows[0], ["りんご", "12"]);
+        let small = &a.routes[1];
+        assert_eq!(small.when, "false");
+        assert_eq!(small.rows, [["みかん", "3"]]);
+        let counts: Vec<_> = a.counts.iter().map(|c| c.step.as_str()).collect();
+        assert_eq!(counts, ["明細", "大口"]);
+        assert!(!dir.path().join("big.csv").exists());
+        assert!(!dir.path().join("small.csv").exists());
+
+        // An input: its rows; an output: the rows it would write.
+        let a = preview(&p, "明細", &[], dir.path());
+        assert_eq!(a.routes[0].total, 3);
+        let a = preview(&p, "小口出力", &[], dir.path());
+        assert_eq!(a.problem, None);
+        assert_eq!(a.routes[0].to, None);
+        assert_eq!(a.routes[0].rows, [["みかん", "3"]]);
+        assert!(!dir.path().join("small.csv").exists());
+    }
+
+    #[test]
+    fn preview_ignores_problems_after_the_step() {
+        let (dir, mut p) = setup();
+        p.steps[3].fields.clear(); // 小口出力 without `file`
+        assert!(run(&p, &[], dir.path()).problem.is_some());
+        let a = preview(&p, "明細", &[], dir.path());
+        assert_eq!(a.problem, None);
+        // A step with nothing after it still shows its rows.
+        p.hops.retain(|h| h.from != "大口");
+        let a = preview(&p, "大口", &[], dir.path());
+        assert_eq!(a.problem, None);
+        assert_eq!(a.routes[0].to, None);
+        assert_eq!(a.routes[0].total, 2);
+    }
+
+    #[test]
+    fn preview_names_the_step_with_the_problem() {
+        let (dir, mut p) = setup();
+        p.steps[1].fields[0].value = "\"無い列 >= 10\"".into();
+        let a = preview(&p, "大口", &[], dir.path());
+        let pr = a.problem.unwrap();
+        assert_eq!(pr.step.as_deref(), Some("大口"), "{}", pr.message);
+    }
+
+    #[test]
+    fn started_runs_report_counts_then_the_answer() {
+        let (dir, p) = setup();
+        let id = start(p, Vec::new(), dir.path().to_path_buf());
+        let mut st = status(id).unwrap();
+        for _ in 0..500 {
+            if st.done {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            st = status(id).unwrap();
+        }
+        assert!(st.done);
+        let a = st.answer.unwrap();
+        assert_eq!(a.problem, None);
+        assert_eq!(a.written, 3);
+        assert_eq!(st.counts.len(), 4);
+        assert!(status(id + 1000).is_none());
+
+        // In the history, and run again.
+        let entry = history().into_iter().find(|e| e.id == id).unwrap();
+        assert!(entry.done && entry.ok);
+        assert_eq!((entry.name.as_str(), entry.written), ("振分", 3));
+        let id2 = again(id, Vec::new(), dir.path().to_path_buf()).unwrap();
+        assert_ne!(id2, id);
+        let mut st = status(id2).unwrap();
+        for _ in 0..500 {
+            if st.done {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            st = status(id2).unwrap();
+        }
+        assert!(st.done);
+        let e2 = history().into_iter().find(|e| e.id == id2).unwrap();
+        assert_eq!(e2.again_of, Some(id));
+        assert!(again(id + 1000, Vec::new(), dir.path().to_path_buf()).is_none());
+    }
+
+    #[test]
+    fn workflows_run_their_actions() {
+        let (dir, _) = setup();
+        std::fs::write(dir.path().join("振分.toml"), SRC).unwrap();
+        let src = r#"
+format = 1
+name = "月次"
+
+[[actions]]
+name = "振分"
+type = "pipeline"
+file = "振分.toml"
+
+[[actions]]
+name = "確認"
+type = "file-exists"
+file = "big.csv"
+
+[[actions]]
+name = "無い"
+type = "file-exists"
+file = "none.csv"
+
+[[hops]]
+from = "振分"
+to = "確認"
+
+[[hops]]
+from = "確認"
+to = "無い"
+"#;
+        let a = parse_text(src);
+        assert_eq!(a.problem, None, "{}", a.toml);
+        let p = a.pipeline.unwrap();
+        assert!(p.is_workflow());
+        assert_eq!(p.hops[0].when, "success");
+        let c = compose(&p);
+        assert_eq!(c.problem, None, "{}", c.toml);
+        let r = run(&p, &[], dir.path());
+        assert_eq!(r.actions.len(), 3, "{r:?}");
+        assert!(r.actions[0].ok && r.actions[1].ok && !r.actions[2].ok);
+        let pr = r.problem.unwrap();
+        assert_eq!(pr.step.as_deref(), Some("無い"), "{}", pr.message);
+        assert_eq!(
+            preview(&p, "振分", &[], dir.path()).blocked.as_deref(),
+            Some("workflow")
+        );
+    }
+
+    #[test]
+    fn run_writes_the_outputs() {
+        let (dir, p) = setup();
+        let a = run(&p, &[], dir.path());
+        assert_eq!(a.problem, None);
+        assert_eq!((a.read, a.written), (3, 3));
+        assert_eq!(a.counts.len(), 4);
+        let big = std::fs::read_to_string(dir.path().join("big.csv")).unwrap();
+        assert_eq!(big.lines().count(), 3);
+    }
+}

@@ -105,24 +105,31 @@ export class ApiError extends Error {
   constructor(
     message: string,
     readonly offline = false,
+    /** For the UI to show the error in its language. */
+    readonly code?: string,
+    readonly params: Record<string, string> = {},
   ) {
     super(message);
   }
+}
+
+export async function post<T>(url: string, file: File): Promise<T> {
+  let res: Response;
+  try {
+    res = await fetch(url, { method: 'POST', body: file });
+  } catch {
+    throw new ApiError('offline', true);
+  }
+  const body = await res.json().catch(() => null);
+  if (!res.ok) throw new ApiError(body?.error ?? `HTTP ${res.status}`, false, body?.code, body?.params ?? {});
+  return body as T;
 }
 
 export async function inspectFile(file: File, opts: ReadOptions, lang: string): Promise<Preview> {
   const q = new URLSearchParams({ name: file.name, lang });
   if (opts.encoding) q.set('encoding', opts.encoding);
   if (opts.delimiter) q.set('delimiter', DELIMITER_PARAM[opts.delimiter] ?? opts.delimiter);
-  let res: Response;
-  try {
-    res = await fetch(`/api/inspect?${q}`, { method: 'POST', body: file });
-  } catch {
-    throw new ApiError('offline', true);
-  }
-  const body = await res.json().catch(() => null);
-  if (!res.ok) throw new ApiError(body?.error ?? `HTTP ${res.status}`);
-  return body as Preview;
+  return post<Preview>(`/api/inspect?${q}`, file);
 }
 
 export async function health(): Promise<{ version: string } | null> {

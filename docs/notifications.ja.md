@@ -2,7 +2,7 @@
 
 [English](notifications.md) | 日本語
 
-ジョブの終了時に、結果を Webhook に JSON で POST する。`hoppin replace --execute`（Snowflake）と `hoppin db load`（PostgreSQL / MySQL / MariaDB / SQLite）で使える。
+ジョブの終了時に、結果を Webhook に JSON で POST する。`hoppin replace --execute`（Snowflake）と `hoppin db load`（PostgreSQL / MySQL / MariaDB / SQLite）で使える。[ワークフロー](workflows.ja.md) では、`notify` アクションで Webhook にメッセージを送る。
 
 ## 指定方法
 

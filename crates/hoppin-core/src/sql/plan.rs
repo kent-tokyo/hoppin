@@ -122,6 +122,9 @@ pub enum Step {
         sum_sql: String,
         reason: String,
     },
+    /// Run this statement text followed by the number of source rows
+    /// loaded (for the history row of a direct load).
+    SqlWithRows(String),
     /// Open the transaction.
     Begin(String),
     /// Commit the transaction.
@@ -193,6 +196,9 @@ impl Plan {
             match step {
                 Step::Sql(sql) | Step::Begin(sql) => out.push_str(&format!("{sql};\n")),
                 Step::Commit => out.push_str("COMMIT;\n"),
+                Step::SqlWithRows(sql) => out.push_str(&format!(
+                    "-- [rows] followed by the number of rows loaded\n{sql}<rows>;\n"
+                )),
                 Step::LoadStage { stage, .. } => out.push_str(&format!(
                     "-- [load] source rows are inserted into {stage} here\n"
                 )),
@@ -235,6 +241,12 @@ pub enum PlanError {
     BadName(String),
     /// A column listed twice in the columns or the sum columns.
     DuplicateColumn(String),
+    /// Source totals are checked on a stage table, which a direct load has not.
+    SumColumnNeedsStage(String),
+    /// An upsert, update or delete without key columns.
+    NoKeys,
+    /// A key or update column that is not among the loaded columns.
+    KeyNotLoaded(String),
 }
 
 impl std::fmt::Display for PlanError {
@@ -257,6 +269,17 @@ impl std::fmt::Display for PlanError {
             ),
             PlanError::BadName(n) => write!(f, "invalid table or column name {n:?}"),
             PlanError::DuplicateColumn(c) => write!(f, "column {c:?} is listed twice"),
+            PlanError::NoKeys => f.write_str(
+                "no key columns: list the columns that identify a row, for example keys = [\"伝票番号\"]",
+            ),
+            PlanError::KeyNotLoaded(c) => write!(
+                f,
+                "column {c:?} is not among the columns loaded into the table"
+            ),
+            PlanError::SumColumnNeedsStage(c) => write!(
+                f,
+                "sum column {c:?} needs the staged load (a direct load has no stage to check totals on)"
+            ),
         }
     }
 }
@@ -451,11 +474,16 @@ pub fn plan_replace(
         .filter(|_| !meta.source_files.is_empty())
         .map(|fp| {
             format!(
-                "SELECT COUNT(*) FROM (\n  \
-             SELECT fingerprint FROM {history}\n  \
-             WHERE target_table = {table_lit} AND status = 'success'\n  \
-             ORDER BY loaded_at DESC LIMIT 1\n) AS last_load \
+                "SELECT COUNT(*) FROM (\n  {}\n) last_load \
              WHERE fingerprint = {}",
+                d.select_first(
+                    "fingerprint",
+                    &format!(
+                        "FROM {history}\n  \
+                         WHERE target_table = {table_lit} AND status = 'success'\n  \
+                         ORDER BY loaded_at DESC"
+                    )
+                ),
                 d.quote_str(fp)
             )
         });
@@ -517,7 +545,8 @@ pub fn plan_replace(
         steps.push(Step::ExpectZero {
             sql: format!(
                 "SELECT (SELECT COUNT(*) FROM {table} WHERE {in_months})\n  \
-                 - (SELECT COUNT(*) FROM {stage})"
+                 - (SELECT COUNT(*) FROM {stage}){}",
+                d.from_dual()
             ),
             reason: "row count in the target does not match the source".into(),
         });
@@ -623,6 +652,231 @@ pub fn plan_append(dialect: Dialect, target: &Target, meta: &LoadMeta) -> Result
     })
 }
 
+/// Build a direct append plan: open the transaction, then insert the
+/// source rows straight into the target (no stage table) and record the
+/// history row. A failure rolls back, so the target keeps its rows; the
+/// target is locked for the length of the load instead of only for the
+/// final copy. About twice as fast as [`plan_append`] for large loads.
+/// Source total checks need a stage, so `target.sum_columns` must be empty.
+pub fn plan_append_direct(
+    dialect: Dialect,
+    target: &Target,
+    meta: &LoadMeta,
+    truncate: bool,
+) -> Result<Plan, PlanError> {
+    if let Some(c) = target.sum_columns.first() {
+        return Err(PlanError::SumColumnNeedsStage(c.clone()));
+    }
+    let mut plan = plan_append(dialect, target, meta)?;
+    let d = dialect;
+    let table = d.quote_name(&target.table);
+    let history_head = plan
+        .steps
+        .iter()
+        .find_map(|s| match s {
+            Step::Sql(q) if q.contains("'(append)'") => q.split_once(", COUNT(*) FROM "),
+            _ => None,
+        })
+        .map(|(head, _)| format!("{head}, "))
+        .expect("the append plan records a history row");
+    let mut steps = vec![Step::Sql(plan.history_ddl.clone())];
+    steps.extend(engine_check(d, &target.table));
+    steps.push(Step::Begin(d.begin().to_string()));
+    if truncate {
+        steps.push(Step::Sql(format!("DELETE FROM {table}")));
+    }
+    steps.extend([
+        Step::LoadStage {
+            stage: table,
+            columns: target.columns.clone(),
+        },
+        Step::SqlWithRows(history_head),
+        Step::Commit,
+    ]);
+    plan.steps = steps;
+    Ok(plan)
+}
+
+/// How [`plan_merge`] writes the source rows, matched to the target by key
+/// columns (compared with `=`, so a row with an empty key matches nothing,
+/// as in Apache Hop).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MergeMode {
+    /// Update the rows whose key exists, insert the others.
+    Upsert,
+    /// Update the rows whose key exists; a source row with no match stops
+    /// the load before anything is changed.
+    Update,
+    /// Delete the rows whose key is in the source.
+    Delete,
+    /// Insert the rows whose key is not in the table yet and leave the
+    /// existing ones as they are (MySQL `INSERT IGNORE`, Hop bulk loader
+    /// `IGNORE`).
+    InsertNew,
+}
+
+impl MergeMode {
+    pub fn name(self) -> &'static str {
+        match self {
+            MergeMode::Upsert => "upsert",
+            MergeMode::Update => "update",
+            MergeMode::Delete => "delete",
+            MergeMode::InsertNew => "insert-new",
+        }
+    }
+}
+
+/// Build an upsert / update / delete plan: load the source into a stage
+/// table, check that no key appears twice there, then change the target in
+/// one transaction with its history row. `update` lists the columns to
+/// overwrite on a match (empty: every loaded column but the keys).
+pub fn plan_merge(
+    dialect: Dialect,
+    target: &Target,
+    meta: &LoadMeta,
+    mode: MergeMode,
+    keys: &[String],
+    update: &[String],
+) -> Result<Plan, PlanError> {
+    if keys.is_empty() {
+        return Err(PlanError::NoKeys);
+    }
+    for c in keys.iter().chain(update) {
+        if !target.columns.contains(c) {
+            return Err(PlanError::KeyNotLoaded(c.clone()));
+        }
+    }
+    let mut plan = plan_append(dialect, target, meta)?;
+    let d = dialect;
+    let c = common(d, target, meta)?;
+    let (table, stage) = (&c.table, &c.stage);
+    let q = |x: &String| d.quote_ident(x);
+    let on = keys
+        .iter()
+        .map(|k| format!("t.{} = s.{}", q(k), q(k)))
+        .collect::<Vec<_>>()
+        .join(" AND ");
+    let key_list = keys.iter().map(q).collect::<Vec<_>>().join(", ");
+    let set_cols: Vec<&String> = if update.is_empty() {
+        target
+            .columns
+            .iter()
+            .filter(|c| !keys.contains(c))
+            .collect()
+    } else {
+        update.iter().collect()
+    };
+    let mut writes = Vec::new();
+    if matches!(mode, MergeMode::Upsert | MergeMode::Update) && !set_cols.is_empty() {
+        writes.push(if d.is_mysql_family() {
+            let set = set_cols
+                .iter()
+                .map(|c| format!("t.{} = s.{}", q(c), q(c)))
+                .collect::<Vec<_>>()
+                .join(", ");
+            format!("UPDATE {table} t JOIN {stage} s ON {on}\n  SET {set}")
+        } else if d == Dialect::SqlServer {
+            let set = set_cols
+                .iter()
+                .map(|c| format!("t.{} = s.{}", q(c), q(c)))
+                .collect::<Vec<_>>()
+                .join(", ");
+            format!("UPDATE t SET {set}\n  FROM {table} t JOIN {stage} s ON {on}")
+        } else if d == Dialect::Oracle {
+            let set = set_cols
+                .iter()
+                .map(|c| format!("t.{} = s.{}", q(c), q(c)))
+                .collect::<Vec<_>>()
+                .join(", ");
+            format!(
+                "MERGE INTO {table} t USING {stage} s ON ({on})\n  WHEN MATCHED THEN UPDATE SET {set}"
+            )
+        } else {
+            let set = set_cols
+                .iter()
+                .map(|c| format!("{} = s.{}", q(c), q(c)))
+                .collect::<Vec<_>>()
+                .join(", ");
+            // SQLite needs AS for an UPDATE/DELETE alias.
+            format!("UPDATE {table} AS t SET {set}\n  FROM {stage} AS s WHERE {on}")
+        });
+    }
+    if matches!(mode, MergeMode::Upsert | MergeMode::InsertNew) {
+        let s_cols = target
+            .columns
+            .iter()
+            .map(|c| format!("s.{}", q(c)))
+            .collect::<Vec<_>>()
+            .join(", ");
+        writes.push(format!(
+            "INSERT INTO {table} ({})\n  SELECT {s_cols} FROM {stage} s\n  \
+             WHERE NOT EXISTS (SELECT 1 FROM {table} t WHERE {on})",
+            c.cols
+        ));
+    }
+    if mode == MergeMode::Delete {
+        writes.push(if d.is_mysql_family() || d == Dialect::SqlServer {
+            format!("DELETE t FROM {table} t JOIN {stage} s ON {on}")
+        } else if d == Dialect::Oracle {
+            // Oracle rejects AS before a table alias.
+            format!("DELETE FROM {table} t\n  WHERE EXISTS (SELECT 1 FROM {stage} s WHERE {on})")
+        } else {
+            format!(
+                "DELETE FROM {table} AS t\n  WHERE EXISTS (SELECT 1 FROM {stage} AS s WHERE {on})"
+            )
+        });
+    }
+    let mut checks = vec![Step::ExpectZero {
+        sql: format!(
+            "SELECT COUNT(*) FROM (SELECT {key_list} FROM {stage}\n  \
+             GROUP BY {key_list} HAVING COUNT(*) > 1) dup"
+        ),
+        reason: format!(
+            "the source has the same key ({}) more than once; remove the duplicates \
+             (for example with a unique step) so each row changes one target row",
+            keys.join(", ")
+        ),
+    }];
+    if mode == MergeMode::Update {
+        checks.push(Step::ExpectZero {
+            sql: format!(
+                "SELECT COUNT(*) FROM {stage} s\n  \
+                 WHERE NOT EXISTS (SELECT 1 FROM {table} t WHERE {on})"
+            ),
+            reason: format!(
+                "source rows have no matching key ({}) in {}; use mode = \"upsert\" to add them",
+                keys.join(", "),
+                target.table
+            ),
+        });
+    }
+    // Swap the append plan's insert for the writes and the checks; its
+    // history row says which mode ran.
+    let begin = plan
+        .steps
+        .iter()
+        .position(|s| matches!(s, Step::Begin(_)))
+        .expect("an append plan opens a transaction");
+    let insert = begin + 1;
+    plan.steps.remove(insert);
+    for (i, w) in writes.into_iter().enumerate() {
+        plan.steps.insert(insert + i, Step::Sql(w));
+    }
+    for (i, check) in checks.into_iter().enumerate() {
+        plan.steps.insert(begin + i, check);
+    }
+    let label = format!("'({})'", mode.name());
+    for step in &mut plan.steps {
+        if let Step::Sql(q) = step
+            && q.contains("'(append)'")
+        {
+            *q = q.replacen("'(append)'", &label, 1);
+        }
+    }
+    plan.failure_record.values = plan.failure_record.values.replacen("'(append)'", &label, 1);
+    Ok(plan)
+}
+
 /// `WHERE` predicate matching the selected months.
 fn months_predicate(d: Dialect, kind: &PeriodColumn, col: &str, months: &MonthSet) -> String {
     match kind {
@@ -686,6 +940,8 @@ fn stage_table_name(d: Dialect, table: &str, load_id: &str) -> String {
         (Dialect::MySql | Dialect::MariaDb, Some((db, _))) => {
             format!("{}.{}", d.quote_name(db), d.quote_ident(&name))
         }
+        // A `#` name is a temporary table, dropped with the session.
+        (Dialect::SqlServer, _) => d.quote_ident(&format!("#{name}")),
         _ => d.quote_ident(&name),
     }
 }
@@ -901,7 +1157,7 @@ mod tests {
         let p = plan_replace(Dialect::Postgres, &target("t"), &col, &nov, &m).unwrap();
         let check = p.unchanged_check.clone().unwrap();
         // PostgreSQL and MySQL need an alias on the derived table.
-        assert!(check.contains(") AS last_load WHERE fingerprint = 'sha256:"));
+        assert!(check.contains(") last_load WHERE fingerprint = 'sha256:"));
         assert!(p.to_sql_script().contains("'sha256:ab', 'sha256:"));
         // A different read setting changes the fingerprint.
         let m2 = LoadMeta {
@@ -926,6 +1182,37 @@ mod tests {
                 .sql("boom 'x'")
                 .ends_with("'(append)', NULL, NULL, 'C:\\\\data\\\\売上明細表_202611.xlsx', NULL, NULL, 0, 'failed', 'boom ''x''')")
         );
+    }
+
+    #[test]
+    fn append_direct_plan() {
+        let mut t = target("db.売上明細");
+        assert_eq!(
+            plan_append_direct(Dialect::MySql, &t, &meta(), false),
+            Err(PlanError::SumColumnNeedsStage("金額".into()))
+        );
+        t.sum_columns.clear();
+        let plan = plan_append_direct(Dialect::MySql, &t, &meta(), true).unwrap();
+        let script = plan.to_sql_script();
+        assert!(!script.contains("TEMPORARY"), "{script}");
+        let begin = position(&plan, |s| matches!(s, Step::Begin(_)));
+        let delete = position(
+            &plan,
+            |s| matches!(s, Step::Sql(q) if q.starts_with("DELETE")),
+        );
+        let load = position(
+            &plan,
+            |s| matches!(s, Step::LoadStage { stage, .. } if stage == "`db`.`売上明細`"),
+        );
+        let rows = position(&plan, |s| matches!(s, Step::SqlWithRows(_)));
+        let commit = position(&plan, |s| matches!(s, Step::Commit));
+        assert!(begin < delete && delete < load && load < rows && rows < commit);
+        assert!(script.contains("'(append)', NULL, NULL, 'C:"));
+        assert!(script.contains("NULL, <rows>;"), "{script}");
+        // The engine check still runs before anything is written.
+        assert!(position(&plan, |s| matches!(s, Step::ExpectZero { .. })) < begin);
+        let plain = plan_append_direct(Dialect::Postgres, &t, &meta(), false).unwrap();
+        assert!(!plain.to_sql_script().contains("DELETE"));
     }
 
     #[test]

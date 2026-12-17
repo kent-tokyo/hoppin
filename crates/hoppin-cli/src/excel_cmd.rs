@@ -34,6 +34,8 @@ Options:
   --header-rows N       the header has N rows (default 1); names are joined
                         with _ (売上_数量)
   --data-start N        first data row (1-based); rows above it are skipped
+  --range B3:F200       read only these cells (B3:F to the last row, A:F whole
+                        columns); the header is looked for inside the range
   --merged keep|fill    fill each merged range with its value (default keep:
                         only the top-left cell has it)
   --skip-hidden         leave out hidden rows and columns (.xlsx, .xls)
@@ -47,8 +49,9 @@ Options:
 ";
 
 const EXTENSIONS: [&str; 7] = ["xlsx", "xlsm", "xltx", "xltm", "xlsb", "xls", "ods"];
-const EXCEL_OPTIONS: [&str; 10] = [
+const EXCEL_OPTIONS: [&str; 11] = [
     "--sheet",
+    "--range",
     "--header-row",
     "--header-rows",
     "--data-start",
@@ -59,8 +62,9 @@ const EXCEL_OPTIONS: [&str; 10] = [
     "--max-memory",
     "--sheet-column",
 ];
-const VALUE_OPTIONS: [&str; 11] = [
+const VALUE_OPTIONS: [&str; 12] = [
     "--password-env",
+    "--range",
     "--sheet",
     "--header-row",
     "--header-rows",
@@ -242,6 +246,7 @@ pub(crate) fn is_excel_value_option(name: &str) -> bool {
             | "--header-row"
             | "--header-rows"
             | "--data-start"
+            | "--range"
             | "--merged"
             | "--xls-codepage"
             | "--lang"
@@ -273,6 +278,7 @@ pub(crate) fn parse_excel_option(
                 _ => return Err(format!("{name}: a 1-based row number, not {v}")),
             }
         }
+        "--range" => options.range = Some(v.parse().map_err(|e| format!("{name}: {e}"))?),
         "--merged" => options.merged = v.parse()?,
         "--max-memory" => options.max_memory = parse_size(v)?,
         "--xls-codepage" => options.xls_codepage = Some(v.parse().map_err(|_| number(v))?),
@@ -360,11 +366,17 @@ mod tests {
         assert_eq!(a.options.merged, hoppin_excel::MergedCells::Fill);
         assert!(a.options.skip_hidden);
         assert_eq!(a.options.max_memory, Some(512 << 20));
+        let a = parse_args(&args("--range b3:f a.xlsx")).unwrap();
+        assert_eq!(
+            a.options.range.map(|r| r.to_string()).as_deref(),
+            Some("B3:F")
+        );
         for bad in [
             "--header-rows 0",
             "--data-start 0",
             "--merged all",
             "--max-memory 2X",
+            "--range F3:B9",
         ] {
             assert!(
                 parse_args(&args(&format!("{bad} a.xlsx"))).is_err(),

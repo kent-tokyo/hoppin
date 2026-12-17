@@ -38,6 +38,12 @@ pub trait Session {
         columns: &[String],
         rows: &[Vec<Value>],
     ) -> Result<(), String>;
+    /// Rows per [`Session::insert_rows`] call when the session loads in
+    /// bulk (PostgreSQL `COPY`, large MySQL inserts); `None` uses
+    /// [`RunOptions`].
+    fn bulk_batch_rows(&self, _columns: usize) -> Option<usize> {
+        None
+    }
 }
 
 /// Options for [`run_plan`].
@@ -91,6 +97,12 @@ pub enum RunErrorKind {
     TooMuchChange(String),
 }
 
+/// A duplicate key rejected by the stage table: MySQL and MariaDB stages are
+/// made with `CREATE TEMPORARY TABLE … LIKE`, which copies the primary key.
+fn stage_duplicate(e: &str) -> bool {
+    e.contains("1062") && e.contains("hoppin_stage_")
+}
+
 /// A failed run.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RunError {
@@ -110,6 +122,14 @@ impl fmt::Display for RunError {
             RunErrorKind::Check { reason, value } => {
                 write!(f, "check failed: {reason} (returned {value})")?
             }
+            RunErrorKind::Sql(e) if stage_duplicate(e) => write!(
+                f,
+                "the source has the same key more than once (the stage table copies the \
+                 target's primary key, so {} rejected the second row); remove the duplicates \
+                 (for example with a unique step) so each row changes one target row \
+                 ({} error: {e})",
+                self.dialect, self.dialect
+            )?,
             RunErrorKind::Sql(e) => write!(f, "{} error: {e}", self.dialect)?,
             RunErrorKind::Source(e) => write!(f, "reading the source failed: {e}")?,
             RunErrorKind::BadSource(e) => write!(f, "bad source data: {e}")?,
@@ -195,6 +215,10 @@ pub async fn run_plan<S: Session>(
     for (i, step) in plan.steps.iter().enumerate() {
         let result = match step {
             Step::Sql(sql) => session.execute(sql).await.map_err(RunErrorKind::Sql),
+            Step::SqlWithRows(sql) => session
+                .execute(&format!("{sql}{}{}", report.rows, plan.dialect.from_dual()))
+                .await
+                .map_err(RunErrorKind::Sql),
             Step::Begin(sql) => {
                 let r = session.execute(sql).await.map_err(RunErrorKind::Sql);
                 in_tx = r.is_ok();
@@ -269,7 +293,7 @@ pub async fn run_plan<S: Session>(
                 rollback_error: None,
             };
             if in_tx {
-                match session.execute("ROLLBACK").await {
+                match session.execute(plan.dialect.rollback()).await {
                     Ok(()) => err.rolled_back = true,
                     Err(e) => err.rollback_error = Some(e),
                 }
@@ -312,9 +336,13 @@ async fn load_stage<S: Session>(
         .enumerate()
         .filter_map(|(t, (c, _))| columns.iter().position(|x| x == c).map(|i| (i, t)))
         .collect();
-    let per_batch = options
-        .batch_rows
-        .min(options.batch_values / columns.len().max(1))
+    let per_batch = session
+        .bulk_batch_rows(columns.len())
+        .unwrap_or_else(|| {
+            options
+                .batch_rows
+                .min(options.batch_values / columns.len().max(1))
+        })
         .max(1);
     let mut batch: Vec<Vec<Value>> = Vec::with_capacity(per_batch);
     loop {
@@ -395,6 +423,25 @@ mod tests {
     use std::future::Future;
     use std::pin::pin;
     use std::task::{Context, Poll, Waker};
+
+    #[test]
+    fn stage_duplicate_key_is_explained() {
+        let e = RunError {
+            dialect: Dialect::MySql,
+            kind: RunErrorKind::Sql(
+                "1062 (23000): Duplicate entry '1' for key 'hoppin_stage_00ff.PRIMARY'".into(),
+            ),
+            step: 3,
+            rolled_back: false,
+            rollback_error: None,
+        };
+        let text = e.to_string();
+        assert!(
+            text.starts_with("the source has the same key more than once"),
+            "{text}"
+        );
+        assert!(text.contains("unique step") && text.ends_with("the target table was not changed"));
+    }
 
     /// The fake session never waits, so one poll finishes each future.
     fn block_on<F: Future>(f: F) -> F::Output {

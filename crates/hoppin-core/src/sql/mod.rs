@@ -30,9 +30,10 @@ pub use change::{
     format_comparisons, thousands,
 };
 pub use coerce::{ColumnType, canonical, check_binary_float, coerce};
-pub use dialect::Dialect;
+pub use dialect::{Dialect, ORACLE_BEGIN};
 pub use names::check_columns;
 pub use plan::{
-    FailureRecord, LoadMeta, PeriodColumn, Plan, PlanError, Step, Target, plan_append, plan_replace,
+    FailureRecord, LoadMeta, MergeMode, PeriodColumn, Plan, PlanError, Step, Target, plan_append,
+    plan_append_direct, plan_merge, plan_replace,
 };
 pub use run::{RunError, RunErrorKind, RunOptions, RunReport, Session, is_unchanged, run_plan};

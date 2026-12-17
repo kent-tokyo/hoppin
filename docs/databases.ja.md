@@ -1,15 +1,19 @@
-# データベース: PostgreSQL・MySQL・MariaDB・SQLite
+# データベース: PostgreSQL・MySQL・MariaDB・SQL Server・Oracle・SQLite
 
 [English](databases.md) | 日本語
 
-Hoppin は PostgreSQL・MySQL・MariaDB・SQLite からの読み込みと、これらへの取り込みに対応する。実行計画と安全ルールは Snowflake と共通（`hoppin_core::sql`）。
+Hoppin は PostgreSQL・MySQL・MariaDB・SQL Server・Oracle・SQLite からの読み込みと、これらへの取り込みに対応する。実行計画と安全ルールは Snowflake と共通（`hoppin_core::sql`）。
 
-| | PostgreSQL | MySQL | MariaDB |
-|---|---|---|---|
-| URL | `postgres://user:pass@host:5432/db` | `mysql://user:pass@host:3306/db` | `mariadb://...` または `mysql://...` |
-| CI でテストする版 | 17 | 8.4 | 11 |
-| 識別子 | `"売上明細"` | `` `売上明細` `` | `` `売上明細` `` |
-| ステージ表 | `TEMPORARY`（スキーマ修飾なし） | `TEMPORARY`（同じデータベース） | MySQL と同じ |
+| | PostgreSQL | MySQL | MariaDB | SQL Server | Oracle |
+|---|---|---|---|---|---|
+| URL | `postgres://user:pass@host:5432/db` | `mysql://user:pass@host:3306/db` | `mariadb://...` または `mysql://...` | `sqlserver://user:pass@host:1433/db` | `oracle://user:pass@host:1521/SERVICE` |
+| CI でテストする版 | 17 | 8.4 | 11 | 2022 | 23ai Free |
+| 識別子 | `"売上明細"` | `` `売上明細` `` | `` `売上明細` `` | `[売上明細]` | `"売上明細"`。`sales` → `"SALES"` |
+| ステージ表 | `TEMPORARY`（スキーマ修飾なし） | `TEMPORARY`（同じデータベース） | MySQL と同じ | `#` 一時テーブル | グローバル一時表（取り込み後に削除） |
+
+SQL Server（2016 以降、Azure SQL）: `mssql://` でもよい。URL のオプション: `trust_server_certificate=true`（自己署名証明書のサーバー。新規インストールや Docker イメージなど）、`encrypt=true|false|off`、`instance=NAME`。認証は SQL Server 認証（ユーザーとパスワード）のみ。テキストは常に Unicode で送る（`N'...'` リテラル、`nvarchar` パラメーター）ので、`nvarchar` 列にはそのまま入る。`varchar` 列は照合順序のコードページにある文字しか保持できず（ほかは `?` になる）、`hoppin db check --table` が報告する。`--create` はテキスト列を `nvarchar` で作る。トランザクションは `XACT_ABORT ON` で実行する。行は 2 万行ずつ 1 つの JSON パラメーターにまとめ、`OPENJSON` で読ませる（ローカルのサーバーで 100 万行約 8 秒）。
+
+Oracle（19c 以降。CI は 23ai Free）: URL の最後はサービス名（`FREEPDB1`、`ORCLPDB1`）で、SID ではない。サーバーと直接通信する（Oracle Client のインストール不要）。`sales` や `sales_注文` のように引用符なしの小文字の名前は、Oracle が引用符なしの名前から作った表（`SALES`、`SALES_注文`）を指す。大文字小文字が混ざった名前（`Sales`）はそのまま使う。`--create` はテキスト列を `VARCHAR2(n CHAR)`（文字数単位なので日本語 20 文字が `VARCHAR2(20 CHAR)` に入る）、長いテキストを `CLOB`、数値を `NUMBER(p,s)` で作る。`hoppin db check` は `AL32UTF8` 以外のデータベース文字セットと、バイト単位の `VARCHAR2` 列を報告する。Oracle は空文字列を `NULL` として保存する。読み込んだ数値は宣言された小数桁を保つ（`NUMBER(14,2)` は `1234.50`）。行は 1 万行ずつ 1 回の配列 `INSERT` で送る（ローカルのサーバーで 100 万行約 21 秒）。
 
 SQLite: `sqlite://売上.db`（新規作成は `sqlite://売上.db?mode=rwc`）。毎 PR でテストする。`DECIMAL` を浮動小数点で保持するため、合計は小数 6 桁で照合し、倍精度浮動小数点で値が変わる金額（`99999999999999.99` は `…98` になる）はエラーにする。`VARCHAR` の長さは強制しない。
 
@@ -44,6 +48,21 @@ hoppin db load --mode append --table 売上明細 --columns 対象月,売上日,
 | 文字列などその他 | そのまま（`0001` の先頭ゼロも保持） | — |
 
 エラーにはファイル・行・列が表示され、この時点ではまだ何も変更されていない。CSV の値は全桁を有効とし、スケールを超える末尾のゼロだけを除く（`12345678901234.560` → `12345678901234.56`）。それ以外に丸めが必要な値（`12345678901234.567`、`0.30000000000000004`）はエラーにする。Excel の数値セルは Excel の表示どおり（有効数字 15 桁）に読む。CSV の読み方は `--encoding ENC` と `--null VALUE`（複数指定可）で指定できる。
+
+## データベース間のコピー
+
+`hoppin db copy` は、あるデータベースのテーブルまたはクエリ結果を、別のデータベースへ 1 つのトランザクションでコピーする（PostgreSQL には `COPY` を使う）。`--create` を付けると、コピー先にテーブルがない場合は、コピー先に合わせた型で作成する。`NUMERIC(14,2)` は正確なまま、`VARCHAR(20)` は長さを保ち、MySQL のテーブルは `utf8mb4` とバイナリ照合順序（ハとパを区別する）にし、`--keys` を主キーにする。`--query` の場合は結果の型しか分からないため、小数は精度なし（`NUMERIC`、MySQL では `DECIMAL(65,30)`）で作成する。型を保つには `--table` でコピーする。
+
+```sh
+export HOPPIN_DB_FROM_URL='mysql://etl:secret@shop:3306/shop'
+export HOPPIN_DB_TO_URL='postgres://etl:secret@dwh:5432/dwh'
+hoppin db copy --table 注文 --to-table raw.注文 --create --keys 注文番号
+# 以後は毎時: 前回以降に変わった行だけをキーで反映
+hoppin db copy --table 注文 --to-table raw.注文 --mode upsert --keys 注文番号 \
+  --incremental 更新日時 --state 注文.state.json
+```
+
+`--truncate`、`--mode upsert|update|delete`、`--keys`、`--update`、`--incremental` は、パイプラインの `db-input` / `db-output` ステップと同じ動作をする（[パイプライン](pipelines.ja.md) を参照）。`--full` を付けると一度だけ全件を読む。同じマシン上の MySQL 8.0 から PostgreSQL 16 への 100 万行のコピーは約 4 秒。
 
 ## 期間指定の洗い替え
 

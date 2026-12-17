@@ -46,8 +46,11 @@ file = "out/売上_${YM}.csv"
 | 種類 | 設定 |
 |---|---|
 | `csv-input` | `file`。`encoding`（省略時は自動判定）、`delimiter`（自動判定。タブは `\t`）、`header`（`true` / `false`。自動判定） |
-| `excel-input` | `file`。`sheet`（省略時は先頭のシート）、`header-row`（1 始まり。`0` はヘッダーなし。省略時は自動判定） |
-| `db-input` | `url`。`query`（`SELECT ...`）または `table`（`schema.table`。全行を読む） |
+| `json-input` | `file`。`format`（`lines`: 1 行に 1 オブジェクト、`array`。自動判定）、`path`（行の配列の位置 `data.items`）、`columns`（既定は先頭 1,000 行に出てくる全キー）。入れ子のオブジェクトはドット区切りの列（`customer.name`）、配列は JSON テキストのまま。数値は書かれた桁のまま（`0.10`、`12345678901234.567`） |
+| `parquet-input` | `file`。`columns`（既定はすべて、ファイルの順）。Parquet の `DECIMAL(p,s)` は正確な小数、整数は整数、`DATE` は日付、タイムスタンプはタイムスタンプとして読む（タイムゾーン付きで保存された値は UTC として読む）。その他の型（リスト・構造体・バイナリ）はテキストとして読む |
+| `rest-input` | `url`。`headers`（`{ Authorization = "Bearer ${API_TOKEN}" }`）、`method`（既定 `GET`。`POST` は `body` と一緒に）、`path`・`columns` は `json-input` と同じ。ページ送り: `next`（次ページの URL がある応答内の位置 `links.next`。`cursor-param = "cursor"` を付けるとその値をカーソルとしてクエリに付けて送る）、または `page-param = "page"`（`page-start`、既定 1 から、行のないページまで）、どちらもなければ `Link: rel="next"` ヘッダー。`max-pages`（既定 1000）で終わらない取得を止める。HTTP 429・5xx は 3 回まで再試行（`Retry-After` に従う）。メッセージの URL はクエリを除いて表示し、ヘッダーは表示しない |
+| `excel-input` | `file`。`sheet`（省略時は先頭のシート）、`header-row`（1 始まり。`0` はヘッダーなし。省略時は自動判定）、`range`（読むセル範囲 `B3:F200`。`B3:F` は最終行まで） |
+| `db-input` | `url`。`query`（`SELECT ...`）または `table`（`schema.table`。全行を読む）。`incremental`（列名。前回以降の行だけを読む） |
 | `select` | `columns = ["a", "b"]`: この列だけをこの順で残す |
 | `remove` | `columns = ["a"]`: この列を削除 |
 | `rename` | `columns = { "旧" = "新" }` |
@@ -77,9 +80,15 @@ file = "out/売上_${YM}.csv"
 | `pass` | 何もしない（Hop の Dummy の位置を保つ） |
 | `csv-output` | `file`。`encoding`（UTF-8）、`delimiter`（`,`） |
 | `excel-output` | `file`（`.xlsx`） |
-| `db-output` | `url`、`table`。`truncate`（`true`: 先にテーブルの行を削除） |
+| `json-output` | `file`。`format`（既定 `lines`、または `array`）。数値は正確な桁で、日付は ISO 形式の文字列で書く |
+| `parquet-output` | `file`。`compression`（既定 `snappy`、`zstd`、`none`）。列の型は行の型から決まる: `decimal(p,s)` → `DECIMAL(p,s)`、整数 → `INT64`、日付 → `DATE`、タイムスタンプ → タイムゾーンなしのマイクロ秒、テキスト → UTF-8 文字列。型は `cast` ステップで指定する。列の小数桁を超える値はエラーにし、丸めない。100 万行で約 1.2 秒（37 MB の CSV が 7 MB） |
+| `db-output` | `url`、`table`。`truncate`（`true`: 先にテーブルの行を削除）。`mode`（既定 `insert`、`insert-new`、`upsert`、`update`、`delete`）と `keys`（省略時はテーブルの主キー）、任意で `update` |
 
 すべてのステップに `name`（重複不可）があり、`note` も書ける。入力の列は `cast` で変換するまで文字列。
+
+**Amazon S3 のファイル。** ファイルを扱うステップ（`csv-*`、`excel-*`、`json-*`、`parquet-*`）はすべて `file = "s3://bucket/folder/file.csv"` を受け付ける。入力は実行前に一時フォルダーへダウンロードする。出力はそこに書き、実行のすべての出力がコミットされてからアップロードするので、失敗した実行は既存のオブジェクトを変えない。認証情報は AWS CLI と同じ環境変数から読む: `AWS_ACCESS_KEY_ID`、`AWS_SECRET_ACCESS_KEY`、`AWS_SESSION_TOKEN`、`AWS_REGION`（または `AWS_DEFAULT_REGION`）。MinIO など S3 互換のストレージは `AWS_ENDPOINT_URL` も設定する（パス形式。`http://` も可）。16 MB を超えるファイルは分割してアップロードする。一時コピーは実行後に削除する。
+
+**SFTP サーバーのファイル。** 同じステップで `file = "sftp://user@host/data/売上.csv"` と書ける（ポートはホストの後に `:2222`。`sftp://user@host/~/in/売上.csv` はホームフォルダーからの相対パス）。ダウンロードとアップロードは S3 と同じ流れで、アップロードは同じフォルダーの一時ファイル名に書いてから名前を変えて置き換え、ないフォルダーは作る。サーバーのホスト鍵は `~/.ssh/known_hosts`（または `HOPPIN_SFTP_KNOWN_HOSTS` のファイル）に登録されている必要がある。未登録の鍵は実行を止め、フィンガープリントと登録用の `ssh-keyscan` の行を表示する（確認してから登録する）。鍵が変わっていれば必ず止める。サインイン: URL のパスワード（`sftp://user:pass@host/...`。`@` は `%40`）か `HOPPIN_SFTP_PASSWORD`、なければ `HOPPIN_SFTP_KEY` の秘密鍵（パスフレーズは `HOPPIN_SFTP_KEY_PASSPHRASE`）、なければ `~/.ssh/id_ed25519`・`id_ecdsa`・`id_rsa`。メッセージにパスワードは表示しない。
 
 ## グラフ
 
@@ -134,7 +143,43 @@ table = "public.sales"
 truncate = true
 ```
 
-`db-output` は既存のテーブルに 1 つのトランザクションで行を追加する（全行入るか、何も入らないか）。`truncate = true` では同じトランザクションで古い行を削除するので、失敗してもテーブルは元のまま。文字列の値は列の型に変換する（`12,000`、`▲300`、`令和8年11月4日`）。型に合わない値があれば、行と列を示してテーブルを変更する前に止まる。取り込みは `hoppin_load_history` に記録する。列は名前で対応付け、大文字小文字だけが違う場合はヒントを出す。
+`db-output` は既存のテーブルに 1 つのトランザクションで行を追加する（全行入るか、何も入らないか）。`truncate = true` では同じトランザクションで古い行を削除するので、失敗してもテーブルは元のまま。文字列の値は列の型に変換する（`12,000`、`▲300`、`令和8年11月4日`）。型に合わない値があれば、行と列を示して止まり、ロールバックする。行はトランザクション内でテーブルへ直接ロードする（PostgreSQL は `COPY`）。`truncate = true` のときは先にステージテーブルへ入れ、古い行の削除と新しい行のコピーを短時間で行う。取り込みは `hoppin_load_history` に記録する。列は名前で対応付け、大文字小文字だけが違う場合はヒントを出す。
+
+テーブルに既にあるかもしれない行は、キー列で対応付ける。
+
+```toml
+[[steps]]
+name = "売上"
+type = "db-output"
+url = "${DWH_URL}"
+table = "sales"
+mode = "upsert"          # キーがある行は更新、ない行は追加
+keys = ["伝票番号"]
+update = ["金額"]        # 任意: 上書きする列（既定はキー以外の全列）
+```
+
+`mode = "update"` は更新だけを行い、テーブルにないキーの行があれば何も変更せずに止まる。`mode = "delete"` は入力にあるキーの行を削除する。行はいったんステージテーブルに入れ、1 つのトランザクションでテーブルを変更する。入力に同じキーが 2 回以上あれば止まる（先に `unique` などで重複を除く）。キーは `=` で比較するので、キーが空の行はどの行にも一致しない（Apache Hop と同じ）。ユニークインデックスは不要。`keys` を省略するとテーブルの主キーを使う（主キーのないテーブルでは直し方を示して止まる）。`mode = "insert-new"` はテーブルにまだないキーの行だけを追加し、既存の行はそのまま残す（MySQL の `INSERT IGNORE` と同じ）。
+
+### 増分ロード
+
+```toml
+[[steps]]
+name = "注文"
+type = "db-input"
+url = "${SHOP_URL}"
+table = "orders"
+incremental = "更新日時"   # 前回より後の値の行だけを読む
+
+[[steps]]
+name = "注文コピー"
+type = "db-output"
+url = "${DWH_URL}"
+table = "orders"
+mode = "upsert"
+keys = ["注文番号"]
+```
+
+初回は全行を読む。実行が成功するたびに、その列の最大値を定義ファイルの隣の状態ファイル（`注文同期.hoppin.toml` → `注文同期.hoppin.state.json`）に保存し、次回はそれより大きい値の行だけを読む（`WHERE 更新日時 > '2026-12-02 09:30:00'`）。チェックポイントはすべての出力がコミットされてから保存するので、失敗した実行の後は同じ行をもう一度読む。`hoppin run --full` は全行を読み、新しいチェックポイントを保存する。値が増える一方の列（更新日時や増えていく ID）を使う（チェックポイントと同じ値で後から書かれた行は読まれない）。`mode = "upsert"` と組み合わせると、変更された行は古い行を置き換え、再実行しても問題が起きない。
 
 ## 条件式
 
@@ -253,6 +298,16 @@ rules = [
 - `date` が古い版の期間に入り、値も同じ行は何も変えない。同じファイルをもう一度読み込んでも版は増えない。
 - 各行には、その版のテクニカルキーを `output` に入れる。
 - 変更は実行が成功したときに出力と一緒に 1 つのトランザクションで書き込む。失敗した実行は何も書き込まない。
+
+## レイアウト
+
+Web UI のパイプラインエディターは、各ステップを描く位置を `[layout]`（`ステップ名 = [x, y]`）に保存する。`hoppin hop import` は Hop のキャンバス上の位置をここに入れる。実行時には使わないので、省略しても消してもよい。
+
+```toml
+[layout]
+"売上明細" = [80, 120]
+"出力" = [320, 120]
+```
 
 ## パラメーター
 

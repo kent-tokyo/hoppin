@@ -67,7 +67,7 @@ truncate = true
             base_dir: dir.clone(),
             params: vec![("DB".into(), url.clone())],
             use_env: false,
-            env_file: Vec::new(),
+            ..RunOptions::default()
         };
         run(&def, &opts)
     };
@@ -173,7 +173,7 @@ file = "out.csv"
         base_dir: dir.clone(),
         params: vec![("DB".into(), url.clone())],
         use_env: false,
-        env_file: Vec::new(),
+        ..RunOptions::default()
     };
     run(&def, &opts).unwrap();
     assert_eq!(
@@ -238,7 +238,7 @@ file = "out.csv"
         base_dir: dir.clone(),
         params: vec![("DB".into(), url.clone())],
         use_env: false,
-        env_file: Vec::new(),
+        ..RunOptions::default()
     };
     // C1 moves (new version), C2 changes phone (overwritten), C3 is new and
     // moves within the same run.

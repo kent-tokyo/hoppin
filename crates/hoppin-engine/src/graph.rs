@@ -61,6 +61,7 @@ impl From<DataError> for Fail {
 struct Shared {
     stop: Arc<AtomicBool>,
     rejects: Arc<Mutex<Vec<Rejected>>>,
+    progress: Option<Arc<crate::runner::Progress>>,
 }
 
 impl Shared {
@@ -69,6 +70,13 @@ impl Shared {
             Err(Fail::Gone)
         } else {
             Ok(())
+        }
+    }
+
+    /// Publishes counts so far (after a batch).
+    fn report(&self, rep: &StepReport) {
+        if let Some(p) = &self.progress {
+            p.set(rep);
         }
     }
 
@@ -451,9 +459,18 @@ impl Segment {
             url,
             table,
             truncate,
+            mode,
+            keys,
+            update,
         } = &step.kind
         {
-            let mut w = DbWriter::start(url, table, *truncate, &spec.pipeline);
+            let how = crate::db_step::Write {
+                truncate: *truncate,
+                mode: *mode,
+                keys: keys.clone(),
+                update: update.clone(),
+            };
+            let mut w = DbWriter::start(url, table, how, &spec.pipeline);
             if w.begin(&spec.schema).is_err() {
                 return Err(real(w.failure()));
             }
@@ -492,6 +509,22 @@ impl Segment {
                 done: false,
                 temp_owned: true,
             }),
+            StepKind::JsonOutput { format, .. } => {
+                let format = crate::json::JsonFormat::parse(format.as_deref())
+                    .map_err(real)?
+                    .unwrap_or(crate::json::JsonFormat::Lines);
+                let file = OutputFile::create(&path).map_err(|e| werr(e.to_string()))?;
+                Box::new(JsonOut(crate::json::JsonWriter::new(file, format)))
+            }
+            StepKind::ParquetOutput { compression, .. } => {
+                let compression = crate::parquet::ParquetCompression::parse(compression.as_deref())
+                    .map_err(real)?;
+                let file = OutputFile::create(&path).map_err(|e| werr(e.to_string()))?;
+                Box::new(ParquetOut(crate::parquet::ParquetWriter::new(
+                    file,
+                    compression,
+                )))
+            }
             _ => unreachable!("only outputs"),
         };
         sink.begin(&spec.schema)?;
@@ -515,6 +548,20 @@ impl Segment {
                 Ok((Some(rep), sink.pending()))
             }
             Sink::Db { w, rep } => Ok((Some(rep), w.map(Pending::Db))),
+        }
+    }
+
+    /// Counts so far, for a run watched live.
+    fn publish(&self, sink: &Sink) {
+        if self.shared.progress.is_none() {
+            return;
+        }
+        for u in &self.units {
+            self.shared.report(&u.rep);
+        }
+        match sink {
+            Sink::File { rep, .. } | Sink::Db { rep, .. } => self.shared.report(rep),
+            Sink::Outs(_) => {}
         }
     }
 
@@ -622,6 +669,54 @@ impl FileOut for CsvOut {
     }
 }
 
+struct JsonOut(crate::json::JsonWriter);
+
+impl FileOut for JsonOut {
+    fn begin(&mut self, schema: &Schema) -> Result<(), DataError> {
+        self.0
+            .begin(schema)
+            .map_err(|e| DataError::new(Location::default(), e.to_string()))
+    }
+    fn write(&mut self, row: &Row) -> Result<Option<String>, DataError> {
+        self.0
+            .write(row)
+            .map(|_| None)
+            .map_err(|e| DataError::new(Location::default(), e.to_string()))
+    }
+    fn finish(&mut self) -> Result<(), DataError> {
+        self.0
+            .finish()
+            .map_err(|e| DataError::new(Location::default(), e.to_string()))
+    }
+    fn pending(&mut self) -> Option<Pending> {
+        self.0.into_file().map(Pending::File)
+    }
+}
+
+struct ParquetOut(crate::parquet::ParquetWriter);
+
+impl FileOut for ParquetOut {
+    fn begin(&mut self, schema: &Schema) -> Result<(), DataError> {
+        self.0
+            .begin(schema)
+            .map_err(|e| DataError::new(Location::default(), e))
+    }
+    fn write(&mut self, row: &Row) -> Result<Option<String>, DataError> {
+        self.0
+            .write(row)
+            .map(|_| None)
+            .map_err(|e| DataError::new(Location::default(), e))
+    }
+    fn finish(&mut self) -> Result<(), DataError> {
+        self.0
+            .finish()
+            .map_err(|e| DataError::new(Location::default(), e))
+    }
+    fn pending(&mut self) -> Option<Pending> {
+        self.0.into_file().map(Pending::File)
+    }
+}
+
 struct XlsxOut {
     sink: XlsxSink,
     temp: PathBuf,
@@ -676,6 +771,7 @@ fn run_segment(
     let result = (|| -> Result<(), Fail> {
         while next(&mut seg, &mut sink)? {
             seg.shared.check()?;
+            seg.publish(&sink);
         }
         seg.drain(&mut sink)
     })();
@@ -711,13 +807,17 @@ fn run_segment(
     }
 }
 
-fn spawn_input(step: StepDef, endpoint: Endpoint) -> (InputThread, Result<Schema, String>) {
+fn spawn_input(
+    step: StepDef,
+    endpoint: Endpoint,
+    point: Option<crate::checkpoint::Point>,
+) -> (InputThread, Result<Schema, String>) {
     let name = step.name.clone();
     let (schema_tx, schema_rx) = sync_channel::<Result<Schema, String>>(1);
     let (go_tx, go_rx) = sync_channel::<Segment>(1);
     let handle = thread::spawn(move || -> Done {
         let mut rep = step_report(&step);
-        let mut source = match open_source(&step, &endpoint) {
+        let mut source = match open_source(&step, &endpoint, point) {
             Ok(s) => s,
             Err(e) => {
                 let _ = schema_tx.send(Err(e.clone()));
@@ -762,6 +862,7 @@ fn spawn_input(step: StepDef, endpoint: Endpoint) -> (InputThread, Result<Schema
                     },
                 }
             }
+            seg.shared.report(&rep);
             Ok(true)
         });
         reports.insert(0, rep);
@@ -781,6 +882,7 @@ pub(crate) fn build(mut plan: Plan) -> Result<Built, String> {
     let shared = Shared {
         stop: Arc::new(AtomicBool::new(false)),
         rejects: Arc::new(Mutex::new(Vec::new())),
+        progress: None,
     };
     let n = plan.steps.len();
     let mut built = Built {
@@ -805,7 +907,12 @@ pub(crate) fn build(mut plan: Plan) -> Result<Built, String> {
             .find(|(s, _)| *s == step.name)
             .map(|(_, e)| e.clone())
             .expect("listed");
-        let (t, schema) = spawn_input(step.clone(), endpoint);
+        let point = plan
+            .checkpoints
+            .iter()
+            .find(|p| p.step == step.name)
+            .cloned();
+        let (t, schema) = spawn_input(step.clone(), endpoint, point);
         built.threads[i] = Some(t);
         built.inputs[i] = schema?;
     }
@@ -913,8 +1020,13 @@ fn delimiter(d: &Option<String>, step: &StepDef) -> Result<u8, String> {
 }
 
 /// Runs a built graph and commits its outputs.
-pub(crate) fn execute(mut built: Built, pipeline: &str) -> Result<RunResult, String> {
+pub(crate) fn execute(
+    mut built: Built,
+    pipeline: &str,
+    progress: Option<Arc<crate::runner::Progress>>,
+) -> Result<RunResult, String> {
     let started = Instant::now();
+    built.shared.progress = progress;
     let plan = built.plan.clone();
     let n = plan.steps.len();
     let incoming = |i: usize| -> Vec<usize> {
@@ -1114,10 +1226,12 @@ pub(crate) fn execute(mut built: Built, pipeline: &str) -> Result<RunResult, Str
     for h in handles {
         match h.join() {
             Ok(Ok((reps, p))) => {
+                reps.iter().for_each(|r| built.shared.report(r));
                 pending.extend(p);
                 reports.extend(reps);
             }
             Ok(Err((reps, f))) => {
+                reps.iter().for_each(|r| built.shared.report(r));
                 built.shared.stop.store(true, Ordering::Relaxed);
                 reports.extend(reps);
                 match f {
@@ -1177,10 +1291,16 @@ pub(crate) fn execute(mut built: Built, pipeline: &str) -> Result<RunResult, Str
     if let [(name, _)] = &plan.outputs[..] {
         report.schema = built.inputs[plan.index(name)].clone();
     }
+    let checkpoints = plan
+        .checkpoints
+        .iter()
+        .filter_map(|p| p.next().map(|m| (p.step.clone(), m)))
+        .collect();
     Ok(RunResult {
         inputs: plan.inputs.clone(),
         outputs: plan.outputs.clone(),
         report,
         steps: reports,
+        checkpoints,
     })
 }

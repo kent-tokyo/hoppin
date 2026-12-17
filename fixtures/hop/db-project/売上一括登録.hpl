@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<pipeline>
+  <info>
+    <name>売上一括登録</name>
+    <parameters></parameters>
+  </info>
+  <order>
+    <hop><from>売上CSV</from><to>一括ロード</to><enabled>Y</enabled></hop>
+  </order>
+  <transform>
+    <name>売上CSV</name>
+    <type>CSVInput</type>
+    <filename>${Internal.Entry.Current.Folder}/売上.csv</filename>
+    <separator>,</separator>
+    <enclosure>"</enclosure>
+    <header>Y</header>
+    <encoding>UTF-8</encoding>
+  </transform>
+  <transform>
+    <name>一括ロード</name>
+    <type>MySqlBulkLoader</type>
+    <connection>local</connection>
+    <schema/>
+    <table>sales</table>
+    <encoding>UTF8</encoding>
+    <delimiter>	</delimiter>
+    <enclosure>"</enclosure>
+    <escape_char>\</escape_char>
+    <replace>N</replace>
+    <ignore>N</ignore>
+    <local>Y</local>
+    <bulk_size>10000</bulk_size>
+    <mapping>
+      <stream_name>伝票番号</stream_name>
+      <field_name>sales_no</field_name>
+      <field_format_ok>OK</field_format_ok>
+    </mapping>
+    <mapping>
+      <stream_name>金額</stream_name>
+      <field_name>amount</field_name>
+      <field_format_ok>OK</field_format_ok>
+    </mapping>
+  </transform>
+  <transform_error_handling>
+  </transform_error_handling>
+</pipeline>

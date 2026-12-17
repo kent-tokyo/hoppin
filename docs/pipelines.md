@@ -46,8 +46,11 @@ Without `[[hops]]`, steps run in the order written: an input first, transforms, 
 | Type | Settings |
 |---|---|
 | `csv-input` | `file`; `encoding` (detected if left out), `delimiter` (detected; `\t` for tab), `header` (`true` / `false`, detected) |
-| `excel-input` | `file`; `sheet` (first sheet if left out), `header-row` (1-based; `0`: no header; detected if left out) |
-| `db-input` | `url`; `query` (`SELECT ...`) or `table` (`schema.table`, read whole) |
+| `json-input` | `file`; `format` (`lines`: one object per line, `array`; detected), `path` (where the array of rows is, `data.items`), `columns` (default: every key of the first 1,000 rows). Nested objects become columns with dots (`customer.name`), arrays stay JSON text; numbers keep their digits (`0.10`, `12345678901234.567`) |
+| `parquet-input` | `file`; `columns` (default: all, in the file's order). Parquet `DECIMAL(p,s)` reads as an exact decimal, integers as integers, `DATE` as dates, timestamps as timestamps (one stored with a time zone is read as UTC), other types (lists, structs, binary) as text |
+| `rest-input` | `url`; `headers` (`{ Authorization = "Bearer ${API_TOKEN}" }`), `method` (`GET` default, `POST` with `body`), `path` and `columns` as in `json-input`. Pages: `next` (where the response gives the next page's URL, `links.next`; with `cursor-param = "cursor"` the value is a cursor sent back as that query parameter), or `page-param = "page"` (from `page-start`, default 1, until a page has no rows), or else the `Link: rel="next"` header; `max-pages` (default 1000) stops a run that never ends. HTTP 429 and 5xx are retried 3 times (`Retry-After` is honored). Messages show the URL without its query; headers are never shown |
+| `excel-input` | `file`; `sheet` (first sheet if left out), `header-row` (1-based; `0`: no header; detected if left out), `range` (cells to read, `B3:F200`; `B3:F` to the last row) |
+| `db-input` | `url`; `query` (`SELECT ...`) or `table` (`schema.table`, read whole); `incremental` (a column: read only rows after the last run) |
 | `select` | `columns = ["a", "b"]`: keep these columns, in this order |
 | `remove` | `columns = ["a"]`: drop these columns |
 | `rename` | `columns = { "old" = "new" }` |
@@ -77,9 +80,15 @@ Without `[[hops]]`, steps run in the order written: an input first, transforms, 
 | `pass` | nothing (keeps the place of a Hop Dummy transform) |
 | `csv-output` | `file`; `encoding` (UTF-8), `delimiter` (`,`) |
 | `excel-output` | `file` (`.xlsx`) |
-| `db-output` | `url`, `table`; `truncate` (`true`: delete the table's rows first) |
+| `json-output` | `file`; `format` (`lines` default, or `array`). Numbers are written with their exact digits, dates as ISO text |
+| `parquet-output` | `file`; `compression` (`snappy` default, `zstd`, `none`). Column types come from the rows' types: `decimal(p,s)` → `DECIMAL(p,s)`, integer → `INT64`, date → `DATE`, timestamp → microseconds without a time zone, text → UTF-8 string. Add a `cast` step to set a type; a value with more decimals than its column is an error, never rounded. 1M rows in about 1.2 s (7 MB from a 37 MB CSV) |
+| `db-output` | `url`, `table`; `truncate` (`true`: delete the table's rows first); `mode` (`insert` default, `insert-new`, `upsert`, `update`, `delete`) with `keys` (default: the table's primary key) and optional `update` |
 
 Every step has a `name` (unique) and may have a `note`. Input columns are text until a `cast` step converts them.
+
+**Files in Amazon S3.** Any file step (`csv-*`, `excel-*`, `json-*`, `parquet-*`) takes `file = "s3://bucket/folder/file.csv"`. An input is downloaded to a temporary folder before the run; an output is written there and uploaded after every output of the run has committed, so a failed run leaves the old object untouched. Credentials come from the environment as for the AWS CLI: `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN`, `AWS_REGION` (or `AWS_DEFAULT_REGION`); for MinIO and other S3-compatible storage also `AWS_ENDPOINT_URL` (path-style; `http://` allowed). Files over 16 MB are uploaded in parts. Temporary copies are removed after the run.
+
+**Files on an SFTP server.** The same steps take `file = "sftp://user@host/data/売上.csv"` (port `:2222` after the host if needed; `sftp://user@host/~/in/売上.csv` is relative to the home folder). Downloads and uploads work as for S3: an upload goes to a temporary name next to the target and is renamed into place, and missing folders are created. The server's host key must be in `~/.ssh/known_hosts` (or the file in `HOPPIN_SFTP_KNOWN_HOSTS`): an unknown key stops the run and shows its fingerprint with the `ssh-keyscan` line to add it after you have checked it; a changed key always stops it. Sign-in: a password in the URL (`sftp://user:pass@host/...`, written `%40` for `@`) or in `HOPPIN_SFTP_PASSWORD`, else the private key in `HOPPIN_SFTP_KEY` (passphrase in `HOPPIN_SFTP_KEY_PASSPHRASE`), else `~/.ssh/id_ed25519`, `id_ecdsa` or `id_rsa`. Messages never show the password.
 
 ## Graphs
 
@@ -134,7 +143,43 @@ table = "public.sales"
 truncate = true
 ```
 
-`db-output` adds the rows to an existing table in one transaction: all rows or none. With `truncate = true` the old rows are deleted in the same transaction, so a failed run leaves the table as it was. Text values are converted to the column types (`12,000`, `▲300`, `令和8年11月4日`); a value that does not fit stops the load before the table is changed, with its row and column. Each load is recorded in `hoppin_load_history`. Columns are matched by name, with a hint when only the case differs.
+`db-output` adds the rows to an existing table in one transaction: all rows or none. With `truncate = true` the old rows are deleted in the same transaction, so a failed run leaves the table as it was. Text values are converted to the column types (`12,000`, `▲300`, `令和8年11月4日`); a value that does not fit stops the load and rolls it back, with its row and column. Rows go straight into the table inside the transaction (PostgreSQL uses `COPY`); with `truncate = true` they are staged first, so the old rows are deleted and the new ones copied in one short step. Each load is recorded in `hoppin_load_history`. Columns are matched by name, with a hint when only the case differs.
+
+Rows that may already be in the table are matched by key columns:
+
+```toml
+[[steps]]
+name = "売上"
+type = "db-output"
+url = "${DWH_URL}"
+table = "sales"
+mode = "upsert"          # update the rows whose key exists, insert the others
+keys = ["伝票番号"]
+update = ["金額"]        # optional: columns to overwrite (default: all but the keys)
+```
+
+`mode = "update"` only updates; a row whose key is not in the table stops the load before anything changes. `mode = "delete"` deletes the rows whose key is in the input. The rows are staged first, then the table is changed in one transaction. A key that appears twice in the input stops the load (remove duplicates first, for example with `unique`). Keys are compared with `=`, so a row with an empty key matches nothing (as in Apache Hop). No unique index is needed. Without `keys`, the table's primary key is used (a table without one stops with a hint). `mode = "insert-new"` adds only the rows whose key is not in the table yet and leaves the others as they are (like MySQL's `INSERT IGNORE`).
+
+### Incremental loads
+
+```toml
+[[steps]]
+name = "注文"
+type = "db-input"
+url = "${SHOP_URL}"
+table = "orders"
+incremental = "更新日時"   # read only rows with a later value than the last run
+
+[[steps]]
+name = "注文コピー"
+type = "db-output"
+url = "${DWH_URL}"
+table = "orders"
+mode = "upsert"
+keys = ["注文番号"]
+```
+
+The first run reads every row; each successful run saves the highest value of the column in a state file next to the definition (`注文同期.hoppin.toml` → `注文同期.hoppin.state.json`), and the next run reads only rows with a higher value (`WHERE 更新日時 > '2026-12-02 09:30:00'`). The checkpoint is saved only after every output has committed, so a failed run reads the same rows again. `hoppin run --full` reads everything and saves a new checkpoint. Use a column that only grows: an update time or an increasing id (rows written later with the same value as the checkpoint are not read). Pair it with `mode = "upsert"` so that changed rows replace their old version and a rerun does no harm.
 
 ## Conditions
 
@@ -253,6 +298,16 @@ A `dimension` step keeps a slowly changing dimension (type 2) in a database tabl
 - A row whose `date` falls within an older version with the same values changes nothing, so loading a file again adds no versions.
 - Each row gets the technical key of its version in `output`.
 - The changes are written in one transaction when the run succeeds, together with the outputs; a failed run writes nothing.
+
+## Layout
+
+The web UI's pipeline editor keeps where it draws each step in a `[layout]` section (`step name = [x, y]`); `hoppin hop import` fills it from the positions on the Hop canvas. Running ignores it, and it can be left out or deleted.
+
+```toml
+[layout]
+"売上明細" = [80, 120]
+"出力" = [320, 120]
+```
 
 ## Parameters
 

@@ -13,6 +13,47 @@ use crate::project::Project;
 /// The last roadmap phase (Phase 7: migration validation).
 pub const LAST_PHASE: u8 = 7;
 
+/// The roadmap phases this version of Hoppin has shipped.
+pub const RELEASED_PHASE: u8 = 5;
+
+/// What a file needs to run on this version of Hoppin.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Status {
+    /// `hoppin hop import` converts it and nothing is left out.
+    Ready,
+    /// Converts, but some settings are not carried over or behave
+    /// differently, or a variable or file needs checking.
+    ReadyWithWarnings,
+    /// Every part is supported, but the import stops on a setting (or a
+    /// file it runs is not ready): needs a manual change.
+    Partial,
+    /// Needs a later roadmap phase.
+    Planned,
+    /// Needs a rewrite or a plugin that is not planned.
+    Unsupported,
+}
+
+impl Status {
+    pub fn label(self) -> &'static str {
+        match self {
+            Status::Ready => "Ready",
+            Status::ReadyWithWarnings => "Ready with warnings",
+            Status::Partial => "Partial",
+            Status::Planned => "Planned",
+            Status::Unsupported => "Unsupported",
+        }
+    }
+
+    const ALL: [Status; 5] = [
+        Status::Ready,
+        Status::ReadyWithWarnings,
+        Status::Partial,
+        Status::Planned,
+        Status::Unsupported,
+    ];
+}
+
 /// Analysis of a Hop project (or of single files).
 #[derive(Debug, Clone, Serialize)]
 pub struct Report {
@@ -46,6 +87,12 @@ pub struct FileReport {
     /// The roadmap phase after which Hoppin covers every part of it
     /// (`None`: some parts need a rewrite or are not planned).
     pub ready_after: Option<u8>,
+    /// What it needs with this version (a trial import decides between
+    /// ready, ready with warnings and partial).
+    pub status: Status,
+    /// Why it is not simply ready: what the import leaves out, or why it
+    /// stops.
+    pub status_notes: Vec<String>,
     /// What keeps it from running on Hoppin today, by phase.
     pub needs: Vec<String>,
     /// Settings to check (undefined variables, missing connections or files).
@@ -86,6 +133,9 @@ pub struct Summary {
     /// Need a rewrite or a plugin that is not planned.
     pub pipelines_not_covered: usize,
     pub workflows_not_covered: usize,
+    /// With this version, by status (in the order of [`Status`]).
+    pub pipelines_by_status: Vec<usize>,
+    pub workflows_by_status: Vec<usize>,
 }
 
 impl Summary {
@@ -136,7 +186,11 @@ pub fn analyze(path: &Path, env_files: &[PathBuf]) -> Result<Report, String> {
             }),
         }
     }
-    Ok(build(project, parsed, unreadable))
+    let mut env_values = Vec::new();
+    for f in env_files {
+        env_values.extend(crate::import::environment_values(f)?);
+    }
+    Ok(build(project, parsed, unreadable, &env_values))
 }
 
 /// The project of each file: the nearest `project-config.json` at or above
@@ -215,7 +269,12 @@ fn builtin(name: &str) -> bool {
         .any(|p| name.starts_with(p))
 }
 
-fn build(project: Project, parsed: Vec<(PathBuf, HopFile)>, unreadable: Vec<Unreadable>) -> Report {
+fn build(
+    project: Project,
+    parsed: Vec<(PathBuf, HopFile)>,
+    unreadable: Vec<Unreadable>,
+    env_values: &[(String, String)],
+) -> Report {
     let mut projects = Projects {
         top: project,
         by_root: HashMap::new(),
@@ -416,8 +475,10 @@ fn build(project: Project, parsed: Vec<(PathBuf, HopFile)>, unreadable: Vec<Unre
             },
         }
 
+        // Only what this version does not have yet.
         let needs = needs
             .into_iter()
+            .filter(|(phase, _)| *phase > RELEASED_PHASE)
             .map(|(phase, what)| {
                 let label = match phase {
                     u8::MAX => "rewrite or not planned".to_string(),
@@ -426,15 +487,90 @@ fn build(project: Project, parsed: Vec<(PathBuf, HopFile)>, unreadable: Vec<Unre
                 format!("{label}: {}", what.join(", "))
             })
             .collect();
+        let (status, status_notes) = match ready {
+            None => (Status::Unsupported, Vec::new()),
+            Some(p) if p > RELEASED_PHASE => (Status::Planned, Vec::new()),
+            Some(_) => trial_import(f, project, folder, env_values, &warnings),
+        };
         files.push(FileReport {
             path: relative(path, &projects.top.root),
             kind: f.kind,
             name: f.name.clone(),
             steps: f.steps.len(),
             ready_after: ready,
+            status,
+            status_notes,
             needs,
             warnings,
         });
+    }
+    // A workflow is only as ready as the files it runs, and those may be
+    // workflows themselves: repeat until nothing changes. Statuses only move
+    // from ready to partial, so this ends, also when workflows run each other.
+    let index_of: HashMap<PathBuf, usize> = parsed
+        .iter()
+        .enumerate()
+        .map(|(i, (p, _))| (normalize(p), i))
+        .collect();
+    let mut runs: Vec<(usize, Vec<(usize, String)>)> = Vec::new();
+    for (i, (path, f)) in parsed.iter().enumerate() {
+        if f.kind != Kind::Workflow {
+            continue;
+        }
+        let folder = path.parent().unwrap_or(Path::new("."));
+        let project = projects.for_file(path);
+        let children: Vec<(usize, String)> = f
+            .steps
+            .iter()
+            .flat_map(|s| s.runs.iter().map(move |run| (s, run)))
+            .filter_map(|(s, run)| {
+                let target = project.resolve_path(run, folder)?;
+                let child = *index_of.get(&normalize(&target))?;
+                Some((child, s.name.clone()))
+            })
+            .collect();
+        if !children.is_empty() {
+            runs.push((i, children));
+        }
+    }
+    loop {
+        let mut changed = false;
+        for (i, children) in &runs {
+            if files[*i].status > Status::ReadyWithWarnings {
+                continue;
+            }
+            let notes: Vec<String> = children
+                .iter()
+                .filter(|(c, _)| files[*c].status > Status::ReadyWithWarnings)
+                .map(|(c, step)| {
+                    format!(
+                        "runs {} ({step}), which is {}",
+                        files[*c].path.display(),
+                        files[*c].status.label().to_lowercase()
+                    )
+                })
+                .collect();
+            if !notes.is_empty() {
+                files[*i].status = Status::Partial;
+                files[*i].status_notes.extend(notes);
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    summary.pipelines_by_status = vec![0; Status::ALL.len()];
+    summary.workflows_by_status = vec![0; Status::ALL.len()];
+    for r in &files {
+        let i = Status::ALL
+            .iter()
+            .position(|s| *s == r.status)
+            .expect("listed");
+        match r.kind {
+            Kind::Pipeline => summary.pipelines_by_status[i] += 1,
+            Kind::Workflow => summary.workflows_by_status[i] += 1,
+        }
     }
 
     let uses = |m: BTreeMap<String, (usize, BTreeSet<usize>)>, f: fn(&str) -> Support| {
@@ -482,6 +618,36 @@ fn build(project: Project, parsed: Vec<(PathBuf, HopFile)>, unreadable: Vec<Unre
 
 fn normalize(p: &Path) -> PathBuf {
     hoppin_core::paths::canonicalize(p).unwrap_or_else(|_| p.to_path_buf())
+}
+
+/// Converts the file as `hoppin hop import` would, without writing
+/// anything: ready (nothing left out), ready with warnings (notes from
+/// the import or the analysis), or partial (the import stops).
+fn trial_import(
+    f: &HopFile,
+    project: &Project,
+    folder: &Path,
+    env_values: &[(String, String)],
+    warnings: &[String],
+) -> (Status, Vec<String>) {
+    let result = match f.kind {
+        Kind::Pipeline => crate::import::convert(f, project, folder, env_values).map(|i| i.notes),
+        Kind::Workflow => {
+            crate::import_wf::convert(f, project, folder, env_values).map(|i| i.notes)
+        }
+    };
+    match result {
+        Ok(notes) if notes.is_empty() && warnings.is_empty() => (Status::Ready, notes),
+        Ok(notes) => (Status::ReadyWithWarnings, notes),
+        Err(e) => (
+            Status::Partial,
+            e.lines()
+                .map(str::trim)
+                .filter(|l| !l.is_empty() && !l.starts_with("Run `hoppin hop analyze`"))
+                .map(str::to_string)
+                .collect(),
+        ),
+    }
 }
 
 /// One chain of transforms: at most one enabled hop into and out of each
@@ -549,7 +715,30 @@ impl Report {
         );
         let _ = writeln!(o);
 
-        let _ = writeln!(o, "Covered after each roadmap phase (cumulative):");
+        let _ = writeln!(
+            o,
+            "With Hoppin {} (roadmap Phases 1-{RELEASED_PHASE} released):",
+            hoppin_core::VERSION
+        );
+        let _ = writeln!(o, "  {:<20} {:>9} {:>10}", "", "pipelines", "workflows");
+        for (i, st) in Status::ALL.iter().enumerate() {
+            let _ = writeln!(
+                o,
+                "  {:<20} {:>9} {:>10}",
+                st.label(),
+                s.pipelines_by_status[i],
+                s.workflows_by_status[i]
+            );
+        }
+        let _ = writeln!(
+            o,
+            "  (Ready: `hoppin hop import` converts it and nothing is left out. Ready with warnings: converts, check the notes. Partial: needs a manual change first. Planned: needs a later phase. Unsupported: needs a rewrite.)"
+        );
+        let _ = writeln!(o);
+        let _ = writeln!(
+            o,
+            "Covered after each roadmap phase, including planned work (cumulative):"
+        );
         let _ = writeln!(o, "  {:<14} {:>9} {:>10}", "", "pipelines", "workflows");
         let names = [
             "1 import",
@@ -571,10 +760,6 @@ impl Report {
             o,
             "  {:<14} {:>9} {:>10}",
             "rewrite/other", s.pipelines_not_covered, s.workflows_not_covered
-        );
-        let _ = writeln!(
-            o,
-            "  (Phases 1 and 2 are released: `hoppin hop import` converts covered pipelines for `hoppin run`.)"
         );
         let _ = writeln!(o);
 
@@ -618,12 +803,14 @@ impl Report {
 
         let _ = writeln!(o, "Files:");
         for f in &self.files {
-            let ready = match f.ready_after {
-                Some(1) => "ready after Phase 1".to_string(),
-                Some(p) => format!("ready after Phase {p}"),
-                None => "needs a rewrite".to_string(),
+            let label = match (f.status, f.ready_after) {
+                (Status::Planned, Some(p)) => format!("Planned: Phase {p}"),
+                (st, _) => st.label().to_string(),
             };
-            let _ = writeln!(o, "  {}  [{ready}]", f.path.display());
+            let _ = writeln!(o, "  {}  [{label}]", f.path.display());
+            for n in &f.status_notes {
+                let _ = writeln!(o, "      {n}");
+            }
             for n in &f.needs {
                 let _ = writeln!(o, "      {n}");
             }
@@ -743,15 +930,16 @@ mod tests {
         );
         let branch = file("sub/branch.hpl");
         assert_eq!(branch.ready_after, Some(3));
-        assert!(
-            branch
-                .needs
-                .iter()
-                .any(|n| n.starts_with("Phase 2: branches"))
-        );
+        // Phases 2 and 3 are released: nothing left to wait for.
+        assert!(branch.needs.is_empty(), "{branch:?}");
+        assert!(branch.status <= Status::Partial, "{branch:?}");
         assert!(branch.warnings[0].contains("${MISSING}"), "{branch:?}");
         let js = file("js.hpl");
         assert_eq!(js.ready_after, None);
+        assert_eq!(js.status, Status::Unsupported);
+        let counted: usize = s.pipelines_by_status.iter().sum::<usize>()
+            + s.workflows_by_status.iter().sum::<usize>();
+        assert_eq!(counted, 4);
         assert!(js.warnings[0].contains("\"nowhere\""), "{js:?}");
         let main = file("main.hwf");
         assert!(
@@ -766,6 +954,114 @@ mod tests {
             text.contains("with a Hoppin equivalent  5 (71.4%)"),
             "{text}"
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn workflow(runs: &[(&str, &str)]) -> String {
+        let mut s = String::from(
+            "<workflow><name>w</name><actions><action><name>Start</name><type>SPECIAL</type><start>Y</start></action>",
+        );
+        for (kind, file) in runs {
+            s += &format!(
+                "<action><name>{file}</name><type>{kind}</type><filename>${{PROJECT_HOME}}/{file}</filename></action>"
+            );
+        }
+        s += "</actions><hops>";
+        let mut from = "Start";
+        for (_, file) in runs {
+            s += &format!(
+                "<hop><from>{from}</from><to>{file}</to><enabled>Y</enabled><evaluation>Y</evaluation><unconditional>Y</unconditional></hop>"
+            );
+            from = file;
+        }
+        s + "</hops></workflow>"
+    }
+
+    #[test]
+    fn nested_workflow_status_propagates() {
+        let dir = std::env::temp_dir().join(format!("hoppin-hop-nested-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        write(
+            &dir,
+            "project-config.json",
+            r#"{"config":{"variables":[]}}"#,
+        );
+        // a → b → c (unsupported): a sorts before b, so b's new status must
+        // reach a in a later round.
+        write(&dir, "a.hwf", &workflow(&[("WORKFLOW", "b.hwf")]));
+        write(&dir, "b.hwf", &workflow(&[("PIPELINE", "c.hpl")]));
+        write(
+            &dir,
+            "c.hpl",
+            &pipeline(&[("js", "ScriptValueMod")], &[], ""),
+        );
+        // x ⇄ y run each other and z is fine: the loop ends, both stay ready.
+        write(
+            &dir,
+            "x.hwf",
+            &workflow(&[("WORKFLOW", "y.hwf"), ("PIPELINE", "z.hpl")]),
+        );
+        write(&dir, "y.hwf", &workflow(&[("WORKFLOW", "x.hwf")]));
+        write(
+            &dir,
+            "z.hpl",
+            &pipeline(
+                &[("in", "CSVInput"), ("out", "TextFileOutput")],
+                &[("in", "out")],
+                "<filename>/d/a.csv</filename><file><name>/d/b</name><extention>csv</extention></file>",
+            ),
+        );
+        // p ⇄ q run each other and q also runs c: both end partial.
+        write(&dir, "p.hwf", &workflow(&[("WORKFLOW", "q.hwf")]));
+        write(
+            &dir,
+            "q.hwf",
+            &workflow(&[("WORKFLOW", "p.hwf"), ("PIPELINE", "c.hpl")]),
+        );
+
+        let r = analyze(&dir, &[]).unwrap();
+        let file = |name: &str| r.files.iter().find(|f| f.path == Path::new(name)).unwrap();
+        assert!(
+            file("z.hpl").status <= Status::ReadyWithWarnings,
+            "{:?}",
+            file("z.hpl")
+        );
+        assert_eq!(file("c.hpl").status, Status::Unsupported);
+        let b = file("b.hwf");
+        assert_eq!(b.status, Status::Partial, "{b:?}");
+        assert!(
+            b.status_notes
+                .iter()
+                .any(|n| n.contains("c.hpl") && n.contains("unsupported")),
+            "{b:?}"
+        );
+        let a = file("a.hwf");
+        assert_eq!(a.status, Status::Partial, "{a:?}");
+        assert!(
+            a.status_notes
+                .iter()
+                .any(|n| n.contains("b.hwf") && n.contains("partial")),
+            "{a:?}"
+        );
+        for name in ["x.hwf", "y.hwf"] {
+            assert!(
+                file(name).status <= Status::ReadyWithWarnings,
+                "{:?}",
+                file(name)
+            );
+        }
+        for name in ["p.hwf", "q.hwf"] {
+            let f = file(name);
+            assert_eq!(f.status, Status::Partial, "{f:?}");
+            assert_eq!(
+                f.status_notes
+                    .iter()
+                    .filter(|n| n.starts_with("runs "))
+                    .count(),
+                1,
+                "notes are not repeated: {f:?}"
+            );
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 

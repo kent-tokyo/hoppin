@@ -67,8 +67,8 @@ hoppin run monthly.toml --check   # ワークフローと実行するパイプ�
 | `workflow` | `file`, `params` | 子ワークフローを実行します。 |
 | `sql` | `url`, `sql` | データベースで SQL を実行します。 |
 | `file-exists` | `file` | ファイルがあれば成功します（ファイル名に `*` と `?` を使えます）。 |
-| `copy-files` | `files`, `to`, `overwrite` | 一致したファイルをフォルダー `to` にコピーします。同名のファイルがあると失敗します（`overwrite = true` なら上書き）。 |
-| `move-files` | `files`, `to`, `overwrite` | 一致したファイルをフォルダー `to` に移動します。 |
+| `copy-files` | `files`, `to`, `if-exists`, `subfolders`, `to-file` | 一致したファイルをフォルダー `to` にコピーします。同名のファイルがあるときは `if-exists = "fail"`（既定、失敗）、`"overwrite"`（上書き）、`"skip"`（残して次へ）、`"rename"`（`name_1.csv` などの別名）。`overwrite = true` は `"overwrite"` と同じです。`subfolders = true` で下のフォルダーのファイルも、`to` の下の同じフォルダーへコピーします。`to-file = true` では `to` がコピー先のファイル名です（一致するファイルは 1 つ）。 |
+| `move-files` | 同上 | 一致したファイルを同じ設定で移動します。 |
 | `delete-files` | `files` | 一致したファイルを削除します。 |
 | `create-folder` | `folder` | フォルダー（と親フォルダー）を作ります。 |
 | `log` | `text` | テキストを出力します。 |
@@ -84,6 +84,10 @@ hoppin run monthly.toml --check   # ワークフローと実行するパイプ�
 値の中の `${NAME}` は[パイプライン](pipelines.ja.md#パラメーター)と同じく置き換えられます。値は `--param NAME=VALUE`、環境変数 `NAME`、`--env-file`、`[parameters]` の既定値の順に決まり、`${NAME:-文字列}` で代わりの値を書けます。知らない名前の `--param` はエラーになり、近い名前を提案します。`hoppin vars monthly.toml` で、すべての値と出どころを確認できます。
 
 子パイプライン・子ワークフローには、子が宣言しているパラメーターのうち親にもあるものの値と、`params` に書いた値が渡されます。`params` の値には親のパラメーターを使えます。
+
+## レイアウト
+
+Web UI のエディター（「パイプライン」画面の「新規」→「ワークフロー」）は、各アクションを描く位置を `[layout]` セクション（`アクション名 = [x, y]`）に保存します。パイプラインファイルと同じで、実行時には使わず、省略や削除もできます。
 
 ## Apache Hop からの取り込み
 

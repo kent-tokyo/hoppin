@@ -11,6 +11,112 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Linux: peak memory of `hoppin` was about 2.3× higher than needed (28–30 MB instead of 12–13 MB for `inspect` / `convert` of 10M CSV rows, 33 → 14 MB when writing a 200,000-row CSV to `.xlsx`) on systems where transparent huge pages are always on: mimalloc backed its arenas with 2 MB pages. mimalloc is now built without them; speed is unchanged and macOS / Windows are not affected ([#86])
 
+## [0.6.0] - 2026-12-17
+
+Roadmap Phase 5: connectors and bulk loads. Snowflake loads large files with `COPY INTO` through an external stage. Hoppin now reads and writes SQL Server, Oracle, JSON, REST APIs, Parquet, Amazon S3 and SFTP. It loads databases in bulk, upserts by key and reads incrementally. The web UI gains a pipeline and workflow editor, which was started early from Phase 6.
+
+![The pipeline editor: a CSV input, a filter with matching and non-matching rows, a group-by and two CSV outputs](https://raw.githubusercontent.com/kent-tokyo/hoppin/main/docs/images/pipeline-editor-0.6.0.png)
+
+**What you can do now**
+
+- Sync a table between databases incrementally, from the command line or from a pipeline:
+
+  ```sh
+  hoppin db copy --from "$SHOP_URL" --table orders --to "$DWH_URL" \
+                 --mode upsert --incremental updated_at --state orders.state.json
+  ```
+
+  `--keys` can be left out when the target has a primary key. Each run reads only the new rows and commits in one transaction. The checkpoint is saved only after the commit.
+- Build, preview and run pipelines and workflows in the browser (`hoppin serve`). You can open an Apache Hop `.hpl` file there and download the result as `.hoppin.toml`.
+- Read and write `s3://` and `sftp://` paths in every file step. Write Parquet without rounding decimals.
+
+**Performance** (`benchmarks/load/load_tests.py`, cloud VM with 4 vCPU, 1M rows)
+
+Each run loads 1M rows into a table with Chinese column names, CJK text and `DECIMAL(18,4)` amounts, replacing the old rows in one transaction. Every database passed the exact-total, duplicate-key, killed-halfway and incremental checks. 10M rows into PostgreSQL took 49 s at 50 MB.
+
+| Database | Load | Peak memory |
+|---|---:|---:|
+| SQLite | 2.6 s | 43 MB |
+| PostgreSQL | 7.4 s | 49 MB |
+| Oracle | 7.7 s | 48 MB |
+| SQL Server | 13.2 s | 60 MB |
+| MySQL | 13.8 s | 43 MB |
+
+Adding rows to an empty PostgreSQL table now uses `COPY`: 4.5 s → 2.8 s for 1M rows. Details are in `benchmarks/README.md`.
+
+**Apache Hop compatibility** (`hoppin hop analyze` on Hop 2.20's integration tests: 1,570 pipelines, 951 workflows)
+
+- 2,720 of 6,144 transforms (44.3%) have a Hoppin equivalent.
+- Pipelines and workflows waiting for this phase fell from 186 / 310 to 5 / 303. The workflows still waiting need Phase 6 (pipeline unit tests).
+- The MySQL bulk loader's REPLACE and IGNORE options, Hop's Parquet output, Insert / update, Update and Delete, JSON input, and SQL Server and Oracle connections now convert.
+
+**Known limits**
+
+- Snowflake bulk loads need an external stage on Amazon S3 (`--stage`); internal stages with `PUT` are not supported by the Snowflake driver Hoppin uses. Without `--stage`, rows go in with batched inserts.
+- Not converted yet from Hop: XML, Kafka, Google Sheets, BigQuery, FTP and the Oracle, SQL Server and Redshift bulk loaders. `hoppin hop analyze` lists them as "not yet".
+- Reading from SQLite is about 7 s per 1M rows. SQLite also adds `DECIMAL` values as floating-point numbers.
+- The web editor cannot debug a run step by step yet, and it has no scheduler.
+
+**Pull requests since 0.5.1:** [#84](https://github.com/kent-tokyo/hoppin/pull/84) docs for 0.5.0 · [#85](https://github.com/kent-tokyo/hoppin/pull/85) Excel in the web UI · [#87](https://github.com/kent-tokyo/hoppin/pull/87) visual pipeline editor · [#88](https://github.com/kent-tokyo/hoppin/pull/88) PostgreSQL COPY and direct loads · [#89](https://github.com/kent-tokyo/hoppin/pull/89) upsert, update, delete · [#90](https://github.com/kent-tokyo/hoppin/pull/90) preview and run from the editor · [#91](https://github.com/kent-tokyo/hoppin/pull/91) incremental loads · [#92](https://github.com/kent-tokyo/hoppin/pull/92) live row counts · [#93](https://github.com/kent-tokyo/hoppin/pull/93) database connections in the editor · [#94](https://github.com/kent-tokyo/hoppin/pull/94) `hoppin db copy` · [#95](https://github.com/kent-tokyo/hoppin/pull/95) run history · [#96](https://github.com/kent-tokyo/hoppin/pull/96) JSON / JSON Lines · [#97](https://github.com/kent-tokyo/hoppin/pull/97) REST API input · [#98](https://github.com/kent-tokyo/hoppin/pull/98) workflow editor · [#99](https://github.com/kent-tokyo/hoppin/pull/99) SQL Server · [#100](https://github.com/kent-tokyo/hoppin/pull/100) Oracle · [#101](https://github.com/kent-tokyo/hoppin/pull/101) Parquet · [#102](https://github.com/kent-tokyo/hoppin/pull/102) Amazon S3 · [#103](https://github.com/kent-tokyo/hoppin/pull/103) SFTP · [#104](https://github.com/kent-tokyo/hoppin/pull/104) step rename fix · [#105](https://github.com/kent-tokyo/hoppin/pull/105) column table, undo / redo · [#106](https://github.com/kent-tokyo/hoppin/pull/106) load tests, insert-new · [#107](https://github.com/kent-tokyo/hoppin/pull/107) release notes, copy safety · [#108](https://github.com/kent-tokyo/hoppin/pull/108) Snowflake `COPY INTO`
+
+### Fixed
+
+- `copy-files` / `move-files`: with `if-exists = "fail"`, every target is checked before anything is copied or moved, so a conflict no longer leaves part of the files copied; copying or moving a file onto itself (which emptied it with `overwrite`) and onto a folder now stop with a clear message ([#107])
+- `hoppin hop analyze`: steps and connections planned for a released phase but not done yet read "not yet (was planned for Phase 5)" instead of "planned: Phase 5"; an unsupported database connection suggests exporting to CSV or Parquet ([#107])
+- Web editor: renaming a step no longer rewrites settings that only happen to hold the same text, such as an output table or file called like the step (an output could have been written to another table). Only hops, the layout and settings that name a step (`left`/`right`, `from`, `head`/`tail`, `reference`/`compare`, a switch's next steps) follow the new name
+- `hoppin hop analyze`: a workflow that runs a workflow that runs a file needing changes is now reported as partial however deep the chain, also when workflows run each other ([#106])
+- An upsert into MySQL or MariaDB with a key twice in the input now says so and how to fix it, instead of showing the database's duplicate-entry error for the stage table ([#106])
+
+### Security
+
+- `hoppin serve` answers only requests addressed to `localhost` or an IP address, so a web page on another site cannot reach the API by pointing its own name at the computer (DNS rebinding)
+
+### Added
+
+- Snowflake bulk loads: `hoppin replace --execute --stage @DB.SCHEMA.STAGE --stage-url s3://bucket/folder` writes the rows as gzip CSV files (500,000 rows each, every value quoted, so empty strings, NULLs, line breaks and CJK text arrive unchanged) to a new folder of the run behind an external stage. It loads them into the temporary table with `COPY INTO … ON_ERROR = ABORT_STATEMENT`, checks that every row arrived, and deletes the files. When the copy fails, the files are kept so you can look at them. The exact amount totals, the transaction and the load history work as before. Uploads use the usual `AWS_*` settings. The dry run says which way the rows will be loaded ([#108])
+- Load tests (`benchmarks/load/load_tests.py`): 1M rows with Japanese and Chinese table and column names and `DECIMAL(18,4)` amounts into SQLite, PostgreSQL, MySQL, SQL Server and Oracle, checking the exact total, duplicate keys in an upsert, a reload killed halfway, incremental reruns and peak memory; results in `benchmarks/README.md` ([#106])
+- `db-output` `mode = "insert-new"` adds only rows whose key is not in the table yet (like `INSERT IGNORE`), and `keys` may be left out to use the table's primary key, also in `hoppin db copy`. `hoppin hop import` converts the MySQL bulk loader's REPLACE (upsert) and IGNORE (insert-new) options instead of stopping ([#106])
+- Web editor: a column table for select, remove, rename and cast steps (read the columns coming in, then tick, rename or type them; columns no longer coming in are flagged), the step a run or preview stopped at is marked on the canvas and selected, undo / redo (buttons, Ctrl+Z, Ctrl+Shift+Z or Ctrl+Y; one drag is one step) and **Arrange** to lay the steps out along the hops. Parquet steps get their names in every UI language
+- Tests for the web editor: unit tests (`npm test`), a check that opening and saving every Hop sample in the editor keeps what the engine reads, and browser tests (`npm run e2e`, Playwright) for renaming, TOML download and reopen, preview, runs and workflows, run in CI when the web UI or its server changes
+- SFTP: every file step reads and writes `sftp://user@host[:port]/path` (`/~/` for the home folder). The host key must be in known_hosts (an unknown key stops with its fingerprint and the `ssh-keyscan` line; a changed key always stops); sign in with a password (URL or `HOPPIN_SFTP_PASSWORD`) or a private key (`HOPPIN_SFTP_KEY` or `~/.ssh/id_*`). Uploads go to a temporary name and are renamed into place; missing folders are created. `hoppin hop import` keeps `sftp://` file names but drops their passwords ([#103])
+- Amazon S3: every file step reads and writes `s3://bucket/key` (CSV, Excel, JSON, Parquet). Inputs are downloaded before the run; outputs are uploaded only after every output has committed. Credentials and region come from the usual AWS environment variables; `AWS_ENDPOINT_URL` points at MinIO or other S3-compatible storage; large files go up in parts ([#102])
+- Apache Parquet: `parquet-input` (pick `columns`; `DECIMAL`, integers, dates and timestamps keep their types and digits) and `parquet-output` (`compression` = `snappy`, `zstd` or `none`; types from the rows, decimals never rounded). 1M rows convert from CSV in about 1.2 s. `hoppin hop import` converts Hop's Parquet output ([#101])
+- Oracle (19c or later, 23ai): `oracle://user:password@host:1521/SERVICE_NAME` works everywhere a database URL does: `db-input`, `db-output` (append, truncate, upsert, update, delete via `MERGE`), incremental reads, `db-lookup`, `hoppin db check / export / load / copy`. Hoppin talks to the server directly, with no Oracle Client to install. Lower-case unquoted names (`sales`) find the upper-case tables Oracle made from them; `--create` makes `VARCHAR2(n CHAR)` columns so CJK text fits by characters; `hoppin db check` warns about non-`AL32UTF8` databases and byte-sized columns; `NUMBER(14,2)` values read as `1234.50`. Loads send 10,000 rows per array insert (1M rows in about 21 s). `hoppin hop import` converts Hop's Oracle connections (by service name) ([#100])
+- SQL Server (2016 or later, Azure SQL): `sqlserver://user:password@host:1433/database` works everywhere a database URL does: `db-input`, `db-output` (append, truncate, upsert, update, delete), incremental reads, `db-lookup`, `hoppin db check / export / load / copy` (`--create` makes `nvarchar` columns). Text goes as Unicode; `hoppin db check --table` warns about `varchar` columns that would turn CJK text into `?`. Loads send 20,000 rows per statement (1M rows in about 8 s). `hoppin hop import` converts Hop's MSSQL connections ([#99])
+- REST APIs: `rest-input` reads rows from a JSON web API page by page (next-page URL or cursor in the response, page numbers, or the `Link` header), with request headers such as `Authorization = "Bearer ${API_TOKEN}"`, GET or POST, and retries on HTTP 429 / 5xx. URLs in messages leave out the query, and headers are never shown ([#97])
+- JSON and JSON Lines: `json-input` (an array, found with `path = "data.items"` if nested, or one object per line; nested objects become `a.b` columns, numbers keep their exact digits) and `json-output` (`lines` or `array`). `hoppin hop import` converts Hop's JSON input when its JSONPaths read one array (`$.data.items[*].name`) ([#96])
+- `hoppin db copy`: copy a table or query from one database to another (PostgreSQL, MySQL, MariaDB, SQLite) in one transaction; `--create` creates a missing target table with types mapped for the target database (exact decimals, text lengths, `--keys` as primary key); upsert, truncate and incremental options as in pipelines ([#94])
+- Incremental loads from databases: `db-input` `incremental = "<column>"` reads only rows above the highest value of the last successful run, kept in `<definition>.state.json` and saved only after every output has committed; `hoppin run --full` reads everything; `--json` lists the checkpoints ([#91])
+- Upsert, update and delete by key: `db-output` `mode = "upsert"`, `"update"` or `"delete"` with `keys` and optional `update` columns, on PostgreSQL, MySQL, MariaDB and SQLite (no unique index needed; a key twice in the input stops the load). `hoppin hop import` converts Hop's Insert / update, Update and Delete ([#89])
+- Pipeline editor in the web UI (roadmap Phase 6): build a pipeline on a canvas by adding steps from a list (all step types), dragging them into place and connecting them; set each hop's rows (all, rows that match, rows that do not match, error rows) and each step's settings; open a pipeline file or an Apache Hop `.hpl` pipeline (drawn where Hop drew it, with what was not carried over listed) and download the result as a `.hoppin.toml` file for `hoppin run`. Every change is checked with Hoppin's own parser and the step or hop at fault is highlighted. New API under `/api/pipeline/`
+- Pipeline files: an optional `[layout]` section keeps where the editor draws each step (filled from the Hop canvas by `hoppin hop import`, ignored when running), and `excel-input` takes `range = "B3:F200"`
+- Pipeline editor: **Preview rows** runs the selected step and the steps before it (nothing is written; later steps are replaced by temporary CSV files) and shows the first 100 rows on each of its hops with column types; **Run** runs the whole pipeline. Both show the rows through each step on the canvas, and run problems point at the step. New API `POST /api/pipeline/preview` and `POST /api/pipeline/run`
+- Pipeline editor: rows through each step count up live on the canvas while a run goes on, with the time so far. `POST /api/pipeline/run` now starts the run and answers its id; `GET /api/pipeline/run/{id}` gives the counts so far and, once done, how it ended. In the engine, `RunOptions::progress` takes a `runner::Progress` that is updated after every batch of 1024 rows
+- Pipeline editor: database connections (PostgreSQL, MySQL, MariaDB, SQLite) under the pipeline's settings, with a connection test that lists the tables. A connection is saved as a `NAME_URL` parameter with the password as `${NAME_PASSWORD}`; the password typed in the editor stays in the page and is passed to previews and runs, never written to the file. Database steps pick a connection and suggest table names. New API `POST /api/db/test`
+- Pipeline editor: run history (runs since `hoppin serve` started, with result, rows, time and the problem) where a run can be opened or run again, and a **Run again** button after a run stops. New API `GET /api/pipeline/runs`, `GET /api/pipeline/runs/{id}`, `POST /api/pipeline/runs/{id}/again`
+- Web UI: labels for the JSON input and output steps in all five languages
+- Workflow editor in the web UI: **New** → **Workflow** builds a workflow on the same canvas (actions from a list; hops on success, on failure or always; retries and parallel settings), opens workflow files, checks every change with Hoppin's parser and runs it, showing how each action went. Workflow files take an optional `[layout]` section like pipeline files. The editor also names the JSON and REST API steps in every UI language
+- Excel in the web UI (roadmap Phase 6): drop an `.xlsx`, `.xlsm`, `.xlsb`, `.xls` or `.ods` file to see the sheet with row numbers and column letters and the table as Hoppin reads it. Switch sheets with tabs, choose the header row (click a row number) and the number of header rows, and drag over cells to read only that range; errors such as a password-protected workbook are shown in the UI language. New API `POST /api/excel`. `--range B3:F200` reads only part of a sheet in `hoppin inspect`, `convert` and `replace` (`B3:F` to the last row, `A:F` whole columns)
+- Bulk loads (roadmap Phase 5): `db-output` loads with `COPY` on PostgreSQL and, when adding rows, straight into the table inside the transaction instead of through a stage table (1M rows: PostgreSQL 4.5 s → 2.8 s, MySQL 8.4 s → 6.3 s). `hoppin hop import` converts Apache Hop's PostgreSQL and MySQL bulk loaders to `db-output` ([#88])
+
+## [0.5.1] - 2026-12-17
+
+Roadmap Phase 4.1: migration accuracy. `hoppin hop analyze` reports what runs with this version, and Hop file copy / move settings carry over.
+
+### Added
+
+- Migration status (roadmap Phase 4.1): `hoppin hop analyze` sorts pipelines and workflows into Ready, Ready with warnings, Partial, Planned and Unsupported for the current version, by converting each file as `hoppin hop import` would, and shows the reasons; the cumulative table is labelled as including planned work. A workflow that runs a file that is not ready is Partial ([#82])
+- Copy and move settings: `if-exists` (`fail`, `overwrite`, `skip`, `rename`), `subfolders` and `to-file` for `copy-files` and `move-files`; Hop Copy / Move files keep these settings, and an action with several source folders becomes one action per source ([#82])
+
+### Changed
+
+- Documentation brought up to date with 0.5.0: the READMEs (English, Japanese, Simplified Chinese) describe pipelines and workflows, and the English period replace page gets the row filter, unpivot and `--max-change` sections ([#84])
+
+### Fixed
+
+- `hoppin hop analyze` no longer says that only Phases 1 and 2 are released ([#82])
+- Hop Copy files without “replace existing files” now leaves existing files alone, as Hop does, instead of failing ([#82])
+
 ## [0.5.0] - 2026-12-17
 
 Roadmap Phase 4: workflows. Workflow files run pipelines, child workflows, SQL and file actions along success / failure / always hops, with retries, parallel branches and webhook notifications; Apache Hop workflows (`.hwf`) are imported with the pipelines they run. Variables follow one documented precedence, `hoppin vars` shows them, and `hoppin run --json` prints results as JSON.
@@ -305,7 +411,9 @@ First published release (`hoppin` (CLI, `cargo install hoppin`), `hoppin-core`, 
 
 - `--on-missing delete`: months with no file are now deleted without being required in the stage checks, so the run no longer aborts; a run where every month is cleared skips the stage entirely. Cleared months are recorded in the new `cleared_periods` history column ([#7])
 
-[Unreleased]: https://github.com/kent-tokyo/hoppin/compare/v0.5.0...HEAD
+[Unreleased]: https://github.com/kent-tokyo/hoppin/compare/v0.6.0...HEAD
+[0.6.0]: https://github.com/kent-tokyo/hoppin/compare/v0.5.1...v0.6.0
+[0.5.1]: https://github.com/kent-tokyo/hoppin/compare/v0.5.0...v0.5.1
 [0.5.0]: https://github.com/kent-tokyo/hoppin/compare/v0.4.1...v0.5.0
 [0.4.1]: https://github.com/kent-tokyo/hoppin/compare/v0.4.0...v0.4.1
 [0.4.0]: https://github.com/kent-tokyo/hoppin/compare/v0.3.1...v0.4.0
@@ -370,6 +478,22 @@ First published release (`hoppin` (CLI, `cargo install hoppin`), `hoppin-core`, 
 [#71]: https://github.com/kent-tokyo/hoppin/pull/71
 [#72]: https://github.com/kent-tokyo/hoppin/pull/72
 [#73]: https://github.com/kent-tokyo/hoppin/pull/73
+[#108]: https://github.com/kent-tokyo/hoppin/pull/108
+[#107]: https://github.com/kent-tokyo/hoppin/pull/107
+[#106]: https://github.com/kent-tokyo/hoppin/pull/106
+[#103]: https://github.com/kent-tokyo/hoppin/pull/103
+[#102]: https://github.com/kent-tokyo/hoppin/pull/102
+[#101]: https://github.com/kent-tokyo/hoppin/pull/101
+[#100]: https://github.com/kent-tokyo/hoppin/pull/100
+[#99]: https://github.com/kent-tokyo/hoppin/pull/99
+[#97]: https://github.com/kent-tokyo/hoppin/pull/97
+[#96]: https://github.com/kent-tokyo/hoppin/pull/96
+[#94]: https://github.com/kent-tokyo/hoppin/pull/94
+[#91]: https://github.com/kent-tokyo/hoppin/pull/91
+[#89]: https://github.com/kent-tokyo/hoppin/pull/89
+[#88]: https://github.com/kent-tokyo/hoppin/pull/88
+[#84]: https://github.com/kent-tokyo/hoppin/pull/84
+[#82]: https://github.com/kent-tokyo/hoppin/pull/82
 [#80]: https://github.com/kent-tokyo/hoppin/pull/80
 [#86]: https://github.com/kent-tokyo/hoppin/pull/86
 [#79]: https://github.com/kent-tokyo/hoppin/pull/79

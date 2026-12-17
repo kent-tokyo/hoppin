@@ -37,6 +37,37 @@ pub fn data_type(d: Dialect, name: &str) -> DataType {
             DataType::String
         };
     }
+    if d == Dialect::SqlServer {
+        return match base {
+            "BIT" => DataType::Boolean,
+            "TINYINT" | "SMALLINT" | "INT" | "BIGINT" => DataType::Integer,
+            "DECIMAL" | "NUMERIC" | "MONEY" | "SMALLMONEY" => decimal,
+            "FLOAT" | "REAL" => DataType::Float,
+            "DATE" => DataType::Date,
+            "DATETIME" | "DATETIME2" | "SMALLDATETIME" => DataType::Timestamp,
+            // DATETIMEOFFSET, NVARCHAR, UNIQUEIDENTIFIER, ... keep their text.
+            _ => DataType::String,
+        };
+    }
+    if d == Dialect::Oracle {
+        // NUMBER(p,0) up to 18 digits fits a 64-bit integer.
+        let args: Vec<i64> = n
+            .split_once('(')
+            .and_then(|(_, r)| r.split_once(')'))
+            .map(|(a, _)| a.split(',').filter_map(|x| x.trim().parse().ok()).collect())
+            .unwrap_or_default();
+        return match base {
+            "NUMBER" => match args.as_slice() {
+                [p] | [p, 0] if *p <= 18 => DataType::Integer,
+                _ => decimal,
+            },
+            "BINARY_DOUBLE" | "BINARY_FLOAT" | "FLOAT" => DataType::Float,
+            "DATE" => DataType::Date,
+            "TIMESTAMP" if !n.contains("ZONE") => DataType::Timestamp,
+            "BOOLEAN" => DataType::Boolean,
+            _ => DataType::String,
+        };
+    }
     if d == Dialect::Postgres {
         match base {
             "BOOL" => DataType::Boolean,
@@ -125,27 +156,33 @@ pub fn to_mysql_text(v: &Value) -> Option<String> {
     }
 }
 
-/// A JSON array of objects (`[{"金額": "100", ...}]`) for
-/// `json_populate_recordset`; every non-NULL value is passed as text.
-pub fn rows_to_json(columns: &[String], rows: &[Vec<Value>]) -> String {
-    let array: Vec<serde_json::Value> = rows
-        .iter()
-        .map(|row| {
-            let obj: serde_json::Map<String, serde_json::Value> = columns
-                .iter()
-                .zip(row)
-                .map(|(c, v)| {
-                    let j = match v {
-                        Value::Null => serde_json::Value::Null,
-                        other => serde_json::Value::String(other.to_string()),
-                    };
-                    (c.clone(), j)
-                })
-                .collect();
-            serde_json::Value::Object(obj)
-        })
-        .collect();
-    serde_json::Value::Array(array).to_string()
+/// One row in PostgreSQL `COPY` text format: tab-separated, `\N` for NULL,
+/// backslash, tab, newline and carriage return escaped.
+pub fn copy_text_row(row: &[Value], out: &mut Vec<u8>) {
+    for (i, v) in row.iter().enumerate() {
+        if i > 0 {
+            out.push(b'\t');
+        }
+        match v {
+            Value::Null => out.extend_from_slice(b"\\N"),
+            Value::Int(n) => out.extend_from_slice(n.to_string().as_bytes()),
+            Value::Decimal(s) | Value::Text(s) => copy_escape(s, out),
+            other => copy_escape(&other.to_string(), out),
+        }
+    }
+    out.push(b'\n');
+}
+
+fn copy_escape(s: &str, out: &mut Vec<u8>) {
+    for &b in s.as_bytes() {
+        match b {
+            b'\\' => out.extend_from_slice(b"\\\\"),
+            b'\t' => out.extend_from_slice(b"\\t"),
+            b'\n' => out.extend_from_slice(b"\\n"),
+            b'\r' => out.extend_from_slice(b"\\r"),
+            _ => out.push(b),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -216,10 +253,17 @@ mod tests {
     fn writing() {
         assert_eq!(to_mysql_text(&Value::Bool(true)).as_deref(), Some("1"));
         assert_eq!(to_mysql_text(&Value::Null), None);
-        let json = rows_to_json(
-            &["対象月".into(), "金額".into()],
-            &[vec![Value::Text("202611".into()), Value::Null]],
+        let row = [
+            Value::Text("a\tb\\c\n".into()),
+            Value::Null,
+            Value::Int(-3),
+            Value::Bool(true),
+        ];
+        let mut copy = Vec::new();
+        copy_text_row(&row, &mut copy);
+        assert_eq!(
+            String::from_utf8(copy).unwrap(),
+            "a\\tb\\\\c\\n\t\\N\t-3\ttrue\n"
         );
-        assert_eq!(json, r#"[{"対象月":"202611","金額":null}]"#);
     }
 }

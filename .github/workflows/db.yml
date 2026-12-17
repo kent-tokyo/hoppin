@@ -1,23 +1,30 @@
 name: Databases
 
-# Tests against real PostgreSQL / MySQL / MariaDB servers. Separate from the
+# Tests against real PostgreSQL / MySQL / MariaDB / SQL Server / Oracle servers
+# an S3-compatible mock (moto) and an SSH server for SFTP. Separate from the
 # main CI so that it only runs (and only takes a runner) when database code
-# changes; one Linux job with three service containers.
+# changes; one Linux job with five service containers.
 
 on:
   push:
     branches: [main]
     paths:
       - "crates/hoppin-db/**"
+      - "crates/hoppin-cli/src/db_*.rs"
       - "crates/hoppin-core/src/sql/**"
       - "crates/hoppin-core/src/data.rs"
+      - "crates/hoppin-engine/src/remote.rs"
+      - "crates/hoppin-engine/src/sftp.rs"
       - "Cargo.lock"
       - ".github/workflows/db.yml"
   pull_request:
     paths:
       - "crates/hoppin-db/**"
+      - "crates/hoppin-cli/src/db_*.rs"
       - "crates/hoppin-core/src/sql/**"
       - "crates/hoppin-core/src/data.rs"
+      - "crates/hoppin-engine/src/remote.rs"
+      - "crates/hoppin-engine/src/sftp.rs"
       - "Cargo.lock"
       - ".github/workflows/db.yml"
   workflow_dispatch:
@@ -36,9 +43,9 @@ env:
 
 jobs:
   db:
-    name: Databases (PostgreSQL / MySQL / MariaDB)
+    name: Databases (PostgreSQL / MySQL / MariaDB / SQL Server / Oracle)
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 25
     # Official images from the ECR Public mirror: anonymous Docker Hub pulls
     # on GitHub runners hit "429 Too Many Requests" (2026-12-17).
     services:
@@ -69,14 +76,66 @@ jobs:
         options: >-
           --health-cmd "healthcheck.sh --connect --innodb_initialized" --health-interval 5s
           --health-timeout 5s --health-retries 30
+      sqlserver:
+        image: mcr.microsoft.com/mssql/server:2022-latest
+        env:
+          ACCEPT_EULA: "Y"
+          MSSQL_SA_PASSWORD: Hoppin_pw1
+        ports: ["1433:1433"]
+        options: >-
+          --health-cmd "/opt/mssql-tools18/bin/sqlcmd -C -S localhost -U sa -P Hoppin_pw1 -Q 'SELECT 1'"
+          --health-interval 5s --health-timeout 5s --health-retries 40
+      oracle:
+        # Oracle Database 23ai Free; APP_USER is created in FREEPDB1.
+        image: ghcr.io/gvenzl/oracle-free:23-slim-faststart
+        env:
+          ORACLE_PASSWORD: Hoppin_pw1
+          APP_USER: hoppin
+          APP_USER_PASSWORD: hoppin
+        ports: ["1521:1521"]
+        options: >-
+          --health-cmd healthcheck.sh --health-interval 10s
+          --health-timeout 5s --health-retries 60
     env:
       HOPPIN_TEST_POSTGRES_URL: postgres://postgres:hoppin@127.0.0.1:5432/hoppin
       HOPPIN_TEST_MYSQL_URL: mysql://root:hoppin@127.0.0.1:3306/hoppin
       HOPPIN_TEST_MARIADB_URL: mariadb://root:hoppin@127.0.0.1:3307/hoppin
+      HOPPIN_TEST_SQLSERVER_URL: sqlserver://sa:Hoppin_pw1@127.0.0.1:1433/hoppin?trust_server_certificate=true
+      HOPPIN_TEST_ORACLE_URL: oracle://hoppin:hoppin@127.0.0.1:1521/FREEPDB1
+      HOPPIN_TEST_S3_ENDPOINT: http://127.0.0.1:5055
+      HOPPIN_TEST_SFTP_URL: sftp://hoppinsftp:Sftp_pw1@127.0.0.1:2222
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: db
+      - name: Create the SQL Server database
+        run: >-
+          docker exec ${{ job.services.sqlserver.id }} /opt/mssql-tools18/bin/sqlcmd
+          -C -S localhost -U sa -P Hoppin_pw1 -Q "CREATE DATABASE hoppin"
       - run: cargo test -p hoppin-db --locked
+      - run: cargo test -p hoppin --test incremental --locked
+      - name: Start an S3 mock
+        run: |
+          pipx install 'moto[server]'
+          nohup moto_server -p 5055 > moto.log 2>&1 &
+          for i in $(seq 30); do curl -sf http://127.0.0.1:5055/ >/dev/null && break; sleep 1; done
+      - run: cargo test -p hoppin --test s3 --locked
+      - name: Start an SSH server for SFTP
+        run: |
+          sudo apt-get install -y -q openssh-server > /dev/null
+          sudo useradd -m hoppinsftp
+          echo 'hoppinsftp:Sftp_pw1' | sudo chpasswd
+          mkdir -p "$RUNNER_TEMP/sshd" && cd "$RUNNER_TEMP/sshd"
+          ssh-keygen -q -t ed25519 -N '' -f host_key
+          ssh-keygen -q -t ed25519 -N '' -f client_key
+          sudo install -d -m 700 -o hoppinsftp /home/hoppinsftp/.ssh
+          sudo install -m 600 -o hoppinsftp client_key.pub /home/hoppinsftp/.ssh/authorized_keys
+          printf 'Port 2222\nListenAddress 127.0.0.1\nHostKey %s/host_key\nPasswordAuthentication yes\nKbdInteractiveAuthentication no\nUsePAM yes\nSubsystem sftp internal-sftp\nPidFile %s/sshd.pid\n' "$PWD" "$PWD" > sshd_config
+          sudo chown root host_key && sudo chmod 600 host_key
+          sudo mkdir -p /run/sshd && sudo /usr/sbin/sshd -f sshd_config
+          for i in $(seq 20); do ssh-keyscan -p 2222 127.0.0.1 > known_hosts 2>/dev/null && [ -s known_hosts ] && break; sleep 1; done
+          echo "HOPPIN_TEST_SFTP_KNOWN_HOSTS=$PWD/known_hosts" >> "$GITHUB_ENV"
+          echo "HOPPIN_TEST_SFTP_KEY=$PWD/client_key" >> "$GITHUB_ENV"
+      - run: cargo test -p hoppin --test sftp --locked

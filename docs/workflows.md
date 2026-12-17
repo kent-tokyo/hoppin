@@ -67,8 +67,8 @@ Every action has a `name`, a `type` and an optional `note`. Any action can also 
 | `workflow` | `file`, `params` | Runs a child workflow. |
 | `sql` | `url`, `sql` | Runs SQL on a database. |
 | `file-exists` | `file` | Succeeds if the file exists (`*` and `?` allowed in the file name). |
-| `copy-files` | `files`, `to`, `overwrite` | Copies the matching files into the folder `to`. Fails if a file is already there, unless `overwrite = true`. |
-| `move-files` | `files`, `to`, `overwrite` | Moves the matching files into the folder `to`. |
+| `copy-files` | `files`, `to`, `if-exists`, `subfolders`, `to-file` | Copies the matching files into the folder `to`. When a file of the same name is there: `if-exists = "fail"` (default), `"overwrite"`, `"skip"` or `"rename"` (`name_1.csv`, ...); `overwrite = true` is short for `"overwrite"`. `subfolders = true` also copies matching files in folders below, into the same folders below `to`. `to-file = true`: `to` is the target file name (one file must match). |
+| `move-files` | the same | Moves the matching files, with the same settings. |
 | `delete-files` | `files` | Deletes the matching files. |
 | `create-folder` | `folder` | Creates a folder (and its parents). |
 | `log` | `text` | Writes the text to the output. |
@@ -84,6 +84,10 @@ Every action has a `name`, a `type` and an optional `note`. Any action can also 
 `${NAME}` in any value is replaced, as in [pipelines](pipelines.md#parameters): `--param NAME=VALUE`, then the environment variable `NAME`, then `--env-file`, then the default under `[parameters]`; `${NAME:-text}` gives a fallback. An unknown `--param` is an error that suggests the closest name. `hoppin vars monthly.toml` shows every value and where it came from.
 
 A child pipeline or workflow gets the values of the parameters it declares that the parent also has, plus anything listed in `params`. Values in `params` can use the parent's parameters.
+
+## Layout
+
+The web UI's editor (Pipeline page, **New** → **Workflow**) keeps where it draws each action in a `[layout]` section (`action name = [x, y]`), as in pipeline files. Running ignores it, and it can be left out or deleted.
 
 ## Importing from Apache Hop
 

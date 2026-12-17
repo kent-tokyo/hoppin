@@ -7,6 +7,7 @@
 //! never silently dropped.
 
 pub mod blocking;
+pub mod checkpoint;
 pub mod compare;
 mod db_step;
 pub mod definition;
@@ -15,9 +16,14 @@ pub mod expr;
 pub mod funcs;
 mod graph;
 pub mod join;
+pub mod json;
 pub mod memory;
+pub mod parquet;
 pub mod pivot;
+pub mod remote;
+pub mod rest;
 pub mod runner;
+pub mod sftp;
 pub mod spill;
 pub mod suggest;
 pub mod transform;

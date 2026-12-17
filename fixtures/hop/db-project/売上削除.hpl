@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<pipeline>
+  <info>
+    <name>売上削除</name>
+    <parameters></parameters>
+  </info>
+  <order>
+    <hop><from>売上CSV</from><to>売上テーブル</to><enabled>Y</enabled></hop>
+  </order>
+  <transform>
+    <name>売上CSV</name>
+    <type>CSVInput</type>
+    <filename>${Internal.Entry.Current.Folder}/売上.csv</filename>
+    <separator>,</separator>
+    <enclosure>"</enclosure>
+    <header>Y</header>
+    <encoding>UTF-8</encoding>
+  </transform>
+  <transform>
+    <name>売上テーブル</name>
+    <type>Delete</type>
+    <connection>local</connection>
+    <commit>100</commit>
+    <lookup>
+      <schema/>
+      <table>sales</table>
+      <key>
+        <name>伝票番号</name>
+        <field>sales_no</field>
+        <condition>=</condition>
+        <name2/>
+      </key>
+    </lookup>
+  </transform>
+  <transform_error_handling>
+  </transform_error_handling>
+</pipeline>
