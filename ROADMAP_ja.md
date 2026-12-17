@@ -133,7 +133,8 @@ P2:
 | DB 間直接転送 | P0（完了: `hoppin db copy`） |
 | JSON・JSON Lines | P0（完了: `json-input`・`json-output`） |
 | REST API | P0（完了: `rest-input`。カーソル・ページ番号・`Link` ヘッダーでのページ送りに対応した JSON API） |
-| SQL Server、Oracle | P1 |
+| SQL Server | P1（完了: データベース機能すべて、`sqlserver://`。Hop の MSSQL 接続を取り込み） |
+| Oracle | P1 |
 | SFTP、Amazon S3 | P1 |
 | Parquet、XML | P1 |
 | Google Sheets、BigQuery、Azure Blob Storage | P2 |

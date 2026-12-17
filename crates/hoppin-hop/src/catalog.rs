@@ -217,7 +217,8 @@ pub fn database(plugin_id: &str) -> Support {
         "MARIADB" => eq("mariadb://"),
         "SQLITE" => eq("sqlite:"),
         "SNOWFLAKE" => eq("Snowflake"),
-        "MSSQL" | "MSSQLNATIVE" | "ORACLE" | "GOOGLEBIGQUERY" => phase(5),
+        "MSSQL" | "MSSQLNATIVE" => eq("sqlserver://"),
+        "ORACLE" | "GOOGLEBIGQUERY" => phase(5),
         _ => NotPlanned,
     }
 }

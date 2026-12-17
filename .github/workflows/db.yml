@@ -1,14 +1,15 @@
 name: Databases
 
-# Tests against real PostgreSQL / MySQL / MariaDB servers. Separate from the
+# Tests against real PostgreSQL / MySQL / MariaDB / SQL Server servers. Separate from the
 # main CI so that it only runs (and only takes a runner) when database code
-# changes; one Linux job with three service containers.
+# changes; one Linux job with four service containers.
 
 on:
   push:
     branches: [main]
     paths:
       - "crates/hoppin-db/**"
+      - "crates/hoppin-cli/src/db_*.rs"
       - "crates/hoppin-core/src/sql/**"
       - "crates/hoppin-core/src/data.rs"
       - "Cargo.lock"
@@ -16,6 +17,7 @@ on:
   pull_request:
     paths:
       - "crates/hoppin-db/**"
+      - "crates/hoppin-cli/src/db_*.rs"
       - "crates/hoppin-core/src/sql/**"
       - "crates/hoppin-core/src/data.rs"
       - "Cargo.lock"
@@ -36,7 +38,7 @@ env:
 
 jobs:
   db:
-    name: Databases (PostgreSQL / MySQL / MariaDB)
+    name: Databases (PostgreSQL / MySQL / MariaDB / SQL Server)
     runs-on: ubuntu-latest
     timeout-minutes: 20
     # Official images from the ECR Public mirror: anonymous Docker Hub pulls
@@ -69,14 +71,29 @@ jobs:
         options: >-
           --health-cmd "healthcheck.sh --connect --innodb_initialized" --health-interval 5s
           --health-timeout 5s --health-retries 30
+      sqlserver:
+        image: mcr.microsoft.com/mssql/server:2022-latest
+        env:
+          ACCEPT_EULA: "Y"
+          MSSQL_SA_PASSWORD: Hoppin_pw1
+        ports: ["1433:1433"]
+        options: >-
+          --health-cmd "/opt/mssql-tools18/bin/sqlcmd -C -S localhost -U sa -P Hoppin_pw1 -Q 'SELECT 1'"
+          --health-interval 5s --health-timeout 5s --health-retries 40
     env:
       HOPPIN_TEST_POSTGRES_URL: postgres://postgres:hoppin@127.0.0.1:5432/hoppin
       HOPPIN_TEST_MYSQL_URL: mysql://root:hoppin@127.0.0.1:3306/hoppin
       HOPPIN_TEST_MARIADB_URL: mariadb://root:hoppin@127.0.0.1:3307/hoppin
+      HOPPIN_TEST_SQLSERVER_URL: sqlserver://sa:Hoppin_pw1@127.0.0.1:1433/hoppin?trust_server_certificate=true
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: db
+      - name: Create the SQL Server database
+        run: >-
+          docker exec ${{ job.services.sqlserver.id }} /opt/mssql-tools18/bin/sqlcmd
+          -C -S localhost -U sa -P Hoppin_pw1 -Q "CREATE DATABASE hoppin"
       - run: cargo test -p hoppin-db --locked
+      - run: cargo test -p hoppin --test incremental --locked

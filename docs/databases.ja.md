@@ -1,15 +1,17 @@
-# データベース: PostgreSQL・MySQL・MariaDB・SQLite
+# データベース: PostgreSQL・MySQL・MariaDB・SQL Server・SQLite
 
 [English](databases.md) | 日本語
 
-Hoppin は PostgreSQL・MySQL・MariaDB・SQLite からの読み込みと、これらへの取り込みに対応する。実行計画と安全ルールは Snowflake と共通（`hoppin_core::sql`）。
+Hoppin は PostgreSQL・MySQL・MariaDB・SQL Server・SQLite からの読み込みと、これらへの取り込みに対応する。実行計画と安全ルールは Snowflake と共通（`hoppin_core::sql`）。
 
-| | PostgreSQL | MySQL | MariaDB |
-|---|---|---|---|
-| URL | `postgres://user:pass@host:5432/db` | `mysql://user:pass@host:3306/db` | `mariadb://...` または `mysql://...` |
-| CI でテストする版 | 17 | 8.4 | 11 |
-| 識別子 | `"売上明細"` | `` `売上明細` `` | `` `売上明細` `` |
-| ステージ表 | `TEMPORARY`（スキーマ修飾なし） | `TEMPORARY`（同じデータベース） | MySQL と同じ |
+| | PostgreSQL | MySQL | MariaDB | SQL Server |
+|---|---|---|---|---|
+| URL | `postgres://user:pass@host:5432/db` | `mysql://user:pass@host:3306/db` | `mariadb://...` または `mysql://...` | `sqlserver://user:pass@host:1433/db` |
+| CI でテストする版 | 17 | 8.4 | 11 | 2022 |
+| 識別子 | `"売上明細"` | `` `売上明細` `` | `` `売上明細` `` | `[売上明細]` |
+| ステージ表 | `TEMPORARY`（スキーマ修飾なし） | `TEMPORARY`（同じデータベース） | MySQL と同じ | `#` 一時テーブル |
+
+SQL Server（2016 以降、Azure SQL）: `mssql://` でもよい。URL のオプション: `trust_server_certificate=true`（自己署名証明書のサーバー。新規インストールや Docker イメージなど）、`encrypt=true|false|off`、`instance=NAME`。認証は SQL Server 認証（ユーザーとパスワード）のみ。テキストは常に Unicode で送る（`N'...'` リテラル、`nvarchar` パラメーター）ので、`nvarchar` 列にはそのまま入る。`varchar` 列は照合順序のコードページにある文字しか保持できず（ほかは `?` になる）、`hoppin db check --table` が報告する。`--create` はテキスト列を `nvarchar` で作る。トランザクションは `XACT_ABORT ON` で実行する。行は 2 万行ずつ 1 つの JSON パラメーターにまとめ、`OPENJSON` で読ませる（ローカルのサーバーで 100 万行約 8 秒）。
 
 SQLite: `sqlite://売上.db`（新規作成は `sqlite://売上.db?mode=rwc`）。毎 PR でテストする。`DECIMAL` を浮動小数点で保持するため、合計は小数 6 桁で照合し、倍精度浮動小数点で値が変わる金額（`99999999999999.99` は `…98` になる）はエラーにする。`VARCHAR` の長さは強制しない。
 

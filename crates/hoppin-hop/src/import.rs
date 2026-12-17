@@ -452,13 +452,19 @@ impl DbCtx<'_> {
             "POSTGRESQL" | "REDSHIFT" | "GREENPLUM" => "postgres",
             "MYSQL" => "mysql",
             "MARIADB" => "mariadb",
+            "MSSQL" | "MSSQLNATIVE" => "sqlserver",
             "SQLITE" => "sqlite",
             other => {
                 return Err(format!(
-                    "connection `{name}` is {other}; Hoppin connects to PostgreSQL, MySQL, MariaDB and SQLite now (more databases: roadmap Phase 5)"
+                    "connection `{name}` is {other}; Hoppin connects to PostgreSQL, MySQL, MariaDB, SQL Server and SQLite now (more databases: roadmap Phase 5)"
                 ));
             }
         };
+        if scheme == "sqlserver" {
+            notes.push(format!(
+                "connection `{name}` (SQL Server): if the server uses a self-signed certificate, add ?trust_server_certificate=true to {param}"
+            ));
+        }
         if !get("manualUrl").is_empty() {
             notes.push(format!(
                 "connection `{name}` uses a manual JDBC URL; check the default of {param}"
