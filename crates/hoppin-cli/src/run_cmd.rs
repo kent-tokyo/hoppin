@@ -275,6 +275,9 @@ pub(crate) fn split_param(s: &str) -> Result<(String, String), String> {
 }
 
 fn ends(list: &[(String, runner::Endpoint)]) -> String {
+    if list.is_empty() {
+        return "(no output)".into();
+    }
     list.iter()
         .map(|(_, e)| e.display())
         .collect::<Vec<_>>()

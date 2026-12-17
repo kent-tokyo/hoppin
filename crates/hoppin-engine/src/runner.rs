@@ -182,6 +182,8 @@ pub enum Endpoint {
     },
     /// A web API (`url` may hold a key in its query).
     Url(String),
+    /// Rows written in the definition (`data-grid`).
+    Inline,
 }
 
 impl Endpoint {
@@ -192,13 +194,14 @@ impl Endpoint {
             Endpoint::Remote { remote, .. } => remote.to_string(),
             Endpoint::Db { url, what } => format!("{what} at {}", hoppin_db::redact_url(url)),
             Endpoint::Url(url) => crate::rest::redact(url),
+            Endpoint::Inline => "rows in the definition".into(),
         }
     }
 
     pub(crate) fn path(&self) -> Option<&Path> {
         match self {
             Endpoint::File(p) | Endpoint::Remote { local: p, .. } => Some(p),
-            Endpoint::Db { .. } | Endpoint::Url(_) => None,
+            Endpoint::Db { .. } | Endpoint::Url(_) | Endpoint::Inline => None,
         }
     }
 }
@@ -454,6 +457,7 @@ fn prepare(def: &PipelineDef, opts: &RunOptions) -> Result<Plan, String> {
                 }
             },
             StepKind::RestInput { url, .. } => Endpoint::Url(url.clone()),
+            StepKind::DataGrid { .. } => Endpoint::Inline,
             StepKind::DbInput { url, table, .. } => Endpoint::Db {
                 url: url.clone(),
                 what: table.clone().unwrap_or_else(|| "query".into()),
@@ -1074,6 +1078,32 @@ fn map_text(k: &StepKind, f: &mut impl FnMut(&str) -> String) -> StepKind {
             all: *all,
         },
         StepKind::Pass => StepKind::Pass,
+        StepKind::DetectEmpty => StepKind::DetectEmpty,
+        StepKind::DataGrid {
+            columns,
+            rows,
+            repeat,
+        } => StepKind::DataGrid {
+            columns: columns.clone(),
+            rows: rows
+                .iter()
+                .map(|r| r.iter().map(|v| f(v)).collect())
+                .collect(),
+            repeat: *repeat,
+        },
+        StepKind::Abort { threshold, message } => StepKind::Abort {
+            threshold: *threshold,
+            message: o(message, f),
+        },
+        StepKind::Log {
+            columns,
+            limit,
+            message,
+        } => StepKind::Log {
+            columns: columns.clone(),
+            limit: *limit,
+            message: o(message, f),
+        },
     }
 }
 
@@ -1110,6 +1140,19 @@ pub(crate) fn open_source(
     {
         return crate::db_step::open_source(url, query.as_deref(), table.as_deref(), point)
             .map_err(|e| format!("step `{}`: {e}", step.name));
+    }
+    if let StepKind::DataGrid {
+        columns,
+        rows,
+        repeat,
+    } = &step.kind
+    {
+        return Ok(Box::new(crate::flow::GridSource::new(
+            &step.name,
+            columns,
+            rows.clone(),
+            *repeat,
+        )));
     }
     if let StepKind::RestInput { columns, .. } = &step.kind {
         let o = step.kind.rest_options().expect("a rest-input step");
@@ -1383,6 +1426,22 @@ pub(crate) fn transform(step: &StepDef) -> Result<Option<Box<dyn Transform + Sen
             }
             Some(Box::new(Chain(chain)))
         }
+        StepKind::Abort { threshold, message } => Some(Box::new(crate::flow::Abort::new(
+            &step.name,
+            *threshold,
+            message.clone(),
+        ))),
+        StepKind::Log {
+            columns,
+            limit,
+            message,
+        } => Some(Box::new(crate::flow::Log::new(
+            &step.name,
+            columns.clone(),
+            *limit,
+            message.clone(),
+        ))),
+        StepKind::DetectEmpty => Some(Box::new(crate::flow::DetectEmpty::default())),
         // Inputs and outputs pass their rows unchanged.
         _ => None,
     })

@@ -4,7 +4,7 @@
 
 use hoppin_engine::definition::{PivotColumn, StepDef, StepKind};
 
-use crate::import::{column, literal, named};
+use crate::import::{column, hop_type, literal, named};
 use crate::model::Step;
 use crate::xml::Element;
 
@@ -103,6 +103,50 @@ pub(crate) fn standard(s: &Step, notes: &mut Vec<String>) -> Option<Result<Vec<S
         "Denormaliser" => denormaliser(s, notes),
         "AnalyticQuery" => analytic_query(s),
         "MergeRows" => merge_rows(s),
+        "DataGrid" | "RowGenerator" => grid(s, notes),
+        "Abort" => {
+            match txt(e, "abort_option") {
+                Some("ABORT") | Some("SAFE_STOP") => notes.push(format!(
+                    "{}: Hop stops the run without an error here ({}); Hoppin ends it with an error and writes nothing",
+                    s.name,
+                    txt(e, "abort_option").unwrap_or_default()
+                )),
+                _ => {}
+            }
+            let threshold = match txt(e, "row_threshold") {
+                None => Ok(0),
+                Some(t) => t
+                    .parse::<u64>()
+                    .map_err(|_| format!("the row threshold `{t}` is not a whole number")),
+            };
+            threshold.map(|threshold| {
+                vec![step(StepKind::Abort {
+                    threshold,
+                    message: txt(e, "message").map(str::to_string),
+                })]
+            })
+        }
+        "WriteToLog" => {
+            let limit = flag(e, "limitRows")
+                .then(|| txt(e, "limitRowsNumber").and_then(|n| n.parse().ok()))
+                .flatten();
+            Ok(vec![step(StepKind::Log {
+                columns: fields(e)
+                    .into_iter()
+                    .filter_map(|f| txt(f, "name").map(str::to_string))
+                    .collect(),
+                limit,
+                message: txt(e, "logmessage").map(str::to_string),
+            })])
+        }
+        "DetectEmptyStream" => Ok(vec![step(StepKind::DetectEmpty)]),
+        "BlockingTransform" | "BlockUntilTransformsFinish" => {
+            notes.push(format!(
+                "{}: not needed in Hoppin (outputs are written together when the run ends); kept as a pass-through step",
+                s.name
+            ));
+            Ok(vec![step(StepKind::Pass)])
+        }
         "Append" => {
             let head = txt(e, "head_name").ok_or("no head transform");
             let tail = txt(e, "tail_name").ok_or("no tail transform");
@@ -117,6 +161,107 @@ pub(crate) fn standard(s: &Step, notes: &mut Vec<String>) -> Option<Result<Vec<S
         }
         _ => return None,
     })
+}
+
+/// Data grid (rows in the transform) and Generate rows (one row, `limit`
+/// times) as a `data-grid` step, then a `cast` for typed fields.
+fn grid(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>, String> {
+    let e = &s.element;
+    let fields = fields(e);
+    let mut columns = Vec::new();
+    let mut casts = Vec::new();
+    for f in &fields {
+        let name = txt(f, "name").ok_or("a field without a name")?;
+        if let Some(t) = txt(f, "type").filter(|t| *t != "String" && *t != "None") {
+            let ty = hop_type(t, txt(f, "length"), txt(f, "precision"))
+                .ok_or_else(|| format!("field `{name}`: type {t} is not supported"))?;
+            casts.push((
+                name.to_string(),
+                hoppin_engine::definition::parse_type(&ty)?,
+            ));
+            if txt(f, "format").is_some() {
+                notes.push(format!(
+                    "{}: field `{name}` has a format mask; Hoppin reads ISO dates and plain numbers, so check the values",
+                    s.name
+                ));
+            }
+        }
+        if flag(f, "set_empty_string") {
+            notes.push(format!(
+                "{}: field `{name}` is an empty string in Hop; Hoppin reads an empty value as NULL",
+                s.name
+            ));
+        }
+        columns.push(name.to_string());
+    }
+    let (rows, repeat) = if s.type_id == "DataGrid" {
+        let rows: Vec<Vec<String>> = e
+            .child("data")
+            .map(|d| {
+                d.children_named("line")
+                    .map(|l| {
+                        let mut items: Vec<String> = l
+                            .children_named("item")
+                            .map(|i| i.text.trim().to_string())
+                            .collect();
+                        items.resize(columns.len(), String::new());
+                        items
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        (rows, 1)
+    } else {
+        if flag(e, "never_ending") {
+            return Err("rows are generated without end (never ending); Hoppin runs end when the input ends".into());
+        }
+        let limit = txt(e, "limit").unwrap_or("10");
+        let repeat: u64 = limit.parse().map_err(|_| {
+            format!("the row limit `{limit}` is not a whole number (variables are not supported here yet)")
+        })?;
+        let row = fields
+            .iter()
+            .map(|f| txt(f, "nullif").unwrap_or("").to_string())
+            .collect();
+        (vec![row], repeat)
+    };
+    if columns.is_empty() {
+        // Hop's Generate rows with no fields: empty rows, used to trigger
+        // the next transform. Hoppin needs a column.
+        columns.push("row".into());
+        let rows = if rows.is_empty() { vec![vec![]] } else { rows };
+        let rows: Vec<Vec<String>> = rows.into_iter().map(|_| vec!["1".into()]).collect();
+        notes.push(format!(
+            "{}: Hop sends rows with no fields; Hoppin adds a column `row` (value 1)",
+            s.name
+        ));
+        return Ok(vec![StepDef {
+            name: s.name.clone(),
+            kind: StepKind::DataGrid {
+                columns,
+                rows,
+                repeat,
+            },
+            note: None,
+        }]);
+    }
+    let mut out = vec![StepDef {
+        name: s.name.clone(),
+        kind: StepKind::DataGrid {
+            columns,
+            rows,
+            repeat,
+        },
+        note: None,
+    }];
+    if !casts.is_empty() {
+        out.push(StepDef {
+            name: named(&s.name, "types"),
+            kind: StepKind::Cast { columns: casts },
+            note: None,
+        });
+    }
+    Ok(out)
 }
 
 /// One Calculator calculation as an expression.
