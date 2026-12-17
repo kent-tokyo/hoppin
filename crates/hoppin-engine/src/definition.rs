@@ -462,6 +462,8 @@ pub enum StepKind {
     /// One web request per row; the response is added as columns (see
     /// [`crate::http`]).
     Http(Box<crate::http::HttpOptions>),
+    /// Runs a pipeline or workflow once per row (see [`crate::run_each`]).
+    RunEach(Box<crate::run_each::RunEachOptions>),
     /// One row per file in a folder (Hop's Get file names).
     FileList {
         folder: String,
@@ -534,6 +536,7 @@ pub const STEP_TYPES: &[&str] = &[
     "detect-empty",
     "file-list",
     "http",
+    "run-each",
 ];
 
 impl StepKind {
@@ -585,6 +588,7 @@ impl StepKind {
             StepKind::DetectEmpty => "detect-empty",
             StepKind::FileList { .. } => "file-list",
             StepKind::Http(_) => "http",
+            StepKind::RunEach(_) => "run-each",
         }
     }
 
@@ -1127,6 +1131,7 @@ pub fn step_keys(ty: &str) -> Option<&'static [&'static str]> {
             "response-headers",
         ],
         "file-list" => &["folder", "pattern", "subfolders", "types", "fail-if-none"],
+        "run-each" => &["file", "params", "values", "result", "errors", "message"],
         _ => return None,
     })
 }
@@ -2064,6 +2069,29 @@ fn parse_step(t: &Table, n: usize) -> Result<StepDef, String> {
             crate::http::check(&o).map_err(|e| format!("{what}: {e}"))?;
             StepKind::Http(Box::new(o))
         }
+        "run-each" => {
+            let table = |k: &str, eg: &str| -> Result<Vec<(String, String)>, String> {
+                match get(k) {
+                    None => Ok(Vec::new()),
+                    Some(v) => pairs(v, k).map_err(|e| format!("{what}: {e}; for example {eg}")),
+                }
+            };
+            StepKind::RunEach(Box::new(crate::run_each::RunEachOptions {
+                file: file()?,
+                params: table(
+                    "params",
+                    "params = { YM = \"月\" } (child parameter = column)",
+                )?,
+                values: table(
+                    "values",
+                    "values = { MODE = \"daily\" } (child parameter = text)",
+                )?,
+                result: opt("result")?,
+                errors: opt("errors")?,
+                message: opt("message")?,
+                ..Default::default()
+            }))
+        }
         "file-list" => {
             let flag = |k: &str| -> Result<bool, String> {
                 match get(k) {
@@ -2741,6 +2769,21 @@ impl PipelineDef {
                         let _ = writeln!(o, "repeat = {repeat}");
                     }
                 }
+                StepKind::RunEach(r) => {
+                    let _ = writeln!(o, "file = {}", q(&r.file));
+                    for (k, v) in [("params", &r.params), ("values", &r.values)] {
+                        if !v.is_empty() {
+                            let items: Vec<String> = v
+                                .iter()
+                                .map(|(a, b)| format!("{} = {}", key(a), q(b)))
+                                .collect();
+                            let _ = writeln!(o, "{k} = {{ {} }}", items.join(", "));
+                        }
+                    }
+                    opt(&mut o, "result", &r.result);
+                    opt(&mut o, "errors", &r.errors);
+                    opt(&mut o, "message", &r.message);
+                }
                 StepKind::Http(h) => {
                     let map = |o: &mut String, k: &str, v: &[(String, String)]| {
                         if !v.is_empty() {
@@ -2884,8 +2927,8 @@ impl PipelineDef {
                     s.name
                 ));
             }
-            // `pass`, `abort`, `log`, `filter` and `http` (whose requests
-            // may be the point, such as a POST per row) may end a branch:
+            // `pass`, `abort`, `log`, `filter`, `http` and `run-each` (whose
+            // requests or runs may be the point) may end a branch:
             // their rows are dropped (as at the end of a branch in Apache
             // Hop).
             let may_end = matches!(
@@ -2895,6 +2938,7 @@ impl PipelineDef {
                     | StepKind::Log { .. }
                     | StepKind::Filter { .. }
                     | StepKind::Http(_)
+                    | StepKind::RunEach(_)
             );
             if !s.kind.is_output() && o == 0 && !may_end {
                 return Err(format!(

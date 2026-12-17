@@ -10,9 +10,9 @@ Measured on 2026-12-17 with the `main` branch after 0.6.1 (Phase 7 in progress).
 
 | | Hop 2.20 integration tests | Without plugins Hoppin does not plan to support |
 | --- | --- | --- |
-| Transforms with a Hoppin equivalent (uses) | **75.0 %** (4,609 of 6,144) | **87.6 %** (4,609 of 5,262) |
+| Transforms with a Hoppin equivalent (uses) | **76.2 %** (4,681 of 6,144) | **89.0 %** (4,681 of 5,262) |
 | Workflow actions with a Hoppin equivalent (uses) | **82.1 %** (3,357 of 4,091) | **87.0 %** (3,357 of 3,858) |
-| Transform types / action types covered | 61 of 249 / 25 of 81 | |
+| Transform types / action types covered | 63 of 249 / 25 of 81 | |
 
 “Uses” counts every transform or action in every file, so a type that appears in 300 files counts 300 times. Plugins Hoppin does not plan to support account for 882 transform uses (Neo4j alone for 449) and 233 action uses.
 
@@ -23,8 +23,8 @@ Measured on 2026-12-17 with the `main` branch after 0.6.1 (Phase 7 in progress).
 | Status | Meaning | Pipelines (1,570) | Workflows (951) |
 | --- | --- | --- | --- |
 | Ready | imports and runs as it is | 121 | 21 |
-| Ready with warnings | imports; some settings differ (each is listed) | 193 | 123 |
-| Partial | every type is supported, but a setting in it is not yet | 488 | 338 |
+| Ready with warnings | imports; some settings differ (each is listed) | 223 | 129 |
+| Partial | every type is supported, but a setting in it is not yet | 458 | 332 |
 | Planned | uses a type on the roadmap | 7 | 310 |
 | Unsupported | uses a type Hoppin does not plan to support, or must be rewritten | 761 | 159 |
 
@@ -38,7 +38,6 @@ Most “planned” workflows only wait on `RunPipelineTests` (Hop's unit tests, 
 | Neo4j transforms and actions | 599 | not planned |
 | JavaScript (ScriptValueMod, EVAL) | 134 | scripts made of plain assignments are translated to `calc` (about half of the samples); others are rewritten with `calc` / `filter` expressions |
 | Metadata injection | 70 | rewrite (Hoppin definitions are plain TOML, generate them instead) |
-| Pipeline / Workflow executor | 72 | planned |
 
 ## Reproduce
 
@@ -57,4 +56,4 @@ Run the same command on your own project folder to see what it takes to move it,
 | 2026-12-16 | Phase 0 (`hop analyze` released) | 32.9 % | |
 | 2026-12-17 | 0.6.0 / 0.6.1 | 44.3 % | |
 | 2026-12-17 | main after 0.6.1 (Phase 7: data grid, abort, log, file list, variables, REST, workflow checks, shell, synchronize after merge) | 73.4 % | 82.1 % |
-| 2026-12-17 | main (Phase 7: JavaScript to `calc`, Get data from XML) | 75.0 % | 82.1 % |
+| 2026-12-17 | main (Phase 7: JavaScript to `calc`, Get data from XML, Pipeline / Workflow executor) | 76.2 % | 82.1 % |
