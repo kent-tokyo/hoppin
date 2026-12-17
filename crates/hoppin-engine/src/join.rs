@@ -576,6 +576,189 @@ fn replay<'a>(runs: Vec<Run>, held: Vec<Row>, f: impl Fn(Row) -> Row + 'a) -> Ro
     }))
 }
 
+/// Compares two versions of a table (the main input is the reference, the
+/// second input the new version) on key columns and adds a flag to each
+/// row: `identical`, `changed` (a value column differs), `new` (only in
+/// the new version) or `deleted` (only in the reference). Deleted rows are
+/// the reference rows, the others the new rows; the output has the
+/// reference's columns and is sorted by the key, as in Apache Hop's merge
+/// rows (diff).
+pub struct Diff {
+    keys: Vec<String>,
+    values: Vec<String>,
+    flag: String,
+    compare_schema: Option<Schema>,
+    ki: Vec<usize>,
+    vi: Vec<usize>,
+    /// Reference column positions in the compare rows.
+    map: Vec<usize>,
+    reference: Sort,
+    compare: Sort,
+}
+
+impl Diff {
+    pub fn new(
+        keys: Vec<String>,
+        values: Vec<String>,
+        flag: String,
+        memory: Option<usize>,
+    ) -> Diff {
+        let half = memory.unwrap_or(DEFAULT_MEMORY) / 2;
+        let sort = || {
+            Sort::new(
+                keys.iter().map(|c| (c.clone(), false)).collect(),
+                Some(half),
+            )
+        };
+        Diff {
+            reference: sort(),
+            compare: sort(),
+            keys,
+            values,
+            flag,
+            compare_schema: None,
+            ki: Vec::new(),
+            vi: Vec::new(),
+            map: Vec::new(),
+        }
+    }
+}
+
+impl Transform for Diff {
+    fn output_schema(&mut self, input: &Schema) -> Result<Schema, DataError> {
+        let compare = self
+            .compare_schema
+            .clone()
+            .ok_or_else(|| DataError::new(Location::default(), "a diff needs a second input"))?;
+        self.map = input
+            .fields
+            .iter()
+            .map(|f| {
+                compare.index_of(&f.name).ok_or_else(|| {
+                    let msg = crate::suggest::unknown_column(&f.name, &compare);
+                    DataError::new(
+                        Location::default(),
+                        format!("the compared rows need every column of the reference rows: {msg}"),
+                    )
+                })
+            })
+            .collect::<Result<_, _>>()?;
+        self.ki = index(&self.keys, input, "reference")?;
+        same_types(
+            input,
+            &self.ki,
+            &compare,
+            &self.ki.iter().map(|&i| self.map[i]).collect::<Vec<_>>(),
+            ("reference", "compare"),
+        )?;
+        self.vi = if self.values.is_empty() {
+            (0..input.len()).filter(|i| !self.ki.contains(i)).collect()
+        } else {
+            index(&self.values, input, "reference")?
+        };
+        if input.index_of(&self.flag).is_some() {
+            return Err(DataError::new(
+                Location::default(),
+                format!(
+                    "the rows already have a column `{}`; set `flag` to another name",
+                    self.flag
+                ),
+            ));
+        }
+        self.reference.output_schema(input)?;
+        self.compare.output_schema(&compare)?;
+        let mut fields = input.fields.clone();
+        fields.push(Field::new(self.flag.clone(), DataType::String));
+        Ok(Schema::new(fields))
+    }
+
+    fn second_input(&mut self, schema: &Schema) -> Result<(), DataError> {
+        self.compare_schema = Some(schema.clone());
+        Ok(())
+    }
+
+    fn apply(&mut self, row: Row) -> Result<Outcome, DataError> {
+        self.reference.apply(row)
+    }
+
+    fn apply_second(&mut self, row: Row) -> Result<(), DataError> {
+        self.compare.apply(row).map(|_| ())
+    }
+
+    fn finish(&mut self) -> Result<Rows<'_>, DataError> {
+        let ki = self.ki.clone();
+        let ci: Vec<usize> = ki.iter().map(|&i| self.map[i]).collect();
+        let (vi, map) = (self.vi.clone(), self.map.clone());
+        let mut a = Groups::new(self.reference.finish()?, ki.clone())?;
+        let mut b = Groups::new(self.compare.finish()?, ci.clone())?;
+        let mut ag = a.group()?;
+        let mut bg = b.group()?;
+        let flagged = |mut values: Vec<Value>, row: u64, flag: &str| {
+            values.push(Value::Text(flag.to_string()));
+            Row { row, values }
+        };
+        let from_compare =
+            move |r: &Row| -> Vec<Value> { map.iter().map(|&j| r.values[j].clone()).collect() };
+        let mut out: std::vec::IntoIter<Row> = Vec::new().into_iter();
+        Ok(Box::new(std::iter::from_fn(move || {
+            loop {
+                if let Some(row) = out.next() {
+                    return Some(Ok(row));
+                }
+                let mut step = || -> Result<Option<Vec<Row>>, DataError> {
+                    let order = match (ag.first(), bg.first()) {
+                        (None, None) => return Ok(None),
+                        (Some(_), None) => Ordering::Less,
+                        (None, Some(_)) => Ordering::Greater,
+                        (Some(x), Some(y)) => cmp_keys(x, &ki, y, &ci),
+                    };
+                    let rows = match order {
+                        Ordering::Less => std::mem::replace(&mut ag, a.group()?)
+                            .into_iter()
+                            .map(|r| flagged(r.values, r.row, "deleted"))
+                            .collect(),
+                        Ordering::Greater => std::mem::replace(&mut bg, b.group()?)
+                            .into_iter()
+                            .map(|r| flagged(from_compare(&r), r.row, "new"))
+                            .collect(),
+                        Ordering::Equal => {
+                            let x = std::mem::replace(&mut ag, a.group()?);
+                            let y = std::mem::replace(&mut bg, b.group()?);
+                            let n = x.len().max(y.len());
+                            let mut rows = Vec::with_capacity(n);
+                            for k in 0..n {
+                                rows.push(match (x.get(k), y.get(k)) {
+                                    (Some(old), Some(new)) => {
+                                        let values = from_compare(new);
+                                        let same = vi.iter().all(|&i| {
+                                            cmp_values(&old.values[i], &values[i])
+                                                == Ordering::Equal
+                                        });
+                                        let flag = if same { "identical" } else { "changed" };
+                                        flagged(values, new.row, flag)
+                                    }
+                                    (Some(old), None) => {
+                                        flagged(old.values.clone(), old.row, "deleted")
+                                    }
+                                    (None, Some(new)) => flagged(from_compare(new), new.row, "new"),
+                                    (None, None) => unreachable!("k < n"),
+                                });
+                            }
+                            rows
+                        }
+                    };
+                    Ok(Some(rows))
+                };
+                match step() {
+                    Ok(Some(rows)) => out = rows.into_iter(),
+                    Ok(None) => return None,
+                    Err(e) => return Some(Err(e)),
+                }
+            }
+        })))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -731,5 +914,32 @@ mod tests {
             Outcome::Keep(r) => assert_eq!(texts(vec![r]), ["A,1"]),
             _ => panic!("kept"),
         }
+    }
+
+    #[test]
+    fn diff_flags_rows() {
+        let mut d = Diff::new(vec!["k".into()], Vec::new(), "flag".into(), Some(1));
+        // The new version has its columns in another order.
+        d.second_input(&schema(&["a", "k", "memo"])).unwrap();
+        let s = d.output_schema(&schema(&["k", "a"])).unwrap();
+        assert_eq!(s.fields.last().unwrap().name, "flag");
+        for (i, v) in [["1", "x"], ["2", "y"], ["3", "z"]].iter().enumerate() {
+            d.apply(row(i as u64 + 1, v)).unwrap();
+        }
+        for (i, v) in [["X", "1", "m"], ["z", "3", ""], ["w", "4", ""]]
+            .iter()
+            .enumerate()
+        {
+            d.apply_second(row(i as u64 + 1, v)).unwrap();
+        }
+        let out: Vec<Row> = d.finish().unwrap().map(|r| r.unwrap()).collect();
+        assert_eq!(
+            texts(out),
+            ["1,X,changed", "2,y,deleted", "3,z,identical", "4,w,new"]
+        );
+        let mut d = Diff::new(vec!["k".into()], Vec::new(), "flag".into(), None);
+        d.second_input(&schema(&["k"])).unwrap();
+        let e = d.output_schema(&schema(&["k", "a"])).unwrap_err();
+        assert!(e.to_string().contains("every column"), "{e}");
     }
 }
