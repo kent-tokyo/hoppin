@@ -132,9 +132,76 @@ fn options(base_dir: &Path, secrets: &[(String, String)]) -> RunOptions {
 /// A run started from the editor, watched by polling.
 struct Job {
     id: u64,
+    /// What ran (without secrets), to open or run again.
+    pipeline: Pipeline,
+    /// Milliseconds since 1970 when it started.
+    started_at: u64,
+    /// The run this one repeats.
+    again_of: Option<u64>,
     progress: Arc<Progress>,
     started: Instant,
     answer: Mutex<Option<RunAnswer>>,
+}
+
+/// One entry of `GET /api/pipeline/runs`.
+#[derive(Debug, Serialize)]
+pub struct RunEntry {
+    pub id: u64,
+    pub name: String,
+    pub started_at: u64,
+    pub again_of: Option<u64>,
+    pub done: bool,
+    pub ok: bool,
+    pub millis: u64,
+    pub read: u64,
+    pub written: u64,
+    pub rejected: u64,
+    /// Why it stopped.
+    pub problem: Option<Problem>,
+    pub steps: usize,
+}
+
+/// Runs started since `hoppin serve` started, newest first.
+pub fn history() -> Vec<RunEntry> {
+    let list = jobs().lock().expect("not poisoned").clone();
+    list.iter()
+        .rev()
+        .map(|j| {
+            let a = j.answer.lock().expect("not poisoned").clone();
+            RunEntry {
+                id: j.id,
+                name: j.pipeline.name.clone(),
+                started_at: j.started_at,
+                again_of: j.again_of,
+                done: a.is_some(),
+                ok: a.as_ref().is_some_and(|a| a.problem.is_none()),
+                millis: a
+                    .as_ref()
+                    .map_or(j.started.elapsed().as_millis() as u64, |a| a.millis),
+                read: a.as_ref().map_or(0, |a| a.read),
+                written: a.as_ref().map_or(0, |a| a.written),
+                rejected: a.as_ref().map_or(0, |a| a.rejected),
+                problem: a.and_then(|a| a.problem),
+                steps: j.pipeline.steps.len(),
+            }
+        })
+        .collect()
+}
+
+/// The pipeline run `id` ran.
+pub fn pipeline_of(id: u64) -> Option<Pipeline> {
+    jobs()
+        .lock()
+        .expect("not poisoned")
+        .iter()
+        .find(|j| j.id == id)
+        .map(|j| j.pipeline.clone())
+}
+
+/// Runs the pipeline of run `id` again.
+pub fn again(id: u64, secrets: Vec<(String, String)>, base_dir: PathBuf) -> Option<u64> {
+    let p = pipeline_of(id)?;
+    Some(start_job(p, secrets, base_dir, Some(id)))
 }
 
 /// Answer of `GET /api/pipeline/run/{id}`.
@@ -149,8 +216,8 @@ pub struct RunStatus {
     pub answer: Option<RunAnswer>,
 }
 
-/// Runs kept for polling (the latest few).
-const KEEP_JOBS: usize = 8;
+/// Runs kept for polling and the history (the latest ones).
+const KEEP_JOBS: usize = 50;
 
 fn jobs() -> &'static Mutex<Vec<Arc<Job>>> {
     static JOBS: OnceLock<Mutex<Vec<Arc<Job>>>> = OnceLock::new();
@@ -159,10 +226,24 @@ fn jobs() -> &'static Mutex<Vec<Arc<Job>>> {
 
 /// Starts the whole pipeline on its own thread; follow it with [`status`].
 pub fn start(p: Pipeline, secrets: Vec<(String, String)>, base_dir: PathBuf) -> u64 {
+    start_job(p, secrets, base_dir, None)
+}
+
+fn start_job(
+    p: Pipeline,
+    secrets: Vec<(String, String)>,
+    base_dir: PathBuf,
+    again_of: Option<u64>,
+) -> u64 {
     let mut list = jobs().lock().expect("not poisoned");
     let id = list.last().map_or(1, |j| j.id + 1);
     let job = Arc::new(Job {
         id,
+        pipeline: p.clone(),
+        started_at: std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_millis() as u64),
+        again_of,
         progress: Arc::new(Progress::new()),
         started: Instant::now(),
         answer: Mutex::new(None),
@@ -665,6 +746,25 @@ when = "false"
         assert_eq!(a.written, 3);
         assert_eq!(st.counts.len(), 4);
         assert!(status(id + 1000).is_none());
+
+        // In the history, and run again.
+        let entry = history().into_iter().find(|e| e.id == id).unwrap();
+        assert!(entry.done && entry.ok);
+        assert_eq!((entry.name.as_str(), entry.written), ("振分", 3));
+        let id2 = again(id, Vec::new(), dir.path().to_path_buf()).unwrap();
+        assert_ne!(id2, id);
+        let mut st = status(id2).unwrap();
+        for _ in 0..500 {
+            if st.done {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            st = status(id2).unwrap();
+        }
+        assert!(st.done);
+        let e2 = history().into_iter().find(|e| e.id == id2).unwrap();
+        assert_eq!(e2.again_of, Some(id));
+        assert!(again(id + 1000, Vec::new(), dir.path().to_path_buf()).is_none());
     }
 
     #[test]

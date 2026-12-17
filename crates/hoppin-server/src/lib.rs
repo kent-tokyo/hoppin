@@ -26,6 +26,9 @@
 //!   relative paths read from the folder `hoppin serve` was started in
 //!   (see [`run`]); `secrets` are values typed in the editor and never
 //!   saved (passwords), given like `--param`
+//! - `GET /api/pipeline/runs`: runs since `hoppin serve` started, newest
+//!   first; `GET /api/pipeline/runs/{id}`: the pipeline a run ran;
+//!   `POST /api/pipeline/runs/{id}/again` (`{secrets}`): run it again
 //! - `POST /api/db/test` (`{url, parameters, secrets}`): connects and
 //!   lists the tables (see [`db`])
 //!
@@ -76,6 +79,9 @@ pub fn router() -> Router {
         .route("/api/pipeline/preview", post(pipeline_preview))
         .route("/api/pipeline/run", post(pipeline_run))
         .route("/api/pipeline/run/{id}", get(pipeline_run_status))
+        .route("/api/pipeline/runs", get(pipeline_runs))
+        .route("/api/pipeline/runs/{id}", get(pipeline_of_run))
+        .route("/api/pipeline/runs/{id}/again", post(pipeline_run_again))
         .route("/api/db/test", post(db_test))
         .fallback(static_file)
         .layer(axum::middleware::from_fn(local_host_only))
@@ -360,6 +366,41 @@ async fn pipeline_run(Json(r): Json<run::RunRequest>) -> Json<Started> {
     Json(Started {
         id: run::start(r.pipeline, r.secrets, base_dir()),
     })
+}
+
+async fn pipeline_runs() -> Json<Vec<run::RunEntry>> {
+    Json(run::history())
+}
+
+async fn pipeline_of_run(axum::extract::Path(id): axum::extract::Path<u64>) -> Response {
+    match run::pipeline_of(id) {
+        Some(p) => Json(p).into_response(),
+        None => (
+            StatusCode::NOT_FOUND,
+            Json(ApiError::new(format!("no run {id}"))),
+        )
+            .into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+struct Again {
+    #[serde(default)]
+    secrets: Vec<(String, String)>,
+}
+
+async fn pipeline_run_again(
+    axum::extract::Path(id): axum::extract::Path<u64>,
+    Json(a): Json<Again>,
+) -> Response {
+    match run::again(id, a.secrets, base_dir()) {
+        Some(id) => Json(Started { id }).into_response(),
+        None => (
+            StatusCode::NOT_FOUND,
+            Json(ApiError::new(format!("no run {id}"))),
+        )
+            .into_response(),
+    }
 }
 
 async fn db_test(Json(r): Json<db::DbRequest>) -> Json<db::DbAnswer> {
