@@ -1,7 +1,7 @@
 name: Databases
 
 # Tests against real PostgreSQL / MySQL / MariaDB / SQL Server / Oracle servers
-# and an S3-compatible mock (moto). Separate from the
+# an S3-compatible mock (moto) and an SSH server for SFTP. Separate from the
 # main CI so that it only runs (and only takes a runner) when database code
 # changes; one Linux job with five service containers.
 
@@ -14,6 +14,7 @@ on:
       - "crates/hoppin-core/src/sql/**"
       - "crates/hoppin-core/src/data.rs"
       - "crates/hoppin-engine/src/remote.rs"
+      - "crates/hoppin-engine/src/sftp.rs"
       - "Cargo.lock"
       - ".github/workflows/db.yml"
   pull_request:
@@ -23,6 +24,7 @@ on:
       - "crates/hoppin-core/src/sql/**"
       - "crates/hoppin-core/src/data.rs"
       - "crates/hoppin-engine/src/remote.rs"
+      - "crates/hoppin-engine/src/sftp.rs"
       - "Cargo.lock"
       - ".github/workflows/db.yml"
   workflow_dispatch:
@@ -101,6 +103,7 @@ jobs:
       HOPPIN_TEST_SQLSERVER_URL: sqlserver://sa:Hoppin_pw1@127.0.0.1:1433/hoppin?trust_server_certificate=true
       HOPPIN_TEST_ORACLE_URL: oracle://hoppin:hoppin@127.0.0.1:1521/FREEPDB1
       HOPPIN_TEST_S3_ENDPOINT: http://127.0.0.1:5055
+      HOPPIN_TEST_SFTP_URL: sftp://hoppinsftp:Sftp_pw1@127.0.0.1:2222
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -119,3 +122,20 @@ jobs:
           nohup moto_server -p 5055 > moto.log 2>&1 &
           for i in $(seq 30); do curl -sf http://127.0.0.1:5055/ >/dev/null && break; sleep 1; done
       - run: cargo test -p hoppin --test s3 --locked
+      - name: Start an SSH server for SFTP
+        run: |
+          sudo apt-get install -y -q openssh-server > /dev/null
+          sudo useradd -m hoppinsftp
+          echo 'hoppinsftp:Sftp_pw1' | sudo chpasswd
+          mkdir -p "$RUNNER_TEMP/sshd" && cd "$RUNNER_TEMP/sshd"
+          ssh-keygen -q -t ed25519 -N '' -f host_key
+          ssh-keygen -q -t ed25519 -N '' -f client_key
+          sudo install -d -m 700 -o hoppinsftp /home/hoppinsftp/.ssh
+          sudo install -m 600 -o hoppinsftp client_key.pub /home/hoppinsftp/.ssh/authorized_keys
+          printf 'Port 2222\nListenAddress 127.0.0.1\nHostKey %s/host_key\nPasswordAuthentication yes\nKbdInteractiveAuthentication no\nUsePAM yes\nSubsystem sftp internal-sftp\nPidFile %s/sshd.pid\n' "$PWD" "$PWD" > sshd_config
+          sudo chown root host_key && sudo chmod 600 host_key
+          sudo mkdir -p /run/sshd && sudo /usr/sbin/sshd -f sshd_config
+          for i in $(seq 20); do ssh-keyscan -p 2222 127.0.0.1 > known_hosts 2>/dev/null && [ -s known_hosts ] && break; sleep 1; done
+          echo "HOPPIN_TEST_SFTP_KNOWN_HOSTS=$PWD/known_hosts" >> "$GITHUB_ENV"
+          echo "HOPPIN_TEST_SFTP_KEY=$PWD/client_key" >> "$GITHUB_ENV"
+      - run: cargo test -p hoppin --test sftp --locked

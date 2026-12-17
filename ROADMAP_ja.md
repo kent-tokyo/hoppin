@@ -136,7 +136,7 @@ P2:
 | SQL Server | P1（完了: データベース機能すべて、`sqlserver://`。Hop の MSSQL 接続を取り込み） |
 | Oracle | P1（完了: データベース機能すべて、`oracle://`（サービス名）、Oracle Client 不要。Hop の Oracle 接続を取り込み） |
 | Amazon S3 | P1（完了: すべてのファイルステップで `s3://`。AWS の環境変数の認証情報、S3 互換のエンドポイント） |
-| SFTP | P1 |
+| SFTP | P1（完了: すべてのファイルステップで `sftp://`。known_hosts で検証、パスワードまたは鍵でサインイン） |
 | Parquet | P1（完了: `parquet-input`、`parquet-output`。Hop の Parquet output を取り込み） |
 | XML | P1 |
 | Google Sheets、BigQuery、Azure Blob Storage | P2 |

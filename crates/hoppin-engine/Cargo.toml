@@ -18,7 +18,7 @@ hoppin-csv.workspace = true
 hoppin-excel.workspace = true
 hoppin-db.workspace = true
 chrono.workspace = true
-tokio = { version = "1", features = ["rt", "net", "time"] }
+tokio = { version = "1", features = ["rt", "net", "time", "io-util"] }
 toml = { version = "1", features = ["preserve_order"] }
 rust_decimal = { version = "1", default-features = false, features = ["std"] }
 regex = "1"
@@ -29,6 +29,8 @@ arrow-array = "60"
 arrow-schema = "60"
 arrow-cast = { version = "60", default-features = false }
 object_store = { version = "0.14", default-features = false, features = ["aws"] }
+russh = { version = "0.66", default-features = false, features = ["ring", "rsa"] }
+russh-sftp = "4"
 
 [dev-dependencies]
 hoppin-csv.workspace = true
