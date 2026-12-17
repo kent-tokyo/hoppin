@@ -22,6 +22,7 @@ mod replace_plan;
 mod run_cmd;
 mod serve;
 mod tz;
+mod vars_cmd;
 
 use std::process::ExitCode;
 
@@ -38,7 +39,8 @@ Usage:
   hoppin mcp [--root DIR] [--allow-execute]  MCP server for AI clients (see `hoppin mcp --help`)
   hoppin db check|export|load [options]      PostgreSQL / MySQL / MariaDB / SQLite (see `hoppin db --help`)
   hoppin hop analyze|import ...              Apache Hop projects: migration report, import (see `hoppin hop --help`)
-  hoppin run [--param K=V] <pipeline.toml>   run a pipeline definition (see `hoppin run --help`)";
+  hoppin run [--param K=V] <file.toml>       run a pipeline or workflow definition (see `hoppin run --help`)
+  hoppin vars [--param K=V] <file.toml>      values a definition would run with (see `hoppin vars --help`)";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -107,6 +109,13 @@ fn main() -> ExitCode {
             }
         },
         Some("run") => match run_cmd::run(&args[1..]) {
+            Ok(code) => ExitCode::from(code),
+            Err(e) => {
+                eprintln!("error: {e}");
+                ExitCode::FAILURE
+            }
+        },
+        Some("vars") => match vars_cmd::run(&args[1..]) {
             Ok(code) => ExitCode::from(code),
             Err(e) => {
                 eprintln!("error: {e}");

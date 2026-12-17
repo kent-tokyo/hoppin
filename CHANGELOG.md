@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Variables (roadmap Phase 4): `--env-file FILE` (`NAME=VALUE` lines) for `hoppin run`, after `--param` and environment variables and before the defaults; `${NAME:-text}` fallbacks; `hoppin vars` lists every value a pipeline or workflow would run with, where it came from and names without a value, masking secrets. `hoppin run --json` prints the result of a pipeline or workflow (or the error) as JSON ([#79])
 - Workflow import (roadmap Phase 4): `hoppin hop import` converts Apache Hop workflows (`.hwf`) with Pipeline, Workflow, SQL, File exists, Copy / Move files, Delete file(s), Create folder, Write to log, Wait for, Dummy, Success and Abort actions, and imports every pipeline and workflow they run next to its Hop file. `hoppin hop analyze` counts these actions as supported ([#78])
 - Workflows (roadmap Phase 4): workflow files list actions (run a pipeline or child workflow, SQL, check / copy / move / delete files, create folders, log, wait, success, fail) and hops followed on success, failure or always. `hoppin run` runs them, passes parameters to child pipelines and workflows, prints each action and exits with 1 on failure. See [docs/workflows.md](docs/workflows.md) ([#77])
 
@@ -359,6 +360,7 @@ First published release (`hoppin` (CLI, `cargo install hoppin`), `hoppin-core`, 
 [#71]: https://github.com/kent-tokyo/hoppin/pull/71
 [#72]: https://github.com/kent-tokyo/hoppin/pull/72
 [#73]: https://github.com/kent-tokyo/hoppin/pull/73
+[#79]: https://github.com/kent-tokyo/hoppin/pull/79
 [#78]: https://github.com/kent-tokyo/hoppin/pull/78
 [#77]: https://github.com/kent-tokyo/hoppin/pull/77
 [#75]: https://github.com/kent-tokyo/hoppin/pull/75

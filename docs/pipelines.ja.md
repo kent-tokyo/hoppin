@@ -256,8 +256,23 @@ rules = [
 
 ## パラメーター
 
-`${NAME}` はすべての文字列の設定で使える。値は `--param NAME=VALUE`、環境変数 `NAME`、`[parameters]` の順に探す。`[parameters]` の既定値の中でも `${OTHER}` を使える。値のない名前があれば、読み込みを始める前に止まる。`--param` は `[parameters]` にある名前だけを受け付けるので、打ち間違いに気づける。
+`${NAME}` はすべての文字列の設定で使える。値は次の順に探す。
+
+1. `--param NAME=VALUE`
+2. 環境変数 `NAME`
+3. `--env-file FILE` で指定した環境ファイル（`NAME=VALUE` の行。`#` のコメント行、`export `、引用符を使える）
+4. `[parameters]` の既定値
+
+`[parameters]` の既定値の中でも `${OTHER}` を使える。`${NAME:-文字列}` は、`NAME` に値がないか空のときに `文字列` を使う。それ以外で値のない名前があれば、読み込みを始める前に止まる。`--param` は `[parameters]` にある名前だけを受け付けるので、打ち間違いに気づける。
+
+`hoppin vars sales.toml`（`--param` と `--env-file` は `hoppin run` と同じ）は、実行に使う値とその出どころ、値のない名前を一覧で示す。名前に PASSWORD、PWD、SECRET、TOKEN、KEY、CREDENTIAL を含む値と、URL の中のパスワードは伏せ字にする。
+
+```
+$ hoppin vars --env-file prod.env sales.toml
+YM      202612  (environment file)
+DWH_URL postgres://etl:********@db/dwh  (default)
+```
 
 ## 結果
 
-`hoppin run` は読み込み・書き出し・フィルターで除外・リジェクトの行数と、最初のリジェクト行（ファイル・行・理由）を表示する。終了コード: 0、行のリジェクトがあれば 2、エラーは 1。CSV の出力は一時ファイルに書き、最後に置き換える。
+`hoppin run` は読み込み・書き出し・フィルターで除外・リジェクトの行数と、最初のリジェクト行（ファイル・行・理由）を表示する。終了コード: 0、行のリジェクトがあれば 2、エラーは 1。`--json` を付けると結果を JSON で出力する（ステップごとの行数、リジェクト行、入力と出力。エラーのときは `{"ok": false, "error": ...}`）。CSV の出力は一時ファイルに書き、最後に置き換える。

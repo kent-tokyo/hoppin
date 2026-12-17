@@ -105,3 +105,97 @@ fn runs_actions_along_hops() {
     assert!(err.contains("did you mean YM"), "{err}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// `--env-file`, `${NAME:-default}`, `hoppin vars` and `--json`.
+#[test]
+fn variables_and_json() {
+    let dir = temp("vars");
+    std::fs::write(
+        dir.join("wf.toml"),
+        r#"
+name = "変数"
+[parameters]
+YM = "202611"
+OUT = "${BASE:-out}/${YM}"
+DB_URL = "postgres://etl:${DB_PASSWORD}@db/dwh"
+[[actions]]
+name = "表示"
+type = "log"
+text = "${OUT} ${LABEL}"
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("prod.env"),
+        "# 本番\nexport YM=202612\nLABEL=\"月次\"\nDB_PASSWORD='s3cret'\n",
+    )
+    .unwrap();
+    let wf = dir.join("wf.toml");
+    let wf = wf.to_str().unwrap();
+    let env = dir.join("prod.env");
+    let env = env.to_str().unwrap();
+
+    // LABEL is undefined without the environment file.
+    let (code, out, err) = hoppin(&["vars", wf]);
+    assert_eq!(code, Some(1), "{out}{err}");
+    assert!(
+        out.contains("LABEL") && out.contains("(undefined)"),
+        "{out}"
+    );
+
+    let (code, out, err) = hoppin(&["vars", "--env-file", env, "--param", "YM=202701", wf]);
+    assert_eq!(code, Some(0), "{out}{err}");
+    assert!(out.contains("202701  (--param)"), "{out}");
+    assert!(out.contains("out/202701  (default)"), "{out}");
+    assert!(out.contains("月次  (environment file)"), "{out}");
+    assert!(out.contains("postgres://etl:********@db/dwh"), "{out}");
+    assert!(!out.contains("s3cret"), "{out}");
+
+    let (code, out, err) = hoppin(&["run", "--json", "--env-file", env, wf]);
+    assert_eq!(code, Some(0), "{out}{err}");
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(v["status"], "success");
+    assert_eq!(v["actions"][0]["message"], "out/202612 月次");
+
+    let (code, out, _) = hoppin(&["run", "--json", wf]);
+    assert_eq!(code, Some(1));
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(v["ok"], false);
+    assert_eq!(v["actions"][0]["ok"], false);
+    assert!(
+        v["actions"][0]["message"]
+            .as_str()
+            .unwrap()
+            .contains("LABEL"),
+        "{v}"
+    );
+
+    // An error before anything runs is JSON too.
+    let (code, out, _) = hoppin(&["run", "--json", "--param", "YMM=1", wf]);
+    assert_eq!(code, Some(1));
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert!(
+        v["error"].as_str().unwrap().contains("did you mean YM"),
+        "{v}"
+    );
+}
+
+/// `hoppin run --json` on a pipeline.
+#[test]
+fn pipeline_json() {
+    let dir = temp("pjson");
+    std::fs::write(dir.join("load.toml"), PIPELINE).unwrap();
+    std::fs::write(
+        dir.join("inbox/売上_202611.csv"),
+        "伝票,金額\nA,100\nB,200\n",
+    )
+    .unwrap();
+    let p = dir.join("load.toml");
+    let (code, out, err) = hoppin(&["run", "--json", "--param", "YM=202611", p.to_str().unwrap()]);
+    assert_eq!(code, Some(0), "{out}{err}");
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(v["kind"], "pipeline");
+    assert_eq!(v["rows_read"], 2);
+    assert_eq!(v["rows_written"], 2);
+    assert_eq!(v["steps"][0]["name"], "in");
+}
