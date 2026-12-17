@@ -548,3 +548,67 @@ to = "出力"
         "{e}"
     );
 }
+
+#[test]
+fn validate_rows() {
+    let d = dir("validate");
+    std::fs::write(d.join("in.csv"), INPUT).unwrap();
+    let src = r#"
+[[steps]]
+name = "明細"
+type = "csv-input"
+file = "in.csv"
+
+[[steps]]
+name = "検証"
+type = "validate"
+rules = [
+  { column = "伝票", required = true, pattern = "S\\d+" },
+  { column = "単価", min = "0" },
+  { column = "区分", allowed = ["A", "B"] },
+]
+
+[[steps]]
+name = "出力"
+type = "csv-output"
+file = "ok.csv"
+
+[[steps]]
+name = "エラー"
+type = "csv-output"
+file = "ng.csv"
+
+[[hops]]
+from = "明細"
+to = "検証"
+
+[[hops]]
+from = "検証"
+to = "出力"
+
+[[hops]]
+from = "検証"
+to = "エラー"
+when = "error"
+"#;
+    let def = parse(src).unwrap();
+    let again = parse(&def.to_toml()).unwrap();
+    assert_eq!(def.steps, again.steps);
+    run(&def, &opts(&d)).unwrap();
+    assert_eq!(
+        std::fs::read_to_string(d.join("ok.csv")).unwrap(),
+        "伝票,区分,数量,単価,売上日,備考\nS1,A,3,\"1,200\",2026/11/04,\nS2,B,1,500,2026/11/30,至急\n"
+    );
+    let ng = std::fs::read_to_string(d.join("ng.csv")).unwrap();
+    assert!(
+        ng.contains("S3,Z,2,▲100,2026/12/01,,検証,単価,単価: `▲100` is less than 0"),
+        "{ng}"
+    );
+
+    let bad = src.replace("pattern = ", "patern = ");
+    let e = parse(&bad).unwrap_err();
+    assert!(
+        e.contains("rules[1]") && e.contains("did you mean `pattern`"),
+        "{e}"
+    );
+}

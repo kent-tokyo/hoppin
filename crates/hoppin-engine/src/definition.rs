@@ -246,6 +246,12 @@ pub enum StepKind {
         tail: String,
         memory: Option<String>,
     },
+    /// Rejects rows that break the rules of their columns.
+    Validate {
+        rules: Vec<crate::validate::Rule>,
+        /// Report every broken rule of a row.
+        all: bool,
+    },
     /// Passes rows through unchanged.
     Pass,
 }
@@ -274,6 +280,7 @@ pub const STEP_TYPES: &[&str] = &[
     "lookup",
     "switch",
     "append",
+    "validate",
     "pass",
 ];
 
@@ -302,6 +309,7 @@ impl StepKind {
             StepKind::Lookup { .. } => "lookup",
             StepKind::Switch { .. } => "switch",
             StepKind::Append { .. } => "append",
+            StepKind::Validate { .. } => "validate",
             StepKind::Pass => "pass",
         }
     }
@@ -579,6 +587,86 @@ pub fn parse(src: &str) -> Result<PipelineDef, String> {
 }
 
 /// Checks a `memory` setting (`512MB`); `${...}` is checked when it runs.
+const RULE_KEYS: &[&str] = &[
+    "column",
+    "required",
+    "type",
+    "min",
+    "max",
+    "min-length",
+    "max-length",
+    "pattern",
+    "allowed",
+];
+
+fn rule(v: &Value, what: &str) -> Result<crate::validate::Rule, String> {
+    let Value::Table(t) = v else {
+        return Err(format!(
+            "{what} must be a table, for example {{ column = \"金額\", min = \"0\" }}"
+        ));
+    };
+    for k in t.keys() {
+        if !RULE_KEYS.contains(&k.replace('_', "-").as_str()) {
+            return Err(format!("{what}: {}", unknown_key(k, RULE_KEYS, "a rule")));
+        }
+    }
+    let get = |k: &str| t.get(k).or_else(|| t.get(&k.replace('-', "_")));
+    let s = |k: &str| -> Result<Option<String>, String> {
+        get(k)
+            .map(|v| text(v, k))
+            .transpose()
+            .map_err(|e| format!("{what}: {e}"))
+    };
+    let n = |k: &str| -> Result<Option<usize>, String> {
+        match get(k) {
+            None => Ok(None),
+            Some(Value::Integer(i)) if *i >= 0 => Ok(Some(*i as usize)),
+            Some(_) => Err(format!(
+                "{what}: `{k}` is a number of characters, for example {k} = 10"
+            )),
+        }
+    };
+    let column = s("column")?.ok_or_else(|| format!("{what} needs a `column`"))?;
+    let ty = match s("type")? {
+        Some(x) if !x.contains("${") => Some(parse_type(&x).map_err(|e| format!("{what}: {e}"))?),
+        _ => None,
+    };
+    let required = match get("required") {
+        None => false,
+        Some(Value::Boolean(b)) => *b,
+        Some(_) => return Err(format!("{what}: `required` is true or false")),
+    };
+    if let Some(p) = s("pattern")?
+        && !p.contains("${")
+    {
+        regex::Regex::new(&p).map_err(|e| format!("{what}: pattern `{p}`: {e}"))?;
+    }
+    let r = crate::validate::Rule {
+        column,
+        required,
+        ty,
+        min: s("min")?,
+        max: s("max")?,
+        min_length: n("min-length")?,
+        max_length: n("max-length")?,
+        pattern: s("pattern")?,
+        allowed: match get("allowed") {
+            Some(v) => list(v, "allowed").map_err(|e| format!("{what}: {e}"))?,
+            None => Vec::new(),
+        },
+    };
+    if r == (crate::validate::Rule {
+        column: r.column.clone(),
+        ..Default::default()
+    }) {
+        return Err(format!(
+            "{what}: no rule for `{}` (required, type, min, max, min-length, max-length, pattern, allowed)",
+            r.column
+        ));
+    }
+    Ok(r)
+}
+
 fn memory(m: Option<String>) -> Result<Option<String>, String> {
     if let Some(v) = &m
         && !v.contains("${")
@@ -619,6 +707,7 @@ fn parse_step(t: &Table, n: usize) -> Result<StepDef, String> {
         "lookup" => &["from", "keys", "values", "defaults", "memory"],
         "switch" => &["column", "cases", "default", "contains"],
         "append" => &["head", "tail", "memory"],
+        "validate" => &["rules", "all"],
         "pass" => &[],
         _ => {
             let hint = closest(&ty, STEP_TYPES.iter().copied())
@@ -908,6 +997,24 @@ fn parse_step(t: &Table, n: usize) -> Result<StepDef, String> {
                 memory: memory(opt("memory")?)?,
             }
         }
+        "validate" => {
+            let Some(Value::Array(list)) = get("rules") else {
+                return Err(format!(
+                    "{what}: a validate step needs `rules`, for example rules = [{{ column = \"金額\", required = true, min = \"0\" }}]"
+                ));
+            };
+            let mut rules = Vec::new();
+            for (k, r) in list.iter().enumerate() {
+                let w = format!("{what}: rules[{}]", k + 1);
+                rules.push(rule(r, &w)?);
+            }
+            let all = match get("all") {
+                None => false,
+                Some(Value::Boolean(b)) => *b,
+                Some(_) => return Err(format!("{what}: `all` is true or false")),
+            };
+            StepKind::Validate { rules, all }
+        }
         _ => StepKind::Pass,
     };
     Ok(StepDef {
@@ -1159,6 +1266,37 @@ impl PipelineDef {
                 StepKind::Append { head, tail, memory } => {
                     let _ = writeln!(o, "head = {}\ntail = {}", q(head), q(tail));
                     opt(&mut o, "memory", memory);
+                }
+                StepKind::Validate { rules, all } => {
+                    let _ = writeln!(o, "rules = [");
+                    for r in rules {
+                        let mut items = vec![format!("column = {}", q(&r.column))];
+                        if r.required {
+                            items.push("required = true".into());
+                        }
+                        if let Some(t) = r.ty {
+                            items.push(format!("type = {}", q(&type_text(t))));
+                        }
+                        for (k, v) in [("min", &r.min), ("max", &r.max), ("pattern", &r.pattern)] {
+                            if let Some(v) = v {
+                                items.push(format!("{k} = {}", q(v)));
+                            }
+                        }
+                        for (k, v) in [("min-length", r.min_length), ("max-length", r.max_length)] {
+                            if let Some(v) = v {
+                                items.push(format!("{k} = {v}"));
+                            }
+                        }
+                        if !r.allowed.is_empty() {
+                            let a: Vec<String> = r.allowed.iter().map(|x| q(x)).collect();
+                            items.push(format!("allowed = [{}]", a.join(", ")));
+                        }
+                        let _ = writeln!(o, "  {{ {} }},", items.join(", "));
+                    }
+                    let _ = writeln!(o, "]");
+                    if *all {
+                        let _ = writeln!(o, "all = true");
+                    }
                 }
                 StepKind::Pass => {}
             }

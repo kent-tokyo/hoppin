@@ -53,6 +53,10 @@ with a renamed value and a default, for importing joins and lookups
 default target, and Append streams (head, then tail), for importing row
 routing (Phase 3).
 
+`hop/convert/売上検証.hpl`: a Data Validator (required, start text, maximum
+length, an integer range) with error handling, for importing validation
+(Phase 3).
+
 `hop/db-project/`: a Hop project with SQLite, PostgreSQL (encrypted
 password) and Oracle connections, and pipelines that load a CSV into a table
 (table output with truncate and field mapping) and read it back (table input

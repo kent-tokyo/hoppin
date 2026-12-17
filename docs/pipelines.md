@@ -64,6 +64,7 @@ Without `[[hops]]`, steps run in the order written: an input first, transforms, 
 | `lookup` | `from` (the step with the lookup table), `keys = { "商品コード" = "コード" }` (main column = lookup column; `["コード"]` when the names are the same), `values = ["商品名"]` or `{ "名前" = "商品名" }` (lookup column = new column), `defaults = { "商品名" = "不明" }`, `memory` |
 | `switch` | `column`, `cases = { "通常" = "売上処理", "返品" = "返品処理" }` (value = next step; `""` matches empty values); `default` (the next step for other values; without it they are left out), `contains = true` (a case matches when the value contains it; the first matching case wins). Every step named needs a hop from the switch |
 | `append` | `head`, `tail` (step names): all rows of `head`, then all rows of `tail` (the same columns); `memory` (tail rows wait within it, then in temporary files) |
+| `validate` | `rules = [{ column = "金額", required = true, min = "0" }, ...]`; `all = true` (report every broken rule of a row, not only the first). See [validation](#validation) |
 | `pass` | nothing (keeps the place of a Hop Dummy transform) |
 | `csv-output` | `file`; `encoding` (UTF-8), `delimiter` (`,`) |
 | `excel-output` | `file` (`.xlsx`) |
@@ -214,6 +215,23 @@ Both steps need a hop from each of their two inputs (a join: from `left` and `ri
 - **`lookup`** adds the `values` columns to every main row from the lookup row with the same keys; main rows keep their order, and rows without a match get the `defaults` (empty if none). When a key is in the lookup table more than once, the last row counts, as in Hop's stream lookup. The lookup table is kept in memory; main rows that arrive before it is complete wait, within `memory`, then in temporary files.
 - Key columns must have the same type on both sides (add a `cast` step otherwise; the error says which).
 - **No deadlocks.** The two inputs of a join or lookup are read as their rows arrive, never one after the other, so a join of a step with itself (or with something computed from it, such as a group-by) does not stop the run, a known pitfall in Apache Hop.
+
+## Validation
+
+```toml
+[[steps]]
+name = "入力チェック"
+type = "validate"
+rules = [
+  { column = "伝票番号", required = true, pattern = "S-\\d{4}" },
+  { column = "金額", type = "decimal", min = "0", max = "10,000,000" },
+  { column = "区分", allowed = ["通常", "返品"] },
+  { column = "売上日", type = "date", min = "2026-01-01" },
+  { column = "備考", max-length = 100 },
+]
+```
+
+Rules: `required` (not empty), `type` (the value converts to it, as in `cast`), `min` / `max` (numbers by value, business formats such as `1,234` count; with a `type`, dates and text compare in their order), `min-length` / `max-length` (characters), `pattern` (a regular expression the whole value matches), `allowed` (a list of values). An empty value only breaks `required`. A row that breaks a rule is rejected with the column and the reason (`` 金額: `▲300` is less than 0 ``), so a `when = "error"` hop gets it with `error_column` and `error_reason`; without one it is reported. Rules are checked before the run starts (unknown columns, bad patterns, bounds that do not fit the type).
 
 ## Parameters
 

@@ -532,7 +532,7 @@ fn file_name(e: &Element) -> Option<String> {
 }
 
 /// Hop's type names → Hoppin types.
-fn hop_type(t: &str, length: Option<&str>, precision: Option<&str>) -> Option<String> {
+pub(crate) fn hop_type(t: &str, length: Option<&str>, precision: Option<&str>) -> Option<String> {
     Some(match t {
         "String" => "string".into(),
         "Integer" => "integer".into(),

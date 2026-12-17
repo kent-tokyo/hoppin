@@ -469,3 +469,28 @@ fn import_switch_and_append() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn import_validator() {
+    let dir = temp_copy("validate");
+    let hpl = dir.join("売上検証.hpl");
+    let (ok, _, err) = hoppin(&["hop", "import", hpl.to_str().unwrap()]);
+    assert!(ok, "{err}");
+    let toml = dir.join("売上検証.hoppin.toml");
+    let (ok, out, err) = hoppin(&["run", toml.to_str().unwrap()]);
+    assert!(ok, "{out}{err}");
+    assert_eq!(
+        std::fs::read_to_string(dir.join("out/検証済_202611.csv")).unwrap(),
+        "伝票番号,区分,数量,単価,売上日,備考\n\
+         S-0002,返品,1,-500,2026/11/15,至急\n\
+         S-0003,サンプル,2,0,2026/11/30,\n"
+    );
+    let errors = std::fs::read_to_string(dir.join("out/検証エラー_202611.csv")).unwrap();
+    assert!(
+        errors.contains(
+            "S-0001, 通常 ,3,\"1,200\",2026/11/04,,入力検証,数量,数量: `3` is more than 2"
+        ),
+        "{errors}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
