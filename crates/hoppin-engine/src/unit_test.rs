@@ -337,24 +337,67 @@ fn same(actual: &str, expected: &str) -> bool {
     if let (Some(a), Some(b)) = (truth(actual), truth(expected)) {
         return a == b;
     }
-    let num = |s: &str| s.trim().parse::<rust_decimal::Decimal>().ok();
+    // Numbers, also with thousands separators as Hop formats them
+    // (`444,444`).
+    let num = |s: &str| {
+        let t = s.trim();
+        let grouped = t.contains(',')
+            && t.trim_start_matches('-')
+                .split('.')
+                .next()
+                .is_some_and(|int| {
+                    let g: Vec<&str> = int.split(',').collect();
+                    !g[0].is_empty()
+                        && g[0].len() <= 3
+                        && g[1..].iter().all(|p| p.len() == 3)
+                        && g.iter().all(|p| p.bytes().all(|b| b.is_ascii_digit()))
+                });
+        let t = if grouped {
+            t.replace(',', "")
+        } else {
+            t.to_string()
+        };
+        t.parse::<rust_decimal::Decimal>().ok()
+    };
     if let (Some(a), Some(b)) = (num(actual), num(expected)) {
         return a == b;
     }
-    // Dates and times: the same digits (a missing time of 00:00:00 or
-    // fraction of zeros counts as equal).
-    let looks_date = |s: &str| {
-        let b = s.as_bytes();
-        b.len() >= 8 && b[..4].iter().all(u8::is_ascii_digit) && !b[4].is_ascii_digit()
-    };
-    if looks_date(actual) && looks_date(expected) {
-        let digits = |s: &str| -> String {
-            let d: String = s.chars().filter(char::is_ascii_digit).collect();
-            d.trim_end_matches('0').to_string()
-        };
-        return digits(actual) == digits(expected);
+    // Dates and times written another way: 2026-11-01, 2026/11/01,
+    // 01/11/2026, 11/01/2026 (any order that gives the same date), with
+    // the same time (missing parts and zero fractions count as zero).
+    if let (Some(a), Some(b)) = (date_parts(actual), date_parts(expected)) {
+        return a.iter().any(|x| b.contains(x));
     }
     false
+}
+
+/// The readings of a date or time as (year, month, day, time digits).
+fn date_parts(s: &str) -> Option<Vec<(u32, u32, u32, String)>> {
+    let groups: Vec<&str> = s
+        .split(|c: char| !c.is_ascii_digit())
+        .filter(|g| !g.is_empty())
+        .collect();
+    if groups.len() < 3 || s.chars().any(|c| c.is_alphabetic() && c != 'T') {
+        return None;
+    }
+    let n = |g: &str| g.parse::<u32>().ok();
+    let time: String = groups[3..].concat();
+    let time = time.trim_end_matches('0').to_string();
+    let (a, b, c) = (n(groups[0])?, n(groups[1])?, n(groups[2])?);
+    let mut out = Vec::new();
+    let ok = |y: u32, m: u32, d: u32| (1..=12).contains(&m) && (1..=31).contains(&d) && y >= 100;
+    if groups[0].len() == 4 && ok(a, b, c) {
+        out.push((a, b, c, time.clone()));
+    }
+    if groups[2].len() == 4 {
+        if ok(c, b, a) {
+            out.push((c, b, a, time.clone()));
+        }
+        if ok(c, a, b) {
+            out.push((c, a, b, time.clone()));
+        }
+    }
+    (!out.is_empty()).then_some(out)
 }
 
 /// Runs the test in `path`. `extra`: values from the command line
@@ -689,6 +732,12 @@ mod tests {
         assert!(same("false", "N"));
         assert!(same("2026-11-01", "2026/11/01"));
         assert!(same("2026-11-01T00:00:00", "2026/11/01 00:00:00.000"));
+        assert!(same("2021-05-13", "13/05/2021"));
+        assert!(same("444444", "444,444"));
+        assert!(same("-1234.5", "-1,234.50"));
+        assert!(!same("12345", "12,34,5"));
+        assert!(same("2021-05-10T17:38:07", "2021/05/10 17:38:07.000"));
+        assert!(!same("2021-05-10T17:38:07", "2021/05/10 17:38:08"));
         assert!(same("", ""));
         assert!(!same("001", "1x"));
         assert!(!same("a", "b"));

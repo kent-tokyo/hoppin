@@ -962,3 +962,27 @@ fn import_and_run_unit_tests() {
     assert!(!ok, "{out}{err}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Fixes found with Hop's own unit tests: a CSV without a header row gets
+/// Hop's field names (a BOM in the name dropped), a field selected twice
+/// under two names is copied, two replacements in one field both apply,
+/// and dates with a format mask are read with it.
+#[test]
+fn import_details_from_hop_tests() {
+    let dir = temp_copy("details");
+    let hpl = dir.join("取込補正.hpl");
+    let (ok, out, err) = hoppin(&["hop", "import", hpl.to_str().unwrap()]);
+    assert!(ok, "{out}{err}");
+    let toml = dir.join("取込補正.hoppin.toml");
+    let (ok, out, err) = hoppin(&["run", toml.to_str().unwrap()]);
+    assert!(ok, "{out}{err}");
+    assert_eq!(
+        std::fs::read_to_string(dir.join("out/補正.csv")).unwrap(),
+        "コード,日付1,日付2\nB-1,2026/11/04,2026/11/04\nB-2,2026/11/05,2026/11/05\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(dir.join("out/日付.csv")).unwrap(),
+        "日,日時\n2021-05-13,2021-05-10 17:38:07\n"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

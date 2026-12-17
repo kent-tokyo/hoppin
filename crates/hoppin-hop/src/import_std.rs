@@ -170,8 +170,27 @@ fn grid(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>, String> {
     let fields = fields(e);
     let mut columns = Vec::new();
     let mut casts = Vec::new();
+    let mut dates: Vec<(String, String)> = Vec::new();
     for f in &fields {
         let name = txt(f, "name").ok_or("a field without a name")?;
+        // A date with a format mask: read with that pattern (a time in the
+        // mask makes it a timestamp, as Hop dates carry a time).
+        if let (Some(t @ ("Date" | "Timestamp")), Some(mask)) = (txt(f, "type"), txt(f, "format"))
+            && hoppin_engine::funcs::check_date_pattern(mask).is_ok()
+        {
+            let timed = t == "Timestamp" || mask.contains(['H', 'm', 's']);
+            dates.push((
+                name.to_string(),
+                format!(
+                    "{}({}, '{}')",
+                    if timed { "to_timestamp" } else { "to_date" },
+                    column(name),
+                    mask.replace('\'', "''")
+                ),
+            ));
+            columns.push(name.to_string());
+            continue;
+        }
         if let Some(t) = txt(f, "type").filter(|t| *t != "String" && *t != "None") {
             let ty = hop_type(t, txt(f, "length"), txt(f, "precision"))
                 .ok_or_else(|| format!("field `{name}`: type {t} is not supported"))?;
@@ -258,6 +277,13 @@ fn grid(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>, String> {
         out.push(StepDef {
             name: named(&s.name, "types"),
             kind: StepKind::Cast { columns: casts },
+            note: None,
+        });
+    }
+    if !dates.is_empty() {
+        out.push(StepDef {
+            name: named(&s.name, "dates"),
+            kind: StepKind::Calc { columns: dates },
             note: None,
         });
     }

@@ -864,6 +864,12 @@ enum Pat {
     Lit(String),
 }
 
+/// Whether `to_date` / `to_timestamp` / `format_date` understand a
+/// pattern (for importers).
+pub fn check_date_pattern(p: &str) -> Result<(), String> {
+    date_pattern(p).map(|_| ())
+}
+
 /// Parses a Java-style date pattern: `yyyy`, `yy`, `MM`, `M`, `dd`, `d`,
 /// `HH`, `mm`, `ss`, `SSS`, text in single quotes; other characters
 /// (`/`, `-`, `年`, ...) stand for themselves.
