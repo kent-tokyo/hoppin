@@ -164,7 +164,7 @@ hoppin serve --open        # http://localhost:4580/
 
 ## AI 客户端（MCP）
 
-`hoppin mcp` 是一个通过标准输入 / 输出运行的 [Model Context Protocol](https://modelcontextprotocol.io/) 服务器，Claude 等 AI 客户端可以借助 Hoppin 检查文件、转换文件并规划导入。Claude Desktop 配置（`claude_desktop_config.json`）：
+`hoppin mcp` 是一个通过标准输入 / 输出运行的 [Model Context Protocol](https://modelcontextprotocol.io/) 服务器，Claude 等 AI 客户端可以借助 Hoppin 检查文件、转换文件、规划导入、检查和运行管道与工作流，以及分析和导入 Apache Hop 项目。Claude Desktop 配置（`claude_desktop_config.json`）：
 
 ```json
 {
@@ -184,9 +184,13 @@ Claude Code：`claude mcp add hoppin -- hoppin mcp --root ~/data`
 | `replace_plan` | Snowflake 按期间替换的试运行 |
 | `db_check` | 检查会丢失 CJK 文字的数据库设置 |
 | `db_load_plan` | 数据库导入的试运行 |
+| `pipeline_check` | 不运行而检查管道或工作流（`hoppin run --check`） |
+| `hop_analyze` | Apache Hop 项目或文件迁移到 Hoppin 的评估（JSON） |
+| `hop_import` | 把 Hop 管道、工作流或单元测试转换为 Hoppin 定义（只写新文件） |
 | `replace_execute`、`db_load_execute` | 执行导入（仅在使用 `--allow-execute` 启动时提供） |
+| `run_execute`、`test_execute` | 运行管道或工作流，或运行管道测试（仅在使用 `--allow-execute` 启动时提供） |
 
-默认偏向安全：除非以 `--allow-execute` 启动，否则不提供会修改数据的工具；每个选项都按工具的允许列表检查（客户端无法自行加上 `--execute`）；`convert` 只写新文件；`--root DIR` 把所有路径限制在指定文件夹内。连接设置只来自客户端启动服务器时的环境变量（在 `env` 中设置 `HOPPIN_DB_URL`、`HOPPIN_SNOWFLAKE_*`），因此密码不会进入对话。
+默认偏向安全：除非以 `--allow-execute` 启动，否则不提供会修改数据的工具；每个选项都按工具的允许列表检查（客户端无法自行加上 `--execute`）；`convert` 和 `hop_import` 只写新文件；`--root DIR` 把所有路径限制在指定文件夹内，包括管道、工作流和测试中写到的文件以及它们运行的定义（含有只在运行时才确定的 `${NAME}` 的路径会被拒绝）；含 `shell` 动作的工作流不会运行。连接设置只来自客户端启动服务器时的环境变量（在 `env` 中设置 `HOPPIN_DB_URL`、`HOPPIN_SNOWFLAKE_*`），因此密码不会进入对话。
 
 ## 仓库结构
 

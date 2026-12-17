@@ -20,6 +20,7 @@ mod format_opts;
 mod hop_cmd;
 mod load_columns;
 mod mcp;
+mod mcp_refs;
 mod notify;
 mod replace_exec;
 mod replace_plan;

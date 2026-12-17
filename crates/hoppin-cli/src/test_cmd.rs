@@ -33,7 +33,7 @@ Options:
   --json              results as JSON
 ";
 
-fn collect(p: &Path, out: &mut Vec<PathBuf>) -> Result<(), String> {
+pub(crate) fn collect(p: &Path, out: &mut Vec<PathBuf>) -> Result<(), String> {
     if p.is_dir() {
         let mut entries: Vec<PathBuf> = std::fs::read_dir(p)
             .map_err(|e| format!("{}: {e}", p.display()))?
