@@ -14,7 +14,7 @@ use crate::project::Project;
 pub const LAST_PHASE: u8 = 7;
 
 /// The roadmap phases this version of Hoppin has shipped.
-pub const RELEASED_PHASE: u8 = 4;
+pub const RELEASED_PHASE: u8 = 5;
 
 /// What a file needs to run on this version of Hoppin.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]

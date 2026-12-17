@@ -7,8 +7,58 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-17
+
+Roadmap Phase 5: connectors and bulk loads. Hoppin now reads and writes SQL Server, Oracle, JSON, REST APIs, Parquet, Amazon S3 and SFTP. It loads databases in bulk, upserts by key and reads incrementally. The web UI gains a pipeline and workflow editor, which was started early from Phase 6.
+
+![The pipeline editor: a CSV input, a filter with matching and non-matching rows, a group-by and two CSV outputs](https://raw.githubusercontent.com/kent-tokyo/hoppin/main/docs/images/pipeline-editor-0.6.0.png)
+
+**What you can do now**
+
+- Sync a table between databases incrementally, from the command line or from a pipeline:
+
+  ```sh
+  hoppin db copy --from "$SHOP_URL" --table orders --to "$DWH_URL" \
+                 --mode upsert --incremental updated_at --state orders.state.json
+  ```
+
+  `--keys` can be left out when the target has a primary key. Each run reads only the new rows and commits in one transaction. The checkpoint is saved only after the commit.
+- Build, preview and run pipelines and workflows in the browser (`hoppin serve`). You can open an Apache Hop `.hpl` file there and download the result as `.hoppin.toml`.
+- Read and write `s3://` and `sftp://` paths in every file step. Write Parquet without rounding decimals.
+
+**Performance** (`benchmarks/load/load_tests.py`, cloud VM with 4 vCPU, 1M rows)
+
+Each run loads 1M rows into a table with Chinese column names, CJK text and `DECIMAL(18,4)` amounts, replacing the old rows in one transaction. Every database passed the exact-total, duplicate-key, killed-halfway and incremental checks. 10M rows into PostgreSQL took 49 s at 50 MB.
+
+| Database | Load | Peak memory |
+|---|---:|---:|
+| SQLite | 2.6 s | 43 MB |
+| PostgreSQL | 7.4 s | 49 MB |
+| Oracle | 7.7 s | 48 MB |
+| SQL Server | 13.2 s | 60 MB |
+| MySQL | 13.8 s | 43 MB |
+
+Adding rows to an empty PostgreSQL table now uses `COPY`: 4.5 s → 2.8 s for 1M rows. Details are in `benchmarks/README.md`.
+
+**Apache Hop compatibility** (`hoppin hop analyze` on Hop 2.20's integration tests: 1,570 pipelines, 951 workflows)
+
+- 2,720 of 6,144 transforms (44.3%) have a Hoppin equivalent.
+- Pipelines and workflows waiting for this phase fell from 186 / 310 to 5 / 303. The workflows still waiting need Phase 6 (pipeline unit tests).
+- The MySQL bulk loader's REPLACE and IGNORE options, Hop's Parquet output, Insert / update, Update and Delete, JSON input, and SQL Server and Oracle connections now convert.
+
+**Known limits**
+
+- Snowflake still loads through batched inserts. Bulk loading through an external stage (`COPY INTO`) is coming in 0.6.x.
+- Not converted yet from Hop: XML, Kafka, Google Sheets, BigQuery, FTP and the Oracle, SQL Server and Redshift bulk loaders. `hoppin hop analyze` lists them as "not yet".
+- Reading from SQLite is about 7 s per 1M rows. SQLite also adds `DECIMAL` values as floating-point numbers.
+- The web editor cannot debug a run step by step yet, and it has no scheduler.
+
+**Pull requests since 0.5.1:** [#84](https://github.com/kent-tokyo/hoppin/pull/84) docs for 0.5.0 · [#85](https://github.com/kent-tokyo/hoppin/pull/85) Excel in the web UI · [#87](https://github.com/kent-tokyo/hoppin/pull/87) visual pipeline editor · [#88](https://github.com/kent-tokyo/hoppin/pull/88) PostgreSQL COPY and direct loads · [#89](https://github.com/kent-tokyo/hoppin/pull/89) upsert, update, delete · [#90](https://github.com/kent-tokyo/hoppin/pull/90) preview and run from the editor · [#91](https://github.com/kent-tokyo/hoppin/pull/91) incremental loads · [#92](https://github.com/kent-tokyo/hoppin/pull/92) live row counts · [#93](https://github.com/kent-tokyo/hoppin/pull/93) database connections in the editor · [#94](https://github.com/kent-tokyo/hoppin/pull/94) `hoppin db copy` · [#95](https://github.com/kent-tokyo/hoppin/pull/95) run history · [#96](https://github.com/kent-tokyo/hoppin/pull/96) JSON / JSON Lines · [#97](https://github.com/kent-tokyo/hoppin/pull/97) REST API input · [#98](https://github.com/kent-tokyo/hoppin/pull/98) workflow editor · [#99](https://github.com/kent-tokyo/hoppin/pull/99) SQL Server · [#100](https://github.com/kent-tokyo/hoppin/pull/100) Oracle · [#101](https://github.com/kent-tokyo/hoppin/pull/101) Parquet · [#102](https://github.com/kent-tokyo/hoppin/pull/102) Amazon S3 · [#103](https://github.com/kent-tokyo/hoppin/pull/103) SFTP · [#104](https://github.com/kent-tokyo/hoppin/pull/104) step rename fix · [#105](https://github.com/kent-tokyo/hoppin/pull/105) column table, undo / redo · [#106](https://github.com/kent-tokyo/hoppin/pull/106) load tests, insert-new · [#107](https://github.com/kent-tokyo/hoppin/pull/107) this release
+
 ### Fixed
 
+- `copy-files` / `move-files`: with `if-exists = "fail"`, every target is checked before anything is copied or moved, so a conflict no longer leaves part of the files copied; copying or moving a file onto itself (which emptied it with `overwrite`) and onto a folder now stop with a clear message ([#107])
+- `hoppin hop analyze`: steps and connections planned for a released phase but not done yet read "not yet (was planned for Phase 5)" instead of "planned: Phase 5"; an unsupported database connection suggests exporting to CSV or Parquet ([#107])
 - Web editor: renaming a step no longer rewrites settings that only happen to hold the same text, such as an output table or file called like the step (an output could have been written to another table). Only hops, the layout and settings that name a step (`left`/`right`, `from`, `head`/`tail`, `reference`/`compare`, a switch's next steps) follow the new name
 - `hoppin hop analyze`: a workflow that runs a workflow that runs a file needing changes is now reported as partial however deep the chain, also when workflows run each other ([#106])
 - An upsert into MySQL or MariaDB with a key twice in the input now says so and how to fix it, instead of showing the database's duplicate-entry error for the stage table ([#106])
@@ -356,7 +406,8 @@ First published release (`hoppin` (CLI, `cargo install hoppin`), `hoppin-core`, 
 
 - `--on-missing delete`: months with no file are now deleted without being required in the stage checks, so the run no longer aborts; a run where every month is cleared skips the stage entirely. Cleared months are recorded in the new `cleared_periods` history column ([#7])
 
-[Unreleased]: https://github.com/kent-tokyo/hoppin/compare/v0.5.1...HEAD
+[Unreleased]: https://github.com/kent-tokyo/hoppin/compare/v0.6.0...HEAD
+[0.6.0]: https://github.com/kent-tokyo/hoppin/compare/v0.5.1...v0.6.0
 [0.5.1]: https://github.com/kent-tokyo/hoppin/compare/v0.5.0...v0.5.1
 [0.5.0]: https://github.com/kent-tokyo/hoppin/compare/v0.4.1...v0.5.0
 [0.4.1]: https://github.com/kent-tokyo/hoppin/compare/v0.4.0...v0.4.1
@@ -422,6 +473,7 @@ First published release (`hoppin` (CLI, `cargo install hoppin`), `hoppin-core`, 
 [#71]: https://github.com/kent-tokyo/hoppin/pull/71
 [#72]: https://github.com/kent-tokyo/hoppin/pull/72
 [#73]: https://github.com/kent-tokyo/hoppin/pull/73
+[#107]: https://github.com/kent-tokyo/hoppin/pull/107
 [#106]: https://github.com/kent-tokyo/hoppin/pull/106
 [#103]: https://github.com/kent-tokyo/hoppin/pull/103
 [#102]: https://github.com/kent-tokyo/hoppin/pull/102

@@ -34,15 +34,15 @@ fn analyze_text() {
         "{out}"
     );
     assert!(
-        out.contains("02-monthly-summary.hpl  [Planned: Phase 5]")
+        out.contains("02-monthly-summary.hpl  [Partial]")
             && out.contains("main.hwf  [Unsupported]")
-            && out.contains("roadmap Phases 1-4 released")
+            && out.contains("roadmap Phases 1-5 released")
             && !out.contains("Phases 1 and 2 are released"),
         "{out}"
     );
     assert!(!out.contains("Phase 3:"), "{out}");
     assert!(
-        out.contains("connection \"legacy\" (GOOGLEBIGQUERY)"),
+        out.contains("connection `legacy` is GOOGLEBIGQUERY"),
         "{out}"
     );
     assert!(
