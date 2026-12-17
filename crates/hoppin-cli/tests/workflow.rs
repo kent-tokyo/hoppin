@@ -303,3 +303,147 @@ when = "failure"
     assert_eq!(code, Some(1));
     assert!(err.contains("did you mean `retries`"), "{err}");
 }
+
+/// A pipeline retried until its file arrives (from a parallel branch)
+/// loads its rows once; a failing branch fails the workflow (exit 1) after
+/// the other branch has finished.
+#[test]
+fn retry_loads_once_and_parallel_failure() {
+    let dir = temp("retry");
+    std::fs::create_dir_all(dir.join("src")).unwrap();
+    std::fs::write(dir.join("src/s.csv"), "伝票,金額\nA,100\nB,200\n").unwrap();
+    let db = format!("sqlite://{}?mode=rwc", dir.join("dwh.db").display());
+    std::fs::write(
+        dir.join("load.toml"),
+        r#"
+[parameters]
+DB = ""
+[[steps]]
+name = "in"
+type = "csv-input"
+file = "inbox/s.csv"
+[[steps]]
+name = "out"
+type = "db-output"
+url = "${DB}"
+table = "sales"
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("check.toml"),
+        r#"
+[parameters]
+DB = ""
+[[steps]]
+name = "in"
+type = "db-input"
+url = "${DB}"
+table = "sales"
+[[steps]]
+name = "out"
+type = "csv-output"
+file = "out/check.csv"
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("wf.toml"),
+        r#"
+[parameters]
+DB = ""
+[[actions]]
+name = "表"
+type = "sql"
+url = "${DB}"
+sql = "CREATE TABLE sales (伝票 TEXT, 金額 INTEGER)"
+parallel = true
+[[actions]]
+name = "取込"
+type = "pipeline"
+file = "load.toml"
+retries = 5
+retry-wait = 1
+[[actions]]
+name = "確認"
+type = "pipeline"
+file = "check.toml"
+[[actions]]
+name = "待機"
+type = "wait"
+seconds = 1
+[[actions]]
+name = "配置"
+type = "copy-files"
+files = "src/s.csv"
+to = "inbox"
+[[hops]]
+from = "表"
+to = "取込"
+[[hops]]
+from = "表"
+to = "待機"
+[[hops]]
+from = "取込"
+to = "確認"
+[[hops]]
+from = "待機"
+to = "配置"
+"#,
+    )
+    .unwrap();
+    let wf = dir.join("wf.toml");
+    let (code, out, err) = hoppin(&["run", wf.to_str().unwrap(), "--param", &format!("DB={db}")]);
+    assert_eq!(code, Some(0), "{out}{err}");
+    assert!(out.contains("succeeded on try"), "{out}");
+    let check = std::fs::read_to_string(dir.join("out/check.csv")).unwrap();
+    assert_eq!(check.lines().count(), 3, "{check}");
+
+    // One branch fails: the workflow fails, after the other branch ran.
+    std::fs::write(
+        dir.join("par.toml"),
+        r#"
+[[actions]]
+name = "start"
+type = "log"
+text = "go"
+parallel = true
+[[actions]]
+name = "slow"
+type = "wait"
+seconds = 1
+[[actions]]
+name = "after slow"
+type = "log"
+text = "slow done"
+[[actions]]
+name = "bad"
+type = "fail"
+message = "branch failed"
+[[hops]]
+from = "start"
+to = "slow"
+[[hops]]
+from = "slow"
+to = "after slow"
+[[hops]]
+from = "start"
+to = "bad"
+"#,
+    )
+    .unwrap();
+    let (code, out, err) = hoppin(&["run", "--json", dir.join("par.toml").to_str().unwrap()]);
+    assert_eq!(code, Some(1), "{out}{err}");
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(v["status"], "failed");
+    let names: Vec<&str> = v["actions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|a| a["name"].as_str().unwrap())
+        .collect();
+    assert!(
+        names.contains(&"after slow") && names.contains(&"bad"),
+        "{names:?}"
+    );
+}

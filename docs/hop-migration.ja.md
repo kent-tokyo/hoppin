@@ -15,14 +15,13 @@ hoppin hop analyze --env ./environments/dev.json --json ./hop-project > report.j
 フォルダー以下のすべての `.hpl`（パイプライン）と `.hwf`（ワークフロー）、およびプロジェクト設定を読み込み、次を表示する。
 
 - **件数**: パイプライン、ワークフロー、Transform（うち現在 Hoppin に同等機能があるもの）、ワークフローのアクション。
-- **ロードマップの各 Phase 完了後に対応できる数**: 各 Phase が終わった時点で、すべての部分に対応できるパイプライン・ワークフローの数（累計）。ファイルは、その中で最も後の Phase を必要とする部分に合わせて数える。*rewrite/other* は、書き直しが必要な部分（JavaScript、Java、シェルスクリプト、メタデータインジェクション）か、ロードマップにないプラグインを含むファイル。
-- **Transform・アクションの種類**: 使用数、ファイル数、Hoppin の対応状況。*equivalent*（現在 Hoppin に同等機能があり、Phase 1 の `hoppin hop import` で変換する）、*planned: Phase N*、*needs a rewrite*、*not planned* のいずれか。
+- **このバージョンの Hoppin での状態**: パイプライン・ワークフローを次に分けて数える。*Ready*（`hoppin hop import` で変換でき、引き継がない設定がない）、*Ready with warnings*（変換できるが、引き継がない設定があるか、変数・ファイルの確認が必要。理由はメモに示す）、*Partial*（どの部分にも対応しているが、設定のために取り込みが止まるか、ワークフローが実行するファイルが Ready でない。先に手直しが必要）、*Planned*（後の Phase が必要）、*Unsupported*（書き直しが必要）。Ready・Ready with warnings・Partial は、各ファイルを `hoppin hop import` と同じように変換して（何も書き出さずに）判定する。
+- **ロードマップの各 Phase 完了後に対応できる数（予定の機能を含む）**: 各 Phase が終わった時点で、すべての部分に対応できるパイプライン・ワークフローの数（累計）。ファイルは、その中で最も後の Phase を必要とする部分に合わせて数える。*rewrite/other* は、書き直しが必要な部分（JavaScript、Java、シェルスクリプト、メタデータインジェクション）か、ロードマップにないプラグインを含むファイル。
+- **Transform・アクションの種類**: 使用数、ファイル数、Hoppin の対応状況。*equivalent*（現在 Hoppin に同等機能があり、`hoppin hop import` で変換する）、*planned: Phase N*、*needs a rewrite*、*not planned* のいずれか。
 - **接続**: 名前、使用数、データベースの種類、Hoppin の対応状況（現在は PostgreSQL・MySQL・MariaDB・SQLite・Snowflake。SQL Server・Oracle・BigQuery は Phase 5）。
-- **ファイル**: パイプライン・ワークフローごとに、Phase 別の必要事項と警告。
+- **ファイル**: パイプライン・ワークフローごとに、状態とその理由、Phase 別の必要事項、警告。
 
 ファイルの変更や実行、データベースへの接続はしない。
-
-`hoppin hop import` と `hoppin run` は Phase 1 と Phase 2 に対応する（次のリリース）。「ready after Phase 1」「ready after Phase 2」のパイプラインは取り込んで実行できる。
 
 ### パイプラインが後の Phase を必要とする理由
 
@@ -66,7 +65,7 @@ Sort rows・Group by・Unique rows は `sort`・`group-by`・`unique` ステッ�
 
 Merge join は `join` ステップ、Stream lookup は `lookup` ステップになる（[結合とルックアップ](pipelines.ja.md#結合とルックアップ)）。join は入力を自分で並べ替えるので、その前の Sort rows は残しても除いてもよい。Stream lookup の値の型、「メモリを節約」「ソート済みリスト」の設定は要らない（追加する列はルックアップ表の型のまま）。Switch / case は `switch` ステップ（ケースの値は列の型に変換して比べる。1 つの値を複数の行き先に送る設定は取り込みを止める）、Append streams は `append` ステップになる。Database lookup は表を 1 回だけ読む `db-lookup` ステップになる（並び順の列はクエリの `ORDER BY` になり、キャッシュの設定は要らない）。`=` 以外の条件と「失敗時に行を渡さない」は取り込みを止める。Data validator は `validate` ステップになる（[検証](pipelines.ja.md#検証)）。NULL の許可、データ型の確認、最小・最大の値と長さ、正規表現、開始・終了の文字、許す値を引き継ぐ。理由の文は Hoppin のもので、Hop のエラーコードと説明は引き継がない。それ以外の確認（NULL のみ許可、別の Transform から読む値、許さない文字やパターン）は、その名前を示して取り込みを止める。Add sequence と Add value fields changing sequence は `sequence` ステップになる（データベースのシーケンスと、別の Transform から開始値・増分を読む設定は取り込みを止める）。Field splitter は `split` ステップになる（フィールドの型と囲み文字は引き継がず、部分は文字列のまま。必要なら後ろに `cast` ステップを置く）。Split field to rows は `split-rows` ステップになる（「分割した列を除く」は `remove` ステップを加える。「行ごとにリセット」なしの行番号は取り込みを止める）。Row denormaliser は `pivot` ステップ、Row normaliser は `unpivot` ステップになる。pivot は隣り合う行だけでなく、グループの値が同じすべての行をまとめるので、その前の Sort rows は残しても除いてもよい。出力はグループのフィールドの順に並ぶ。新しい列は値の列の型のまま（変換先の型と書式は使わない）。なし・合計・平均・最小・最大・件数・カンマ区切りの連結以外の集計は取り込みを止める。Analytic query は `lag` と `lead` を使う `window` ステップになる。Hop と同じく同じグループの行は隣り合っている必要があるので、その前の Sort rows は残す。Merge rows (diff) は `diff` ステップになる。両方の入力を自分で並べ替えるので、その前の Sort rows は残しても除いてもよい。Dimension lookup/update（更新あり）は `dimension` ステップになる。Insert のフィールドは `fields`、Update は `update`、Punch through は `update-all` になる。変更は最後に 1 つのトランザクションで書き込む（コミットサイズは使わない）。参照のみ、シーケンスや自動採番によるテクニカルキー、別の開始日、最終更新日などのフィールド種別は取り込みを止める。
 
-ワークフロー（`.hwf`）は[ワークフロー](workflows.ja.md)になり、実行するパイプラインとワークフローもそれぞれの Hop ファイルの隣に取り込む（`load.hpl` → `load.hoppin.toml`。既にあるファイルは `--force` がなければ残し、取り込めないファイルがあっても他は続けて報告する）。開始アクションはなくなり、その次のアクションから始まる（繰り返し実行の設定は引き継がないので、cron やタスク スケジューラで `hoppin run` を実行する）。取り込むアクションは Pipeline、Workflow、SQL、File exists、Copy files、Move files、Delete file(s)、Create folder、Write to log、Wait for（delay）、Dummy、Success、Abort。ホップは成功・失敗・無条件の設定を保つ。次のアクションを並列に実行する指定は `parallel = true` になる。Hop との違い: Copy / Move files は 1 アクションにつき元フォルダー 1 つで、サブフォルダーは含めず、ワイルドカード（正規表現）は `*` と `?` に変換する（変換できないパターンは取り込みを止める）。子パイプラインには指定したパラメーターに加えて、子が宣言しているパラメーターも渡る。結果の行ごとの実行、結果のフィールドからのパラメーター、ファイルからの SQL は取り込みを止める。
+ワークフロー（`.hwf`）は[ワークフロー](workflows.ja.md)になり、実行するパイプラインとワークフローもそれぞれの Hop ファイルの隣に取り込む（`load.hpl` → `load.hoppin.toml`。既にあるファイルは `--force` がなければ残し、取り込めないファイルがあっても他は続けて報告する）。開始アクションはなくなり、その次のアクションから始まる（繰り返し実行の設定は引き継がないので、cron やタスク スケジューラで `hoppin run` を実行する）。取り込むアクションは Pipeline、Workflow、SQL、File exists、Copy files、Move files、Delete file(s)、Create folder、Write to log、Wait for（delay）、Dummy、Success、Abort。ホップは成功・失敗・無条件の設定を保つ。次のアクションを並列に実行する指定は `parallel = true` になる。Copy / Move files は「サブフォルダーを含める」（`subfolders = true`）、「コピー先がファイル」（`to-file = true`）、コピー先に同名ファイルがあるときの動作（Copy: 上書きか残す、Move: 上書き・残す・別名。`if-exists`）を引き継ぐ。元フォルダーが複数あるアクションは元フォルダーごとのアクションに分けて順に実行し、失敗したときは Hop のアクションの失敗と同じ先へ進む。ワイルドカード（正規表現）は `*` と `?` に変換する（変換できないパターンは取り込みを止める）。Hop との違い: Move files でコピー先に同名ファイルがあるときの「削除」「別フォルダーへ移動」は、ファイルをそのまま残す（メモを示す）。子パイプラインには指定したパラメーターに加えて、子が宣言しているパラメーターも渡る。結果の行ごとの実行、結果のフィールドからのパラメーター、ファイルからの SQL は取り込みを止める。
 
 Hoppin が引き継がない設定（フィールドの書式、Excel のテンプレートや書式、オフにしたヘッダー行など）は画面とファイルの先頭に一覧で示す。まだ取り込めないパイプラインは、Transform ごとに必要なこと（例:「branches need the graph engine (roadmap Phase 2)」）を示して止まり、何も書き出さない。既存の出力ファイルは `--force` がなければ上書きしない。
 
