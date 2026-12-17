@@ -847,6 +847,100 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
                 memory: None,
             })
         }
+        "DimensionLookup" => {
+            let conn = s
+                .connection
+                .as_deref()
+                .ok_or("no database connection is set")?;
+            let t = |k: &str| e.text_of(k).map(str::trim).filter(|x| !x.is_empty());
+            if yes(e, "update") != Some(true) {
+                return Err("lookup only (no update) is not supported yet; use a db-lookup step on the dimension table".into());
+            }
+            if yes(e, "use_start_date_alternative") == Some(true) {
+                return Err("an alternative start date is not supported yet".into());
+            }
+            let f = e.child("fields").ok_or("no fields")?;
+            let ft = |el: &crate::xml::Element, n: &str| {
+                el.text_of(n)
+                    .map(str::trim)
+                    .filter(|x| !x.is_empty())
+                    .map(str::to_string)
+            };
+            let mut keys = Vec::new();
+            for k in f.children_named("key") {
+                let stream = ft(k, "name").ok_or("a key without a stream field")?;
+                let column = ft(k, "lookup").unwrap_or_else(|| stream.clone());
+                keys.push((stream, column));
+            }
+            if keys.is_empty() {
+                return Err("no key fields".into());
+            }
+            let (mut fields, mut update, mut update_all) = (Vec::new(), Vec::new(), Vec::new());
+            for fl in f.children_named("field") {
+                let column = ft(fl, "lookup")
+                    .or_else(|| ft(fl, "name"))
+                    .ok_or("a field without a name")?;
+                let stream = ft(fl, "name").unwrap_or_else(|| column.clone());
+                let kind = ft(fl, "update").unwrap_or_else(|| "Insert".into());
+                match kind.to_ascii_lowercase().replace(' ', "").as_str() {
+                    "insert" | "y" => fields.push((stream, column)),
+                    "update" | "n" => update.push((stream, column)),
+                    "punchthrough" => update_all.push((stream, column)),
+                    _ => {
+                        return Err(format!(
+                            "field `{column}`: update type `{kind}` is not supported yet"
+                        ));
+                    }
+                }
+            }
+            let d = f.child("date");
+            let r = f.child("return").ok_or("no technical key")?;
+            let key = ft(r, "name").ok_or("no technical key field")?;
+            let method = ft(r, "creation_method").unwrap_or_else(|| "tablemax".into());
+            if !method.eq_ignore_ascii_case("tablemax") || yes(r, "use_autoinc") == Some(true) {
+                return Err(format!(
+                    "technical key creation `{method}` is not supported yet (only “use table maximum + 1”)"
+                ));
+            }
+            let year = |k: &str| t(k).and_then(|y| y.parse::<u32>().ok());
+            let table = t("table").ok_or("no table")?;
+            let table = match t("schema") {
+                Some(schema) => format!("{schema}.{table}"),
+                None => table.to_string(),
+            };
+            if t("commit").is_some() {
+                note("the changes are written in one transaction at the end of the run (the commit size is not used)".into());
+            }
+            let url = db.url(conn, notes)?;
+            one(StepKind::Dimension(Box::new(
+                hoppin_engine::dimension::DimensionSpec {
+                    url,
+                    table,
+                    keys,
+                    fields,
+                    update,
+                    update_all,
+                    output: ft(r, "rename").filter(|n| *n != key),
+                    key,
+                    version: ft(r, "version"),
+                    valid_from: d
+                        .and_then(|d| ft(d, "from"))
+                        .unwrap_or_else(|| "date_from".into()),
+                    valid_to: d
+                        .and_then(|d| ft(d, "to"))
+                        .unwrap_or_else(|| "date_to".into()),
+                    date: d.and_then(|d| ft(d, "name")),
+                    start: year("min_year").map_or_else(
+                        || hoppin_engine::dimension::START.into(),
+                        |y| format!("{y:04}-01-01 00:00:00"),
+                    ),
+                    end: year("max_year").map_or_else(
+                        || hoppin_engine::dimension::END.into(),
+                        |y| format!("{y:04}-12-31 23:59:59"),
+                    ),
+                },
+            )))
+        }
         "TableOutput" => {
             let conn = s
                 .connection

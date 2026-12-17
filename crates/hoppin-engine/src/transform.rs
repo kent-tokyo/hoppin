@@ -56,6 +56,18 @@ pub trait Transform {
     fn second_done(&mut self) -> Result<Rows<'_>, DataError> {
         Ok(Box::new(std::iter::empty()))
     }
+
+    /// Changes to write when the run succeeds, together with the outputs
+    /// (a dimension table's new versions). Called once after the last
+    /// row; dropping the result writes nothing.
+    fn pending(&mut self) -> Option<Box<dyn Commit + Send>> {
+        None
+    }
+}
+
+/// Work a step leaves to the end of a successful run.
+pub trait Commit {
+    fn commit(self: Box<Self>) -> Result<(), String>;
 }
 
 fn missing(name: &str, schema: &Schema) -> DataError {

@@ -207,6 +207,11 @@ fn import_database_steps() {
             db.execute("INSERT INTO sales VALUES ('OLD', 1)")
                 .await
                 .unwrap();
+            db.execute(
+                "CREATE TABLE dim_kind (kind_tk INTEGER, version INTEGER, date_from TEXT, date_to TEXT, kind TEXT)",
+            )
+            .await
+            .unwrap();
         });
     let p = |n: &str| dir.join(n).to_str().unwrap().to_string();
 
@@ -258,6 +263,20 @@ fn import_database_steps() {
         std::fs::read_to_string(dir.join("out/照会.csv")).unwrap(),
         "伝票番号,区分,金額,登録金額\nS-0001,通常,\"12,000\",12000\nS-0002,返品,▲300,-300\nS-0003,通常,1980,1980\n"
     );
+
+    // A dimension gets one version per new key; the run writes them.
+    let (ok, _, err) = hoppin(&["hop", "import", &p("区分ディメンション.hpl")]);
+    assert!(ok, "{err}");
+    let text = std::fs::read_to_string(dir.join("区分ディメンション.hoppin.toml")).unwrap();
+    assert!(text.contains("type = \"dimension\""), "{text}");
+    for _ in 0..2 {
+        let (ok, out, err) = hoppin(&["run", &p("区分ディメンション.hoppin.toml")]);
+        assert!(ok, "{out}{err}");
+        assert_eq!(
+            std::fs::read_to_string(dir.join("out/区分.csv")).unwrap(),
+            "伝票番号,区分,金額,区分キー\nS-0001,通常,\"12,000\",1\nS-0002,返品,▲300,2\nS-0003,通常,1980,1\n"
+        );
+    }
 
     // An encrypted password stays out of the file.
     let (ok, out, err) = hoppin(&["hop", "import", &p("本番抽出.hpl")]);

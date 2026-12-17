@@ -13,6 +13,14 @@ Roadmap Phase 3 (standard transforms): joins, lookups, routing, validation, pivo
 
 ### Added
 
+- Slowly changing dimensions (roadmap Phase 3): `dimension` steps keep a type 2 dimension in a database table: new natural keys get the next technical key, changed columns close the current version and add a new one (or overwrite it), and each row gets its version's technical key. The changes are written in one transaction with the outputs. `hoppin hop import` converts Dimension lookup/update ([#75])
+
+## [0.4.0] - 2026-12-17
+
+Roadmap Phase 3 (standard transforms): joins, lookups, routing, validation, pivots, window functions and change detection, with Apache Hop imports for each. Every step that holds rows keeps within `memory` and spills to temporary files beyond it.
+
+### Added
+
 - Change detection (roadmap Phase 3): `diff` steps compare the rows of two steps on key columns and flag each row `identical`, `changed`, `new` or `deleted`, sorting both inputs within `memory`. `hoppin hop import` converts Merge rows (diff) ([#73])
 - Earlier and later rows (roadmap Phase 3): `window` steps add `lag(列, n)` and `lead(列, n)` columns within groups of neighbouring rows, holding only as many rows as the largest offset. `hoppin hop import` converts Analytic query ([#72])
 - Pivot and unpivot (roadmap Phase 3): `pivot` steps turn rows into columns (one row per group, a column per key value, values combined with `last`, `sum`, `count` and other aggregates) and `unpivot` steps turn columns into rows (a label column and one or more value columns). `hoppin hop import` converts Row denormaliser and Row normaliser ([#71])
@@ -345,6 +353,7 @@ First published release (`hoppin` (CLI, `cargo install hoppin`), `hoppin-core`, 
 [#71]: https://github.com/kent-tokyo/hoppin/pull/71
 [#72]: https://github.com/kent-tokyo/hoppin/pull/72
 [#73]: https://github.com/kent-tokyo/hoppin/pull/73
+[#75]: https://github.com/kent-tokyo/hoppin/pull/75
 [#68]: https://github.com/kent-tokyo/hoppin/pull/68
 [#67]: https://github.com/kent-tokyo/hoppin/pull/67
 [#66]: https://github.com/kent-tokyo/hoppin/pull/66

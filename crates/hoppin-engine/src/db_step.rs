@@ -24,14 +24,14 @@ enum Msg {
     Error(String),
 }
 
-fn runtime() -> Result<tokio::runtime::Runtime, String> {
+pub(crate) fn runtime() -> Result<tokio::runtime::Runtime, String> {
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .map_err(|e| format!("cannot start the database runtime: {e}"))
 }
 
-async fn connect(url: &str) -> Result<Db, String> {
+pub(crate) async fn connect(url: &str) -> Result<Db, String> {
     Db::connect(url)
         .await
         .map_err(|e| format!("cannot connect to {}: {e}", redact_url(url)))

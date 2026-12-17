@@ -626,6 +626,29 @@ fn map_text(k: &StepKind, f: &mut impl FnMut(&str) -> String) -> StepKind {
             flag: f(flag),
             memory: o(memory, f),
         },
+        StepKind::Dimension(d) => {
+            let mut p = |v: &[(String, String)]| -> Vec<(String, String)> {
+                v.iter().map(|(a, b)| (f(a), f(b))).collect()
+            };
+            let (keys, fields, update, update_all) =
+                (p(&d.keys), p(&d.fields), p(&d.update), p(&d.update_all));
+            StepKind::Dimension(Box::new(crate::dimension::DimensionSpec {
+                url: f(&d.url),
+                table: f(&d.table),
+                keys,
+                fields,
+                update,
+                update_all,
+                key: f(&d.key),
+                output: o(&d.output, f),
+                version: o(&d.version, f),
+                valid_from: f(&d.valid_from),
+                valid_to: f(&d.valid_to),
+                date: o(&d.date, f),
+                start: f(&d.start),
+                end: f(&d.end),
+            }))
+        }
         StepKind::Window { group, columns } => StepKind::Window {
             group: group.iter().map(|c| f(c)).collect(),
             columns: columns.iter().map(|(a, b)| (f(a), f(b))).collect(),
@@ -877,6 +900,7 @@ pub(crate) fn transform(step: &StepDef) -> Result<Option<Box<dyn Transform + Sen
             flag.clone(),
             mem(memory)?,
         ))),
+        StepKind::Dimension(d) => Some(Box::new(crate::dimension::Dimension::new((**d).clone()))),
         StepKind::Window { group, columns } => Some(Box::new(crate::window::Window::new(
             group.clone(),
             columns

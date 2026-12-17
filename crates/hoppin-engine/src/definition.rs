@@ -328,6 +328,8 @@ pub enum StepKind {
         flag: String,
         memory: Option<String>,
     },
+    /// A slowly changing dimension (type 2) in a database table.
+    Dimension(Box<crate::dimension::DimensionSpec>),
     /// Passes rows through unchanged.
     Pass,
 }
@@ -377,6 +379,7 @@ pub const STEP_TYPES: &[&str] = &[
     "unpivot",
     "window",
     "diff",
+    "dimension",
     "pass",
 ];
 
@@ -414,6 +417,7 @@ impl StepKind {
             StepKind::Unpivot { .. } => "unpivot",
             StepKind::Window { .. } => "window",
             StepKind::Diff { .. } => "diff",
+            StepKind::Dimension(_) => "dimension",
             StepKind::Pass => "pass",
         }
     }
@@ -820,6 +824,22 @@ fn parse_step(t: &Table, n: usize) -> Result<StepDef, String> {
         "unpivot" => &["key", "value", "columns"],
         "window" => &["group", "columns"],
         "diff" => &["reference", "compare", "keys", "values", "flag", "memory"],
+        "dimension" => &[
+            "url",
+            "table",
+            "keys",
+            "fields",
+            "update",
+            "update-all",
+            "key",
+            "output",
+            "version",
+            "valid-from",
+            "valid-to",
+            "date",
+            "start",
+            "end",
+        ],
         "db-lookup" => &[
             "url", "table", "query", "keys", "values", "defaults", "memory",
         ],
@@ -1212,6 +1232,37 @@ fn parse_step(t: &Table, n: usize) -> Result<StepDef, String> {
                     None => Vec::new(),
                 },
             }
+        }
+        "dimension" => {
+            let s = |k: &str| text(req(k)?, k).map_err(|e| format!("{what}: {e}"));
+            let cols = |k: &str| -> Result<Vec<(String, String)>, String> {
+                match get(k) {
+                    Some(v) => list_or_pairs(v, k).map_err(|e| format!("{what}: {e}")),
+                    None => Ok(Vec::new()),
+                }
+            };
+            let keys = cols("keys")?;
+            if keys.is_empty() {
+                return Err(format!(
+                    "{what}: a dimension step needs `keys`, the natural key (keys = {{ \"顧客コード\" = \"customer_code\" }} or keys = [\"customer_code\"])"
+                ));
+            }
+            StepKind::Dimension(Box::new(crate::dimension::DimensionSpec {
+                url: s("url")?,
+                table: s("table")?,
+                keys,
+                fields: cols("fields")?,
+                update: cols("update")?,
+                update_all: cols("update-all")?,
+                key: s("key")?,
+                output: opt("output")?,
+                version: opt("version")?,
+                valid_from: opt("valid-from")?.unwrap_or_else(|| "date_from".into()),
+                valid_to: opt("valid-to")?.unwrap_or_else(|| "date_to".into()),
+                date: opt("date")?,
+                start: opt("start")?.unwrap_or_else(|| crate::dimension::START.into()),
+                end: opt("end")?.unwrap_or_else(|| crate::dimension::END.into()),
+            }))
         }
         "diff" => {
             let step = |k: &str| text(req(k)?, k).map_err(|e| format!("{what}: {e}"));
@@ -1740,6 +1791,44 @@ impl PipelineDef {
                         let _ = writeln!(o, "group = [{}]", items.join(", "));
                     }
                     opt(&mut o, "memory", memory);
+                }
+                StepKind::Dimension(d) => {
+                    let _ = writeln!(o, "url = {}\ntable = {}", q(&d.url), q(&d.table));
+                    let mut named = |k: &str, v: &[(String, String)]| {
+                        if v.is_empty() {
+                            return;
+                        }
+                        if v.iter().all(|(a, b)| a == b) {
+                            let items: Vec<String> = v.iter().map(|(a, _)| q(a)).collect();
+                            let _ = writeln!(o, "{k} = [{}]", items.join(", "));
+                        } else {
+                            let items: Vec<String> = v
+                                .iter()
+                                .map(|(a, b)| format!("{} = {}", key(a), q(b)))
+                                .collect();
+                            let _ = writeln!(o, "{k} = {{ {} }}", items.join(", "));
+                        }
+                    };
+                    named("keys", &d.keys);
+                    named("fields", &d.fields);
+                    named("update", &d.update);
+                    named("update-all", &d.update_all);
+                    let _ = writeln!(o, "key = {}", q(&d.key));
+                    opt(&mut o, "output", &d.output);
+                    opt(&mut o, "version", &d.version);
+                    if d.valid_from != "date_from" {
+                        let _ = writeln!(o, "valid-from = {}", q(&d.valid_from));
+                    }
+                    if d.valid_to != "date_to" {
+                        let _ = writeln!(o, "valid-to = {}", q(&d.valid_to));
+                    }
+                    opt(&mut o, "date", &d.date);
+                    if d.start != crate::dimension::START {
+                        let _ = writeln!(o, "start = {}", q(&d.start));
+                    }
+                    if d.end != crate::dimension::END {
+                        let _ = writeln!(o, "end = {}", q(&d.end));
+                    }
                 }
                 StepKind::Diff {
                     reference,
