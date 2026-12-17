@@ -7,9 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [0.4.0] - 2026-12-17
+## [0.4.1] - 2026-12-17
 
-Roadmap Phase 3 (standard transforms): joins, lookups, routing, validation, pivots, window functions and change detection, with Apache Hop imports for each. Every step that holds rows keeps within `memory` and spills to temporary files beyond it.
+Completes roadmap Phase 3 with slowly changing dimensions.
 
 ### Added
 
@@ -290,7 +290,8 @@ First published release (`hoppin` (CLI, `cargo install hoppin`), `hoppin-core`, 
 
 - `--on-missing delete`: months with no file are now deleted without being required in the stage checks, so the run no longer aborts; a run where every month is cleared skips the stage entirely. Cleared months are recorded in the new `cleared_periods` history column ([#7])
 
-[Unreleased]: https://github.com/kent-tokyo/hoppin/compare/v0.4.0...HEAD
+[Unreleased]: https://github.com/kent-tokyo/hoppin/compare/v0.4.1...HEAD
+[0.4.1]: https://github.com/kent-tokyo/hoppin/compare/v0.4.0...v0.4.1
 [0.4.0]: https://github.com/kent-tokyo/hoppin/compare/v0.3.1...v0.4.0
 [0.3.1]: https://github.com/kent-tokyo/hoppin/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/kent-tokyo/hoppin/compare/v0.1.3...v0.3.0
