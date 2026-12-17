@@ -309,7 +309,37 @@ pub async fn pipeline_of(id: u64) -> Option<Pipeline> {
 /// Runs the pipeline of run `id` again.
 pub async fn again(id: u64, secrets: Vec<(String, String)>, base_dir: PathBuf) -> Option<u64> {
     let p = pipeline_of(id).await?;
-    Some(start_job(p, secrets, base_dir, Some(id), None).await)
+    Some(start_job(p, secrets, base_dir, Some(id), None, None).await)
+}
+
+/// Runs the workflow of run `id` again from the action that failed, so the
+/// actions that succeeded before it are not run again.
+pub async fn resume(
+    id: u64,
+    secrets: Vec<(String, String)>,
+    base_dir: PathBuf,
+) -> Result<u64, String> {
+    let p = pipeline_of(id)
+        .await
+        .ok_or_else(|| format!("no run {id}"))?;
+    if !p.is_workflow() {
+        return Err(
+            "a pipeline that fails writes nothing, so there is nothing to resume: run it again"
+                .into(),
+        );
+    }
+    let answer = status(id)
+        .await
+        .and_then(|s| s.answer)
+        .ok_or_else(|| format!("run {id} has not ended"))?;
+    let failed = answer
+        .actions
+        .iter()
+        .rev()
+        .find(|a| !a.ok && a.depth == 0)
+        .map(|a| a.name.clone())
+        .ok_or_else(|| format!("run {id} has no failed action to resume from"))?;
+    Ok(start_job(p, secrets, base_dir, Some(id), None, Some(failed)).await)
 }
 
 /// Answer of `GET /api/pipeline/run/{id}`.
@@ -334,13 +364,13 @@ fn jobs() -> &'static Mutex<Vec<Arc<Job>>> {
 
 /// Starts the whole pipeline on its own thread; follow it with [`status`].
 pub async fn start(p: Pipeline, secrets: Vec<(String, String)>, base_dir: PathBuf) -> u64 {
-    start_job(p, secrets, base_dir, None, None).await
+    start_job(p, secrets, base_dir, None, None, None).await
 }
 
 /// Starts `p` for a schedule (no secrets: passwords come from environment
 /// variables); `trigger` names it in the history.
 pub async fn start_triggered(p: Pipeline, base_dir: PathBuf, trigger: String) -> u64 {
-    start_job(p, Vec::new(), base_dir, None, Some(trigger)).await
+    start_job(p, Vec::new(), base_dir, None, Some(trigger), None).await
 }
 
 /// Whether run `id` is still going.
@@ -354,6 +384,7 @@ async fn start_job(
     base_dir: PathBuf,
     again_of: Option<u64>,
     trigger: Option<String>,
+    resume_from: Option<String>,
 ) -> u64 {
     let started_at = history::now_millis();
     let stored = match history::store() {
@@ -396,6 +427,7 @@ async fn start_job(
                 progress: Some(job.progress.clone()),
                 cancel: Some(job.cancel.clone()),
                 reject_file,
+                resume_from,
             },
         );
         a.cancelled = job.cancel.load(Ordering::Relaxed) && a.problem.is_some();
@@ -478,6 +510,8 @@ struct Watch {
     progress: Option<Arc<Progress>>,
     cancel: Option<Arc<AtomicBool>>,
     reject_file: Option<PathBuf>,
+    /// Workflows: the action to start at.
+    resume_from: Option<String>,
 }
 
 /// `p` with every secret declared as a parameter: passwords such as
@@ -506,7 +540,7 @@ fn run_with(
         ..RunAnswer::default()
     };
     if p.is_workflow() {
-        run_workflow(p, secrets, base_dir, watch.cancel, &mut answer);
+        run_workflow(p, secrets, base_dir, watch, &mut answer);
         answer.millis = started.elapsed().as_millis() as u64;
         return answer;
     }
@@ -547,7 +581,7 @@ fn run_workflow(
     p: &Pipeline,
     secrets: &[(String, String)],
     base_dir: &Path,
-    cancel: Option<Arc<AtomicBool>>,
+    watch: Watch,
     answer: &mut RunAnswer,
 ) {
     let a = compose(p);
@@ -563,7 +597,8 @@ fn run_workflow(
         }
     };
     let opts = RunOptions {
-        cancel,
+        cancel: watch.cancel,
+        resume_from: watch.resume_from,
         ..options(base_dir, secrets)
     };
     match workflow::run(&def, &opts) {
@@ -1076,6 +1111,61 @@ when = "false"
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
         }
         panic!("run {id} did not end");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn workflows_resume_from_the_failed_action() {
+        let dir = tempfile::tempdir().unwrap();
+        let wf = parse_text(
+            r#"
+format = 1
+name = "月次"
+
+[[actions]]
+name = "準備"
+type = "log"
+text = "開始"
+
+[[actions]]
+name = "確認"
+type = "file-exists"
+file = "入力.csv"
+
+[[actions]]
+name = "完了"
+type = "log"
+text = "終了"
+
+[[hops]]
+from = "準備"
+to = "確認"
+
+[[hops]]
+from = "確認"
+to = "完了"
+"#,
+        )
+        .pipeline
+        .unwrap();
+        let base = dir.path().to_path_buf();
+        let id = start(wf.clone(), Vec::new(), base.clone()).await;
+        let a = finished(id).await.answer.unwrap();
+        assert!(a.problem.is_some());
+        std::fs::write(dir.path().join("入力.csv"), "a\n").unwrap();
+        let id2 = resume(id, Vec::new(), base.clone()).await.unwrap();
+        let a = finished(id2).await.answer.unwrap();
+        assert_eq!(a.problem, None);
+        let ran: Vec<_> = a.actions.iter().map(|x| x.name.as_str()).collect();
+        assert_eq!(ran, ["確認", "完了"]);
+        // Nothing failed: nothing to resume.
+        let e = resume(id2, Vec::new(), base.clone()).await.unwrap_err();
+        assert!(e.contains("no failed action"), "{e}");
+        // Pipelines are run again instead.
+        let (_d, p) = setup();
+        let id3 = start(p, Vec::new(), base.clone()).await;
+        finished(id3).await;
+        let e = resume(id3, Vec::new(), base).await.unwrap_err();
+        assert!(e.contains("run it again"), "{e}");
     }
 
     #[tokio::test(flavor = "multi_thread")]

@@ -31,6 +31,8 @@
 //!   retention) or, without one, since it started;
 //!   `GET /api/pipeline/runs/{id}`: the pipeline a run ran;
 //!   `POST /api/pipeline/runs/{id}/again` (`{secrets}`): run it again;
+//!   `POST /api/pipeline/runs/{id}/resume` (`{secrets}`): run a workflow
+//!   again from the action that failed;
 //!   `GET /api/pipeline/runs/{id}/rejected`: the rows its steps rejected
 //!   (CSV); `POST /api/pipeline/run/{id}/cancel`: stop a run, writing
 //!   nothing
@@ -99,6 +101,7 @@ pub fn router() -> Router {
         .route("/api/pipeline/runs", get(pipeline_runs))
         .route("/api/pipeline/runs/{id}", get(pipeline_of_run))
         .route("/api/pipeline/runs/{id}/again", post(pipeline_run_again))
+        .route("/api/pipeline/runs/{id}/resume", post(pipeline_run_resume))
         .route(
             "/api/pipeline/runs/{id}/rejected",
             get(pipeline_run_rejected),
@@ -436,6 +439,16 @@ async fn pipeline_run_again(
             Json(ApiError::new(format!("no run {id}"))),
         )
             .into_response(),
+    }
+}
+
+async fn pipeline_run_resume(
+    axum::extract::Path(id): axum::extract::Path<u64>,
+    Json(a): Json<Again>,
+) -> Response {
+    match run::resume(id, a.secrets, base_dir()).await {
+        Ok(id) => Json(Started { id }).into_response(),
+        Err(e) => bad_request(e),
     }
 }
 

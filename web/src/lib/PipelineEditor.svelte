@@ -22,6 +22,7 @@
     Redo2,
     Network,
     CalendarClock,
+    StepForward,
   } from '@lucide/svelte';
   import { i18n } from './i18n.svelte';
   import { listenForDrops } from './drop';
@@ -60,6 +61,7 @@
     inputOf,
     pipelineOfRun,
     runAgain,
+    resumeRun,
     runHistory,
     cancelRun,
     deleteSchedule,
@@ -548,6 +550,17 @@
     } catch (err) {
       loadError = failure(err);
     }
+  }
+
+  /** The top-level action a workflow run failed at, if any. */
+  function failedAction(a: RunAnswer | null | undefined): string | null {
+    return [...(a?.actions ?? [])].reverse().find((x) => !x.ok && x.depth === 0)?.name ?? null;
+  }
+
+  /** Runs a failed workflow again from the action that failed. */
+  async function resume(id: number) {
+    if (!confirm(t('pe.resumeConfirm'))) return;
+    await follow(() => resumeRun(id, secretList()));
   }
 
   async function openRun(e: RunEntry) {
@@ -1043,11 +1056,18 @@
       <TriangleAlert size={16} strokeWidth={1.5} /><span><strong>{t('pe.runFailed')}</strong>
         <span class="mono">{rp.message}</span></span>
     </button>
+    {@const from = failedAction(runResult)}
     <div class="retry">
+      {#if from && runId !== null}
+        {@const failedRun = runId}
+        <button class="btn" onclick={() => resume(failedRun)} disabled={running}>
+          <StepForward size={16} strokeWidth={1.5} />{t('pe.resume', { name: from })}
+        </button>
+      {/if}
       <button class="btn" onclick={runNow} disabled={!answer || !!problem || running}>
         <RotateCcw size={16} strokeWidth={1.5} />{t('pe.history.again')}
       </button>
-      <span class="muted small">{t('pe.history.againHint')}</span>
+      <span class="muted small">{from ? t('pe.resumeHint') : t('pe.history.againHint')}</span>
     </div>
   {:else if runResult}
     <div class="banner ok" role="status">

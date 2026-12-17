@@ -368,3 +368,29 @@ test('a connection saved in one pipeline can be used in another', async ({ page 
   await page.getByRole('button', { name: 'Remove from saved connections' }).click();
   await expect(page.getByLabel('Use a saved connection')).toHaveCount(0);
 });
+
+test('a failed workflow resumes from the action that failed', async ({ page }) => {
+  await openWith(page, {
+    kind: 'workflow',
+    name: '月次',
+    description: null,
+    parameters: [],
+    steps: [
+      { name: '準備', type: 'log', fields: [field('text', '"開始"')] },
+      { name: '確認', type: 'file-exists', fields: [field('file', '"再開用.csv"')] },
+      { name: '完了', type: 'log', fields: [field('text', '"終了"')] },
+    ],
+    hops: [
+      { from: '準備', to: '確認', when: 'success' },
+      { from: '確認', to: '完了', when: 'success' },
+    ],
+    layout: {},
+  });
+  page.on('dialog', (d) => d.accept());
+  await page.locator('.toolbar button', { hasText: /^\s*Run\s*$/ }).click();
+  const resume = page.getByRole('button', { name: 'Resume from 確認' });
+  await expect(resume).toBeVisible();
+  writeFileSync(join(WORK, '再開用.csv'), 'a\n1\n');
+  await resume.click();
+  await expect(page.locator('.banner.ok')).toContainText('2 actions ran');
+});

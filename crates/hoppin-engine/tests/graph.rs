@@ -441,3 +441,59 @@ text = "開始"
     let e = hoppin_engine::workflow::run(&wf, &o).unwrap_err();
     assert!(e.contains("cancelled before action `記録`"), "{e}");
 }
+
+#[test]
+fn workflows_resume_from_the_action_that_failed() {
+    let d = dir("resume-wf");
+    let wf = hoppin_engine::workflow::parse(
+        r#"
+format = 1
+name = "月次"
+
+[[actions]]
+name = "準備"
+type = "log"
+text = "開始"
+
+[[actions]]
+name = "確認"
+type = "file-exists"
+file = "入力.csv"
+
+[[actions]]
+name = "完了"
+type = "log"
+text = "終了"
+
+[[hops]]
+from = "準備"
+to = "確認"
+
+[[hops]]
+from = "確認"
+to = "完了"
+"#,
+    )
+    .unwrap();
+    let first = hoppin_engine::workflow::run(&wf, &opts(&d)).unwrap();
+    assert!(!first.ok);
+    let ran: Vec<_> = first.actions.iter().map(|a| a.name.as_str()).collect();
+    assert_eq!(ran, ["準備", "確認"]);
+
+    std::fs::write(d.join("入力.csv"), "a\n1\n").unwrap();
+    let o = RunOptions {
+        resume_from: Some("確認".into()),
+        ..opts(&d)
+    };
+    let again = hoppin_engine::workflow::run(&wf, &o).unwrap();
+    assert!(again.ok);
+    let ran: Vec<_> = again.actions.iter().map(|a| a.name.as_str()).collect();
+    assert_eq!(ran, ["確認", "完了"]);
+
+    let o = RunOptions {
+        resume_from: Some("確忍".into()),
+        ..opts(&d)
+    };
+    let e = hoppin_engine::workflow::run(&wf, &o).unwrap_err();
+    assert!(e.contains("no action `確忍`"), "{e}");
+}

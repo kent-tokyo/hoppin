@@ -14,14 +14,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Web editor: **Stop** cancels a running pipeline or workflow; it ends after the current batch of rows (a workflow before its next action) and writes nothing. Every row a run rejects (not only the first ones in the report) can be downloaded as CSV (step, file, row, column, reason, then the row's values; UTF-8 with BOM for spreadsheets) from the run's banner or the history. New API `POST /api/pipeline/run/{id}/cancel` and `GET /api/pipeline/runs/{id}/rejected`. Engine: `RunOptions::cancel` and `RunOptions::reject_file`
 - Web editor: **Schedules** runs the open pipeline or workflow every N minutes (5–1440), every day, on chosen weekdays or on a day of each month, at a time on the computer's clock, while `hoppin serve` is running. Schedules are kept in the history database (without passwords; password parameters with no value are listed as environment variables `hoppin serve` needs), can be paused, edited, opened and deleted, and the runs they start are marked in the history. New API `GET/POST /api/schedules`, `GET/DELETE /api/schedules/{id}`
 - Web editor: database connections can be saved for other pipelines (name and URL, never the password) and picked from **Use a saved connection**. Their passwords can be kept in the computer's credential store (Keychain on macOS, Credential Manager on Windows, Secret Service on Linux) under `<NAME>_PASSWORD`; previews, runs, connection tests and scheduled runs use a kept password when none is typed or set as an environment variable. `hoppin serve --no-keychain` never touches the credential store. New API `GET/POST /api/connections`, `DELETE /api/connections/{name}`
+- Web editor: a failed workflow can be resumed from the action that failed (**Resume from …**): the actions that succeeded before it are not run again. New API `POST /api/pipeline/runs/{id}/resume`. Engine: `RunOptions::resume_from` starts a workflow at the named action
 
 ### Fixed
 
 - Web editor: the port field of a database connection sat on top of the password field
 - Web editor: a run or preview with a database password typed in the page stopped with `unknown parameter <NAME>_PASSWORD`, because the password is only named inside the connection URL
-
-### Fixed
-
 - Linux: peak memory of `hoppin` was about 2.3× higher than needed (28–30 MB instead of 12–13 MB for `inspect` / `convert` of 10M CSV rows, 33 → 14 MB when writing a 200,000-row CSV to `.xlsx`) on systems where transparent huge pages are always on: mimalloc backed its arenas with 2 MB pages. mimalloc is now built without them; speed is unchanged and macOS / Windows are not affected ([#86])
 
 ## [0.6.0] - 2026-12-17

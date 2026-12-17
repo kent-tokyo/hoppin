@@ -197,6 +197,9 @@ export const runHistory = () => call<RunList>('/api/pipeline/runs', {});
 export const pipelineOfRun = (id: number) => call<Pipeline>(`/api/pipeline/runs/${id}`, {});
 export const runAgain = (id: number, secrets: Secrets) =>
   call<{ id: number }>(`/api/pipeline/runs/${id}/again`, json({ secrets }));
+/** Runs a failed workflow again from the action that failed. */
+export const resumeRun = (id: number, secrets: Secrets) =>
+  call<{ id: number }>(`/api/pipeline/runs/${id}/resume`, json({ secrets }));
 export const runStatus = (id: number) => call<RunStatus>(`/api/pipeline/run/${id}`, {});
 /** When a schedule runs; times are HH:MM on the server's clock. */
 export type Timetable =

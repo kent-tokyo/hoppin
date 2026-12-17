@@ -783,8 +783,20 @@ fn run_at(def: &WorkflowDef, opts: &RunOptions, depth: usize) -> Result<Workflow
         depth,
         stop: None,
     };
+    let entry = match &opts.resume_from {
+        None => starts(def),
+        Some(name) => match def.actions.iter().position(|a| a.name == *name) {
+            Some(i) => vec![i],
+            None => {
+                let hint = closest(name, def.actions.iter().map(|a| a.name.as_str()))
+                    .map(|c| format!(" (did you mean {c}?)"))
+                    .unwrap_or_default();
+                return Err(format!("no action `{name}` to resume from{hint}"));
+            }
+        },
+    };
     let mut last = true;
-    for i in starts(def) {
+    for i in entry {
         last = ctx.visit(i)?;
         if ctx.stop.is_some() {
             break;
@@ -1193,6 +1205,7 @@ impl Ctx<'_> {
             progress: None,
             cancel: self.opts.cancel.clone(),
             reject_file: None,
+            resume_from: None,
         })
     }
 }
