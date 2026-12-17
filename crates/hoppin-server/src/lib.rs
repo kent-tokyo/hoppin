@@ -26,8 +26,9 @@
 //!   relative paths read from the folder `hoppin serve` was started in
 //!   (see [`run`]); `secrets` are values typed in the editor and never
 //!   saved (passwords), given like `--param`
-//! - `GET /api/pipeline/runs`: runs since `hoppin serve` started, newest
-//!   first; `GET /api/pipeline/runs/{id}`: the pipeline a run ran;
+//! - `GET /api/pipeline/runs`: `{runs, store}`, past runs newest first,
+//!   from the history file `hoppin serve` keeps (`store`: its path and
+//!   retention) or, without one, since it started; `GET /api/pipeline/runs/{id}`: the pipeline a run ran;
 //!   `POST /api/pipeline/runs/{id}/again` (`{secrets}`): run it again
 //! - `POST /api/db/test` (`{url, parameters, secrets}`): connects and
 //!   lists the tables (see [`db`])
@@ -38,6 +39,7 @@
 
 pub mod db;
 pub mod excel;
+pub mod history;
 pub mod messages;
 pub mod pipeline;
 pub mod run;
@@ -364,16 +366,16 @@ struct Started {
 
 async fn pipeline_run(Json(r): Json<run::RunRequest>) -> Json<Started> {
     Json(Started {
-        id: run::start(r.pipeline, r.secrets, base_dir()),
+        id: run::start(r.pipeline, r.secrets, base_dir()).await,
     })
 }
 
-async fn pipeline_runs() -> Json<Vec<run::RunEntry>> {
-    Json(run::history())
+async fn pipeline_runs() -> Json<run::RunList> {
+    Json(run::history().await)
 }
 
 async fn pipeline_of_run(axum::extract::Path(id): axum::extract::Path<u64>) -> Response {
-    match run::pipeline_of(id) {
+    match run::pipeline_of(id).await {
         Some(p) => Json(p).into_response(),
         None => (
             StatusCode::NOT_FOUND,
@@ -393,7 +395,7 @@ async fn pipeline_run_again(
     axum::extract::Path(id): axum::extract::Path<u64>,
     Json(a): Json<Again>,
 ) -> Response {
-    match run::again(id, a.secrets, base_dir()) {
+    match run::again(id, a.secrets, base_dir()).await {
         Some(id) => Json(Started { id }).into_response(),
         None => (
             StatusCode::NOT_FOUND,
@@ -408,7 +410,7 @@ async fn db_test(Json(r): Json<db::DbRequest>) -> Json<db::DbAnswer> {
 }
 
 async fn pipeline_run_status(axum::extract::Path(id): axum::extract::Path<u64>) -> Response {
-    match run::status(id) {
+    match run::status(id).await {
         Some(s) => Json(s).into_response(),
         None => (
             StatusCode::NOT_FOUND,

@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 const WORK = join(import.meta.dirname, '.work');
@@ -230,4 +230,40 @@ test('columns are picked, renamed and typed from the columns coming in', async (
   await page.locator('.toolbar button', { hasText: /^\s*Run\s*$/ }).click();
   await expect(page.locator('.banner.ok')).toBeVisible();
   expect(readFileSync(join(WORK, '列.csv'), 'utf8').split('\n')[0]).toBe('店舗,売上金額');
+});
+
+test('runs are listed in the history kept on disk', async ({ page }) => {
+  await openWith(page, FILTER);
+  page.on('dialog', (d) => d.accept());
+  await page.locator('.toolbar button', { hasText: /^\s*Run\s*$/ }).click();
+  await expect(page.locator('.banner.ok')).toBeVisible();
+  await page.locator('.toolbar button', { hasText: 'History' }).click();
+  const history = page.locator('section.history');
+  await expect(history).toContainText('kept 90 days in');
+  await expect(history).toContainText('history.sqlite');
+  const row = history.locator('tbody tr').first();
+  await expect(row).toContainText('東京の売上');
+  await expect(row).toContainText(/Definition [0-9a-f]{7}/);
+  expect(existsSync(join(WORK, '.hoppin', 'history.sqlite'))).toBe(true);
+});
+
+test('a long run shows rows per second for each step', async ({ page }) => {
+  const lines = ['番号,店舗,金額'];
+  for (let i = 0; i < 1_500_000; i++) lines.push(`${i},東京,${i % 1000}`);
+  writeFileSync(join(WORK, '大量.csv'), lines.join('\n') + '\n');
+  await openWith(page, {
+    ...FILTER,
+    name: '大量',
+    steps: [
+      { name: '読込', type: 'csv-input', fields: [field('file', '"大量.csv"')] },
+      { name: '出力', type: 'csv-output', fields: [field('file', '"大量_out.csv"')] },
+    ],
+    hops: [{ from: '読込', to: '出力', when: 'rows' }],
+    layout: {},
+  });
+  page.on('dialog', (d) => d.accept());
+  await page.locator('.toolbar button', { hasText: /^\s*Run\s*$/ }).click();
+  await expect(page.locator('.node[data-name="出力"] .rate')).toContainText(/rows\/s/, { timeout: 15_000 });
+  await expect(page.locator('.banner.ok')).toContainText('wrote 1,500,000', { timeout: 30_000 });
+  await expect(page.locator('.rate')).toHaveCount(0);
 });

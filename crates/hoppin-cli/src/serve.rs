@@ -1,6 +1,7 @@
 //! `hoppin serve`: the web UI on this computer.
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::path::PathBuf;
 
 pub const DEFAULT_PORT: u16 = 4580;
 
@@ -8,13 +9,19 @@ const HELP: &str = "\
 hoppin serve: open the Hoppin web UI in a browser
 
 Usage:
-  hoppin serve [--port N] [--host ADDR] [--open]
+  hoppin serve [--port N] [--host ADDR] [--open] [--history FILE]
+               [--keep-days N] [--no-history]
 
 Options:
-  --port N      port to listen on (default 4580)
-  --host ADDR   address to listen on (default 127.0.0.1, this computer only;
-                0.0.0.0 makes the UI reachable from other computers)
-  --open        open the UI in the default browser
+  --port N          port to listen on (default 4580)
+  --host ADDR       address to listen on (default 127.0.0.1, this computer
+                    only; 0.0.0.0 makes the UI reachable from other computers)
+  --open            open the UI in the default browser
+  --history FILE    where past runs are kept (default
+                    .hoppin/history.sqlite in this folder); passwords are
+                    never stored
+  --keep-days N     delete runs older than N days (default 90; 0 keeps all)
+  --no-history      keep runs only until hoppin serve stops
 
 Exit status 3: the port is already in use.";
 
@@ -23,6 +30,10 @@ pub struct Args {
     pub host: IpAddr,
     pub port: u16,
     pub open: bool,
+    /// None: the default file; `--no-history` empties it.
+    pub history: Option<PathBuf>,
+    pub no_history: bool,
+    pub keep_days: u32,
 }
 
 pub fn parse(args: &[String]) -> Result<Option<Args>, String> {
@@ -30,6 +41,9 @@ pub fn parse(args: &[String]) -> Result<Option<Args>, String> {
         host: IpAddr::V4(Ipv4Addr::LOCALHOST),
         port: DEFAULT_PORT,
         open: false,
+        history: None,
+        no_history: false,
+        keep_days: hoppin_server::history::DEFAULT_KEEP_DAYS,
     };
     let mut it = args.iter();
     while let Some(arg) = it.next() {
@@ -49,6 +63,14 @@ pub fn parse(args: &[String]) -> Result<Option<Args>, String> {
                 a.host = v.parse().map_err(|_| format!("invalid address `{v}`"))?;
             }
             "--open" => a.open = true,
+            "--history" => a.history = Some(PathBuf::from(value(arg)?)),
+            "--no-history" => a.no_history = true,
+            "--keep-days" => {
+                let v = value(arg)?;
+                a.keep_days = v
+                    .parse()
+                    .map_err(|_| format!("invalid number of days `{v}`"))?;
+            }
             other => return Err(format!("unknown option `{other}`")),
         }
     }
@@ -87,6 +109,20 @@ pub fn run(args: &[String]) -> Result<u8, String> {
         println!("Hoppin {} web UI: {shown}", hoppin_core::VERSION);
         if !hoppin_server::has_ui() {
             println!("(this build has no web UI, only the API; see web/README.md)");
+        }
+        if !a.no_history {
+            let path = a.history.clone().unwrap_or_else(|| {
+                hoppin_server::history::default_path(
+                    &std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
+                )
+            });
+            match hoppin_server::history::Store::open(&path, a.keep_days).await {
+                Ok(store) => {
+                    println!("Run history: {}", path.display());
+                    let _ = hoppin_server::history::install(store);
+                }
+                Err(e) => eprintln!("warning: no run history ({e})"),
+            }
         }
         println!("Press Ctrl+C to stop.");
         if a.open {
@@ -152,5 +188,18 @@ mod tests {
         assert!(parse(&s(&["--help"])).unwrap().is_none());
         assert!(parse(&s(&["--port", "x"])).is_err());
         assert!(parse(&s(&["--bogus"])).is_err());
+    }
+
+    #[test]
+    fn history_options() {
+        let a = parse(&[]).unwrap().unwrap();
+        assert_eq!((a.history, a.no_history, a.keep_days), (None, false, 90));
+        let a = parse(&s(&["--history", "h.sqlite", "--keep-days", "365"]))
+            .unwrap()
+            .unwrap();
+        assert_eq!(a.history.as_deref(), Some(std::path::Path::new("h.sqlite")));
+        assert_eq!(a.keep_days, 365);
+        assert!(parse(&s(&["--no-history"])).unwrap().unwrap().no_history);
+        assert!(parse(&s(&["--keep-days", "-1"])).is_err());
     }
 }
