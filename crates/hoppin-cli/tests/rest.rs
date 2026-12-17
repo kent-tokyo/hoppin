@@ -277,3 +277,110 @@ file = "out.csv"
     assert!(err.contains("needs `next`"), "{err}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn http_step_per_row() {
+    let busy = std::sync::atomic::AtomicBool::new(true);
+    let (base, seen) = serve(move |req, _| {
+        if req.0.starts_with("/flaky") && busy.swap(false, std::sync::atomic::Ordering::SeqCst) {
+            return (503, vec![("Retry-After", "0".into())], "busy".into());
+        }
+        if req.0.starts_with("/flaky") {
+            return (201, vec![("X-Id", "42".into())], format!("got {}", req.2));
+        }
+        let id = req.0.rsplit('=').next().unwrap().to_string();
+        let status = if id == "404" { 404 } else { 200 };
+        (status, vec![], format!(r#"{{"id":"{id}"}}"#))
+    });
+    let dir = temp("http");
+    let def = dir.join("p.hoppin.toml");
+    std::fs::write(
+        &def,
+        format!(
+            r#"
+[[steps]]
+name = "ids"
+type = "data-grid"
+columns = ["id", "token", "url"]
+rows = [["1", "a", "{base}/flaky"], ["404", "", "http://127.0.0.1:1/nothing"]]
+
+[[steps]]
+name = "get"
+type = "http"
+url = "{base}/items?lang=ja"
+params = {{ id = "id" }}
+header-columns = {{ X-Token = "token" }}
+headers = {{ Authorization = "Bearer ${{API_TOKEN}}" }}
+result = "本文"
+status = "code"
+
+[[steps]]
+name = "post"
+type = "http"
+url-column = "url"
+method = "POST"
+body-column = "本文"
+content-type = "text/plain"
+result = "answer"
+status = "post_code"
+response-headers = "headers"
+
+[[steps]]
+name = "out"
+type = "csv-output"
+file = "out.csv"
+
+[[steps]]
+name = "bad"
+type = "csv-output"
+file = "bad.csv"
+
+[[hops]]
+from = "ids"
+to = "get"
+[[hops]]
+from = "get"
+to = "post"
+[[hops]]
+from = "post"
+to = "out"
+[[hops]]
+from = "post"
+to = "bad"
+when = "error"
+"#
+        ),
+    )
+    .unwrap();
+    let (code, out, err) = hoppin(&["run", def.to_str().unwrap()]);
+    assert_eq!(code, Some(0), "{out}{err}");
+    let text = std::fs::read_to_string(dir.join("out.csv")).unwrap();
+    let mut lines = text.lines();
+    assert_eq!(
+        lines.next().unwrap(),
+        "id,token,url,本文,code,answer,post_code,headers"
+    );
+    let row = lines.next().unwrap();
+    assert!(
+        row.starts_with(&format!(
+            "1,a,{base}/flaky,\"{{\"\"id\"\":\"\"1\"\"}}\",200,\"got {{\"\"id\"\":\"\"1\"\"}}\",201,"
+        )) && row.contains("x-id"),
+        "{text}"
+    );
+    assert!(lines.next().is_none(), "{text}");
+    // The unreachable URL goes to the error route, with the 404 kept.
+    let bad = std::fs::read_to_string(dir.join("bad.csv")).unwrap();
+    assert!(
+        bad.contains("404,,http://127.0.0.1:1/nothing") && bad.contains("could not be reached"),
+        "{bad}"
+    );
+    let seen = seen.lock().unwrap();
+    let find = |path: &str| seen.iter().find(|r| r.0 == path).unwrap();
+    let first = find("/items?lang=ja&id=1");
+    assert_eq!(header(first, "x-token"), Some("a"));
+    assert_eq!(header(first, "authorization"), Some("Bearer t0ken"));
+    assert_eq!(header(find("/items?lang=ja&id=404"), "x-token"), None);
+    assert_eq!(header(find("/flaky"), "content-type"), Some("text/plain"));
+    assert_eq!(seen.len(), 4, "the 503 is tried again");
+    let _ = std::fs::remove_dir_all(&dir);
+}
