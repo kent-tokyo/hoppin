@@ -57,6 +57,9 @@ Without `[[hops]]`, steps run in the order written: an input first, transforms, 
 | `calc` | `columns = { "税込" = "round(金額 * 1.1)" }`: set columns from [expressions](#expressions); an existing column is replaced, a new one is added at the end; later columns can use earlier ones |
 | `map` | `column`, `values = { "A" = "法人", "B" = "個人" }`; `to` (write to this column instead), `default` (for values not in the table; without it the value is kept, or empty with `to`). The key `""` matches empty values |
 | `if-null` | `columns = { "備考" = "なし", "数量" = "0" }` and / or `all = "0"`: fill empty values; the value is converted to the column's type (a value that does not fit stops the run before it starts) |
+| `sort` | `columns = ["支店", "金額 desc"]`: sort rows (`desc` for descending; empty values first, numbers by value, text by code point; equal rows keep their order); `memory` (see [sorting and grouping](#sorting-and-grouping)) |
+| `group-by` | `group = ["支店", "月"]`, `aggregates = { "売上" = "sum(金額)", "件数" = "count()" }`: one row per group, sorted by the group columns; without `group`, one row for all rows; `memory` |
+| `unique` | `columns = ["伝票番号"]` (all columns if left out): keep the first row of each value, drop the rest |
 | `pass` | nothing (keeps the place of a Hop Dummy transform) |
 | `csv-output` | `file`; `encoding` (UTF-8), `delimiter` (`,`) |
 | `excel-output` | `file` (`.xlsx`) |
@@ -156,6 +159,21 @@ Operators: `+`, `-`, `*`, `/`, `%`, `||` (joins text; an empty value joins as no
 Date patterns: `yyyy`, `yy`, `MM`, `M`, `dd`, `d`, `HH`, `mm`, `ss`, `SSS`; other characters (`/`, `-`, `年`) stand for themselves, letters go in single quotes (`'T'`). Regular expression patterns and date patterns are text in quotes, checked before the run starts.
 
 A `calc` column's type follows from its expression: `数量 * 2` with an integer column is an integer, `数量 * 単価` a decimal, `format_date(...)` text, `coalesce(数量, '0')` an integer (the text `'0'` is read as a number).
+
+## Sorting and grouping
+
+```toml
+[[steps]]
+name = "支店別"
+type = "group-by"
+group = ["支店", "年月"]
+aggregates = { "売上" = "sum(金額)", "件数" = "count()", "顧客数" = "count_distinct(顧客)", "品目" = "concat(品名, '、')" }
+memory = "512MB"
+```
+
+Aggregates: `sum(column)`, `avg(column)`, `min`, `max`, `count(column)` (rows where the column is not empty), `count()` (all rows), `count_distinct(column)`, `first(column)`, `last(column)` (the first / last non-empty value), `concat(column[, separator])` (`, ` if left out). `sum` and `avg` are exact decimals; a value that is not a number (business formats such as `1,234` count) rejects the row. `min` and `max` compare numbers by value, dates in order, text by code point.
+
+`sort` and `group-by` keep rows in memory up to `memory` (default `256MB`; `KB`, `MB`, `GB`). Beyond that they write sorted parts to temporary files and merge them, so input larger than memory works, at the cost of disk I/O. Temporary files go to the system temporary folder (`TMPDIR` / `TEMP`) and are deleted at the end of the run, also when it fails.
 
 ## Parameters
 

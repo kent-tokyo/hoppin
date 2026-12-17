@@ -65,6 +65,9 @@ pub fn transform(type_id: &str) -> Support {
         | "NullIf" => eq("calc (expressions)"),
         "ValueMapper" => eq("map"),
         "IfNull" => eq("if-null"),
+        "SortRows" => eq("sort"),
+        "GroupBy" | "MemoryGroupBy" => eq("group-by"),
+        "Unique" | "UniqueRowsByHashSet" => eq("unique"),
 
         // Phase 2: graph engine (blocking, empty streams, aborting a run).
         "Abort" | "BlockingTransform" | "BlockUntilTransformsFinish" | "DetectEmptyStream" => {
@@ -78,12 +81,7 @@ pub fn transform(type_id: &str) -> Support {
         | "Coalesce"
         | "SwitchCase"
         | "Append"
-        | "SortRows"
         | "SortedMerge"
-        | "Unique"
-        | "UniqueRowsByHashSet"
-        | "GroupBy"
-        | "MemoryGroupBy"
         | "MergeJoin"
         | "MultiwayMergeJoin"
         | "JoinRows"

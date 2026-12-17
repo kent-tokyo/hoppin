@@ -149,3 +149,128 @@ fn friendly_definition_errors() {
     let e = with("type = \"if-null\"");
     assert!(e.contains("needs `columns`"), "{e}");
 }
+
+#[test]
+fn sort_group_by_unique() {
+    let d = dir("group");
+    let mut csv = String::from("伝票,区分,数量,単価\n");
+    for i in 0..2000 {
+        let k = ["A", "B", "C"][i % 3];
+        csv.push_str(&format!("S{i},{k},{},{}\n", i % 5 + 1, 100 * (i % 7)));
+    }
+    std::fs::write(d.join("in.csv"), &csv).unwrap();
+    let src = |memory: &str| {
+        format!(
+            r#"
+[[steps]]
+name = "読込"
+type = "csv-input"
+file = "in.csv"
+
+[[steps]]
+name = "型"
+type = "cast"
+columns = {{ "数量" = "integer", "単価" = "integer" }}
+
+[[steps]]
+name = "金額"
+type = "calc"
+columns = {{ "金額" = "数量 * 単価" }}
+
+[[steps]]
+name = "集計"
+type = "group-by"
+group = ["区分"]
+aggregates = {{ "件数" = "count()", "合計" = "sum(金額)", "最大" = "max(金額)", "平均単価" = "avg(単価)" }}
+memory = "{memory}"
+
+[[steps]]
+name = "並べ替え"
+type = "sort"
+columns = ["合計 desc"]
+memory = "{memory}"
+
+[[steps]]
+name = "集計表"
+type = "csv-output"
+file = "sum.csv"
+
+[[steps]]
+name = "単価一覧"
+type = "unique"
+columns = ["単価"]
+
+[[steps]]
+name = "単価順"
+type = "sort"
+columns = ["単価"]
+memory = "{memory}"
+
+[[steps]]
+name = "単価表"
+type = "csv-output"
+file = "prices.csv"
+
+[[hops]]
+from = "読込"
+to = "型"
+
+[[hops]]
+from = "型"
+to = "金額"
+
+[[hops]]
+from = "金額"
+to = "集計"
+
+[[hops]]
+from = "集計"
+to = "並べ替え"
+
+[[hops]]
+from = "並べ替え"
+to = "集計表"
+
+[[hops]]
+from = "金額"
+to = "単価一覧"
+
+[[hops]]
+from = "単価一覧"
+to = "単価順"
+
+[[hops]]
+from = "単価順"
+to = "単価表"
+"#
+        )
+    };
+    let mut first = None;
+    for memory in ["256MB", "1KB"] {
+        let def = parse(&src(memory)).unwrap();
+        let r = run(&def, &opts(&d)).unwrap();
+        assert_eq!(r.report.rejected, 0);
+        let sum = std::fs::read_to_string(d.join("sum.csv")).unwrap();
+        let prices = std::fs::read_to_string(d.join("prices.csv")).unwrap();
+        assert_eq!(
+            prices,
+            "伝票,区分,数量,単価,金額\nS0,A,1,0,0\nS1,B,2,100,200\nS2,C,3,200,600\nS3,A,4,300,1200\nS4,B,5,400,2000\nS5,C,1,500,500\nS6,A,2,600,1200\n"
+        );
+        let lines: Vec<&str> = sum.lines().collect();
+        assert_eq!(lines[0], "区分,件数,合計,最大,平均単価");
+        assert_eq!(lines.len(), 4);
+        match &first {
+            None => first = Some(sum),
+            Some(f) => assert_eq!(f, &sum, "spilling gives the same result"),
+        }
+        let group = r.steps.iter().find(|s| s.name == "集計").unwrap();
+        assert_eq!((group.rows_in, group.rows_out), (2000, 3));
+    }
+    // Hand-checked totals: 区分 A = rows 0, 3, 6, ...
+    let (mut n, mut total) = (0, 0);
+    for i in (0..2000).step_by(3) {
+        n += 1;
+        total += (i % 5 + 1) * 100 * (i % 7);
+    }
+    assert!(first.unwrap().contains(&format!("A,{n},{total},")));
+}

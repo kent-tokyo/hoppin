@@ -25,13 +25,13 @@ fn analyze_text() {
     let (ok, out, err) = hoppin(&["hop", "analyze", dir.to_str().unwrap()]);
     assert!(ok, "{err}");
     assert!(out.contains("Pipelines            2"), "{out}");
-    assert!(out.contains("with a Hoppin equivalent  8 (80.0%)"), "{out}");
+    assert!(out.contains("with a Hoppin equivalent  9 (90.0%)"), "{out}");
     assert!(
         out.contains("pipelines/01-load-sales.hpl  [ready after Phase 1]"),
         "{out}"
     );
     assert!(
-        out.contains("Phase 3: 商品マスター照合 (MergeJoin), 月次集計 (GroupBy)"),
+        out.contains("Phase 3: 商品マスター照合 (MergeJoin)"),
         "{out}"
     );
     assert!(out.contains("connection \"legacy\" (ORACLE)"), "{out}");
@@ -176,7 +176,7 @@ fn import_explains_what_is_missing() {
     ]);
     assert!(!ok, "{err}");
     assert!(
-        err.contains("月次集計 (GroupBy): planned for roadmap Phase 3"),
+        err.contains("商品マスター照合 (MergeJoin): planned for roadmap Phase 3"),
         "{err}"
     );
     let (ok, _, err) = hoppin(&["hop", "import", dir.join("main.hwf").to_str().unwrap()]);

@@ -17,7 +17,13 @@ pub enum Outcome {
         reason: String,
         column: Option<String>,
     },
+    /// The transform keeps the row until the input ends (a sort or an
+    /// aggregate); what it yields comes from [`Transform::finish`].
+    Hold,
 }
+
+/// Rows a transform yields after its input ended.
+pub type Rows<'a> = Box<dyn Iterator<Item = Result<Row, DataError>> + 'a>;
 
 /// A step between reader and writer.
 pub trait Transform {
@@ -26,6 +32,12 @@ pub trait Transform {
     fn output_schema(&mut self, input: &Schema) -> Result<Schema, DataError>;
 
     fn apply(&mut self, row: Row) -> Result<Outcome, DataError>;
+
+    /// Called once after the last row: the rows held back
+    /// ([`Outcome::Hold`]), in order.
+    fn finish(&mut self) -> Result<Rows<'_>, DataError> {
+        Ok(Box::new(std::iter::empty()))
+    }
 }
 
 fn missing(name: &str, schema: &Schema) -> DataError {

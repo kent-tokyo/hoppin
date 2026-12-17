@@ -188,6 +188,23 @@ pub enum StepKind {
         columns: Vec<(String, String)>,
         all: Option<String>,
     },
+    /// Sort rows: `"列"` or `"列 desc"`.
+    Sort {
+        columns: Vec<String>,
+        /// Memory before using temporary files (`512MB`).
+        memory: Option<String>,
+    },
+    /// One row per group with aggregates (`"合計" = "sum(金額)"`).
+    GroupBy {
+        group: Vec<String>,
+        aggregates: Vec<(String, String)>,
+        memory: Option<String>,
+    },
+    /// Keep the first row of each combination of `columns` (all columns
+    /// when empty).
+    Unique {
+        columns: Vec<String>,
+    },
     /// Passes rows through unchanged.
     Pass,
 }
@@ -209,6 +226,9 @@ pub const STEP_TYPES: &[&str] = &[
     "calc",
     "map",
     "if-null",
+    "sort",
+    "group-by",
+    "unique",
     "pass",
 ];
 
@@ -230,6 +250,9 @@ impl StepKind {
             StepKind::Calc { .. } => "calc",
             StepKind::Map { .. } => "map",
             StepKind::IfNull { .. } => "if-null",
+            StepKind::Sort { .. } => "sort",
+            StepKind::GroupBy { .. } => "group-by",
+            StepKind::Unique { .. } => "unique",
             StepKind::Pass => "pass",
         }
     }
@@ -488,6 +511,16 @@ pub fn parse(src: &str) -> Result<PipelineDef, String> {
     })
 }
 
+/// Checks a `memory` setting (`512MB`); `${...}` is checked when it runs.
+fn memory(m: Option<String>) -> Result<Option<String>, String> {
+    if let Some(v) = &m
+        && !v.contains("${")
+    {
+        crate::spill::parse_memory(v)?;
+    }
+    Ok(m)
+}
+
 fn parse_step(t: &Table, n: usize) -> Result<StepDef, String> {
     let name = match t.get("name") {
         Some(v) => text(v, "name")?,
@@ -512,6 +545,9 @@ fn parse_step(t: &Table, n: usize) -> Result<StepDef, String> {
         "calc" => &["columns"],
         "map" => &["column", "to", "values", "default"],
         "if-null" => &["columns", "all"],
+        "sort" => &["columns", "memory"],
+        "group-by" => &["group", "aggregates", "memory"],
+        "unique" => &["columns"],
         "pass" => &[],
         _ => {
             let hint = closest(&ty, STEP_TYPES.iter().copied())
@@ -671,6 +707,40 @@ fn parse_step(t: &Table, n: usize) -> Result<StepDef, String> {
             }
             StepKind::IfNull { columns, all }
         }
+        "sort" => StepKind::Sort {
+            columns: columns_list()?,
+            memory: memory(opt("memory")?)?,
+        },
+        "group-by" => {
+            let group = match get("group") {
+                Some(v) => list(v, "group").map_err(|e| format!("{what}: {e}"))?,
+                None => Vec::new(),
+            };
+            let aggregates = match get("aggregates") {
+                Some(v) => pairs(v, "aggregates").map_err(|e| format!("{what}: {e}"))?,
+                None => Vec::new(),
+            };
+            if group.is_empty() && aggregates.is_empty() {
+                return Err(format!(
+                    "{what}: a group-by step needs `group` (group = [\"区分\"]) and / or `aggregates` (aggregates = {{ \"合計\" = \"sum(金額)\" }})"
+                ));
+            }
+            for (c, a) in &aggregates {
+                crate::blocking::Aggregate::parse(a)
+                    .map_err(|e| format!("{what}: aggregates.{c}: {e}"))?;
+            }
+            StepKind::GroupBy {
+                group,
+                aggregates,
+                memory: memory(opt("memory")?)?,
+            }
+        }
+        "unique" => StepKind::Unique {
+            columns: match get("columns") {
+                Some(v) => list(v, "columns").map_err(|e| format!("{what}: {e}"))?,
+                None => Vec::new(),
+            },
+        },
         _ => StepKind::Pass,
     };
     Ok(StepDef {
@@ -822,6 +892,33 @@ impl PipelineDef {
                         table(&mut o, columns);
                     }
                     opt(&mut o, "all", all);
+                }
+                StepKind::Sort { columns, memory } => {
+                    arr(&mut o, columns);
+                    opt(&mut o, "memory", memory);
+                }
+                StepKind::GroupBy {
+                    group,
+                    aggregates,
+                    memory,
+                } => {
+                    if !group.is_empty() {
+                        let items: Vec<String> = group.iter().map(|a| q(a)).collect();
+                        let _ = writeln!(o, "group = [{}]", items.join(", "));
+                    }
+                    if !aggregates.is_empty() {
+                        let items: Vec<String> = aggregates
+                            .iter()
+                            .map(|(a, b)| format!("{} = {}", key(a), q(b)))
+                            .collect();
+                        let _ = writeln!(o, "aggregates = {{ {} }}", items.join(", "));
+                    }
+                    opt(&mut o, "memory", memory);
+                }
+                StepKind::Unique { columns } => {
+                    if !columns.is_empty() {
+                        arr(&mut o, columns);
+                    }
                 }
                 StepKind::Pass => {}
             }

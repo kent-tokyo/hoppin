@@ -16,6 +16,7 @@ use hoppin_encoding::TextEncoding;
 use hoppin_excel::{ExcelOptions, ExcelSource, HeaderRow, SheetRef};
 
 use crate::RunReport;
+use crate::blocking::{Aggregate, GroupBy, Sort, Unique, sort_key};
 use crate::definition::{HopDef, PipelineDef, Route, StepDef, StepKind, resolve_path, substitute};
 use crate::graph;
 use crate::suggest::closest;
@@ -406,6 +407,22 @@ fn map_text(k: &StepKind, f: &mut impl FnMut(&str) -> String) -> StepKind {
             columns: columns.iter().map(|(a, b)| (f(a), f(b))).collect(),
             all: o(all, f),
         },
+        StepKind::Sort { columns, memory } => StepKind::Sort {
+            columns: columns.iter().map(|c| f(c)).collect(),
+            memory: o(memory, f),
+        },
+        StepKind::GroupBy {
+            group,
+            aggregates,
+            memory,
+        } => StepKind::GroupBy {
+            group: group.iter().map(|c| f(c)).collect(),
+            aggregates: aggregates.iter().map(|(a, b)| (f(a), f(b))).collect(),
+            memory: o(memory, f),
+        },
+        StepKind::Unique { columns } => StepKind::Unique {
+            columns: columns.iter().map(|c| f(c)).collect(),
+        },
         StepKind::Pass => StepKind::Pass,
     }
 }
@@ -483,6 +500,12 @@ pub(crate) fn open_source(
 }
 
 pub(crate) fn transform(step: &StepDef) -> Result<Option<Box<dyn Transform + Send>>, String> {
+    let mem = |m: &Option<String>| -> Result<Option<usize>, String> {
+        m.as_deref()
+            .map(crate::spill::parse_memory)
+            .transpose()
+            .map_err(|e| format!("step `{}`: {e}", step.name))
+    };
     Ok(match &step.kind {
         StepKind::Select { columns } => Some(Box::new(Select::new(columns.clone()))),
         StepKind::Remove { columns } => Some(Box::new(Remove::new(columns.clone()))),
@@ -510,6 +533,27 @@ pub(crate) fn transform(step: &StepDef) -> Result<Option<Box<dyn Transform + Sen
         StepKind::IfNull { columns, all } => {
             Some(Box::new(IfNull::new(columns.clone(), all.clone())))
         }
+        StepKind::Sort { columns, memory } => Some(Box::new(Sort::new(
+            columns.iter().map(|c| sort_key(c)).collect(),
+            mem(memory)?,
+        ))),
+        StepKind::GroupBy {
+            group,
+            aggregates,
+            memory,
+        } => Some(Box::new(GroupBy::new(
+            group.clone(),
+            aggregates
+                .iter()
+                .map(|(c, a)| {
+                    Aggregate::parse(a)
+                        .map(|a| (c.clone(), a))
+                        .map_err(|e| format!("step `{}`: aggregates.{c}: {e}", step.name))
+                })
+                .collect::<Result<_, _>>()?,
+            mem(memory)?,
+        ))),
+        StepKind::Unique { columns } => Some(Box::new(Unique::new(columns.clone()))),
         StepKind::Constant { columns } => {
             // Several constants: one AddConstant each.
             let mut chain: Vec<Box<dyn Transform + Send>> = Vec::new();

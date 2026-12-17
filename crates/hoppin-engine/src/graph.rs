@@ -344,58 +344,24 @@ impl Sink {
 
 impl Segment {
     /// Runs one row through the transforms and on to the sink.
-    fn push(&mut self, mut row: Row, sink: &mut Sink) -> Result<(), Fail> {
-        let n = self.units.len();
-        for (k, u) in self.units.iter_mut().enumerate() {
-            u.rep.rows_in += 1;
-            let Some(t) = u.t.as_mut() else {
+    fn push(&mut self, row: Row, sink: &mut Sink) -> Result<(), Fail> {
+        push_through(&mut self.units, &self.shared, row, sink)
+    }
+
+    /// After the last row: the rows sorts and aggregates held back, each
+    /// through the steps after it.
+    fn drain(&mut self, sink: &mut Sink) -> Result<(), Fail> {
+        for k in 0..self.units.len() {
+            let (head, tail) = self.units.split_at_mut(k + 1);
+            let u = &mut head[k];
+            let Some(t) = u.t.as_mut() else { continue };
+            for row in t.finish()? {
                 u.rep.rows_out += 1;
-                continue;
-            };
-            let last = k + 1 == n;
-            let original = (last && sink.has_false()).then(|| row.clone());
-            match t.apply(row)? {
-                Outcome::Keep(r) => {
-                    u.rep.rows_out += 1;
-                    row = r;
-                }
-                Outcome::Skip => {
-                    match (original, &mut *sink) {
-                        (Some(r), Sink::Outs(o)) => {
-                            u.rep.to_false += 1;
-                            to_all(&mut o.falses, r)?;
-                        }
-                        _ => u.rep.skipped += 1,
-                    }
-                    return Ok(());
-                }
-                Outcome::Reject {
-                    row: r,
-                    reason,
-                    column,
-                } => {
-                    match &mut *sink {
-                        Sink::Outs(o) if last && !o.errors.is_empty() => {
-                            u.rep.to_error += 1;
-                            let at = r.row;
-                            o.send_error(r.values, u.width, at, &u.step.name, column, reason)?;
-                        }
-                        _ => {
-                            u.rep.rejected += 1;
-                            let mut location = Location::file(&u.step.name).with_row(r.row);
-                            location.column = column;
-                            self.shared.reject(Rejected {
-                                location,
-                                reason,
-                                raw: r.values.iter().map(ToString::to_string).collect(),
-                            });
-                        }
-                    }
-                    return Ok(());
-                }
+                push_through(tail, &self.shared, row?, sink)?;
+                self.shared.check()?;
             }
         }
-        sink.deliver(row, &self.shared)
+        Ok(())
     }
 
     /// Opens the tail: the next steps' queues or the output.
@@ -488,6 +454,67 @@ impl Segment {
     }
 }
 
+/// Runs one row through `units` and on to the sink.
+fn push_through(
+    units: &mut [Unit],
+    shared: &Shared,
+    mut row: Row,
+    sink: &mut Sink,
+) -> Result<(), Fail> {
+    let n = units.len();
+    for (k, u) in units.iter_mut().enumerate() {
+        u.rep.rows_in += 1;
+        let Some(t) = u.t.as_mut() else {
+            u.rep.rows_out += 1;
+            continue;
+        };
+        let last = k + 1 == n;
+        let original = (last && sink.has_false()).then(|| row.clone());
+        match t.apply(row)? {
+            Outcome::Keep(r) => {
+                u.rep.rows_out += 1;
+                row = r;
+            }
+            Outcome::Hold => return Ok(()),
+            Outcome::Skip => {
+                match (original, &mut *sink) {
+                    (Some(r), Sink::Outs(o)) => {
+                        u.rep.to_false += 1;
+                        to_all(&mut o.falses, r)?;
+                    }
+                    _ => u.rep.skipped += 1,
+                }
+                return Ok(());
+            }
+            Outcome::Reject {
+                row: r,
+                reason,
+                column,
+            } => {
+                match &mut *sink {
+                    Sink::Outs(o) if last && !o.errors.is_empty() => {
+                        u.rep.to_error += 1;
+                        let at = r.row;
+                        o.send_error(r.values, u.width, at, &u.step.name, column, reason)?;
+                    }
+                    _ => {
+                        u.rep.rejected += 1;
+                        let mut location = Location::file(&u.step.name).with_row(r.row);
+                        location.column = column;
+                        shared.reject(Rejected {
+                            location,
+                            reason,
+                            raw: r.values.iter().map(ToString::to_string).collect(),
+                        });
+                    }
+                }
+                return Ok(());
+            }
+        }
+    }
+    sink.deliver(row, shared)
+}
+
 /// A file output that hands back what is left to commit.
 trait FileOut {
     fn begin(&mut self, schema: &Schema) -> Result<(), DataError>;
@@ -568,7 +595,7 @@ fn run_segment(
         while next(&mut seg, &mut sink)? {
             seg.shared.check()?;
         }
-        Ok(())
+        seg.drain(&mut sink)
     })();
     match result {
         Ok(()) => match Segment::close(sink) {

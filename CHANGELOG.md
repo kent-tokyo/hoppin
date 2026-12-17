@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - Value transforms (roadmap Phase 3): `calc` steps set columns from expressions (exact arithmetic, `case when`, more than 50 functions for text, numbers, dates, empty values and conversions such as `round`, `trim`, `regex_replace`, `add_months`, `format_date`, `coalesce`); `map` steps replace values by a table; `if-null` steps fill empty values. Filter conditions use the same expressions. `hoppin hop import` converts Calculator, String operations, Replace in string, Strings cut, Set field value to a constant, Null if, Value mapper and If null ([#64])
+- Sorting and aggregation (roadmap Phase 3): `sort` steps (several columns, descending, stable), `group-by` steps (`sum`, `avg`, `min`, `max`, `count`, `count_distinct`, `first`, `last`, `concat`, exact decimal sums) and `unique` steps. Sorts and aggregation keep at most `memory` (default 256 MB) and spill to temporary files beyond it, so input larger than memory works. `hoppin hop import` converts Sort rows, Group by, Memory group by, Unique rows and Unique rows (HashSet) ([#65])
 
 ## [0.3.0] - 2026-12-17
 
@@ -310,6 +311,7 @@ First published release (`hoppin` (CLI, `cargo install hoppin`), `hoppin-core`, 
 [#50]: https://github.com/kent-tokyo/hoppin/pull/50
 [#51]: https://github.com/kent-tokyo/hoppin/pull/51
 [#52]: https://github.com/kent-tokyo/hoppin/pull/52
+[#65]: https://github.com/kent-tokyo/hoppin/pull/65
 [#64]: https://github.com/kent-tokyo/hoppin/pull/64
 [#63]: https://github.com/kent-tokyo/hoppin/pull/63
 [#61]: https://github.com/kent-tokyo/hoppin/pull/61
