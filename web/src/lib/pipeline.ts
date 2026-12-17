@@ -351,18 +351,7 @@ export function placeMissing(p: Pipeline): Record<string, [number, number]> {
   const layout = { ...p.layout };
   const missing = p.steps.filter((s) => !layout[s.name]);
   if (!missing.length) return layout;
-  const depth = new Map<string, number>(p.steps.map((s) => [s.name, 0]));
-  for (let i = 0; i < p.steps.length; i++) {
-    let changed = false;
-    for (const h of p.hops) {
-      const d = (depth.get(h.from) ?? 0) + 1;
-      if (depth.has(h.to) && d > (depth.get(h.to) ?? 0)) {
-        depth.set(h.to, d);
-        changed = true;
-      }
-    }
-    if (!changed) break;
-  }
+  const depth = depths(p);
   const used = new Map<number, number>();
   for (const s of p.steps) {
     if (!layout[s.name]) continue;
@@ -381,6 +370,49 @@ export function placeMissing(p: Pipeline): Record<string, [number, number]> {
   return layout;
 }
 
+/** Each step's column: the longest run of hops leading to it (loops stop after one pass per step). */
+function depths(p: Pipeline): Map<string, number> {
+  const depth = new Map<string, number>(p.steps.map((s) => [s.name, 0]));
+  for (let i = 0; i < p.steps.length; i++) {
+    let changed = false;
+    for (const h of p.hops) {
+      const d = (depth.get(h.from) ?? 0) + 1;
+      if (depth.has(h.to) && d > (depth.get(h.to) ?? 0)) {
+        depth.set(h.to, d);
+        changed = true;
+      }
+    }
+    if (!changed) break;
+  }
+  return depth;
+}
+
+/**
+ * Lays every step out again: columns by depth along the hops, and in each
+ * column the steps in the order of the steps that feed them, so hops cross
+ * as little as they can.
+ */
+export function arrange(p: Pipeline): Record<string, [number, number]> {
+  const depth = depths(p);
+  const columns: string[][] = [];
+  for (const s of p.steps) (columns[depth.get(s.name) ?? 0] ??= []).push(s.name);
+  const row = new Map<string, number>();
+  const layout: Record<string, [number, number]> = {};
+  columns.forEach((names, d) => {
+    if (!names) return;
+    const order = names.map((name, i) => {
+      const from = p.hops.filter((h) => h.to === name && row.has(h.from)).map((h) => row.get(h.from)!);
+      return { name, key: from.length ? from.reduce((a, b) => a + b, 0) / from.length : Infinity, i };
+    });
+    order.sort((a, b) => a.key - b.key || a.i - b.i);
+    order.forEach(({ name }, r) => {
+      row.set(name, r);
+      layout[name] = [MARGIN + d * (NODE_W + GAP_X), MARGIN + r * (NODE_H + GAP_Y)];
+    });
+  });
+  return layout;
+}
+
 /** A name not used by any step: `CSV 入力`, `CSV 入力 2`, ... */
 export function freeName(p: Pipeline, base: string): string {
   const names = new Set(p.steps.map((s) => s.name));
@@ -389,18 +421,66 @@ export function freeName(p: Pipeline, base: string): string {
 }
 
 /** Renames a step everywhere it is named: hops, layout and settings that name it. */
+/** Settings that name another step, by step type. */
+export const STEP_REFS: Record<string, string[]> = {
+  join: ['left', 'right'],
+  lookup: ['from'],
+  append: ['head', 'tail'],
+  diff: ['reference', 'compare'],
+  switch: ['default'],
+};
+
+/**
+ * Renames the step `from` to `to`: in hops, the layout and the settings that
+ * name a step (`STEP_REFS`, and the next steps in a switch's `cases`). Other
+ * settings are left alone even when they hold the same text, such as a table
+ * or a file called like the step.
+ */
 export function renameStep(p: Pipeline, from: string, to: string): Pipeline {
-  const quoted = tomlString(from);
+  const wf = kindOf(p) === 'workflow';
+  const field = (type: string, f: Field): Field => {
+    if (wf) return f;
+    if (STEP_REFS[type]?.includes(f.key)) return plainString(f.value) === from ? { ...f, value: tomlString(to) } : f;
+    if (type === 'switch' && f.key === 'cases') return { ...f, value: renameCaseTargets(f.value, from, to) };
+    return f;
+  };
   return {
     ...p,
     steps: p.steps.map((s) => ({
       ...s,
       name: s.name === from ? to : s.name,
-      fields: s.fields.map((f) => (f.value.trim() === quoted ? { ...f, value: tomlString(to) } : f)),
+      fields: s.fields.map((f) => field(s.type, f)),
     })),
     hops: p.hops.map((h) => ({ ...h, from: h.from === from ? to : h.from, to: h.to === from ? to : h.to })),
     layout: Object.fromEntries(Object.entries(p.layout).map(([k, v]) => [k === from ? to : k, v])),
   };
+}
+
+/**
+ * In an inline TOML table such as `{ "通常" = "売上処理" }`, replaces the
+ * values (not the keys) that are the string `from`.
+ */
+export function renameCaseTargets(table: string, from: string, to: string): string {
+  let out = '';
+  let i = 0;
+  let afterEquals = false;
+  while (i < table.length) {
+    const c = table[i];
+    if (c === '"' || c === "'") {
+      let j = i + 1;
+      while (j < table.length && table[j] !== c && table[j] !== '\n') j += c === '"' && table[j] === '\\' ? 2 : 1;
+      const token = table.slice(i, j + 1);
+      out += afterEquals && plainString(token) === from ? tomlString(to) : token;
+      afterEquals = false;
+      i = j + 1;
+      continue;
+    }
+    if (c === '=') afterEquals = true;
+    else if (c === ',' || c === '{' || c === '}') afterEquals = false;
+    out += c;
+    i++;
+  }
+  return out;
 }
 
 export function removeStep(p: Pipeline, name: string): Pipeline {
@@ -419,3 +499,83 @@ export function fileName(p: Pipeline): string {
   const base = (p.name || 'pipeline').replace(/[\\/:*?"<>|]/g, '_').trim() || 'pipeline';
   return `${base}.hoppin.toml`;
 }
+
+// --- Column settings ----------------------------------------------------
+
+/** Steps whose `columns` the column table edits, and how. */
+export const COLUMN_STEPS: Record<string, 'keep' | 'drop' | 'name' | 'type'> = {
+  select: 'keep',
+  remove: 'drop',
+  rename: 'name',
+  cast: 'type',
+};
+
+export const CAST_TYPES = ['string', 'integer', 'decimal(18,2)', 'float', 'boolean', 'date', 'timestamp'];
+
+type Token = { kind: 'str' | 'bare' | 'punct'; text: string };
+
+/** Strings, bare keys and `[ ] { } = ,` of an inline TOML value; null for anything else. */
+function tokens(v: string): Token[] | null {
+  const out: Token[] = [];
+  let i = 0;
+  while (i < v.length) {
+    const c = v[i];
+    if (/\s/.test(c)) {
+      i++;
+    } else if ('[]{}=,'.includes(c)) {
+      out.push({ kind: 'punct', text: c });
+      i++;
+    } else if (c === '"' || c === "'") {
+      let j = i + 1;
+      while (j < v.length && v[j] !== c && v[j] !== '\n') j += c === '"' && v[j] === '\\' ? 2 : 1;
+      const text = plainString(v.slice(i, j + 1));
+      if (text === null) return null;
+      out.push({ kind: 'str', text });
+      i = j + 1;
+    } else {
+      const m = /^[A-Za-z0-9_-]+/.exec(v.slice(i));
+      if (!m) return null;
+      out.push({ kind: 'bare', text: m[0] });
+      i += m[0].length;
+    }
+  }
+  return out;
+}
+
+/** `["a", "b"]` → `["a", "b"]`; null if `v` is not a list of strings. */
+export function stringList(v: string): string[] | null {
+  if (!v.trim()) return [];
+  const t = tokens(v);
+  if (!t || t[0]?.text !== '[' || t[t.length - 1]?.text !== ']') return null;
+  const out: string[] = [];
+  for (let i = 1; i < t.length - 1; i++) {
+    if (t[i].kind !== 'str') return null;
+    out.push(t[i].text);
+    if (t[i + 1].text === ',') i++;
+    else if (i + 1 !== t.length - 1) return null;
+  }
+  return out;
+}
+
+/** `{ "a" = "b" }` → `[["a", "b"]]`; null if `v` is not a table of strings. */
+export function stringTable(v: string): [string, string][] | null {
+  if (!v.trim()) return [];
+  const t = tokens(v);
+  if (!t || t[0]?.text !== '{' || t[t.length - 1]?.text !== '}') return null;
+  const out: [string, string][] = [];
+  for (let i = 1; i < t.length - 1; i += 3) {
+    const [k, eq, val] = [t[i], t[i + 1], t[i + 2]];
+    if (k.kind === 'punct' || eq?.text !== '=' || val?.kind !== 'str') return null;
+    out.push([k.text, val.text]);
+    if (t[i + 3]?.text === ',') i++;
+    else if (i + 3 !== t.length - 1) return null;
+  }
+  return out;
+}
+
+export const listToml = (xs: string[]) => (xs.length ? `[${xs.map(tomlString).join(', ')}]` : '');
+export const tableToml = (pairs: [string, string][]) =>
+  pairs.length ? `{ ${pairs.map(([k, v]) => `${tomlString(k)} = ${tomlString(v)}`).join(', ')} }` : '';
+
+/** The step whose rows come into `step` (the first, if several). */
+export const inputOf = (p: Pipeline, step: string): string | null => p.hops.find((h) => h.to === step)?.from ?? null;

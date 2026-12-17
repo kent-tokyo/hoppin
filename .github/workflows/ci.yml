@@ -40,6 +40,7 @@ jobs:
           if [ "${{ github.event_name }}" != "pull_request" ]; then
             echo "rust=true" >> "$GITHUB_OUTPUT"
             echo "web=true" >> "$GITHUB_OUTPUT"
+            echo "e2e=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           files=$(git diff --name-only "${{ github.event.pull_request.base.sha }}" HEAD)
@@ -51,11 +52,14 @@ jobs:
             echo "rust=false" >> "$GITHUB_OUTPUT"
             echo "No Rust change: skipping Rust checks."
           fi
-          # Web UI checks: only when web/ changed.
-          if echo "$files" | grep -qE '^web/'; then
+          # Web UI checks: only when web/ changed; browser tests also when
+          # the server behind the UI changed.
+          if echo "$files" | grep -qE '^web/|^crates/hoppin-server/'; then
             echo "web=true" >> "$GITHUB_OUTPUT"
+            echo "e2e=true" >> "$GITHUB_OUTPUT"
           else
             echo "web=false" >> "$GITHUB_OUTPUT"
+            echo "e2e=false" >> "$GITHUB_OUTPUT"
             echo "No web/ change: skipping web UI checks."
           fi
       - if: steps.changes.outputs.web == 'true'
@@ -65,17 +69,18 @@ jobs:
           cache: npm
           cache-dependency-path: web/package-lock.json
       - if: steps.changes.outputs.web == 'true'
-        name: Web UI (type check + build)
+        name: Web UI (type check + unit tests + build)
         working-directory: web
         run: |
           npm ci --no-audit --no-fund
           npm run check
+          npm test
           npm run build
-      - if: steps.changes.outputs.rust == 'true'
+      - if: steps.changes.outputs.rust == 'true' || steps.changes.outputs.e2e == 'true'
         uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy, llvm-tools-preview
-      - if: steps.changes.outputs.rust == 'true'
+      - if: steps.changes.outputs.rust == 'true' || steps.changes.outputs.e2e == 'true'
         uses: Swatinem/rust-cache@v2
       - if: steps.changes.outputs.rust == 'true'
         run: cargo fmt --all --check
@@ -94,6 +99,14 @@ jobs:
           files: lcov.info
           use_oidc: true
           fail_ci_if_error: false
+      # Browser tests of the web editor against `hoppin serve`.
+      - if: steps.changes.outputs.e2e == 'true'
+        name: Web UI (browser tests)
+        working-directory: web
+        run: |
+          cargo build -p hoppin --locked
+          npx playwright install --with-deps chromium
+          npm run e2e
 
   # macOS / Windows run nightly and on demand, not on every PR or main push,
   # so they don't hold runners other PRs are waiting for. The release workflow
