@@ -2,7 +2,7 @@
 
 English | [Japanese](hop-migration.ja.md)
 
-Hoppin's first goal is to run the jobs people run on Apache Hop today ([roadmap](../ROADMAP.md), [parity plan](hop-parity.md)). The first step is knowing what a Hop project needs.
+Hoppin's first goal is to run the jobs people run on Apache Hop today ([roadmap](../ROADMAP.md), [parity plan](hop-parity.md)). The first step is knowing what a Hop project needs. The [compatibility report](hop-compat-report.md) shows how much of Hop's own sample projects Hoppin covers today.
 
 ## `hoppin hop analyze`
 

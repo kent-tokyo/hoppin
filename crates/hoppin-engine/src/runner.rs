@@ -762,7 +762,7 @@ struct Values<'a> {
 }
 
 /// Every `${NAME}` the definition's steps and parameter defaults use.
-fn referenced(def: &PipelineDef) -> Vec<String> {
+pub(crate) fn referenced(def: &PipelineDef) -> Vec<String> {
     let names = std::cell::RefCell::new(Vec::<String>::new());
     let note = |n: &str| {
         let mut v = names.borrow_mut();

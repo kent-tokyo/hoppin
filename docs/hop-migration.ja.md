@@ -2,7 +2,7 @@
 
 [English](hop-migration.md) | 日本語
 
-Hoppin の最初の目標は、いま Apache Hop で動いている業務を Hoppin で動かせるようにすること（[ロードマップ](../ROADMAP_ja.md)、[追従計画](hop-parity.ja.md)）。その第一歩として、Hop プロジェクトに何が必要かを調べる。
+Hoppin の最初の目標は、いま Apache Hop で動いている業務を Hoppin で動かせるようにすること（[ロードマップ](../ROADMAP_ja.md)、[追従計画](hop-parity.ja.md)）。その第一歩として、Hop プロジェクトに何が必要かを調べる。Hop 自身のサンプルプロジェクトをいまどれだけ引き継げるかは [互換性レポート](hop-compat-report.ja.md) にまとめている。
 
 ## `hoppin hop analyze`
 

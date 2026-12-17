@@ -1,0 +1,145 @@
+//! Parameters passed from workflows to pipelines and child workflows:
+//! defaults, `--param`, action `params`, `set-variables`, names a pipeline
+//! uses without declaring them, `--env-file`.
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+fn hoppin(dir: &Path, args: &[&str]) -> (Option<i32>, String, String) {
+    let out = Command::new(env!("CARGO_BIN_EXE_hoppin"))
+        .args(args)
+        .current_dir(dir)
+        .env_remove("REGION")
+        .env_remove("YM")
+        .output()
+        .unwrap();
+    (
+        out.status.code(),
+        String::from_utf8(out.stdout).unwrap(),
+        String::from_utf8(out.stderr).unwrap(),
+    )
+}
+
+/// Writes one row of its values to `out/<YM>_<REGION>.csv`. `REGION` and
+/// `SUFFIX` are used but not declared.
+const PIPELINE: &str = r#"
+[parameters]
+YM = "000000"
+[[steps]]
+name = "row"
+type = "data-grid"
+columns = ["ym", "region", "suffix"]
+rows = [["${YM}", "${REGION}", "${SUFFIX:-none}"]]
+[[steps]]
+name = "out"
+type = "csv-output"
+file = "out/${YM}_${REGION}.csv"
+"#;
+
+const CHILD: &str = r#"
+[parameters]
+YM = ""
+REGION = "child-default"
+[[actions]]
+name = "load"
+type = "pipeline"
+file = "p.toml"
+params = { SUFFIX = "from-child", YM = "${YM}c" }
+"#;
+
+const WORKFLOW: &str = r#"
+[parameters]
+YM = "202611"
+REGION = "east"
+[[actions]]
+name = "first"
+type = "pipeline"
+file = "p.toml"
+params = { SUFFIX = "${YM}-x" }
+[[actions]]
+name = "switch region"
+type = "set-variables"
+values = { REGION = "west" }
+[[actions]]
+name = "second"
+type = "pipeline"
+file = "p.toml"
+[[actions]]
+name = "child"
+type = "workflow"
+file = "child.toml"
+[[hops]]
+from = "first"
+to = "switch region"
+[[hops]]
+from = "switch region"
+to = "second"
+[[hops]]
+from = "second"
+to = "child"
+"#;
+
+fn setup(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("hoppin-params-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("p.toml"), PIPELINE).unwrap();
+    std::fs::write(dir.join("child.toml"), CHILD).unwrap();
+    std::fs::write(dir.join("w.toml"), WORKFLOW).unwrap();
+    dir
+}
+
+fn read(dir: &Path, f: &str) -> String {
+    std::fs::read_to_string(dir.join("out").join(f))
+        .unwrap_or_else(|e| panic!("{f}: {e}"))
+        .lines()
+        .nth(1)
+        .unwrap()
+        .to_string()
+}
+
+#[test]
+fn workflow_values_reach_pipelines_and_children() {
+    let dir = setup("flow");
+    let (code, out, err) = hoppin(&dir, &["run", "w.toml"]);
+    assert_eq!(code, Some(0), "{out}{err}");
+    // Defaults, and an action parameter built from them.
+    assert_eq!(read(&dir, "202611_east.csv"), "202611,east,202611-x");
+    // set-variables reaches a name the pipeline uses without declaring it;
+    // SUFFIX was only given to the first run.
+    assert_eq!(read(&dir, "202611_west.csv"), "202611,west,none");
+    // The child workflow gets YM (it declares it) and REGION (it declares
+    // it too, so the parent's current value wins over its default).
+    assert_eq!(read(&dir, "202611c_west.csv"), "202611c,west,from-child");
+    assert_eq!(std::fs::read_dir(dir.join("out")).unwrap().count(), 3);
+
+    // --param overrides a default all the way down.
+    std::fs::remove_dir_all(dir.join("out")).unwrap();
+    let (code, out, err) = hoppin(&dir, &["run", "w.toml", "--param", "YM=202612"]);
+    assert_eq!(code, Some(0), "{out}{err}");
+    assert_eq!(read(&dir, "202612_east.csv"), "202612,east,202612-x");
+    assert_eq!(read(&dir, "202612_west.csv"), "202612,west,none");
+    assert_eq!(read(&dir, "202612c_west.csv"), "202612c,west,from-child");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn pipeline_alone_env_file_and_mistakes() {
+    let dir = setup("alone");
+    // Run alone: its default YM; REGION from an env file.
+    std::fs::write(dir.join("dev.env"), "REGION=north\n").unwrap();
+    let (code, out, err) = hoppin(&dir, &["run", "p.toml", "--env-file", "dev.env"]);
+    assert_eq!(code, Some(0), "{out}{err}");
+    assert_eq!(read(&dir, "000000_north.csv"), "000000,north,none");
+
+    // No value for REGION: the message names it and says how to set it.
+    let (code, out, err) = hoppin(&dir, &["run", "p.toml"]);
+    assert_eq!(code, Some(1), "{out}");
+    assert!(err.contains("REGION"), "{err}");
+
+    // A misspelt workflow parameter: did you mean.
+    let (code, _, err) = hoppin(&dir, &["run", "w.toml", "--param", "YN=202612"]);
+    assert_eq!(code, Some(1));
+    assert!(err.contains("did you mean YM?"), "{err}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
