@@ -83,6 +83,15 @@ hoppin db load --mode replace ...same options...
 
 See [Period replace](docs/period-replace.md), [Snowflake](docs/snowflake.md), [Databases](docs/databases.md) and [Notifications](docs/notifications.md).
 
+## Moving from Apache Hop
+
+```sh
+hoppin hop analyze ./hop-project            # or a single .hpl / .hwf file
+hoppin hop analyze --json --env dev-env.json ./hop-project
+```
+
+Reads every pipeline and workflow with the project settings (`project-config.json`, environment files, `metadata/rdbms` connections) and reports what it takes to move them to Hoppin: each transform and action type with Hoppin's support, how many pipelines and workflows each roadmap phase covers, and settings to check (undefined variables, missing connections, pipelines that are run but do not exist). Nothing is changed or run. See [Moving from Apache Hop](docs/hop-migration.md).
+
 ## Web UI (preview)
 
 ```sh

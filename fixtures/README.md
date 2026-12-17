@@ -23,4 +23,12 @@ mojibake.
 
 ## Apache Hop
 
-`.hpl` / `.hwf` samples for compatibility tests are planned (see ROADMAP).
+`hop/sales-project/`: a small Hop 2.x project (Japanese names) used by
+`crates/hoppin-cli/tests/hop.rs`: a linear Excel → database pipeline (ready
+after Phase 1), a pipeline with a merge join, a group by, a branch, an
+Oracle connection and an undefined variable, and a workflow with a
+JavaScript action and a pipeline file that does not exist.
+
+The parser was also checked against every `.hpl` / `.hwf` in the Apache Hop
+2.20 source release (see [docs/hop-migration.md](../docs/hop-migration.md));
+those files are not copied here.

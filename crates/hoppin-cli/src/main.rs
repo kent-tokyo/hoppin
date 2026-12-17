@@ -7,6 +7,7 @@ mod doctor;
 mod excel_cmd;
 mod excel_convert;
 mod format_opts;
+mod hop_cmd;
 mod load_columns;
 mod mcp;
 mod notify;
@@ -28,7 +29,8 @@ Usage:
   hoppin notify-test [options]               (see `hoppin notify-test --help`)
   hoppin serve [--port N] [--open]           web UI in a browser (see `hoppin serve --help`)
   hoppin mcp [--root DIR] [--allow-execute]  MCP server for AI clients (see `hoppin mcp --help`)
-  hoppin db check|export|load [options]      PostgreSQL / MySQL / MariaDB / SQLite (see `hoppin db --help`)";
+  hoppin db check|export|load [options]      PostgreSQL / MySQL / MariaDB / SQLite (see `hoppin db --help`)
+  hoppin hop analyze <folder|file>           Apache Hop project migration report (see `hoppin hop --help`)";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -90,6 +92,13 @@ fn main() -> ExitCode {
             }
         },
         Some("db") => match db_cmd::run(&args[1..]) {
+            Ok(code) => ExitCode::from(code),
+            Err(e) => {
+                eprintln!("error: {e}");
+                ExitCode::FAILURE
+            }
+        },
+        Some("hop") => match hop_cmd::run(&args[1..]) {
             Ok(code) => ExitCode::from(code),
             Err(e) => {
                 eprintln!("error: {e}");

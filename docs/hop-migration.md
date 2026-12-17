@@ -1,0 +1,56 @@
+# Moving from Apache Hop
+
+English | [Japanese](hop-migration.ja.md)
+
+Hoppin's first goal is to run the jobs people run on Apache Hop today ([roadmap](../ROADMAP.md), [parity plan](hop-parity.md)). The first step is knowing what a Hop project needs.
+
+## `hoppin hop analyze`
+
+```sh
+hoppin hop analyze ./hop-project
+hoppin hop analyze ./hop-project/pipelines/sales.hpl
+hoppin hop analyze --env ./environments/dev.json --json ./hop-project > report.json
+```
+
+It reads every `.hpl` (pipeline) and `.hwf` (workflow) below the folder, and the project settings, and prints:
+
+- **Counts**: pipelines, workflows, transforms (and how many have a Hoppin equivalent today), workflow actions.
+- **Covered after each roadmap phase**: how many pipelines and workflows Hoppin covers completely once each phase is done, cumulative. A file is covered after the latest phase any of its parts needs. *rewrite/other* counts files with a part that needs a rewrite (JavaScript, Java, shell scripts, metadata injection) or a plugin that is not on the roadmap.
+- **Transform and action types**: uses, files, and Hoppin's support: *equivalent* (Hoppin has it today; `hoppin hop import` will map it in Phase 1), *planned: Phase N*, *needs a rewrite*, or *not planned*.
+- **Connections**: name, uses, database type and Hoppin's support (PostgreSQL, MySQL, MariaDB, SQLite and Snowflake today; SQL Server, Oracle and BigQuery in Phase 5).
+- **Files**: for each pipeline and workflow, what it needs by phase, and warnings.
+
+Nothing is changed or run, and no database is contacted.
+
+Phase 1 (`hoppin hop import`, running `.hpl`) is not released yet, so “ready after Phase 1” means that every part has a Hoppin equivalent, not that Hoppin runs the file today.
+
+### What makes a pipeline need a later phase
+
+| Reason | Phase |
+|---|---|
+| Every transform has an equivalent, one chain from one input to one output | 1 |
+| Branches or merges (a transform with two outputs or inputs, several inputs, a filter sending true / false rows to two transforms) | 2 |
+| Error rows sent to another transform (error handling) | 2 |
+| A transform such as Merge Join, Group By, Sort Rows, Stream Lookup, Calculator | 3 |
+| Sub-pipelines, variables (Get / Set Variables, Pipeline Executor) | 4 |
+| JSON, XML, REST, Parquet, bulk loaders, Insert / Update; SQL Server or Oracle connections | 5 |
+| Every workflow (the workflow engine is Phase 4) | 4 or later |
+
+### Warnings
+
+- **Variables not defined**: a `${NAME}` or `%%NAME%%` that is not a parameter of the file, a parameter of a pipeline or workflow that runs it, a project variable (`project-config.json`), a variable set by Set Variables anywhere in the project, a variable of an `--env` file, or a Hop built-in (`PROJECT_HOME`, `Internal.*`, `HOP_*`, Java system properties). Variables that come from the shell or a Hop environment you did not pass with `--env` show up here.
+- **Connection not defined**: a transform or action uses a connection that has no file in `metadata/rdbms/`.
+- **Runs a file that does not exist**: a Pipeline / Workflow action or an executor transform names a `.hpl` / `.hwf` that is not there (after `${PROJECT_HOME}` and the current-folder variables are replaced; paths with other variables are not checked).
+
+### Projects
+
+The project is the nearest folder at or above the given path that has `project-config.json`; its `metadataBaseFolder` and `config.variables` are used. Folders below it with their own `project-config.json` are separate projects: their files use their own `PROJECT_HOME`, variables and connections. Without `project-config.json`, the given folder is the project and `metadata/` below it is used if it exists.
+
+### Checked against Hop's own files
+
+The parser and the catalogue of transform and action types were checked against every `.hpl` and `.hwf` in the Apache Hop 2.20 source release (1,945 pipelines and 1,037 workflows, 249 transform types, 81 action types; mostly the integration tests). Analysing the integration tests (68 projects, 2,521 files) takes about 0.5 s. Only one file could not be read, a deliberately broken one used by Hop's linter tests.
+
+## Coming next
+
+- `hoppin hop import sales.hpl`: convert a pipeline to Hoppin's pipeline definition (Phase 1)
+- `hoppin hop compare sales.hpl`: run on Hop and on Hoppin and compare the outputs

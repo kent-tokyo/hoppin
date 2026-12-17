@@ -1,0 +1,267 @@
+//! What Hoppin does with each Hop transform, workflow action and database
+//! type: which have a Hoppin equivalent today, which roadmap phase brings
+//! the rest, and which need a rewrite.
+
+use serde::Serialize;
+
+/// Hoppin's support for one Hop plugin.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum Support {
+    /// Hoppin has an equivalent today; `hoppin hop import` (Phase 1) maps it.
+    Equivalent { hoppin: &'static str },
+    /// Planned in this roadmap phase (see ROADMAP.md).
+    Planned { phase: u8 },
+    /// Runs user code (JavaScript, Java, shell); must be rewritten.
+    Rewrite { note: &'static str },
+    /// Not on the roadmap (yet).
+    NotPlanned,
+}
+
+impl Support {
+    /// The phase after which this is covered (`None`: never, without changes).
+    pub fn ready_after(self) -> Option<u8> {
+        match self {
+            Support::Equivalent { .. } => Some(1),
+            Support::Planned { phase } => Some(phase),
+            Support::Rewrite { .. } | Support::NotPlanned => None,
+        }
+    }
+
+    pub fn label(self) -> String {
+        match self {
+            Support::Equivalent { hoppin } => format!("equivalent: {hoppin}"),
+            Support::Planned { phase } => format!("planned: Phase {phase}"),
+            Support::Rewrite { note } => format!("needs a rewrite ({note})"),
+            Support::NotPlanned => "not planned".to_string(),
+        }
+    }
+}
+
+use Support::*;
+
+const fn eq(hoppin: &'static str) -> Support {
+    Equivalent { hoppin }
+}
+
+const fn phase(phase: u8) -> Support {
+    Planned { phase }
+}
+
+/// Pipeline transforms, by Hop plugin id.
+pub fn transform(type_id: &str) -> Support {
+    match type_id {
+        "CSVInput" | "CsvInput" | "TextFileInput" | "TextFileInput2" => eq("CSV / text reader"),
+        "ExcelInput" => eq("Excel reader"),
+        "TextFileOutput" => eq("CSV writer"),
+        "TypeExitExcelWriterTransform" => eq(".xlsx writer"),
+        "TableInput" => eq("hoppin db export (query)"),
+        "TableOutput" => eq("hoppin db load / replace (append)"),
+        "SelectValues" => eq("select, rename, cast"),
+        "FilterRows" => eq("row filter"),
+        "Constant" => eq("add constant"),
+        "Dummy" => eq("no-op"),
+
+        // Phase 2: graph engine (blocking, empty streams, aborting a run).
+        "Abort" | "BlockingTransform" | "BlockUntilTransformsFinish" | "DetectEmptyStream" => {
+            phase(2)
+        }
+
+        // Phase 3: standard transforms.
+        "Calculator"
+        | "Formula"
+        | "StringOperations"
+        | "ReplaceString"
+        | "StringCut"
+        | "RegexEval"
+        | "ConcatFields"
+        | "IfNull"
+        | "Coalesce"
+        | "NullIf"
+        | "ValueMapper"
+        | "SwitchCase"
+        | "Append"
+        | "SortRows"
+        | "SortedMerge"
+        | "Unique"
+        | "UniqueRowsByHashSet"
+        | "GroupBy"
+        | "MemoryGroupBy"
+        | "MergeJoin"
+        | "MultiwayMergeJoin"
+        | "JoinRows"
+        | "StreamLookup"
+        | "DBLookup"
+        | "DBJoin"
+        | "Validator"
+        | "Sequence"
+        | "RowGenerator"
+        | "DataGrid"
+        | "Normaliser"
+        | "Denormaliser"
+        | "FieldSplitter"
+        | "SplitFieldToRows3"
+        | "AnalyticQuery"
+        | "MergeRows"
+        | "DimensionLookup"
+        | "CombinationLookup"
+        | "SetValueConstant"
+        | "SetValueField"
+        | "NumberRange"
+        | "CloneRow"
+        | "Flattener"
+        | "SampleRows"
+        | "ReservoirSampling"
+        | "CheckSum"
+        | "DetectLastRow"
+        | "FieldsChangeSequence"
+        | "RepeatFields"
+        | "WriteToLog"
+        | "MaskFields" => phase(3),
+
+        // Phase 4: workflows, variables, sub-pipelines.
+        "GetVariable" | "SetVariable" | "PipelineExecutor" | "WorkflowExecutor"
+        | "SimpleMapping" | "MappingInput" | "MappingOutput" | "RowsToResult"
+        | "RowsFromResult" | "FilesFromResult" | "FilesToResult" | "GetFileNames"
+        | "FileExists" | "ExecSql" | "ExecSqlRow" | "SystemInfo" | "ProcessFiles"
+        | "GetSubFolders" | "GetFilesRowsCount" => phase(4),
+
+        // Phase 5: connectors and load strategies.
+        "JsonInput"
+        | "JsonOutput"
+        | "EnhancedJsonOutput"
+        | "JsonNormalizeInput"
+        | "Rest"
+        | "Http"
+        | "HttpPost"
+        | "getXMLData"
+        | "XMLInputStream"
+        | "XMLOutput"
+        | "AdvancedXMLOutput"
+        | "AddXML"
+        | "ParquetFileInput"
+        | "ParquetFileOutput"
+        | "InsertUpdate"
+        | "Update"
+        | "Delete"
+        | "SynchronizeAfterMerge"
+        | "PGBulkLoader"
+        | "MySqlBulkLoader"
+        | "SnowflakeBulkLoader"
+        | "MsSqlServerBulkLoader"
+        | "OraBulkLoader"
+        | "RedshiftBulkLoader"
+        | "SFTPPut"
+        | "GoogleSheetsInput"
+        | "GoogleSheetsOutput"
+        | "KafkaConsumer"
+        | "KafkaProducerOutput"
+        | "LoadFileInput"
+        | "PropertyInput"
+        | "YamlInput"
+        | "SQLFileOutput"
+        | "TableExists"
+        | "ColumnExists"
+        | "GetTableNames"
+        | "TableCompare"
+        | "DynamicSqlRow" => phase(5),
+
+        // Phase 6: pipeline unit tests.
+        "DataSetInput" | "ExecuteTests" => phase(6),
+
+        "ScriptValueMod" | "SuperScript" => Rewrite { note: "JavaScript" },
+        "UserDefinedJavaClass" | "Janino" | "JavaFilter" => Rewrite { note: "Java" },
+        "MetaInject" => Rewrite {
+            note: "metadata injection",
+        },
+        "ExecProcess" | "SSH" => Rewrite {
+            note: "external command",
+        },
+        "RuleExecutor" | "RuleAccumulator" => Rewrite {
+            note: "rules engine",
+        },
+
+        _ => NotPlanned,
+    }
+}
+
+/// Workflow actions, by Hop plugin id.
+pub fn action(type_id: &str) -> Support {
+    match type_id {
+        "SPECIAL"
+        | "DUMMY"
+        | "PIPELINE"
+        | "WORKFLOW"
+        | "SUCCESS"
+        | "ABORT"
+        | "SQL"
+        | "FILE_EXISTS"
+        | "FILES_EXIST"
+        | "COPY_FILES"
+        | "MOVE_FILES"
+        | "DELETE_FILE"
+        | "DELETE_FILES"
+        | "DELETE_FOLDERS"
+        | "CREATE_FOLDER"
+        | "CREATE_FILE"
+        | "WRITE_TO_LOG"
+        | "WRITE_TO_FILE"
+        | "SET_VARIABLES"
+        | "DELAY"
+        | "SIMPLE_EVAL"
+        | "EVAL_TABLE_CONTENT"
+        | "TABLE_EXISTS"
+        | "COLUMNS_EXIST"
+        | "WAIT_FOR_FILE"
+        | "WAIT_FOR_SQL"
+        | "CHECK_DB_CONNECTIONS"
+        | "FOLDER_IS_EMPTY"
+        | "ZIP_FILE"
+        | "UNZIP"
+        | "HTTP"
+        | "MAIL"
+        | "TRUNCATE_TABLES"
+        | "Repeat"
+        | "EndRepeat"
+        | "JOIN"
+        | "FILE_COMPARE"
+        | "EVAL_FILES_METRICS" => phase(4),
+        "SFTP" | "SFTPPUT" | "FTP" | "FTP_PUT" | "FTP_DELETE" | "MYSQL_BULK_LOAD"
+        | "MYSQL_BULK_FILE" | "MSSQL_BULK_LOAD" => phase(5),
+        "RunPipelineTests" => phase(6),
+        "EVAL" => Rewrite { note: "JavaScript" },
+        "SHELL" => Rewrite {
+            note: "shell script",
+        },
+        _ => NotPlanned,
+    }
+}
+
+/// Database types (`pluginId` of a relational connection).
+pub fn database(plugin_id: &str) -> Support {
+    match plugin_id.to_ascii_uppercase().as_str() {
+        "POSTGRESQL" | "REDSHIFT" => eq("postgres://"),
+        "MYSQL" => eq("mysql://"),
+        "MARIADB" => eq("mariadb://"),
+        "SQLITE" => eq("sqlite:"),
+        "SNOWFLAKE" => eq("Snowflake"),
+        "MSSQL" | "MSSQLNATIVE" | "ORACLE" | "GOOGLEBIGQUERY" => phase(5),
+        _ => NotPlanned,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lookups() {
+        assert_eq!(transform("CSVInput").ready_after(), Some(1));
+        assert_eq!(transform("MergeJoin"), Planned { phase: 3 });
+        assert_eq!(transform("ScriptValueMod").ready_after(), None);
+        assert_eq!(transform("SomethingNew"), NotPlanned);
+        assert_eq!(action("PIPELINE"), Planned { phase: 4 });
+        assert_eq!(database("snowflake").ready_after(), Some(1));
+        assert_eq!(database("DB2"), NotPlanned);
+    }
+}

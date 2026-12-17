@@ -83,6 +83,15 @@ hoppin db load --mode replace …相同选项…
 
 详见 [按期间替换](docs/period-replace.md)、[Snowflake](docs/snowflake.md)、[数据库](docs/databases.md)、[通知](docs/notifications.md)（均为英文）。
 
+## 从 Apache Hop 迁移
+
+```sh
+hoppin hop analyze ./hop-project            # 也可以是单个 .hpl / .hwf 文件
+hoppin hop analyze --json --env dev-env.json ./hop-project
+```
+
+结合项目设置（`project-config.json`、环境文件、`metadata/rdbms` 中的连接）读取所有管道和工作流，报告迁移到 Hoppin 需要做什么：每种 Transform 和动作类型在 Hoppin 中的支持情况、路线图各阶段能覆盖多少管道和工作流，以及需要检查的设置（未定义的变量、未定义的连接、被调用但不存在的管道）。不会修改或运行任何文件。详见 [从 Apache Hop 迁移](docs/hop-migration.md)（英文）。
+
 ## Web 界面（预览版）
 
 ```sh

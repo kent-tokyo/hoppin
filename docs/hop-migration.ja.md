@@ -1,0 +1,56 @@
+# Apache Hop からの移行
+
+[English](hop-migration.md) | 日本語
+
+Hoppin の最初の目標は、いま Apache Hop で動いている業務を Hoppin で動かせるようにすること（[ロードマップ](../ROADMAP_ja.md)、[追従計画](hop-parity.ja.md)）。その第一歩として、Hop プロジェクトに何が必要かを調べる。
+
+## `hoppin hop analyze`
+
+```sh
+hoppin hop analyze ./hop-project
+hoppin hop analyze ./hop-project/pipelines/sales.hpl
+hoppin hop analyze --env ./environments/dev.json --json ./hop-project > report.json
+```
+
+フォルダー以下のすべての `.hpl`（パイプライン）と `.hwf`（ワークフロー）、およびプロジェクト設定を読み込み、次を表示する。
+
+- **件数**: パイプライン、ワークフロー、Transform（うち現在 Hoppin に同等機能があるもの）、ワークフローのアクション。
+- **ロードマップの各 Phase 完了後に対応できる数**: 各 Phase が終わった時点で、すべての部分に対応できるパイプライン・ワークフローの数（累計）。ファイルは、その中で最も後の Phase を必要とする部分に合わせて数える。*rewrite/other* は、書き直しが必要な部分（JavaScript、Java、シェルスクリプト、メタデータインジェクション）か、ロードマップにないプラグインを含むファイル。
+- **Transform・アクションの種類**: 使用数、ファイル数、Hoppin の対応状況。*equivalent*（現在 Hoppin に同等機能があり、Phase 1 の `hoppin hop import` で変換する）、*planned: Phase N*、*needs a rewrite*、*not planned* のいずれか。
+- **接続**: 名前、使用数、データベースの種類、Hoppin の対応状況（現在は PostgreSQL・MySQL・MariaDB・SQLite・Snowflake。SQL Server・Oracle・BigQuery は Phase 5）。
+- **ファイル**: パイプライン・ワークフローごとに、Phase 別の必要事項と警告。
+
+ファイルの変更や実行、データベースへの接続はしない。
+
+Phase 1（`hoppin hop import`、`.hpl` の実行）はまだリリースしていない。「ready after Phase 1」はすべての部分に Hoppin の同等機能があるという意味で、現時点で Hoppin がそのファイルを実行できるという意味ではない。
+
+### パイプラインが後の Phase を必要とする理由
+
+| 理由 | Phase |
+|---|---|
+| すべての Transform に同等機能があり、1 入力から 1 出力への 1 本の流れ | 1 |
+| 分岐・合流（出力や入力が 2 つある Transform、複数の入力、true / false の行を別々の Transform へ送るフィルター） | 2 |
+| エラー行を別の Transform へ送る（エラー処理） | 2 |
+| Merge Join、Group By、Sort Rows、Stream Lookup、Calculator などの Transform | 3 |
+| サブパイプライン、変数（Get / Set Variables、Pipeline Executor） | 4 |
+| JSON、XML、REST、Parquet、一括ローダー、Insert / Update、SQL Server・Oracle の接続 | 5 |
+| すべてのワークフロー（ワークフローエンジンは Phase 4） | 4 以降 |
+
+### 警告
+
+- **未定義の変数**: `${NAME}` や `%%NAME%%` のうち、ファイル自身のパラメーター、それを実行するパイプライン・ワークフローのパラメーター、プロジェクト変数（`project-config.json`）、プロジェクト内のどこかの Set Variables で設定される変数、`--env` で渡した環境ファイルの変数、Hop の組み込み変数（`PROJECT_HOME`、`Internal.*`、`HOP_*`、Java のシステムプロパティ）のどれでもないもの。シェルの環境変数や、`--env` で渡していない Hop の環境から来る変数はここに表示される。
+- **未定義の接続**: Transform やアクションが使う接続に、`metadata/rdbms/` のファイルがない。
+- **存在しないファイルの実行**: Pipeline / Workflow アクションや Executor 系の Transform が指定する `.hpl` / `.hwf` がない（`${PROJECT_HOME}` と現在フォルダーの変数を置き換えた後で確認。他の変数を含むパスは確認しない）。
+
+### プロジェクト
+
+指定したパスか、その上にある最も近い `project-config.json` のフォルダーをプロジェクトとし、その `metadataBaseFolder` と `config.variables` を使う。下のフォルダーに別の `project-config.json` があれば別のプロジェクトとして扱い、そのファイルには専用の `PROJECT_HOME`・変数・接続を使う。`project-config.json` がなければ、指定したフォルダーをプロジェクトとし、その下に `metadata/` があれば使う。
+
+### Hop 自身のファイルで確認済み
+
+解析処理と Transform・アクションの一覧は、Apache Hop 2.20 のソースリリースに含まれるすべての `.hpl` と `.hwf`（パイプライン 1,945、ワークフロー 1,037、Transform 249 種類、アクション 81 種類。大半は統合テスト）で確認した。統合テスト（68 プロジェクト、2,521 ファイル）の解析は約 0.5 秒。読み込めなかったのは、Hop のリンターのテスト用にわざと壊してある 1 ファイルだけ。
+
+## 今後
+
+- `hoppin hop import sales.hpl`: パイプラインを Hoppin のパイプライン定義に変換（Phase 1）
+- `hoppin hop compare sales.hpl`: Hop と Hoppin で実行して出力を比較

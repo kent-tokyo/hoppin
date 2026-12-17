@@ -83,6 +83,15 @@ hoppin db load --mode replace …同じオプション…
 
 詳細は [期間指定の洗い替え](docs/period-replace.ja.md)、[Snowflake](docs/snowflake.ja.md)、[データベース](docs/databases.ja.md)、[通知](docs/notifications.ja.md)。
 
+## Apache Hop からの移行
+
+```sh
+hoppin hop analyze ./hop-project            # .hpl / .hwf 1 ファイルでも可
+hoppin hop analyze --json --env dev-env.json ./hop-project
+```
+
+すべてのパイプラインとワークフローを、プロジェクト設定（`project-config.json`、環境ファイル、`metadata/rdbms` の接続）と合わせて読み込み、Hoppin への移行に必要なことを報告します。Transform・アクションの種類ごとの Hoppin の対応状況、ロードマップの各 Phase で対応できるパイプライン・ワークフローの数、確認が必要な設定（未定義の変数、定義のない接続、実行対象なのに存在しないパイプライン）です。ファイルの変更や実行はしません。詳しくは [Apache Hop からの移行](docs/hop-migration.ja.md)。
+
 ## Web UI（プレビュー版）
 
 ```sh
