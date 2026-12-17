@@ -205,6 +205,17 @@ fn is_decimal(v: &str) -> bool {
 }
 
 /// Statistics for one column.
+/// `str::trim`, decoding only the first and last characters: values
+/// rarely start or end with whitespace.
+fn trim(v: &str) -> &str {
+    let mut chars = v.chars();
+    match (chars.next(), chars.next_back()) {
+        (Some(a), Some(b)) if a.is_whitespace() || b.is_whitespace() => v.trim(),
+        (Some(a), None) if a.is_whitespace() => "",
+        _ => v,
+    }
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct ColumnStats {
     pub name: String,
@@ -284,7 +295,7 @@ impl ColumnInference {
         for (col, v) in self.columns.iter_mut().zip(fields) {
             let v = v.as_ref();
             // Trimmed once, for the NULL rule and the type checks.
-            let t = v.trim();
+            let t = trim(v);
             if options.null_values.iter().any(|n| n == t) {
                 col.nulls += 1;
                 continue;

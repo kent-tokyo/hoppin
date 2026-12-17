@@ -1111,6 +1111,7 @@ dependencies = [
  "memchr",
  "serde",
  "serde_json",
+ "simdutf8",
 ]
 
 [[package]]

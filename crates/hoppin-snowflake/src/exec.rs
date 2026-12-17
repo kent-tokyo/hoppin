@@ -46,6 +46,52 @@ pub trait Executor {
     ) -> Result<(), ExecError>;
     /// Run a query that returns one integer in its first row and column.
     async fn query_i64(&mut self, sql: &str) -> Result<i64, ExecError>;
+    /// Run a query and return the text of each row's first column.
+    /// `None` when this executor cannot return rows (test mocks).
+    async fn query_strings(&mut self, sql: &str) -> Result<Option<Vec<String>>, ExecError> {
+        let _ = sql;
+        Ok(None)
+    }
+}
+
+/// The SQL that lists `table`'s columns (`DB.SCHEMA.TABLE`, `SCHEMA.TABLE`
+/// or `TABLE`), names compared exactly as `quote_name` writes them.
+pub fn columns_query(table: &str) -> String {
+    use crate::replace::{quote_ident, quote_str};
+    let parts: Vec<&str> = table.split('.').collect();
+    let (db, schema, name) = match parts.as_slice() {
+        [d, s, t] => (Some(*d), Some(*s), *t),
+        [s, t] => (None, Some(*s), *t),
+        _ => (None, None, table),
+    };
+    format!(
+        "SELECT COLUMN_NAME FROM {}INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = {} \
+         AND TABLE_NAME = {} ORDER BY ORDINAL_POSITION",
+        db.map_or(String::new(), |d| format!("{}.", quote_ident(d))),
+        schema.map_or("CURRENT_SCHEMA()".to_string(), quote_str),
+        quote_str(name)
+    )
+}
+
+/// Check the plan's columns against the target table before loading:
+/// Snowflake names are case-sensitive when quoted, so `sales_no` does not
+/// find a column created as `SALES_NO`. Skipped when the table's columns
+/// cannot be listed.
+pub async fn check_target_columns<E: Executor>(
+    exec: &mut E,
+    table: &str,
+    columns: &[String],
+) -> Result<(), String> {
+    let Ok(Some(actual)) = exec.query_strings(&columns_query(table)).await else {
+        return Ok(());
+    };
+    if actual.is_empty() {
+        return Err(format!(
+            "table {table} not found (or no access to it). Names are case-sensitive: \
+             a table created without quotes has an upper-case name"
+        ));
+    }
+    hoppin_core::sql::check_columns(table, columns, &actual, true)
 }
 
 /// Rows to load into the stage table, as text (Snowflake casts on insert).
@@ -496,6 +542,66 @@ mod tests {
             .build()
             .unwrap()
             .block_on(f)
+    }
+
+    /// Lists fixed column names for `query_strings`.
+    struct Columns(Option<Vec<String>>, Vec<String>);
+
+    impl Executor for Columns {
+        async fn execute(&mut self, _: &str) -> Result<(), ExecError> {
+            Ok(())
+        }
+        async fn execute_bound(
+            &mut self,
+            _: &str,
+            _: Vec<Option<String>>,
+        ) -> Result<(), ExecError> {
+            Ok(())
+        }
+        async fn query_i64(&mut self, _: &str) -> Result<i64, ExecError> {
+            Ok(0)
+        }
+        async fn query_strings(&mut self, sql: &str) -> Result<Option<Vec<String>>, ExecError> {
+            self.1.push(sql.to_string());
+            Ok(self.0.clone())
+        }
+    }
+
+    #[test]
+    fn target_columns_are_checked_with_case() {
+        let cols = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let mut e = Columns(Some(cols(&["SALES_NO", "売上日", "LOADED_AT"])), Vec::new());
+        block_on(check_target_columns(
+            &mut e,
+            "DB.S.売上",
+            &cols(&["SALES_NO", "売上日"]),
+        ))
+        .unwrap();
+        assert_eq!(
+            e.1[0],
+            "SELECT COLUMN_NAME FROM \"DB\".INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = 'S' \
+             AND TABLE_NAME = '売上' ORDER BY ORDINAL_POSITION"
+        );
+        let err = block_on(check_target_columns(
+            &mut e,
+            "DB.S.売上",
+            &cols(&["sales_no", "loaded_at"]),
+        ))
+        .unwrap_err();
+        assert!(err.contains("did you mean SALES_NO?"), "{err}");
+        assert!(
+            err.contains("sales_no → SALES_NO, loaded_at → LOADED_AT"),
+            "{err}"
+        );
+        // A table that is not found (wrong case, no access).
+        let mut empty = Columns(Some(Vec::new()), Vec::new());
+        let err = block_on(check_target_columns(&mut empty, "s.t", &cols(&["A"]))).unwrap_err();
+        assert!(err.contains("table s.t not found"), "{err}");
+        // Executors that cannot list rows skip the check.
+        let mut none = Columns(None, Vec::new());
+        block_on(check_target_columns(&mut none, "T", &cols(&["x"]))).unwrap();
+        assert!(columns_query("T").contains("CURRENT_SCHEMA()"));
+        assert!(columns_query("S.T").starts_with("SELECT COLUMN_NAME FROM INFORMATION_SCHEMA"));
     }
 
     #[test]

@@ -10,8 +10,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - Change guard for period replace: `--max-change PCT` on `hoppin replace` and `hoppin db load` compares each month (or day) being replaced with the rows already in the target, before anything is deleted, and stops when its row count or a `--sum-columns` total changes by more than PCT percent. A truncated monthly file, a file from another month or a test export has the right month in its name, so every other check passes; this one catches it. The error lists each period with old → new values and the change, says nothing was changed, and gives the `--max-change` value that would let the run through. Periods not in the target yet are not compared. Successful runs print the comparison too. Works on Snowflake, PostgreSQL, MySQL, MariaDB and SQLite (`hoppin_core::sql::change`)
+- `--add-column NAME=VALUE` for `hoppin replace` / `replace-plan` and `hoppin db load` (replace and append): load columns that are not in the source files, such as the time of the run in a chosen time zone (`LOADED_AT=now(Asia/Shanghai)`, `now(北京时间)`, `now-tz(+08:00)` with the offset, `today`), the source file name, path or sheet name, the run's load id, or a fixed text (`text:東京支店`). The time is taken once per run, so every row of one run has the same value; `--skip-unchanged` compares the definitions, not the values. Also accepted by `hoppin mcp`. See `docs/columns.md` ([#50])
+- Column names and order: `--columns sales_no=売上番号` loads a file column into a target column with another name, `sales_no=#2` reads the file's 2nd column, and `--match-columns position` matches every column by order instead of by header name (the default, which already accepts files with columns in any order). `--sum-columns` and the period column use the target's names. For `hoppin replace` / `replace-plan`, `hoppin db load` and `hoppin mcp` ([#50])
+- Before loading, `hoppin replace --execute` (Snowflake) and `hoppin db load --execute` check every target column against the table and stop with the missing names and the table's columns. When only the letter case differs on a case-sensitive database (Snowflake, PostgreSQL), the error names the table's spelling (`"sales_no" (did you mean SALES_NO?)`); a Snowflake table that is not found is reported before the load too. `hoppin_core::sql::check_columns`, `hoppin_snowflake::check_target_columns` and `Executor::query_strings` ([#50])
 - European number and date formats: `--decimal comma` reads `1.234,56`, `1 234,56` and `12 500 Ft` (`.`, space, no-break space or `'` between thousands; `€`, `Ft`, `zł`, `Kč` after the amount), `--date-order dmy|mdy` reads `16.12.2026` / `16/12/2026` / `12/16/2026`, and `--locale hu|de|fr|pl|en-GB|en-US|...` sets both. Used by `hoppin inspect` (column types, `--type` checks) and `hoppin db load` (values converted by target column type, with the same exactness checks: more decimals than the column keeps is an error, never rounded). Never guessed: without these options `1.234,56` stays text and a load into a number column stops. Hungarian dates `2026.12.16.` and `2026. 12. 16.` (year first, unambiguous) are read in every format. `hoppin replace` (Snowflake) refuses these options for now, since it does not read the target's column types yet. `hoppin_core::locale::ValueFormat`, `number::parse_number_with`, `date::parse_date_with` ([#51])
 - European encodings: Windows-1250 (Hungarian, Polish, Czech, Slovak, Slovenian, Croatian, Romanian), ISO-8859-2, Windows-1252 (`latin1` / `iso-8859-1` read as Windows-1252, as browsers and Excel do), ISO-8859-15, Windows-1251 (Cyrillic), Windows-1253 (Greek), Windows-1254 (Turkish) and Windows-1257 (Baltic), for reading (`--encoding`) and writing (`convert --to`). Auto-detection picks them from character statistics when no CJK hint is given, and `--lang` accepts European languages (`hu`, `pl`, `cs`, `de`, `fr`, `ru`, `el`, `tr`, `lt`, ...) or regions (`central-eu`, `western-eu`, `cyrillic`, `baltic`). Hungarian `ő` / `ű`, which Windows-1252 would read as `õ` / `û`, select Windows-1250 even in short samples. Detection of CJK files is unchanged: all CJK fixtures and 645 short / truncated CJK samples give the same result as before ([#48])
+- Simplified Chinese `README_zh-Hans.md`; the English `README.md` no longer uses Japanese text in its examples
+- English versions of the period replace, Snowflake and notification docs (`docs/period-replace.md`, `docs/snowflake.md`, `docs/notifications.md`)
+
+### Changed
+
+- Docs brought up to date with 0.1.3: README (Excel, Snowflake and database loads), ROADMAP status and checkboxes (Snowflake execution, webhooks, web UI preview), `docs/` (period replace, notifications, Excel output), `context.md`
+
+### Changed
+
+- Faster CSV reading, second pass, with the same results: on 10 million rows `hoppin convert` is about 1.5× and `hoppin inspect` about 1.2–1.3× faster than after [#39] (4-CPU Linux VM, UTF-8 and CP932). Decoded text is validated as UTF-8 once per batch with SIMD (`simdutf8`) instead of once per row, number parsing rejects text with other characters before copying it, the mojibake check skips text without its lead bytes, type inference and date parsing trim values only when they start or end with whitespace, and dates are read without `str::parse`. Outputs, reject files and `inspect --json` reports were compared byte for byte with the previous build ([#47])
 
 ## [0.1.3] - 2026-12-17
 
@@ -263,6 +276,8 @@ First published release (`hoppin` (CLI, `cargo install hoppin`), `hoppin-core`, 
 [#43]: https://github.com/kent-tokyo/hoppin/pull/43
 [#44]: https://github.com/kent-tokyo/hoppin/pull/44
 [#45]: https://github.com/kent-tokyo/hoppin/pull/45
+[#47]: https://github.com/kent-tokyo/hoppin/pull/47
 [#48]: https://github.com/kent-tokyo/hoppin/pull/48
 [#49]: https://github.com/kent-tokyo/hoppin/pull/49
+[#50]: https://github.com/kent-tokyo/hoppin/pull/50
 [#51]: https://github.com/kent-tokyo/hoppin/pull/51

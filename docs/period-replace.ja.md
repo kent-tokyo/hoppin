@@ -1,6 +1,8 @@
 # 期間指定の洗い替え（Quick Import 月次置換モード）
 
-月次 Excel（`売上明細表_202611.xlsx` など）を、指定した月・年だけ Snowflake に再登録する仕組み。0.2.0 の Quick Import に組み込む予定で、現時点では期間判定と SQL 計画（ドライラン）まで実装済み。
+[English](period-replace.md) | 日本語
+
+月次の Excel・CSV（`売上明細表_202611.xlsx` など）を、指定した月・年だけ Snowflake や PostgreSQL / MySQL / MariaDB / SQLite に再登録する仕組み。`hoppin replace-plan` でドライラン（SQL の表示）、`hoppin replace … --execute` で Snowflake に実行、`hoppin db load` で他のデータベースに実行する（[databases.ja.md](databases.ja.md)）。
 
 ## 期間の指定（`--period`、カンマ区切りで複数可）
 
@@ -71,11 +73,12 @@ hoppin replace --table SALES.PUBLIC.売上明細 --date-column 売上日 \
 ## 実行内容
 
 1. 取込履歴テーブル（既定 `<DB.SCHEMA>.HOPPIN_LOAD_HISTORY`）が無ければ作成
-2. 対象テーブルと同じ形の一時テーブルを作成し、ファイルを COPY でロード
+2. 対象テーブルと同じ形の一時テーブルを作成し、ファイルの行をバッチ `INSERT` で投入（値は対象列の型に変換し、合わない値があれば行・列を示して中止）
 3. チェック（0 件でなければ中止。本テーブルは触らない）
    - 指定期間外の行、期間列が NULL の行がある
    - 指定した月の行が 1 件も無い
-4. 1 トランザクションで `DELETE`（指定月）→ `INSERT`（一時テーブルから）→ 取込履歴に記録 → `COMMIT`
+   - `--sum-columns` の列で、ファイルから正確に計算した合計と一時テーブルの合計が一致しない
+4. 1 トランザクションで `DELETE`（指定月）→ `INSERT`（一時テーブルから）→ 件数と合計の突合 → 取込履歴に記録 → `COMMIT`。失敗したら `ROLLBACK`
 
 期間列は 2 種類に対応: `--month-column 対象月`（`'202611'` 形式の文字列）と `--date-column 売上日`（日付。`>= '2026-11-01' AND < '2026-12-01'` の範囲条件で削除）。
 
@@ -107,6 +110,6 @@ hoppin replace-plan --table SALES.PUBLIC.売上明細 --month-column 対象月 \
 
 ## 未実装（今後）
 
-- `PUT` + `COPY INTO` による大容量ステージ、Excel 読み込み（hoppin-excel）
+- Snowflake の `PUT` + `COPY INTO` による大容量ステージ、PostgreSQL の `COPY`・MySQL の `LOAD DATA LOCAL INFILE`
 
 Snowflake での実行（`hoppin replace --execute`）、取込履歴へのファイルハッシュ記録と `--skip-unchanged` は [snowflake.ja.md](snowflake.ja.md) を参照。

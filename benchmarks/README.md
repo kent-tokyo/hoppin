@@ -17,7 +17,7 @@ CP932 and GB18030 with `crates/hoppin-csv/examples/gen_sales.rs`, then times
 committed).
 
 Indicative numbers from a 4-CPU Linux cloud VM (not the baseline machine),
-1,000,000 rows:
+1,000,000 rows, Hoppin 0.1.0 (before the faster read path described below):
 
 | Task | Time | Peak memory |
 |---|---:|---:|
@@ -102,6 +102,19 @@ The converted files are byte-identical to the generated UTF-8 file, and
 every output, reject file and `inspect --json` report on the fixtures,
 damaged files and four target encodings is identical to 0.1.2's. The Mac M4
 comparison with Hop is below.
+
+Second pass (batch UTF-8 validation with SIMD, cheaper number, mojibake and
+trim checks), same VM, best of 2 runs:
+
+| Task | Input | Before | Now | Speed-up | RSS before → now |
+|---|---|---:|---:|---:|---:|
+| inspect | utf-8 | 6.33 s | 4.96 s | 1.28× | 6.1 → 7.1 MB |
+| inspect | cp932 | 6.24 s | 5.10 s | 1.22× | 6.3 → 7.4 MB |
+| convert → utf-8 | utf-8 | 4.62 s | 3.16 s | 1.46× | 6.6 → 7.4 MB |
+| convert → utf-8 | cp932 | 4.48 s | 2.98 s | 1.50× | 6.7 → 7.6 MB |
+
+CPU time drops by about 20–30% for both commands; `inspect` is still bound by
+type inference on the calling thread.
 
 Mac M4 (baseline machine), main at cd14b53, 10,000,000 rows, median of 3
 runs after one warm-up, `/usr/bin/time -l`. Hop numbers are the 10M-row

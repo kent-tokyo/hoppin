@@ -16,7 +16,7 @@
 
 ## 現状
 
-現行バージョンは 0.1.3（[リリース](https://github.com/kent-tokyo/hoppin/releases)。crates.io: `hoppin`・`hoppin-core`・`hoppin-encoding`・`hoppin-csv`・`hoppin-excel`・`hoppin-db`・`hoppin-engine`・`hoppin-server`・`hoppin-snowflake`）。実装済み: CJK 文字コードの CSV 読み込みと自動判定、業務の数値表記を含む正確な型推論、Excel 読み込み（Apache POI で読めないファイルを含む）、`hoppin inspect` / `convert` / `doctor` / `serve`、CSV・Excel から Snowflake（`hoppin replace --execute`）と PostgreSQL / MySQL / MariaDB / SQLite（`hoppin db load`）への期間洗い替え（`--skip-unchanged` は取込のフィンガープリントで判定）、Webhook 通知。0.2.0 の次の課題は Snowflake への一括ロード（PUT + COPY INTO）。
+現行バージョンは 0.1.3（[リリース](https://github.com/kent-tokyo/hoppin/releases)。crates.io: `hoppin`・`hoppin-core`・`hoppin-encoding`・`hoppin-csv`・`hoppin-excel`・`hoppin-db`・`hoppin-engine`・`hoppin-server`・`hoppin-snowflake`）。実装済み: CJK 文字コードの CSV 読み込みと自動判定、業務の数値表記を含む正確な型推論、Excel 読み込み（Apache POI で読めないファイルを含む）と `.xlsx` 出力、`hoppin inspect` / `convert` / `doctor` / `serve`、CSV・Excel から Snowflake（`hoppin replace --execute`）と PostgreSQL / MySQL / MariaDB / SQLite（`hoppin db load`）への期間洗い替え（`--skip-unchanged` は取込のフィンガープリントで判定）、Webhook 通知、Web UI のプレビュー版（ファイルの確認、5 言語の画面）、AI クライアント向け MCP サーバー（`hoppin mcp`）。0.2.0 の次の課題は Snowflake への一括ロード（PUT + COPY INTO）。
 
 ## 0.0.2 — 現行実装の修正（リリース済み）
 
@@ -56,7 +56,7 @@
 - [x] ヘッダー行の自動判定と NULL の扱い
 - [x] `hoppin inspect`（文字コード、区切り文字、行数、不正行、期間、列の型）と `hoppin convert`（リジェクトファイル付きの文字コード変換）
 - [x] ベンチマーク環境（`benchmarks/run.sh`）: クラウド VM で 100 万行を約 1 秒、メモリ 13 MB
-- [ ] Apache Hop との速度比較
+- [x] Apache Hop との速度比較（Mac M4 で 100 万行・1000 万行。[ベンチマーク](benchmarks/README.md)）
 - [ ] Hop 互換性の準備を並行して開始（内部データモデル設計、`.hpl` / `.hwf` サンプル収集）
 - [x] 引用符内の改行（RFC 4180）に対応。型推論で「不明」な型を出さない（Hop の不満点）
 - [x] ファイルパターンに一致するファイルがなければ既定でエラー。gzip 入力（Hop の不満点）
@@ -71,7 +71,7 @@
 ## 0.2.0 — Excel・Snowflake 実行（最初の実用版）
 
 - [x] Calamine による Excel 読み込み。ストリーミングでメモリを抑える（xlsx / xlsm / xlsb / xls / ods）
-- [ ] Apache POI（つまり Hop）で読めない Excel への対応（[Excel 互換性](docs/excel-compat.ja.md)）:
+- [x] Apache POI（つまり Hop）で読めない Excel への対応（[Excel 互換性](docs/excel-compat.ja.md)）:
   - [x] Strict OOXML の `.xlsx`、`.xlsb`、Excel 95（BIFF5）の `.xls`（コードページ指定 CP932 / CP936 / CP949 / CP950）
   - [x] 大きなシートをメモリ不足にならずに読む。POI の zip bomb 判定の代わりに独自の上限
   - [x] 和暦・CJK の日付書式を日付として判定（`ggge"年"`、`[$-411]`、`[$-1030411]`、`[DBNum1]`）
@@ -86,17 +86,17 @@
 - [x] 全体を読む形式（`.xls`・`.ods`・暗号化ブック）のメモリ上限
 - [x] `.xlsx` 出力（elixcee のストリーミング書き出しを使用）: エンジンのシンクと `hoppin convert … out.xlsx`。日付セル、列幅、太字・固定・フィルター付きのヘッダー、CJK の既定フォントに対応
 - [x] 日本語・中国語・韓国語列名の維持
-- [ ] Snowflake 認証・接続
+- [x] Snowflake 認証・接続（キーペア・OAuth・パスワード。環境変数で指定。[Snowflake](docs/snowflake.ja.md)）
 - [ ] ステージへのアップロード
 - [ ] `COPY INTO`
-- [ ] 月次洗い替えの実行（[期間指定の洗い替え](docs/period-replace.ja.md): 月・年・`this-month,last-month`・`last-N-months`・日単位（`today,yesterday`・`last-N-days`）・`--on-missing skip|error|delete`）
-- [ ] 検証失敗時の中止・ロールバック・履歴管理（ファイルハッシュ・実行 ID）
-- [ ] 成功／失敗の Webhook 通知（Slack / Teams。作業中）
-- [ ] 識別子を常に引用し、大文字小文字を保つ（CJK や小文字の名前）（Hop の不満点）
+- [x] 月次洗い替えの実行（`hoppin replace --execute`。[期間指定の洗い替え](docs/period-replace.ja.md): 月・年・`this-month,last-month`・`last-N-months`・日単位（`today,yesterday`・`last-N-days`）・`--on-missing skip|error|delete`）
+- [x] 検証失敗時の中止・ロールバック・履歴管理（ファイルハッシュ・実行 ID・`--skip-unchanged`）
+- [x] 成功／失敗の Webhook 通知（Slack / Teams。[通知](docs/notifications.ja.md)）
+- [x] 識別子を常に引用し、大文字小文字を保つ（CJK や小文字の名前）（Hop の不満点）
 - [ ] 圧縮してステージへアップロード。成功時はステージファイルを削除、失敗時は残す（設定可能）（Hop の不満点）
 - [ ] `DATE`、`TIMESTAMP_NTZ / LTZ / TZ`、`BOOLEAN`、null の往復テスト（Hop の不満点）
-- [ ] すべてのエラー経路で接続を閉じ、ロールバックする（Hop の不満点）
-- [ ] 秘密情報は環境変数・キーペアファイル・OS キーチェーンから読み、ファイル・履歴・ログに書かない（Hop の不満点）
+- [x] すべてのエラー経路で接続を閉じ、ロールバックする（Hop の不満点）
+- [ ] 秘密情報は環境変数・キーペアファイル・OS キーチェーンから読み、ファイル・履歴・ログに書かない（Hop の不満点。環境変数とキーペアファイルは対応済み、OS キーチェーンは今後）
 
 ## 0.2.x — PostgreSQL / MySQL / MariaDB
 
@@ -109,7 +109,7 @@
 - [x] CJK の安全性: 通信は UTF-8 / `utf8mb4`、MySQL は strict モード（黙って切り捨てない）、`hoppin db check`（UTF-8 以外のエンコーディング、𠮷 や絵文字が入らない `utf8mb3` 列、ハ = パ となる照合順序、InnoDB 以外のテーブル）
 - [x] 4 つ目のバックエンドとして SQLite（`sqlite:` URL）。ローカルファイル用で、共通の取込シナリオをサーバーなしで毎 PR 実行
 - [x] 実際の PostgreSQL 17・MySQL 8.4・MariaDB 11 を使うテストを CI で実行（サービスコンテナ）。同じ 10 シナリオ（洗い替え、再実行、期間外で中止、空の月で中止、制約違反・金額不一致のロールバック、追記、削除のみ など）を全バックエンドで確認
-- [x] CSV ファイルからの `hoppin db load`（追記・期間指定の洗い替え。`--skip-unchanged` や Webhook を含め Snowflake と同じオプション。Excel は 0.2.0 の読み込み機能で対応）
+- [x] CSV ファイルからの `hoppin db load`（追記・期間指定の洗い替え。`--skip-unchanged` や Webhook を含め Snowflake と同じオプション。Excel ファイルにも対応）
 - [ ] 高速な一括投入: PostgreSQL の `COPY`、MySQL の `LOAD DATA LOCAL INFILE`
 - [ ] 今後の候補: SQL Server、Oracle
 
@@ -128,14 +128,16 @@
 
 ## 0.4.0 — Web UI
 
-- [ ] ドラッグ＆ドロップ
-- [ ] データプレビュー
+プレビュー版を公開中: `hoppin serve`（Windows は `start-hoppin.bat`）で、ドロップした CSV / TSV ファイルを確認できる。
+
+- [x] ドラッグ＆ドロップ
+- [x] データプレビュー
 - [ ] 文字化け検出・修正
 - [ ] カラムマッピング
 - [ ] Snowflake 接続設定
 - [ ] 洗い替え対象の確認画面
 - [ ] 実行履歴・エラー確認
-- [ ] 日本語・英語・簡体字・繁体字・韓国語
+- [x] 日本語・英語・簡体字・繁体字・韓国語
 - [ ] プレビュー、ファイル一覧、git status は進捗表示とキャンセルのできるバックグラウンド処理。プレビューの行数制限は読み込み元まで渡す（Hop の不満点）
 - [ ] 入力チェックのエラーは画面を止めずにその場に表示（Hop の不満点）
 
