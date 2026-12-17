@@ -14,6 +14,8 @@ use hoppin_core::period::{Granularity, NameRule, current_date, missing_months, s
 use hoppin_core::{Period, PeriodSpec};
 use hoppin_snowflake::{LoadMeta, PeriodColumn, ReplacePlan, ReplaceTarget, plan_replace};
 
+use crate::load_columns::{AddColumn, Resolved};
+
 pub const HELP: &str = "\
 hoppin replace-plan: show what a period replace load would do (dry run)
 
@@ -61,7 +63,32 @@ Excel files (.xlsx, .xlsm, .xlsb, .xls, .ods) are read like `hoppin inspect`:
   --password-env VAR      password of an encrypted workbook, from the environment
   --max-cells N / --max-memory SIZE   limits for very large workbooks
 
+Columns (--columns, comma-separated, in the target's names):
+  A,B,C                   read each from the file column with the same name;
+                          the order of the file's columns does not matter
+  sales_no=売上番号       read the target column sales_no from the file column 売上番号
+  sales_no=#2             read it from the file's 2nd column
+  --match-columns MODE    name (default): match columns by header name
+                          position: column N of --columns is the file's column N
+                          (TARGET=FILE_COLUMN entries still match by name)
+  --sum-columns, --month-column and --date-column use the target's names.
+
 Options:
+  --add-column NAME=VALUE add a column that is not in the files; every row gets the
+                          value (repeat for several). VALUE is one of:
+                            now / now(ZONE)        time of the run, 2026-12-17 08:30:00
+                            now-tz / now-tz(ZONE)  the same with its offset,
+                                                   2026-12-17 08:30:00 +08:00
+                                                   (for TIMESTAMP_TZ columns)
+                            today / today(ZONE)    date of the run, 2026-12-17
+                            file                   source file name (売上_202611.xlsx)
+                            path                   source file path as given
+                            sheet                  sheet name (NULL for CSV files)
+                            load-id                the run's load id (see --load-id)
+                            text:VALUE             a fixed text, e.g. text:東京支店
+                          ZONE is like --tz: Asia/Shanghai, 北京时间, JST, UTC,
+                          +08:00 (default: --tz / HOPPIN_TZ, else this computer's
+                          time zone). One run gives every row the same time.
   --sum-columns A,B       numeric columns whose totals must match: the exact total
                           read from the files = the stage = the target after the
                           load (row counts are always checked). Amounts written as
@@ -137,6 +164,12 @@ struct Args {
     allow_delete_all: bool,
     on_missing: OnMissing,
     same_month: SameMonth,
+    /// `--match-columns position`.
+    by_position: bool,
+    /// `--columns` with the file column of each target column.
+    column_map: crate::load_columns::ColumnMap,
+    /// `--add-column NAME=VALUE`, in order.
+    add_columns: Vec<AddColumn>,
     files: Vec<String>,
 }
 
@@ -193,11 +226,9 @@ fn parse_args(raw: &[String]) -> Result<Option<Args>, String> {
             "--month-column" => a.month_column = Some(val(arg)?),
             "--date-column" => a.date_column = Some(val(arg)?),
             "--columns" => {
-                a.columns = val(arg)?
-                    .split(',')
-                    .map(|c| c.trim().to_string())
-                    .filter(|c| !c.is_empty())
-                    .collect()
+                let map = crate::load_columns::ColumnMap::parse(&val(arg)?)?;
+                a.columns = map.targets.clone();
+                a.column_map = map;
             }
             "--period" => a.period = Some(val(arg)?),
             "--sum-columns" => {
@@ -210,6 +241,8 @@ fn parse_args(raw: &[String]) -> Result<Option<Args>, String> {
             "--history-table" => a.history_table = Some(val(arg)?),
             "--tz" | "--tz-offset" => a.tz_offset = Some(val(arg)?),
             "--today" => a.today = Some(val(arg)?),
+            "--match-columns" => a.by_position = crate::load_columns::parse_match(&val(arg)?)?,
+            "--add-column" => a.add_columns.push(crate::load_columns::parse(&val(arg)?)?),
             "--load-id" => a.load_id = Some(val(arg)?),
             "--allow-missing" => a.on_missing = OnMissing::Delete,
             "--skip-unrecognized" => a.skip_unrecognized = true,
@@ -288,8 +321,12 @@ pub struct Prepared {
     /// `None` when there is nothing to do.
     pub plan: Option<ReplacePlan>,
     pub table: String,
-    /// Columns to read from each file, in load order.
+    /// Target columns read from the files, in load order.
     pub columns: Vec<String>,
+    /// The file column (header name) of each of `columns`.
+    pub sources: Vec<String>,
+    /// Columns added to every row (`--add-column`), loaded after `columns`.
+    pub added: Vec<Resolved>,
     /// Source files to load, oldest month first.
     pub files: Vec<String>,
     pub skipped: Vec<String>,
@@ -326,12 +363,14 @@ pub fn run(raw: &[String]) -> Result<String, String> {
 
 /// Parse arguments, pick files and build the plan. `Ok(None)` for `--help`.
 pub fn prepare(raw: &[String]) -> Result<Prepared, String> {
-    let Some(a) = parse_args(raw)? else {
+    let Some(mut a) = parse_args(raw)? else {
         return Ok(Prepared {
             text: HELP.to_string(),
             plan: None,
             table: String::new(),
             columns: Vec::new(),
+            sources: Vec::new(),
+            added: Vec::new(),
             files: Vec::new(),
             skipped: Vec::new(),
             execute: false,
@@ -344,6 +383,9 @@ pub fn prepare(raw: &[String]) -> Result<Prepared, String> {
             header: HELP.to_string(),
         });
     };
+    if a.by_position {
+        a.column_map = std::mem::take(&mut a.column_map).by_position();
+    }
     let table = a.table.ok_or("--table is required")?;
     let period_column = match (a.month_column, a.date_column) {
         (Some(c), None) => PeriodColumn::YearMonthText(c),
@@ -371,6 +413,16 @@ pub fn prepare(raw: &[String]) -> Result<Prepared, String> {
             granularity.token()
         ));
     }
+    // The time zone for relative periods, also the default for --add-column now.
+    let given = match a.tz_offset.clone() {
+        Some(v) => Some(("--tz", v)),
+        None => ["HOPPIN_TZ", "HOPPIN_TZ_OFFSET"]
+            .into_iter()
+            .find_map(|k| std::env::var(k).ok().map(|v| (k, v))),
+    };
+    let zone = given
+        .map(|(from, v)| crate::tz::parse_zone(&v).map_err(|e| format!("{from}: {e}")))
+        .transpose()?;
     let run_date = match a.today {
         Some(t) => match Period::parse(&t).map_err(|e| e.to_string())? {
             Period::Day { year, month, day } => (year, month, day),
@@ -380,21 +432,7 @@ pub fn prepare(raw: &[String]) -> Result<Prepared, String> {
                 return Err("--today must be a month (YYYYMM) or a day (YYYYMMDD)".into());
             }
         },
-        None => {
-            let given = match a.tz_offset {
-                Some(v) => Some(("--tz", v)),
-                None => ["HOPPIN_TZ", "HOPPIN_TZ_OFFSET"]
-                    .into_iter()
-                    .find_map(|k| std::env::var(k).ok().map(|v| (k, v))),
-            };
-            let off = match given {
-                Some((from, v)) => crate::tz::parse_zone(&v)
-                    .map_err(|e| format!("{from}: {e}"))?
-                    .offset_minutes_now(),
-                None => local_offset_minutes(),
-            };
-            current_date(off)
-        }
+        None => current_date(zone.map_or_else(local_offset_minutes, |z| z.offset_minutes_now())),
     };
     let months = spec.resolve_on(run_date);
     // Words for messages: "month" / "YYYYMM" or "day" / "YYYYMMDD".
@@ -406,6 +444,15 @@ pub fn prepare(raw: &[String]) -> Result<Prepared, String> {
             return Err(format!("{flag}: column {c:?} is listed more than once"));
         }
     }
+    let period_name = match &period_column {
+        PeriodColumn::YearMonthText(c) | PeriodColumn::Date(c) => c.as_str(),
+    };
+    crate::load_columns::check(
+        &a.add_columns,
+        &a.columns,
+        &a.sum_columns,
+        Some(period_name),
+    )?;
 
     // The same file given twice (e.g. by overlapping globs) is loaded once.
     let mut files: Vec<String> = Vec::new();
@@ -598,6 +645,8 @@ pub fn prepare(raw: &[String]) -> Result<Prepared, String> {
             plan: None,
             table,
             columns: a.columns,
+            sources: a.column_map.sources,
+            added: Vec::new(),
             files: Vec::new(),
             skipped: skipped_keys,
             execute: a.execute,
@@ -626,7 +675,13 @@ pub fn prepare(raw: &[String]) -> Result<Prepared, String> {
     let target = ReplaceTarget {
         table: table.clone(),
         period_column,
-        columns: a.columns.clone(),
+        // Columns read from the files, then the added ones.
+        columns: a
+            .columns
+            .iter()
+            .cloned()
+            .chain(a.add_columns.iter().map(|c| c.name.clone()))
+            .collect(),
         history_table,
         sum_columns: a.sum_columns,
     };
@@ -644,11 +699,18 @@ pub fn prepare(raw: &[String]) -> Result<Prepared, String> {
         load_id,
         source_hashes,
         source_files,
-        read_options: crate::replace_exec::read_options_label(&a.csv, &a.excel),
+        read_options: crate::replace_exec::read_options_label(&a.csv, &a.excel)
+            + &a.column_map.label()
+            + &crate::load_columns::label(&a.add_columns),
         skipped,
         cleared,
     };
     let plan = plan_replace(&target, &load_months, &meta).map_err(|e| e.to_string())?;
+    // Every row of this run gets the same time.
+    let added =
+        crate::load_columns::resolve(&a.add_columns, chrono::Utc::now(), zone, &meta.load_id);
+    out.push_str(&a.column_map.report());
+    out.push_str(&crate::load_columns::report(&added));
     let header = out.clone();
     out.push_str(&plan.to_sql_script());
     let inputs = PlanInputs {
@@ -664,6 +726,8 @@ pub fn prepare(raw: &[String]) -> Result<Prepared, String> {
         plan: Some(plan),
         table,
         columns: a.columns,
+        sources: a.column_map.sources,
+        added,
         files: meta.source_files,
         skipped: skipped_keys,
         execute: a.execute,
@@ -1074,6 +1138,112 @@ mod tests {
         let out = run(&a).unwrap();
         assert!(out.contains("nothing to load"));
         assert!(!out.contains("DELETE"));
+    }
+
+    #[test]
+    fn added_columns_are_loaded_after_the_file_columns() {
+        let p = prepare(&args(&[
+            "--table",
+            "DB.S.売上",
+            "--month-column",
+            "年月",
+            "--columns",
+            "年月,amount=金額",
+            "--period",
+            "202611",
+            "--today",
+            "202612",
+            "--load-id",
+            "run-1",
+            "--add-column",
+            "LOADED_AT=now(北京时间)",
+            "--add-column",
+            "SRC=file",
+            "--add-column",
+            "RUN=load-id",
+            "売上_202611.csv",
+        ]))
+        .unwrap();
+        assert_eq!(p.columns, ["年月", "amount"]);
+        assert_eq!(p.sources, ["年月", "金額"]);
+        let t = &p.inputs.as_ref().unwrap().target;
+        assert_eq!(t.columns, ["年月", "amount", "LOADED_AT", "SRC", "RUN"]);
+        assert!(p.text.contains("-- column: amount <- 金額 (file column)"));
+        assert!(
+            p.text.contains("-- added column: LOADED_AT = 20"),
+            "{}",
+            p.text
+        );
+        assert!(p.text.contains("(now(北京时间))"), "{}", p.text);
+        assert!(p.text.contains("-- added column: RUN = run-1 (load-id)"));
+        assert!(p.text.contains("\"LOADED_AT\""), "{}", p.text);
+        // The definitions are part of the fingerprint, the time is not.
+        let meta = &p.inputs.as_ref().unwrap().meta;
+        assert!(
+            meta.read_options.ends_with(
+                "; columns amount=金額; add LOADED_AT=now(北京时间), SRC=file, RUN=load-id"
+            ),
+            "{}",
+            meta.read_options
+        );
+        assert_eq!(p.added.len(), 3);
+    }
+
+    #[test]
+    fn columns_by_position() {
+        let p = prepare(&args(&[
+            "--table",
+            "DB.S.売上",
+            "--month-column",
+            "YM",
+            "--columns",
+            "YM,sales_no=売上番号,AMOUNT",
+            "--match-columns",
+            "position",
+            "--sum-columns",
+            "AMOUNT",
+            "--period",
+            "202611",
+            "--today",
+            "202612",
+            "売上_202611.csv",
+        ]))
+        .unwrap();
+        assert_eq!(p.sources, ["#1", "売上番号", "#3"]);
+        assert!(
+            p.text.contains("-- column: YM <- #1 (file column)"),
+            "{}",
+            p.text
+        );
+        let e = prepare(&args(&["--match-columns", "order"])).err().unwrap();
+        assert!(e.contains("name or position"), "{e}");
+    }
+
+    #[test]
+    fn added_columns_are_checked() {
+        let base = [
+            "--table",
+            "DB.S.売上",
+            "--month-column",
+            "年月",
+            "--columns",
+            "年月,金額",
+            "--period",
+            "202611",
+            "--today",
+            "202612",
+        ];
+        for (add, want) in [
+            ("金額=now", "also in --columns"),
+            ("年月=text:202611", "also in --columns"),
+            ("X=now(CST)", "ambiguous"),
+            ("X", "NAME=VALUE"),
+        ] {
+            let mut a = args(&base);
+            a.extend(args(&["--add-column", add, "売上_202611.csv"]));
+            let e = prepare(&a).err().unwrap();
+            assert!(e.contains(want), "{add}: {e}");
+        }
     }
 
     #[test]

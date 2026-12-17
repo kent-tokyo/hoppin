@@ -18,11 +18,13 @@
 
 mod coerce;
 mod dialect;
+mod names;
 mod plan;
 mod run;
 
 pub use coerce::{ColumnType, canonical, check_binary_float, coerce};
 pub use dialect::Dialect;
+pub use names::check_columns;
 pub use plan::{
     FailureRecord, LoadMeta, PeriodColumn, Plan, PlanError, Step, Target, plan_append, plan_replace,
 };
