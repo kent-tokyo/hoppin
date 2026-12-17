@@ -204,6 +204,9 @@ pub struct WorkflowDef {
     pub parameters: Vec<(String, String)>,
     pub actions: Vec<ActionDef>,
     pub hops: Vec<WorkflowHop>,
+    /// Where each action is drawn in the web UI's editor (`[layout]`,
+    /// `action name = [x, y]`), as in pipelines. Not used when running.
+    pub layout: definition::Layout,
 }
 
 /// Whether definition text is a workflow (it has `[[actions]]`).
@@ -243,7 +246,7 @@ pub fn parse(src: &str) -> Result<WorkflowDef, String> {
     let root: Table = src.parse().map_err(|e: toml::de::Error| {
         format!("not a valid workflow file: {}", e.to_string().trim())
     })?;
-    const TOP: &[&str] = &["format", "name", "parameters", "actions", "hops"];
+    const TOP: &[&str] = &["format", "name", "parameters", "actions", "hops", "layout"];
     for k in root.keys() {
         if !TOP.contains(&k.as_str()) {
             return Err(unknown_key(k, TOP, "the workflow"));
@@ -324,27 +327,17 @@ pub fn parse(src: &str) -> Result<WorkflowDef, String> {
             });
         }
     }
+    if let Some(l) = root.get("layout") {
+        def.layout = definition::parse_layout(l)?;
+    }
     check(&def)?;
     Ok(def)
 }
 
-fn action(t: &Table, i: usize) -> Result<ActionDef, String> {
-    let get = |k: &str| t.get(k).or_else(|| t.get(&k.replace('-', "_")));
-    let name = match get("name") {
-        Some(v) => text(v, "name")?,
-        None => return Err(format!("actions[{}] needs a `name`", i + 1)),
-    };
-    let what = format!("action `{name}`");
-    let ty = match get("type") {
-        Some(v) => text(v, "type")?,
-        None => {
-            return Err(format!(
-                "{what} needs a `type` ({})",
-                ACTION_TYPES.join(", ")
-            ));
-        }
-    };
-    let allowed: &[&str] = match ty.as_str() {
+/// The keys an action type takes besides `name`, `type`, `note`,
+/// `retries`, `retry-wait` and `parallel`; `None` for an unknown type.
+pub fn action_keys(ty: &str) -> Option<&'static [&'static str]> {
+    Some(match ty {
         "pipeline" | "workflow" => &["file", "params"],
         "sql" => &["url", "sql"],
         "file-exists" => &["file"],
@@ -363,7 +356,32 @@ fn action(t: &Table, i: usize) -> Result<ActionDef, String> {
         "notify" => &["url", "text"],
         "success" => &[],
         "fail" => &["message"],
-        _ => {
+        _ => return None,
+    })
+}
+
+/// Keys every action takes, after its own (see [`action_keys`]).
+pub const ACTION_COMMON_KEYS: &[&str] = &["retries", "retry-wait", "parallel", "note"];
+
+fn action(t: &Table, i: usize) -> Result<ActionDef, String> {
+    let get = |k: &str| t.get(k).or_else(|| t.get(&k.replace('-', "_")));
+    let name = match get("name") {
+        Some(v) => text(v, "name")?,
+        None => return Err(format!("actions[{}] needs a `name`", i + 1)),
+    };
+    let what = format!("action `{name}`");
+    let ty = match get("type") {
+        Some(v) => text(v, "type")?,
+        None => {
+            return Err(format!(
+                "{what} needs a `type` ({})",
+                ACTION_TYPES.join(", ")
+            ));
+        }
+    };
+    let allowed: &[&str] = match action_keys(&ty) {
+        Some(k) => k,
+        None => {
             let hint = closest(&ty, ACTION_TYPES.iter().copied())
                 .map(|c| format!("did you mean `{c}`? "))
                 .unwrap_or_default();
@@ -672,6 +690,18 @@ impl WorkflowDef {
             let _ = writeln!(o, "from = {}\nto = {}", q(&h.from), q(&h.to));
             if h.when != When::Success {
                 let _ = writeln!(o, "when = {}", q(h.when.name()));
+            }
+        }
+        let placed: Vec<_> = self
+            .layout
+            .iter()
+            .filter(|(n, _)| self.actions.iter().any(|a| &a.name == n))
+            .collect();
+        if !placed.is_empty() {
+            let _ = writeln!(o, "\n# Where the web UI's editor draws each action");
+            let _ = writeln!(o, "[layout]");
+            for (n, (x, y)) in placed {
+                let _ = writeln!(o, "{} = [{x}, {y}]", key(n));
             }
         }
         o
@@ -1282,6 +1312,17 @@ mod tests {
         assert!(!wildcard("売上_*.csv", "売上_202611.xlsx"));
         assert!(wildcard("a?c", "abc"));
         assert!(wildcard("*", ""));
+    }
+
+    #[test]
+    fn layout_round_trip() {
+        let src = "[[actions]]\nname='取込'\ntype='log'\ntext='x'\n[layout]\n'取込' = [40, 80]\ngone = [1, 2]\n";
+        let d = parse(src).unwrap();
+        assert!(d.layout.contains(&("取込".to_string(), (40, 80))));
+        let text = d.to_toml();
+        assert!(text.contains("[layout]\n\"取込\" = [40, 80]"), "{text}");
+        assert!(!text.contains("gone"), "{text}");
+        assert_eq!(parse(&text).unwrap().layout.len(), 1);
     }
 
     #[test]

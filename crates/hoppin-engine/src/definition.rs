@@ -804,7 +804,7 @@ pub fn parse(src: &str) -> Result<PipelineDef, String> {
 
 /// `[layout]`: `step name = [x, y]`. Names of steps that are gone are
 /// kept but not written back.
-fn parse_layout(v: &Value) -> Result<Layout, String> {
+pub(crate) fn parse_layout(v: &Value) -> Result<Layout, String> {
     let t = v
         .as_table()
         .ok_or("`layout` must be a [layout] section: step name = [x, y]")?;

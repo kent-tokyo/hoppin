@@ -34,6 +34,7 @@
     connectionUrl,
     connections,
     emptyPipeline,
+    kindOf,
     fieldKind,
     fileName,
     freeName,
@@ -58,6 +59,7 @@
     type Answer,
     type Connection,
     type DbAnswer,
+    type Kind,
     type Secrets,
     type Count,
     type PreviewAnswer,
@@ -119,6 +121,12 @@
   const layout = $derived(placeMissing(p));
   const typeOf = $derived(new Map(types.map((x) => [x.type, x])));
   const roleOf = (ty: string): Role => typeOf.get(ty)?.role ?? 'transform';
+  const kind = $derived(kindOf(p));
+  const isWf = $derived(kind === 'workflow');
+  /** The route a new hop gets. */
+  const firstRoute = $derived<When>(isWf ? 'success' : 'rows');
+  // Workflows: how each action went in the last run.
+  const actionResults = $derived(new Map((runResult?.actions ?? []).filter((a) => a.depth === 0).map((a) => [a.name, a])));
   const selectedStep = $derived.by(() => {
     const s = sel;
     return s?.kind === 'step' ? (p.steps.find((x) => x.name === s.name) ?? null) : null;
@@ -209,7 +217,7 @@
     const after = selectedStep;
     const next: Pipeline = { ...p, steps: [...p.steps, { name, type: ty, fields: [] }], layout: { ...layout } };
     if (after && roleOf(after.type) !== 'output' && roleOf(ty) !== 'input') {
-      next.hops = [...p.hops, { from: after.name, to: name, when: 'rows' }];
+      next.hops = [...p.hops, { from: after.name, to: name, when: firstRoute }];
       const [x, y] = layout[after.name];
       next.layout[name] = free(next.layout, x + NODE_W + 72, y);
     } else {
@@ -328,7 +336,7 @@
       const from = linking.from;
       linking = null;
       if (to && to !== from && !p.hops.some((h) => h.from === from && h.to === to)) {
-        update({ ...p, hops: [...p.hops, { from, to, when: 'rows' }] });
+        update({ ...p, hops: [...p.hops, { from, to, when: firstRoute }] });
         sel = { kind: 'hop', index: p.hops.length - 1 };
       }
     }
@@ -370,9 +378,15 @@
     }
   }
 
-  function startNew() {
+  let newMenu = $state(false);
+
+  function startNew(kind: Kind) {
+    newMenu = false;
     if (p.steps.length && !confirm(t('pe.newConfirm'))) return;
-    p = emptyPipeline();
+    p = emptyPipeline(kind);
+    preview = null;
+    runResult = null;
+    counts = {};
     notes = [];
     answer = null;
     sel = null;
@@ -595,13 +609,13 @@
       .catch(() => {});
   });
 
-  const ROLES: Role[] = ['input', 'transform', 'output'];
+  const ROLES = $derived<Role[]>(isWf ? ['action'] : ['input', 'transform', 'output']);
 </script>
 
 <section class="editor" aria-label={t('nav.pipeline')}>
   <header class="toolbar">
     <div class="title">
-      <h1>{p.name || t('pe.untitled')}</h1>
+      <h1>{p.name || t(isWf ? 'pe.untitledWf' : 'pe.untitled')}</h1>
       {#if p.steps.length}
         <span
           class="status"
@@ -621,7 +635,21 @@
       {/if}
     </div>
     <div class="actions">
-      <button class="btn" onclick={startNew}><FilePlus size={16} strokeWidth={1.5} />{t('pe.new')}</button>
+      <div class="menu-wrap">
+        <button class="btn" aria-expanded={newMenu} onclick={() => (newMenu = !newMenu)}>
+          <FilePlus size={16} strokeWidth={1.5} />{t('pe.new')}
+        </button>
+        {#if newMenu}
+          <div class="menu" role="menu">
+            <button role="menuitem" onclick={() => startNew('pipeline')}>
+              <span>{t('pe.newPipeline')}</span><span class="muted small">{t('pe.newPipelineHint')}</span>
+            </button>
+            <button role="menuitem" onclick={() => startNew('workflow')}>
+              <span>{t('pe.newWorkflow')}</span><span class="muted small">{t('pe.newWorkflowHint')}</span>
+            </button>
+          </div>
+        {/if}
+      </div>
       <button class="btn" onclick={() => fileInput.click()}>
         <FolderOpen size={16} strokeWidth={1.5} />{t('pe.open')}
       </button>
@@ -684,6 +712,9 @@
     <div class="banner ok" role="status">
       <CircleCheck size={16} strokeWidth={1.5} />
       <div>
+        {#if runResult.actions}
+          <p>{t('pe.wf.done', { seconds: seconds(runResult.millis), n: i18n.number(runResult.actions.length) })}</p>
+        {:else}
         <p>
           {t('pe.runDone', {
             seconds: seconds(runResult.millis),
@@ -697,6 +728,7 @@
             <li><span>{name}</span> <span class="mono muted">{where}</span></li>
           {/each}
         </ul>
+        {/if}
       </div>
       <button class="icon" aria-label={t('pe.close')} title={t('pe.close')} onclick={() => (runResult = null)}>
         <X size={16} strokeWidth={1.5} />
@@ -722,7 +754,7 @@
       {#each ROLES as role (role)}
         <h2>{t(`pe.role.${role}`)}</h2>
         <ul>
-          {#each types.filter((x) => x.role === role) as ty (ty.type)}
+          {#each types.filter((x) => x.role === role && x.kind === kind) as ty (ty.type)}
             <li>
               <button type="button" onclick={() => addStep(ty.type)} data-role={role}>
                 <Plus size={14} strokeWidth={1.5} />
@@ -775,7 +807,7 @@
             {/if}
           </svg>
           {#each p.hops as h, i (i)}
-            {#if h.when !== 'rows' && layout[h.from] && layout[h.to]}
+            {#if h.when !== firstRoute && layout[h.from] && layout[h.to]}
               {@const [mx, my] = middle(h.from, h.to)}
               <button
                 type="button"
@@ -810,6 +842,12 @@
             >
               <span class="node-type">{label(s.type)}</span>
               <span class="node-name">{s.name}</span>
+              {#if actionResults.get(s.name)}
+                {@const ar = actionResults.get(s.name)!}
+                <span class="count mono" class:neg={!ar.ok} title={ar.message}>
+                  {ar.ok ? t('pe.wf.ok') : t('pe.wf.failed')} · {seconds(ar.millis)} s
+                </span>
+              {/if}
               {#if counts[s.name]}
                 {@const c = counts[s.name]}
                 <span class="count mono" title={t('pe.countTitle')}>
@@ -829,8 +867,8 @@
         </div>
         {#if !p.steps.length}
           <div class="empty">
-            <h2>{t('pe.empty.title')}</h2>
-            <p>{t('pe.empty.body')}</p>
+            <h2>{isWf ? t('pe.empty.wfTitle') : t('pe.empty.title')}</h2>
+            <p>{isWf ? t('pe.empty.wfBody') : t('pe.empty.body')}</p>
           </div>
         {/if}
       </div>
@@ -988,12 +1026,17 @@
             <Trash2 size={16} strokeWidth={1.5} />
           </button>
         </div>
-        <button class="btn preview-btn" onclick={() => showPreview(s.name)} disabled={!!previewing || running}>
-          <TableProperties size={16} strokeWidth={1.5} />{previewing === s.name
-            ? t('pe.preview.loading')
-            : t('pe.preview.button')}
-        </button>
-        <p class="muted small">{t('pe.preview.hint')}</p>
+        {#if !isWf}
+          <button class="btn preview-btn" onclick={() => showPreview(s.name)} disabled={!!previewing || running}>
+            <TableProperties size={16} strokeWidth={1.5} />{previewing === s.name
+              ? t('pe.preview.loading')
+              : t('pe.preview.button')}
+          </button>
+          <p class="muted small">{t('pe.preview.hint')}</p>
+        {:else if actionResults.get(s.name)}
+          {@const ar = actionResults.get(s.name)!}
+          <p class="action-result mono" class:neg={!ar.ok}>{ar.message}</p>
+        {/if}
         <label class="field">
           <span>{t('pe.stepName')}</span>
           <input
@@ -1188,22 +1231,22 @@
         </div>
         <p class="hop-ends">{selectedHop.from} → {selectedHop.to}</p>
         <label class="field">
-          <span>{t('pe.route')}</span>
+          <span>{t(isWf ? 'pe.routeWf' : 'pe.route')}</span>
           <select
             class="select"
             value={selectedHop.when}
             onchange={(e) => setRoute(i, (e.currentTarget as HTMLSelectElement).value as When)}
           >
-            {#each ROUTES as r (r)}
+            {#each ROUTES[kind] as r (r)}
               <option value={r}>{t(`pe.route.${r}`)}</option>
             {/each}
           </select>
         </label>
       {:else}
-        <div class="insp-head"><span class="kind">{t('pe.pipeline')}</span></div>
+        <div class="insp-head"><span class="kind">{t(isWf ? 'pe.workflow' : 'pe.pipeline')}</span></div>
         <label class="field">
           <span>{t('pe.name')}</span>
-          <input class="input" bind:value={p.name} placeholder={t('pe.untitled')} />
+          <input class="input" bind:value={p.name} placeholder={t(isWf ? 'pe.untitledWf' : 'pe.untitled')} />
         </label>
         <label class="field">
           <span>{t('pe.description')}</span>
@@ -1485,6 +1528,13 @@
   }
   .edge[data-when='false'] .line {
     stroke-dasharray: 6 4;
+  }
+  .edge[data-when='failure'] .line {
+    stroke: var(--negative);
+    stroke-dasharray: 6 4;
+  }
+  .edge[data-when='always'] .line {
+    stroke-dasharray: 2 4;
   }
   .edge[data-when='error'] .line {
     stroke: var(--negative);
@@ -1902,6 +1952,43 @@
   }
   .acts .link + .link {
     margin-left: 12px;
+  }
+
+  .menu-wrap {
+    position: relative;
+  }
+  .menu {
+    position: absolute;
+    top: calc(100% + 4px);
+    left: 0;
+    z-index: 10;
+    display: grid;
+    min-width: 260px;
+    padding: 4px;
+    border: 1px solid var(--line-strong);
+    border-radius: var(--r-card);
+    background: var(--card);
+    box-shadow: var(--shadow-sm);
+  }
+  .menu button {
+    display: grid;
+    gap: 2px;
+    padding: 8px 12px;
+    border: 0;
+    border-radius: var(--r-control);
+    background: none;
+    color: var(--text);
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+  }
+  .menu button:hover {
+    background: var(--raised);
+  }
+  .action-result {
+    font-size: 12px;
+    color: var(--text-2);
+    word-break: break-word;
   }
 
   .preview-btn {

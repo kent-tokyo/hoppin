@@ -12,12 +12,16 @@ use std::fmt::Write as _;
 use std::path::Path;
 
 use hoppin_engine::definition::{self, STEP_TYPES, step_keys};
+use hoppin_engine::workflow::{self, ACTION_COMMON_KEYS, ACTION_TYPES, action_keys};
 use serde::{Deserialize, Serialize};
 use toml::{Table, Value};
 
 /// A pipeline as the editor sees it.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Pipeline {
+    /// `pipeline` (also when empty) or `workflow` (its steps are actions).
+    #[serde(default)]
+    pub kind: String,
     #[serde(default)]
     pub name: String,
     #[serde(default)]
@@ -75,6 +79,12 @@ pub struct Problem {
     pub hop: Option<usize>,
 }
 
+impl Pipeline {
+    pub fn is_workflow(&self) -> bool {
+        self.kind == "workflow"
+    }
+}
+
 impl Problem {
     /// Finds the step or hop an engine message names (`step 3 (`名前`)`,
     /// `hop 2`).
@@ -88,8 +98,11 @@ impl Problem {
                     .map(|e| message[s..s + e].to_string())
             })
             .or_else(|| {
-                // `step `名前`: ...` from the runner.
-                let s = message.strip_prefix("step `")?;
+                // `step `名前`: ...` from the runner, `action `名前`: ...`
+                // from workflows.
+                let s = message
+                    .strip_prefix("step `")
+                    .or_else(|| message.split_once("action `").map(|(_, r)| r))?;
                 Some(s[..s.find('`')?].to_string())
             })
             .filter(|n| p.is_none_or(|p| p.steps.iter().any(|s| &s.name == n)));
@@ -125,7 +138,9 @@ pub struct Answer {
 pub struct StepType {
     #[serde(rename = "type")]
     pub ty: &'static str,
-    /// `input`, `transform` or `output`.
+    /// `pipeline` or `workflow`.
+    pub kind: &'static str,
+    /// `input`, `transform` or `output`; `action` in workflows.
     pub role: &'static str,
     pub keys: Vec<&'static str>,
 }
@@ -135,6 +150,7 @@ pub fn step_types() -> Vec<StepType> {
         .iter()
         .map(|&ty| StepType {
             ty,
+            kind: "pipeline",
             role: if ty.ends_with("-input") {
                 "input"
             } else if ty.ends_with("-output") {
@@ -149,6 +165,19 @@ pub fn step_types() -> Vec<StepType> {
                 .chain(["send", "note"])
                 .collect(),
         })
+        .chain(ACTION_TYPES.iter().map(|&ty| {
+            StepType {
+                ty,
+                kind: "workflow",
+                role: "action",
+                keys: action_keys(ty)
+                    .unwrap_or_default()
+                    .iter()
+                    .chain(ACTION_COMMON_KEYS)
+                    .copied()
+                    .collect(),
+            }
+        }))
         .collect()
 }
 
@@ -162,7 +191,9 @@ fn text_of(v: &Value) -> String {
 /// The model of a TOML table, as written (hops from the order written when
 /// there are none).
 fn model(root: &Table) -> Pipeline {
+    let wf = root.contains_key("actions");
     let mut p = Pipeline {
+        kind: if wf { "workflow" } else { "pipeline" }.into(),
         name: root.get("name").map(text_of).unwrap_or_default(),
         description: root.get("description").map(text_of),
         ..Pipeline::default()
@@ -170,7 +201,7 @@ fn model(root: &Table) -> Pipeline {
     if let Some(Value::Table(t)) = root.get("parameters") {
         p.parameters = t.iter().map(|(k, v)| (k.clone(), text_of(v))).collect();
     }
-    if let Some(Value::Array(a)) = root.get("steps") {
+    if let Some(Value::Array(a)) = root.get(if wf { "actions" } else { "steps" }) {
         for (i, s) in a.iter().enumerate() {
             let Some(t) = s.as_table() else { continue };
             p.steps.push(Step {
@@ -195,10 +226,13 @@ fn model(root: &Table) -> Pipeline {
             p.hops.push(Hop {
                 from: h.get("from").map(text_of).unwrap_or_default(),
                 to: h.get("to").map(text_of).unwrap_or_default(),
-                when: h.get("when").map(text_of).unwrap_or_else(rows),
+                when: h
+                    .get("when")
+                    .map(text_of)
+                    .unwrap_or_else(|| if wf { "success".into() } else { rows() }),
             });
         }
-    } else {
+    } else if !wf {
         p.hops = p
             .steps
             .windows(2)
@@ -243,6 +277,29 @@ pub fn parse_text(src: &str) -> Answer {
             };
         }
     };
+    if root.contains_key("actions") {
+        return match workflow::parse(src) {
+            Ok(def) => {
+                let toml = def.to_toml();
+                let p = toml.parse::<Table>().map(|t| model(&t)).unwrap_or_default();
+                Answer {
+                    pipeline: Some(p),
+                    toml,
+                    problem: None,
+                    notes: Vec::new(),
+                }
+            }
+            Err(e) => {
+                let p = model(&root);
+                Answer {
+                    problem: Some(Problem::from_engine(e, Some(&p))),
+                    pipeline: Some(p),
+                    toml: src.to_string(),
+                    notes: Vec::new(),
+                }
+            }
+        };
+    }
     match definition::parse(src) {
         Ok(def) => {
             let toml = def.to_toml();
@@ -312,8 +369,9 @@ pub fn compose(p: &Pipeline) -> Answer {
         }
     }
     let mut first_problem = None;
+    let wf = p.is_workflow();
     for s in &p.steps {
-        let _ = writeln!(o, "\n[[steps]]");
+        let _ = writeln!(o, "\n[[{}]]", if wf { "actions" } else { "steps" });
         let _ = writeln!(o, "name = {}", quote(&s.name));
         let _ = writeln!(o, "type = {}", quote(&s.ty));
         for f in &s.fields {
@@ -342,7 +400,7 @@ pub fn compose(p: &Pipeline) -> Answer {
             quote(&h.from),
             quote(&h.to)
         );
-        if h.when != "rows" && !h.when.is_empty() {
+        if !matches!(h.when.as_str(), "" | "rows" | "success") || (wf && h.when == "rows") {
             let _ = writeln!(o, "when = {}", quote(&h.when));
         }
     }
@@ -363,6 +421,22 @@ pub fn compose(p: &Pipeline) -> Answer {
             toml: o,
             problem: Some(pr),
             notes: Vec::new(),
+        };
+    }
+    if wf {
+        return match workflow::parse(&o) {
+            Ok(def) => Answer {
+                pipeline: None,
+                toml: def.to_toml(),
+                problem: None,
+                notes: Vec::new(),
+            },
+            Err(e) => Answer {
+                pipeline: None,
+                problem: Some(Problem::from_engine(e, Some(p))),
+                toml: o,
+                notes: Vec::new(),
+            },
         };
     }
     match definition::parse(&o) {

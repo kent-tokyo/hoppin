@@ -16,6 +16,7 @@ use hoppin_csv::{CsvOptions, CsvReader, HeaderMode, Row};
 use hoppin_encoding::TextEncoding;
 use hoppin_engine::definition::{self, PipelineDef};
 use hoppin_engine::runner::{self, Progress, RunOptions, StepReport};
+use hoppin_engine::workflow;
 use serde::{Deserialize, Serialize};
 
 use crate::pipeline::{Field, Hop, Pipeline, Problem, Step, compose};
@@ -118,6 +119,21 @@ pub struct RunAnswer {
     pub rejected: u64,
     pub base_dir: String,
     pub millis: u64,
+    /// Workflows: each action that ran, in order.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub actions: Vec<ActionResult>,
+}
+
+/// One action of a workflow run.
+#[derive(Debug, Clone, Serialize)]
+pub struct ActionResult {
+    pub name: String,
+    pub ok: bool,
+    /// A summary (rows, files) or the error.
+    pub message: String,
+    pub millis: u64,
+    /// Inside child workflows: how deep.
+    pub depth: usize,
 }
 
 fn options(base_dir: &Path, secrets: &[(String, String)]) -> RunOptions {
@@ -304,6 +320,11 @@ fn run_with(
         base_dir: base_dir.display().to_string(),
         ..RunAnswer::default()
     };
+    if p.is_workflow() {
+        run_workflow(p, secrets, base_dir, &mut answer);
+        answer.millis = started.elapsed().as_millis() as u64;
+        return answer;
+    }
     let def = match definition_of(p) {
         Ok(d) => d,
         Err(problem) => {
@@ -331,6 +352,55 @@ fn run_with(
     }
     answer.millis = started.elapsed().as_millis() as u64;
     answer
+}
+
+fn run_workflow(
+    p: &Pipeline,
+    secrets: &[(String, String)],
+    base_dir: &Path,
+    answer: &mut RunAnswer,
+) {
+    let a = compose(p);
+    if let Some(problem) = a.problem {
+        answer.problem = Some(problem);
+        return;
+    }
+    let def = match workflow::parse(&a.toml) {
+        Ok(d) => d,
+        Err(e) => {
+            answer.problem = Some(Problem::from_engine(e, Some(p)));
+            return;
+        }
+    };
+    match workflow::run(&def, &options(base_dir, secrets)) {
+        Ok(r) => {
+            answer.actions = r
+                .actions
+                .iter()
+                .map(|a| ActionResult {
+                    name: a.name.clone(),
+                    ok: a.ok,
+                    message: a.message.clone(),
+                    millis: a.elapsed.as_millis() as u64,
+                    depth: a.depth,
+                })
+                .collect();
+            if !r.ok {
+                // The last action that failed at the top level says why.
+                let failed = r.actions.iter().rev().find(|a| !a.ok && a.depth == 0);
+                answer.problem = Some(Problem {
+                    message: failed.map_or_else(
+                        || "the workflow failed".to_string(),
+                        |a| format!("action `{}`: {}", a.name, a.message),
+                    ),
+                    step: failed.map(|a| a.name.clone()),
+                    key: None,
+                    hop: None,
+                });
+            }
+        }
+        Err(e) => answer.problem = Some(Problem::from_engine(e, Some(p))),
+    }
 }
 
 /// The links of the model: every hop, or the steps in order when it has
@@ -491,6 +561,10 @@ pub fn preview(
         key: None,
         hop: None,
     };
+    if p.is_workflow() {
+        answer.blocked = Some("workflow".into());
+        return answer;
+    }
     let dir = match tempfile::tempdir() {
         Ok(d) => d,
         Err(e) => {
@@ -765,6 +839,55 @@ when = "false"
         let e2 = history().into_iter().find(|e| e.id == id2).unwrap();
         assert_eq!(e2.again_of, Some(id));
         assert!(again(id + 1000, Vec::new(), dir.path().to_path_buf()).is_none());
+    }
+
+    #[test]
+    fn workflows_run_their_actions() {
+        let (dir, _) = setup();
+        std::fs::write(dir.path().join("振分.toml"), SRC).unwrap();
+        let src = r#"
+format = 1
+name = "月次"
+
+[[actions]]
+name = "振分"
+type = "pipeline"
+file = "振分.toml"
+
+[[actions]]
+name = "確認"
+type = "file-exists"
+file = "big.csv"
+
+[[actions]]
+name = "無い"
+type = "file-exists"
+file = "none.csv"
+
+[[hops]]
+from = "振分"
+to = "確認"
+
+[[hops]]
+from = "確認"
+to = "無い"
+"#;
+        let a = parse_text(src);
+        assert_eq!(a.problem, None, "{}", a.toml);
+        let p = a.pipeline.unwrap();
+        assert!(p.is_workflow());
+        assert_eq!(p.hops[0].when, "success");
+        let c = compose(&p);
+        assert_eq!(c.problem, None, "{}", c.toml);
+        let r = run(&p, &[], dir.path());
+        assert_eq!(r.actions.len(), 3, "{r:?}");
+        assert!(r.actions[0].ok && r.actions[1].ok && !r.actions[2].ok);
+        let pr = r.problem.unwrap();
+        assert_eq!(pr.step.as_deref(), Some("無い"), "{}", pr.message);
+        assert_eq!(
+            preview(&p, "振分", &[], dir.path()).blocked.as_deref(),
+            Some("workflow")
+        );
     }
 
     #[test]

@@ -85,6 +85,10 @@ Every action has a `name`, a `type` and an optional `note`. Any action can also 
 
 A child pipeline or workflow gets the values of the parameters it declares that the parent also has, plus anything listed in `params`. Values in `params` can use the parent's parameters.
 
+## Layout
+
+The web UI's editor (Pipeline page, **New** → **Workflow**) keeps where it draws each action in a `[layout]` section (`action name = [x, y]`), as in pipeline files. Running ignores it, and it can be left out or deleted.
+
 ## Importing from Apache Hop
 
 `hoppin hop import monthly.hwf` writes `monthly.hoppin.toml` and imports each pipeline and workflow it runs next to its Hop file (`load.hpl` → `load.hoppin.toml`); see [Moving from Apache Hop](hop-migration.md#hoppin-hop-import).
