@@ -390,3 +390,25 @@ fn import_branches_and_routes() {
     assert!(read("エラー.csv").contains("S-0005,返品,abc,金額が数字でない,金額チェック,金額,"));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn import_value_transforms() {
+    let dir = temp_copy("calc");
+    let hpl = dir.join("売上計算.hpl");
+    let (ok, _, err) = hoppin(&["hop", "import", hpl.to_str().unwrap()]);
+    assert!(ok, "{err}");
+    let toml = dir.join("売上計算.hoppin.toml");
+    let text = std::fs::read_to_string(&toml).unwrap();
+    assert!(text.contains(r#""税込" = "round(税込計算)""#), "{text}");
+    assert!(text.contains(r#"columns = ["税率", "税込計算"]"#), "{text}");
+    let (ok, out, err) = hoppin(&["run", toml.to_str().unwrap()]);
+    assert!(ok, "{out}{err}");
+    assert_eq!(
+        std::fs::read_to_string(dir.join("out/計算_202611.csv")).unwrap(),
+        "伝票番号,区分,数量,単価,売上日,備考,金額,税込,月末,区分CD,番号\n\
+         S-0001,通常,3,\"1,200\",2026/11/04,なし,3600,3960,2026-11-30,01,1\n\
+         S-0002,返品,1,-500,2026/11/15,至急,-500,-550,2026-11-30,02,2\n\
+         S-0003,サンプル,2,0,2026/11/30,なし,0,0,2026-11-30,99,3\n"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

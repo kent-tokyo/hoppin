@@ -39,6 +39,11 @@ is not a number, which is rejected.
 false targets and error handling, plus a copy of every row to a fourth
 output, for importing and running a graph.
 
+`hop/convert/売上計算.hpl` with `明細_202611.csv`: Calculator (a temporary
+constant, multiply, round, last day of month), String operations (trim),
+Value mapper to a new column with a default, If null and Replace in string
+with a regular expression, for importing value transforms (Phase 3).
+
 `hop/db-project/`: a Hop project with SQLite, PostgreSQL (encrypted
 password) and Oracle connections, and pipelines that load a CSV into a table
 (table output with truncate and field mapping) and read it back (table input

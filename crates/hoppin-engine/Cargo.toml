@@ -19,6 +19,8 @@ hoppin-excel.workspace = true
 hoppin-db.workspace = true
 tokio = { version = "1", features = ["rt", "net", "time"] }
 toml = { version = "1", features = ["preserve_order"] }
+rust_decimal = { version = "1", default-features = false, features = ["std"] }
+regex = "1"
 
 [dev-dependencies]
 hoppin-csv.workspace = true

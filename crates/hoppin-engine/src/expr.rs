@@ -1,42 +1,64 @@
-//! Row conditions for filters: `金額 >= 0 and 区分 in ("A", "B")`.
+//! Expressions: conditions for filters (`金額 >= 0 and 区分 in ("A", "B")`)
+//! and values for `calc` steps (`round(金額 * 1.1)`, `trim(姓) || ' ' || 名`).
 //!
-//! Grammar (keywords in any case):
+//! Grammar (keywords and function names in any case):
 //!
 //! ```text
 //! expr    = and ("or" and)*
 //! and     = not ("and" not)*
-//! not     = "not" not | "(" expr ")" | test
-//! test    = operand ( op operand
-//!                   | "is" ["not"] "null"
-//!                   | ["not"] "in" "(" operand ("," operand)* ")"
-//!                   | ["not"] ("contains" | "starts with" | "ends with") operand )
-//!         | operand                       (a boolean column or true / false)
+//! not     = "not" not | test
+//! test    = concat ( op concat
+//!                  | "is" ["not"] "null"
+//!                  | ["not"] "in" "(" expr ("," expr)* ")"
+//!                  | ["not"] ("contains" | "starts with" | "ends with") concat )?
 //! op      = "=" | "==" | "!=" | "<>" | "<" | "<=" | ">" | ">="
-//! operand = column | `column with spaces` | "text" | 'text' | number | true | false | null
+//! concat  = sum ("||" sum)*
+//! sum     = product (("+" | "-") product)*
+//! product = unary (("*" | "/" | "%") unary)*
+//! unary   = "-" unary | primary
+//! primary = column | `column with spaces` | "text" | 'text' | number
+//!         | true | false | null | "(" expr ")" | function "(" [expr ("," expr)*] ")"
+//!         | "case" ("when" expr "then" expr)+ ["else" expr] "end"
 //! ```
 //!
-//! Numbers compare as exact decimals (business formats such as `1,234` or
-//! `▲500` in the data count as numbers), everything else as text; dates
-//! compare in ISO order. A comparison with NULL is false. Comparing a
-//! number with a value that is not a number is an error for that row, so
-//! the row is rejected (and reported) rather than silently dropped.
+//! Operators need spaces around them when they sit between names:
+//! `数量/箱` is one column name, `数量 / 箱` divides.
+//!
+//! Numbers are exact decimals (business formats such as `1,234` or `▲500`
+//! in text columns count as numbers); comparisons with other values are by
+//! text, dates in ISO order. A comparison with NULL is false; arithmetic
+//! with NULL is NULL. A value that cannot be used (text where a number or
+//! date is needed, division by zero) is an error for that row, so the row
+//! is rejected and reported rather than silently changed.
 
+use std::borrow::Cow;
 use std::cmp::Ordering;
 
-use hoppin_core::data::{Schema, Value};
+use hoppin_core::data::{DataType, Schema, Value};
 use hoppin_core::number::parse_number;
+use rust_decimal::Decimal;
 
-/// A parsed condition, before its columns are resolved.
-#[derive(Debug, Clone, PartialEq)]
+use crate::funcs::{self, Func};
+
+/// A parsed expression. Columns are names until [`Expr::resolve`].
+#[derive(Debug, Clone)]
 pub enum Expr {
-    Or(Vec<Expr>),
+    Lit(Value),
+    Col(String),
+    /// A resolved column: index, name, type.
+    Idx(usize, String, DataType),
+    Neg(Box<Expr>),
+    Arith(Box<Expr>, Arith, Box<Expr>),
+    Concat(Vec<Expr>),
+    Compare(Box<Expr>, Op, Box<Expr>),
+    IsNull(Box<Expr>, bool),
+    In(Box<Expr>, Vec<Expr>, bool),
+    Text(Box<Expr>, TextOp, Box<Expr>, bool),
     And(Vec<Expr>),
+    Or(Vec<Expr>),
     Not(Box<Expr>),
-    Compare(Operand, Op, Operand),
-    IsNull(Operand, bool),
-    In(Operand, Vec<Operand>, bool),
-    Text(Operand, TextOp, Operand, bool),
-    Truthy(Operand),
+    Call(Box<Func>, Vec<Expr>),
+    Case(Vec<(Expr, Expr)>, Option<Box<Expr>>),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -50,18 +72,19 @@ pub enum Op {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Arith {
+    Add,
+    Sub,
+    Mul,
+    Div,
+    Rem,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TextOp {
     Contains,
     StartsWith,
     EndsWith,
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub enum Operand {
-    Column(String),
-    /// Resolved column index (after [`Expr::resolve`]).
-    Index(usize, String),
-    Literal(Value),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -73,6 +96,11 @@ enum Tok {
     Sym(&'static str),
 }
 
+/// Characters that end a name.
+const BREAK: &str = "=<>!(),\"'`";
+/// Operators; inside a name they are part of it (`数量/箱`).
+const OPERATORS: &str = "+-*/%|";
+
 fn tokenize(s: &str) -> Result<Vec<Tok>, String> {
     let mut out = Vec::new();
     let mut it = s.char_indices().peekable();
@@ -82,7 +110,7 @@ fn tokenize(s: &str) -> Result<Vec<Tok>, String> {
             continue;
         }
         let two = s.get(i..i + 2).unwrap_or("");
-        if let Some(sym) = ["<=", ">=", "<>", "!=", "=="]
+        if let Some(sym) = ["<=", ">=", "<>", "!=", "==", "||"]
             .into_iter()
             .find(|t| *t == two)
         {
@@ -91,7 +119,7 @@ fn tokenize(s: &str) -> Result<Vec<Tok>, String> {
             it.next();
             continue;
         }
-        if let Some(sym) = ["=", "<", ">", "(", ")", ","]
+        if let Some(sym) = ["=", "<", ">", "(", ")", ",", "+", "-", "*", "/", "%"]
             .into_iter()
             .find(|t| t.starts_with(c))
         {
@@ -127,7 +155,7 @@ fn tokenize(s: &str) -> Result<Vec<Tok>, String> {
         }
         let mut word = String::new();
         while let Some(&(_, d)) = it.peek() {
-            if d.is_whitespace() || "=<>!(),\"'`".contains(d) {
+            if d.is_whitespace() || BREAK.contains(d) {
                 break;
             }
             word.push(d);
@@ -136,11 +164,7 @@ fn tokenize(s: &str) -> Result<Vec<Tok>, String> {
         if word.is_empty() {
             return Err(format!("unexpected `{c}`"));
         }
-        let numeric = word
-            .strip_prefix('-')
-            .unwrap_or(&word)
-            .chars()
-            .all(|d| d.is_ascii_digit() || d == '.')
+        let numeric = word.chars().all(|d| d.is_ascii_digit() || d == '.')
             && word.chars().any(|d| d.is_ascii_digit());
         out.push(if numeric {
             Tok::Num(word)
@@ -150,6 +174,11 @@ fn tokenize(s: &str) -> Result<Vec<Tok>, String> {
     }
     Ok(out)
 }
+
+const KEYWORDS: &[&str] = &[
+    "and", "or", "not", "is", "in", "contains", "starts", "ends", "with", "when", "then", "else",
+    "end",
+];
 
 struct Parser {
     toks: Vec<Tok>,
@@ -169,8 +198,12 @@ impl Parser {
         yes
     }
 
+    fn peek_sym(&self, sym: &str) -> bool {
+        matches!(self.toks.get(self.pos), Some(Tok::Sym(s)) if *s == sym)
+    }
+
     fn eat_sym(&mut self, sym: &str) -> bool {
-        let yes = matches!(self.toks.get(self.pos), Some(Tok::Sym(s)) if *s == sym);
+        let yes = self.peek_sym(sym);
         if yes {
             self.pos += 1;
         }
@@ -215,45 +248,11 @@ impl Parser {
         if self.eat_kw("not") {
             return Ok(Expr::Not(Box::new(self.not()?)));
         }
-        if self.eat_sym("(") {
-            let e = self.or()?;
-            if !self.eat_sym(")") {
-                return Err(format!("expected `)` but found {}", self.near()));
-            }
-            return Ok(e);
-        }
         self.test()
     }
 
-    fn operand(&mut self) -> Result<Operand, String> {
-        let t = self
-            .toks
-            .get(self.pos)
-            .cloned()
-            .ok_or("a column or value is missing at the end")?;
-        let op = match t {
-            Tok::Word(w) => match w.to_ascii_lowercase().as_str() {
-                "true" => Operand::Literal(Value::Bool(true)),
-                "false" => Operand::Literal(Value::Bool(false)),
-                "null" => Operand::Literal(Value::Null),
-                "and" | "or" | "not" | "is" | "in" | "contains" => {
-                    return Err(format!("expected a column or value but found `{w}`"));
-                }
-                _ => Operand::Column(w),
-            },
-            Tok::Quoted(w) => Operand::Column(w),
-            Tok::Str(s) => Operand::Literal(Value::Text(s)),
-            Tok::Num(n) => Operand::Literal(
-                Value::decimal(&n).ok_or_else(|| format!("`{n}` is not a number"))?,
-            ),
-            Tok::Sym(s) => return Err(format!("expected a column or value but found `{s}`")),
-        };
-        self.pos += 1;
-        Ok(op)
-    }
-
     fn test(&mut self) -> Result<Expr, String> {
-        let left = self.operand()?;
+        let left = self.concat()?;
         for (sym, op) in [
             ("=", Op::Eq),
             ("==", Op::Eq),
@@ -265,13 +264,12 @@ impl Parser {
             (">", Op::Gt),
         ] {
             if self.eat_sym(sym) {
-                let right = self.operand()?;
-                if matches!(left, Operand::Literal(Value::Null))
-                    || matches!(right, Operand::Literal(Value::Null))
+                let right = self.concat()?;
+                if matches!(left, Expr::Lit(Value::Null)) || matches!(right, Expr::Lit(Value::Null))
                 {
                     return Err("compare with null using `is null` or `is not null`".into());
                 }
-                return Ok(Expr::Compare(left, op, right));
+                return Ok(Expr::Compare(Box::new(left), op, Box::new(right)));
             }
         }
         if self.eat_kw("is") {
@@ -282,16 +280,16 @@ impl Parser {
                     self.near()
                 ));
             }
-            return Ok(Expr::IsNull(left, negated));
+            return Ok(Expr::IsNull(Box::new(left), negated));
         }
         let negated = self.eat_kw("not");
         if self.eat_kw("in") {
             if !self.eat_sym("(") {
                 return Err(format!("expected `(` after `in` but found {}", self.near()));
             }
-            let mut list = vec![self.operand()?];
+            let mut list = vec![self.or()?];
             while self.eat_sym(",") {
-                list.push(self.operand()?);
+                list.push(self.or()?);
             }
             if !self.eat_sym(")") {
                 return Err(format!(
@@ -299,7 +297,7 @@ impl Parser {
                     self.near()
                 ));
             }
-            return Ok(Expr::In(left, list, negated));
+            return Ok(Expr::In(Box::new(left), list, negated));
         }
         let text_op = if self.eat_kw("contains") {
             Some(TextOp::Contains)
@@ -320,7 +318,12 @@ impl Parser {
             None
         };
         if let Some(op) = text_op {
-            return Ok(Expr::Text(left, op, self.operand()?, negated));
+            return Ok(Expr::Text(
+                Box::new(left),
+                op,
+                Box::new(self.concat()?),
+                negated,
+            ));
         }
         if negated {
             return Err(format!(
@@ -328,67 +331,281 @@ impl Parser {
                 self.near()
             ));
         }
-        Ok(Expr::Truthy(left))
+        Ok(left)
+    }
+
+    fn concat(&mut self) -> Result<Expr, String> {
+        let mut parts = vec![self.sum()?];
+        while self.eat_sym("||") {
+            parts.push(self.sum()?);
+        }
+        Ok(if parts.len() == 1 {
+            parts.pop().unwrap()
+        } else {
+            Expr::Concat(parts)
+        })
+    }
+
+    fn sum(&mut self) -> Result<Expr, String> {
+        let mut e = self.product()?;
+        loop {
+            let op = if self.eat_sym("+") {
+                Arith::Add
+            } else if self.eat_sym("-") {
+                Arith::Sub
+            } else {
+                return Ok(e);
+            };
+            e = Expr::Arith(Box::new(e), op, Box::new(self.product()?));
+        }
+    }
+
+    fn product(&mut self) -> Result<Expr, String> {
+        let mut e = self.unary()?;
+        loop {
+            let op = if self.eat_sym("*") {
+                Arith::Mul
+            } else if self.eat_sym("/") {
+                Arith::Div
+            } else if self.eat_sym("%") {
+                Arith::Rem
+            } else {
+                return Ok(e);
+            };
+            e = Expr::Arith(Box::new(e), op, Box::new(self.unary()?));
+        }
+    }
+
+    fn unary(&mut self) -> Result<Expr, String> {
+        if self.eat_sym("-") {
+            return Ok(match self.unary()? {
+                Expr::Lit(Value::Int(i)) => Expr::Lit(Value::Int(-i)),
+                Expr::Lit(Value::Decimal(d)) if !d.starts_with('-') => {
+                    Expr::Lit(Value::Decimal(format!("-{d}")))
+                }
+                e => Expr::Neg(Box::new(e)),
+            });
+        }
+        if self.eat_sym("+") {
+            return self.unary();
+        }
+        self.primary()
+    }
+
+    fn primary(&mut self) -> Result<Expr, String> {
+        let t = self
+            .toks
+            .get(self.pos)
+            .cloned()
+            .ok_or("a column or value is missing at the end")?;
+        self.pos += 1;
+        Ok(match t {
+            Tok::Word(w) => {
+                let lower = w.to_ascii_lowercase();
+                match lower.as_str() {
+                    "true" => Expr::Lit(Value::Bool(true)),
+                    "false" => Expr::Lit(Value::Bool(false)),
+                    "null" => Expr::Lit(Value::Null),
+                    "case" => self.case()?,
+                    _ if self.peek_sym("(") => {
+                        self.pos += 1;
+                        let mut args = Vec::new();
+                        if !self.eat_sym(")") {
+                            args.push(self.or()?);
+                            while self.eat_sym(",") {
+                                args.push(self.or()?);
+                            }
+                            if !self.eat_sym(")") {
+                                return Err(format!(
+                                    "{w}(): expected `,` or `)` but found {}",
+                                    self.near()
+                                ));
+                            }
+                        }
+                        let f = Func::new(&w, &args)?;
+                        Expr::Call(Box::new(f), args)
+                    }
+                    _ if KEYWORDS.contains(&lower.as_str()) => {
+                        self.pos -= 1;
+                        return Err(format!("expected a column or value but found `{w}`"));
+                    }
+                    _ => Expr::Col(w),
+                }
+            }
+            Tok::Quoted(w) => Expr::Col(w),
+            Tok::Str(s) => Expr::Lit(Value::Text(s)),
+            Tok::Num(n) => Expr::Lit(literal_number(&n)?),
+            Tok::Sym("(") => {
+                let e = self.or()?;
+                if !self.eat_sym(")") {
+                    return Err(format!("expected `)` but found {}", self.near()));
+                }
+                e
+            }
+            Tok::Sym(s) => {
+                self.pos -= 1;
+                return Err(format!("expected a column or value but found `{s}`"));
+            }
+        })
+    }
+
+    fn case(&mut self) -> Result<Expr, String> {
+        let mut arms = Vec::new();
+        while self.eat_kw("when") {
+            let cond = self.or()?;
+            if !self.eat_kw("then") {
+                return Err(format!("case: expected `then` but found {}", self.near()));
+            }
+            arms.push((cond, self.or()?));
+        }
+        if arms.is_empty() {
+            return Err(format!(
+                "case: expected `when` but found {} (case when <condition> then <value> ... else <value> end)",
+                self.near()
+            ));
+        }
+        let other = if self.eat_kw("else") {
+            Some(Box::new(self.or()?))
+        } else {
+            None
+        };
+        if !self.eat_kw("end") {
+            return Err(format!(
+                "case: expected `when`, `else` or `end` but found {}",
+                self.near()
+            ));
+        }
+        Ok(Expr::Case(arms, other))
     }
 }
 
-/// Parses a condition.
+fn literal_number(n: &str) -> Result<Value, String> {
+    if !n.contains('.')
+        && let Ok(i) = n.parse::<i64>()
+    {
+        return Ok(Value::Int(i));
+    }
+    Value::decimal(n).ok_or_else(|| format!("`{n}` is not a number"))
+}
+
+/// Parses an expression or a condition.
 pub fn parse(s: &str) -> Result<Expr, String> {
     let mut p = Parser {
         toks: tokenize(s)?,
         pos: 0,
     };
     if p.toks.is_empty() {
-        return Err("the condition is empty".into());
+        return Err("the expression is empty".into());
     }
     let e = p.or()?;
     if p.pos < p.toks.len() {
         return Err(format!(
-            "unexpected {} (join conditions with `and` / `or`)",
+            "unexpected {} (join conditions with `and` / `or`, put operators between values)",
             p.near()
         ));
     }
     Ok(e)
 }
 
+static NULL: Value = Value::Null;
+
 impl Expr {
-    /// Replaces column names with indices; errors name unknown columns.
+    /// Replaces column names with indices and checks function arguments;
+    /// errors name unknown columns.
     pub fn resolve(&mut self, schema: &Schema) -> Result<(), String> {
-        let fix = |o: &mut Operand| -> Result<(), String> {
-            if let Operand::Column(name) = o {
-                let i = schema
-                    .index_of(name)
-                    .ok_or_else(|| crate::suggest::unknown_column(name, schema))?;
-                *o = Operand::Index(i, name.clone());
-            }
-            Ok(())
-        };
         match self {
-            Expr::Or(v) | Expr::And(v) => v.iter_mut().try_for_each(|e| e.resolve(schema)),
-            Expr::Not(e) => e.resolve(schema),
-            Expr::Compare(a, _, b) | Expr::Text(a, _, b, _) => {
-                fix(a)?;
-                fix(b)
+            Expr::Lit(_) | Expr::Idx(..) => Ok(()),
+            Expr::Col(name) => {
+                let i = schema.index_of(name).ok_or_else(|| {
+                    let mut msg = crate::suggest::unknown_column(name, schema);
+                    if let Some(op) = name.chars().find(|c| OPERATORS.contains(*c)) {
+                        msg.push_str(&format!(
+                            "; to calculate, put spaces around `{op}`: `{}`",
+                            name.replace(op, &format!(" {op} "))
+                        ));
+                    }
+                    msg
+                })?;
+                *self = Expr::Idx(i, name.clone(), schema.fields[i].ty);
+                Ok(())
             }
-            Expr::IsNull(a, _) | Expr::Truthy(a) => fix(a),
+            Expr::Neg(e) | Expr::Not(e) | Expr::IsNull(e, _) => e.resolve(schema),
+            Expr::Arith(a, _, b) | Expr::Compare(a, _, b) | Expr::Text(a, _, b, _) => {
+                a.resolve(schema)?;
+                b.resolve(schema)
+            }
+            Expr::Concat(v) | Expr::And(v) | Expr::Or(v) => {
+                v.iter_mut().try_for_each(|e| e.resolve(schema))
+            }
             Expr::In(a, list, _) => {
-                fix(a)?;
-                list.iter_mut().try_for_each(fix)
+                a.resolve(schema)?;
+                list.iter_mut().try_for_each(|e| e.resolve(schema))
+            }
+            Expr::Call(f, args) => {
+                args.iter_mut().try_for_each(|e| e.resolve(schema))?;
+                f.check(args)
+            }
+            Expr::Case(arms, other) => {
+                for (c, v) in arms {
+                    c.resolve(schema)?;
+                    v.resolve(schema)?;
+                }
+                match other {
+                    Some(e) => e.resolve(schema),
+                    None => Ok(()),
+                }
             }
         }
     }
 
-    /// Evaluates a resolved condition. `Err`: the row cannot be compared
-    /// (a number compared with text); the message names the column.
+    /// The type of the values (after [`Expr::resolve`]).
+    pub fn data_type(&self) -> DataType {
+        match self {
+            Expr::Lit(v) => v.data_type().unwrap_or(DataType::String),
+            Expr::Col(_) => DataType::String,
+            Expr::Idx(_, _, t) => *t,
+            Expr::Neg(e) => numeric(e.data_type()),
+            Expr::Arith(a, op, b) => arith_type(a.data_type(), *op, b.data_type()),
+            Expr::Concat(_) => DataType::String,
+            Expr::Compare(..)
+            | Expr::IsNull(..)
+            | Expr::In(..)
+            | Expr::Text(..)
+            | Expr::And(_)
+            | Expr::Or(_)
+            | Expr::Not(_) => DataType::Boolean,
+            Expr::Call(f, args) => f.data_type(args),
+            Expr::Case(arms, other) => {
+                let mut v: Vec<&Expr> = arms.iter().map(|(_, e)| e).collect();
+                if let Some(e) = other {
+                    v.push(e);
+                }
+                unify(&v)
+            }
+        }
+    }
+
+    /// Short text for messages: ``column `金額` `` or `` `1.1` ``.
+    pub fn describe(&self) -> String {
+        match self {
+            Expr::Idx(_, n, _) | Expr::Col(n) => format!("column `{n}`"),
+            Expr::Lit(v) => format!("`{v}`"),
+            Expr::Call(f, _) => format!("{}()", f.name()),
+            _ => "the value".into(),
+        }
+    }
+
+    /// Evaluates a resolved condition. `Err`: the row cannot be checked (a
+    /// number compared with text); the message names the column.
     pub fn eval(&self, row: &[Value]) -> Result<bool, String> {
-        Ok(match self {
+        match self {
             Expr::Or(v) => {
                 for e in v {
                     if e.eval(row)? {
                         return Ok(true);
                     }
                 }
-                false
+                Ok(false)
             }
             Expr::And(v) => {
                 for e in v {
@@ -396,37 +613,40 @@ impl Expr {
                         return Ok(false);
                     }
                 }
-                true
+                Ok(true)
             }
-            Expr::Not(e) => !e.eval(row)?,
-            Expr::Compare(a, op, b) => match compare(a, value(a, row), b, value(b, row))? {
-                None => false,
-                Some(o) => match op {
-                    Op::Eq => o == Ordering::Equal,
-                    Op::Ne => o != Ordering::Equal,
-                    Op::Lt => o == Ordering::Less,
-                    Op::Le => o != Ordering::Greater,
-                    Op::Gt => o == Ordering::Greater,
-                    Op::Ge => o != Ordering::Less,
-                },
-            },
-            Expr::IsNull(a, negated) => value(a, row).is_null() != *negated,
+            Expr::Not(e) => Ok(!e.eval(row)?),
+            Expr::Compare(a, op, b) => {
+                let (x, y) = (a.value(row)?, b.value(row)?);
+                Ok(match compare(a, &x, b, &y)? {
+                    None => false,
+                    Some(o) => match op {
+                        Op::Eq => o == Ordering::Equal,
+                        Op::Ne => o != Ordering::Equal,
+                        Op::Lt => o == Ordering::Less,
+                        Op::Le => o != Ordering::Greater,
+                        Op::Gt => o == Ordering::Greater,
+                        Op::Ge => o != Ordering::Less,
+                    },
+                })
+            }
+            Expr::IsNull(a, negated) => Ok(a.value(row)?.is_null() != *negated),
             Expr::In(a, list, negated) => {
-                let v = value(a, row);
+                let v = a.value(row)?;
                 if v.is_null() {
                     return Ok(false);
                 }
                 let mut found = false;
                 for b in list {
-                    if compare(a, v, b, value(b, row))? == Some(Ordering::Equal) {
+                    if compare(a, &v, b, &*b.value(row)?)? == Some(Ordering::Equal) {
                         found = true;
                         break;
                     }
                 }
-                found != *negated
+                Ok(found != *negated)
             }
             Expr::Text(a, op, b, negated) => {
-                let (x, y) = (value(a, row), value(b, row));
+                let (x, y) = (a.value(row)?, b.value(row)?);
                 if x.is_null() || y.is_null() {
                     return Ok(false);
                 }
@@ -436,38 +656,359 @@ impl Expr {
                     TextOp::StartsWith => x.starts_with(&y),
                     TextOp::EndsWith => x.ends_with(&y),
                 };
-                hit != *negated
+                Ok(hit != *negated)
             }
-            Expr::Truthy(a) => match value(a, row) {
-                Value::Bool(b) => *b,
-                Value::Null => false,
-                v => match v.to_string().trim().to_ascii_lowercase().as_str() {
-                    "true" | "y" | "yes" | "1" => true,
-                    "false" | "n" | "no" | "0" | "" => false,
-                    other => {
-                        return Err(format!("{} is `{other}`, not true or false", name(a)));
+            e => truth(e, &*e.value(row)?),
+        }
+    }
+
+    /// Evaluates a resolved expression to a value.
+    pub fn value<'r>(&self, row: &'r [Value]) -> Result<Cow<'r, Value>, String> {
+        Ok(match self {
+            Expr::Idx(i, _, _) => Cow::Borrowed(row.get(*i).unwrap_or(&NULL)),
+            Expr::Lit(v) => Cow::Owned(v.clone()),
+            Expr::Col(_) => Cow::Borrowed(&NULL),
+            Expr::Neg(e) => {
+                let v = e.value(row)?;
+                Cow::Owned(match num(e, &v)? {
+                    None => Value::Null,
+                    Some(Num::Int(i)) => match i.checked_neg() {
+                        Some(n) => Value::Int(n),
+                        None => dec_value(-Decimal::from(i)),
+                    },
+                    Some(Num::Dec(d)) => dec_value(-d),
+                    Some(Num::Float(f)) => Value::Float(-f),
+                })
+            }
+            Expr::Arith(a, op, b) => {
+                let (x, y) = (a.value(row)?, b.value(row)?);
+                Cow::Owned(arith(a, &x, *op, b, &y)?)
+            }
+            Expr::Concat(parts) => {
+                let mut s = String::new();
+                for p in parts {
+                    let v = p.value(row)?;
+                    s.push_str(&v.to_string());
+                }
+                Cow::Owned(Value::Text(s))
+            }
+            Expr::Call(f, args) => Cow::Owned(f.call(args, row)?),
+            Expr::Case(arms, other) => {
+                for (c, v) in arms {
+                    if c.eval(row)? {
+                        return v.value(row);
                     }
-                },
-            },
+                }
+                match other {
+                    Some(e) => e.value(row)?,
+                    None => Cow::Borrowed(&NULL),
+                }
+            }
+            e => Cow::Owned(Value::Bool(e.eval(row)?)),
         })
     }
 }
 
-static NULL: Value = Value::Null;
+/// Truthiness of a value used as a condition.
+pub(crate) fn truth(e: &Expr, v: &Value) -> Result<bool, String> {
+    Ok(match v {
+        Value::Bool(b) => *b,
+        Value::Null => false,
+        v => match v.to_string().trim().to_ascii_lowercase().as_str() {
+            "true" | "y" | "yes" | "1" => true,
+            "false" | "n" | "no" | "0" | "" => false,
+            other => {
+                return Err(format!("{} is `{other}`, not true or false", e.describe()));
+            }
+        },
+    })
+}
 
-fn value<'a>(o: &'a Operand, row: &'a [Value]) -> &'a Value {
-    match o {
-        Operand::Index(i, _) => row.get(*i).unwrap_or(&NULL),
-        Operand::Literal(v) => v,
-        Operand::Column(_) => &NULL,
+/// A number while calculating.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Num {
+    Int(i64),
+    Dec(Decimal),
+    Float(f64),
+}
+
+impl Num {
+    pub(crate) fn dec(self) -> Option<Decimal> {
+        match self {
+            Num::Int(i) => Some(Decimal::from(i)),
+            Num::Dec(d) => Some(d),
+            Num::Float(f) => Decimal::try_from(f).ok(),
+        }
+    }
+
+    pub(crate) fn value(self) -> Value {
+        match self {
+            Num::Int(i) => Value::Int(i),
+            Num::Dec(d) => dec_value(d),
+            Num::Float(f) => Value::Float(f),
+        }
     }
 }
 
-fn name(o: &Operand) -> String {
-    match o {
-        Operand::Index(_, n) | Operand::Column(n) => format!("column `{n}`"),
-        Operand::Literal(v) => format!("`{v}`"),
+/// A decimal as a value: plain digits, no exponent.
+pub(crate) fn dec_value(d: Decimal) -> Value {
+    Value::Decimal(d.to_string())
+}
+
+fn parse_dec(s: &str) -> Option<Decimal> {
+    s.parse::<Decimal>().ok()
+}
+
+/// The value as a number; `Ok(None)` for NULL; `Err` names the expression.
+pub(crate) fn num(e: &Expr, v: &Value) -> Result<Option<Num>, String> {
+    let text = |t: &str| -> Option<Num> {
+        let n = parse_number(t.trim())?;
+        if !n.contains('.')
+            && let Ok(i) = n.parse::<i64>()
+        {
+            return Some(Num::Int(i));
+        }
+        parse_dec(&n).map(Num::Dec)
+    };
+    Ok(Some(match v {
+        Value::Null => return Ok(None),
+        Value::Int(i) => Num::Int(*i),
+        Value::Float(f) => Num::Float(*f),
+        Value::Decimal(s) => match parse_dec(s) {
+            Some(d) => Num::Dec(d),
+            None => {
+                return Err(format!(
+                    "{} is `{s}`, too many digits to calculate with (28 at most)",
+                    e.describe()
+                ));
+            }
+        },
+        Value::Text(t) => match text(t) {
+            Some(n) => n,
+            None if t.trim().is_empty() => return Ok(None),
+            None => return Err(format!("{} is `{t}`, not a number", e.describe())),
+        },
+        other => return Err(format!("{} is `{other}`, not a number", e.describe())),
+    }))
+}
+
+fn arith(a: &Expr, x: &Value, op: Arith, b: &Expr, y: &Value) -> Result<Value, String> {
+    let (Some(p), Some(q)) = (num(a, x)?, num(b, y)?) else {
+        return Ok(Value::Null);
+    };
+    let zero = || -> String {
+        format!(
+            "division by zero ({} is 0)",
+            match b {
+                Expr::Lit(_) => "the divisor".to_string(),
+                _ => b.describe(),
+            }
+        )
+    };
+    if let (Num::Int(i), Num::Int(j)) = (p, q) {
+        let r = match op {
+            Arith::Add => i.checked_add(j),
+            Arith::Sub => i.checked_sub(j),
+            Arith::Mul => i.checked_mul(j),
+            Arith::Rem if j == 0 => return Err(zero()),
+            Arith::Rem => i.checked_rem(j),
+            Arith::Div => None,
+        };
+        if let Some(r) = r {
+            return Ok(Value::Int(r));
+        }
     }
+    if matches!(p, Num::Float(_)) || matches!(q, Num::Float(_)) {
+        let f = |n: Num| match n {
+            Num::Int(i) => i as f64,
+            Num::Float(f) => f,
+            Num::Dec(d) => d.to_string().parse().unwrap_or(f64::NAN),
+        };
+        let (x, y) = (f(p), f(q));
+        return Ok(Value::Float(match op {
+            Arith::Add => x + y,
+            Arith::Sub => x - y,
+            Arith::Mul => x * y,
+            Arith::Div if y == 0.0 => return Err(zero()),
+            Arith::Div => x / y,
+            Arith::Rem if y == 0.0 => return Err(zero()),
+            Arith::Rem => x % y,
+        }));
+    }
+    let (Some(x), Some(y)) = (p.dec(), q.dec()) else {
+        return Err("number out of range".into());
+    };
+    let r = match op {
+        Arith::Add => x.checked_add(y),
+        Arith::Sub => x.checked_sub(y),
+        Arith::Mul => x.checked_mul(y),
+        Arith::Div if y.is_zero() => return Err(zero()),
+        Arith::Div => x.checked_div(y).map(|d| {
+            d.round_dp_with_strategy(
+                DIV_SCALE,
+                rust_decimal::RoundingStrategy::MidpointAwayFromZero,
+            )
+            .normalize()
+        }),
+        Arith::Rem if y.is_zero() => return Err(zero()),
+        Arith::Rem => x.checked_rem(y),
+    };
+    r.map(dec_value)
+        .ok_or_else(|| "the result is too large (28 digits at most)".into())
+}
+
+/// Decimal places kept by `/`.
+pub const DIV_SCALE: u32 = 10;
+
+/// A numeric type for an operand (text counts as a decimal).
+pub(crate) fn numeric(t: DataType) -> DataType {
+    match t {
+        DataType::Integer | DataType::Float | DataType::Decimal { .. } => t,
+        _ => DataType::Decimal {
+            precision: 38,
+            scale: DIV_SCALE as u8,
+        },
+    }
+}
+
+fn scale(t: DataType) -> u8 {
+    match t {
+        DataType::Decimal { scale, .. } => scale,
+        _ => 0,
+    }
+}
+
+fn arith_type(a: DataType, op: Arith, b: DataType) -> DataType {
+    let (a, b) = (numeric(a), numeric(b));
+    if a == DataType::Float || b == DataType::Float {
+        return DataType::Float;
+    }
+    if a == DataType::Integer && b == DataType::Integer && op != Arith::Div {
+        return DataType::Integer;
+    }
+    let s = match op {
+        Arith::Add | Arith::Sub | Arith::Rem => scale(a).max(scale(b)),
+        Arith::Mul => (scale(a) + scale(b)).min(28),
+        Arith::Div => DIV_SCALE as u8,
+    };
+    DataType::Decimal {
+        precision: 38,
+        scale: s,
+    }
+}
+
+/// One type for several possible results (`case`, `coalesce`, `if`):
+/// numbers widen, a date and a timestamp make a timestamp, text written as
+/// a value of the other type (`'0'`, `'2026-01-01'`) takes that type;
+/// anything else is text.
+pub(crate) fn unify(exprs: &[&Expr]) -> DataType {
+    let typed: Vec<DataType> = exprs
+        .iter()
+        .filter(|e| !matches!(e, Expr::Lit(Value::Null) | Expr::Lit(Value::Text(_))))
+        .map(|e| e.data_type())
+        .collect();
+    let texts: Vec<&str> = exprs
+        .iter()
+        .filter_map(|e| match e {
+            Expr::Lit(Value::Text(t)) => Some(t.as_str()),
+            _ => None,
+        })
+        .collect();
+    let Some(&first) = typed.first() else {
+        return DataType::String;
+    };
+    let mut t = first;
+    for &u in &typed[1..] {
+        t = match (t, u) {
+            _ if t == u => t,
+            (DataType::Float, x) | (x, DataType::Float) if is_num(x) => DataType::Float,
+            (x, y) if is_num(x) && is_num(y) => DataType::Decimal {
+                precision: 38,
+                scale: scale(x).max(scale(y)),
+            },
+            (DataType::Date, DataType::Timestamp) | (DataType::Timestamp, DataType::Date) => {
+                DataType::Timestamp
+            }
+            _ => return DataType::String,
+        };
+    }
+    if texts
+        .iter()
+        .all(|s| conform(&Value::Text((*s).into()), t).is_some())
+    {
+        t
+    } else {
+        DataType::String
+    }
+}
+
+fn is_num(t: DataType) -> bool {
+    matches!(
+        t,
+        DataType::Integer | DataType::Float | DataType::Decimal { .. }
+    )
+}
+
+/// The value converted to `ty`, when it can be without losing anything
+/// (`None` otherwise). NULL stays NULL.
+pub fn conform(v: &Value, ty: DataType) -> Option<Value> {
+    use hoppin_core::date::{parse_date, parse_timestamp};
+    if v.is_null() {
+        return Some(Value::Null);
+    }
+    if v.data_type() == Some(ty) || matches!((v, ty), (Value::Decimal(_), DataType::Decimal { .. }))
+    {
+        return Some(v.clone());
+    }
+    Some(match ty {
+        DataType::String => Value::Text(v.to_string()),
+        DataType::Integer => match v {
+            Value::Decimal(s) => {
+                let d = parse_dec(s)?;
+                if !d.fract().is_zero() {
+                    return None;
+                }
+                Value::Int(d.trunc().to_string().parse().ok()?)
+            }
+            Value::Text(t) => {
+                let n = parse_number(t.trim())?;
+                Value::Int(n.parse().ok()?)
+            }
+            _ => return None,
+        },
+        DataType::Decimal { .. } => match v {
+            Value::Int(i) => Value::Decimal(i.to_string()),
+            Value::Float(f) => dec_value(Decimal::try_from(*f).ok()?),
+            Value::Text(t) => Value::Decimal(parse_number(t.trim())?),
+            _ => return None,
+        },
+        DataType::Float => match v {
+            Value::Int(i) => Value::Float(*i as f64),
+            Value::Decimal(s) => Value::Float(s.parse().ok()?),
+            Value::Text(t) => Value::Float(parse_number(t.trim())?.parse().ok()?),
+            _ => return None,
+        },
+        DataType::Date => match v {
+            Value::Text(t) => Value::Date(parse_date(t)?),
+            _ => return None,
+        },
+        DataType::Timestamp => match v {
+            Value::Date(d) => Value::Timestamp(funcs::midnight(*d)),
+            Value::Text(t) => match parse_timestamp(t) {
+                Some(ts) => Value::Timestamp(ts),
+                None => Value::Timestamp(funcs::midnight(parse_date(t)?)),
+            },
+            _ => return None,
+        },
+        DataType::Boolean => match v {
+            Value::Text(t) => match t.trim().to_ascii_lowercase().as_str() {
+                "true" | "y" | "yes" | "1" => Value::Bool(true),
+                "false" | "n" | "no" | "0" => Value::Bool(false),
+                _ => return None,
+            },
+            _ => return None,
+        },
+    })
 }
 
 /// The value as an exact decimal (`-12.5`), if it is a number.
@@ -485,7 +1026,7 @@ fn is_number(v: &Value) -> bool {
     matches!(v, Value::Int(_) | Value::Decimal(_) | Value::Float(_))
 }
 
-fn compare(a: &Operand, x: &Value, b: &Operand, y: &Value) -> Result<Option<Ordering>, String> {
+fn compare(a: &Expr, x: &Value, b: &Expr, y: &Value) -> Result<Option<Ordering>, String> {
     if x.is_null() || y.is_null() {
         return Ok(None);
     }
@@ -494,13 +1035,13 @@ fn compare(a: &Operand, x: &Value, b: &Operand, y: &Value) -> Result<Option<Orde
             (Some(p), Some(q)) => Ok(Some(decimal_cmp(&p, &q))),
             (None, _) => Err(format!(
                 "{} is `{x}`, not a number (compared with {})",
-                name(a),
-                name(b)
+                a.describe(),
+                b.describe()
             )),
             (_, None) => Err(format!(
                 "{} is `{y}`, not a number (compared with {})",
-                name(b),
-                name(a)
+                b.describe(),
+                a.describe()
             )),
         };
     }
@@ -583,6 +1124,8 @@ mod tests {
                 true,
             ),
             ("区分 contains 'A' and 区分 not ends with 'B'", true),
+            ("金額 * 2 < -2000", true),
+            ("abs(金額) > 1000 and length(区分) = 1", true),
         ] {
             assert_eq!(check(cond, &row), Ok(want), "{cond}");
         }
@@ -610,6 +1153,8 @@ mod tests {
             ("金額 > 0 区分 = 'A'", "join conditions with `and`"),
             ("金額 = null", "is null"),
             ("区分 in 'A'", "expected `(`"),
+            ("rond(金額)", "did you mean `round`"),
+            ("case 金額 end", "expected `when`"),
         ] {
             let e = parse(cond).unwrap_err();
             assert!(e.contains(msg), "{cond}: {e}");
@@ -617,6 +1162,88 @@ mod tests {
         let mut e = parse("金頟 > 0").unwrap();
         let err = e.resolve(&schema()).unwrap_err();
         assert!(err.contains("did you mean `金額`"), "{err}");
+        let mut e = parse("金額*2").unwrap();
+        let err = e.resolve(&schema()).unwrap_err();
+        assert!(err.contains("put spaces around `*`: `金額 * 2`"), "{err}");
+    }
+
+    fn calc(expr: &str, row: &[Value]) -> Result<Value, String> {
+        let mut e = parse(expr)?;
+        e.resolve(&schema())?;
+        e.value(row).map(|v| v.into_owned())
+    }
+
+    #[test]
+    fn arithmetic() {
+        let row = [t("1,234"), t("3"), Value::Null, t("0"), t("x")];
+        let d = |s: &str| Value::Decimal(s.into());
+        assert_eq!(calc("金額 * 1.1", &row), Ok(d("1357.4")));
+        assert_eq!(calc("金額 + 区分 * 2", &row), Ok(Value::Int(1240)));
+        assert_eq!(calc("(金額 + 区分) * 2", &row), Ok(Value::Int(2474)));
+        assert_eq!(calc("金額 - -1", &row), Ok(Value::Int(1235)));
+        assert_eq!(calc("10 / 3", &row), Ok(d("3.3333333333")));
+        assert_eq!(calc("10 / 4", &row), Ok(d("2.5")));
+        assert_eq!(calc("7 % 3", &row), Ok(Value::Int(1)));
+        assert_eq!(calc("金額 + 備考", &row), Ok(Value::Null));
+        assert_eq!(calc("0.1 + 0.2", &row), Ok(d("0.3")));
+        assert_eq!(
+            calc("9223372036854775807 + 1", &row),
+            Ok(d("9223372036854775808"))
+        );
+        assert!(
+            calc("金額 / 有効", &row)
+                .unwrap_err()
+                .contains("division by zero (column `有効` is 0)")
+        );
+        assert!(
+            calc("`売上 日` + 1", &row)
+                .unwrap_err()
+                .contains("column `売上 日` is `x`, not a number")
+        );
+        assert_eq!(calc("区分 || '-' || 備考", &row), Ok(t("3-")));
+        assert_eq!(calc("金額 > 1000", &row), Ok(Value::Bool(true)));
+        assert_eq!(
+            calc(
+                "case when 金額 > 1000 then '大' when 金額 > 100 then '中' else '小' end",
+                &row
+            ),
+            Ok(t("大"))
+        );
+    }
+
+    #[test]
+    fn types() {
+        let s = Schema::new(vec![
+            Field::new("数量", DataType::Integer),
+            Field::new(
+                "単価",
+                DataType::Decimal {
+                    precision: 12,
+                    scale: 2,
+                },
+            ),
+            Field::new("名", DataType::String),
+            Field::new("日", DataType::Date),
+        ]);
+        let ty = |e: &str| {
+            let mut x = parse(e).unwrap();
+            x.resolve(&s).unwrap();
+            x.data_type()
+        };
+        let dec = |scale| DataType::Decimal {
+            precision: 38,
+            scale,
+        };
+        assert_eq!(ty("数量 * 2"), DataType::Integer);
+        assert_eq!(ty("数量 * 単価"), dec(2));
+        assert_eq!(ty("単価 * 1.08"), dec(4));
+        assert_eq!(ty("数量 / 2"), dec(10));
+        assert_eq!(ty("名 || 数量"), DataType::String);
+        assert_eq!(ty("coalesce(数量, '0')"), DataType::Integer);
+        assert_eq!(ty("coalesce(数量, 'なし')"), DataType::String);
+        assert_eq!(ty("coalesce(日, '2026-01-01')"), DataType::Date);
+        assert_eq!(ty("case when 数量 > 1 then 単価 else 0 end"), dec(2));
+        assert_eq!(ty("数量 > 1"), DataType::Boolean);
     }
 
     #[test]

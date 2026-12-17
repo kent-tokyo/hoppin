@@ -54,6 +54,9 @@ Without `[[hops]]`, steps run in the order written: an input first, transforms, 
 | `constant` | `columns = { "name" = "value" }`: add columns with a fixed text |
 | `cast` | `columns = { "amount" = "decimal(12,2)" }`: `string`, `integer`, `decimal(p,s)`, `float`, `boolean`, `date`, `timestamp`; a value that does not fit rejects the row |
 | `filter` | `condition`: keep matching rows |
+| `calc` | `columns = { "税込" = "round(金額 * 1.1)" }`: set columns from [expressions](#expressions); an existing column is replaced, a new one is added at the end; later columns can use earlier ones |
+| `map` | `column`, `values = { "A" = "法人", "B" = "個人" }`; `to` (write to this column instead), `default` (for values not in the table; without it the value is kept, or empty with `to`). The key `""` matches empty values |
+| `if-null` | `columns = { "備考" = "なし", "数量" = "0" }` and / or `all = "0"`: fill empty values; the value is converted to the column's type (a value that does not fit stops the run before it starts) |
 | `pass` | nothing (keeps the place of a Hop Dummy transform) |
 | `csv-output` | `file`; `encoding` (UTF-8), `delimiter` (`,`) |
 | `excel-output` | `file` (`.xlsx`) |
@@ -124,6 +127,35 @@ not (`売上 日` < '2026-11-01') or 区分 starts with '返'
 ```
 
 `=`, `!=` (`<>`), `<`, `<=`, `>`, `>=`, `is null`, `is not null`, `in (...)`, `contains`, `starts with`, `ends with`, `and`, `or`, `not`, parentheses. Column names with spaces go in backticks. Numbers compare as exact decimals, and business formats in the data (`12,000`, `▲300`, `(500)`) count as numbers; other values compare as text, dates in ISO order. A comparison with an empty value (NULL) is false. A row whose value is not a number where the condition expects one is rejected and reported, not dropped.
+
+## Expressions
+
+`calc` columns and `filter` conditions use the same language:
+
+```text
+数量 * 単価
+round(金額 * 1.1)                          -- 四捨五入 (half away from zero)
+trim(姓) || ' ' || trim(名)
+case when 金額 < 0 then '返品' when 金額 = 0 then '無償' else '売上' end
+coalesce(備考, 'なし')
+format_date(売上日, 'yyyyMM')
+add_months(first_day(売上日), 1)
+regex_replace(電話, '[^0-9]', '')
+```
+
+Operators: `+`, `-`, `*`, `/`, `%`, `||` (joins text; an empty value joins as nothing), comparisons and `and` / `or` / `not` as in [conditions](#conditions), `case when ... then ... else ... end`. Put spaces around operators between names: `数量/箱` is one column name, `数量 / 箱` divides. Arithmetic is exact (decimals, not floating point); `/` keeps 10 decimal places; text columns with business formats (`1,234`, `▲500`) count as numbers. Arithmetic with an empty value gives an empty value. A row where a value cannot be used (text where a number or date is needed, division by zero) is rejected and reported with the column, not changed silently.
+
+| Group | Functions |
+|---|---|
+| Empty values | `coalesce(a, b, ...)` (also `nvl`, `if_null`), `null_if(a, b)`, `if(condition, a, b)` |
+| Text | `trim`, `ltrim`, `rtrim` (also full-width spaces), `upper`, `lower`, `initcap`, `length`, `left(s, n)`, `right(s, n)`, `substr(s, start[, length])` (from 1, in characters), `replace(s, from, to)`, `regex_replace(s, pattern, to)` (`$1` for groups), `regex_match(s, pattern)`, `regex_extract(s, pattern[, group])`, `pad_left(s, n[, char])`, `pad_right`, `concat(...)`, `only_digits`, `remove_digits`, `split_part(s, separator, n)`, `normalize_width` (full-width ASCII to half-width, half-width katakana to full-width) |
+| Numbers | `round(x[, places])` (half away from zero; negative places round to tens, hundreds, ...), `round_half_even(x[, places])`, `floor`, `ceil`, `abs`, `mod(a, b)` |
+| Dates | `year`, `month`, `day`, `quarter`, `day_of_week` (Monday = 1 … Sunday = 7), `day_of_year`, `week_of_year` (ISO), `hour`, `minute`, `second`, `add_days(d, n)`, `add_months(d, n)` (the 31st becomes the month's last day), `add_hours`, `add_minutes`, `add_seconds`, `days_between(from, to)`, `first_day`, `last_day` |
+| Conversion | `to_date(s[, pattern])`, `to_timestamp(s[, pattern])` (without a pattern, the date forms input files accept: `2026/11/4`, `20261104`, `令和8年11月4日`, ...), `format_date(d, pattern)`, `to_text`, `to_number` (business formats), `to_integer` (rejects fractions) |
+
+Date patterns: `yyyy`, `yy`, `MM`, `M`, `dd`, `d`, `HH`, `mm`, `ss`, `SSS`; other characters (`/`, `-`, `年`) stand for themselves, letters go in single quotes (`'T'`). Regular expression patterns and date patterns are text in quotes, checked before the run starts.
+
+A `calc` column's type follows from its expression: `数量 * 2` with an integer column is an integer, `数量 * 単価` a decimal, `format_date(...)` text, `coalesce(数量, '0')` an integer (the text `'0'` is read as a number).
 
 ## Parameters
 

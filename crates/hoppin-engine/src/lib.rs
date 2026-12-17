@@ -10,6 +10,7 @@ pub mod compare;
 mod db_step;
 pub mod definition;
 pub mod expr;
+pub mod funcs;
 mod graph;
 pub mod memory;
 pub mod runner;
