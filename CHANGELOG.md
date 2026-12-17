@@ -23,7 +23,7 @@ Roadmap Phase 4.1: migration accuracy. `hoppin hop analyze` reports what runs wi
 
 ### Changed
 
-- Documentation brought up to date with 0.5.0: the READMEs (English, Japanese, Simplified Chinese) describe pipelines and workflows, and the English period replace page gets the row filter, unpivot and `--max-change` sections ([#88])
+- Documentation brought up to date with 0.5.0: the READMEs (English, Japanese, Simplified Chinese) describe pipelines and workflows, and the English period replace page gets the row filter, unpivot and `--max-change` sections ([#84])
 
 ### Fixed
 
@@ -390,8 +390,8 @@ First published release (`hoppin` (CLI, `cargo install hoppin`), `hoppin-core`, 
 [#71]: https://github.com/kent-tokyo/hoppin/pull/71
 [#72]: https://github.com/kent-tokyo/hoppin/pull/72
 [#73]: https://github.com/kent-tokyo/hoppin/pull/73
-[#84]: https://github.com/kent-tokyo/hoppin/pull/84
 [#88]: https://github.com/kent-tokyo/hoppin/pull/88
+[#84]: https://github.com/kent-tokyo/hoppin/pull/84
 [#82]: https://github.com/kent-tokyo/hoppin/pull/82
 [#80]: https://github.com/kent-tokyo/hoppin/pull/80
 [#79]: https://github.com/kent-tokyo/hoppin/pull/79
