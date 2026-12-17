@@ -21,7 +21,7 @@ pub struct Issue {
 }
 
 impl Issue {
-    fn new(code: &'static str, text: &str) -> Issue {
+    pub(crate) fn new(code: &'static str, text: &str) -> Issue {
         Issue {
             code,
             params: BTreeMap::new(),
@@ -29,7 +29,7 @@ impl Issue {
         }
     }
 
-    fn with(mut self, key: &'static str, value: impl Into<String>) -> Issue {
+    pub(crate) fn with(mut self, key: &'static str, value: impl Into<String>) -> Issue {
         self.params.insert(key, value.into());
         self
     }

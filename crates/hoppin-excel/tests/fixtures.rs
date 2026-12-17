@@ -598,3 +598,44 @@ fn xlsb_from_excel_2007_beta() {
         )]
     );
 }
+
+#[test]
+fn cell_range() {
+    let opts = |range: &str| ExcelOptions {
+        range: Some(range.parse().unwrap()),
+        ..ExcelOptions::default()
+    };
+    // The header is found inside the range; columns left and right of it
+    // and rows below it are left out.
+    let r = ExcelReader::open(fixture("report_layout.xlsx"), opts("B4:D6")).unwrap();
+    assert_eq!(r.info().header_row, Some(4));
+    assert_eq!(r.headers(), ["日付", "得意先名", "数量"]);
+    let got = rows(r);
+    assert_eq!(got.iter().map(|r| r.row).collect::<Vec<_>>(), [5, 6]);
+    assert_eq!(got[0].cells[0], date(2026, 11, 1));
+
+    // Open end: to the last row.
+    let no_header = ExcelOptions {
+        header: HeaderRow::None,
+        ..opts("A5:A")
+    };
+    let r = ExcelReader::open(fixture("report_layout.xlsx"), no_header).unwrap();
+    assert_eq!(r.info().header_row, None);
+    let got = rows(r);
+    assert_eq!(got[0].cells, [text("0001")]);
+    assert!(got.iter().all(|r| r.cells.len() == 1));
+
+    // Hidden columns inside the range are still left out.
+    let r = ExcelReader::open(
+        fixture("merged_layout.xlsx"),
+        ExcelOptions {
+            header_rows: 2,
+            skip_hidden: true,
+            merged: MergedCells::Fill,
+            ..opts("C3:F10")
+        },
+    )
+    .unwrap();
+    assert_eq!(r.headers(), ["売上_数量", "売上_金額", "予算"]);
+    assert_eq!(texts(&rows(r)[1]), ["5", "500", "600"]);
+}

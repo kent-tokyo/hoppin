@@ -560,6 +560,7 @@ const INSPECT_OPTS: &[Opt] = &[
     o("--header-row", Val::Text),
     o("--header-rows", Val::Text),
     o("--data-start", Val::Text),
+    o("--range", Val::Text),
     o("--merged", Val::Text),
     o("--skip-hidden", Val::None),
     o("--xls-codepage", Val::Text),
@@ -583,6 +584,7 @@ const CONVERT_OPTS: &[Opt] = &[
     o("--header-row", Val::Text),
     o("--header-rows", Val::Text),
     o("--data-start", Val::Text),
+    o("--range", Val::Text),
     o("--merged", Val::Text),
     o("--skip-hidden", Val::None),
     o("--xls-codepage", Val::Text),
@@ -607,6 +609,7 @@ const PLAN_OPTS: &[Opt] = &[
     o("--header-row", Val::Text),
     o("--header-rows", Val::Text),
     o("--data-start", Val::Text),
+    o("--range", Val::Text),
     o("--merged", Val::Text),
     o("--skip-hidden", Val::None),
     o("--xls-codepage", Val::Text),
@@ -643,6 +646,7 @@ const EXECUTE_OPTS: &[Opt] = &[
     o("--header-row", Val::Text),
     o("--header-rows", Val::Text),
     o("--data-start", Val::Text),
+    o("--range", Val::Text),
     o("--merged", Val::Text),
     o("--skip-hidden", Val::None),
     o("--xls-codepage", Val::Text),
@@ -775,7 +779,7 @@ pub const TOOLS: &[Tool] = &[
             column's inferred type. Excel: real format, sheets, header row, error cells. \
             Options: --encoding, --lang (ja, zh-Hans, zh-Hant, ko, hu, pl, de, fr, ru, ...), --delimiter, --header, \
             --null, --empty-is-text, --normalize-width, --decimal, --date-order, --locale, --type COL=TYPE, --allow-no-match, \
-            --fail-on-invalid, --sheet, --header-row, --header-rows, --data-start, --merged, \
+            --fail-on-invalid, --sheet, --header-row, --header-rows, --data-start, --range, --merged, \
             --skip-hidden, --xls-codepage, --max-cells, --max-memory, --password-env VAR.",
         command: &["inspect"],
         fixed: &["--json"],

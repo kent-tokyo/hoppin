@@ -11,7 +11,11 @@
 //! - `POST /api/inspect?name=<file name>[&encoding=..][&lang=..][&delimiter=..]`
 //!   with the file as the request body: what `hoppin inspect` reports,
 //!   plus the column names and the first rows for a preview
+//! - `POST /api/excel?name=<file name>[&sheet=..][&header=..][&header_rows=..][&range=..][&lang=..]`
+//!   with a spreadsheet as the request body: the same for one sheet, plus
+//!   the raw top-left corner of the sheet (see [`excel`])
 
+pub mod excel;
 pub mod messages;
 
 use std::fs::File;
@@ -43,6 +47,7 @@ pub fn router() -> Router {
     Router::new()
         .route("/api/health", get(health))
         .route("/api/inspect", post(inspect))
+        .route("/api/excel", post(excel_preview))
         .fallback(static_file)
 }
 
@@ -103,20 +108,31 @@ pub struct SampleRow {
 #[derive(Serialize)]
 struct ApiError {
     error: String,
+    /// For the UI to show the error in its language.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    code: Option<&'static str>,
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    params: std::collections::BTreeMap<&'static str, String>,
+}
+
+impl ApiError {
+    fn new(error: String) -> ApiError {
+        ApiError {
+            error,
+            code: None,
+            params: Default::default(),
+        }
+    }
 }
 
 fn bad_request(msg: impl Into<String>) -> Response {
-    (
-        StatusCode::BAD_REQUEST,
-        Json(ApiError { error: msg.into() }),
-    )
-        .into_response()
+    (StatusCode::BAD_REQUEST, Json(ApiError::new(msg.into()))).into_response()
 }
 
 fn server_error(msg: impl Into<String>) -> Response {
     (
         StatusCode::INTERNAL_SERVER_ERROR,
-        Json(ApiError { error: msg.into() }),
+        Json(ApiError::new(msg.into())),
     )
         .into_response()
 }
@@ -199,6 +215,44 @@ async fn inspect(Query(q): Query<InspectQuery>, body: Body) -> Response {
     }
 }
 
+async fn excel_preview(Query(q): Query<excel::ExcelQuery>, body: Body) -> Response {
+    let failed = |status: StatusCode, f: excel::ExcelFailure| {
+        (
+            status,
+            Json(ApiError {
+                error: f.message,
+                code: Some(f.code),
+                params: f.params,
+            }),
+        )
+            .into_response()
+    };
+    let options = match excel::options_from_query(&q) {
+        Ok(o) => o,
+        Err(f) => return failed(StatusCode::BAD_REQUEST, f),
+    };
+    let name = safe_file_name(q.name.as_deref());
+    let dir = match tempfile::tempdir() {
+        Ok(d) => d,
+        Err(e) => return server_error(format!("cannot create a temporary folder: {e}")),
+    };
+    let path = dir.path().join(&name);
+    if let Err(e) = save_body(body, &path).await {
+        return bad_request(format!("upload failed: {e}"));
+    }
+    let result = tokio::task::spawn_blocking(move || {
+        let r = excel::preview_excel(&path, options, &name);
+        drop(dir);
+        r
+    })
+    .await;
+    match result {
+        Ok(Ok(p)) => Json(p).into_response(),
+        Ok(Err(f)) => failed(StatusCode::BAD_REQUEST, f),
+        Err(e) => server_error(e.to_string()),
+    }
+}
+
 /// Streams the request body to `path` (files can be larger than memory).
 async fn save_body(body: Body, path: &Path) -> io::Result<()> {
     let mut file = File::create(path)?;
@@ -252,9 +306,7 @@ async fn static_file(uri: Uri) -> Response {
     if path.starts_with("api/") {
         return (
             StatusCode::NOT_FOUND,
-            Json(ApiError {
-                error: "not found".into(),
-            }),
+            Json(ApiError::new("not found".into())),
         )
             .into_response();
     }
@@ -378,6 +430,30 @@ mod tests {
         let (status, v) = call(req).await;
         assert_eq!(status, StatusCode::BAD_REQUEST);
         assert!(v["error"].as_str().unwrap().contains("unknown encoding"));
+    }
+
+    #[tokio::test]
+    async fn excel_upload() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/excel/report_layout.xlsx");
+        let bytes = std::fs::read(path).unwrap();
+        let req = Request::post("/api/excel?name=report_layout.xlsx&range=B4:C&lang=ja")
+            .body(Body::from(bytes.clone()))
+            .unwrap();
+        let (status, v) = call(req).await;
+        assert_eq!(status, StatusCode::OK, "{v}");
+        assert_eq!(v["format"], "xlsx");
+        assert_eq!(v["range"], "B4:C");
+        assert_eq!(v["headers"], serde_json::json!(["日付", "得意先名"]));
+        assert!(v["grid"]["rows"].as_array().unwrap().len() > 3);
+
+        let req = Request::post("/api/excel?name=report_layout.xlsx&range=Z1:A1")
+            .body(Body::from(bytes))
+            .unwrap();
+        let (status, v) = call(req).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(v["code"], "excel_bad_range");
+        assert_eq!(v["params"]["value"], "Z1:A1");
     }
 
     #[tokio::test]

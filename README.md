@@ -144,7 +144,7 @@ Reads every pipeline and workflow with the project settings (`project-config.jso
 hoppin serve --open        # http://localhost:4580/
 ```
 
-Drop a CSV / TSV file to see how Hoppin reads it: the detected encoding and how sure the guess is, the delimiter, column types, rows set aside, suspected mojibake and the first 200 rows. The encoding and delimiter can be changed on the page. Text in the data is shown with the glyphs of its language (Japanese, Simplified / Traditional Chinese, Korean), and the UI is available in ja / en / zh-Hans / zh-Hant / ko. The server listens on `127.0.0.1` only; files never leave the computer.
+Drop a CSV / TSV file to see how Hoppin reads it: the detected encoding and how sure the guess is, the delimiter, column types, rows set aside, suspected mojibake and the first 200 rows. The encoding and delimiter can be changed on the page. Excel files (`.xlsx`, `.xlsm`, `.xlsb`, `.xls`, `.ods`) show the sheet itself with row numbers and column letters: switch sheets with the tabs, pick the header row by clicking its number, and drag over cells to read only that range (`B3:F200`), next to the table as Hoppin reads it. Text in the data is shown with the glyphs of its language (Japanese, Simplified / Traditional Chinese, Korean), and the UI is available in ja / en / zh-Hans / zh-Hant / ko. The server listens on `127.0.0.1` only; files never leave the computer.
 
 On Windows, unzip `hoppin-<version>-windows-x64.zip` from the [GitHub Release](https://github.com/kent-tokyo/hoppin/releases) and double-click `start-hoppin.bat`. It opens the browser, and closing the console window stops Hoppin. `start-hoppin.bat 4581` uses another port.
 
