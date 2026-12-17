@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Documentation brought up to date with 0.5.0: the READMEs (English, Japanese, Simplified Chinese) describe pipelines and workflows, and the English period replace page gets the row filter, unpivot and `--max-change` sections ([#84])
+
 ## [0.5.0] - 2026-12-17
 
 Roadmap Phase 4: workflows. Workflow files run pipelines, child workflows, SQL and file actions along success / failure / always hops, with retries, parallel branches and webhook notifications; Apache Hop workflows (`.hwf`) are imported with the pipelines they run. Variables follow one documented precedence, `hoppin vars` shows them, and `hoppin run --json` prints results as JSON.
@@ -366,6 +370,7 @@ First published release (`hoppin` (CLI, `cargo install hoppin`), `hoppin-core`, 
 [#71]: https://github.com/kent-tokyo/hoppin/pull/71
 [#72]: https://github.com/kent-tokyo/hoppin/pull/72
 [#73]: https://github.com/kent-tokyo/hoppin/pull/73
+[#84]: https://github.com/kent-tokyo/hoppin/pull/84
 [#80]: https://github.com/kent-tokyo/hoppin/pull/80
 [#79]: https://github.com/kent-tokyo/hoppin/pull/79
 [#78]: https://github.com/kent-tokyo/hoppin/pull/78
