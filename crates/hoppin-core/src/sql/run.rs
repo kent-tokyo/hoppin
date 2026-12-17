@@ -97,6 +97,12 @@ pub enum RunErrorKind {
     TooMuchChange(String),
 }
 
+/// A duplicate key rejected by the stage table: MySQL and MariaDB stages are
+/// made with `CREATE TEMPORARY TABLE … LIKE`, which copies the primary key.
+fn stage_duplicate(e: &str) -> bool {
+    e.contains("1062") && e.contains("hoppin_stage_")
+}
+
 /// A failed run.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RunError {
@@ -116,6 +122,14 @@ impl fmt::Display for RunError {
             RunErrorKind::Check { reason, value } => {
                 write!(f, "check failed: {reason} (returned {value})")?
             }
+            RunErrorKind::Sql(e) if stage_duplicate(e) => write!(
+                f,
+                "the source has the same key more than once (the stage table copies the \
+                 target's primary key, so {} rejected the second row); remove the duplicates \
+                 (for example with a unique step) so each row changes one target row \
+                 ({} error: {e})",
+                self.dialect, self.dialect
+            )?,
             RunErrorKind::Sql(e) => write!(f, "{} error: {e}", self.dialect)?,
             RunErrorKind::Source(e) => write!(f, "reading the source failed: {e}")?,
             RunErrorKind::BadSource(e) => write!(f, "bad source data: {e}")?,
@@ -409,6 +423,25 @@ mod tests {
     use std::future::Future;
     use std::pin::pin;
     use std::task::{Context, Poll, Waker};
+
+    #[test]
+    fn stage_duplicate_key_is_explained() {
+        let e = RunError {
+            dialect: Dialect::MySql,
+            kind: RunErrorKind::Sql(
+                "1062 (23000): Duplicate entry '1' for key 'hoppin_stage_00ff.PRIMARY'".into(),
+            ),
+            step: 3,
+            rolled_back: false,
+            rollback_error: None,
+        };
+        let text = e.to_string();
+        assert!(
+            text.starts_with("the source has the same key more than once"),
+            "{text}"
+        );
+        assert!(text.contains("unique step") && text.ends_with("the target table was not changed"));
+    }
 
     /// The fake session never waits, so one poll finishes each future.
     fn block_on<F: Future>(f: F) -> F::Output {

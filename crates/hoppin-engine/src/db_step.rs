@@ -37,6 +37,44 @@ pub(crate) async fn connect(url: &str) -> Result<Db, String> {
         .map_err(|e| format!("cannot connect to {}: {e}", redact_url(url)))
 }
 
+/// `keys` left out: the target's primary key, named as the loaded columns
+/// name it (Oracle stores unquoted names in upper case).
+async fn primary_key(
+    db: &mut Db,
+    table: &str,
+    columns: &[String],
+    mode: MergeMode,
+) -> Result<Vec<String>, String> {
+    let pk = db
+        .primary_key(table)
+        .await
+        .map_err(|e| format!("cannot read the primary key of {table}: {e}"))?;
+    if pk.is_empty() {
+        return Err(format!(
+            "mode = \"{}\" without `keys` uses the primary key of {table}, but it has none; \
+             list the columns that identify a row, for example keys = [\"伝票番号\"]",
+            mode.name()
+        ));
+    }
+    pk.iter()
+        .map(|k| {
+            columns
+                .iter()
+                .find(|c| *c == k)
+                .or_else(|| columns.iter().find(|c| c.eq_ignore_ascii_case(k)))
+                .cloned()
+                .ok_or_else(|| {
+                    format!(
+                        "mode = \"{}\" matches rows by the primary key of {table} ({}), \
+                         but column {k:?} is not loaded; add it to the rows or set `keys`",
+                        mode.name(),
+                        pk.join(", ")
+                    )
+                })
+        })
+        .collect()
+}
+
 /// Sends what a pipeline (or a query) produces to the other thread.
 struct SendSink(SyncSender<Msg>);
 
@@ -374,7 +412,12 @@ async fn load(
     // so the old rows are deleted and the new ones copied in one short step
     // (inserting next to a million just-deleted keys is slow in InnoDB).
     let plan = if let Some(mode) = how.mode {
-        plan_merge(d, &target, &meta, mode, &how.keys, &how.update).map_err(|e| e.to_string())?
+        let keys = if how.keys.is_empty() {
+            primary_key(&mut db, &table, &target.columns, mode).await?
+        } else {
+            how.keys.clone()
+        };
+        plan_merge(d, &target, &meta, mode, &keys, &how.update).map_err(|e| e.to_string())?
     } else if how.truncate {
         let mut plan = plan_append(d, &target, &meta).map_err(|e| e.to_string())?;
         let at = plan

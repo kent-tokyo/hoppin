@@ -82,7 +82,7 @@ file = "out/売上_${YM}.csv"
 | `excel-output` | `file`（`.xlsx`） |
 | `json-output` | `file`。`format`（既定 `lines`、または `array`）。数値は正確な桁で、日付は ISO 形式の文字列で書く |
 | `parquet-output` | `file`。`compression`（既定 `snappy`、`zstd`、`none`）。列の型は行の型から決まる: `decimal(p,s)` → `DECIMAL(p,s)`、整数 → `INT64`、日付 → `DATE`、タイムスタンプ → タイムゾーンなしのマイクロ秒、テキスト → UTF-8 文字列。型は `cast` ステップで指定する。列の小数桁を超える値はエラーにし、丸めない。100 万行で約 1.2 秒（37 MB の CSV が 7 MB） |
-| `db-output` | `url`、`table`。`truncate`（`true`: 先にテーブルの行を削除）。`mode`（既定 `insert`、`upsert`、`update`、`delete`）と `keys`、任意で `update` |
+| `db-output` | `url`、`table`。`truncate`（`true`: 先にテーブルの行を削除）。`mode`（既定 `insert`、`insert-new`、`upsert`、`update`、`delete`）と `keys`（省略時はテーブルの主キー）、任意で `update` |
 
 すべてのステップに `name`（重複不可）があり、`note` も書ける。入力の列は `cast` で変換するまで文字列。
 
@@ -158,7 +158,7 @@ keys = ["伝票番号"]
 update = ["金額"]        # 任意: 上書きする列（既定はキー以外の全列）
 ```
 
-`mode = "update"` は更新だけを行い、テーブルにないキーの行があれば何も変更せずに止まる。`mode = "delete"` は入力にあるキーの行を削除する。行はいったんステージテーブルに入れ、1 つのトランザクションでテーブルを変更する。入力に同じキーが 2 回以上あれば止まる（先に `unique` などで重複を除く）。キーは `=` で比較するので、キーが空の行はどの行にも一致しない（Apache Hop と同じ）。ユニークインデックスは不要。
+`mode = "update"` は更新だけを行い、テーブルにないキーの行があれば何も変更せずに止まる。`mode = "delete"` は入力にあるキーの行を削除する。行はいったんステージテーブルに入れ、1 つのトランザクションでテーブルを変更する。入力に同じキーが 2 回以上あれば止まる（先に `unique` などで重複を除く）。キーは `=` で比較するので、キーが空の行はどの行にも一致しない（Apache Hop と同じ）。ユニークインデックスは不要。`keys` を省略するとテーブルの主キーを使う（主キーのないテーブルでは直し方を示して止まる）。`mode = "insert-new"` はテーブルにまだないキーの行だけを追加し、既存の行はそのまま残す（MySQL の `INSERT IGNORE` と同じ）。
 
 ### 増分ロード
 

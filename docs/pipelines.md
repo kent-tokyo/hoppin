@@ -82,7 +82,7 @@ Without `[[hops]]`, steps run in the order written: an input first, transforms, 
 | `excel-output` | `file` (`.xlsx`) |
 | `json-output` | `file`; `format` (`lines` default, or `array`). Numbers are written with their exact digits, dates as ISO text |
 | `parquet-output` | `file`; `compression` (`snappy` default, `zstd`, `none`). Column types come from the rows' types: `decimal(p,s)` → `DECIMAL(p,s)`, integer → `INT64`, date → `DATE`, timestamp → microseconds without a time zone, text → UTF-8 string. Add a `cast` step to set a type; a value with more decimals than its column is an error, never rounded. 1M rows in about 1.2 s (7 MB from a 37 MB CSV) |
-| `db-output` | `url`, `table`; `truncate` (`true`: delete the table's rows first); `mode` (`insert` default, `upsert`, `update`, `delete`) with `keys` and optional `update` |
+| `db-output` | `url`, `table`; `truncate` (`true`: delete the table's rows first); `mode` (`insert` default, `insert-new`, `upsert`, `update`, `delete`) with `keys` (default: the table's primary key) and optional `update` |
 
 Every step has a `name` (unique) and may have a `note`. Input columns are text until a `cast` step converts them.
 
@@ -158,7 +158,7 @@ keys = ["伝票番号"]
 update = ["金額"]        # optional: columns to overwrite (default: all but the keys)
 ```
 
-`mode = "update"` only updates; a row whose key is not in the table stops the load before anything changes. `mode = "delete"` deletes the rows whose key is in the input. The rows are staged first, then the table is changed in one transaction. A key that appears twice in the input stops the load (remove duplicates first, for example with `unique`). Keys are compared with `=`, so a row with an empty key matches nothing (as in Apache Hop). No unique index is needed.
+`mode = "update"` only updates; a row whose key is not in the table stops the load before anything changes. `mode = "delete"` deletes the rows whose key is in the input. The rows are staged first, then the table is changed in one transaction. A key that appears twice in the input stops the load (remove duplicates first, for example with `unique`). Keys are compared with `=`, so a row with an empty key matches nothing (as in Apache Hop). No unique index is needed. Without `keys`, the table's primary key is used (a table without one stops with a hint). `mode = "insert-new"` adds only the rows whose key is not in the table yet and leaves the others as they are (like MySQL's `INSERT IGNORE`).
 
 ### Incremental loads
 

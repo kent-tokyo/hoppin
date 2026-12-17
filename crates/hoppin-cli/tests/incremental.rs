@@ -250,6 +250,30 @@ fn copy_into_server_databases() {
         ];
         let (code, out, err) = run(&inc);
         assert_eq!(code, Some(0), "{var}: {out}{err}");
+        // Without --keys: the primary key that --create made. insert-new
+        // leaves the existing rows alone, upsert overwrites them.
+        sql(
+            &to,
+            &["UPDATE hoppin_copy_注文 SET 金額 = 9 WHERE 注文番号 = 1"],
+        );
+        let (code, out, err) = run(&["--mode", "insert-new"]);
+        assert_eq!(code, Some(0), "{var}: {out}{err}");
+        assert!(out.contains("3 rows read"), "{var}: {out}");
+        let amount = || {
+            let (_, out, _) = hoppin(&[
+                "db",
+                "export",
+                "--url",
+                &to,
+                "--query",
+                "SELECT 金額 FROM hoppin_copy_注文 WHERE 注文番号 = 1",
+            ]);
+            out.lines().nth(1).unwrap_or_default().to_string()
+        };
+        assert_eq!(amount(), "9.00", "{var}");
+        let (code, out, err) = run(&["--mode", "upsert"]);
+        assert_eq!(code, Some(0), "{var}: {out}{err}");
+        assert_eq!(amount(), "1234.50", "{var}");
         let (code, out, err) = hoppin(&[
             "db",
             "export",

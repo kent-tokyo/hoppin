@@ -7,12 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- `hoppin hop analyze`: a workflow that runs a workflow that runs a file needing changes is now reported as partial however deep the chain, also when workflows run each other ([#NN])
+- An upsert into MySQL or MariaDB with a key twice in the input now says so and how to fix it, instead of showing the database's duplicate-entry error for the stage table ([#NN])
+
 ### Security
 
 - `hoppin serve` answers only requests addressed to `localhost` or an IP address, so a web page on another site cannot reach the API by pointing its own name at the computer (DNS rebinding)
 
 ### Added
 
+- Load tests (`benchmarks/load/load_tests.py`): 1M rows with Japanese and Chinese table and column names and `DECIMAL(18,4)` amounts into SQLite, PostgreSQL, MySQL, SQL Server and Oracle, checking the exact total, duplicate keys in an upsert, a reload killed halfway, incremental reruns and peak memory; results in `benchmarks/README.md` ([#NN])
+- `db-output` `mode = "insert-new"` adds only rows whose key is not in the table yet (like `INSERT IGNORE`), and `keys` may be left out to use the table's primary key, also in `hoppin db copy`. `hoppin hop import` converts the MySQL bulk loader's REPLACE (upsert) and IGNORE (insert-new) options instead of stopping ([#NN])
 - SFTP: every file step reads and writes `sftp://user@host[:port]/path` (`/~/` for the home folder). The host key must be in known_hosts (an unknown key stops with its fingerprint and the `ssh-keyscan` line; a changed key always stops); sign in with a password (URL or `HOPPIN_SFTP_PASSWORD`) or a private key (`HOPPIN_SFTP_KEY` or `~/.ssh/id_*`). Uploads go to a temporary name and are renamed into place; missing folders are created. `hoppin hop import` keeps `sftp://` file names but drops their passwords ([#103])
 - Amazon S3: every file step reads and writes `s3://bucket/key` (CSV, Excel, JSON, Parquet). Inputs are downloaded before the run; outputs are uploaded only after every output has committed. Credentials and region come from the usual AWS environment variables; `AWS_ENDPOINT_URL` points at MinIO or other S3-compatible storage; large files go up in parts ([#102])
 - Apache Parquet: `parquet-input` (pick `columns`; `DECIMAL`, integers, dates and timestamps keep their types and digits) and `parquet-output` (`compression` = `snappy`, `zstd` or `none`; types from the rows, decimals never rounded). 1M rows convert from CSV in about 1.2 s. `hoppin hop import` converts Hop's Parquet output ([#101])

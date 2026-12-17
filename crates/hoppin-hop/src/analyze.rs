@@ -504,35 +504,60 @@ fn build(
             warnings,
         });
     }
-    // A workflow is only as ready as the files it runs.
-    let status_of: HashMap<PathBuf, (Status, PathBuf)> = parsed
+    // A workflow is only as ready as the files it runs, and those may be
+    // workflows themselves: repeat until nothing changes. Statuses only move
+    // from ready to partial, so this ends, also when workflows run each other.
+    let index_of: HashMap<PathBuf, usize> = parsed
         .iter()
-        .zip(&files)
-        .map(|((p, _), r)| (normalize(p), (r.status, r.path.clone())))
+        .enumerate()
+        .map(|(i, (p, _))| (normalize(p), i))
         .collect();
-    for ((path, f), r) in parsed.iter().zip(files.iter_mut()) {
-        if f.kind != Kind::Workflow || r.status > Status::ReadyWithWarnings {
+    let mut runs: Vec<(usize, Vec<(usize, String)>)> = Vec::new();
+    for (i, (path, f)) in parsed.iter().enumerate() {
+        if f.kind != Kind::Workflow {
             continue;
         }
         let folder = path.parent().unwrap_or(Path::new("."));
         let project = projects.for_file(path);
-        for s in &f.steps {
-            for run in &s.runs {
-                let Some(target) = project.resolve_path(run, folder) else {
-                    continue;
-                };
-                if let Some((st, child)) = status_of.get(&normalize(&target))
-                    && *st > Status::ReadyWithWarnings
-                {
-                    r.status = Status::Partial;
-                    r.status_notes.push(format!(
-                        "runs {} ({}), which is {}",
-                        child.display(),
-                        s.name,
-                        st.label().to_lowercase()
-                    ));
-                }
+        let children: Vec<(usize, String)> = f
+            .steps
+            .iter()
+            .flat_map(|s| s.runs.iter().map(move |run| (s, run)))
+            .filter_map(|(s, run)| {
+                let target = project.resolve_path(run, folder)?;
+                let child = *index_of.get(&normalize(&target))?;
+                Some((child, s.name.clone()))
+            })
+            .collect();
+        if !children.is_empty() {
+            runs.push((i, children));
+        }
+    }
+    loop {
+        let mut changed = false;
+        for (i, children) in &runs {
+            if files[*i].status > Status::ReadyWithWarnings {
+                continue;
             }
+            let notes: Vec<String> = children
+                .iter()
+                .filter(|(c, _)| files[*c].status > Status::ReadyWithWarnings)
+                .map(|(c, step)| {
+                    format!(
+                        "runs {} ({step}), which is {}",
+                        files[*c].path.display(),
+                        files[*c].status.label().to_lowercase()
+                    )
+                })
+                .collect();
+            if !notes.is_empty() {
+                files[*i].status = Status::Partial;
+                files[*i].status_notes.extend(notes);
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
         }
     }
     summary.pipelines_by_status = vec![0; Status::ALL.len()];
@@ -929,6 +954,114 @@ mod tests {
             text.contains("with a Hoppin equivalent  5 (71.4%)"),
             "{text}"
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn workflow(runs: &[(&str, &str)]) -> String {
+        let mut s = String::from(
+            "<workflow><name>w</name><actions><action><name>Start</name><type>SPECIAL</type><start>Y</start></action>",
+        );
+        for (kind, file) in runs {
+            s += &format!(
+                "<action><name>{file}</name><type>{kind}</type><filename>${{PROJECT_HOME}}/{file}</filename></action>"
+            );
+        }
+        s += "</actions><hops>";
+        let mut from = "Start";
+        for (_, file) in runs {
+            s += &format!(
+                "<hop><from>{from}</from><to>{file}</to><enabled>Y</enabled><evaluation>Y</evaluation><unconditional>Y</unconditional></hop>"
+            );
+            from = file;
+        }
+        s + "</hops></workflow>"
+    }
+
+    #[test]
+    fn nested_workflow_status_propagates() {
+        let dir = std::env::temp_dir().join(format!("hoppin-hop-nested-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        write(
+            &dir,
+            "project-config.json",
+            r#"{"config":{"variables":[]}}"#,
+        );
+        // a → b → c (unsupported): a sorts before b, so b's new status must
+        // reach a in a later round.
+        write(&dir, "a.hwf", &workflow(&[("WORKFLOW", "b.hwf")]));
+        write(&dir, "b.hwf", &workflow(&[("PIPELINE", "c.hpl")]));
+        write(
+            &dir,
+            "c.hpl",
+            &pipeline(&[("js", "ScriptValueMod")], &[], ""),
+        );
+        // x ⇄ y run each other and z is fine: the loop ends, both stay ready.
+        write(
+            &dir,
+            "x.hwf",
+            &workflow(&[("WORKFLOW", "y.hwf"), ("PIPELINE", "z.hpl")]),
+        );
+        write(&dir, "y.hwf", &workflow(&[("WORKFLOW", "x.hwf")]));
+        write(
+            &dir,
+            "z.hpl",
+            &pipeline(
+                &[("in", "CSVInput"), ("out", "TextFileOutput")],
+                &[("in", "out")],
+                "<filename>/d/a.csv</filename><file><name>/d/b</name><extention>csv</extention></file>",
+            ),
+        );
+        // p ⇄ q run each other and q also runs c: both end partial.
+        write(&dir, "p.hwf", &workflow(&[("WORKFLOW", "q.hwf")]));
+        write(
+            &dir,
+            "q.hwf",
+            &workflow(&[("WORKFLOW", "p.hwf"), ("PIPELINE", "c.hpl")]),
+        );
+
+        let r = analyze(&dir, &[]).unwrap();
+        let file = |name: &str| r.files.iter().find(|f| f.path == Path::new(name)).unwrap();
+        assert!(
+            file("z.hpl").status <= Status::ReadyWithWarnings,
+            "{:?}",
+            file("z.hpl")
+        );
+        assert_eq!(file("c.hpl").status, Status::Unsupported);
+        let b = file("b.hwf");
+        assert_eq!(b.status, Status::Partial, "{b:?}");
+        assert!(
+            b.status_notes
+                .iter()
+                .any(|n| n.contains("c.hpl") && n.contains("unsupported")),
+            "{b:?}"
+        );
+        let a = file("a.hwf");
+        assert_eq!(a.status, Status::Partial, "{a:?}");
+        assert!(
+            a.status_notes
+                .iter()
+                .any(|n| n.contains("b.hwf") && n.contains("partial")),
+            "{a:?}"
+        );
+        for name in ["x.hwf", "y.hwf"] {
+            assert!(
+                file(name).status <= Status::ReadyWithWarnings,
+                "{:?}",
+                file(name)
+            );
+        }
+        for name in ["p.hwf", "q.hwf"] {
+            let f = file(name);
+            assert_eq!(f.status, Status::Partial, "{f:?}");
+            assert_eq!(
+                f.status_notes
+                    .iter()
+                    .filter(|n| n.starts_with("runs "))
+                    .count(),
+                1,
+                "notes are not repeated: {f:?}"
+            );
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 
