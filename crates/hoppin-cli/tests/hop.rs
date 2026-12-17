@@ -517,3 +517,22 @@ fn import_validator() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn import_split_and_sequence() {
+    let dir = temp_copy("split");
+    let hpl = dir.join("顧客分割.hpl");
+    let (ok, _, err) = hoppin(&["hop", "import", hpl.to_str().unwrap()]);
+    assert!(ok, "{err}");
+    let toml = dir.join("顧客分割.hoppin.toml");
+    let (ok, out, err) = hoppin(&["run", toml.to_str().unwrap()]);
+    assert!(ok, "{out}{err}");
+    assert_eq!(
+        std::fs::read_to_string(dir.join("out/顧客分割.csv")).unwrap(),
+        "顧客,都道府県,市区町村,タグ名,タグ番号,行番号,顧客内\n\
+         C1,東京都,千代田区,法人,1,1,1\n\
+         C1,東京都,千代田区,優良,2,2,2\n\
+         C2,大阪府,大阪市,個人,1,3,1\n"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

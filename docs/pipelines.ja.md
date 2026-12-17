@@ -66,6 +66,9 @@ file = "out/売上_${YM}.csv"
 | `switch` | `column`、`cases = { "通常" = "売上処理", "返品" = "返品処理" }`（値 = 次のステップ。`""` は空の値に一致）。`default`（それ以外の値の行き先。なければその行は除く）、`contains = true`（値がケースの文字を含めば一致。最初に一致したケースを使う）。名前を挙げたステップには switch からのホップが要る |
 | `append` | `head`・`tail`（ステップ名）: `head` の全行、続けて `tail` の全行（列は同じ）。`memory`（tail の行はその範囲で、超えた分は一時ファイルで待つ） |
 | `validate` | `rules = [{ column = "金額", required = true, min = "0" }, ...]`。`all = true`（1 行の違反を最初の 1 つだけでなくすべて報告）。[検証](#検証) を参照 |
+| `sequence` | `column`（追加する整数の列）。`start`（1）、`increment`（1）、`max`（これを超えたら最初の値に戻る）、`reset = ["顧客"]`（この列の値が前の行から変わったら最初の値に戻る） |
+| `split` | `column`、`separator = ","` または `pattern`（正規表現）、`into = ["都道府県", "市区町村"]`：分けた部分をこの文字列の列に入れ、元の列は除く（`keep = true` で残す）。部分が足りなければ空、余った部分は捨てる |
+| `split-rows` | `column`、`separator` または `pattern`：部分ごとに 1 行にする。`to`（元の列を置き換えず、この新しい列に部分を入れる）、`number`（部分の位置 1, 2, ... を入れる新しい列） |
 | `pass` | 何もしない（Hop の Dummy の位置を保つ） |
 | `csv-output` | `file`。`encoding`（UTF-8）、`delimiter`（`,`） |
 | `excel-output` | `file`（`.xlsx`） |

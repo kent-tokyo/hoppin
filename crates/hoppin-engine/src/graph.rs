@@ -525,7 +525,9 @@ fn push_through(
     sink: &mut Sink,
 ) -> Result<(), Fail> {
     let n = units.len();
-    for (k, u) in units.iter_mut().enumerate() {
+    for k in 0..n {
+        let (head, rest) = units.split_at_mut(k + 1);
+        let u = &mut head[k];
         u.rep.rows_in += 1;
         let Some(t) = u.t.as_mut() else {
             u.rep.rows_out += 1;
@@ -539,6 +541,13 @@ fn push_through(
                 row = r;
             }
             Outcome::Hold => return Ok(()),
+            Outcome::Many(rows) => {
+                u.rep.rows_out += rows.len() as u64;
+                for r in rows {
+                    push_through(rest, shared, r, sink)?;
+                }
+                return Ok(());
+            }
             Outcome::Skip => {
                 match (original, &mut *sink) {
                     (Some(r), Sink::Outs(o)) => {

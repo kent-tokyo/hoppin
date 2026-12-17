@@ -73,6 +73,9 @@ pub fn transform(type_id: &str) -> Support {
         "Append" => eq("append"),
         "Validator" => eq("validate"),
         "DBLookup" => eq("db-lookup"),
+        "Sequence" | "FieldsChangeSequence" => eq("sequence"),
+        "FieldSplitter" => eq("split"),
+        "SplitFieldToRows3" => eq("split-rows"),
         "Unique" | "UniqueRowsByHashSet" => eq("unique"),
 
         // Phase 2: graph engine (blocking, empty streams, aborting a run).
@@ -81,37 +84,12 @@ pub fn transform(type_id: &str) -> Support {
         }
 
         // Phase 3: standard transforms.
-        "Formula"
-        | "RegexEval"
-        | "ConcatFields"
-        | "Coalesce"
-        | "SortedMerge"
-        | "MultiwayMergeJoin"
-        | "JoinRows"
-        | "DBJoin"
-        | "Sequence"
-        | "RowGenerator"
-        | "DataGrid"
-        | "Normaliser"
-        | "Denormaliser"
-        | "FieldSplitter"
-        | "SplitFieldToRows3"
-        | "AnalyticQuery"
-        | "MergeRows"
-        | "DimensionLookup"
-        | "CombinationLookup"
-        | "SetValueField"
-        | "NumberRange"
-        | "CloneRow"
-        | "Flattener"
-        | "SampleRows"
-        | "ReservoirSampling"
-        | "CheckSum"
-        | "DetectLastRow"
-        | "FieldsChangeSequence"
-        | "RepeatFields"
-        | "WriteToLog"
-        | "MaskFields" => phase(3),
+        "Formula" | "RegexEval" | "ConcatFields" | "Coalesce" | "SortedMerge"
+        | "MultiwayMergeJoin" | "JoinRows" | "DBJoin" | "RowGenerator" | "DataGrid"
+        | "Normaliser" | "Denormaliser" | "AnalyticQuery" | "MergeRows" | "DimensionLookup"
+        | "CombinationLookup" | "SetValueField" | "NumberRange" | "CloneRow" | "Flattener"
+        | "SampleRows" | "ReservoirSampling" | "CheckSum" | "DetectLastRow" | "RepeatFields"
+        | "WriteToLog" | "MaskFields" => phase(3),
 
         // Phase 4: workflows, variables, sub-pipelines.
         "GetVariable" | "SetVariable" | "PipelineExecutor" | "WorkflowExecutor"

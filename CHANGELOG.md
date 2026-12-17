@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Sequences and splitting (roadmap Phase 3): `sequence` steps number rows (start, increment, maximum, restart when columns change), `split` steps cut a column into several columns and `split-rows` steps into one row per part, at a separator or a regular expression. `hoppin hop import` converts Add sequence, Add value fields changing sequence, Field splitter and Split field to rows ([#70])
 - Database lookups (roadmap Phase 3): `db-lookup` steps add columns from a database table or query, read once at the start (first row per key, as in Apache Hop); `lookup` steps get `keep = "first"`. `hoppin hop import` converts Database lookup ([#69])
 - Data validation (roadmap Phase 3): `validate` steps check columns against rules (required, type, minimum / maximum, length, regular expression, allowed values) and reject rows that break one with the column and the reason, to an error route or the report. `hoppin hop import` converts Data validator ([#68])
 - Row routing (roadmap Phase 3): `switch` steps send each row to the next step named for its value (with a default, or matching on contained text) and `append` steps pass all rows of one step, then all rows of another. `hoppin hop import` converts Switch / case and Append streams ([#67])
@@ -332,6 +333,7 @@ First published release (`hoppin` (CLI, `cargo install hoppin`), `hoppin-core`, 
 [#51]: https://github.com/kent-tokyo/hoppin/pull/51
 [#52]: https://github.com/kent-tokyo/hoppin/pull/52
 [#69]: https://github.com/kent-tokyo/hoppin/pull/69
+[#70]: https://github.com/kent-tokyo/hoppin/pull/70
 [#68]: https://github.com/kent-tokyo/hoppin/pull/68
 [#67]: https://github.com/kent-tokyo/hoppin/pull/67
 [#66]: https://github.com/kent-tokyo/hoppin/pull/66

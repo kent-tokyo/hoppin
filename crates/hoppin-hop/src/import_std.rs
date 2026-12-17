@@ -96,6 +96,9 @@ pub(crate) fn standard(s: &Step, notes: &mut Vec<String>) -> Option<Result<Vec<S
         "StreamLookup" => stream_lookup(s, notes),
         "SwitchCase" => switch_case(s),
         "Validator" => validator(s, notes),
+        "Sequence" | "FieldsChangeSequence" => sequence(s),
+        "FieldSplitter" => field_splitter(s, notes),
+        "SplitFieldToRows3" => split_to_rows(s, notes),
         "Append" => {
             let head = txt(e, "head_name").ok_or("no head transform");
             let tail = txt(e, "tail_name").ok_or("no tail transform");
@@ -852,6 +855,164 @@ fn validator(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>, String> 
         },
         note: None,
     }])
+}
+
+fn sequence(s: &Step) -> Result<Vec<StepDef>, String> {
+    let e = &s.element;
+    let int = |k: &str, default: i64| -> Result<i64, String> {
+        match txt(e, k) {
+            None => Ok(default),
+            Some(v) => v.parse().map_err(|_| {
+                format!("`{k}` = {v} is not a whole number (variables are not supported here yet)")
+            }),
+        }
+    };
+    let kind = if s.type_id == "Sequence" {
+        if flag(e, "use_database") {
+            return Err("database sequences are not supported yet".into());
+        }
+        if txt(e, "configuration_transform").is_some() {
+            return Err(
+                "reading the start and increment from another transform is not supported yet"
+                    .into(),
+            );
+        }
+        let increment = int("increment_by", 1)?;
+        if increment == 0 {
+            return Err("the increment is 0".into());
+        }
+        StepKind::Sequence {
+            column: txt(e, "valuename")
+                .ok_or("no field name for the sequence")?
+                .to_string(),
+            start: int("start_at", 1)?,
+            increment,
+            max: txt(e, "max_value")
+                .map(|_| int("max_value", 0))
+                .transpose()?,
+            reset: Vec::new(),
+        }
+    } else {
+        StepKind::Sequence {
+            column: txt(e, "resultfieldName")
+                .ok_or("no result field")?
+                .to_string(),
+            start: int("start", 1)?,
+            increment: int("increment", 1)?,
+            max: None,
+            reset: fields(e)
+                .into_iter()
+                .filter_map(|f| txt(f, "name").map(str::to_string))
+                .collect(),
+        }
+    };
+    Ok(vec![StepDef {
+        name: s.name.clone(),
+        kind,
+        note: None,
+    }])
+}
+
+fn field_splitter(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>, String> {
+    let e = &s.element;
+    let column = txt(e, "splitfield").ok_or("no field to split")?;
+    let separator = e
+        .child("delimiter")
+        .map(|d| d.text.clone())
+        .unwrap_or_default();
+    if separator.is_empty() {
+        return Err("splitting by position (no delimiter) is not supported yet".into());
+    }
+    if txt(e, "enclosure").is_some() || txt(e, "escape_string").is_some() {
+        notes.push(format!(
+            "{}: the enclosure and escape characters are not used; a separator inside quotes splits too",
+            s.name
+        ));
+    }
+    let mut into = Vec::new();
+    for f in fields(e) {
+        let name = txt(f, "name").ok_or("a field without a name")?;
+        if txt(f, "id").is_some() {
+            return Err(format!(
+                "field `{name}`: matching parts by ID is not supported yet"
+            ));
+        }
+        if txt(f, "type").is_some_and(|t| t != "String" && t != "None") {
+            notes.push(format!(
+                "{}: `{name}` is text; add a cast step where its type matters",
+                s.name
+            ));
+        }
+        into.push(name.to_string());
+    }
+    if into.is_empty() {
+        return Err("no fields to split into".into());
+    }
+    Ok(vec![StepDef {
+        name: s.name.clone(),
+        kind: StepKind::Split {
+            column: column.to_string(),
+            separator,
+            regex: false,
+            into,
+            keep: flag(e, "keep_split_field"),
+        },
+        note: None,
+    }])
+}
+
+fn split_to_rows(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>, String> {
+    let e = &s.element;
+    let column = txt(e, "splitfield").ok_or("no field to split")?;
+    let separator = e
+        .child("delimiter")
+        .map(|d| d.text.clone())
+        .unwrap_or_default();
+    if separator.is_empty() {
+        return Err("no delimiter".into());
+    }
+    let to = txt(e, "newfield").ok_or("no new field name")?;
+    if txt(e, "enclosure").is_some() {
+        notes.push(format!(
+            "{}: the enclosure is not used; a separator inside quotes splits too",
+            s.name
+        ));
+    }
+    let number = if flag(e, "rownum") {
+        if !flag(e, "resetrownumber") {
+            return Err(
+                "a row number that does not start over for each row is not supported yet".into(),
+            );
+        }
+        Some(
+            txt(e, "rownum_field")
+                .ok_or("no row number field")?
+                .to_string(),
+        )
+    } else {
+        None
+    };
+    let mut out = vec![StepDef {
+        name: s.name.clone(),
+        kind: StepKind::SplitRows {
+            column: column.to_string(),
+            separator,
+            regex: flag(e, "delimiter_is_regex"),
+            to: Some(to.to_string()),
+            number,
+        },
+        note: None,
+    }];
+    if flag(e, "exclude_split_field") {
+        out.push(StepDef {
+            name: named(&s.name, "remove"),
+            kind: StepKind::Remove {
+                columns: vec![column.to_string()],
+            },
+            note: None,
+        });
+    }
+    Ok(out)
 }
 
 #[cfg(test)]

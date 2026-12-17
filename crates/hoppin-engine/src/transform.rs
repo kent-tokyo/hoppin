@@ -20,6 +20,8 @@ pub enum Outcome {
     /// The transform keeps the row until the input ends (a sort or an
     /// aggregate); what it yields comes from [`Transform::finish`].
     Hold,
+    /// Several rows for one (splitting a value into rows).
+    Many(Vec<Row>),
 }
 
 /// Rows a transform yields after its input ended.
@@ -775,6 +777,272 @@ impl Transform for Switch {
     }
 }
 
+/// Adds a column with 1, 2, 3, ... (`start`, `increment`). With `max`,
+/// the next number after it starts over at `start`. With `reset`, the
+/// count starts over whenever those columns change from the row before
+/// (as Apache Hop's "add value fields changing sequence").
+pub struct Sequence {
+    column: String,
+    start: i64,
+    increment: i64,
+    max: Option<i64>,
+    reset: Vec<String>,
+    reset_idx: Vec<usize>,
+    next: i64,
+    last: Option<Vec<Value>>,
+}
+
+impl Sequence {
+    pub fn new(
+        column: String,
+        start: i64,
+        increment: i64,
+        max: Option<i64>,
+        reset: Vec<String>,
+    ) -> Sequence {
+        Sequence {
+            column,
+            start,
+            increment,
+            max,
+            reset,
+            reset_idx: Vec::new(),
+            next: start,
+            last: None,
+        }
+    }
+}
+
+impl Transform for Sequence {
+    fn output_schema(&mut self, input: &Schema) -> Result<Schema, DataError> {
+        if input.index_of(&self.column).is_some() {
+            return Err(DataError::new(
+                Location::default(),
+                format!(
+                    "the rows already have a column `{}`; give the sequence another name",
+                    self.column
+                ),
+            ));
+        }
+        self.reset_idx = self
+            .reset
+            .iter()
+            .map(|n| input.index_of(n).ok_or_else(|| missing(n, input)))
+            .collect::<Result<_, _>>()?;
+        let mut fields = input.fields.clone();
+        fields.push(Field::new(self.column.clone(), DataType::Integer));
+        Ok(Schema::new(fields))
+    }
+
+    fn apply(&mut self, mut row: Row) -> Result<Outcome, DataError> {
+        if !self.reset_idx.is_empty() {
+            let now: Vec<Value> = self
+                .reset_idx
+                .iter()
+                .map(|&i| row.values[i].clone())
+                .collect();
+            if self.last.as_ref().is_some_and(|l| *l != now) {
+                self.next = self.start;
+            }
+            self.last = Some(now);
+        }
+        let v = self.next;
+        let mut n = v.saturating_add(self.increment);
+        if let Some(max) = self.max {
+            let over = if self.increment > 0 { n > max } else { n < max };
+            if over {
+                n = self.start;
+            }
+        }
+        self.next = n;
+        row.values.push(Value::Int(v));
+        Ok(Outcome::Keep(row))
+    }
+}
+
+/// How a value is cut: at a separator text, or at matches of a regular
+/// expression.
+pub enum Separator {
+    Text(String),
+    Pattern(regex::Regex),
+}
+
+impl Separator {
+    fn split<'a>(&'a self, s: &'a str) -> Vec<&'a str> {
+        match self {
+            Separator::Text(t) => s.split(t.as_str()).collect(),
+            Separator::Pattern(p) => p.split(s).collect(),
+        }
+    }
+}
+
+fn text_of(v: &Value) -> Option<String> {
+    match v {
+        Value::Null => None,
+        Value::Text(t) => Some(t.clone()),
+        other => Some(other.to_string()),
+    }
+}
+
+/// Splits a column into several text columns (`東京都 千代田区` → `都道府県`,
+/// `市区町村`), in the column's place; missing parts are empty, extra parts
+/// are left out. With `keep`, the column stays and the new ones follow it.
+pub struct Split {
+    column: String,
+    separator: Separator,
+    into: Vec<String>,
+    keep: bool,
+    index: usize,
+}
+
+impl Split {
+    pub fn new(column: String, separator: Separator, into: Vec<String>, keep: bool) -> Split {
+        Split {
+            column,
+            separator,
+            into,
+            keep,
+            index: 0,
+        }
+    }
+}
+
+impl Transform for Split {
+    fn output_schema(&mut self, input: &Schema) -> Result<Schema, DataError> {
+        self.index = input
+            .index_of(&self.column)
+            .ok_or_else(|| missing(&self.column, input))?;
+        let mut fields = input.fields.clone();
+        let at = if self.keep {
+            self.index + 1
+        } else {
+            fields.remove(self.index);
+            self.index
+        };
+        for (k, n) in self.into.iter().enumerate() {
+            if fields.iter().any(|f| f.name == *n) {
+                return Err(DataError::new(
+                    Location::default(),
+                    format!("the rows already have a column `{n}`; split into other names"),
+                ));
+            }
+            fields.insert(at + k, Field::new(n.clone(), DataType::String));
+        }
+        Ok(Schema::new(fields))
+    }
+
+    fn apply(&mut self, mut row: Row) -> Result<Outcome, DataError> {
+        let text = text_of(&row.values[self.index]);
+        let mut parts: Vec<Value> = match &text {
+            Some(t) => self
+                .separator
+                .split(t)
+                .into_iter()
+                .take(self.into.len())
+                .map(|p| Value::Text(p.to_string()))
+                .collect(),
+            None => Vec::new(),
+        };
+        parts.resize(self.into.len(), Value::Null);
+        let at = if self.keep {
+            self.index + 1
+        } else {
+            row.values.remove(self.index);
+            self.index
+        };
+        row.values.splice(at..at, parts);
+        Ok(Outcome::Keep(row))
+    }
+}
+
+/// One row per part of a column (`A;B;C` → three rows). The part goes to
+/// `to` (a new column at the end) or replaces the column; `number` adds the
+/// part's position (1, 2, ...). An empty value gives one row with an empty
+/// part.
+pub struct SplitRows {
+    column: String,
+    separator: Separator,
+    to: Option<String>,
+    number: Option<String>,
+    index: usize,
+}
+
+impl SplitRows {
+    pub fn new(
+        column: String,
+        separator: Separator,
+        to: Option<String>,
+        number: Option<String>,
+    ) -> SplitRows {
+        SplitRows {
+            column,
+            separator,
+            to,
+            number,
+            index: 0,
+        }
+    }
+}
+
+impl Transform for SplitRows {
+    fn output_schema(&mut self, input: &Schema) -> Result<Schema, DataError> {
+        self.index = input
+            .index_of(&self.column)
+            .ok_or_else(|| missing(&self.column, input))?;
+        let mut fields = input.fields.clone();
+        match &self.to {
+            Some(n) => fields.push(Field::new(n.clone(), DataType::String)),
+            None => fields[self.index].ty = DataType::String,
+        }
+        if let Some(n) = &self.number {
+            fields.push(Field::new(n.clone(), DataType::Integer));
+        }
+        let mut seen = std::collections::HashSet::new();
+        if let Some(dup) = fields.iter().find(|f| !seen.insert(f.name.as_str())) {
+            return Err(DataError::new(
+                Location::default(),
+                format!(
+                    "the rows already have a column `{}`; use another name",
+                    dup.name
+                ),
+            ));
+        }
+        Ok(Schema::new(fields))
+    }
+
+    fn apply(&mut self, row: Row) -> Result<Outcome, DataError> {
+        let text = text_of(&row.values[self.index]);
+        let parts: Vec<Value> = match &text {
+            Some(t) => self
+                .separator
+                .split(t)
+                .into_iter()
+                .map(|p| Value::Text(p.to_string()))
+                .collect(),
+            None => vec![Value::Null],
+        };
+        let rows = parts
+            .into_iter()
+            .enumerate()
+            .map(|(k, part)| {
+                let mut values = row.values.clone();
+                match &self.to {
+                    Some(_) => values.push(part),
+                    None => values[self.index] = part,
+                }
+                if self.number.is_some() {
+                    values.push(Value::Int(k as i64 + 1));
+                }
+                Row {
+                    row: row.row,
+                    values,
+                }
+            })
+            .collect();
+        Ok(Outcome::Many(rows))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -979,5 +1247,105 @@ mod tests {
                 .message
                 .contains("case value")
         );
+    }
+
+    #[test]
+    fn sequences() {
+        let schema = Schema::new(vec![Field::new("g", DataType::String)]);
+        let run = |mut s: Sequence, gs: &[&str]| -> Vec<i64> {
+            s.output_schema(&schema).unwrap();
+            gs.iter()
+                .map(|g| {
+                    match s
+                        .apply(Row {
+                            row: 1,
+                            values: vec![t(g)],
+                        })
+                        .unwrap()
+                    {
+                        Outcome::Keep(r) => match r.values[1] {
+                            Value::Int(i) => i,
+                            _ => panic!(),
+                        },
+                        _ => panic!(),
+                    }
+                })
+                .collect()
+        };
+        let g = ["a", "a", "b", "b", "a"];
+        assert_eq!(
+            run(Sequence::new("n".into(), 1, 1, None, vec![]), &g),
+            [1, 2, 3, 4, 5]
+        );
+        assert_eq!(
+            run(Sequence::new("n".into(), 10, 5, Some(20), vec![]), &g),
+            [10, 15, 20, 10, 15]
+        );
+        assert_eq!(
+            run(Sequence::new("n".into(), 1, 1, None, vec!["g".into()]), &g),
+            [1, 2, 1, 2, 1]
+        );
+        let mut dup = Sequence::new("g".into(), 1, 1, None, vec![]);
+        assert!(dup.output_schema(&schema).is_err());
+    }
+
+    #[test]
+    fn splits() {
+        let schema = Schema::new(vec![
+            Field::new("a", DataType::String),
+            Field::new("b", DataType::String),
+        ]);
+        let row = |a: &str| Row {
+            row: 1,
+            values: vec![t(a), t("x")],
+        };
+        let mut sp = Split::new(
+            "a".into(),
+            Separator::Text(" ".into()),
+            vec!["p".into(), "q".into()],
+            false,
+        );
+        let out = sp.output_schema(&schema).unwrap();
+        assert_eq!(
+            out.fields
+                .iter()
+                .map(|f| f.name.as_str())
+                .collect::<Vec<_>>(),
+            ["p", "q", "b"]
+        );
+        match sp.apply(row("東京都 千代田区 丸の内")).unwrap() {
+            Outcome::Keep(r) => assert_eq!(r.values, [t("東京都"), t("千代田区"), t("x")]),
+            _ => panic!(),
+        }
+        match sp.apply(row("大阪府")).unwrap() {
+            Outcome::Keep(r) => assert_eq!(r.values, [t("大阪府"), Value::Null, t("x")]),
+            _ => panic!(),
+        }
+        let mut sr = SplitRows::new(
+            "a".into(),
+            Separator::Pattern(regex::Regex::new("[;、]").unwrap()),
+            Some("part".into()),
+            Some("no".into()),
+        );
+        sr.output_schema(&schema).unwrap();
+        match sr.apply(row("A;B、C")).unwrap() {
+            Outcome::Many(rows) => {
+                assert_eq!(rows.len(), 3);
+                assert_eq!(rows[2].values, [t("A;B、C"), t("x"), t("C"), Value::Int(3)]);
+            }
+            _ => panic!(),
+        }
+        let mut sr = SplitRows::new("a".into(), Separator::Text(",".into()), None, None);
+        sr.output_schema(&schema).unwrap();
+        match sr
+            .apply(Row {
+                row: 1,
+                values: vec![Value::Null, t("x")],
+            })
+            .unwrap()
+        {
+            Outcome::Many(rows) => assert_eq!(rows.len(), 1),
+            _ => panic!(),
+        }
     }
 }
