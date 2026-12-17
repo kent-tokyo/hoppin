@@ -27,25 +27,39 @@ impl fmt::Display for Mojibake {
 
 /// Returns the most likely kind of mojibake in `s`, if any.
 pub fn check(s: &str) -> Option<Mojibake> {
-    // One pass over the characters; the checks keep their order of
-    // precedence below.
+    // Every kind needs one of these bytes: 縺 繧 繝 start with E7, U+FFFD
+    // with EF, and a Latin-1 lead (U+00C2..U+00EF) with C3. E7 and EF only
+    // ever start a character in UTF-8, so the first two kinds are matched as
+    // bytes, and characters are decoded only when a C3 byte is present.
     //
     // UTF-8 hiragana / katakana start with E3 81..E3 83, which CP932 reads as
     // 縺 / 繧 / 繝. Real text almost never contains two of these.
+    let b = s.as_bytes();
     let mut sjis = 0;
     let mut replacement = false;
+    let mut maybe_latin = false;
+    for i in memchr::memchr3_iter(0xE7, 0xEF, 0xC3, b) {
+        let next = b.get(i + 1..i + 3);
+        match b[i] {
+            // 縺 U+7E3A, 繧 U+7E67, 繝 U+7E5D
+            0xE7 => {
+                if matches!(next, Some([0xB8, 0xBA] | [0xB9, 0xA7] | [0xB9, 0x9D])) {
+                    sjis += 1;
+                }
+            }
+            0xEF => replacement |= next == Some(&[0xBF, 0xBD]),
+            _ => maybe_latin = true,
+        }
+    }
     let mut latin = 0;
-    let mut prev = '\0';
-    for c in s.chars() {
-        match c {
-            '縺' | '繧' | '繝' => sjis += 1,
-            '\u{FFFD}' => replacement = true,
-            _ => {}
+    if maybe_latin {
+        let mut prev = '\0';
+        for c in s.chars() {
+            if is_utf8_lead_as_latin1(prev) && is_continuation_as_latin1(c) {
+                latin += 1;
+            }
+            prev = c;
         }
-        if is_utf8_lead_as_latin1(prev) && is_continuation_as_latin1(c) {
-            latin += 1;
-        }
-        prev = c;
     }
     if sjis >= 2 {
         return Some(Mojibake::Utf8AsShiftJis);

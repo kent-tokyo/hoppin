@@ -21,6 +21,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Docs brought up to date with 0.1.3: README (Excel, Snowflake and database loads), ROADMAP status and checkboxes (Snowflake execution, webhooks, web UI preview), `docs/` (period replace, notifications, Excel output), `context.md`
 
+### Changed
+
+- Faster CSV reading, second pass, with the same results: on 10 million rows `hoppin convert` is about 1.5× and `hoppin inspect` about 1.2–1.3× faster than after [#39] (4-CPU Linux VM, UTF-8 and CP932). Decoded text is validated as UTF-8 once per batch with SIMD (`simdutf8`) instead of once per row, number parsing rejects text with other characters before copying it, the mojibake check skips text without its lead bytes, type inference and date parsing trim values only when they start or end with whitespace, and dates are read without `str::parse`. Outputs, reject files and `inspect --json` reports were compared byte for byte with the previous build ([#47])
+
 ## [0.1.3] - 2026-12-17
 
 Exact high-precision amounts. 0.1.2 rounded decimals of more than 15 significant digits to 15 when they had more decimal places than the column keeps, so `12345678901234.560` was loaded as `12345678901234.6` and `12345678901234.567` was loaded instead of refused, and `--sum-columns` still passed (its total was taken after the rounding). Also: `hoppin convert a.csv b.xlsx` writes a real workbook, period replace by day (`today`, `yesterday`, `last-N-days`), `hoppin mcp` for AI clients, real date cells in `.xlsx` output, and faster reading (CSV 2–2.8×, Excel 2.3–2.8×).
@@ -271,6 +275,7 @@ First published release (`hoppin` (CLI, `cargo install hoppin`), `hoppin-core`, 
 [#43]: https://github.com/kent-tokyo/hoppin/pull/43
 [#44]: https://github.com/kent-tokyo/hoppin/pull/44
 [#45]: https://github.com/kent-tokyo/hoppin/pull/45
+[#47]: https://github.com/kent-tokyo/hoppin/pull/47
 [#48]: https://github.com/kent-tokyo/hoppin/pull/48
 [#49]: https://github.com/kent-tokyo/hoppin/pull/49
 [#50]: https://github.com/kent-tokyo/hoppin/pull/50
