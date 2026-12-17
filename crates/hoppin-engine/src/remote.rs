@@ -122,6 +122,23 @@ impl Remote {
         }
     }
 
+    /// Deletes the remote file (S3 only; nothing to do if it is gone).
+    pub fn delete(&self) -> Result<(), String> {
+        match self {
+            Remote::S3 { bucket, key } => {
+                let store = s3(bucket).map_err(|e| self.err(e))?;
+                let path = ObjectPath::from(key.as_str());
+                rt()?.block_on(async {
+                    match store.delete(&path).await {
+                        Ok(()) | Err(object_store::Error::NotFound { .. }) => Ok(()),
+                        Err(e) => Err(self.store_err(e)),
+                    }
+                })
+            }
+            Remote::Sftp(_) => Err(format!("{self}: deleting SFTP files is not supported")),
+        }
+    }
+
     fn err(&self, e: impl std::fmt::Display) -> String {
         format!("{self}: {e}")
     }

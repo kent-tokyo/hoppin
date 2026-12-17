@@ -13,6 +13,8 @@
 //!   rollback).
 
 use std::fmt;
+use std::io::Write;
+use std::path::Path;
 
 use crate::replace::{ReplacePlan, Step};
 use hoppin_core::number::{DecimalTotal, parse_number};
@@ -132,6 +134,32 @@ impl RowSource for VecSource {
     }
 }
 
+/// Files in an external stage that `COPY INTO` loads the stage table from,
+/// instead of `INSERT` statements: the rows are written as gzip CSV files,
+/// uploaded, copied in with one statement per 1,000 files and deleted again
+/// (kept when the copy fails).
+pub trait StageFiles {
+    /// Where the files go, as SQL names it, ending in `/`
+    /// (`@SALES.PUBLIC.HOPPIN_STAGE/hoppin-load-1a2b/`).
+    fn location(&self) -> &str;
+    /// Put the local file `path` into the stage folder as `name`.
+    fn upload(&mut self, name: &str, path: &Path) -> Result<(), String>;
+    /// Delete the uploaded files (after the copy, or after a failure).
+    fn remove(&mut self, names: &[String]) -> Result<(), String>;
+}
+
+/// How `COPY INTO` reads the files [`load_stage_copy`] writes: every value
+/// is quoted (`""` inside), so an unquoted empty field is NULL and `""` is
+/// an empty string; nothing else is escaped or trimmed.
+pub const COPY_FILE_FORMAT: &str = "FILE_FORMAT = (TYPE = CSV FIELD_DELIMITER = ',' \
+     RECORD_DELIMITER = '\\n' FIELD_OPTIONALLY_ENCLOSED_BY = '\"' ESCAPE = NONE \
+     ESCAPE_UNENCLOSED_FIELD = NONE EMPTY_FIELD_AS_NULL = TRUE NULL_IF = () \
+     TRIM_SPACE = FALSE ERROR_ON_COLUMN_COUNT_MISMATCH = TRUE COMPRESSION = GZIP \
+     ENCODING = 'UTF8')";
+
+/// Snowflake's limit on file names in one `COPY INTO … FILES = (…)`.
+const COPY_MAX_FILES: usize = 1000;
+
 /// Snowflake's limit on rows in one `VALUES` list.
 pub const MAX_VALUES_ROWS: usize = 16_384;
 
@@ -144,6 +172,8 @@ pub struct RunOptions {
     /// Most bound values per `INSERT` (rows × columns). This usually decides
     /// the batch size: 8 columns → 2,000 rows, 50 columns → 320 rows.
     pub batch_values: usize,
+    /// Rows per file when loading through an external stage.
+    pub file_rows: usize,
 }
 
 impl Default for RunOptions {
@@ -151,6 +181,7 @@ impl Default for RunOptions {
         RunOptions {
             batch_rows: MAX_VALUES_ROWS,
             batch_values: 16_000,
+            file_rows: 500_000,
         }
     }
 }
@@ -250,6 +281,18 @@ pub async fn run_plan<E: Executor, S: RowSource>(
     source: &mut S,
     options: RunOptions,
 ) -> Result<RunReport, RunError> {
+    run_plan_staged(exec, plan, source, options, None).await
+}
+
+/// [`run_plan`], loading the stage table with `COPY INTO` from `files` when
+/// given (bulk loads), with `INSERT` statements otherwise.
+pub async fn run_plan_staged<E: Executor, S: RowSource>(
+    exec: &mut E,
+    plan: &ReplacePlan,
+    source: &mut S,
+    options: RunOptions,
+    mut files: Option<&mut dyn StageFiles>,
+) -> Result<RunReport, RunError> {
     let mut in_tx = false;
     let mut rows = 0u64;
     let mut comparisons: Vec<Comparison> = Vec::new();
@@ -318,7 +361,13 @@ pub async fn run_plan<E: Executor, S: RowSource>(
                 .await
                 .map_err(|e| RunErrorKind::Sql(e.0)),
             Step::LoadStage { stage_table } => {
-                match load_stage(exec, stage_table, source, options, &mut totals).await {
+                let loaded = match files.as_deref_mut() {
+                    Some(f) => {
+                        load_stage_copy(exec, stage_table, source, options, &mut totals, f).await
+                    }
+                    None => load_stage(exec, stage_table, source, options, &mut totals).await,
+                };
+                match loaded {
                     Ok(n) => {
                         rows = n;
                         Ok(())
@@ -369,6 +418,232 @@ async fn compare<E: Executor>(exec: &mut E, check: &ChangeCheck) -> Result<Compa
     Ok(Comparison::new(check, old, new, change))
 }
 
+/// Positions of the sum columns in the rows, with their index in `totals`.
+fn sum_positions(columns: &[String], totals: &[(String, DecimalTotal)]) -> Vec<(usize, usize)> {
+    totals
+        .iter()
+        .enumerate()
+        .filter_map(|(t, (c, _))| columns.iter().position(|x| x == c).map(|i| (i, t)))
+        .collect()
+}
+
+/// Checks a row's width and turns its amounts (`1,234`, `▲5`) into plain
+/// numbers, adding them to the exact totals. `n` is the row number.
+fn prepare_row(
+    row: &mut [Option<String>],
+    width: usize,
+    n: u64,
+    sums: &[(usize, usize)],
+    totals: &mut [(String, DecimalTotal)],
+) -> Result<(), RunErrorKind> {
+    if row.len() != width {
+        return Err(RunErrorKind::BadSource(format!(
+            "row {n} has {} values, expected {width}",
+            row.len()
+        )));
+    }
+    for &(i, t) in sums {
+        let (column, sum) = &mut totals[t];
+        let Some(text) = &row[i] else { continue };
+        let v = parse_number(text).ok_or_else(|| {
+            RunErrorKind::BadSource(format!(
+                "row {n}, column {column}: {text:?} is not a number, so it cannot be totalled"
+            ))
+        })?;
+        sum.add(&v)
+            .map_err(|e| RunErrorKind::BadSource(format!("column {column}: {e}")))?;
+        row[i] = Some(v);
+    }
+    Ok(())
+}
+
+/// One CSV line as [`COPY_FILE_FORMAT`] reads it.
+fn csv_line(row: &[Option<String>], out: &mut Vec<u8>) {
+    for (i, v) in row.iter().enumerate() {
+        if i > 0 {
+            out.push(b',');
+        }
+        if let Some(v) = v {
+            out.push(b'"');
+            out.extend_from_slice(v.replace('"', "\"\"").as_bytes());
+            out.push(b'"');
+        }
+    }
+    out.push(b'\n');
+}
+
+/// Gzip CSV files written to a local folder, then uploaded one by one.
+struct StageWriter {
+    dir: std::path::PathBuf,
+    names: Vec<String>,
+    current: Option<flate2::write::GzEncoder<std::io::BufWriter<std::fs::File>>>,
+}
+
+impl StageWriter {
+    fn new() -> Result<StageWriter, String> {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let dir = std::env::temp_dir().join(format!("hoppin-stage-{}-{nanos}", std::process::id()));
+        std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        Ok(StageWriter {
+            dir,
+            names: Vec::new(),
+            current: None,
+        })
+    }
+
+    fn write(&mut self, line: &[u8]) -> Result<(), String> {
+        if self.current.is_none() {
+            let name = format!("part-{:05}.csv.gz", self.names.len() + 1);
+            let path = self.dir.join(&name);
+            let file =
+                std::fs::File::create(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+            self.current = Some(flate2::write::GzEncoder::new(
+                std::io::BufWriter::new(file),
+                flate2::Compression::fast(),
+            ));
+            self.names.push(name);
+        }
+        let w = self.current.as_mut().expect("opened above");
+        w.write_all(line)
+            .map_err(|e| format!("writing a stage file: {e}"))
+    }
+
+    /// Closes the current file and uploads it.
+    fn finish_file(&mut self, files: &mut dyn StageFiles) -> Result<(), String> {
+        let Some(w) = self.current.take() else {
+            return Ok(());
+        };
+        w.finish()
+            .and_then(|b| b.into_inner().map_err(|e| e.into_error()))
+            .and_then(|f| f.sync_all())
+            .map_err(|e| format!("writing a stage file: {e}"))?;
+        let name = self.names.last().expect("a file is open").clone();
+        files.upload(&name, &self.dir.join(&name))
+    }
+}
+
+impl Drop for StageWriter {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+/// Loads the stage table with `COPY INTO` from gzip CSV files uploaded to
+/// `files`, checks that every row arrived, and deletes the files (kept when
+/// something failed, to see what Snowflake was given).
+async fn load_stage_copy<E: Executor, S: RowSource>(
+    exec: &mut E,
+    stage_table: &str,
+    source: &mut S,
+    options: RunOptions,
+    totals: &mut [(String, DecimalTotal)],
+    files: &mut dyn StageFiles,
+) -> Result<u64, RunErrorKind> {
+    let mut writer = StageWriter::new().map_err(RunErrorKind::Source)?;
+    let result = copy_into(
+        exec,
+        stage_table,
+        source,
+        options,
+        totals,
+        files,
+        &mut writer,
+    )
+    .await;
+    if writer.names.is_empty() {
+        return result;
+    }
+    if result.is_ok() {
+        if let Err(e) = files.remove(&writer.names) {
+            // The rows are in; leftover files only cost storage.
+            eprintln!(
+                "warning: could not delete the stage files in {}: {e}",
+                files.location()
+            );
+        }
+    } else {
+        // Kept to see what Snowflake was given (its error names the file
+        // and line).
+        eprintln!(
+            "the stage files are kept in {} for a look; delete them when done",
+            files.location()
+        );
+    }
+    result
+}
+
+async fn copy_into<E: Executor, S: RowSource>(
+    exec: &mut E,
+    stage_table: &str,
+    source: &mut S,
+    options: RunOptions,
+    totals: &mut [(String, DecimalTotal)],
+    files: &mut dyn StageFiles,
+    writer: &mut StageWriter,
+) -> Result<u64, RunErrorKind> {
+    let columns = source.columns().to_vec();
+    if columns.is_empty() {
+        return Err(RunErrorKind::BadSource("the source has no columns".into()));
+    }
+    let width = columns.len();
+    let sums = sum_positions(&columns, totals);
+    let file_rows = options.file_rows.max(1) as u64;
+    let location = files.location().to_string();
+    let upload = |e: String| RunErrorKind::Sql(format!("uploading to {location}: {e}"));
+    let mut total = 0u64;
+    let mut line = Vec::new();
+    while let Some(mut row) = source.next_row().map_err(RunErrorKind::Source)? {
+        prepare_row(&mut row, width, total + 1, &sums, totals)?;
+        line.clear();
+        csv_line(&row, &mut line);
+        writer.write(&line).map_err(RunErrorKind::Source)?;
+        total += 1;
+        if total.is_multiple_of(file_rows) {
+            writer.finish_file(files).map_err(upload)?;
+        }
+    }
+    writer.finish_file(files).map_err(upload)?;
+    if total == 0 {
+        return Ok(0);
+    }
+    let cols = columns
+        .iter()
+        .map(|c| crate::replace::quote_ident(c))
+        .collect::<Vec<_>>()
+        .join(", ");
+    for chunk in writer.names.chunks(COPY_MAX_FILES) {
+        let names = chunk
+            .iter()
+            .map(|n| crate::replace::quote_str(n))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let sql = format!(
+            "COPY INTO {stage_table} ({cols})\n  FROM {}\n  FILES = ({names})\n  {COPY_FILE_FORMAT}\n  ON_ERROR = ABORT_STATEMENT",
+            files.location()
+        );
+        exec.execute(&sql)
+            .await
+            .map_err(|e| RunErrorKind::Sql(e.0))?;
+    }
+    let loaded = exec
+        .query_i64(&format!("SELECT COUNT(*) FROM {stage_table}"))
+        .await
+        .map_err(|e| RunErrorKind::Sql(e.0))?;
+    if loaded != total as i64 {
+        return Err(RunErrorKind::Check {
+            reason: format!(
+                "COPY INTO loaded {loaded} rows from {} files, but {total} were written",
+                writer.names.len()
+            ),
+            value: loaded,
+        });
+    }
+    Ok(total)
+}
+
 async fn load_stage<E: Executor, S: RowSource>(
     exec: &mut E,
     stage_table: &str,
@@ -377,12 +652,7 @@ async fn load_stage<E: Executor, S: RowSource>(
     totals: &mut [(String, DecimalTotal)],
 ) -> Result<u64, RunErrorKind> {
     let columns = source.columns().to_vec();
-    // Position of each sum column in the rows, with its total.
-    let sums: Vec<(usize, usize)> = totals
-        .iter()
-        .enumerate()
-        .filter_map(|(t, (c, _))| columns.iter().position(|x| x == c).map(|i| (i, t)))
-        .collect();
+    let sums = sum_positions(&columns, totals);
     if columns.is_empty() {
         return Err(RunErrorKind::BadSource("the source has no columns".into()));
     }
@@ -406,28 +676,7 @@ async fn load_stage<E: Executor, S: RowSource>(
         let row = source.next_row().map_err(RunErrorKind::Source)?;
         let done = row.is_none();
         if let Some(mut row) = row {
-            if row.len() != width {
-                return Err(RunErrorKind::BadSource(format!(
-                    "row {} has {} values, expected {width}",
-                    total + in_batch as u64 + 1,
-                    row.len()
-                )));
-            }
-            // Amounts such as `1,234` or `▲5` are loaded as plain numbers
-            // (Snowflake would reject them) and totalled exactly.
-            for &(i, t) in &sums {
-                let (column, sum) = &mut totals[t];
-                let Some(text) = &row[i] else { continue };
-                let n = parse_number(text).ok_or_else(|| {
-                    RunErrorKind::BadSource(format!(
-                        "row {}, column {column}: {text:?} is not a number, so it cannot be totalled",
-                        total + in_batch as u64 + 1
-                    ))
-                })?;
-                sum.add(&n)
-                    .map_err(|e| RunErrorKind::BadSource(format!("column {column}: {e}")))?;
-                row[i] = Some(n);
-            }
+            prepare_row(&mut row, width, total + in_batch as u64 + 1, &sums, totals)?;
             batch.extend(row);
             in_batch += 1;
         }
@@ -464,6 +713,8 @@ mod tests {
         checks_seen: usize,
         /// Fail any statement containing this text.
         fail_on: Option<String>,
+        /// Answer to `SELECT COUNT(*) FROM <stage>` (rows copied in).
+        copied: Option<i64>,
     }
 
     impl Executor for Mock {
@@ -484,6 +735,12 @@ mod tests {
         }
         async fn query_i64(&mut self, sql: &str) -> Result<i64, ExecError> {
             self.log.push(sql.to_string());
+            if let Some(n) = self.copied
+                && sql.starts_with("SELECT COUNT(*) FROM")
+                && !sql.contains("WHERE")
+            {
+                return Ok(n);
+            }
             let v = self
                 .check_values
                 .get(self.checks_seen)
@@ -663,6 +920,7 @@ mod tests {
         let opts = RunOptions {
             batch_rows: 2,
             batch_values: 100,
+            ..RunOptions::default()
         };
         let r = block_on(run_plan(&mut m, &plan(), &mut source(5), opts)).unwrap();
         assert_eq!(r.rows, 5);
@@ -895,10 +1153,171 @@ mod tests {
         let opts = RunOptions {
             batch_rows: 1_000,
             batch_values: 6,
+            ..RunOptions::default()
         };
         // 2 columns, 6 values → 3 rows per insert.
         block_on(run_plan(&mut m, &plan(), &mut source(7), opts)).unwrap();
         let sizes: Vec<usize> = m.binds.iter().map(Vec::len).collect();
         assert_eq!(sizes, [6, 6, 2]);
+    }
+
+    /// Keeps the uploaded files' text (gunzipped) and what was removed.
+    #[derive(Default)]
+    struct FakeStage {
+        uploaded: Vec<(String, String)>,
+        removed: Vec<String>,
+        fail_upload: bool,
+    }
+
+    impl StageFiles for FakeStage {
+        fn location(&self) -> &str {
+            "@DB.S.HOPPIN_STAGE/load-1/"
+        }
+        fn upload(&mut self, name: &str, path: &Path) -> Result<(), String> {
+            if self.fail_upload {
+                return Err("access denied".into());
+            }
+            let mut text = String::new();
+            std::io::Read::read_to_string(
+                &mut flate2::read::GzDecoder::new(std::fs::File::open(path).unwrap()),
+                &mut text,
+            )
+            .unwrap();
+            self.uploaded.push((name.to_string(), text));
+            Ok(())
+        }
+        fn remove(&mut self, names: &[String]) -> Result<(), String> {
+            self.removed.extend(names.iter().cloned());
+            Ok(())
+        }
+    }
+
+    fn staged(
+        m: &mut Mock,
+        stage: &mut FakeStage,
+        src: &mut VecSource,
+        file_rows: usize,
+    ) -> Result<RunReport, RunError> {
+        let opts = RunOptions {
+            file_rows,
+            ..RunOptions::default()
+        };
+        block_on(run_plan_staged(m, &plan(), src, opts, Some(stage)))
+    }
+
+    #[test]
+    fn copy_into_from_stage_files() {
+        let mut m = Mock {
+            copied: Some(5),
+            ..Mock::default()
+        };
+        let mut stage = FakeStage::default();
+        let r = staged(&mut m, &mut stage, &mut source(5), 2).unwrap();
+        assert_eq!(r.rows, 5);
+        // No INSERT: 3 files of at most 2 rows, one COPY naming them all.
+        assert!(m.binds.is_empty());
+        let names: Vec<&str> = stage.uploaded.iter().map(|(n, _)| n.as_str()).collect();
+        assert_eq!(
+            names,
+            [
+                "part-00001.csv.gz",
+                "part-00002.csv.gz",
+                "part-00003.csv.gz"
+            ]
+        );
+        assert_eq!(stage.uploaded[2].1, "\"202611\",\"4\"\n");
+        let copy = m.log.iter().find(|l| l.starts_with("COPY INTO")).unwrap();
+        assert!(
+            copy.contains("FROM @DB.S.HOPPIN_STAGE/load-1/")
+                && copy.contains(
+                    "FILES = ('part-00001.csv.gz', 'part-00002.csv.gz', 'part-00003.csv.gz')"
+                )
+                && copy.contains("ON_ERROR = ABORT_STATEMENT")
+                && copy.contains("EMPTY_FIELD_AS_NULL = TRUE"),
+            "{copy}"
+        );
+        assert_eq!(stage.removed.len(), 3);
+        // The exact total is still checked after the copy.
+        assert!(
+            m.log.iter().any(|l| l.contains("EQUAL_NULL")),
+            "{:?}",
+            m.log
+        );
+    }
+
+    #[test]
+    fn stage_files_keep_every_value() {
+        let mut m = Mock {
+            copied: Some(1),
+            ..Mock::default()
+        };
+        let mut stage = FakeStage::default();
+        let mut src = VecSource::new(
+            vec!["年月".into(), "金額".into(), "備考".into(), "空".into()],
+            vec![vec![
+                Some("202611".into()),
+                Some("1,234.50".into()),
+                Some("𠮷野家 \"特盛\"\n2行目".into()),
+                Some(String::new()),
+            ]],
+        );
+        let opts = RunOptions::default();
+        block_on(run_plan_staged(
+            &mut m,
+            &plan(),
+            &mut src,
+            opts,
+            Some(&mut stage),
+        ))
+        .unwrap();
+        // Amounts become plain numbers; quotes doubled; "" is an empty
+        // string, an empty field would be NULL.
+        assert_eq!(
+            stage.uploaded[0].1,
+            "\"202611\",\"1234.50\",\"𠮷野家 \"\"特盛\"\"\n2行目\",\"\"\n"
+        );
+        let mut line = Vec::new();
+        csv_line(&[None, Some("a".into())], &mut line);
+        assert_eq!(line, b",\"a\"\n");
+    }
+
+    #[test]
+    fn copy_failures_stop_and_keep_the_files() {
+        // Fewer rows arrived than were written.
+        let mut m = Mock {
+            copied: Some(4),
+            ..Mock::default()
+        };
+        let mut stage = FakeStage::default();
+        let e = staged(&mut m, &mut stage, &mut source(5), 2).unwrap_err();
+        assert!(
+            e.to_string()
+                .contains("COPY INTO loaded 4 rows from 3 files, but 5 were written"),
+            "{e}"
+        );
+        // Kept to look at.
+        assert!(stage.removed.is_empty());
+        // COPY rejected by Snowflake.
+        let mut m = Mock {
+            fail_on: Some("COPY INTO".into()),
+            ..Mock::default()
+        };
+        let mut stage = FakeStage::default();
+        let e = staged(&mut m, &mut stage, &mut source(3), 10).unwrap_err();
+        assert!(e.to_string().starts_with("Snowflake error: boom"), "{e}");
+        assert!(stage.removed.is_empty());
+        // Upload refused: nothing copied.
+        let mut m = Mock::default();
+        let mut stage = FakeStage {
+            fail_upload: true,
+            ..FakeStage::default()
+        };
+        let e = staged(&mut m, &mut stage, &mut source(3), 10).unwrap_err();
+        assert!(
+            e.to_string()
+                .contains("uploading to @DB.S.HOPPIN_STAGE/load-1/: access denied"),
+            "{e}"
+        );
+        assert!(!m.log.iter().any(|l| l.starts_with("COPY INTO")));
     }
 }

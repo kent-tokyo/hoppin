@@ -20,7 +20,7 @@
 
 現行バージョンは 0.6.0（[リリース](https://github.com/kent-tokyo/hoppin/releases)。crates.io: `hoppin`・`hoppin-core`・`hoppin-encoding`・`hoppin-csv`・`hoppin-excel`・`hoppin-db`・`hoppin-engine`・`hoppin-hop`・`hoppin-server`・`hoppin-snowflake`）。実装済み: CJK 文字コードの CSV 読み込みと自動判定、業務の数値表記を含む正確な型推論、Excel 読み込み（Apache POI で読めないファイルを含む）と `.xlsx` 出力、`hoppin inspect` / `convert` / `doctor` / `serve`、CSV・Excel から Snowflake（`hoppin replace --execute`）と PostgreSQL / MySQL / MariaDB / SQLite（`hoppin db load`）への期間洗い替え（`--skip-unchanged` は取込のフィンガープリントで判定）、Webhook 通知、Web UI のプレビュー版（ファイルの確認、5 言語の画面）、AI クライアント向け MCP サーバー（`hoppin mcp`）。0.3.0 で追加: 取込時の列マッピング、欧州の文字コードと数値・日付書式、期間洗い替えの変化量ガード（`--max-change`）、Apache Hop プロジェクトの解析・変換・出力比較（`hoppin hop analyze` / `import` / `compare`）、パイプライン定義ファイル（`hoppin run`）、グラフ型エンジン（分岐・合流・エラー経路・ステップの並列実行）。Phase 0〜2 は 0.3.0 でまとめてリリースし（0.3.0 は crates.io に公開できなかったため 0.3.1 として公開）、0.2.0 は欠番。0.3.1 で追加: 計算式と `calc`・`map`・`if-null` ステップ、ディスク退避付きの `sort`・`group-by`・`unique`（Phase 3）。0.4.0 で追加（Phase 3）: `join`・`lookup`・`db-lookup`・`switch`・`append`・`validate`・`sequence`・`split`・`split-rows`・`pivot`・`unpivot`・`window`（lag / lead）・`diff`。それぞれ Apache Hop の対応する Transform から変換できる。0.4.1 で追加: `dimension`（緩やかに変化するディメンション、タイプ 2）。これで Phase 3 は完了。0.5.0 で追加（Phase 4）: リトライ・並列分岐・通知付きのワークフロー、`.hwf` の取り込み、`--env-file`、`${NAME:-default}`、`hoppin vars`、`hoppin run --json`。0.5.1 で追加（Phase 4.1）: `hoppin hop analyze` のファイルごとの移行状態（Ready / Ready with warnings / Partial / Planned / Unsupported）と、Hop のコピー・移動設定の引き継ぎ。0.6.0 で追加（Phase 5）: SQL Server、Oracle、JSON、REST API 入力、Parquet、Amazon S3、SFTP。PostgreSQL の `COPY`、キーによる upsert / update / delete / insert-new、チェックポイント付きの増分読み込み、`hoppin db copy`。Web のパイプライン・ワークフローエディター。
 
-Phase 5（接続先の拡充）は、外部ステージ経由の Snowflake 一括ロードを除いて完了（0.6.x で追加予定）。次: Phase 6（Web GUI: ブラウザでの実行・プレビュー・デバッグ）を 0.7.0 で。
+Phase 5（接続先の拡充）は完了。外部ステージ経由の Snowflake 一括ロード（`COPY INTO`）は 0.6.0 で追加した。次: Phase 6（Web GUI: ブラウザでの実行・プレビュー・デバッグ）を 0.7.0 で。
 
 ## 計画
 
@@ -127,7 +127,7 @@ P2:
 
 | 接続先・形式 | 優先度 |
 |---|---|
-| Snowflake PUT・COPY INTO | P0（並行トラック） |
+| Snowflake PUT・COPY INTO | P0（並行トラック。0.6.0 で S3 の外部ステージ経由の `COPY INTO` として対応） |
 | PostgreSQL `COPY` | P0（完了: `db-output`） |
 | MySQL Bulk Load | P0（完了: 1 つのトランザクションでテーブルに直接ロード。`LOAD DATA LOCAL INFILE` はドライバーが未対応のため後日） |
 | DB 間直接転送 | P0（完了: `hoppin db copy`） |
@@ -185,7 +185,7 @@ GUI は Phase 1 から段階的に作り、ここで完成させる。目標は 
 上の Phase を待たずに進める。
 
 - [ ] 秘密情報は環境変数・キーペアファイル・OS キーチェーンから読み、ファイル・履歴・ログに書かない（Hop の不満点。環境変数とキーペアファイルは対応済み、OS キーチェーンは今後）
-- [ ] 圧縮してステージへアップロード（PUT）、`COPY INTO`。成功時はステージファイルを削除、失敗時は残す（設定可能）（Hop の不満点）
+- [x] 圧縮してステージへアップロード、`COPY INTO`。成功時はステージファイルを削除、失敗時は残す（Hop の不満点。0.6.0 で S3 の外部ステージを使う `--stage` として対応。`PUT` を使う内部ステージは現在のドライバーでは不可）
 - [ ] `DATE`、`TIMESTAMP_NTZ / LTZ / TZ`、`BOOLEAN`、null の往復テスト（Hop の不満点）
 
 ## 後回しにするもの

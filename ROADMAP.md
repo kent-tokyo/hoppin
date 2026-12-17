@@ -20,7 +20,7 @@ Items marked “(Hop pain point)” come from recurring problems in Apache Hop's
 
 Current version: 0.6.0 ([releases](https://github.com/kent-tokyo/hoppin/releases); crates.io: `hoppin`, `hoppin-core`, `hoppin-encoding`, `hoppin-csv`, `hoppin-excel`, `hoppin-db`, `hoppin-engine`, `hoppin-hop`, `hoppin-server`, `hoppin-snowflake`). Implemented: CSV reading in CJK encodings with detection, exact business number formats and type inference, Excel reading (including files Apache POI cannot read) and `.xlsx` writing, `hoppin inspect` / `convert` / `doctor` / `serve`, period replace from CSV or Excel into Snowflake (`hoppin replace --execute`) and PostgreSQL / MySQL / MariaDB / SQLite (`hoppin db load`) with load fingerprints for `--skip-unchanged`, webhook notifications, a preview web UI (file inspection, five UI languages), an MCP server for AI clients (`hoppin mcp`). New in 0.3.0: column mapping on load, European encodings and number / date formats, a change guard for period replace (`--max-change`), Apache Hop project analysis, import and output comparison (`hoppin hop analyze` / `import` / `compare`), pipeline definition files (`hoppin run`) and the graph engine (branches, merges, error routes, parallel steps). Phases 0–2 shipped together in 0.3.0 (published as 0.3.1, since 0.3.0 could not be published); there is no 0.2.0. New in 0.3.1: expressions with `calc`, `map` and `if-null` steps, `sort`, `group-by` and `unique` with spill to disk (Phase 3). New in 0.4.0 (Phase 3): `join`, `lookup`, `db-lookup`, `switch`, `append`, `validate`, `sequence`, `split`, `split-rows`, `pivot`, `unpivot`, `window` (lag / lead) and `diff`, each imported from its Apache Hop transform. New in 0.4.1: `dimension` (slowly changing dimensions, type 2), completing Phase 3. New in 0.5.0 (Phase 4): workflows with retries, parallel branches and notifications, `.hwf` import, `--env-file`, `${NAME:-default}`, `hoppin vars` and `hoppin run --json`. New in 0.5.1 (Phase 4.1): migration status per file in `hoppin hop analyze` (Ready / Ready with warnings / Partial / Planned / Unsupported) and Hop copy / move settings. New in 0.6.0 (Phase 5): SQL Server, Oracle, JSON, REST API input, Parquet, Amazon S3 and SFTP; PostgreSQL `COPY`, upsert / update / delete / insert-new by key, incremental reads with checkpoints, `hoppin db copy`; the web pipeline and workflow editor.
 
-Phase 5 (connectors) is complete except Snowflake bulk loading through an external stage, which follows in 0.6.x. Next: Phase 6 (Web GUI: run, preview and debug in the browser) for 0.7.0.
+Phase 5 (connectors) is complete; Snowflake bulk loads through an external stage (`COPY INTO`) came in 0.6.0. Next: Phase 6 (Web GUI: run, preview and debug in the browser) for 0.7.0.
 
 ## Plan
 
@@ -127,7 +127,7 @@ Order of work: MySQL bulk load, PostgreSQL `COPY`, upsert / merge, incremental s
 
 | Connector / format | Priority |
 |---|---|
-| Snowflake PUT + COPY INTO | P0 (parallel track) |
+| Snowflake PUT + COPY INTO | P0 (parallel track; done in 0.6.0: `COPY INTO` through an external stage on S3) |
 | PostgreSQL `COPY` | P0 (done: `db-output`) |
 | MySQL bulk load | P0 (done: rows go straight into the table in one transaction; `LOAD DATA LOCAL INFILE` later, the driver does not support it yet) |
 | Database-to-database transfer | P0 (done: `hoppin db copy`) |
@@ -185,7 +185,7 @@ A preview exists (`hoppin serve`: drag and drop, data preview, five languages).
 Not blocked by the phases above.
 
 - [ ] Secrets from environment variables, key-pair file or OS keychain; never written to files, history or logs (Hop pain point; environment variables and key-pair file done, OS keychain later)
-- [ ] Compress and upload to stage (PUT), `COPY INTO`; remove stage files on success, keep them on failure (configurable) (Hop pain point)
+- [x] Compress and upload to a stage, `COPY INTO`; remove stage files on success, keep them on failure (Hop pain point; done in 0.6.0 with `--stage` through an external stage on S3; internal stages with `PUT` are not possible with the current driver)
 - [ ] Round-trip tests for `DATE`, `TIMESTAMP_NTZ / LTZ / TZ`, `BOOLEAN` and null (Hop pain point)
 
 ## Deferred

@@ -1734,6 +1734,7 @@ dependencies = [
 name = "hoppin-snowflake"
 version = "0.6.0"
 dependencies = [
+ "flate2",
  "hoppin-core",
  "snowflake-connector-rs",
  "tokio",
