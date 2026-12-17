@@ -1,0 +1,89 @@
+# Workflows
+
+A workflow runs actions in order: pipelines, child workflows, SQL statements and file operations. It is the counterpart of an Apache Hop workflow (`.hwf`). A workflow file is TOML with `[[actions]]` and `[[hops]]`; `hoppin run` recognises it by its `actions`.
+
+```toml
+name = "monthly"
+
+[parameters]
+YM = "202611"
+
+[[actions]]
+name = "check file"
+type = "file-exists"
+file = "inbox/sales_${YM}.csv"
+
+[[actions]]
+name = "load"
+type = "pipeline"
+file = "load.toml"
+params = { YM = "${YM}" }
+
+[[actions]]
+name = "archive"
+type = "move-files"
+files = "inbox/sales_*.csv"
+to = "done"
+
+[[actions]]
+name = "no file"
+type = "fail"
+message = "sales_${YM}.csv is missing"
+
+[[hops]]
+from = "check file"
+to = "load"
+
+[[hops]]
+from = "load"
+to = "archive"
+
+[[hops]]
+from = "check file"
+to = "no file"
+when = "failure"
+```
+
+```sh
+hoppin run monthly.toml --param YM=202612
+hoppin run monthly.toml --check   # read the workflow and every pipeline it runs, run nothing
+```
+
+## How a workflow runs
+
+- It starts at the actions that no hop leads to, in file order.
+- After an action, the hops from it are followed in file order: `when = "success"` (the default) if the action succeeded, `"failure"` if it failed, `"always"` either way. The next action runs only after the previous branch has finished; nothing runs in parallel yet.
+- The workflow's result is the result of the last action that ran. A failed action with a `failure` hop is therefore handled: if the actions on that route succeed, so does the workflow.
+- `success` and `fail` actions stop the workflow at once with that result.
+- `hoppin run` prints one line per action and exits with 0 on success and 1 on failure.
+
+## Actions
+
+Every action has a `name`, a `type` and an optional `note`. Relative paths are relative to the workflow file.
+
+| Type | Keys | What it does |
+|---|---|---|
+| `pipeline` | `file`, `params` | Runs a pipeline definition. Fails if the pipeline fails. |
+| `workflow` | `file`, `params` | Runs a child workflow. |
+| `sql` | `url`, `sql` | Runs SQL on a database. |
+| `file-exists` | `file` | Succeeds if the file exists (`*` and `?` allowed in the file name). |
+| `copy-files` | `files`, `to`, `overwrite` | Copies the matching files into the folder `to`. Fails if a file is already there, unless `overwrite = true`. |
+| `move-files` | `files`, `to`, `overwrite` | Moves the matching files into the folder `to`. |
+| `delete-files` | `files` | Deletes the matching files. |
+| `create-folder` | `folder` | Creates a folder (and its parents). |
+| `log` | `text` | Writes the text to the output. |
+| `wait` | `seconds` | Waits. |
+| `success` | | Ends the workflow successfully. |
+| `fail` | `message` | Ends the workflow with a failure and the message. |
+
+`files` takes a path whose last part may contain `*` and `?`, such as `inbox/sales_*.csv`.
+
+## Parameters
+
+`${NAME}` in any value is replaced. A value comes from `--param NAME=VALUE`, then the environment variable `NAME`, then the default under `[parameters]`. An unknown `--param` is an error that suggests the closest name.
+
+A child pipeline or workflow gets the values of the parameters it declares that the parent also has, plus anything listed in `params`. Values in `params` can use the parent's parameters.
+
+## Not yet
+
+Importing Apache Hop `.hwf` files, retries, parallel branches, notifications and JSON output follow in later releases (roadmap Phase 4).

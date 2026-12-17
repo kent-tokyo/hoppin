@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Workflows (roadmap Phase 4): workflow files list actions (run a pipeline or child workflow, SQL, check / copy / move / delete files, create folders, log, wait, success, fail) and hops followed on success, failure or always. `hoppin run` runs them, passes parameters to child pipelines and workflows, prints each action and exits with 1 on failure. See [docs/workflows.md](docs/workflows.md) ([#77])
+
 ## [0.4.1] - 2026-12-17
 
 Completes roadmap Phase 3 with slowly changing dimensions.
@@ -354,6 +358,7 @@ First published release (`hoppin` (CLI, `cargo install hoppin`), `hoppin-core`, 
 [#71]: https://github.com/kent-tokyo/hoppin/pull/71
 [#72]: https://github.com/kent-tokyo/hoppin/pull/72
 [#73]: https://github.com/kent-tokyo/hoppin/pull/73
+[#77]: https://github.com/kent-tokyo/hoppin/pull/77
 [#75]: https://github.com/kent-tokyo/hoppin/pull/75
 [#68]: https://github.com/kent-tokyo/hoppin/pull/68
 [#67]: https://github.com/kent-tokyo/hoppin/pull/67
