@@ -20,7 +20,7 @@ Items marked “(Hop pain point)” come from recurring problems in Apache Hop's
 
 Current version: 0.4.1 ([releases](https://github.com/kent-tokyo/hoppin/releases); crates.io: `hoppin`, `hoppin-core`, `hoppin-encoding`, `hoppin-csv`, `hoppin-excel`, `hoppin-db`, `hoppin-engine`, `hoppin-hop`, `hoppin-server`, `hoppin-snowflake`). Implemented: CSV reading in CJK encodings with detection, exact business number formats and type inference, Excel reading (including files Apache POI cannot read) and `.xlsx` writing, `hoppin inspect` / `convert` / `doctor` / `serve`, period replace from CSV or Excel into Snowflake (`hoppin replace --execute`) and PostgreSQL / MySQL / MariaDB / SQLite (`hoppin db load`) with load fingerprints for `--skip-unchanged`, webhook notifications, a preview web UI (file inspection, five UI languages), an MCP server for AI clients (`hoppin mcp`). New in 0.3.0: column mapping on load, European encodings and number / date formats, a change guard for period replace (`--max-change`), Apache Hop project analysis, import and output comparison (`hoppin hop analyze` / `import` / `compare`), pipeline definition files (`hoppin run`) and the graph engine (branches, merges, error routes, parallel steps). Phases 0–2 shipped together in 0.3.0 (published as 0.3.1, since 0.3.0 could not be published); there is no 0.2.0. New in 0.3.1: expressions with `calc`, `map` and `if-null` steps, `sort`, `group-by` and `unique` with spill to disk (Phase 3). New in 0.4.0 (Phase 3): `join`, `lookup`, `db-lookup`, `switch`, `append`, `validate`, `sequence`, `split`, `split-rows`, `pivot`, `unpivot`, `window` (lag / lead) and `diff`, each imported from its Apache Hop transform. New in 0.4.1: `dimension` (slowly changing dimensions, type 2), completing Phase 3.
 
-Not yet: workflows (`.hwf`). Next: Phase 4.
+Not yet: importing `.hwf`, retries and parallel branches, `hoppin vars`. Next: Phase 4 continues ([workflows](docs/workflows.md) are in).
 
 ## Plan
 
@@ -102,10 +102,10 @@ P2:
 
 ## Phase 4 — Workflows and `.hwf` (0.5.0)
 
-- [ ] Workflow engine separate from the pipeline engine, like Hop's pipeline / workflow split
-- [ ] Success / failure / unconditional hops
+- [x] Workflow engine separate from the pipeline engine, like Hop's pipeline / workflow split
+- [x] Success / failure / unconditional hops
 - [ ] Actions: file exists, move / copy files, run SQL, run pipeline, run child workflow, notify (webhook)
-- [ ] Parameters passed to child pipelines and workflows
+- [x] Parameters passed to child pipelines and workflows
 - [ ] Retry, parallel branches and waiting for them to finish
 - [ ] Run imported `.hwf`
 - [ ] One documented variable precedence (CLI > env var > environment file > project > default) and `${VAR:-default}`; undefined variables are errors (Hop pain point)

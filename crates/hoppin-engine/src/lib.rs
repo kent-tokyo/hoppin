@@ -23,6 +23,7 @@ pub mod suggest;
 pub mod transform;
 pub mod validate;
 pub mod window;
+pub mod workflow;
 
 use std::time::{Duration, Instant};
 

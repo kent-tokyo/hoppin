@@ -1,0 +1,89 @@
+# ワークフロー
+
+ワークフローは、パイプライン、子ワークフロー、SQL 文、ファイル操作などのアクションを順に実行します。Apache Hop のワークフロー（`.hwf`）に相当します。ワークフローは `[[actions]]` と `[[hops]]` を持つ TOML ファイルで、`hoppin run` は `actions` があることでワークフローと判断します。
+
+```toml
+name = "月次"
+
+[parameters]
+YM = "202611"
+
+[[actions]]
+name = "ファイル確認"
+type = "file-exists"
+file = "inbox/売上_${YM}.csv"
+
+[[actions]]
+name = "取込"
+type = "pipeline"
+file = "load.toml"
+params = { YM = "${YM}" }
+
+[[actions]]
+name = "退避"
+type = "move-files"
+files = "inbox/売上_*.csv"
+to = "done"
+
+[[actions]]
+name = "ファイルなし"
+type = "fail"
+message = "売上_${YM}.csv がありません"
+
+[[hops]]
+from = "ファイル確認"
+to = "取込"
+
+[[hops]]
+from = "取込"
+to = "退避"
+
+[[hops]]
+from = "ファイル確認"
+to = "ファイルなし"
+when = "failure"
+```
+
+```sh
+hoppin run monthly.toml --param YM=202612
+hoppin run monthly.toml --check   # ワークフローと実行するパイプラインを読み込むだけで、何も実行しない
+```
+
+## 実行のしかた
+
+- どのホップの行き先にもなっていないアクションから、ファイルの順に始まります。
+- アクションのあと、そこから出るホップをファイルの順にたどります。`when = "success"`（既定）は成功したとき、`"failure"` は失敗したとき、`"always"` はどちらでもたどります。前の分岐が終わってから次のアクションを実行します。並列実行はまだありません。
+- ワークフローの結果は、最後に実行したアクションの結果です。失敗したアクションに `failure` のホップがあり、その先のアクションが成功すれば、ワークフローも成功です。
+- `success` と `fail` のアクションは、その結果でワークフローをすぐに終えます。
+- `hoppin run` はアクションごとに 1 行を表示し、成功なら 0、失敗なら 1 で終了します。
+
+## アクション
+
+どのアクションにも `name`、`type`、任意の `note` があります。相対パスはワークフローファイルからの相対です。
+
+| 種類 | キー | 内容 |
+|---|---|---|
+| `pipeline` | `file`, `params` | パイプライン定義を実行します。パイプラインが失敗すると失敗します。 |
+| `workflow` | `file`, `params` | 子ワークフローを実行します。 |
+| `sql` | `url`, `sql` | データベースで SQL を実行します。 |
+| `file-exists` | `file` | ファイルがあれば成功します（ファイル名に `*` と `?` を使えます）。 |
+| `copy-files` | `files`, `to`, `overwrite` | 一致したファイルをフォルダー `to` にコピーします。同名のファイルがあると失敗します（`overwrite = true` なら上書き）。 |
+| `move-files` | `files`, `to`, `overwrite` | 一致したファイルをフォルダー `to` に移動します。 |
+| `delete-files` | `files` | 一致したファイルを削除します。 |
+| `create-folder` | `folder` | フォルダー（と親フォルダー）を作ります。 |
+| `log` | `text` | テキストを出力します。 |
+| `wait` | `seconds` | 待ちます。 |
+| `success` | | ワークフローを成功で終えます。 |
+| `fail` | `message` | ワークフローを失敗で終え、メッセージを表示します。 |
+
+`files` には、最後の部分に `*` と `?` を含められるパスを指定します（例: `inbox/売上_*.csv`）。
+
+## パラメーター
+
+値の中の `${NAME}` は置き換えられます。値は `--param NAME=VALUE`、環境変数 `NAME`、`[parameters]` の既定値の順に決まります。知らない名前の `--param` はエラーになり、近い名前を提案します。
+
+子パイプライン・子ワークフローには、子が宣言しているパラメーターのうち親にもあるものの値と、`params` に書いた値が渡されます。`params` の値には親のパラメーターを使えます。
+
+## 今後
+
+Apache Hop の `.hwf` の取り込み、リトライ、並列分岐、通知、JSON 出力は今後のリリースで対応します（ロードマップ Phase 4）。

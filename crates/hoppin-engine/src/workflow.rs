@@ -1,0 +1,1018 @@
+//! Workflows: actions (run a pipeline or another workflow, run SQL, check,
+//! copy, move or delete files, ...) joined by hops that are followed when
+//! an action succeeds, fails, or always, like Apache Hop workflows.
+//!
+//! A workflow starts at the actions no hop leads to, in file order. After
+//! an action, its hops are followed in file order, one after the other;
+//! an action reached by several hops runs each time. The workflow's result
+//! is the result of the last action run, as in Hop.
+
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use toml::{Table, Value};
+
+use crate::definition::{self, substitute};
+use crate::runner::{self, RunOptions};
+use crate::suggest::closest;
+
+/// Action types, as written in the file.
+pub const ACTION_TYPES: &[&str] = &[
+    "pipeline",
+    "workflow",
+    "sql",
+    "file-exists",
+    "copy-files",
+    "move-files",
+    "delete-files",
+    "create-folder",
+    "log",
+    "wait",
+    "success",
+    "fail",
+];
+
+/// When a hop is followed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum When {
+    Success,
+    Failure,
+    Always,
+}
+
+impl When {
+    fn name(self) -> &'static str {
+        match self {
+            When::Success => "success",
+            When::Failure => "failure",
+            When::Always => "always",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum ActionKind {
+    /// Runs a pipeline definition; `params` are passed to it.
+    Pipeline {
+        file: String,
+        params: Vec<(String, String)>,
+    },
+    /// Runs another workflow.
+    Workflow {
+        file: String,
+        params: Vec<(String, String)>,
+    },
+    /// Runs statements (separated by `;`) in one connection.
+    Sql {
+        url: String,
+        sql: String,
+    },
+    /// Succeeds when the file or folder exists.
+    FileExists {
+        file: String,
+    },
+    /// Copies the files matching `files` (`*` and `?` in the last part)
+    /// into the folder `to`.
+    CopyFiles {
+        files: String,
+        to: String,
+        overwrite: bool,
+    },
+    MoveFiles {
+        files: String,
+        to: String,
+        overwrite: bool,
+    },
+    /// Deletes the files matching `files`; none matching is a success.
+    DeleteFiles {
+        files: String,
+    },
+    CreateFolder {
+        folder: String,
+    },
+    /// Writes a line to the run's output.
+    Log {
+        text: String,
+    },
+    Wait {
+        seconds: u64,
+    },
+    /// Ends the workflow with success.
+    Success,
+    /// Ends the workflow with a failure and `message`.
+    Fail {
+        message: Option<String>,
+    },
+}
+
+impl ActionKind {
+    pub fn type_name(&self) -> &'static str {
+        match self {
+            ActionKind::Pipeline { .. } => "pipeline",
+            ActionKind::Workflow { .. } => "workflow",
+            ActionKind::Sql { .. } => "sql",
+            ActionKind::FileExists { .. } => "file-exists",
+            ActionKind::CopyFiles { .. } => "copy-files",
+            ActionKind::MoveFiles { .. } => "move-files",
+            ActionKind::DeleteFiles { .. } => "delete-files",
+            ActionKind::CreateFolder { .. } => "create-folder",
+            ActionKind::Log { .. } => "log",
+            ActionKind::Wait { .. } => "wait",
+            ActionKind::Success => "success",
+            ActionKind::Fail { .. } => "fail",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ActionDef {
+    pub name: String,
+    pub kind: ActionKind,
+    /// Why the importer could not carry everything over.
+    pub note: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct WorkflowHop {
+    pub from: String,
+    pub to: String,
+    pub when: When,
+}
+
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct WorkflowDef {
+    pub name: String,
+    pub parameters: Vec<(String, String)>,
+    pub actions: Vec<ActionDef>,
+    pub hops: Vec<WorkflowHop>,
+}
+
+/// Whether definition text is a workflow (it has `[[actions]]`).
+pub fn is_workflow(src: &str) -> bool {
+    src.parse::<Table>()
+        .map(|t| t.contains_key("actions"))
+        .unwrap_or(false)
+}
+
+pub fn read(path: &Path) -> Result<WorkflowDef, String> {
+    let src = std::fs::read_to_string(path)
+        .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+    parse(&src).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+fn text(v: &Value, what: &str) -> Result<String, String> {
+    match v {
+        Value::String(s) => Ok(s.clone()),
+        Value::Integer(i) => Ok(i.to_string()),
+        Value::Float(f) => Ok(f.to_string()),
+        Value::Boolean(b) => Ok(b.to_string()),
+        _ => Err(format!("{what} must be text, for example \"value\"")),
+    }
+}
+
+fn unknown_key(k: &str, allowed: &[&str], what: &str) -> String {
+    let hint = closest(k, allowed.iter().copied())
+        .map(|c| format!("did you mean `{c}`? "))
+        .unwrap_or_default();
+    format!(
+        "unknown key `{k}` in {what} ({hint}keys: {})",
+        allowed.join(", ")
+    )
+}
+
+pub fn parse(src: &str) -> Result<WorkflowDef, String> {
+    let root: Table = src.parse().map_err(|e: toml::de::Error| {
+        format!("not a valid workflow file: {}", e.to_string().trim())
+    })?;
+    const TOP: &[&str] = &["format", "name", "parameters", "actions", "hops"];
+    for k in root.keys() {
+        if !TOP.contains(&k.as_str()) {
+            return Err(unknown_key(k, TOP, "the workflow"));
+        }
+    }
+    if let Some(f) = root.get("format")
+        && f.as_integer() != Some(1)
+    {
+        return Err("format must be 1".into());
+    }
+    let mut def = WorkflowDef {
+        name: match root.get("name") {
+            Some(v) => text(v, "name")?,
+            None => String::new(),
+        },
+        ..WorkflowDef::default()
+    };
+    if let Some(p) = root.get("parameters") {
+        let Value::Table(t) = p else {
+            return Err("[parameters] must be a table of NAME = \"default\"".into());
+        };
+        for (k, v) in t {
+            def.parameters
+                .push((k.clone(), text(v, &format!("parameters.{k}"))?));
+        }
+    }
+    let Some(Value::Array(actions)) = root.get("actions") else {
+        return Err("a workflow needs [[actions]]".into());
+    };
+    for (i, a) in actions.iter().enumerate() {
+        let Value::Table(t) = a else {
+            return Err(format!("actions[{}] must be a table", i + 1));
+        };
+        def.actions.push(action(t, i)?);
+    }
+    if let Some(h) = root.get("hops") {
+        let Value::Array(hops) = h else {
+            return Err("[[hops]] must be a list of tables".into());
+        };
+        for (i, h) in hops.iter().enumerate() {
+            let what = format!("hops[{}]", i + 1);
+            let Value::Table(t) = h else {
+                return Err(format!("{what} must be a table"));
+            };
+            for k in t.keys() {
+                if !["from", "to", "when"].contains(&k.as_str()) {
+                    return Err(format!(
+                        "{what}: {}",
+                        unknown_key(k, &["from", "to", "when"], "a hop")
+                    ));
+                }
+            }
+            let get = |k: &str| -> Result<String, String> {
+                t.get(k)
+                    .map(|v| text(v, k))
+                    .transpose()?
+                    .ok_or_else(|| format!("{what} needs `{k}`"))
+            };
+            let when = match t
+                .get("when")
+                .map(|v| text(v, "when"))
+                .transpose()?
+                .as_deref()
+            {
+                None | Some("success") => When::Success,
+                Some("failure") => When::Failure,
+                Some("always") => When::Always,
+                Some(other) => {
+                    return Err(format!(
+                        "{what}: when = \"{other}\": write \"success\", \"failure\" or \"always\""
+                    ));
+                }
+            };
+            def.hops.push(WorkflowHop {
+                from: get("from")?,
+                to: get("to")?,
+                when,
+            });
+        }
+    }
+    check(&def)?;
+    Ok(def)
+}
+
+fn action(t: &Table, i: usize) -> Result<ActionDef, String> {
+    let get = |k: &str| t.get(k).or_else(|| t.get(&k.replace('-', "_")));
+    let name = match get("name") {
+        Some(v) => text(v, "name")?,
+        None => return Err(format!("actions[{}] needs a `name`", i + 1)),
+    };
+    let what = format!("action `{name}`");
+    let ty = match get("type") {
+        Some(v) => text(v, "type")?,
+        None => {
+            return Err(format!(
+                "{what} needs a `type` ({})",
+                ACTION_TYPES.join(", ")
+            ));
+        }
+    };
+    let allowed: &[&str] = match ty.as_str() {
+        "pipeline" | "workflow" => &["file", "params"],
+        "sql" => &["url", "sql"],
+        "file-exists" => &["file"],
+        "copy-files" | "move-files" => &["files", "to", "overwrite"],
+        "delete-files" => &["files"],
+        "create-folder" => &["folder"],
+        "log" => &["text"],
+        "wait" => &["seconds"],
+        "success" => &[],
+        "fail" => &["message"],
+        _ => {
+            let hint = closest(&ty, ACTION_TYPES.iter().copied())
+                .map(|c| format!("did you mean `{c}`? "))
+                .unwrap_or_default();
+            return Err(format!(
+                "{what}: unknown type `{ty}` ({hint}types: {})",
+                ACTION_TYPES.join(", ")
+            ));
+        }
+    };
+    for k in t.keys() {
+        let k2 = k.replace('_', "-");
+        if !["name", "type", "note"].contains(&k.as_str()) && !allowed.contains(&k2.as_str()) {
+            return Err(format!(
+                "{what}: {}",
+                unknown_key(k, allowed, &format!("a {ty} action"))
+            ));
+        }
+    }
+    let req = |k: &str| -> Result<String, String> {
+        match get(k) {
+            Some(v) => text(v, k).map_err(|e| format!("{what}: {e}")),
+            None => Err(format!("{what}: a {ty} action needs `{k}`")),
+        }
+    };
+    let opt = |k: &str| -> Result<Option<String>, String> {
+        get(k)
+            .map(|v| text(v, k))
+            .transpose()
+            .map_err(|e| format!("{what}: {e}"))
+    };
+    let flag = |k: &str| -> Result<bool, String> {
+        match get(k) {
+            None => Ok(false),
+            Some(Value::Boolean(b)) => Ok(*b),
+            Some(_) => Err(format!("{what}: `{k}` is true or false")),
+        }
+    };
+    let params = || -> Result<Vec<(String, String)>, String> {
+        match get("params") {
+            None => Ok(Vec::new()),
+            Some(Value::Table(p)) => p
+                .iter()
+                .map(|(k, v)| Ok((k.clone(), text(v, &format!("params.{k}"))?)))
+                .collect::<Result<_, String>>()
+                .map_err(|e| format!("{what}: {e}")),
+            Some(_) => Err(format!(
+                "{what}: params must be a table, for example params = {{ YM = \"${{YM}}\" }}"
+            )),
+        }
+    };
+    let kind = match ty.as_str() {
+        "pipeline" => ActionKind::Pipeline {
+            file: req("file")?,
+            params: params()?,
+        },
+        "workflow" => ActionKind::Workflow {
+            file: req("file")?,
+            params: params()?,
+        },
+        "sql" => ActionKind::Sql {
+            url: req("url")?,
+            sql: req("sql")?,
+        },
+        "file-exists" => ActionKind::FileExists { file: req("file")? },
+        "copy-files" | "move-files" => {
+            let (files, to, overwrite) = (req("files")?, req("to")?, flag("overwrite")?);
+            if ty == "copy-files" {
+                ActionKind::CopyFiles {
+                    files,
+                    to,
+                    overwrite,
+                }
+            } else {
+                ActionKind::MoveFiles {
+                    files,
+                    to,
+                    overwrite,
+                }
+            }
+        }
+        "delete-files" => ActionKind::DeleteFiles {
+            files: req("files")?,
+        },
+        "create-folder" => ActionKind::CreateFolder {
+            folder: req("folder")?,
+        },
+        "log" => ActionKind::Log { text: req("text")? },
+        "wait" => match get("seconds") {
+            Some(Value::Integer(n)) if *n >= 0 => ActionKind::Wait { seconds: *n as u64 },
+            _ => {
+                return Err(format!(
+                    "{what}: a wait action needs `seconds`, for example seconds = 30"
+                ));
+            }
+        },
+        "success" => ActionKind::Success,
+        _ => ActionKind::Fail {
+            message: opt("message")?,
+        },
+    };
+    Ok(ActionDef {
+        name,
+        kind,
+        note: opt("note")?,
+    })
+}
+
+fn check(def: &WorkflowDef) -> Result<(), String> {
+    if def.actions.is_empty() {
+        return Err("the workflow has no actions".into());
+    }
+    let mut seen = std::collections::HashSet::new();
+    for a in &def.actions {
+        if !seen.insert(a.name.as_str()) {
+            return Err(format!("two actions have the same name `{}`", a.name));
+        }
+    }
+    let names = || def.actions.iter().map(|a| a.name.as_str());
+    for h in &def.hops {
+        for n in [&h.from, &h.to] {
+            if !seen.contains(n.as_str()) {
+                let hint = closest(n, names())
+                    .map(|c| format!(" (did you mean `{c}`?)"))
+                    .unwrap_or_default();
+                return Err(format!(
+                    "a hop names action `{n}`, which does not exist{hint}"
+                ));
+            }
+        }
+    }
+    if starts(def).is_empty() {
+        return Err(
+            "every action has a hop leading to it, so the workflow has nowhere to start; remove the hop into the first action"
+                .into(),
+        );
+    }
+    Ok(())
+}
+
+/// Actions no hop leads to, in file order.
+fn starts(def: &WorkflowDef) -> Vec<usize> {
+    (0..def.actions.len())
+        .filter(|&i| !def.hops.iter().any(|h| h.to == def.actions[i].name))
+        .collect()
+}
+
+impl WorkflowDef {
+    /// The definition as TOML text (what `parse` reads back).
+    pub fn to_toml(&self) -> String {
+        use std::fmt::Write;
+        let q = |s: &str| Value::String(s.to_string()).to_string();
+        let key = |s: &str| {
+            if !s.is_empty()
+                && s.chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+            {
+                s.to_string()
+            } else {
+                q(s)
+            }
+        };
+        let mut o = String::new();
+        let _ = writeln!(
+            o,
+            "# Hoppin workflow (run it with `hoppin run <this file>`)"
+        );
+        let _ = writeln!(o, "format = 1");
+        if !self.name.is_empty() {
+            let _ = writeln!(o, "name = {}", q(&self.name));
+        }
+        if !self.parameters.is_empty() {
+            let _ = writeln!(o, "\n[parameters]");
+            for (k, v) in &self.parameters {
+                let _ = writeln!(o, "{} = {}", key(k), q(v));
+            }
+        }
+        for a in &self.actions {
+            let _ = writeln!(o, "\n[[actions]]");
+            if let Some(n) = &a.note {
+                for line in n.lines() {
+                    let _ = writeln!(o, "# {line}");
+                }
+            }
+            let _ = writeln!(o, "name = {}", q(&a.name));
+            let _ = writeln!(o, "type = {}", q(a.kind.type_name()));
+            let params = |o: &mut String, p: &[(String, String)]| {
+                if !p.is_empty() {
+                    let items: Vec<String> = p
+                        .iter()
+                        .map(|(k, v)| format!("{} = {}", key(k), q(v)))
+                        .collect();
+                    let _ = writeln!(o, "params = {{ {} }}", items.join(", "));
+                }
+            };
+            match &a.kind {
+                ActionKind::Pipeline { file, params: p }
+                | ActionKind::Workflow { file, params: p } => {
+                    let _ = writeln!(o, "file = {}", q(file));
+                    params(&mut o, p);
+                }
+                ActionKind::Sql { url, sql } => {
+                    let _ = writeln!(o, "url = {}\nsql = {}", q(url), q(sql));
+                }
+                ActionKind::FileExists { file } => {
+                    let _ = writeln!(o, "file = {}", q(file));
+                }
+                ActionKind::CopyFiles {
+                    files,
+                    to,
+                    overwrite,
+                }
+                | ActionKind::MoveFiles {
+                    files,
+                    to,
+                    overwrite,
+                } => {
+                    let _ = writeln!(o, "files = {}\nto = {}", q(files), q(to));
+                    if *overwrite {
+                        let _ = writeln!(o, "overwrite = true");
+                    }
+                }
+                ActionKind::DeleteFiles { files } => {
+                    let _ = writeln!(o, "files = {}", q(files));
+                }
+                ActionKind::CreateFolder { folder } => {
+                    let _ = writeln!(o, "folder = {}", q(folder));
+                }
+                ActionKind::Log { text } => {
+                    let _ = writeln!(o, "text = {}", q(text));
+                }
+                ActionKind::Wait { seconds } => {
+                    let _ = writeln!(o, "seconds = {seconds}");
+                }
+                ActionKind::Success => {}
+                ActionKind::Fail { message } => {
+                    if let Some(m) = message {
+                        let _ = writeln!(o, "message = {}", q(m));
+                    }
+                }
+            }
+        }
+        for h in &self.hops {
+            let _ = writeln!(o, "\n[[hops]]");
+            let _ = writeln!(o, "from = {}\nto = {}", q(&h.from), q(&h.to));
+            if h.when != When::Success {
+                let _ = writeln!(o, "when = {}", q(h.when.name()));
+            }
+        }
+        o
+    }
+}
+
+/// What one action did.
+#[derive(Debug, Clone)]
+pub struct ActionReport {
+    pub name: String,
+    pub kind: &'static str,
+    pub ok: bool,
+    /// A summary (rows read and written, files copied) or the error.
+    pub message: String,
+    pub elapsed: Duration,
+    /// Child workflows: depth below the top workflow.
+    pub depth: usize,
+}
+
+#[derive(Debug, Clone)]
+pub struct WorkflowResult {
+    pub ok: bool,
+    pub actions: Vec<ActionReport>,
+    pub elapsed: Duration,
+}
+
+/// Most actions one run may start (a loop of hops stops here).
+const MAX_RUNS: usize = 10_000;
+/// Most nested workflows.
+const MAX_DEPTH: usize = 16;
+
+struct Ctx<'a> {
+    def: &'a WorkflowDef,
+    base: &'a Path,
+    values: Vec<(String, String)>,
+    reports: Vec<ActionReport>,
+    runs: usize,
+    depth: usize,
+    /// `success` / `fail` actions end the workflow.
+    stop: Option<bool>,
+}
+
+/// Runs a workflow. Parameters: `opts.params`, then the environment (with
+/// `use_env`), then the defaults under `[parameters]`.
+pub fn run(def: &WorkflowDef, opts: &RunOptions) -> Result<WorkflowResult, String> {
+    run_at(def, opts, 0)
+}
+
+fn run_at(def: &WorkflowDef, opts: &RunOptions, depth: usize) -> Result<WorkflowResult, String> {
+    let started = Instant::now();
+    for (k, _) in &opts.params {
+        if !def.parameters.iter().any(|(p, _)| p == k) {
+            let hint = closest(k, def.parameters.iter().map(|(p, _)| p.as_str()))
+                .map(|c| format!(" (did you mean {c}?)"))
+                .unwrap_or_default();
+            return Err(format!(
+                "unknown parameter {k}{hint}; the workflow's parameters: {}",
+                if def.parameters.is_empty() {
+                    "none".to_string()
+                } else {
+                    def.parameters
+                        .iter()
+                        .map(|(p, _)| p.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                }
+            ));
+        }
+    }
+    let values = resolve(def, opts)?;
+    let mut ctx = Ctx {
+        def,
+        base: &opts.base_dir,
+        values,
+        reports: Vec::new(),
+        runs: 0,
+        depth,
+        stop: None,
+    };
+    let mut last = true;
+    for i in starts(def) {
+        last = ctx.visit(i)?;
+        if ctx.stop.is_some() {
+            break;
+        }
+    }
+    let ok = ctx.stop.unwrap_or(last);
+    Ok(WorkflowResult {
+        ok,
+        actions: ctx.reports,
+        elapsed: started.elapsed(),
+    })
+}
+
+/// Parameter values, defaults resolved (they may use other values).
+fn resolve(def: &WorkflowDef, opts: &RunOptions) -> Result<Vec<(String, String)>, String> {
+    let mut out = Vec::new();
+    for (k, default) in &def.parameters {
+        let v = if let Some((_, v)) = opts.params.iter().rev().find(|(p, _)| p == k) {
+            v.clone()
+        } else if let Some(v) = opts.use_env.then(|| std::env::var(k).ok()).flatten() {
+            v
+        } else {
+            default.clone()
+        };
+        out.push((k.clone(), v));
+    }
+    // Defaults may refer to other parameters.
+    for _ in 0..8 {
+        let snapshot = out.clone();
+        let lookup = |n: &str| lookup(&snapshot, opts.use_env, n);
+        for (_, v) in &mut out {
+            if v.contains("${") {
+                *v = substitute(v, &lookup).unwrap_or_else(|_| v.clone());
+            }
+        }
+    }
+    Ok(out)
+}
+
+fn lookup(values: &[(String, String)], env: bool, name: &str) -> Option<String> {
+    values
+        .iter()
+        .find(|(k, _)| k == name)
+        .map(|(_, v)| v.clone())
+        .or_else(|| env.then(|| std::env::var(name).ok()).flatten())
+}
+
+impl Ctx<'_> {
+    fn sub(&self, s: &str) -> Result<String, String> {
+        substitute(s, &|n| lookup(&self.values, true, n)).map_err(|missing| {
+            format!(
+                "no value for {}; add it under [parameters] or set the environment variable",
+                missing.join(", ")
+            )
+        })
+    }
+
+    fn path(&self, s: &str) -> Result<PathBuf, String> {
+        Ok(definition::resolve_path(&self.sub(s)?, self.base))
+    }
+
+    /// Runs action `i`, then follows its hops; returns the result of the
+    /// last action run.
+    fn visit(&mut self, i: usize) -> Result<bool, String> {
+        self.runs += 1;
+        if self.runs > MAX_RUNS {
+            return Err(format!(
+                "more than {MAX_RUNS} actions ran; the hops make a loop (last: `{}`)",
+                self.def.actions[i].name
+            ));
+        }
+        let def = self.def;
+        let a = &def.actions[i];
+        let started = Instant::now();
+        let at = self.reports.len();
+        let (ok, message) = match self.act(&a.kind) {
+            Ok(m) => (true, m),
+            Err(e) => (false, e),
+        };
+        self.reports.insert(
+            at,
+            ActionReport {
+                name: a.name.clone(),
+                kind: a.kind.type_name(),
+                ok,
+                message,
+                elapsed: started.elapsed(),
+                depth: self.depth,
+            },
+        );
+        match a.kind {
+            ActionKind::Success => {
+                self.stop = Some(true);
+                return Ok(true);
+            }
+            ActionKind::Fail { .. } => {
+                self.stop = Some(false);
+                return Ok(false);
+            }
+            _ => {}
+        }
+        let mut last = ok;
+        let next: Vec<usize> = def
+            .hops
+            .iter()
+            .filter(|h| h.from == a.name)
+            .filter(|h| match h.when {
+                When::Always => true,
+                When::Success => ok,
+                When::Failure => !ok,
+            })
+            .filter_map(|h| def.actions.iter().position(|x| x.name == h.to))
+            .collect();
+        for j in next {
+            last = self.visit(j)?;
+            if self.stop.is_some() {
+                break;
+            }
+        }
+        Ok(last)
+    }
+
+    fn act(&mut self, k: &ActionKind) -> Result<String, String> {
+        match k {
+            ActionKind::Pipeline { file, params } => {
+                let path = self.path(file)?;
+                let def = definition::read(&path)?;
+                let opts = self.child_opts(&path, params, &def.parameters)?;
+                let r = runner::run(&def, &opts)?;
+                let n = hoppin_core::sql::thousands;
+                let mut m = format!(
+                    "{} rows read, {} written",
+                    n(r.report.read as i64),
+                    n(r.report.written as i64)
+                );
+                if r.report.rejected > 0 {
+                    m.push_str(&format!(", {} rejected", n(r.report.rejected as i64)));
+                }
+                Ok(m)
+            }
+            ActionKind::Workflow { file, params } => {
+                if self.depth + 1 >= MAX_DEPTH {
+                    return Err(format!(
+                        "workflows nested more than {MAX_DEPTH} deep; does a workflow run itself?"
+                    ));
+                }
+                let path = self.path(file)?;
+                let def = read(&path)?;
+                let opts = self.child_opts(&path, params, &def.parameters)?;
+                let r = run_at(&def, &opts, self.depth + 1)?;
+                let n = r.actions.len();
+                self.reports.extend(r.actions);
+                if r.ok {
+                    Ok(format!("{n} actions"))
+                } else {
+                    Err(format!("the workflow failed ({n} actions)"))
+                }
+            }
+            ActionKind::Sql { url, sql } => {
+                let (url, sql) = (self.sub(url)?, self.sub(sql)?);
+                std::thread::spawn(move || -> Result<(), String> {
+                    crate::db_step::runtime()?.block_on(async move {
+                        let mut db = crate::db_step::connect(&url).await?;
+                        db.execute(&sql).await.map_err(|e| e.to_string())
+                    })
+                })
+                .join()
+                .map_err(|_| "the database side crashed".to_string())??;
+                Ok(String::new())
+            }
+            ActionKind::FileExists { file } => {
+                let p = self.path(file)?;
+                if p.exists() {
+                    Ok(format!("{} exists", p.display()))
+                } else {
+                    Err(format!("{} does not exist", p.display()))
+                }
+            }
+            ActionKind::CopyFiles {
+                files,
+                to,
+                overwrite,
+            }
+            | ActionKind::MoveFiles {
+                files,
+                to,
+                overwrite,
+            } => {
+                let moving = matches!(k, ActionKind::MoveFiles { .. });
+                let list = matching(&self.path(files)?)?;
+                let to = self.path(to)?;
+                std::fs::create_dir_all(&to)
+                    .map_err(|e| format!("cannot create {}: {e}", to.display()))?;
+                for f in &list {
+                    let target = to.join(f.file_name().expect("a file"));
+                    if target.exists() && !overwrite {
+                        return Err(format!(
+                            "{} already exists; set overwrite = true to replace it",
+                            target.display()
+                        ));
+                    }
+                    if moving {
+                        if std::fs::rename(f, &target).is_err() {
+                            std::fs::copy(f, &target)
+                                .and_then(|_| std::fs::remove_file(f))
+                                .map_err(|e| format!("cannot move {}: {e}", f.display()))?;
+                        }
+                    } else {
+                        std::fs::copy(f, &target)
+                            .map_err(|e| format!("cannot copy {}: {e}", f.display()))?;
+                    }
+                }
+                Ok(format!(
+                    "{} files {}",
+                    list.len(),
+                    if moving { "moved" } else { "copied" }
+                ))
+            }
+            ActionKind::DeleteFiles { files } => {
+                let list = matching(&self.path(files)?)?;
+                for f in &list {
+                    std::fs::remove_file(f)
+                        .map_err(|e| format!("cannot delete {}: {e}", f.display()))?;
+                }
+                Ok(format!("{} files deleted", list.len()))
+            }
+            ActionKind::CreateFolder { folder } => {
+                let p = self.path(folder)?;
+                std::fs::create_dir_all(&p)
+                    .map_err(|e| format!("cannot create {}: {e}", p.display()))?;
+                Ok(String::new())
+            }
+            ActionKind::Log { text } => self.sub(text),
+            ActionKind::Wait { seconds } => {
+                std::thread::sleep(Duration::from_secs(*seconds));
+                Ok(String::new())
+            }
+            ActionKind::Success => Ok(String::new()),
+            ActionKind::Fail { message } => Err(match message {
+                Some(m) => self.sub(m)?,
+                None => "the workflow was ended as failed".into(),
+            }),
+        }
+    }
+
+    /// Options for a child: `params` (values may use this workflow's
+    /// parameters), then this workflow's values the child declares.
+    fn child_opts(
+        &self,
+        path: &Path,
+        params: &[(String, String)],
+        declared: &[(String, String)],
+    ) -> Result<RunOptions, String> {
+        let mut out = Vec::new();
+        for (k, v) in &self.values {
+            if declared.iter().any(|(d, _)| d == k) {
+                out.push((k.clone(), v.clone()));
+            }
+        }
+        for (k, v) in params {
+            out.push((k.clone(), self.sub(v)?));
+        }
+        Ok(RunOptions {
+            base_dir: path
+                .parent()
+                .filter(|p| !p.as_os_str().is_empty())
+                .map(PathBuf::from)
+                .unwrap_or_else(|| PathBuf::from(".")),
+            params: out,
+            use_env: true,
+        })
+    }
+}
+
+/// The files `pattern` names: one path, or `*` / `?` in its last part.
+fn matching(pattern: &Path) -> Result<Vec<PathBuf>, String> {
+    let name = pattern
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_default();
+    if !name.contains(['*', '?']) {
+        return Ok(if pattern.is_file() {
+            vec![pattern.to_path_buf()]
+        } else {
+            Vec::new()
+        });
+    }
+    let dir = pattern.parent().unwrap_or(Path::new("."));
+    let entries = match std::fs::read_dir(dir) {
+        Ok(e) => e,
+        Err(_) => return Ok(Vec::new()),
+    };
+    let mut out: Vec<PathBuf> = entries
+        .filter_map(Result::ok)
+        .filter(|e| e.path().is_file())
+        .filter(|e| wildcard(&name, &e.file_name().to_string_lossy()))
+        .map(|e| e.path())
+        .collect();
+    out.sort();
+    Ok(out)
+}
+
+fn wildcard(p: &str, s: &str) -> bool {
+    let (p, s): (Vec<char>, Vec<char>) = (p.chars().collect(), s.chars().collect());
+    let (mut i, mut j, mut star, mut mark) = (0, 0, None, 0);
+    while j < s.len() {
+        if i < p.len() && (p[i] == '?' || p[i] == s[j]) {
+            i += 1;
+            j += 1;
+        } else if i < p.len() && p[i] == '*' {
+            star = Some(i);
+            mark = j;
+            i += 1;
+        } else if let Some(st) = star {
+            i = st + 1;
+            mark += 1;
+            j = mark;
+        } else {
+            return false;
+        }
+    }
+    while i < p.len() && p[i] == '*' {
+        i += 1;
+    }
+    i == p.len()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wildcards() {
+        assert!(wildcard("売上_*.csv", "売上_202611.csv"));
+        assert!(!wildcard("売上_*.csv", "売上_202611.xlsx"));
+        assert!(wildcard("a?c", "abc"));
+        assert!(wildcard("*", ""));
+    }
+
+    #[test]
+    fn parse_and_round_trip() {
+        let d = parse(
+            r#"
+name = "月次"
+[parameters]
+YM = "202611"
+[[actions]]
+name = "取込"
+type = "pipeline"
+file = "load.toml"
+params = { YM = "${YM}" }
+[[actions]]
+name = "完了"
+type = "log"
+text = "done ${YM}"
+[[actions]]
+name = "失敗"
+type = "fail"
+[[hops]]
+from = "取込"
+to = "完了"
+[[hops]]
+from = "取込"
+to = "失敗"
+when = "failure"
+"#,
+        )
+        .unwrap();
+        assert_eq!(parse(&d.to_toml()).unwrap(), d);
+        for (src, msg) in [
+            (
+                "[[actions]]\nname='a'\ntype='pipline'\nfile='x'",
+                "did you mean `pipeline`",
+            ),
+            (
+                "[[actions]]\nname='a'\ntype='log'\ntext='x'\n[[hops]]\nfrom='a'\nto='b'",
+                "does not exist",
+            ),
+            (
+                "[[actions]]\nname='a'\ntype='log'\ntext='x'\n[[hops]]\nfrom='a'\nto='a'",
+                "nowhere to start",
+            ),
+            (
+                "[[actions]]\nname='a'\ntype='log'\ntxt='x'",
+                "did you mean `text`",
+            ),
+        ] {
+            let e = parse(src).unwrap_err();
+            assert!(e.contains(msg), "{src}: {e}");
+        }
+    }
+}
