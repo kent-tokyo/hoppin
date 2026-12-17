@@ -194,7 +194,7 @@ mod tests {
         assert_eq!(a.tables, ["v", "売上"]);
 
         let a = test(DbRequest {
-            url: "oracle://x".into(),
+            url: "db2://x".into(),
             ..DbRequest::default()
         })
         .await;

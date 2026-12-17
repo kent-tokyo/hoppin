@@ -134,7 +134,7 @@ Order of work: MySQL bulk load, PostgreSQL `COPY`, upsert / merge, incremental s
 | JSON, JSON Lines | P0 (done: `json-input`, `json-output`) |
 | REST API | P0 (done: `rest-input`, JSON APIs with cursor, page-number and `Link` header paging) |
 | SQL Server | P1 (done: every database feature, `sqlserver://`; Hop MSSQL connections imported) |
-| Oracle | P1 |
+| Oracle | P1 (done: every database feature, `oracle://` by service name, no Oracle Client needed; Hop Oracle connections imported) |
 | SFTP, Amazon S3 | P1 |
 | Parquet, XML | P1 |
 | Google Sheets, BigQuery, Azure Blob Storage | P2 |

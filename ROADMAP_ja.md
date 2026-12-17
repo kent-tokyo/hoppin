@@ -134,7 +134,7 @@ P2:
 | JSON・JSON Lines | P0（完了: `json-input`・`json-output`） |
 | REST API | P0（完了: `rest-input`。カーソル・ページ番号・`Link` ヘッダーでのページ送りに対応した JSON API） |
 | SQL Server | P1（完了: データベース機能すべて、`sqlserver://`。Hop の MSSQL 接続を取り込み） |
-| Oracle | P1 |
+| Oracle | P1（完了: データベース機能すべて、`oracle://`（サービス名）、Oracle Client 不要。Hop の Oracle 接続を取り込み） |
 | SFTP、Amazon S3 | P1 |
 | Parquet、XML | P1 |
 | Google Sheets、BigQuery、Azure Blob Storage | P2 |

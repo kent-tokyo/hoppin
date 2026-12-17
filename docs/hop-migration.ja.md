@@ -18,7 +18,7 @@ hoppin hop analyze --env ./environments/dev.json --json ./hop-project > report.j
 - **このバージョンの Hoppin での状態**: パイプライン・ワークフローを次に分けて数える。*Ready*（`hoppin hop import` で変換でき、引き継がない設定がない）、*Ready with warnings*（変換できるが、引き継がない設定があるか、変数・ファイルの確認が必要。理由はメモに示す）、*Partial*（どの部分にも対応しているが、設定のために取り込みが止まるか、ワークフローが実行するファイルが Ready でない。先に手直しが必要）、*Planned*（後の Phase が必要）、*Unsupported*（書き直しが必要）。Ready・Ready with warnings・Partial は、各ファイルを `hoppin hop import` と同じように変換して（何も書き出さずに）判定する。
 - **ロードマップの各 Phase 完了後に対応できる数（予定の機能を含む）**: 各 Phase が終わった時点で、すべての部分に対応できるパイプライン・ワークフローの数（累計）。ファイルは、その中で最も後の Phase を必要とする部分に合わせて数える。*rewrite/other* は、書き直しが必要な部分（JavaScript、Java、シェルスクリプト、メタデータインジェクション）か、ロードマップにないプラグインを含むファイル。
 - **Transform・アクションの種類**: 使用数、ファイル数、Hoppin の対応状況。*equivalent*（現在 Hoppin に同等機能があり、`hoppin hop import` で変換する）、*planned: Phase N*、*needs a rewrite*、*not planned* のいずれか。
-- **接続**: 名前、使用数、データベースの種類、Hoppin の対応状況（現在は PostgreSQL・MySQL・MariaDB・SQL Server・SQLite・Snowflake。Oracle・BigQuery は Phase 5）。
+- **接続**: 名前、使用数、データベースの種類、Hoppin の対応状況（現在は PostgreSQL・MySQL・MariaDB・SQL Server・Oracle・SQLite・Snowflake。BigQuery は Phase 5）。
 - **ファイル**: パイプライン・ワークフローごとに、状態とその理由、Phase 別の必要事項、警告。
 
 ファイルの変更や実行、データベースへの接続はしない。
@@ -32,7 +32,7 @@ hoppin hop analyze --env ./environments/dev.json --json ./hop-project > report.j
 | エラー行を別の Transform へ送る（エラー処理） | 2 |
 | Merge Join、Group By、Sort Rows、Stream Lookup、Calculator などの Transform | 3 |
 | サブパイプライン、変数（Get / Set Variables、Pipeline Executor） | 4 |
-| JSON、XML、REST、Parquet、一括ローダー、Insert / Update、Oracle の接続 | 5 |
+| JSON、XML、REST、Parquet、一括ローダー、Insert / Update | 5 |
 | すべてのワークフロー（ワークフローエンジンは Phase 4） | 4 以降 |
 
 ### 警告
@@ -69,7 +69,7 @@ Merge join は `join` ステップ、Stream lookup は `lookup` ステップに�
 
 Hoppin が引き継がない設定（フィールドの書式、Excel のテンプレートや書式、オフにしたヘッダー行など）は画面とファイルの先頭に一覧で示す。まだ取り込めないパイプラインは、Transform ごとに必要なこと（例:「branches need the graph engine (roadmap Phase 2)」）を示して止まり、何も書き出さない。既存の出力ファイルは `--force` がなければ上書きしない。
 
-データベース接続（`metadata/rdbms`）は `${名前_URL}` パラメーターになる（例: `DWH_URL = "postgres://etl@db.example.com:5432/dwh"`）。変数で書かれたパスワードは変数のまま（`${DWH_PASSWORD}`、実行時に環境変数から読む）。暗号化された、または平文のパスワードはファイルに書かないので、パスワード入りの `DWH_URL` を環境変数で設定する。名前に PASSWORD、SECRET、TOKEN、KEY を含むプロジェクト変数もコピーしない。対応するのは PostgreSQL（Redshift / Greenplum を含む）、MySQL、MariaDB、SQLite の接続で、それ以外は理由を示して止まる（他のデータベースは Phase 5）。「データベースフィールドを指定」した Table output は select と rename のステップになり、「テーブルを truncate」は取り込みと同じトランザクションの `truncate = true` になる。PostgreSQL Bulk Loader と MySQL Bulk Loader はフィールドの対応付けを含めて `db-output` になる（ロードアクション TRUNCATE は `truncate = true`）。MySQL の REPLACE は Upsert（Phase 5）が必要なため変換を止め、IGNORE は注記を出す（Hoppin は重複キーでロールバックする）。Insert / update・Update・Delete は、キーを含めて `mode = "upsert"`・`"update"`・`"delete"` の `db-output` になる（キー条件は `=` のみ）。「update = N」のフィールドは追加時だけ書き、上書きしない。Insert / update の「更新しない」設定はまだ対応していない。
+データベース接続（`metadata/rdbms`）は `${名前_URL}` パラメーターになる（例: `DWH_URL = "postgres://etl@db.example.com:5432/dwh"`）。変数で書かれたパスワードは変数のまま（`${DWH_PASSWORD}`、実行時に環境変数から読む）。暗号化された、または平文のパスワードはファイルに書かないので、パスワード入りの `DWH_URL` を環境変数で設定する。名前に PASSWORD、SECRET、TOKEN、KEY を含むプロジェクト変数もコピーしない。対応するのは PostgreSQL（Redshift / Greenplum を含む）、MySQL、MariaDB、SQL Server、Oracle、SQLite の接続で（Oracle はサービス名で接続する。`/ORCLPDB1` と書かれたデータベース名は `oracle://…/ORCLPDB1` になり、SID の場合は確認するよう注記を出す）、それ以外は理由を示して止まる（他のデータベースは Phase 5）。「データベースフィールドを指定」した Table output は select と rename のステップになり、「テーブルを truncate」は取り込みと同じトランザクションの `truncate = true` になる。PostgreSQL Bulk Loader と MySQL Bulk Loader はフィールドの対応付けを含めて `db-output` になる（ロードアクション TRUNCATE は `truncate = true`）。MySQL の REPLACE は Upsert（Phase 5）が必要なため変換を止め、IGNORE は注記を出す（Hoppin は重複キーでロールバックする）。Insert / update・Update・Delete は、キーを含めて `mode = "upsert"`・`"update"`・`"delete"` の `db-output` になる（キー条件は `=` のみ）。「update = N」のフィールドは追加時だけ書き、上書きしない。Insert / update の「更新しない」設定はまだ対応していない。
 
 ## `hoppin hop compare`
 

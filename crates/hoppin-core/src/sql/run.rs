@@ -202,7 +202,7 @@ pub async fn run_plan<S: Session>(
         let result = match step {
             Step::Sql(sql) => session.execute(sql).await.map_err(RunErrorKind::Sql),
             Step::SqlWithRows(sql) => session
-                .execute(&format!("{sql}{}", report.rows))
+                .execute(&format!("{sql}{}{}", report.rows, plan.dialect.from_dual()))
                 .await
                 .map_err(RunErrorKind::Sql),
             Step::Begin(sql) => {

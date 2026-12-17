@@ -255,6 +255,7 @@ fn int_of(d: Dialect, expr: &str) -> String {
         Dialect::MySql | Dialect::MariaDb => "SIGNED",
         Dialect::Sqlite => "INTEGER",
         Dialect::SqlServer => "BIGINT",
+        Dialect::Oracle => "NUMBER(19)",
     };
     format!("CAST({expr} AS {ty})")
 }

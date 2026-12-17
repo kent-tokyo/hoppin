@@ -49,6 +49,25 @@ pub fn data_type(d: Dialect, name: &str) -> DataType {
             _ => DataType::String,
         };
     }
+    if d == Dialect::Oracle {
+        // NUMBER(p,0) up to 18 digits fits a 64-bit integer.
+        let args: Vec<i64> = n
+            .split_once('(')
+            .and_then(|(_, r)| r.split_once(')'))
+            .map(|(a, _)| a.split(',').filter_map(|x| x.trim().parse().ok()).collect())
+            .unwrap_or_default();
+        return match base {
+            "NUMBER" => match args.as_slice() {
+                [p] | [p, 0] if *p <= 18 => DataType::Integer,
+                _ => decimal,
+            },
+            "BINARY_DOUBLE" | "BINARY_FLOAT" | "FLOAT" => DataType::Float,
+            "DATE" => DataType::Date,
+            "TIMESTAMP" if !n.contains("ZONE") => DataType::Timestamp,
+            "BOOLEAN" => DataType::Boolean,
+            _ => DataType::String,
+        };
+    }
     if d == Dialect::Postgres {
         match base {
             "BOOL" => DataType::Boolean,

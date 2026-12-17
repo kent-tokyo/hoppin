@@ -218,7 +218,8 @@ pub fn database(plugin_id: &str) -> Support {
         "SQLITE" => eq("sqlite:"),
         "SNOWFLAKE" => eq("Snowflake"),
         "MSSQL" | "MSSQLNATIVE" => eq("sqlserver://"),
-        "ORACLE" | "GOOGLEBIGQUERY" => phase(5),
+        "ORACLE" => eq("oracle://"),
+        "GOOGLEBIGQUERY" => phase(5),
         _ => NotPlanned,
     }
 }

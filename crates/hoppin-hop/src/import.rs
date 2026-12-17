@@ -453,10 +453,11 @@ impl DbCtx<'_> {
             "MYSQL" => "mysql",
             "MARIADB" => "mariadb",
             "MSSQL" | "MSSQLNATIVE" => "sqlserver",
+            "ORACLE" => "oracle",
             "SQLITE" => "sqlite",
             other => {
                 return Err(format!(
-                    "connection `{name}` is {other}; Hoppin connects to PostgreSQL, MySQL, MariaDB, SQL Server and SQLite now (more databases: roadmap Phase 5)"
+                    "connection `{name}` is {other}; Hoppin connects to PostgreSQL, MySQL, MariaDB, SQL Server, Oracle and SQLite now (more databases: roadmap Phase 5)"
                 ));
             }
         };
@@ -465,12 +466,19 @@ impl DbCtx<'_> {
                 "connection `{name}` (SQL Server): if the server uses a self-signed certificate, add ?trust_server_certificate=true to {param}"
             ));
         }
+        if scheme == "oracle" {
+            notes.push(format!(
+                "connection `{name}` (Oracle): Hoppin connects by service name; if `{}` is a SID, put the service name in {param}",
+                get("databaseName").trim_start_matches('/')
+            ));
+        }
         if !get("manualUrl").is_empty() {
             notes.push(format!(
                 "connection `{name}` uses a manual JDBC URL; check the default of {param}"
             ));
         }
-        let db = get("databaseName");
+        // Hop writes Oracle service names as `/SERVICE`.
+        let db = get("databaseName").trim_start_matches('/').to_string();
         let url = if scheme == "sqlite" {
             format!("sqlite://{db}")
         } else {
@@ -1588,6 +1596,40 @@ mod tests {
             );
         }
         assert!(d.to_toml().contains("[layout]"));
+    }
+
+    #[test]
+    fn oracle_connections_use_the_service_name() {
+        let dir = std::env::temp_dir().join(format!("hoppin-ora-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("erp.json");
+        std::fs::write(
+            &file,
+            r#"{"name":"erp","rdbms":{"ORACLE":{"hostname":"db.example","port":"1521",
+               "databaseName":"/ORCLPDB1","username":"scott","password":"Encrypted 2be98afc86aa7f2e4cb79ce10df90acde"}}}"#,
+        )
+        .unwrap();
+        let project = Project {
+            connections: vec![crate::project::Connection {
+                name: "erp".into(),
+                database: "ORACLE".into(),
+                file,
+            }],
+            ..Project::default()
+        };
+        let mut ctx = DbCtx {
+            project: &project,
+            urls: vec![],
+        };
+        let mut notes = vec![];
+        assert_eq!(ctx.url("erp", &mut notes).unwrap(), "${ERP_URL}");
+        assert_eq!(ctx.urls[0].1, "oracle://scott@db.example:1521/ORCLPDB1");
+        assert!(
+            notes.iter().any(|n| n.contains("service name")),
+            "{notes:?}"
+        );
+        assert!(notes.iter().any(|n| n.contains("password")), "{notes:?}");
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]

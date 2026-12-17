@@ -41,7 +41,10 @@ fn analyze_text() {
         "{out}"
     );
     assert!(!out.contains("Phase 3:"), "{out}");
-    assert!(out.contains("connection \"legacy\" (ORACLE)"), "{out}");
+    assert!(
+        out.contains("connection \"legacy\" (GOOGLEBIGQUERY)"),
+        "{out}"
+    );
     assert!(
         out.contains("03-inventory.hpl, which does not exist"),
         "{out}"
@@ -183,7 +186,7 @@ fn import_explains_what_is_missing() {
     ]);
     assert!(!ok, "{err}");
     assert!(
-        err.contains("商品マスター (TableInput): connection `legacy` is ORACLE")
+        err.contains("商品マスター (TableInput): connection `legacy` is GOOGLEBIGQUERY")
             && !err.contains("MergeJoin"),
         "{err}"
     );
@@ -334,7 +337,7 @@ fn import_database_steps() {
 
     let (ok, _, err) = hoppin(&["hop", "import", &p("旧システム.hpl")]);
     assert!(
-        !ok && err.contains("connection `legacy` is ORACLE"),
+        !ok && err.contains("connection `legacy` is GOOGLEBIGQUERY"),
         "{err}"
     );
     let _ = std::fs::remove_dir_all(&dir);

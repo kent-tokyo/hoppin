@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Oracle (19c or later, 23ai): `oracle://user:password@host:1521/SERVICE_NAME` works everywhere a database URL does: `db-input`, `db-output` (append, truncate, upsert, update, delete via `MERGE`), incremental reads, `db-lookup`, `hoppin db check / export / load / copy`. Hoppin talks to the server directly, with no Oracle Client to install. Lower-case unquoted names (`sales`) find the upper-case tables Oracle made from them; `--create` makes `VARCHAR2(n CHAR)` columns so CJK text fits by characters; `hoppin db check` warns about non-`AL32UTF8` databases and byte-sized columns; `NUMBER(14,2)` values read as `1234.50`. Loads send 10,000 rows per array insert (1M rows in about 21 s). `hoppin hop import` converts Hop's Oracle connections (by service name) ([#100])
 - SQL Server (2016 or later, Azure SQL): `sqlserver://user:password@host:1433/database` works everywhere a database URL does: `db-input`, `db-output` (append, truncate, upsert, update, delete), incremental reads, `db-lookup`, `hoppin db check / export / load / copy` (`--create` makes `nvarchar` columns). Text goes as Unicode; `hoppin db check --table` warns about `varchar` columns that would turn CJK text into `?`. Loads send 20,000 rows per statement (1M rows in about 8 s). `hoppin hop import` converts Hop's MSSQL connections ([#99])
 - REST APIs: `rest-input` reads rows from a JSON web API page by page (next-page URL or cursor in the response, page numbers, or the `Link` header), with request headers such as `Authorization = "Bearer ${API_TOKEN}"`, GET or POST, and retries on HTTP 429 / 5xx. URLs in messages leave out the query, and headers are never shown ([#97])
 - JSON and JSON Lines: `json-input` (an array, found with `path = "data.items"` if nested, or one object per line; nested objects become `a.b` columns, numbers keep their exact digits) and `json-output` (`lines` or `array`). `hoppin hop import` converts Hop's JSON input when its JSONPaths read one array (`$.data.items[*].name`) ([#96])
@@ -408,6 +409,7 @@ First published release (`hoppin` (CLI, `cargo install hoppin`), `hoppin-core`, 
 [#71]: https://github.com/kent-tokyo/hoppin/pull/71
 [#72]: https://github.com/kent-tokyo/hoppin/pull/72
 [#73]: https://github.com/kent-tokyo/hoppin/pull/73
+[#100]: https://github.com/kent-tokyo/hoppin/pull/100
 [#99]: https://github.com/kent-tokyo/hoppin/pull/99
 [#97]: https://github.com/kent-tokyo/hoppin/pull/97
 [#96]: https://github.com/kent-tokyo/hoppin/pull/96

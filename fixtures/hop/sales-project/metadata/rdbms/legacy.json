@@ -1,8 +1,8 @@
 {
   "rdbms" : {
-    "ORACLE" : {
+    "GOOGLEBIGQUERY" : {
       "databaseName" : "ORCL",
-      "pluginId" : "ORACLE",
+      "pluginId" : "GOOGLEBIGQUERY",
       "accessType" : 0,
       "hostname" : "legacy-db",
       "port" : "1521",
