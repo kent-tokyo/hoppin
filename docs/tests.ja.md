@@ -56,4 +56,4 @@ files = ["tests/sales.test.toml", "tests/stock.test.toml"]
 
 `hoppin hop import` は、Hop のパイプラインユニットテスト（`metadata/unit-test/<名前>.json`）を、隣の `<名前>.test.toml` に変換します。ゴールデン・入力データセット（`metadata/dataset/*.json` と、プロジェクトのデータセットフォルダーの CSV）とフィールドの対応も引き継ぎ、テスト対象のパイプラインも取り込みます。テストを実行するワークフロー（`Run pipeline unit tests`）を取り込むと、そのテストも取り込み、アクションは `run-tests` になります。変数の値は `[parameters]` になります。データベースの置き換えは引き継がず（注記が出ます）、Transform を除外・迂回する tweak のあるテストはまだ取り込めません。
 
-Hop 2.20 の integration-tests にある `transforms` プロジェクトでは、ユニットテスト 184 件のうち 182 件を取り込めます。そのうちパイプラインも取り込めるのは現在 53 件で、そのうち 31 件のテストが成功します。この数は[互換性レポート](hop-compat-report.ja.md)で追跡します。
+Hop 2.20 の integration-tests にある `transforms` プロジェクトでは、ユニットテスト 184 件のうち 182 件を取り込めます。そのうちパイプラインも取り込めるのは現在 53 件で、そのうち 35 件のテストが成功します。この数は[互換性レポート](hop-compat-report.ja.md)で追跡します。

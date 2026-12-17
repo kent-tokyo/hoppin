@@ -56,4 +56,4 @@ files = ["tests/sales.test.toml", "tests/stock.test.toml"]
 
 `hoppin hop import` converts Hop pipeline unit tests (`metadata/unit-test/<name>.json`) into `<name>.test.toml` next to them, with their golden and input data sets (`metadata/dataset/*.json`, CSV files in the project's data sets folder) and field mappings; the pipeline the test runs is imported too. Importing a workflow that runs tests (`Run pipeline unit tests`) imports its tests as well and turns the action into `run-tests`. Variable values carry over as `[parameters]`. Database replacements are not carried over (a note says so), and tests with tweaks (removing or bypassing transforms) are not imported yet.
 
-On the unit tests of Hop 2.20's `transforms` integration-test project, 182 of 184 import; 53 of their pipelines import today, and 31 of those tests pass. The [compatibility report](hop-compat-report.md) tracks this number.
+On the unit tests of Hop 2.20's `transforms` integration-test project, 182 of 184 import; 53 of their pipelines import today, and 35 of those tests pass. The [compatibility report](hop-compat-report.md) tracks this number.
