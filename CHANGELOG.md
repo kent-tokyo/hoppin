@@ -14,6 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Web UI looks follow [shadcn/ui](https://ui.shadcn.com/): neutral colors, near-black primary buttons, outline / secondary / ghost / destructive buttons, 36px inputs with a focus ring, a tab list to switch between file check and pipelines, and cards with a light shadow. The vermilion accent stays for the encoding seal and the pipeline's inputs and outputs.
 - README (English, Japanese, Chinese) and the `hoppin` crate description now lead with Hoppin as a lightweight, fast ETL tool and Apache Hop migration target, with CJK and multilingual data as one strength instead of the headline; a new "Why Hoppin" section lists the general strengths ([#140])
 
 ## [0.6.2] - 2026-12-17
