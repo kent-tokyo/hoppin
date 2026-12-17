@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { emptyPipeline, removeStep, renameCaseTargets, renameStep, type Pipeline, type Step } from './pipeline';
+import { arrange, emptyPipeline, listToml, removeStep, stringList, stringTable, tableToml, renameCaseTargets, renameStep, type Pipeline, type Step } from './pipeline';
 
 const step = (name: string, type: string, fields: Record<string, string> = {}): Step => ({
   name,
@@ -119,5 +119,70 @@ describe('removeStep', () => {
     expect(p.hops).toEqual([]);
     expect(Object.keys(p.layout)).toEqual(['売上', '登録', '控え']);
     expect(value(p, '登録', 'table')).toBe('"売上"');
+  });
+});
+
+describe('arrange', () => {
+  it('puts steps in columns by depth, in the order of what feeds them', () => {
+    const p: Pipeline = {
+      ...emptyPipeline(),
+      steps: [
+        step('A', 'csv-input'),
+        step('B', 'csv-input'),
+        step('出力B', 'csv-output'),
+        step('出力A', 'csv-output'),
+        step('結合', 'join'),
+        step('結果', 'csv-output'),
+      ],
+      hops: [
+        { from: 'A', to: '出力A', when: 'rows' },
+        { from: 'B', to: '出力B', when: 'rows' },
+        { from: 'A', to: '結合', when: 'rows' },
+        { from: 'B', to: '結合', when: 'rows' },
+        { from: '結合', to: '結果', when: 'rows' },
+      ],
+      layout: { A: [900, 900] },
+    };
+    const l = arrange(p);
+    expect(Object.keys(l).sort()).toEqual(p.steps.map((s) => s.name).sort());
+    expect(l['A'][0]).toBe(l['B'][0]);
+    expect(l['A'][1]).toBeLessThan(l['B'][1]);
+    // Column 2: 出力A (fed by row 0), then 結合 (rows 0 and 1), then 出力B (row 1).
+    expect(l['出力A'][1]).toBeLessThan(l['結合'][1]);
+    expect(l['結合'][1]).toBeLessThan(l['出力B'][1]);
+    expect(l['結果'][0]).toBeGreaterThan(l['結合'][0]);
+    expect(new Set(Object.values(l).map((v) => v.join())).size).toBe(6);
+  });
+
+  it('stops on loops', () => {
+    const p: Pipeline = {
+      ...emptyPipeline('workflow'),
+      steps: [step('a', 'log'), step('b', 'log')],
+      hops: [
+        { from: 'a', to: 'b', when: 'failure' },
+        { from: 'b', to: 'a', when: 'always' },
+      ],
+      layout: {},
+    };
+    expect(Object.keys(arrange(p)).sort()).toEqual(['a', 'b']);
+  });
+});
+
+describe('column settings', () => {
+  it('reads and writes lists and tables of strings', () => {
+    expect(stringList('["店舗", \'金額\' ,"a\\"b"]')).toEqual(['店舗', '金額', 'a"b']);
+    expect(stringList('')).toEqual([]);
+    expect(stringList('["a" "b"]')).toBeNull();
+    expect(stringList('[1, 2]')).toBeNull();
+    expect(stringTable('{ "金額" = "decimal(12,2)", code = \'コード\' }')).toEqual([
+      ['金額', 'decimal(12,2)'],
+      ['code', 'コード'],
+    ]);
+    expect(stringTable('{ a = 1 }')).toBeNull();
+    expect(stringTable('{ "a" = "b" "c" = "d" }')).toBeNull();
+    expect(listToml(['店舗', 'a"b'])).toBe('["店舗", "a\\"b"]');
+    expect(tableToml([['金額', '売上']])).toBe('{ "金額" = "売上" }');
+    expect(stringTable(tableToml([['a b', 'c'], ['d', '']]))).toEqual([['a b', 'c'], ['d', '']]);
+    expect(listToml([])).toBe('');
   });
 });
