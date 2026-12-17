@@ -13,7 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- SFTP: every file step reads and writes `sftp://user@host[:port]/path` (`/~/` for the home folder). The host key must be in known_hosts (an unknown key stops with its fingerprint and the `ssh-keyscan` line; a changed key always stops); sign in with a password (URL or `HOPPIN_SFTP_PASSWORD`) or a private key (`HOPPIN_SFTP_KEY` or `~/.ssh/id_*`). Uploads go to a temporary name and are renamed into place; missing folders are created. `hoppin hop import` keeps `sftp://` file names but drops their passwords ([#NN])
+- SFTP: every file step reads and writes `sftp://user@host[:port]/path` (`/~/` for the home folder). The host key must be in known_hosts (an unknown key stops with its fingerprint and the `ssh-keyscan` line; a changed key always stops); sign in with a password (URL or `HOPPIN_SFTP_PASSWORD`) or a private key (`HOPPIN_SFTP_KEY` or `~/.ssh/id_*`). Uploads go to a temporary name and are renamed into place; missing folders are created. `hoppin hop import` keeps `sftp://` file names but drops their passwords ([#103])
 - Amazon S3: every file step reads and writes `s3://bucket/key` (CSV, Excel, JSON, Parquet). Inputs are downloaded before the run; outputs are uploaded only after every output has committed. Credentials and region come from the usual AWS environment variables; `AWS_ENDPOINT_URL` points at MinIO or other S3-compatible storage; large files go up in parts ([#102])
 - Apache Parquet: `parquet-input` (pick `columns`; `DECIMAL`, integers, dates and timestamps keep their types and digits) and `parquet-output` (`compression` = `snappy`, `zstd` or `none`; types from the rows, decimals never rounded). 1M rows convert from CSV in about 1.2 s. `hoppin hop import` converts Hop's Parquet output ([#101])
 - Oracle (19c or later, 23ai): `oracle://user:password@host:1521/SERVICE_NAME` works everywhere a database URL does: `db-input`, `db-output` (append, truncate, upsert, update, delete via `MERGE`), incremental reads, `db-lookup`, `hoppin db check / export / load / copy`. Hoppin talks to the server directly, with no Oracle Client to install. Lower-case unquoted names (`sales`) find the upper-case tables Oracle made from them; `--create` makes `VARCHAR2(n CHAR)` columns so CJK text fits by characters; `hoppin db check` warns about non-`AL32UTF8` databases and byte-sized columns; `NUMBER(14,2)` values read as `1234.50`. Loads send 10,000 rows per array insert (1M rows in about 21 s). `hoppin hop import` converts Hop's Oracle connections (by service name) ([#100])
@@ -412,6 +412,7 @@ First published release (`hoppin` (CLI, `cargo install hoppin`), `hoppin-core`, 
 [#71]: https://github.com/kent-tokyo/hoppin/pull/71
 [#72]: https://github.com/kent-tokyo/hoppin/pull/72
 [#73]: https://github.com/kent-tokyo/hoppin/pull/73
+[#103]: https://github.com/kent-tokyo/hoppin/pull/103
 [#102]: https://github.com/kent-tokyo/hoppin/pull/102
 [#101]: https://github.com/kent-tokyo/hoppin/pull/101
 [#100]: https://github.com/kent-tokyo/hoppin/pull/100
