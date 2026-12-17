@@ -500,7 +500,7 @@ as = "number"
 name = "表"
 type = "sql"
 url = "${{DB}}"
-sql = "CREATE TABLE t (a INTEGER); INSERT INTO t VALUES (1); INSERT INTO t VALUES (2)"
+file = "sql/init.sql"
 [[actions]]
 name = "行数"
 type = "row-count"
@@ -552,6 +552,13 @@ from = "コマンド"
 to = "空"
 "#
         ),
+    )
+    .unwrap();
+    // SQL from a file, with ${...} replaced.
+    std::fs::create_dir_all(dir.join("sql")).unwrap();
+    std::fs::write(
+        dir.join("sql/init.sql"),
+        "CREATE TABLE t (a INTEGER); INSERT INTO t VALUES (1); INSERT INTO t VALUES (${件数})",
     )
     .unwrap();
     let wf = dir.join("wf.toml");

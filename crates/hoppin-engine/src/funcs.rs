@@ -30,6 +30,7 @@ enum F {
     PadLeft,
     PadRight,
     Concat,
+    CsvLine,
     OnlyDigits,
     RemoveDigits,
     SplitPart,
@@ -106,6 +107,7 @@ const FUNCS: &[(&str, &[&str], F, usize, usize)] = &[
     ("pad_left", &["lpad"], F::PadLeft, 2, 3),
     ("pad_right", &["rpad"], F::PadRight, 2, 3),
     ("concat", &[], F::Concat, 1, 64),
+    ("csv_line", &["join_fields"], F::CsvLine, 3, 64),
     ("only_digits", &["digits"], F::OnlyDigits, 1, 1),
     ("remove_digits", &[], F::RemoveDigits, 1, 1),
     ("split_part", &[], F::SplitPart, 3, 3),
@@ -258,6 +260,7 @@ impl Func {
             | F::PadLeft
             | F::PadRight
             | F::Concat
+            | F::CsvLine
             | F::OnlyDigits
             | F::RemoveDigits
             | F::SplitPart
@@ -493,6 +496,32 @@ impl Func {
                 let mut out = String::new();
                 for i in 0..args.len() {
                     out.push_str(&text(i)?.unwrap_or_default());
+                }
+                Value::Text(out)
+            }
+            F::CsvLine => {
+                // csv_line(separator, enclosure, values...): enclosed when
+                // a value holds the separator, the enclosure or a line
+                // break (enclosure doubled), as in a CSV file.
+                let sep = text(0)?.unwrap_or_default();
+                let enc = text(1)?.unwrap_or_default();
+                let mut out = String::new();
+                for i in 2..args.len() {
+                    if i > 2 {
+                        out.push_str(&sep);
+                    }
+                    let t = text(i)?.unwrap_or_default();
+                    let quote = !enc.is_empty()
+                        && ((!sep.is_empty() && t.contains(sep.as_str()))
+                            || t.contains(enc.as_str())
+                            || t.contains(['\n', '\r']));
+                    if quote {
+                        out.push_str(&enc);
+                        out.push_str(&t.replace(enc.as_str(), &format!("{enc}{enc}")));
+                        out.push_str(&enc);
+                    } else {
+                        out.push_str(&t);
+                    }
                 }
                 Value::Text(out)
             }

@@ -247,7 +247,10 @@ pub enum ActionKind {
     /// Runs statements (separated by `;`) in one connection.
     Sql {
         url: String,
+        /// The statements (empty when they come from `file`).
         sql: String,
+        /// A file holding the statements, read when the action runs.
+        file: Option<String>,
     },
     /// Succeeds when the file or folder exists.
     FileExists {
@@ -549,7 +552,7 @@ pub fn parse(src: &str) -> Result<WorkflowDef, String> {
 pub fn action_keys(ty: &str) -> Option<&'static [&'static str]> {
     Some(match ty {
         "pipeline" | "workflow" => &["file", "params"],
-        "sql" => &["url", "sql"],
+        "sql" => &["url", "sql", "file"],
         "file-exists" => &["file"],
         "copy-files" | "move-files" => &[
             "files",
@@ -662,10 +665,26 @@ fn action(t: &Table, i: usize) -> Result<ActionDef, String> {
             file: req("file")?,
             params: params()?,
         },
-        "sql" => ActionKind::Sql {
-            url: req("url")?,
-            sql: req("sql")?,
-        },
+        "sql" => {
+            let file = opt("file")?;
+            let sql = match (opt("sql")?, &file) {
+                (Some(s), None) => s,
+                (None, Some(_)) => String::new(),
+                (Some(_), Some(_)) => {
+                    return Err(format!("{what}: give `sql` or `file`, not both"));
+                }
+                (None, None) => {
+                    return Err(format!(
+                        "{what} needs `sql` (the statements) or `file` (a .sql file)"
+                    ));
+                }
+            };
+            ActionKind::Sql {
+                url: req("url")?,
+                sql,
+                file,
+            }
+        }
         "file-exists" => ActionKind::FileExists { file: req("file")? },
         "copy-files" | "move-files" => {
             let (files, to) = (req("files")?, req("to")?);
@@ -1002,8 +1021,16 @@ impl WorkflowDef {
                     let _ = writeln!(o, "file = {}", q(file));
                     params(&mut o, p);
                 }
-                ActionKind::Sql { url, sql } => {
-                    let _ = writeln!(o, "url = {}\nsql = {}", q(url), q(sql));
+                ActionKind::Sql { url, sql, file } => {
+                    let _ = writeln!(o, "url = {}", q(url));
+                    match file {
+                        Some(f) => {
+                            let _ = writeln!(o, "file = {}", q(f));
+                        }
+                        None => {
+                            let _ = writeln!(o, "sql = {}", q(sql));
+                        }
+                    }
                 }
                 ActionKind::FileExists { file } => {
                     let _ = writeln!(o, "file = {}", q(file));
@@ -1499,8 +1526,17 @@ impl Ctx<'_> {
                     Err(format!("the workflow failed ({n} actions)"))
                 }
             }
-            ActionKind::Sql { url, sql } => {
-                let (url, sql) = (self.sub(url)?, self.sub(sql)?);
+            ActionKind::Sql { url, sql, file } => {
+                let sql = match file {
+                    Some(f) => {
+                        let p = self.path(f)?;
+                        let text = std::fs::read_to_string(&p)
+                            .map_err(|e| format!("cannot read {}: {e}", p.display()))?;
+                        self.sub(&text)?
+                    }
+                    None => self.sub(sql)?,
+                };
+                let url = self.sub(url)?;
                 std::thread::spawn(move || -> Result<(), String> {
                     crate::db_step::runtime()?.block_on(async move {
                         let mut db = crate::db_step::connect(&url).await?;

@@ -95,6 +95,8 @@ file = "out/売上_${YM}.csv"
 
 すべてのステップに `name`（重複不可）があり、`note` も書ける。入力の列は `cast` で変換するまで文字列。
 
+**複数ファイルを 1 つの入力に。** `csv-input`・`excel-input`・`json-input`・`parquet-input`・`xml-input` はファイル名に `*` と `?` を書ける。`file = "data/売上_*.csv"` は、フォルダー内の一致するファイルをすべて名前順に続けて読む。ファイルの列は同じ名前・同じ順序である必要がある。あるファイルでは整数、別のファイルでは小数として読んだ列は小数に、ほかの違いは文字列にそろえる。一致するファイルがなければ実行を止める（ローカルのファイルのみ。フォルダー部分はそのまま使う）。
+
 **Amazon S3 のファイル。** ファイルを扱うステップ（`csv-*`、`excel-*`、`json-*`、`parquet-*`）はすべて `file = "s3://bucket/folder/file.csv"` を受け付ける。入力は実行前に一時フォルダーへダウンロードする。出力はそこに書き、実行のすべての出力がコミットされてからアップロードするので、失敗した実行は既存のオブジェクトを変えない。認証情報は AWS CLI と同じ環境変数から読む: `AWS_ACCESS_KEY_ID`、`AWS_SECRET_ACCESS_KEY`、`AWS_SESSION_TOKEN`、`AWS_REGION`（または `AWS_DEFAULT_REGION`）。MinIO など S3 互換のストレージは `AWS_ENDPOINT_URL` も設定する（パス形式。`http://` も可）。16 MB を超えるファイルは分割してアップロードする。一時コピーは実行後に削除する。
 
 **SFTP サーバーのファイル。** 同じステップで `file = "sftp://user@host/data/売上.csv"` と書ける（ポートはホストの後に `:2222`。`sftp://user@host/~/in/売上.csv` はホームフォルダーからの相対パス）。ダウンロードとアップロードは S3 と同じ流れで、アップロードは同じフォルダーの一時ファイル名に書いてから名前を変えて置き換え、ないフォルダーは作る。サーバーのホスト鍵は `~/.ssh/known_hosts`（または `HOPPIN_SFTP_KNOWN_HOSTS` のファイル）に登録されている必要がある。未登録の鍵は実行を止め、フィンガープリントと登録用の `ssh-keyscan` の行を表示する（確認してから登録する）。鍵が変わっていれば必ず止める。サインイン: URL のパスワード（`sftp://user:pass@host/...`。`@` は `%40`）か `HOPPIN_SFTP_PASSWORD`、なければ `HOPPIN_SFTP_KEY` の秘密鍵（パスフレーズは `HOPPIN_SFTP_KEY_PASSPHRASE`）、なければ `~/.ssh/id_ed25519`・`id_ecdsa`・`id_rsa`。メッセージにパスワードは表示しない。
@@ -241,7 +243,7 @@ regex_replace(電話, '[^0-9]', '')
 | 種類 | 関数 |
 |---|---|
 | 空の値 | `coalesce(a, b, ...)`（`nvl`、`if_null` も可）、`null_if(a, b)`、`if(条件, a, b)` |
-| 文字列 | `trim`、`ltrim`、`rtrim`（全角空白も除く）、`upper`、`lower`、`initcap`、`length`、`left(s, n)`、`right(s, n)`、`substr(s, 開始[, 長さ])`（1 始まり、文字単位）、`replace(s, 検索, 置換)`、`regex_replace(s, パターン, 置換)`（グループは `$1`）、`regex_match(s, パターン)`、`regex_extract(s, パターン[, グループ])`、`pad_left(s, n[, 文字])`、`pad_right`、`concat(...)`、`only_digits`、`remove_digits`、`split_part(s, 区切り, n)`、`normalize_width`（全角英数を半角、半角カナを全角に） |
+| 文字列 | `trim`、`ltrim`、`rtrim`（全角空白も除く）、`upper`、`lower`、`initcap`、`length`、`left(s, n)`、`right(s, n)`、`substr(s, 開始[, 長さ])`（1 始まり、文字単位）、`replace(s, 検索, 置換)`、`regex_replace(s, パターン, 置換)`（グループは `$1`）、`regex_match(s, パターン)`、`regex_extract(s, パターン[, グループ])`、`pad_left(s, n[, 文字])`、`pad_right`、`concat(...)`、`csv_line(区切り, 囲み文字, 値...)`（区切り・囲み文字・改行を含む値だけ囲み、囲み文字は二重にする。CSV の 1 行）、`only_digits`、`remove_digits`、`split_part(s, 区切り, n)`、`normalize_width`（全角英数を半角、半角カナを全角に） |
 | 数値 | `round(x[, 桁])`（四捨五入。負の桁で十の位・百の位…に丸める）、`round_half_even(x[, 桁])`（銀行丸め）、`floor`、`ceil`、`abs`、`mod(a, b)` |
 | 日付 | `year`、`month`、`day`、`quarter`、`day_of_week`（月曜 = 1 … 日曜 = 7）、`day_of_year`、`week_of_year`（ISO 週番号）、`hour`、`minute`、`second`、`add_days(d, n)`、`add_months(d, n)`（31 日は月末日に合わせる）、`add_hours`、`add_minutes`、`add_seconds`、`days_between(開始, 終了)`、`first_day`、`last_day` |
 | 変換 | `to_date(s[, パターン])`、`to_timestamp(s[, パターン])`（パターン省略時は入力ファイルと同じ日付表記を読む: `2026/11/4`、`20261104`、`令和8年11月4日` など）、`format_date(d, パターン)`、`to_text`、`to_number`（業務表記を読む）、`to_integer`（小数はリジェクト） |

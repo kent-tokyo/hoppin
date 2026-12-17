@@ -106,10 +106,12 @@ pub fn transform(type_id: &str) -> Support {
         }
 
         // Phase 3: standard transforms.
-        "Formula" | "RegexEval" | "ConcatFields" | "Coalesce" | "SortedMerge"
-        | "MultiwayMergeJoin" | "JoinRows" | "DBJoin" | "CombinationLookup" | "SetValueField"
-        | "NumberRange" | "CloneRow" | "Flattener" | "SampleRows" | "ReservoirSampling"
-        | "CheckSum" | "DetectLastRow" | "RepeatFields" | "MaskFields" => phase(3),
+        "ConcatFields" => eq("calc"),
+        "Coalesce" => eq("calc"),
+        "Formula" | "RegexEval" | "SortedMerge" | "MultiwayMergeJoin" | "JoinRows" | "DBJoin"
+        | "CombinationLookup" | "SetValueField" | "NumberRange" | "CloneRow" | "Flattener"
+        | "SampleRows" | "ReservoirSampling" | "CheckSum" | "DetectLastRow" | "RepeatFields"
+        | "MaskFields" => phase(3),
 
         // Phase 4: workflows, variables, sub-pipelines.
         "SetVariable" | "SimpleMapping" | "MappingInput" | "MappingOutput" | "RowsToResult"
