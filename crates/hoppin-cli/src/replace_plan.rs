@@ -59,6 +59,7 @@ Excel files (.xlsx, .xlsm, .xlsb, .xls, .ods) are read like `hoppin inspect`:
   --header-row auto|none|N  row with the column names (default auto: skips title rows)
   --header-rows N         the header has N rows; names are joined with _
   --data-start N          first data row
+  --range B3:F200         read only these cells
   --merged keep|fill      fill merged cells with their value
   --skip-hidden           leave out hidden rows and columns
   --xls-codepage N        code page of old .xls files (932, 936, 949, 950)

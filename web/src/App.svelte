@@ -4,6 +4,8 @@
   import { ApiError, health, inspectFile, type Preview, type ReadOptions } from './lib/api';
   import DropZone from './lib/DropZone.svelte';
   import Result from './lib/Result.svelte';
+  import ExcelResult from './lib/ExcelResult.svelte';
+  import { DEFAULT_EXCEL, EXCEL_NAME, inspectExcel, type ExcelOptions, type ExcelPreview } from './lib/excel';
 
   const t = i18n.t;
 
@@ -12,8 +14,10 @@
   let preview = $state<Preview | null>(null);
   let error = $state('');
   let loading = $state(false);
-  let notice = $state('');
   let options = $state<ReadOptions>({ encoding: '', delimiter: '' });
+  let excel = $state<ExcelPreview | null>(null);
+  let excelOptions = $state<ExcelOptions>({ ...DEFAULT_EXCEL });
+  const isExcel = $derived(!!file && EXCEL_NAME.test(file.name));
   // Ignores answers to requests that a newer one replaced.
   let request = 0;
 
@@ -25,6 +29,15 @@
     version = (await health())?.version ?? '';
   });
 
+  /** The error in the UI language when the server gave a code for it. */
+  function errorText(e: unknown): string {
+    if (e instanceof ApiError) {
+      if (e.offline) return t('error.server');
+      if (e.code && i18n.has(`err.${e.code}`)) return t(`err.${e.code}`, e.params);
+    }
+    return String((e as Error).message);
+  }
+
   async function read(f: File, opts: ReadOptions) {
     const id = ++request;
     loading = true;
@@ -35,22 +48,39 @@
     } catch (e) {
       if (id !== request) return;
       preview = null;
-      error = e instanceof ApiError && e.offline ? t('error.server') : String((e as Error).message);
+      error = errorText(e);
+    } finally {
+      if (id === request) loading = false;
+    }
+  }
+
+  // A bad option keeps the last good preview on screen, under the error.
+  async function readExcel(f: File, opts: ExcelOptions) {
+    const id = ++request;
+    loading = true;
+    error = '';
+    try {
+      const p = await inspectExcel(f, opts, i18n.locale);
+      if (id === request) excel = p;
+    } catch (e) {
+      if (id !== request) return;
+      error = errorText(e);
     } finally {
       if (id === request) loading = false;
     }
   }
 
   function choose(f: File) {
-    notice = '';
-    if (/\.(xlsx|xlsm|xls|xlsb|ods)$/i.test(f.name)) {
-      notice = t('drop.excel');
-      return;
-    }
     file = f;
     preview = null;
-    options = { encoding: '', delimiter: '' };
-    read(f, options);
+    excel = null;
+    if (EXCEL_NAME.test(f.name)) {
+      excelOptions = { ...DEFAULT_EXCEL };
+      readExcel(f, excelOptions);
+    } else {
+      options = { encoding: '', delimiter: '' };
+      read(f, options);
+    }
   }
 
   function reread(opts: ReadOptions) {
@@ -58,10 +88,16 @@
     if (file) read(file, opts);
   }
 
+  function rereadExcel(opts: ExcelOptions) {
+    excelOptions = opts;
+    if (file) readExcel(file, opts);
+  }
+
   function reset() {
     request++;
     file = null;
     preview = null;
+    excel = null;
     error = '';
     loading = false;
   }
@@ -97,10 +133,21 @@
   </header>
 
   <main>
-    {#if file && (preview || loading || error)}
+    {#if file && isExcel}
+      <ExcelResult
+        {file}
+        preview={excel}
+        {loading}
+        {error}
+        options={excelOptions}
+        onreread={rereadExcel}
+        onreset={reset}
+        onchoose={choose}
+      />
+    {:else if file && (preview || loading || error)}
       <Result {file} {preview} {loading} {error} {options} onreread={reread} onreset={reset} onchoose={choose} />
     {:else}
-      <DropZone onchoose={choose} {notice} />
+      <DropZone onchoose={choose} />
     {/if}
   </main>
 </div>

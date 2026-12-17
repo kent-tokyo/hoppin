@@ -144,7 +144,7 @@ hoppin hop compare --hop ~/tools/hop sales.hpl  # 比较 Hop 与 Hoppin 的输�
 hoppin serve --open        # http://localhost:4580/
 ```
 
-拖入 CSV / TSV 文件，即可查看 Hoppin 的读取结果：检测到的编码及其可信度、分隔符、列类型、被剔除的行、疑似乱码以及前 200 行。编码和分隔符可以在页面上修改。数据中的文字会按其语言的字形显示（日文、简体中文、繁体中文、韩文），界面支持 ja / en / zh-Hans / zh-Hant / ko。服务器只监听 `127.0.0.1`，文件不会离开本机。
+拖入 CSV / TSV 文件，即可查看 Hoppin 的读取结果：检测到的编码及其可信度、分隔符、列类型、被剔除的行、疑似乱码以及前 200 行。编码和分隔符可以在页面上修改。Excel 文件（`.xlsx`、`.xlsm`、`.xlsb`、`.xls`、`.ods`）会带行号和列标显示工作表本身：用标签切换工作表，点击行号选择标题行，拖动选择单元格则只读取该区域（`B3:F200`），旁边同时显示 Hoppin 的读取结果。数据中的文字会按其语言的字形显示（日文、简体中文、繁体中文、韩文），界面支持 ja / en / zh-Hans / zh-Hant / ko。服务器只监听 `127.0.0.1`，文件不会离开本机。
 
 在 Windows 上，从 [GitHub Release](https://github.com/kent-tokyo/hoppin/releases) 下载并解压 `hoppin-<version>-windows-x64.zip`，双击 `start-hoppin.bat` 即可。它会打开浏览器，关闭控制台窗口即停止 Hoppin。`start-hoppin.bat 4581` 可使用其他端口。
 

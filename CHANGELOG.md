@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Excel in the web UI (roadmap Phase 6): drop an `.xlsx`, `.xlsm`, `.xlsb`, `.xls` or `.ods` file to see the sheet with row numbers and column letters and the table as Hoppin reads it. Switch sheets with tabs, choose the header row (click a row number) and the number of header rows, and drag over cells to read only that range; errors such as a password-protected workbook are shown in the UI language. New API `POST /api/excel`. `--range B3:F200` reads only part of a sheet in `hoppin inspect`, `convert` and `replace` (`B3:F` to the last row, `A:F` whole columns)
+
 ## [0.5.1] - 2026-12-17
 
 Roadmap Phase 4.1: migration accuracy. `hoppin hop analyze` reports what runs with this version, and Hop file copy / move settings carry over.

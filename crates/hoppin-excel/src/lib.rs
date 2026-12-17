@@ -19,6 +19,7 @@ pub mod cell;
 pub mod html;
 pub mod inspect;
 pub mod numfmt;
+pub mod range;
 pub mod sniff;
 mod source;
 pub mod ssml;
@@ -43,6 +44,7 @@ use serde::Serialize;
 pub use cell::Cell;
 pub use inspect::{ExcelInspection, inspect};
 pub use layout::MergedCells;
+pub use range::CellRange;
 pub use sink::{XlsxOptions, XlsxSink};
 pub use sniff::{FileFormat, sniff_path};
 pub use source::{ExcelSource, SheetSelection};
@@ -103,7 +105,7 @@ impl FromStr for HeaderRow {
 }
 
 /// Options for [`ExcelReader`].
-#[derive(Debug, Clone, Default)]
+#[derive(Clone, Default)]
 pub struct ExcelOptions {
     /// `None`: the first sheet.
     pub sheet: Option<SheetRef>,
@@ -133,6 +135,33 @@ pub struct ExcelOptions {
     /// encrypted workbooks) when that is estimated to need more memory than
     /// this many bytes. `.xlsx` and `.xlsb` are streamed and not limited.
     pub max_memory: Option<u64>,
+    /// Read only these cells (`B3:F200`). The header is looked for inside
+    /// the range; row numbers stay those of the sheet.
+    pub range: Option<CellRange>,
+}
+
+// Written by hand so that `range` shows only when set: `replace` keeps
+// this text in its load fingerprint, which must not change for files
+// read as before.
+impl fmt::Debug for ExcelOptions {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mut d = f.debug_struct("ExcelOptions");
+        d.field("sheet", &self.sheet)
+            .field("header", &self.header)
+            .field("xls_codepage", &self.xls_codepage)
+            .field("lang", &self.lang)
+            .field("max_cells", &self.max_cells)
+            .field("password", &self.password)
+            .field("header_rows", &self.header_rows)
+            .field("data_start", &self.data_start)
+            .field("merged", &self.merged)
+            .field("skip_hidden", &self.skip_hidden)
+            .field("max_memory", &self.max_memory);
+        if let Some(r) = &self.range {
+            d.field("range", r);
+        }
+        d.finish()
+    }
 }
 
 /// A workbook password. Its `Debug` output hides the text.
@@ -285,6 +314,7 @@ pub struct ExcelReader {
     hidden_cols: Vec<u32>,
     /// 1-based; earlier rows are skipped once the header is found.
     data_start: u32,
+    range: Option<CellRange>,
 }
 
 /// Decrypts an encrypted OOXML workbook in memory and tells what it holds.
@@ -404,6 +434,7 @@ impl ExcelReader {
                 Vec::new()
             },
             data_start: 0,
+            range: options.range,
         };
         reader.find_header(options.header, options.header_rows.max(1))?;
         if let Some(start) = options.data_start {
@@ -439,10 +470,34 @@ impl ExcelReader {
                     if let Some(fill) = self.merge_fill.as_mut() {
                         fill.apply(r, &mut cells);
                     }
+                    if let Some(range) = &self.range {
+                        if range.ends_before(r + 1) {
+                            self.done = true;
+                            break;
+                        }
+                        if !range.has_row(r + 1) {
+                            continue;
+                        }
+                        if let Some(last) = range.last_col {
+                            cells.truncate(last as usize + 1);
+                        }
+                    }
                     if r + 1 < self.data_start || self.hidden_rows.contains(&r) {
                         continue;
                     }
                     layout::drop_columns(&mut cells, &self.hidden_cols);
+                    if let Some(range) = &self.range
+                        && range.first_col > 0
+                    {
+                        // Hidden columns left of the range are gone already.
+                        let hidden_left = self
+                            .hidden_cols
+                            .iter()
+                            .take_while(|&&c| c < range.first_col)
+                            .count();
+                        let skip = (range.first_col as usize - hidden_left).min(cells.len());
+                        cells.drain(..skip);
+                    }
                     while cells.last().is_some_and(Cell::is_null) {
                         cells.pop();
                     }

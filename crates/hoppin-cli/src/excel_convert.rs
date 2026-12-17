@@ -47,7 +47,7 @@ Options:
                         the same columns, their rows follow each other
   --sheet-column NAME   with several sheets: add a first column NAME holding
                         each row's sheet name
-  --header-row auto|N|none, --header-rows N, --data-start N,
+  --header-row auto|N|none, --header-rows N, --data-start N, --range B3:F200,
   --merged keep|fill, --skip-hidden, --xls-codepage N, --lang LANG,
   --max-cells N, --max-memory SIZE, --password-env VAR
                         as for `hoppin inspect`
