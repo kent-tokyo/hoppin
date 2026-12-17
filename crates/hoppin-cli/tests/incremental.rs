@@ -211,6 +211,7 @@ fn copy_into_server_databases() {
         "HOPPIN_TEST_POSTGRES_URL",
         "HOPPIN_TEST_MYSQL_URL",
         "HOPPIN_TEST_SQLSERVER_URL",
+        "HOPPIN_TEST_ORACLE_URL",
     ] {
         let Ok(to) = std::env::var(var) else {
             eprintln!("skipping: {var} is not set");

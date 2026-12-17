@@ -1,17 +1,19 @@
-# Databases: PostgreSQL, MySQL, MariaDB, SQL Server, SQLite
+# Databases: PostgreSQL, MySQL, MariaDB, SQL Server, Oracle, SQLite
 
 English | [日本語](databases.ja.md)
 
-Hoppin reads from and loads into PostgreSQL, MySQL, MariaDB, SQL Server and SQLite with the same plans and safety rules as Snowflake (`hoppin_core::sql`).
+Hoppin reads from and loads into PostgreSQL, MySQL, MariaDB, SQL Server, Oracle and SQLite with the same plans and safety rules as Snowflake (`hoppin_core::sql`).
 
-| | PostgreSQL | MySQL | MariaDB | SQL Server |
-|---|---|---|---|---|
-| URL | `postgres://user:pass@host:5432/db` | `mysql://user:pass@host:3306/db` | `mariadb://...` or `mysql://...` | `sqlserver://user:pass@host:1433/db` |
-| Tested in CI | 17 | 8.4 | 11 | 2022 |
-| Identifiers | `"売上明細"` | `` `売上明細` `` | `` `売上明細` `` | `[売上明細]` |
-| Stage table | `TEMPORARY`, not schema-qualified | `TEMPORARY`, same database | same as MySQL | `#` temporary table |
+| | PostgreSQL | MySQL | MariaDB | SQL Server | Oracle |
+|---|---|---|---|---|---|
+| URL | `postgres://user:pass@host:5432/db` | `mysql://user:pass@host:3306/db` | `mariadb://...` or `mysql://...` | `sqlserver://user:pass@host:1433/db` | `oracle://user:pass@host:1521/SERVICE` |
+| Tested in CI | 17 | 8.4 | 11 | 2022 | 23ai Free |
+| Identifiers | `"売上明細"` | `` `売上明細` `` | `` `売上明細` `` | `[売上明細]` | `"売上明細"`; `sales` → `"SALES"` |
+| Stage table | `TEMPORARY`, not schema-qualified | `TEMPORARY`, same database | same as MySQL | `#` temporary table | global temporary table, dropped after the load |
 
 SQL Server (2016 or later, Azure SQL): `mssql://` also works. URL options: `trust_server_certificate=true` (a server with a self-signed certificate, such as a new install or the Docker image), `encrypt=true|false|off`, `instance=NAME`. Only SQL Server sign-in (user and password) is supported. Text is always sent as Unicode (`N'...'` literals, `nvarchar` parameters), so it reaches `nvarchar` columns intact; a `varchar` column keeps only the characters of its collation's code page (others become `?`), which `hoppin db check --table` reports. `--create` makes text columns `nvarchar`. Transactions run with `XACT_ABORT ON`. Rows are loaded 20,000 at a time as one JSON parameter read with `OPENJSON` (1M rows in about 8 s on a local server).
+
+Oracle (19c or later; 23ai Free in CI): the last part of the URL is the service name (`FREEPDB1`, `ORCLPDB1`), not a SID. Hoppin talks to the server directly (no Oracle Client install). A lower-case name without quotes, such as `sales` or `sales_注文`, means the table Oracle made from an unquoted name (`SALES`, `SALES_注文`); a mixed-case name (`Sales`) is used exactly. `--create` makes text columns `VARCHAR2(n CHAR)` (character lengths, so 20 Japanese characters fit `VARCHAR2(20 CHAR)`), long text `CLOB` and numbers `NUMBER(p,s)`. `hoppin db check` reports a database character set other than `AL32UTF8` and `VARCHAR2` columns sized in bytes. Oracle stores an empty string as `NULL`. Numbers keep their declared scale when read (`NUMBER(14,2)` gives `1234.50`). Rows are sent 10,000 at a time as one array `INSERT` (1M rows in about 21 s on a local server).
 
 SQLite: `sqlite://売上.db` (or `sqlite://売上.db?mode=rwc` to create it), tested on every PR. It keeps `DECIMAL` as floating point, so totals are compared to 6 decimal places, and an amount that a binary double would change (`99999999999999.99` reads back as `…98`) is refused; it does not enforce `VARCHAR` lengths.
 

@@ -17,6 +17,7 @@
 mod check;
 mod create;
 mod mssql;
+mod oracle;
 mod value;
 
 use std::fmt;
@@ -55,6 +56,7 @@ enum Conn {
     My(MySqlConnection),
     Lite(SqliteConnection),
     Ms(Box<mssql::MsClient>),
+    Ora(Box<oracle::OraConn>),
 }
 
 /// An open database connection.
@@ -76,6 +78,7 @@ pub fn dialect_of_url(url: &str) -> Option<Dialect> {
         "mariadb" => Some(Dialect::MariaDb),
         "sqlite" => Some(Dialect::Sqlite),
         "sqlserver" | "mssql" => Some(Dialect::SqlServer),
+        "oracle" => Some(Dialect::Oracle),
         _ => None,
     }
 }
@@ -102,6 +105,7 @@ async fn run(conn: &mut Conn, sql: &str) -> Result<(), DbError> {
         Conn::My(c) => q.execute(c).await.map(|_| ()),
         Conn::Lite(c) => q.execute(c).await.map(|_| ()),
         Conn::Ms(c) => return mssql::run(c, sql).await,
+        Conn::Ora(c) => return c.run(sql),
     }
     .map_err(DbError::from)
 }
@@ -111,6 +115,7 @@ async fn query_texts(conn: &mut Conn, sql: &str) -> Result<Vec<Vec<Option<String
     let q = sqlx::raw_sql(AssertSqlSafe(sql.to_string()));
     Ok(match conn {
         Conn::Ms(c) => mssql::query_texts(c, sql).await?,
+        Conn::Ora(c) => c.query_texts(sql)?,
         Conn::Pg(c) => q
             .fetch_all(c)
             .await?
@@ -153,11 +158,19 @@ impl Db {
     pub async fn connect(url: &str) -> Result<Db, DbError> {
         let dialect = dialect_of_url(url).ok_or_else(|| {
             DbError(format!(
-                "unsupported database URL {}: use postgres://, mysql://, mariadb://, sqlserver:// or sqlite:",
+                "unsupported database URL {}: use postgres://, mysql://, mariadb://, sqlserver://, oracle:// or sqlite:",
                 redact_url(url)
             ))
         })?;
-        let mut db = if dialect == Dialect::SqlServer {
+        let mut db = if dialect == Dialect::Oracle {
+            let c = oracle::connect(url)?;
+            let version = c.version();
+            return Ok(Db {
+                conn: Conn::Ora(Box::new(c)),
+                dialect,
+                version,
+            });
+        } else if dialect == Dialect::SqlServer {
             Db {
                 conn: Conn::Ms(Box::new(mssql::connect(url).await?)),
                 dialect,
@@ -283,6 +296,14 @@ impl Db {
                     .collect(),
             ));
         }
+        if let Conn::Ora(c) = &mut self.conn {
+            let cols = c.describe(sql)?;
+            return Ok(Schema::new(
+                cols.into_iter()
+                    .map(|(n, t)| Field::new(n, value::data_type(Dialect::Oracle, &t)))
+                    .collect(),
+            ));
+        }
         let sql = AssertSqlSafe(sql.to_string()).into_sql_str();
         let fields = match &mut self.conn {
             Conn::Pg(c) => c
@@ -321,7 +342,7 @@ impl Db {
                     )
                 })
                 .collect(),
-            Conn::Ms(_) => unreachable!("handled above"),
+            Conn::Ms(_) | Conn::Ora(_) => unreachable!("handled above"),
         };
         Ok(Schema::new(fields))
     }
@@ -374,6 +395,18 @@ impl Db {
                 Ok::<_, DbError>(())
             };
         match &mut self.conn {
+            Conn::Ora(c) => {
+                c.for_each_row(sql, |texts| {
+                    emit(
+                        texts
+                            .into_iter()
+                            .map(|t| t.map(String::into_bytes))
+                            .collect(),
+                        None,
+                        &mut report,
+                    )
+                })?;
+            }
             Conn::Ms(c) => {
                 mssql::for_each_row(c, sql, |texts| {
                     emit(
@@ -448,6 +481,16 @@ impl Db {
         };
         let types = self.column_types(table).await?;
         let sql = match d {
+            Dialect::Oracle => format!(
+                "SELECT column_name, {}, CASE WHEN nullable = 'Y' THEN 1 ELSE 0 END, \
+                 CASE WHEN char_length > 0 THEN char_length END \
+                 FROM all_tab_columns WHERE owner = {} AND table_name = {} ORDER BY column_id",
+                oracle::DECLARED,
+                schema.map_or(oracle::CURRENT_SCHEMA.to_string(), |s| {
+                    d.quote_str(&oracle::stored_name(s))
+                }),
+                d.quote_str(&oracle::stored_name(name))
+            ),
             Dialect::Sqlite => format!(
                 "SELECT name, type, \"notnull\" = 0 FROM pragma_table_info({}{}) ORDER BY cid",
                 d.quote_str(name),
@@ -521,6 +564,15 @@ impl Db {
             None => (None, table),
         };
         let sql = match d {
+            Dialect::Oracle => format!(
+                "SELECT column_name, {}, NULL, NULL \
+                 FROM all_tab_columns WHERE owner = {} AND table_name = {} ORDER BY column_id",
+                oracle::DECLARED,
+                schema.map_or(oracle::CURRENT_SCHEMA.to_string(), |s| {
+                    d.quote_str(&oracle::stored_name(s))
+                }),
+                d.quote_str(&oracle::stored_name(name))
+            ),
             Dialect::Sqlite => format!(
                 "SELECT name, type, NULL, NULL FROM pragma_table_info({}{}) ORDER BY cid",
                 d.quote_str(name),
@@ -620,6 +672,7 @@ impl Session for Db {
         match self.conn {
             Conn::Pg(_) => Some((500_000 / columns.max(1)).clamp(1_000, 50_000)),
             Conn::Ms(_) => Some(mssql::ROWS_PER_INSERT),
+            Conn::Ora(_) => Some(oracle::ROWS_PER_INSERT),
             Conn::My(_) | Conn::Lite(_) => None,
         }
     }
@@ -642,6 +695,9 @@ impl Session for Db {
         match &mut self.conn {
             Conn::Ms(c) => mssql::insert_rows(c, table, &cols, columns.len(), rows)
                 .await
+                .map_err(|e| e.0),
+            Conn::Ora(c) => c
+                .insert_rows(table, &cols, columns.len(), rows)
                 .map_err(|e| e.0),
             Conn::Pg(c) => {
                 // COPY in text format: the server converts each value with
@@ -701,7 +757,8 @@ mod tests {
         assert_eq!(dialect_of_url("postgresql://h/db"), Some(Dialect::Postgres));
         assert_eq!(dialect_of_url("MARIADB://h/db"), Some(Dialect::MariaDb));
         assert_eq!(dialect_of_url("sqlserver://h"), Some(Dialect::SqlServer));
-        assert_eq!(dialect_of_url("oracle://h"), None);
+        assert_eq!(dialect_of_url("oracle://h"), Some(Dialect::Oracle));
+        assert_eq!(dialect_of_url("db2://h"), None);
         assert_eq!(dialect_of_url("sqlite::memory:"), Some(Dialect::Sqlite));
         assert_eq!(dialect_of_url("sqlite://売上.db"), Some(Dialect::Sqlite));
         assert_eq!(

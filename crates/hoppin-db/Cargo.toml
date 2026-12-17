@@ -19,6 +19,7 @@ chrono.workspace = true
 futures-util = { version = "0.3", default-features = false }
 hoppin-core.workspace = true
 serde_json.workspace = true
+oracledb = "=26.0.0-beta.6"
 tiberius = { version = "0.12", default-features = false, features = [
     "tds73",
     "rustls",

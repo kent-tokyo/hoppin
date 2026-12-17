@@ -8,6 +8,7 @@
 //! HOPPIN_TEST_POSTGRES_URL=postgres://postgres:hoppin@localhost:5432/hoppin
 //! HOPPIN_TEST_MYSQL_URL=mysql://root:hoppin@localhost:3306/hoppin
 //! HOPPIN_TEST_MARIADB_URL=mariadb://root:hoppin@localhost:3307/hoppin
+//! HOPPIN_TEST_ORACLE_URL=oracle://hoppin:hoppin@localhost:1521/FREEPDB1
 //! HOPPIN_TEST_SQLSERVER_URL=sqlserver://sa:Hoppin_pw1@localhost:1433/hoppin?trust_server_certificate=true
 //! ```
 
@@ -34,6 +35,7 @@ fn urls() -> Vec<(&'static str, String)> {
             ("mysql", "HOPPIN_TEST_MYSQL_URL"),
             ("mariadb", "HOPPIN_TEST_MARIADB_URL"),
             ("sqlserver", "HOPPIN_TEST_SQLSERVER_URL"),
+            ("oracle", "HOPPIN_TEST_ORACLE_URL"),
         ]
         .into_iter()
         .filter_map(|(name, var)| match std::env::var(var) {
@@ -131,14 +133,15 @@ fn create_table(d: Dialect, table: &str, extra: &str) -> String {
         ""
     };
     // SQL Server: NVARCHAR holds CJK text whatever the collation.
-    let text = if d == Dialect::SqlServer {
-        "NVARCHAR"
-    } else {
-        "VARCHAR"
+    // Oracle: VARCHAR2(n CHAR) counts characters, not bytes.
+    let (text, unit) = match d {
+        Dialect::SqlServer => ("NVARCHAR", ""),
+        Dialect::Oracle => ("VARCHAR2", " CHAR"),
+        _ => ("VARCHAR", ""),
     };
     format!(
         "CREATE TABLE {t} (\
-           {} {text}(6) NOT NULL, {} DATE NOT NULL, {} {text}(20) NOT NULL, \
+           {} {text}(6{unit}) NOT NULL, {} DATE NOT NULL, {} {text}(20{unit}) NOT NULL, \
            {} DECIMAL(14,2) NOT NULL{extra}){tail}",
         d.quote_ident("対象月"),
         d.quote_ident("売上日"),
@@ -215,6 +218,9 @@ async fn table_rows(db: &mut Db) -> Vec<Vec<Option<String>>> {
 fn amount_text(d: Dialect, col: &str) -> String {
     if d == Dialect::Sqlite {
         format!("printf('%.2f', {col})")
+    } else if d == Dialect::Oracle {
+        // Oracle's TO_CHAR drops trailing zeros and the leading 0.
+        format!("TO_CHAR({col}, 'FM99999999999999999990.00')")
     } else {
         d.year_month_of_text(col)
     }
@@ -777,6 +783,10 @@ async fn total_mismatch_rolls_back() {
                 d.quote_ident("店舗"),
                 d.quote_ident("店舗")
             ),
+            Dialect::Oracle => format!(
+                "CREATE OR REPLACE TRIGGER hoppin_double BEFORE INSERT ON {t} \
+                 FOR EACH ROW BEGIN :NEW.{amount} := :NEW.{amount} * 2; END;"
+            ),
             Dialect::Sqlite => format!(
                 "CREATE TRIGGER hoppin_double AFTER INSERT ON {t} BEGIN \
                  UPDATE {t} SET {amount} = {amount} * 2 WHERE rowid = NEW.rowid; END"
@@ -867,7 +877,7 @@ async fn november_total(db: &mut Db) -> String {
     let d = db.dialect();
     let rows = db
         .query_text(&format!(
-            "SELECT {} FROM (SELECT SUM({}) AS t FROM {} WHERE {} = '202611') AS s",
+            "SELECT {} FROM (SELECT SUM({}) AS t FROM {} WHERE {} = '202611') s",
             amount_text(d, "t"),
             d.quote_ident("金額"),
             d.quote_name(TABLE),

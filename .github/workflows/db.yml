@@ -1,8 +1,8 @@
 name: Databases
 
-# Tests against real PostgreSQL / MySQL / MariaDB / SQL Server servers. Separate from the
+# Tests against real PostgreSQL / MySQL / MariaDB / SQL Server / Oracle servers. Separate from the
 # main CI so that it only runs (and only takes a runner) when database code
-# changes; one Linux job with four service containers.
+# changes; one Linux job with five service containers.
 
 on:
   push:
@@ -38,9 +38,9 @@ env:
 
 jobs:
   db:
-    name: Databases (PostgreSQL / MySQL / MariaDB / SQL Server)
+    name: Databases (PostgreSQL / MySQL / MariaDB / SQL Server / Oracle)
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 25
     # Official images from the ECR Public mirror: anonymous Docker Hub pulls
     # on GitHub runners hit "429 Too Many Requests" (2026-12-17).
     services:
@@ -80,11 +80,23 @@ jobs:
         options: >-
           --health-cmd "/opt/mssql-tools18/bin/sqlcmd -C -S localhost -U sa -P Hoppin_pw1 -Q 'SELECT 1'"
           --health-interval 5s --health-timeout 5s --health-retries 40
+      oracle:
+        # Oracle Database 23ai Free; APP_USER is created in FREEPDB1.
+        image: ghcr.io/gvenzl/oracle-free:23-slim-faststart
+        env:
+          ORACLE_PASSWORD: Hoppin_pw1
+          APP_USER: hoppin
+          APP_USER_PASSWORD: hoppin
+        ports: ["1521:1521"]
+        options: >-
+          --health-cmd healthcheck.sh --health-interval 10s
+          --health-timeout 5s --health-retries 60
     env:
       HOPPIN_TEST_POSTGRES_URL: postgres://postgres:hoppin@127.0.0.1:5432/hoppin
       HOPPIN_TEST_MYSQL_URL: mysql://root:hoppin@127.0.0.1:3306/hoppin
       HOPPIN_TEST_MARIADB_URL: mariadb://root:hoppin@127.0.0.1:3307/hoppin
       HOPPIN_TEST_SQLSERVER_URL: sqlserver://sa:Hoppin_pw1@127.0.0.1:1433/hoppin?trust_server_certificate=true
+      HOPPIN_TEST_ORACLE_URL: oracle://hoppin:hoppin@127.0.0.1:1521/FREEPDB1
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable

@@ -158,7 +158,7 @@ pub fn open_source(
                     Some(m) => {
                         let d = db.dialect();
                         format!(
-                            "SELECT * FROM ({sql}) AS hoppin_since WHERE {}",
+                            "SELECT * FROM ({sql}) hoppin_since WHERE {}",
                             m.condition(&d.quote_ident(&m.column), |v| d.quote_str(v))
                         )
                     }

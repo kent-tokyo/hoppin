@@ -84,6 +84,9 @@ fn sql_type(d: Dialect, c: &ColumnDef, is_key: bool) -> String {
     if d == Dialect::SqlServer {
         return sqlserver_type(c, is_key);
     }
+    if d == Dialect::Oracle {
+        return oracle_type(c);
+    }
     let my = d.is_mysql_family();
     let lower = c.declared.to_ascii_lowercase();
     match c.ty {
@@ -160,6 +163,40 @@ fn sqlserver_type(c: &ColumnDef, is_key: bool) -> String {
     }
 }
 
+/// Oracle types: lengths in characters (a Japanese character is 3 bytes
+/// in AL32UTF8), `NUMBER(p,s)` for decimals and integers.
+fn oracle_type(c: &ColumnDef) -> String {
+    let lower = c.declared.to_ascii_lowercase();
+    match c.ty {
+        ColumnType::Integer => "NUMBER(19)".into(),
+        ColumnType::Decimal { precision, scale } => match (precision, scale) {
+            (Some(p), s) if p <= 38 => format!("NUMBER({p},{})", s.unwrap_or(0)),
+            _ => "NUMBER".into(),
+        },
+        ColumnType::Float => "BINARY_DOUBLE".into(),
+        ColumnType::Date => "DATE".into(),
+        ColumnType::Timestamp => "TIMESTAMP(6)".into(),
+        ColumnType::Other
+            if lower.starts_with("bool") || lower == "tinyint(1)" || lower == "bit" =>
+        {
+            "NUMBER(1)".into()
+        }
+        ColumnType::Other => match c.length {
+            Some(n)
+                if n <= 2000
+                    && !lower.contains("var")
+                    && (lower.starts_with("char")
+                        || lower.starts_with("nchar")
+                        || lower == "bpchar") =>
+            {
+                format!("CHAR({n} CHAR)")
+            }
+            Some(n) if n <= 4000 => format!("VARCHAR2({n} CHAR)"),
+            _ => "CLOB".into(),
+        },
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -222,5 +259,16 @@ mod tests {
         assert!(ms.contains("[備考] NVARCHAR(MAX)"), "{ms}");
         assert!(ms.contains("[済] BIT"), "{ms}");
         assert!(ms.contains("[日時] DATETIME2(6)"), "{ms}");
+        let ora = create_table(Dialect::Oracle, "sales.売上", &cols, &keys);
+        assert!(
+            ora.starts_with("CREATE TABLE \"SALES\".\"売上\" ("),
+            "{ora}"
+        );
+        assert!(
+            ora.contains("\"伝票番号\" VARCHAR2(20 CHAR) NOT NULL"),
+            "{ora}"
+        );
+        assert!(ora.contains("\"金額\" NUMBER(14,2)"), "{ora}");
+        assert!(ora.contains("\"備考\" CLOB"), "{ora}");
     }
 }

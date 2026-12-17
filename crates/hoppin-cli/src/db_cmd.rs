@@ -7,7 +7,7 @@ use hoppin_core::output::OutputFile;
 use hoppin_db::{Db, Level, redact_url};
 
 pub const HELP: &str = "\
-hoppin db: PostgreSQL / MySQL / MariaDB / SQL Server / SQLite
+hoppin db: PostgreSQL / MySQL / MariaDB / SQL Server / Oracle / SQLite
 
 Usage:
   hoppin db check  [--url URL] [--table NAME]
@@ -21,6 +21,7 @@ URL (or the HOPPIN_DB_URL environment variable, which keeps the password
 out of your shell history):
   postgres://user:password@host:5432/database
   sqlserver://user:password@host:1433/database[?trust_server_certificate=true]
+  oracle://user:password@host:1521/service_name
   mysql://user:password@host:3306/database
   mariadb://user:password@host:3306/database
   sqlite://file.db

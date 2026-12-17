@@ -474,7 +474,7 @@ pub fn plan_replace(
         .filter(|_| !meta.source_files.is_empty())
         .map(|fp| {
             format!(
-                "SELECT COUNT(*) FROM (\n  {}\n) AS last_load \
+                "SELECT COUNT(*) FROM (\n  {}\n) last_load \
              WHERE fingerprint = {}",
                 d.select_first(
                     "fingerprint",
@@ -545,7 +545,8 @@ pub fn plan_replace(
         steps.push(Step::ExpectZero {
             sql: format!(
                 "SELECT (SELECT COUNT(*) FROM {table} WHERE {in_months})\n  \
-                 - (SELECT COUNT(*) FROM {stage})"
+                 - (SELECT COUNT(*) FROM {stage}){}",
+                d.from_dual()
             ),
             reason: "row count in the target does not match the source".into(),
         });
@@ -768,20 +769,30 @@ pub fn plan_merge(
                 .map(|c| format!("t.{} = s.{}", q(c), q(c)))
                 .collect::<Vec<_>>()
                 .join(", ");
-            format!("UPDATE {table} AS t JOIN {stage} AS s ON {on}\n  SET {set}")
+            format!("UPDATE {table} t JOIN {stage} s ON {on}\n  SET {set}")
         } else if d == Dialect::SqlServer {
             let set = set_cols
                 .iter()
                 .map(|c| format!("t.{} = s.{}", q(c), q(c)))
                 .collect::<Vec<_>>()
                 .join(", ");
-            format!("UPDATE t SET {set}\n  FROM {table} AS t JOIN {stage} AS s ON {on}")
+            format!("UPDATE t SET {set}\n  FROM {table} t JOIN {stage} s ON {on}")
+        } else if d == Dialect::Oracle {
+            let set = set_cols
+                .iter()
+                .map(|c| format!("t.{} = s.{}", q(c), q(c)))
+                .collect::<Vec<_>>()
+                .join(", ");
+            format!(
+                "MERGE INTO {table} t USING {stage} s ON ({on})\n  WHEN MATCHED THEN UPDATE SET {set}"
+            )
         } else {
             let set = set_cols
                 .iter()
                 .map(|c| format!("{} = s.{}", q(c), q(c)))
                 .collect::<Vec<_>>()
                 .join(", ");
+            // SQLite needs AS for an UPDATE/DELETE alias.
             format!("UPDATE {table} AS t SET {set}\n  FROM {stage} AS s WHERE {on}")
         });
     }
@@ -793,14 +804,17 @@ pub fn plan_merge(
             .collect::<Vec<_>>()
             .join(", ");
         writes.push(format!(
-            "INSERT INTO {table} ({})\n  SELECT {s_cols} FROM {stage} AS s\n  \
-             WHERE NOT EXISTS (SELECT 1 FROM {table} AS t WHERE {on})",
+            "INSERT INTO {table} ({})\n  SELECT {s_cols} FROM {stage} s\n  \
+             WHERE NOT EXISTS (SELECT 1 FROM {table} t WHERE {on})",
             c.cols
         ));
     }
     if mode == MergeMode::Delete {
         writes.push(if d.is_mysql_family() || d == Dialect::SqlServer {
-            format!("DELETE t FROM {table} AS t JOIN {stage} AS s ON {on}")
+            format!("DELETE t FROM {table} t JOIN {stage} s ON {on}")
+        } else if d == Dialect::Oracle {
+            // Oracle rejects AS before a table alias.
+            format!("DELETE FROM {table} t\n  WHERE EXISTS (SELECT 1 FROM {stage} s WHERE {on})")
         } else {
             format!(
                 "DELETE FROM {table} AS t\n  WHERE EXISTS (SELECT 1 FROM {stage} AS s WHERE {on})"
@@ -810,7 +824,7 @@ pub fn plan_merge(
     let mut checks = vec![Step::ExpectZero {
         sql: format!(
             "SELECT COUNT(*) FROM (SELECT {key_list} FROM {stage}\n  \
-             GROUP BY {key_list} HAVING COUNT(*) > 1) AS dup"
+             GROUP BY {key_list} HAVING COUNT(*) > 1) dup"
         ),
         reason: format!(
             "the source has the same key ({}) more than once; remove the duplicates \
@@ -821,8 +835,8 @@ pub fn plan_merge(
     if mode == MergeMode::Update {
         checks.push(Step::ExpectZero {
             sql: format!(
-                "SELECT COUNT(*) FROM {stage} AS s\n  \
-                 WHERE NOT EXISTS (SELECT 1 FROM {table} AS t WHERE {on})"
+                "SELECT COUNT(*) FROM {stage} s\n  \
+                 WHERE NOT EXISTS (SELECT 1 FROM {table} t WHERE {on})"
             ),
             reason: format!(
                 "source rows have no matching key ({}) in {}; use mode = \"upsert\" to add them",
@@ -1138,7 +1152,7 @@ mod tests {
         let p = plan_replace(Dialect::Postgres, &target("t"), &col, &nov, &m).unwrap();
         let check = p.unchanged_check.clone().unwrap();
         // PostgreSQL and MySQL need an alias on the derived table.
-        assert!(check.contains(") AS last_load WHERE fingerprint = 'sha256:"));
+        assert!(check.contains(") last_load WHERE fingerprint = 'sha256:"));
         assert!(p.to_sql_script().contains("'sha256:ab', 'sha256:"));
         // A different read setting changes the fingerprint.
         let m2 = LoadMeta {

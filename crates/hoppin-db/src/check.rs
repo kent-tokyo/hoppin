@@ -55,6 +55,8 @@ pub async fn run(db: &mut Db, table: Option<&str>) -> Result<Vec<Finding>, DbErr
         postgres(db, table, &mut out).await?;
     } else if db.dialect() == Dialect::SqlServer {
         sqlserver(db, table, &mut out).await?;
+    } else if db.dialect() == Dialect::Oracle {
+        oracle(db, table, &mut out).await?;
     } else {
         mysql(db, table, &mut out).await?;
     }
@@ -259,6 +261,95 @@ async fn sqlserver(
                 "columns that store characters outside their code page as '?': {}; \
                  change them to nvarchar to keep any CJK text",
                 cols.join(", ")
+            ),
+        ));
+    }
+    Ok(())
+}
+
+async fn oracle(db: &mut Db, table: Option<&str>, out: &mut Vec<Finding>) -> Result<(), DbError> {
+    let r = db
+        .query_text(
+            "SELECT \
+             (SELECT value FROM nls_database_parameters WHERE parameter = 'NLS_CHARACTERSET'), \
+             (SELECT value FROM nls_database_parameters WHERE parameter = 'NLS_NCHAR_CHARACTERSET'), \
+             (SELECT value FROM nls_session_parameters WHERE parameter = 'NLS_LENGTH_SEMANTICS') \
+             FROM DUAL",
+        )
+        .await?;
+    let r = one(&r);
+    let (cs, ncs, sem) = (r[0].clone(), r[1].clone(), r[2].clone());
+    out.push(if cs == "AL32UTF8" {
+        Finding::new(Level::Ok, "database character set AL32UTF8: VARCHAR2 holds any CJK text")
+    } else if cs == "UTF8" {
+        Finding::new(
+            Level::Warn,
+            "database character set UTF8 (CESU-8): 4-byte characters such as 𠮷 and emoji take 6 bytes; AL32UTF8 is the standard choice",
+        )
+    } else {
+        Finding::new(
+            Level::Warn,
+            format!(
+                "database character set {cs}: VARCHAR2 / CLOB columns cannot hold every Japanese, Chinese and Korean character \
+                 (they become '?' or ¿); use NVARCHAR2 ({ncs}) columns for that text"
+            ),
+        )
+    });
+    if sem != "CHAR" {
+        out.push(Finding::new(
+            Level::Info,
+            format!(
+                "length semantics {sem}: VARCHAR2(20) means 20 bytes, about 6 Japanese characters in AL32UTF8; \
+                 declare lengths as VARCHAR2(20 CHAR)"
+            ),
+        ));
+    }
+    out.push(Finding::new(
+        Level::Info,
+        "Oracle stores an empty text as NULL: an empty cell arrives as NULL, and a NOT NULL text column rejects it",
+    ));
+    let Some(t) = table else {
+        return Ok(());
+    };
+    let d = Dialect::Oracle;
+    let (owner, name) = match t.rsplit_once('.') {
+        Some((s, n)) => (d.quote_str(&crate::oracle::stored_name(s)), n),
+        None => (crate::oracle::CURRENT_SCHEMA.to_string(), t),
+    };
+    let rows = db
+        .query_text(&format!(
+            "SELECT column_name, data_type, data_length, char_used FROM all_tab_columns \
+             WHERE owner = {owner} AND table_name = {} ORDER BY column_id",
+            d.quote_str(&crate::oracle::stored_name(name))
+        ))
+        .await?;
+    if rows.is_empty() {
+        out.push(Finding::new(
+            Level::Error,
+            format!(
+                "table {t} not found (unquoted names are stored in upper case: {})",
+                crate::oracle::stored_name(name).to_uppercase()
+            ),
+        ));
+        return Ok(());
+    }
+    out.push(Finding::new(
+        Level::Ok,
+        format!("table {t}: {} columns", rows.len()),
+    ));
+    let g = |r: &Vec<Option<String>>, i: usize| r.get(i).cloned().flatten().unwrap_or_default();
+    let bytes: Vec<String> = rows
+        .iter()
+        .filter(|r| matches!(g(r, 1).as_str(), "VARCHAR2" | "CHAR") && g(r, 3) == "B")
+        .map(|r| format!("{} {}({} BYTE)", g(r, 0), g(r, 1), g(r, 2)))
+        .collect();
+    if !bytes.is_empty() {
+        out.push(Finding::new(
+            Level::Warn,
+            format!(
+                "columns sized in bytes: {}; a Japanese character takes 3 bytes, so values may not fit \
+                 (ORA-12899); declare them in CHAR",
+                bytes.join(", ")
             ),
         ));
     }

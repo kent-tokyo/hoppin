@@ -1,17 +1,19 @@
-# データベース: PostgreSQL・MySQL・MariaDB・SQL Server・SQLite
+# データベース: PostgreSQL・MySQL・MariaDB・SQL Server・Oracle・SQLite
 
 [English](databases.md) | 日本語
 
-Hoppin は PostgreSQL・MySQL・MariaDB・SQL Server・SQLite からの読み込みと、これらへの取り込みに対応する。実行計画と安全ルールは Snowflake と共通（`hoppin_core::sql`）。
+Hoppin は PostgreSQL・MySQL・MariaDB・SQL Server・Oracle・SQLite からの読み込みと、これらへの取り込みに対応する。実行計画と安全ルールは Snowflake と共通（`hoppin_core::sql`）。
 
-| | PostgreSQL | MySQL | MariaDB | SQL Server |
-|---|---|---|---|---|
-| URL | `postgres://user:pass@host:5432/db` | `mysql://user:pass@host:3306/db` | `mariadb://...` または `mysql://...` | `sqlserver://user:pass@host:1433/db` |
-| CI でテストする版 | 17 | 8.4 | 11 | 2022 |
-| 識別子 | `"売上明細"` | `` `売上明細` `` | `` `売上明細` `` | `[売上明細]` |
-| ステージ表 | `TEMPORARY`（スキーマ修飾なし） | `TEMPORARY`（同じデータベース） | MySQL と同じ | `#` 一時テーブル |
+| | PostgreSQL | MySQL | MariaDB | SQL Server | Oracle |
+|---|---|---|---|---|---|
+| URL | `postgres://user:pass@host:5432/db` | `mysql://user:pass@host:3306/db` | `mariadb://...` または `mysql://...` | `sqlserver://user:pass@host:1433/db` | `oracle://user:pass@host:1521/SERVICE` |
+| CI でテストする版 | 17 | 8.4 | 11 | 2022 | 23ai Free |
+| 識別子 | `"売上明細"` | `` `売上明細` `` | `` `売上明細` `` | `[売上明細]` | `"売上明細"`。`sales` → `"SALES"` |
+| ステージ表 | `TEMPORARY`（スキーマ修飾なし） | `TEMPORARY`（同じデータベース） | MySQL と同じ | `#` 一時テーブル | グローバル一時表（取り込み後に削除） |
 
 SQL Server（2016 以降、Azure SQL）: `mssql://` でもよい。URL のオプション: `trust_server_certificate=true`（自己署名証明書のサーバー。新規インストールや Docker イメージなど）、`encrypt=true|false|off`、`instance=NAME`。認証は SQL Server 認証（ユーザーとパスワード）のみ。テキストは常に Unicode で送る（`N'...'` リテラル、`nvarchar` パラメーター）ので、`nvarchar` 列にはそのまま入る。`varchar` 列は照合順序のコードページにある文字しか保持できず（ほかは `?` になる）、`hoppin db check --table` が報告する。`--create` はテキスト列を `nvarchar` で作る。トランザクションは `XACT_ABORT ON` で実行する。行は 2 万行ずつ 1 つの JSON パラメーターにまとめ、`OPENJSON` で読ませる（ローカルのサーバーで 100 万行約 8 秒）。
+
+Oracle（19c 以降。CI は 23ai Free）: URL の最後はサービス名（`FREEPDB1`、`ORCLPDB1`）で、SID ではない。サーバーと直接通信する（Oracle Client のインストール不要）。`sales` や `sales_注文` のように引用符なしの小文字の名前は、Oracle が引用符なしの名前から作った表（`SALES`、`SALES_注文`）を指す。大文字小文字が混ざった名前（`Sales`）はそのまま使う。`--create` はテキスト列を `VARCHAR2(n CHAR)`（文字数単位なので日本語 20 文字が `VARCHAR2(20 CHAR)` に入る）、長いテキストを `CLOB`、数値を `NUMBER(p,s)` で作る。`hoppin db check` は `AL32UTF8` 以外のデータベース文字セットと、バイト単位の `VARCHAR2` 列を報告する。Oracle は空文字列を `NULL` として保存する。読み込んだ数値は宣言された小数桁を保つ（`NUMBER(14,2)` は `1234.50`）。行は 1 万行ずつ 1 回の配列 `INSERT` で送る（ローカルのサーバーで 100 万行約 21 秒）。
 
 SQLite: `sqlite://売上.db`（新規作成は `sqlite://売上.db?mode=rwc`）。毎 PR でテストする。`DECIMAL` を浮動小数点で保持するため、合計は小数 6 桁で照合し、倍精度浮動小数点で値が変わる金額（`99999999999999.99` は `…98` になる）はエラーにする。`VARCHAR` の長さは強制しない。
 
