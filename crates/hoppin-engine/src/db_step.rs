@@ -136,12 +136,14 @@ pub fn open_source(
     url: &str,
     query: Option<&str>,
     table: Option<&str>,
+    point: Option<crate::checkpoint::Point>,
 ) -> Result<Box<dyn RecordSource>, String> {
     let (tx, rx) = sync_channel(QUEUE);
     let url = url.to_string();
     let query = query.map(str::to_string);
     let table = table.map(str::to_string);
     let name = table.clone().unwrap_or_else(|| "query".into());
+    let since = point.as_ref().and_then(|p| p.since.clone());
     thread::spawn(move || {
         let result = runtime().and_then(|rt| {
             rt.block_on(async {
@@ -150,6 +152,17 @@ pub fn open_source(
                     (Some(q), _) => q.clone(),
                     (None, Some(t)) => db.select_all(t),
                     (None, None) => unreachable!("checked when parsing"),
+                };
+                // Only the rows after the last checkpoint.
+                let sql = match &since {
+                    Some(m) => {
+                        let d = db.dialect();
+                        format!(
+                            "SELECT * FROM ({sql}) AS hoppin_since WHERE {}",
+                            m.condition(&d.quote_ident(&m.column), |v| d.quote_str(v))
+                        )
+                    }
+                    None => sql,
                 };
                 db.copy_query(&sql, &mut SendSink(tx.clone()))
                     .await
@@ -160,7 +173,53 @@ pub fn open_source(
             let _ = tx.send(Msg::Error(e));
         }
     });
-    Ok(Box::new(RecvSource::open(rx, name)?))
+    let source = RecvSource::open(rx, name)?;
+    let Some(point) = point else {
+        return Ok(Box::new(source));
+    };
+    let Some(column) = source.schema.index_of(&point.column) else {
+        let names: Vec<&str> = source.schema.names().collect();
+        let hint = crate::suggest::closest(&point.column, names.iter().copied())
+            .map(|c| format!(" (did you mean `{c}`?)"))
+            .unwrap_or_default();
+        return Err(format!(
+            "incremental column `{}` is not in the result{hint}; columns: {}",
+            point.column,
+            names.join(", ")
+        ));
+    };
+    Ok(Box::new(Watch {
+        inner: source,
+        column,
+        point,
+    }))
+}
+
+/// Notes the highest value of the incremental column while rows pass.
+struct Watch {
+    inner: RecvSource,
+    column: usize,
+    point: crate::checkpoint::Point,
+}
+
+impl RecordSource for Watch {
+    fn schema(&self) -> &Schema {
+        self.inner.schema()
+    }
+
+    fn next_item(&mut self) -> Result<Option<Item>, DataError> {
+        let item = self.inner.next_item()?;
+        if let Some(Item::Row(r)) = &item
+            && let Some(v) = r.values.get(self.column)
+        {
+            self.point.see(v);
+        }
+        Ok(item)
+    }
+
+    fn name(&self) -> String {
+        self.inner.name()
+    }
 }
 
 fn load_id() -> String {

@@ -142,7 +142,8 @@ Order of work: MySQL bulk load, PostgreSQL `COPY`, upsert / merge, incremental s
 - [x] Bulk loads: `db-output` uses `COPY` on PostgreSQL and loads straight into the table inside the transaction (no stage table) when adding rows; 1M rows: PostgreSQL 4.5 s → 2.8 s, MySQL 8.4 s → 6.3 s. Apache Hop's PostgreSQL and MySQL bulk loaders are imported as `db-output`
 - [x] Upsert, update and delete by key (`db-output` `mode`; Hop Insert / update, Update, Delete imported)
 - [ ] Load strategies: Append, Replace, Period Replace (done), Upsert (done), Merge (synchronize after merge)
-- [ ] Incremental sync (only new or changed files / rows)
+- [x] Incremental sync from databases: `db-input` `incremental` with checkpoints saved after a successful run, `hoppin run --full`
+- [ ] Incremental sync of files (only new or changed files)
 - [ ] Schema evolution (new columns, type changes) with a confirmation step
 
 ## Phase 6 — Web GUI, tests and operations (0.7.0)

@@ -47,7 +47,7 @@ file = "out/売上_${YM}.csv"
 |---|---|
 | `csv-input` | `file`。`encoding`（省略時は自動判定）、`delimiter`（自動判定。タブは `\t`）、`header`（`true` / `false`。自動判定） |
 | `excel-input` | `file`。`sheet`（省略時は先頭のシート）、`header-row`（1 始まり。`0` はヘッダーなし。省略時は自動判定）、`range`（読むセル範囲 `B3:F200`。`B3:F` は最終行まで） |
-| `db-input` | `url`。`query`（`SELECT ...`）または `table`（`schema.table`。全行を読む） |
+| `db-input` | `url`。`query`（`SELECT ...`）または `table`（`schema.table`。全行を読む）。`incremental`（列名。前回以降の行だけを読む） |
 | `select` | `columns = ["a", "b"]`: この列だけをこの順で残す |
 | `remove` | `columns = ["a"]`: この列を削除 |
 | `rename` | `columns = { "旧" = "新" }` |
@@ -150,6 +150,27 @@ update = ["金額"]        # 任意: 上書きする列（既定はキー以外�
 ```
 
 `mode = "update"` は更新だけを行い、テーブルにないキーの行があれば何も変更せずに止まる。`mode = "delete"` は入力にあるキーの行を削除する。行はいったんステージテーブルに入れ、1 つのトランザクションでテーブルを変更する。入力に同じキーが 2 回以上あれば止まる（先に `unique` などで重複を除く）。キーは `=` で比較するので、キーが空の行はどの行にも一致しない（Apache Hop と同じ）。ユニークインデックスは不要。
+
+### 増分ロード
+
+```toml
+[[steps]]
+name = "注文"
+type = "db-input"
+url = "${SHOP_URL}"
+table = "orders"
+incremental = "更新日時"   # 前回より後の値の行だけを読む
+
+[[steps]]
+name = "注文コピー"
+type = "db-output"
+url = "${DWH_URL}"
+table = "orders"
+mode = "upsert"
+keys = ["注文番号"]
+```
+
+初回は全行を読む。実行が成功するたびに、その列の最大値を定義ファイルの隣の状態ファイル（`注文同期.hoppin.toml` → `注文同期.hoppin.state.json`）に保存し、次回はそれより大きい値の行だけを読む（`WHERE 更新日時 > '2026-12-02 09:30:00'`）。チェックポイントはすべての出力がコミットされてから保存するので、失敗した実行の後は同じ行をもう一度読む。`hoppin run --full` は全行を読み、新しいチェックポイントを保存する。値が増える一方の列（更新日時や増えていく ID）を使う（チェックポイントと同じ値で後から書かれた行は読まれない）。`mode = "upsert"` と組み合わせると、変更された行は古い行を置き換え、再実行しても問題が起きない。
 
 ## 条件式
 

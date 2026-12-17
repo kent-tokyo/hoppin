@@ -146,6 +146,9 @@ pub enum StepKind {
         query: Option<String>,
         /// a table (`schema.table`) to read whole.
         table: Option<String>,
+        /// Read only rows whose value in this column is above the highest
+        /// value of the last successful run (saved in the state file).
+        incremental: Option<String>,
     },
     /// Add the rows to a table, in one transaction: all rows or none.
     DbOutput {
@@ -835,7 +838,7 @@ pub fn step_keys(ty: &str) -> Option<&'static [&'static str]> {
         "excel-input" => &["file", "sheet", "header-row", "range"],
         "csv-output" => &["file", "encoding", "delimiter"],
         "excel-output" => &["file"],
-        "db-input" => &["url", "query", "table"],
+        "db-input" => &["url", "query", "table", "incremental"],
         "db-output" => &["url", "table", "truncate", "mode", "keys", "update"],
         "select" | "remove" | "rename" | "constant" | "cast" => &["columns"],
         "filter" => &["condition"],
@@ -980,7 +983,12 @@ fn parse_step(t: &Table, n: usize) -> Result<StepDef, String> {
                     "{what}: a db-input step needs either `query` (query = \"SELECT ...\") or `table` (table = \"sales\"), not both"
                 ));
             }
-            StepKind::DbInput { url, query, table }
+            StepKind::DbInput {
+                url,
+                query,
+                table,
+                incremental: opt("incremental")?,
+            }
         }
         "db-output" => {
             let truncate = match get("truncate") {
@@ -1625,10 +1633,16 @@ impl PipelineDef {
                 StepKind::ExcelOutput { file } => {
                     let _ = writeln!(o, "file = {}", q(file));
                 }
-                StepKind::DbInput { url, query, table } => {
+                StepKind::DbInput {
+                    url,
+                    query,
+                    table,
+                    incremental,
+                } => {
                     let _ = writeln!(o, "url = {}", q(url));
                     opt(&mut o, "query", query);
                     opt(&mut o, "table", table);
+                    opt(&mut o, "incremental", incremental);
                 }
                 StepKind::DbOutput {
                     url,

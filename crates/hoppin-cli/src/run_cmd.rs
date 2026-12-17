@@ -10,7 +10,7 @@ hoppin run: run a pipeline or workflow definition (.toml)
 
 Usage:
   hoppin run [--param NAME=VALUE]... [--env-file FILE] [--check] [--json]
-             <pipeline.toml | workflow.toml>
+             [--full] <pipeline.toml | workflow.toml>
 
 A definition lists steps: inputs (csv-input, excel-input, db-input),
 transforms (select, remove, rename, constant, cast, filter, pass) and
@@ -33,6 +33,10 @@ Options:
   --json              print the result as JSON (also when it fails)
   --check             open the inputs and check every step's columns, then
                       print the columns after each step; nothing is written
+  --full              db-input steps with `incremental` read every row, not
+                      only the rows after the saved checkpoint (the new
+                      checkpoint is still saved, in NAME.state.json next to
+                      the definition)
 
 Relative paths in the file are relative to the file's folder. Outputs are
 all-or-nothing: files are written under temporary names and database rows
@@ -64,6 +68,7 @@ fn execute(args: &[String], json: bool) -> Result<u8, String> {
     let mut params = Vec::new();
     let mut env_file = Vec::new();
     let mut check = false;
+    let mut full = false;
     let mut file: Option<PathBuf> = None;
     let mut it = args.iter();
     while let Some(a) = it.next() {
@@ -73,6 +78,7 @@ fn execute(args: &[String], json: bool) -> Result<u8, String> {
                 return Ok(0);
             }
             "--check" => check = true,
+            "--full" => full = true,
             "--json" => {}
             "--env-file" => {
                 let f = it
@@ -113,6 +119,8 @@ fn execute(args: &[String], json: bool) -> Result<u8, String> {
             params,
             use_env: true,
             env_file,
+            state_file: None,
+            full,
             progress: None,
         };
         return run_workflow(&file, &def, &opts, check, json);
@@ -127,6 +135,8 @@ fn execute(args: &[String], json: bool) -> Result<u8, String> {
         params,
         use_env: true,
         env_file,
+        state_file: Some(hoppin_engine::checkpoint::state_file(&file)),
+        full,
         progress: None,
     };
     let label = if def.name.is_empty() {
@@ -191,6 +201,9 @@ fn execute(args: &[String], json: bool) -> Result<u8, String> {
             "outputs": ends(&r.outputs),
             "steps": steps,
             "rejects": rejects,
+            "checkpoints": r.checkpoints.iter().map(|(step, m)| serde_json::json!({
+                "step": step, "column": m.column, "value": m.value,
+            })).collect::<Vec<_>>(),
         });
         println!("{}", serde_json::to_string_pretty(&out).expect("JSON"));
         return Ok(if rep.rejected > 0 { 2 } else { 0 });
@@ -206,6 +219,9 @@ fn execute(args: &[String], json: bool) -> Result<u8, String> {
         n(rep.rejected),
         rep.elapsed.as_secs_f64()
     );
+    for (step, m) in &r.checkpoints {
+        println!("  checkpoint {step}: {} = {}", m.column, m.value);
+    }
     let graph = r.inputs.len() > 1
         || r.outputs.len() > 1
         || r.steps.iter().any(|s| s.to_false > 0 || s.to_error > 0);
