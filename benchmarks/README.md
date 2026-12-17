@@ -140,6 +140,29 @@ run above (not re-run).
 All three converted files are byte-identical to the generated UTF-8 file.
 The gb18030 convert runs were 1.98 s, 2.46 s and 2.48 s.
 
+#### Re-measured on 0.6.0
+
+The Mac numbers above are from cd14b53 (before 0.2.0). Same 4-CPU Linux
+cloud VM for both builds, 10,000,000 rows, median of 3 runs, wall time and
+peak RSS from `measure.py` (it reports Python's own RSS, about 13 MB, when
+the child's is smaller):
+
+| Task | Input | cd14b53 | 0.6.0 | Speed-up | RSS cd14b53 → 0.6.0 |
+|---|---|---:|---:|---:|---:|
+| inspect | utf-8 (800 MB) | 3.87 s | 2.50 s | 1.55× | ≤13 → 29 MB |
+| inspect | cp932 (660 MB) | 4.12 s | 3.28 s | 1.26× | ≤13 → 28 MB |
+| inspect | gb18030 (693 MB) | 5.08 s | 3.50 s | 1.45× | ≤13 → 28 MB |
+| convert → utf-8 | utf-8 | 4.56 s | 2.91 s | 1.57× | ≤13 → 26 MB |
+| convert → utf-8 | cp932 | 4.28 s | 2.99 s | 1.43× | ≤13 → 24 MB |
+| convert → utf-8 | gb18030 | 4.31 s | 3.36 s | 1.28× | ≤13 → 24 MB |
+
+0.6.0 is faster than the build measured on the Mac, so the 4.0–5.8× lead
+over Hop there still holds as a lower bound (Hop was not re-run). Memory
+grew to under 30 MB because the CLI now uses mimalloc, which made
+multi-threaded pipelines faster; that is still under 7 % of Hop's 450–550 MB.
+All converted files are byte-identical to the generated UTF-8 file. The VM
+is noisy: single runs varied by up to 1 s.
+
 #### Excel and database loads (after 0.1.2)
 
 Same VM. A 300,000-row `.xlsx` of the same sales data written by
