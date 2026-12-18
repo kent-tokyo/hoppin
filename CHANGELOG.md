@@ -12,7 +12,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The web editor's preview no longer runs steps that change data outside the pipeline: a `db-query` whose SQL is not a plain `SELECT` (or that has `execute` or `query-column`), `db-output`, `db-sync`, `dimension`, `kafka-output`, `run-each`, and `http` with a method other than GET / HEAD / OPTIONS. The preview names the step and runs nothing; before, a `db-query` with UPDATE before the previewed step updated the table. ([#179])
 - Python: `to_pandas()` keeps integers exact. An integer column becomes pandas' nullable `Int64`, where before a column with an empty value turned into floats and integers above 2^53 changed (9007199254740993 became 9007199254740992). Boolean columns become `boolean`. `to_polars()` and `to_arrow()` now take their column types from Hoppin's types (`Int64`, `Decimal`, `Date`, `Datetime`), and a database decimal column whose scale the database does not report gets a scale wide enough for its values. ([#179])
 - Python: `collect()` (and every `read_...`) failed on a database `DECIMAL` column with digits after the point ("has more than 0 digits after the point"). It now takes the rows from the engine in memory instead of through a temporary Parquet file. ([#179])
-- Hop unit tests: 78 of the 86 runnable tests of Hop 2.20's `transforms` project now give Hop's rows (67 in 0.8.0) ([#NN]). Fixes found by them:
+- Hop unit tests: 78 of the 86 runnable tests of Hop 2.20's `transforms` project now give Hop's rows (67 in 0.8.0) ([#180]). Fixes found by them:
   - `md5()`, `sha1()`, `sha256()`, `sha384()`, `sha512()`, `crc32()` and `adler32()` give NULL when every value is NULL (as Hop's Add a checksum), not the checksum of nothing.
   - YAML input: a `|` block that ends the file without a line break no longer gets one.
   - A pipeline test compares a number exactly before rounding it to the decimals of the column's format, so `0.085` with `#.#` matches `0.085` as written.
@@ -22,10 +22,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Python tests for every type through Python, pandas, Polars and Arrow (each its own test, all installed in CI). A write / read / failed-load / upsert test runs against MySQL, MariaDB and PostgreSQL in the database CI. After each PyPI release, `hoppin` is installed from PyPI on Linux, macOS and Windows and run. ([#179])
 - Web UI: preview tables (file check, Excel and step previews) sort by a column when its header is clicked (ascending, descending, back to file order; numbers by value, empty cells last) and can be filtered per column (text, `>1000`-style number comparisons, `=` whole cell, `!` exclude; case and full-width / half-width ignored). Only the rows on screen are sorted and filtered.
-- `diff` step `align = true` (Hop's Merge rows "align input layouts"): the inputs may have different columns; the output has the reference's columns and then the compared rows' others, NULL where a row's version lacks one ([#NN]).
-- `hex_bytes(s)`: hex text as its bytes in decimal joined with `-` (`e3b0` → `227-176`); Hop's Add a checksum with the result as a string imports to it ([#NN]).
-- Pipeline tests: `types = { column = "text" }` lets an empty field match NULL or empty text, as Hop writes both; Hop unit tests set it for String fields ([#NN]).
-- `hoppin hop import` converts Hop's Data set output to a `csv-output` on the data set's CSV file, its fields in order ([#NN]).
+- `diff` step `align = true` (Hop's Merge rows "align input layouts"): the inputs may have different columns; the output has the reference's columns and then the compared rows' others, NULL where a row's version lacks one ([#180]).
+- `hex_bytes(s)`: hex text as its bytes in decimal joined with `-` (`e3b0` → `227-176`); Hop's Add a checksum with the result as a string imports to it ([#180]).
+- Pipeline tests: `types = { column = "text" }` lets an empty field match NULL or empty text, as Hop writes both; Hop unit tests set it for String fields ([#180]).
+- `hoppin hop import` converts Hop's Data set output to a `csv-output` on the data set's CSV file, its fields in order ([#180]).
 
 ## [0.8.0] - 2026-12-18
 
@@ -804,6 +804,7 @@ First published release (`hoppin` (CLI, `cargo install hoppin`), `hoppin-core`, 
 [#176]: https://github.com/kent-tokyo/hoppin/pull/176
 [#177]: https://github.com/kent-tokyo/hoppin/pull/177
 [#179]: https://github.com/kent-tokyo/hoppin/pull/179
+[#180]: https://github.com/kent-tokyo/hoppin/pull/180
 [#159]: https://github.com/kent-tokyo/hoppin/pull/159
 [#158]: https://github.com/kent-tokyo/hoppin/pull/158
 [#157]: https://github.com/kent-tokyo/hoppin/pull/157
