@@ -40,6 +40,16 @@ pub struct RunEachOptions {
     pub errors: Option<String>,
     /// Column to add: the child's error message (NULL when it succeeded).
     pub message: Option<String>,
+    /// Run once per run of rows with the same values in these columns
+    /// (rows of a group next to each other); the rows go to the child as
+    /// result rows (`from-result`).
+    pub group: Vec<String>,
+    /// Run once per this many rows (with the rows as result rows); a
+    /// group also ends where `group` values or the file change.
+    pub group_size: Option<usize>,
+    /// Output the rows the child hands back (`to-result`) with these
+    /// columns and types, instead of the input rows.
+    pub results: Vec<(String, DataType)>,
     /// Set by the runner: the parent's values, passed to the child for the
     /// names it uses (as Hop variables reach child pipelines).
     pub inherit: Vec<(String, String)>,
@@ -54,6 +64,10 @@ pub struct RunEach {
     columns: Vec<usize>,
     file_at: Option<usize>,
     keep_going: bool,
+    group_at: Vec<usize>,
+    names: Vec<String>,
+    /// The rows of the group being collected.
+    batch: Vec<Row>,
 }
 
 impl RunEach {
@@ -65,6 +79,9 @@ impl RunEach {
             columns: Vec::new(),
             file_at: None,
             keep_going,
+            group_at: Vec::new(),
+            names: Vec::new(),
+            batch: Vec::new(),
         }
     }
 
@@ -82,7 +99,16 @@ impl RunEach {
     }
 
     /// Runs the child with these parameter values.
-    fn run_child(&self, file: &str, row_params: Vec<(String, String)>) -> Result<(), String> {
+    fn batching(&self) -> bool {
+        !self.o.group.is_empty() || self.o.group_size.is_some() || !self.o.results.is_empty()
+    }
+
+    fn run_child(
+        &self,
+        file: &str,
+        row_params: Vec<(String, String)>,
+        rows: Option<crate::flow::ResultRows>,
+    ) -> Result<Option<crate::flow::ResultRows>, String> {
         let path = self.path(file);
         let src = std::fs::read_to_string(&path)
             .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
@@ -136,7 +162,7 @@ impl RunEach {
             cancel: None,
             reject_file: None,
             resume_from: None,
-            result_rows: None,
+            result_rows: rows,
         };
         if ACTIVE.fetch_add(1, Ordering::SeqCst) >= MAX_ACTIVE {
             ACTIVE.fetch_sub(1, Ordering::SeqCst);
@@ -150,7 +176,7 @@ impl RunEach {
                 .and_then(|def| crate::workflow::run(&def, &opts))
                 .and_then(|r| {
                     if r.ok {
-                        Ok(())
+                        Ok(r.rows)
                     } else {
                         let failed = r
                             .actions
@@ -165,7 +191,7 @@ impl RunEach {
         } else {
             crate::definition::read(&path)
                 .and_then(|def| crate::runner::run(&def, &opts))
-                .map(|_| ())
+                .map(|r| r.rows)
         };
         ACTIVE.fetch_sub(1, Ordering::SeqCst);
         r
@@ -201,6 +227,29 @@ impl Transform for RunEach {
                 )
             })?),
         };
+        self.group_at = self
+            .o
+            .group
+            .iter()
+            .map(|c| {
+                input.index_of(c).ok_or_else(|| {
+                    DataError::new(
+                        Location::default(),
+                        format!("group: {}", crate::suggest::unknown_column(c, input)),
+                    )
+                })
+            })
+            .collect::<Result<_, _>>()?;
+        self.names = input.fields.iter().map(|f| f.name.clone()).collect();
+        if !self.o.results.is_empty() {
+            return Ok(Schema::new(
+                self.o
+                    .results
+                    .iter()
+                    .map(|(n, t)| Field::new(n, *t))
+                    .collect(),
+            ));
+        }
         let mut fields = input.fields.clone();
         let mut add = |name: &Option<String>, ty: DataType| -> Result<(), DataError> {
             if let Some(n) = name {
@@ -220,15 +269,60 @@ impl Transform for RunEach {
         Ok(Schema::new(fields))
     }
 
-    fn apply(&mut self, mut row: Row) -> Result<Outcome, DataError> {
+    fn apply(&mut self, row: Row) -> Result<Outcome, DataError> {
+        if !self.batching() {
+            return Ok(match self.run_rows(vec![row])?.pop() {
+                Some(r) => Outcome::Keep(r),
+                None => Outcome::Skip,
+            });
+        }
+        let ends = self.batch.first().is_some_and(|first| {
+            self.o.group_size.is_some_and(|n| self.batch.len() >= n)
+                || self
+                    .group_at
+                    .iter()
+                    .chain(self.file_at.iter())
+                    .any(|&i| first.values[i] != row.values[i])
+        });
+        let out = if ends {
+            let batch = std::mem::take(&mut self.batch);
+            self.run_rows(batch)?
+        } else {
+            Vec::new()
+        };
+        self.batch.push(row);
+        Ok(if out.is_empty() {
+            Outcome::Hold
+        } else {
+            Outcome::Many(out)
+        })
+    }
+
+    fn finish(&mut self) -> Result<crate::transform::Rows<'_>, DataError> {
+        let batch = std::mem::take(&mut self.batch);
+        let out = if batch.is_empty() {
+            Vec::new()
+        } else {
+            self.run_rows(batch)?
+        };
+        Ok(Box::new(out.into_iter().map(Ok)))
+    }
+}
+
+impl RunEach {
+    /// Runs the child once for `rows` (one row, or a group passed as result
+    /// rows) and returns what goes on.
+    fn run_rows(&mut self, mut rows: Vec<Row>) -> Result<Vec<Row>, DataError> {
+        let first = &rows[0];
+        let at = first.row;
         let mut params: Vec<(String, String)> = self.o.values.clone();
         for ((k, _), &i) in self.o.params.iter().zip(&self.columns) {
-            params.push((k.clone(), row.values[i].to_string()));
+            params.push((k.clone(), first.values[i].to_string()));
         }
         let file = match self.file_at {
-            Some(i) if row.values[i].is_null() => {
+            Some(i) if first.values[i].is_null() => {
                 return Err(DataError::new(
-                    Location::default().with_row(row.row),
+                    Location::default().with_row(at),
                     format!(
                         "step `{}` (run-each): the file name in `{}` is empty",
                         self.step,
@@ -236,29 +330,91 @@ impl Transform for RunEach {
                     ),
                 ));
             }
-            Some(i) => row.values[i].to_string(),
+            Some(i) => first.values[i].to_string(),
             None => self.o.file.clone(),
         };
-        let outcome = self.run_child(&file, params);
+        let given = self.batching().then(|| {
+            (
+                self.names.clone(),
+                rows.iter()
+                    .map(|r| {
+                        r.values
+                            .iter()
+                            .map(|v| match v {
+                                Value::Null => String::new(),
+                                v => v.to_string(),
+                            })
+                            .collect()
+                    })
+                    .collect(),
+            )
+        });
+        let outcome = self.run_child(&file, params, given);
         if let Err(e) = &outcome
             && !self.keep_going
         {
             return Err(DataError::new(
-                Location::default().with_row(row.row),
+                Location::default().with_row(at),
                 format!("step `{}` (run-each) ran {file}: {e}", self.step),
             ));
         }
+        if !self.o.results.is_empty() {
+            let Ok(Some((cols, data))) = outcome else {
+                return Ok(Vec::new());
+            };
+            let mut idx = Vec::new();
+            for (n, _) in &self.o.results {
+                idx.push(cols.iter().position(|c| c == n).ok_or_else(|| {
+                    DataError::new(
+                        Location::default().with_row(at),
+                        format!(
+                            "step `{}` (run-each): {file} hands back no column `{n}` (it has {})",
+                            self.step,
+                            cols.join(", ")
+                        ),
+                    )
+                })?);
+            }
+            let mut out = Vec::with_capacity(data.len());
+            for (k, d) in data.into_iter().enumerate() {
+                let mut values = Vec::with_capacity(idx.len());
+                for (&i, (n, t)) in idx.iter().zip(&self.o.results) {
+                    let text = d.get(i).cloned().unwrap_or_default();
+                    values.push(if text.is_empty() {
+                        Value::Null
+                    } else {
+                        crate::transform::cast(&Value::Text(text), *t).map_err(|e| {
+                            DataError::new(
+                                Location::default().with_row(at),
+                                format!(
+                                    "step `{}` (run-each): result column `{n}`: {e}",
+                                    self.step
+                                ),
+                            )
+                        })?
+                    });
+                }
+                out.push(Row {
+                    row: at + k as u64,
+                    values,
+                });
+            }
+            return Ok(out);
+        }
         let ok = outcome.is_ok();
-        if self.o.result.is_some() {
-            row.values.push(Value::Bool(ok));
+        let message = outcome.err();
+        for row in &mut rows {
+            if self.o.result.is_some() {
+                row.values.push(Value::Bool(ok));
+            }
+            if self.o.errors.is_some() {
+                row.values.push(Value::Int(i64::from(!ok)));
+            }
+            if self.o.message.is_some() {
+                row.values
+                    .push(message.clone().map_or(Value::Null, Value::Text));
+            }
         }
-        if self.o.errors.is_some() {
-            row.values.push(Value::Int(i64::from(!ok)));
-        }
-        if self.o.message.is_some() {
-            row.values
-                .push(outcome.err().map_or(Value::Null, Value::Text));
-        }
-        Ok(Outcome::Keep(row))
+        Ok(rows)
     }
 }

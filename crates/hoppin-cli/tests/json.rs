@@ -227,3 +227,51 @@ fn import_hop_nested_arrays() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// `path = "$"`: a document that is one object is one row (Hop JSON input
+/// with paths like `$.headers.Test`), here with the file named by a Get
+/// variables field.
+#[test]
+fn import_hop_single_object_from_variable_file() {
+    let dir = temp("single");
+    std::fs::write(
+        dir.join("answer.json"),
+        "{\"headers\":{\"Test\":\"a\"},\"reached\":\"yes\"}",
+    )
+    .unwrap();
+    let field = |n: &str, path: &str| {
+        format!("<field><name>{n}</name><path>{path}</path><type>String</type></field>")
+    };
+    let hpl = format!(
+        r#"<pipeline><info><name>p</name></info>
+<order>
+<hop><from>gen</from><to>vars</to><enabled>Y</enabled></hop>
+<hop><from>vars</from><to>json</to><enabled>Y</enabled></hop>
+<hop><from>json</from><to>out</to><enabled>Y</enabled></hop>
+</order>
+<transform><name>gen</name><type>RowGenerator</type><limit>1</limit><fields/></transform>
+<transform><name>vars</name><type>GetVariable</type><fields><field><name>filename</name><variable>${{Internal.Entry.Current.Folder}}/answer.json</variable></field></fields></transform>
+<transform><name>json</name><type>JsonInput</type><IsInFields>Y</IsInFields><IsAFile>Y</IsAFile><valueField>filename</valueField><readurl>N</readurl><file><name/></file>
+<fields>{}{}</fields></transform>
+<transform><name>out</name><type>TextFileOutput</type><separator>,</separator><enclosure>"</enclosure><header>Y</header><file><name>${{Internal.Entry.Current.Folder}}/out</name><extention>csv</extention></file>
+<fields><field><name>test</name></field><field><name>reached</name></field></fields></transform>
+</pipeline>"#,
+        field("test", "$.headers.Test"),
+        field("reached", "$.reached")
+    );
+    std::fs::write(dir.join("p.hpl"), hpl).unwrap();
+    let (code, out, err) = hoppin(&["hop", "import", dir.join("p.hpl").to_str().unwrap()]);
+    assert_eq!(code, Some(0), "{out}{err}");
+    let toml = std::fs::read_to_string(dir.join("p.hoppin.toml")).unwrap();
+    assert!(
+        toml.contains("path = \"$\"") && !toml.contains("GetVariable"),
+        "{toml}"
+    );
+    let (code, out, err) = hoppin(&["run", dir.join("p.hoppin.toml").to_str().unwrap()]);
+    assert_eq!(code, Some(0), "{out}{err}");
+    assert_eq!(
+        std::fs::read_to_string(dir.join("out.csv")).unwrap(),
+        "test,reached\na,yes\n"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -85,6 +85,9 @@ Every action has a `name`, a `type` and an optional `note`. Any action can also 
 | `run-tests` | `file` or `files` | Runs [pipeline tests](tests.md); succeeds when every test passes, and the message lists what failed. |
 | `shell` | `command`; `folder` | Runs the command with `sh -c` (Linux, macOS) or `cmd /C` (Windows) in `folder` (default: the workflow's folder); succeeds when it exits with 0. The workflow's values are filled in for `${NAME}` and passed as environment variables; other `${...}` stay for the shell. The last lines of standard error are shown when it fails. |
 | `success` | | Ends the workflow successfully. |
+| `download` | `url`, `file`; `headers` (`{ Accept = "text/csv" }`), `append`, `proxy` (`http://host:port`; otherwise `HTTP_PROXY` / `HTTPS_PROXY`), `insecure` (accept any certificate, for test servers) | Saves what the URL answers (HTTP GET) to the file. An answer other than 2xx fails. |
+| `repeat` | `file`, `params`; `until`, `until-value`, `wait` (seconds between runs), `max` (default 10,000) | Runs a pipeline or workflow again and again. It stops, as a success, after a run in which an `end-repeat` action ran or in which `until` got a value (equal to `until-value` when given); a failed run fails it, and so does reaching `max`. |
+| `end-repeat` | | Tells the `repeat` action that runs this workflow to stop after this run. |
 | `join` | | Where parallel branches meet: waits until every branch is done, then goes on once. It succeeds when each action with a hop into it reached it (a branch whose action failed with a `success` hop makes it fail). |
 | `fail` | `message` | Ends the workflow with a failure and the message. |
 

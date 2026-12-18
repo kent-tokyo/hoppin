@@ -174,6 +174,7 @@ impl RunOptions {
             .find(|(k, _)| k == name)
             .map(|(_, v)| (v.clone(), Source::EnvFile))
             .or_else(|| (name == "HOPPIN_DIR").then(|| (self.definition_dir(), Source::Default)))
+            .or_else(|| (name == "HOPPIN_TEMP").then(|| (temp_dir(), Source::Default)))
     }
 
     /// `${HOPPIN_DIR}`: the folder of the definition file being run, as an
@@ -185,6 +186,16 @@ impl RunOptions {
             Some(t) if !t.is_empty() => t.to_string(),
             _ => s,
         }
+    }
+}
+
+/// `${HOPPIN_TEMP}`: the system's folder for temporary files, with `/`
+/// separators and no `/` at the end.
+pub fn temp_dir() -> String {
+    let s = std::env::temp_dir().to_string_lossy().replace('\\', "/");
+    match s.strip_suffix('/') {
+        Some(t) if !t.is_empty() => t.to_string(),
+        _ => s,
     }
 }
 

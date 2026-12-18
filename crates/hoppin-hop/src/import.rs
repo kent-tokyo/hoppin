@@ -376,7 +376,8 @@ pub fn convert(
         ] {
             s = s.replace(&format!("{v}/"), "").replace(v, ".");
         }
-        s
+        // Java's temporary folder: the system's, as `${HOPPIN_TEMP}`.
+        s.replace("${java.io.tmpdir}", "${HOPPIN_TEMP}")
     };
     for st in &mut steps {
         replace_text(&mut st.kind, &here);
@@ -895,6 +896,13 @@ fn fold_file_names(file: &HopFile, notes: &mut Vec<String>) -> HopFile {
             "TextFileInput" | "TextFileInput2" if yes(e, "accept_filenames") == Some(true) => {
                 e.text_of("accept_field")
             }
+            "JsonInput"
+                if yes(e, "IsInFields") == Some(true)
+                    && yes(e, "IsAFile") == Some(true)
+                    && yes(e, "readurl") != Some(true) =>
+            {
+                e.text_of("valueField")
+            }
             _ => None,
         };
         let Some(field) = field.map(str::trim).filter(|f| !f.is_empty()) else {
@@ -918,6 +926,33 @@ fn fold_file_names(file: &HopFile, notes: &mut Vec<String>) -> HopFile {
                 "GetFileNames" | "RowGenerator" if incoming(&out, prev).is_empty() => {
                     break names_from(p, field);
                 }
+                // Get variables fed by one Generate rows of one row (or
+                // by nothing).
+                "GetVariable" => {
+                    let feeds = incoming(&out, prev);
+                    match feeds.as_slice() {
+                        [] => {}
+                        [g] if out.step(g).is_some_and(|g| {
+                            g.type_id == "RowGenerator"
+                                && g.element.text_of("limit").map(str::trim) == Some("1")
+                        }) && incoming(&out, g).is_empty()
+                            && outgoing(&out, g) == 1 =>
+                        {
+                            chain.push(g.clone());
+                        }
+                        _ => break None,
+                    }
+                    break p
+                        .element
+                        .child("fields")
+                        .and_then(|f| {
+                            f.children_named("field")
+                                .find(|x| x.text_of("name").map(str::trim) == Some(field))
+                        })
+                        .and_then(|x| x.text_of("variable"))
+                        .map(|v| v.trim().to_string())
+                        .filter(|v| !v.is_empty());
+                }
                 _ => break None,
             }
         };
@@ -926,7 +961,13 @@ fn fold_file_names(file: &HopFile, notes: &mut Vec<String>) -> HopFile {
         target.children.retain(|c| {
             !matches!(
                 c.name.as_str(),
-                "file" | "files" | "accept_filenames" | "filename_field" | "hoppin_file"
+                "file"
+                    | "files"
+                    | "accept_filenames"
+                    | "filename_field"
+                    | "hoppin_file"
+                    | "IsInFields"
+                    | "valueField"
             )
         });
         target.children.push(Element {
@@ -2196,7 +2237,14 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
 /// A JSONPath of the form `$.a.b[*].c.d` (or `$[*].c`): (`a.b`, `c.d`).
 fn json_path(path: &str) -> Option<(String, Option<String>, String)> {
     let rest = path.strip_prefix('$')?;
-    let (prefix, column) = rest.split_once("[*]")?;
+    let Some((prefix, column)) = rest.split_once("[*]") else {
+        // `$.headers.Test`: the document is one object, one row.
+        let column = rest.strip_prefix('.')?;
+        let ok = !column.is_empty()
+            && !column.contains(['[', ']', '*', '?', '(', '@'])
+            && !column.contains("..");
+        return ok.then(|| ("$".to_string(), None, column.to_string()));
+    };
     let prefix = prefix.strip_prefix('.').unwrap_or(prefix);
     let column = column.strip_prefix('.')?;
     let ok = |s: &str| {
@@ -2895,15 +2943,19 @@ fn executor(s: &Step, note: &mut dyn FnMut(String)) -> Result<Vec<StepDef>, Stri
         Some(_) => "",
         None => text("filename").ok_or("no file is set")?,
     };
-    if text("group_size").is_some_and(|g| g != "1")
-        || text("group_field").is_some()
-        || text("group_time").is_some_and(|g| g != "0")
-    {
-        return Err(
-            "runs once per group of rows (Hop passes them as result rows); only one run per row is supported"
-                .into(),
-        );
+    if text("group_time").is_some_and(|g| g != "0") {
+        return Err("runs once per time window; not supported yet".into());
     }
+    let group_size = match text("group_size") {
+        None | Some("1") => None,
+        Some(g) => Some(
+            g.parse::<usize>()
+                .map_err(|_| format!("the group size `{g}` is not a number of rows"))?,
+        ),
+    };
+    let group: Vec<String> = text("group_field")
+        .map(|g| vec![g.to_string()])
+        .unwrap_or_default();
     let mut params = Vec::new();
     let mut values = Vec::new();
     for m in e
@@ -2933,7 +2985,26 @@ fn executor(s: &Step, note: &mut dyn FnMut(String)) -> Result<Vec<StepDef>, Stri
         note("\"inherit all variables\" is off in Hop; Hoppin still passes this pipeline's values for the names the child uses".into());
     }
     let (mut result, mut errors) = (None, None);
-    if text("execution_result_target_transform").is_some() {
+    // The rows the child hands back, typed as Hop lists them.
+    let mut results = Vec::new();
+    if text("result_rows_target_transform").is_some() {
+        for f in e.children_named("result_rows_field") {
+            let Some(n) = f.text_of("name").map(str::trim).filter(|n| !n.is_empty()) else {
+                continue;
+            };
+            let ty = hop_type(f.text_of("type").unwrap_or("String"), None, None)
+                .unwrap_or_else(|| "string".into());
+            results.push((n.to_string(), parse_type(&ty)?));
+        }
+        if results.is_empty() {
+            note("no result field is listed, so no result rows are sent on".into());
+        }
+    }
+    if !results.is_empty() {
+        if text("execution_result_target_transform").is_some() {
+            note("the execution results are not sent on; only the child's result rows".into());
+        }
+    } else if text("execution_result_target_transform").is_some() {
         result = Some(
             text("execution_result_field")
                 .unwrap_or("ExecutionResult")
@@ -2950,11 +3021,16 @@ fn executor(s: &Step, note: &mut dyn FnMut(String)) -> Result<Vec<StepDef>, Stri
             errors.as_deref().unwrap_or_default()
         ));
     }
-    if text("result_rows_target_transform").is_some()
-        || text("result_files_target_transform").is_some()
-        || text("executors_output_transform").is_some()
+    if results.is_empty()
+        && (text("result_files_target_transform").is_some()
+            || text("executors_output_transform").is_some())
     {
-        note("the child's result rows and files are not passed back; its target transforms get the input rows".into());
+        note("the child's result files are not passed back; its target transforms get the input rows".into());
+    }
+    if (group_size.is_some() || !group.is_empty()) && results.is_empty() {
+        note(
+            "each group's input rows go on (with the outcome columns), not one row per run".into(),
+        );
     }
     if text("run_configuration").is_some_and(|r| r != "local") {
         note("the run configuration is not carried over; the child runs locally".into());
@@ -2984,6 +3060,9 @@ fn executor(s: &Step, note: &mut dyn FnMut(String)) -> Result<Vec<StepDef>, Stri
             values,
             result,
             errors,
+            group,
+            group_size,
+            results,
             ..Default::default()
         })),
         note: None,
