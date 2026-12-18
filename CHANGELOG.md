@@ -9,11 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- Faster database reads: `db-input` from a SQLite file reads the file directly instead of through the async driver's worker thread, which handed over every row on its own (1,000,000 rows: 17.5 s → 1.2 s; incremental read in the load tests 18.1 s → 1.2 s). Rows between the database thread and the pipeline now cross in batches of 256 for every database (PostgreSQL read of 1,000,000 rows: 2.2 s → 1.0 s). Values are the same text SQLite gives, so outputs don't change; a test compares both ways of reading. ([#PRNUM])
+- Faster database reads: `db-input` from a SQLite file reads the file directly instead of through the async driver's worker thread, which handed over every row on its own (1,000,000 rows: 17.5 s → 1.2 s; incremental read in the load tests 18.1 s → 1.2 s). Rows between the database thread and the pipeline now cross in batches of 256 for every database (PostgreSQL read of 1,000,000 rows: 2.2 s → 1.0 s). Values are the same text SQLite gives, so outputs don't change; a test compares both ways of reading. ([#185])
 
 ### Fixed
 
-- `db-input` from SQLite no longer stops with "invalid utf-8 sequence" on a BLOB (or text) that is not UTF-8; it comes out as hex (`0xFF00`), as for other databases. ([#PRNUM])
+- `db-input` from SQLite no longer stops with "invalid utf-8 sequence" on a BLOB (or text) that is not UTF-8; it comes out as hex (`0xFF00`), as for other databases. ([#185])
 
 ### Changed
 
@@ -826,6 +826,7 @@ First published release (`hoppin` (CLI, `cargo install hoppin`), `hoppin-core`, 
 [#179]: https://github.com/kent-tokyo/hoppin/pull/179
 [#180]: https://github.com/kent-tokyo/hoppin/pull/180
 [#182]: https://github.com/kent-tokyo/hoppin/pull/182
+[#185]: https://github.com/kent-tokyo/hoppin/pull/185
 [#159]: https://github.com/kent-tokyo/hoppin/pull/159
 [#158]: https://github.com/kent-tokyo/hoppin/pull/158
 [#157]: https://github.com/kent-tokyo/hoppin/pull/157
