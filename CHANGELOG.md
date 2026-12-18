@@ -9,11 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- Python: rows come from the engine as Arrow record batches through the Arrow C stream interface when pyarrow 14 or later is installed: no temporary file and no Python object per value. New `Pipeline.collect_arrow()`, `collect_polars()`, `iter_batches(batch_size)` (batches as the pipeline runs; stopping early stops it) and `arrow_stream()` (for pyarrow, polars, DuckDB or any Arrow library); `Table.to_pandas(dtype_backend="pyarrow")`; a `Table` shows as an HTML table in Jupyter; type hints for the compiled module. Without pyarrow, rows come as Python values as before ([#NN]).
+- Python: rows come from the engine as Arrow record batches through the Arrow C stream interface when pyarrow 14 or later is installed: no temporary file and no Python object per value. New `Pipeline.collect_arrow()`, `collect_polars()`, `iter_batches(batch_size)` (batches as the pipeline runs; stopping early stops it) and `arrow_stream()` (for pyarrow, polars, DuckDB or any Arrow library); `Table.to_pandas(dtype_backend="pyarrow")`; a `Table` shows as an HTML table in Jupyter; type hints for the compiled module. Without pyarrow, rows come as Python values as before ([#184]).
 
 ### Changed
 
-- Python: `collect()` of one million rows (five columns, from CSV with casts) takes about 0.8 s instead of 1.9 s: Arrow batches are built on their own thread, decimals and dates convert without text, and the extension uses mimalloc (glibc's allocator was slow freeing rows built on the pipeline's threads). The `pandas` extra now installs pyarrow too ([#NN]).
+- Python: `collect()` of one million rows (five columns, from CSV with casts) takes about 0.8 s instead of 1.9 s: Arrow batches are built on their own thread, decimals and dates convert without text, and the extension uses mimalloc (glibc's allocator was slow freeing rows built on the pipeline's threads). The `pandas` extra now installs pyarrow too ([#184]).
 
 ## [0.8.1] - 2026-12-18
 
@@ -822,6 +822,7 @@ First published release (`hoppin` (CLI, `cargo install hoppin`), `hoppin-core`, 
 [#179]: https://github.com/kent-tokyo/hoppin/pull/179
 [#180]: https://github.com/kent-tokyo/hoppin/pull/180
 [#182]: https://github.com/kent-tokyo/hoppin/pull/182
+[#184]: https://github.com/kent-tokyo/hoppin/pull/184
 [#159]: https://github.com/kent-tokyo/hoppin/pull/159
 [#158]: https://github.com/kent-tokyo/hoppin/pull/158
 [#157]: https://github.com/kent-tokyo/hoppin/pull/157
