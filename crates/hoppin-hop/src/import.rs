@@ -654,6 +654,91 @@ fn is_secret(name: &str) -> bool {
 /// A Hop data set's CSV file and its fields (name, Hop type, format).
 type DataSetFile = (std::path::PathBuf, Vec<(String, i64, String)>);
 
+/// Hop's Mask fields: each field names a masking pattern in the project
+/// metadata (`metadata/masking-pattern/<name>.json`).
+fn mask_fields(s: &Step, db: &DbCtx) -> Result<Vec<hoppin_engine::mask::MaskColumn>, String> {
+    use hoppin_engine::mask::{MaskColumn, MaskValue};
+    let mut out = Vec::new();
+    for f in s
+        .element
+        .child("fields")
+        .map(|f| f.children_named("field").collect::<Vec<_>>())
+        .unwrap_or_default()
+    {
+        let (Some(field), Some(pattern)) = (f.text_of("name"), f.text_of("pattern")) else {
+            // No pattern: Hop leaves the field as it is.
+            continue;
+        };
+        let path = db
+            .project
+            .metadata_folder
+            .join("masking-pattern")
+            .join(format!("{pattern}.json"));
+        let text = std::fs::read_to_string(&path).map_err(|_| {
+            format!(
+                "masking pattern `{pattern}` was not found ({})",
+                path.display()
+            )
+        })?;
+        let meta: serde_json::Value = serde_json::from_str(&text)
+            .map_err(|e| format!("masking pattern `{pattern}`: not valid JSON: {e}"))?;
+        let get = |k: &str| meta.get(k).and_then(|x| x.as_str()).unwrap_or("");
+        let flag = |k: &str| meta.get(k).and_then(|x| x.as_bool()).unwrap_or(false);
+        let mut c = MaskColumn::new(field);
+        c.prefix = get("prefix").to_string();
+        c.suffix = get("suffix").to_string();
+        c.start = match get("sequenceStart") {
+            "" => 1,
+            n => n.trim().parse().map_err(|_| {
+                format!("masking pattern `{pattern}`: sequence start `{n}` is not a whole number")
+            })?,
+        };
+        c.value = match get("valueSource") {
+            "" | "SYNTHETIC" => MaskValue::Synthetic,
+            "SET_NULL" => MaskValue::Null,
+            "SET_EMPTY" => MaskValue::Empty,
+            o => {
+                return Err(format!(
+                    "masking pattern `{pattern}`: value source {o} is not supported"
+                ));
+            }
+        };
+        c.uuid = match get("token") {
+            "" | "SEQUENCE" => false,
+            "UUID" => true,
+            o => {
+                return Err(format!(
+                    "masking pattern `{pattern}`: token {o} is not supported"
+                ));
+            }
+        };
+        c.remember = match get("storage") {
+            "" | "NONE" => false,
+            "MEMORY" => true,
+            "DATABASE" => {
+                return Err(format!(
+                    "masking pattern `{pattern}` keeps its values in a database table; not supported yet (patterns kept in memory are)"
+                ));
+            }
+            o => {
+                return Err(format!(
+                    "masking pattern `{pattern}`: storage {o} is not supported"
+                ));
+            }
+        };
+        c.trim = flag("trimKey");
+        c.ignore_case = flag("ignoreCase");
+        if c.remember {
+            c.pattern = Some(pattern.to_string());
+        }
+        out.push(c);
+    }
+    if out.is_empty() {
+        return Err("no field has a masking pattern".into());
+    }
+    Ok(out)
+}
+
 fn data_set_file(s: &Step, db: &DbCtx) -> Result<DataSetFile, String> {
     let name = s
         .element
@@ -1324,6 +1409,9 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
     }
     if s.type_id == "SimpleMapping" {
         return simple_mapping(s, notes, db);
+    }
+    if s.type_id == "MaskFields" {
+        return one(StepKind::Mask(Box::new(mask_fields(s, db)?)));
     }
     let mut note = |text: String| notes.push(format!("{}: {text}", s.name));
     match s.type_id.as_str() {

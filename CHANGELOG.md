@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `mask` step: replaces personal data with a prefix, a running number (or a UUID) and a suffix, the same value always the same masked value with `remember`, also across columns that share a `pattern`; or blanks it (`value = "null"` / `"empty"`). Hop's Mask fields imports into it, with its masking patterns kept in memory or not at all (patterns kept in a database table are not supported yet). Hop transforms unit tests: 80 of 86 pass (from 78) ([#NN]).
+- Hop import: Data grid / Generate rows whole numbers with a zero-padding format (`000000`) read as numbers (`000042` → 42) ([#NN]).
+
 ### Changed
 
 - `hoppin hop import`: rows that reach a Hop output transform also go on to the transforms after it (Hop's outputs pass their rows on; Hoppin's end a branch), and a transform whose rows go nowhere gets a `pass` step to drop them, as Hop does. Before, both stopped the import ("writes data, so no hop can start from it", "go nowhere"). 1,051 of the 2,521 files in Hop 2.20's integration tests now import (41.7 %, from 40.1 %) ([#189]).

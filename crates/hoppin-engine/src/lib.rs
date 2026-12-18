@@ -22,6 +22,7 @@ pub mod http;
 pub mod join;
 pub mod json;
 pub mod kafka;
+pub mod mask;
 pub mod memory;
 pub mod multi;
 pub mod parquet;

@@ -392,6 +392,8 @@ pub enum StepKind {
         defaults: Vec<(String, String)>,
         memory: Option<String>,
     },
+    /// Replaces personal data with made-up values (Hop's Mask fields).
+    Mask(Box<Vec<crate::mask::MaskColumn>>),
     /// Adds a column with a running number.
     Sequence {
         column: String,
@@ -617,6 +619,7 @@ pub const STEP_TYPES: &[&str] = &[
     "validate",
     "db-lookup",
     "sequence",
+    "mask",
     "split",
     "split-rows",
     "json-explode",
@@ -701,6 +704,7 @@ impl StepKind {
             StepKind::Validate { .. } => "validate",
             StepKind::DbLookup { .. } => "db-lookup",
             StepKind::Sequence { .. } => "sequence",
+            StepKind::Mask(_) => "mask",
             StepKind::Split { .. } => "split",
             StepKind::SplitRows { .. } => "split-rows",
             StepKind::JsonExplode { .. } => "json-explode",
@@ -874,7 +878,7 @@ pub fn parse_type(s: &str) -> Result<DataType, String> {
     })
 }
 
-fn type_text(t: DataType) -> String {
+pub(crate) fn type_text(t: DataType) -> String {
     t.to_string()
 }
 
@@ -1274,6 +1278,7 @@ pub fn step_keys(ty: &str) -> Option<&'static [&'static str]> {
         "append" => &["head", "tail", "memory"],
         "validate" => &["rules", "all"],
         "sequence" => &["column", "start", "increment", "max", "reset"],
+        "mask" => &["columns"],
         "split" => &["column", "separator", "pattern", "into", "keep"],
         "split-rows" => &[
             "column",
@@ -2128,6 +2133,7 @@ fn parse_step(t: &Table, n: usize) -> Result<StepDef, String> {
                 keep,
             }
         }
+        "mask" => StepKind::Mask(Box::new(crate::mask::parse(req("columns")?, &what)?)),
         "sequence" => {
             let int = |k: &str| -> Result<Option<i64>, String> {
                 match get(k) {
@@ -3307,6 +3313,9 @@ impl PipelineDef {
                     if *keep {
                         let _ = writeln!(o, "keep = true");
                     }
+                }
+                StepKind::Mask(columns) => {
+                    o.push_str(&crate::mask::to_toml(columns, q));
                 }
                 StepKind::Sequence {
                     column,

@@ -480,6 +480,23 @@ fn random_value(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>, Strin
     }])
 }
 
+/// `000042` → `42`, `-007` → `-7`, `000` → `0`; other text as it is.
+fn without_leading_zeros(v: &str) -> String {
+    let (sign, digits) = match v.trim().strip_prefix('-') {
+        Some(d) => ("-", d),
+        None => ("", v.trim()),
+    };
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return v.to_string();
+    }
+    let rest = digits.trim_start_matches('0');
+    if rest.is_empty() {
+        "0".into()
+    } else {
+        format!("{sign}{rest}")
+    }
+}
+
 fn grid(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>, String> {
     let e = &s.element;
     let fields = fields(e);
@@ -487,6 +504,8 @@ fn grid(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>, String> {
     let mut casts = Vec::new();
     let mut dates: Vec<(String, String)> = Vec::new();
     let mut fixed: Vec<(usize, usize, usize)> = Vec::new();
+    // Whole numbers written with leading zeros (format `000000`).
+    let mut padded: Vec<usize> = Vec::new();
     for f in &fields {
         let name = txt(f, "name").ok_or("a field without a name")?;
         // A date with a format mask: read with that pattern (a time in the
@@ -536,7 +555,13 @@ fn grid(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>, String> {
                 name.to_string(),
                 hoppin_engine::definition::parse_type(&ty)?,
             ));
-            if txt(f, "format").is_some() && scale.is_none() {
+            let zeros = txt(f, "format").is_some_and(|m| {
+                t == "Integer" && !m.is_empty() && m.chars().all(|c| "#0".contains(c))
+            });
+            if zeros {
+                padded.push(columns.len());
+            }
+            if txt(f, "format").is_some() && scale.is_none() && !zeros {
                 notes.push(format!(
                     "{}: field `{name}` has a format mask; Hoppin reads ISO dates and plain numbers, so check the values",
                     s.name
@@ -560,6 +585,9 @@ fn grid(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>, String> {
                         let mut items: Vec<String> =
                             l.children_named("item").map(|i| i.text.clone()).collect();
                         items.resize(columns.len(), String::new());
+                        for &i in &padded {
+                            items[i] = without_leading_zeros(&items[i]);
+                        }
                         items
                     })
                     .collect()
@@ -1973,6 +2001,15 @@ fn split_to_rows(s: &Step) -> Result<Vec<StepDef>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn zero_padded_whole_numbers() {
+        assert_eq!(without_leading_zeros("000042"), "42");
+        assert_eq!(without_leading_zeros("-007"), "-7");
+        assert_eq!(without_leading_zeros("000"), "0");
+        assert_eq!(without_leading_zeros(""), "");
+        assert_eq!(without_leading_zeros("A01"), "A01");
+    }
 
     fn el(xml: &str) -> Element {
         crate::xml::parse(xml.as_bytes()).unwrap()
