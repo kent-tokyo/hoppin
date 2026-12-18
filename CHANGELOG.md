@@ -9,9 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- `hoppin hop import`: Hop Formula's unary minus and `%` lost their precedence: `2 * -3` became `2 * 0 - 3` (−3 instead of −6), `[price] * -[qty]` became `price * 0 - qty` and `10 / 5%` became `10 / 5 / 100`. They are now written in parentheses (`2 * (0 - 3)`, `10 / (5 / 100)`); tests evaluate eleven such formulas. ([#NN])
-- `join`: a key that repeats many times on both sides, and every `how = "cross"`, built all of its pairs in memory at once (10,000 × 10,000 rows needed about 10 GB). Pairs are now made a batch at a time as they are sent on, and the right rows of one key spill to temporary files beyond half of `memory`, so memory no longer grows with the output. ([#NN])
-- Pipeline tests: in a one-column expected file an empty line is a NULL row (it was dropped, so one NULL row matched zero rows); a row with fewer or more values than the header and a quote that is never closed are errors (they were read silently); a captured row without one of the file's columns fails instead of counting as NULL; a step whose rows were not captured fails instead of counting as zero rows. ([#NN])
+- `hoppin hop import`: Hop Formula's unary minus and `%` lost their precedence: `2 * -3` became `2 * 0 - 3` (−3 instead of −6), `[price] * -[qty]` became `price * 0 - qty` and `10 / 5%` became `10 / 5 / 100`. They are now written in parentheses (`2 * (0 - 3)`, `10 / (5 / 100)`); tests evaluate eleven such formulas. ([#163])
+- `join`: a key that repeats many times on both sides, and every `how = "cross"`, built all of its pairs in memory at once (10,000 × 10,000 rows needed about 10 GB). Pairs are now made a batch at a time as they are sent on, and the right rows of one key spill to temporary files beyond half of `memory`, so memory no longer grows with the output. ([#163])
+- Pipeline tests: in a one-column expected file an empty line is a NULL row (it was dropped, so one NULL row matched zero rows); a row with fewer or more values than the header and a quote that is never closed are errors (they were read silently); a captured row without one of the file's columns fails instead of counting as NULL; a step whose rows were not captured fails instead of counting as zero rows. ([#163])
 
 ## [0.7.0] - 2026-12-18
 
@@ -699,6 +699,7 @@ First published release (`hoppin` (CLI, `cargo install hoppin`), `hoppin-core`, 
 [#141]: https://github.com/kent-tokyo/hoppin/pull/141
 [#160]: https://github.com/kent-tokyo/hoppin/pull/160
 [#161]: https://github.com/kent-tokyo/hoppin/pull/161
+[#163]: https://github.com/kent-tokyo/hoppin/pull/163
 [#159]: https://github.com/kent-tokyo/hoppin/pull/159
 [#158]: https://github.com/kent-tokyo/hoppin/pull/158
 [#157]: https://github.com/kent-tokyo/hoppin/pull/157
