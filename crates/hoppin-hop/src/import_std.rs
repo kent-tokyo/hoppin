@@ -729,6 +729,11 @@ fn calculation(c: &Element) -> Result<Option<(String, String)>, String> {
         "REMOVE_TIME_FROM_DATE" => f1("to_date")?,
         // Hop: A - B in days.
         "DATE_DIFF" => format!("days_between({}, {})", b()?, a()?),
+        // Hop: Monday to Friday from B to A, both counted.
+        "DATE_WORKING_DIFF" => format!("workdays_between({}, {})", b()?, a()?),
+        "BASE64_ENCODE" => format!("regex_replace(base64_encode({}), '=+$', '')", a()?),
+        "BASE64_ENCODE_PADDED" => f1("base64_encode")?,
+        "BASE64_DECODE" => f1("base64_decode")?,
         "INIT_CAP" => f1("initcap")?,
         "UPPER_CASE" => f1("upper")?,
         "LOWER_CASE" => f1("lower")?,
@@ -2044,6 +2049,17 @@ mod tests {
     #[test]
     fn calculations() {
         let c = |x: &str| calculation(&el(&format!("<calculation>{x}</calculation>")));
+        let e = |x: &str| c(x).unwrap().unwrap().1;
+        assert_eq!(
+            e(
+                "<field_name>n</field_name><calc_type>DATE_WORKING_DIFF</calc_type><field_a>to</field_a><field_b>from</field_b>"
+            ),
+            "workdays_between(from, to)"
+        );
+        assert_eq!(
+            e("<field_name>n</field_name><calc_type>BASE64_ENCODE</calc_type><field_a>x</field_a>"),
+            "regex_replace(base64_encode(x), '=+$', '')"
+        );
         assert_eq!(
             c("<field_name>曜日</field_name><calc_type>DAY_OF_WEEK</calc_type><field_a>日</field_a>")
                 .unwrap()
