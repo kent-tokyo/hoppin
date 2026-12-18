@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `hoppin hop import` converts Hop's Formula to `calc` (common spreadsheet functions: IF, AND / OR / NOT, CONCATENATE, `&`, `^`, `%`, LEFT / RIGHT / MID, ROUND, DATE, TODAY, YEAR / MONTH / DAY, ISEVEN / ISODD, ...; a formula naming a field it replaced still works), and reads Text file input files listed the Hop 2 way (`<files>`). New functions `power(a, b)`, `today()`, `now()` and `make_date(year, month, day)`. In Hop 2.20's integration tests 18 more files import (31.5 %). ([#154])
+
 - Steps `to-result` and `from-result`: a pipeline hands its rows to the workflow, and the next pipeline action reads them (columns by name, a missing one NULL; nothing when run on its own). `hoppin hop import` converts Hop's Copy rows to result and Get rows from result (with a `cast` for typed fields). In Hop 2.20's integration tests 15 more files import (30.8 %). ([#153])
 
 ## [0.6.3] - 2026-12-18
@@ -661,6 +663,7 @@ First published release (`hoppin` (CLI, `cargo install hoppin`), `hoppin-core`, 
 [#73]: https://github.com/kent-tokyo/hoppin/pull/73
 [#142]: https://github.com/kent-tokyo/hoppin/pull/142
 [#141]: https://github.com/kent-tokyo/hoppin/pull/141
+[#154]: https://github.com/kent-tokyo/hoppin/pull/154
 [#153]: https://github.com/kent-tokyo/hoppin/pull/153
 [#149]: https://github.com/kent-tokyo/hoppin/pull/149
 [#148]: https://github.com/kent-tokyo/hoppin/pull/148

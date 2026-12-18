@@ -40,6 +40,10 @@ enum F {
     RoundHalfEven,
     RoundUp,
     RoundDown,
+    Power,
+    Today,
+    Now,
+    MakeDate,
     Floor,
     Ceil,
     Abs,
@@ -126,6 +130,10 @@ const FUNCS: &[(&str, &[&str], F, usize, usize)] = &[
     ),
     ("round_up", &[], F::RoundUp, 1, 2),
     ("round_down", &[], F::RoundDown, 1, 2),
+    ("power", &["pow"], F::Power, 2, 2),
+    ("today", &["current_date"], F::Today, 0, 0),
+    ("now", &["current_timestamp"], F::Now, 0, 0),
+    ("make_date", &["date"], F::MakeDate, 3, 3),
     ("floor", &[], F::Floor, 1, 1),
     ("ceil", &["ceiling"], F::Ceil, 1, 1),
     ("abs", &[], F::Abs, 1, 1),
@@ -307,6 +315,9 @@ impl Func {
                 t => t,
             },
             F::Abs => numeric(a()),
+            F::Power => DataType::Float,
+            F::Today | F::MakeDate => DataType::Date,
+            F::Now => DataType::Timestamp,
             F::Mod => {
                 let (x, y) = (numeric(a()), numeric(args[1].data_type()));
                 if x == y { x } else { numeric(DataType::String) }
@@ -622,6 +633,56 @@ impl Func {
                     Some(Num::Dec(d)) => dec_value(d.abs()),
                 }
             }
+            F::Power => {
+                let f = |i: usize| -> Result<Option<f64>, String> {
+                    let v = args[i].value(row)?;
+                    Ok(match num(&args[i], &v)? {
+                        None => None,
+                        Some(Num::Int(n)) => Some(n as f64),
+                        Some(Num::Float(f)) => Some(f),
+                        Some(Num::Dec(d)) => d.to_string().parse().ok(),
+                    })
+                };
+                match (f(0)?, f(1)?) {
+                    (Some(a), Some(b)) => {
+                        let r = a.powf(b);
+                        if !r.is_finite() {
+                            return Err(format!("power(): {a} to the power {b} is not a number"));
+                        }
+                        Value::Float(r)
+                    }
+                    _ => Value::Null,
+                }
+            }
+            F::Today | F::Now => {
+                use chrono::{Datelike, Timelike};
+                let n = chrono::Local::now().naive_local();
+                let date = Date::new(n.year() as u16, n.month() as u8, n.day() as u8)
+                    .ok_or("today(): the date is out of range")?;
+                if self.f == F::Today {
+                    Value::Date(date)
+                } else {
+                    Value::Timestamp(Timestamp {
+                        date,
+                        hour: n.hour() as u8,
+                        minute: n.minute() as u8,
+                        second: n.second() as u8,
+                        nanos: n.nanosecond().min(999_999_999),
+                    })
+                }
+            }
+            F::MakeDate => {
+                let (Some(y), Some(m), Some(d)) = (int(0)?, int(1)?, int(2)?) else {
+                    return Ok(Value::Null);
+                };
+                let date = u16::try_from(y)
+                    .ok()
+                    .zip(u8::try_from(m).ok())
+                    .zip(u8::try_from(d).ok())
+                    .and_then(|((y, m), d)| Date::new(y, m, d))
+                    .ok_or_else(|| format!("make_date(): {y}-{m}-{d} is not a date"))?;
+                Value::Date(date)
+            }
             F::Mod => {
                 let e = Expr::Arith(
                     Box::new(args[0].clone()),
@@ -784,6 +845,8 @@ fn usage(f: F) -> Option<&'static str> {
         F::JsonValue => "json_value(応答, '$.data.items[0].name')",
         F::Round | F::RoundHalfEven | F::RoundUp | F::RoundDown => "round(金額 * 1.1, 0)",
         F::Mod => "mod(番号, 2)",
+        F::Power => "power(金額, 2)",
+        F::MakeDate => "make_date(年, 月, 1)",
         F::AddDays => "add_days(売上日, 30)",
         F::AddMonths => "add_months(売上日, -1)",
         F::DaysBetween => "days_between(受注日, 出荷日)",
@@ -1260,6 +1323,12 @@ mod tests {
         assert_eq!(calc("round_up(1.21, 1)"), d("1.3"));
         assert_eq!(calc("round_up(-1.21, 1)"), d("-1.3"));
         assert_eq!(calc("round_down(1.29, 1)"), d("1.2"));
+        assert_eq!(calc("power(2, 10)"), Value::Float(1024.0));
+        assert_eq!(
+            calc("make_date(2026, 2, 28)"),
+            Value::Date(Date::new(2026, 2, 28).unwrap())
+        );
+        assert!(matches!(calc("today()"), Value::Date(_)));
         assert_eq!(calc("round(1234, -2)"), Value::Int(1200));
         assert_eq!(calc("floor(金額)"), d("1234"));
         assert_eq!(calc("ceil(金額)"), d("1235"));
