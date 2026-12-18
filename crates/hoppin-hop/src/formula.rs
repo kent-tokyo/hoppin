@@ -203,7 +203,8 @@ impl P {
         match self.op() {
             Some("-") => {
                 self.i += 1;
-                Ok(format!("0 - {}", self.unary()?))
+                // In parentheses: `2 * -3` must stay 2 * (0 - 3).
+                Ok(format!("(0 - {})", self.unary()?))
             }
             Some("+") => {
                 self.i += 1;
@@ -217,7 +218,8 @@ impl P {
         let mut v = self.atom()?;
         while self.op() == Some("%") {
             self.i += 1;
-            v = format!("{v} / 100");
+            // In parentheses: `10 / 5%` must stay 10 / (5 / 100).
+            v = format!("({v} / 100)");
         }
         Ok(v)
     }
@@ -373,7 +375,7 @@ mod tests {
             "(one <= two and foo <> bar)"
         );
         assert_eq!(t("[one]+([ten]-[three])"), "one + (ten - three)");
-        assert_eq!(t("[three]%"), "three / 100");
+        assert_eq!(t("[three]%"), "(three / 100)");
         assert_eq!(t("2^[n]"), "power(2, n)");
         assert_eq!(
             t("IF(1=2, DATE(2000,1,1), [d])"),
@@ -388,5 +390,50 @@ mod tests {
                 .contains("IFERROR")
         );
         assert!(translate("${FORMULA}").unwrap_err().contains("variable"));
+    }
+
+    /// Unary minus and `%` keep their precedence: each translation is
+    /// evaluated with Hoppin's expressions (price 100, quantity 3).
+    #[test]
+    fn unary_minus_and_percent_keep_precedence() {
+        use hoppin_core::data::{DataType, Field, Schema, Value};
+        let schema = Schema::new(vec![
+            Field::new("単価", DataType::Integer),
+            Field::new("数量", DataType::Integer),
+        ]);
+        let row = [Value::Int(100), Value::Int(3)];
+        let eval = |f: &str| -> String {
+            let e = translate(f).unwrap();
+            let mut x = hoppin_engine::expr::parse(&e).unwrap();
+            x.resolve(&schema).unwrap();
+            let v = x.value(&row).unwrap().into_owned();
+            let s = v.to_string();
+            // 200.00 and 200 are the same number.
+            let s = if s.contains('.') {
+                s.trim_end_matches('0').trim_end_matches('.').to_string()
+            } else {
+                s
+            };
+            format!("{f} = {s} ({e})")
+        };
+        for (f, want) in [
+            ("2 * -3", "-6"),
+            ("2 - -3", "5"),
+            ("10 / 5%", "200"),
+            ("2 * (-3)", "-6"),
+            ("10 / (5%)", "200"),
+            ("[単価] * -[数量]", "-300"),
+            ("-2 * 3", "-6"),
+            ("-2^2", "4"),
+            ("50% * 4", "2"),
+            ("-[単価]%", "-1"),
+            ("1 - -[数量] * 2", "7"),
+        ] {
+            let got = eval(f);
+            assert!(
+                got.starts_with(&format!("{f} = {want} (")),
+                "{got}, want {want}"
+            );
+        }
     }
 }

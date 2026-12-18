@@ -183,7 +183,12 @@ pub fn import_test(path: &Path) -> Result<ImportedTest, String> {
             .flatten()
             .filter_map(|f| {
                 let (name, format) = (s(f, "field_name"), s(f, "field_format"));
-                let useful = format.contains(',') || (format.contains('d') && format.contains('M'));
+                // Numbers shown with a limited number of decimals.
+                let decimals = matches!(f.get("field_type").and_then(Value::as_i64), Some(1 | 6))
+                    && format.contains('.');
+                let useful = format.contains(',')
+                    || decimals
+                    || (format.contains('d') && format.contains('M'));
                 (useful && !name.is_empty()).then(|| {
                     let col = columns
                         .iter()

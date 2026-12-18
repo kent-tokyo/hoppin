@@ -729,6 +729,21 @@ type = "select"
 columns = ["short_filename", "content"]
 
 [[steps]]
+name = "by regex"
+type = "file-list"
+folder = "notes"
+regex = "[a]\\.txt"
+
+[[steps]]
+name = "out4"
+type = "csv-output"
+file = "regex.csv"
+
+[[hops]]
+from = "by regex"
+to = "out4"
+
+[[steps]]
 name = "out3"
 type = "csv-output"
 file = "notes.csv"
@@ -758,6 +773,11 @@ to = "out3"
         "key,value\nhost,db.local\nport,5432\n"
     );
     assert_eq!(read(&d, "none.csv"), "key,value\n");
+    let listed = read(&d, "regex.csv");
+    assert!(
+        listed.contains("a.txt") && !listed.contains("b.txt"),
+        "{listed}"
+    );
     assert_eq!(
         read(&d, "notes.csv"),
         "short_filename,content\na.txt,first\nb.txt,\"second\nline\"\n"

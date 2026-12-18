@@ -1446,6 +1446,7 @@ fn map_text(k: &StepKind, f: &mut impl FnMut(&str) -> String) -> StepKind {
         StepKind::FileList {
             folder,
             pattern,
+            regex,
             subfolders,
             types,
             fail_if_none,
@@ -1453,6 +1454,7 @@ fn map_text(k: &StepKind, f: &mut impl FnMut(&str) -> String) -> StepKind {
         } => StepKind::FileList {
             folder: f(folder),
             pattern: f(pattern),
+            regex: o(regex, f),
             subfolders: *subfolders,
             types: *types,
             fail_if_none: *fail_if_none,
@@ -1542,6 +1544,7 @@ pub(crate) fn open_source(
     }
     if let StepKind::FileList {
         pattern,
+        regex,
         subfolders,
         types,
         fail_if_none,
@@ -1550,9 +1553,20 @@ pub(crate) fn open_source(
     } = &step.kind
     {
         let folder = input.path().expect("a folder");
-        let mut source =
-            crate::flow::FileListSource::open(folder, pattern, *subfolders, *types, *fail_if_none)
-                .map_err(|e| format!("step `{}`: {e}", step.name))?;
+        let err = |e: String| format!("step `{}`: {e}", step.name);
+        let re = match regex {
+            Some(r) => Some(regex::Regex::new(r).map_err(|e| err(format!("`regex`: {e}")))?),
+            None => None,
+        };
+        let mut source = crate::flow::FileListSource::open(
+            folder,
+            pattern,
+            re.as_ref(),
+            *subfolders,
+            *types,
+            *fail_if_none,
+        )
+        .map_err(err)?;
         if *content {
             source = source.with_content();
         }

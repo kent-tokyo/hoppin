@@ -14,7 +14,8 @@ pub struct HttpOptions {
     pub url: Option<String>,
     /// the column that holds each row's URL.
     pub url_column: Option<String>,
-    /// `GET` (default), `POST`, `PUT`, `PATCH`, `DELETE`, `HEAD`, `OPTIONS`.
+    /// `GET` (default), `POST`, `PUT`, `PATCH`, `DELETE`, `HEAD`, `OPTIONS`,
+    /// or a server's own method (`LIST`).
     pub method: Option<String>,
     /// The column that holds each row's method.
     pub method_column: Option<String>,
@@ -68,13 +69,22 @@ pub fn check(o: &HttpOptions) -> Result<(), String> {
     Ok(())
 }
 
+/// Whether `m` can be sent as a request method: a common one, or another
+/// HTTP token (a server's own method such as `LIST` or `PROPFIND`).
+pub fn is_method(m: &str) -> bool {
+    let m = m.trim();
+    !m.is_empty()
+        && m.chars()
+            .all(|c| c.is_ascii_alphanumeric() || "!#$%&'*+-.^_`|~".contains(c))
+}
+
 fn method(m: &str) -> Result<String, String> {
     let up = m.trim().to_ascii_uppercase();
-    if METHODS.contains(&up.as_str()) {
+    if is_method(&up) {
         Ok(up)
     } else {
         Err(format!(
-            "the method `{m}` is not one of {}",
+            "the method `{m}` is not a valid HTTP method (common ones: {})",
             METHODS.join(", ")
         ))
     }
@@ -339,6 +349,14 @@ impl Transform for Http {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn custom_methods() {
+        assert_eq!(super::method("list").unwrap(), "LIST");
+        assert_eq!(super::method("PROPFIND").unwrap(), "PROPFIND");
+        assert!(super::method("GET X").is_err());
+        assert!(super::method("").is_err());
+    }
+
     use super::*;
 
     #[test]
@@ -352,7 +370,7 @@ mod tests {
         assert!(check(&o).unwrap_err().contains("http://"));
         let o = HttpOptions {
             url: Some("https://x".into()),
-            method: Some("FETCH".into()),
+            method: Some("FE TCH".into()),
             ..Default::default()
         };
         assert!(check(&o).unwrap_err().contains("GET, POST"));

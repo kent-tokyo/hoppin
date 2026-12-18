@@ -383,8 +383,14 @@ fn read_csv(path: &Path) -> Result<(Vec<String>, Fields), String> {
     };
     let mut chars = text.chars().peekable();
     let mut any = false;
+    // Line where the open quote started (for the message).
+    let mut line = 1usize;
+    let mut quote_line = 0usize;
     while let Some(c) = chars.next() {
         any = true;
+        if c == '\n' {
+            line += 1;
+        }
         if quoted {
             if c == '"' {
                 if chars.peek() == Some(&'"') {
@@ -402,6 +408,7 @@ fn read_csv(path: &Path) -> Result<(Vec<String>, Fields), String> {
             '"' => {
                 quoted = true;
                 was_quoted = true;
+                quote_line = line;
             }
             ',' => row.push(take(&mut field, &mut was_quoted)),
             '\r' => {}
@@ -412,6 +419,12 @@ fn read_csv(path: &Path) -> Result<(Vec<String>, Fields), String> {
             }
             c => field.push(c),
         }
+    }
+    if quoted {
+        return Err(format!(
+            "{}: line {quote_line}: a quote (\") is opened but never closed; close it, or write a quote inside a value as \"\"",
+            path.display()
+        ));
     }
     if any {
         row.push(take(&mut field, &mut was_quoted));
@@ -424,11 +437,27 @@ fn read_csv(path: &Path) -> Result<(Vec<String>, Fields), String> {
             path.display()
         )
     })?;
-    let header = header.into_iter().map(Option::unwrap_or_default).collect();
-    Ok((
-        header,
-        it.filter(|r| !(r.len() == 1 && r[0].is_none())).collect(),
-    ))
+    let header: Vec<String> = header.into_iter().map(Option::unwrap_or_default).collect();
+    let mut out = Vec::new();
+    for (n, r) in it.enumerate() {
+        // With one column, an empty line is a row whose value is NULL;
+        // with more, empty lines are left out.
+        if header.len() > 1 && r.len() == 1 && r[0].is_none() {
+            continue;
+        }
+        if r.len() != header.len() {
+            return Err(format!(
+                "{}: row {} has {} values but the header has {} columns ({}); every row needs one value per column (leave it empty for NULL)",
+                path.display(),
+                n + 1,
+                r.len(),
+                header.len(),
+                header.join(", ")
+            ));
+        }
+        out.push(r);
+    }
+    Ok((header, out))
 }
 
 fn resolve(base: &Path, f: &str) -> PathBuf {
@@ -475,7 +504,15 @@ fn matches(
         J::Null => how == Compare::Compatible && e.is_empty(),
         J::Bool(b) => truth(e) == Some(*b),
         J::Number(n) => {
-            let n = n.to_string().parse::<rust_decimal::Decimal>().ok();
+            let mut n = n.to_string().parse::<rust_decimal::Decimal>().ok();
+            // A number format (`#,##0.0###`) shows at most so many
+            // decimals: compare the value as written with it.
+            if let (Some(v), Some(dp)) = (n, format.and_then(decimals)) {
+                n = Some(v.round_dp_with_strategy(
+                    dp,
+                    rust_decimal::RoundingStrategy::MidpointNearestEven,
+                ));
+            }
             let grouped = how == Compare::Compatible || format.is_some_and(|f| f.contains(','));
             n.is_some() && n == number(e, grouped)
         }
@@ -499,6 +536,15 @@ fn matches(
         }
         other => how == Compare::Compatible && json_text(other) == e,
     }
+}
+
+/// The most decimals a number format shows (`0.00`: 2, `#.0###`: 4);
+/// `None` when it is not a number format with a decimal part.
+fn decimals(format: &str) -> Option<u32> {
+    let positive = format.split(';').next()?;
+    let (_, frac) = positive.split_once('.')?;
+    let n = frac.chars().take_while(|c| matches!(c, '0' | '#')).count();
+    (n > 0).then_some(n as u32)
 }
 
 fn truth(s: &str) -> Option<bool> {
@@ -893,17 +939,27 @@ fn compare(
                 .map_or(h.clone(), |(s, _)| s.clone())
         })
         .collect();
-    let text = std::fs::read_to_string(actual).unwrap_or_default();
+    let what = format!("step `{}` vs {}", set.step, set.file);
+    // The step's rows, as the run captured them: no file means the step
+    // never passed on its rows (an error, not zero rows).
+    let text = match std::fs::read_to_string(actual) {
+        Ok(t) => t,
+        Err(e) => {
+            failures.push(format!(
+                "{what}: the rows of the step were not captured ({e}); check that the step runs and that its rows reach no error route"
+            ));
+            return Ok(());
+        }
+    };
     let mut rows: Vec<Vec<serde_json::Value>> = Vec::new();
     let mut missing: Vec<String> = Vec::new();
     for line in text.lines().filter(|l| !l.trim().is_empty()) {
         let obj: serde_json::Map<String, serde_json::Value> =
             serde_json::from_str(line).map_err(|e| format!("reading captured rows: {e}"))?;
-        if rows.is_empty() {
-            for c in &step_cols {
-                if !obj.contains_key(c) {
-                    missing.push(c.clone());
-                }
+        // A column missing from a row is not NULL: report it.
+        for c in &step_cols {
+            if !obj.contains_key(c) && !missing.contains(c) {
+                missing.push(c.clone());
             }
         }
         rows.push(
@@ -913,7 +969,6 @@ fn compare(
                 .collect(),
         );
     }
-    let what = format!("step `{}` vs {}", set.step, set.file);
     if !missing.is_empty() {
         failures.push(format!(
             "{what}: the step has no column {} (map it with columns = {{ step_column = \"{}\" }})",
@@ -991,6 +1046,32 @@ fn compare(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn number_formats_round_to_their_decimals() {
+        let n = |x: f64| serde_json::json!(x);
+        let f = Some("####0.0#########;-####0.0#########");
+        assert!(super::matches(
+            Compare::Typed,
+            f,
+            &n(0.11560043689432174),
+            Some("0.1156004369")
+        ));
+        assert!(!super::matches(
+            Compare::Typed,
+            None,
+            &n(0.11560043689432174),
+            Some("0.1156004369")
+        ));
+        assert!(super::matches(
+            Compare::Typed,
+            Some("#.000"),
+            &n(1.2345),
+            Some("1.234")
+        ));
+        assert_eq!(super::decimals("#,##0"), None);
+        assert_eq!(super::decimals("0.00"), Some(2));
+    }
+
     use super::*;
 
     fn m(how: Compare, actual: serde_json::Value, expected: Option<&str>) -> bool {
@@ -1153,6 +1234,33 @@ file = "i.csv"
                 vec![Some("2".into()), None]
             ]
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A captured row without a column is reported, not read as NULL; no
+    /// captured file is a failure, not zero rows.
+    #[test]
+    fn missing_keys_and_missing_capture() {
+        let dir = std::env::temp_dir().join(format!("hoppin-ut-keys-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("e.csv"), "a,b\n1,\n2,\n").unwrap();
+        let set = DataSet {
+            step: "s".into(),
+            file: "e.csv".into(),
+            columns: Vec::new(),
+            order: Vec::new(),
+            compare: Compare::Typed,
+            formats: Vec::new(),
+            types: Vec::new(),
+        };
+        let cap = dir.join("cap.json");
+        std::fs::write(&cap, "{\"a\":1,\"b\":null}\n{\"a\":2}\n").unwrap();
+        let mut f = Vec::new();
+        compare(&set, &dir, &cap, &mut f).unwrap();
+        assert!(f.iter().any(|x| x.contains("no column b")), "{f:?}");
+        let mut f = Vec::new();
+        compare(&set, &dir, &dir.join("none.json"), &mut f).unwrap();
+        assert!(f.iter().any(|x| x.contains("not captured")), "{f:?}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

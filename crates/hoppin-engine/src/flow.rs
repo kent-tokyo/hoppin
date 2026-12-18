@@ -516,9 +516,12 @@ pub fn file_list_schema() -> Schema {
 }
 
 impl FileListSource {
+    /// Files in `folder` whose name matches `pattern` (`*`, `?`), or
+    /// `regex` (the whole name) when given.
     pub fn open(
         folder: &std::path::Path,
         pattern: &str,
+        regex: Option<&regex::Regex>,
         subfolders: bool,
         types: ListTypes,
         fail_if_none: bool,
@@ -527,7 +530,7 @@ impl FileListSource {
             return Err(format!("folder {} does not exist", folder.display()));
         }
         let mut found = Vec::new();
-        walk(folder, pattern, subfolders, types, &mut found)?;
+        walk(folder, pattern, regex, subfolders, types, &mut found)?;
         found.sort();
         if found.is_empty() && fail_if_none {
             return Err(format!(
@@ -611,6 +614,7 @@ fn timestamp(secs: i64) -> Value {
 fn walk(
     dir: &std::path::Path,
     pattern: &str,
+    regex: Option<&regex::Regex>,
     subfolders: bool,
     types: ListTypes,
     out: &mut Vec<std::path::PathBuf>,
@@ -626,11 +630,17 @@ fn walk(
             ListTypes::Folders => is_dir,
             ListTypes::All => true,
         };
-        if wanted && crate::workflow::wildcard(pattern, &name) {
+        let matches = match regex {
+            Some(re) => re
+                .find(&name)
+                .is_some_and(|m| m.start() == 0 && m.end() == name.len()),
+            None => crate::workflow::wildcard(pattern, &name),
+        };
+        if wanted && matches {
             out.push(path.clone());
         }
         if is_dir && subfolders {
-            walk(&path, pattern, subfolders, types, out)?;
+            walk(&path, pattern, regex, subfolders, types, out)?;
         }
     }
     Ok(())
@@ -872,7 +882,7 @@ mod file_list_tests {
             std::fs::write(dir.join(f), "x").unwrap();
         }
         let names = |pattern: &str, sub: bool, types: ListTypes| {
-            let mut s = FileListSource::open(&dir, pattern, sub, types, false).unwrap();
+            let mut s = FileListSource::open(&dir, pattern, None, sub, types, false).unwrap();
             let mut v = Vec::new();
             while let Some(Item::Row(r)) = s.next_item().unwrap() {
                 v.push(r.values[1].to_string());
@@ -885,7 +895,7 @@ mod file_list_tests {
         );
         assert_eq!(names("売上_*.csv", true, ListTypes::Files).len(), 3);
         assert_eq!(names("*", false, ListTypes::Folders), ["sub"]);
-        let e = FileListSource::open(&dir, "*.xlsx", false, ListTypes::Files, true)
+        let e = FileListSource::open(&dir, "*.xlsx", None, false, ListTypes::Files, true)
             .err()
             .unwrap();
         assert!(e.contains("match `*.xlsx`"), "{e}");

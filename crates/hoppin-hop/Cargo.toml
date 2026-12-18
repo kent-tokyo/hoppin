@@ -16,5 +16,6 @@ workspace = true
 hoppin-core.workspace = true
 hoppin-engine.workspace = true
 quick-xml.workspace = true
+regex = "1"
 serde.workspace = true
 serde_json.workspace = true
