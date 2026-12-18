@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `hoppin hop import` converts Hop's JSON normalize input (as `json-input`) and Simple mapping (the sub-pipeline's transforms placed inline, with renames for the mapped fields). In Hop 2.20's integration tests 1,000 of 2,521 files import (39.7 %). ([#NN])
+
 - `group-by` aggregates `median`, `percentile(column, p)` (interpolated, as Hop), `percentile_nearest(column, p)`, `stddev`, `stddev_sample`, `first_value` and `last_value` (empty values included). `db-query` with `execute = true` takes the SQL from each row with `query-column`. `hoppin hop import` converts Hop's Execute row SQL script, Sorted merge, Formula's SUM and Group by's median, percentile, standard deviation and first / last including null. In Hop 2.20's integration tests 993 of 2,521 files import (39.4 %); 80.1 % of transforms have an equivalent. ([#174])
 
 - `db-query` with `execute = true` can count the rows its statements inserted, updated (MERGE included), deleted and read (`inserted`, `updated`, `deleted`, `read`) and may end a branch; statements are split outside quotes and `--` / `/* */` comments. `json-input` reads YAML (`format = "yaml"`, or a `.yaml` / `.yml` file): a list, one mapping or several documents. `hoppin hop import` converts Hop's Execute SQL script run once (with its count fields and SQL from a file), YAML input from a file, Field splitter fields found by an ID, Formula's NA / ISNA / IFNA, and Data grid Binary fields (kept as text). In Hop 2.20's integration tests 984 of 2,521 files import (39.0 %); 21.9 % import without any warning. ([#173])
@@ -30,6 +32,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `hoppin hop import` read `${PROJECT_HOME}` files from a doubled path when the pipeline was given as a relative path. ([#NN])
 - `hoppin hop import` wrote a wrong relative path to a Hop data set file when one of the folders was reached through a symbolic link (macOS's `/var` is `/private/var`). ([#171])
 
 ## [0.7.2] - 2026-12-18
