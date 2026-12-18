@@ -533,6 +533,14 @@ pub enum StepKind {
         types: crate::flow::ListTypes,
         /// Stop when nothing matches (default: no rows).
         fail_if_none: bool,
+        /// Add a `content` column with each file's text (UTF-8).
+        content: bool,
+    },
+    /// One row per entry of a Java `.properties` file: `key`, `value`.
+    PropertiesInput {
+        file: String,
+        /// Stop when the file is missing (default); otherwise no rows.
+        required: bool,
     },
 }
 
@@ -600,6 +608,7 @@ pub const STEP_TYPES: &[&str] = &[
     "to-result",
     "from-result",
     "file-list",
+    "properties-input",
     "http",
     "run-each",
 ];
@@ -657,6 +666,7 @@ impl StepKind {
             StepKind::FromResult { .. } => "from-result",
             StepKind::DetectEmpty => "detect-empty",
             StepKind::FileList { .. } => "file-list",
+            StepKind::PropertiesInput { .. } => "properties-input",
             StepKind::Http(_) => "http",
             StepKind::RunEach(_) => "run-each",
         }
@@ -729,6 +739,7 @@ impl StepKind {
                 | StepKind::DataGrid { .. }
                 | StepKind::FromResult { .. }
                 | StepKind::FileList { .. }
+                | StepKind::PropertiesInput { .. }
         )
     }
 
@@ -1233,7 +1244,15 @@ pub fn step_keys(ty: &str) -> Option<&'static [&'static str]> {
             "time",
             "response-headers",
         ],
-        "file-list" => &["folder", "pattern", "subfolders", "types", "fail-if-none"],
+        "properties-input" => &["file", "required"],
+        "file-list" => &[
+            "folder",
+            "pattern",
+            "subfolders",
+            "types",
+            "fail-if-none",
+            "content",
+        ],
         "run-each" => &["file", "params", "values", "result", "errors", "message"],
         _ => return None,
     })
@@ -2333,6 +2352,14 @@ fn parse_step(t: &Table, n: usize) -> Result<StepDef, String> {
                 ..Default::default()
             }))
         }
+        "properties-input" => StepKind::PropertiesInput {
+            file: file()?,
+            required: match get("required") {
+                None => true,
+                Some(Value::Boolean(b)) => *b,
+                Some(_) => return Err(format!("{what}: `required` must be true or false")),
+            },
+        },
         "file-list" => {
             let flag = |k: &str| -> Result<bool, String> {
                 match get(k) {
@@ -2352,6 +2379,7 @@ fn parse_step(t: &Table, n: usize) -> Result<StepDef, String> {
                     }
                 },
                 fail_if_none: flag("fail-if-none")?,
+                content: flag("content")?,
             }
         }
         _ => StepKind::Pass,
@@ -3167,12 +3195,19 @@ impl PipelineDef {
                     opt(&mut o, "time", &h.time);
                     opt(&mut o, "response-headers", &h.response_headers);
                 }
+                StepKind::PropertiesInput { file, required } => {
+                    let _ = writeln!(o, "file = {}", q(file));
+                    if !*required {
+                        o.push_str("required = false\n");
+                    }
+                }
                 StepKind::FileList {
                     folder,
                     pattern,
                     subfolders,
                     types,
                     fail_if_none,
+                    content,
                 } => {
                     let _ = writeln!(o, "folder = {}", q(folder));
                     if pattern != "*" {
@@ -3186,6 +3221,9 @@ impl PipelineDef {
                     }
                     if *fail_if_none {
                         let _ = writeln!(o, "fail-if-none = true");
+                    }
+                    if *content {
+                        let _ = writeln!(o, "content = true");
                     }
                 }
                 StepKind::Abort { threshold, message } => {

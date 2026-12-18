@@ -89,7 +89,8 @@ file = "out/売上_${YM}.csv"
 | `to-result` | （設定なし）行をそのまま次へ送り、[ワークフロー](workflows.ja.md)に渡す。次のパイプラインアクションが `from-result` で読む（Hop の Copy rows to result）。値はテキストとして渡す。分岐の終わりに置ける |
 | `from-result` | `columns = ["code", "qty"]`（省略すると渡された列）: 前のパイプラインが `to-result` で渡した行を読む入力（Hop の Get rows from result）。その行にない列は NULL。値はテキスト（必要なら `cast` を追加）。単独で実行すると行は 0 件 |
 | `detect-empty` | なし: 入力に行がなければ NULL の行を 1 行送り、あれば何も送らない |
-| `file-list` | `folder`。`pattern`（`*` と `?`。既定 `*`）、`subfolders`（false）、`types`（`files`、`folders`、`all`。既定 `files`）、`fail-if-none`（false）: 一致したものを 1 件 1 行で、並べ替えて送る。列は `filename`（フルパス）、`short_filename`、`path`、`type`（`file` か `folder`）、`size`、`lastmodifiedtime`（UTC）、`extension`（入力） |
+| `file-list` | `folder`。`pattern`（`*` と `?`。既定 `*`）、`subfolders`（false）、`types`（`files`、`folders`、`all`。既定 `files`）、`fail-if-none`（false）、`content`（false）: 一致したものを 1 件 1 行で、並べ替えて送る。列は `filename`（フルパス）、`short_filename`、`path`、`type`（`file` か `folder`）、`size`、`lastmodifiedtime`（UTC）、`extension`。`content = true` で各ファイルの文字列（UTF-8。1 ファイルずつ読む）を `content` 列に加える（入力） |
+| `properties-input` | `file`。`required`（true。`false` ならファイルがないとき行なし）: Java の `.properties` ファイルの 1 項目を 1 行とし、`key` と `value` を送る（コメント、`=`・`:`・空白の区切り、継続行、`\uXXXX` は Java と同じに読む。同じキーが 2 回あれば後の値）（入力） |
 | `csv-output` | `file`。`encoding`（UTF-8）、`delimiter`（`,`） |
 | `excel-output` | `file`（`.xlsx`） |
 | `json-output` | `file`。`format`（既定 `lines`、または `array`）。数値は正確な桁で、日付は ISO 形式の文字列で書く |
