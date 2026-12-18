@@ -52,9 +52,12 @@ fn checksum(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>, String> {
     if names.is_empty() {
         return Err("no fields listed (Hop then uses every field); list them".into());
     }
+    let mut expr = format!("{func}({})", names.join(", "));
     if !matches!(func, "crc32" | "adler32") {
         match txt(e, "resultType").unwrap_or("hexadecimal") {
             "hexadecimal" => {}
+            // Hop's "string": the bytes in decimal, joined with `-`.
+            "string" => expr = format!("hex_bytes({expr})"),
             other => notes.push(format!(
                 "{}: the checksum is written as hexadecimal text, not as {other}",
                 s.name
@@ -64,7 +67,7 @@ fn checksum(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>, String> {
     Ok(vec![StepDef {
         name: s.name.clone(),
         kind: StepKind::Calc {
-            columns: vec![(target.to_string(), format!("{func}({})", names.join(", ")))],
+            columns: vec![(target.to_string(), expr)],
         },
         note: None,
     }])
@@ -306,7 +309,7 @@ pub(crate) fn standard(s: &Step, notes: &mut Vec<String>) -> Option<Result<Vec<S
         // Rows from every input are merged by the hops; sorting them by the
         // same fields gives the merged order.
         "SortedMerge" => sort_rows(s, notes),
-        "GroupBy" | "MemoryGroupBy" => group_by(s),
+        "GroupBy" | "MemoryGroupBy" => group_by(s, &Default::default()),
         "Unique" | "UniqueRowsByHashSet" => unique(s, notes),
         "MergeJoin" => merge_join(s, notes),
         "StreamLookup" => stream_lookup(s, notes),
@@ -1160,7 +1163,12 @@ fn sort_rows(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>, String> 
     Ok(out)
 }
 
-fn group_by(s: &Step) -> Result<Vec<StepDef>, String> {
+/// `ints`: fields the pipeline's inputs declare as Integer; Hop averages
+/// them as integers (cut toward zero), so the import does too.
+pub(crate) fn group_by(
+    s: &Step,
+    ints: &std::collections::BTreeSet<String>,
+) -> Result<Vec<StepDef>, String> {
     let e = &s.element;
     if flag(e, "all_rows") {
         return Err("“include all rows” is not supported yet".into());
@@ -1177,6 +1185,7 @@ fn group_by(s: &Step) -> Result<Vec<StepDef>, String> {
         })
         .unwrap_or_default();
     let mut aggregates = Vec::new();
+    let mut whole = Vec::new();
     for f in fields(e) {
         let name = txt(f, "aggregate").ok_or("an aggregate without a name")?;
         let ty = txt(f, "type").unwrap_or("");
@@ -1187,7 +1196,15 @@ fn group_by(s: &Step) -> Result<Vec<StepDef>, String> {
         };
         let a = match ty {
             "SUM" => format!("sum({})", subject()?),
-            "AVERAGE" => format!("avg({})", subject()?),
+            "AVERAGE" => {
+                if txt(f, "subject").is_some_and(|c| ints.contains(c)) {
+                    whole.push((
+                        name.to_string(),
+                        format!("to_integer(round_down({}, 0))", column(name)),
+                    ));
+                }
+                format!("avg({})", subject()?)
+            }
             "MEDIAN" => format!("median({})", subject()?),
             "PERCENTILE" | "PERCENTILE_NEAREST_RANK" => {
                 let p = f
@@ -1247,6 +1264,13 @@ fn group_by(s: &Step) -> Result<Vec<StepDef>, String> {
         },
         note: None,
     });
+    if !whole.is_empty() {
+        out.push(StepDef {
+            name: named(&s.name, "integer averages"),
+            kind: StepKind::Calc { columns: whole },
+            note: None,
+        });
+    }
     Ok(out)
 }
 
@@ -1888,6 +1912,7 @@ fn merge_rows(s: &Step) -> Result<Vec<StepDef>, String> {
                         .collect()
                 })
                 .unwrap_or_default(),
+            align: flag(e, "align_input_layouts"),
             memory: None,
         },
         note: None,

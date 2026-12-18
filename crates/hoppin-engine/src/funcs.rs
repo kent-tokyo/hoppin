@@ -52,6 +52,7 @@ enum F {
     Now,
     Random,
     VectorText,
+    HexBytes,
     RandomInt,
     RandomText,
     Uuid,
@@ -154,6 +155,7 @@ const FUNCS: &[(&str, &[&str], F, usize, usize)] = &[
     ("now", &["current_timestamp"], F::Now, 0, 0),
     ("random", &["rand"], F::Random, 0, 0),
     ("vector_text", &[], F::VectorText, 1, 1),
+    ("hex_bytes", &[], F::HexBytes, 1, 1),
     ("random_int", &[], F::RandomInt, 0, 0),
     ("random_text", &[], F::RandomText, 0, 0),
     ("uuid", &["uuid4"], F::Uuid, 0, 0),
@@ -351,7 +353,7 @@ impl Func {
             F::Now => DataType::Timestamp,
             F::Random => DataType::Float,
             F::RandomInt => DataType::Integer,
-            F::RandomText | F::Uuid | F::VectorText => DataType::String,
+            F::RandomText | F::Uuid | F::VectorText | F::HexBytes => DataType::String,
             F::Mod => {
                 let (x, y) = (numeric(a()), numeric(args[1].data_type()));
                 if x == y { x } else { numeric(DataType::String) }
@@ -558,10 +560,18 @@ impl Func {
                 Value::Text(out)
             }
             F::Md5 | F::Sha1 | F::Sha256 | F::Sha384 | F::Sha512 | F::Crc32 | F::Adler32 => {
-                // The values one after another (NULL as nothing), as UTF-8.
+                // The values one after another (NULL as nothing), as UTF-8;
+                // NULL when every value is NULL (as Hop).
                 let mut all = String::new();
+                let mut any = false;
                 for i in 0..args.len() {
-                    all.push_str(&text(i)?.unwrap_or_default());
+                    if let Some(t) = text(i)? {
+                        all.push_str(&t);
+                        any = true;
+                    }
+                }
+                if !any {
+                    return Ok(Value::Null);
                 }
                 checksum(&self.f, all.as_bytes())
             }
@@ -721,6 +731,28 @@ impl Func {
                     });
                 }
                 Value::Text(format!("[{}]", parts.join(",")))
+            }
+            F::HexBytes => {
+                // Hex text as its bytes in decimal, joined with `-`
+                // (`e3b0` → `227-176`), as Hop writes a checksum as text.
+                let Some(t) = text(0)? else {
+                    return Ok(Value::Null);
+                };
+                let t = t.trim();
+                if t.len() % 2 != 0 || !t.bytes().all(|b| b.is_ascii_hexdigit()) {
+                    return Err(format!(
+                        "hex_bytes(): `{t}` is not hex text (pairs of 0-9 and a-f, as md5() gives)"
+                    ));
+                }
+                let parts: Vec<String> = (0..t.len())
+                    .step_by(2)
+                    .map(|i| {
+                        u8::from_str_radix(&t[i..i + 2], 16)
+                            .unwrap_or(0)
+                            .to_string()
+                    })
+                    .collect();
+                Value::Text(parts.join("-"))
             }
             F::RandomInt => Value::Int(i64::from(fastrand::i32(..))),
             // 26 characters of 0-9a-v (130 random bits in base 32, as Hop).

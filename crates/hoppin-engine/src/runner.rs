@@ -1399,6 +1399,7 @@ fn map_text(k: &StepKind, f: &mut impl FnMut(&str) -> String) -> StepKind {
             flag,
             changes,
             keep,
+            align,
             memory,
         } => StepKind::Diff {
             reference: f(reference),
@@ -1408,6 +1409,7 @@ fn map_text(k: &StepKind, f: &mut impl FnMut(&str) -> String) -> StepKind {
             flag: f(flag),
             changes: o(changes, f),
             keep: keep.iter().map(|(a, b)| (f(a), f(b))).collect(),
+            align: *align,
             memory: o(memory, f),
         },
         StepKind::Dimension(d) => {
@@ -1940,12 +1942,14 @@ pub(crate) fn transform(step: &StepDef) -> Result<Option<Box<dyn Transform + Sen
             flag,
             changes,
             keep,
+            align,
             memory,
             ..
         } => Some(Box::new(
             crate::join::Diff::new(keys.clone(), values.clone(), flag.clone(), mem(memory)?)
                 .with_changes(changes.clone())
-                .with_keep(keep.clone()),
+                .with_keep(keep.clone())
+                .aligned(*align),
         )),
         StepKind::Dimension(d) => Some(Box::new(crate::dimension::Dimension::new((**d).clone()))),
         StepKind::KafkaOutput(k) => Some(Box::new(crate::kafka::KafkaOutput::new(

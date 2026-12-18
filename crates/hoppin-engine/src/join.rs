@@ -731,8 +731,13 @@ pub struct Diff {
     compare_schema: Option<Schema>,
     ki: Vec<usize>,
     vi: Vec<usize>,
-    /// Reference column positions in the compare rows.
-    map: Vec<usize>,
+    /// Reference column positions in the compare rows (`None`: not
+    /// there, only when aligning).
+    map: Vec<Option<usize>>,
+    /// Line up inputs with different columns (see [`Diff::aligned`]).
+    align: bool,
+    /// Compare columns the reference lacks (when aligning).
+    extra: Vec<usize>,
     reference: Sort,
     compare: Sort,
 }
@@ -760,6 +765,8 @@ impl Diff {
             ki: Vec::new(),
             vi: Vec::new(),
             map: Vec::new(),
+            align: false,
+            extra: Vec::new(),
         }
     }
 }
@@ -769,6 +776,14 @@ impl Diff {
     /// difference field.
     pub fn with_changes(mut self, column: Option<String>) -> Diff {
         self.changes = column;
+        self
+    }
+
+    /// Lets the inputs have different columns, as Hop's "align input
+    /// layouts": the output has the reference's columns and then the
+    /// compared rows' other columns; a column a row's side lacks is NULL.
+    pub fn aligned(mut self, align: bool) -> Diff {
+        self.align = align;
         self
     }
 
@@ -798,27 +813,48 @@ impl Transform for Diff {
             .compare_schema
             .clone()
             .ok_or_else(|| DataError::new(Location::default(), "a diff needs a second input"))?;
+        let align = self.align;
         self.map = input
             .fields
             .iter()
-            .map(|f| {
-                compare.index_of(&f.name).ok_or_else(|| {
+            .map(|f| match compare.index_of(&f.name) {
+                Some(j) => Ok(Some(j)),
+                None if align => Ok(None),
+                None => {
                     let msg = crate::suggest::unknown_column(&f.name, &compare);
+                    Err(DataError::new(
+                        Location::default(),
+                        format!(
+                            "the compared rows need every column of the reference rows: {msg} (or set `align = true`)"
+                        ),
+                    ))
+                }
+            })
+            .collect::<Result<_, _>>()?;
+        self.extra = if align {
+            (0..compare.len())
+                .filter(|&j| input.index_of(&compare.fields[j].name).is_none())
+                .collect()
+        } else {
+            Vec::new()
+        };
+        self.ki = index(&self.keys, input, "reference")?;
+        let ck = self
+            .ki
+            .iter()
+            .map(|&i| {
+                self.map[i].ok_or_else(|| {
                     DataError::new(
                         Location::default(),
-                        format!("the compared rows need every column of the reference rows: {msg}"),
+                        format!(
+                            "the compared rows have no key column `{}`",
+                            input.fields[i].name
+                        ),
                     )
                 })
             })
-            .collect::<Result<_, _>>()?;
-        self.ki = index(&self.keys, input, "reference")?;
-        same_types(
-            input,
-            &self.ki,
-            &compare,
-            &self.ki.iter().map(|&i| self.map[i]).collect::<Vec<_>>(),
-            ("reference", "compare"),
-        )?;
+            .collect::<Result<Vec<_>, _>>()?;
+        same_types(input, &self.ki, &compare, &ck, ("reference", "compare"))?;
         self.vi = if self.values.is_empty() {
             (0..input.len()).filter(|i| !self.ki.contains(i)).collect()
         } else {
@@ -841,6 +877,7 @@ impl Transform for Diff {
         self.reference.output_schema(input)?;
         self.compare.output_schema(&compare)?;
         let mut fields = input.fields.clone();
+        fields.extend(self.extra.iter().map(|&j| compare.fields[j].clone()));
         if let Some(c) = &self.changes {
             fields.push(Field::new(c.clone(), DataType::String));
         }
@@ -892,8 +929,14 @@ impl Transform for Diff {
 
     fn finish(&mut self) -> Result<Rows<'_>, DataError> {
         let ki = self.ki.clone();
-        let ci: Vec<usize> = ki.iter().map(|&i| self.map[i]).collect();
+        let ci: Vec<usize> = ki.iter().filter_map(|&i| self.map[i]).collect();
         let (vi, map) = (self.vi.clone(), self.map.clone());
+        let (extra, extra2) = (self.extra.clone(), self.extra.len());
+        let old_values = move |r: &Row| -> Vec<Value> {
+            let mut v = r.values.clone();
+            v.extend(std::iter::repeat_n(Value::Null, extra2));
+            v
+        };
         let names = self.value_names.clone();
         let changes = self.changes.is_some();
         let keep_at = self.keep_at.clone();
@@ -934,8 +977,12 @@ impl Transform for Diff {
             Row { row, values }
         };
         let vi = self.vi.clone();
-        let from_compare =
-            move |r: &Row| -> Vec<Value> { map.iter().map(|&j| r.values[j].clone()).collect() };
+        let from_compare = move |r: &Row| -> Vec<Value> {
+            map.iter()
+                .map(|j| j.map_or(Value::Null, |j| r.values[j].clone()))
+                .chain(extra.iter().map(|&j| r.values[j].clone()))
+                .collect()
+        };
         let mut out: std::vec::IntoIter<Row> = Vec::new().into_iter();
         Ok(Box::new(std::iter::from_fn(move || {
             loop {
@@ -952,7 +999,7 @@ impl Transform for Diff {
                     let rows = match order {
                         Ordering::Less => std::mem::replace(&mut ag, a.group()?)
                             .into_iter()
-                            .map(|r| flagged(r.values.clone(), r.row, "deleted", Some(&r), None))
+                            .map(|r| flagged(old_values(&r), r.row, "deleted", Some(&r), None))
                             .collect(),
                         Ordering::Greater => std::mem::replace(&mut bg, b.group()?)
                             .into_iter()
@@ -975,7 +1022,7 @@ impl Transform for Diff {
                                         flagged(values, new.row, flag, Some(old), Some(new))
                                     }
                                     (Some(old), None) => flagged(
-                                        old.values.clone(),
+                                        old_values(old),
                                         old.row,
                                         "deleted",
                                         Some(old),
@@ -1225,6 +1272,40 @@ mod tests {
         d.second_input(&schema(&["k", "a"])).unwrap();
         let e = d.output_schema(&schema(&["k", "a"])).unwrap_err();
         assert!(e.to_string().contains("twice"), "{e}");
+    }
+
+    /// Hop's merge rows with "align input layouts": columns either side
+    /// lacks are NULL.
+    #[test]
+    fn diff_aligns_different_columns() {
+        let mut d =
+            Diff::new(vec!["k".into()], vec!["s".into()], "flag".into(), None).aligned(true);
+        d.second_input(&schema(&["k", "s", "r"])).unwrap();
+        let s = d.output_schema(&schema(&["k", "n", "s"])).unwrap();
+        let names: Vec<&str> = s.fields.iter().map(|f| f.name.as_str()).collect();
+        assert_eq!(names, ["k", "n", "s", "r", "flag"]);
+        for (i, v) in [["1", "a", "x"], ["2", "b", "y"]].iter().enumerate() {
+            d.apply(row(i as u64 + 1, v)).unwrap();
+        }
+        for (i, v) in [["1", "x", "US"], ["3", "z", "EU"]].iter().enumerate() {
+            d.apply_second(row(i as u64 + 1, v)).unwrap();
+        }
+        let out: Vec<Row> = d.finish().unwrap().map(|r| r.unwrap()).collect();
+        let text = |r: &Row| -> Vec<String> {
+            r.values
+                .iter()
+                .map(|v| {
+                    if v.is_null() {
+                        "-".into()
+                    } else {
+                        v.to_string()
+                    }
+                })
+                .collect()
+        };
+        assert_eq!(text(&out[0]), ["1", "-", "x", "US", "identical"]);
+        assert_eq!(text(&out[1]), ["2", "b", "y", "-", "deleted"]);
+        assert_eq!(text(&out[2]), ["3", "-", "z", "EU", "new"]);
     }
 
     /// A cross join (every row is one key group) of 300 x 200 rows with a

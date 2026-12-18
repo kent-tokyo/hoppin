@@ -47,21 +47,17 @@ Smaller causes: Calculator's variable substitution, Simple evaluation of a previ
 
 ## Output checks
 
-Hop's own unit tests compare a pipeline's rows with golden data sets; `hoppin hop import` converts them and `hoppin test` runs them ([Pipeline tests](tests.md)). On the `transforms` project of the integration tests, 182 of 184 unit tests import and the pipelines of 86 of them import today (61 in 0.7.2): **67 of those 86 tests pass** (77 %), compared by type (`typed`: NULL is not empty text, numbers and dates by value, text exactly; a number column with a format such as `0.00` is rounded to its decimals first, as Hop writes it). The 0.7.2 set still passes 58 of 61; the 25 tests that became runnable add most of the failures:
+Hop's own unit tests compare a pipeline's rows with golden data sets; `hoppin hop import` converts them and `hoppin test` runs them ([Pipeline tests](tests.md)). On the `transforms` project of the integration tests, 182 of 184 unit tests import and the pipelines of 86 of them import today (61 in 0.7.2): **78 of those 86 tests pass** (91 %; 67 in 0.7.3), compared by type (`typed`: NULL is not empty text, numbers and dates by value, text exactly; a number column with a format such as `0.00` is rounded to its decimals first, as Hop writes it; an empty field of a text column is NULL or empty text, as Hop writes both). Tests that read a file another pipeline writes run after that pipeline, as in Hop's project (the `main-*` workflows run first). The 8 that still differ:
 
 | Test | Difference |
 | --- | --- |
-| 0021, 0029, 0094, 0108, 0118, 0123 | read a file another pipeline writes first; they pass when that pipeline runs before them |
-| 0006 (2 tests) | the average of integers keeps its decimals; Hop truncates it to an integer (kept on purpose) |
-| 0015-checksum-append | the checksum is added after other appended columns |
-| 0042 | a floating-point result differs in the last digits |
-| 0043-checksum | binary checksums and NULL values in the golden data |
-| 0074 (2 tests) | a mask compared on metadata only; a test names a step the pipeline does not have |
-| 0077-merge-rows | the order of merged rows |
+| 0006-groupby-basics | the sample standard deviation of one row is NULL; Hop gives NaN (kept on purpose) |
+| 0021 | the file comes from a Beam pipeline, which does not import |
+| 0042 | a Formula result as an integer is rounded differently, and NULL counts as 0 in Hop |
 | 0084-string-to-timestamp-6306 | Hop's error descriptions and codes in the error rows |
-| 0087 | a field replaced by JavaScript |
-| YAML input (2 tests) | Hop turns a list into rows; a `\|` block at the end of the file keeps its last newline |
-| 0116-vector-lazy-conversion | vectors are written `[1,2,3]`, Hop writes `[1.0,2.0,3.0]` |
+| 0088-yaml-input-validate | Hop turns a list into rows |
+| 0094 | the file comes from XML Output, which does not import yet |
+| 0118, 0123 | the file comes from Text file output with boolean and inherited number formats, which are not carried over |
 
 This is the number the roadmap's "output match" goal tracks.
 

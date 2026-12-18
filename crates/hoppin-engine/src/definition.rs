@@ -486,6 +486,9 @@ pub enum StepKind {
         /// Columns copied from either version: new name → `reference.col`
         /// or `compare.col` (empty when that version has no row).
         keep: Vec<(String, String)>,
+        /// Inputs may have different columns (output: the reference's
+        /// columns, then the compared rows' others; missing ones NULL).
+        align: bool,
         memory: Option<String>,
     },
     /// A slowly changing dimension (type 2) in a database table.
@@ -1288,6 +1291,7 @@ pub fn step_keys(ty: &str) -> Option<&'static [&'static str]> {
             "flag",
             "changes",
             "keep",
+            "align",
             "memory",
         ],
         "dimension" => &[
@@ -2192,6 +2196,11 @@ fn parse_step(t: &Table, n: usize) -> Result<StepDef, String> {
                         keep
                     }
                     None => Vec::new(),
+                },
+                align: match get("align") {
+                    None => false,
+                    Some(Value::Boolean(b)) => *b,
+                    Some(_) => return Err(format!("{what}: `align` must be true or false")),
                 },
                 memory: memory(opt("memory")?)?,
             }
@@ -3393,6 +3402,7 @@ impl PipelineDef {
                     flag,
                     changes,
                     keep,
+                    align,
                     memory,
                 } => {
                     let list = |v: &[String]| -> String {
@@ -3416,6 +3426,9 @@ impl PipelineDef {
                                 .collect::<Vec<_>>()
                                 .join(", ")
                         );
+                    }
+                    if *align {
+                        let _ = writeln!(o, "align = true");
                     }
                     opt(&mut o, "memory", memory);
                 }

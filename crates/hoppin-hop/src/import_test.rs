@@ -245,16 +245,22 @@ pub fn import_test(path: &Path) -> Result<ImportedTest, String> {
             })
             .collect();
         // Number fields (Hop types 1 Number, 5 Integer, 6 BigNumber): Hop
-        // compares them as numbers, so " 70" from a text file is 70.
+        // compares them as numbers, so " 70" from a text file is 70. Text
+        // fields (2 String): an empty field is NULL or empty text.
         let types: Vec<(String, String)> = meta
             .get("dataset_fields")
             .and_then(Value::as_array)
             .into_iter()
             .flatten()
-            .filter(|f| matches!(f.get("field_type").and_then(Value::as_i64), Some(1 | 5 | 6)))
             .filter_map(|f| {
+                let ty = match f.get("field_type").and_then(Value::as_i64) {
+                    Some(1 | 5 | 6) => "number",
+                    // String: Hop writes NULL and empty text alike.
+                    Some(2) => "text",
+                    _ => return None,
+                };
                 let name = s(f, "field_name");
-                (!name.is_empty()).then(|| (step_col(name), "number".to_string()))
+                (!name.is_empty()).then(|| (step_col(name), ty.to_string()))
             })
             .collect();
         let step = s(v, "transform_name");
@@ -279,6 +285,20 @@ pub fn import_test(path: &Path) -> Result<ImportedTest, String> {
         .flatten()
     {
         expect.push(data_set(g, "golden data set")?);
+    }
+    // Hop checks a golden data set at the transform of that name; when the
+    // pipeline has none, the data set is never checked. Leave it out too.
+    if let Ok(f) = crate::model::HopFile::read(&pipeline) {
+        expect.retain(|d| {
+            let there = f.steps.iter().any(|st| st.name == d.step);
+            if !there {
+                notes.push(format!(
+                    "the golden data set for `{}` is left out: the pipeline has no transform of that name, so Hop never checks it",
+                    d.step
+                ));
+            }
+            there
+        });
     }
     if expect.is_empty() {
         return Err("the test has no golden data set, so it checks nothing".into());

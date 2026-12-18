@@ -57,6 +57,7 @@ pub fn transform(type_id: &str) -> Support {
         "CSVInput" | "CsvInput" | "TextFileInput" | "TextFileInput2" => eq("CSV / text reader"),
         "ExcelInput" => eq("Excel reader"),
         "DataSetInput" => eq("csv-input (the data set's file)"),
+        "DataSetOutput" => eq("csv-output (the data set's file)"),
         "TextFileOutput" => eq("CSV writer"),
         "TypeExitExcelWriterTransform" => eq(".xlsx writer"),
         "TableInput" => eq("hoppin db export (query)"),
