@@ -297,6 +297,7 @@ pub(crate) fn standard(s: &Step, notes: &mut Vec<String>) -> Option<Result<Vec<S
         "MergeRows" => merge_rows(s),
         "DataGrid" | "RowGenerator" => grid(s, notes),
         "RandomValue" => random_value(s, notes),
+        "RepeatFields" => repeat_fields(s),
         "Abort" => {
             match txt(e, "abort_option") {
                 Some("ABORT") | Some("SAFE_STOP") => notes.push(format!(
@@ -358,6 +359,57 @@ pub(crate) fn standard(s: &Step, notes: &mut Vec<String>) -> Option<Result<Vec<S
 
 /// Data grid (rows in the transform) and Generate rows (one row, `limit`
 /// times) as a `data-grid` step, then a `cast` for typed fields.
+/// Hop's Repeat fields as `repeat`.
+fn repeat_fields(s: &Step) -> Result<Vec<StepDef>, String> {
+    let e = &s.element;
+    let group: Vec<String> = e
+        .child("group_fields")
+        .map(|g| {
+            g.children_named("group_field")
+                .map(|f| f.text.trim().to_string())
+                .filter(|t| !t.is_empty())
+                .collect()
+        })
+        .unwrap_or_default();
+    let mut columns = Vec::new();
+    for f in e
+        .child("repeats")
+        .map(|r| r.children_named("field").collect::<Vec<_>>())
+        .unwrap_or_default()
+    {
+        let from = txt(f, "source_field").ok_or("a field without a source")?;
+        let to = txt(f, "target_field").unwrap_or(from);
+        let take = match txt(f, "type").unwrap_or("previous") {
+            "previous" => hoppin_engine::repeat::Take::First,
+            "previous_when_null" => hoppin_engine::repeat::Take::NotNull,
+            "current_when_indicated" => {
+                let ind = txt(f, "indicator_field_name")
+                    .ok_or_else(|| format!("`{to}`: no indicator field"))?;
+                let value = f.text_of("indicator_value").unwrap_or("");
+                hoppin_engine::repeat::Take::When(format!("{} = {}", column(ind), text(value)))
+            }
+            other => {
+                return Err(format!(
+                    "`{to}`: repeat type `{other}` is not supported yet"
+                ));
+            }
+        };
+        columns.push(hoppin_engine::repeat::RepeatColumn {
+            to: to.to_string(),
+            from: from.to_string(),
+            take,
+        });
+    }
+    if columns.is_empty() {
+        return Err("no fields to repeat".into());
+    }
+    Ok(vec![StepDef {
+        name: s.name.clone(),
+        kind: StepKind::Repeat { group, columns },
+        note: None,
+    }])
+}
+
 /// Hop's Generate random value: one `calc` column per field.
 fn random_value(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>, String> {
     let e = &s.element;

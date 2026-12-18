@@ -356,6 +356,9 @@ pub enum ActionKind {
     },
     /// Ends the workflow with success.
     Success,
+    /// Waits for every action with a hop into it, then goes on once: a
+    /// success when each of them reached it (Hop's Join).
+    Join,
     /// Ends the workflow with a failure and `message`.
     Fail {
         message: Option<String>,
@@ -377,6 +380,7 @@ impl ActionKind {
             ActionKind::Wait { .. } => "wait",
             ActionKind::Notify { .. } => "notify",
             ActionKind::Success => "success",
+            ActionKind::Join => "join",
             ActionKind::Fail { .. } => "fail",
             ActionKind::DeleteFolder { .. } => "delete-folder",
             ActionKind::CompareFiles { .. } => "compare-files",
@@ -570,6 +574,7 @@ pub fn action_keys(ty: &str) -> Option<&'static [&'static str]> {
         "wait" => &["seconds"],
         "notify" => &["url", "text"],
         "success" => &[],
+        "join" => &[],
         "fail" => &["message"],
         "delete-folder" => &["folder"],
         "compare-files" => &["file", "other"],
@@ -748,6 +753,7 @@ fn action(t: &Table, i: usize) -> Result<ActionDef, String> {
             text: req("text")?,
         },
         "success" => ActionKind::Success,
+        "join" => ActionKind::Join,
         "delete-folder" => ActionKind::DeleteFolder {
             folder: req("folder")?,
         },
@@ -1081,7 +1087,7 @@ impl WorkflowDef {
                 ActionKind::Notify { url, text } => {
                     let _ = writeln!(o, "url = {}\ntext = {}", q(url), q(text));
                 }
-                ActionKind::Success => {}
+                ActionKind::Success | ActionKind::Join => {}
                 ActionKind::Fail { message } => {
                     if let Some(m) = message {
                         let _ = writeln!(o, "message = {}", q(m));
@@ -1239,6 +1245,13 @@ struct Ctx<'a> {
     /// Rows the last pipeline handed on (`to-result`), for the next one's
     /// `from-result` steps.
     rows: Option<crate::flow::ResultRows>,
+    /// `join` actions: how many hops reached each one so far.
+    arrivals: std::collections::HashMap<usize, usize>,
+    /// Inside a parallel branch: a `join` ends the branch, and the action
+    /// that started the branches goes on from it.
+    in_branch: bool,
+    /// A `join` that all branches are done with, run once now.
+    resolving: Option<usize>,
 }
 
 /// Runs a workflow. Parameters: `opts.params`, then the environment (with
@@ -1279,6 +1292,9 @@ fn run_at(def: &WorkflowDef, opts: &RunOptions, depth: usize) -> Result<Workflow
         depth,
         stop: None,
         rows: opts.result_rows.clone(),
+        arrivals: Default::default(),
+        in_branch: false,
+        resolving: None,
     };
     let entry = match &opts.resume_from {
         None => starts(def),
@@ -1375,15 +1391,42 @@ impl Ctx<'_> {
         }
         let def = self.def;
         let a = &def.actions[i];
+        let join = matches!(a.kind, ActionKind::Join);
+        let incoming = def.hops.iter().filter(|h| h.to == a.name).count();
+        if join && self.resolving != Some(i) {
+            *self.arrivals.entry(i).or_default() += 1;
+            // Later: when the branches are done, or the last hop arrives.
+            if self.in_branch || self.arrivals[&i] < incoming {
+                self.runs -= 1;
+                return Ok(true);
+            }
+        }
+        if join {
+            self.resolving = None;
+        }
         let started = Instant::now();
         let at = self.reports.len();
         let mut tries = 0;
-        let (ok, mut message) = loop {
-            tries += 1;
-            match self.act(&a.kind) {
-                Ok(m) => break (true, m),
-                Err(e) if tries > a.retries => break (false, e),
-                Err(_) => std::thread::sleep(Duration::from_secs(a.retry_wait)),
+        let arrived = self.arrivals.get(&i).copied().unwrap_or(0);
+        let (ok, mut message) = if join {
+            if arrived >= incoming {
+                (true, String::new())
+            } else {
+                (
+                    false,
+                    format!(
+                        "only {arrived} of the {incoming} actions before it went on to it (the others failed or did not run)"
+                    ),
+                )
+            }
+        } else {
+            loop {
+                tries += 1;
+                match self.act(&a.kind) {
+                    Ok(m) => break (true, m),
+                    Err(e) if tries > a.retries => break (false, e),
+                    Err(_) => std::thread::sleep(Duration::from_secs(a.retry_wait)),
+                }
             }
         };
         if tries > 1 {
@@ -1462,6 +1505,9 @@ impl Ctx<'_> {
                         depth: self.depth,
                         stop: None,
                         rows: self.rows.clone(),
+                        arrivals: Default::default(),
+                        in_branch: true,
+                        resolving: None,
                     };
                     scope.spawn(move || c.visit(j).map(|ok| (ok, c)))
                 })
@@ -1475,11 +1521,18 @@ impl Ctx<'_> {
                 .collect()
         });
         let mut all = true;
+        let mut joins: Vec<usize> = Vec::new();
         for r in results {
             let (ok, c) = r?;
             self.runs = self.runs.max(c.runs);
             self.reports.extend(c.reports);
             all &= ok;
+            for (j, n) in c.arrivals {
+                *self.arrivals.entry(j).or_default() += n;
+                if !joins.contains(&j) {
+                    joins.push(j);
+                }
+            }
             match (self.stop, c.stop) {
                 (_, Some(false)) => self.stop = Some(false),
                 (None, Some(true)) => self.stop = Some(true),
@@ -1488,6 +1541,16 @@ impl Ctx<'_> {
         }
         if self.stop == Some(true) && !all {
             self.stop = Some(false);
+        }
+        // Each join the branches reached goes on once, now that they are
+        // all done.
+        joins.sort_unstable();
+        for j in joins {
+            if self.stop.is_some() {
+                break;
+            }
+            self.resolving = Some(j);
+            all = self.visit(j)?;
         }
         Ok(all)
     }
@@ -1695,7 +1758,7 @@ impl Ctx<'_> {
                 std::thread::sleep(Duration::from_secs(*seconds));
                 Ok(String::new())
             }
-            ActionKind::Success => Ok(String::new()),
+            ActionKind::Success | ActionKind::Join => Ok(String::new()),
             ActionKind::Fail { message } => Err(match message {
                 Some(m) => self.sub(m)?,
                 None => "the workflow was ended as failed".into(),

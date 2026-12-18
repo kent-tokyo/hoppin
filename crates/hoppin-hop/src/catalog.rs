@@ -71,6 +71,7 @@ pub fn transform(type_id: &str) -> Support {
         "Constant" => eq("add constant"),
         "Dummy" => eq("no-op"),
         "RandomValue" => eq("calc (random(), uuid(), ...)"),
+        "RepeatFields" => eq("repeat"),
         "Calculator" | "StringOperations" | "ReplaceString" | "StringCut" | "SetValueConstant"
         | "NullIf" => eq("calc (expressions)"),
         "ValueMapper" => eq("map"),
@@ -121,7 +122,7 @@ pub fn transform(type_id: &str) -> Support {
         "AdvancedXMLOutput" => eq("xml-output"),
         "RegexEval" | "SortedMerge" | "MultiwayMergeJoin" | "DBJoin" | "CombinationLookup"
         | "SetValueField" | "NumberRange" | "CloneRow" | "Flattener" | "SampleRows"
-        | "ReservoirSampling" | "DetectLastRow" | "RepeatFields" | "MaskFields" => phase(3),
+        | "ReservoirSampling" | "DetectLastRow" | "MaskFields" => phase(3),
 
         // Phase 4: workflows, variables, sub-pipelines.
         "SimpleMapping" | "MappingInput" | "MappingOutput" | "FilesFromResult"
@@ -178,6 +179,7 @@ pub fn action(type_id: &str) -> Support {
         "PIPELINE" => eq("pipeline"),
         "WORKFLOW" => eq("workflow"),
         "SUCCESS" => eq("success"),
+        "JOIN" => eq("join"),
         "ABORT" => eq("fail"),
         "SQL" => eq("sql"),
         "FILE_EXISTS" => eq("file-exists"),
@@ -199,7 +201,7 @@ pub fn action(type_id: &str) -> Support {
         "SHELL" => eq("shell"),
         "TABLE_EXISTS" | "COLUMNS_EXIST" | "WAIT_FOR_FILE" | "WAIT_FOR_SQL" | "FOLDER_IS_EMPTY"
         | "ZIP_FILE" | "UNZIP" | "HTTP" | "MAIL" | "TRUNCATE_TABLES" | "Repeat" | "EndRepeat"
-        | "JOIN" | "EVAL_FILES_METRICS" => phase(4),
+        | "EVAL_FILES_METRICS" => phase(4),
         "SFTP" | "SFTPPUT" | "FTP" | "FTP_PUT" | "FTP_DELETE" | "MYSQL_BULK_LOAD"
         | "MYSQL_BULK_FILE" | "MSSQL_BULK_LOAD" => phase(5),
         "RunPipelineTests" => eq("run-tests"),

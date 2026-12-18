@@ -704,3 +704,78 @@ columns = { "店舗" = "STORE" }
     assert!(err.contains("more than one row"), "{err}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// `join`: parallel branches meet, and what follows runs once; a branch
+/// that does not reach it makes the join fail.
+#[test]
+fn join_parallel_branches() {
+    let dir = temp("join");
+    let wf = |second_when: &str| {
+        format!(
+            r#"
+[[actions]]
+name = "start"
+type = "log"
+text = "start"
+parallel = true
+[[actions]]
+name = "a"
+type = "write-file"
+file = "a.txt"
+text = "a"
+[[actions]]
+name = "b"
+type = "file-exists"
+file = "a.txt"
+retries = 3
+retry-wait = 1
+[[actions]]
+name = "join"
+type = "join"
+[[actions]]
+name = "after"
+type = "write-file"
+file = "after.txt"
+text = "once"
+[[actions]]
+name = "failed"
+type = "write-file"
+file = "failed.txt"
+text = "x"
+[[hops]]
+from = "start"
+to = "a"
+[[hops]]
+from = "start"
+to = "b"
+[[hops]]
+from = "a"
+to = "join"
+[[hops]]
+from = "b"
+to = "join"
+when = "{second_when}"
+[[hops]]
+from = "join"
+to = "after"
+[[hops]]
+from = "join"
+to = "failed"
+when = "failure"
+"#
+        )
+    };
+    std::fs::write(dir.join("wf.toml"), wf("success")).unwrap();
+    let (code, out, err) = hoppin(&["run", dir.join("wf.toml").to_str().unwrap()]);
+    assert_eq!(code, Some(0), "{out}{err}");
+    assert_eq!(out.matches("after (write-file) ok").count(), 1, "{out}");
+    assert!(dir.join("after.txt").exists() && !dir.join("failed.txt").exists());
+    // `b` succeeds but only a failure would lead to the join: it fails.
+    std::fs::remove_file(dir.join("after.txt")).unwrap();
+    std::fs::write(dir.join("wf.toml"), wf("failure")).unwrap();
+    let (_, out, err) = hoppin(&["run", dir.join("wf.toml").to_str().unwrap()]);
+    assert!(dir.join("failed.txt").exists(), "{out}{err}");
+    assert!(!dir.join("after.txt").exists(), "{out}{err}");
+    assert!(err.contains("only 1 of the 2"), "{out}{err}");
+    let _ = std::fs::remove_dir_all(&dir);
+}

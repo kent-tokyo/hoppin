@@ -507,6 +507,7 @@ fn action(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<Actio
             ActionKind::Wait { seconds: n * scale }
         }
         "SUCCESS" => ActionKind::Success,
+        "JOIN" => ActionKind::Join,
         "DELETE_FOLDERS" => {
             if yes(e, "arg_from_previous") {
                 return Err("takes the folders from the previous result; not supported yet".into());
@@ -946,7 +947,10 @@ fn each_text(k: &mut ActionKind, f: &dyn Fn(&str) -> String) {
             }
         }
         ActionKind::CheckDb { .. } | ActionKind::RunTests { .. } => {}
-        ActionKind::Wait { .. } | ActionKind::Success | ActionKind::Fail { message: None } => {}
+        ActionKind::Wait { .. }
+        | ActionKind::Success
+        | ActionKind::Join
+        | ActionKind::Fail { message: None } => {}
     }
 }
 

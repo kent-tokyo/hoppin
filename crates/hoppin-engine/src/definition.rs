@@ -462,6 +462,11 @@ pub enum StepKind {
         /// New column, function.
         columns: Vec<(String, String)>,
     },
+    /// Carries values down to the next rows (fill down).
+    Repeat {
+        group: Vec<String>,
+        columns: Vec<crate::repeat::RepeatColumn>,
+    },
     /// Compares the rows of two steps on key columns and flags each row
     /// `identical`, `changed`, `new` or `deleted`.
     Diff {
@@ -609,6 +614,7 @@ pub const STEP_TYPES: &[&str] = &[
     "pivot",
     "unpivot",
     "window",
+    "repeat",
     "diff",
     "dimension",
     "pass",
@@ -667,6 +673,7 @@ impl StepKind {
             StepKind::Pivot { .. } => "pivot",
             StepKind::Unpivot { .. } => "unpivot",
             StepKind::Window { .. } => "window",
+            StepKind::Repeat { .. } => "repeat",
             StepKind::Diff { .. } => "diff",
             StepKind::Dimension(_) => "dimension",
             StepKind::Pass => "pass",
@@ -1222,6 +1229,7 @@ pub fn step_keys(ty: &str) -> Option<&'static [&'static str]> {
         "pivot" => &["key", "value", "aggregate", "columns", "group", "memory"],
         "unpivot" => &["key", "value", "columns"],
         "window" => &["group", "columns"],
+        "repeat" => &["group", "columns"],
         "diff" => &[
             "reference",
             "compare",
@@ -2136,6 +2144,54 @@ fn parse_step(t: &Table, n: usize) -> Result<StepDef, String> {
                     .map_err(|e| format!("{what}: columns.{c}: {e}"))?;
             }
             StepKind::Window {
+                group: match get("group") {
+                    Some(v) => list(v, "group").map_err(|e| format!("{what}: {e}"))?,
+                    None => Vec::new(),
+                },
+                columns,
+            }
+        }
+        "repeat" => {
+            let example = r#"columns = [{ to = "店舗", from = "店舗", when = "not-null" }]"#;
+            let Some(Value::Array(items)) = get("columns") else {
+                return Err(format!(
+                    "{what}: `columns` is a list of {{ to, from, when }}, for example {example}"
+                ));
+            };
+            let mut columns = Vec::new();
+            for (n, it) in items.iter().enumerate() {
+                let Value::Table(t) = it else {
+                    return Err(format!(
+                        "{what}: columns[{n}] must be {{ to, from, when }}, for example {example}"
+                    ));
+                };
+                let s = |k: &str| -> Result<Option<String>, String> {
+                    match t.get(k) {
+                        None => Ok(None),
+                        Some(Value::String(v)) => Ok(Some(v.clone())),
+                        Some(_) => Err(format!("{what}: columns[{n}].{k} must be text")),
+                    }
+                };
+                for k in t.keys() {
+                    if !matches!(k.as_str(), "to" | "from" | "when") {
+                        return Err(format!(
+                            "{what}: columns[{n}] has an unknown key `{k}` (keys: to, from, when)"
+                        ));
+                    }
+                }
+                let from = s("from")?.ok_or_else(|| {
+                    format!("{what}: columns[{n}] needs `from` (the column to repeat)")
+                })?;
+                columns.push(crate::repeat::RepeatColumn {
+                    to: s("to")?.unwrap_or_else(|| from.clone()),
+                    from,
+                    take: crate::repeat::Take::parse(&s("when")?.unwrap_or_default()),
+                });
+            }
+            if columns.is_empty() {
+                return Err(format!("{what}: `columns` is empty"));
+            }
+            StepKind::Repeat {
                 group: match get("group") {
                     Some(v) => list(v, "group").map_err(|e| format!("{what}: {e}"))?,
                     None => Vec::new(),
@@ -3175,6 +3231,24 @@ impl PipelineDef {
                         );
                     }
                     opt(&mut o, "memory", memory);
+                }
+                StepKind::Repeat { group, columns } => {
+                    if !group.is_empty() {
+                        let items: Vec<String> = group.iter().map(|a| q(a)).collect();
+                        let _ = writeln!(o, "group = [{}]", items.join(", "));
+                    }
+                    let items: Vec<String> = columns
+                        .iter()
+                        .map(|c| {
+                            format!(
+                                "  {{ to = {}, from = {}, when = {} }},",
+                                q(&c.to),
+                                q(&c.from),
+                                q(&c.take.text())
+                            )
+                        })
+                        .collect();
+                    let _ = writeln!(o, "columns = [\n{}\n]", items.join("\n"));
                 }
                 StepKind::Window { group, columns } => {
                     table(&mut o, columns);

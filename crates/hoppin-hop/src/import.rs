@@ -2193,6 +2193,11 @@ fn select_values(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>, Stri
             if let Some(t) = m.text_of("type") {
                 let ty = hop_type(t, m.text_of("length"), m.text_of("precision"))
                     .ok_or_else(|| format!("type {t} is not supported"))?;
+                // A vector: written the way Hop does ([1.0,2.0]).
+                if t == "Vector" {
+                    dates.push((name.to_string(), format!("vector_text({})", column(name))));
+                    continue;
+                }
                 // Text to a date with a format mask: read with that pattern.
                 if let ("Date" | "Timestamp", Some(mask)) = (t, m.text_of("conversion_mask"))
                     && hoppin_engine::funcs::check_date_pattern(mask).is_ok()
