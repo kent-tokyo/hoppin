@@ -126,6 +126,7 @@ fn execute(args: &[String], json: bool) -> Result<u8, String> {
             cancel: None,
             reject_file: None,
             resume_from: None,
+            result_rows: None,
         };
         return run_workflow(&file, &def, &opts, check, json);
     }
@@ -145,6 +146,7 @@ fn execute(args: &[String], json: bool) -> Result<u8, String> {
         cancel: None,
         reject_file: None,
         resume_from: None,
+        result_rows: None,
     };
     let label = if def.name.is_empty() {
         file.display().to_string()

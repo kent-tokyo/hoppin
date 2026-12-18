@@ -316,6 +316,67 @@ impl SetVariables {
     }
 }
 
+/// Rows a pipeline hands to the workflow that runs it (`to-result`): the
+/// column names and each row's values as text (NULL is empty).
+pub type ResultRows = (Vec<String>, Vec<Vec<String>>);
+
+/// `to-result`: passes rows through and keeps them for the workflow, which
+/// gives them to the next pipeline's `from-result` step (Apache Hop's Copy
+/// rows to result).
+pub struct ToResult {
+    step: String,
+    columns: Vec<String>,
+    out: std::sync::Arc<std::sync::Mutex<Option<ResultRows>>>,
+}
+
+impl ToResult {
+    pub fn new(step: &str, out: std::sync::Arc<std::sync::Mutex<Option<ResultRows>>>) -> ToResult {
+        ToResult {
+            step: step.to_string(),
+            columns: Vec::new(),
+            out,
+        }
+    }
+}
+
+impl Transform for ToResult {
+    fn output_schema(&mut self, input: &Schema) -> Result<Schema, DataError> {
+        self.columns = input.fields.iter().map(|f| f.name.clone()).collect();
+        let mut out = self.out.lock().expect("not poisoned");
+        match &*out {
+            None => *out = Some((self.columns.clone(), Vec::new())),
+            Some((cols, _)) if *cols != self.columns => {
+                return Err(DataError::new(
+                    Location::default(),
+                    format!(
+                        "step `{}` (to-result) gets columns {} but another to-result step gets {}; the rows handed on need the same columns",
+                        self.step,
+                        self.columns.join(", "),
+                        cols.join(", ")
+                    ),
+                ));
+            }
+            Some(_) => {}
+        }
+        Ok(input.clone())
+    }
+
+    fn apply(&mut self, row: Row) -> Result<Outcome, DataError> {
+        let values = row
+            .values
+            .iter()
+            .map(|v| match v {
+                Value::Null => String::new(),
+                v => v.to_string(),
+            })
+            .collect();
+        if let Some((_, rows)) = &mut *self.out.lock().expect("not poisoned") {
+            rows.push(values);
+        }
+        Ok(Outcome::Keep(row))
+    }
+}
+
 /// `detect-empty`: one row of NULLs when no row arrived; nothing otherwise.
 #[derive(Default)]
 pub struct DetectEmpty {

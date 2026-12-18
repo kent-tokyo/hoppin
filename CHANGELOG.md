@@ -7,22 +7,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `hoppin hop import` converts Hop's Formula to `calc` (common spreadsheet functions: IF, AND / OR / NOT, CONCATENATE, `&`, `^`, `%`, LEFT / RIGHT / MID, ROUND, DATE, TODAY, YEAR / MONTH / DAY, ISEVEN / ISODD, ...; a formula naming a field it replaced still works), and reads Text file input files listed the Hop 2 way (`<files>`). New functions `power(a, b)`, `today()`, `now()` and `make_date(year, month, day)`. In Hop 2.20's integration tests 18 more files import (31.5 %). ([#154])
+
+- Steps `to-result` and `from-result`: a pipeline hands its rows to the workflow, and the next pipeline action reads them (columns by name, a missing one NULL; nothing when run on its own). `hoppin hop import` converts Hop's Copy rows to result and Get rows from result (with a `cast` for typed fields). In Hop 2.20's integration tests 15 more files import (30.8 %). ([#153])
+
+## [0.6.3] - 2026-12-18
+
+Output comparison you can trust for migration checks. Pipeline tests now compare by type: NULL is not empty text, numbers and dates compare by value, and a bug that let different times match (`10:00:00` and `1:00:00`) is fixed. On Hop 2.20's own `transforms` unit tests, 43 of the 51 runnable ones pass under the new `typed` comparison; the 8 that do not are listed in the [compatibility report](docs/hop-compat-report.md). Files from Hop 2.20's integration tests that import: 30.2 % (761 of 2,521).
+
+**Pull requests:** #144, #149.
+
 ### Fixed
 
-- Tests that failed on Windows (MCP path checks with a `/folder` path or a Windows path in a TOML string) or now and then on any system (two web inputs into one output arrive in either order), which stopped the 0.6.2 release run. ([#148])
+- Pipeline tests compared times wrongly: `10:00:00` matched `1:00:00` and `01:00:00` matched `0:10:00` (digits were joined without their places), and `01/02/2026` matched both 1 February and 2 January. Times now compare by hour, minute, second and fraction, and a date that can be read two ways only matches when a format names the order. ([#149])
+- `hoppin hop import`: a Value mapper target left empty gives NULL as in Hop; Concat fields with a forced enclosure (`force_enclosure`) encloses each value; a data grid number with fixed decimals (`0.00`) keeps them (`2.50`); a Select values change from number to text with a mask such as `#.0` rounds as Hop's rounding type says. ([#149])
 
 ### Added
 
-- Web editor: label for the `json-explode` step, and its `keep-empty` and `keep` settings are yes / no choices. ([#150])
-- Function `json_value(json, path)`: one value from JSON text (`$.data.items[0].name`, negative positions count from the end; objects and arrays come back as JSON text). `hoppin hop import` turns Hop JSON input that reads a field into a `calc` with it (one value per path; paths with `[*]` still stop the import); in Hop 2.20's integration tests 20 more pipelines and 16 more workflows import. ([#139])
-- JSON arrays into rows: `explode = "lines"` on `json-input` and `rest-input` makes the array inside each record (order lines inside an order) one row per element, repeating the record's other columns (`lines.sku`, `lines.qty`); `explode-index` adds the position, `explode-empty = "drop"` leaves out records with an empty array, and a list (`["lines", "lines.serials"]`) explodes arrays inside arrays. New step `json-explode` does the same for JSON text in a column (`path`, `fields`, `number`, `keep-empty`, `keep`). `hoppin hop import` converts Hop JSON input with paths such as `$.orders[*].lines[*].sku` to `explode`, and JSON input from a field with `$.items[*].sku` paths to `json-explode`.
-- File inputs (`csv-input`, `excel-input`, `json-input`, `parquet-input`, `xml-input`) read `file = "https://..."`: the file is downloaded before the run, with optional `headers` (`{ Authorization = "Bearer ${API_TOKEN}" }`), retries on HTTP 429/5xx, and the URL shown without its query. ([#143])
-- `hoppin hop import` converts Hop's HTTP client (GET, query parameters from fields) and HTTP post (headers and query parameters from fields, the request body from a field) to `http` steps. ([#141])
+- Pipeline tests: `compare = "typed"` (default), `"strict"` or `"compatible"` on `[[expect]]`. In the expected CSV, an empty field without quotes is NULL and `""` is empty text. `formats` (`{ amount = "#,##0", day = "dd/MM/yyyy" }`) says how the file writes numbers and dates, and `types = { id = "number" }` reads text the step gives as a number. `hoppin hop import` fills both from Hop's data set fields. Hop 2.20's `transforms` unit tests: 43 of 51 pass under `typed`. ([#149])
+- Functions `round_up(x[, places])` (away from zero) and `round_down(x[, places])` (toward zero). ([#149])
+- JSON arrays into rows: `explode = "lines"` on `json-input` and `rest-input` makes the array inside each record (order lines inside an order) one row per element, repeating the record's other columns (`lines.sku`, `lines.qty`); `explode-index` adds the position, `explode-empty = "drop"` leaves out records with an empty array, and a list (`["lines", "lines.serials"]`) explodes arrays inside arrays. New step `json-explode` does the same for JSON text in a column (`path`, `fields`, `number`, `keep-empty`, `keep`). `hoppin hop import` converts Hop JSON input with paths such as `$.orders[*].lines[*].sku` to `explode`, and JSON input from a field with `$.items[*].sku` paths to `json-explode`. ([#144])
+- Web editor: labels for the `json-explode`, `from-result` (an input) and `to-result` steps; `json-explode`'s `keep-empty` and `keep` settings are yes / no choices. ([#150])
 
 ### Changed
 
-- README (English, Japanese, Chinese) and the `hoppin` crate description now lead with Hoppin as a lightweight, fast ETL tool and Apache Hop migration target, with CJK and multilingual data as one strength instead of the headline; a new "Why Hoppin" section lists the general strengths ([#140])
-- Step `set-variables` (`columns = { "合計" = "TOTAL" }`, `defaults`): keeps the values of its one row as variables, which the actions after the pipeline in a workflow get as `${TOTAL}`; more than one row stops the run. `hoppin hop import` converts Hop's Set variables to it. In Hop 2.20's integration tests 14 more pipelines and 7 more workflows import. ([#147])
+- Pipeline tests compare by type by default: NULL no longer matches empty text, and text such as `"001"` no longer matches the number 1 unless the column is listed in `types` or `compare = "compatible"`. A failure shows numbers without quotes and NULL as NULL. ([#149])
 
 ## [0.6.2] - 2026-12-17
 
@@ -55,7 +66,7 @@ These notes also describe the Phase 7 work from #114–#127 (data grid, abort, l
 - A failure of a COMMIT itself can still leave earlier outputs written; the web editor now shows which.
 - Hop Partial files: about 250 workflows only because of a child pipeline; JSON input from a field, rows to / from result, set variables and mappings are next ([report](docs/hop-compat-report.md#why-files-are-partial)).
 
-**Pull requests:** #114, #115, #117, #118, #120, #121, #123, #124, #126, #127, #128, #129, #130, #131, #132, #133, #134, #135, #136, #137, #139, #140, #141, #142, #143, #145, #146. (#139–#146 were merged while the release was running on Windows and are in the 0.6.2 packages; the notes published with the release do not list them.)
+**Pull requests:** #114, #115, #117, #118, #120, #121, #123, #124, #126, #127, #128, #129, #130, #131, #132, #133, #134, #135, #136, #137, #139, #140, #141, #142, #143, #145, #146, #147, #148. (#139–#148 were merged while the release was running on Windows and are in the 0.6.2 packages; the notes published with the release do not list them.)
 
 ### Added
 
@@ -98,12 +109,15 @@ These notes also describe the Phase 7 work from #114–#127 (data grid, abort, l
 - A branch may end at a `pass`, `abort`, `log` or `filter` step; its rows are dropped, as at the end of a branch in Apache Hop. ([#114]) An `http` step may end a branch too. ([#117])
 - Web UI looks follow [shadcn/ui](https://ui.shadcn.com/): neutral colors, near-black primary buttons, outline / secondary / ghost / destructive buttons, 36px inputs with a focus ring, a tab list to switch between file check and pipelines, and cards with a light shadow. The vermilion accent stays for the encoding seal and the pipeline's inputs and outputs.
 - README (English, Japanese, Chinese) and the `hoppin` crate description now lead with Hoppin as a lightweight, fast ETL tool and Apache Hop migration target, with CJK and multilingual data as one strength instead of the headline; a new "Why Hoppin" section lists the general strengths ([#140])
+- Step `set-variables` (`columns = { "合計" = "TOTAL" }`, `defaults`): keeps the values of its one row as variables, which the actions after the pipeline in a workflow get as `${TOTAL}`; more than one row stops the run. `hoppin hop import` converts Hop's Set variables to it. In Hop 2.20's integration tests 14 more pipelines and 7 more workflows import. ([#147])
 
 ### Fixed
 
 - Incremental `db-input` with text keys (or a text `incremental` column) under a collation that ignores case, accents, width or kana (MySQL's default `utf8mb4_0900_ai_ci`, SQL Server `CI_AI`, SQLite `NOCASE`, PostgreSQL non-deterministic ICU): the database compared the keys in another order than Hoppin, so the next run could read rows twice or miss them. The condition now makes the database compare in binary order (code points; UTF-16 code units on SQL Server, which Hoppin follows there). Tested on SQLite, PostgreSQL, MySQL, SQL Server and Oracle with `a`/`Z`, `á`, full-width, kana, CJK and characters beyond U+FFFF. When no key tells rows with the same value apart (a table without a primary key, a query without `incremental-key`) and there is no `lookback`, each run prints a warning with the fix. ([#133])
 - The repository no longer tracks `.hoppin/history.sqlite` (the run history, schedules and saved connections of a `hoppin serve` started in the checkout; the committed copy was empty) or Playwright's `test-results/`. Both are in `.gitignore`, and CI fails when a file with local state (`.hoppin/`, test results, `*.state.json`, SQLite files) is committed. ([#131])
 - Windows: `hoppin hop import` of a Hop unit test (directly or through a workflow's Run pipeline unit tests action) failed with "The filename, directory name, or volume label syntax is incorrect" when reading its data sets. The `hoppin service` tests also pass on Windows now. ([#142])
+- Tests that failed on Windows (MCP path checks with a `/folder` path or a Windows path in a TOML string) or now and then on any system (two web inputs into one output arrive in either order), which stopped the 0.6.2 release run. ([#148])
+
 
 
 ## [0.6.1] - 2026-12-17
@@ -651,8 +665,12 @@ First published release (`hoppin` (CLI, `cargo install hoppin`), `hoppin-core`, 
 [#73]: https://github.com/kent-tokyo/hoppin/pull/73
 [#142]: https://github.com/kent-tokyo/hoppin/pull/142
 [#141]: https://github.com/kent-tokyo/hoppin/pull/141
+[#154]: https://github.com/kent-tokyo/hoppin/pull/154
+[#153]: https://github.com/kent-tokyo/hoppin/pull/153
+[#149]: https://github.com/kent-tokyo/hoppin/pull/149
 [#148]: https://github.com/kent-tokyo/hoppin/pull/148
 [#147]: https://github.com/kent-tokyo/hoppin/pull/147
+[#144]: https://github.com/kent-tokyo/hoppin/pull/144
 [#145]: https://github.com/kent-tokyo/hoppin/pull/145
 [#143]: https://github.com/kent-tokyo/hoppin/pull/143
 [#139]: https://github.com/kent-tokyo/hoppin/pull/139

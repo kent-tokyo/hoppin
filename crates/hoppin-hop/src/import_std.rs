@@ -115,7 +115,8 @@ fn concat_fields(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>, Stri
     // A separator or enclosure may be a space: not trimmed.
     let sep = e.text_of("separator").unwrap_or_default();
     let enc = e.text_of("enclosure").unwrap_or_default();
-    let expr = if flag(e, "enclosure_forced") && !enc.is_empty() {
+    let forced = flag(e, "enclosure_forced") || flag(e, "force_enclosure");
+    let expr = if forced && !enc.is_empty() {
         let doubled = if flag(e, "enclosure_fix_disabled") {
             enc.to_string()
         } else {
@@ -224,7 +225,14 @@ pub(crate) fn standard(s: &Step, notes: &mut Vec<String>) -> Option<Result<Vec<S
             })
             .collect::<Result<Vec<_>, String>>()
             .and_then(calc),
+        "Formula" => formula(s),
         "ValueMapper" => value_mapper(s),
+        "RowsToResult" => Ok(vec![StepDef {
+            name: s.name.clone(),
+            kind: StepKind::ToResult,
+            note: None,
+        }]),
+        "RowsFromResult" => from_result(s),
         "IfNull" => if_null(s, notes),
         "SortRows" => sort_rows(s, notes),
         "GroupBy" | "MemoryGroupBy" => group_by(s),
@@ -310,6 +318,7 @@ fn grid(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>, String> {
     let mut columns = Vec::new();
     let mut casts = Vec::new();
     let mut dates: Vec<(String, String)> = Vec::new();
+    let mut fixed: Vec<(usize, usize, usize)> = Vec::new();
     for f in &fields {
         let name = txt(f, "name").ok_or("a field without a name")?;
         // A date with a format mask: read with that pattern (a time in the
@@ -333,11 +342,25 @@ fn grid(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>, String> {
         if let Some(t) = txt(f, "type").filter(|t| *t != "String" && *t != "None") {
             let ty = hop_type(t, txt(f, "length"), txt(f, "precision"))
                 .ok_or_else(|| format!("field `{name}`: type {t} is not supported"))?;
+            // A number shown with fixed decimals (`0.00`): a decimal keeps
+            // them ("2.50"), if every value fits (checked below).
+            let scale = txt(f, "format")
+                .filter(|_| t == "Number")
+                .and_then(|m| m.split_once('.'))
+                .filter(|(int, frac)| {
+                    int.chars().all(|c| "#0".contains(c))
+                        && !frac.is_empty()
+                        && frac.chars().all(|c| c == '0')
+                })
+                .map(|(_, frac)| frac.len());
+            if let Some(n) = scale {
+                fixed.push((casts.len(), columns.len(), n));
+            }
             casts.push((
                 name.to_string(),
                 hoppin_engine::definition::parse_type(&ty)?,
             ));
-            if txt(f, "format").is_some() {
+            if txt(f, "format").is_some() && scale.is_none() {
                 notes.push(format!(
                     "{}: field `{name}` has a format mask; Hoppin reads ISO dates and plain numbers, so check the values",
                     s.name
@@ -402,6 +425,16 @@ fn grid(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>, String> {
             },
             note: None,
         }]);
+    }
+    for (ci, col, n) in fixed {
+        let fits = rows.iter().all(|r| {
+            let v = r.get(col).map_or("", |v| v.trim());
+            v.is_empty()
+                || (v.parse::<f64>().is_ok() && v.split_once('.').is_none_or(|(_, f)| f.len() <= n))
+        });
+        if fits {
+            casts[ci].1 = hoppin_engine::definition::parse_type(&format!("decimal(38,{n})"))?;
+        }
     }
     let mut out = vec![StepDef {
         name: s.name.clone(),
@@ -697,6 +730,87 @@ fn string_cut(f: &Element) -> Result<(String, String), String> {
     Ok((output.to_string(), expr))
 }
 
+/// Formula: each formula becomes a `calc` column (see [`crate::formula`]);
+/// one step per formula, so a formula can use the fields made before it.
+fn formula(s: &Step) -> Result<Vec<StepDef>, String> {
+    let list = s
+        .element
+        .child("formulas")
+        .map(|f| f.children_named("formula").collect::<Vec<_>>())
+        .unwrap_or_default();
+    let mut columns = Vec::new();
+    // A formula that replaces a field is still named by its own field name
+    // in the formulas after it.
+    let mut aliases: Vec<(String, String)> = Vec::new();
+    for f in list {
+        let name = txt(f, "field_name").ok_or("a formula without a field name")?;
+        let target = txt(f, "replace_field").unwrap_or(name);
+        let mut src = f.text_of("formula").unwrap_or("").trim().to_string();
+        for (from, to) in &aliases {
+            src = src.replace(&format!("[{from}]"), &format!("[{to}]"));
+        }
+        if target != name {
+            aliases.push((name.to_string(), target.to_string()));
+        }
+        let src = src.as_str();
+        let expr = crate::formula::translate(src)
+            .map_err(|e| format!("formula of `{target}` ({src}): {e}"))?;
+        columns.push((target.to_string(), expr));
+    }
+    if columns.is_empty() {
+        return Err("no formulas".into());
+    }
+    let one = columns.len() == 1;
+    Ok(columns
+        .into_iter()
+        .enumerate()
+        .map(|(i, c)| StepDef {
+            name: if one || i == 0 {
+                s.name.clone()
+            } else {
+                named(&s.name, &(i + 1).to_string())
+            },
+            kind: StepKind::Calc { columns: vec![c] },
+            note: None,
+        })
+        .collect())
+}
+
+/// Get rows from result: the rows the pipeline before handed on, then a
+/// `cast` for typed fields (the rows arrive as text).
+fn from_result(s: &Step) -> Result<Vec<StepDef>, String> {
+    let mut columns = Vec::new();
+    let mut casts = Vec::new();
+    for f in fields(&s.element) {
+        let name = txt(f, "name").ok_or("a field without a name")?;
+        if let Some(t) = txt(f, "type").filter(|t| *t != "String" && *t != "None") {
+            let ty = hop_type(t, txt(f, "length"), txt(f, "precision"))
+                .ok_or_else(|| format!("field `{name}`: type {t} is not supported"))?;
+            casts.push((
+                name.to_string(),
+                hoppin_engine::definition::parse_type(&ty)?,
+            ));
+        }
+        columns.push(name.to_string());
+    }
+    if columns.is_empty() {
+        return Err("no fields are listed (Hoppin needs the columns of the rows handed on)".into());
+    }
+    let mut out = vec![StepDef {
+        name: s.name.clone(),
+        kind: StepKind::FromResult { columns },
+        note: None,
+    }];
+    if !casts.is_empty() {
+        out.push(StepDef {
+            name: named(&s.name, "types"),
+            kind: StepKind::Cast { columns: casts },
+            note: None,
+        });
+    }
+    Ok(out)
+}
+
 fn value_mapper(s: &Step) -> Result<Vec<StepDef>, String> {
     let e = &s.element;
     let source = txt(e, "field_to_use").ok_or("no field to map")?.to_string();
@@ -727,7 +841,10 @@ fn value_mapper(s: &Step) -> Result<Vec<StepDef>, String> {
         },
         note: None,
     };
-    Ok(match target {
+    // Hop reads an empty target value as NULL.
+    let written = target.clone().unwrap_or_else(|| source.clone());
+    let empty = values.iter().any(|(k, v)| v.is_empty() && !k.is_empty());
+    let mut out = match target {
         // Hop keeps the original value in the new column: copy it, then
         // map the copy in place.
         Some(t) if keep => vec![
@@ -741,7 +858,20 @@ fn value_mapper(s: &Step) -> Result<Vec<StepDef>, String> {
             map(t, None),
         ],
         t => vec![map(source, t)],
-    })
+    };
+    if empty {
+        out.push(StepDef {
+            name: named(&s.name, "empty is NULL"),
+            kind: StepKind::Calc {
+                columns: vec![(
+                    written.clone(),
+                    format!("null_if({}, '')", column(&written)),
+                )],
+            },
+            note: None,
+        });
+    }
+    Ok(out)
 }
 
 fn if_null(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>, String> {
