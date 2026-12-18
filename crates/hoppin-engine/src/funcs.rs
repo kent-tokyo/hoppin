@@ -30,6 +30,13 @@ enum F {
     PadLeft,
     PadRight,
     Concat,
+    Md5,
+    Sha1,
+    Sha256,
+    Sha384,
+    Sha512,
+    Crc32,
+    Adler32,
     CsvLine,
     JsonValue,
     OnlyDigits,
@@ -114,6 +121,13 @@ const FUNCS: &[(&str, &[&str], F, usize, usize)] = &[
     ("pad_left", &["lpad"], F::PadLeft, 2, 3),
     ("pad_right", &["rpad"], F::PadRight, 2, 3),
     ("concat", &[], F::Concat, 1, 64),
+    ("md5", &[], F::Md5, 1, 64),
+    ("sha1", &[], F::Sha1, 1, 64),
+    ("sha256", &[], F::Sha256, 1, 64),
+    ("sha384", &[], F::Sha384, 1, 64),
+    ("sha512", &[], F::Sha512, 1, 64),
+    ("crc32", &[], F::Crc32, 1, 64),
+    ("adler32", &[], F::Adler32, 1, 64),
     ("csv_line", &["join_fields"], F::CsvLine, 3, 64),
     ("json_value", &[], F::JsonValue, 2, 2),
     ("only_digits", &["digits"], F::OnlyDigits, 1, 1),
@@ -274,6 +288,11 @@ impl Func {
             | F::PadLeft
             | F::PadRight
             | F::Concat
+            | F::Md5
+            | F::Sha1
+            | F::Sha256
+            | F::Sha384
+            | F::Sha512
             | F::CsvLine
             | F::JsonValue
             | F::OnlyDigits
@@ -284,6 +303,8 @@ impl Func {
             | F::ToText => DataType::String,
             F::RegexMatch => DataType::Boolean,
             F::Length
+            | F::Crc32
+            | F::Adler32
             | F::Year
             | F::Month
             | F::Day
@@ -516,6 +537,14 @@ impl Func {
                     out.push_str(&text(i)?.unwrap_or_default());
                 }
                 Value::Text(out)
+            }
+            F::Md5 | F::Sha1 | F::Sha256 | F::Sha384 | F::Sha512 | F::Crc32 | F::Adler32 => {
+                // The values one after another (NULL as nothing), as UTF-8.
+                let mut all = String::new();
+                for i in 0..args.len() {
+                    all.push_str(&text(i)?.unwrap_or_default());
+                }
+                checksum(&self.f, all.as_bytes())
             }
             F::CsvLine => {
                 // csv_line(separator, enclosure, values...): enclosed when
@@ -1215,6 +1244,35 @@ pub(crate) fn json_path(path: &str) -> Result<Vec<JsonStep>, String> {
     Ok(out)
 }
 
+/// A digest as lowercase hex text, or a CRC-32 / Adler-32 as a number.
+fn checksum(f: &F, b: &[u8]) -> Value {
+    use sha2::Digest as _;
+    fn hex(d: &[u8]) -> Value {
+        let mut s = String::with_capacity(d.len() * 2);
+        for x in d {
+            s.push_str(&format!("{x:02x}"));
+        }
+        Value::Text(s)
+    }
+    match f {
+        F::Md5 => hex(&<md5::Md5 as md5::Digest>::digest(b)),
+        F::Sha1 => hex(&<sha1::Sha1 as sha1::Digest>::digest(b)),
+        F::Sha256 => hex(&sha2::Sha256::digest(b)),
+        F::Sha384 => hex(&sha2::Sha384::digest(b)),
+        F::Sha512 => hex(&sha2::Sha512::digest(b)),
+        F::Crc32 => Value::Int(i64::from(crc32fast::hash(b))),
+        F::Adler32 => {
+            let (mut a, mut s) = (1u32, 0u32);
+            for x in b {
+                a = (a + u32::from(*x)) % 65521;
+                s = (s + a) % 65521;
+            }
+            Value::Int(i64::from((s << 16) | a))
+        }
+        _ => unreachable!("checksum functions only"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1276,6 +1334,25 @@ mod tests {
         assert!(json_path("$.a[*].b").is_err());
         assert!(json_path("$..b").is_err());
         assert!(json_path("$.a.length()").is_err());
+    }
+
+    #[test]
+    fn checksums() {
+        assert_eq!(calc("md5('abc')"), t("900150983cd24fb0d6963f7d28e17f72"));
+        assert_eq!(
+            calc("md5('a', 'bc')"),
+            t("900150983cd24fb0d6963f7d28e17f72")
+        );
+        assert_eq!(
+            calc("sha1('abc')"),
+            t("a9993e364706816aba3e25717850c26c9cd0d89d")
+        );
+        assert_eq!(
+            calc("sha256('abc')"),
+            t("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
+        );
+        assert_eq!(calc("crc32('abc')"), Value::Int(0x352441c2));
+        assert_eq!(calc("adler32('abc')"), Value::Int(0x024d0127));
     }
 
     #[test]

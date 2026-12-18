@@ -22,6 +22,10 @@ tokio = { version = "1", features = ["rt", "net", "time", "io-util"] }
 toml = { version = "1", features = ["preserve_order"] }
 rust_decimal = { version = "1", default-features = false, features = ["std"] }
 regex = "1"
+md-5.workspace = true
+sha1.workspace = true
+sha2.workspace = true
+crc32fast.workspace = true
 quick-xml.workspace = true
 ureq.workspace = true
 serde_json = { workspace = true, features = ["preserve_order", "arbitrary_precision"] }

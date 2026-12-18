@@ -26,6 +26,50 @@ fn fields(e: &Element) -> Vec<&Element> {
         .unwrap_or_default()
 }
 
+/// Add a checksum: a `calc` with `md5(...)`, `crc32(...)` and so on over
+/// the listed fields.
+fn checksum(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>, String> {
+    let e = &s.element;
+    let kind = txt(e, "checksumtype").unwrap_or("CRC32");
+    let func = match kind.to_ascii_uppercase().as_str() {
+        "CRC32" => "crc32",
+        "ADLER32" => "adler32",
+        "MD5" => "md5",
+        "SHA-1" | "SHA1" => "sha1",
+        "SHA-256" | "SHA256" => "sha256",
+        "SHA-384" | "SHA384" => "sha384",
+        "SHA-512" | "SHA512" => "sha512",
+        other => return Err(format!("checksum type {other} is not supported")),
+    };
+    let target = txt(e, "resultfieldName")
+        .or_else(|| txt(e, "resultFieldName"))
+        .ok_or("no result field")?;
+    let names: Vec<String> = fields(e)
+        .iter()
+        .filter_map(|f| txt(f, "name"))
+        .map(column)
+        .collect();
+    if names.is_empty() {
+        return Err("no fields listed (Hop then uses every field); list them".into());
+    }
+    if !matches!(func, "crc32" | "adler32") {
+        match txt(e, "resultType").unwrap_or("hexadecimal") {
+            "hexadecimal" => {}
+            other => notes.push(format!(
+                "{}: the checksum is written as hexadecimal text, not as {other}",
+                s.name
+            )),
+        }
+    }
+    Ok(vec![StepDef {
+        name: s.name.clone(),
+        kind: StepKind::Calc {
+            columns: vec![(target.to_string(), format!("{func}({})", names.join(", ")))],
+        },
+        note: None,
+    }])
+}
+
 /// Coalesce: the first non-empty value of several fields.
 fn coalesce(s: &Step) -> Result<Vec<StepDef>, String> {
     let e = &s.element;
@@ -243,6 +287,7 @@ pub(crate) fn standard(s: &Step, notes: &mut Vec<String>) -> Option<Result<Vec<S
         "Validator" => validator(s, notes),
         "ConcatFields" => concat_fields(s, notes),
         "Coalesce" => coalesce(s),
+        "CheckSum" => checksum(s, notes),
         "Sequence" | "FieldsChangeSequence" => sequence(s),
         "FieldSplitter" => field_splitter(s, notes),
         "SplitFieldToRows3" => split_to_rows(s, notes),

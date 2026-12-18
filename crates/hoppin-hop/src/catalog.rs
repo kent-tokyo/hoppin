@@ -113,12 +113,11 @@ pub fn transform(type_id: &str) -> Support {
         "Formula" => eq("calc"),
         "RowsFromResult" => eq("from-result"),
         "JoinRows" => eq("join"),
+        "CheckSum" => eq("calc"),
         "AdvancedXMLOutput" => eq("xml-output"),
         "RegexEval" | "SortedMerge" | "MultiwayMergeJoin" | "DBJoin" | "CombinationLookup"
         | "SetValueField" | "NumberRange" | "CloneRow" | "Flattener" | "SampleRows"
-        | "ReservoirSampling" | "CheckSum" | "DetectLastRow" | "RepeatFields" | "MaskFields" => {
-            phase(3)
-        }
+        | "ReservoirSampling" | "DetectLastRow" | "RepeatFields" | "MaskFields" => phase(3),
 
         // Phase 4: workflows, variables, sub-pipelines.
         "SimpleMapping" | "MappingInput" | "MappingOutput" | "FilesFromResult"
