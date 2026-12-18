@@ -2005,6 +2005,7 @@ dependencies = [
  "hoppin-hop",
  "mimalloc",
  "pyo3",
+ "serde_json",
 ]
 
 [[package]]
