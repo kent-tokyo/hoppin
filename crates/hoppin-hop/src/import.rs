@@ -1520,14 +1520,27 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
                 .connection
                 .as_deref()
                 .ok_or("no database connection is set")?;
-            if yes(e, "execute_each_row") == Some(true)
-                || e.text_of("lookup").is_some_and(|l| !l.is_empty())
-            {
-                return Err("queries with `?` values from another transform need the graph engine (roadmap Phase 2)".into());
-            }
             let sql = e.text_of("sql").unwrap_or("").trim().to_string();
             if sql.is_empty() {
                 return Err("the SQL is empty".into());
+            }
+            if e.text_of("lookup").is_some_and(|l| !l.trim().is_empty()) {
+                if yes(e, "execute_each_row") != Some(true) {
+                    note("the query runs once per incoming row (Hop reads one row for the `?` values)".into());
+                }
+                if yes(e, "variables_active") == Some(false) && sql.contains("${") {
+                    note("Hop did not replace variables in this query, Hoppin does".into());
+                }
+                let url = db.url(conn, notes)?;
+                return one(StepKind::DbQuery(Box::new(
+                    hoppin_engine::db_query::DbQueryOptions {
+                        url,
+                        query: sql,
+                        params: vec!["*".into()],
+                        drop_input: true,
+                        ..Default::default()
+                    },
+                )));
             }
             if let Some(l) = e.text_of("limit").filter(|l| !matches!(*l, "" | "0")) {
                 note(format!(
@@ -1547,6 +1560,96 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
                 lookback: None,
                 nulls_every_run: false,
             })
+        }
+        "DBJoin" => {
+            let conn = s
+                .connection
+                .as_deref()
+                .ok_or("no database connection is set")?;
+            if e.text_of("sql_from_file")
+                .is_some_and(|f| !f.trim().is_empty())
+            {
+                return Err("SQL read from a file is not supported yet; paste the query".into());
+            }
+            let sql = e.text_of("sql").unwrap_or("").trim().to_string();
+            if sql.is_empty() {
+                return Err("the SQL is empty".into());
+            }
+            let params = e
+                .child("parameter")
+                .map(|p| {
+                    p.children_named("field")
+                        .filter_map(|f| f.text_of("name").map(|n| n.trim().to_string()))
+                        .filter(|n| !n.is_empty())
+                        .collect()
+                })
+                .unwrap_or_default();
+            if let Some(l) = e
+                .text_of("rowlimit")
+                .filter(|l| !matches!(l.trim(), "" | "0"))
+            {
+                note(format!(
+                    "the row limit ({l}) is not carried over; add LIMIT to the query"
+                ));
+            }
+            if yes(e, "replace_vars") == Some(false) && sql.contains("${") {
+                note("Hop did not replace variables in this query, Hoppin does".into());
+            }
+            let url = db.url(conn, notes)?;
+            one(StepKind::DbQuery(Box::new(
+                hoppin_engine::db_query::DbQueryOptions {
+                    url,
+                    query: sql,
+                    params,
+                    outer: yes(e, "outer_join") == Some(true),
+                    ..Default::default()
+                },
+            )))
+        }
+        "ExecSql" if yes(e, "execute_each_row") == Some(true) => {
+            let conn = s
+                .connection
+                .as_deref()
+                .ok_or("no database connection is set")?;
+            if e.text_of("sql_from_file")
+                .is_some_and(|f| !f.trim().is_empty())
+            {
+                return Err(
+                    "SQL read from a file is not supported yet; paste the statements".into(),
+                );
+            }
+            let sql = e.text_of("sql").unwrap_or("").trim().to_string();
+            if sql.is_empty() {
+                return Err("the SQL is empty".into());
+            }
+            let params: Vec<String> = e
+                .child("arguments")
+                .map(|p| {
+                    p.children_named("argument")
+                        .filter_map(|f| f.text_of("name").map(|n| n.trim().to_string()))
+                        .filter(|n| !n.is_empty())
+                        .collect()
+                })
+                .unwrap_or_default();
+            if yes(e, "set_params") != Some(true) && !params.is_empty() {
+                return Err("arguments written into the SQL as text (not as `?` values) are not supported yet".into());
+            }
+            if ["insert_field", "update_field", "delete_field", "read_field"]
+                .iter()
+                .any(|k| e.text_of(k).is_some_and(|v| !v.trim().is_empty()))
+            {
+                note("the row-count fields (inserted, updated, …) are not added".into());
+            }
+            let url = db.url(conn, notes)?;
+            one(StepKind::DbQuery(Box::new(
+                hoppin_engine::db_query::DbQueryOptions {
+                    url,
+                    query: sql,
+                    params,
+                    execute: true,
+                    ..Default::default()
+                },
+            )))
         }
         "DBLookup" => {
             let conn = s

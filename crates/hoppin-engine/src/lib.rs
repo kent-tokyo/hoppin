@@ -9,6 +9,7 @@
 pub mod blocking;
 pub mod checkpoint;
 pub mod compare;
+pub mod db_query;
 mod db_step;
 pub mod definition;
 pub mod dimension;

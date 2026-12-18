@@ -84,6 +84,8 @@ pub fn transform(type_id: &str) -> Support {
         "Append" => eq("append"),
         "Validator" => eq("validate"),
         "DBLookup" => eq("db-lookup"),
+        "DBJoin" => eq("db-query"),
+        "ExecSql" => eq("db-query (execute)"),
         "Sequence" | "FieldsChangeSequence" => eq("sequence"),
         "FieldSplitter" => eq("split"),
         "SplitFieldToRows3" => eq("split-rows"),
@@ -120,14 +122,14 @@ pub fn transform(type_id: &str) -> Support {
         "PropertyInput" => eq("properties-input"),
         "CheckSum" => eq("calc"),
         "AdvancedXMLOutput" => eq("xml-output"),
-        "RegexEval" | "SortedMerge" | "MultiwayMergeJoin" | "DBJoin" | "CombinationLookup"
+        "RegexEval" | "SortedMerge" | "MultiwayMergeJoin" | "CombinationLookup"
         | "SetValueField" | "NumberRange" | "CloneRow" | "Flattener" | "SampleRows"
         | "ReservoirSampling" | "DetectLastRow" | "MaskFields" => phase(3),
 
         // Phase 4: workflows, variables, sub-pipelines.
         "SimpleMapping" | "MappingInput" | "MappingOutput" | "FilesFromResult"
-        | "FilesToResult" | "FileExists" | "ExecSql" | "ExecSqlRow" | "SystemInfo"
-        | "ProcessFiles" | "GetSubFolders" | "GetFilesRowsCount" => phase(4),
+        | "FilesToResult" | "FileExists" | "ExecSqlRow" | "SystemInfo" | "ProcessFiles"
+        | "GetSubFolders" | "GetFilesRowsCount" => phase(4),
 
         // Phase 5: connectors and load strategies.
         "JsonOutput"

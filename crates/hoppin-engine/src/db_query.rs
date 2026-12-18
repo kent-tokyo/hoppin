@@ -1,0 +1,300 @@
+//! `db-query` steps: a query (or a statement) run once per row, with `?`
+//! filled in from the row's columns, as Apache Hop's Database join and
+//! Execute SQL script (for each row).
+//!
+//! The values are written into the SQL as quoted literals in the
+//! database's own syntax (`'O''Brien'`), so they cannot change the
+//! statement. One connection is kept open for the whole run.
+
+use hoppin_core::data::{DataError, DataType, Field, Location, Row, Schema, Value};
+use hoppin_db::Db;
+
+use crate::transform::{Outcome, Transform};
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct DbQueryOptions {
+    pub url: String,
+    /// SQL with `?` for the values of `params`, in order.
+    pub query: String,
+    /// Columns for the `?`s; `["*"]` = every input column, in order.
+    pub params: Vec<String>,
+    /// Keep a row the query returns nothing for (its new columns NULL).
+    pub outer: bool,
+    /// Run the SQL for its effect only: the rows go on unchanged. The SQL
+    /// may hold several statements split by `;`; each gets the values from
+    /// the first one on.
+    pub execute: bool,
+    /// Output only the query's columns (Hop Table input fed by a step).
+    pub drop_input: bool,
+}
+
+pub struct DbQuery {
+    step: String,
+    o: DbQueryOptions,
+    rt: Option<tokio::runtime::Runtime>,
+    db: Option<Db>,
+    pi: Vec<usize>,
+    types: Vec<DataType>,
+}
+
+impl DbQuery {
+    pub fn new(step: &str, o: DbQueryOptions) -> DbQuery {
+        DbQuery {
+            step: step.to_string(),
+            o,
+            rt: None,
+            db: None,
+            pi: Vec::new(),
+            types: Vec::new(),
+        }
+    }
+
+    fn err(&self, row: Option<u64>, m: String) -> DataError {
+        let loc = match row {
+            Some(r) => Location::default().with_row(r),
+            None => Location::default(),
+        };
+        DataError::new(loc, format!("step `{}` (db-query): {m}", self.step))
+    }
+
+    /// The SQL with each `?` replaced by a literal (outside quotes).
+    fn fill(&self, values: &[Value]) -> Result<String, String> {
+        self.fill_sql(&self.o.query, values, false)
+    }
+
+    /// `sql` with `?`s filled; `lenient` allows fewer `?` than values.
+    fn fill_sql(&self, sql: &str, values: &[Value], lenient: bool) -> Result<String, String> {
+        let d = self
+            .db
+            .as_ref()
+            .map(|d| d.dialect())
+            .ok_or("not connected")?;
+        let mut out = String::with_capacity(sql.len() + 16);
+        let mut next = values.iter();
+        let mut quote: Option<char> = None;
+        for c in sql.chars() {
+            match (quote, c) {
+                (Some(q), c) if c == q => {
+                    quote = None;
+                    out.push(c);
+                }
+                (Some(_), c) => out.push(c),
+                (None, '\'' | '"') => {
+                    quote = Some(c);
+                    out.push(c);
+                }
+                (None, '?') => {
+                    let v = next.next().ok_or_else(|| {
+                        format!(
+                            "the query has more `?` than `params` ({})",
+                            self.o.params.len()
+                        )
+                    })?;
+                    out.push_str(&match v {
+                        Value::Null => "NULL".to_string(),
+                        Value::Int(n) => n.to_string(),
+                        Value::Float(f) if f.is_finite() => f.to_string(),
+                        Value::Decimal(_) => v.to_string(),
+                        Value::Bool(b) => if *b { "1" } else { "0" }.to_string(),
+                        other => d.quote_str(&other.to_string()),
+                    });
+                }
+                (None, c) => out.push(c),
+            }
+        }
+        if !lenient && next.next().is_some() {
+            return Err(format!(
+                "`params` has {} columns but the query has fewer `?`",
+                self.o.params.len()
+            ));
+        }
+        Ok(out)
+    }
+}
+
+impl Transform for DbQuery {
+    fn output_schema(&mut self, input: &Schema) -> Result<Schema, DataError> {
+        if self.o.params.len() == 1 && self.o.params[0] == "*" {
+            self.o.params = input.fields.iter().map(|f| f.name.clone()).collect();
+        }
+        self.pi = self
+            .o
+            .params
+            .iter()
+            .map(|c| {
+                input.index_of(c).ok_or_else(|| {
+                    self.err(
+                        None,
+                        format!("params: {}", crate::suggest::unknown_column(c, input)),
+                    )
+                })
+            })
+            .collect::<Result<_, _>>()?;
+        let rt = crate::db_step::runtime().map_err(|e| self.err(None, e))?;
+        let db = rt
+            .block_on(crate::db_step::connect(&self.o.url))
+            .map_err(|e| self.err(None, e))?;
+        self.db = Some(db);
+        self.rt = Some(rt);
+        if self.o.execute {
+            return Ok(input.clone());
+        }
+        // The result's columns: the query with NULL for every value.
+        let nulls = vec![Value::Null; self.pi.len()];
+        let sql = self.fill(&nulls).map_err(|e| self.err(None, e))?;
+        let (Some(rt), Some(db)) = (&self.rt, &mut self.db) else {
+            unreachable!("connected above")
+        };
+        let described = rt.block_on(db.describe(&sql)).map_err(|e| {
+            DataError::new(
+                Location::default(),
+                format!(
+                    "step `{}` (db-query): cannot read the columns of the query: {e}",
+                    self.step
+                ),
+            )
+        })?;
+        let mut fields = if self.o.drop_input {
+            Vec::new()
+        } else {
+            input.fields.clone()
+        };
+        self.types.clear();
+        for f in described.fields {
+            if fields.iter().any(|x| x.name == f.name) {
+                return Err(self.err(
+                    None,
+                    format!(
+                        "the query returns a column `{}` the rows already have; rename it in the query (AS)",
+                        f.name
+                    ),
+                ));
+            }
+            self.types.push(f.ty);
+            fields.push(Field::new(f.name, f.ty));
+        }
+        Ok(Schema::new(fields))
+    }
+
+    fn apply(&mut self, row: Row) -> Result<Outcome, DataError> {
+        let values: Vec<Value> = self.pi.iter().map(|&i| row.values[i].clone()).collect();
+        if self.o.execute {
+            let mut sqls = Vec::new();
+            for part in statements(&self.o.query) {
+                sqls.push(
+                    self.fill_sql(part, &values, true)
+                        .map_err(|e| self.err(Some(row.row), e))?,
+                );
+            }
+            let (Some(rt), Some(db)) = (&self.rt, &mut self.db) else {
+                return Err(self.err(Some(row.row), "not connected".into()));
+            };
+            for sql in sqls {
+                rt.block_on(db.execute(&sql)).map_err(|e| {
+                    DataError::new(
+                        Location::default().with_row(row.row),
+                        format!("step `{}` (db-query): {e}", self.step),
+                    )
+                })?;
+            }
+            return Ok(Outcome::Keep(row));
+        }
+        let sql = self.fill(&values).map_err(|e| self.err(Some(row.row), e))?;
+        let (Some(rt), Some(db)) = (&self.rt, &mut self.db) else {
+            return Err(self.err(Some(row.row), "not connected".into()));
+        };
+        let found = rt.block_on(db.query_text(&sql)).map_err(|e| {
+            DataError::new(
+                Location::default().with_row(row.row),
+                format!("step `{}` (db-query): {e}", self.step),
+            )
+        })?;
+        if found.is_empty() {
+            if !self.o.outer {
+                return Ok(Outcome::Skip);
+            }
+            let mut r = row;
+            if self.o.drop_input {
+                r.values.clear();
+            }
+            r.values
+                .extend(std::iter::repeat_n(Value::Null, self.types.len()));
+            return Ok(Outcome::Keep(r));
+        }
+        let mut out = Vec::with_capacity(found.len());
+        for texts in found {
+            let mut r = row.clone();
+            if self.o.drop_input {
+                r.values.clear();
+            }
+            for (t, ty) in texts.into_iter().zip(&self.types) {
+                r.values.push(match t {
+                    None => Value::Null,
+                    Some(t) => crate::transform::cast(&Value::Text(t), *ty)
+                        .map_err(|e| self.err(Some(row.row), e))?,
+                });
+            }
+            out.push(r);
+        }
+        Ok(if out.len() == 1 {
+            Outcome::Keep(out.pop().unwrap_or(row))
+        } else {
+            Outcome::Many(out)
+        })
+    }
+}
+
+/// The statements of a script: split on `;` outside quotes, blanks left out.
+fn statements(sql: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    let mut quote: Option<char> = None;
+    let mut start = 0;
+    for (i, c) in sql.char_indices() {
+        match (quote, c) {
+            (Some(q), c) if c == q => quote = None,
+            (Some(_), _) => {}
+            (None, '\'' | '"') => quote = Some(c),
+            (None, ';') => {
+                out.push(&sql[start..i]);
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    out.push(&sql[start..]);
+    out.retain(|s| !s.trim().is_empty());
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fills_question_marks_outside_quotes() {
+        let rt = crate::db_step::runtime().unwrap();
+        let db = rt
+            .block_on(crate::db_step::connect("sqlite::memory:"))
+            .unwrap();
+        let mut q = DbQuery::new(
+            "q",
+            DbQueryOptions {
+                url: String::new(),
+                query: "SELECT '?' AS a, ? AS b, ? AS c WHERE x = ?".into(),
+                params: vec!["b".into(), "c".into(), "d".into()],
+                ..Default::default()
+            },
+        );
+        q.db = Some(db);
+        assert_eq!(
+            q.fill(&[Value::Text("O'Brien".into()), Value::Int(3), Value::Null])
+                .unwrap(),
+            "SELECT '?' AS a, 'O''Brien' AS b, 3 AS c WHERE x = NULL"
+        );
+        assert!(q.fill(&[Value::Int(1)]).unwrap_err().contains("more `?`"));
+        assert_eq!(
+            statements("insert into t values ('a;b', ?);\n delete from t;\n"),
+            vec!["insert into t values ('a;b', ?)", "\n delete from t"]
+        );
+    }
+}
