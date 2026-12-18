@@ -135,7 +135,9 @@ impl<W: Write> CsvSink<W> {
 impl<W: Write> RecordSink for CsvSink<W> {
     fn begin(&mut self, schema: &Schema) -> Result<(), DataError> {
         self.out.write_all(self.bom).map_err(|e| self.io(e))?;
-        if self.header {
+        // No columns (an empty input file): an empty file, not a line
+        // holding one empty field (`""`).
+        if self.header && !schema.fields.is_empty() {
             let names: Vec<&str> = schema.names().collect();
             match self
                 .encoder

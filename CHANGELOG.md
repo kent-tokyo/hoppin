@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Several files read as one input (`file = "data/*.csv"`, also JSON and YAML): an empty file among them (0 bytes) stopped the run with “files read together need the same columns”. It now adds no rows and is skipped. A CSV output with no columns is now an empty file instead of a line with `""`. ([#183])
+- `cast` to `integer` or `decimal` and `to_number()` read scientific notation (`1e3`, `-1.5E+05`, `2.5e-3`), exactly, as databases, JSON and spreadsheets write floats. Type detection still keeps such values as text, so codes like `1E3` stay codes. ([#183])
+- `power(x, n)` is exact when `n` is a whole number written in the expression (0 to 64): `power(0.1, 3)` is `0.001`, not `0.0010000000000000002`. Other exponents (`power(4, 0.5)`, a column) still use floating point.
+- [docs/hop-pain-points.md](docs/hop-pain-points.md) lists Apache Hop and Pentaho PDI bug reports checked against Hoppin and the result of each.
+
 ### Changed
 
 - `.xlsx` files are read with elixcee's streaming row reader (elixcee 1.2.0) instead of Calamine's: `convert` of a 300,000-row sheet takes 0.8 s instead of 1.4 s, `inspect` 1.0 s instead of 1.4 s, with the same memory. Output is the same for every Excel fixture and option set; a test reads every `.xlsx` fixture with both readers and compares the cells. Calamine still reads a file elixcee can't open, and a workbook with two sheet names that differ only in case. ([#152])
@@ -825,6 +832,7 @@ First published release (`hoppin` (CLI, `cargo install hoppin`), `hoppin-core`, 
 [#155]: https://github.com/kent-tokyo/hoppin/pull/155
 [#154]: https://github.com/kent-tokyo/hoppin/pull/154
 [#152]: https://github.com/kent-tokyo/hoppin/pull/152
+[#183]: https://github.com/kent-tokyo/hoppin/pull/183
 [#153]: https://github.com/kent-tokyo/hoppin/pull/153
 [#149]: https://github.com/kent-tokyo/hoppin/pull/149
 [#148]: https://github.com/kent-tokyo/hoppin/pull/148

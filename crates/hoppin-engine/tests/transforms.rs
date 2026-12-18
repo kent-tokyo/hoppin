@@ -612,3 +612,130 @@ when = "error"
         "{e}"
     );
 }
+
+/// Several files read as one input: an empty file among them (0 bytes, as
+/// an export with nothing to report leaves) adds no rows instead of
+/// failing the column check or adding an empty row.
+#[test]
+fn empty_files_in_a_pattern_are_skipped() {
+    let d = dir("empty-files");
+    std::fs::write(d.join("in_1.csv"), "a,b\n1,2\n").unwrap();
+    std::fs::write(d.join("in_2.csv"), "").unwrap();
+    std::fs::write(d.join("in_3.csv"), "a,b\n3,4\n").unwrap();
+    std::fs::write(d.join("in_1.jsonl"), "{\"a\":1}\n").unwrap();
+    std::fs::write(d.join("in_2.jsonl"), "").unwrap();
+    for (input, want) in [("in_*.csv", "a,b\n1,2\n3,4\n"), ("in_*.jsonl", "a\n1\n")] {
+        let def = parse(&format!(
+            r#"
+[[steps]]
+name = "in"
+type = "{}"
+file = "{input}"
+
+[[steps]]
+name = "out"
+type = "csv-output"
+file = "out.csv"
+"#,
+            if input.ends_with("csv") {
+                "csv-input"
+            } else {
+                "json-input"
+            }
+        ))
+        .unwrap();
+        run(&def, &opts(&d)).unwrap();
+        assert_eq!(std::fs::read_to_string(d.join("out.csv")).unwrap(), want);
+    }
+    // Only empty files: no columns, no rows, and an empty output file.
+    std::fs::write(d.join("e_1.csv"), "").unwrap();
+    std::fs::write(d.join("e_2.csv"), "").unwrap();
+    let def = parse(
+        r#"
+[[steps]]
+name = "in"
+type = "csv-input"
+file = "e_*.csv"
+
+[[steps]]
+name = "out"
+type = "csv-output"
+file = "out.csv"
+"#,
+    )
+    .unwrap();
+    run(&def, &opts(&d)).unwrap();
+    assert_eq!(std::fs::read_to_string(d.join("out.csv")).unwrap(), "");
+}
+
+/// `cast` and `to_number` take scientific notation (`1.5E+05`, as
+/// databases, JSON and spreadsheets write floats) and keep it exact.
+#[test]
+fn scientific_notation_in_explicit_conversions() {
+    let d = dir("scientific");
+    std::fs::write(d.join("in.csv"), "v\n1e3\n-1.5E+05\n2.5e-3\nA1E3\n").unwrap();
+    let def = parse(
+        r#"
+[[steps]]
+name = "in"
+type = "csv-input"
+file = "in.csv"
+
+[[steps]]
+name = "n"
+type = "calc"
+columns = { n = "to_number(v)" }
+
+[[steps]]
+name = "c"
+type = "cast"
+columns = { v = "decimal(12,4)" }
+
+[[steps]]
+name = "out"
+type = "csv-output"
+file = "out.csv"
+"#,
+    )
+    .unwrap();
+    let r = run(&def, &opts(&d)).unwrap();
+    assert_eq!(r.report.rejected, 1, "A1E3 is not a number");
+    assert_eq!(
+        std::fs::read_to_string(d.join("out.csv")).unwrap(),
+        "v,n\n1000,1000\n-150000,-150000\n0.0025,0.0025\n"
+    );
+}
+
+/// `power(x, n)` with a whole-number exponent written in the expression is
+/// exact; other exponents stay floating point.
+#[test]
+fn power_with_a_whole_exponent_is_exact() {
+    let d = dir("power");
+    std::fs::write(d.join("in.csv"), "x\n0.1\n2.5\n").unwrap();
+    let def = parse(
+        r#"
+[[steps]]
+name = "in"
+type = "csv-input"
+file = "in.csv"
+
+[[steps]]
+name = "p"
+type = "calc"
+columns = { p3 = "power(x, 3)", p20 = "power(x, 20)", i = "power(3, 4)", half = "power(4, 0.5)" }
+
+[[steps]]
+name = "out"
+type = "csv-output"
+file = "out.csv"
+"#,
+    )
+    .unwrap();
+    run(&def, &opts(&d)).unwrap();
+    assert_eq!(
+        std::fs::read_to_string(d.join("out.csv")).unwrap(),
+        "x,p3,p20,i,half\n\
+         0.1,0.001,0.00000000000000000001,81,2\n\
+         2.5,15.625,90949470.17729282379150390625,81,2\n"
+    );
+}

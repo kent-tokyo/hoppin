@@ -44,7 +44,9 @@ pub fn matching(pattern: &Path) -> Result<Vec<PathBuf>, String> {
 
 /// Several sources read one after the other. Their columns must have the
 /// same names in the same order; a column whose type differs between files
-/// becomes a decimal (numbers of both kinds) or text.
+/// becomes a decimal (numbers of both kinds) or text. An empty file (no
+/// columns at all, such as a 0-byte CSV, JSON or YAML file) adds no rows
+/// and is left out instead of failing the column check.
 pub struct MultiSource {
     sources: Vec<Box<dyn RecordSource>>,
     current: usize,
@@ -55,6 +57,15 @@ pub struct MultiSource {
 
 impl MultiSource {
     pub fn new(sources: Vec<Box<dyn RecordSource>>) -> Result<MultiSource, String> {
+        let sources: Vec<Box<dyn RecordSource>> =
+            if sources.iter().any(|s| !s.schema().fields.is_empty()) {
+                sources
+                    .into_iter()
+                    .filter(|s| !s.schema().fields.is_empty())
+                    .collect()
+            } else {
+                sources
+            };
         let first = sources.first().ok_or("no files")?.schema().clone();
         let mut fields = first.fields.clone();
         for s in &sources[1..] {
