@@ -568,4 +568,14 @@ to = "受ける"
     let alone = hoppin_engine::definition::read(&d.join("受ける.hoppin.toml")).unwrap();
     hoppin_engine::runner::run(&alone, &opts(&d)).unwrap();
     assert_eq!(read(&d, "out.csv"), "コード,数量,備考\n");
+
+    // Without `columns`: the columns handed on.
+    std::fs::write(
+        d.join("受ける.hoppin.toml"),
+        "format = 1\nname = \"受ける\"\n[[steps]]\nname = \"受け取り\"\ntype = \"from-result\"\n[[steps]]\nname = \"書く\"\ntype = \"csv-output\"\nfile = \"out.csv\"\n",
+    )
+    .unwrap();
+    let r = hoppin_engine::workflow::run(&wf, &opts(&d)).unwrap();
+    assert!(r.ok, "{:?}", r.actions);
+    assert_eq!(read(&d, "out.csv"), "コード,数量\nA,2\nB,\n");
 }

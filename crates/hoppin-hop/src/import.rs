@@ -80,6 +80,8 @@ pub fn convert(
     env_values: &[(String, String)],
 ) -> Result<Imported, String> {
     let mut notes = Vec::new();
+    let folded = fold_file_names(file, &mut notes);
+    let file = &folded;
     let mut problems = Vec::new();
     let mut steps = Vec::new();
     // Each Hop transform becomes one or more steps: (first, main, last).
@@ -703,6 +705,133 @@ fn tidy(mut imported: Imported) -> Result<Imported, String> {
     Ok(imported)
 }
 
+/// Inputs that read the files named in a field of their incoming rows
+/// (Text file input "accept file names", Parquet file input), where those
+/// rows come from a Get file names (through Select values or Dummy
+/// transforms only) or a Generate rows with the name written in it: the
+/// input reads the files itself, and the transforms that only named the
+/// files are left out.
+fn fold_file_names(file: &HopFile, notes: &mut Vec<String>) -> HopFile {
+    let mut out = file.clone();
+    let incoming = |f: &HopFile, n: &str| -> Vec<String> {
+        f.enabled_hops()
+            .filter(|h| h.to == n)
+            .map(|h| h.from.clone())
+            .collect()
+    };
+    let outgoing = |f: &HopFile, n: &str| f.enabled_hops().filter(|h| h.from == n).count();
+    for i in 0..file.steps.len() {
+        let s = &file.steps[i];
+        let e = &s.element;
+        let field = match s.type_id.as_str() {
+            "ParquetFileInput" => e.text_of("filename_field"),
+            "TextFileInput" | "TextFileInput2" if yes(e, "accept_filenames") == Some(true) => {
+                e.text_of("accept_field")
+            }
+            _ => None,
+        };
+        let Some(field) = field.map(str::trim).filter(|f| !f.is_empty()) else {
+            continue;
+        };
+        // Walk up through pass-through transforms.
+        let mut chain: Vec<String> = Vec::new();
+        let mut cur = s.name.clone();
+        let source = loop {
+            let ins = incoming(&out, &cur);
+            let [prev] = ins.as_slice() else {
+                break None;
+            };
+            let Some(p) = out.step(prev) else { break None };
+            if outgoing(&out, prev) != 1 {
+                break None;
+            }
+            chain.push(prev.clone());
+            match p.type_id.as_str() {
+                "SelectValues" | "Dummy" => cur = prev.clone(),
+                "GetFileNames" | "RowGenerator" if incoming(&out, prev).is_empty() => {
+                    break names_from(p, field);
+                }
+                _ => break None,
+            }
+        };
+        let Some(glob) = source else { continue };
+        let target = &mut out.steps[i].element;
+        target.children.retain(|c| {
+            !matches!(
+                c.name.as_str(),
+                "file" | "files" | "accept_filenames" | "filename_field" | "hoppin_file"
+            )
+        });
+        target.children.push(Element {
+            name: "hoppin_file".into(),
+            text: glob.clone(),
+            children: Vec::new(),
+        });
+        target.children.push(Element {
+            name: "file".into(),
+            text: String::new(),
+            children: vec![Element {
+                name: "name".into(),
+                text: glob.clone(),
+                children: Vec::new(),
+            }],
+        });
+        out.steps.retain(|x| !chain.contains(&x.name));
+        out.hops
+            .retain(|h| !chain.contains(&h.from) && !chain.contains(&h.to));
+        notes.push(format!(
+            "{}: reads {glob} itself; the transforms that only named the files are left out ({})",
+            s.name,
+            chain.join(", ")
+        ));
+    }
+    out
+}
+
+/// The files a Get file names (one folder or file, with a mask) or a
+/// one-row Generate rows (`field` written in it) names, as a path with
+/// `*` / `?`.
+fn names_from(p: &Step, field: &str) -> Option<String> {
+    let e = &p.element;
+    if p.type_id == "RowGenerator" {
+        if e.text_of("limit").map(str::trim) != Some("1") {
+            return None;
+        }
+        return e
+            .child("fields")?
+            .children_named("field")
+            .find(|f| f.text_of("name").map(str::trim) == Some(field))
+            .and_then(|f| f.text_of("nullif"))
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty());
+    }
+    if field != "filename" || yes(e, "filefield") == Some(true) {
+        return None;
+    }
+    let files: Vec<&Element> = e.children_named("file").collect();
+    let [f] = files.as_slice() else { return None };
+    let name = f.text_of("name").map(str::trim).filter(|n| !n.is_empty())?;
+    let mask = f.text_of("filemask").map(str::trim).unwrap_or("");
+    if f.text_of("exclude_filemask")
+        .is_some_and(|m| !m.trim().is_empty())
+        || f.text_of("include_subfolders")
+            .is_some_and(|v| v.trim() == "Y")
+    {
+        return None;
+    }
+    if mask.is_empty() {
+        // A file, or every file of a folder.
+        let last = name.rsplit(['/', '\\']).next().unwrap_or(name);
+        return Some(if last.contains(['.', '*', '?']) {
+            name.to_string()
+        } else {
+            format!("{}/*", name.trim_end_matches(['/', '\\']))
+        });
+    }
+    let glob = crate::import_wf::regex_to_glob(mask)?;
+    Some(format!("{}/{glob}", name.trim_end_matches(['/', '\\'])))
+}
+
 fn yes(e: &Element, name: &str) -> Option<bool> {
     e.text_of(name).map(|v| matches!(v, "Y" | "y" | "true"))
 }
@@ -1108,10 +1237,49 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
             });
             Ok(out)
         }
-        "ParquetFileInput" => Err(format!(
-            "Hop reads the file names from field `{}` of the incoming rows; replace it with a parquet-input step and set its `file`",
-            e.text_of("filename_field").unwrap_or("?").trim()
-        )),
+        "ParquetFileInput" => {
+            let Some(file) = e.text_of("hoppin_file") else {
+                return Err(format!(
+                    "Hop reads the file names from field `{}` of the incoming rows; replace it with a parquet-input step and set its `file`",
+                    e.text_of("filename_field").unwrap_or("?").trim()
+                ));
+            };
+            let mut columns = Vec::new();
+            let mut rename = Vec::new();
+            for f in e
+                .child("fields")
+                .map(|f| f.children_named("field").collect::<Vec<_>>())
+                .unwrap_or_default()
+            {
+                let src = f.text_of("source_field").map(str::trim).unwrap_or("");
+                if src.is_empty() {
+                    continue;
+                }
+                let to = f.text_of("target_field").map(str::trim).unwrap_or(src);
+                if !to.is_empty() && to != src {
+                    rename.push((src.to_string(), to.to_string()));
+                }
+                columns.push(src.to_string());
+            }
+            let mut out = vec![StepDef {
+                name: s.name.clone(),
+                kind: StepKind::ParquetInput {
+                    file: file.to_string(),
+                    columns,
+                    headers: Vec::new(),
+                },
+                note: None,
+            }];
+            if !rename.is_empty() {
+                out.push(StepDef {
+                    name: named(&s.name, "names"),
+                    kind: StepKind::Rename { columns: rename },
+                    note: None,
+                });
+            }
+            note("Hop's target types are not applied; Hoppin keeps the file's types".into());
+            Ok(out)
+        }
         "TypeExitExcelWriterTransform" => {
             let file = file_name(e).ok_or("no file name")?;
             if !file.to_ascii_lowercase().ends_with(".xlsx") {
@@ -3013,6 +3181,43 @@ mod tests {
         ] {
             assert!(toml.contains(want), "{want} missing in\n{toml}");
         }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// An input that reads the files a Get file names lists reads them
+    /// itself; the listing transforms are left out.
+    #[test]
+    fn file_names_from_get_file_names() {
+        let dir = std::env::temp_dir().join(format!("hoppin-fold-imp-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let hpl = dir.join("fold.hpl");
+        std::fs::write(
+            &hpl,
+            r#"<pipeline><info><name>fold</name></info>
+<order><hop><from>list</from><to>only name</to><enabled>Y</enabled></hop>
+<hop><from>only name</from><to>read</to><enabled>Y</enabled></hop>
+<hop><from>read</from><to>out</to><enabled>Y</enabled></hop></order>
+<transform><name>list</name><type>GetFileNames</type>
+  <file><name>data</name><filemask>.*\.csv</filemask></file></transform>
+<transform><name>only name</name><type>SelectValues</type>
+  <fields><field><name>filename</name></field></fields></transform>
+<transform><name>read</name><type>TextFileInput2</type>
+  <accept_filenames>Y</accept_filenames><accept_field>filename</accept_field>
+  <file_type>CSV</file_type><separator>;</separator><header>Y</header>
+  <fields><field><name>a</name><type>String</type></field></fields></transform>
+<transform><name>out</name><type>Dummy</type></transform>
+</pipeline>"#,
+        )
+        .unwrap();
+        let d = import(&hpl, &[]).unwrap().definition;
+        let toml = d.to_toml();
+        assert!(toml.contains(r#"file = "data/*.csv""#), "{toml}");
+        assert!(
+            !d.steps
+                .iter()
+                .any(|s| s.name == "list" || s.name == "only name"),
+            "{toml}"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

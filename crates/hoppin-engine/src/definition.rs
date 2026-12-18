@@ -504,7 +504,8 @@ pub enum StepKind {
     ToResult,
     /// Reads the rows the previous pipeline in the workflow handed on with
     /// `to-result` (Hop's Get rows from result); values are text, a missing
-    /// column is NULL. No rows when run on its own.
+    /// column is NULL. Without `columns`, the columns handed on. No rows
+    /// when run on its own.
     FromResult {
         columns: Vec<String>,
     },
@@ -2219,11 +2220,7 @@ fn parse_step(t: &Table, n: usize) -> Result<StepDef, String> {
         "from-result" => StepKind::FromResult {
             columns: match get("columns") {
                 Some(v) => list(v, "columns").map_err(|e| format!("{what}: {e}"))?,
-                None => {
-                    return Err(format!(
-                        "{what}: `columns` is missing (the columns the rows handed on have, for example [\"id\", \"name\"])"
-                    ));
-                }
+                None => Vec::new(),
             },
         },
         "set-variables" => StepKind::SetVariables {

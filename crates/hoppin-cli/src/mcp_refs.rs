@@ -227,7 +227,7 @@ impl Refs {
                     self.path(f, &base, &scope, file);
                 }
                 ActionKind::FileExists { file: f }
-                | ActionKind::DeleteFiles { files: f }
+                | ActionKind::DeleteFiles { files: f, .. }
                 | ActionKind::CreateFile { file: f, .. }
                 | ActionKind::WriteFile { file: f, .. } => {
                     self.path(f, &base, &scope, file);

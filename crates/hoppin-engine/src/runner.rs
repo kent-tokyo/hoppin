@@ -340,6 +340,11 @@ fn with_result_rows(def: &PipelineDef, rows: Option<&crate::flow::ResultRows>) -
     let mut d = def.clone();
     for s in &mut d.steps {
         if let StepKind::FromResult { columns } = &s.kind {
+            let columns = match (columns.is_empty(), rows) {
+                (true, Some((names, _))) => names.clone(),
+                _ => columns.clone(),
+            };
+            let columns = &columns;
             let grid = match rows {
                 Some((names, rows)) => {
                     let at: Vec<Option<usize>> = columns

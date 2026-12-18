@@ -443,6 +443,7 @@ fn action(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<Actio
             }
             ActionKind::DeleteFiles {
                 files: required(e, "filename")?,
+                subfolders: false,
             }
         }
         "DELETE_FILES" => {
@@ -456,13 +457,12 @@ fn action(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<Actio
             if fields.is_empty() {
                 return Err("no file or folder to delete".into());
             }
-            if yes(e, "include_subfolders") {
-                return Err("deletes files in subfolders too; not supported yet".into());
-            }
+            let subfolders = yes(e, "include_subfolders");
             let mut out = Vec::new();
             for field in fields {
                 out.push(ActionKind::DeleteFiles {
                     files: with_wildcard(&required(field, "name")?, field.text_of("filemask"))?,
+                    subfolders,
                 });
             }
             return Ok(out);
@@ -898,7 +898,7 @@ fn each_text(k: &mut ActionKind, f: &dyn Fn(&str) -> String) {
             g(files);
             g(to);
         }
-        ActionKind::DeleteFiles { files } => g(files),
+        ActionKind::DeleteFiles { files, .. } => g(files),
         ActionKind::CreateFolder { folder } => g(folder),
         ActionKind::Log { text } => g(text),
         ActionKind::Notify { url, text } => {

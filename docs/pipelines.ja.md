@@ -87,7 +87,7 @@ file = "out/売上_${YM}.csv"
 | `run-each` | 別のパイプラインまたはワークフロー（`file`、`.hoppin.toml`）を行ごとに 1 回、次の行の前に実行する。`params` は列から子のパラメーターを渡す（`{ YM = "month" }`: パラメーター = 列）、`values` は固定のテキストを渡す（`{ MODE = "daily" }`。`${NAME}` は置き換える）。子が使う名前には、このパイプラインの値も渡る。行はそのまま次へ流れる。子が失敗すると実行を止める。ただし `result`（true / false）、`errors`（0 / 1）、`message`（エラー内容。成功時は NULL）で追加する列を指定すると、すべての行が結果付きで流れる。子は終わった時点で出力を書き込む（このあと親の実行が失敗しても残る）。ブランチの終点にできる |
 | `set-variables` | `columns = { "合計" = "TOTAL" }`（列 = 変数）、`defaults = { TOTAL = "0" }`: 行をそのまま次へ送り、1 行の値を変数として残す。[ワークフロー](workflows.ja.md)ではパイプラインの後のアクションが `${TOTAL}` として使える。行がない（または値が空の）ときは既定値か空。2 行以上なら実行を止める。分岐の終わりに置ける |
 | `to-result` | （設定なし）行をそのまま次へ送り、[ワークフロー](workflows.ja.md)に渡す。次のパイプラインアクションが `from-result` で読む（Hop の Copy rows to result）。値はテキストとして渡す。分岐の終わりに置ける |
-| `from-result` | `columns = ["code", "qty"]`: 前のパイプラインが `to-result` で渡した行を読む入力（Hop の Get rows from result）。その行にない列は NULL。値はテキスト（必要なら `cast` を追加）。単独で実行すると行は 0 件 |
+| `from-result` | `columns = ["code", "qty"]`（省略すると渡された列）: 前のパイプラインが `to-result` で渡した行を読む入力（Hop の Get rows from result）。その行にない列は NULL。値はテキスト（必要なら `cast` を追加）。単独で実行すると行は 0 件 |
 | `detect-empty` | なし: 入力に行がなければ NULL の行を 1 行送り、あれば何も送らない |
 | `file-list` | `folder`。`pattern`（`*` と `?`。既定 `*`）、`subfolders`（false）、`types`（`files`、`folders`、`all`。既定 `files`）、`fail-if-none`（false）: 一致したものを 1 件 1 行で、並べ替えて送る。列は `filename`（フルパス）、`short_filename`、`path`、`type`（`file` か `folder`）、`size`、`lastmodifiedtime`（UTC）、`extension`（入力） |
 | `csv-output` | `file`。`encoding`（UTF-8）、`delimiter`（`,`） |

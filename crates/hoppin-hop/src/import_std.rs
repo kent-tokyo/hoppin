@@ -793,9 +793,6 @@ fn from_result(s: &Step) -> Result<Vec<StepDef>, String> {
         }
         columns.push(name.to_string());
     }
-    if columns.is_empty() {
-        return Err("no fields are listed (Hoppin needs the columns of the rows handed on)".into());
-    }
     let mut out = vec![StepDef {
         name: s.name.clone(),
         kind: StepKind::FromResult { columns },
