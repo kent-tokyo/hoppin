@@ -17,6 +17,8 @@
 //! columns = { amount = "total" }
 //! # compare in this order (both sides are sorted); omit to keep row order
 //! order = ["month"]
+//! # how values are compared: "typed" (default), "strict" or "compatible"
+//! compare = "typed"
 //!
 //! [[input]]
 //! step = "orders"
@@ -52,6 +54,44 @@ pub struct DataSet {
     pub columns: Vec<(String, String)>,
     /// Columns (step names) to sort both sides by before comparing.
     pub order: Vec<String>,
+    /// How values are compared (expected rows only).
+    pub compare: Compare,
+    /// How the file writes some columns (step column = format): `#,##0`
+    /// (numbers with thousands separators), `dd/MM/yyyy` (the order of day,
+    /// month and year). Expected rows only.
+    pub formats: Vec<(String, String)>,
+    /// Columns the file holds as numbers (step column = `number`): text
+    /// the step gives (" 70") is read as a number first. Expected rows
+    /// only.
+    pub types: Vec<(String, String)>,
+}
+
+/// How an expected value (text in a CSV file; an empty field without
+/// quotes is NULL, `""` is empty text) matches a captured one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Compare {
+    /// Same text, NULL only for NULL: `48` is not `48.0`.
+    Strict,
+    /// By the captured value's type: numbers by value (`48` = `48.0`),
+    /// true / false also as `Y` / `N`, dates and times by value in an
+    /// unambiguous form (`2026-11-01`, `2026/11/01 00:00:00.000`,
+    /// `13/05/2021`); text exactly; NULL only for NULL.
+    #[default]
+    Typed,
+    /// As Apache Hop writes values: also thousands separators (`444,444`),
+    /// day and month in either order (`01/02/2026`), text that reads as a
+    /// number, and NULL equal to empty text.
+    Compatible,
+}
+
+impl Compare {
+    pub fn name(self) -> &'static str {
+        match self {
+            Compare::Strict => "strict",
+            Compare::Typed => "typed",
+            Compare::Compatible => "compatible",
+        }
+    }
 }
 
 /// Whether a definition file is a test (it has `pipeline` and `expect`).
@@ -72,7 +112,9 @@ fn data_set(v: &Value, what: &str, expect: bool) -> Result<DataSet, String> {
         .as_table()
         .ok_or_else(|| format!("{what} must be a table ([[{what}]])"))?;
     let allowed: &[&str] = if expect {
-        &["step", "file", "columns", "order"]
+        &[
+            "step", "file", "columns", "order", "compare", "formats", "types",
+        ]
     } else {
         &["step", "file", "columns"]
     };
@@ -88,6 +130,38 @@ fn data_set(v: &Value, what: &str, expect: bool) -> Result<DataSet, String> {
         t.get(k)
             .ok_or_else(|| format!("{what}: `{k}` is missing"))
             .and_then(|v| text(v, &format!("{what}.{k}")))
+    };
+    let formats = match t.get("formats") {
+        None => Vec::new(),
+        Some(Value::Table(c)) => c
+            .iter()
+            .map(|(k, v)| Ok((k.clone(), text(v, &format!("{what}.formats.{k}"))?)))
+            .collect::<Result<_, String>>()?,
+        Some(_) => {
+            return Err(format!(
+                "{what}.formats must be a table, for example {{ amount = \"#,##0\", day = \"dd/MM/yyyy\" }}"
+            ));
+        }
+    };
+    let types = match t.get("types") {
+        None => Vec::new(),
+        Some(Value::Table(c)) => c
+            .iter()
+            .map(|(k, v)| {
+                let ty = text(v, &format!("{what}.types.{k}"))?;
+                if ty != "number" {
+                    return Err(format!(
+                        "{what}.types.{k}: `{ty}` is not a type here (use \"number\")"
+                    ));
+                }
+                Ok((k.clone(), ty))
+            })
+            .collect::<Result<_, String>>()?,
+        Some(_) => {
+            return Err(format!(
+                "{what}.types must be a table, for example {{ id = \"number\" }}"
+            ));
+        }
     };
     let columns = match t.get("columns") {
         None => Vec::new(),
@@ -109,11 +183,27 @@ fn data_set(v: &Value, what: &str, expect: bool) -> Result<DataSet, String> {
             .collect::<Result<_, String>>()?,
         Some(_) => return Err(format!("{what}.order must be a list of column names")),
     };
+    let compare = match t.get("compare") {
+        None => Compare::default(),
+        Some(v) => match text(v, &format!("{what}.compare"))?.as_str() {
+            "strict" => Compare::Strict,
+            "typed" => Compare::Typed,
+            "compatible" => Compare::Compatible,
+            other => {
+                return Err(format!(
+                    "{what}.compare: `{other}` is not a way to compare (use \"typed\", \"strict\" or \"compatible\")"
+                ));
+            }
+        },
+    };
     Ok(DataSet {
         step: get("step")?,
         file: get("file")?,
         columns,
         order,
+        compare,
+        formats,
+        types,
     })
 }
 
@@ -237,6 +327,25 @@ pub fn to_toml(t: &TestDef) -> String {
                 let items: Vec<String> = s.order.iter().map(|c| q(c)).collect();
                 o.push_str(&format!("order = [{}]\n", items.join(", ")));
             }
+            if !s.formats.is_empty() {
+                let items: Vec<String> = s
+                    .formats
+                    .iter()
+                    .map(|(a, b)| format!("{} = {}", key(a), q(b)))
+                    .collect();
+                o.push_str(&format!("formats = {{ {} }}\n", items.join(", ")));
+            }
+            if !s.types.is_empty() {
+                let items: Vec<String> = s
+                    .types
+                    .iter()
+                    .map(|(a, b)| format!("{} = {}", key(a), q(b)))
+                    .collect();
+                o.push_str(&format!("types = {{ {} }}\n", items.join(", ")));
+            }
+            if s.compare != Compare::default() {
+                o.push_str(&format!("compare = {}\n", q(s.compare.name())));
+            }
         }
     }
     o
@@ -253,14 +362,25 @@ pub struct TestReport {
 }
 
 /// A CSV file: header and rows (RFC 4180 quoting, UTF-8, BOM skipped).
-fn read_csv(path: &Path) -> Result<(Vec<String>, Vec<Vec<String>>), String> {
+/// An empty field without quotes is NULL (`None`), `""` empty text.
+/// CSV rows; `None` is NULL (an empty field without quotes).
+type Fields = Vec<Vec<Option<String>>>;
+
+fn read_csv(path: &Path) -> Result<(Vec<String>, Fields), String> {
     let text = std::fs::read_to_string(path)
         .map_err(|e| format!("{}: cannot read the file: {e}", path.display()))?;
     let text = text.trim_start_matches('\u{feff}');
-    let mut rows: Vec<Vec<String>> = Vec::new();
-    let mut row: Vec<String> = Vec::new();
+    let mut rows: Vec<Vec<Option<String>>> = Vec::new();
+    let mut row: Vec<Option<String>> = Vec::new();
     let mut field = String::new();
     let mut quoted = false;
+    // The field had quotes (so an empty one is empty text, not NULL).
+    let mut was_quoted = false;
+    let take = |field: &mut String, was_quoted: &mut bool| {
+        let f = std::mem::take(field);
+        let q = std::mem::take(was_quoted);
+        (q || !f.is_empty()).then_some(f)
+    };
     let mut chars = text.chars().peekable();
     let mut any = false;
     while let Some(c) = chars.next() {
@@ -279,11 +399,14 @@ fn read_csv(path: &Path) -> Result<(Vec<String>, Vec<Vec<String>>), String> {
             continue;
         }
         match c {
-            '"' => quoted = true,
-            ',' => row.push(std::mem::take(&mut field)),
+            '"' => {
+                quoted = true;
+                was_quoted = true;
+            }
+            ',' => row.push(take(&mut field, &mut was_quoted)),
             '\r' => {}
             '\n' => {
-                row.push(std::mem::take(&mut field));
+                row.push(take(&mut field, &mut was_quoted));
                 rows.push(std::mem::take(&mut row));
                 any = false;
             }
@@ -291,7 +414,7 @@ fn read_csv(path: &Path) -> Result<(Vec<String>, Vec<Vec<String>>), String> {
         }
     }
     if any {
-        row.push(field);
+        row.push(take(&mut field, &mut was_quoted));
         rows.push(row);
     }
     let mut it = rows.into_iter();
@@ -301,9 +424,10 @@ fn read_csv(path: &Path) -> Result<(Vec<String>, Vec<Vec<String>>), String> {
             path.display()
         )
     })?;
+    let header = header.into_iter().map(Option::unwrap_or_default).collect();
     Ok((
         header,
-        it.filter(|r| !(r.len() == 1 && r[0].is_empty())).collect(),
+        it.filter(|r| !(r.len() == 1 && r[0].is_none())).collect(),
     ))
 }
 
@@ -312,8 +436,7 @@ fn resolve(base: &Path, f: &str) -> PathBuf {
     if p.is_absolute() { p } else { base.join(p) }
 }
 
-/// One value as text for comparing: NULL is empty, booleans `true` /
-/// `false`.
+/// A captured value as text (for sorting and messages): NULL is empty.
 fn json_text(v: &serde_json::Value) -> String {
     match v {
         serde_json::Value::Null => String::new(),
@@ -322,82 +445,198 @@ fn json_text(v: &serde_json::Value) -> String {
     }
 }
 
-/// Whether an actual value matches an expected one: equal text, the same
-/// number (`48` and `48.0`), the same truth value (`Y` and `true`), or the
-/// same date written another way (`2026/11/01` and `2026-11-01`).
-fn same(actual: &str, expected: &str) -> bool {
-    if actual == expected {
-        return true;
+/// A captured value for a message: `NULL`, text in quotes, others as is.
+fn shown(v: &serde_json::Value) -> String {
+    match v {
+        serde_json::Value::Null => "NULL".into(),
+        other => other.to_string(),
     }
-    let truth = |s: &str| match s.to_ascii_lowercase().as_str() {
+}
+
+/// Whether a captured value matches an expected one (see [`Compare`]).
+fn matches(
+    how: Compare,
+    format: Option<&str>,
+    actual: &serde_json::Value,
+    expected: Option<&str>,
+) -> bool {
+    use serde_json::Value as J;
+    let Some(e) = expected else {
+        return match actual {
+            J::Null => true,
+            J::String(s) => how == Compare::Compatible && s.is_empty(),
+            _ => false,
+        };
+    };
+    if how == Compare::Strict {
+        return !actual.is_null() && json_text(actual) == e;
+    }
+    match actual {
+        J::Null => how == Compare::Compatible && e.is_empty(),
+        J::Bool(b) => truth(e) == Some(*b),
+        J::Number(n) => {
+            let n = n.to_string().parse::<rust_decimal::Decimal>().ok();
+            let grouped = how == Compare::Compatible || format.is_some_and(|f| f.contains(','));
+            n.is_some() && n == number(e, grouped)
+        }
+        J::String(s) => {
+            if s == e {
+                return true;
+            }
+            // A date or time from the engine (ISO): compare by value.
+            if let Some(a) = iso_when(s) {
+                let mut readings = whens(e);
+                if let Some(order) = format.and_then(date_order) {
+                    readings.retain(|w| fits(w, e, order));
+                }
+                return if how == Compare::Compatible {
+                    readings.contains(&a)
+                } else {
+                    readings == [a]
+                };
+            }
+            how == Compare::Compatible && compatible_text(s, e)
+        }
+        other => how == Compare::Compatible && json_text(other) == e,
+    }
+}
+
+fn truth(s: &str) -> Option<bool> {
+    match s.to_ascii_lowercase().as_str() {
         "y" | "true" => Some(true),
         "n" | "false" => Some(false),
         _ => None,
-    };
-    if let (Some(a), Some(b)) = (truth(actual), truth(expected)) {
-        return a == b;
     }
-    // Numbers, also with thousands separators as Hop formats them
-    // (`444,444`).
-    let num = |s: &str| {
-        let t = s.trim();
-        let grouped = t.contains(',')
-            && t.trim_start_matches('-')
-                .split('.')
-                .next()
-                .is_some_and(|int| {
-                    let g: Vec<&str> = int.split(',').collect();
-                    !g[0].is_empty()
-                        && g[0].len() <= 3
-                        && g[1..].iter().all(|p| p.len() == 3)
-                        && g.iter().all(|p| p.bytes().all(|b| b.is_ascii_digit()))
-                });
-        let t = if grouped {
-            t.replace(',', "")
-        } else {
-            t.to_string()
-        };
-        t.parse::<rust_decimal::Decimal>().ok()
-    };
-    if let (Some(a), Some(b)) = (num(actual), num(expected)) {
-        return a == b;
-    }
-    // Dates and times written another way: 2026-11-01, 2026/11/01,
-    // 01/11/2026, 11/01/2026 (any order that gives the same date), with
-    // the same time (missing parts and zero fractions count as zero).
-    if let (Some(a), Some(b)) = (date_parts(actual), date_parts(expected)) {
-        return a.iter().any(|x| b.contains(x));
-    }
-    false
 }
 
-/// The readings of a date or time as (year, month, day, time digits).
-fn date_parts(s: &str) -> Option<Vec<(u32, u32, u32, String)>> {
+/// A number; with `grouped`, also with thousands separators as Hop
+/// formats them (`444,444`).
+fn number(s: &str, grouped: bool) -> Option<rust_decimal::Decimal> {
+    let t = s.trim();
+    let is_grouped = grouped
+        && t.contains(',')
+        && t.trim_start_matches('-')
+            .split('.')
+            .next()
+            .is_some_and(|int| {
+                let g: Vec<&str> = int.split(',').collect();
+                !g[0].is_empty()
+                    && g[0].len() <= 3
+                    && g[1..].iter().all(|p| p.len() == 3)
+                    && g.iter().all(|p| p.bytes().all(|b| b.is_ascii_digit()))
+            });
+    let t = if is_grouped {
+        t.replace(',', "")
+    } else {
+        t.to_string()
+    };
+    t.parse::<rust_decimal::Decimal>().ok()
+}
+
+/// Text that Hop may write another way: the same number, truth value or
+/// date (day and month in either order).
+fn compatible_text(a: &str, e: &str) -> bool {
+    if let (Some(x), Some(y)) = (truth(a), truth(e)) {
+        return x == y;
+    }
+    if let (Some(x), Some(y)) = (number(a, true), number(e, true)) {
+        return x == y;
+    }
+    let (x, y) = (whens(a), whens(e));
+    !x.is_empty() && x.iter().any(|w| y.contains(w))
+}
+
+/// The order of day and month in a date format (`dd/MM/yyyy`: day first).
+fn date_order(format: &str) -> Option<bool> {
+    let (d, m) = (format.find('d')?, format.find('M')?);
+    Some(d < m)
+}
+
+/// Whether a reading of `text` puts the day first (`day_first`) as the
+/// format says: the first two number groups give day and month in order.
+fn fits(w: &When, text: &str, day_first: bool) -> bool {
+    let g: Vec<u32> = text
+        .split(|c: char| !c.is_ascii_digit())
+        .filter(|g| !g.is_empty())
+        .take(3)
+        .filter_map(|g| g.parse().ok())
+        .collect();
+    let [y, m, d] = [w.0[0], w.0[1], w.0[2]];
+    match g.as_slice() {
+        [a, b, c] if *a == y => [*b, *c] == if day_first { [d, m] } else { [m, d] },
+        [a, b, _] => [*a, *b] == if day_first { [d, m] } else { [m, d] },
+        _ => true,
+    }
+}
+
+/// A date and time: year, month, day, hour, minute, second, nanoseconds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct When([u32; 7]);
+
+/// The date the engine writes: `2026-11-01`, `2026-11-01T10:00:00(.5)`.
+fn iso_when(s: &str) -> Option<When> {
+    let b = s.as_bytes();
+    let date_like = b.len() >= 10
+        && b[4] == b'-'
+        && b[7] == b'-'
+        && (b.len() == 10 || b[10] == b'T' || b[10] == b' ');
+    if !date_like {
+        return None;
+    }
+    match whens(s).as_slice() {
+        [w] => Some(*w),
+        _ => None,
+    }
+}
+
+/// The readings of a date or time (several when day and month could be
+/// either way round, as in `01/02/2026`). Missing time parts are zero; the
+/// fraction counts as nanoseconds (`.5` = `.500`).
+fn whens(s: &str) -> Vec<When> {
     let groups: Vec<&str> = s
         .split(|c: char| !c.is_ascii_digit())
         .filter(|g| !g.is_empty())
         .collect();
-    if groups.len() < 3 || s.chars().any(|c| c.is_alphabetic() && c != 'T') {
-        return None;
+    if groups.len() < 3 || groups.len() > 7 || s.chars().any(|c| c.is_alphabetic() && c != 'T') {
+        return Vec::new();
     }
     let n = |g: &str| g.parse::<u32>().ok();
-    let time: String = groups[3..].concat();
-    let time = time.trim_end_matches('0').to_string();
-    let (a, b, c) = (n(groups[0])?, n(groups[1])?, n(groups[2])?);
-    let mut out = Vec::new();
+    let mut time = [0u32; 4];
+    for (k, g) in groups[3..].iter().enumerate() {
+        time[k] = if k == 3 {
+            // Fraction of a second, as nanoseconds.
+            let digits: String = g.chars().chain(std::iter::repeat('0')).take(9).collect();
+            match n(&digits) {
+                Some(v) => v,
+                None => return Vec::new(),
+            }
+        } else {
+            match n(g) {
+                Some(v) => v,
+                None => return Vec::new(),
+            }
+        };
+    }
+    if time[0] > 23 || time[1] > 59 || time[2] > 60 {
+        return Vec::new();
+    }
+    let (Some(a), Some(b), Some(c)) = (n(groups[0]), n(groups[1]), n(groups[2])) else {
+        return Vec::new();
+    };
     let ok = |y: u32, m: u32, d: u32| (1..=12).contains(&m) && (1..=31).contains(&d) && y >= 100;
+    let at = |y, m, d| When([y, m, d, time[0], time[1], time[2], time[3]]);
+    let mut out = Vec::new();
     if groups[0].len() == 4 && ok(a, b, c) {
-        out.push((a, b, c, time.clone()));
+        out.push(at(a, b, c));
     }
     if groups[2].len() == 4 {
-        if ok(c, b, a) {
-            out.push((c, b, a, time.clone()));
-        }
-        if ok(c, a, b) {
-            out.push((c, a, b, time.clone()));
+        for (m, d) in [(b, a), (a, b)] {
+            if ok(c, m, d) && !out.contains(&at(c, m, d)) {
+                out.push(at(c, m, d));
+            }
         }
     }
-    (!out.is_empty()).then_some(out)
+    out
 }
 
 /// Runs the test in `path`. `extra`: values from the command line
@@ -541,19 +780,21 @@ fn prepare(
             .collect();
         let tmp = scratch.join(format!("input_{i}.csv"));
         let mut out = String::new();
-        let line = |r: &[String]| -> String {
+        // NULL stays an empty field, empty text keeps its quotes.
+        let line = |r: &[Option<String>]| -> String {
             r.iter()
-                .map(|v| {
-                    if v.contains([',', '"', '\n', '\r']) {
+                .map(|v| match v {
+                    None => String::new(),
+                    Some(v) if v.is_empty() || v.contains([',', '"', '\n', '\r']) => {
                         format!("\"{}\"", v.replace('"', "\"\""))
-                    } else {
-                        v.clone()
                     }
+                    Some(v) => v.clone(),
                 })
                 .collect::<Vec<_>>()
                 .join(",")
         };
-        out.push_str(&line(&header));
+        let names: Vec<Option<String>> = header.iter().cloned().map(Some).collect();
+        out.push_str(&line(&names));
         out.push('\n');
         for r in &rows {
             out.push_str(&line(r));
@@ -652,7 +893,7 @@ fn compare(
         })
         .collect();
     let text = std::fs::read_to_string(actual).unwrap_or_default();
-    let mut rows: Vec<Vec<String>> = Vec::new();
+    let mut rows: Vec<Vec<serde_json::Value>> = Vec::new();
     let mut missing: Vec<String> = Vec::new();
     for line in text.lines().filter(|l| !l.trim().is_empty()) {
         let obj: serde_json::Map<String, serde_json::Value> =
@@ -667,7 +908,7 @@ fn compare(
         rows.push(
             step_cols
                 .iter()
-                .map(|c| obj.get(c).map(json_text).unwrap_or_default())
+                .map(|c| obj.get(c).cloned().unwrap_or(serde_json::Value::Null))
                 .collect(),
         );
     }
@@ -688,9 +929,12 @@ fn compare(
             })?;
             idx.push(i);
         }
-        let key = |r: &Vec<String>| idx.iter().map(|&i| r[i].clone()).collect::<Vec<_>>();
-        rows.sort_by_key(key);
-        expected.sort_by_key(key);
+        rows.sort_by_key(|r| idx.iter().map(|&i| json_text(&r[i])).collect::<Vec<_>>());
+        expected.sort_by_key(|r| {
+            idx.iter()
+                .map(|&i| r.get(i).cloned().flatten().unwrap_or_default())
+                .collect::<Vec<_>>()
+        });
     }
     if rows.len() != expected.len() {
         failures.push(format!(
@@ -699,25 +943,47 @@ fn compare(
             expected.len()
         ));
     }
-    let mut shown = 0;
+    let mut count = 0;
     for (n, (a, e)) in rows.iter().zip(&expected).enumerate() {
         for (c, col) in step_cols.iter().enumerate() {
-            let ev = e.get(c).map(String::as_str).unwrap_or("");
-            if !same(&a[c], ev) {
-                if shown < 10 {
+            let ev = e.get(c).and_then(Option::as_deref);
+            let format = set
+                .formats
+                .iter()
+                .find(|(k, _)| k == col)
+                .map(|(_, f)| f.as_str());
+            // Text the file holds as a number: " 70" is 70.
+            let read;
+            let actual = match &a[c] {
+                serde_json::Value::String(t)
+                    if set.compare != Compare::Strict
+                        && set.types.iter().any(|(k, ty)| k == col && ty == "number") =>
+                {
+                    match t.trim().parse::<serde_json::Number>() {
+                        Ok(n) => {
+                            read = serde_json::Value::Number(n);
+                            &read
+                        }
+                        Err(_) => &a[c],
+                    }
+                }
+                v => v,
+            };
+            if !matches(set.compare, format, actual, ev) {
+                if count < 10 {
                     failures.push(format!(
-                        "{what}: row {}, column {col}: got {:?}, expected {:?}",
+                        "{what}: row {}, column {col}: got {}, expected {}",
                         n + 1,
-                        a[c],
-                        ev
+                        shown(&a[c]),
+                        ev.map_or("NULL (an empty field)".to_string(), |v| format!("{v:?}"))
                     ));
                 }
-                shown += 1;
+                count += 1;
             }
         }
     }
-    if shown > 10 {
-        failures.push(format!("{what}: {} more differences", shown - 10));
+    if count > 10 {
+        failures.push(format!("{what}: {} more differences", count - 10));
     }
     Ok(())
 }
@@ -726,23 +992,108 @@ fn compare(
 mod tests {
     use super::*;
 
+    fn m(how: Compare, actual: serde_json::Value, expected: Option<&str>) -> bool {
+        matches(how, None, &actual, expected)
+    }
+
     #[test]
     fn values_that_match() {
-        assert!(same("48", "48.0"));
-        assert!(same("true", "Y"));
-        assert!(same("false", "N"));
-        assert!(same("2026-11-01", "2026/11/01"));
-        assert!(same("2026-11-01T00:00:00", "2026/11/01 00:00:00.000"));
-        assert!(same("2021-05-13", "13/05/2021"));
-        assert!(same("444444", "444,444"));
-        assert!(same("-1234.5", "-1,234.50"));
-        assert!(!same("12345", "12,34,5"));
-        assert!(same("2021-05-10T17:38:07", "2021/05/10 17:38:07.000"));
-        assert!(!same("2021-05-10T17:38:07", "2021/05/10 17:38:08"));
-        assert!(same("", ""));
-        assert!(!same("001", "1x"));
-        assert!(!same("a", "b"));
-        assert!(!same("2026-11-01", "2026/11/02"));
+        use Compare::{Compatible as C, Strict as S, Typed as T};
+        use serde_json::json;
+        // Numbers and truth values by value when typed.
+        assert!(m(T, json!(48), Some("48.0")));
+        assert!(!m(S, json!(48), Some("48.0")));
+        assert!(m(T, json!(true), Some("Y")) && m(T, json!(false), Some("N")));
+        assert!(!m(T, json!(444444), Some("444,444")));
+        assert!(m(C, json!(444444), Some("444,444")));
+        assert!(m(C, json!(-1234.5), Some("-1,234.50")));
+        assert!(!m(C, json!(12345), Some("12,34,5")));
+        // Text is text: codes keep their zeros.
+        assert!(!m(T, json!("001"), Some("1")));
+        assert!(!m(T, json!("48.00"), Some("48")));
+        assert!(!m(T, json!("Y"), Some("true")));
+        assert!(m(C, json!("48.00"), Some("48")));
+        assert!(!m(T, json!("a"), Some("b")));
+        // NULL and empty text.
+        assert!(m(T, json!(null), None) && m(S, json!(null), None));
+        assert!(!m(T, json!(null), Some("")) && !m(T, json!(""), None));
+        assert!(!m(S, json!(null), Some("")));
+        assert!(m(C, json!(null), Some("")) && m(C, json!(""), None));
+        // Dates and times by value.
+        assert!(m(T, json!("2026-11-01"), Some("2026/11/01")));
+        assert!(m(
+            T,
+            json!("2026-11-01T00:00:00"),
+            Some("2026/11/01 00:00:00.000")
+        ));
+        assert!(m(T, json!("2021-05-13"), Some("13/05/2021")));
+        assert!(m(
+            T,
+            json!("2021-05-10T17:38:07"),
+            Some("2021/05/10 17:38:07.000")
+        ));
+        assert!(m(
+            T,
+            json!("2021-05-10T17:38:07.5"),
+            Some("2021/05/10 17:38:07.500")
+        ));
+        assert!(!m(
+            T,
+            json!("2021-05-10T17:38:07"),
+            Some("2021/05/10 17:38:08")
+        ));
+        assert!(!m(T, json!("2026-11-01"), Some("2026/11/02")));
+        // Zero-padded parts are numbers, not digits run together.
+        assert!(!m(
+            T,
+            json!("2026-01-02T10:00:00"),
+            Some("2026-01-02 1:00:00")
+        ));
+        assert!(!m(
+            T,
+            json!("2026-01-02T01:00:00"),
+            Some("2026-01-02 0:10:00")
+        ));
+        assert!(!m(
+            C,
+            json!("2026-01-02T10:00:00"),
+            Some("2026-01-02 1:00:00")
+        ));
+        assert!(m(
+            T,
+            json!("2026-01-02T01:00:00"),
+            Some("2026-01-02 1:00:00")
+        ));
+        // Day and month either way round only when compatible.
+        assert!(!m(T, json!("2026-01-02"), Some("02/01/2026")));
+        assert!(m(C, json!("2026-01-02"), Some("02/01/2026")));
+        assert!(m(T, json!("2026-05-05"), Some("05/05/2026")));
+        assert!(!m(C, json!("2026-01-02"), Some("2026-02-01")));
+        // A column format settles separators and the order of day and month.
+        assert!(matches(
+            T,
+            Some("###,###,##0"),
+            &json!(444444),
+            Some("444,444")
+        ));
+        assert!(matches(
+            T,
+            Some("dd/MM/yyyy"),
+            &json!("2026-01-02"),
+            Some("02/01/2026")
+        ));
+        assert!(!matches(
+            T,
+            Some("MM/dd/yyyy"),
+            &json!("2026-01-02"),
+            Some("02/01/2026")
+        ));
+        assert!(matches(
+            T,
+            Some("MM/dd/yyyy"),
+            &json!("2026-02-01"),
+            Some("02/01/2026")
+        ));
     }
 
     #[test]
@@ -757,13 +1108,23 @@ step = "out"
 file = "e.csv"
 columns = { amount = "total" }
 order = ["month"]
+compare = "compatible"
+formats = { amount = "0,000", day = "dd/MM/yyyy" }
+types = { id = "number" }
 [[input]]
 step = "in"
 file = "i.csv"
 "#;
         let t = parse(src).unwrap();
         assert_eq!(t.expect[0].columns, vec![("amount".into(), "total".into())]);
+        assert_eq!(t.expect[0].compare, Compare::Compatible);
+        assert_eq!(t.expect[0].types, vec![("id".into(), "number".into())]);
         assert_eq!(parse(&to_toml(&t)).unwrap(), t);
+        assert!(
+            parse("pipeline = \"p\"\n[[expect]]\nstep = \"a\"\nfile = \"b\"\ntypes = { id = \"date\" }\n")
+                .unwrap_err()
+                .contains("not a type here")
+        );
         assert!(
             parse("pipeline = \"p\"\n")
                 .unwrap_err()
@@ -787,8 +1148,8 @@ file = "i.csv"
         assert_eq!(
             r,
             vec![
-                vec!["x,1".to_string(), "say \"hi\"".into()],
-                vec!["2".into(), "".into()]
+                vec![Some("x,1".to_string()), Some("say \"hi\"".into())],
+                vec![Some("2".into()), None]
             ]
         );
         let _ = std::fs::remove_dir_all(&dir);

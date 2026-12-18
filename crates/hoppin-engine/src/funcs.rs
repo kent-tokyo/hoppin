@@ -38,6 +38,8 @@ enum F {
     NormalizeWidth,
     Round,
     RoundHalfEven,
+    RoundUp,
+    RoundDown,
     Floor,
     Ceil,
     Abs,
@@ -122,6 +124,8 @@ const FUNCS: &[(&str, &[&str], F, usize, usize)] = &[
         1,
         2,
     ),
+    ("round_up", &[], F::RoundUp, 1, 2),
+    ("round_down", &[], F::RoundDown, 1, 2),
     ("floor", &[], F::Floor, 1, 1),
     ("ceil", &["ceiling"], F::Ceil, 1, 1),
     ("abs", &[], F::Abs, 1, 1),
@@ -284,7 +288,7 @@ impl Func {
             | F::Second
             | F::DaysBetween
             | F::ToInteger => DataType::Integer,
-            F::Round | F::RoundHalfEven => match numeric(a()) {
+            F::Round | F::RoundHalfEven | F::RoundUp | F::RoundDown => match numeric(a()) {
                 DataType::Decimal { .. } => DataType::Decimal {
                     precision: 38,
                     scale: match args.get(1) {
@@ -569,7 +573,7 @@ impl Func {
             F::NormalizeWidth => {
                 s(&|t| hoppin_encoding::normalize::normalize_width(&t).into_owned())?
             }
-            F::Round | F::RoundHalfEven => {
+            F::Round | F::RoundHalfEven | F::RoundUp | F::RoundDown => {
                 let v = arg(0)?;
                 let Some(n) = num(&args[0], &v)? else {
                     return Ok(Value::Null);
@@ -581,10 +585,11 @@ impl Func {
                     },
                     None => 0,
                 };
-                let strategy = if self.f == F::Round {
-                    RoundingStrategy::MidpointAwayFromZero
-                } else {
-                    RoundingStrategy::MidpointNearestEven
+                let strategy = match self.f {
+                    F::Round => RoundingStrategy::MidpointAwayFromZero,
+                    F::RoundUp => RoundingStrategy::AwayFromZero,
+                    F::RoundDown => RoundingStrategy::ToZero,
+                    _ => RoundingStrategy::MidpointNearestEven,
                 };
                 round(n, places, strategy)?
             }
@@ -777,7 +782,7 @@ fn usage(f: F) -> Option<&'static str> {
         F::PadRight => "pad_right(名前, 10)",
         F::SplitPart => "split_part(氏名, ' ', 1)",
         F::JsonValue => "json_value(応答, '$.data.items[0].name')",
-        F::Round | F::RoundHalfEven => "round(金額 * 1.1, 0)",
+        F::Round | F::RoundHalfEven | F::RoundUp | F::RoundDown => "round(金額 * 1.1, 0)",
         F::Mod => "mod(番号, 2)",
         F::AddDays => "add_days(売上日, 30)",
         F::AddMonths => "add_months(売上日, -1)",
@@ -1252,6 +1257,9 @@ mod tests {
         assert_eq!(calc("round(金額, 2)"), d("1234.57"));
         assert_eq!(calc("round(-2.5)"), d("-3"));
         assert_eq!(calc("round_half_even(2.5)"), d("2"));
+        assert_eq!(calc("round_up(1.21, 1)"), d("1.3"));
+        assert_eq!(calc("round_up(-1.21, 1)"), d("-1.3"));
+        assert_eq!(calc("round_down(1.29, 1)"), d("1.2"));
         assert_eq!(calc("round(1234, -2)"), Value::Int(1200));
         assert_eq!(calc("floor(金額)"), d("1234"));
         assert_eq!(calc("ceil(金額)"), d("1235"));

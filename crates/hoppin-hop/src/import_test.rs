@@ -174,6 +174,44 @@ pub fn import_test(path: &Path) -> Result<ImportedTest, String> {
                     .map_or(d.to_string(), |(t, _)| t.clone())
             })
             .collect();
+        // Formats of the data set's fields, by step column (numbers with
+        // separators, the order of day and month).
+        let formats: Vec<(String, String)> = meta
+            .get("dataset_fields")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|f| {
+                let (name, format) = (s(f, "field_name"), s(f, "field_format"));
+                let useful = format.contains(',') || (format.contains('d') && format.contains('M'));
+                (useful && !name.is_empty()).then(|| {
+                    let col = columns
+                        .iter()
+                        .find(|(_, d)| d == name)
+                        .map_or(name.to_string(), |(t, _)| t.clone());
+                    (col, format.to_string())
+                })
+            })
+            .collect();
+        // Number fields (Hop types 1 Number, 5 Integer, 6 BigNumber): Hop
+        // compares them as numbers, so " 70" from a text file is 70.
+        let types: Vec<(String, String)> = meta
+            .get("dataset_fields")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter(|f| matches!(f.get("field_type").and_then(Value::as_i64), Some(1 | 5 | 6)))
+            .filter_map(|f| {
+                let name = s(f, "field_name");
+                (!name.is_empty()).then(|| {
+                    let col = columns
+                        .iter()
+                        .find(|(_, d)| d == name)
+                        .map_or(name.to_string(), |(t, _)| t.clone());
+                    (col, "number".to_string())
+                })
+            })
+            .collect();
         let step = s(v, "transform_name");
         if step.is_empty() {
             return Err(format!("{what} {name} names no transform"));
@@ -183,6 +221,9 @@ pub fn import_test(path: &Path) -> Result<ImportedTest, String> {
             file: slash(&relative(here, &folder.join(file))),
             columns,
             order,
+            compare: Default::default(),
+            formats,
+            types,
         })
     };
     let mut expect = Vec::new();
