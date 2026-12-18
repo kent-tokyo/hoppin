@@ -1327,6 +1327,8 @@ pub struct WorkflowResult {
     pub values: Vec<(String, String)>,
     /// An `end-repeat` action ran.
     pub end_repeat: bool,
+    /// The rows the last pipeline handed on (`to-result`).
+    pub rows: Option<crate::flow::ResultRows>,
 }
 
 /// Most actions one run may start (a loop of hops stops here).
@@ -1430,6 +1432,7 @@ fn run_at(def: &WorkflowDef, opts: &RunOptions, depth: usize) -> Result<Workflow
         elapsed: started.elapsed(),
         values: ctx.values,
         end_repeat: ctx.end_repeat,
+        rows: ctx.rows,
     })
 }
 

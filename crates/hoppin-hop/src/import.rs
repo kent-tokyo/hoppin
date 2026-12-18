@@ -2943,15 +2943,19 @@ fn executor(s: &Step, note: &mut dyn FnMut(String)) -> Result<Vec<StepDef>, Stri
         Some(_) => "",
         None => text("filename").ok_or("no file is set")?,
     };
-    if text("group_size").is_some_and(|g| g != "1")
-        || text("group_field").is_some()
-        || text("group_time").is_some_and(|g| g != "0")
-    {
-        return Err(
-            "runs once per group of rows (Hop passes them as result rows); only one run per row is supported"
-                .into(),
-        );
+    if text("group_time").is_some_and(|g| g != "0") {
+        return Err("runs once per time window; not supported yet".into());
     }
+    let group_size = match text("group_size") {
+        None | Some("1") => None,
+        Some(g) => Some(
+            g.parse::<usize>()
+                .map_err(|_| format!("the group size `{g}` is not a number of rows"))?,
+        ),
+    };
+    let group: Vec<String> = text("group_field")
+        .map(|g| vec![g.to_string()])
+        .unwrap_or_default();
     let mut params = Vec::new();
     let mut values = Vec::new();
     for m in e
@@ -2981,7 +2985,26 @@ fn executor(s: &Step, note: &mut dyn FnMut(String)) -> Result<Vec<StepDef>, Stri
         note("\"inherit all variables\" is off in Hop; Hoppin still passes this pipeline's values for the names the child uses".into());
     }
     let (mut result, mut errors) = (None, None);
-    if text("execution_result_target_transform").is_some() {
+    // The rows the child hands back, typed as Hop lists them.
+    let mut results = Vec::new();
+    if text("result_rows_target_transform").is_some() {
+        for f in e.children_named("result_rows_field") {
+            let Some(n) = f.text_of("name").map(str::trim).filter(|n| !n.is_empty()) else {
+                continue;
+            };
+            let ty = hop_type(f.text_of("type").unwrap_or("String"), None, None)
+                .unwrap_or_else(|| "string".into());
+            results.push((n.to_string(), parse_type(&ty)?));
+        }
+        if results.is_empty() {
+            note("no result field is listed, so no result rows are sent on".into());
+        }
+    }
+    if !results.is_empty() {
+        if text("execution_result_target_transform").is_some() {
+            note("the execution results are not sent on; only the child's result rows".into());
+        }
+    } else if text("execution_result_target_transform").is_some() {
         result = Some(
             text("execution_result_field")
                 .unwrap_or("ExecutionResult")
@@ -2998,11 +3021,16 @@ fn executor(s: &Step, note: &mut dyn FnMut(String)) -> Result<Vec<StepDef>, Stri
             errors.as_deref().unwrap_or_default()
         ));
     }
-    if text("result_rows_target_transform").is_some()
-        || text("result_files_target_transform").is_some()
-        || text("executors_output_transform").is_some()
+    if results.is_empty()
+        && (text("result_files_target_transform").is_some()
+            || text("executors_output_transform").is_some())
     {
-        note("the child's result rows and files are not passed back; its target transforms get the input rows".into());
+        note("the child's result files are not passed back; its target transforms get the input rows".into());
+    }
+    if (group_size.is_some() || !group.is_empty()) && results.is_empty() {
+        note(
+            "each group's input rows go on (with the outcome columns), not one row per run".into(),
+        );
     }
     if text("run_configuration").is_some_and(|r| r != "local") {
         note("the run configuration is not carried over; the child runs locally".into());
@@ -3032,6 +3060,9 @@ fn executor(s: &Step, note: &mut dyn FnMut(String)) -> Result<Vec<StepDef>, Stri
             values,
             result,
             errors,
+            group,
+            group_size,
+            results,
             ..Default::default()
         })),
         note: None,

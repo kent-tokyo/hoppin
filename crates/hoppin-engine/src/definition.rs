@@ -1303,6 +1303,9 @@ pub fn step_keys(ty: &str) -> Option<&'static [&'static str]> {
             "result",
             "errors",
             "message",
+            "group",
+            "group-size",
+            "results",
         ],
         _ => return None,
     })
@@ -2516,6 +2519,30 @@ fn parse_step(t: &Table, n: usize) -> Result<StepDef, String> {
                 result: opt("result")?,
                 errors: opt("errors")?,
                 message: opt("message")?,
+                group: match get("group") {
+                    Some(v) => list(v, "group").map_err(|e| format!("{what}: {e}"))?,
+                    None => Vec::new(),
+                },
+                group_size: match get("group-size") {
+                    None => None,
+                    Some(Value::Integer(n)) if *n >= 1 => Some(*n as usize),
+                    Some(_) => {
+                        return Err(format!(
+                            "{what}: `group-size` is a whole number of rows, at least 1"
+                        ));
+                    }
+                },
+                results: table(
+                    "results",
+                    "results = { total = \"integer\" } (column = type)",
+                )?
+                .into_iter()
+                .map(|(c, t)| {
+                    parse_type(&t)
+                        .map(|t| (c.clone(), t))
+                        .map_err(|e| format!("{what}: results.{c}: {e}"))
+                })
+                .collect::<Result<_, _>>()?,
                 ..Default::default()
             }))
         }
@@ -3408,6 +3435,21 @@ impl PipelineDef {
                     opt(&mut o, "result", &r.result);
                     opt(&mut o, "errors", &r.errors);
                     opt(&mut o, "message", &r.message);
+                    if !r.group.is_empty() {
+                        let items: Vec<String> = r.group.iter().map(|a| q(a)).collect();
+                        let _ = writeln!(o, "group = [{}]", items.join(", "));
+                    }
+                    if let Some(n) = r.group_size {
+                        let _ = writeln!(o, "group-size = {n}");
+                    }
+                    if !r.results.is_empty() {
+                        let items: Vec<String> = r
+                            .results
+                            .iter()
+                            .map(|(c, t)| format!("{} = {}", key(c), q(&type_text(*t))))
+                            .collect();
+                        let _ = writeln!(o, "results = {{ {} }}", items.join(", "));
+                    }
                 }
                 StepKind::Http(h) => {
                     let map = |o: &mut String, k: &str, v: &[(String, String)]| {
