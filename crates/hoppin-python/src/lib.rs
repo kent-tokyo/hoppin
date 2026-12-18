@@ -1,3 +1,8 @@
-//! Python bindings (PyO3 + maturin).
+//! Python bindings (PyO3 + maturin), imported as `hoppin._hoppin`.
+//!
+//! The binding code is behind the `python` feature, which maturin turns on
+//! (see `pyproject.toml`): a plain `cargo build --workspace` or `cargo test
+//! --workspace` does not need a Python installation.
 
-// Implementation starts in 0.3.0.
+#[cfg(feature = "python")]
+mod py;

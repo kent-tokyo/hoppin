@@ -11,3 +11,10 @@ benchmarks/results/
 .hoppin/
 test-results/
 playwright-report/
+
+# Python package builds
+.venv/
+__pycache__/
+.pytest_cache/
+crates/hoppin-python/python/hoppin/_hoppin*.so
+crates/hoppin-python/python/hoppin/_hoppin*.pyd

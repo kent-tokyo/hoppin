@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Python package `hoppin` (crates/hoppin-python, PyO3 + maturin; Python 3.9 or later, one abi3 wheel per OS). `hoppin.run()` runs a pipeline or workflow file and returns what it did; `read_csv` / `read_excel` / `read_json` / `read_parquet` / `read_xml` / `read_db` return a `Table` with typed Python values (`Decimal`, `date`, `datetime`) that converts to pandas, Polars or Arrow; `scan_...` starts a pipeline built step by step (`filter`, `calc`, `cast`, `group_by`, `join`, `lookup`, ..., any step with `step()`), run with `collect()`, `write_csv` / `write_excel` / `write_json` / `write_parquet` / `write_db`, or saved as a definition for `hoppin run`. Runs release the GIL; errors raise `hoppin.HoppinError` with the command line's messages. See docs/python.md. ([#NN])
+
 ## [0.7.0] - 2026-12-18
 
 Apache Hop migration reaches its 0.7.0 file goal: 35.0 % of the pipelines and workflows in Hop 2.20's integration tests import (883 of 2,521, from 30.2 % in 0.6.3), and 51 of 61 runnable Hop unit tests pass on the imported pipelines. New steps and settings: `to-result` / `from-result` (rows passed between workflow actions), `xml-output` (XML from a template), `properties-input`, cross joins, checksum functions, file contents and regular expressions in `file-list`, any HTTP method in `http`; Hop's Formula, Join rows, Advanced XML output, Add a checksum, Properties input, Load file content and SQL Server bulk loader now import. Transforms with a Hoppin equivalent: 78.8 % (goal 80 %); see the [compatibility report](docs/hop-compat-report.md) for what is left. `hoppin hop analyze` now counts roadmap Phases 1–7 as released.

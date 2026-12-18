@@ -1,6 +1,6 @@
 [package]
 name = "hoppin-python"
-description = "Hoppin: Python bindings (PyO3, planned for 0.3.0)"
+description = "Hoppin: Python bindings (PyO3), published to PyPI as `hoppin`"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -9,6 +9,18 @@ repository.workspace = true
 authors.workspace = true
 publish = false
 
+[lib]
+name = "_hoppin"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+hoppin-core.workspace = true
+hoppin-engine.workspace = true
+pyo3 = { workspace = true, optional = true }
+
+[features]
+# The Python module (maturin turns it on).
+python = ["dep:pyo3"]
+
 [lints]
 workspace = true
-
