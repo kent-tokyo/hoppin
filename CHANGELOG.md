@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- `hoppin hop import`: Hop Formula's unary minus and `%` lost their precedence: `2 * -3` became `2 * 0 - 3` (−3 instead of −6), `[price] * -[qty]` became `price * 0 - qty` and `10 / 5%` became `10 / 5 / 100`. They are now written in parentheses (`2 * (0 - 3)`, `10 / (5 / 100)`); tests evaluate eleven such formulas. ([#163])
+- `join`: a key that repeats many times on both sides, and every `how = "cross"`, built all of its pairs in memory at once (10,000 × 10,000 rows needed about 10 GB). Pairs are now made a batch at a time as they are sent on, and the right rows of one key spill to temporary files beyond half of `memory`, so memory no longer grows with the output. ([#163])
+- Pipeline tests: in a one-column expected file an empty line is a NULL row (it was dropped, so one NULL row matched zero rows); a row with fewer or more values than the header and a quote that is never closed are errors (they were read silently); a captured row without one of the file's columns fails instead of counting as NULL; a step whose rows were not captured fails instead of counting as zero rows. ([#163])
+
 ## [0.7.0] - 2026-12-18
 
 Apache Hop migration reaches its 0.7.0 file goal: 35.0 % of the pipelines and workflows in Hop 2.20's integration tests import (883 of 2,521, from 30.2 % in 0.6.3), and 51 of 61 runnable Hop unit tests pass on the imported pipelines. New steps and settings: `to-result` / `from-result` (rows passed between workflow actions), `xml-output` (XML from a template), `properties-input`, cross joins, checksum functions, file contents and regular expressions in `file-list`, any HTTP method in `http`; Hop's Formula, Join rows, Advanced XML output, Add a checksum, Properties input, Load file content and SQL Server bulk loader now import. Transforms with a Hoppin equivalent: 78.8 % (goal 80 %); see the [compatibility report](docs/hop-compat-report.md) for what is left. `hoppin hop analyze` now counts roadmap Phases 1–7 as released.
@@ -693,6 +699,7 @@ First published release (`hoppin` (CLI, `cargo install hoppin`), `hoppin-core`, 
 [#141]: https://github.com/kent-tokyo/hoppin/pull/141
 [#160]: https://github.com/kent-tokyo/hoppin/pull/160
 [#161]: https://github.com/kent-tokyo/hoppin/pull/161
+[#163]: https://github.com/kent-tokyo/hoppin/pull/163
 [#159]: https://github.com/kent-tokyo/hoppin/pull/159
 [#158]: https://github.com/kent-tokyo/hoppin/pull/158
 [#157]: https://github.com/kent-tokyo/hoppin/pull/157

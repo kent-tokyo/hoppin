@@ -113,6 +113,9 @@ pub struct Join {
     right: Sort,
     lw: usize,
     rw: usize,
+    /// Most bytes of one right key group held in memory (the rest is
+    /// written to temporary files).
+    budget: usize,
 }
 
 impl Join {
@@ -137,6 +140,7 @@ impl Join {
             right_schema: None,
             lw: 0,
             rw: 0,
+            budget: half,
         }
     }
 }
@@ -163,7 +167,7 @@ fn cmp_keys(a: &Row, ai: &[usize], b: &Row, bi: &[usize]) -> Ordering {
     Ordering::Equal
 }
 
-/// Reads the next group of rows with equal keys.
+/// Rows in key order, taken one at a time while their key stays the same.
 struct Groups<'a> {
     rows: Rows<'a>,
     keys: Vec<usize>,
@@ -176,24 +180,94 @@ impl<'a> Groups<'a> {
         Ok(Groups { rows, keys, next })
     }
 
+    /// The next group of rows with equal keys, whole (`diff`: keys are
+    /// meant to be unique there).
     fn group(&mut self) -> Result<Vec<Row>, DataError> {
-        let Some(first) = self.next.take() else {
+        let Some(first) = self.next.clone() else {
             return Ok(Vec::new());
         };
-        let mut g = vec![first];
-        loop {
-            match self.rows.next().transpose()? {
-                Some(r) if cmp_keys(&r, &self.keys, &g[0], &self.keys) == Ordering::Equal => {
-                    g.push(r)
-                }
-                other => {
-                    self.next = other;
-                    return Ok(g);
-                }
+        let mut g = Vec::new();
+        while let Some(r) = self.take_if(&first)? {
+            g.push(r);
+        }
+        Ok(g)
+    }
+
+    /// The first row of the next group.
+    fn head(&self) -> Option<&Row> {
+        self.next.as_ref()
+    }
+
+    /// The next row, if its key is the key of `key` (a row of this side).
+    fn take_if(&mut self, key: &Row) -> Result<Option<Row>, DataError> {
+        match &self.next {
+            Some(r) if cmp_keys(r, &self.keys, key, &self.keys) == Ordering::Equal => {
+                let r = self.next.take();
+                self.next = self.rows.next().transpose()?;
+                Ok(r)
             }
+            _ => Ok(None),
         }
     }
 }
+
+/// The right rows of one key: written to temporary files beyond the
+/// memory budget, in order (`runs`, then `held`).
+struct Group {
+    runs: Vec<Run>,
+    held: Vec<Row>,
+}
+
+impl Group {
+    fn read(r: &mut Groups, key: &Row, budget: usize) -> Result<Group, DataError> {
+        let (mut runs, mut held, mut size) = (Vec::new(), Vec::new(), 0);
+        while let Some(row) = r.take_if(key)? {
+            size += row_size(&row);
+            held.push(row);
+            if size > budget {
+                runs.push(Run::write(&std::env::temp_dir(), "join", held.drain(..))?);
+                size = 0;
+            }
+        }
+        Ok(Group { runs, held })
+    }
+
+    /// Chunk `i` of the group: each run (read whole: at most the budget),
+    /// then the rows held in memory; `None` past the end.
+    fn chunk(&self, i: usize) -> Result<Option<std::borrow::Cow<'_, [Row]>>, DataError> {
+        if let Some(run) = self.runs.get(i) {
+            let mut rows = Vec::new();
+            let mut rd = run.reader()?;
+            while let Some(row) = rd.next_row()? {
+                rows.push(row);
+            }
+            return Ok(Some(std::borrow::Cow::Owned(rows)));
+        }
+        Ok((i == self.runs.len()).then_some(std::borrow::Cow::Borrowed(&self.held[..])))
+    }
+}
+
+/// Where the join is: between groups, passing on the rows of a key found
+/// on one side only, or pairing each left row of a key with every right
+/// row of it.
+enum State {
+    Between,
+    LeftOnly(Row),
+    RightOnly(Row),
+    Pairs {
+        key: Row,
+        right: Group,
+        /// The left row being paired and its position in the right group:
+        /// chunk and row.
+        left: Option<Row>,
+        chunk: usize,
+        at: usize,
+    },
+}
+
+/// Most rows made in one go (the pairs of one left row are made in
+/// batches of this many, so a cross join never holds its output).
+const BATCH: usize = 1024;
 
 impl Transform for Join {
     fn output_schema(&mut self, input: &Schema) -> Result<Schema, DataError> {
@@ -240,14 +314,13 @@ impl Transform for Join {
     }
 
     fn finish(&mut self) -> Result<Rows<'_>, DataError> {
-        let (how, lw, rw) = (self.how, self.lw, self.rw);
+        let (how, lw, rw, budget) = (self.how, self.lw, self.rw, self.budget);
         let (li, ri) = (self.li.clone(), self.ri.clone());
         let mut l = Groups::new(self.left.finish()?, li.clone())?;
         let mut r = Groups::new(self.right.finish()?, ri.clone())?;
         let keep_left = matches!(how, JoinType::Left | JoinType::Full);
         let keep_right = matches!(how, JoinType::Right | JoinType::Full);
-        let mut lg = l.group()?;
-        let mut rg = r.group()?;
+        let mut state = State::Between;
         let mut out: std::vec::IntoIter<Row> = Vec::new().into_iter();
         let pad_right = move |a: Row| {
             let mut values = a.values;
@@ -259,51 +332,109 @@ impl Transform for Join {
             values.extend(b.values);
             Row { row: b.row, values }
         };
-        Ok(Box::new(std::iter::from_fn(move || {
-            loop {
-                if let Some(row) = out.next() {
-                    return Some(Ok(row));
-                }
-                let mut step = || -> Result<Option<Vec<Row>>, DataError> {
-                    let order = match (lg.first(), rg.first()) {
+        // The next batch of rows (empty: keep going), `None` at the end.
+        let mut step = move || -> Result<Option<Vec<Row>>, DataError> {
+            match &mut state {
+                State::Between => {
+                    let order = match (l.head(), r.head()) {
                         (None, None) => return Ok(None),
                         (Some(_), None) => Ordering::Less,
                         (None, Some(_)) => Ordering::Greater,
                         (Some(a), Some(b)) => cmp_keys(a, &li, b, &ri),
                     };
-                    let rows = match order {
-                        Ordering::Less => {
-                            let g = std::mem::replace(&mut lg, l.group()?);
-                            if keep_left {
-                                g.into_iter().map(pad_right).collect()
-                            } else {
-                                Vec::new()
-                            }
-                        }
-                        Ordering::Greater => {
-                            let g = std::mem::replace(&mut rg, r.group()?);
-                            if keep_right {
-                                g.into_iter().map(pad_left).collect()
-                            } else {
-                                Vec::new()
-                            }
-                        }
+                    state = match order {
+                        Ordering::Less => State::LeftOnly(l.head().expect("a row").clone()),
+                        Ordering::Greater => State::RightOnly(r.head().expect("a row").clone()),
                         Ordering::Equal => {
-                            let a = std::mem::replace(&mut lg, l.group()?);
-                            let b = std::mem::replace(&mut rg, r.group()?);
-                            let mut rows = Vec::with_capacity(a.len() * b.len());
-                            for x in &a {
-                                for y in &b {
-                                    let mut values = x.values.clone();
-                                    values.extend(y.values.iter().cloned());
-                                    rows.push(Row { row: x.row, values });
-                                }
+                            let key = l.head().expect("a row").clone();
+                            let right_key = r.head().expect("a row").clone();
+                            let right = Group::read(&mut r, &right_key, budget)?;
+                            State::Pairs {
+                                key,
+                                right,
+                                left: None,
+                                chunk: 0,
+                                at: 0,
                             }
-                            rows
                         }
                     };
+                    Ok(Some(Vec::new()))
+                }
+                State::LeftOnly(key) => {
+                    let mut rows = Vec::new();
+                    while rows.len() < BATCH {
+                        match l.take_if(key)? {
+                            Some(a) if keep_left => rows.push(pad_right(a)),
+                            Some(_) => {}
+                            None => {
+                                state = State::Between;
+                                break;
+                            }
+                        }
+                    }
                     Ok(Some(rows))
-                };
+                }
+                State::RightOnly(key) => {
+                    let mut rows = Vec::new();
+                    while rows.len() < BATCH {
+                        match r.take_if(key)? {
+                            Some(b) if keep_right => rows.push(pad_left(b)),
+                            Some(_) => {}
+                            None => {
+                                state = State::Between;
+                                break;
+                            }
+                        }
+                    }
+                    Ok(Some(rows))
+                }
+                State::Pairs {
+                    key,
+                    right,
+                    left,
+                    chunk,
+                    at,
+                } => {
+                    if left.is_none() {
+                        match l.take_if(key)? {
+                            Some(a) => {
+                                *left = Some(a);
+                                (*chunk, *at) = (0, 0);
+                            }
+                            None => {
+                                state = State::Between;
+                                return Ok(Some(Vec::new()));
+                            }
+                        }
+                    }
+                    let x = left.as_ref().expect("a left row");
+                    let mut rows = Vec::new();
+                    while rows.len() < BATCH {
+                        let Some(c) = right.chunk(*chunk)? else {
+                            *left = None;
+                            break;
+                        };
+                        let take = (c.len() - *at).min(BATCH - rows.len());
+                        for y in &c[*at..*at + take] {
+                            let mut values = Vec::with_capacity(lw + rw);
+                            values.extend(x.values.iter().cloned());
+                            values.extend(y.values.iter().cloned());
+                            rows.push(Row { row: x.row, values });
+                        }
+                        *at += take;
+                        if *at == c.len() {
+                            (*chunk, *at) = (*chunk + 1, 0);
+                        }
+                    }
+                    Ok(Some(rows))
+                }
+            }
+        };
+        Ok(Box::new(std::iter::from_fn(move || {
+            loop {
+                if let Some(row) = out.next() {
+                    return Some(Ok(row));
+                }
                 match step() {
                     Ok(Some(rows)) => out = rows.into_iter(),
                     Ok(None) => return None,
@@ -941,5 +1072,55 @@ mod tests {
         d.second_input(&schema(&["k"])).unwrap();
         let e = d.output_schema(&schema(&["k", "a"])).unwrap_err();
         assert!(e.to_string().contains("every column"), "{e}");
+    }
+
+    /// A cross join (every row is one key group) of 300 x 200 rows with a
+    /// 4 KB budget: the right rows go to temporary files, the pairs come
+    /// out one batch at a time, in order.
+    #[test]
+    fn cross_join_streams_large_groups() {
+        let mut j = Join::new(JoinType::Cross, Vec::new(), Vec::new(), Some(8 * 1024));
+        j.second_input(&schema(&["b"])).unwrap();
+        j.output_schema(&schema(&["a"])).unwrap();
+        for i in 0..300 {
+            j.apply(row(i, &[&format!("a{i}")])).unwrap();
+        }
+        for i in 0..200 {
+            j.apply_second(row(i, &[&format!("b{i}")])).unwrap();
+        }
+        assert!(j.budget < 200 * 40, "the right side must not fit in memory");
+        let mut n = 0usize;
+        for r in j.finish().unwrap() {
+            let r = r.unwrap();
+            let (a, b) = (n / 200, n % 200);
+            assert_eq!(r.values[0].to_string(), format!("a{a}"));
+            assert_eq!(r.values[1].to_string(), format!("b{b}"));
+            n += 1;
+        }
+        assert_eq!(n, 300 * 200);
+    }
+
+    /// An inner join whose key repeats on both sides: the right group is
+    /// spilled, the left rows stream.
+    #[test]
+    fn join_with_a_large_key_group() {
+        let mut j = Join::new(
+            JoinType::Inner,
+            vec!["k".into()],
+            vec!["k".into()],
+            Some(8 * 1024),
+        );
+        j.second_input(&schema(&["k", "b"])).unwrap();
+        j.output_schema(&schema(&["k", "a"])).unwrap();
+        for i in 0..100 {
+            j.apply(row(i, &["x", &format!("a{i}")])).unwrap();
+        }
+        j.apply(row(100, &["y", "alone"])).unwrap();
+        for i in 0..500 {
+            j.apply_second(row(i, &["x", &format!("b{i}")])).unwrap();
+        }
+        let rows: Vec<Row> = j.finish().unwrap().map(Result::unwrap).collect();
+        assert_eq!(rows.len(), 100 * 500);
+        assert_eq!(texts(vec![rows[501].clone()]), ["x,a1,x,b1"]);
     }
 }
