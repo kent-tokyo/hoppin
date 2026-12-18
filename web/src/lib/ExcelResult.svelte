@@ -1,8 +1,11 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { FileUp, TriangleAlert, CircleCheck, X } from '@lucide/svelte';
+  import { FileUp, TriangleAlert, CircleCheck, ListFilter, X } from '@lucide/svelte';
   import { i18n } from './i18n.svelte';
   import { listenForDrops } from './drop';
+  import SortButton from './SortButton.svelte';
+  import FilterRow from './FilterRow.svelte';
+  import { ariaSort, filterRows, nextSort, sortRows, type SortState } from './table';
   import { formatPeriod, humanBytes, type Issue } from './api';
   import { parseRange, rangeText, type ExcelOptions, type ExcelPreview, type Rect } from './excel';
 
@@ -35,6 +38,22 @@
     new Set(p?.columns.flatMap((c, i) => (c.type === 'integer' || c.type === 'decimal' ? [i] : [])) ?? []),
   );
   const range = $derived(parseRange(p?.range ?? null));
+
+  // Sorting and filtering of the rows on screen; a new preview starts over.
+  let sort: SortState = $state(null);
+  let filtering = $state(false);
+  let filters: string[] = $state([]);
+  $effect(() => {
+    void p;
+    sort = null;
+    filters = [];
+  });
+  const filtered = $derived(filters.some((f) => f?.trim()));
+  const rows = $derived.by(() => {
+    if (!p) return [];
+    const cell = (r: ExcelPreview['sample'][number], c: number) => r.fields[c] ?? '';
+    return sortRows(filterRows(p.sample, filters, cell), sort, cell, i18n.locale);
+  });
   const headerFrom = $derived(p?.header_row ?? 0);
   const headerTo = $derived(p?.header_row ? p.header_row + p.header_rows - 1 : 0);
 
@@ -245,8 +264,28 @@
           <div class="panel-head">
             <h2 id="read-title">{t('xl.read.title')}</h2>
             <span class="count mono tabular">
-              {t('preview.count', { shown: i18n.number(p.sample.length), total: i18n.number(p.rows) })}
+              {#if filtered}
+                {t('tbl.matched', { shown: i18n.number(rows.length), total: i18n.number(p.sample.length) })}
+              {:else}
+                {t('preview.count', { shown: i18n.number(p.sample.length), total: i18n.number(p.rows) })}
+              {/if}
             </span>
+            <div class="table-tools">
+              {#if filtered}
+                <button class="btn ghost sm" onclick={() => (filters = [])}>
+                  <X size={14} strokeWidth={1.5} />{t('tbl.clear')}
+                </button>
+              {/if}
+              <button
+                class="btn sm"
+                class:secondary={filtering}
+                aria-pressed={filtering}
+                title={t('tbl.note')}
+                onclick={() => (filtering = !filtering)}
+              >
+                <ListFilter size={14} strokeWidth={1.5} />{t('tbl.filter')}
+              </button>
+            </div>
           </div>
           <div class="scroll">
             <table class="data">
@@ -254,15 +293,23 @@
                 <tr>
                   <th class="ln mono" scope="col">{t('preview.line')}</th>
                   {#each p.headers as h, i (i)}
-                    <th scope="col" class:num={numeric.has(i)}>
-                      <span class="col-name">{h}</span>
-                      <span class="col-type mono">{t(`type.${p.columns[i]?.type ?? 'string'}`)}</span>
+                    <th scope="col" class:num={numeric.has(i)} aria-sort={ariaSort(sort, i)}>
+                      <SortButton
+                        name={h}
+                        type={t(`type.${p.columns[i]?.type ?? 'string'}`)}
+                        col={i}
+                        {sort}
+                        onsort={(c) => (sort = nextSort(sort, c))}
+                      />
                     </th>
                   {/each}
                 </tr>
+                {#if filtering}
+                  <FilterRow names={p.headers} bind:filters {numeric} />
+                {/if}
               </thead>
               <tbody>
-                {#each p.sample as row (row.line)}
+                {#each rows as row (row.line)}
                   <tr>
                     <td class="ln mono tabular">{row.line}</td>
                     {#each p.headers as _, i (i)}
@@ -272,6 +319,7 @@
                 {/each}
               </tbody>
             </table>
+            {#if filtered && !rows.length}<p class="no-match">{t('tbl.none')}</p>{/if}
           </div>
         </section>
       </div>
@@ -535,6 +583,7 @@
   }
 
   .count {
+    margin-left: auto;
     color: var(--muted);
     font-size: 12px;
     font-weight: 400;
@@ -547,7 +596,7 @@
 
   .panel-head {
     display: flex;
-    align-items: baseline;
+    align-items: center;
     justify-content: space-between;
     gap: 16px;
     padding: 16px 20px;
@@ -755,16 +804,15 @@
     border-bottom: 1px solid var(--line-strong);
   }
 
-  .col-name,
-  .col-type {
-    display: block;
-    line-height: 1.4;
+  .table-tools {
+    display: flex;
+    gap: 8px;
   }
 
-  .col-type {
+  .no-match {
+    padding: 24px 20px;
     color: var(--muted);
-    font-size: 11px;
-    font-weight: 400;
+    font-size: 13px;
   }
 
   .data .num {
