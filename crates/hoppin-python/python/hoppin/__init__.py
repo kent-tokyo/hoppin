@@ -39,6 +39,7 @@ __all__ = [
     "Pipeline",
     "Table",
     "__version__",
+    "analyze_hop",
     "import_hop",
     "read_csv",
     "read_db",
@@ -912,6 +913,145 @@ class HopImport:
         extra = f", {len(self.files) - 1} more files" if len(self.files) > 1 else ""
         return (f"<HopImport {self.kind} {os.path.basename(self.path)}: "
                 f"{len(self.notes)} notes{extra}, {len(self.problems)} problems>")
+
+
+_READY = ("ready", "ready_with_warnings")
+
+
+class HopAnalysis:
+    """What :func:`analyze_hop` found in an Apache Hop project: each
+    pipeline and workflow with its migration status, and what keeps the
+    others from importing (the same report as ``hoppin hop analyze``)."""
+
+    def __init__(self, path: str, report: dict):
+        self.path = path
+        #: The whole report, as ``hoppin hop analyze --json`` writes it.
+        self.report = report
+        #: One dict per file: ``path``, ``kind`` (pipeline / workflow),
+        #: ``name``, ``steps``, ``status`` (ready, ready_with_warnings,
+        #: partial, planned, unsupported), ``notes`` (why it is not simply
+        #: ready), ``needs`` and ``warnings``.
+        self.files = [
+            {
+                "path": f["path"],
+                "kind": f["kind"],
+                "name": f["name"],
+                "steps": f["steps"],
+                "status": f["status"],
+                "notes": list(f["status_notes"]),
+                "needs": list(f["needs"]),
+                "warnings": list(f["warnings"]),
+            }
+            for f in report["files"]
+        ]
+        #: Files that could not be read: ``[(path, message)]``.
+        self.unreadable = [(u["path"], u["error"]) for u in report["unreadable"]]
+
+    def counts(self) -> dict:
+        """Files per status: ``{"ready": 12, "partial": 3, ...}``."""
+        out: dict = {}
+        for f in self.files:
+            out[f["status"]] = out.get(f["status"], 0) + 1
+        return out
+
+    @property
+    def rate(self) -> float:
+        """Share of the files that import (with or without warnings), 0 to 1."""
+        if not self.files:
+            return 0.0
+        return sum(f["status"] in _READY for f in self.files) / len(self.files)
+
+    def ready(self) -> list:
+        """Paths of the files that import (with or without warnings)."""
+        return [f["path"] for f in self.files if f["status"] in _READY]
+
+    def blockers(self, top: Optional[int] = 20) -> list:
+        """What keeps files from importing, most files first:
+        ``[(cause, number of files, [paths])]``. A cause is one transform
+        or action with its reason, for example ``"Mask fields (MaskFields):
+        ..."``; a workflow that only waits for its pipelines lists
+        ``"runs a file that does not import"``."""
+        found: dict = {}
+        for f in self.files:
+            if f["status"] in _READY:
+                continue
+            causes = set()
+            for n in f["notes"] + f["needs"]:
+                if n.endswith(":") or n.startswith("[[") or n.startswith("from ="):
+                    continue
+                if n.startswith("runs "):
+                    causes.add("runs a file that does not import")
+                    continue
+                causes.add(n)
+            for c in causes:
+                found.setdefault(c, []).append(f["path"])
+        out = sorted(((c, len(p), p) for c, p in found.items()), key=lambda x: (-x[1], x[0]))
+        return out[:top] if top else out
+
+    def to_pandas(self):
+        """The files as a pandas DataFrame (one row per file)."""
+        import pandas as pd
+
+        rows = [{**f, "notes": "\n".join(f["notes"]), "needs": "\n".join(f["needs"]),
+                 "warnings": "\n".join(f["warnings"])} for f in self.files]
+        return pd.DataFrame(rows, columns=["path", "kind", "name", "steps", "status",
+                                           "notes", "needs", "warnings"])
+
+    def import_all(self, save: bool = False, force: bool = False,
+                   env_file: Optional[PathLike] = None) -> list:
+        """Imports every file that is ready (with or without warnings):
+        ``[(path, HopImport or error message)]``. With ``save``, writes each
+        definition next to its Hop file (an existing one is kept unless
+        ``force``)."""
+        base = self.path if os.path.isdir(self.path) else os.path.dirname(self.path)
+        out = []
+        for rel in self.ready():
+            full = os.path.join(base, rel)
+            try:
+                imp = import_hop(full, env_file=env_file)
+                if save:
+                    imp.save(force=force)
+                out.append((rel, imp))
+            except HoppinError as e:
+                out.append((rel, str(e)))
+        return out
+
+    def _repr_html_(self) -> str:
+        import html
+
+        c = self.counts()
+        rows = "".join(
+            f"<tr><td>{html.escape(k)}</td><td style='text-align:right'>{v}</td></tr>"
+            for k, v in sorted(c.items(), key=lambda kv: -kv[1])
+        )
+        top = "".join(
+            f"<tr><td>{html.escape(cause)}</td><td style='text-align:right'>{n}</td></tr>"
+            for cause, n, _ in self.blockers(10)
+        )
+        return (
+            f"<div><b>{html.escape(os.path.basename(self.path) or self.path)}</b>: "
+            f"{len(self.files)} files, {self.rate:.1%} import"
+            f"<table><tr><th>status</th><th>files</th></tr>{rows}</table>"
+            + (f"<table><tr><th>blocker</th><th>files</th></tr>{top}</table>" if top else "")
+            + "</div>"
+        )
+
+    def __repr__(self) -> str:
+        return (f"<HopAnalysis {os.path.basename(self.path) or self.path}: "
+                f"{len(self.files)} files, {self.rate:.1%} import>")
+
+
+def analyze_hop(path: PathLike, env_file: Optional[PathLike] = None) -> HopAnalysis:
+    """Analyses an Apache Hop project folder (or one ``.hpl`` / ``.hwf``
+    file) without writing anything, like ``hoppin hop analyze``: each file's
+    migration status, and :meth:`HopAnalysis.blockers` for what to fix
+    first. :meth:`HopAnalysis.import_all` then converts the files that are
+    ready."""
+    import json
+
+    p = os.fspath(path)
+    envs = [os.fspath(env_file)] if env_file is not None else None
+    return HopAnalysis(p, json.loads(_hoppin.analyze_hop(p, envs)))
 
 
 def _folder(path: str) -> str:

@@ -66,6 +66,20 @@ if v["ok"]:
 - `run(params=None)` はパイプラインをメモリ上で実行する。相対パスは Hop ファイルのフォルダーからの相対になる。ワークフローは指定した定義ファイルを実行するので、先に `save()` を呼ぶ。
 - `save(force=False)` は `sales.hoppin.toml`（ワークフローでは実行するファイルすべて）を Hop ファイルの隣に書き、注記を先頭のコメントに入れる。既存のファイルは `force` が true でない限り残す。
 
+### プロジェクト全体
+
+```python
+a = hoppin.analyze_hop("hop-project/")  # フォルダー（ファイル 1 つも可）
+a.counts()                              # {"ready": 120, "partial": 30, ...}
+a.rate                                  # 取り込めるファイルの割合（0〜1）
+for cause, n, paths in a.blockers(10):  # 先に直すもの。ファイル数の多い順
+    print(n, cause)
+a.to_pandas()                           # 1 ファイル 1 行
+a.import_all(save=True)                 # 取り込めるファイルをすべて変換する
+```
+
+`analyze_hop` は `hoppin hop analyze` と同じ分析をし、何も書かない。`files` は各パイプライン・ワークフローの `status`（`ready`、`ready_with_warnings`、`partial`、`planned`、`unsupported`）、`notes`、`needs`、`warnings` を持つ。`blockers()` はファイルを止めている理由をまとめる。原因は Transform・Action ごとで、パイプラインを待つだけのワークフローは「runs a file that does not import」になる。`import_all(save=False, force=False)` は取り込めるファイルを取り込み、ファイルごとに `(パス, HopImport またはエラーメッセージ)` を返す。Jupyter ではステータスの表と主な原因を表示する。
+
 ## ファイルを表に読み込む
 
 ```python

@@ -66,6 +66,20 @@ It has these methods:
 - `run(params=None)` runs a pipeline in memory. Relative paths are relative to the Hop file's folder. A workflow runs the definition files it names, so call `save()` first.
 - `save(force=False)` writes `sales.hoppin.toml` (and, for a workflow, every file it runs) next to the Hop files, with the notes as a comment on top. It keeps existing files unless `force` is true.
 
+### A whole project
+
+```python
+a = hoppin.analyze_hop("hop-project/")  # a folder (or one file)
+a.counts()                              # {"ready": 120, "partial": 30, ...}
+a.rate                                  # share of files that import, 0 to 1
+for cause, n, paths in a.blockers(10):  # what to fix first, most files first
+    print(n, cause)
+a.to_pandas()                           # one row per file
+a.import_all(save=True)                 # converts every ready file
+```
+
+`analyze_hop` runs the same analysis as `hoppin hop analyze` and writes nothing. `files` lists each pipeline and workflow with its `status` (`ready`, `ready_with_warnings`, `partial`, `planned`, `unsupported`), `notes`, `needs` and `warnings`. `blockers()` groups the reasons that stop files: one cause per transform or action, and "runs a file that does not import" for a workflow that only waits on its pipelines. `import_all(save=False, force=False)` imports the ready files and returns `(path, HopImport or error message)` for each. In Jupyter, the analysis shows as a table of statuses and the top blockers.
+
 ## Read files into tables
 
 ```python

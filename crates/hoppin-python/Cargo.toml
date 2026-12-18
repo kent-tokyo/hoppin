@@ -17,6 +17,7 @@ crate-type = ["cdylib", "rlib"]
 hoppin-core.workspace = true
 hoppin-engine.workspace = true
 hoppin-hop.workspace = true
+serde_json.workspace = true
 pyo3 = { workspace = true, optional = true }
 arrow-array = { version = "60", features = ["ffi"], optional = true }
 arrow-schema = { version = "60", optional = true }

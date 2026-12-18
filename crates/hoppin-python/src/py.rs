@@ -206,6 +206,18 @@ fn import_hop(
     .map_err(err)
 }
 
+/// `hoppin hop analyze` on a folder or file: the report as JSON text.
+#[pyfunction]
+#[pyo3(signature = (path, env_files=None))]
+fn analyze_hop(py: Python<'_>, path: PathBuf, env_files: Option<Vec<PathBuf>>) -> PyResult<String> {
+    let env = env_files.unwrap_or_default();
+    py.detach(|| {
+        let report = hoppin_hop::analyze::analyze(&path, &env)?;
+        serde_json::to_string(&report).map_err(|e| e.to_string())
+    })
+    .map_err(err)
+}
+
 /// Checks a workflow definition given as TOML text.
 #[pyfunction]
 fn check_workflow_toml(src: String) -> PyResult<usize> {
@@ -387,6 +399,7 @@ fn _hoppin(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(crate::stream::stream_toml, m)?)?;
     m.add_class::<crate::stream::ArrowStream>()?;
     m.add_function(wrap_pyfunction!(import_hop, m)?)?;
+    m.add_function(wrap_pyfunction!(analyze_hop, m)?)?;
     m.add_function(wrap_pyfunction!(check_workflow_toml, m)?)?;
     Ok(())
 }

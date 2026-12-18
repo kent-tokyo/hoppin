@@ -432,3 +432,37 @@ def test_table_shows_in_jupyter(tmp_path, backend):
     assert "<th>n<br><small>integer</small></th>" in html
     assert html.count("<tr>") == 11 and "12 rows" in html
     assert len(t) == 12 and t.shape == (12, 2) and t.head(2).rows == [(1, "r1"), (2, "r2")]
+
+
+def test_analyze_hop_project(tmp_path):
+    import shutil
+
+    d = tmp_path / "proj"
+    shutil.copytree(HOP.parent / "sales-project", d)
+    a = hoppin.analyze_hop(d)
+    by_path = {f["path"]: f for f in a.files}
+    assert by_path["pipelines/01-load-sales.hpl"]["status"] == "ready"
+    assert by_path["pipelines/02-monthly-summary.hpl"]["status"] == "partial"
+    assert a.counts() == {"unsupported": 1, "ready": 1, "partial": 1}
+    assert abs(a.rate - 1 / 3) < 1e-9
+    assert a.ready() == ["pipelines/01-load-sales.hpl"]
+    causes = {c: n for c, n, _ in a.blockers()}
+    assert any("GOOGLEBIGQUERY" in c for c in causes), causes
+    assert "files, 33.3% import" in repr(a) and "<table>" in a._repr_html_()
+
+    done = a.import_all(save=True)
+    assert [p for p, _ in done] == ["pipelines/01-load-sales.hpl"]
+    assert isinstance(done[0][1], hoppin.HopImport)
+    assert (d / "pipelines" / "01-load-sales.hoppin.toml").exists()
+
+
+def test_analyze_hop_to_pandas(tmp_path):
+    pytest.importorskip("pandas")
+    df = hoppin.analyze_hop(HOP.parent / "sales-project").to_pandas()
+    assert list(df.columns)[:5] == ["path", "kind", "name", "steps", "status"]
+    assert len(df) == 3
+
+
+def test_analyze_hop_missing_folder(tmp_path):
+    with pytest.raises(hoppin.HoppinError):
+        hoppin.analyze_hop(tmp_path / "nope")
