@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `join` takes `how = "cross"`: every left row with every right row, no `keys`. `hoppin hop import` converts Hop's Join rows (cartesian product) to a cross join and its condition to a `filter` after it. In Hop 2.20's integration tests 6 more files import (32.6 %). ([#NN])
+
 - `hoppin hop import`: Parquet file input and Text file input that read the files named in incoming rows now import when those rows come from a Get file names (through Select values / Dummy) or a one-row Generate rows: the input reads the files itself and the transforms that only named them are left out. Get rows from result without listed fields takes the columns handed on (`from-result` without `columns`). Workflow action `delete-files` takes `subfolders = true` (Hop's Delete files with subfolders). In Hop 2.20's integration tests 22 more files import (32.4 %). ([#155])
 
 - `hoppin hop import` converts Hop's Formula to `calc` (common spreadsheet functions: IF, AND / OR / NOT, CONCATENATE, `&`, `^`, `%`, LEFT / RIGHT / MID, ROUND, DATE, TODAY, YEAR / MONTH / DAY, ISEVEN / ISODD, ...; a formula naming a field it replaced still works), and reads Text file input files listed the Hop 2 way (`<files>`). New functions `power(a, b)`, `today()`, `now()` and `make_date(year, month, day)`. In Hop 2.20's integration tests 18 more files import (31.5 %). ([#154])

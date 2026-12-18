@@ -579,3 +579,57 @@ to = "受ける"
     assert!(r.ok, "{:?}", r.actions);
     assert_eq!(read(&d, "out.csv"), "コード,数量\nA,2\nB,\n");
 }
+
+/// `how = "cross"`: every left row with every right row.
+#[test]
+fn cross_join_pairs_every_row() {
+    let d = dir("cross-join");
+    let def = hoppin_engine::definition::parse(
+        r#"
+format = 1
+name = "cross"
+
+[[steps]]
+name = "a"
+type = "data-grid"
+columns = ["x"]
+rows = [["1"], ["2"]]
+
+[[steps]]
+name = "b"
+type = "data-grid"
+columns = ["y"]
+rows = [["p"], ["q"], ["r"]]
+
+[[steps]]
+name = "j"
+type = "join"
+left = "a"
+right = "b"
+how = "cross"
+
+[[steps]]
+name = "out"
+type = "csv-output"
+file = "out.csv"
+
+[[hops]]
+from = "a"
+to = "j"
+
+[[hops]]
+from = "b"
+to = "j"
+
+[[hops]]
+from = "j"
+to = "out"
+"#,
+    )
+    .unwrap();
+    hoppin_engine::runner::run(&def, &opts(&d)).unwrap();
+    let out = read(&d, "out.csv");
+    let mut lines: Vec<&str> = out.lines().skip(1).collect();
+    lines.sort();
+    assert_eq!(lines, ["1,p", "1,q", "1,r", "2,p", "2,q", "2,r"]);
+}
