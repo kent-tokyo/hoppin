@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.8.3] - 2026-12-19
+
+The macOS Python wheel can exchange Arrow batches with PyArrow 24 without terminating the process. The release workflow tests the installed wheels before publishing to PyPI, including macOS ARM64 with Python 3.13 and PyArrow 24.
+
 ### Added
 
 - Python: `hoppin.analyze_hop(folder)` analyses a whole Apache Hop project like `hoppin hop analyze`: each file's status, `counts()`, `rate`, `blockers()` (what stops the most files first), `to_pandas()`, `import_all(save=True)` for every ready file, and a summary table in Jupyter ([#192]).
@@ -20,6 +24,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- macOS Python: collecting Arrow batches could terminate the Python process when another extension bundled its own mimalloc. The extension now uses mimalloc v2 on macOS, where v2 uses thread-local allocator state.
 - Python release: when the release workflow could not reach GitHub to look for the version tag, it took the version as untagged and built the wheels without publishing them (0.8.2 had to be published by hand); it now tries again and fails instead. A pull request that changes the packaging no longer replaces a pending release run (they shared one queue) ([#190]).
 - SQL Server: reading a table's columns or primary key is retried when SQL Server picks it as a deadlock victim (DDL on other connections at the same time); before, `db-output` could stop with "cannot read the primary key ... chosen as the deadlock victim" ([#188]).
 
@@ -759,7 +764,8 @@ First published release (`hoppin` (CLI, `cargo install hoppin`), `hoppin-core`, 
 
 - `--on-missing delete`: months with no file are now deleted without being required in the stage checks, so the run no longer aborts; a run where every month is cleared skips the stage entirely. Cleared months are recorded in the new `cleared_periods` history column ([#7])
 
-[Unreleased]: https://github.com/kent-tokyo/hoppin/compare/v0.8.2...HEAD
+[Unreleased]: https://github.com/kent-tokyo/hoppin/compare/v0.8.3...HEAD
+[0.8.3]: https://github.com/kent-tokyo/hoppin/compare/v0.8.2...v0.8.3
 [0.8.2]: https://github.com/kent-tokyo/hoppin/compare/v0.8.1...v0.8.2
 [0.8.1]: https://github.com/kent-tokyo/hoppin/compare/v0.8.0...v0.8.1
 [0.8.0]: https://github.com/kent-tokyo/hoppin/compare/v0.7.3...v0.8.0

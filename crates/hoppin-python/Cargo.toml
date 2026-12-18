@@ -21,7 +21,12 @@ serde_json.workspace = true
 pyo3 = { workspace = true, optional = true }
 arrow-array = { version = "60", features = ["ffi"], optional = true }
 arrow-schema = { version = "60", optional = true }
+
+[target.'cfg(not(target_os = "macos"))'.dependencies]
 mimalloc = { version = "0.1", default-features = false, features = ["no_thp"], optional = true }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+mimalloc = { version = "0.1", default-features = false, features = ["no_thp", "v2"], optional = true }
 
 [features]
 # The Python module (maturin turns it on).
