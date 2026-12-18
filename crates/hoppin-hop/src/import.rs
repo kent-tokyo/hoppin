@@ -1964,7 +1964,6 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
             let url = db.url(conn, notes)?;
             // “Do not pass the row if the lookup fails”: the key column is
             // looked up too and rows without it are dropped.
-            let mut values = values;
             let mut found = "_hoppin_lookup_found".to_string();
             let mut added = false;
             if drop_missing {
