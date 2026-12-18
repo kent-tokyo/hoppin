@@ -633,3 +633,49 @@ to = "out"
     lines.sort();
     assert_eq!(lines, ["1,p", "1,q", "1,r", "2,p", "2,q", "2,r"]);
 }
+
+#[test]
+fn xml_output_follows_the_template() {
+    let d = dir("xml-output");
+    let def = parse(
+        r#"
+format = 1
+name = "xml"
+
+[[steps]]
+name = "a"
+type = "data-grid"
+columns = ["region", "id"]
+rows = [["EU", "1"], ["EU", "2"], ["US", "3"]]
+
+[[steps]]
+name = "out"
+type = "xml-output"
+file = "out.xml"
+compact = true
+template = '''
+<regions>
+  <region hoppin:each="region" code="{region}">
+    <order hoppin:each="row">{id}</order>
+  </region>
+</regions>
+'''
+
+[[hops]]
+from = "a"
+to = "out"
+"#,
+    )
+    .unwrap();
+    // The definition survives a round trip through TOML.
+    assert_eq!(parse(&def.to_toml()).unwrap().steps, def.steps);
+    run(&def, &opts(&d)).unwrap();
+    assert_eq!(
+        read(&d, "out.xml"),
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<regions><region code=\"EU\"><order>1</order><order>2</order></region><region code=\"US\"><order>3</order></region></regions>"
+    );
+    let e = parse(&def.to_toml().replace("{id}", "{id"))
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("`template`"), "{e}");
+}

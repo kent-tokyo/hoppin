@@ -632,6 +632,7 @@ fn prepare(def: &PipelineDef, opts: &RunOptions) -> Result<Plan, String> {
             | StepKind::ExcelOutput { file }
             | StepKind::JsonInput { file, .. }
             | StepKind::JsonOutput { file, .. }
+            | StepKind::XmlOutput { file, .. }
             | StepKind::ParquetInput { file, .. }
             | StepKind::XmlInput { file, .. }
             | StepKind::ParquetOutput { file, .. } => match crate::remote::Remote::parse(file) {
@@ -1031,6 +1032,17 @@ fn map_text(k: &StepKind, f: &mut impl FnMut(&str) -> String) -> StepKind {
         StepKind::JsonOutput { file, format } => StepKind::JsonOutput {
             file: f(file),
             format: o(format, f),
+        },
+        StepKind::XmlOutput {
+            file,
+            template,
+            compact,
+            empty_elements,
+        } => StepKind::XmlOutput {
+            file: f(file),
+            template: f(template),
+            compact: *compact,
+            empty_elements: *empty_elements,
         },
         StepKind::XmlInput {
             file,
@@ -1981,6 +1993,7 @@ pub fn with_output_file(def: &PipelineDef, path: &Path) -> Result<PipelineDef, S
         StepKind::CsvOutput { file, .. }
         | StepKind::ExcelOutput { file }
         | StepKind::JsonOutput { file, .. }
+        | StepKind::XmlOutput { file, .. }
         | StepKind::ParquetOutput { file, .. } => {
             *file = path.to_string_lossy().into_owned();
             Ok(def)

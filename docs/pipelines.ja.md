@@ -93,11 +93,30 @@ file = "out/売上_${YM}.csv"
 | `csv-output` | `file`。`encoding`（UTF-8）、`delimiter`（`,`） |
 | `excel-output` | `file`（`.xlsx`） |
 | `json-output` | `file`。`format`（既定 `lines`、または `array`）。数値は正確な桁で、日付は ISO 形式の文字列で書く |
+| `xml-output` | `file`、`template`: 書き出す XML 文書。値の入る所（テキストや属性）に `{列名}` を書き、繰り返す要素に `hoppin:each` を付ける。`"row"` は 1 行ごとに 1 要素、列名（`"customer"` や `"region, customer"`）は値が同じ行の並びごとに 1 要素（先にその列で並べ替えておく）。繰り返す要素は最上位要素からの 1 本の経路上に置く。それ以外の要素は親の中に 1 回、最初の行の値で書く。`<hoppin:xml column="extra"/>` は列に入った XML をそのまま書く（`strip="true"` で外側の要素を外す）。`{{`・`}}` は波かっこそのもの。NULL の `{列名}` は属性を省き、要素は空（`<qty/>`）で書く。`empty-elements = false` なら要素も省く。`compact = true` で改行なし。行は届いた順に書く。下の例を参照 |
 | `parquet-output` | `file`。`compression`（既定 `snappy`、`zstd`、`none`）。列の型は行の型から決まる: `decimal(p,s)` → `DECIMAL(p,s)`、整数 → `INT64`、日付 → `DATE`、タイムスタンプ → タイムゾーンなしのマイクロ秒、テキスト → UTF-8 文字列。型は `cast` ステップで指定する。列の小数桁を超える値はエラーにし、丸めない。100 万行で約 1.2 秒（37 MB の CSV が 7 MB） |
 | `db-output` | `url`、`table`。`truncate`（`true`: 先にテーブルの行を削除）。`mode`（既定 `insert`、`insert-new`、`upsert`、`update`、`delete`）と `keys`（省略時はテーブルの主キー）、任意で `update` |
 | `db-sync` | `url`、`table`。`keys`（既定はテーブルの主キー）、`update`（更新で上書きする列。既定はキー以外すべて）、`flag`（既定 `flag`）、`insert-when`（`new`）、`update-when`（`changed`）、`delete-when`（`deleted`）: `diff` の結果をテーブルに反映する。new の行は追加（既にあるキーはそのまま）、changed の行は更新、deleted の行は削除し、それ以外の行は書かない。フラグの列は書き込まない。操作ごとに別のトランザクションで、すべて準備してからコミットする。同じ入力でもう一度実行しても何も変わらない |
 
 すべてのステップに `name`（重複不可）があり、`note` も書ける。入力の列は `cast` で変換するまで文字列。
+
+**XML 出力。** 注文を顧客ごとにまとめ、1 行ごとに `<order>` を書く例:
+
+```toml
+[[steps]]
+name = "orders xml"
+type = "xml-output"
+file = "orders.xml"
+template = '''
+<orders>
+  <customer hoppin:each="customer" name="{customer}">
+    <order hoppin:each="row" id="{id}">
+      <total>{total}</total>
+    </order>
+  </customer>
+</orders>
+'''
+```
 
 **複数ファイルを 1 つの入力に。** `csv-input`・`excel-input`・`json-input`・`parquet-input`・`xml-input` はファイル名に `*` と `?` を書ける。`file = "data/売上_*.csv"` は、フォルダー内の一致するファイルをすべて名前順に続けて読む。ファイルの列は同じ名前・同じ順序である必要がある。あるファイルでは整数、別のファイルでは小数として読んだ列は小数に、ほかの違いは文字列にそろえる。一致するファイルがなければ実行を止める（ローカルのファイルのみ。フォルダー部分はそのまま使う）。
 

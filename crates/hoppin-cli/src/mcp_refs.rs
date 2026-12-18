@@ -173,6 +173,7 @@ impl Refs {
                 | StepKind::ExcelOutput { file: f }
                 | StepKind::JsonInput { file: f, .. }
                 | StepKind::JsonOutput { file: f, .. }
+                | StepKind::XmlOutput { file: f, .. }
                 | StepKind::ParquetInput { file: f, .. }
                 | StepKind::XmlInput { file: f, .. }
                 | StepKind::ParquetOutput { file: f, .. } => {
