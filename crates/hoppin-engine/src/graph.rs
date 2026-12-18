@@ -617,6 +617,20 @@ impl Segment {
                 let file = OutputFile::create(&path).map_err(|e| werr(e.to_string()))?;
                 Box::new(JsonOut(crate::json::JsonWriter::new(file, format)))
             }
+            StepKind::XmlOutput {
+                template,
+                compact,
+                empty_elements,
+                ..
+            } => {
+                let template = crate::xml_out::Template::parse(template)
+                    .map_err(|e| real(format!("`template`: {e}")))?;
+                let file = OutputFile::create(&path).map_err(|e| werr(e.to_string()))?;
+                Box::new(XmlOut(
+                    crate::xml_out::XmlWriter::new(file, template, *compact, *empty_elements),
+                    step.name.clone(),
+                ))
+            }
             StepKind::ParquetOutput { compression, .. } => {
                 let compression = crate::parquet::ParquetCompression::parse(compression.as_deref())
                     .map_err(real)?;
@@ -780,6 +794,31 @@ impl FileOut for JsonOut {
         self.0
             .begin(schema)
             .map_err(|e| DataError::new(Location::default(), e.to_string()))
+    }
+    fn write(&mut self, row: &Row) -> Result<Option<String>, DataError> {
+        self.0
+            .write(row)
+            .map(|_| None)
+            .map_err(|e| DataError::new(Location::default(), e.to_string()))
+    }
+    fn finish(&mut self) -> Result<(), DataError> {
+        self.0
+            .finish()
+            .map_err(|e| DataError::new(Location::default(), e.to_string()))
+    }
+    fn pending(&mut self) -> Option<Pending> {
+        self.0.into_file().map(Pending::File)
+    }
+}
+
+/// The writer and the step name (for template errors).
+struct XmlOut(crate::xml_out::XmlWriter, String);
+
+impl FileOut for XmlOut {
+    fn begin(&mut self, schema: &Schema) -> Result<(), DataError> {
+        self.0
+            .begin(schema)
+            .map_err(|e| DataError::new(Location::default(), format!("step `{}`: {e}", self.1)))
     }
     fn write(&mut self, row: &Row) -> Result<Option<String>, DataError> {
         self.0

@@ -160,6 +160,16 @@ pub enum StepKind {
         /// `lines` (default) or `array`.
         format: Option<String>,
     },
+    /// An XML document shaped by a template (see [`crate::xml_out`]).
+    XmlOutput {
+        file: String,
+        template: String,
+        /// No line breaks or indentation.
+        compact: bool,
+        /// Write `<x/>` for a NULL value (`true`, the default) or leave the
+        /// element out.
+        empty_elements: bool,
+    },
     /// One row per element that `loop` finds (see [`crate::xml`]).
     XmlInput {
         file: String,
@@ -546,6 +556,7 @@ pub const STEP_TYPES: &[&str] = &[
     "excel-output",
     "json-input",
     "json-output",
+    "xml-output",
     "xml-input",
     "parquet-input",
     "parquet-output",
@@ -603,6 +614,7 @@ impl StepKind {
             StepKind::JsonInput { .. } => "json-input",
             StepKind::RestInput { .. } => "rest-input",
             StepKind::JsonOutput { .. } => "json-output",
+            StepKind::XmlOutput { .. } => "xml-output",
             StepKind::XmlInput { .. } => "xml-input",
             StepKind::ParquetInput { .. } => "parquet-input",
             StepKind::ParquetOutput { .. } => "parquet-output",
@@ -726,6 +738,7 @@ impl StepKind {
             StepKind::CsvOutput { .. }
                 | StepKind::ExcelOutput { .. }
                 | StepKind::JsonOutput { .. }
+                | StepKind::XmlOutput { .. }
                 | StepKind::ParquetOutput { .. }
                 | StepKind::DbOutput { .. }
                 | StepKind::DbSync { .. }
@@ -1119,6 +1132,7 @@ pub fn step_keys(ty: &str) -> Option<&'static [&'static str]> {
             "headers",
         ],
         "json-output" => &["file", "format"],
+        "xml-output" => &["file", "template", "compact", "empty-elements"],
         "xml-input" => &["file", "loop", "fields", "headers"],
         "parquet-input" => &["file", "columns", "headers"],
         "parquet-output" => &["file", "compression"],
@@ -1380,6 +1394,28 @@ fn parse_step(t: &Table, n: usize) -> Result<StepDef, String> {
             StepKind::JsonOutput {
                 file: file()?,
                 format,
+            }
+        }
+        "xml-output" => {
+            let flag = |k: &str, default: bool| -> Result<bool, String> {
+                match get(k) {
+                    None => Ok(default),
+                    Some(Value::Boolean(b)) => Ok(*b),
+                    Some(_) => Err(format!("{what}: `{k}` must be true or false")),
+                }
+            };
+            let Some(template) = opt("template")? else {
+                return Err(format!(
+                    "{what}: `template` is missing: the XML to write, with {{column}} for values and hoppin:each=\"row\" on the element made for each row, for example template = '<orders><order hoppin:each=\"row\" id=\"{{id}}\"/></orders>'"
+                ));
+            };
+            crate::xml_out::Template::parse(&template)
+                .map_err(|e| format!("{what}: `template`: {e}"))?;
+            StepKind::XmlOutput {
+                file: file()?,
+                template,
+                compact: flag("compact", false)?,
+                empty_elements: flag("empty-elements", true)?,
             }
         }
         "xml-input" => {
@@ -2331,6 +2367,16 @@ fn q(s: &str) -> String {
     Value::String(s.to_string()).to_string()
 }
 
+/// A TOML string kept readable over several lines: a literal `'''`
+/// string when it can be one.
+fn multiline(s: &str) -> String {
+    if s.contains('\n') && !s.contains("'''") && !s.ends_with('\'') && !s.contains('\r') {
+        format!("'''\n{s}'''")
+    } else {
+        q(s)
+    }
+}
+
 /// `explode`, `explode-index`, `explode-empty` of a JSON input.
 fn write_explode(o: &mut String, e: &crate::json::Explode) {
     let one_or_list = |v: &[String]| -> String {
@@ -2476,6 +2522,21 @@ impl PipelineDef {
                 StepKind::JsonOutput { file, format } => {
                     let _ = writeln!(o, "file = {}", q(file));
                     opt(&mut o, "format", format);
+                }
+                StepKind::XmlOutput {
+                    file,
+                    template,
+                    compact,
+                    empty_elements,
+                } => {
+                    let _ = writeln!(o, "file = {}", q(file));
+                    let _ = writeln!(o, "template = {}", multiline(template));
+                    if *compact {
+                        o.push_str("compact = true\n");
+                    }
+                    if !*empty_elements {
+                        o.push_str("empty-elements = false\n");
+                    }
                 }
                 StepKind::XmlInput {
                     file,

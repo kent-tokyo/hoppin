@@ -113,6 +113,7 @@ pub fn transform(type_id: &str) -> Support {
         "Formula" => eq("calc"),
         "RowsFromResult" => eq("from-result"),
         "JoinRows" => eq("join"),
+        "AdvancedXMLOutput" => eq("xml-output"),
         "RegexEval" | "SortedMerge" | "MultiwayMergeJoin" | "DBJoin" | "CombinationLookup"
         | "SetValueField" | "NumberRange" | "CloneRow" | "Flattener" | "SampleRows"
         | "ReservoirSampling" | "CheckSum" | "DetectLastRow" | "RepeatFields" | "MaskFields" => {
@@ -130,7 +131,6 @@ pub fn transform(type_id: &str) -> Support {
         | "JsonNormalizeInput"
         | "XMLInputStream"
         | "XMLOutput"
-        | "AdvancedXMLOutput"
         | "AddXML"
         | "SnowflakeBulkLoader"
         | "MsSqlServerBulkLoader"

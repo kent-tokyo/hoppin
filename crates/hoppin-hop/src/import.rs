@@ -647,6 +647,7 @@ fn replace_text(k: &mut StepKind, f: &dyn Fn(&str) -> String) {
         | StepKind::ExcelOutput { file }
         | StepKind::JsonInput { file, .. }
         | StepKind::JsonOutput { file, .. }
+        | StepKind::XmlOutput { file, .. }
         | StepKind::ParquetInput { file, .. }
         | StepKind::ParquetOutput { file, .. } => *file = f(file),
         StepKind::RunEach(r) => {
@@ -856,7 +857,7 @@ pub(crate) fn named(name: &str, suffix: &str) -> String {
     }
 }
 
-fn file_name(e: &Element) -> Option<String> {
+pub(crate) fn file_name(e: &Element) -> Option<String> {
     let f = e.child("file")?;
     let name = f.text_of("name")?.to_string();
     Some(
@@ -1302,6 +1303,7 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
         }
         "SelectValues" => select_values(s, notes),
         "JoinRows" => join_rows(s, db),
+        "AdvancedXMLOutput" => crate::import_xml::advanced(s, notes),
         "FilterRows" => {
             let c = e
                 .child("compare")

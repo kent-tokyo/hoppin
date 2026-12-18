@@ -93,11 +93,30 @@ Without `[[hops]]`, steps run in the order written: an input first, transforms, 
 | `csv-output` | `file`; `encoding` (UTF-8), `delimiter` (`,`) |
 | `excel-output` | `file` (`.xlsx`) |
 | `json-output` | `file`; `format` (`lines` default, or `array`). Numbers are written with their exact digits, dates as ISO text |
+| `xml-output` | `file`, `template`: the XML document with `{column}` where a value goes (in text or an attribute) and `hoppin:each` on the elements that repeat: `"row"` makes one element per row, column names (`"customer"`, or `"region, customer"`) one element per run of rows with the same values (sort the rows by them first). Repeating elements lie on one path from the top element; the others are written once inside their parent, with the first row's values. `<hoppin:xml column="extra"/>` copies XML held in a column (`strip="true"` drops its outer element); `{{` and `}}` write braces. A NULL `{column}` leaves out its attribute and writes the element empty (`<qty/>`), or leaves it out with `empty-elements = false`. `compact = true` writes no line breaks. Rows are written as they come. See the example below |
 | `parquet-output` | `file`; `compression` (`snappy` default, `zstd`, `none`). Column types come from the rows' types: `decimal(p,s)` → `DECIMAL(p,s)`, integer → `INT64`, date → `DATE`, timestamp → microseconds without a time zone, text → UTF-8 string. Add a `cast` step to set a type; a value with more decimals than its column is an error, never rounded. 1M rows in about 1.2 s (7 MB from a 37 MB CSV) |
 | `db-output` | `url`, `table`; `truncate` (`true`: delete the table's rows first); `mode` (`insert` default, `insert-new`, `upsert`, `update`, `delete`) with `keys` (default: the table's primary key) and optional `update` |
 | `db-sync` | `url`, `table`; `keys` (default: the table's primary key), `update` (columns overwritten on an update; default all but the keys), `flag` (default `flag`), `insert-when` (`new`), `update-when` (`changed`), `delete-when` (`deleted`): applies the rows of a `diff` to the table: inserts the new rows (keys already there are left alone), updates the changed ones, deletes the deleted ones and leaves the others out; the flag column is not written. Each operation is its own transaction; all are prepared before any commits. A second run with the same input changes nothing |
 
 Every step has a `name` (unique) and may have a `note`. Input columns are text until a `cast` step converts them.
+
+**XML output.** Orders grouped by customer, one `<order>` per row:
+
+```toml
+[[steps]]
+name = "orders xml"
+type = "xml-output"
+file = "orders.xml"
+template = '''
+<orders>
+  <customer hoppin:each="customer" name="{customer}">
+    <order hoppin:each="row" id="{id}">
+      <total>{total}</total>
+    </order>
+  </customer>
+</orders>
+'''
+```
 
 **Several files as one input.** `csv-input`, `excel-input`, `json-input`, `parquet-input` and `xml-input` take `*` and `?` in the file name: `file = "data/売上_*.csv"` reads every matching file in the folder, in name order, one after the other. The files need the same columns in the same order; a column read as a whole number in one file and a decimal in another becomes a decimal, other differences become text. No matching file stops the run. (Local files only; the folder itself is taken as it is.)
 
