@@ -323,7 +323,7 @@ pub fn import_test(path: &Path) -> Result<ImportedTest, String> {
 }
 
 /// The column names on the first line of a CSV file, if it can be read.
-fn csv_header(path: &Path) -> Option<Vec<String>> {
+pub(crate) fn csv_header(path: &Path) -> Option<Vec<String>> {
     let text = std::fs::read_to_string(path).ok()?;
     let line = text.lines().next()?.trim_start_matches('\u{feff}');
     let mut names = Vec::new();

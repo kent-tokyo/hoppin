@@ -408,7 +408,7 @@ The web UI's pipeline editor keeps where it draws each step in a `[layout]` sect
 3. an environment file given with `--env-file FILE` (`NAME=VALUE` lines; `#` comment lines, `export ` and quotes are allowed)
 4. the default under `[parameters]`
 
-A default under `[parameters]` may itself use `${OTHER}`. `${NAME:-text}` uses `text` when `NAME` has no value or an empty one. Any other name with no value stops the run before anything is read. `--param` only accepts names listed under `[parameters]`, so a typo is caught.
+A default under `[parameters]` may itself use `${OTHER}`. `${NAME:-text}` uses `text` when `NAME` has no value or an empty one. `${HOPPIN_DIR}` is the folder of the definition file being run (an absolute path with `/`), so `${HOPPIN_DIR}/../data` keeps working when the files move together; `hoppin hop import` writes Hop's `PROJECT_HOME` this way. Any other name with no value stops the run before anything is read. `--param` only accepts names listed under `[parameters]`, so a typo is caught.
 
 `hoppin vars sales.toml` (with the same `--param` and `--env-file` options) lists every value the file would run with and where it came from, and names that have no value. Values of names with PASSWORD, PWD, SECRET, TOKEN, KEY or CREDENTIAL in them, and passwords inside URLs, are masked.
 
