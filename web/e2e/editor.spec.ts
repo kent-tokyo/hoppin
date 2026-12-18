@@ -556,3 +556,20 @@ test('a run that wrote some outputs says which, and a rerun recovers it', async 
   await expect(row).toContainText(/Recovered by #\d+/);
   await expect(row).toContainText('A: written · B: rolled back');
 });
+
+test('a step preview can be sorted and filtered', async ({ page }) => {
+  await openWith(page, FILTER);
+  await page.locator('.node[data-name="売上"]').click();
+  await page.locator('.inspector button', { hasText: 'Preview rows' }).click();
+  const preview = page.locator('section.preview', { hasText: 'Rows from 売上' });
+  await expect(preview.locator('tbody tr')).toHaveCount(4);
+
+  await preview.locator('thead th', { hasText: '金額' }).locator('button.sort').click();
+  expect(await preview.locator('tbody tr td:nth-child(4)').allInnerTexts()).toEqual(['500', '800', '1200', '3000']);
+  expect(await preview.locator('tbody td.ln').allInnerTexts()).toEqual(['4', '2', '1', '3']);
+
+  await preview.locator('header button', { hasText: 'Filter' }).click();
+  await preview.locator('tr.filters input[data-col="1"]').fill('りんご');
+  expect(await preview.locator('tbody tr td:nth-child(2)').allInnerTexts()).toEqual(['札幌', '東京']);
+  await expect(preview.locator('.foot')).toContainText('2 of 4 shown match');
+});
