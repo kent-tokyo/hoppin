@@ -300,6 +300,8 @@
   const redo = () => restore(changes.redo());
 
   function label(ty: string): string {
+    // Workflow actions that share a name with a step (join) have their own.
+    if (isWf && i18n.has(`act.${ty}`)) return t(`act.${ty}`);
     return i18n.has(`st.${ty}`) ? t(`st.${ty}`) : ty;
   }
 

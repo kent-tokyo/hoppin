@@ -152,7 +152,9 @@ pub fn step_types() -> Vec<StepType> {
             ty,
             kind: "pipeline",
             // Inputs without the `-input` suffix read no rows from a hop.
-            role: if ty.ends_with("-input") || matches!(ty, "data-grid" | "file-list") {
+            role: if ty.ends_with("-input")
+                || matches!(ty, "data-grid" | "file-list" | "from-result")
+            {
                 "input"
             } else if ty.ends_with("-output") || ty == "db-sync" {
                 "output"
