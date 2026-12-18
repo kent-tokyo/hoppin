@@ -2203,6 +2203,7 @@ impl Ctx<'_> {
             reject_file: None,
             resume_from: None,
             result_rows: self.rows.clone(),
+            capture: None,
         })
     }
 }

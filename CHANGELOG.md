@@ -7,8 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- The web editor's preview no longer runs steps that change data outside the pipeline: a `db-query` whose SQL is not a plain `SELECT` (or that has `execute` or `query-column`), `db-output`, `db-sync`, `dimension`, `kafka-output`, `run-each`, and `http` with a method other than GET / HEAD / OPTIONS. The preview names the step and runs nothing; before, a `db-query` with UPDATE before the previewed step updated the table. ([#179])
+- Python: `to_pandas()` keeps integers exact. An integer column becomes pandas' nullable `Int64`, where before a column with an empty value turned into floats and integers above 2^53 changed (9007199254740993 became 9007199254740992). Boolean columns become `boolean`. `to_polars()` and `to_arrow()` now take their column types from Hoppin's types (`Int64`, `Decimal`, `Date`, `Datetime`), and a database decimal column whose scale the database does not report gets a scale wide enough for its values. ([#179])
+- Python: `collect()` (and every `read_...`) failed on a database `DECIMAL` column with digits after the point ("has more than 0 digits after the point"). It now takes the rows from the engine in memory instead of through a temporary Parquet file. ([#179])
+
 ### Added
 
+- Python tests for every type through Python, pandas, Polars and Arrow (each its own test, all installed in CI). A write / read / failed-load / upsert test runs against MySQL, MariaDB and PostgreSQL in the database CI. After each PyPI release, `hoppin` is installed from PyPI on Linux, macOS and Windows and run. ([#179])
 - Web UI: preview tables (file check, Excel and step previews) sort by a column when its header is clicked (ascending, descending, back to file order; numbers by value, empty cells last) and can be filtered per column (text, `>1000`-style number comparisons, `=` whole cell, `!` exclude; case and full-width / half-width ignored). Only the rows on screen are sorted and filtered.
 
 ## [0.8.0] - 2026-12-18
@@ -787,6 +794,7 @@ First published release (`hoppin` (CLI, `cargo install hoppin`), `hoppin-core`, 
 [#175]: https://github.com/kent-tokyo/hoppin/pull/175
 [#176]: https://github.com/kent-tokyo/hoppin/pull/176
 [#177]: https://github.com/kent-tokyo/hoppin/pull/177
+[#179]: https://github.com/kent-tokyo/hoppin/pull/179
 [#159]: https://github.com/kent-tokyo/hoppin/pull/159
 [#158]: https://github.com/kent-tokyo/hoppin/pull/158
 [#157]: https://github.com/kent-tokyo/hoppin/pull/157

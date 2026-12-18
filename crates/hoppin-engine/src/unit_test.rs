@@ -769,6 +769,7 @@ pub fn run(
             reject_file: None,
             resume_from: None,
             result_rows: None,
+            capture: None,
         };
         let r = crate::runner::run(&def, &opts)
             .map_err(|e| format!("the pipeline {} failed: {e}", pipe_path.display()))?;

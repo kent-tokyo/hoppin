@@ -51,8 +51,9 @@ pub struct PreviewAnswer {
     pub step: String,
     /// What stopped the preview.
     pub problem: Option<Problem>,
-    /// `writes`: a step before this one writes to a database as it runs
-    /// (`dimension`), so it cannot be previewed.
+    /// `writes`: this step or one before it changes data outside the
+    /// pipeline as it runs (a database, a topic, a web service, child runs;
+    /// see `StepKind::writes`), so it is not run; `problem` names the step.
     pub blocked: Option<String>,
     /// One entry for each way out of the step (an output step: the rows it
     /// would write).
@@ -993,6 +994,22 @@ pub fn preview(
             return answer;
         }
     };
+    // Nothing the preview runs may change a database, a topic or a web
+    // service: such steps are only checked, not run.
+    if let Some(s) = def.steps.iter().find(|s| s.kind.writes()) {
+        answer.blocked = Some("writes".into());
+        answer.problem = Some(Problem {
+            message: format!(
+                "`{}` ({}) changes data outside the pipeline when it runs, so the preview does not run it; preview a step before it, or run the pipeline",
+                s.name,
+                s.kind.type_name()
+            ),
+            step: Some(s.name.clone()),
+            key: None,
+            hop: None,
+        });
+        return answer;
+    }
     let opts = options(base_dir, secrets);
     let plan = match runner::plan(&def, &opts) {
         Ok(plan) => plan,
@@ -1342,6 +1359,62 @@ when = "false"
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
         }
         panic!("run {id} did not end");
+    }
+
+    /// A preview never runs a step that changes a database: a db-query
+    /// with UPDATE (before the previewed step, or the step itself) is only
+    /// named, and the table keeps its rows.
+    #[test]
+    fn preview_does_not_run_statements_that_change_data() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let url = format!("sqlite://{}?mode=rwc", dir.path().join("a.db").display());
+        rt.block_on(sql(
+            &url,
+            &[
+                "CREATE TABLE t (id INTEGER PRIMARY KEY, n INTEGER)",
+                "INSERT INTO t VALUES (1, 0)",
+            ],
+        ));
+        std::fs::write(dir.path().join("in.csv"), "id\n1\n").unwrap();
+        for (query, blocked) in [
+            ("UPDATE t SET n = n + 1 WHERE id = ?", true),
+            (
+                "/* x */ WITH a AS (SELECT 1) DELETE FROM t WHERE id = ?",
+                true,
+            ),
+            ("SELECT n FROM t WHERE id = ?", false),
+        ] {
+            let src = format!(
+                "name = \"更新\"\n\
+                 [[steps]]\nname = \"入力\"\ntype = \"csv-input\"\nfile = \"in.csv\"\n\
+                 [[steps]]\nname = \"更新\"\ntype = \"db-query\"\nurl = '{url}'\nquery = \"{query}\"\nparams = [\"id\"]\n\
+                 [[steps]]\nname = \"後\"\ntype = \"pass\"\n\
+                 [[hops]]\nfrom = \"入力\"\nto = \"更新\"\n[[hops]]\nfrom = \"更新\"\nto = \"後\"\n"
+            );
+            let p = crate::pipeline::parse_text(&src).pipeline.unwrap();
+            for step in ["更新", "後"] {
+                let a = preview(&p, step, &[], dir.path());
+                if blocked {
+                    assert_eq!(a.blocked.as_deref(), Some("writes"), "{query}");
+                    let pr = a.problem.unwrap();
+                    assert_eq!(pr.step.as_deref(), Some("更新"));
+                } else {
+                    assert_eq!(a.blocked, None, "{:?}", a.problem);
+                    assert_eq!(a.problem, None);
+                }
+            }
+            assert_eq!(preview(&p, "入力", &[], dir.path()).blocked, None);
+        }
+        let n: (i64, i64) = rt.block_on(async {
+            use sqlx::Connection;
+            let mut c = sqlx::SqliteConnection::connect(&url).await.unwrap();
+            sqlx::query_as("SELECT count(*), sum(n) FROM t")
+                .fetch_one(&mut c)
+                .await
+                .unwrap()
+        });
+        assert_eq!(n, (1, 0));
     }
 
     /// The second database's COMMIT fails (a deferred foreign key) after

@@ -38,6 +38,17 @@ pub struct DbQueryOptions {
 }
 
 impl DbQueryOptions {
+    /// Whether running it can change the database: `execute`, SQL taken
+    /// from the rows, or any statement that is not a plain `SELECT` /
+    /// `VALUES` (`WITH` included).
+    pub fn may_write(&self) -> bool {
+        self.execute
+            || self.query_column.is_some()
+            || statements(&self.query)
+                .iter()
+                .any(|q| statement_kind(q) != Some(3))
+    }
+
     /// The count columns that are set, in order inserted, updated,
     /// deleted, read (with their slot 0..4).
     pub fn counts(&self) -> Vec<(usize, &str)> {

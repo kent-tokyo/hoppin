@@ -77,6 +77,8 @@ t[0]               # 1 行を dict で
 df = t.to_pandas() # to_polars()、to_arrow()、to_dict()、to_dicts() も使える
 ```
 
+型はそのまま引き継ぐ。整数列は pandas の NULL を持てる `Int64` になる（空の値は `<NA>`、2^53 を超える整数も全桁を保つ）。真偽値列は `boolean`、タイムスタンプは `datetime64` になり、正確な小数は `decimal.Decimal` のまま。`to_polars()` と `to_arrow()` も対応する型（`Int64` / `int64`、`Decimal` / `decimal128`、`Date` / `date32`、`Datetime` / `timestamp[us]`）を使う。データベースが小数点以下の桁数を返さない小数列は、値が収まる桁数にする。行は Hoppin のエンジンからメモリー上で受け取り、一時ファイルは使わない。
+
 | 関数 | 読むもの |
 |---|---|
 | `read_csv(file, encoding=None, delimiter=None, header=None)` | CSV・テキスト。文字コード（UTF-8、Shift_JIS / CP932、EUC-JP、GBK、Big5、EUC-KR など）・区切り文字・ヘッダーは省略すると自動判定。列はすべてテキストになるので、数値や日付には `cast` を使う |

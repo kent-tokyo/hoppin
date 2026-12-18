@@ -115,9 +115,10 @@ jobs:
         run: |
           cargo clippy -p hoppin-python --features python --all-targets --locked
           python -m venv .venv
-          .venv/bin/pip install --quiet "maturin>=1.9,<2" pytest
+          .venv/bin/pip install --quiet "maturin>=1.9,<2" pytest pandas polars pyarrow
           (cd crates/hoppin-python && VIRTUAL_ENV=$PWD/../../.venv ../../.venv/bin/maturin develop --locked)
-          .venv/bin/python -m pytest -q crates/hoppin-python/tests
+          # pandas, Polars and Arrow each have their own tests; none is skipped here.
+          .venv/bin/python -m pytest -q -rs crates/hoppin-python/tests
       - if: steps.changes.outputs.rust == 'true' && !github.event.pull_request.head.repo.fork
         uses: codecov/codecov-action@v7
         with:

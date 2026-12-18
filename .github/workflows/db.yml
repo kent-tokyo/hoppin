@@ -18,6 +18,7 @@ on:
       - "crates/hoppin-engine/src/checkpoint.rs"
       - "crates/hoppin-engine/src/db_step.rs"
       - "crates/hoppin-cli/tests/incremental.rs"
+      - "crates/hoppin-python/**"
       - "Cargo.lock"
       - ".github/workflows/db.yml"
   pull_request:
@@ -31,6 +32,7 @@ on:
       - "crates/hoppin-engine/src/checkpoint.rs"
       - "crates/hoppin-engine/src/db_step.rs"
       - "crates/hoppin-cli/tests/incremental.rs"
+      - "crates/hoppin-python/**"
       - "Cargo.lock"
       - ".github/workflows/db.yml"
   workflow_dispatch:
@@ -122,6 +124,15 @@ jobs:
           -C -S localhost -U sa -P Hoppin_pw1 -Q "CREATE DATABASE hoppin"
       - run: cargo test -p hoppin-db --locked
       - run: cargo test -p hoppin --test incremental --locked
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Python package against the databases
+        run: |
+          python -m venv .venv
+          .venv/bin/pip install --quiet "maturin>=1.9,<2" pytest pandas pyarrow
+          (cd crates/hoppin-python && VIRTUAL_ENV=$PWD/../../.venv ../../.venv/bin/maturin develop --locked)
+          .venv/bin/python -m pytest -q -rs crates/hoppin-python/tests -k database
       - name: Start an S3 mock
         run: |
           pipx install 'moto[server]'

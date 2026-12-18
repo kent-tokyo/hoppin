@@ -1,12 +1,12 @@
 //! The `_hoppin` module: run a definition file, run a definition given as
-//! TOML text, check one, and read back a Parquet file a run wrote. Every
-//! run releases the GIL. The Python package (`python/hoppin`) builds
-//! pipelines and tables on top of them.
+//! TOML text (or keep its output rows in memory), check one, and import
+//! Apache Hop files. Every run releases the GIL. The Python package
+//! (`python/hoppin`) builds pipelines and tables on top of them.
 
 use std::path::{Path, PathBuf};
 
-use hoppin_core::data::{Item, Value};
-use hoppin_engine::definition::{self, StepDef, StepKind};
+use hoppin_core::data::Value;
+use hoppin_engine::definition;
 use hoppin_engine::runner::{self, RunOptions, RunResult};
 use hoppin_engine::workflow::{self, WorkflowResult};
 use pyo3::create_exception;
@@ -212,38 +212,44 @@ fn check_workflow_toml(src: String) -> PyResult<usize> {
     workflow::parse(&src).map(|d| d.actions.len()).map_err(err)
 }
 
-/// Reads a Parquet file that a run wrote: `(columns, types, rows)`, each
-/// row a tuple of Python values (int, float, bool, str, Decimal, date,
-/// datetime or None).
+/// Runs a pipeline definition given as TOML text and keeps the rows of
+/// its output step `step` in memory instead of writing them: `(columns,
+/// types, rows, report)`, each row a tuple of Python values (int, float,
+/// bool, str, Decimal, date, datetime or None).
 #[pyfunction]
-fn read_parquet(py: Python<'_>, path: PathBuf) -> PyResult<Py<PyAny>> {
-    let (fields, rows) = py
-        .detach(|| -> Result<_, String> {
-            let step = StepDef {
-                name: "read".into(),
-                kind: StepKind::ParquetOutput {
-                    file: String::new(),
-                    compression: None,
-                },
-                note: None,
+#[pyo3(signature = (src, base_dir, step, params=None))]
+fn collect_toml(
+    py: Python<'_>,
+    src: String,
+    base_dir: PathBuf,
+    step: String,
+    params: Option<Vec<(String, String)>>,
+) -> PyResult<Py<PyAny>> {
+    let capture = std::sync::Arc::new(runner::Capture::new(step));
+    let r = py
+        .detach(|| -> Result<RunResult, String> {
+            let def = definition::parse(&src)?;
+            let opts = RunOptions {
+                capture: Some(capture.clone()),
+                ..options(base_dir, params, None, false)?
             };
-            let mut src = runner::read_output(&step, &path)?;
-            let fields: Vec<(String, String)> = src
-                .schema()
-                .fields
-                .iter()
-                .map(|f| (f.name.clone(), f.ty.to_string()))
-                .collect();
-            let mut rows = Vec::new();
-            while let Some(item) = src.next_item().map_err(|e| e.to_string())? {
-                match item {
-                    Item::Row(r) => rows.push(r.values),
-                    Item::Rejected(r) => return Err(format!("{}: {}", r.location, r.reason)),
-                }
-            }
-            Ok((fields, rows))
+            runner::run(&def, &opts)
         })
         .map_err(err)?;
+    let report = pipeline_result(py, &r)?;
+    let (names, types): (Vec<String>, Vec<String>) = capture
+        .schema
+        .lock()
+        .expect("capture")
+        .as_ref()
+        .map(|s| {
+            s.fields
+                .iter()
+                .map(|f| (f.name.clone(), f.ty.to_string()))
+                .unzip()
+        })
+        .unwrap_or_default();
+    let rows = std::mem::take(&mut *capture.rows.lock().expect("capture"));
     let conv = Converter::new(py)?;
     let out = PyList::empty(py);
     for row in &rows {
@@ -253,8 +259,10 @@ fn read_parquet(py: Python<'_>, path: PathBuf) -> PyResult<Py<PyAny>> {
             .collect::<PyResult<Vec<_>>>()?;
         out.append(PyTuple::new(py, vals)?)?;
     }
-    let (names, types): (Vec<String>, Vec<String>) = fields.into_iter().unzip();
-    Ok((names, types, out).into_pyobject(py)?.into_any().unbind())
+    Ok((names, types, out, report)
+        .into_pyobject(py)?
+        .into_any()
+        .unbind())
 }
 
 /// Python classes for values that have no built-in conversion.
@@ -375,7 +383,7 @@ fn _hoppin(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(run_file, m)?)?;
     m.add_function(wrap_pyfunction!(run_toml, m)?)?;
     m.add_function(wrap_pyfunction!(check_toml, m)?)?;
-    m.add_function(wrap_pyfunction!(read_parquet, m)?)?;
+    m.add_function(wrap_pyfunction!(collect_toml, m)?)?;
     m.add_function(wrap_pyfunction!(import_hop, m)?)?;
     m.add_function(wrap_pyfunction!(check_workflow_toml, m)?)?;
     Ok(())

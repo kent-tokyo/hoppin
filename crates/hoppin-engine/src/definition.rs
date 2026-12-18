@@ -641,6 +641,28 @@ pub const STEP_TYPES: &[&str] = &[
 ];
 
 impl StepKind {
+    /// Whether the step changes something outside the run while it runs
+    /// (a database, a message topic, a web service, child runs), so that a
+    /// preview must not run it. Database outputs count; file outputs do
+    /// not (they write only when the run commits, to the files named).
+    pub fn writes(&self) -> bool {
+        match self {
+            StepKind::DbOutput { .. }
+            | StepKind::DbSync { .. }
+            | StepKind::Dimension(_)
+            | StepKind::KafkaOutput(_)
+            | StepKind::RunEach(_) => true,
+            StepKind::DbQuery(d) => d.may_write(),
+            StepKind::Http(h) => {
+                h.method_column.is_some()
+                    || h.method.as_deref().is_some_and(|m| {
+                        !["GET", "HEAD", "OPTIONS"].contains(&m.to_ascii_uppercase().as_str())
+                    })
+            }
+            _ => false,
+        }
+    }
+
     pub fn type_name(&self) -> &'static str {
         match self {
             StepKind::CsvInput { .. } => "csv-input",
