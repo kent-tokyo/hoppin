@@ -174,6 +174,7 @@ impl RunOptions {
             .find(|(k, _)| k == name)
             .map(|(_, v)| (v.clone(), Source::EnvFile))
             .or_else(|| (name == "HOPPIN_DIR").then(|| (self.definition_dir(), Source::Default)))
+            .or_else(|| (name == "HOPPIN_TEMP").then(|| (temp_dir(), Source::Default)))
     }
 
     /// `${HOPPIN_DIR}`: the folder of the definition file being run, as an
@@ -185,6 +186,16 @@ impl RunOptions {
             Some(t) if !t.is_empty() => t.to_string(),
             _ => s,
         }
+    }
+}
+
+/// `${HOPPIN_TEMP}`: the system's folder for temporary files, with `/`
+/// separators and no `/` at the end.
+pub fn temp_dir() -> String {
+    let s = std::env::temp_dir().to_string_lossy().replace('\\', "/");
+    match s.strip_suffix('/') {
+        Some(t) if !t.is_empty() => t.to_string(),
+        _ => s,
     }
 }
 
@@ -685,6 +696,7 @@ fn prepare(def: &PipelineDef, opts: &RunOptions) -> Result<Plan, String> {
                 }
             },
             StepKind::RestInput { url, .. } => Endpoint::Url(url.clone()),
+            StepKind::KafkaInput(k) => Endpoint::Url(format!("kafka://{}/{}", k.servers, k.topic)),
             StepKind::DataGrid { .. } => Endpoint::Inline,
             StepKind::PropertiesInput { file, .. } => {
                 if crate::remote::Remote::parse(file).is_some() {
@@ -1402,6 +1414,20 @@ fn map_text(k: &StepKind, f: &mut impl FnMut(&str) -> String) -> StepKind {
             group: group.iter().map(|c| f(c)).collect(),
             columns: columns.iter().map(|(a, b)| (f(a), f(b))).collect(),
         },
+        StepKind::KafkaInput(k) => {
+            StepKind::KafkaInput(Box::new(crate::kafka::KafkaInputOptions {
+                servers: f(&k.servers),
+                topic: f(&k.topic),
+                ..(**k).clone()
+            }))
+        }
+        StepKind::KafkaOutput(k) => {
+            StepKind::KafkaOutput(Box::new(crate::kafka::KafkaOutputOptions {
+                servers: f(&k.servers),
+                topic: f(&k.topic),
+                ..(**k).clone()
+            }))
+        }
         StepKind::DbQuery(d) => StepKind::DbQuery(Box::new(crate::db_query::DbQueryOptions {
             url: f(&d.url),
             query: f(&d.query),
@@ -1571,6 +1597,12 @@ pub(crate) fn open_source(
             rows.clone(),
             *repeat,
         )));
+    }
+    if let StepKind::KafkaInput(k) = &step.kind {
+        return Ok(Box::new(
+            crate::kafka::KafkaSource::open(&step.name, (**k).clone())
+                .map_err(|e| format!("step `{}`: {e}", step.name))?,
+        ));
     }
     if let StepKind::PropertiesInput { required, .. } = &step.kind {
         let file = input.path().expect("a file");
@@ -1893,6 +1925,10 @@ pub(crate) fn transform(step: &StepDef) -> Result<Option<Box<dyn Transform + Sen
                 .with_keep(keep.clone()),
         )),
         StepKind::Dimension(d) => Some(Box::new(crate::dimension::Dimension::new((**d).clone()))),
+        StepKind::KafkaOutput(k) => Some(Box::new(crate::kafka::KafkaOutput::new(
+            &step.name,
+            (**k).clone(),
+        ))),
         StepKind::DbQuery(d) => Some(Box::new(crate::db_query::DbQuery::new(
             &step.name,
             (**d).clone(),

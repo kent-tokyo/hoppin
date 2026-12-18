@@ -46,7 +46,7 @@ file = "out/売上_${YM}.csv"
 | 種類 | 設定 |
 |---|---|
 | `csv-input` | `file`。`encoding`（省略時は自動判定）、`delimiter`（自動判定。タブは `\t`）、`header`（`true` / `false`。自動判定） |
-| `json-input` | `file`。`format`（`lines`: 1 行に 1 オブジェクト、`array`。自動判定）、`path`（行の配列の位置 `data.items`）、`columns`（既定は先頭 1,000 行に出てくる全キー）。入れ子のオブジェクトはドット区切りの列（`customer.name`）、配列は JSON テキストのまま。数値は書かれた桁のまま（`0.10`、`12345678901234.567`）。`explode` で各レコード内の配列を行に展開する（[配列を行に展開](#配列を行に展開)） |
+| `json-input` | `file`。`format`（`lines`: 1 行に 1 オブジェクト、`array`。自動判定）、`path`（行の配列の位置 `data.items`。`"$"` は 1 つのオブジェクトだけの文書を 1 行として読む）、`columns`（既定は先頭 1,000 行に出てくる全キー）。入れ子のオブジェクトはドット区切りの列（`customer.name`）、配列は JSON テキストのまま。数値は書かれた桁のまま（`0.10`、`12345678901234.567`）。`explode` で各レコード内の配列を行に展開する（[配列を行に展開](#配列を行に展開)） |
 | `xml-input` | `file`、`loop`（1 行になる要素: `/orders/order`。先頭の `/` がなければ任意の深さ）、`fields`（列名 = その要素からのパス: `{ id = "@id", customer = "customer", city = "address/city" }`）。列はすべてテキスト（他の型は `cast` ステップで）。要素や属性がなければ NULL。パスは `/` 区切りの要素名、要素自身の `.`、末尾の `@属性` が使える。`ns:name` は `name` にも一致する。ファイルはストリームで読むので大きなファイルも扱える |
 | `parquet-input` | `file`。`columns`（既定はすべて、ファイルの順）。Parquet の `DECIMAL(p,s)` は正確な小数、整数は整数、`DATE` は日付、タイムスタンプはタイムスタンプとして読む（タイムゾーン付きで保存された値は UTC として読む）。その他の型（リスト・構造体・バイナリ）はテキストとして読む |
 | `rest-input` | `url`。`headers`（`{ Authorization = "Bearer ${API_TOKEN}" }`）、`method`（既定 `GET`。`POST` は `body` と一緒に）、`path`・`columns`・`explode` は `json-input` と同じ。ページ送り: `next`（次ページの URL がある応答内の位置 `links.next`。`cursor-param = "cursor"` を付けるとその値をカーソルとしてクエリに付けて送る）、または `page-param = "page"`（`page-start`、既定 1 から、行のないページまで）、どちらもなければ `Link: rel="next"` ヘッダー。`max-pages`（既定 1000）で終わらない取得を止める。HTTP 429・5xx は 3 回まで再試行（`Retry-After` に従う）。メッセージの URL はクエリを除いて表示し、ヘッダーは表示しない |
@@ -86,13 +86,15 @@ file = "out/売上_${YM}.csv"
 | `abort` | `threshold`（通してよい行数。既定 0）、`message`: それより多くの行が届くと、エラーで実行を止め、何も書き込まない（チェック用。フィルターの `false` 側を `abort` へ）。分岐の終わりに置ける |
 | `log` | `columns`（既定はすべて）、`limit`（表示する行数）、`message`: 通る行を標準エラーに表示し、そのまま次へ送る。分岐の終わりに置ける |
 | `http` | 行ごとに 1 回リクエストを送り、応答を列として追加する。`url`（全行で同じ。`${...}` を使える）か `url-column`。`method`（既定 `GET`。`POST`、`PUT`、`PATCH`、`DELETE`、`HEAD`、`OPTIONS`、または `LIST` などサーバー独自のメソッド）か `method-column`。`headers`（固定。`{ Authorization = "Bearer ${API_TOKEN}" }`）、`header-columns`（`{ X-Request-Id = "id" }`: ヘッダー = 列）、`params`（`{ q = "商品名" }`: クエリパラメーター = 列。NULL なら付けない）、`body-column`（本文として送る列。`content-type` の既定は `application/json`）。追加する列は `result`（応答本文。`result = "..."` で名前を変えられる）と、名前を指定したときの `status`（HTTP コード）、`time`（ミリ秒）、`response-headers`（JSON オブジェクト）。HTTP ステータスはそのまま残す（429・5xx は先に 3 回まで再試行）。送れなかったリクエスト（ホストが見つからない、接続拒否、タイムアウト）の行は不正行になる（`when = "error"` のホップで残せる）。リクエストは実行の途中で送るため、失敗した実行でも一部は送信済みのことがある。分岐の終わりに置ける |
-| `run-each` | 別のパイプラインまたはワークフロー（`file`、`.hoppin.toml`）を行ごとに 1 回、次の行の前に実行する。`file-column` を使うと、行ごとに列からファイルを取る（`.hpl` / `.hwf` の名前なら、隣に取り込んだ `.hoppin.toml` を実行する）。`params` は列から子のパラメーターを渡す（`{ YM = "month" }`: パラメーター = 列）、`values` は固定のテキストを渡す（`{ MODE = "daily" }`。`${NAME}` は置き換える）。子が使う名前には、このパイプラインの値も渡る。行はそのまま次へ流れる。子が失敗すると実行を止める。ただし `result`（true / false）、`errors`（0 / 1）、`message`（エラー内容。成功時は NULL）で追加する列を指定すると、すべての行が結果付きで流れる。子は終わった時点で出力を書き込む（このあと親の実行が失敗しても残る）。ブランチの終点にできる |
+| `run-each` | 別のパイプラインまたはワークフロー（`file`、`.hoppin.toml`）を行ごとに 1 回、次の行の前に実行する。`file-column` を使うと、行ごとに列からファイルを取る（`.hpl` / `.hwf` の名前なら、隣に取り込んだ `.hoppin.toml` を実行する）。`params` は列から子のパラメーターを渡す（`{ YM = "month" }`: パラメーター = 列）、`values` は固定のテキストを渡す（`{ MODE = "daily" }`。`${NAME}` は置き換える）。子が使う名前には、このパイプラインの値も渡る。行はそのまま次へ流れる。子が失敗すると実行を止める。ただし `result`（true / false）、`errors`（0 / 1）、`message`（エラー内容。成功時は NULL）で追加する列を指定すると、すべての行が結果付きで流れる。子は終わった時点で出力を書き込む（このあと親の実行が失敗しても残る）。`group = ["key"]`（同じグループの行は隣り合っていること）または `group-size = 100` を使うと、グループごとに 1 回実行し、グループの行を結果行として渡す（子は `from-result` で読む。パラメーターはグループの最初の行から取る。`file-column` の値が変わるところでもグループを区切る）。さらに `results = { total = "integer" }` を指定すると、入力行の代わりに、子が `to-result` で返した行（指定した列と型）を出力する。ブランチの終点にできる |
 | `set-variables` | `columns = { "合計" = "TOTAL" }`（列 = 変数）、`defaults = { TOTAL = "0" }`: 行をそのまま次へ送り、1 行の値を変数として残す。[ワークフロー](workflows.ja.md)ではパイプラインの後のアクションが `${TOTAL}` として使える。行がない（または値が空の）ときは既定値か空。2 行以上なら実行を止める。分岐の終わりに置ける |
 | `to-result` | （設定なし）行をそのまま次へ送り、[ワークフロー](workflows.ja.md)に渡す。次のパイプラインアクションが `from-result` で読む（Hop の Copy rows to result）。値はテキストとして渡す。分岐の終わりに置ける |
 | `from-result` | `columns = ["code", "qty"]`（省略すると渡された列）: 前のパイプラインが `to-result` で渡した行を読む入力（Hop の Get rows from result）。その行にない列は NULL。値はテキスト（必要なら `cast` を追加）。単独で実行すると行は 0 件 |
 | `detect-empty` | なし: 入力に行がなければ NULL の行を 1 行送り、あれば何も送らない |
 | `file-list` | `folder`。`pattern`（`*` と `?`。既定 `*`）、`subfolders`（false）、`types`（`files`、`folders`、`all`。既定 `files`）、`fail-if-none`（false）、`content`（false）、`regex`（`pattern` の代わりに、ファイル名全体に一致させる正規表現。例: `"main-[0-9]+-.*\\.hwf"`）: 一致したものを 1 件 1 行で、並べ替えて送る。列は `filename`（フルパス）、`short_filename`、`path`、`type`（`file` か `folder`）、`size`、`lastmodifiedtime`（UTC）、`extension`。`content = true` で各ファイルの文字列（UTF-8。1 ファイルずつ読む）を `content` 列に加える（入力） |
 | `properties-input` | `file`。`required`（true。`false` ならファイルがないとき行なし）: Java の `.properties` ファイルの 1 項目を 1 行とし、`key` と `value` を送る（コメント、`=`・`:`・空白の区切り、継続行、`\uXXXX` は Java と同じに読む。同じキーが 2 回あれば後の値）（入力） |
+| `kafka-input` | `servers`（`"host:9092"`。カンマ区切り）、`topic`。`from`（`"earliest"`（既定）または `"latest"`）、`idle-ms`（新しいレコードが来ないままこの時間が過ぎたら終わる。既定 5000）、`max-ms`、`max-rows`。トピックの全パーティションのレコードを読む。列は `key`、`message`（テキスト）、`topic`、`partition`、`offset`、`timestamp`（ミリ秒）。コンシューマーグループはなく、毎回最初（または最新）のレコードから読み、何もコミットしない。平文の接続のみ（TLS / SASL は未対応） |
+| `kafka-output` | `servers`、`topic`（または行ごとのトピックを表す列 `topic-column`）、`message`（レコードの値として送る列）、`key`（任意。同じキーのレコードは同じパーティションへ）。行ごとにレコードを送り（1,000 件ずつまとめて）、行はそのまま次へ渡す。レコードは実行の最後ではなく、行が流れるたびに送られる。ブランチの終点にできる |
 | `csv-output` | `file`。`encoding`（UTF-8）、`delimiter`（`,`） |
 | `excel-output` | `file`（`.xlsx`） |
 | `json-output` | `file`。`format`（既定 `lines`、または `array`）。数値は正確な桁で、日付は ISO 形式の文字列で書く |
@@ -410,7 +412,7 @@ Web UI のパイプラインエディターは、各ステップを描く位置�
 3. `--env-file FILE` で指定した環境ファイル（`NAME=VALUE` の行。`#` のコメント行、`export `、引用符を使える）
 4. `[parameters]` の既定値
 
-`[parameters]` の既定値の中でも `${OTHER}` を使える。`${NAME:-文字列}` は、`NAME` に値がないか空のときに `文字列` を使う。`${HOPPIN_DIR}` は実行中の定義ファイルのフォルダー（`/` 区切りの絶対パス）で、`${HOPPIN_DIR}/../data` のように書けばファイルをまとめて移動しても動く。`hoppin hop import` は Hop の `PROJECT_HOME` をこの形で書く。それ以外で値のない名前があれば、読み込みを始める前に止まる。`--param` は `[parameters]` にある名前だけを受け付けるので、打ち間違いに気づける。
+`[parameters]` の既定値の中でも `${OTHER}` を使える。`${NAME:-文字列}` は、`NAME` に値がないか空のときに `文字列` を使う。`${HOPPIN_DIR}` は実行中の定義ファイルのフォルダー（`/` 区切りの絶対パス）で、`${HOPPIN_DIR}/../data` のように書けばファイルをまとめて移動しても動く。`hoppin hop import` は Hop の `PROJECT_HOME` をこの形で書く。`${HOPPIN_TEMP}` はシステムの一時ファイル用フォルダー（Hop の `${java.io.tmpdir}` はこれに変換する）。それ以外で値のない名前があれば、読み込みを始める前に止まる。`--param` は `[parameters]` にある名前だけを受け付けるので、打ち間違いに気づける。
 
 `hoppin vars sales.toml`（`--param` と `--env-file` は `hoppin run` と同じ）は、実行に使う値とその出どころ、値のない名前を一覧で示す。名前に PASSWORD、PWD、SECRET、TOKEN、KEY、CREDENTIAL を含む値と、URL の中のパスワードは伏せ字にする。
 

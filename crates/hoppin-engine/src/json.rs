@@ -234,6 +234,10 @@ enum Records {
 /// The array of rows at dotted path `at` inside `doc` (the document itself
 /// when `at` is `None`).
 pub(crate) fn items_at(doc: J, at: Option<&str>) -> Result<Vec<J>, String> {
+    // `$`: the whole document is one row.
+    if at == Some("$") {
+        return Ok(vec![doc]);
+    }
     let mut node = doc;
     if let Some(p) = at {
         for part in p.split('.').filter(|s| !s.is_empty()) {

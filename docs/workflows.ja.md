@@ -85,6 +85,9 @@ hoppin run monthly.toml --check   # ワークフローと実行するパイプ�
 | `run-tests` | `file` か `files` | [パイプラインのテスト](tests.ja.md)を実行します。すべて成功すれば成功し、失敗した内容をメッセージに出します。 |
 | `shell` | `command`、`folder` | コマンドを `sh -c`（Linux、macOS）か `cmd /C`（Windows）で `folder`（既定はワークフローのフォルダー）で実行し、終了コード 0 なら成功です。`${NAME}` にはワークフローの値を入れ、環境変数としても渡します。それ以外の `${...}` はシェルの変数としてそのまま残します。失敗したときは標準エラーを表示します。 |
 | `success` | | ワークフローを成功で終えます。 |
+| `download` | `url`、`file`。`headers`（`{ Accept = "text/csv" }`）、`append`、`proxy`（`http://host:port`。なければ `HTTP_PROXY` / `HTTPS_PROXY`）、`insecure`（テスト用サーバー向けに、どの証明書も受け入れる） | URL の応答（HTTP GET）をファイルに保存します。2xx 以外の応答は失敗です。 |
+| `repeat` | `file`、`params`。`until`、`until-value`、`wait`（実行の間の秒数）、`max`（既定 10,000） | パイプラインまたはワークフローを繰り返し実行します。`end-repeat` アクションが動いた回、または `until` に値が入った回（`until-value` があればその値と等しいとき）の後で成功として止まります。実行が失敗したとき、`max` に達したときは失敗です。 |
+| `end-repeat` | | このワークフローを実行している `repeat` アクションに、今回で止まるよう伝えます。 |
 | `join` | | 並列の分岐が合流する場所。すべての分岐が終わるまで待ち、その後 1 回だけ先へ進みます。入ってくるホップの元のアクションがすべてここへ到達したときに成功します（`success` のホップの元が失敗した分岐があれば失敗）。 |
 | `fail` | `message` | ワークフローを失敗で終え、メッセージを表示します。 |
 

@@ -9,7 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- Web editor: labels for the `db-query` step and the workflow actions `download`, `repeat` and `end-repeat`; `outer`, `execute`, `keep-input` and `insecure` are yes / no choices. ([#170])
+- Web editor: labels for the `db-query`, `kafka-input` and `kafka-output` steps and the workflow actions `download`, `repeat` and `end-repeat`; `idle-ms`, `max-ms`, `max-rows` and `group-size` are whole numbers; `outer`, `execute`, `keep-input` and `insecure` are yes / no choices. ([#170])
+- Pipeline steps `kafka-input` (read every partition of a Kafka topic until it goes quiet: key, message, topic, partition, offset, timestamp) and `kafka-output` (send rows as records, with a key and a topic per row if wanted), through a Kafka client written in Rust. `hoppin hop import` converts Hop's Kafka consumer (when its sub-pipeline only passes the records on), Kafka producer and Get records from stream. In Hop 2.20's integration tests 971 of 2,521 files import (38.5 %). Opt-in broker test: `HOPPIN_TEST_KAFKA_SERVERS`. ([#172])
+- `run-each` runs once per group of rows (`group`, `group-size`), handing the rows to the child as result rows, and can output what the child hands back (`results`). `hoppin hop import` converts Hop's Pipeline executor with a group size or a group field, and its result rows. ([#171])
+- Workflow actions `download` (save what a URL answers to a file, with headers, a proxy and test-server certificates), `repeat` (run a pipeline or workflow until a value is set or an `end-repeat` action runs; `wait`, `max`) and `end-repeat`. `json-input` reads a document that is one object as one row with `path = "$"`. `${HOPPIN_TEMP}` is the system's temporary folder. `hoppin hop import` converts Hop's HTTP, Repeat and End repeat actions, JSON input with the file name in a field fed by Get variables, JSONPaths without `[*]`, and `${java.io.tmpdir}`. In Hop 2.20's integration tests 959 of 2,521 files import (38.0 %). ([#171])
 - Pipeline step `db-query`: a query run once per row with `?` filled from the row's columns (adds the result's columns, optionally keeping rows with no match, or only the result), or statements run per row for their effect (`execute = true`). `hoppin hop import` converts Hop's Database join, Table input fed by another transform (`?` values) and Execute SQL script run for each row. In Hop 2.20's integration tests 937 of 2,521 files import (37.2 %). ([#169])
 
 - Pipeline step `repeat` (fill down: carry a value to the following rows when it is empty, only from a group's first row, or when a condition holds) and workflow action `join` (parallel branches meet and what follows runs once; it fails when a branch did not reach it). New function `vector_text`. `hoppin hop import` converts Hop's Repeat fields, the Join action and Select values to Vector. In Hop 2.20's integration tests 925 of 2,521 files import (36.7 %); 63 of 66 runnable Hop unit tests pass. ([#168])
@@ -19,6 +22,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - `${HOPPIN_DIR}`: the folder of the definition being run. `hoppin hop import` writes Hop's `PROJECT_HOME` as `${HOPPIN_DIR}` (or `${HOPPIN_DIR}/..` from a subfolder) instead of a fixed path, so an imported project keeps working when it moves and no longer carries a warning for it; Hop's Data set input imports as a `csv-input` of the data set's file (read by position, with the data set's names and types). In Hop 2.20's integration tests the files that import without any warning go from 13.8 % to 20.0 % (505 of 2,521), the 0.7.3 goal. ([#166])
+
+### Fixed
+
+- `hoppin hop import` wrote a wrong relative path to a Hop data set file when one of the folders was reached through a symbolic link (macOS's `/var` is `/private/var`). ([#171])
 
 ## [0.7.2] - 2026-12-18
 
@@ -743,6 +750,8 @@ First published release (`hoppin` (CLI, `cargo install hoppin`), `hoppin-core`, 
 [#167]: https://github.com/kent-tokyo/hoppin/pull/167
 [#168]: https://github.com/kent-tokyo/hoppin/pull/168
 [#169]: https://github.com/kent-tokyo/hoppin/pull/169
+[#171]: https://github.com/kent-tokyo/hoppin/pull/171
+[#172]: https://github.com/kent-tokyo/hoppin/pull/172
 [#159]: https://github.com/kent-tokyo/hoppin/pull/159
 [#158]: https://github.com/kent-tokyo/hoppin/pull/158
 [#157]: https://github.com/kent-tokyo/hoppin/pull/157

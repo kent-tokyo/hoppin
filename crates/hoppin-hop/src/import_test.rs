@@ -40,6 +40,23 @@ pub fn relative(from: &Path, to: &Path) -> PathBuf {
         } else {
             std::env::current_dir().unwrap_or_default().join(p)
         };
+        // Through symbolic links (macOS: /var is /private/var), so both
+        // sides are written the same way.
+        // The part that exists is resolved; the rest is kept as written.
+        let mut base = p.as_path();
+        let mut rest = Vec::new();
+        let p = loop {
+            if let Ok(c) = hoppin_core::paths::canonicalize(base) {
+                break rest.iter().rev().fold(c, |acc: PathBuf, x| acc.join(x));
+            }
+            match (base.parent(), base.file_name()) {
+                (Some(up), Some(name)) => {
+                    rest.push(name.to_os_string());
+                    base = up;
+                }
+                _ => break p.clone(),
+            }
+        };
         let mut out: Vec<String> = Vec::new();
         for c in p.components() {
             match c {
@@ -372,5 +389,23 @@ mod tests {
             relative(Path::new("/p"), Path::new("/p/./x/../a.hpl")),
             PathBuf::from("a.hpl")
         );
+    }
+
+    /// One side through a symbolic link (macOS's /var is /private/var).
+    #[cfg(unix)]
+    #[test]
+    fn relative_through_a_link() {
+        let real = std::env::temp_dir().join(format!("hoppin-rel-{}", std::process::id()));
+        let link = real.with_extension("link");
+        std::fs::create_dir_all(real.join("data")).unwrap();
+        std::fs::create_dir_all(real.join("p")).unwrap();
+        let _ = std::fs::remove_file(&link);
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        assert_eq!(
+            relative(&link.join("p"), &real.join("data/a.csv")),
+            PathBuf::from("../data/a.csv")
+        );
+        std::fs::remove_file(&link).ok();
+        std::fs::remove_dir_all(&real).ok();
     }
 }

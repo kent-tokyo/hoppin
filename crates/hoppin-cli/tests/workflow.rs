@@ -779,3 +779,139 @@ when = "failure"
     assert!(err.contains("only 1 of the 2"), "{out}{err}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// `repeat` runs a workflow until an `end-repeat` action in it runs, or
+/// until a value it sets is there.
+#[test]
+fn repeat_until_end_repeat_or_value() {
+    let dir = temp("repeat");
+    std::fs::write(
+        dir.join("child.toml"),
+        r#"
+[[actions]]
+name = "count"
+type = "write-file"
+file = "runs.txt"
+text = "x"
+append = true
+[[actions]]
+name = "done?"
+type = "file-exists"
+file = "stop.txt"
+[[actions]]
+name = "end"
+type = "end-repeat"
+[[actions]]
+name = "mark"
+type = "create-file"
+file = "stop.txt"
+[[hops]]
+from = "count"
+to = "done?"
+[[hops]]
+from = "done?"
+to = "end"
+[[hops]]
+from = "done?"
+to = "mark"
+when = "failure"
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("setter.toml"),
+        r#"
+[[actions]]
+name = "set"
+type = "set-variables"
+values = { DONE = "yes" }
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("wf.toml"),
+        r#"
+[[actions]]
+name = "loop"
+type = "repeat"
+file = "child.toml"
+max = 5
+[[actions]]
+name = "until"
+type = "repeat"
+file = "setter.toml"
+until = "DONE"
+until-value = "yes"
+[[hops]]
+from = "loop"
+to = "until"
+"#,
+    )
+    .unwrap();
+    let (code, out, err) = hoppin(&["run", dir.join("wf.toml").to_str().unwrap()]);
+    assert_eq!(code, Some(0), "{out}{err}");
+    assert!(
+        out.contains("loop (repeat) ok") && out.contains("2 runs"),
+        "{out}"
+    );
+    assert!(out.contains("1 runs"), "{out}");
+    assert_eq!(std::fs::read_to_string(dir.join("runs.txt")).unwrap(), "xx");
+    // Never ending: `max` stops it as a failure.
+    std::fs::write(
+        dir.join("wf.toml"),
+        "[[actions]]\nname = \"loop\"\ntype = \"repeat\"\nfile = \"setter.toml\"\nuntil = \"NEVER\"\nmax = 3\n",
+    )
+    .unwrap();
+    let (code, out, err) = hoppin(&["run", dir.join("wf.toml").to_str().unwrap()]);
+    assert_ne!(code, Some(0), "{out}{err}");
+    assert!(
+        format!("{out}{err}").contains("still not done after 3 runs (NEVER was not set)"),
+        "{out}{err}"
+    );
+}
+
+/// `download` saves what a URL answers, with the headers given.
+#[test]
+fn download_saves_the_answer() {
+    use std::io::{BufRead, BufReader, Write};
+    let dir = temp("download");
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let server = std::thread::spawn(move || {
+        let (mut s, _) = listener.accept().unwrap();
+        let mut head = String::new();
+        let mut r = BufReader::new(s.try_clone().unwrap());
+        loop {
+            let mut line = String::new();
+            if r.read_line(&mut line).unwrap() == 0 || line == "\r\n" {
+                break;
+            }
+            head.push_str(&line);
+        }
+        let body = if head.to_ascii_lowercase().contains("x-test: yes") {
+            "{\"ok\":true}"
+        } else {
+            "{\"ok\":false}"
+        };
+        write!(
+            s,
+            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        )
+        .unwrap();
+    });
+    std::fs::write(
+        dir.join("wf.toml"),
+        format!(
+            "[[actions]]\nname = \"get\"\ntype = \"download\"\nurl = \"http://127.0.0.1:{port}/x\"\nfile = \"out/answer.json\"\nheaders = {{ X-Test = \"yes\" }}\n"
+        ),
+    )
+    .unwrap();
+    let (code, out, err) = hoppin(&["run", dir.join("wf.toml").to_str().unwrap()]);
+    server.join().unwrap();
+    assert_eq!(code, Some(0), "{out}{err}");
+    assert_eq!(
+        std::fs::read_to_string(dir.join("out/answer.json")).unwrap(),
+        "{\"ok\":true}"
+    );
+}

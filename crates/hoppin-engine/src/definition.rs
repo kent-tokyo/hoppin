@@ -541,6 +541,10 @@ pub enum StepKind {
     Http(Box<crate::http::HttpOptions>),
     /// Runs a pipeline or workflow once per row (see [`crate::run_each`]).
     RunEach(Box<crate::run_each::RunEachOptions>),
+    /// Reads the records of a Kafka topic (see [`crate::kafka`]).
+    KafkaInput(Box<crate::kafka::KafkaInputOptions>),
+    /// Sends rows to a Kafka topic and passes them on.
+    KafkaOutput(Box<crate::kafka::KafkaOutputOptions>),
     /// One row per file in a folder (Hop's Get file names).
     FileList {
         folder: String,
@@ -632,6 +636,8 @@ pub const STEP_TYPES: &[&str] = &[
     "properties-input",
     "http",
     "run-each",
+    "kafka-input",
+    "kafka-output",
 ];
 
 impl StepKind {
@@ -690,6 +696,8 @@ impl StepKind {
             StepKind::DetectEmpty => "detect-empty",
             StepKind::FileList { .. } => "file-list",
             StepKind::PropertiesInput { .. } => "properties-input",
+            StepKind::KafkaInput(_) => "kafka-input",
+            StepKind::KafkaOutput(_) => "kafka-output",
             StepKind::Http(_) => "http",
             StepKind::RunEach(_) => "run-each",
         }
@@ -763,6 +771,7 @@ impl StepKind {
                 | StepKind::FromResult { .. }
                 | StepKind::FileList { .. }
                 | StepKind::PropertiesInput { .. }
+                | StepKind::KafkaInput(_)
         )
     }
 
@@ -1235,6 +1244,8 @@ pub fn step_keys(ty: &str) -> Option<&'static [&'static str]> {
         "window" => &["group", "columns"],
         "repeat" => &["group", "columns"],
         "db-query" => &["url", "query", "params", "outer", "execute", "keep-input"],
+        "kafka-input" => &["servers", "topic", "from", "idle-ms", "max-ms", "max-rows"],
+        "kafka-output" => &["servers", "topic", "topic-column", "key", "message"],
         "diff" => &[
             "reference",
             "compare",
@@ -1303,6 +1314,9 @@ pub fn step_keys(ty: &str) -> Option<&'static [&'static str]> {
             "result",
             "errors",
             "message",
+            "group",
+            "group-size",
+            "results",
         ],
         _ => return None,
     })
@@ -2156,6 +2170,52 @@ fn parse_step(t: &Table, n: usize) -> Result<StepDef, String> {
                 columns,
             }
         }
+        "kafka-input" => {
+            let num = |k: &str| -> Result<Option<u64>, String> {
+                match get(k) {
+                    None => Ok(None),
+                    Some(Value::Integer(n)) if *n >= 0 => Ok(Some(*n as u64)),
+                    Some(_) => Err(format!(
+                        "{what}: `{k}` is a whole number, for example {k} = 5000"
+                    )),
+                }
+            };
+            let latest = match opt("from")?.as_deref() {
+                None | Some("earliest") => false,
+                Some("latest") => true,
+                Some(o) => {
+                    return Err(format!(
+                        "{what}: `from` is \"earliest\" or \"latest\", not \"{o}\""
+                    ));
+                }
+            };
+            StepKind::KafkaInput(Box::new(crate::kafka::KafkaInputOptions {
+                servers: text(req("servers")?, "servers").map_err(|e| format!("{what}: {e}"))?,
+                topic: text(req("topic")?, "topic").map_err(|e| format!("{what}: {e}"))?,
+                latest,
+                idle_ms: num("idle-ms")?.unwrap_or(5_000),
+                max_ms: num("max-ms")?,
+                max_rows: num("max-rows")?,
+            }))
+        }
+        "kafka-output" => StepKind::KafkaOutput(Box::new(crate::kafka::KafkaOutputOptions {
+            servers: text(req("servers")?, "servers").map_err(|e| format!("{what}: {e}"))?,
+            topic_column: opt("topic-column")?,
+            topic: match (opt("topic")?, opt("topic-column")?) {
+                (Some(t), None) => t,
+                (None, Some(_)) => String::new(),
+                (Some(_), Some(_)) => {
+                    return Err(format!("{what}: give `topic` or `topic-column`, not both"));
+                }
+                (None, None) => {
+                    return Err(format!(
+                        "{what}: a kafka-output step needs `topic` (or `topic-column`)"
+                    ));
+                }
+            },
+            key: opt("key")?,
+            message: text(req("message")?, "message").map_err(|e| format!("{what}: {e}"))?,
+        })),
         "db-query" => {
             let flag = |k: &str| -> Result<bool, String> {
                 match get(k) {
@@ -2516,6 +2576,30 @@ fn parse_step(t: &Table, n: usize) -> Result<StepDef, String> {
                 result: opt("result")?,
                 errors: opt("errors")?,
                 message: opt("message")?,
+                group: match get("group") {
+                    Some(v) => list(v, "group").map_err(|e| format!("{what}: {e}"))?,
+                    None => Vec::new(),
+                },
+                group_size: match get("group-size") {
+                    None => None,
+                    Some(Value::Integer(n)) if *n >= 1 => Some(*n as usize),
+                    Some(_) => {
+                        return Err(format!(
+                            "{what}: `group-size` is a whole number of rows, at least 1"
+                        ));
+                    }
+                },
+                results: table(
+                    "results",
+                    "results = { total = \"integer\" } (column = type)",
+                )?
+                .into_iter()
+                .map(|(c, t)| {
+                    parse_type(&t)
+                        .map(|t| (c.clone(), t))
+                        .map_err(|e| format!("{what}: results.{c}: {e}"))
+                })
+                .collect::<Result<_, _>>()?,
                 ..Default::default()
             }))
         }
@@ -3265,6 +3349,36 @@ impl PipelineDef {
                     }
                     opt(&mut o, "memory", memory);
                 }
+                StepKind::KafkaInput(k) => {
+                    let _ = writeln!(o, "servers = {}\ntopic = {}", q(&k.servers), q(&k.topic));
+                    if k.latest {
+                        let _ = writeln!(o, "from = \"latest\"");
+                    }
+                    if k.idle_ms != 5_000 {
+                        let _ = writeln!(o, "idle-ms = {}", k.idle_ms);
+                    }
+                    if let Some(m) = k.max_ms {
+                        let _ = writeln!(o, "max-ms = {m}");
+                    }
+                    if let Some(m) = k.max_rows {
+                        let _ = writeln!(o, "max-rows = {m}");
+                    }
+                }
+                StepKind::KafkaOutput(k) => {
+                    let _ = writeln!(o, "servers = {}", q(&k.servers));
+                    match &k.topic_column {
+                        Some(c) => {
+                            let _ = writeln!(o, "topic-column = {}", q(c));
+                        }
+                        None => {
+                            let _ = writeln!(o, "topic = {}", q(&k.topic));
+                        }
+                    }
+                    if let Some(key) = &k.key {
+                        let _ = writeln!(o, "key = {}", q(key));
+                    }
+                    let _ = writeln!(o, "message = {}", q(&k.message));
+                }
                 StepKind::DbQuery(d) => {
                     let _ = writeln!(o, "url = {}", q(&d.url));
                     let _ = writeln!(o, "query = {}", q(&d.query));
@@ -3408,6 +3522,21 @@ impl PipelineDef {
                     opt(&mut o, "result", &r.result);
                     opt(&mut o, "errors", &r.errors);
                     opt(&mut o, "message", &r.message);
+                    if !r.group.is_empty() {
+                        let items: Vec<String> = r.group.iter().map(|a| q(a)).collect();
+                        let _ = writeln!(o, "group = [{}]", items.join(", "));
+                    }
+                    if let Some(n) = r.group_size {
+                        let _ = writeln!(o, "group-size = {n}");
+                    }
+                    if !r.results.is_empty() {
+                        let items: Vec<String> = r
+                            .results
+                            .iter()
+                            .map(|(c, t)| format!("{} = {}", key(c), q(&type_text(*t))))
+                            .collect();
+                        let _ = writeln!(o, "results = {{ {} }}", items.join(", "));
+                    }
                 }
                 StepKind::Http(h) => {
                     let map = |o: &mut String, k: &str, v: &[(String, String)]| {
@@ -3580,6 +3709,7 @@ impl PipelineDef {
                     | StepKind::Filter { .. }
                     | StepKind::Http(_)
                     | StepKind::RunEach(_)
+                    | StepKind::KafkaOutput(_)
             );
             if !s.kind.is_output() && o == 0 && !may_end {
                 return Err(format!(

@@ -10,6 +10,8 @@ pub struct Element {
     pub name: String,
     pub text: String,
     pub children: Vec<Element>,
+    /// Attributes, in order (`<OutputField kafkaName="key">`).
+    pub attrs: Vec<(String, String)>,
 }
 
 impl Element {
@@ -38,6 +40,14 @@ impl Element {
             .filter(|t| !t.is_empty())
     }
 
+    /// The value of attribute `name`.
+    pub fn attr(&self, name: &str) -> Option<&str> {
+        self.attrs
+            .iter()
+            .find(|(k, _)| k == name)
+            .map(|(_, v)| v.as_str())
+    }
+
     /// Calls `f` with the text of this element and of every descendant.
     pub fn each_text(&self, f: &mut impl FnMut(&str)) {
         if !self.text.is_empty() {
@@ -47,6 +57,20 @@ impl Element {
             c.each_text(f);
         }
     }
+}
+
+fn attrs(e: &quick_xml::events::BytesStart) -> Vec<(String, String)> {
+    e.attributes()
+        .flatten()
+        .map(|a| {
+            (
+                a.key.local_name().into_inner().to_string(),
+                quick_xml::escape::unescape(&a.value)
+                    .map(|v| v.into_owned())
+                    .unwrap_or_else(|_| a.value.to_string()),
+            )
+        })
+        .collect()
 }
 
 /// Parses a document and returns its root element.
@@ -64,11 +88,13 @@ pub fn parse(bytes: &[u8]) -> Result<Element, String> {
         match event {
             Event::Start(e) => stack.push(Element {
                 name: e.local_name().into_inner().to_string(),
+                attrs: attrs(&e),
                 ..Element::default()
             }),
             Event::Empty(e) => {
                 let el = Element {
                     name: e.local_name().into_inner().to_string(),
+                    attrs: attrs(&e),
                     ..Element::default()
                 };
                 match stack.last_mut() {

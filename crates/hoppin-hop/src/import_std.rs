@@ -277,6 +277,15 @@ pub(crate) fn standard(s: &Step, notes: &mut Vec<String>) -> Option<Result<Vec<S
             note: None,
         }]),
         "RowsFromResult" => from_result(s),
+        // Rows handed in by the pipeline that runs this one (Kafka
+        // consumer, ...): result rows in Hoppin.
+        "Injector" => {
+            notes.push(format!(
+                "{}: the rows come from the pipeline that runs this one, as result rows (`from-result`)",
+                s.name
+            ));
+            from_result(s)
+        }
         "IfNull" => if_null(s, notes),
         "SortRows" => sort_rows(s, notes),
         "GroupBy" | "MemoryGroupBy" => group_by(s),
@@ -945,7 +954,12 @@ fn from_result(s: &Step) -> Result<Vec<StepDef>, String> {
     let mut columns = Vec::new();
     let mut casts = Vec::new();
     for f in fields(&s.element) {
-        let name = txt(f, "name").ok_or("a field without a name")?;
+        // An Injector field without a name gives nothing.
+        let name = match txt(f, "name") {
+            Some(n) => n,
+            None if s.type_id == "Injector" => continue,
+            None => return Err("a field without a name".into()),
+        };
         if let Some(t) = txt(f, "type").filter(|t| *t != "String" && *t != "None") {
             let ty = hop_type(t, txt(f, "length"), txt(f, "precision"))
                 .ok_or_else(|| format!("field `{name}`: type {t} is not supported"))?;

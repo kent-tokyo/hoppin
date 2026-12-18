@@ -376,7 +376,8 @@ pub fn convert(
         ] {
             s = s.replace(&format!("{v}/"), "").replace(v, ".");
         }
-        s
+        // Java's temporary folder: the system's, as `${HOPPIN_TEMP}`.
+        s.replace("${java.io.tmpdir}", "${HOPPIN_TEMP}")
     };
     for st in &mut steps {
         replace_text(&mut st.kind, &here);
@@ -895,6 +896,13 @@ fn fold_file_names(file: &HopFile, notes: &mut Vec<String>) -> HopFile {
             "TextFileInput" | "TextFileInput2" if yes(e, "accept_filenames") == Some(true) => {
                 e.text_of("accept_field")
             }
+            "JsonInput"
+                if yes(e, "IsInFields") == Some(true)
+                    && yes(e, "IsAFile") == Some(true)
+                    && yes(e, "readurl") != Some(true) =>
+            {
+                e.text_of("valueField")
+            }
             _ => None,
         };
         let Some(field) = field.map(str::trim).filter(|f| !f.is_empty()) else {
@@ -918,6 +926,33 @@ fn fold_file_names(file: &HopFile, notes: &mut Vec<String>) -> HopFile {
                 "GetFileNames" | "RowGenerator" if incoming(&out, prev).is_empty() => {
                     break names_from(p, field);
                 }
+                // Get variables fed by one Generate rows of one row (or
+                // by nothing).
+                "GetVariable" => {
+                    let feeds = incoming(&out, prev);
+                    match feeds.as_slice() {
+                        [] => {}
+                        [g] if out.step(g).is_some_and(|g| {
+                            g.type_id == "RowGenerator"
+                                && g.element.text_of("limit").map(str::trim) == Some("1")
+                        }) && incoming(&out, g).is_empty()
+                            && outgoing(&out, g) == 1 =>
+                        {
+                            chain.push(g.clone());
+                        }
+                        _ => break None,
+                    }
+                    break p
+                        .element
+                        .child("fields")
+                        .and_then(|f| {
+                            f.children_named("field")
+                                .find(|x| x.text_of("name").map(str::trim) == Some(field))
+                        })
+                        .and_then(|x| x.text_of("variable"))
+                        .map(|v| v.trim().to_string())
+                        .filter(|v| !v.is_empty());
+                }
                 _ => break None,
             }
         };
@@ -926,13 +961,20 @@ fn fold_file_names(file: &HopFile, notes: &mut Vec<String>) -> HopFile {
         target.children.retain(|c| {
             !matches!(
                 c.name.as_str(),
-                "file" | "files" | "accept_filenames" | "filename_field" | "hoppin_file"
+                "file"
+                    | "files"
+                    | "accept_filenames"
+                    | "filename_field"
+                    | "hoppin_file"
+                    | "IsInFields"
+                    | "valueField"
             )
         });
         target.children.push(Element {
             name: "hoppin_file".into(),
             text: glob.clone(),
             children: Vec::new(),
+            attrs: Vec::new(),
         });
         target.children.push(Element {
             name: "file".into(),
@@ -941,7 +983,9 @@ fn fold_file_names(file: &HopFile, notes: &mut Vec<String>) -> HopFile {
                 name: "name".into(),
                 text: glob.clone(),
                 children: Vec::new(),
+                attrs: Vec::new(),
             }],
+            attrs: Vec::new(),
         });
         out.steps.retain(|x| !chain.contains(&x.name));
         out.hops
@@ -1513,6 +1557,36 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
         "SetVariable" => set_variable(s, &mut note),
         "getXMLData" => get_xml_data(s, &mut note),
         "PipelineExecutor" | "WorkflowExecutor" => executor(s, &mut note),
+        "KafkaConsumer" => kafka_consumer(s, db, &mut note),
+        "KafkaProducerOutput" => {
+            let t = |k: &str| e.text_of(k).map(str::trim).filter(|x| !x.is_empty());
+            kafka_security(e)?;
+            let topic_column = if yes(e, "topicInField") == Some(true) {
+                Some(
+                    t("topicField")
+                        .ok_or("the topic comes from a field, but no field is named")?
+                        .to_string(),
+                )
+            } else {
+                None
+            };
+            let servers = t("directBootstrapServers")
+                .ok_or("the Kafka servers come from a cluster in metadata; write them in the transform (bootstrap servers)")?;
+            one(StepKind::KafkaOutput(Box::new(
+                hoppin_engine::kafka::KafkaOutputOptions {
+                    servers: servers.to_string(),
+                    topic: match &topic_column {
+                        Some(_) => String::new(),
+                        None => t("topic").ok_or("no topic is set")?.to_string(),
+                    },
+                    topic_column,
+                    key: t("keyField").map(str::to_string),
+                    message: t("messageField")
+                        .ok_or("no message field is set")?
+                        .to_string(),
+                },
+            )))
+        }
         "ScriptValueMod" => script_values(s, &mut note),
         "DataSetInput" => data_set_input(s, db),
         "TableInput" => {
@@ -2196,7 +2270,14 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
 /// A JSONPath of the form `$.a.b[*].c.d` (or `$[*].c`): (`a.b`, `c.d`).
 fn json_path(path: &str) -> Option<(String, Option<String>, String)> {
     let rest = path.strip_prefix('$')?;
-    let (prefix, column) = rest.split_once("[*]")?;
+    let Some((prefix, column)) = rest.split_once("[*]") else {
+        // `$.headers.Test`: the document is one object, one row.
+        let column = rest.strip_prefix('.')?;
+        let ok = !column.is_empty()
+            && !column.contains(['[', ']', '*', '?', '(', '@'])
+            && !column.contains("..");
+        return ok.then(|| ("$".to_string(), None, column.to_string()));
+    };
     let prefix = prefix.strip_prefix('.').unwrap_or(prefix);
     let column = column.strip_prefix('.')?;
     let ok = |s: &str| {
@@ -2895,15 +2976,19 @@ fn executor(s: &Step, note: &mut dyn FnMut(String)) -> Result<Vec<StepDef>, Stri
         Some(_) => "",
         None => text("filename").ok_or("no file is set")?,
     };
-    if text("group_size").is_some_and(|g| g != "1")
-        || text("group_field").is_some()
-        || text("group_time").is_some_and(|g| g != "0")
-    {
-        return Err(
-            "runs once per group of rows (Hop passes them as result rows); only one run per row is supported"
-                .into(),
-        );
+    if text("group_time").is_some_and(|g| g != "0") {
+        return Err("runs once per time window; not supported yet".into());
     }
+    let group_size = match text("group_size") {
+        None | Some("1") => None,
+        Some(g) => Some(
+            g.parse::<usize>()
+                .map_err(|_| format!("the group size `{g}` is not a number of rows"))?,
+        ),
+    };
+    let group: Vec<String> = text("group_field")
+        .map(|g| vec![g.to_string()])
+        .unwrap_or_default();
     let mut params = Vec::new();
     let mut values = Vec::new();
     for m in e
@@ -2933,7 +3018,26 @@ fn executor(s: &Step, note: &mut dyn FnMut(String)) -> Result<Vec<StepDef>, Stri
         note("\"inherit all variables\" is off in Hop; Hoppin still passes this pipeline's values for the names the child uses".into());
     }
     let (mut result, mut errors) = (None, None);
-    if text("execution_result_target_transform").is_some() {
+    // The rows the child hands back, typed as Hop lists them.
+    let mut results = Vec::new();
+    if text("result_rows_target_transform").is_some() {
+        for f in e.children_named("result_rows_field") {
+            let Some(n) = f.text_of("name").map(str::trim).filter(|n| !n.is_empty()) else {
+                continue;
+            };
+            let ty = hop_type(f.text_of("type").unwrap_or("String"), None, None)
+                .unwrap_or_else(|| "string".into());
+            results.push((n.to_string(), parse_type(&ty)?));
+        }
+        if results.is_empty() {
+            note("no result field is listed, so no result rows are sent on".into());
+        }
+    }
+    if !results.is_empty() {
+        if text("execution_result_target_transform").is_some() {
+            note("the execution results are not sent on; only the child's result rows".into());
+        }
+    } else if text("execution_result_target_transform").is_some() {
         result = Some(
             text("execution_result_field")
                 .unwrap_or("ExecutionResult")
@@ -2950,11 +3054,16 @@ fn executor(s: &Step, note: &mut dyn FnMut(String)) -> Result<Vec<StepDef>, Stri
             errors.as_deref().unwrap_or_default()
         ));
     }
-    if text("result_rows_target_transform").is_some()
-        || text("result_files_target_transform").is_some()
-        || text("executors_output_transform").is_some()
+    if results.is_empty()
+        && (text("result_files_target_transform").is_some()
+            || text("executors_output_transform").is_some())
     {
-        note("the child's result rows and files are not passed back; its target transforms get the input rows".into());
+        note("the child's result files are not passed back; its target transforms get the input rows".into());
+    }
+    if (group_size.is_some() || !group.is_empty()) && results.is_empty() {
+        note(
+            "each group's input rows go on (with the outcome columns), not one row per run".into(),
+        );
     }
     if text("run_configuration").is_some_and(|r| r != "local") {
         note("the run configuration is not carried over; the child runs locally".into());
@@ -2984,10 +3093,166 @@ fn executor(s: &Step, note: &mut dyn FnMut(String)) -> Result<Vec<StepDef>, Stri
             values,
             result,
             errors,
+            group,
+            group_size,
+            results,
             ..Default::default()
         })),
         note: None,
     }])
+}
+
+/// TLS and SASL settings of a Kafka transform stop the import.
+fn kafka_security(e: &Element) -> Result<(), String> {
+    for o in e
+        .child("advancedConfig")
+        .map(|a| a.children_named("option").collect::<Vec<_>>())
+        .unwrap_or_default()
+    {
+        let (Some(k), Some(v)) = (o.attr("property"), o.attr("value")) else {
+            continue;
+        };
+        if !v.trim().is_empty()
+            && (k.starts_with("ssl.") || k.starts_with("sasl.") || k == "security.protocol")
+        {
+            return Err(format!(
+                "Kafka setting `{k}` (TLS / SASL) is not supported yet; Hoppin connects in plain text"
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Kafka consumer as `kafka-input`, when its sub-pipeline only passes the
+/// records on (Get records from stream, then Dummy transforms to the one
+/// whose rows the consumer outputs).
+fn kafka_consumer(
+    s: &Step,
+    db: &DbCtx,
+    note: &mut dyn FnMut(String),
+) -> Result<Vec<StepDef>, String> {
+    let e = &s.element;
+    let t = |k: &str| e.text_of(k).map(str::trim).filter(|x| !x.is_empty());
+    kafka_security(e)?;
+    let topics: Vec<&str> = e
+        .children_named("topic")
+        .map(|x| x.text.trim())
+        .filter(|x| !x.is_empty())
+        .collect();
+    let topic = match topics.as_slice() {
+        [t] => t.to_string(),
+        [] => return Err("no topic is set".into()),
+        _ => return Err("reads several topics; one per step for now".into()),
+    };
+    let servers = t("directBootstrapServers").ok_or(
+        "the Kafka servers come from a cluster in metadata; write them in the transform (bootstrap servers)",
+    )?;
+    let sub = t("subTransform").ok_or("no transform of the sub-pipeline returns the records")?;
+    let path = t("pipelinePath").ok_or("no sub-pipeline is set")?;
+    let file = db
+        .project
+        .resolve_path(path, db.folder)
+        .ok_or_else(|| format!("the sub-pipeline {path} names a variable without a value"))?;
+    let child = crate::model::HopFile::read(&file)
+        .map_err(|e| format!("cannot read the sub-pipeline {}: {e}", file.display()))?;
+    // From the transform the consumer reads, back to the injector.
+    let mut cur = sub.to_string();
+    loop {
+        let st = child
+            .step(&cur)
+            .ok_or_else(|| format!("the sub-pipeline has no transform `{cur}`"))?;
+        match st.type_id.as_str() {
+            "Injector" | "RecordsFromStream" => break,
+            "Dummy" => {}
+            other => {
+                return Err(format!(
+                    "the sub-pipeline does more than pass the records on (`{cur}` is {other}); not supported yet"
+                ));
+            }
+        }
+        let ins: Vec<&str> = child
+            .enabled_hops()
+            .filter(|h| h.to == cur)
+            .map(|h| h.from.as_str())
+            .collect();
+        let [prev] = ins.as_slice() else {
+            return Err(format!(
+                "the sub-pipeline does more than pass the records on (`{cur}` has {} inputs); not supported yet",
+                ins.len()
+            ));
+        };
+        cur = prev.to_string();
+    }
+    let mut latest = false;
+    for o in e
+        .child("advancedConfig")
+        .map(|a| a.children_named("option").collect::<Vec<_>>())
+        .unwrap_or_default()
+    {
+        if o.attr("property") == Some("auto.offset.reset") && o.attr("value") == Some("latest") {
+            latest = true;
+        }
+    }
+    if t("consumerGroup").is_some() {
+        note("there is no consumer group: every run reads from the earliest records and commits nothing".into());
+    }
+    if yes(e, "stopWhenIdle") != Some(true) {
+        note("Hop keeps reading until it is stopped; Hoppin stops when no record came for the idle time".into());
+    }
+    let idle_ms = t("maxIdleTimeMs")
+        .and_then(|m| m.parse::<u64>().ok())
+        .filter(|m| *m > 0)
+        .unwrap_or(5_000);
+    // Hop's output field names for key, message, topic, ...
+    let mut rename = Vec::new();
+    let mut keep = Vec::new();
+    for f in e.children_named("OutputField") {
+        let (Some(k), n) = (f.attr("kafkaName"), f.text.trim()) else {
+            continue;
+        };
+        if n.is_empty() {
+            continue;
+        }
+        if !hoppin_engine::kafka::COLUMNS.iter().any(|(c, _)| *c == k) {
+            return Err(format!("Kafka field `{k}` is not supported yet"));
+        }
+        keep.push(k.to_string());
+        if k != n {
+            rename.push((k.to_string(), n.to_string()));
+        }
+    }
+    let mut out = vec![StepDef {
+        name: s.name.clone(),
+        kind: StepKind::KafkaInput(Box::new(hoppin_engine::kafka::KafkaInputOptions {
+            servers: servers.to_string(),
+            topic,
+            latest,
+            idle_ms,
+            max_ms: None,
+            max_rows: None,
+        })),
+        note: None,
+    }];
+    let unused: Vec<String> = hoppin_engine::kafka::COLUMNS
+        .iter()
+        .map(|(c, _)| c.to_string())
+        .filter(|c| !keep.contains(c))
+        .collect();
+    if !keep.is_empty() && !unused.is_empty() {
+        out.push(StepDef {
+            name: named(&s.name, "fields"),
+            kind: StepKind::Remove { columns: unused },
+            note: None,
+        });
+    }
+    if !rename.is_empty() {
+        out.push(StepDef {
+            name: named(&s.name, "field names"),
+            kind: StepKind::Rename { columns: rename },
+            note: None,
+        });
+    }
+    Ok(out)
 }
 
 /// Get data from XML (one file) as `xml-input`, then a `cast` for typed

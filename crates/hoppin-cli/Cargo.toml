@@ -38,3 +38,6 @@ chrono-tz.workspace = true
 [[bin]]
 name = "hoppin"
 path = "src/main.rs"
+
+[dev-dependencies]
+rskafka = { version = "0.6", default-features = false }
