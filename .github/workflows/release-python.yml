@@ -26,8 +26,10 @@ on:
 permissions:
   contents: read
 
+# Releases wait for each other; a pull request's build has a group of its
+# own, so it never replaces a pending release.
 concurrency:
-  group: release-python
+  group: ${{ github.event_name == 'pull_request' && format('release-python-pr-{0}', github.ref) || 'release-python' }}
   cancel-in-progress: false
 
 jobs:
