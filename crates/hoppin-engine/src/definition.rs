@@ -529,6 +529,8 @@ pub enum StepKind {
         folder: String,
         /// `*` and `?` wildcards (default `*`).
         pattern: String,
+        /// A regular expression for the whole name, instead of `pattern`.
+        regex: Option<String>,
         subfolders: bool,
         types: crate::flow::ListTypes,
         /// Stop when nothing matches (default: no rows).
@@ -1252,6 +1254,7 @@ pub fn step_keys(ty: &str) -> Option<&'static [&'static str]> {
             "types",
             "fail-if-none",
             "content",
+            "regex",
         ],
         "run-each" => &["file", "params", "values", "result", "errors", "message"],
         _ => return None,
@@ -2370,6 +2373,20 @@ fn parse_step(t: &Table, n: usize) -> Result<StepDef, String> {
             };
             StepKind::FileList {
                 folder: text(req("folder")?, "folder").map_err(|e| format!("{what}: {e}"))?,
+                regex: match opt("regex")? {
+                    None => None,
+                    Some(r) => {
+                        if get("pattern").is_some() {
+                            return Err(format!(
+                                "{what}: give `pattern` (with * and ?) or `regex`, not both"
+                            ));
+                        }
+                        regex::Regex::new(&r).map_err(|e| {
+                            format!("{what}: `regex` is not a valid regular expression: {e}")
+                        })?;
+                        Some(r)
+                    }
+                },
                 pattern: opt("pattern")?.unwrap_or_else(|| "*".into()),
                 subfolders: flag("subfolders")?,
                 types: match opt("types")? {
@@ -3204,6 +3221,7 @@ impl PipelineDef {
                 StepKind::FileList {
                     folder,
                     pattern,
+                    regex,
                     subfolders,
                     types,
                     fail_if_none,
@@ -3212,6 +3230,9 @@ impl PipelineDef {
                     let _ = writeln!(o, "folder = {}", q(folder));
                     if pattern != "*" {
                         let _ = writeln!(o, "pattern = {}", q(pattern));
+                    }
+                    if let Some(r) = regex {
+                        let _ = writeln!(o, "regex = {}", q(r));
                     }
                     if *subfolders {
                         let _ = writeln!(o, "subfolders = true");

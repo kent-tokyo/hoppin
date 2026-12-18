@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `file-list` takes `regex` (a regular expression for the whole file name) instead of `pattern`, and `http` sends a server's own methods such as `LIST`. `hoppin hop import` converts Join rows with three or more inputs (a chain of cross joins), a Merge join without keys (a cross join), Calculator's square root and text addition (joined, as in Hop), and Get file names / Load file content masks that are not simple wildcards. In Hop 2.20's integration tests 10 more files import: 883 of 2,521 (35.0 %), the 0.7.0 target. ([#NN])
+
 - Step `properties-input` (rows from a Java `.properties` file) and `content = true` on `file-list` (each file's text as a column). `hoppin hop import` converts Hop's Properties input and Load file content in memory to them, SQL Server bulk loader to `db-output`, and Insert / update without updates to `mode = "insert-new"`. In Hop 2.20's integration tests 19 more files import (34.6 %). ([#159])
 
 - Functions `md5`, `sha1`, `sha256`, `sha384`, `sha512`, `crc32` and `adler32` over one or more values. `hoppin hop import` converts Hop's Add a checksum to them, reads Get data from XML files given as a folder and a mask, and imports fields of type UUID, Internet Address and JSON as text. In Hop 2.20's integration tests 17 more files import (33.9 %). ([#158])

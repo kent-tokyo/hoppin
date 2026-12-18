@@ -1893,6 +1893,7 @@ dependencies = [
  "hoppin-core",
  "hoppin-engine",
  "quick-xml 0.42.0",
+ "regex",
  "serde",
  "serde_json",
 ]
