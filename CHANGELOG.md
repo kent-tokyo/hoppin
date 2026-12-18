@@ -11,7 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 Speed: Python gets rows from the engine as Arrow record batches (no temporary files; `iter_batches()`, `collect_arrow()`, `collect_polars()`), `.xlsx` files are read with a streaming reader, and database reads, `group-by`, expressions and CSV output are faster. Also fixes from Apache Hop and Pentaho bug reports checked against Hoppin. The roadmap now lists the order after 0.8.x: 0.9.0 Hop compatibility, 0.9.1 Pentaho `.ktr` / `.kjb` import, 0.9.2 visual column mapping, 0.9.3 step debugging in the GUI, 1.0.0.
 
-**Pull requests:** #152, #183, #184, #185, #186, #NN.
+**Pull requests:** #152, #183, #184, #185, #186, #187.
 
 ### Added
 
@@ -23,7 +23,7 @@ Speed: Python gets rows from the engine as Arrow record batches (no temporary fi
 - Faster pipelines: `group-by` with `count_distinct`, `concat`, `median`, `percentile` or `stddev` no longer goes through every value already held for its memory estimate on each row (1,000,000 rows, 1,000 groups: 3.5 s → 0.8 s; larger groups gained more). Expressions work out their result type once instead of on every row, keep values without copying them, and `format_date` builds its text without temporary strings (`filter` + 3 `calc` columns on 1,000,000 rows: 1.7 s → 1.4 s). CSV output reuses its text buffers between rows. Outputs are unchanged. ([#186])
 - Faster database reads: `db-input` from a SQLite file reads the file directly instead of through the async driver's worker thread, which handed over every row on its own (1,000,000 rows: 17.5 s → 1.2 s; incremental read in the load tests 18.1 s → 1.2 s). Rows between the database thread and the pipeline now cross in batches of 256 for every database (PostgreSQL read of 1,000,000 rows: 2.2 s → 1.0 s). Values are the same text SQLite gives, so outputs don't change; a test compares both ways of reading. ([#185])
 - `.xlsx` files are read with elixcee's streaming row reader (elixcee 1.2.0) instead of Calamine's: `convert` of a 300,000-row sheet takes 0.8 s instead of 1.4 s, `inspect` 1.0 s instead of 1.4 s, with the same memory. Output is the same for every Excel fixture and option set; a test reads every `.xlsx` fixture with both readers and compares the cells. Calamine still reads a file elixcee can't open, and a workbook with two sheet names that differ only in case. ([#152])
-- Roadmap: after 0.8.x come 0.9.0 Apache Hop compatibility, 0.9.1 Pentaho `.ktr` / `.kjb` import (`hoppin kettle analyze` / `import`), 0.9.2 visual column mapping like Talend tMap, 0.9.3 step debugging and partial runs in the GUI, then 1.0.0 stability and operations ([#NN]).
+- Roadmap: after 0.8.x come 0.9.0 Apache Hop compatibility, 0.9.1 Pentaho `.ktr` / `.kjb` import (`hoppin kettle analyze` / `import`), 0.9.2 visual column mapping like Talend tMap, 0.9.3 step debugging and partial runs in the GUI, then 1.0.0 stability and operations ([#187]).
 
 ### Fixed
 
@@ -844,6 +844,7 @@ First published release (`hoppin` (CLI, `cargo install hoppin`), `hoppin-core`, 
 [#184]: https://github.com/kent-tokyo/hoppin/pull/184
 [#185]: https://github.com/kent-tokyo/hoppin/pull/185
 [#186]: https://github.com/kent-tokyo/hoppin/pull/186
+[#187]: https://github.com/kent-tokyo/hoppin/pull/187
 [#159]: https://github.com/kent-tokyo/hoppin/pull/159
 [#158]: https://github.com/kent-tokyo/hoppin/pull/158
 [#157]: https://github.com/kent-tokyo/hoppin/pull/157
