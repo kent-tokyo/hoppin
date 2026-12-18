@@ -50,6 +50,10 @@ enum F {
     Power,
     Today,
     Now,
+    Random,
+    RandomInt,
+    RandomText,
+    Uuid,
     MakeDate,
     Floor,
     Ceil,
@@ -147,6 +151,10 @@ const FUNCS: &[(&str, &[&str], F, usize, usize)] = &[
     ("power", &["pow"], F::Power, 2, 2),
     ("today", &["current_date"], F::Today, 0, 0),
     ("now", &["current_timestamp"], F::Now, 0, 0),
+    ("random", &["rand"], F::Random, 0, 0),
+    ("random_int", &[], F::RandomInt, 0, 0),
+    ("random_text", &[], F::RandomText, 0, 0),
+    ("uuid", &["uuid4"], F::Uuid, 0, 0),
     ("make_date", &["date"], F::MakeDate, 3, 3),
     ("floor", &[], F::Floor, 1, 1),
     ("ceil", &["ceiling"], F::Ceil, 1, 1),
@@ -339,6 +347,9 @@ impl Func {
             F::Power => DataType::Float,
             F::Today | F::MakeDate => DataType::Date,
             F::Now => DataType::Timestamp,
+            F::Random => DataType::Float,
+            F::RandomInt => DataType::Integer,
+            F::RandomText | F::Uuid => DataType::String,
             F::Mod => {
                 let (x, y) = (numeric(a()), numeric(args[1].data_type()));
                 if x == y { x } else { numeric(DataType::String) }
@@ -688,6 +699,29 @@ impl Func {
                     }
                     _ => Value::Null,
                 }
+            }
+            F::Random => Value::Float(fastrand::f64()),
+            F::RandomInt => Value::Int(i64::from(fastrand::i32(..))),
+            // 26 characters of 0-9a-v (130 random bits in base 32, as Hop).
+            F::RandomText => Value::Text(
+                (0..26)
+                    .map(|_| char::from_digit(fastrand::u32(0..32), 32).unwrap_or('0'))
+                    .collect(),
+            ),
+            F::Uuid => {
+                let mut b = [0u8; 16];
+                fastrand::fill(&mut b);
+                b[6] = (b[6] & 0x0f) | 0x40;
+                b[8] = (b[8] & 0x3f) | 0x80;
+                let h: String = b.iter().map(|x| format!("{x:02x}")).collect();
+                Value::Text(format!(
+                    "{}-{}-{}-{}-{}",
+                    &h[0..8],
+                    &h[8..12],
+                    &h[12..16],
+                    &h[16..20],
+                    &h[20..]
+                ))
             }
             F::Today | F::Now => {
                 use chrono::{Datelike, Timelike};
@@ -1430,6 +1464,22 @@ mod tests {
             calc("regex_replace('Tel: 03-1234', '[^0-9]', '')"),
             t("031234")
         );
+        // Random values: new for each call.
+        let Value::Float(r) = calc("random()") else {
+            panic!("random() is a number")
+        };
+        assert!((0.0..1.0).contains(&r));
+        let Value::Text(u) = calc("uuid()") else {
+            panic!("uuid() is text")
+        };
+        assert_eq!(u.len(), 36);
+        assert_eq!(&u[14..15], "4");
+        assert_ne!(calc("uuid()"), calc("uuid()"));
+        let Value::Text(r) = calc("random_text()") else {
+            panic!("random_text() is text")
+        };
+        assert_eq!(r.len(), 26);
+        assert!(matches!(calc("random_int()"), Value::Int(_)));
         // Empty matches next to another match count, as in Java and Python.
         assert_eq!(calc(r"regex_replace('a b', '\s*', ' ')"), t(" a  b "));
         assert_eq!(calc("regex_replace('x1', '([0-9])', '<$1>')"), t("x<1>"));

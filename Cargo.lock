@@ -1843,6 +1843,7 @@ dependencies = [
  "arrow-schema",
  "chrono",
  "crc32fast",
+ "fastrand",
  "hoppin-core",
  "hoppin-csv",
  "hoppin-db",

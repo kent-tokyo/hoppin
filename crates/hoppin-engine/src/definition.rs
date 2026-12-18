@@ -1282,7 +1282,15 @@ pub fn step_keys(ty: &str) -> Option<&'static [&'static str]> {
             "content",
             "regex",
         ],
-        "run-each" => &["file", "params", "values", "result", "errors", "message"],
+        "run-each" => &[
+            "file",
+            "file-column",
+            "params",
+            "values",
+            "result",
+            "errors",
+            "message",
+        ],
         _ => return None,
     })
 }
@@ -2397,8 +2405,17 @@ fn parse_step(t: &Table, n: usize) -> Result<StepDef, String> {
                     Some(v) => pairs(v, k).map_err(|e| format!("{what}: {e}; for example {eg}")),
                 }
             };
+            let file_column = opt("file-column")?;
+            let file = match (&file_column, get("file")) {
+                (Some(_), None) => String::new(),
+                (Some(_), Some(_)) => {
+                    return Err(format!("{what}: give `file` or `file-column`, not both"));
+                }
+                (None, _) => file()?,
+            };
             StepKind::RunEach(Box::new(crate::run_each::RunEachOptions {
-                file: file()?,
+                file,
+                file_column,
                 params: table(
                     "params",
                     "params = { YM = \"月\" } (child parameter = column)",
@@ -3247,7 +3264,14 @@ impl PipelineDef {
                     }
                 }
                 StepKind::RunEach(r) => {
-                    let _ = writeln!(o, "file = {}", q(&r.file));
+                    match &r.file_column {
+                        Some(c) => {
+                            let _ = writeln!(o, "file-column = {}", q(c));
+                        }
+                        None => {
+                            let _ = writeln!(o, "file = {}", q(&r.file));
+                        }
+                    }
                     for (k, v) in [("params", &r.params), ("values", &r.values)] {
                         if !v.is_empty() {
                             let items: Vec<String> = v

@@ -70,6 +70,7 @@ pub fn transform(type_id: &str) -> Support {
         "FilterRows" => eq("row filter"),
         "Constant" => eq("add constant"),
         "Dummy" => eq("no-op"),
+        "RandomValue" => eq("calc (random(), uuid(), ...)"),
         "Calculator" | "StringOperations" | "ReplaceString" | "StringCut" | "SetValueConstant"
         | "NullIf" => eq("calc (expressions)"),
         "ValueMapper" => eq("map"),
@@ -210,7 +211,8 @@ pub fn action(type_id: &str) -> Support {
 /// Database types (`pluginId` of a relational connection).
 pub fn database(plugin_id: &str) -> Support {
     match plugin_id.to_ascii_uppercase().as_str() {
-        "POSTGRESQL" | "REDSHIFT" => eq("postgres://"),
+        "POSTGRESQL" | "REDSHIFT" | "GREENPLUM" => eq("postgres://"),
+        "CRATEDB" => eq("postgres:// (PostgreSQL protocol)"),
         "MYSQL" => eq("mysql://"),
         "MARIADB" => eq("mariadb://"),
         "SQLITE" => eq("sqlite:"),

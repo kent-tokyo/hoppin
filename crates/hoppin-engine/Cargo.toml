@@ -18,6 +18,7 @@ hoppin-csv.workspace = true
 hoppin-excel.workspace = true
 hoppin-db.workspace = true
 chrono.workspace = true
+fastrand = "2"
 tokio = { version = "1", features = ["rt", "net", "time", "io-util"] }
 toml = { version = "1", features = ["preserve_order"] }
 rust_decimal = { version = "1", default-features = false, features = ["std"] }
