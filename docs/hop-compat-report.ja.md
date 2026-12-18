@@ -4,15 +4,15 @@
 
 実際の Hop のコードをいまの Hoppin がどれだけ引き継げるかを、Apache Hop 2.20 に同梱されているパイプラインとワークフロー（ソースリリースの `integration-tests`）で測ったもの。これらのファイルはほぼすべての Hop プラグインを使っており、Hoppin が対応する予定のないもの（Neo4j、Beam、Spark、LDAP）も多く含むため、厳しめの測定になる。ふつうのプロジェクトはこれより高くなる。
 
-2026-12-17、0.6.1 以降の `main` ブランチ（Phase 7 の途中、PR #137 まで）で測定。
+2026-12-18、0.6.3（PR #149 まで）で測定。
 
 ## まとめ
 
 | | Hop 2.20 integration tests | Hoppin が対応予定のないプラグインを除く |
 | --- | --- | --- |
-| Hoppin に同等の機能がある Transform（使用数） | **76.5 %**（6,144 中 4,700） | **89.3 %**（5,262 中 4,700） |
+| Hoppin に同等の機能がある Transform（使用数） | **77.1 %**（6,144 中 4,738） | **90.0 %**（5,262 中 4,738） |
 | Hoppin に同等の機能があるワークフローアクション（使用数） | **90.8 %**（4,091 中 3,714） | **96.3 %**（3,858 中 3,714） |
-| 対応している Transform の種類 / アクションの種類 | 249 中 65 / 81 中 26 | |
+| 対応している Transform の種類 / アクションの種類 | 249 中 68 / 81 中 26 | |
 
 「使用数」はすべてのファイルのすべての Transform・アクションを数える（300 ファイルに出てくる種類は 300 と数える）。対応予定のないプラグインは Transform で 882（うち Neo4j だけで 449）、アクションで 233。
 
@@ -22,30 +22,29 @@
 
 | 状態 | 意味 | パイプライン（1,570） | ワークフロー（951） |
 | --- | --- | --- | --- |
-| Ready | そのまま取り込んで実行できる | 152 | 146 |
-| Ready with warnings | 取り込める。一部の設定の動作が異なる（すべて一覧表示） | 234 | 152 |
-| Partial | 種類はすべて対応しているが、まだ対応していない設定がある | 416 | 494 |
+| Ready | そのまま取り込んで実行できる | 170 | 146 |
+| Ready with warnings | 取り込める。一部の設定の動作が異なる（すべて一覧表示） | 264 | 181 |
+| Partial | 種類はすべて対応しているが、まだ対応していない設定がある | 368 | 465 |
 | Planned | ロードマップにある種類を使っている | 7 | 0 |
 | Unsupported | 対応予定のない種類を使っている、または書き直しが必要 | 761 | 159 |
 
 「Unsupported」のパイプラインのほとんどは Neo4j、Beam、メタデータインジェクション、JavaScript を使っている。
 
-取り込めるファイル（Ready と Ready with warnings）: **27.1 %**（2,521 中 684）。0.6.1 後の 17.4 % から上がった。0.7.0 の目標は 35 %。
+取り込めるファイル（Ready と Ready with warnings）: **30.2 %**（2,521 中 761）。0.6.1 後の 17.4 %、0.6.2 の最後の変更前の 27.1 % から上がった。0.7.0 の目標は 35 %。
 
 ### Partial の原因
 
 | 原因 | ファイル数 |
 | --- | --- |
-| 子パイプラインが Partial / Unsupported であることだけが原因のワークフロー | 約 250 |
-| ファイルではなくフィールドや URL から読む JSON 入力 | 36 |
-| Rows to / from result（ワークフローのアクション間で行を渡す） | 21 |
-| パイプライン内の Set variables | 16 |
-| Mapping（サブパイプライン） | 16 |
-| Formula | 14 |
-| Advanced XML output | 11 |
-| REST client の設定 | 9 |
+| 子パイプラインが Partial / Unsupported であることだけが原因のワークフロー | 465 件の大半 |
+| Rows to / from result（ワークフローのアクション間で行を渡す） | 18 |
+| Kafka consumer / producer | 13 |
+| Advanced XML output | 10 |
+| Vector 型を使う Data grid | 8 |
+| ファイル名をフィールドから読む Parquet 入力、別の Transform の `?` 値を使う Table input | 各 5 |
+| URL から読む、またはフィールドから `[*]` パスで読む JSON 入力 | 4 |
 
-ほかに小さな原因として、Data grid の vector / JSON 型、ファイル名をフィールドから読む Parquet 入力、代入だけではない JavaScript がある。
+ほかに小さな原因として、Data grid の JSON 型、代入だけではない JavaScript、Database join、Execute SQL script、Mask fields、Repeat fields がある。
 
 ## 出力の照合
 
@@ -90,3 +89,4 @@ hoppin hop analyze apache-hop-2.20.0/integration-tests        # 読みやすい�
 | 2026-12-17 | main（Phase 7: JavaScript を `calc` に変換、Get data from XML、Pipeline / Workflow executor） | 76.2 % | 82.1 % |
 | 2026-12-17 | main（Phase 7: パイプラインのユニットテスト、`run-tests`） | 76.2 % | 90.8 % |
 | 2026-12-17 | main（Phase 7: 複数ファイルを 1 つの入力として読む、SQL ファイルの実行、Concat fields、Coalesce） | 76.5 % | 90.8 % |
+| 2026-12-18 | 0.6.3（フィールドから読む JSON、HTTP client / post、Set variables、型を考慮したテスト照合） | 77.1 % | 90.8 % |
