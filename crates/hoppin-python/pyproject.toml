@@ -1,0 +1,31 @@
+[build-system]
+requires = ["maturin>=1.9,<2"]
+build-backend = "maturin"
+
+[project]
+name = "hoppin"
+description = "Lightweight, fast ETL in a single binary: run Hoppin pipelines and read Excel / CSV from Python"
+readme = "README.md"
+license = "Apache-2.0"
+requires-python = ">=3.9"
+dynamic = ["version"]
+keywords = ["etl", "excel", "csv", "pipeline", "apache-hop"]
+classifiers = [
+    "Programming Language :: Rust",
+    "Programming Language :: Python :: 3",
+    "Topic :: Database",
+]
+
+[project.optional-dependencies]
+pandas = ["pandas"]
+polars = ["polars"]
+arrow = ["pyarrow"]
+
+[project.urls]
+Homepage = "https://github.com/kent-tokyo/hoppin"
+Documentation = "https://github.com/kent-tokyo/hoppin/blob/main/docs/python.md"
+
+[tool.maturin]
+python-source = "python"
+module-name = "hoppin._hoppin"
+features = ["python", "pyo3/extension-module"]

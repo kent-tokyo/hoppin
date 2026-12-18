@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-18
+
+Hoppin from Python: `pip install hoppin` gives one wheel per OS (Python 3.9 or later) that runs pipelines and workflows, imports Apache Hop files, reads files into tables for pandas / Polars / Arrow and builds pipelines step by step, all in Hoppin's engine.
+
+**Pull requests:** #162 (reviewed and closed; its work lands here), #177.
+
+### Added
+
+- Python package `hoppin` (crates/hoppin-python, PyO3 + maturin; Python 3.9 or later, one abi3 wheel per OS). `hoppin.run()` runs a pipeline or workflow file and returns what it did; `read_csv` / `read_excel` / `read_json` / `read_parquet` / `read_xml` / `read_db` return a `Table` with typed Python values (`Decimal`, `date`, `datetime`) that converts to pandas, Polars or Arrow; `scan_...` starts a pipeline built step by step (`filter`, `calc`, `cast`, `group_by`, `join`, `lookup`, ..., any step with `step()`), run with `collect()`, `write_csv` / `write_excel` / `write_json` / `write_parquet` / `write_db`, or saved as a definition for `hoppin run`. Runs release the GIL; errors raise `hoppin.HoppinError` with the command line's messages. See docs/python.md. Wheels for Linux (x86_64, aarch64), macOS (Apple silicon, Intel) and Windows are published to PyPI with each release (`release-python.yml`, Trusted Publishing). ([#177])
+- `hoppin.import_hop("x.hpl")` converts an Apache Hop pipeline or workflow in memory, like `hoppin hop import` (a workflow brings every file it runs). On the result, `validate()` opens the inputs and checks every step's columns without running anything, `run(params=...)` runs it, `save()` writes the definitions next to the Hop files, and `notes` lists what was not carried over. ([#177])
+
 ## [0.7.3] - 2026-12-18
 
 Hop import reaches its goal: 1,009 of the 2,521 pipelines and workflows in Apache Hop 2.20's integration tests import (40.0 %, from 35.0 % in 0.7.0), and 22.0 % import without any warning (goal 20 %). New: Kafka input and output, YAML input, row counts and SQL from each row in `db-query`, median / percentile / standard deviation aggregates, and Hop's JSON normalize input, Simple mapping (placed inline), Execute SQL script, Sorted merge and more. Transforms with a Hoppin equivalent: 80.6 %.
@@ -679,7 +690,8 @@ First published release (`hoppin` (CLI, `cargo install hoppin`), `hoppin-core`, 
 
 - `--on-missing delete`: months with no file are now deleted without being required in the stage checks, so the run no longer aborts; a run where every month is cleared skips the stage entirely. Cleared months are recorded in the new `cleared_periods` history column ([#7])
 
-[Unreleased]: https://github.com/kent-tokyo/hoppin/compare/v0.7.3...HEAD
+[Unreleased]: https://github.com/kent-tokyo/hoppin/compare/v0.8.0...HEAD
+[0.8.0]: https://github.com/kent-tokyo/hoppin/compare/v0.7.3...v0.8.0
 [0.7.3]: https://github.com/kent-tokyo/hoppin/compare/v0.7.2...v0.7.3
 [0.7.2]: https://github.com/kent-tokyo/hoppin/compare/v0.7.1...v0.7.2
 [0.7.1]: https://github.com/kent-tokyo/hoppin/compare/v0.7.0...v0.7.1
@@ -770,6 +782,7 @@ First published release (`hoppin` (CLI, `cargo install hoppin`), `hoppin-core`, 
 [#174]: https://github.com/kent-tokyo/hoppin/pull/174
 [#175]: https://github.com/kent-tokyo/hoppin/pull/175
 [#176]: https://github.com/kent-tokyo/hoppin/pull/176
+[#177]: https://github.com/kent-tokyo/hoppin/pull/177
 [#159]: https://github.com/kent-tokyo/hoppin/pull/159
 [#158]: https://github.com/kent-tokyo/hoppin/pull/158
 [#157]: https://github.com/kent-tokyo/hoppin/pull/157
