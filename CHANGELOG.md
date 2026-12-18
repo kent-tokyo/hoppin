@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- Expression functions `workdays_between(from, to)` (Monday to Friday, both days counted), `base64_encode(s)` and `base64_decode(s)`; Hop's Calculator DATE_WORKING_DIFF, BASE64_ENCODE(_PADDED), BASE64_DECODE and Formula NETWORKDAYS import into them ([#NN]).
+- Expression functions `workdays_between(from, to)` (Monday to Friday, both days counted), `base64_encode(s)` and `base64_decode(s)`; Hop's Calculator DATE_WORKING_DIFF, BASE64_ENCODE(_PADDED), BASE64_DECODE and Formula NETWORKDAYS import into them ([#191]).
 - `mask` step: replaces personal data with a prefix, a running number (or a UUID) and a suffix, the same value always the same masked value with `remember`, also across columns that share a `pattern`; or blanks it (`value = "null"` / `"empty"`). Hop's Mask fields imports into it, with its masking patterns kept in memory or not at all (patterns kept in a database table are not supported yet). Hop transforms unit tests: 80 of 86 pass (from 78) ([#190]).
 - Hop import: Data grid / Generate rows whole numbers with a zero-padding format (`000000`) read as numbers (`000042` → 42) ([#190]).
 
@@ -863,6 +863,7 @@ First published release (`hoppin` (CLI, `cargo install hoppin`), `hoppin-core`, 
 [#188]: https://github.com/kent-tokyo/hoppin/pull/188
 [#189]: https://github.com/kent-tokyo/hoppin/pull/189
 [#190]: https://github.com/kent-tokyo/hoppin/pull/190
+[#191]: https://github.com/kent-tokyo/hoppin/pull/191
 [#159]: https://github.com/kent-tokyo/hoppin/pull/159
 [#158]: https://github.com/kent-tokyo/hoppin/pull/158
 [#157]: https://github.com/kent-tokyo/hoppin/pull/157
