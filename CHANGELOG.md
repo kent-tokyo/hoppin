@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.7.2] - 2026-12-18
+
+Output match with Apache Hop reaches its goal: 58 of 61 runnable Hop unit tests pass on the imported pipelines (95 %, from 51). New: `diff` reports what changed as JSON and keeps columns from either version, `split-rows` handles enclosed parts, `to_text` writes a fixed number of decimals, and `regex_replace` can use its replacement as written.
+
+**Pull requests:** #165.
+
+### Added
+
+- `diff` takes `changes` (a column with what changed as JSON, like Hop's merge rows difference field) and `keep` (columns copied from the old or new row, `keep = { old_name = "reference.name" }`); `split-rows` takes `enclosure` (`a,"b, c"` splits into `a` and `b, c`); `to_text(x, decimals)` writes a number with exactly that many decimals (`60.0`); `regex_replace` takes a 4th argument `true` to use the replacement as written. `hoppin hop import` uses them for Hop's Merge rows (diff field, pass-through fields), Split field to rows (enclosure), Select values number-to-text masks and Replace in string without regular expressions. ([#NN])
+
+### Fixed
+
+- Hop unit tests on the imported pipelines: 58 of 61 now pass (95 %, from 51), the 0.7.2 target. Fixes found by them: a Hop data set file is read by position like Hop does (its header names may differ from the field names); `regex_replace` replaces empty matches next to another match as Java and Python do (`\s*` → " " turns `a b` into ` a  b `); Hop data grid values and Replace in string replacements keep their leading and trailing spaces; a number in a condition (`AND(2; 3)` in a Formula) is true unless it is zero; Replace in string with `$` or `\` in a plain (non-regex) replacement no longer reads it as a group. ([#NN])
+
 ## [0.7.1] - 2026-12-18
 
 Quality fixes from the 0.7.0 review: Hop Formula's unary minus and `%` keep their precedence, joins of large key groups and cross joins stream instead of holding every pair in memory, and pipeline tests read expected files more strictly (NULL rows in one-column files, short rows, unclosed quotes, missing captures and missing columns).
@@ -630,7 +644,8 @@ First published release (`hoppin` (CLI, `cargo install hoppin`), `hoppin-core`, 
 
 - `--on-missing delete`: months with no file are now deleted without being required in the stage checks, so the run no longer aborts; a run where every month is cleared skips the stage entirely. Cleared months are recorded in the new `cleared_periods` history column ([#7])
 
-[Unreleased]: https://github.com/kent-tokyo/hoppin/compare/v0.7.1...HEAD
+[Unreleased]: https://github.com/kent-tokyo/hoppin/compare/v0.7.2...HEAD
+[0.7.2]: https://github.com/kent-tokyo/hoppin/compare/v0.7.1...v0.7.2
 [0.7.1]: https://github.com/kent-tokyo/hoppin/compare/v0.7.0...v0.7.1
 [0.7.0]: https://github.com/kent-tokyo/hoppin/compare/v0.6.3...v0.7.0
 [0.6.3]: https://github.com/kent-tokyo/hoppin/compare/v0.6.2...v0.6.3

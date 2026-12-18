@@ -1303,12 +1303,14 @@ fn map_text(k: &StepKind, f: &mut impl FnMut(&str) -> String) -> StepKind {
             regex,
             to,
             number,
+            enclosure,
         } => StepKind::SplitRows {
             column: f(column),
             separator: f(separator),
             regex: *regex,
             to: o(to, f),
             number: o(number, f),
+            enclosure: enclosure.clone(),
         },
         StepKind::Sequence {
             column,
@@ -1348,6 +1350,8 @@ fn map_text(k: &StepKind, f: &mut impl FnMut(&str) -> String) -> StepKind {
             keys,
             values,
             flag,
+            changes,
+            keep,
             memory,
         } => StepKind::Diff {
             reference: f(reference),
@@ -1355,6 +1359,8 @@ fn map_text(k: &StepKind, f: &mut impl FnMut(&str) -> String) -> StepKind {
             keys: keys.iter().map(|c| f(c)).collect(),
             values: values.iter().map(|c| f(c)).collect(),
             flag: f(flag),
+            changes: o(changes, f),
+            keep: keep.iter().map(|(a, b)| (f(a), f(b))).collect(),
             memory: o(memory, f),
         },
         StepKind::Dimension(d) => {
@@ -1779,9 +1785,13 @@ pub(crate) fn transform(step: &StepDef) -> Result<Option<Box<dyn Transform + Sen
             regex,
             to,
             number,
+            enclosure,
         } => Some(Box::new(crate::transform::SplitRows::new(
             column.clone(),
-            separator_of(step, separator, *regex)?,
+            match enclosure.as_deref().and_then(|e| e.chars().next()) {
+                Some(q) => crate::transform::Separator::Enclosed(separator.clone(), q),
+                None => separator_of(step, separator, *regex)?,
+            },
             to.clone(),
             number.clone(),
         ))),
@@ -1842,14 +1852,15 @@ pub(crate) fn transform(step: &StepDef) -> Result<Option<Box<dyn Transform + Sen
             keys,
             values,
             flag,
+            changes,
+            keep,
             memory,
             ..
-        } => Some(Box::new(crate::join::Diff::new(
-            keys.clone(),
-            values.clone(),
-            flag.clone(),
-            mem(memory)?,
-        ))),
+        } => Some(Box::new(
+            crate::join::Diff::new(keys.clone(), values.clone(), flag.clone(), mem(memory)?)
+                .with_changes(changes.clone())
+                .with_keep(keep.clone()),
+        )),
         StepKind::Dimension(d) => Some(Box::new(crate::dimension::Dimension::new((**d).clone()))),
         StepKind::Window { group, columns } => Some(Box::new(crate::window::Window::new(
             group.clone(),

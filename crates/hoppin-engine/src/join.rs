@@ -723,6 +723,11 @@ pub struct Diff {
     keys: Vec<String>,
     values: Vec<String>,
     flag: String,
+    changes: Option<String>,
+    keep: Vec<(String, String)>,
+    /// Positions of the kept columns: (from the reference, column).
+    keep_at: Vec<(bool, usize)>,
+    value_names: Vec<String>,
     compare_schema: Option<Schema>,
     ki: Vec<usize>,
     vi: Vec<usize>,
@@ -747,11 +752,43 @@ impl Diff {
             keys,
             values,
             flag,
+            changes: None,
+            keep: Vec::new(),
+            keep_at: Vec::new(),
+            value_names: Vec::new(),
             compare_schema: None,
             ki: Vec::new(),
             vi: Vec::new(),
             map: Vec::new(),
         }
+    }
+}
+
+impl Diff {
+    /// Adds a column with the changed values as JSON, like Hop's
+    /// difference field.
+    pub fn with_changes(mut self, column: Option<String>) -> Diff {
+        self.changes = column;
+        self
+    }
+
+    /// Copies columns from the reference or the compared rows: (new name,
+    /// `reference.col` or `compare.col`).
+    pub fn with_keep(mut self, keep: Vec<(String, String)>) -> Diff {
+        self.keep = keep;
+        self
+    }
+}
+
+/// A value as JSON for the changes column.
+fn json_value(v: &Value) -> serde_json::Value {
+    match v {
+        Value::Null => serde_json::Value::Null,
+        Value::Bool(b) => serde_json::Value::Bool(*b),
+        Value::Int(_) | Value::Float(_) | Value::Decimal(_) => {
+            serde_json::from_str(&v.to_string()).unwrap_or_else(|_| v.to_string().into())
+        }
+        _ => serde_json::Value::String(v.to_string()),
     }
 }
 
@@ -796,11 +833,48 @@ impl Transform for Diff {
                 ),
             ));
         }
+        self.value_names = self
+            .vi
+            .iter()
+            .map(|&i| input.fields[i].name.clone())
+            .collect();
         self.reference.output_schema(input)?;
         self.compare.output_schema(&compare)?;
         let mut fields = input.fields.clone();
+        if let Some(c) = &self.changes {
+            fields.push(Field::new(c.clone(), DataType::String));
+        }
         fields.push(Field::new(self.flag.clone(), DataType::String));
-        Ok(Schema::new(fields))
+        self.keep_at.clear();
+        for (to, from) in &self.keep {
+            let (side, col) = from.split_once('.').unwrap_or(("reference", from));
+            let (reference, schema) = match side {
+                "compare" => (false, &compare),
+                _ => (true, input),
+            };
+            let i = schema.index_of(col).ok_or_else(|| {
+                DataError::new(
+                    Location::default(),
+                    format!("keep.{to}: {}", crate::suggest::unknown_column(col, schema)),
+                )
+            })?;
+            let mut f = schema.fields[i].clone();
+            f.name = to.clone();
+            fields.push(f);
+            self.keep_at.push((reference, i));
+        }
+        let out = Schema::new(fields);
+        let mut seen = std::collections::HashSet::new();
+        if let Some(dup) = out.fields.iter().find(|f| !seen.insert(f.name.as_str())) {
+            return Err(DataError::new(
+                Location::default(),
+                format!(
+                    "the diff would write the column `{}` twice; rename it in `keep`, `changes` or `flag`",
+                    dup.name
+                ),
+            ));
+        }
+        Ok(out)
     }
 
     fn second_input(&mut self, schema: &Schema) -> Result<(), DataError> {
@@ -820,14 +894,46 @@ impl Transform for Diff {
         let ki = self.ki.clone();
         let ci: Vec<usize> = ki.iter().map(|&i| self.map[i]).collect();
         let (vi, map) = (self.vi.clone(), self.map.clone());
+        let names = self.value_names.clone();
+        let changes = self.changes.is_some();
+        let keep_at = self.keep_at.clone();
         let mut a = Groups::new(self.reference.finish()?, ki.clone())?;
         let mut b = Groups::new(self.compare.finish()?, ci.clone())?;
         let mut ag = a.group()?;
         let mut bg = b.group()?;
-        let flagged = |mut values: Vec<Value>, row: u64, flag: &str| {
+        // Adds the changes, the flag and the kept columns.
+        let flagged = move |mut values: Vec<Value>,
+                            row: u64,
+                            flag: &str,
+                            old: Option<&Row>,
+                            new: Option<&Row>| {
+            if changes {
+                let mut list = Vec::new();
+                if let (Some(o), "changed") = (old, flag) {
+                    for (k, &i) in vi.iter().enumerate() {
+                        let (x, y) = (&o.values[i], &values[i]);
+                        if cmp_values(x, y) != Ordering::Equal {
+                            let mut m = serde_json::Map::new();
+                            m.insert("from".into(), json_value(x));
+                            m.insert("to".into(), json_value(y));
+                            let mut c = serde_json::Map::new();
+                            c.insert(names[k].clone(), serde_json::Value::Object(m));
+                            list.push(serde_json::Value::Object(c));
+                        }
+                    }
+                }
+                values.push(Value::Text(
+                    serde_json::json!({ "changes": list }).to_string(),
+                ));
+            }
             values.push(Value::Text(flag.to_string()));
+            for &(reference, i) in &keep_at {
+                let side = if reference { old } else { new };
+                values.push(side.map_or(Value::Null, |r| r.values[i].clone()));
+            }
             Row { row, values }
         };
+        let vi = self.vi.clone();
         let from_compare =
             move |r: &Row| -> Vec<Value> { map.iter().map(|&j| r.values[j].clone()).collect() };
         let mut out: std::vec::IntoIter<Row> = Vec::new().into_iter();
@@ -846,11 +952,11 @@ impl Transform for Diff {
                     let rows = match order {
                         Ordering::Less => std::mem::replace(&mut ag, a.group()?)
                             .into_iter()
-                            .map(|r| flagged(r.values, r.row, "deleted"))
+                            .map(|r| flagged(r.values.clone(), r.row, "deleted", Some(&r), None))
                             .collect(),
                         Ordering::Greater => std::mem::replace(&mut bg, b.group()?)
                             .into_iter()
-                            .map(|r| flagged(from_compare(&r), r.row, "new"))
+                            .map(|r| flagged(from_compare(&r), r.row, "new", None, Some(&r)))
                             .collect(),
                         Ordering::Equal => {
                             let x = std::mem::replace(&mut ag, a.group()?);
@@ -866,12 +972,18 @@ impl Transform for Diff {
                                                 == Ordering::Equal
                                         });
                                         let flag = if same { "identical" } else { "changed" };
-                                        flagged(values, new.row, flag)
+                                        flagged(values, new.row, flag, Some(old), Some(new))
                                     }
-                                    (Some(old), None) => {
-                                        flagged(old.values.clone(), old.row, "deleted")
+                                    (Some(old), None) => flagged(
+                                        old.values.clone(),
+                                        old.row,
+                                        "deleted",
+                                        Some(old),
+                                        None,
+                                    ),
+                                    (None, Some(new)) => {
+                                        flagged(from_compare(new), new.row, "new", None, Some(new))
                                     }
-                                    (None, Some(new)) => flagged(from_compare(new), new.row, "new"),
                                     (None, None) => unreachable!("k < n"),
                                 });
                             }
@@ -1072,6 +1184,47 @@ mod tests {
         d.second_input(&schema(&["k"])).unwrap();
         let e = d.output_schema(&schema(&["k", "a"])).unwrap_err();
         assert!(e.to_string().contains("every column"), "{e}");
+    }
+
+    /// Hop's merge rows with a difference field and pass-through columns.
+    #[test]
+    fn diff_changes_and_kept_columns() {
+        let mut d = Diff::new(vec!["k".into()], Vec::new(), "flag".into(), None)
+            .with_changes(Some("changes".into()))
+            .with_keep(vec![
+                ("old_a".into(), "reference.a".into()),
+                ("new_a".into(), "compare.a".into()),
+            ]);
+        d.second_input(&schema(&["k", "a"])).unwrap();
+        let s = d.output_schema(&schema(&["k", "a"])).unwrap();
+        let names: Vec<&str> = s.fields.iter().map(|f| f.name.as_str()).collect();
+        assert_eq!(names, ["k", "a", "changes", "flag", "old_a", "new_a"]);
+        for (i, v) in [["1", "x"], ["2", "y"]].iter().enumerate() {
+            d.apply(row(i as u64 + 1, v)).unwrap();
+        }
+        for (i, v) in [["1", "X"], ["3", "z"]].iter().enumerate() {
+            d.apply_second(row(i as u64 + 1, v)).unwrap();
+        }
+        let out: Vec<Row> = d.finish().unwrap().map(|r| r.unwrap()).collect();
+        let text = |r: &Row| -> Vec<String> { r.values.iter().map(|v| v.to_string()).collect() };
+        assert_eq!(
+            text(&out[0])[2..],
+            [
+                r#"{"changes":[{"a":{"from":"x","to":"X"}}]}"#,
+                "changed",
+                "x",
+                "X"
+            ]
+        );
+        assert_eq!(text(&out[1])[2..4], [r#"{"changes":[]}"#, "deleted"]);
+        assert!(out[1].values[5].is_null(), "no compared row");
+        assert!(out[2].values[4].is_null(), "no reference row");
+        // A kept column that already exists is refused.
+        let mut d = Diff::new(vec!["k".into()], Vec::new(), "flag".into(), None)
+            .with_keep(vec![("a".into(), "reference.a".into())]);
+        d.second_input(&schema(&["k", "a"])).unwrap();
+        let e = d.output_schema(&schema(&["k", "a"])).unwrap_err();
+        assert!(e.to_string().contains("twice"), "{e}");
     }
 
     /// A cross join (every row is one key group) of 300 x 200 rows with a

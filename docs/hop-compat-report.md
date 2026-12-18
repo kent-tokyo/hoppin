@@ -49,16 +49,11 @@ Smaller causes: Repeat fields, Combination lookup, SQL file output, SFTP put, Pr
 
 ## Output checks
 
-Hop's own unit tests compare a pipeline's rows with golden data sets; `hoppin hop import` converts them and `hoppin test` runs them ([Pipeline tests](tests.md)). On the `transforms` project of the integration tests, 182 of 184 unit tests import, the pipelines of 61 of them import today, and **51 of those 61 tests pass** (84 %), compared by type (`typed`: NULL is not empty text, numbers and dates by value, text exactly; a number column with a format such as `0.00` is rounded to its decimals first, as Hop writes it). The 10 that fail:
+Hop's own unit tests compare a pipeline's rows with golden data sets; `hoppin hop import` converts them and `hoppin test` runs them ([Pipeline tests](tests.md)). On the `transforms` project of the integration tests, 182 of 184 unit tests import, the pipelines of 61 of them import today, and **58 of those 61 tests pass** (95 %), compared by type (`typed`: NULL is not empty text, numbers and dates by value, text exactly; a number column with a format such as `0.00` is rounded to its decimals first, as Hop writes it). The 3 that fail:
 
 | Test | Difference |
 | --- | --- |
-| 0006-groupby-ignore-aggregate | A number turned into text is `60`, Hop writes `60.0` |
-| 0019-split-field-to-rows-enclosure | Split field to rows ignores the enclosure |
-| 0026-replace-in-string, 0026-replace-in-string-with-backslash | Regular expression and backslash cases of Replace in string |
-| 0042-formula-logical | `AND` / `OR` on numbers |
 | 0043-checksum | Binary checksums and NULL values in the golden data |
-| 0077-merge-rows-diff, 0077-merge-rows-passthrough | Merge rows' difference fields and passed-through columns are named differently |
 | 0084-string-to-timestamp-6306 | Hop's error descriptions and codes in the error rows |
 | 0116-vector-lazy-conversion | Vectors are written `[1,2,3]`, Hop writes `[1.0,2.0,3.0]` |
 

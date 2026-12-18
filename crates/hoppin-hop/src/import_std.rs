@@ -290,7 +290,7 @@ pub(crate) fn standard(s: &Step, notes: &mut Vec<String>) -> Option<Result<Vec<S
         "CheckSum" => checksum(s, notes),
         "Sequence" | "FieldsChangeSequence" => sequence(s),
         "FieldSplitter" => field_splitter(s, notes),
-        "SplitFieldToRows3" => split_to_rows(s, notes),
+        "SplitFieldToRows3" => split_to_rows(s),
         "Normaliser" => normaliser(s),
         "Denormaliser" => denormaliser(s, notes),
         "AnalyticQuery" => analytic_query(s),
@@ -426,10 +426,8 @@ fn grid(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>, String> {
             .map(|d| {
                 d.children_named("line")
                     .map(|l| {
-                        let mut items: Vec<String> = l
-                            .children_named("item")
-                            .map(|i| i.text.trim().to_string())
-                            .collect();
+                        let mut items: Vec<String> =
+                            l.children_named("item").map(|i| i.text.clone()).collect();
                         items.resize(columns.len(), String::new());
                         items
                     })
@@ -714,11 +712,34 @@ fn replace_string(f: &Element) -> Result<(String, String), String> {
         pattern = format!("(?i){pattern}");
     }
     let replacement = if let Some(field) = txt(f, "replace_field_by_string") {
+        if !regex {
+            return Ok((
+                txt(f, "out_stream_name").unwrap_or(input).to_string(),
+                format!(
+                    "regex_replace({}, {}, {}, true)",
+                    column(input),
+                    text(&pattern),
+                    column(field)
+                ),
+            ));
+        }
         column(field)
     } else if flag(f, "set_empty_string") {
         text("")
     } else {
-        let by = f.text_of("replace_by_string").unwrap_or("");
+        // Spaces count: Hop replaces with " " as written.
+        let by = f.raw_text_of("replace_by_string").unwrap_or("");
+        if !regex {
+            return Ok((
+                txt(f, "out_stream_name").unwrap_or(input).to_string(),
+                format!(
+                    "regex_replace({}, {}, {}, true)",
+                    column(input),
+                    text(&pattern),
+                    text(by)
+                ),
+            ));
+        }
         text(&if regex {
             // Java's `$1` is `${1}` here (so `$1a` stays group 1 then `a`).
             let mut out = String::new();
@@ -1633,13 +1654,31 @@ fn merge_rows(s: &Step) -> Result<Vec<StepDef>, String> {
             keys,
             values: names("values", "value"),
             flag: txt(e, "flag_field").unwrap_or("flagfield").to_string(),
+            changes: txt(e, "diff-field").map(str::to_string),
+            keep: e
+                .child("passthrough-fields")
+                .map(|g| {
+                    g.children_named("passthrough-field")
+                        .filter_map(|p| {
+                            let col = txt(p, "sourceField")?;
+                            let side = if flag(p, "referenceField") {
+                                "reference"
+                            } else {
+                                "compare"
+                            };
+                            let to = txt(p, "renameTo").unwrap_or(col);
+                            Some((to.to_string(), format!("{side}.{col}")))
+                        })
+                        .collect()
+                })
+                .unwrap_or_default(),
             memory: None,
         },
         note: None,
     }])
 }
 
-fn split_to_rows(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>, String> {
+fn split_to_rows(s: &Step) -> Result<Vec<StepDef>, String> {
     let e = &s.element;
     let column = txt(e, "splitfield").ok_or("no field to split")?;
     let separator = e
@@ -1650,12 +1689,6 @@ fn split_to_rows(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>, Stri
         return Err("no delimiter".into());
     }
     let to = txt(e, "newfield").ok_or("no new field name")?;
-    if txt(e, "enclosure").is_some() {
-        notes.push(format!(
-            "{}: the enclosure is not used; a separator inside quotes splits too",
-            s.name
-        ));
-    }
     let number = if flag(e, "rownum") {
         if !flag(e, "resetrownumber") {
             return Err(
@@ -1678,6 +1711,9 @@ fn split_to_rows(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>, Stri
             regex: flag(e, "delimiter_is_regex"),
             to: Some(to.to_string()),
             number,
+            enclosure: txt(e, "enclosure")
+                .filter(|q| !q.is_empty() && !flag(e, "delimiter_is_regex"))
+                .map(str::to_string),
         },
         note: None,
     }];
@@ -1712,7 +1748,7 @@ mod tests {
             replace_string(&f).unwrap(),
             (
                 "電話".into(),
-                r#"regex_replace(電話, "(?i)\(03\)", "$$1")"#.into()
+                r#"regex_replace(電話, "(?i)\(03\)", "$1", true)"#.into()
             )
         );
         let f = el(
