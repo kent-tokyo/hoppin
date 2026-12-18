@@ -36,7 +36,7 @@ fn analyze_text() {
     assert!(
         out.contains("02-monthly-summary.hpl  [Partial]")
             && out.contains("main.hwf  [Unsupported]")
-            && out.contains("roadmap Phases 1-5 released")
+            && out.contains("roadmap Phases 1-7 released")
             && !out.contains("Phases 1 and 2 are released"),
         "{out}"
     );
