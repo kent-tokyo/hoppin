@@ -6,7 +6,7 @@ use hoppin_core::date::{Date, Timestamp, parse_date, parse_timestamp};
 use regex::Regex;
 use rust_decimal::{Decimal, RoundingStrategy};
 
-use crate::expr::{Expr, Num, conform, dec_value, num, numeric, truth, unify};
+use crate::expr::{Expr, Num, conform_into, dec_value, num, numeric, truth, unify};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum F {
@@ -209,6 +209,9 @@ pub struct Func {
     name: &'static str,
     re: Option<Regex>,
     pattern: Option<Vec<Pat>>,
+    /// [`Func::data_type`] of the resolved arguments, so that it isn't
+    /// worked out again for every row.
+    ty: Option<DataType>,
 }
 
 impl Func {
@@ -254,6 +257,7 @@ impl Func {
             name: canon,
             re: None,
             pattern: None,
+            ty: None,
         };
         match f {
             F::RegexReplace | F::RegexMatch | F::RegexExtract => {
@@ -277,6 +281,17 @@ impl Func {
     /// Checks resolved arguments (nothing to check yet beyond parsing).
     pub fn check(&self, _args: &[Expr]) -> Result<(), String> {
         Ok(())
+    }
+
+    /// Notes the result type once the arguments are resolved.
+    pub(crate) fn set_type(&mut self, args: &[Expr]) {
+        self.ty = None;
+        self.ty = Some(self.data_type(args));
+    }
+
+    /// The result type: noted at resolve time, or worked out.
+    pub fn result_type(&self, args: &[Expr]) -> DataType {
+        self.ty.unwrap_or_else(|| self.data_type(args))
     }
 
     pub fn data_type(&self, args: &[Expr]) -> DataType {
@@ -381,8 +396,7 @@ impl Func {
     /// Calls the function on a row. The result has [`Func::data_type`].
     pub fn call(&self, args: &[Expr], row: &[Value]) -> Result<Value, String> {
         let v = self.raw(args, row)?;
-        let ty = self.data_type(args);
-        Ok(conform(&v, ty).unwrap_or(v))
+        Ok(conform_into(v, self.result_type(args)))
     }
 
     fn raw(&self, args: &[Expr], row: &[Value]) -> Result<Value, String> {
@@ -1266,36 +1280,40 @@ fn date_pattern(p: &str) -> Result<Vec<Pat>, String> {
 }
 
 fn format_with(p: &[Pat], t: Timestamp) -> String {
-    let mut s = String::new();
+    use std::fmt::Write as _;
+    let mut s = String::with_capacity(p.len() * 4);
     for x in p {
-        let (v, two) = match x {
-            Pat::Year4 => {
-                s.push_str(&format!("{:04}", t.date.year));
-                continue;
-            }
-            Pat::Year2 => (t.date.year as u32 % 100, true),
-            Pat::Month(w) => (t.date.month as u32, *w),
-            Pat::Day(w) => (t.date.day as u32, *w),
-            Pat::Hour(w) => (t.hour as u32, *w),
-            Pat::Minute(w) => (t.minute as u32, *w),
-            Pat::Second(w) => (t.second as u32, *w),
+        // Writing to a String does not fail.
+        let _ = match x {
+            Pat::Year4 => write!(s, "{:04}", t.date.year),
+            Pat::Year2 => write!(s, "{:02}", t.date.year as u32 % 100),
+            Pat::Month(w) => two(&mut s, t.date.month as u32, *w),
+            Pat::Day(w) => two(&mut s, t.date.day as u32, *w),
+            Pat::Hour(w) => two(&mut s, t.hour as u32, *w),
+            Pat::Minute(w) => two(&mut s, t.minute as u32, *w),
+            Pat::Second(w) => two(&mut s, t.second as u32, *w),
             Pat::Fraction(n) => {
                 let f = format!("{:09}", t.nanos);
                 s.push_str(&f[..(*n).min(9)]);
-                continue;
+                Ok(())
             }
             Pat::Lit(l) => {
                 s.push_str(l);
-                continue;
+                Ok(())
             }
         };
-        if two {
-            s.push_str(&format!("{v:02}"));
-        } else {
-            s.push_str(&v.to_string());
-        }
     }
     s
+}
+
+/// `v` with two digits at least when `two`.
+fn two(s: &mut String, v: u32, two: bool) -> std::fmt::Result {
+    use std::fmt::Write as _;
+    if two {
+        write!(s, "{v:02}")
+    } else {
+        write!(s, "{v}")
+    }
 }
 
 fn parse_with(p: &[Pat], s: &str) -> Option<Timestamp> {
