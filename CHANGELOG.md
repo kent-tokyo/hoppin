@@ -9,8 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- `mask` step: replaces personal data with a prefix, a running number (or a UUID) and a suffix, the same value always the same masked value with `remember`, also across columns that share a `pattern`; or blanks it (`value = "null"` / `"empty"`). Hop's Mask fields imports into it, with its masking patterns kept in memory or not at all (patterns kept in a database table are not supported yet). Hop transforms unit tests: 80 of 86 pass (from 78) ([#NN]).
-- Hop import: Data grid / Generate rows whole numbers with a zero-padding format (`000000`) read as numbers (`000042` → 42) ([#NN]).
+- `mask` step: replaces personal data with a prefix, a running number (or a UUID) and a suffix, the same value always the same masked value with `remember`, also across columns that share a `pattern`; or blanks it (`value = "null"` / `"empty"`). Hop's Mask fields imports into it, with its masking patterns kept in memory or not at all (patterns kept in a database table are not supported yet). Hop transforms unit tests: 80 of 86 pass (from 78) ([#190]).
+- Hop import: Data grid / Generate rows whole numbers with a zero-padding format (`000000`) read as numbers (`000042` → 42) ([#190]).
 
 ### Changed
 
@@ -18,7 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- Python release: when the release workflow could not reach GitHub to look for the version tag, it took the version as untagged and built the wheels without publishing them (0.8.2 had to be published by hand); it now tries again and fails instead ([#NN]).
+- Python release: when the release workflow could not reach GitHub to look for the version tag, it took the version as untagged and built the wheels without publishing them (0.8.2 had to be published by hand); it now tries again and fails instead ([#190]).
 - SQL Server: reading a table's columns or primary key is retried when SQL Server picks it as a deadlock victim (DDL on other connections at the same time); before, `db-output` could stop with "cannot read the primary key ... chosen as the deadlock victim" ([#188]).
 
 ## [0.8.2] - 2026-12-18
@@ -861,6 +861,7 @@ First published release (`hoppin` (CLI, `cargo install hoppin`), `hoppin-core`, 
 [#187]: https://github.com/kent-tokyo/hoppin/pull/187
 [#188]: https://github.com/kent-tokyo/hoppin/pull/188
 [#189]: https://github.com/kent-tokyo/hoppin/pull/189
+[#190]: https://github.com/kent-tokyo/hoppin/pull/190
 [#159]: https://github.com/kent-tokyo/hoppin/pull/159
 [#158]: https://github.com/kent-tokyo/hoppin/pull/158
 [#157]: https://github.com/kent-tokyo/hoppin/pull/157
