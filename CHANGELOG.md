@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- Pipeline step `repeat` (fill down: carry a value to the following rows when it is empty, only from a group's first row, or when a condition holds) and workflow action `join` (parallel branches meet and what follows runs once; it fails when a branch did not reach it). New function `vector_text`. `hoppin hop import` converts Hop's Repeat fields, the Join action and Select values to Vector. In Hop 2.20's integration tests 925 of 2,521 files import (36.7 %); 63 of 66 runnable Hop unit tests pass. ([#NN])
+- Pipeline step `repeat` (fill down: carry a value to the following rows when it is empty, only from a group's first row, or when a condition holds) and workflow action `join` (parallel branches meet and what follows runs once; it fails when a branch did not reach it). New function `vector_text`. `hoppin hop import` converts Hop's Repeat fields, the Join action and Select values to Vector. In Hop 2.20's integration tests 925 of 2,521 files import (36.7 %); 63 of 66 runnable Hop unit tests pass. ([#168])
 
 - `run-each` takes `file-column`: each row names the pipeline or workflow to run (a Hop `.hpl` / `.hwf` name runs the `.hoppin.toml` imported next to it). Functions `random()`, `random_int()`, `random_text()` and `uuid()`. `hoppin hop import` converts Pipeline executor with the file name in a field, Generate random value, Vector fields (kept as text such as `[0.1,0.2]`) and CrateDB connections (through the PostgreSQL protocol, with a note that CrateDB has no transactions). In Hop 2.20's integration tests 917 of 2,521 files import (36.4 %). ([#167])
 
@@ -735,6 +735,7 @@ First published release (`hoppin` (CLI, `cargo install hoppin`), `hoppin-core`, 
 [#165]: https://github.com/kent-tokyo/hoppin/pull/165
 [#166]: https://github.com/kent-tokyo/hoppin/pull/166
 [#167]: https://github.com/kent-tokyo/hoppin/pull/167
+[#168]: https://github.com/kent-tokyo/hoppin/pull/168
 [#159]: https://github.com/kent-tokyo/hoppin/pull/159
 [#158]: https://github.com/kent-tokyo/hoppin/pull/158
 [#157]: https://github.com/kent-tokyo/hoppin/pull/157
