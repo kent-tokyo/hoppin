@@ -1402,6 +1402,20 @@ fn map_text(k: &StepKind, f: &mut impl FnMut(&str) -> String) -> StepKind {
             group: group.iter().map(|c| f(c)).collect(),
             columns: columns.iter().map(|(a, b)| (f(a), f(b))).collect(),
         },
+        StepKind::Repeat { group, columns } => StepKind::Repeat {
+            group: group.iter().map(|c| f(c)).collect(),
+            columns: columns
+                .iter()
+                .map(|c| crate::repeat::RepeatColumn {
+                    to: f(&c.to),
+                    from: f(&c.from),
+                    take: match &c.take {
+                        crate::repeat::Take::When(w) => crate::repeat::Take::When(f(w)),
+                        t => t.clone(),
+                    },
+                })
+                .collect(),
+        },
         StepKind::Unpivot { key, columns } => StepKind::Unpivot {
             key: f(key),
             columns: columns.iter().map(|(a, b, c)| (f(a), f(b), f(c))).collect(),
@@ -1874,6 +1888,10 @@ pub(crate) fn transform(step: &StepDef) -> Result<Option<Box<dyn Transform + Sen
                 .with_keep(keep.clone()),
         )),
         StepKind::Dimension(d) => Some(Box::new(crate::dimension::Dimension::new((**d).clone()))),
+        StepKind::Repeat { group, columns } => Some(Box::new(
+            crate::repeat::Repeat::new(group.clone(), columns.clone())
+                .map_err(|e| format!("step `{}`: {e}", step.name))?,
+        )),
         StepKind::Window { group, columns } => Some(Box::new(crate::window::Window::new(
             group.clone(),
             columns

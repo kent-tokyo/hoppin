@@ -51,6 +51,7 @@ enum F {
     Today,
     Now,
     Random,
+    VectorText,
     RandomInt,
     RandomText,
     Uuid,
@@ -152,6 +153,7 @@ const FUNCS: &[(&str, &[&str], F, usize, usize)] = &[
     ("today", &["current_date"], F::Today, 0, 0),
     ("now", &["current_timestamp"], F::Now, 0, 0),
     ("random", &["rand"], F::Random, 0, 0),
+    ("vector_text", &[], F::VectorText, 1, 1),
     ("random_int", &[], F::RandomInt, 0, 0),
     ("random_text", &[], F::RandomText, 0, 0),
     ("uuid", &["uuid4"], F::Uuid, 0, 0),
@@ -349,7 +351,7 @@ impl Func {
             F::Now => DataType::Timestamp,
             F::Random => DataType::Float,
             F::RandomInt => DataType::Integer,
-            F::RandomText | F::Uuid => DataType::String,
+            F::RandomText | F::Uuid | F::VectorText => DataType::String,
             F::Mod => {
                 let (x, y) = (numeric(a()), numeric(args[1].data_type()));
                 if x == y { x } else { numeric(DataType::String) }
@@ -701,6 +703,25 @@ impl Func {
                 }
             }
             F::Random => Value::Float(fastrand::f64()),
+            F::VectorText => {
+                let Some(t) = text(0)? else {
+                    return Ok(Value::Null);
+                };
+                let inner = t.trim().trim_start_matches('[').trim_end_matches(']');
+                let mut parts = Vec::new();
+                for p in inner.split(',').map(str::trim).filter(|p| !p.is_empty()) {
+                    let f: f32 = p
+                        .parse()
+                        .map_err(|_| format!("vector_text(): `{p}` in `{t}` is not a number"))?;
+                    let s = f.to_string();
+                    parts.push(if s.contains(['.', 'e', 'E', 'N', 'i']) {
+                        s
+                    } else {
+                        format!("{s}.0")
+                    });
+                }
+                Value::Text(format!("[{}]", parts.join(",")))
+            }
             F::RandomInt => Value::Int(i64::from(fastrand::i32(..))),
             // 26 characters of 0-9a-v (130 random bits in base 32, as Hop).
             F::RandomText => Value::Text(
@@ -1464,6 +1485,7 @@ mod tests {
             calc("regex_replace('Tel: 03-1234', '[^0-9]', '')"),
             t("031234")
         );
+        assert_eq!(calc("vector_text('[1, 2.5,3]')"), t("[1.0,2.5,3.0]"));
         // Random values: new for each call.
         let Value::Float(r) = calc("random()") else {
             panic!("random() is a number")

@@ -85,6 +85,7 @@ Every action has a `name`, a `type` and an optional `note`. Any action can also 
 | `run-tests` | `file` or `files` | Runs [pipeline tests](tests.md); succeeds when every test passes, and the message lists what failed. |
 | `shell` | `command`; `folder` | Runs the command with `sh -c` (Linux, macOS) or `cmd /C` (Windows) in `folder` (default: the workflow's folder); succeeds when it exits with 0. The workflow's values are filled in for `${NAME}` and passed as environment variables; other `${...}` stay for the shell. The last lines of standard error are shown when it fails. |
 | `success` | | Ends the workflow successfully. |
+| `join` | | Where parallel branches meet: waits until every branch is done, then goes on once. It succeeds when each action with a hop into it reached it (a branch whose action failed with a `success` hop makes it fail). |
 | `fail` | `message` | Ends the workflow with a failure and the message. |
 
 `files` takes a path whose last part may contain `*` and `?`, such as `inbox/sales_*.csv`, or a folder (the files in it).
