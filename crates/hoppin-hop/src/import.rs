@@ -376,7 +376,8 @@ pub fn convert(
         ] {
             s = s.replace(&format!("{v}/"), "").replace(v, ".");
         }
-        s
+        // Java's temporary folder: the system's, as `${HOPPIN_TEMP}`.
+        s.replace("${java.io.tmpdir}", "${HOPPIN_TEMP}")
     };
     for st in &mut steps {
         replace_text(&mut st.kind, &here);
@@ -895,6 +896,13 @@ fn fold_file_names(file: &HopFile, notes: &mut Vec<String>) -> HopFile {
             "TextFileInput" | "TextFileInput2" if yes(e, "accept_filenames") == Some(true) => {
                 e.text_of("accept_field")
             }
+            "JsonInput"
+                if yes(e, "IsInFields") == Some(true)
+                    && yes(e, "IsAFile") == Some(true)
+                    && yes(e, "readurl") != Some(true) =>
+            {
+                e.text_of("valueField")
+            }
             _ => None,
         };
         let Some(field) = field.map(str::trim).filter(|f| !f.is_empty()) else {
@@ -918,6 +926,33 @@ fn fold_file_names(file: &HopFile, notes: &mut Vec<String>) -> HopFile {
                 "GetFileNames" | "RowGenerator" if incoming(&out, prev).is_empty() => {
                     break names_from(p, field);
                 }
+                // Get variables fed by one Generate rows of one row (or
+                // by nothing).
+                "GetVariable" => {
+                    let feeds = incoming(&out, prev);
+                    match feeds.as_slice() {
+                        [] => {}
+                        [g] if out.step(g).is_some_and(|g| {
+                            g.type_id == "RowGenerator"
+                                && g.element.text_of("limit").map(str::trim) == Some("1")
+                        }) && incoming(&out, g).is_empty()
+                            && outgoing(&out, g) == 1 =>
+                        {
+                            chain.push(g.clone());
+                        }
+                        _ => break None,
+                    }
+                    break p
+                        .element
+                        .child("fields")
+                        .and_then(|f| {
+                            f.children_named("field")
+                                .find(|x| x.text_of("name").map(str::trim) == Some(field))
+                        })
+                        .and_then(|x| x.text_of("variable"))
+                        .map(|v| v.trim().to_string())
+                        .filter(|v| !v.is_empty());
+                }
                 _ => break None,
             }
         };
@@ -926,7 +961,13 @@ fn fold_file_names(file: &HopFile, notes: &mut Vec<String>) -> HopFile {
         target.children.retain(|c| {
             !matches!(
                 c.name.as_str(),
-                "file" | "files" | "accept_filenames" | "filename_field" | "hoppin_file"
+                "file"
+                    | "files"
+                    | "accept_filenames"
+                    | "filename_field"
+                    | "hoppin_file"
+                    | "IsInFields"
+                    | "valueField"
             )
         });
         target.children.push(Element {
@@ -2196,7 +2237,14 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
 /// A JSONPath of the form `$.a.b[*].c.d` (or `$[*].c`): (`a.b`, `c.d`).
 fn json_path(path: &str) -> Option<(String, Option<String>, String)> {
     let rest = path.strip_prefix('$')?;
-    let (prefix, column) = rest.split_once("[*]")?;
+    let Some((prefix, column)) = rest.split_once("[*]") else {
+        // `$.headers.Test`: the document is one object, one row.
+        let column = rest.strip_prefix('.')?;
+        let ok = !column.is_empty()
+            && !column.contains(['[', ']', '*', '?', '(', '@'])
+            && !column.contains("..");
+        return ok.then(|| ("$".to_string(), None, column.to_string()));
+    };
     let prefix = prefix.strip_prefix('.').unwrap_or(prefix);
     let column = column.strip_prefix('.')?;
     let ok = |s: &str| {

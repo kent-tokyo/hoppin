@@ -46,7 +46,7 @@ file = "out/売上_${YM}.csv"
 | 種類 | 設定 |
 |---|---|
 | `csv-input` | `file`。`encoding`（省略時は自動判定）、`delimiter`（自動判定。タブは `\t`）、`header`（`true` / `false`。自動判定） |
-| `json-input` | `file`。`format`（`lines`: 1 行に 1 オブジェクト、`array`。自動判定）、`path`（行の配列の位置 `data.items`）、`columns`（既定は先頭 1,000 行に出てくる全キー）。入れ子のオブジェクトはドット区切りの列（`customer.name`）、配列は JSON テキストのまま。数値は書かれた桁のまま（`0.10`、`12345678901234.567`）。`explode` で各レコード内の配列を行に展開する（[配列を行に展開](#配列を行に展開)） |
+| `json-input` | `file`。`format`（`lines`: 1 行に 1 オブジェクト、`array`。自動判定）、`path`（行の配列の位置 `data.items`。`"$"` は 1 つのオブジェクトだけの文書を 1 行として読む）、`columns`（既定は先頭 1,000 行に出てくる全キー）。入れ子のオブジェクトはドット区切りの列（`customer.name`）、配列は JSON テキストのまま。数値は書かれた桁のまま（`0.10`、`12345678901234.567`）。`explode` で各レコード内の配列を行に展開する（[配列を行に展開](#配列を行に展開)） |
 | `xml-input` | `file`、`loop`（1 行になる要素: `/orders/order`。先頭の `/` がなければ任意の深さ）、`fields`（列名 = その要素からのパス: `{ id = "@id", customer = "customer", city = "address/city" }`）。列はすべてテキスト（他の型は `cast` ステップで）。要素や属性がなければ NULL。パスは `/` 区切りの要素名、要素自身の `.`、末尾の `@属性` が使える。`ns:name` は `name` にも一致する。ファイルはストリームで読むので大きなファイルも扱える |
 | `parquet-input` | `file`。`columns`（既定はすべて、ファイルの順）。Parquet の `DECIMAL(p,s)` は正確な小数、整数は整数、`DATE` は日付、タイムスタンプはタイムスタンプとして読む（タイムゾーン付きで保存された値は UTC として読む）。その他の型（リスト・構造体・バイナリ）はテキストとして読む |
 | `rest-input` | `url`。`headers`（`{ Authorization = "Bearer ${API_TOKEN}" }`）、`method`（既定 `GET`。`POST` は `body` と一緒に）、`path`・`columns`・`explode` は `json-input` と同じ。ページ送り: `next`（次ページの URL がある応答内の位置 `links.next`。`cursor-param = "cursor"` を付けるとその値をカーソルとしてクエリに付けて送る）、または `page-param = "page"`（`page-start`、既定 1 から、行のないページまで）、どちらもなければ `Link: rel="next"` ヘッダー。`max-pages`（既定 1000）で終わらない取得を止める。HTTP 429・5xx は 3 回まで再試行（`Retry-After` に従う）。メッセージの URL はクエリを除いて表示し、ヘッダーは表示しない |
@@ -410,7 +410,7 @@ Web UI のパイプラインエディターは、各ステップを描く位置�
 3. `--env-file FILE` で指定した環境ファイル（`NAME=VALUE` の行。`#` のコメント行、`export `、引用符を使える）
 4. `[parameters]` の既定値
 
-`[parameters]` の既定値の中でも `${OTHER}` を使える。`${NAME:-文字列}` は、`NAME` に値がないか空のときに `文字列` を使う。`${HOPPIN_DIR}` は実行中の定義ファイルのフォルダー（`/` 区切りの絶対パス）で、`${HOPPIN_DIR}/../data` のように書けばファイルをまとめて移動しても動く。`hoppin hop import` は Hop の `PROJECT_HOME` をこの形で書く。それ以外で値のない名前があれば、読み込みを始める前に止まる。`--param` は `[parameters]` にある名前だけを受け付けるので、打ち間違いに気づける。
+`[parameters]` の既定値の中でも `${OTHER}` を使える。`${NAME:-文字列}` は、`NAME` に値がないか空のときに `文字列` を使う。`${HOPPIN_DIR}` は実行中の定義ファイルのフォルダー（`/` 区切りの絶対パス）で、`${HOPPIN_DIR}/../data` のように書けばファイルをまとめて移動しても動く。`hoppin hop import` は Hop の `PROJECT_HOME` をこの形で書く。`${HOPPIN_TEMP}` はシステムの一時ファイル用フォルダー（Hop の `${java.io.tmpdir}` はこれに変換する）。それ以外で値のない名前があれば、読み込みを始める前に止まる。`--param` は `[parameters]` にある名前だけを受け付けるので、打ち間違いに気づける。
 
 `hoppin vars sales.toml`（`--param` と `--env-file` は `hoppin run` と同じ）は、実行に使う値とその出どころ、値のない名前を一覧で示す。名前に PASSWORD、PWD、SECRET、TOKEN、KEY、CREDENTIAL を含む値と、URL の中のパスワードは伏せ字にする。
 

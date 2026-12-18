@@ -227,6 +227,12 @@ impl Refs {
                         self.definition(&child, given, env_file, depth + 1);
                     }
                 }
+                ActionKind::Repeat(r) => {
+                    if let Some(child) = self.path(&r.file, &base, &scope, file) {
+                        let given = self.child_given(&r.params, &scope);
+                        self.definition(&child, given, env_file, depth + 1);
+                    }
+                }
                 ActionKind::Sql { file: Some(f), .. } => {
                     self.path(f, &base, &scope, file);
                 }
