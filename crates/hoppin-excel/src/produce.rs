@@ -398,7 +398,14 @@ fn xlsx_rows(
         return None;
     }
     let mut reader = open(&sheet).ok()?;
-    Some(xlsx_rows_from(&mut reader, names, &sheet, options, tx, scan))
+    Some(xlsx_rows_from(
+        &mut reader,
+        names,
+        &sheet,
+        options,
+        tx,
+        scan,
+    ))
 }
 
 fn xlsx_rows_from(
@@ -410,13 +417,14 @@ fn xlsx_rows_from(
     scan: &dyn Fn(&str) -> Option<Layout>,
 ) -> Result<(), ExcelError> {
     let date1904 = reader.date1904();
-    let layout = if wants_layout(options) {
-        Some(scan(sheet).ok_or_else(|| {
-            ExcelError::Read(format!("can't read the layout of sheet `{sheet}`"))
-        })?)
-    } else {
-        None
-    };
+    let layout =
+        if wants_layout(options) {
+            Some(scan(sheet).ok_or_else(|| {
+                ExcelError::Read(format!("can't read the layout of sheet `{sheet}`"))
+            })?)
+        } else {
+            None
+        };
     if !meta(tx, names, sheet, date1904, layout) {
         return Ok(());
     }
