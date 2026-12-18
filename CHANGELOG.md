@@ -17,6 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - README (English, Japanese, Chinese) and the `hoppin` crate description now lead with Hoppin as a lightweight, fast ETL tool and Apache Hop migration target, with CJK and multilingual data as one strength instead of the headline; a new "Why Hoppin" section lists the general strengths ([#140])
+- Step `set-variables` (`columns = { "合計" = "TOTAL" }`, `defaults`): keeps the values of its one row as variables, which the actions after the pipeline in a workflow get as `${TOTAL}`; more than one row stops the run. `hoppin hop import` converts Hop's Set variables to it. In Hop 2.20's integration tests 14 more pipelines and 7 more workflows import. ([#147])
 
 ## [0.6.2] - 2026-12-17
 
@@ -49,7 +50,7 @@ These notes also describe the Phase 7 work from #114–#127 (data grid, abort, l
 - A failure of a COMMIT itself can still leave earlier outputs written; the web editor now shows which.
 - Hop Partial files: about 250 workflows only because of a child pipeline; JSON input from a field, rows to / from result, set variables and mappings are next ([report](docs/hop-compat-report.md#why-files-are-partial)).
 
-**Pull requests:** #114, #115, #117, #118, #120, #121, #123, #124, #126, #127, #128, #129, #130, #131, #132, #133, #134, #135, #136, #137.
+**Pull requests:** #114, #115, #117, #118, #120, #121, #123, #124, #126, #127, #128, #129, #130, #131, #132, #133, #134, #135, #136, #137, #139, #140, #141, #142, #143, #145, #146. (#139–#146 were merged while the release was running on Windows and are in the 0.6.2 packages; the notes published with the release do not list them.)
 
 ### Added
 
@@ -77,6 +78,10 @@ These notes also describe the Phase 7 work from #114–#127 (data grid, abort, l
 - Run history export: the History panel downloads every kept run as CSV (UTF-8 with BOM for spreadsheets; state, rows, outputs, trigger, problem) or JSON (`GET /api/pipeline/runs/export?format=csv|json`); passwords are never in it. ([#134])
 
 - `hoppin service install|uninstall|status` starts `hoppin serve` with the computer under the current user, so schedules run without anyone starting it: a systemd user unit (Linux), a launchd agent (macOS) or a Task Scheduler task at boot (Windows; Task Scheduler asks for the account's password). `--folder`, `--port`, `--name` and `-- <serve options>` choose what it runs; `--dry-run` shows the file and commands. `hoppin serve --folder DIR` works in DIR. ([#135])
+- Function `json_value(json, path)`: one value from JSON text (`$.data.items[0].name`, negative positions count from the end; objects and arrays come back as JSON text). `hoppin hop import` turns Hop JSON input that reads a field into a `calc` with it (one value per path; paths with `[*]` still stop the import); in Hop 2.20's integration tests 20 more pipelines and 16 more workflows import. ([#139])
+- File inputs (`csv-input`, `excel-input`, `json-input`, `parquet-input`, `xml-input`) read `file = "https://..."`: the file is downloaded before the run, with optional `headers` (`{ Authorization = "Bearer ${API_TOKEN}" }`), retries on HTTP 429/5xx, and the URL shown without its query. ([#143])
+- `hoppin hop import` converts Hop's HTTP client (GET, query parameters from fields) and HTTP post (headers and query parameters from fields, the request body from a field) to `http` steps. ([#141])
+- `hoppin mcp` can check and run pipelines and workflows and work with Apache Hop projects: `pipeline_check` (`hoppin run --check`), `hop_analyze` and `hop_import` (new files only), and, with `--allow-execute`, `run_execute` and `test_execute`. With `--root`, the files a pipeline, workflow or test names, and the definitions it runs, must be inside the allowed folders too; workflows with `shell` actions are refused. ([#145])
 
 ### Changed
 
@@ -86,11 +91,15 @@ These notes also describe the Phase 7 work from #114–#127 (data grid, abort, l
 - `cast` to boolean also reads `Y` and `N`, as Apache Hop writes booleans. ([#127])
 - A pipeline run from a workflow now also gets the workflow's values for the `${NAME}`s it uses without declaring them (as Apache Hop variables reach child pipelines), so `set-variables` and workflow parameters reach it. Tests cover defaults, `--param`, action `params`, `set-variables`, child workflows and `--env-file`. ([#121])
 - A branch may end at a `pass`, `abort`, `log` or `filter` step; its rows are dropped, as at the end of a branch in Apache Hop. ([#114]) An `http` step may end a branch too. ([#117])
+- Web UI looks follow [shadcn/ui](https://ui.shadcn.com/): neutral colors, near-black primary buttons, outline / secondary / ghost / destructive buttons, 36px inputs with a focus ring, a tab list to switch between file check and pipelines, and cards with a light shadow. The vermilion accent stays for the encoding seal and the pipeline's inputs and outputs.
+- README (English, Japanese, Chinese) and the `hoppin` crate description now lead with Hoppin as a lightweight, fast ETL tool and Apache Hop migration target, with CJK and multilingual data as one strength instead of the headline; a new "Why Hoppin" section lists the general strengths ([#140])
 
 ### Fixed
 
 - Incremental `db-input` with text keys (or a text `incremental` column) under a collation that ignores case, accents, width or kana (MySQL's default `utf8mb4_0900_ai_ci`, SQL Server `CI_AI`, SQLite `NOCASE`, PostgreSQL non-deterministic ICU): the database compared the keys in another order than Hoppin, so the next run could read rows twice or miss them. The condition now makes the database compare in binary order (code points; UTF-16 code units on SQL Server, which Hoppin follows there). Tested on SQLite, PostgreSQL, MySQL, SQL Server and Oracle with `a`/`Z`, `á`, full-width, kana, CJK and characters beyond U+FFFF. When no key tells rows with the same value apart (a table without a primary key, a query without `incremental-key`) and there is no `lookback`, each run prints a warning with the fix. ([#133])
 - The repository no longer tracks `.hoppin/history.sqlite` (the run history, schedules and saved connections of a `hoppin serve` started in the checkout; the committed copy was empty) or Playwright's `test-results/`. Both are in `.gitignore`, and CI fails when a file with local state (`.hoppin/`, test results, `*.state.json`, SQLite files) is committed. ([#131])
+- Windows: `hoppin hop import` of a Hop unit test (directly or through a workflow's Run pipeline unit tests action) failed with "The filename, directory name, or volume label syntax is incorrect" when reading its data sets. The `hoppin service` tests also pass on Windows now. ([#142])
+
 
 ## [0.6.1] - 2026-12-17
 
@@ -634,7 +643,10 @@ First published release (`hoppin` (CLI, `cargo install hoppin`), `hoppin-core`, 
 [#71]: https://github.com/kent-tokyo/hoppin/pull/71
 [#72]: https://github.com/kent-tokyo/hoppin/pull/72
 [#73]: https://github.com/kent-tokyo/hoppin/pull/73
+[#142]: https://github.com/kent-tokyo/hoppin/pull/142
 [#141]: https://github.com/kent-tokyo/hoppin/pull/141
+[#147]: https://github.com/kent-tokyo/hoppin/pull/147
+[#145]: https://github.com/kent-tokyo/hoppin/pull/145
 [#143]: https://github.com/kent-tokyo/hoppin/pull/143
 [#139]: https://github.com/kent-tokyo/hoppin/pull/139
 [#137]: https://github.com/kent-tokyo/hoppin/pull/137

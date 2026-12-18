@@ -1168,6 +1168,7 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
         "GetFileNames" => get_file_names(s, &mut note),
         "Rest" => rest(s, &mut note),
         "Http" | "HttpPost" => http_client(s, s.type_id == "HttpPost", &mut note),
+        "SetVariable" => set_variable(s, &mut note),
         "getXMLData" => get_xml_data(s, &mut note),
         "PipelineExecutor" | "WorkflowExecutor" => executor(s, &mut note),
         "ScriptValueMod" => script_values(s, &mut note),
@@ -2679,6 +2680,54 @@ fn rest(s: &Step, note: &mut dyn FnMut(String)) -> Result<Vec<StepDef>, String> 
             time: rt("response_time"),
             response_headers: rt("response_header"),
         })),
+        note: None,
+    }])
+}
+
+/// Set variables as `set-variables`: the values reach the actions after
+/// the pipeline in its workflow.
+fn set_variable(s: &Step, note: &mut dyn FnMut(String)) -> Result<Vec<StepDef>, String> {
+    let mut columns = Vec::new();
+    let mut defaults = Vec::new();
+    let mut scopes = Vec::new();
+    for f in s
+        .element
+        .child("fields")
+        .map(|f| f.children_named("field").collect::<Vec<_>>())
+        .unwrap_or_default()
+    {
+        let t = |k: &str| {
+            f.text_of(k)
+                .map(str::trim)
+                .filter(|v| !v.is_empty())
+                .map(str::to_string)
+        };
+        let field = t("field_name").ok_or("a variable without a field")?;
+        let var =
+            t("variable_name").ok_or_else(|| format!("field `{field}` has no variable name"))?;
+        if let Some(d) = t("default_value") {
+            defaults.push((var.clone(), d));
+        }
+        if let Some(scope) = t("variable_type")
+            && !matches!(scope.as_str(), "PARENT_WORKFLOW" | "CURRENT_WORKFLOW")
+            && !scopes.contains(&scope)
+        {
+            scopes.push(scope);
+        }
+        columns.push((field, var));
+    }
+    if columns.is_empty() {
+        return Err("no variables are set".into());
+    }
+    if !scopes.is_empty() {
+        note(format!(
+            "variable scope {} becomes the workflow that runs the pipeline",
+            scopes.join(", ")
+        ));
+    }
+    Ok(vec![StepDef {
+        name: s.name.clone(),
+        kind: StepKind::SetVariables { columns, defaults },
         note: None,
     }])
 }

@@ -21,9 +21,12 @@ passes and token values to Hoppin.
 
 ## Rules
 
-- Neutrals: graphite ramp (light and dark), three text roles. One accent,
-  vermilion `#b5412a` (`#e07a5f` on dark), for the primary action, the seal
-  and the drop target. Errors use their own red, warnings amber.
+- Neutrals: the neutral ramp of [shadcn/ui](https://ui.shadcn.com/docs/theming)
+  (light and dark), three text roles. Primary actions are near-black
+  (`#171717`, light gray on dark), as in shadcn. One accent, vermilion
+  `#b5412a` (`#e07a5f` on dark), only for the seal, the drop target, the input
+  and output nodes and a running step. Errors use their own red, warnings
+  amber.
 - Type: IBM Plex Sans for Latin, IBM Plex Mono for figures and meta, and a
   system family drawn for each script (Hiragino / Yu Gothic, PingFang /
   Microsoft YaHei, PingFang TC / Microsoft JhengHei, Apple SD Gothic Neo /
@@ -31,7 +34,12 @@ passes and token values to Hoppin.
 - `lang` is always set: on `<html>` from the UI language, on the preview from
   the file's encoding. Korean uses `word-break: keep-all`, Japanese and
   Chinese `line-break: strict`. No italic.
-- 4px spacing grid; radii 8 (controls), 12 (cards), 16 (panels).
+- 4px spacing grid; radii 8 (controls), 10 (tabs), 14 (cards and panels).
+- Components follow shadcn/ui: buttons are 36px high (`.btn` = outline,
+  `.primary`, `.secondary`, `.ghost`, `.destructive`; `.sm` 32px, `.lg`
+  40px), inputs and selects 36px with a 1px border and a soft shadow, focus
+  is a 3px ring at half strength, the page switcher is a tab list (muted
+  track, raised active tab), cards have a 1px border and a small shadow.
 - Icons: lucide, 16 to 18px, stroke 1.5, text colors only. No emoji.
 - Copy: labels without trailing periods, full sentences keep `。`. Japanese and
   Traditional Chinese quote with 「」, Simplified Chinese with “”.

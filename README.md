@@ -164,7 +164,7 @@ Developing the UI: see [web/README.md](web/README.md).
 
 ## AI clients (MCP)
 
-`hoppin mcp` is a [Model Context Protocol](https://modelcontextprotocol.io/) server on standard input / output, so Claude and other AI clients can inspect files, convert them and plan loads with Hoppin. Claude Desktop (`claude_desktop_config.json`):
+`hoppin mcp` is a [Model Context Protocol](https://modelcontextprotocol.io/) server on standard input / output, so Claude and other AI clients can inspect files, convert them, plan loads, check and run pipelines and workflows, and analyze and import Apache Hop projects with Hoppin. Claude Desktop (`claude_desktop_config.json`):
 
 ```json
 {
@@ -184,9 +184,13 @@ Claude Code: `claude mcp add hoppin -- hoppin mcp --root ~/data`
 | `replace_plan` | Snowflake period replace, dry run |
 | `db_check` | database settings that lose CJK text |
 | `db_load_plan` | database load, dry run |
+| `pipeline_check` | check a pipeline or workflow without running it (`hoppin run --check`) |
+| `hop_analyze` | what an Apache Hop project or file takes to move to Hoppin (JSON) |
+| `hop_import` | turn a Hop pipeline, workflow or unit test into Hoppin definitions (new files only) |
 | `replace_execute`, `db_load_execute` | run the load: only with `--allow-execute` |
+| `run_execute`, `test_execute` | run a pipeline or workflow, or pipeline tests: only with `--allow-execute` |
 
-Safe by default: tools that change data are not offered unless the server is started with `--allow-execute`; every option is checked against a list per tool (a client cannot add `--execute`); `convert` only writes new files; `--root DIR` keeps every path inside the given folders. Connection settings come only from the environment the client starts the server with (`HOPPIN_DB_URL`, `HOPPIN_SNOWFLAKE_*`, set in its `env`), so passwords stay out of the conversation.
+Safe by default: tools that change data are not offered unless the server is started with `--allow-execute`; every option is checked against a list per tool (a client cannot add `--execute`); `convert` and `hop_import` only write new files; `--root DIR` keeps every path inside the given folders, including the files a pipeline, workflow or test names and the definitions it runs (a path whose `${NAME}` is only known during the run is refused); workflows with `shell` actions are not run. Connection settings come only from the environment the client starts the server with (`HOPPIN_DB_URL`, `HOPPIN_SNOWFLAKE_*`, set in its `env`), so passwords stay out of the conversation.
 
 ## Repository layout
 

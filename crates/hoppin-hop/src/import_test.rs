@@ -87,7 +87,7 @@ pub fn import_test(path: &Path) -> Result<ImportedTest, String> {
         ));
     }
     // Absolute, so that the project folder is found as a full path.
-    let abs = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+    let abs = hoppin_core::paths::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     let path = abs.as_path();
     let project = Project::find(path);
     let here = path

@@ -489,6 +489,15 @@ pub enum StepKind {
     },
     /// Sends one row of NULLs when its input has no rows, nothing otherwise.
     DetectEmpty,
+    /// Passes rows through and keeps the values of its one row as variables
+    /// (`column`, `VARIABLE`) for the actions after the pipeline in a
+    /// workflow, as Apache Hop's Set variables. More than one row stops the
+    /// run.
+    SetVariables {
+        columns: Vec<(String, String)>,
+        /// (variable, value) used when no row arrives or the value is empty.
+        defaults: Vec<(String, String)>,
+    },
     /// One web request per row; the response is added as columns (see
     /// [`crate::http`]).
     Http(Box<crate::http::HttpOptions>),
@@ -565,6 +574,7 @@ pub const STEP_TYPES: &[&str] = &[
     "abort",
     "log",
     "detect-empty",
+    "set-variables",
     "file-list",
     "http",
     "run-each",
@@ -617,6 +627,7 @@ impl StepKind {
             StepKind::DataGrid { .. } => "data-grid",
             StepKind::Abort { .. } => "abort",
             StepKind::Log { .. } => "log",
+            StepKind::SetVariables { .. } => "set-variables",
             StepKind::DetectEmpty => "detect-empty",
             StepKind::FileList { .. } => "file-list",
             StepKind::Http(_) => "http",
@@ -1175,6 +1186,7 @@ pub fn step_keys(ty: &str) -> Option<&'static [&'static str]> {
         "data-grid" => &["columns", "rows", "repeat"],
         "abort" => &["threshold", "message"],
         "log" => &["columns", "limit", "message"],
+        "set-variables" => &["columns", "defaults"],
         "http" => &[
             "url",
             "url-column",
@@ -2187,6 +2199,13 @@ fn parse_step(t: &Table, n: usize) -> Result<StepDef, String> {
             message: opt("message")?,
         },
         "detect-empty" => StepKind::DetectEmpty,
+        "set-variables" => StepKind::SetVariables {
+            columns: columns_pairs()?,
+            defaults: match get("defaults") {
+                None => Vec::new(),
+                Some(v) => pairs(v, "defaults").map_err(|e| format!("{what}: {e}"))?,
+            },
+        },
         "http" => {
             let o = crate::http::HttpOptions {
                 url: opt("url")?,
@@ -2574,6 +2593,16 @@ impl PipelineDef {
                     }
                 }
                 StepKind::Select { columns } | StepKind::Remove { columns } => arr(&mut o, columns),
+                StepKind::SetVariables { columns, defaults } => {
+                    table(&mut o, columns);
+                    if !defaults.is_empty() {
+                        let items: Vec<String> = defaults
+                            .iter()
+                            .map(|(k, v)| format!("{} = {}", q(k), q(v)))
+                            .collect();
+                        let _ = writeln!(o, "defaults = {{ {} }}", items.join(", "));
+                    }
+                }
                 StepKind::Rename { columns } | StepKind::Constant { columns } => {
                     table(&mut o, columns)
                 }
@@ -3158,7 +3187,7 @@ impl PipelineDef {
                     s.name
                 ));
             }
-            // `pass`, `abort`, `log`, `filter`, `http` and `run-each` (whose
+            // `pass`, `abort`, `log`, `set-variables`, `filter`, `http` and `run-each` (whose
             // requests or runs may be the point) may end a branch:
             // their rows are dropped (as at the end of a branch in Apache
             // Hop).
@@ -3167,6 +3196,7 @@ impl PipelineDef {
                 StepKind::Pass
                     | StepKind::Abort { .. }
                     | StepKind::Log { .. }
+                    | StepKind::SetVariables { .. }
                     | StepKind::Filter { .. }
                     | StepKind::Http(_)
                     | StepKind::RunEach(_)

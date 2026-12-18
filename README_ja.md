@@ -164,7 +164,7 @@ UI の開発方法は [web/README.md](web/README.md) を参照してください
 
 ## AI クライアント（MCP）
 
-`hoppin mcp` は標準入出力で動く [Model Context Protocol](https://modelcontextprotocol.io/) サーバーです。Claude などの AI クライアントから、ファイルの検査、変換、ロードの計画を Hoppin で実行できます。Claude Desktop の設定（`claude_desktop_config.json`）:
+`hoppin mcp` は標準入出力で動く [Model Context Protocol](https://modelcontextprotocol.io/) サーバーです。Claude などの AI クライアントから、ファイルの検査、変換、ロードの計画、パイプラインとワークフローの確認と実行、Apache Hop プロジェクトの解析と取り込みを Hoppin で実行できます。Claude Desktop の設定（`claude_desktop_config.json`）:
 
 ```json
 {
@@ -184,9 +184,13 @@ Claude Code: `claude mcp add hoppin -- hoppin mcp --root ~/data`
 | `replace_plan` | Snowflake の期間洗い替えのドライラン |
 | `db_check` | CJK の文字が失われるデータベース設定の確認 |
 | `db_load_plan` | データベースへのロードのドライラン |
+| `pipeline_check` | パイプラインやワークフローを実行せずに確認（`hoppin run --check`） |
+| `hop_analyze` | Apache Hop のプロジェクトやファイルを Hoppin へ移す見通し（JSON） |
+| `hop_import` | Hop のパイプライン、ワークフロー、ユニットテストを Hoppin の定義に変換（新しいファイルだけ） |
 | `replace_execute`、`db_load_execute` | ロードを実行（`--allow-execute` を付けたときだけ） |
+| `run_execute`、`test_execute` | パイプラインやワークフロー、パイプラインテストを実行（`--allow-execute` を付けたときだけ） |
 
-既定は安全側です。データを変更するツールは、`--allow-execute` を付けて起動しない限り提供しません。オプションはツールごとの許可リストで確認するため、クライアントが `--execute` を足すことはできません。`convert` は新しいファイルだけを書きます。`--root DIR` を指定すると、すべてのパスをそのフォルダー内に限定します。接続設定はクライアントがサーバーを起動するときの環境変数（`env` に設定する `HOPPIN_DB_URL`、`HOPPIN_SNOWFLAKE_*`）からだけ読むため、パスワードが会話に入ることはありません。
+既定は安全側です。データを変更するツールは、`--allow-execute` を付けて起動しない限り提供しません。オプションはツールごとの許可リストで確認するため、クライアントが `--execute` を足すことはできません。`convert` と `hop_import` は新しいファイルだけを書きます。`--root DIR` を指定すると、すべてのパスをそのフォルダー内に限定します。パイプライン、ワークフロー、テストの中に書かれたファイルや、そこから実行する定義も対象です（実行中にしか決まらない `${NAME}` を含むパスは拒否します）。`shell` アクションを含むワークフローは実行しません。接続設定はクライアントがサーバーを起動するときの環境変数（`env` に設定する `HOPPIN_DB_URL`、`HOPPIN_SNOWFLAKE_*`）からだけ読むため、パスワードが会話に入ることはありません。
 
 ## リポジトリ構成
 
