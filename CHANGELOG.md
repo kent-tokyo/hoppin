@@ -9,8 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- Several files read as one input (`file = "data/*.csv"`, also JSON and YAML): an empty file among them (0 bytes) stopped the run with “files read together need the same columns”. It now adds no rows and is skipped. A CSV output with no columns is now an empty file instead of a line with `""`.
-- `cast` to `integer` or `decimal` and `to_number()` read scientific notation (`1e3`, `-1.5E+05`, `2.5e-3`), exactly, as databases, JSON and spreadsheets write floats. Type detection still keeps such values as text, so codes like `1E3` stay codes.
+- Several files read as one input (`file = "data/*.csv"`, also JSON and YAML): an empty file among them (0 bytes) stopped the run with “files read together need the same columns”. It now adds no rows and is skipped. A CSV output with no columns is now an empty file instead of a line with `""`. ([#183])
+- `cast` to `integer` or `decimal` and `to_number()` read scientific notation (`1e3`, `-1.5E+05`, `2.5e-3`), exactly, as databases, JSON and spreadsheets write floats. Type detection still keeps such values as text, so codes like `1E3` stay codes. ([#183])
 - [docs/hop-pain-points.md](docs/hop-pain-points.md) lists Apache Hop bug reports checked against Hoppin and the result of each.
 
 ### Changed
@@ -831,6 +831,7 @@ First published release (`hoppin` (CLI, `cargo install hoppin`), `hoppin-core`, 
 [#155]: https://github.com/kent-tokyo/hoppin/pull/155
 [#154]: https://github.com/kent-tokyo/hoppin/pull/154
 [#152]: https://github.com/kent-tokyo/hoppin/pull/152
+[#183]: https://github.com/kent-tokyo/hoppin/pull/183
 [#153]: https://github.com/kent-tokyo/hoppin/pull/153
 [#149]: https://github.com/kent-tokyo/hoppin/pull/149
 [#148]: https://github.com/kent-tokyo/hoppin/pull/148
