@@ -25,6 +25,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Steps `to-result` and `from-result`: a pipeline hands its rows to the workflow, and the next pipeline action reads them (columns by name, a missing one NULL; nothing when run on its own). `hoppin hop import` converts Hop's Copy rows to result and Get rows from result (with a `cast` for typed fields). In Hop 2.20's integration tests 15 more files import (30.8 %). ([#153])
 
+### Fixed
+
+- Pipeline tests compare a number with the golden data set's number format: `#.0###` shows at most 4 decimals, so 0.12499924 matches `0.1250` (Hop unit tests import these formats). `hoppin hop import`: a Calculator constant keeps its spaces (`" - "`), and Group by with “ignore aggregate” leaves out the rows whose ignore field is true. Hop 2.20's `transforms` unit tests: 51 of the 61 runnable ones pass. ([#160])
+
 ## [0.6.3] - 2026-12-18
 
 Output comparison you can trust for migration checks. Pipeline tests now compare by type: NULL is not empty text, numbers and dates compare by value, and a bug that let different times match (`10:00:00` and `1:00:00`) is fixed. On Hop 2.20's own `transforms` unit tests, 43 of the 51 runnable ones pass under the new `typed` comparison; the 8 that do not are listed in the [compatibility report](docs/hop-compat-report.md). Files from Hop 2.20's integration tests that import: 30.2 % (761 of 2,521).
