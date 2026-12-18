@@ -376,13 +376,23 @@ file = "expected/in.csv"
         assert!(r.paths.contains(&d.join("tmp/*.csv")));
         assert_eq!(r.shell.len(), 1);
 
+        // An absolute folder on every platform (`/elsewhere` is relative to
+        // the drive on Windows).
+        let elsewhere = std::env::temp_dir().join("elsewhere");
         let r = walk(
             &d.join("p.test.toml"),
-            &[("OUT_DIR".into(), "/elsewhere".into())],
+            &[(
+                "OUT_DIR".into(),
+                elsewhere.to_string_lossy().replace('\\', "/"),
+            )],
             &[],
         );
         assert!(r.paths.contains(&d.join("expected/in.csv")));
-        assert!(r.paths.contains(&PathBuf::from("/elsewhere/sales.csv")));
+        assert!(
+            r.paths.contains(&elsewhere.join("sales.csv")),
+            "{:?}",
+            r.paths
+        );
 
         // A value only known at run time.
         std::fs::write(

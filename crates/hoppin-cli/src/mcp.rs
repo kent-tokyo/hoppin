@@ -1681,7 +1681,8 @@ to = \"out\"
             root.join("tests/p.test.toml"),
             format!(
                 "pipeline = \"../p.hoppin.toml\"\n[[expect]]\nstep = \"in\"\nfile = \"{}/x.csv\"\n",
-                other.display()
+                // `/` also on Windows: `\` starts an escape in a TOML string.
+                other.display().to_string().replace('\\', "/")
             ),
         )
         .unwrap();
