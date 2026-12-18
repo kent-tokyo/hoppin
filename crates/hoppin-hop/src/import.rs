@@ -922,6 +922,8 @@ pub(crate) fn hop_type(t: &str, length: Option<&str>, precision: Option<&str>) -
             _ => "decimal".into(),
         },
         "Boolean" => "boolean".into(),
+        // Hoppin keeps UUIDs, IP addresses and JSON documents as text.
+        "UUID" | "Internet Address" | "JSON" => "string".into(),
         "Date" => "date".into(),
         "Timestamp" => "timestamp".into(),
         _ => return None,
@@ -2678,15 +2680,8 @@ fn get_xml_data(s: &Step, note: &mut dyn FnMut(String)) -> Result<Vec<StepDef>, 
     if yes("IsInFields") || yes("readurl") {
         return Err("reads XML from a field or a URL; only files for now".into());
     }
-    let f = e.child("file").ok_or("no file")?;
-    let names: Vec<&str> = f
-        .children_named("name")
-        .map(|n| n.text.trim())
-        .filter(|n| !n.is_empty())
-        .collect();
-    if names.len() != 1 || f.text_of("filemask").is_some() {
-        return Err("reads several files or a file mask; one file per pipeline for now".into());
-    }
+    // One file, or a folder and a mask (read one after the other).
+    let file = input_file(e)?;
     let lp = e
         .text_of("loopxpath")
         .map(str::trim)
@@ -2747,7 +2742,7 @@ fn get_xml_data(s: &Step, note: &mut dyn FnMut(String)) -> Result<Vec<StepDef>, 
         name: s.name.clone(),
         kind: StepKind::XmlInput {
             headers: Vec::new(),
-            file: names[0].to_string(),
+            file,
             r#loop: lp,
             fields,
         },
@@ -3317,6 +3312,33 @@ mod tests {
         assert!(toml.contains(r#"how = "cross""#), "{toml}");
         assert!(toml.contains(r#"left = "b (types)""#), "{toml}");
         assert!(toml.contains(r#"condition = "x > lo""#), "{toml}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn checksum_and_text_types() {
+        let dir = std::env::temp_dir().join(format!("hoppin-checksum-imp-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let hpl = dir.join("cs.hpl");
+        std::fs::write(
+            &hpl,
+            r#"<pipeline><info><name>cs</name></info>
+<order><hop><from>a</from><to>sum</to><enabled>Y</enabled></hop>
+<hop><from>sum</from><to>out</to><enabled>Y</enabled></hop></order>
+<transform><name>a</name><type>DataGrid</type>
+  <fields><field><name>id</name><type>UUID</type></field><field><name>doc</name><type>JSON</type></field></fields>
+  <data><line><item>6f1c</item><item>{}</item></line></data></transform>
+<transform><name>sum</name><type>CheckSum</type><checksumtype>SHA-256</checksumtype>
+  <fields><field><name>id</name></field><field><name>doc</name></field></fields>
+  <resultType>hexadecimal</resultType><resultfieldName>h</resultfieldName></transform>
+<transform><name>out</name><type>Dummy</type></transform>
+</pipeline>"#,
+        )
+        .unwrap();
+        let d = import(&hpl, &[]).unwrap().definition;
+        let toml = d.to_toml();
+        assert!(toml.contains(r#"h = "sha256(id, doc)""#), "{toml}");
+        assert!(!toml.contains("uuid"), "{toml}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
