@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- `${HOPPIN_DIR}`: the folder of the definition being run. `hoppin hop import` writes Hop's `PROJECT_HOME` as `${HOPPIN_DIR}` (or `${HOPPIN_DIR}/..` from a subfolder) instead of a fixed path, so an imported project keeps working when it moves and no longer carries a warning for it; Hop's Data set input imports as a `csv-input` of the data set's file (read by position, with the data set's names and types). In Hop 2.20's integration tests the files that import without any warning go from 13.8 % to 20.0 % (505 of 2,521), the 0.7.3 goal. ([#NN])
+- `${HOPPIN_DIR}`: the folder of the definition being run. `hoppin hop import` writes Hop's `PROJECT_HOME` as `${HOPPIN_DIR}` (or `${HOPPIN_DIR}/..` from a subfolder) instead of a fixed path, so an imported project keeps working when it moves and no longer carries a warning for it; Hop's Data set input imports as a `csv-input` of the data set's file (read by position, with the data set's names and types). In Hop 2.20's integration tests the files that import without any warning go from 13.8 % to 20.0 % (505 of 2,521), the 0.7.3 goal. ([#166])
 
 ## [0.7.2] - 2026-12-18
 
@@ -727,6 +727,7 @@ First published release (`hoppin` (CLI, `cargo install hoppin`), `hoppin-core`, 
 [#161]: https://github.com/kent-tokyo/hoppin/pull/161
 [#163]: https://github.com/kent-tokyo/hoppin/pull/163
 [#165]: https://github.com/kent-tokyo/hoppin/pull/165
+[#166]: https://github.com/kent-tokyo/hoppin/pull/166
 [#159]: https://github.com/kent-tokyo/hoppin/pull/159
 [#158]: https://github.com/kent-tokyo/hoppin/pull/158
 [#157]: https://github.com/kent-tokyo/hoppin/pull/157
