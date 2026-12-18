@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- SQL Server: reading a table's columns or primary key is retried when SQL Server picks it as a deadlock victim (DDL on other connections at the same time); before, `db-output` could stop with "cannot read the primary key ... chosen as the deadlock victim" ([#NN]).
+
 ## [0.8.2] - 2026-12-18
 
 Speed: Python gets rows from the engine as Arrow record batches (no temporary files; `iter_batches()`, `collect_arrow()`, `collect_polars()`), `.xlsx` files are read with a streaming reader, and database reads, `group-by`, expressions and CSV output are faster. Also fixes from Apache Hop and Pentaho bug reports checked against Hoppin. The roadmap now lists the order after 0.8.x: 0.9.0 Hop compatibility, 0.9.1 Pentaho `.ktr` / `.kjb` import, 0.9.2 visual column mapping, 0.9.3 step debugging in the GUI, 1.0.0.
