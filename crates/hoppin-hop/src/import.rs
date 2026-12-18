@@ -106,6 +106,7 @@ pub fn convert(
     let config = project_values(project);
     let mut db = DbCtx {
         project,
+        folder,
         urls: Vec::new(),
         fed: file.enabled_hops().map(|h| h.to.clone()).collect(),
         incoming: {
@@ -362,7 +363,9 @@ pub fn convert(
             ));
         }
     }
-    let parameters = parameters(file, project, &config, env_values, &db.urls, &mut notes);
+    let parameters = parameters(
+        file, project, folder, &config, env_values, &db.urls, &mut notes,
+    );
     // Hop's current-folder variables: the definition is written next to the
     // .hpl file, and relative paths are relative to it.
     let here = |s: &str| {
@@ -425,9 +428,11 @@ fn sftp_password(s: &str) -> Option<String> {
 /// Parameters of an imported file: its own, then the connection URLs, then
 /// the project and environment variables that its steps use (never
 /// secrets), then PROJECT_HOME.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn parameters(
     file: &HopFile,
     project: &Project,
+    folder: &Path,
     config: &[(String, String)],
     env_values: &[(String, String)],
     urls: &[(String, String)],
@@ -485,14 +490,29 @@ pub(crate) fn parameters(
         ));
     }
     if used.contains("PROJECT_HOME") {
-        parameters.push((
-            "PROJECT_HOME".into(),
-            project.root.to_string_lossy().into_owned(),
-        ));
-        notes.push(format!(
-            "PROJECT_HOME is set to {}; change it under [parameters] if the files move",
-            project.root.display()
-        ));
+        // The project folder relative to the definition's own folder
+        // (`${HOPPIN_DIR}/..`), so the files can move together.
+        let root = hoppin_core::paths::canonicalize(&project.root)
+            .unwrap_or_else(|_| project.root.clone());
+        match folder.strip_prefix(&root) {
+            Ok(rel) if !folder.as_os_str().is_empty() => {
+                let up = rel.components().count();
+                parameters.push((
+                    "PROJECT_HOME".into(),
+                    format!("${{HOPPIN_DIR}}{}", "/..".repeat(up)),
+                ));
+            }
+            _ => {
+                parameters.push((
+                    "PROJECT_HOME".into(),
+                    project.root.to_string_lossy().into_owned(),
+                ));
+                notes.push(format!(
+                    "PROJECT_HOME is set to {}; change it under [parameters] if the files move",
+                    project.root.display()
+                ));
+            }
+        }
     }
     parameters
 }
@@ -531,8 +551,119 @@ fn is_secret(name: &str) -> bool {
 }
 
 /// Database connections met while converting, as `${NAME_URL}` parameters.
+/// Hop's Data set input: the data set's CSV file (read by position, as
+/// Hop does) with the data set's field names and types.
+fn data_set_input(s: &Step, db: &DbCtx) -> Result<Vec<StepDef>, String> {
+    let name = s
+        .element
+        .text_of("dataSetName")
+        .ok_or("no data set is named")?;
+    let project = db.project;
+    let meta_path = project
+        .metadata_folder
+        .join("dataset")
+        .join(format!("{name}.json"));
+    let text = std::fs::read_to_string(&meta_path)
+        .map_err(|_| format!("data set `{name}` was not found ({})", meta_path.display()))?;
+    let meta: serde_json::Value = serde_json::from_str(&text)
+        .map_err(|e| format!("data set `{name}`: not valid JSON: {e}"))?;
+    let get = |v: &serde_json::Value, k: &str| -> String {
+        v.get(k).and_then(|x| x.as_str()).unwrap_or("").to_string()
+    };
+    let file = get(&meta, "base_filename");
+    if file.is_empty() {
+        return Err(format!("data set `{name}` has no CSV file name"));
+    }
+    let config = std::fs::read_to_string(project.root.join("project-config.json"))
+        .ok()
+        .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok());
+    let folder = match get(&meta, "folder_name").as_str() {
+        "" | "${HOP_DATASETS_FOLDER}" => config
+            .as_ref()
+            .and_then(|c| c.get("dataSetsCsvFolder"))
+            .and_then(|f| f.as_str())
+            .and_then(|f| project.resolve_path(f, &project.root))
+            .unwrap_or_else(|| project.root.join("datasets")),
+        f => project.resolve_path(f, &project.root).ok_or_else(|| {
+            format!("data set `{name}`: the folder {f} uses a variable without a value")
+        })?,
+    };
+    let path = folder.join(&file);
+    let fields: Vec<(String, i64, String)> = meta
+        .get("dataset_fields")
+        .and_then(|f| f.as_array())
+        .into_iter()
+        .flatten()
+        .map(|f| {
+            (
+                get(f, "field_name"),
+                f.get("field_type").and_then(|t| t.as_i64()).unwrap_or(2),
+                get(f, "field_format"),
+            )
+        })
+        .collect();
+    if fields.is_empty() {
+        return Err(format!("data set `{name}` has no fields"));
+    }
+    let rel = crate::import_test::relative(db.folder, &path);
+    let mut out = vec![StepDef {
+        name: s.name.clone(),
+        kind: StepKind::CsvInput {
+            file: rel.to_string_lossy().replace('\\', "/"),
+            encoding: Some("utf-8".into()),
+            delimiter: Some(",".into()),
+            header: Some(true),
+            headers: Vec::new(),
+        },
+        note: None,
+    }];
+    // The file's header names may differ: Hop goes by position.
+    let header = crate::import_test::csv_header(&path).unwrap_or_default();
+    if header.len() == fields.len() {
+        let renames: Vec<(String, String)> = header
+            .iter()
+            .zip(&fields)
+            .filter(|(h, f)| **h != f.0)
+            .map(|(h, f)| (h.clone(), f.0.clone()))
+            .collect();
+        if !renames.is_empty() {
+            out.push(StepDef {
+                name: format!("{} (names)", s.name),
+                kind: StepKind::Rename { columns: renames },
+                note: None,
+            });
+        }
+    }
+    // Hop types: 1 Number, 5 Integer, 6 BigNumber, 3 Date, 4 Boolean.
+    let mut casts = Vec::new();
+    for (n, t, format) in &fields {
+        let ty = match t {
+            5 => "integer".to_string(),
+            1 | 6 => match format.split_once('.') {
+                Some((_, d)) if !d.is_empty() => format!("decimal(38,{})", d.len()),
+                _ => "double".to_string(),
+            },
+            4 => "boolean".to_string(),
+            3 if format.contains('H') => "timestamp".to_string(),
+            3 => "date".to_string(),
+            _ => continue,
+        };
+        casts.push((n.clone(), hoppin_engine::definition::parse_type(&ty)?));
+    }
+    if !casts.is_empty() {
+        out.push(StepDef {
+            name: format!("{} (types)", s.name),
+            kind: StepKind::Cast { columns: casts },
+            note: None,
+        });
+    }
+    Ok(out)
+}
+
 pub(crate) struct DbCtx<'a> {
     pub(crate) project: &'a Project,
+    /// The folder the definition is written to.
+    pub(crate) folder: &'a Path,
     /// (parameter, default URL) in the order met.
     pub(crate) urls: Vec<(String, String)>,
     /// Transforms with an incoming hop.
@@ -1376,6 +1507,7 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
         "getXMLData" => get_xml_data(s, &mut note),
         "PipelineExecutor" | "WorkflowExecutor" => executor(s, &mut note),
         "ScriptValueMod" => script_values(s, &mut note),
+        "DataSetInput" => data_set_input(s, db),
         "TableInput" => {
             let conn = s
                 .connection
@@ -3911,6 +4043,7 @@ mod tests {
         };
         let mut ctx = DbCtx {
             project: &project,
+            folder: Path::new(""),
             urls: vec![],
             fed: Default::default(),
             incoming: Default::default(),

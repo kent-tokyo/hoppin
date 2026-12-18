@@ -56,6 +56,7 @@ pub fn transform(type_id: &str) -> Support {
     match type_id {
         "CSVInput" | "CsvInput" | "TextFileInput" | "TextFileInput2" => eq("CSV / text reader"),
         "ExcelInput" => eq("Excel reader"),
+        "DataSetInput" => eq("csv-input (the data set's file)"),
         "TextFileOutput" => eq("CSV writer"),
         "TypeExitExcelWriterTransform" => eq(".xlsx writer"),
         "TableInput" => eq("hoppin db export (query)"),
@@ -150,7 +151,7 @@ pub fn transform(type_id: &str) -> Support {
         | "DynamicSqlRow" => phase(5),
 
         // Phase 6: pipeline unit tests.
-        "DataSetInput" | "ExecuteTests" => phase(6),
+        "ExecuteTests" => phase(6),
 
         "ScriptValueMod" | "SuperScript" => Rewrite { note: "JavaScript" },
         "UserDefinedJavaClass" | "Janino" | "JavaFilter" => Rewrite { note: "Java" },

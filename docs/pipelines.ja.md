@@ -408,7 +408,7 @@ Web UI のパイプラインエディターは、各ステップを描く位置�
 3. `--env-file FILE` で指定した環境ファイル（`NAME=VALUE` の行。`#` のコメント行、`export `、引用符を使える）
 4. `[parameters]` の既定値
 
-`[parameters]` の既定値の中でも `${OTHER}` を使える。`${NAME:-文字列}` は、`NAME` に値がないか空のときに `文字列` を使う。それ以外で値のない名前があれば、読み込みを始める前に止まる。`--param` は `[parameters]` にある名前だけを受け付けるので、打ち間違いに気づける。
+`[parameters]` の既定値の中でも `${OTHER}` を使える。`${NAME:-文字列}` は、`NAME` に値がないか空のときに `文字列` を使う。`${HOPPIN_DIR}` は実行中の定義ファイルのフォルダー（`/` 区切りの絶対パス）で、`${HOPPIN_DIR}/../data` のように書けばファイルをまとめて移動しても動く。`hoppin hop import` は Hop の `PROJECT_HOME` をこの形で書く。それ以外で値のない名前があれば、読み込みを始める前に止まる。`--param` は `[parameters]` にある名前だけを受け付けるので、打ち間違いに気づける。
 
 `hoppin vars sales.toml`（`--param` と `--env-file` は `hoppin run` と同じ）は、実行に使う値とその出どころ、値のない名前を一覧で示す。名前に PASSWORD、PWD、SECRET、TOKEN、KEY、CREDENTIAL を含む値と、URL の中のパスワードは伏せ字にする。
 

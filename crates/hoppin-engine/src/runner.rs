@@ -173,6 +173,18 @@ impl RunOptions {
             .rev()
             .find(|(k, _)| k == name)
             .map(|(_, v)| (v.clone(), Source::EnvFile))
+            .or_else(|| (name == "HOPPIN_DIR").then(|| (self.definition_dir(), Source::Default)))
+    }
+
+    /// `${HOPPIN_DIR}`: the folder of the definition file being run, as an
+    /// absolute path with `/` separators.
+    pub fn definition_dir(&self) -> String {
+        let dir = std::path::absolute(&self.base_dir).unwrap_or_else(|_| self.base_dir.clone());
+        let s = dir.to_string_lossy().replace('\\', "/");
+        match s.strip_suffix('/') {
+            Some(t) if !t.is_empty() => t.to_string(),
+            _ => s,
+        }
     }
 }
 

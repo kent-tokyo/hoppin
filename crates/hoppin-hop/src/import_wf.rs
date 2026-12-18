@@ -70,6 +70,7 @@ pub fn convert(
     let mut problems = Vec::new();
     let mut db = DbCtx {
         project,
+        folder,
         urls: Vec::new(),
         fed: Default::default(),
         incoming: Default::default(),
@@ -220,7 +221,9 @@ pub fn convert(
     });
 
     let config = project_values(project);
-    let parameters = parameters(file, project, &config, env_values, &db.urls, &mut notes);
+    let parameters = parameters(
+        file, project, folder, &config, env_values, &db.urls, &mut notes,
+    );
     let here = |s: &str| {
         let mut s = s.to_string();
         for v in [
@@ -237,7 +240,7 @@ pub fn convert(
         if let ActionKind::Pipeline { file: f, .. } | ActionKind::Workflow { file: f, .. } =
             &mut a.kind
         {
-            match resolve(f, &parameters) {
+            match resolve(f, &parameters, folder) {
                 Some(p) => {
                     let p = if Path::new(&p).is_absolute() {
                         PathBuf::from(p)
@@ -862,7 +865,9 @@ pub fn regex_to_glob(r: &str) -> Option<String> {
 
 /// `file` with `${NAME}` replaced from the parameter defaults, if every
 /// variable has a non-empty one.
-fn resolve(file: &str, params: &[(String, String)]) -> Option<String> {
+/// A file name with its variables filled in; `${HOPPIN_DIR}` is the
+/// workflow's own folder.
+fn resolve(file: &str, params: &[(String, String)], folder: &Path) -> Option<String> {
     let mut s = file.to_string();
     for _ in 0..8 {
         if !s.contains("${") {
@@ -873,6 +878,7 @@ fn resolve(file: &str, params: &[(String, String)]) -> Option<String> {
                 .iter()
                 .find(|(k, v)| k == n && !v.is_empty())
                 .map(|(_, v)| v.clone())
+                .or_else(|| (n == "HOPPIN_DIR").then(|| folder.to_string_lossy().into_owned()))
         })
         .ok()?;
     }
