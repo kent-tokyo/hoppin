@@ -155,6 +155,11 @@ pub(crate) async fn run(c: &mut MsClient, sql: &str) -> Result<(), DbError> {
     Ok(())
 }
 
+/// Run statements (not transaction control) and count the rows changed.
+pub(crate) async fn run_count(c: &mut MsClient, sql: &str) -> Result<u64, DbError> {
+    Ok(c.execute(sql, &[]).await?.total())
+}
+
 /// Every row of every result, as text.
 pub(crate) async fn query_texts(
     c: &mut MsClient,

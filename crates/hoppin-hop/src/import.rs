@@ -1182,7 +1182,11 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
                 },
             )
         }
-        "JsonInput" => {
+        "JsonInput" | "YamlInput" => {
+            let yaml = s.type_id == "YamlInput";
+            if yaml && yes(e, "IsInFields") == Some(true) {
+                return Err("reads YAML from a field; only files for now".into());
+            }
             if yes(e, "IsInFields") == Some(true)
                 && yes(e, "IsAFile") != Some(true)
                 && yes(e, "readurl") != Some(true)
@@ -1207,6 +1211,18 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
             {
                 let name = fld.text_of("name").unwrap_or("").trim().to_string();
                 let path = fld.text_of("path").unwrap_or("").trim();
+                // YAML input: a plain key is read from each row (document
+                // or list item).
+                let plain;
+                let path = if yaml && !path.starts_with('$') {
+                    if path.is_empty() || path.contains(['[', ']', '*', '?', '(', '@']) {
+                        return Err(format!("field {name}: path {path:?} is not supported"));
+                    }
+                    plain = format!("$[*].{path}");
+                    plain.as_str()
+                } else {
+                    path
+                };
                 let (prefix, inner, column) = json_path(path).ok_or_else(|| {
                     format!(
                         "JSONPath {path:?} of field {name}: only paths like $.items[*].name, \
@@ -1263,7 +1279,7 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
                 kind: StepKind::JsonInput {
                     headers: Vec::new(),
                     file: file.clone(),
-                    format: None,
+                    format: yaml.then(|| "yaml".to_string()),
                     path: root.filter(|r| !r.is_empty()),
                     columns: keep,
                     explode: hoppin_engine::json::Explode {
@@ -1680,19 +1696,32 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
                 },
             )))
         }
-        "ExecSql" if yes(e, "execute_each_row") == Some(true) => {
+        "ExecSql" => {
+            let each = yes(e, "execute_each_row") == Some(true);
             let conn = s
                 .connection
                 .as_deref()
                 .ok_or("no database connection is set")?;
-            if e.text_of("sql_from_file")
-                .is_some_and(|f| !f.trim().is_empty())
+            let sql = match e
+                .text_of("sql_from_file")
+                .map(str::trim)
+                .filter(|f| !f.is_empty())
             {
-                return Err(
-                    "SQL read from a file is not supported yet; paste the statements".into(),
-                );
-            }
-            let sql = e.text_of("sql").unwrap_or("").trim().to_string();
+                Some(f) => {
+                    let path = db.project.resolve_path(f, db.folder).ok_or_else(|| {
+                        format!("the SQL file {f} uses a variable without a value")
+                    })?;
+                    let text = std::fs::read_to_string(&path).map_err(|err| {
+                        format!("cannot read the SQL file {}: {err}", path.display())
+                    })?;
+                    note(format!(
+                        "the SQL was copied from {f}; edit `query` when the file changes"
+                    ));
+                    text
+                }
+                None => e.text_of("sql").unwrap_or("").to_string(),
+            };
+            let sql = sql.trim().to_string();
             if sql.is_empty() {
                 return Err("the SQL is empty".into());
             }
@@ -1708,22 +1737,54 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
             if yes(e, "set_params") != Some(true) && !params.is_empty() {
                 return Err("arguments written into the SQL as text (not as `?` values) are not supported yet".into());
             }
-            if ["insert_field", "update_field", "delete_field", "read_field"]
-                .iter()
-                .any(|k| e.text_of(k).is_some_and(|v| !v.trim().is_empty()))
-            {
-                note("the row-count fields (inserted, updated, …) are not added".into());
-            }
+            let count = |k: &str| {
+                e.text_of(k)
+                    .map(str::trim)
+                    .filter(|v| !v.is_empty())
+                    .map(str::to_string)
+            };
             let url = db.url(conn, notes)?;
-            one(StepKind::DbQuery(Box::new(
-                hoppin_engine::db_query::DbQueryOptions {
-                    url,
-                    query: sql,
-                    params,
-                    execute: true,
-                    ..Default::default()
+            let mut o = hoppin_engine::db_query::DbQueryOptions {
+                url,
+                query: sql,
+                params,
+                execute: true,
+                inserted: count("insert_field"),
+                updated: count("update_field"),
+                deleted: count("delete_field"),
+                read: count("read_field"),
+                ..Default::default()
+            };
+            if each {
+                return one(StepKind::DbQuery(Box::new(o)));
+            }
+            // Once, before any row: Hop sends one row with the counts.
+            if db.fed.contains(&s.name) {
+                return Err(
+                    "runs once while rows come in; not supported yet (tick “execute for each row” or remove the incoming hop)"
+                        .into(),
+                );
+            }
+            if !o.params.is_empty() {
+                return Err("arguments need “execute for each row”".into());
+            }
+            o.drop_input = true;
+            Ok(vec![
+                StepDef {
+                    name: named(&s.name, "start"),
+                    kind: StepKind::DataGrid {
+                        columns: vec!["start".into()],
+                        rows: vec![vec!["1".into()]],
+                        repeat: 1,
+                    },
+                    note: None,
                 },
-            )))
+                StepDef {
+                    name: s.name.clone(),
+                    kind: StepKind::DbQuery(Box::new(o)),
+                    note: None,
+                },
+            ])
         }
         "DBLookup" => {
             let conn = s

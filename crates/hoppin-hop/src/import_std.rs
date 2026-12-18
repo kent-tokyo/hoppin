@@ -486,6 +486,14 @@ fn grid(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>, String> {
             columns.push(name.to_string());
             continue;
         }
+        if txt(f, "type") == Some("Binary") {
+            notes.push(format!(
+                "{}: field `{name}` is binary in Hop; Hoppin keeps the text as written",
+                s.name
+            ));
+            columns.push(name.to_string());
+            continue;
+        }
         if let Some(t) = txt(f, "type").filter(|t| *t != "String" && *t != "None") {
             let ty = hop_type(t, txt(f, "length"), txt(f, "precision"))
                 .ok_or_else(|| format!("field `{name}`: type {t} is not supported"))?;
@@ -1569,14 +1577,12 @@ fn field_splitter(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>, Str
             s.name
         ));
     }
+    if fields(e).iter().any(|f| txt(f, "id").is_some()) {
+        return split_by_id(s, column, &separator);
+    }
     let mut into = Vec::new();
     for f in fields(e) {
         let name = txt(f, "name").ok_or("a field without a name")?;
-        if txt(f, "id").is_some() {
-            return Err(format!(
-                "field `{name}`: matching parts by ID is not supported yet"
-            ));
-        }
         if txt(f, "type").is_some_and(|t| t != "String" && t != "None") {
             notes.push(format!(
                 "{}: `{name}` is text; add a cast step where its type matters",
@@ -1599,6 +1605,73 @@ fn field_splitter(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>, Str
         },
         note: None,
     }])
+}
+
+/// Field splitter with IDs: each field takes the part that starts with its
+/// ID (`a=100` for ID `a=`), wherever it is; the ID is removed when asked.
+fn split_by_id(s: &Step, column_name: &str, sep: &str) -> Result<Vec<StepDef>, String> {
+    let e = &s.element;
+    let esc = |x: &str| regex_escape(x).replace('\'', "''");
+    let mut columns = Vec::new();
+    let mut casts = Vec::new();
+    for f in fields(e) {
+        let name = txt(f, "name").ok_or("a field without a name")?;
+        let id = txt(f, "id").ok_or_else(|| format!("field `{name}` has no ID while others do"))?;
+        let part = format!("[^{}]*", esc(sep));
+        let pattern = if flag(f, "idrem") {
+            format!("(?:^|{}){}({part})", esc(sep), esc(id))
+        } else {
+            format!("(?:^|{})({}{part})", esc(sep), esc(id))
+        };
+        columns.push((
+            name.to_string(),
+            format!(
+                "null_if(regex_extract({}, '{pattern}'), '')",
+                column(column_name)
+            ),
+        ));
+        if let Some(t) = txt(f, "type").filter(|t| *t != "String" && *t != "None") {
+            let ty = hop_type(t, txt(f, "length"), txt(f, "precision"))
+                .ok_or_else(|| format!("field `{name}`: type {t} is not supported"))?;
+            casts.push((
+                name.to_string(),
+                hoppin_engine::definition::parse_type(&ty)?,
+            ));
+        }
+    }
+    let mut out = vec![StepDef {
+        name: s.name.clone(),
+        kind: StepKind::Calc { columns },
+        note: None,
+    }];
+    if !casts.is_empty() {
+        out.push(StepDef {
+            name: crate::import::named(&s.name, "types"),
+            kind: StepKind::Cast { columns: casts },
+            note: None,
+        });
+    }
+    if !flag(e, "keep_split_field") {
+        out.push(StepDef {
+            name: crate::import::named(&s.name, "remove"),
+            kind: StepKind::Remove {
+                columns: vec![column_name.to_string()],
+            },
+            note: None,
+        });
+    }
+    Ok(out)
+}
+
+fn regex_escape(x: &str) -> String {
+    let mut o = String::new();
+    for c in x.chars() {
+        if "\\.+*?()|[]{}^$#&-~".contains(c) {
+            o.push('\\');
+        }
+        o.push(c);
+    }
+    o
 }
 
 fn normaliser(s: &Step) -> Result<Vec<StepDef>, String> {

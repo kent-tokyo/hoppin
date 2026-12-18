@@ -99,12 +99,20 @@ pub fn redact_url(url: &str) -> String {
 }
 
 async fn run(conn: &mut Conn, sql: &str) -> Result<(), DbError> {
+    if let Conn::Ms(c) = conn {
+        return mssql::run(c, sql).await;
+    }
+    run_count(conn, sql).await.map(|_| ())
+}
+
+/// Run statements; the number of rows they changed (as the driver tells).
+async fn run_count(conn: &mut Conn, sql: &str) -> Result<u64, DbError> {
     let q = sqlx::raw_sql(AssertSqlSafe(sql.to_string()));
     match conn {
-        Conn::Pg(c) => q.execute(c).await.map(|_| ()),
-        Conn::My(c) => q.execute(c).await.map(|_| ()),
-        Conn::Lite(c) => q.execute(c).await.map(|_| ()),
-        Conn::Ms(c) => return mssql::run(c, sql).await,
+        Conn::Pg(c) => q.execute(c).await.map(|r| r.rows_affected()),
+        Conn::My(c) => q.execute(c).await.map(|r| r.rows_affected()),
+        Conn::Lite(c) => q.execute(c).await.map(|r| r.rows_affected()),
+        Conn::Ms(c) => return mssql::run_count(c, sql).await,
         Conn::Ora(c) => return c.run(sql),
     }
     .map_err(DbError::from)
@@ -279,6 +287,11 @@ impl Db {
     /// Run statements (several may be separated by `;`).
     pub async fn execute(&mut self, sql: &str) -> Result<(), DbError> {
         run(&mut self.conn, sql).await
+    }
+
+    /// Run statements and return how many rows they changed.
+    pub async fn execute_count(&mut self, sql: &str) -> Result<u64, DbError> {
+        run_count(&mut self.conn, sql).await
     }
 
     /// Rows of a query, every value as text (NULL = `None`).

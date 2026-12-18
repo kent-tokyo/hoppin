@@ -94,5 +94,14 @@ file = '{}'
     assert_eq!(text, "code\nA\nB\nX\nC'D\n");
     let rows = sql("SELECT COUNT(*), SUM(code LIKE '%!') FROM seen");
     assert_eq!(rows[0], vec![Some("8".into()), Some("4".into())]);
+    // Row counts per statement kind (Hop's Execute SQL script fields).
+    let text = run(
+        "counts",
+        &q(
+            "params = [\"code\"]\nexecute = true\nkeep-input = false\ninserted = \"ins\"\ndeleted = \"del\"\nupdated = \"upd\"",
+            "-- the copies; then the plain ones\\nDELETE FROM seen WHERE code = ? || '!'; INSERT INTO seen SELECT code FROM price WHERE code = ?",
+        ),
+    );
+    assert_eq!(text, "ins,upd,del\n2,0,1\n1,0,1\n0,0,1\n1,0,1\n");
     let _ = std::fs::remove_dir_all(&dir);
 }
