@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- Step `xml-output`: rows written into an XML document shaped by a template, with `{column}` values and `hoppin:each` on the elements that repeat per row or per group of rows; `<hoppin:xml>` copies XML held in a column. `hoppin hop import` converts Hop's XML Output (Advanced) element tree (loops, group by, attributes, document fragments, number and date formats) to it. In Hop 2.20's integration tests 15 more files import (33.2 %). ([#NN])
+- Step `xml-output`: rows written into an XML document shaped by a template, with `{column}` values and `hoppin:each` on the elements that repeat per row or per group of rows; `<hoppin:xml>` copies XML held in a column. `hoppin hop import` converts Hop's XML Output (Advanced) element tree (loops, group by, attributes, document fragments, number and date formats) to it. In Hop 2.20's integration tests 15 more files import (33.2 %). ([#157])
 
 - `join` takes `how = "cross"`: every left row with every right row, no `keys`. `hoppin hop import` converts Hop's Join rows (cartesian product) to a cross join and its condition to a `filter` after it. In Hop 2.20's integration tests 6 more files import (32.6 %). ([#156])
 
@@ -669,6 +669,7 @@ First published release (`hoppin` (CLI, `cargo install hoppin`), `hoppin-core`, 
 [#73]: https://github.com/kent-tokyo/hoppin/pull/73
 [#142]: https://github.com/kent-tokyo/hoppin/pull/142
 [#141]: https://github.com/kent-tokyo/hoppin/pull/141
+[#157]: https://github.com/kent-tokyo/hoppin/pull/157
 [#156]: https://github.com/kent-tokyo/hoppin/pull/156
 [#155]: https://github.com/kent-tokyo/hoppin/pull/155
 [#154]: https://github.com/kent-tokyo/hoppin/pull/154
