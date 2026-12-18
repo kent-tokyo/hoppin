@@ -277,6 +277,16 @@ pub(crate) fn items_at(doc: J, at: Option<&str>) -> Result<Vec<J>, String> {
     }
 }
 
+/// The last text value of a document, in document order.
+fn last_text(v: &mut J) -> Option<&mut String> {
+    match v {
+        J::String(s) => Some(s),
+        J::Array(a) => a.last_mut().and_then(last_text),
+        J::Object(m) => m.values_mut().next_back().and_then(last_text),
+        _ => None,
+    }
+}
+
 /// The rows of a YAML text: the documents (one row each), or the items
 /// of the one document's list (or the list at `at`). A plain value in a
 /// list becomes a row with it in the only column asked for (`value` when
@@ -285,6 +295,21 @@ fn yaml_items(text: &str, at: Option<&str>, columns: &[String]) -> Result<Vec<J>
     let mut docs: Vec<J> =
         serde_saphyr::from_multiple(text).map_err(|e| format!("not valid YAML: {e}"))?;
     docs.retain(|d| !d.is_null());
+    if !text.ends_with('\n')
+        && let Some(last) = docs.last_mut().and_then(last_text)
+    {
+        // A block scalar (`|`) ending the file without a line break has
+        // none (the YAML reader adds one).
+        let body = last.trim_end_matches('\n');
+        if last.ends_with('\n')
+            && body
+                .lines()
+                .last()
+                .is_some_and(|l| text.trim_end().ends_with(l.trim()))
+        {
+            last.pop();
+        }
+    }
     let doc = match docs.len() {
         0 => return Ok(Vec::new()),
         1 => docs.pop().expect("one"),
@@ -1236,5 +1261,15 @@ mod tests {
             .err()
             .unwrap();
         assert!(e.contains("path = \"data.items\""), "{e}");
+    }
+
+    #[test]
+    fn yaml_block_at_the_end_without_a_line_break() {
+        let rows = yaml_items("a: 1\nq: |\n  SELECT 1", None, &[]).unwrap();
+        assert_eq!(rows[0]["q"], "SELECT 1");
+        let rows = yaml_items("a: 1\nq: |\n  SELECT 1\n", None, &[]).unwrap();
+        assert_eq!(rows[0]["q"], "SELECT 1\n");
+        let rows = yaml_items("q: |\n  x\n  y\nb: z", None, &[]).unwrap();
+        assert_eq!(rows[0]["q"], "x\ny\n");
     }
 }

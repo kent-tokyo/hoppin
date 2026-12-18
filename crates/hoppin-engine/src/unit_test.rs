@@ -61,8 +61,9 @@ pub struct DataSet {
     /// month and year). Expected rows only.
     pub formats: Vec<(String, String)>,
     /// Columns the file holds as numbers (step column = `number`): text
-    /// the step gives (" 70") is read as a number first. Expected rows
-    /// only.
+    /// the step gives (" 70") is read as a number first. Columns the file
+    /// holds as text (`text`): an empty field is NULL or empty text, as
+    /// Apache Hop writes both. Expected rows only.
     pub types: Vec<(String, String)>,
 }
 
@@ -149,9 +150,9 @@ fn data_set(v: &Value, what: &str, expect: bool) -> Result<DataSet, String> {
             .iter()
             .map(|(k, v)| {
                 let ty = text(v, &format!("{what}.types.{k}"))?;
-                if ty != "number" {
+                if ty != "number" && ty != "text" {
                     return Err(format!(
-                        "{what}.types.{k}: `{ty}` is not a type here (use \"number\")"
+                        "{what}.types.{k}: `{ty}` is not a type here (use \"number\" or \"text\")"
                     ));
                 }
                 Ok((k.clone(), ty))
@@ -504,17 +505,26 @@ fn matches(
         J::Null => how == Compare::Compatible && e.is_empty(),
         J::Bool(b) => truth(e) == Some(*b),
         J::Number(n) => {
-            let mut n = n.to_string().parse::<rust_decimal::Decimal>().ok();
-            // A number format (`#,##0.0###`) shows at most so many
-            // decimals: compare the value as written with it.
-            if let (Some(v), Some(dp)) = (n, format.and_then(decimals)) {
-                n = Some(v.round_dp_with_strategy(
-                    dp,
-                    rust_decimal::RoundingStrategy::MidpointNearestEven,
-                ));
-            }
+            let n = n.to_string().parse::<rust_decimal::Decimal>().ok();
             let grouped = how == Compare::Compatible || format.is_some_and(|f| f.contains(','));
-            n.is_some() && n == number(e, grouped)
+            let want = number(e, grouped);
+            if n.is_some() && n == want {
+                return true;
+            }
+            // A number format (`#,##0.0###`) shows at most so many
+            // decimals: the expected value may be the value as written
+            // with it (an expected value with more digits, read through
+            // the format as Hop does, is compared as it is).
+            match (n, format.and_then(decimals)) {
+                (Some(v), Some(dp)) => {
+                    want.is_some()
+                        && Some(v.round_dp_with_strategy(
+                            dp,
+                            rust_decimal::RoundingStrategy::MidpointNearestEven,
+                        )) == want
+                }
+                _ => false,
+            }
         }
         J::String(s) => {
             if s == e {
@@ -1026,7 +1036,11 @@ fn compare(
                 }
                 v => v,
             };
-            if !matches(set.compare, format, actual, ev) {
+            let empty_text = ev.is_none()
+                && set.compare != Compare::Strict
+                && actual.as_str() == Some("")
+                && set.types.iter().any(|(k, ty)| k == col && ty == "text");
+            if !empty_text && !matches(set.compare, format, actual, ev) {
                 if count < 10 {
                     failures.push(format!(
                         "{what}: row {}, column {col}: got {}, expected {}",
@@ -1068,6 +1082,20 @@ mod tests {
             Some("#.000"),
             &n(1.2345),
             Some("1.234")
+        ));
+        // Hop reads the expected value through the format, keeping its
+        // digits: 0.085 with `#.#` is 0.085.
+        assert!(super::matches(
+            Compare::Typed,
+            Some("#.#"),
+            &n(0.085),
+            Some("0.085")
+        ));
+        assert!(!super::matches(
+            Compare::Typed,
+            Some("#.#"),
+            &n(0.085),
+            Some("0.08")
         ));
         assert_eq!(super::decimals("#,##0"), None);
         assert_eq!(super::decimals("0.00"), Some(2));

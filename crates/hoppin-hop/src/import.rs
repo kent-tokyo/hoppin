@@ -119,12 +119,24 @@ pub fn convert(
             }
             m
         },
+        integer_fields: integer_fields(file),
     };
     let mut hops: Vec<HopDef> = Vec::new();
     let mut layout = Vec::new();
     for s in order {
         match step(s, &mut notes, &mut db).map(split_repeated) {
             Ok(mut v) => {
+                if adds_columns(&s.type_id) && fed_only_by_empty_rows(file, &s.name) {
+                    // Hop's empty rows have no `row` column: drop the one
+                    // Hoppin added once this step has columns of its own.
+                    v.push(StepDef {
+                        name: named(&s.name, "without row"),
+                        kind: StepKind::Remove {
+                            columns: vec!["row".into()],
+                        },
+                        note: None,
+                    });
+                }
                 place(s, &v, &mut layout);
                 let first = v[0].name.clone();
                 let last = v[v.len() - 1].name.clone();
@@ -554,7 +566,10 @@ fn is_secret(name: &str) -> bool {
 /// Database connections met while converting, as `${NAME_URL}` parameters.
 /// Hop's Data set input: the data set's CSV file (read by position, as
 /// Hop does) with the data set's field names and types.
-fn data_set_input(s: &Step, db: &DbCtx) -> Result<Vec<StepDef>, String> {
+/// A Hop data set's CSV file and its fields (name, Hop type, format).
+type DataSetFile = (std::path::PathBuf, Vec<(String, i64, String)>);
+
+fn data_set_file(s: &Step, db: &DbCtx) -> Result<DataSetFile, String> {
     let name = s
         .element
         .text_of("dataSetName")
@@ -606,6 +621,36 @@ fn data_set_input(s: &Step, db: &DbCtx) -> Result<Vec<StepDef>, String> {
     if fields.is_empty() {
         return Err(format!("data set `{name}` has no fields"));
     }
+    Ok((path, fields))
+}
+
+/// Hop's Data set output: the data set's fields, in its order, written to
+/// its CSV file.
+fn data_set_output(s: &Step, db: &DbCtx) -> Result<Vec<StepDef>, String> {
+    let (path, fields) = data_set_file(s, db)?;
+    let rel = crate::import_test::relative(db.folder, &path);
+    Ok(vec![
+        StepDef {
+            name: named(&s.name, "columns"),
+            kind: StepKind::Select {
+                columns: fields.into_iter().map(|f| f.0).collect(),
+            },
+            note: None,
+        },
+        StepDef {
+            name: s.name.clone(),
+            kind: StepKind::CsvOutput {
+                file: rel.to_string_lossy().replace('\\', "/"),
+                encoding: Some("utf-8".into()),
+                delimiter: Some(",".into()),
+            },
+            note: None,
+        },
+    ])
+}
+
+fn data_set_input(s: &Step, db: &DbCtx) -> Result<Vec<StepDef>, String> {
+    let (path, fields) = data_set_file(s, db)?;
     let rel = crate::import_test::relative(db.folder, &path);
     let mut out = vec![StepDef {
         name: s.name.clone(),
@@ -671,6 +716,9 @@ pub(crate) struct DbCtx<'a> {
     pub(crate) fed: std::collections::HashSet<String>,
     /// The transforms each transform reads from, in hop order.
     pub(crate) incoming: std::collections::HashMap<String, Vec<String>>,
+    /// Fields an input of the pipeline declares as Integer (Hop's group
+    /// by averages them as integers).
+    pub(crate) integer_fields: std::collections::BTreeSet<String>,
 }
 
 impl DbCtx<'_> {
@@ -1047,6 +1095,28 @@ fn yes(e: &Element, name: &str) -> Option<bool> {
     e.text_of(name).map(|v| matches!(v, "Y" | "y" | "true"))
 }
 
+/// Hop transforms that add columns to their input rows.
+fn adds_columns(type_id: &str) -> bool {
+    matches!(
+        type_id,
+        "Sequence" | "Constant" | "Calculator" | "Formula" | "GetVariable" | "SystemInfo"
+    )
+}
+
+/// Every hop into `name` comes from a Generate rows with no fields.
+fn fed_only_by_empty_rows(file: &HopFile, name: &str) -> bool {
+    let mut from = file.enabled_hops().filter(|h| h.to == name).peekable();
+    from.peek().is_some()
+        && from.all(|h| {
+            file.step(&h.from).is_some_and(|s| {
+                s.type_id == "RowGenerator"
+                    && s.element
+                        .child("fields")
+                        .is_none_or(|f| f.children_named("field").next().is_none())
+            })
+        })
+}
+
 pub(crate) fn named(name: &str, suffix: &str) -> String {
     if suffix.is_empty() {
         name.to_string()
@@ -1129,6 +1199,29 @@ pub(crate) fn hop_type(t: &str, length: Option<&str>, precision: Option<&str>) -
     })
 }
 
+/// Fields that a step without an incoming hop (an input) declares with
+/// Hop type Integer.
+fn integer_fields(file: &HopFile) -> std::collections::BTreeSet<String> {
+    let fed: HashSet<&str> = file.enabled_hops().map(|h| h.to.as_str()).collect();
+    let mut out = std::collections::BTreeSet::new();
+    for s in file.steps.iter().filter(|s| !fed.contains(s.name.as_str())) {
+        for f in s
+            .element
+            .child("fields")
+            .map(|f| f.children_named("field"))
+            .into_iter()
+            .flatten()
+        {
+            if f.text_of("type").map(str::trim) == Some("Integer")
+                && let Some(n) = f.text_of("name")
+            {
+                out.insert(n.trim().to_string());
+            }
+        }
+    }
+    out
+}
+
 fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef>, String> {
     let e = &s.element;
     let one = |kind: StepKind| {
@@ -1138,6 +1231,9 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
             note: None,
         }])
     };
+    if matches!(s.type_id.as_str(), "GroupBy" | "MemoryGroupBy") {
+        return crate::import_std::group_by(s, &db.integer_fields);
+    }
     if let Some(r) = crate::import_std::standard(s, notes) {
         return r;
     }
@@ -1484,7 +1580,31 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
                 .map(str::trim)
                 .filter(|x| !x.is_empty())
                 .unwrap_or("parquet");
-            let file = format!("{base}.{}", ext.trim_start_matches('.'));
+            // Hop adds the codec's extension (parquet's
+            // CompressionCodecName.getExtension) after the file extension,
+            // or before it with filename_compression_before_extension.
+            let codec_ext = match e
+                .text_of("compression_codec")
+                .unwrap_or("")
+                .trim()
+                .to_ascii_uppercase()
+                .as_str()
+            {
+                "" | "SNAPPY" => ".snappy",
+                "GZIP" => ".gz",
+                "LZO" => ".lzo",
+                "BROTLI" => ".br",
+                "LZ4" => ".lz4hadoop",
+                "ZSTD" => ".zstd",
+                "LZ4_RAW" => ".lz4raw",
+                _ => "",
+            };
+            let ext = ext.trim_start_matches('.');
+            let file = if yes(e, "filename_compression_before_extension") == Some(true) {
+                format!("{base}{codec_ext}.{ext}")
+            } else {
+                format!("{base}.{ext}{codec_ext}")
+            };
             for (flag, what) in [
                 ("filename_include_date", "a date in the file name"),
                 ("filename_include_time", "a time in the file name"),
@@ -1697,6 +1817,7 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
         }
         "ScriptValueMod" => script_values(s, &mut note),
         "DataSetInput" => data_set_input(s, db),
+        "DataSetOutput" => data_set_output(s, db),
         "TableInput" => {
             let conn = s
                 .connection
@@ -2940,13 +3061,20 @@ fn with_field_names(s: &Step, kind: StepKind) -> Result<Vec<StepDef>, String> {
         .iter()
         .filter_map(|f| {
             let n = f.text_of("name")?.trim().trim_start_matches('\u{feff}');
-            let func = match f.text_of("trim_type")?.trim() {
-                "left" => "ltrim",
-                "right" => "rtrim",
-                "both" => "trim",
-                _ => return None,
-            };
-            (!n.is_empty()).then(|| (n.to_string(), format!("{func}({})", column(n))))
+            let mut expr = column(n);
+            if let Some(func) = match f.text_of("trim_type").map(str::trim) {
+                Some("left") => Some("ltrim"),
+                Some("right") => Some("rtrim"),
+                Some("both") => Some("trim"),
+                _ => None,
+            } {
+                expr = format!("{func}({expr})");
+            }
+            // A vector field: Hop writes it back as floats ([1.0,2.0]).
+            if f.text_of("type").map(str::trim) == Some("Vector") {
+                expr = format!("vector_text({expr})");
+            }
+            (!n.is_empty() && expr != column(n)).then(|| (n.to_string(), expr))
         })
         .collect();
     if !trims.is_empty() {
@@ -3281,6 +3409,7 @@ fn simple_mapping(
         urls: std::mem::take(&mut db.urls),
         fed: hops.iter().map(|h| h.to.clone()).collect(),
         incoming: Default::default(),
+        integer_fields: db.integer_fields.clone(),
     };
     let mut out = Vec::new();
     let into = pairs(inputs.first());
@@ -4373,11 +4502,15 @@ fn script_values(s: &Step, note: &mut dyn FnMut(String)) -> Result<Vec<StepDef>,
             .filter(|r| !r.is_empty())
             .unwrap_or(var)
             .to_string();
+        let replace = f.text_of("replace").map(str::trim) == Some("Y");
         let expr = match assignments.iter().find(|a| a.name == var) {
-            Some(a) => a.expr.clone(),
+            Some(a) => Some(a.expr.clone()),
+            // Not assigned and replacing a field: Hop leaves the field as
+            // it is.
+            None if replace => None,
             // Not assigned: the input field, under its new name.
-            None if out != var => format!("`{var}`"),
-            None => continue,
+            None if out != var => Some(format!("`{var}`")),
+            None => None,
         };
         if let Some(t) = f
             .text_of("type")
@@ -4387,8 +4520,16 @@ fn script_values(s: &Step, note: &mut dyn FnMut(String)) -> Result<Vec<StepDef>,
             let ty = hop_type(t, f.text_of("length"), f.text_of("precision"))
                 .ok_or_else(|| format!("field `{out}`: type {t} is not supported"))?;
             casts.push((out.clone(), parse_type(&ty)?));
+            // Hop rounds a number it turns into an Integer.
+            if t == "Integer" {
+                let v = expr.clone().unwrap_or_else(|| column(&out));
+                columns.push((out, format!("round(to_number({v}), 0)")));
+                continue;
+            }
         }
-        columns.push((out, expr));
+        if let Some(expr) = expr {
+            columns.push((out, expr));
+        }
     }
     note("the JavaScript was translated into calc expressions; compare the results with `hoppin hop compare`".into());
     let mut v = vec![StepDef {
@@ -4841,6 +4982,7 @@ mod tests {
             urls: vec![],
             fed: Default::default(),
             incoming: Default::default(),
+            integer_fields: Default::default(),
         };
         let mut notes = vec![];
         assert_eq!(ctx.url("erp", &mut notes).unwrap(), "${ERP_URL}");
