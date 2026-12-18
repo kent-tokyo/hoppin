@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.8.1] - 2026-12-18
+
+Safety and precision: the web editor's preview no longer runs steps that change data, pandas keeps big integers with NULLs exact (nullable `Int64`), and Python's `collect()` no longer writes a temporary Parquet file. Output match with Apache Hop: 78 of the 86 runnable Hop unit tests of Hop 2.20's `transforms` project give Hop's rows (67 in 0.8.0). A new CI job installs the published wheel from PyPI on 3 OS.
+
+**Pull requests:** #178, #179, #180, #181.
+
 ### Fixed
 
 - The web editor's preview no longer runs steps that change data outside the pipeline: a `db-query` whose SQL is not a plain `SELECT` (or that has `execute` or `query-column`), `db-output`, `db-sync`, `dimension`, `kafka-output`, `run-each`, and `http` with a method other than GET / HEAD / OPTIONS. The preview names the step and runs nothing; before, a `db-query` with UPDATE before the previewed step updated the table. ([#179])
@@ -710,7 +716,8 @@ First published release (`hoppin` (CLI, `cargo install hoppin`), `hoppin-core`, 
 
 - `--on-missing delete`: months with no file are now deleted without being required in the stage checks, so the run no longer aborts; a run where every month is cleared skips the stage entirely. Cleared months are recorded in the new `cleared_periods` history column ([#7])
 
-[Unreleased]: https://github.com/kent-tokyo/hoppin/compare/v0.8.0...HEAD
+[Unreleased]: https://github.com/kent-tokyo/hoppin/compare/v0.8.1...HEAD
+[0.8.1]: https://github.com/kent-tokyo/hoppin/compare/v0.8.0...v0.8.1
 [0.8.0]: https://github.com/kent-tokyo/hoppin/compare/v0.7.3...v0.8.0
 [0.7.3]: https://github.com/kent-tokyo/hoppin/compare/v0.7.2...v0.7.3
 [0.7.2]: https://github.com/kent-tokyo/hoppin/compare/v0.7.1...v0.7.2
