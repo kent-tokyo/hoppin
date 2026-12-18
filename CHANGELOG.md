@@ -10,6 +10,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - Web editor: labels for the `db-query`, `kafka-input` and `kafka-output` steps and the workflow actions `download`, `repeat` and `end-repeat`; `idle-ms`, `max-ms`, `max-rows` and `group-size` are whole numbers; `outer`, `execute`, `keep-input` and `insecure` are yes / no choices. ([#170])
+- `hoppin hop import` converts Hop's JSON normalize input (as `json-input`), Simple mapping (the sub-pipeline's transforms placed inline, with renames for the mapped fields), Mapping input / output in a sub-pipeline imported on its own (`from-result` / `to-result`) and Database lookup's “do not pass the row if the lookup fails”. In Hop 2.20's integration tests 1,009 of 2,521 files import (40.0 %), the 0.7.3 goal. ([#175])
+- `group-by` aggregates `median`, `percentile(column, p)` (interpolated, as Hop), `percentile_nearest(column, p)`, `stddev`, `stddev_sample`, `first_value` and `last_value` (empty values included). `db-query` with `execute = true` takes the SQL from each row with `query-column`. `hoppin hop import` converts Hop's Execute row SQL script, Sorted merge, Formula's SUM and Group by's median, percentile, standard deviation and first / last including null. In Hop 2.20's integration tests 993 of 2,521 files import (39.4 %); 80.1 % of transforms have an equivalent. ([#174])
+- `db-query` with `execute = true` can count the rows its statements inserted, updated (MERGE included), deleted and read (`inserted`, `updated`, `deleted`, `read`) and may end a branch; statements are split outside quotes and `--` / `/* */` comments. `json-input` reads YAML (`format = "yaml"`, or a `.yaml` / `.yml` file): a list, one mapping or several documents. `hoppin hop import` converts Hop's Execute SQL script run once (with its count fields and SQL from a file), YAML input from a file, Field splitter fields found by an ID, Formula's NA / ISNA / IFNA, and Data grid Binary fields (kept as text). In Hop 2.20's integration tests 984 of 2,521 files import (39.0 %); 21.9 % import without any warning. ([#173])
 - Pipeline steps `kafka-input` (read every partition of a Kafka topic until it goes quiet: key, message, topic, partition, offset, timestamp) and `kafka-output` (send rows as records, with a key and a topic per row if wanted), through a Kafka client written in Rust. `hoppin hop import` converts Hop's Kafka consumer (when its sub-pipeline only passes the records on), Kafka producer and Get records from stream. In Hop 2.20's integration tests 971 of 2,521 files import (38.5 %). Opt-in broker test: `HOPPIN_TEST_KAFKA_SERVERS`. ([#172])
 - `run-each` runs once per group of rows (`group`, `group-size`), handing the rows to the child as result rows, and can output what the child hands back (`results`). `hoppin hop import` converts Hop's Pipeline executor with a group size or a group field, and its result rows. ([#171])
 - Workflow actions `download` (save what a URL answers to a file, with headers, a proxy and test-server certificates), `repeat` (run a pipeline or workflow until a value is set or an `end-repeat` action runs; `wait`, `max`) and `end-repeat`. `json-input` reads a document that is one object as one row with `path = "$"`. `${HOPPIN_TEMP}` is the system's temporary folder. `hoppin hop import` converts Hop's HTTP, Repeat and End repeat actions, JSON input with the file name in a field fed by Get variables, JSONPaths without `[*]`, and `${java.io.tmpdir}`. In Hop 2.20's integration tests 959 of 2,521 files import (38.0 %). ([#171])
@@ -25,6 +28,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `hoppin hop import` read `${PROJECT_HOME}` files from a doubled path when the pipeline was given as a relative path. ([#175])
+- `hoppin hop import` left out a rename made on Select values' meta-data tab, and wrote settings into the `[[input]]` data sets of imported Hop unit tests that `hoppin test` then refused. ([#175])
 - `hoppin hop import` wrote a wrong relative path to a Hop data set file when one of the folders was reached through a symbolic link (macOS's `/var` is `/private/var`). ([#171])
 
 ## [0.7.2] - 2026-12-18
@@ -752,6 +757,9 @@ First published release (`hoppin` (CLI, `cargo install hoppin`), `hoppin-core`, 
 [#169]: https://github.com/kent-tokyo/hoppin/pull/169
 [#171]: https://github.com/kent-tokyo/hoppin/pull/171
 [#172]: https://github.com/kent-tokyo/hoppin/pull/172
+[#173]: https://github.com/kent-tokyo/hoppin/pull/173
+[#174]: https://github.com/kent-tokyo/hoppin/pull/174
+[#175]: https://github.com/kent-tokyo/hoppin/pull/175
 [#159]: https://github.com/kent-tokyo/hoppin/pull/159
 [#158]: https://github.com/kent-tokyo/hoppin/pull/158
 [#157]: https://github.com/kent-tokyo/hoppin/pull/157

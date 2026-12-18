@@ -286,8 +286,26 @@ pub(crate) fn standard(s: &Step, notes: &mut Vec<String>) -> Option<Result<Vec<S
             ));
             from_result(s)
         }
+        // A sub-pipeline run on its own: its rows come from and go back
+        // to the pipeline that runs it (Simple mapping imports place it
+        // inline instead).
+        "MappingInput" => {
+            notes.push(format!(
+                "{}: the rows come from the pipeline that runs this one, as result rows (`from-result`); a Simple mapping that calls this file places its transforms inline",
+                s.name
+            ));
+            from_result(s)
+        }
+        "MappingOutput" => Ok(vec![StepDef {
+            name: s.name.clone(),
+            kind: StepKind::ToResult,
+            note: None,
+        }]),
         "IfNull" => if_null(s, notes),
         "SortRows" => sort_rows(s, notes),
+        // Rows from every input are merged by the hops; sorting them by the
+        // same fields gives the merged order.
+        "SortedMerge" => sort_rows(s, notes),
         "GroupBy" | "MemoryGroupBy" => group_by(s),
         "Unique" | "UniqueRowsByHashSet" => unique(s, notes),
         "MergeJoin" => merge_join(s, notes),
@@ -482,6 +500,14 @@ fn grid(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>, String> {
                     column(name),
                     mask.replace('\'', "''")
                 ),
+            ));
+            columns.push(name.to_string());
+            continue;
+        }
+        if txt(f, "type") == Some("Binary") {
+            notes.push(format!(
+                "{}: field `{name}` is binary in Hop; Hoppin keeps the text as written",
+                s.name
             ));
             columns.push(name.to_string());
             continue;
@@ -1162,6 +1188,24 @@ fn group_by(s: &Step) -> Result<Vec<StepDef>, String> {
         let a = match ty {
             "SUM" => format!("sum({})", subject()?),
             "AVERAGE" => format!("avg({})", subject()?),
+            "MEDIAN" => format!("median({})", subject()?),
+            "PERCENTILE" | "PERCENTILE_NEAREST_RANK" => {
+                let p = f
+                    .text_of("valuefield")
+                    .map(str::trim)
+                    .filter(|p| !p.is_empty())
+                    .ok_or_else(|| format!("aggregate `{name}` ({ty}) has no percent"))?;
+                let func = if ty == "PERCENTILE" {
+                    "percentile"
+                } else {
+                    "percentile_nearest"
+                };
+                format!("{func}({}, {p})", subject()?)
+            }
+            "STD_DEV" => format!("stddev({})", subject()?),
+            "STD_DEV_SAMPLE" => format!("stddev_sample({})", subject()?),
+            "FIRST_INCL_NULL" => format!("first_value({})", subject()?),
+            "LAST_INCL_NULL" => format!("last_value({})", subject()?),
             "MIN" => format!("min({})", subject()?),
             "MAX" => format!("max({})", subject()?),
             "COUNT_ALL" => format!("count({})", subject()?),
@@ -1569,14 +1613,12 @@ fn field_splitter(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>, Str
             s.name
         ));
     }
+    if fields(e).iter().any(|f| txt(f, "id").is_some()) {
+        return split_by_id(s, column, &separator);
+    }
     let mut into = Vec::new();
     for f in fields(e) {
         let name = txt(f, "name").ok_or("a field without a name")?;
-        if txt(f, "id").is_some() {
-            return Err(format!(
-                "field `{name}`: matching parts by ID is not supported yet"
-            ));
-        }
         if txt(f, "type").is_some_and(|t| t != "String" && t != "None") {
             notes.push(format!(
                 "{}: `{name}` is text; add a cast step where its type matters",
@@ -1599,6 +1641,73 @@ fn field_splitter(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>, Str
         },
         note: None,
     }])
+}
+
+/// Field splitter with IDs: each field takes the part that starts with its
+/// ID (`a=100` for ID `a=`), wherever it is; the ID is removed when asked.
+fn split_by_id(s: &Step, column_name: &str, sep: &str) -> Result<Vec<StepDef>, String> {
+    let e = &s.element;
+    let esc = |x: &str| regex_escape(x).replace('\'', "''");
+    let mut columns = Vec::new();
+    let mut casts = Vec::new();
+    for f in fields(e) {
+        let name = txt(f, "name").ok_or("a field without a name")?;
+        let id = txt(f, "id").ok_or_else(|| format!("field `{name}` has no ID while others do"))?;
+        let part = format!("[^{}]*", esc(sep));
+        let pattern = if flag(f, "idrem") {
+            format!("(?:^|{}){}({part})", esc(sep), esc(id))
+        } else {
+            format!("(?:^|{})({}{part})", esc(sep), esc(id))
+        };
+        columns.push((
+            name.to_string(),
+            format!(
+                "null_if(regex_extract({}, '{pattern}'), '')",
+                column(column_name)
+            ),
+        ));
+        if let Some(t) = txt(f, "type").filter(|t| *t != "String" && *t != "None") {
+            let ty = hop_type(t, txt(f, "length"), txt(f, "precision"))
+                .ok_or_else(|| format!("field `{name}`: type {t} is not supported"))?;
+            casts.push((
+                name.to_string(),
+                hoppin_engine::definition::parse_type(&ty)?,
+            ));
+        }
+    }
+    let mut out = vec![StepDef {
+        name: s.name.clone(),
+        kind: StepKind::Calc { columns },
+        note: None,
+    }];
+    if !casts.is_empty() {
+        out.push(StepDef {
+            name: crate::import::named(&s.name, "types"),
+            kind: StepKind::Cast { columns: casts },
+            note: None,
+        });
+    }
+    if !flag(e, "keep_split_field") {
+        out.push(StepDef {
+            name: crate::import::named(&s.name, "remove"),
+            kind: StepKind::Remove {
+                columns: vec![column_name.to_string()],
+            },
+            note: None,
+        });
+    }
+    Ok(out)
+}
+
+fn regex_escape(x: &str) -> String {
+    let mut o = String::new();
+    for c in x.chars() {
+        if "\\.+*?()|[]{}^$#&-~".contains(c) {
+            o.push('\\');
+        }
+        o.push(c);
+    }
+    o
 }
 
 fn normaliser(s: &Step) -> Result<Vec<StepDef>, String> {

@@ -1243,7 +1243,19 @@ pub fn step_keys(ty: &str) -> Option<&'static [&'static str]> {
         "unpivot" => &["key", "value", "columns"],
         "window" => &["group", "columns"],
         "repeat" => &["group", "columns"],
-        "db-query" => &["url", "query", "params", "outer", "execute", "keep-input"],
+        "db-query" => &[
+            "url",
+            "query",
+            "query-column",
+            "params",
+            "outer",
+            "execute",
+            "keep-input",
+            "inserted",
+            "updated",
+            "deleted",
+            "read",
+        ],
         "kafka-input" => &["servers", "topic", "from", "idle-ms", "max-ms", "max-rows"],
         "kafka-output" => &["servers", "topic", "topic-column", "key", "message"],
         "diff" => &[
@@ -1472,8 +1484,14 @@ fn parse_step(t: &Table, n: usize) -> Result<StepDef, String> {
         }
         "json-output" => {
             let format = opt("format")?;
-            crate::json::JsonFormat::parse(format.as_deref())
-                .map_err(|e| format!("{what}: {e}"))?;
+            if crate::json::JsonFormat::parse(format.as_deref())
+                .map_err(|e| format!("{what}: {e}"))?
+                == Some(crate::json::JsonFormat::Yaml)
+            {
+                return Err(format!(
+                    "{what}: json-output writes JSON; format is \"lines\" or \"array\""
+                ));
+            }
             StepKind::JsonOutput {
                 file: file()?,
                 format,
@@ -2224,19 +2242,49 @@ fn parse_step(t: &Table, n: usize) -> Result<StepDef, String> {
                     Some(_) => Err(format!("{what}: `{k}` must be true or false")),
                 }
             };
-            let query = text(req("query")?, "query").map_err(|e| format!("{what}: {e}"))?;
-            if query.trim().is_empty() {
+            let execute = flag("execute")?;
+            let query_column = opt("query-column")?;
+            let query = match (get("query"), &query_column) {
+                (None, Some(_)) if execute => String::new(),
+                (Some(_), Some(_)) => {
+                    return Err(format!("{what}: give `query` or `query-column`, not both"));
+                }
+                (None, Some(_)) => {
+                    return Err(format!(
+                        "{what}: `query-column` (SQL from each row) only goes with execute = true"
+                    ));
+                }
+                _ => text(req("query")?, "query").map_err(|e| format!("{what}: {e}"))?,
+            };
+            if query.trim().is_empty() && query_column.is_none() {
                 return Err(format!("{what}: `query` is empty"));
             }
+            let mut counts = Vec::new();
+            for k in ["inserted", "updated", "deleted", "read"] {
+                let c = opt(k)?;
+                if c.is_some() && !execute {
+                    return Err(format!(
+                        "{what}: `{k}` (a row count) only goes with execute = true"
+                    ));
+                }
+                counts.push(c);
+            }
+            let [inserted, updated, deleted, read]: [Option<String>; 4] =
+                counts.try_into().unwrap_or_default();
             StepKind::DbQuery(Box::new(crate::db_query::DbQueryOptions {
                 url: text(req("url")?, "url").map_err(|e| format!("{what}: {e}"))?,
                 query,
+                query_column,
+                inserted,
+                updated,
+                deleted,
+                read,
                 params: match get("params") {
                     Some(v) => list(v, "params").map_err(|e| format!("{what}: {e}"))?,
                     None => Vec::new(),
                 },
                 outer: flag("outer")?,
-                execute: flag("execute")?,
+                execute,
                 drop_input: match get("keep-input") {
                     None => false,
                     Some(Value::Boolean(b)) => !*b,
@@ -3381,7 +3429,14 @@ impl PipelineDef {
                 }
                 StepKind::DbQuery(d) => {
                     let _ = writeln!(o, "url = {}", q(&d.url));
-                    let _ = writeln!(o, "query = {}", q(&d.query));
+                    match &d.query_column {
+                        Some(c) => {
+                            let _ = writeln!(o, "query-column = {}", q(c));
+                        }
+                        None => {
+                            let _ = writeln!(o, "query = {}", q(&d.query));
+                        }
+                    }
                     if !d.params.is_empty() {
                         let items: Vec<String> = d.params.iter().map(|a| q(a)).collect();
                         let _ = writeln!(o, "params = [{}]", items.join(", "));
@@ -3394,6 +3449,16 @@ impl PipelineDef {
                     }
                     if d.drop_input {
                         let _ = writeln!(o, "keep-input = false");
+                    }
+                    for (k, c) in [
+                        ("inserted", &d.inserted),
+                        ("updated", &d.updated),
+                        ("deleted", &d.deleted),
+                        ("read", &d.read),
+                    ] {
+                        if let Some(c) = c {
+                            let _ = writeln!(o, "{k} = {}", q(c));
+                        }
                     }
                 }
                 StepKind::Repeat { group, columns } => {
@@ -3695,7 +3760,8 @@ impl PipelineDef {
                     s.name
                 ));
             }
-            // `pass`, `abort`, `log`, `set-variables`, `to-result`, `filter`, `http` and `run-each` (whose
+            // `pass`, `abort`, `log`, `set-variables`, `to-result`, `filter`, `http`, `run-each`,
+            // `kafka-output` and a `db-query` with `execute` (whose
             // requests or runs may be the point) may end a branch:
             // their rows are dropped (as at the end of a branch in Apache
             // Hop).
@@ -3710,7 +3776,7 @@ impl PipelineDef {
                     | StepKind::Http(_)
                     | StepKind::RunEach(_)
                     | StepKind::KafkaOutput(_)
-            );
+            ) || matches!(&s.kind, StepKind::DbQuery(d) if d.execute);
             if !s.kind.is_output() && o == 0 && !may_end {
                 return Err(format!(
                     "the rows of step `{}` ({ty}) go nowhere; add a hop to an output (or end the branch with a `pass` step to drop them on purpose)",
