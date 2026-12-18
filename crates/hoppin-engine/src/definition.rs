@@ -800,6 +800,26 @@ impl StepKind {
         )
     }
 
+    /// Steps that may end a branch without an output: `pass`, `abort`,
+    /// `log`, `set-variables`, `to-result`, `filter`, `http`, `run-each`,
+    /// `kafka-output` and a `db-query` with `execute` (whose requests or
+    /// runs may be the point). Their rows are dropped, as at the end of a
+    /// branch in Apache Hop.
+    pub fn may_end_branch(&self) -> bool {
+        matches!(
+            self,
+            StepKind::Pass
+                | StepKind::Abort { .. }
+                | StepKind::Log { .. }
+                | StepKind::SetVariables { .. }
+                | StepKind::ToResult
+                | StepKind::Filter { .. }
+                | StepKind::Http(_)
+                | StepKind::RunEach(_)
+                | StepKind::KafkaOutput(_)
+        ) || matches!(self, StepKind::DbQuery(d) if d.execute)
+    }
+
     pub fn is_output(&self) -> bool {
         matches!(
             self,
@@ -3795,24 +3815,7 @@ impl PipelineDef {
                     s.name
                 ));
             }
-            // `pass`, `abort`, `log`, `set-variables`, `to-result`, `filter`, `http`, `run-each`,
-            // `kafka-output` and a `db-query` with `execute` (whose
-            // requests or runs may be the point) may end a branch:
-            // their rows are dropped (as at the end of a branch in Apache
-            // Hop).
-            let may_end = matches!(
-                s.kind,
-                StepKind::Pass
-                    | StepKind::Abort { .. }
-                    | StepKind::Log { .. }
-                    | StepKind::SetVariables { .. }
-                    | StepKind::ToResult
-                    | StepKind::Filter { .. }
-                    | StepKind::Http(_)
-                    | StepKind::RunEach(_)
-                    | StepKind::KafkaOutput(_)
-            ) || matches!(&s.kind, StepKind::DbQuery(d) if d.execute);
-            if !s.kind.is_output() && o == 0 && !may_end {
+            if !s.kind.is_output() && o == 0 && !s.kind.may_end_branch() {
                 return Err(format!(
                     "the rows of step `{}` ({ty}) go nowhere; add a hop to an output (or end the branch with a `pass` step to drop them on purpose)",
                     s.name
