@@ -106,7 +106,8 @@ impl Project {
     }
 
     fn resolve(&self, value: &str, current_folder: &Path) -> PathBuf {
-        let mut v = value.replace("${PROJECT_HOME}", &self.root.to_string_lossy());
+        let root = std::path::absolute(&self.root).unwrap_or_else(|_| self.root.clone());
+        let mut v = value.replace("${PROJECT_HOME}", &root.to_string_lossy());
         for name in [
             "${Internal.Entry.Current.Folder}",
             "${Internal.Pipeline.Filename.Directory}",

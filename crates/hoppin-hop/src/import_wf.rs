@@ -70,8 +70,11 @@ pub fn convert(
     let mut problems = Vec::new();
     let mut db = DbCtx {
         project,
+        folder,
         urls: Vec::new(),
         fed: Default::default(),
+        incoming: Default::default(),
+        integer_fields: Default::default(),
     };
     let starts: Vec<&str> = file
         .steps
@@ -219,7 +222,9 @@ pub fn convert(
     });
 
     let config = project_values(project);
-    let parameters = parameters(file, project, &config, env_values, &db.urls, &mut notes);
+    let parameters = parameters(
+        file, project, folder, &config, env_values, &db.urls, &mut notes,
+    );
     let here = |s: &str| {
         let mut s = s.to_string();
         for v in [
@@ -228,15 +233,19 @@ pub fn convert(
         ] {
             s = s.replace(&format!("{v}/"), "").replace(v, ".");
         }
-        s
+        // Java's temporary folder: the system's, as `${HOPPIN_TEMP}`.
+        s.replace("${java.io.tmpdir}", "${HOPPIN_TEMP}")
     };
     let mut runs = Vec::new();
     for a in &mut actions {
         each_text(&mut a.kind, &here);
-        if let ActionKind::Pipeline { file: f, .. } | ActionKind::Workflow { file: f, .. } =
-            &mut a.kind
-        {
-            match resolve(f, &parameters) {
+        let f = match &mut a.kind {
+            ActionKind::Pipeline { file: f, .. } | ActionKind::Workflow { file: f, .. } => Some(f),
+            ActionKind::Repeat(r) => Some(&mut r.file),
+            _ => None,
+        };
+        if let Some(f) = f {
+            match resolve(f, &parameters, folder) {
                 Some(p) => {
                     let p = if Path::new(&p).is_absolute() {
                         PathBuf::from(p)
@@ -443,6 +452,7 @@ fn action(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<Actio
             }
             ActionKind::DeleteFiles {
                 files: required(e, "filename")?,
+                subfolders: false,
             }
         }
         "DELETE_FILES" => {
@@ -456,13 +466,12 @@ fn action(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<Actio
             if fields.is_empty() {
                 return Err("no file or folder to delete".into());
             }
-            if yes(e, "include_subfolders") {
-                return Err("deletes files in subfolders too; not supported yet".into());
-            }
+            let subfolders = yes(e, "include_subfolders");
             let mut out = Vec::new();
             for field in fields {
                 out.push(ActionKind::DeleteFiles {
                     files: with_wildcard(&required(field, "name")?, field.text_of("filemask"))?,
+                    subfolders,
                 });
             }
             return Ok(out);
@@ -503,6 +512,7 @@ fn action(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<Actio
             ActionKind::Wait { seconds: n * scale }
         }
         "SUCCESS" => ActionKind::Success,
+        "JOIN" => ActionKind::Join,
         "DELETE_FOLDERS" => {
             if yes(e, "arg_from_previous") {
                 return Err("takes the folders from the previous result; not supported yet".into());
@@ -554,6 +564,116 @@ fn action(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<Actio
             file: required(e, "filename")?,
             fail_if_exists: yes(e, "fail_if_file_exists"),
         },
+        "Repeat" => {
+            let file = required(e, "filename")?;
+            if let Some(rc) = e.text_of("run_configuration")
+                && !rc.eq_ignore_ascii_case("local")
+            {
+                notes.push(format!(
+                    "{name}: run configuration `{rc}` is not carried over; Hoppin runs locally"
+                ));
+            }
+            if yes(e, "keep_values") {
+                notes.push(format!(
+                    "{name}: values set by one run are not kept for the next"
+                ));
+            }
+            if yes(e, "logfile_enabled") {
+                notes.push(format!("{name}: the log file is not written"));
+            }
+            if e.text_of("pass_all_parameters") == Some("N") {
+                notes.push(format!(
+                    "{name}: Hop passes only the listed parameters; Hoppin also passes the parameters the child declares"
+                ));
+            }
+            let mut params = Vec::new();
+            if let Some(p) = e.child("parameters") {
+                for x in p.children_named("parameter") {
+                    let Some(n) = x.text_of("name") else { continue };
+                    params.push((n.to_string(), text(x, "value")));
+                }
+            }
+            let t = |k: &str| e.text_of(k).map(str::trim).filter(|x| !x.is_empty());
+            let wait = match t("delay") {
+                None => 0,
+                Some(d) => d
+                    .parse::<u64>()
+                    .map_err(|_| format!("the delay `{d}` is not a whole number of seconds"))?,
+            };
+            ActionKind::Repeat(Box::new(hoppin_engine::workflow::Repeat {
+                file,
+                params,
+                until: t("variable_name").map(str::to_string),
+                until_value: t("variable_name")
+                    .and(t("variable_value"))
+                    .map(str::to_string),
+                wait,
+                max: None,
+            }))
+        }
+        "EndRepeat" => ActionKind::EndRepeat,
+        "HTTP" => {
+            let t = |k: &str| e.text_of(k).map(str::trim).filter(|x| !x.is_empty());
+            if yes(e, "run_every_row") {
+                return Err("runs once per result row; not supported yet".into());
+            }
+            if t("uploadfilename").is_some() || t("upload_fieldname").is_some() {
+                return Err("uploads a file; not supported yet".into());
+            }
+            if t("connection_name").is_some() {
+                return Err(
+                    "uses a REST connection; not supported yet (write the full URL)".into(),
+                );
+            }
+            if yes(e, "date_time_added") || t("targetfilename_extension").is_some() {
+                notes.push(format!(
+                    "{name}: the date and time are not added to the file name"
+                ));
+            }
+            if t("username").is_some() {
+                notes.push(format!(
+                    "{name}: the login is not carried over; add an Authorization header"
+                ));
+            }
+            let mut headers = Vec::new();
+            if let Some(h) = e.child("headers") {
+                for x in h.children_named("header") {
+                    if let Some(n) = x
+                        .text_of("header_name")
+                        .map(str::trim)
+                        .filter(|n| !n.is_empty())
+                    {
+                        headers.push((n.to_string(), text(x, "header_value")));
+                    }
+                }
+            }
+            // A login written as ${VARIABLES} goes into the proxy URL; a
+            // password written out is never copied.
+            let login = match (t("proxy_username"), t("proxy_password")) {
+                (Some(u), Some(p)) if p.starts_with("${") && p.ends_with('}') => {
+                    format!("{u}:{p}@")
+                }
+                (Some(_), _) => {
+                    notes.push(format!(
+                        "{name}: the proxy login is not carried over; write it into `proxy` (http://user:${{PASSWORD}}@host:port)"
+                    ));
+                    String::new()
+                }
+                _ => String::new(),
+            };
+            let proxy = t("proxy_host").map(|h| match t("proxy_port") {
+                Some(p) => format!("http://{login}{h}:{p}"),
+                None => format!("http://{login}{h}"),
+            });
+            ActionKind::Download(Box::new(hoppin_engine::workflow::Download {
+                url: required(e, "url")?,
+                file: required(e, "targetfilename")?,
+                headers,
+                append: yes(e, "file_appended"),
+                proxy,
+                insecure: yes(e, "ignore_ssl"),
+            }))
+        }
         "WRITE_TO_FILE" => {
             if let Some(enc) = e.text_of("encoding")
                 && !enc.trim().is_empty()
@@ -861,7 +981,9 @@ pub fn regex_to_glob(r: &str) -> Option<String> {
 
 /// `file` with `${NAME}` replaced from the parameter defaults, if every
 /// variable has a non-empty one.
-fn resolve(file: &str, params: &[(String, String)]) -> Option<String> {
+/// A file name with its variables filled in; `${HOPPIN_DIR}` is the
+/// workflow's own folder.
+fn resolve(file: &str, params: &[(String, String)], folder: &Path) -> Option<String> {
     let mut s = file.to_string();
     for _ in 0..8 {
         if !s.contains("${") {
@@ -872,6 +994,7 @@ fn resolve(file: &str, params: &[(String, String)]) -> Option<String> {
                 .iter()
                 .find(|(k, v)| k == n && !v.is_empty())
                 .map(|(_, v)| v.clone())
+                .or_else(|| (n == "HOPPIN_DIR").then(|| folder.to_string_lossy().into_owned()))
         })
         .ok()?;
     }
@@ -898,7 +1021,7 @@ fn each_text(k: &mut ActionKind, f: &dyn Fn(&str) -> String) {
             g(files);
             g(to);
         }
-        ActionKind::DeleteFiles { files } => g(files),
+        ActionKind::DeleteFiles { files, .. } => g(files),
         ActionKind::CreateFolder { folder } => g(folder),
         ActionKind::Log { text } => g(text),
         ActionKind::Notify { url, text } => {
@@ -915,6 +1038,25 @@ fn each_text(k: &mut ActionKind, f: &dyn Fn(&str) -> String) {
         ActionKind::WriteFile { file, text, .. } => {
             g(file);
             g(text);
+        }
+        ActionKind::Repeat(r) => {
+            g(&mut r.file);
+            for (_, v) in &mut r.params {
+                g(v);
+            }
+            if let Some(v) = &mut r.until_value {
+                g(v);
+            }
+        }
+        ActionKind::Download(d) => {
+            g(&mut d.url);
+            g(&mut d.file);
+            for (_, v) in &mut d.headers {
+                g(v);
+            }
+            if let Some(p) = &mut d.proxy {
+                g(p);
+            }
         }
         ActionKind::SetVariables { values } => {
             for (_, v) in values {
@@ -939,7 +1081,11 @@ fn each_text(k: &mut ActionKind, f: &dyn Fn(&str) -> String) {
             }
         }
         ActionKind::CheckDb { .. } | ActionKind::RunTests { .. } => {}
-        ActionKind::Wait { .. } | ActionKind::Success | ActionKind::Fail { message: None } => {}
+        ActionKind::Wait { .. }
+        | ActionKind::Success
+        | ActionKind::Join
+        | ActionKind::EndRepeat
+        | ActionKind::Fail { message: None } => {}
     }
 }
 

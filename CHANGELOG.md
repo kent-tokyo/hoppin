@@ -7,21 +7,157 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.8.1] - 2026-12-18
+
+Safety and precision: the web editor's preview no longer runs steps that change data, pandas keeps big integers with NULLs exact (nullable `Int64`), and Python's `collect()` no longer writes a temporary Parquet file. Output match with Apache Hop: 78 of the 86 runnable Hop unit tests of Hop 2.20's `transforms` project give Hop's rows (67 in 0.8.0). A new CI job installs the published wheel from PyPI on 3 OS.
+
+**Pull requests:** #178, #179, #180, #181, #182.
+
 ### Fixed
 
-- Tests that failed on Windows (MCP path checks with a `/folder` path or a Windows path in a TOML string) or now and then on any system (two web inputs into one output arrive in either order), which stopped the 0.6.2 release run. ([#148])
+- Snowflake staged loads: two loads in one process could get the same temporary folder (the clock read the same on Windows), and one deleted the other's files ([#182]).
+- The web editor's preview no longer runs steps that change data outside the pipeline: a `db-query` whose SQL is not a plain `SELECT` (or that has `execute` or `query-column`), `db-output`, `db-sync`, `dimension`, `kafka-output`, `run-each`, and `http` with a method other than GET / HEAD / OPTIONS. The preview names the step and runs nothing; before, a `db-query` with UPDATE before the previewed step updated the table. ([#179])
+- Python: `to_pandas()` keeps integers exact. An integer column becomes pandas' nullable `Int64`, where before a column with an empty value turned into floats and integers above 2^53 changed (9007199254740993 became 9007199254740992). Boolean columns become `boolean`. `to_polars()` and `to_arrow()` now take their column types from Hoppin's types (`Int64`, `Decimal`, `Date`, `Datetime`), and a database decimal column whose scale the database does not report gets a scale wide enough for its values. ([#179])
+- Python: `collect()` (and every `read_...`) failed on a database `DECIMAL` column with digits after the point ("has more than 0 digits after the point"). It now takes the rows from the engine in memory instead of through a temporary Parquet file. ([#179])
+- Hop unit tests: 78 of the 86 runnable tests of Hop 2.20's `transforms` project now give Hop's rows (67 in 0.8.0) ([#180]). Fixes found by them:
+  - `md5()`, `sha1()`, `sha256()`, `sha384()`, `sha512()`, `crc32()` and `adler32()` give NULL when every value is NULL (as Hop's Add a checksum), not the checksum of nothing.
+  - YAML input: a `|` block that ends the file without a line break no longer gets one.
+  - A pipeline test compares a number exactly before rounding it to the decimals of the column's format, so `0.085` with `#.#` matches `0.085` as written.
+  - `hoppin hop import`: the average of an Integer field is truncated to an integer, as in Hop (Group by and Memory group by); Parquet file output names get Hop's codec extension (`.snappy`, `.gz`, `.zstd`, ...); a JavaScript field that replaces a value with a variable the script never sets is left as it is, and a value for an Integer field is rounded as Hop does; CSV input trims and Vector fields come through in one expression; Generate rows without fields no longer leaves the `row` column Hoppin adds in the rows after the next transform; golden data sets for a transform the pipeline does not have are left out with a note (Hop never checks them).
 
 ### Added
 
-- Function `json_value(json, path)`: one value from JSON text (`$.data.items[0].name`, negative positions count from the end; objects and arrays come back as JSON text). `hoppin hop import` turns Hop JSON input that reads a field into a `calc` with it (one value per path; paths with `[*]` still stop the import); in Hop 2.20's integration tests 20 more pipelines and 16 more workflows import. ([#139])
-- JSON arrays into rows: `explode = "lines"` on `json-input` and `rest-input` makes the array inside each record (order lines inside an order) one row per element, repeating the record's other columns (`lines.sku`, `lines.qty`); `explode-index` adds the position, `explode-empty = "drop"` leaves out records with an empty array, and a list (`["lines", "lines.serials"]`) explodes arrays inside arrays. New step `json-explode` does the same for JSON text in a column (`path`, `fields`, `number`, `keep-empty`, `keep`). `hoppin hop import` converts Hop JSON input with paths such as `$.orders[*].lines[*].sku` to `explode`, and JSON input from a field with `$.items[*].sku` paths to `json-explode`.
-- File inputs (`csv-input`, `excel-input`, `json-input`, `parquet-input`, `xml-input`) read `file = "https://..."`: the file is downloaded before the run, with optional `headers` (`{ Authorization = "Bearer ${API_TOKEN}" }`), retries on HTTP 429/5xx, and the URL shown without its query. ([#143])
-- `hoppin hop import` converts Hop's HTTP client (GET, query parameters from fields) and HTTP post (headers and query parameters from fields, the request body from a field) to `http` steps. ([#141])
+- Python tests for every type through Python, pandas, Polars and Arrow (each its own test, all installed in CI). A write / read / failed-load / upsert test runs against MySQL, MariaDB and PostgreSQL in the database CI. After each PyPI release, `hoppin` is installed from PyPI on Linux, macOS and Windows and run. ([#179])
+- Web UI: preview tables (file check, Excel and step previews) sort by a column when its header is clicked (ascending, descending, back to file order; numbers by value, empty cells last) and can be filtered per column (text, `>1000`-style number comparisons, `=` whole cell, `!` exclude; case and full-width / half-width ignored). Only the rows on screen are sorted and filtered.
+- `diff` step `align = true` (Hop's Merge rows "align input layouts"): the inputs may have different columns; the output has the reference's columns and then the compared rows' others, NULL where a row's version lacks one ([#180]).
+- `hex_bytes(s)`: hex text as its bytes in decimal joined with `-` (`e3b0` → `227-176`); Hop's Add a checksum with the result as a string imports to it ([#180]).
+- Pipeline tests: `types = { column = "text" }` lets an empty field match NULL or empty text, as Hop writes both; Hop unit tests set it for String fields ([#180]).
+- `hoppin hop import` converts Hop's Data set output to a `csv-output` on the data set's CSV file, its fields in order ([#180]).
+
+## [0.8.0] - 2026-12-18
+
+Hoppin from Python: `pip install hoppin` gives one wheel per OS (Python 3.9 or later) that runs pipelines and workflows, imports Apache Hop files, reads files into tables for pandas / Polars / Arrow and builds pipelines step by step, all in Hoppin's engine.
+
+**Pull requests:** #162 (reviewed and closed; its work lands here), #177.
+
+### Added
+
+- Python package `hoppin` (crates/hoppin-python, PyO3 + maturin; Python 3.9 or later, one abi3 wheel per OS). `hoppin.run()` runs a pipeline or workflow file and returns what it did; `read_csv` / `read_excel` / `read_json` / `read_parquet` / `read_xml` / `read_db` return a `Table` with typed Python values (`Decimal`, `date`, `datetime`) that converts to pandas, Polars or Arrow; `scan_...` starts a pipeline built step by step (`filter`, `calc`, `cast`, `group_by`, `join`, `lookup`, ..., any step with `step()`), run with `collect()`, `write_csv` / `write_excel` / `write_json` / `write_parquet` / `write_db`, or saved as a definition for `hoppin run`. Runs release the GIL; errors raise `hoppin.HoppinError` with the command line's messages. See docs/python.md. Wheels for Linux (x86_64, aarch64), macOS (Apple silicon, Intel) and Windows are published to PyPI with each release (`release-python.yml`, Trusted Publishing). ([#177])
+- `hoppin.import_hop("x.hpl")` converts an Apache Hop pipeline or workflow in memory, like `hoppin hop import` (a workflow brings every file it runs). On the result, `validate()` opens the inputs and checks every step's columns without running anything, `run(params=...)` runs it, `save()` writes the definitions next to the Hop files, and `notes` lists what was not carried over. ([#177])
+
+## [0.7.3] - 2026-12-18
+
+Hop import reaches its goal: 1,009 of the 2,521 pipelines and workflows in Apache Hop 2.20's integration tests import (40.0 %, from 35.0 % in 0.7.0), and 22.0 % import without any warning (goal 20 %). New: Kafka input and output, YAML input, row counts and SQL from each row in `db-query`, median / percentile / standard deviation aggregates, and Hop's JSON normalize input, Simple mapping (placed inline), Execute SQL script, Sorted merge and more. Transforms with a Hoppin equivalent: 80.6 %.
+
+**Pull requests:** #172, #173, #174, #175, #176.
+
+### Added
+
+- `hoppin hop import` converts Hop's JSON normalize input (as `json-input`), Simple mapping (the sub-pipeline's transforms placed inline, with renames for the mapped fields), Mapping input / output in a sub-pipeline imported on its own (`from-result` / `to-result`) and Database lookup's “do not pass the row if the lookup fails”. In Hop 2.20's integration tests 1,009 of 2,521 files import (40.0 %), the 0.7.3 goal. ([#175])
+
+- `group-by` aggregates `median`, `percentile(column, p)` (interpolated, as Hop), `percentile_nearest(column, p)`, `stddev`, `stddev_sample`, `first_value` and `last_value` (empty values included). `db-query` with `execute = true` takes the SQL from each row with `query-column`. `hoppin hop import` converts Hop's Execute row SQL script, Sorted merge, Formula's SUM and Group by's median, percentile, standard deviation and first / last including null. In Hop 2.20's integration tests 993 of 2,521 files import (39.4 %); 80.1 % of transforms have an equivalent. ([#174])
+
+- `db-query` with `execute = true` can count the rows its statements inserted, updated (MERGE included), deleted and read (`inserted`, `updated`, `deleted`, `read`) and may end a branch; statements are split outside quotes and `--` / `/* */` comments. `json-input` reads YAML (`format = "yaml"`, or a `.yaml` / `.yml` file): a list, one mapping or several documents. `hoppin hop import` converts Hop's Execute SQL script run once (with its count fields and SQL from a file), YAML input from a file, Field splitter fields found by an ID, Formula's NA / ISNA / IFNA, and Data grid Binary fields (kept as text). In Hop 2.20's integration tests 984 of 2,521 files import (39.0 %); 21.9 % import without any warning. ([#173])
+
+- Pipeline steps `kafka-input` (read every partition of a Kafka topic until it goes quiet: key, message, topic, partition, offset, timestamp) and `kafka-output` (send rows as records, with a key and a topic per row if wanted), through a Kafka client written in Rust. `hoppin hop import` converts Hop's Kafka consumer (when its sub-pipeline only passes the records on), Kafka producer and Get records from stream. In Hop 2.20's integration tests 971 of 2,521 files import (38.5 %). Opt-in broker test: `HOPPIN_TEST_KAFKA_SERVERS`. ([#172])
+
+### Fixed
+
+- `hoppin hop import` read `${PROJECT_HOME}` files from a doubled path when the pipeline was given as a relative path. ([#175])
+- `hoppin hop import` left out a rename made on Select values' meta-data tab, and wrote settings into the `[[input]]` data sets of imported Hop unit tests that `hoppin test` then refused. ([#175])
+
+## [0.7.2] - 2026-12-18
+
+Output match with Apache Hop reaches its goal: 58 of 61 runnable Hop unit tests pass on the imported pipelines (95 %, from 51). New: `diff` reports what changed as JSON and keeps columns from either version, `split-rows` handles enclosed parts, `to_text` writes a fixed number of decimals, and `regex_replace` can use its replacement as written.
+
+**Pull requests:** #165, #166, #167, #168, #169, #171. (#166–#171 were merged while the release ran and are part of it.)
+
+### Added
+
+- `run-each` runs once per group of rows (`group`, `group-size`), handing the rows to the child as result rows, and can output what the child hands back (`results`). `hoppin hop import` converts Hop's Pipeline executor with a group size or a group field, and its result rows. ([#171])
+
+- Workflow actions `download` (save what a URL answers to a file, with headers, a proxy and test-server certificates), `repeat` (run a pipeline or workflow until a value is set or an `end-repeat` action runs; `wait`, `max`) and `end-repeat`. `json-input` reads a document that is one object as one row with `path = "$"`. `${HOPPIN_TEMP}` is the system's temporary folder. `hoppin hop import` converts Hop's HTTP, Repeat and End repeat actions, JSON input with the file name in a field fed by Get variables, JSONPaths without `[*]`, and `${java.io.tmpdir}`. In Hop 2.20's integration tests 959 of 2,521 files import (38.0 %). ([#171])
+
+- Pipeline step `db-query`: a query run once per row with `?` filled from the row's columns (adds the result's columns, optionally keeping rows with no match, or only the result), or statements run per row for their effect (`execute = true`). `hoppin hop import` converts Hop's Database join, Table input fed by another transform (`?` values) and Execute SQL script run for each row. In Hop 2.20's integration tests 937 of 2,521 files import (37.2 %). ([#169])
+
+- Pipeline step `repeat` (fill down: carry a value to the following rows when it is empty, only from a group's first row, or when a condition holds) and workflow action `join` (parallel branches meet and what follows runs once; it fails when a branch did not reach it). New function `vector_text`. `hoppin hop import` converts Hop's Repeat fields, the Join action and Select values to Vector. In Hop 2.20's integration tests 925 of 2,521 files import (36.7 %); 63 of 66 runnable Hop unit tests pass. ([#168])
+
+- `run-each` takes `file-column`: each row names the pipeline or workflow to run (a Hop `.hpl` / `.hwf` name runs the `.hoppin.toml` imported next to it). Functions `random()`, `random_int()`, `random_text()` and `uuid()`. `hoppin hop import` converts Pipeline executor with the file name in a field, Generate random value, Vector fields (kept as text such as `[0.1,0.2]`) and CrateDB connections (through the PostgreSQL protocol, with a note that CrateDB has no transactions). In Hop 2.20's integration tests 917 of 2,521 files import (36.4 %). ([#167])
+
+- `${HOPPIN_DIR}`: the folder of the definition being run. `hoppin hop import` writes Hop's `PROJECT_HOME` as `${HOPPIN_DIR}` (or `${HOPPIN_DIR}/..` from a subfolder) instead of a fixed path, so an imported project keeps working when it moves and no longer carries a warning for it; Hop's Data set input imports as a `csv-input` of the data set's file (read by position, with the data set's names and types). In Hop 2.20's integration tests the files that import without any warning go from 13.8 % to 20.0 % (505 of 2,521), the 0.7.3 goal. ([#166])
+
+- `diff` takes `changes` (a column with what changed as JSON, like Hop's merge rows difference field) and `keep` (columns copied from the old or new row, `keep = { old_name = "reference.name" }`); `split-rows` takes `enclosure` (`a,"b, c"` splits into `a` and `b, c`); `to_text(x, decimals)` writes a number with exactly that many decimals (`60.0`); `regex_replace` takes a 4th argument `true` to use the replacement as written. `hoppin hop import` uses them for Hop's Merge rows (diff field, pass-through fields), Split field to rows (enclosure), Select values number-to-text masks and Replace in string without regular expressions. ([#165])
+
+### Fixed
+
+- `hoppin hop import` wrote a wrong relative path to a Hop data set file when one of the folders was reached through a symbolic link (macOS's `/var` is `/private/var`). ([#171])
+- Hop unit tests on the imported pipelines: 58 of 61 now pass (95 %, from 51), the 0.7.2 target. Fixes found by them: a Hop data set file is read by position like Hop does (its header names may differ from the field names); `regex_replace` replaces empty matches next to another match as Java and Python do (`\s*` → " " turns `a b` into ` a  b `); Hop data grid values and Replace in string replacements keep their leading and trailing spaces; a number in a condition (`AND(2; 3)` in a Formula) is true unless it is zero; Replace in string with `$` or `\` in a plain (non-regex) replacement no longer reads it as a group. ([#165])
+
+## [0.7.1] - 2026-12-18
+
+Quality fixes from the 0.7.0 review: Hop Formula's unary minus and `%` keep their precedence, joins of large key groups and cross joins stream instead of holding every pair in memory, and pipeline tests read expected files more strictly (NULL rows in one-column files, short rows, unclosed quotes, missing captures and missing columns).
+
+**Pull requests:** #163, #164.
+
+### Fixed
+
+- `hoppin hop import`: Hop Formula's unary minus and `%` lost their precedence: `2 * -3` became `2 * 0 - 3` (−3 instead of −6), `[price] * -[qty]` became `price * 0 - qty` and `10 / 5%` became `10 / 5 / 100`. They are now written in parentheses (`2 * (0 - 3)`, `10 / (5 / 100)`); tests evaluate eleven such formulas. ([#163])
+- `join`: a key that repeats many times on both sides, and every `how = "cross"`, built all of its pairs in memory at once (10,000 × 10,000 rows needed about 10 GB). Pairs are now made a batch at a time as they are sent on, and the right rows of one key spill to temporary files beyond half of `memory`, so memory no longer grows with the output. ([#163])
+- Pipeline tests: in a one-column expected file an empty line is a NULL row (it was dropped, so one NULL row matched zero rows); a row with fewer or more values than the header and a quote that is never closed are errors (they were read silently); a captured row without one of the file's columns fails instead of counting as NULL; a step whose rows were not captured fails instead of counting as zero rows. ([#163])
+
+## [0.7.0] - 2026-12-18
+
+Apache Hop migration reaches its 0.7.0 file goal: 35.0 % of the pipelines and workflows in Hop 2.20's integration tests import (883 of 2,521, from 30.2 % in 0.6.3), and 51 of 61 runnable Hop unit tests pass on the imported pipelines. New steps and settings: `to-result` / `from-result` (rows passed between workflow actions), `xml-output` (XML from a template), `properties-input`, cross joins, checksum functions, file contents and regular expressions in `file-list`, any HTTP method in `http`; Hop's Formula, Join rows, Advanced XML output, Add a checksum, Properties input, Load file content and SQL Server bulk loader now import. Transforms with a Hoppin equivalent: 78.8 % (goal 80 %); see the [compatibility report](docs/hop-compat-report.md) for what is left. `hoppin hop analyze` now counts roadmap Phases 1–7 as released.
+
+**Pull requests:** #153, #154, #155, #156, #157, #158, #159, #160, #161.
+
+### Added
+
+- `file-list` takes `regex` (a regular expression for the whole file name) instead of `pattern`, and `http` sends a server's own methods such as `LIST`. `hoppin hop import` converts Join rows with three or more inputs (a chain of cross joins), a Merge join without keys (a cross join), Calculator's square root and text addition (joined, as in Hop), and Get file names / Load file content masks that are not simple wildcards. In Hop 2.20's integration tests 10 more files import: 883 of 2,521 (35.0 %), the 0.7.0 target. ([#160])
+
+- Step `properties-input` (rows from a Java `.properties` file) and `content = true` on `file-list` (each file's text as a column). `hoppin hop import` converts Hop's Properties input and Load file content in memory to them, SQL Server bulk loader to `db-output`, and Insert / update without updates to `mode = "insert-new"`. In Hop 2.20's integration tests 19 more files import (34.6 %). ([#159])
+
+- Functions `md5`, `sha1`, `sha256`, `sha384`, `sha512`, `crc32` and `adler32` over one or more values. `hoppin hop import` converts Hop's Add a checksum to them, reads Get data from XML files given as a folder and a mask, and imports fields of type UUID, Internet Address and JSON as text. In Hop 2.20's integration tests 17 more files import (33.9 %). ([#158])
+
+- Step `xml-output`: rows written into an XML document shaped by a template, with `{column}` values and `hoppin:each` on the elements that repeat per row or per group of rows; `<hoppin:xml>` copies XML held in a column. `hoppin hop import` converts Hop's XML Output (Advanced) element tree (loops, group by, attributes, document fragments, number and date formats) to it. In Hop 2.20's integration tests 15 more files import (33.2 %). ([#157])
+
+- `join` takes `how = "cross"`: every left row with every right row, no `keys`. `hoppin hop import` converts Hop's Join rows (cartesian product) to a cross join and its condition to a `filter` after it. In Hop 2.20's integration tests 6 more files import (32.6 %). ([#156])
+
+- `hoppin hop import`: Parquet file input and Text file input that read the files named in incoming rows now import when those rows come from a Get file names (through Select values / Dummy) or a one-row Generate rows: the input reads the files itself and the transforms that only named them are left out. Get rows from result without listed fields takes the columns handed on (`from-result` without `columns`). Workflow action `delete-files` takes `subfolders = true` (Hop's Delete files with subfolders). In Hop 2.20's integration tests 22 more files import (32.4 %). ([#155])
+
+- `hoppin hop import` converts Hop's Formula to `calc` (common spreadsheet functions: IF, AND / OR / NOT, CONCATENATE, `&`, `^`, `%`, LEFT / RIGHT / MID, ROUND, DATE, TODAY, YEAR / MONTH / DAY, ISEVEN / ISODD, ...; a formula naming a field it replaced still works), and reads Text file input files listed the Hop 2 way (`<files>`). New functions `power(a, b)`, `today()`, `now()` and `make_date(year, month, day)`. In Hop 2.20's integration tests 18 more files import (31.5 %). ([#154])
+
+- Steps `to-result` and `from-result`: a pipeline hands its rows to the workflow, and the next pipeline action reads them (columns by name, a missing one NULL; nothing when run on its own). `hoppin hop import` converts Hop's Copy rows to result and Get rows from result (with a `cast` for typed fields). In Hop 2.20's integration tests 15 more files import (30.8 %). ([#153])
 
 ### Changed
 
-- README (English, Japanese, Chinese) and the `hoppin` crate description now lead with Hoppin as a lightweight, fast ETL tool and Apache Hop migration target, with CJK and multilingual data as one strength instead of the headline; a new "Why Hoppin" section lists the general strengths ([#140])
-- Step `set-variables` (`columns = { "合計" = "TOTAL" }`, `defaults`): keeps the values of its one row as variables, which the actions after the pipeline in a workflow get as `${TOTAL}`; more than one row stops the run. `hoppin hop import` converts Hop's Set variables to it. In Hop 2.20's integration tests 14 more pipelines and 7 more workflows import. ([#147])
+- `hoppin hop analyze` counts roadmap Phases 1–7 as released: a type that was planned for Phase 6 or 7 and is still missing makes its file partial, not planned. The [compatibility report](docs/hop-compat-report.md) and the roadmap show the 0.7.0 results. ([#161])
+
+### Fixed
+
+- Pipeline tests compare a number with the golden data set's number format: `#.0###` shows at most 4 decimals, so 0.12499924 matches `0.1250` (Hop unit tests import these formats). `hoppin hop import`: a Calculator constant keeps its spaces (`" - "`), and Group by with “ignore aggregate” leaves out the rows whose ignore field is true. Hop 2.20's `transforms` unit tests: 51 of the 61 runnable ones pass. ([#160])
+
+## [0.6.3] - 2026-12-18
+
+Output comparison you can trust for migration checks. Pipeline tests now compare by type: NULL is not empty text, numbers and dates compare by value, and a bug that let different times match (`10:00:00` and `1:00:00`) is fixed. On Hop 2.20's own `transforms` unit tests, 43 of the 51 runnable ones pass under the new `typed` comparison; the 8 that do not are listed in the [compatibility report](docs/hop-compat-report.md). Files from Hop 2.20's integration tests that import: 30.2 % (761 of 2,521).
+
+**Pull requests:** #144, #149.
+
+### Fixed
+
+- Pipeline tests compared times wrongly: `10:00:00` matched `1:00:00` and `01:00:00` matched `0:10:00` (digits were joined without their places), and `01/02/2026` matched both 1 February and 2 January. Times now compare by hour, minute, second and fraction, and a date that can be read two ways only matches when a format names the order. ([#149])
+- `hoppin hop import`: a Value mapper target left empty gives NULL as in Hop; Concat fields with a forced enclosure (`force_enclosure`) encloses each value; a data grid number with fixed decimals (`0.00`) keeps them (`2.50`); a Select values change from number to text with a mask such as `#.0` rounds as Hop's rounding type says. ([#149])
+
+### Added
+
+- Pipeline tests: `compare = "typed"` (default), `"strict"` or `"compatible"` on `[[expect]]`. In the expected CSV, an empty field without quotes is NULL and `""` is empty text. `formats` (`{ amount = "#,##0", day = "dd/MM/yyyy" }`) says how the file writes numbers and dates, and `types = { id = "number" }` reads text the step gives as a number. `hoppin hop import` fills both from Hop's data set fields. Hop 2.20's `transforms` unit tests: 43 of 51 pass under `typed`. ([#149])
+- Functions `round_up(x[, places])` (away from zero) and `round_down(x[, places])` (toward zero). ([#149])
+- JSON arrays into rows: `explode = "lines"` on `json-input` and `rest-input` makes the array inside each record (order lines inside an order) one row per element, repeating the record's other columns (`lines.sku`, `lines.qty`); `explode-index` adds the position, `explode-empty = "drop"` leaves out records with an empty array, and a list (`["lines", "lines.serials"]`) explodes arrays inside arrays. New step `json-explode` does the same for JSON text in a column (`path`, `fields`, `number`, `keep-empty`, `keep`). `hoppin hop import` converts Hop JSON input with paths such as `$.orders[*].lines[*].sku` to `explode`, and JSON input from a field with `$.items[*].sku` paths to `json-explode`. ([#144])
+- Web editor: labels for the `json-explode`, `from-result` (an input), `to-result`, `xml-output`, `properties-input` and `repeat` steps and the workflow action `join` (named apart from the `join` step); `json-explode`'s `keep-empty` and `keep`, `xml-output`'s `compact` and `empty-elements`, `properties-input`'s `required` and `file-list`'s `content` are yes / no choices. `diff`'s `keep` is edited as a TOML table. ([#150])
+
+### Changed
+
+- Pipeline tests compare by type by default: NULL no longer matches empty text, and text such as `"001"` no longer matches the number 1 unless the column is listed in `types` or `compare = "compatible"`. A failure shows numbers without quotes and NULL as NULL. ([#149])
 
 ## [0.6.2] - 2026-12-17
 
@@ -54,7 +190,7 @@ These notes also describe the Phase 7 work from #114–#127 (data grid, abort, l
 - A failure of a COMMIT itself can still leave earlier outputs written; the web editor now shows which.
 - Hop Partial files: about 250 workflows only because of a child pipeline; JSON input from a field, rows to / from result, set variables and mappings are next ([report](docs/hop-compat-report.md#why-files-are-partial)).
 
-**Pull requests:** #114, #115, #117, #118, #120, #121, #123, #124, #126, #127, #128, #129, #130, #131, #132, #133, #134, #135, #136, #137, #139, #140, #141, #142, #143, #145, #146. (#139–#146 were merged while the release was running on Windows and are in the 0.6.2 packages; the notes published with the release do not list them.)
+**Pull requests:** #114, #115, #117, #118, #120, #121, #123, #124, #126, #127, #128, #129, #130, #131, #132, #133, #134, #135, #136, #137, #139, #140, #141, #142, #143, #145, #146, #147, #148. (#139–#148 were merged while the release was running on Windows and are in the 0.6.2 packages; the notes published with the release do not list them.)
 
 ### Added
 
@@ -97,12 +233,15 @@ These notes also describe the Phase 7 work from #114–#127 (data grid, abort, l
 - A branch may end at a `pass`, `abort`, `log` or `filter` step; its rows are dropped, as at the end of a branch in Apache Hop. ([#114]) An `http` step may end a branch too. ([#117])
 - Web UI looks follow [shadcn/ui](https://ui.shadcn.com/): neutral colors, near-black primary buttons, outline / secondary / ghost / destructive buttons, 36px inputs with a focus ring, a tab list to switch between file check and pipelines, and cards with a light shadow. The vermilion accent stays for the encoding seal and the pipeline's inputs and outputs.
 - README (English, Japanese, Chinese) and the `hoppin` crate description now lead with Hoppin as a lightweight, fast ETL tool and Apache Hop migration target, with CJK and multilingual data as one strength instead of the headline; a new "Why Hoppin" section lists the general strengths ([#140])
+- Step `set-variables` (`columns = { "合計" = "TOTAL" }`, `defaults`): keeps the values of its one row as variables, which the actions after the pipeline in a workflow get as `${TOTAL}`; more than one row stops the run. `hoppin hop import` converts Hop's Set variables to it. In Hop 2.20's integration tests 14 more pipelines and 7 more workflows import. ([#147])
 
 ### Fixed
 
 - Incremental `db-input` with text keys (or a text `incremental` column) under a collation that ignores case, accents, width or kana (MySQL's default `utf8mb4_0900_ai_ci`, SQL Server `CI_AI`, SQLite `NOCASE`, PostgreSQL non-deterministic ICU): the database compared the keys in another order than Hoppin, so the next run could read rows twice or miss them. The condition now makes the database compare in binary order (code points; UTF-16 code units on SQL Server, which Hoppin follows there). Tested on SQLite, PostgreSQL, MySQL, SQL Server and Oracle with `a`/`Z`, `á`, full-width, kana, CJK and characters beyond U+FFFF. When no key tells rows with the same value apart (a table without a primary key, a query without `incremental-key`) and there is no `lookback`, each run prints a warning with the fix. ([#133])
 - The repository no longer tracks `.hoppin/history.sqlite` (the run history, schedules and saved connections of a `hoppin serve` started in the checkout; the committed copy was empty) or Playwright's `test-results/`. Both are in `.gitignore`, and CI fails when a file with local state (`.hoppin/`, test results, `*.state.json`, SQLite files) is committed. ([#131])
 - Windows: `hoppin hop import` of a Hop unit test (directly or through a workflow's Run pipeline unit tests action) failed with "The filename, directory name, or volume label syntax is incorrect" when reading its data sets. The `hoppin service` tests also pass on Windows now. ([#142])
+- Tests that failed on Windows (MCP path checks with a `/folder` path or a Windows path in a TOML string) or now and then on any system (two web inputs into one output arrive in either order), which stopped the 0.6.2 release run. ([#148])
+
 
 
 ## [0.6.1] - 2026-12-17
@@ -578,7 +717,14 @@ First published release (`hoppin` (CLI, `cargo install hoppin`), `hoppin-core`, 
 
 - `--on-missing delete`: months with no file are now deleted without being required in the stage checks, so the run no longer aborts; a run where every month is cleared skips the stage entirely. Cleared months are recorded in the new `cleared_periods` history column ([#7])
 
-[Unreleased]: https://github.com/kent-tokyo/hoppin/compare/v0.6.2...HEAD
+[Unreleased]: https://github.com/kent-tokyo/hoppin/compare/v0.8.1...HEAD
+[0.8.1]: https://github.com/kent-tokyo/hoppin/compare/v0.8.0...v0.8.1
+[0.8.0]: https://github.com/kent-tokyo/hoppin/compare/v0.7.3...v0.8.0
+[0.7.3]: https://github.com/kent-tokyo/hoppin/compare/v0.7.2...v0.7.3
+[0.7.2]: https://github.com/kent-tokyo/hoppin/compare/v0.7.1...v0.7.2
+[0.7.1]: https://github.com/kent-tokyo/hoppin/compare/v0.7.0...v0.7.1
+[0.7.0]: https://github.com/kent-tokyo/hoppin/compare/v0.6.3...v0.7.0
+[0.6.3]: https://github.com/kent-tokyo/hoppin/compare/v0.6.2...v0.6.3
 [0.6.2]: https://github.com/kent-tokyo/hoppin/compare/v0.6.1...v0.6.2
 [0.6.1]: https://github.com/kent-tokyo/hoppin/compare/v0.6.0...v0.6.1
 [0.6.0]: https://github.com/kent-tokyo/hoppin/compare/v0.5.1...v0.6.0
@@ -594,6 +740,7 @@ First published release (`hoppin` (CLI, `cargo install hoppin`), `hoppin-core`, 
 [0.1.0]: https://github.com/kent-tokyo/hoppin/releases/tag/v0.1.0
 [0.0.3]: https://github.com/kent-tokyo/hoppin/releases/tag/v0.0.3
 [0.0.2]: https://github.com/kent-tokyo/hoppin/releases/tag/v0.0.2
+[#150]: https://github.com/kent-tokyo/hoppin/pull/150
 [#1]: https://github.com/kent-tokyo/hoppin/pull/1
 [#2]: https://github.com/kent-tokyo/hoppin/pull/2
 [#3]: https://github.com/kent-tokyo/hoppin/pull/3
@@ -649,8 +796,35 @@ First published release (`hoppin` (CLI, `cargo install hoppin`), `hoppin-core`, 
 [#73]: https://github.com/kent-tokyo/hoppin/pull/73
 [#142]: https://github.com/kent-tokyo/hoppin/pull/142
 [#141]: https://github.com/kent-tokyo/hoppin/pull/141
+[#160]: https://github.com/kent-tokyo/hoppin/pull/160
+[#161]: https://github.com/kent-tokyo/hoppin/pull/161
+[#163]: https://github.com/kent-tokyo/hoppin/pull/163
+[#165]: https://github.com/kent-tokyo/hoppin/pull/165
+[#166]: https://github.com/kent-tokyo/hoppin/pull/166
+[#167]: https://github.com/kent-tokyo/hoppin/pull/167
+[#168]: https://github.com/kent-tokyo/hoppin/pull/168
+[#169]: https://github.com/kent-tokyo/hoppin/pull/169
+[#171]: https://github.com/kent-tokyo/hoppin/pull/171
+[#172]: https://github.com/kent-tokyo/hoppin/pull/172
+[#173]: https://github.com/kent-tokyo/hoppin/pull/173
+[#174]: https://github.com/kent-tokyo/hoppin/pull/174
+[#175]: https://github.com/kent-tokyo/hoppin/pull/175
+[#176]: https://github.com/kent-tokyo/hoppin/pull/176
+[#177]: https://github.com/kent-tokyo/hoppin/pull/177
+[#179]: https://github.com/kent-tokyo/hoppin/pull/179
+[#180]: https://github.com/kent-tokyo/hoppin/pull/180
+[#182]: https://github.com/kent-tokyo/hoppin/pull/182
+[#159]: https://github.com/kent-tokyo/hoppin/pull/159
+[#158]: https://github.com/kent-tokyo/hoppin/pull/158
+[#157]: https://github.com/kent-tokyo/hoppin/pull/157
+[#156]: https://github.com/kent-tokyo/hoppin/pull/156
+[#155]: https://github.com/kent-tokyo/hoppin/pull/155
+[#154]: https://github.com/kent-tokyo/hoppin/pull/154
+[#153]: https://github.com/kent-tokyo/hoppin/pull/153
+[#149]: https://github.com/kent-tokyo/hoppin/pull/149
 [#148]: https://github.com/kent-tokyo/hoppin/pull/148
 [#147]: https://github.com/kent-tokyo/hoppin/pull/147
+[#144]: https://github.com/kent-tokyo/hoppin/pull/144
 [#145]: https://github.com/kent-tokyo/hoppin/pull/145
 [#143]: https://github.com/kent-tokyo/hoppin/pull/143
 [#139]: https://github.com/kent-tokyo/hoppin/pull/139

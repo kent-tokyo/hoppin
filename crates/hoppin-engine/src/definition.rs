@@ -160,6 +160,16 @@ pub enum StepKind {
         /// `lines` (default) or `array`.
         format: Option<String>,
     },
+    /// An XML document shaped by a template (see [`crate::xml_out`]).
+    XmlOutput {
+        file: String,
+        template: String,
+        /// No line breaks or indentation.
+        compact: bool,
+        /// Write `<x/>` for a NULL value (`true`, the default) or leave the
+        /// element out.
+        empty_elements: bool,
+    },
     /// One row per element that `loop` finds (see [`crate::xml`]).
     XmlInput {
         file: String,
@@ -331,7 +341,7 @@ pub enum StepKind {
         keys: Vec<String>,
         /// Key columns of the right rows (the same names when empty).
         right_keys: Vec<String>,
-        /// `inner`, `left`, `right` or `full`.
+        /// `inner`, `left`, `right`, `full` or `cross` (every pair, no keys).
         how: String,
         memory: Option<String>,
     },
@@ -408,6 +418,10 @@ pub enum StepKind {
         regex: bool,
         to: Option<String>,
         number: Option<String>,
+        /// Parts may be enclosed in this character (`"`): a separator
+        /// inside is part of the value, the enclosure is removed and a
+        /// doubled one is one character.
+        enclosure: Option<String>,
     },
     /// One row per element of a JSON array held as text in a column (see
     /// [`crate::json::JsonExplode`]).
@@ -448,6 +462,13 @@ pub enum StepKind {
         /// New column, function.
         columns: Vec<(String, String)>,
     },
+    /// A query or statement run once per row (`?` from columns).
+    DbQuery(Box<crate::db_query::DbQueryOptions>),
+    /// Carries values down to the next rows (fill down).
+    Repeat {
+        group: Vec<String>,
+        columns: Vec<crate::repeat::RepeatColumn>,
+    },
     /// Compares the rows of two steps on key columns and flags each row
     /// `identical`, `changed`, `new` or `deleted`.
     Diff {
@@ -459,6 +480,15 @@ pub enum StepKind {
         /// Columns compared (all but the keys when empty).
         values: Vec<String>,
         flag: String,
+        /// A column with the changed values as JSON
+        /// (`{"changes":[{"name":{"from":"a","to":"b"}}]}`).
+        changes: Option<String>,
+        /// Columns copied from either version: new name → `reference.col`
+        /// or `compare.col` (empty when that version has no row).
+        keep: Vec<(String, String)>,
+        /// Inputs may have different columns (output: the reference's
+        /// columns, then the compared rows' others; missing ones NULL).
+        align: bool,
         memory: Option<String>,
     },
     /// A slowly changing dimension (type 2) in a database table.
@@ -498,20 +528,45 @@ pub enum StepKind {
         /// (variable, value) used when no row arrives or the value is empty.
         defaults: Vec<(String, String)>,
     },
+    /// Passes rows through and hands them to the workflow, which gives them
+    /// to the next pipeline's `from-result` step (Hop's Copy rows to
+    /// result).
+    ToResult,
+    /// Reads the rows the previous pipeline in the workflow handed on with
+    /// `to-result` (Hop's Get rows from result); values are text, a missing
+    /// column is NULL. Without `columns`, the columns handed on. No rows
+    /// when run on its own.
+    FromResult {
+        columns: Vec<String>,
+    },
     /// One web request per row; the response is added as columns (see
     /// [`crate::http`]).
     Http(Box<crate::http::HttpOptions>),
     /// Runs a pipeline or workflow once per row (see [`crate::run_each`]).
     RunEach(Box<crate::run_each::RunEachOptions>),
+    /// Reads the records of a Kafka topic (see [`crate::kafka`]).
+    KafkaInput(Box<crate::kafka::KafkaInputOptions>),
+    /// Sends rows to a Kafka topic and passes them on.
+    KafkaOutput(Box<crate::kafka::KafkaOutputOptions>),
     /// One row per file in a folder (Hop's Get file names).
     FileList {
         folder: String,
         /// `*` and `?` wildcards (default `*`).
         pattern: String,
+        /// A regular expression for the whole name, instead of `pattern`.
+        regex: Option<String>,
         subfolders: bool,
         types: crate::flow::ListTypes,
         /// Stop when nothing matches (default: no rows).
         fail_if_none: bool,
+        /// Add a `content` column with each file's text (UTF-8).
+        content: bool,
+    },
+    /// One row per entry of a Java `.properties` file: `key`, `value`.
+    PropertiesInput {
+        file: String,
+        /// Stop when the file is missing (default); otherwise no rows.
+        required: bool,
     },
 }
 
@@ -535,6 +590,7 @@ pub const STEP_TYPES: &[&str] = &[
     "excel-output",
     "json-input",
     "json-output",
+    "xml-output",
     "xml-input",
     "parquet-input",
     "parquet-output",
@@ -567,6 +623,8 @@ pub const STEP_TYPES: &[&str] = &[
     "pivot",
     "unpivot",
     "window",
+    "repeat",
+    "db-query",
     "diff",
     "dimension",
     "pass",
@@ -575,12 +633,39 @@ pub const STEP_TYPES: &[&str] = &[
     "log",
     "detect-empty",
     "set-variables",
+    "to-result",
+    "from-result",
     "file-list",
+    "properties-input",
     "http",
     "run-each",
+    "kafka-input",
+    "kafka-output",
 ];
 
 impl StepKind {
+    /// Whether the step changes something outside the run while it runs
+    /// (a database, a message topic, a web service, child runs), so that a
+    /// preview must not run it. Database outputs count; file outputs do
+    /// not (they write only when the run commits, to the files named).
+    pub fn writes(&self) -> bool {
+        match self {
+            StepKind::DbOutput { .. }
+            | StepKind::DbSync { .. }
+            | StepKind::Dimension(_)
+            | StepKind::KafkaOutput(_)
+            | StepKind::RunEach(_) => true,
+            StepKind::DbQuery(d) => d.may_write(),
+            StepKind::Http(h) => {
+                h.method_column.is_some()
+                    || h.method.as_deref().is_some_and(|m| {
+                        !["GET", "HEAD", "OPTIONS"].contains(&m.to_ascii_uppercase().as_str())
+                    })
+            }
+            _ => false,
+        }
+    }
+
     pub fn type_name(&self) -> &'static str {
         match self {
             StepKind::CsvInput { .. } => "csv-input",
@@ -590,6 +675,7 @@ impl StepKind {
             StepKind::JsonInput { .. } => "json-input",
             StepKind::RestInput { .. } => "rest-input",
             StepKind::JsonOutput { .. } => "json-output",
+            StepKind::XmlOutput { .. } => "xml-output",
             StepKind::XmlInput { .. } => "xml-input",
             StepKind::ParquetInput { .. } => "parquet-input",
             StepKind::ParquetOutput { .. } => "parquet-output",
@@ -621,6 +707,8 @@ impl StepKind {
             StepKind::Pivot { .. } => "pivot",
             StepKind::Unpivot { .. } => "unpivot",
             StepKind::Window { .. } => "window",
+            StepKind::Repeat { .. } => "repeat",
+            StepKind::DbQuery(_) => "db-query",
             StepKind::Diff { .. } => "diff",
             StepKind::Dimension(_) => "dimension",
             StepKind::Pass => "pass",
@@ -628,8 +716,13 @@ impl StepKind {
             StepKind::Abort { .. } => "abort",
             StepKind::Log { .. } => "log",
             StepKind::SetVariables { .. } => "set-variables",
+            StepKind::ToResult => "to-result",
+            StepKind::FromResult { .. } => "from-result",
             StepKind::DetectEmpty => "detect-empty",
             StepKind::FileList { .. } => "file-list",
+            StepKind::PropertiesInput { .. } => "properties-input",
+            StepKind::KafkaInput(_) => "kafka-input",
+            StepKind::KafkaOutput(_) => "kafka-output",
             StepKind::Http(_) => "http",
             StepKind::RunEach(_) => "run-each",
         }
@@ -700,7 +793,10 @@ impl StepKind {
                 | StepKind::RestInput { .. }
                 | StepKind::DbInput { .. }
                 | StepKind::DataGrid { .. }
+                | StepKind::FromResult { .. }
                 | StepKind::FileList { .. }
+                | StepKind::PropertiesInput { .. }
+                | StepKind::KafkaInput(_)
         )
     }
 
@@ -710,6 +806,7 @@ impl StepKind {
             StepKind::CsvOutput { .. }
                 | StepKind::ExcelOutput { .. }
                 | StepKind::JsonOutput { .. }
+                | StepKind::XmlOutput { .. }
                 | StepKind::ParquetOutput { .. }
                 | StepKind::DbOutput { .. }
                 | StepKind::DbSync { .. }
@@ -1103,6 +1200,7 @@ pub fn step_keys(ty: &str) -> Option<&'static [&'static str]> {
             "headers",
         ],
         "json-output" => &["file", "format"],
+        "xml-output" => &["file", "template", "compact", "empty-elements"],
         "xml-input" => &["file", "loop", "fields", "headers"],
         "parquet-input" => &["file", "columns", "headers"],
         "parquet-output" => &["file", "compression"],
@@ -1157,12 +1255,45 @@ pub fn step_keys(ty: &str) -> Option<&'static [&'static str]> {
         "validate" => &["rules", "all"],
         "sequence" => &["column", "start", "increment", "max", "reset"],
         "split" => &["column", "separator", "pattern", "into", "keep"],
-        "split-rows" => &["column", "separator", "pattern", "to", "number"],
+        "split-rows" => &[
+            "column",
+            "separator",
+            "pattern",
+            "to",
+            "number",
+            "enclosure",
+        ],
         "json-explode" => &["column", "path", "fields", "number", "keep-empty", "keep"],
         "pivot" => &["key", "value", "aggregate", "columns", "group", "memory"],
         "unpivot" => &["key", "value", "columns"],
         "window" => &["group", "columns"],
-        "diff" => &["reference", "compare", "keys", "values", "flag", "memory"],
+        "repeat" => &["group", "columns"],
+        "db-query" => &[
+            "url",
+            "query",
+            "query-column",
+            "params",
+            "outer",
+            "execute",
+            "keep-input",
+            "inserted",
+            "updated",
+            "deleted",
+            "read",
+        ],
+        "kafka-input" => &["servers", "topic", "from", "idle-ms", "max-ms", "max-rows"],
+        "kafka-output" => &["servers", "topic", "topic-column", "key", "message"],
+        "diff" => &[
+            "reference",
+            "compare",
+            "keys",
+            "values",
+            "flag",
+            "changes",
+            "keep",
+            "align",
+            "memory",
+        ],
         "dimension" => &[
             "url",
             "table",
@@ -1182,7 +1313,8 @@ pub fn step_keys(ty: &str) -> Option<&'static [&'static str]> {
         "db-lookup" => &[
             "url", "table", "query", "keys", "values", "defaults", "memory",
         ],
-        "pass" | "detect-empty" => &[],
+        "pass" | "detect-empty" | "to-result" => &[],
+        "from-result" => &["columns"],
         "data-grid" => &["columns", "rows", "repeat"],
         "abort" => &["threshold", "message"],
         "log" => &["columns", "limit", "message"],
@@ -1202,8 +1334,28 @@ pub fn step_keys(ty: &str) -> Option<&'static [&'static str]> {
             "time",
             "response-headers",
         ],
-        "file-list" => &["folder", "pattern", "subfolders", "types", "fail-if-none"],
-        "run-each" => &["file", "params", "values", "result", "errors", "message"],
+        "properties-input" => &["file", "required"],
+        "file-list" => &[
+            "folder",
+            "pattern",
+            "subfolders",
+            "types",
+            "fail-if-none",
+            "content",
+            "regex",
+        ],
+        "run-each" => &[
+            "file",
+            "file-column",
+            "params",
+            "values",
+            "result",
+            "errors",
+            "message",
+            "group",
+            "group-size",
+            "results",
+        ],
         _ => return None,
     })
 }
@@ -1358,11 +1510,39 @@ fn parse_step(t: &Table, n: usize) -> Result<StepDef, String> {
         }
         "json-output" => {
             let format = opt("format")?;
-            crate::json::JsonFormat::parse(format.as_deref())
-                .map_err(|e| format!("{what}: {e}"))?;
+            if crate::json::JsonFormat::parse(format.as_deref())
+                .map_err(|e| format!("{what}: {e}"))?
+                == Some(crate::json::JsonFormat::Yaml)
+            {
+                return Err(format!(
+                    "{what}: json-output writes JSON; format is \"lines\" or \"array\""
+                ));
+            }
             StepKind::JsonOutput {
                 file: file()?,
                 format,
+            }
+        }
+        "xml-output" => {
+            let flag = |k: &str, default: bool| -> Result<bool, String> {
+                match get(k) {
+                    None => Ok(default),
+                    Some(Value::Boolean(b)) => Ok(*b),
+                    Some(_) => Err(format!("{what}: `{k}` must be true or false")),
+                }
+            };
+            let Some(template) = opt("template")? else {
+                return Err(format!(
+                    "{what}: `template` is missing: the XML to write, with {{column}} for values and hoppin:each=\"row\" on the element made for each row, for example template = '<orders><order hoppin:each=\"row\" id=\"{{id}}\"/></orders>'"
+                ));
+            };
+            crate::xml_out::Template::parse(&template)
+                .map_err(|e| format!("{what}: `template`: {e}"))?;
+            StepKind::XmlOutput {
+                file: file()?,
+                template,
+                compact: flag("compact", false)?,
+                empty_elements: flag("empty-elements", true)?,
             }
         }
         "xml-input" => {
@@ -1702,7 +1882,18 @@ fn parse_step(t: &Table, n: usize) -> Result<StepDef, String> {
                     "{what}: `left` and `right` are both `{left}`; a join needs two different steps"
                 ));
             }
-            let keys = names("keys")?;
+            let how = opt("how")?.unwrap_or_else(|| "inner".to_string());
+            let cross = how.trim().eq_ignore_ascii_case("cross");
+            let keys = if cross {
+                if get("keys").is_some() || get("right-keys").is_some() {
+                    return Err(format!(
+                        "{what}: a cross join pairs every row with every row, so it takes no `keys`"
+                    ));
+                }
+                Vec::new()
+            } else {
+                names("keys")?
+            };
             let right_keys = match get("right-keys") {
                 Some(_) => names("right-keys")?,
                 None => Vec::new(),
@@ -1714,7 +1905,6 @@ fn parse_step(t: &Table, n: usize) -> Result<StepDef, String> {
                     right_keys.len()
                 ));
             }
-            let how = opt("how")?.unwrap_or_else(|| "inner".to_string());
             if !how.contains("${") {
                 crate::join::JoinType::parse(&how).map_err(|e| format!("{what}: how: {e}"))?;
             }
@@ -1850,12 +2040,26 @@ fn parse_step(t: &Table, n: usize) -> Result<StepDef, String> {
                     keep,
                 }
             } else {
+                let enclosure = opt("enclosure")?.filter(|e| !e.is_empty());
+                if let Some(e) = &enclosure {
+                    if e.chars().count() != 1 {
+                        return Err(format!(
+                            "{what}: `enclosure` is one character (enclosure = '\"'), not `{e}`"
+                        ));
+                    }
+                    if regex {
+                        return Err(format!(
+                            "{what}: `enclosure` works with `separator`, not with `pattern`"
+                        ));
+                    }
+                }
                 StepKind::SplitRows {
                     column,
                     separator,
                     regex,
                     to: opt("to")?,
                     number: opt("number")?,
+                    enclosure,
                 }
             }
         }
@@ -1975,6 +2179,29 @@ fn parse_step(t: &Table, n: usize) -> Result<StepDef, String> {
                     None => Vec::new(),
                 },
                 flag: opt("flag")?.unwrap_or_else(|| "flag".into()),
+                changes: opt("changes")?,
+                keep: match get("keep") {
+                    Some(v) => {
+                        let keep = pairs(v, "keep").map_err(|e| format!("{what}: {e}"))?;
+                        for (to, from) in &keep {
+                            let ok = from.split_once('.').is_some_and(|(s, c)| {
+                                matches!(s, "reference" | "compare") && !c.is_empty()
+                            });
+                            if !ok {
+                                return Err(format!(
+                                    "{what}: keep.{to} is `{from}`; write `reference.<column>` or `compare.<column>` (keep = {{ \"old_name\" = \"reference.name\" }})"
+                                ));
+                            }
+                        }
+                        keep
+                    }
+                    None => Vec::new(),
+                },
+                align: match get("align") {
+                    None => false,
+                    Some(Value::Boolean(b)) => *b,
+                    Some(_) => return Err(format!("{what}: `align` must be true or false")),
+                },
                 memory: memory(opt("memory")?)?,
             }
         }
@@ -1985,6 +2212,158 @@ fn parse_step(t: &Table, n: usize) -> Result<StepDef, String> {
                     .map_err(|e| format!("{what}: columns.{c}: {e}"))?;
             }
             StepKind::Window {
+                group: match get("group") {
+                    Some(v) => list(v, "group").map_err(|e| format!("{what}: {e}"))?,
+                    None => Vec::new(),
+                },
+                columns,
+            }
+        }
+        "kafka-input" => {
+            let num = |k: &str| -> Result<Option<u64>, String> {
+                match get(k) {
+                    None => Ok(None),
+                    Some(Value::Integer(n)) if *n >= 0 => Ok(Some(*n as u64)),
+                    Some(_) => Err(format!(
+                        "{what}: `{k}` is a whole number, for example {k} = 5000"
+                    )),
+                }
+            };
+            let latest = match opt("from")?.as_deref() {
+                None | Some("earliest") => false,
+                Some("latest") => true,
+                Some(o) => {
+                    return Err(format!(
+                        "{what}: `from` is \"earliest\" or \"latest\", not \"{o}\""
+                    ));
+                }
+            };
+            StepKind::KafkaInput(Box::new(crate::kafka::KafkaInputOptions {
+                servers: text(req("servers")?, "servers").map_err(|e| format!("{what}: {e}"))?,
+                topic: text(req("topic")?, "topic").map_err(|e| format!("{what}: {e}"))?,
+                latest,
+                idle_ms: num("idle-ms")?.unwrap_or(5_000),
+                max_ms: num("max-ms")?,
+                max_rows: num("max-rows")?,
+            }))
+        }
+        "kafka-output" => StepKind::KafkaOutput(Box::new(crate::kafka::KafkaOutputOptions {
+            servers: text(req("servers")?, "servers").map_err(|e| format!("{what}: {e}"))?,
+            topic_column: opt("topic-column")?,
+            topic: match (opt("topic")?, opt("topic-column")?) {
+                (Some(t), None) => t,
+                (None, Some(_)) => String::new(),
+                (Some(_), Some(_)) => {
+                    return Err(format!("{what}: give `topic` or `topic-column`, not both"));
+                }
+                (None, None) => {
+                    return Err(format!(
+                        "{what}: a kafka-output step needs `topic` (or `topic-column`)"
+                    ));
+                }
+            },
+            key: opt("key")?,
+            message: text(req("message")?, "message").map_err(|e| format!("{what}: {e}"))?,
+        })),
+        "db-query" => {
+            let flag = |k: &str| -> Result<bool, String> {
+                match get(k) {
+                    None => Ok(false),
+                    Some(Value::Boolean(b)) => Ok(*b),
+                    Some(_) => Err(format!("{what}: `{k}` must be true or false")),
+                }
+            };
+            let execute = flag("execute")?;
+            let query_column = opt("query-column")?;
+            let query = match (get("query"), &query_column) {
+                (None, Some(_)) if execute => String::new(),
+                (Some(_), Some(_)) => {
+                    return Err(format!("{what}: give `query` or `query-column`, not both"));
+                }
+                (None, Some(_)) => {
+                    return Err(format!(
+                        "{what}: `query-column` (SQL from each row) only goes with execute = true"
+                    ));
+                }
+                _ => text(req("query")?, "query").map_err(|e| format!("{what}: {e}"))?,
+            };
+            if query.trim().is_empty() && query_column.is_none() {
+                return Err(format!("{what}: `query` is empty"));
+            }
+            let mut counts = Vec::new();
+            for k in ["inserted", "updated", "deleted", "read"] {
+                let c = opt(k)?;
+                if c.is_some() && !execute {
+                    return Err(format!(
+                        "{what}: `{k}` (a row count) only goes with execute = true"
+                    ));
+                }
+                counts.push(c);
+            }
+            let [inserted, updated, deleted, read]: [Option<String>; 4] =
+                counts.try_into().unwrap_or_default();
+            StepKind::DbQuery(Box::new(crate::db_query::DbQueryOptions {
+                url: text(req("url")?, "url").map_err(|e| format!("{what}: {e}"))?,
+                query,
+                query_column,
+                inserted,
+                updated,
+                deleted,
+                read,
+                params: match get("params") {
+                    Some(v) => list(v, "params").map_err(|e| format!("{what}: {e}"))?,
+                    None => Vec::new(),
+                },
+                outer: flag("outer")?,
+                execute,
+                drop_input: match get("keep-input") {
+                    None => false,
+                    Some(Value::Boolean(b)) => !*b,
+                    Some(_) => return Err(format!("{what}: `keep-input` must be true or false")),
+                },
+            }))
+        }
+        "repeat" => {
+            let example = r#"columns = [{ to = "店舗", from = "店舗", when = "not-null" }]"#;
+            let Some(Value::Array(items)) = get("columns") else {
+                return Err(format!(
+                    "{what}: `columns` is a list of {{ to, from, when }}, for example {example}"
+                ));
+            };
+            let mut columns = Vec::new();
+            for (n, it) in items.iter().enumerate() {
+                let Value::Table(t) = it else {
+                    return Err(format!(
+                        "{what}: columns[{n}] must be {{ to, from, when }}, for example {example}"
+                    ));
+                };
+                let s = |k: &str| -> Result<Option<String>, String> {
+                    match t.get(k) {
+                        None => Ok(None),
+                        Some(Value::String(v)) => Ok(Some(v.clone())),
+                        Some(_) => Err(format!("{what}: columns[{n}].{k} must be text")),
+                    }
+                };
+                for k in t.keys() {
+                    if !matches!(k.as_str(), "to" | "from" | "when") {
+                        return Err(format!(
+                            "{what}: columns[{n}] has an unknown key `{k}` (keys: to, from, when)"
+                        ));
+                    }
+                }
+                let from = s("from")?.ok_or_else(|| {
+                    format!("{what}: columns[{n}] needs `from` (the column to repeat)")
+                })?;
+                columns.push(crate::repeat::RepeatColumn {
+                    to: s("to")?.unwrap_or_else(|| from.clone()),
+                    from,
+                    take: crate::repeat::Take::parse(&s("when")?.unwrap_or_default()),
+                });
+            }
+            if columns.is_empty() {
+                return Err(format!("{what}: `columns` is empty"));
+            }
+            StepKind::Repeat {
                 group: match get("group") {
                     Some(v) => list(v, "group").map_err(|e| format!("{what}: {e}"))?,
                     None => Vec::new(),
@@ -2199,6 +2578,13 @@ fn parse_step(t: &Table, n: usize) -> Result<StepDef, String> {
             message: opt("message")?,
         },
         "detect-empty" => StepKind::DetectEmpty,
+        "to-result" => StepKind::ToResult,
+        "from-result" => StepKind::FromResult {
+            columns: match get("columns") {
+                Some(v) => list(v, "columns").map_err(|e| format!("{what}: {e}"))?,
+                None => Vec::new(),
+            },
+        },
         "set-variables" => StepKind::SetVariables {
             columns: columns_pairs()?,
             defaults: match get("defaults") {
@@ -2247,8 +2633,17 @@ fn parse_step(t: &Table, n: usize) -> Result<StepDef, String> {
                     Some(v) => pairs(v, k).map_err(|e| format!("{what}: {e}; for example {eg}")),
                 }
             };
+            let file_column = opt("file-column")?;
+            let file = match (&file_column, get("file")) {
+                (Some(_), None) => String::new(),
+                (Some(_), Some(_)) => {
+                    return Err(format!("{what}: give `file` or `file-column`, not both"));
+                }
+                (None, _) => file()?,
+            };
             StepKind::RunEach(Box::new(crate::run_each::RunEachOptions {
-                file: file()?,
+                file,
+                file_column,
                 params: table(
                     "params",
                     "params = { YM = \"月\" } (child parameter = column)",
@@ -2260,9 +2655,41 @@ fn parse_step(t: &Table, n: usize) -> Result<StepDef, String> {
                 result: opt("result")?,
                 errors: opt("errors")?,
                 message: opt("message")?,
+                group: match get("group") {
+                    Some(v) => list(v, "group").map_err(|e| format!("{what}: {e}"))?,
+                    None => Vec::new(),
+                },
+                group_size: match get("group-size") {
+                    None => None,
+                    Some(Value::Integer(n)) if *n >= 1 => Some(*n as usize),
+                    Some(_) => {
+                        return Err(format!(
+                            "{what}: `group-size` is a whole number of rows, at least 1"
+                        ));
+                    }
+                },
+                results: table(
+                    "results",
+                    "results = { total = \"integer\" } (column = type)",
+                )?
+                .into_iter()
+                .map(|(c, t)| {
+                    parse_type(&t)
+                        .map(|t| (c.clone(), t))
+                        .map_err(|e| format!("{what}: results.{c}: {e}"))
+                })
+                .collect::<Result<_, _>>()?,
                 ..Default::default()
             }))
         }
+        "properties-input" => StepKind::PropertiesInput {
+            file: file()?,
+            required: match get("required") {
+                None => true,
+                Some(Value::Boolean(b)) => *b,
+                Some(_) => return Err(format!("{what}: `required` must be true or false")),
+            },
+        },
         "file-list" => {
             let flag = |k: &str| -> Result<bool, String> {
                 match get(k) {
@@ -2273,6 +2700,20 @@ fn parse_step(t: &Table, n: usize) -> Result<StepDef, String> {
             };
             StepKind::FileList {
                 folder: text(req("folder")?, "folder").map_err(|e| format!("{what}: {e}"))?,
+                regex: match opt("regex")? {
+                    None => None,
+                    Some(r) => {
+                        if get("pattern").is_some() {
+                            return Err(format!(
+                                "{what}: give `pattern` (with * and ?) or `regex`, not both"
+                            ));
+                        }
+                        regex::Regex::new(&r).map_err(|e| {
+                            format!("{what}: `regex` is not a valid regular expression: {e}")
+                        })?;
+                        Some(r)
+                    }
+                },
                 pattern: opt("pattern")?.unwrap_or_else(|| "*".into()),
                 subfolders: flag("subfolders")?,
                 types: match opt("types")? {
@@ -2282,6 +2723,7 @@ fn parse_step(t: &Table, n: usize) -> Result<StepDef, String> {
                     }
                 },
                 fail_if_none: flag("fail-if-none")?,
+                content: flag("content")?,
             }
         }
         _ => StepKind::Pass,
@@ -2295,6 +2737,16 @@ fn parse_step(t: &Table, n: usize) -> Result<StepDef, String> {
 
 fn q(s: &str) -> String {
     Value::String(s.to_string()).to_string()
+}
+
+/// A TOML string kept readable over several lines: a literal `'''`
+/// string when it can be one.
+fn multiline(s: &str) -> String {
+    if s.contains('\n') && !s.contains("'''") && !s.ends_with('\'') && !s.contains('\r') {
+        format!("'''\n{s}'''")
+    } else {
+        q(s)
+    }
 }
 
 /// `explode`, `explode-index`, `explode-empty` of a JSON input.
@@ -2442,6 +2894,21 @@ impl PipelineDef {
                 StepKind::JsonOutput { file, format } => {
                     let _ = writeln!(o, "file = {}", q(file));
                     opt(&mut o, "format", format);
+                }
+                StepKind::XmlOutput {
+                    file,
+                    template,
+                    compact,
+                    empty_elements,
+                } => {
+                    let _ = writeln!(o, "file = {}", q(file));
+                    let _ = writeln!(o, "template = {}", multiline(template));
+                    if *compact {
+                        o.push_str("compact = true\n");
+                    }
+                    if !*empty_elements {
+                        o.push_str("empty-elements = false\n");
+                    }
                 }
                 StepKind::XmlInput {
                     file,
@@ -2592,7 +3059,9 @@ impl PipelineDef {
                         }
                     }
                 }
-                StepKind::Select { columns } | StepKind::Remove { columns } => arr(&mut o, columns),
+                StepKind::Select { columns }
+                | StepKind::Remove { columns }
+                | StepKind::FromResult { columns } => arr(&mut o, columns),
                 StepKind::SetVariables { columns, defaults } => {
                     table(&mut o, columns);
                     if !defaults.is_empty() {
@@ -2677,7 +3146,9 @@ impl PipelineDef {
                     let list = |v: &[String]| -> String {
                         v.iter().map(|a| q(a)).collect::<Vec<_>>().join(", ")
                     };
-                    let _ = writeln!(o, "keys = [{}]", list(keys));
+                    if !keys.is_empty() {
+                        let _ = writeln!(o, "keys = [{}]", list(keys));
+                    }
                     if !right_keys.is_empty() {
                         let _ = writeln!(o, "right-keys = [{}]", list(right_keys));
                     }
@@ -2783,12 +3254,14 @@ impl PipelineDef {
                     regex,
                     to,
                     number,
+                    enclosure,
                 } => {
                     let _ = writeln!(o, "column = {}", q(column));
                     let k = if *regex { "pattern" } else { "separator" };
                     let _ = writeln!(o, "{k} = {}", q(separator));
                     opt(&mut o, "to", to);
                     opt(&mut o, "number", number);
+                    opt(&mut o, "enclosure", enclosure);
                 }
                 StepKind::JsonExplode {
                     column,
@@ -2927,6 +3400,9 @@ impl PipelineDef {
                     keys,
                     values,
                     flag,
+                    changes,
+                    keep,
+                    align,
                     memory,
                 } => {
                     let list = |v: &[String]| -> String {
@@ -2940,7 +3416,103 @@ impl PipelineDef {
                     if flag != "flag" {
                         let _ = writeln!(o, "flag = {}", q(flag));
                     }
+                    opt(&mut o, "changes", changes);
+                    if !keep.is_empty() {
+                        let _ = writeln!(
+                            o,
+                            "keep = {{ {} }}",
+                            keep.iter()
+                                .map(|(a, b)| format!("{} = {}", q(a), q(b)))
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        );
+                    }
+                    if *align {
+                        let _ = writeln!(o, "align = true");
+                    }
                     opt(&mut o, "memory", memory);
+                }
+                StepKind::KafkaInput(k) => {
+                    let _ = writeln!(o, "servers = {}\ntopic = {}", q(&k.servers), q(&k.topic));
+                    if k.latest {
+                        let _ = writeln!(o, "from = \"latest\"");
+                    }
+                    if k.idle_ms != 5_000 {
+                        let _ = writeln!(o, "idle-ms = {}", k.idle_ms);
+                    }
+                    if let Some(m) = k.max_ms {
+                        let _ = writeln!(o, "max-ms = {m}");
+                    }
+                    if let Some(m) = k.max_rows {
+                        let _ = writeln!(o, "max-rows = {m}");
+                    }
+                }
+                StepKind::KafkaOutput(k) => {
+                    let _ = writeln!(o, "servers = {}", q(&k.servers));
+                    match &k.topic_column {
+                        Some(c) => {
+                            let _ = writeln!(o, "topic-column = {}", q(c));
+                        }
+                        None => {
+                            let _ = writeln!(o, "topic = {}", q(&k.topic));
+                        }
+                    }
+                    if let Some(key) = &k.key {
+                        let _ = writeln!(o, "key = {}", q(key));
+                    }
+                    let _ = writeln!(o, "message = {}", q(&k.message));
+                }
+                StepKind::DbQuery(d) => {
+                    let _ = writeln!(o, "url = {}", q(&d.url));
+                    match &d.query_column {
+                        Some(c) => {
+                            let _ = writeln!(o, "query-column = {}", q(c));
+                        }
+                        None => {
+                            let _ = writeln!(o, "query = {}", q(&d.query));
+                        }
+                    }
+                    if !d.params.is_empty() {
+                        let items: Vec<String> = d.params.iter().map(|a| q(a)).collect();
+                        let _ = writeln!(o, "params = [{}]", items.join(", "));
+                    }
+                    if d.outer {
+                        let _ = writeln!(o, "outer = true");
+                    }
+                    if d.execute {
+                        let _ = writeln!(o, "execute = true");
+                    }
+                    if d.drop_input {
+                        let _ = writeln!(o, "keep-input = false");
+                    }
+                    for (k, c) in [
+                        ("inserted", &d.inserted),
+                        ("updated", &d.updated),
+                        ("deleted", &d.deleted),
+                        ("read", &d.read),
+                    ] {
+                        if let Some(c) = c {
+                            let _ = writeln!(o, "{k} = {}", q(c));
+                        }
+                    }
+                }
+                StepKind::Repeat { group, columns } => {
+                    if !group.is_empty() {
+                        let items: Vec<String> = group.iter().map(|a| q(a)).collect();
+                        let _ = writeln!(o, "group = [{}]", items.join(", "));
+                    }
+                    let items: Vec<String> = columns
+                        .iter()
+                        .map(|c| {
+                            format!(
+                                "  {{ to = {}, from = {}, when = {} }},",
+                                q(&c.to),
+                                q(&c.from),
+                                q(&c.take.text())
+                            )
+                        })
+                        .collect();
+                    let _ = writeln!(o, "columns = [\n{}\n]", items.join("\n"));
                 }
                 StepKind::Window { group, columns } => {
                     table(&mut o, columns);
@@ -3010,7 +3582,7 @@ impl PipelineDef {
                         let _ = writeln!(o, "all = true");
                     }
                 }
-                StepKind::Pass | StepKind::DetectEmpty => {}
+                StepKind::Pass | StepKind::DetectEmpty | StepKind::ToResult => {}
                 StepKind::DataGrid {
                     columns,
                     rows,
@@ -3030,7 +3602,14 @@ impl PipelineDef {
                     }
                 }
                 StepKind::RunEach(r) => {
-                    let _ = writeln!(o, "file = {}", q(&r.file));
+                    match &r.file_column {
+                        Some(c) => {
+                            let _ = writeln!(o, "file-column = {}", q(c));
+                        }
+                        None => {
+                            let _ = writeln!(o, "file = {}", q(&r.file));
+                        }
+                    }
                     for (k, v) in [("params", &r.params), ("values", &r.values)] {
                         if !v.is_empty() {
                             let items: Vec<String> = v
@@ -3043,6 +3622,21 @@ impl PipelineDef {
                     opt(&mut o, "result", &r.result);
                     opt(&mut o, "errors", &r.errors);
                     opt(&mut o, "message", &r.message);
+                    if !r.group.is_empty() {
+                        let items: Vec<String> = r.group.iter().map(|a| q(a)).collect();
+                        let _ = writeln!(o, "group = [{}]", items.join(", "));
+                    }
+                    if let Some(n) = r.group_size {
+                        let _ = writeln!(o, "group-size = {n}");
+                    }
+                    if !r.results.is_empty() {
+                        let items: Vec<String> = r
+                            .results
+                            .iter()
+                            .map(|(c, t)| format!("{} = {}", key(c), q(&type_text(*t))))
+                            .collect();
+                        let _ = writeln!(o, "results = {{ {} }}", items.join(", "));
+                    }
                 }
                 StepKind::Http(h) => {
                     let map = |o: &mut String, k: &str, v: &[(String, String)]| {
@@ -3068,16 +3662,27 @@ impl PipelineDef {
                     opt(&mut o, "time", &h.time);
                     opt(&mut o, "response-headers", &h.response_headers);
                 }
+                StepKind::PropertiesInput { file, required } => {
+                    let _ = writeln!(o, "file = {}", q(file));
+                    if !*required {
+                        o.push_str("required = false\n");
+                    }
+                }
                 StepKind::FileList {
                     folder,
                     pattern,
+                    regex,
                     subfolders,
                     types,
                     fail_if_none,
+                    content,
                 } => {
                     let _ = writeln!(o, "folder = {}", q(folder));
                     if pattern != "*" {
                         let _ = writeln!(o, "pattern = {}", q(pattern));
+                    }
+                    if let Some(r) = regex {
+                        let _ = writeln!(o, "regex = {}", q(r));
                     }
                     if *subfolders {
                         let _ = writeln!(o, "subfolders = true");
@@ -3087,6 +3692,9 @@ impl PipelineDef {
                     }
                     if *fail_if_none {
                         let _ = writeln!(o, "fail-if-none = true");
+                    }
+                    if *content {
+                        let _ = writeln!(o, "content = true");
                     }
                 }
                 StepKind::Abort { threshold, message } => {
@@ -3187,7 +3795,8 @@ impl PipelineDef {
                     s.name
                 ));
             }
-            // `pass`, `abort`, `log`, `set-variables`, `filter`, `http` and `run-each` (whose
+            // `pass`, `abort`, `log`, `set-variables`, `to-result`, `filter`, `http`, `run-each`,
+            // `kafka-output` and a `db-query` with `execute` (whose
             // requests or runs may be the point) may end a branch:
             // their rows are dropped (as at the end of a branch in Apache
             // Hop).
@@ -3197,10 +3806,12 @@ impl PipelineDef {
                     | StepKind::Abort { .. }
                     | StepKind::Log { .. }
                     | StepKind::SetVariables { .. }
+                    | StepKind::ToResult
                     | StepKind::Filter { .. }
                     | StepKind::Http(_)
                     | StepKind::RunEach(_)
-            );
+                    | StepKind::KafkaOutput(_)
+            ) || matches!(&s.kind, StepKind::DbQuery(d) if d.execute);
             if !s.kind.is_output() && o == 0 && !may_end {
                 return Err(format!(
                     "the rows of step `{}` ({ty}) go nowhere; add a hop to an output (or end the branch with a `pass` step to drop them on purpose)",

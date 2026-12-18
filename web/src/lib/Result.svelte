@@ -1,8 +1,11 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { FileUp, TriangleAlert, CircleCheck } from '@lucide/svelte';
+  import { FileUp, TriangleAlert, CircleCheck, ListFilter, X } from '@lucide/svelte';
   import { i18n } from './i18n.svelte';
   import { listenForDrops } from './drop';
+  import SortButton from './SortButton.svelte';
+  import FilterRow from './FilterRow.svelte';
+  import { ariaSort, filterRows, nextSort, sortRows, type SortState } from './table';
   import {
     DELIMITERS,
     ENCODINGS,
@@ -47,6 +50,22 @@
   const lowConfidence = $derived(p?.encoding_confidence === 'low' && !options.encoding);
   const issues = $derived(p?.issues.filter((i) => i.code !== 'encoding_uncertain') ?? []);
   const issueCount = $derived(issues.length + (lowConfidence ? 1 : 0));
+
+  // Sorting and filtering of the rows on screen; a new preview starts over.
+  let sort: SortState = $state(null);
+  let filtering = $state(false);
+  let filters: string[] = $state([]);
+  $effect(() => {
+    void p;
+    sort = null;
+    filters = [];
+  });
+  const filtered = $derived(filters.some((f) => f?.trim()));
+  const rows = $derived.by(() => {
+    if (!p) return [];
+    const cell = (r: Preview['sample'][number], c: number) => r.fields[c] ?? '';
+    return sortRows(filterRows(p.sample, filters, cell), sort, cell, lang);
+  });
 
   /** The issue in the UI language, or its English text when the code is new. */
   function issueText(i: Issue): string {
@@ -124,8 +143,28 @@
           <div class="panel-head">
             <h2 id="preview-title">{t('preview.title')}</h2>
             <span class="count mono tabular">
-              {t('preview.count', { shown: i18n.number(p.sample.length), total: i18n.number(p.rows) })}
+              {#if filtered}
+                {t('tbl.matched', { shown: i18n.number(rows.length), total: i18n.number(p.sample.length) })}
+              {:else}
+                {t('preview.count', { shown: i18n.number(p.sample.length), total: i18n.number(p.rows) })}
+              {/if}
             </span>
+            <div class="table-tools">
+              {#if filtered}
+                <button class="btn ghost sm" onclick={() => (filters = [])}>
+                  <X size={14} strokeWidth={1.5} />{t('tbl.clear')}
+                </button>
+              {/if}
+              <button
+                class="btn sm"
+                class:secondary={filtering}
+                aria-pressed={filtering}
+                title={t('tbl.note')}
+                onclick={() => (filtering = !filtering)}
+              >
+                <ListFilter size={14} strokeWidth={1.5} />{t('tbl.filter')}
+              </button>
+            </div>
           </div>
           <div class="scroll">
             <table class="data" {lang}>
@@ -133,15 +172,23 @@
                 <tr>
                   <th class="ln mono" scope="col">{t('preview.line')}</th>
                   {#each p.headers as h, i (i)}
-                    <th scope="col" class:num={numeric.has(i)}>
-                      <span class="col-name">{h}</span>
-                      <span class="col-type mono">{t(`type.${p.columns[i]?.type ?? 'string'}`)}</span>
+                    <th scope="col" class:num={numeric.has(i)} aria-sort={ariaSort(sort, i)}>
+                      <SortButton
+                        name={h}
+                        type={t(`type.${p.columns[i]?.type ?? 'string'}`)}
+                        col={i}
+                        {sort}
+                        onsort={(c) => (sort = nextSort(sort, c))}
+                      />
                     </th>
                   {/each}
                 </tr>
+                {#if filtering}
+                  <FilterRow names={p.headers} bind:filters {numeric} />
+                {/if}
               </thead>
               <tbody>
-                {#each p.sample as row (row.line)}
+                {#each rows as row (row.line)}
                   <tr class:flag={mojibakeLines.has(row.line)}>
                     <td class="ln mono tabular">{row.line}</td>
                     {#each row.fields as f, i (i)}
@@ -151,6 +198,7 @@
                 {/each}
               </tbody>
             </table>
+            {#if filtered && !rows.length}<p class="no-match">{t('tbl.none')}</p>{/if}
           </div>
         </section>
       </div>
@@ -382,6 +430,7 @@
   }
 
   .count {
+    margin-left: auto;
     color: var(--muted);
     font-size: 12px;
     font-weight: 400;
@@ -394,7 +443,7 @@
 
   .panel-head {
     display: flex;
-    align-items: baseline;
+    align-items: center;
     justify-content: space-between;
     gap: 16px;
     padding: 16px 20px;
@@ -427,6 +476,17 @@
     text-overflow: ellipsis;
   }
 
+  .table-tools {
+    display: flex;
+    gap: 8px;
+  }
+
+  .no-match {
+    padding: 24px 20px;
+    color: var(--muted);
+    font-size: 13px;
+  }
+
   .data thead th {
     position: sticky;
     top: 0;
@@ -436,18 +496,6 @@
     font-weight: 500;
     vertical-align: middle;
     border-bottom: 1px solid var(--line-strong);
-  }
-
-  .col-name,
-  .col-type {
-    display: block;
-    line-height: 1.4;
-  }
-
-  .col-type {
-    color: var(--muted);
-    font-size: 11px;
-    font-weight: 400;
   }
 
   .data .num {

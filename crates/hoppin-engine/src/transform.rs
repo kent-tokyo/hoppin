@@ -878,15 +878,53 @@ impl Transform for Sequence {
 pub enum Separator {
     Text(String),
     Pattern(regex::Regex),
+    /// Text with parts that may be enclosed in a character (`"a, b",c`).
+    Enclosed(String, char),
 }
 
 impl Separator {
-    fn split<'a>(&'a self, s: &'a str) -> Vec<&'a str> {
+    fn split<'a>(&'a self, s: &'a str) -> Vec<std::borrow::Cow<'a, str>> {
+        use std::borrow::Cow;
         match self {
-            Separator::Text(t) => s.split(t.as_str()).collect(),
-            Separator::Pattern(p) => p.split(s).collect(),
+            Separator::Text(t) => s.split(t.as_str()).map(Cow::Borrowed).collect(),
+            Separator::Pattern(p) => p.split(s).map(Cow::Borrowed).collect(),
+            Separator::Enclosed(sep, q) => split_enclosed(s, sep, *q)
+                .into_iter()
+                .map(Cow::Owned)
+                .collect(),
         }
     }
+}
+
+/// Splits `s` at `sep` outside the enclosure `q`; enclosures are removed
+/// and `qq` inside one is a single `q` (as Hop's Split field to rows).
+fn split_enclosed(s: &str, sep: &str, q: char) -> Vec<String> {
+    let mut parts = Vec::new();
+    let mut cur = String::new();
+    let mut inside = false;
+    let mut rest = s;
+    while let Some(c) = rest.chars().next() {
+        if c == q {
+            let after = &rest[c.len_utf8()..];
+            if inside && after.starts_with(q) {
+                cur.push(q);
+                rest = &after[q.len_utf8()..];
+            } else {
+                inside = !inside;
+                rest = after;
+            }
+            continue;
+        }
+        if !inside && !sep.is_empty() && rest.starts_with(sep) {
+            parts.push(std::mem::take(&mut cur));
+            rest = &rest[sep.len()..];
+            continue;
+        }
+        cur.push(c);
+        rest = &rest[c.len_utf8()..];
+    }
+    parts.push(cur);
+    parts
 }
 
 fn text_of(v: &Value) -> Option<String> {
@@ -1030,7 +1068,7 @@ impl Transform for SplitRows {
                 .separator
                 .split(t)
                 .into_iter()
-                .map(|p| Value::Text(p.to_string()))
+                .map(|p| Value::Text(p.into_owned()))
                 .collect(),
             None => vec![Value::Null],
         };
@@ -1059,6 +1097,20 @@ impl Transform for SplitRows {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn split_with_enclosure() {
+        assert_eq!(
+            split_enclosed(r#"hi,"hello, world","hey""#, ",", '"'),
+            ["hi", "hello, world", "hey"]
+        );
+        assert_eq!(
+            split_enclosed(r#""say ""hi""";x"#, ";", '"'),
+            [r#"say "hi""#, "x"]
+        );
+        assert_eq!(split_enclosed("a||b", "||", '\''), ["a", "b"]);
+        assert_eq!(split_enclosed("", ",", '"'), [""]);
+    }
 
     fn t(s: &str) -> Value {
         Value::Text(s.into())

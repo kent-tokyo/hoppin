@@ -305,7 +305,7 @@ fn node(e: &BytesStart) -> Result<Node, String> {
     })
 }
 
-fn entity(r: &quick_xml::events::BytesRef, out: &mut String) {
+pub(crate) fn entity(r: &quick_xml::events::BytesRef, out: &mut String) {
     if let Ok(Some(c)) = r.resolve_char_ref() {
         out.push(c);
         return;

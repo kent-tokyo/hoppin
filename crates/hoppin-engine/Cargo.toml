@@ -18,13 +18,19 @@ hoppin-csv.workspace = true
 hoppin-excel.workspace = true
 hoppin-db.workspace = true
 chrono.workspace = true
+fastrand = "2"
 tokio = { version = "1", features = ["rt", "net", "time", "io-util"] }
 toml = { version = "1", features = ["preserve_order"] }
 rust_decimal = { version = "1", default-features = false, features = ["std"] }
 regex = "1"
+md-5.workspace = true
+sha1.workspace = true
+sha2.workspace = true
+crc32fast.workspace = true
 quick-xml.workspace = true
 ureq.workspace = true
 serde_json = { workspace = true, features = ["preserve_order", "arbitrary_precision"] }
+serde-saphyr = { workspace = true }
 parquet = { version = "60", default-features = false, features = ["arrow", "snap", "zstd"] }
 arrow-array = "60"
 arrow-schema = "60"
@@ -32,6 +38,7 @@ arrow-cast = { version = "60", default-features = false }
 object_store = { version = "0.14", default-features = false, features = ["aws"] }
 russh = { version = "0.66", default-features = false, features = ["ring", "rsa"] }
 russh-sftp = "4"
+rskafka = { version = "0.6", default-features = false }
 
 [dev-dependencies]
 hoppin-csv.workspace = true

@@ -56,12 +56,21 @@ pub fn transform(type_id: &str) -> Support {
     match type_id {
         "CSVInput" | "CsvInput" | "TextFileInput" | "TextFileInput2" => eq("CSV / text reader"),
         "ExcelInput" => eq("Excel reader"),
+        "DataSetInput" => eq("csv-input (the data set's file)"),
+        "DataSetOutput" => eq("csv-output (the data set's file)"),
         "TextFileOutput" => eq("CSV writer"),
         "TypeExitExcelWriterTransform" => eq(".xlsx writer"),
         "TableInput" => eq("hoppin db export (query)"),
         "TableOutput" => eq("hoppin db load / replace (append)"),
-        "PGBulkLoader" | "MySqlBulkLoader" => eq("db-output (bulk)"),
+        "PGBulkLoader" | "MySqlBulkLoader" | "MsSqlServerBulkLoader" => eq("db-output (bulk)"),
         "JsonInput" => eq("json-input"),
+        "YamlInput" => eq("json-input (format yaml)"),
+        "SortedMerge" => eq("sort"),
+        "SimpleMapping" => eq("sub-pipeline steps placed inline"),
+        "MappingInput" => eq("from-result"),
+        "MappingOutput" => eq("to-result"),
+        "JsonNormalizeInput" => eq("json-input"),
+        "ExecSqlRow" => eq("db-query (query-column)"),
         "ParquetFileInput" => eq("parquet-input"),
         "ParquetFileOutput" => eq("parquet-output"),
         "InsertUpdate" | "Update" | "Delete" => eq("db-output upsert / update / delete"),
@@ -69,6 +78,8 @@ pub fn transform(type_id: &str) -> Support {
         "FilterRows" => eq("row filter"),
         "Constant" => eq("add constant"),
         "Dummy" => eq("no-op"),
+        "RandomValue" => eq("calc (random(), uuid(), ...)"),
+        "RepeatFields" => eq("repeat"),
         "Calculator" | "StringOperations" | "ReplaceString" | "StringCut" | "SetValueConstant"
         | "NullIf" => eq("calc (expressions)"),
         "ValueMapper" => eq("map"),
@@ -81,6 +92,10 @@ pub fn transform(type_id: &str) -> Support {
         "Append" => eq("append"),
         "Validator" => eq("validate"),
         "DBLookup" => eq("db-lookup"),
+        "DBJoin" => eq("db-query"),
+        "KafkaConsumer" => eq("kafka-input"),
+        "KafkaProducerOutput" => eq("kafka-output"),
+        "ExecSql" => eq("db-query (execute)"),
         "Sequence" | "FieldsChangeSequence" => eq("sequence"),
         "FieldSplitter" => eq("split"),
         "SplitFieldToRows3" => eq("split-rows"),
@@ -109,36 +124,34 @@ pub fn transform(type_id: &str) -> Support {
         // Phase 3: standard transforms.
         "ConcatFields" => eq("calc"),
         "Coalesce" => eq("calc"),
-        "Formula" | "RegexEval" | "SortedMerge" | "MultiwayMergeJoin" | "JoinRows" | "DBJoin"
-        | "CombinationLookup" | "SetValueField" | "NumberRange" | "CloneRow" | "Flattener"
-        | "SampleRows" | "ReservoirSampling" | "CheckSum" | "DetectLastRow" | "RepeatFields"
-        | "MaskFields" => phase(3),
+        "RowsToResult" => eq("to-result"),
+        "Formula" => eq("calc"),
+        "RowsFromResult" | "Injector" => eq("from-result"),
+        "JoinRows" => eq("join"),
+        "LoadFileInput" => eq("file-list"),
+        "PropertyInput" => eq("properties-input"),
+        "CheckSum" => eq("calc"),
+        "AdvancedXMLOutput" => eq("xml-output"),
+        "RegexEval" | "MultiwayMergeJoin" | "CombinationLookup" | "SetValueField"
+        | "NumberRange" | "CloneRow" | "Flattener" | "SampleRows" | "ReservoirSampling"
+        | "DetectLastRow" | "MaskFields" => phase(3),
 
         // Phase 4: workflows, variables, sub-pipelines.
-        "SimpleMapping" | "MappingInput" | "MappingOutput" | "RowsToResult" | "RowsFromResult"
-        | "FilesFromResult" | "FilesToResult" | "FileExists" | "ExecSql" | "ExecSqlRow"
-        | "SystemInfo" | "ProcessFiles" | "GetSubFolders" | "GetFilesRowsCount" => phase(4),
+        "FilesFromResult" | "FilesToResult" | "FileExists" | "SystemInfo" | "ProcessFiles"
+        | "GetSubFolders" | "GetFilesRowsCount" => phase(4),
 
         // Phase 5: connectors and load strategies.
         "JsonOutput"
         | "EnhancedJsonOutput"
-        | "JsonNormalizeInput"
         | "XMLInputStream"
         | "XMLOutput"
-        | "AdvancedXMLOutput"
         | "AddXML"
         | "SnowflakeBulkLoader"
-        | "MsSqlServerBulkLoader"
         | "OraBulkLoader"
         | "RedshiftBulkLoader"
         | "SFTPPut"
         | "GoogleSheetsInput"
         | "GoogleSheetsOutput"
-        | "KafkaConsumer"
-        | "KafkaProducerOutput"
-        | "LoadFileInput"
-        | "PropertyInput"
-        | "YamlInput"
         | "SQLFileOutput"
         | "TableExists"
         | "ColumnExists"
@@ -147,7 +160,7 @@ pub fn transform(type_id: &str) -> Support {
         | "DynamicSqlRow" => phase(5),
 
         // Phase 6: pipeline unit tests.
-        "DataSetInput" | "ExecuteTests" => phase(6),
+        "ExecuteTests" => phase(6),
 
         "ScriptValueMod" | "SuperScript" => Rewrite { note: "JavaScript" },
         "UserDefinedJavaClass" | "Janino" | "JavaFilter" => Rewrite { note: "Java" },
@@ -173,6 +186,7 @@ pub fn action(type_id: &str) -> Support {
         "PIPELINE" => eq("pipeline"),
         "WORKFLOW" => eq("workflow"),
         "SUCCESS" => eq("success"),
+        "JOIN" => eq("join"),
         "ABORT" => eq("fail"),
         "SQL" => eq("sql"),
         "FILE_EXISTS" => eq("file-exists"),
@@ -192,9 +206,11 @@ pub fn action(type_id: &str) -> Support {
         "CHECK_DB_CONNECTIONS" => eq("check-db"),
         "FILE_COMPARE" => eq("compare-files"),
         "SHELL" => eq("shell"),
+        "HTTP" => eq("download"),
+        "Repeat" => eq("repeat"),
+        "EndRepeat" => eq("end-repeat"),
         "TABLE_EXISTS" | "COLUMNS_EXIST" | "WAIT_FOR_FILE" | "WAIT_FOR_SQL" | "FOLDER_IS_EMPTY"
-        | "ZIP_FILE" | "UNZIP" | "HTTP" | "MAIL" | "TRUNCATE_TABLES" | "Repeat" | "EndRepeat"
-        | "JOIN" | "EVAL_FILES_METRICS" => phase(4),
+        | "ZIP_FILE" | "UNZIP" | "MAIL" | "TRUNCATE_TABLES" | "EVAL_FILES_METRICS" => phase(4),
         "SFTP" | "SFTPPUT" | "FTP" | "FTP_PUT" | "FTP_DELETE" | "MYSQL_BULK_LOAD"
         | "MYSQL_BULK_FILE" | "MSSQL_BULK_LOAD" => phase(5),
         "RunPipelineTests" => eq("run-tests"),
@@ -206,7 +222,8 @@ pub fn action(type_id: &str) -> Support {
 /// Database types (`pluginId` of a relational connection).
 pub fn database(plugin_id: &str) -> Support {
     match plugin_id.to_ascii_uppercase().as_str() {
-        "POSTGRESQL" | "REDSHIFT" => eq("postgres://"),
+        "POSTGRESQL" | "REDSHIFT" | "GREENPLUM" => eq("postgres://"),
+        "CRATEDB" => eq("postgres:// (PostgreSQL protocol)"),
         "MYSQL" => eq("mysql://"),
         "MARIADB" => eq("mariadb://"),
         "SQLITE" => eq("sqlite:"),

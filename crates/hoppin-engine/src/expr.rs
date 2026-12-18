@@ -714,6 +714,13 @@ pub(crate) fn truth(e: &Expr, v: &Value) -> Result<bool, String> {
     Ok(match v {
         Value::Bool(b) => *b,
         Value::Null => false,
+        // A number: true unless zero, as in spreadsheets (Hop's Formula).
+        Value::Int(i) => *i != 0,
+        Value::Float(f) => *f != 0.0,
+        Value::Decimal(d) => d
+            .trim_start_matches('-')
+            .bytes()
+            .any(|b| (b'1'..=b'9').contains(&b)),
         v => match v.to_string().trim().to_ascii_lowercase().as_str() {
             "true" | "y" | "yes" | "1" => true,
             "false" | "n" | "no" | "0" | "" => false,
@@ -1186,6 +1193,10 @@ mod tests {
         assert_eq!(calc("7 % 3", &row), Ok(Value::Int(1)));
         assert_eq!(calc("金額 + 備考", &row), Ok(Value::Null));
         assert_eq!(calc("0.1 + 0.2", &row), Ok(d("0.3")));
+        // Numbers as conditions: true unless zero (Hop's Formula AND(2; 3)).
+        assert_eq!(calc("2 and 0.5", &row), Ok(Value::Bool(true)));
+        assert_eq!(calc("2 and 0.0", &row), Ok(Value::Bool(false)));
+        assert_eq!(calc("-3 or 0", &row), Ok(Value::Bool(true)));
         assert_eq!(
             calc("9223372036854775807 + 1", &row),
             Ok(d("9223372036854775808"))

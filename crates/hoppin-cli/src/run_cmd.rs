@@ -126,6 +126,8 @@ fn execute(args: &[String], json: bool) -> Result<u8, String> {
             cancel: None,
             reject_file: None,
             resume_from: None,
+            result_rows: None,
+            capture: None,
         };
         return run_workflow(&file, &def, &opts, check, json);
     }
@@ -145,6 +147,8 @@ fn execute(args: &[String], json: bool) -> Result<u8, String> {
         cancel: None,
         reject_file: None,
         resume_from: None,
+        result_rows: None,
+        capture: None,
     };
     let label = if def.name.is_empty() {
         file.display().to_string()
@@ -301,12 +305,24 @@ fn run_workflow(
     if check {
         // Every pipeline and workflow the actions name must read and plan.
         for a in &def.actions {
-            if let workflow::ActionKind::Pipeline { file: f, .. }
-            | workflow::ActionKind::Workflow { file: f, .. } = &a.kind
+            let f = match &a.kind {
+                workflow::ActionKind::Pipeline { file: f, .. }
+                | workflow::ActionKind::Workflow { file: f, .. } => Some(f),
+                workflow::ActionKind::Repeat(r) => Some(&r.file),
+                _ => None,
+            };
+            if let Some(f) = f
                 && !f.contains("${")
             {
                 let path = definition::resolve_path(f, &opts.base_dir);
-                if matches!(a.kind, workflow::ActionKind::Pipeline { .. }) {
+                let is_pipeline = match &a.kind {
+                    workflow::ActionKind::Pipeline { .. } => true,
+                    workflow::ActionKind::Repeat(_) => {
+                        std::fs::read_to_string(&path).is_ok_and(|src| !workflow::is_workflow(&src))
+                    }
+                    _ => false,
+                };
+                if is_pipeline {
                     definition::read(&path).map_err(|e| format!("action `{}`: {e}", a.name))?;
                 } else {
                     workflow::read(&path).map_err(|e| format!("action `{}`: {e}", a.name))?;

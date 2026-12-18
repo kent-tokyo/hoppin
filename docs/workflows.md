@@ -63,13 +63,13 @@ Every action has a `name`, a `type` and an optional `note`. Any action can also 
 
 | Type | Keys | What it does |
 |---|---|---|
-| `pipeline` | `file`, `params` | Runs a pipeline definition. Fails if the pipeline fails. |
+| `pipeline` | `file`, `params` | Runs a pipeline definition. Fails if the pipeline fails. Rows its `to-result` steps hand on go to the next pipeline's `from-result` steps. |
 | `workflow` | `file`, `params` | Runs a child workflow. |
 | `sql` | `url`; `sql` or `file` (a `.sql` file read when the action runs; `${...}` is replaced in it too) | Runs SQL on a database. |
 | `file-exists` | `file` | Succeeds if the file exists (`*` and `?` allowed in the file name). |
 | `copy-files` | `files`, `to`, `if-exists`, `subfolders`, `to-file` | Copies the matching files into the folder `to`. When a file of the same name is there: `if-exists = "fail"` (default), `"overwrite"`, `"skip"` or `"rename"` (`name_1.csv`, ...); `overwrite = true` is short for `"overwrite"`. `subfolders = true` also copies matching files in folders below, into the same folders below `to`. `to-file = true`: `to` is the target file name (one file must match). |
 | `move-files` | the same | Moves the matching files, with the same settings. |
-| `delete-files` | `files` | Deletes the matching files. |
+| `delete-files` | `files`, `subfolders` | Deletes the matching files; with `subfolders = true`, also in the folders below. |
 | `create-folder` | `folder` | Creates a folder (and its parents). |
 | `log` | `text` | Writes the text to the output. |
 | `wait` | `seconds` | Waits. |
@@ -85,6 +85,10 @@ Every action has a `name`, a `type` and an optional `note`. Any action can also 
 | `run-tests` | `file` or `files` | Runs [pipeline tests](tests.md); succeeds when every test passes, and the message lists what failed. |
 | `shell` | `command`; `folder` | Runs the command with `sh -c` (Linux, macOS) or `cmd /C` (Windows) in `folder` (default: the workflow's folder); succeeds when it exits with 0. The workflow's values are filled in for `${NAME}` and passed as environment variables; other `${...}` stay for the shell. The last lines of standard error are shown when it fails. |
 | `success` | | Ends the workflow successfully. |
+| `download` | `url`, `file`; `headers` (`{ Accept = "text/csv" }`), `append`, `proxy` (`http://host:port`; otherwise `HTTP_PROXY` / `HTTPS_PROXY`), `insecure` (accept any certificate, for test servers) | Saves what the URL answers (HTTP GET) to the file. An answer other than 2xx fails. |
+| `repeat` | `file`, `params`; `until`, `until-value`, `wait` (seconds between runs), `max` (default 10,000) | Runs a pipeline or workflow again and again. It stops, as a success, after a run in which an `end-repeat` action ran or in which `until` got a value (equal to `until-value` when given); a failed run fails it, and so does reaching `max`. |
+| `end-repeat` | | Tells the `repeat` action that runs this workflow to stop after this run. |
+| `join` | | Where parallel branches meet: waits until every branch is done, then goes on once. It succeeds when each action with a hop into it reached it (a branch whose action failed with a `success` hop makes it fail). |
 | `fail` | `message` | Ends the workflow with a failure and the message. |
 
 `files` takes a path whose last part may contain `*` and `?`, such as `inbox/sales_*.csv`, or a folder (the files in it).

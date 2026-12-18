@@ -58,6 +58,31 @@ pub struct RunOptions {
     /// Workflows: start at this action instead of the start actions, to
     /// resume after a failure (the actions before it are not run again).
     pub resume_from: Option<String>,
+    /// Rows handed on by the pipeline before (a workflow sets them): what
+    /// `from-result` steps read.
+    pub result_rows: Option<crate::flow::ResultRows>,
+    /// Keep the rows of this output step in memory instead of writing them
+    /// (the Python package's `collect()`).
+    pub capture: Option<std::sync::Arc<Capture>>,
+}
+
+/// Rows of one output step, kept in memory instead of written
+/// ([`RunOptions::capture`]): the step's columns and every row it got.
+#[derive(Debug, Default)]
+pub struct Capture {
+    /// The output step whose rows are kept.
+    pub step: String,
+    pub schema: std::sync::Mutex<Option<Schema>>,
+    pub rows: std::sync::Mutex<Vec<Vec<Value>>>,
+}
+
+impl Capture {
+    pub fn new(step: impl Into<String>) -> Capture {
+        Capture {
+            step: step.into(),
+            ..Capture::default()
+        }
+    }
 }
 
 /// Message of the error a cancelled run ends with.
@@ -170,6 +195,29 @@ impl RunOptions {
             .rev()
             .find(|(k, _)| k == name)
             .map(|(_, v)| (v.clone(), Source::EnvFile))
+            .or_else(|| (name == "HOPPIN_DIR").then(|| (self.definition_dir(), Source::Default)))
+            .or_else(|| (name == "HOPPIN_TEMP").then(|| (temp_dir(), Source::Default)))
+    }
+
+    /// `${HOPPIN_DIR}`: the folder of the definition file being run, as an
+    /// absolute path with `/` separators.
+    pub fn definition_dir(&self) -> String {
+        let dir = std::path::absolute(&self.base_dir).unwrap_or_else(|_| self.base_dir.clone());
+        let s = dir.to_string_lossy().replace('\\', "/");
+        match s.strip_suffix('/') {
+            Some(t) if !t.is_empty() => t.to_string(),
+            _ => s,
+        }
+    }
+}
+
+/// `${HOPPIN_TEMP}`: the system's folder for temporary files, with `/`
+/// separators and no `/` at the end.
+pub fn temp_dir() -> String {
+    let s = std::env::temp_dir().to_string_lossy().replace('\\', "/");
+    match s.strip_suffix('/') {
+        Some(t) if !t.is_empty() => t.to_string(),
+        _ => s,
     }
 }
 
@@ -264,6 +312,8 @@ pub struct RunResult {
     pub checkpoints: Vec<(String, crate::checkpoint::Mark)>,
     /// Values kept by `set-variables` steps: (variable, value).
     pub variables: Vec<(String, String)>,
+    /// Rows kept by `to-result` steps (`None`: the pipeline has none).
+    pub rows: Option<crate::flow::ResultRows>,
 }
 
 /// Counts for one step.
@@ -327,6 +377,43 @@ impl Plan {
             }
         }
     }
+}
+
+/// `from-result` steps become data grids with the rows the pipeline before
+/// handed on, by column name (a column it did not have is NULL).
+fn with_result_rows(def: &PipelineDef, rows: Option<&crate::flow::ResultRows>) -> PipelineDef {
+    let mut d = def.clone();
+    for s in &mut d.steps {
+        if let StepKind::FromResult { columns } = &s.kind {
+            let columns = match (columns.is_empty(), rows) {
+                (true, Some((names, _))) => names.clone(),
+                _ => columns.clone(),
+            };
+            let columns = &columns;
+            let grid = match rows {
+                Some((names, rows)) => {
+                    let at: Vec<Option<usize>> = columns
+                        .iter()
+                        .map(|c| names.iter().position(|n| n == c))
+                        .collect();
+                    rows.iter()
+                        .map(|r| {
+                            at.iter()
+                                .map(|i| i.and_then(|i| r.get(i).cloned()).unwrap_or_default())
+                                .collect()
+                        })
+                        .collect()
+                }
+                None => Vec::new(),
+            };
+            s.kind = StepKind::DataGrid {
+                columns: columns.clone(),
+                rows: grid,
+                repeat: 1,
+            };
+        }
+    }
+    d
 }
 
 /// The name of the input that reads a `db-lookup` step's table.
@@ -472,7 +559,18 @@ fn expand(def: &PipelineDef) -> std::borrow::Cow<'_, PipelineDef> {
 
 /// Replaces parameters, orders the steps and checks the shape of the graph.
 fn prepare(def: &PipelineDef, opts: &RunOptions) -> Result<Plan, String> {
-    let def = &*expand(def);
+    let expanded = expand(def);
+    let filled;
+    let def = if expanded
+        .steps
+        .iter()
+        .any(|s| matches!(s.kind, StepKind::FromResult { .. }))
+    {
+        filled = with_result_rows(&expanded, opts.result_rows.as_ref());
+        &filled
+    } else {
+        &*expanded
+    };
     let used = referenced(def);
     for (k, _) in &opts.params {
         // Declared, or used as `${NAME}` (a password inside a URL default).
@@ -579,6 +677,7 @@ fn prepare(def: &PipelineDef, opts: &RunOptions) -> Result<Plan, String> {
             | StepKind::ExcelOutput { file }
             | StepKind::JsonInput { file, .. }
             | StepKind::JsonOutput { file, .. }
+            | StepKind::XmlOutput { file, .. }
             | StepKind::ParquetInput { file, .. }
             | StepKind::XmlInput { file, .. }
             | StepKind::ParquetOutput { file, .. } => match crate::remote::Remote::parse(file) {
@@ -619,7 +718,16 @@ fn prepare(def: &PipelineDef, opts: &RunOptions) -> Result<Plan, String> {
                 }
             },
             StepKind::RestInput { url, .. } => Endpoint::Url(url.clone()),
+            StepKind::KafkaInput(k) => Endpoint::Url(format!("kafka://{}/{}", k.servers, k.topic)),
             StepKind::DataGrid { .. } => Endpoint::Inline,
+            StepKind::PropertiesInput { file, .. } => {
+                if crate::remote::Remote::parse(file).is_some() {
+                    return Err(format!(
+                        "properties-input reads local files only for now, not {file}"
+                    ));
+                }
+                Endpoint::File(resolve_path(file, &opts.base_dir))
+            }
             StepKind::FileList { folder, .. } => {
                 if crate::remote::Remote::parse(folder).is_some() {
                     return Err(format!(
@@ -815,6 +923,7 @@ pub fn run(def: &PipelineDef, opts: &RunOptions) -> Result<RunResult, String> {
             progress: opts.progress.clone(),
             cancel: opts.cancel.clone(),
             reject_file: opts.reject_file.clone(),
+            capture: opts.capture.clone(),
         },
     )?;
     // Every output has committed: copy the staged files to their places.
@@ -978,6 +1087,17 @@ fn map_text(k: &StepKind, f: &mut impl FnMut(&str) -> String) -> StepKind {
         StepKind::JsonOutput { file, format } => StepKind::JsonOutput {
             file: f(file),
             format: o(format, f),
+        },
+        StepKind::XmlOutput {
+            file,
+            template,
+            compact,
+            empty_elements,
+        } => StepKind::XmlOutput {
+            file: f(file),
+            template: f(template),
+            compact: *compact,
+            empty_elements: *empty_elements,
         },
         StepKind::XmlInput {
             file,
@@ -1230,12 +1350,14 @@ fn map_text(k: &StepKind, f: &mut impl FnMut(&str) -> String) -> StepKind {
             regex,
             to,
             number,
+            enclosure,
         } => StepKind::SplitRows {
             column: f(column),
             separator: f(separator),
             regex: *regex,
             to: o(to, f),
             number: o(number, f),
+            enclosure: enclosure.clone(),
         },
         StepKind::Sequence {
             column,
@@ -1275,6 +1397,9 @@ fn map_text(k: &StepKind, f: &mut impl FnMut(&str) -> String) -> StepKind {
             keys,
             values,
             flag,
+            changes,
+            keep,
+            align,
             memory,
         } => StepKind::Diff {
             reference: f(reference),
@@ -1282,6 +1407,9 @@ fn map_text(k: &StepKind, f: &mut impl FnMut(&str) -> String) -> StepKind {
             keys: keys.iter().map(|c| f(c)).collect(),
             values: values.iter().map(|c| f(c)).collect(),
             flag: f(flag),
+            changes: o(changes, f),
+            keep: keep.iter().map(|(a, b)| (f(a), f(b))).collect(),
+            align: *align,
             memory: o(memory, f),
         },
         StepKind::Dimension(d) => {
@@ -1311,6 +1439,39 @@ fn map_text(k: &StepKind, f: &mut impl FnMut(&str) -> String) -> StepKind {
             group: group.iter().map(|c| f(c)).collect(),
             columns: columns.iter().map(|(a, b)| (f(a), f(b))).collect(),
         },
+        StepKind::KafkaInput(k) => {
+            StepKind::KafkaInput(Box::new(crate::kafka::KafkaInputOptions {
+                servers: f(&k.servers),
+                topic: f(&k.topic),
+                ..(**k).clone()
+            }))
+        }
+        StepKind::KafkaOutput(k) => {
+            StepKind::KafkaOutput(Box::new(crate::kafka::KafkaOutputOptions {
+                servers: f(&k.servers),
+                topic: f(&k.topic),
+                ..(**k).clone()
+            }))
+        }
+        StepKind::DbQuery(d) => StepKind::DbQuery(Box::new(crate::db_query::DbQueryOptions {
+            url: f(&d.url),
+            query: f(&d.query),
+            ..(**d).clone()
+        })),
+        StepKind::Repeat { group, columns } => StepKind::Repeat {
+            group: group.iter().map(|c| f(c)).collect(),
+            columns: columns
+                .iter()
+                .map(|c| crate::repeat::RepeatColumn {
+                    to: f(&c.to),
+                    from: f(&c.from),
+                    take: match &c.take {
+                        crate::repeat::Take::When(w) => crate::repeat::Take::When(f(w)),
+                        t => t.clone(),
+                    },
+                })
+                .collect(),
+        },
         StepKind::Unpivot { key, columns } => StepKind::Unpivot {
             key: f(key),
             columns: columns.iter().map(|(a, b, c)| (f(a), f(b), f(c))).collect(),
@@ -1332,6 +1493,10 @@ fn map_text(k: &StepKind, f: &mut impl FnMut(&str) -> String) -> StepKind {
         },
         StepKind::Pass => StepKind::Pass,
         StepKind::DetectEmpty => StepKind::DetectEmpty,
+        StepKind::ToResult => StepKind::ToResult,
+        StepKind::FromResult { columns } => StepKind::FromResult {
+            columns: columns.clone(),
+        },
         StepKind::SetVariables { columns, defaults } => StepKind::SetVariables {
             columns: columns.clone(),
             defaults: defaults.iter().map(|(k, v)| (k.clone(), f(v))).collect(),
@@ -1362,18 +1527,26 @@ fn map_text(k: &StepKind, f: &mut impl FnMut(&str) -> String) -> StepKind {
                 response_headers: h.response_headers.clone(),
             }))
         }
+        StepKind::PropertiesInput { file, required } => StepKind::PropertiesInput {
+            file: f(file),
+            required: *required,
+        },
         StepKind::FileList {
             folder,
             pattern,
+            regex,
             subfolders,
             types,
             fail_if_none,
+            content,
         } => StepKind::FileList {
             folder: f(folder),
             pattern: f(pattern),
+            regex: o(regex, f),
             subfolders: *subfolders,
             types: *types,
             fail_if_none: *fail_if_none,
+            content: *content,
         },
         StepKind::DataGrid {
             columns,
@@ -1450,19 +1623,48 @@ pub(crate) fn open_source(
             *repeat,
         )));
     }
+    if let StepKind::KafkaInput(k) = &step.kind {
+        return Ok(Box::new(
+            crate::kafka::KafkaSource::open(&step.name, (**k).clone())
+                .map_err(|e| format!("step `{}`: {e}", step.name))?,
+        ));
+    }
+    if let StepKind::PropertiesInput { required, .. } = &step.kind {
+        let file = input.path().expect("a file");
+        return Ok(Box::new(
+            crate::flow::PropertiesSource::open(file, *required)
+                .map_err(|e| format!("step `{}`: {e}", step.name))?,
+        ));
+    }
     if let StepKind::FileList {
         pattern,
+        regex,
         subfolders,
         types,
         fail_if_none,
+        content,
         ..
     } = &step.kind
     {
         let folder = input.path().expect("a folder");
-        return Ok(Box::new(
-            crate::flow::FileListSource::open(folder, pattern, *subfolders, *types, *fail_if_none)
-                .map_err(|e| format!("step `{}`: {e}", step.name))?,
-        ));
+        let err = |e: String| format!("step `{}`: {e}", step.name);
+        let re = match regex {
+            Some(r) => Some(regex::Regex::new(r).map_err(|e| err(format!("`regex`: {e}")))?),
+            None => None,
+        };
+        let mut source = crate::flow::FileListSource::open(
+            folder,
+            pattern,
+            re.as_ref(),
+            *subfolders,
+            *types,
+            *fail_if_none,
+        )
+        .map_err(err)?;
+        if *content {
+            source = source.with_content();
+        }
+        return Ok(Box::new(source));
     }
     if let StepKind::RestInput {
         columns, explode, ..
@@ -1671,9 +1873,13 @@ pub(crate) fn transform(step: &StepDef) -> Result<Option<Box<dyn Transform + Sen
             regex,
             to,
             number,
+            enclosure,
         } => Some(Box::new(crate::transform::SplitRows::new(
             column.clone(),
-            separator_of(step, separator, *regex)?,
+            match enclosure.as_deref().and_then(|e| e.chars().next()) {
+                Some(q) => crate::transform::Separator::Enclosed(separator.clone(), q),
+                None => separator_of(step, separator, *regex)?,
+            },
             to.clone(),
             number.clone(),
         ))),
@@ -1734,15 +1940,30 @@ pub(crate) fn transform(step: &StepDef) -> Result<Option<Box<dyn Transform + Sen
             keys,
             values,
             flag,
+            changes,
+            keep,
+            align,
             memory,
             ..
-        } => Some(Box::new(crate::join::Diff::new(
-            keys.clone(),
-            values.clone(),
-            flag.clone(),
-            mem(memory)?,
-        ))),
+        } => Some(Box::new(
+            crate::join::Diff::new(keys.clone(), values.clone(), flag.clone(), mem(memory)?)
+                .with_changes(changes.clone())
+                .with_keep(keep.clone())
+                .aligned(*align),
+        )),
         StepKind::Dimension(d) => Some(Box::new(crate::dimension::Dimension::new((**d).clone()))),
+        StepKind::KafkaOutput(k) => Some(Box::new(crate::kafka::KafkaOutput::new(
+            &step.name,
+            (**k).clone(),
+        ))),
+        StepKind::DbQuery(d) => Some(Box::new(crate::db_query::DbQuery::new(
+            &step.name,
+            (**d).clone(),
+        ))),
+        StepKind::Repeat { group, columns } => Some(Box::new(
+            crate::repeat::Repeat::new(group.clone(), columns.clone())
+                .map_err(|e| format!("step `{}`: {e}", step.name))?,
+        )),
         StepKind::Window { group, columns } => Some(Box::new(crate::window::Window::new(
             group.clone(),
             columns
@@ -1924,6 +2145,7 @@ pub fn with_output_file(def: &PipelineDef, path: &Path) -> Result<PipelineDef, S
         StepKind::CsvOutput { file, .. }
         | StepKind::ExcelOutput { file }
         | StepKind::JsonOutput { file, .. }
+        | StepKind::XmlOutput { file, .. }
         | StepKind::ParquetOutput { file, .. } => {
             *file = path.to_string_lossy().into_owned();
             Ok(def)

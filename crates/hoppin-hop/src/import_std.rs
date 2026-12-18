@@ -26,6 +26,53 @@ fn fields(e: &Element) -> Vec<&Element> {
         .unwrap_or_default()
 }
 
+/// Add a checksum: a `calc` with `md5(...)`, `crc32(...)` and so on over
+/// the listed fields.
+fn checksum(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>, String> {
+    let e = &s.element;
+    let kind = txt(e, "checksumtype").unwrap_or("CRC32");
+    let func = match kind.to_ascii_uppercase().as_str() {
+        "CRC32" => "crc32",
+        "ADLER32" => "adler32",
+        "MD5" => "md5",
+        "SHA-1" | "SHA1" => "sha1",
+        "SHA-256" | "SHA256" => "sha256",
+        "SHA-384" | "SHA384" => "sha384",
+        "SHA-512" | "SHA512" => "sha512",
+        other => return Err(format!("checksum type {other} is not supported")),
+    };
+    let target = txt(e, "resultfieldName")
+        .or_else(|| txt(e, "resultFieldName"))
+        .ok_or("no result field")?;
+    let names: Vec<String> = fields(e)
+        .iter()
+        .filter_map(|f| txt(f, "name"))
+        .map(column)
+        .collect();
+    if names.is_empty() {
+        return Err("no fields listed (Hop then uses every field); list them".into());
+    }
+    let mut expr = format!("{func}({})", names.join(", "));
+    if !matches!(func, "crc32" | "adler32") {
+        match txt(e, "resultType").unwrap_or("hexadecimal") {
+            "hexadecimal" => {}
+            // Hop's "string": the bytes in decimal, joined with `-`.
+            "string" => expr = format!("hex_bytes({expr})"),
+            other => notes.push(format!(
+                "{}: the checksum is written as hexadecimal text, not as {other}",
+                s.name
+            )),
+        }
+    }
+    Ok(vec![StepDef {
+        name: s.name.clone(),
+        kind: StepKind::Calc {
+            columns: vec![(target.to_string(), expr)],
+        },
+        note: None,
+    }])
+}
+
 /// Coalesce: the first non-empty value of several fields.
 fn coalesce(s: &Step) -> Result<Vec<StepDef>, String> {
     let e = &s.element;
@@ -115,7 +162,8 @@ fn concat_fields(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>, Stri
     // A separator or enclosure may be a space: not trimmed.
     let sep = e.text_of("separator").unwrap_or_default();
     let enc = e.text_of("enclosure").unwrap_or_default();
-    let expr = if flag(e, "enclosure_forced") && !enc.is_empty() {
+    let forced = flag(e, "enclosure_forced") || flag(e, "force_enclosure");
+    let expr = if forced && !enc.is_empty() {
         let doubled = if flag(e, "enclosure_fix_disabled") {
             enc.to_string()
         } else {
@@ -224,10 +272,44 @@ pub(crate) fn standard(s: &Step, notes: &mut Vec<String>) -> Option<Result<Vec<S
             })
             .collect::<Result<Vec<_>, String>>()
             .and_then(calc),
+        "Formula" => formula(s),
         "ValueMapper" => value_mapper(s),
+        "RowsToResult" => Ok(vec![StepDef {
+            name: s.name.clone(),
+            kind: StepKind::ToResult,
+            note: None,
+        }]),
+        "RowsFromResult" => from_result(s),
+        // Rows handed in by the pipeline that runs this one (Kafka
+        // consumer, ...): result rows in Hoppin.
+        "Injector" => {
+            notes.push(format!(
+                "{}: the rows come from the pipeline that runs this one, as result rows (`from-result`)",
+                s.name
+            ));
+            from_result(s)
+        }
+        // A sub-pipeline run on its own: its rows come from and go back
+        // to the pipeline that runs it (Simple mapping imports place it
+        // inline instead).
+        "MappingInput" => {
+            notes.push(format!(
+                "{}: the rows come from the pipeline that runs this one, as result rows (`from-result`); a Simple mapping that calls this file places its transforms inline",
+                s.name
+            ));
+            from_result(s)
+        }
+        "MappingOutput" => Ok(vec![StepDef {
+            name: s.name.clone(),
+            kind: StepKind::ToResult,
+            note: None,
+        }]),
         "IfNull" => if_null(s, notes),
         "SortRows" => sort_rows(s, notes),
-        "GroupBy" | "MemoryGroupBy" => group_by(s),
+        // Rows from every input are merged by the hops; sorting them by the
+        // same fields gives the merged order.
+        "SortedMerge" => sort_rows(s, notes),
+        "GroupBy" | "MemoryGroupBy" => group_by(s, &Default::default()),
         "Unique" | "UniqueRowsByHashSet" => unique(s, notes),
         "MergeJoin" => merge_join(s, notes),
         "StreamLookup" => stream_lookup(s, notes),
@@ -235,14 +317,17 @@ pub(crate) fn standard(s: &Step, notes: &mut Vec<String>) -> Option<Result<Vec<S
         "Validator" => validator(s, notes),
         "ConcatFields" => concat_fields(s, notes),
         "Coalesce" => coalesce(s),
+        "CheckSum" => checksum(s, notes),
         "Sequence" | "FieldsChangeSequence" => sequence(s),
         "FieldSplitter" => field_splitter(s, notes),
-        "SplitFieldToRows3" => split_to_rows(s, notes),
+        "SplitFieldToRows3" => split_to_rows(s),
         "Normaliser" => normaliser(s),
         "Denormaliser" => denormaliser(s, notes),
         "AnalyticQuery" => analytic_query(s),
         "MergeRows" => merge_rows(s),
         "DataGrid" | "RowGenerator" => grid(s, notes),
+        "RandomValue" => random_value(s, notes),
+        "RepeatFields" => repeat_fields(s),
         "Abort" => {
             match txt(e, "abort_option") {
                 Some("ABORT") | Some("SAFE_STOP") => notes.push(format!(
@@ -304,12 +389,104 @@ pub(crate) fn standard(s: &Step, notes: &mut Vec<String>) -> Option<Result<Vec<S
 
 /// Data grid (rows in the transform) and Generate rows (one row, `limit`
 /// times) as a `data-grid` step, then a `cast` for typed fields.
+/// Hop's Repeat fields as `repeat`.
+fn repeat_fields(s: &Step) -> Result<Vec<StepDef>, String> {
+    let e = &s.element;
+    let group: Vec<String> = e
+        .child("group_fields")
+        .map(|g| {
+            g.children_named("group_field")
+                .map(|f| f.text.trim().to_string())
+                .filter(|t| !t.is_empty())
+                .collect()
+        })
+        .unwrap_or_default();
+    let mut columns = Vec::new();
+    for f in e
+        .child("repeats")
+        .map(|r| r.children_named("field").collect::<Vec<_>>())
+        .unwrap_or_default()
+    {
+        let from = txt(f, "source_field").ok_or("a field without a source")?;
+        let to = txt(f, "target_field").unwrap_or(from);
+        let take = match txt(f, "type").unwrap_or("previous") {
+            "previous" => hoppin_engine::repeat::Take::First,
+            "previous_when_null" => hoppin_engine::repeat::Take::NotNull,
+            "current_when_indicated" => {
+                let ind = txt(f, "indicator_field_name")
+                    .ok_or_else(|| format!("`{to}`: no indicator field"))?;
+                let value = f.text_of("indicator_value").unwrap_or("");
+                hoppin_engine::repeat::Take::When(format!("{} = {}", column(ind), text(value)))
+            }
+            other => {
+                return Err(format!(
+                    "`{to}`: repeat type `{other}` is not supported yet"
+                ));
+            }
+        };
+        columns.push(hoppin_engine::repeat::RepeatColumn {
+            to: to.to_string(),
+            from: from.to_string(),
+            take,
+        });
+    }
+    if columns.is_empty() {
+        return Err("no fields to repeat".into());
+    }
+    Ok(vec![StepDef {
+        name: s.name.clone(),
+        kind: StepKind::Repeat { group, columns },
+        note: None,
+    }])
+}
+
+/// Hop's Generate random value: one `calc` column per field.
+fn random_value(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>, String> {
+    let e = &s.element;
+    if txt(e, "seed").is_some() {
+        notes.push(format!(
+            "{}: the seed is not carried over; values differ on each run",
+            s.name
+        ));
+    }
+    let mut columns = Vec::new();
+    for f in fields(e) {
+        let name = txt(f, "name").ok_or("a field without a name")?;
+        let ty = txt(f, "type").unwrap_or("");
+        let expr = match ty.to_ascii_lowercase().as_str() {
+            "random number" => "random()",
+            "random integer" => "random_int()",
+            "random string" => "random_text()",
+            "random uuid" | "random uuid4" => "uuid()",
+            other => {
+                return Err(format!(
+                    "field `{name}`: random type `{other}` is not supported yet"
+                ));
+            }
+        };
+        columns.push((name.to_string(), expr.to_string()));
+    }
+    if columns.is_empty() {
+        return Ok(vec![StepDef {
+            name: s.name.clone(),
+            kind: StepKind::Pass,
+            note: None,
+        }]);
+    }
+    Ok(vec![StepDef {
+        name: s.name.clone(),
+        kind: StepKind::Calc { columns },
+        note: None,
+    }])
+}
+
 fn grid(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>, String> {
     let e = &s.element;
     let fields = fields(e);
     let mut columns = Vec::new();
     let mut casts = Vec::new();
     let mut dates: Vec<(String, String)> = Vec::new();
+    let mut fixed: Vec<(usize, usize, usize)> = Vec::new();
     for f in &fields {
         let name = txt(f, "name").ok_or("a field without a name")?;
         // A date with a format mask: read with that pattern (a time in the
@@ -330,14 +507,36 @@ fn grid(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>, String> {
             columns.push(name.to_string());
             continue;
         }
+        if txt(f, "type") == Some("Binary") {
+            notes.push(format!(
+                "{}: field `{name}` is binary in Hop; Hoppin keeps the text as written",
+                s.name
+            ));
+            columns.push(name.to_string());
+            continue;
+        }
         if let Some(t) = txt(f, "type").filter(|t| *t != "String" && *t != "None") {
             let ty = hop_type(t, txt(f, "length"), txt(f, "precision"))
                 .ok_or_else(|| format!("field `{name}`: type {t} is not supported"))?;
+            // A number shown with fixed decimals (`0.00`): a decimal keeps
+            // them ("2.50"), if every value fits (checked below).
+            let scale = txt(f, "format")
+                .filter(|_| t == "Number")
+                .and_then(|m| m.split_once('.'))
+                .filter(|(int, frac)| {
+                    int.chars().all(|c| "#0".contains(c))
+                        && !frac.is_empty()
+                        && frac.chars().all(|c| c == '0')
+                })
+                .map(|(_, frac)| frac.len());
+            if let Some(n) = scale {
+                fixed.push((casts.len(), columns.len(), n));
+            }
             casts.push((
                 name.to_string(),
                 hoppin_engine::definition::parse_type(&ty)?,
             ));
-            if txt(f, "format").is_some() {
+            if txt(f, "format").is_some() && scale.is_none() {
                 notes.push(format!(
                     "{}: field `{name}` has a format mask; Hoppin reads ISO dates and plain numbers, so check the values",
                     s.name
@@ -358,10 +557,8 @@ fn grid(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>, String> {
             .map(|d| {
                 d.children_named("line")
                     .map(|l| {
-                        let mut items: Vec<String> = l
-                            .children_named("item")
-                            .map(|i| i.text.trim().to_string())
-                            .collect();
+                        let mut items: Vec<String> =
+                            l.children_named("item").map(|i| i.text.clone()).collect();
                         items.resize(columns.len(), String::new());
                         items
                     })
@@ -402,6 +599,16 @@ fn grid(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>, String> {
             },
             note: None,
         }]);
+    }
+    for (ci, col, n) in fixed {
+        let fits = rows.iter().all(|r| {
+            let v = r.get(col).map_or("", |v| v.trim());
+            v.is_empty()
+                || (v.parse::<f64>().is_ok() && v.split_once('.').is_none_or(|(_, f)| f.len() <= n))
+        });
+        if fits {
+            casts[ci].1 = hoppin_engine::definition::parse_type(&format!("decimal(38,{n})"))?;
+        }
     }
     let mut out = vec![StepDef {
         name: s.name.clone(),
@@ -445,16 +652,20 @@ fn calculation(c: &Element) -> Result<Option<(String, String)>, String> {
         |re: &str| -> Result<String, String> { Ok(format!("regex_replace({}, '{re}', '')", a()?)) };
     let expr = match ty {
         "NONE" => return Ok(None),
+        // The constant as written: spaces count (" - ").
         "CONSTANT" => literal(
-            c.text_of("field_a").unwrap_or(""),
+            c.child("field_a").map_or("", |f| f.text.as_str()),
             txt(c, "value_type").unwrap_or("String"),
         ),
-        "COPY_OF_FIELD" => a()?,
+        "COPY_OF_FIELD" | "COPY_FIELD" => a()?,
+        // Hop adds texts by joining them.
+        "ADD" if txt(c, "value_type") == Some("String") => format!("concat({}, {})", a()?, b()?),
         "ADD" => format!("{} + {}", a()?, b()?),
         "SUBTRACT" => format!("{} - {}", a()?, b()?),
         "MULTIPLY" => format!("{} * {}", a()?, b()?),
         "DIVIDE" => format!("{} / {}", a()?, b()?),
         "SQUARE" => format!("{} * {}", a()?, a()?),
+        "SQUARE_ROOT" => format!("power({}, 0.5)", a()?),
         "PERCENT_1" => format!("100 * {} / {}", a()?, b()?),
         "PERCENT_2" => format!("{a} - {a} * {} / 100", b()?, a = a()?),
         "PERCENT_3" => format!("{a} + {a} * {} / 100", b()?, a = a()?),
@@ -632,11 +843,34 @@ fn replace_string(f: &Element) -> Result<(String, String), String> {
         pattern = format!("(?i){pattern}");
     }
     let replacement = if let Some(field) = txt(f, "replace_field_by_string") {
+        if !regex {
+            return Ok((
+                txt(f, "out_stream_name").unwrap_or(input).to_string(),
+                format!(
+                    "regex_replace({}, {}, {}, true)",
+                    column(input),
+                    text(&pattern),
+                    column(field)
+                ),
+            ));
+        }
         column(field)
     } else if flag(f, "set_empty_string") {
         text("")
     } else {
-        let by = f.text_of("replace_by_string").unwrap_or("");
+        // Spaces count: Hop replaces with " " as written.
+        let by = f.raw_text_of("replace_by_string").unwrap_or("");
+        if !regex {
+            return Ok((
+                txt(f, "out_stream_name").unwrap_or(input).to_string(),
+                format!(
+                    "regex_replace({}, {}, {}, true)",
+                    column(input),
+                    text(&pattern),
+                    text(by)
+                ),
+            ));
+        }
         text(&if regex {
             // Java's `$1` is `${1}` here (so `$1a` stays group 1 then `a`).
             let mut out = String::new();
@@ -697,6 +931,89 @@ fn string_cut(f: &Element) -> Result<(String, String), String> {
     Ok((output.to_string(), expr))
 }
 
+/// Formula: each formula becomes a `calc` column (see [`crate::formula`]);
+/// one step per formula, so a formula can use the fields made before it.
+fn formula(s: &Step) -> Result<Vec<StepDef>, String> {
+    let list = s
+        .element
+        .child("formulas")
+        .map(|f| f.children_named("formula").collect::<Vec<_>>())
+        .unwrap_or_default();
+    let mut columns = Vec::new();
+    // A formula that replaces a field is still named by its own field name
+    // in the formulas after it.
+    let mut aliases: Vec<(String, String)> = Vec::new();
+    for f in list {
+        let name = txt(f, "field_name").ok_or("a formula without a field name")?;
+        let target = txt(f, "replace_field").unwrap_or(name);
+        let mut src = f.text_of("formula").unwrap_or("").trim().to_string();
+        for (from, to) in &aliases {
+            src = src.replace(&format!("[{from}]"), &format!("[{to}]"));
+        }
+        if target != name {
+            aliases.push((name.to_string(), target.to_string()));
+        }
+        let src = src.as_str();
+        let expr = crate::formula::translate(src)
+            .map_err(|e| format!("formula of `{target}` ({src}): {e}"))?;
+        columns.push((target.to_string(), expr));
+    }
+    if columns.is_empty() {
+        return Err("no formulas".into());
+    }
+    let one = columns.len() == 1;
+    Ok(columns
+        .into_iter()
+        .enumerate()
+        .map(|(i, c)| StepDef {
+            name: if one || i == 0 {
+                s.name.clone()
+            } else {
+                named(&s.name, &(i + 1).to_string())
+            },
+            kind: StepKind::Calc { columns: vec![c] },
+            note: None,
+        })
+        .collect())
+}
+
+/// Get rows from result: the rows the pipeline before handed on, then a
+/// `cast` for typed fields (the rows arrive as text).
+fn from_result(s: &Step) -> Result<Vec<StepDef>, String> {
+    let mut columns = Vec::new();
+    let mut casts = Vec::new();
+    for f in fields(&s.element) {
+        // An Injector field without a name gives nothing.
+        let name = match txt(f, "name") {
+            Some(n) => n,
+            None if s.type_id == "Injector" => continue,
+            None => return Err("a field without a name".into()),
+        };
+        if let Some(t) = txt(f, "type").filter(|t| *t != "String" && *t != "None") {
+            let ty = hop_type(t, txt(f, "length"), txt(f, "precision"))
+                .ok_or_else(|| format!("field `{name}`: type {t} is not supported"))?;
+            casts.push((
+                name.to_string(),
+                hoppin_engine::definition::parse_type(&ty)?,
+            ));
+        }
+        columns.push(name.to_string());
+    }
+    let mut out = vec![StepDef {
+        name: s.name.clone(),
+        kind: StepKind::FromResult { columns },
+        note: None,
+    }];
+    if !casts.is_empty() {
+        out.push(StepDef {
+            name: named(&s.name, "types"),
+            kind: StepKind::Cast { columns: casts },
+            note: None,
+        });
+    }
+    Ok(out)
+}
+
 fn value_mapper(s: &Step) -> Result<Vec<StepDef>, String> {
     let e = &s.element;
     let source = txt(e, "field_to_use").ok_or("no field to map")?.to_string();
@@ -727,7 +1044,10 @@ fn value_mapper(s: &Step) -> Result<Vec<StepDef>, String> {
         },
         note: None,
     };
-    Ok(match target {
+    // Hop reads an empty target value as NULL.
+    let written = target.clone().unwrap_or_else(|| source.clone());
+    let empty = values.iter().any(|(k, v)| v.is_empty() && !k.is_empty());
+    let mut out = match target {
         // Hop keeps the original value in the new column: copy it, then
         // map the copy in place.
         Some(t) if keep => vec![
@@ -741,7 +1061,20 @@ fn value_mapper(s: &Step) -> Result<Vec<StepDef>, String> {
             map(t, None),
         ],
         t => vec![map(source, t)],
-    })
+    };
+    if empty {
+        out.push(StepDef {
+            name: named(&s.name, "empty is NULL"),
+            kind: StepKind::Calc {
+                columns: vec![(
+                    written.clone(),
+                    format!("null_if({}, '')", column(&written)),
+                )],
+            },
+            note: None,
+        });
+    }
+    Ok(out)
 }
 
 fn if_null(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>, String> {
@@ -830,7 +1163,12 @@ fn sort_rows(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>, String> 
     Ok(out)
 }
 
-fn group_by(s: &Step) -> Result<Vec<StepDef>, String> {
+/// `ints`: fields the pipeline's inputs declare as Integer; Hop averages
+/// them as integers (cut toward zero), so the import does too.
+pub(crate) fn group_by(
+    s: &Step,
+    ints: &std::collections::BTreeSet<String>,
+) -> Result<Vec<StepDef>, String> {
     let e = &s.element;
     if flag(e, "all_rows") {
         return Err("“include all rows” is not supported yet".into());
@@ -847,6 +1185,7 @@ fn group_by(s: &Step) -> Result<Vec<StepDef>, String> {
         })
         .unwrap_or_default();
     let mut aggregates = Vec::new();
+    let mut whole = Vec::new();
     for f in fields(e) {
         let name = txt(f, "aggregate").ok_or("an aggregate without a name")?;
         let ty = txt(f, "type").unwrap_or("");
@@ -857,7 +1196,33 @@ fn group_by(s: &Step) -> Result<Vec<StepDef>, String> {
         };
         let a = match ty {
             "SUM" => format!("sum({})", subject()?),
-            "AVERAGE" => format!("avg({})", subject()?),
+            "AVERAGE" => {
+                if txt(f, "subject").is_some_and(|c| ints.contains(c)) {
+                    whole.push((
+                        name.to_string(),
+                        format!("to_integer(round_down({}, 0))", column(name)),
+                    ));
+                }
+                format!("avg({})", subject()?)
+            }
+            "MEDIAN" => format!("median({})", subject()?),
+            "PERCENTILE" | "PERCENTILE_NEAREST_RANK" => {
+                let p = f
+                    .text_of("valuefield")
+                    .map(str::trim)
+                    .filter(|p| !p.is_empty())
+                    .ok_or_else(|| format!("aggregate `{name}` ({ty}) has no percent"))?;
+                let func = if ty == "PERCENTILE" {
+                    "percentile"
+                } else {
+                    "percentile_nearest"
+                };
+                format!("{func}({}, {p})", subject()?)
+            }
+            "STD_DEV" => format!("stddev({})", subject()?),
+            "STD_DEV_SAMPLE" => format!("stddev_sample({})", subject()?),
+            "FIRST_INCL_NULL" => format!("first_value({})", subject()?),
+            "LAST_INCL_NULL" => format!("last_value({})", subject()?),
             "MIN" => format!("min({})", subject()?),
             "MAX" => format!("max({})", subject()?),
             "COUNT_ALL" => format!("count({})", subject()?),
@@ -877,7 +1242,20 @@ fn group_by(s: &Step) -> Result<Vec<StepDef>, String> {
         };
         aggregates.push((name.to_string(), a));
     }
-    Ok(vec![StepDef {
+    let mut out = Vec::new();
+    // “Ignore aggregate”: rows whose ignore field is true are left out.
+    if flag(e, "ignore_aggregate")
+        && let Some(f) = txt(e, "field_ignore")
+    {
+        out.push(StepDef {
+            name: named(&s.name, "ignored rows"),
+            kind: StepKind::Filter {
+                condition: format!("coalesce({}, false) = false", column(f)),
+            },
+            note: None,
+        });
+    }
+    out.push(StepDef {
         name: s.name.clone(),
         kind: StepKind::GroupBy {
             group,
@@ -885,7 +1263,15 @@ fn group_by(s: &Step) -> Result<Vec<StepDef>, String> {
             memory: None,
         },
         note: None,
-    }])
+    });
+    if !whole.is_empty() {
+        out.push(StepDef {
+            name: named(&s.name, "integer averages"),
+            kind: StepKind::Calc { columns: whole },
+            note: None,
+        });
+    }
+    Ok(out)
 }
 
 /// A column inside an aggregate: backticks when it has `,` or `)`.
@@ -939,16 +1325,19 @@ fn merge_join(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>, String>
             .unwrap_or_default()
     };
     let (left_keys, right_keys) = (keys("keys_1"), keys("keys_2"));
-    if left_keys.is_empty() || left_keys.len() != right_keys.len() {
+    let cross = left_keys.is_empty() && right_keys.is_empty();
+    if !cross && left_keys.len() != right_keys.len() {
         return Err(format!(
-            "{} left keys and {} right keys; a join needs the same number (at least one)",
+            "{} left keys and {} right keys; a join needs the same number",
             left_keys.len(),
             right_keys.len()
         ));
     }
     let left = txt(e, "transform1").ok_or("no first transform")?;
     let right = txt(e, "transform2").ok_or("no second transform")?;
+    // No keys: every pair matches, as in Hop.
     let how = match txt(e, "join_type").unwrap_or("INNER") {
+        _ if cross => "cross",
         "INNER" => "inner",
         "LEFT OUTER" => "left",
         "RIGHT OUTER" => "right",
@@ -1248,14 +1637,12 @@ fn field_splitter(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>, Str
             s.name
         ));
     }
+    if fields(e).iter().any(|f| txt(f, "id").is_some()) {
+        return split_by_id(s, column, &separator);
+    }
     let mut into = Vec::new();
     for f in fields(e) {
         let name = txt(f, "name").ok_or("a field without a name")?;
-        if txt(f, "id").is_some() {
-            return Err(format!(
-                "field `{name}`: matching parts by ID is not supported yet"
-            ));
-        }
         if txt(f, "type").is_some_and(|t| t != "String" && t != "None") {
             notes.push(format!(
                 "{}: `{name}` is text; add a cast step where its type matters",
@@ -1278,6 +1665,73 @@ fn field_splitter(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>, Str
         },
         note: None,
     }])
+}
+
+/// Field splitter with IDs: each field takes the part that starts with its
+/// ID (`a=100` for ID `a=`), wherever it is; the ID is removed when asked.
+fn split_by_id(s: &Step, column_name: &str, sep: &str) -> Result<Vec<StepDef>, String> {
+    let e = &s.element;
+    let esc = |x: &str| regex_escape(x).replace('\'', "''");
+    let mut columns = Vec::new();
+    let mut casts = Vec::new();
+    for f in fields(e) {
+        let name = txt(f, "name").ok_or("a field without a name")?;
+        let id = txt(f, "id").ok_or_else(|| format!("field `{name}` has no ID while others do"))?;
+        let part = format!("[^{}]*", esc(sep));
+        let pattern = if flag(f, "idrem") {
+            format!("(?:^|{}){}({part})", esc(sep), esc(id))
+        } else {
+            format!("(?:^|{})({}{part})", esc(sep), esc(id))
+        };
+        columns.push((
+            name.to_string(),
+            format!(
+                "null_if(regex_extract({}, '{pattern}'), '')",
+                column(column_name)
+            ),
+        ));
+        if let Some(t) = txt(f, "type").filter(|t| *t != "String" && *t != "None") {
+            let ty = hop_type(t, txt(f, "length"), txt(f, "precision"))
+                .ok_or_else(|| format!("field `{name}`: type {t} is not supported"))?;
+            casts.push((
+                name.to_string(),
+                hoppin_engine::definition::parse_type(&ty)?,
+            ));
+        }
+    }
+    let mut out = vec![StepDef {
+        name: s.name.clone(),
+        kind: StepKind::Calc { columns },
+        note: None,
+    }];
+    if !casts.is_empty() {
+        out.push(StepDef {
+            name: crate::import::named(&s.name, "types"),
+            kind: StepKind::Cast { columns: casts },
+            note: None,
+        });
+    }
+    if !flag(e, "keep_split_field") {
+        out.push(StepDef {
+            name: crate::import::named(&s.name, "remove"),
+            kind: StepKind::Remove {
+                columns: vec![column_name.to_string()],
+            },
+            note: None,
+        });
+    }
+    Ok(out)
+}
+
+fn regex_escape(x: &str) -> String {
+    let mut o = String::new();
+    for c in x.chars() {
+        if "\\.+*?()|[]{}^$#&-~".contains(c) {
+            o.push('\\');
+        }
+        o.push(c);
+    }
+    o
 }
 
 fn normaliser(s: &Step) -> Result<Vec<StepDef>, String> {
@@ -1440,13 +1894,32 @@ fn merge_rows(s: &Step) -> Result<Vec<StepDef>, String> {
             keys,
             values: names("values", "value"),
             flag: txt(e, "flag_field").unwrap_or("flagfield").to_string(),
+            changes: txt(e, "diff-field").map(str::to_string),
+            keep: e
+                .child("passthrough-fields")
+                .map(|g| {
+                    g.children_named("passthrough-field")
+                        .filter_map(|p| {
+                            let col = txt(p, "sourceField")?;
+                            let side = if flag(p, "referenceField") {
+                                "reference"
+                            } else {
+                                "compare"
+                            };
+                            let to = txt(p, "renameTo").unwrap_or(col);
+                            Some((to.to_string(), format!("{side}.{col}")))
+                        })
+                        .collect()
+                })
+                .unwrap_or_default(),
+            align: flag(e, "align_input_layouts"),
             memory: None,
         },
         note: None,
     }])
 }
 
-fn split_to_rows(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>, String> {
+fn split_to_rows(s: &Step) -> Result<Vec<StepDef>, String> {
     let e = &s.element;
     let column = txt(e, "splitfield").ok_or("no field to split")?;
     let separator = e
@@ -1457,12 +1930,6 @@ fn split_to_rows(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>, Stri
         return Err("no delimiter".into());
     }
     let to = txt(e, "newfield").ok_or("no new field name")?;
-    if txt(e, "enclosure").is_some() {
-        notes.push(format!(
-            "{}: the enclosure is not used; a separator inside quotes splits too",
-            s.name
-        ));
-    }
     let number = if flag(e, "rownum") {
         if !flag(e, "resetrownumber") {
             return Err(
@@ -1485,6 +1952,9 @@ fn split_to_rows(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>, Stri
             regex: flag(e, "delimiter_is_regex"),
             to: Some(to.to_string()),
             number,
+            enclosure: txt(e, "enclosure")
+                .filter(|q| !q.is_empty() && !flag(e, "delimiter_is_regex"))
+                .map(str::to_string),
         },
         note: None,
     }];
@@ -1519,7 +1989,7 @@ mod tests {
             replace_string(&f).unwrap(),
             (
                 "電話".into(),
-                r#"regex_replace(電話, "(?i)\(03\)", "$$1")"#.into()
+                r#"regex_replace(電話, "(?i)\(03\)", "$1", true)"#.into()
             )
         );
         let f = el(

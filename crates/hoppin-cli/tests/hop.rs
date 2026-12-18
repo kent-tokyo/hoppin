@@ -30,13 +30,13 @@ fn analyze_text() {
         "{out}"
     );
     assert!(
-        out.contains("pipelines/01-load-sales.hpl  [Ready with warnings]"),
+        out.contains("pipelines/01-load-sales.hpl  [Ready]"),
         "{out}"
     );
     assert!(
         out.contains("02-monthly-summary.hpl  [Partial]")
             && out.contains("main.hwf  [Unsupported]")
-            && out.contains("roadmap Phases 1-5 released")
+            && out.contains("roadmap Phases 1-7 released")
             && !out.contains("Phases 1 and 2 are released"),
         "{out}"
     );
@@ -236,6 +236,8 @@ fn import_database_steps() {
         text.contains(r#"DB_FILE = "${PROJECT_HOME}/sales.db""#),
         "{text}"
     );
+    // The project folder is the definition's own folder, not a fixed path.
+    assert!(text.contains(r#"PROJECT_HOME = "${HOPPIN_DIR}""#), "{text}");
     assert!(text.contains("truncate = true"), "{text}");
     let (ok, out, err) = hoppin(&["run", &p("売上登録.hoppin.toml")]);
     assert!(ok, "{out}{err}");
@@ -971,7 +973,7 @@ fn import_and_run_unit_tests() {
     assert!(!ok);
     assert!(
         out.contains("FAIL 売上集計 UNIT")
-            && out.contains(r#"row 2, column 金額: got "1500", expected "1600""#),
+            && out.contains(r#"row 2, column 金額: got 1500, expected "1600""#),
         "{out}"
     );
     let (ok, out, err) = hoppin(&["run", wf.to_str().unwrap()]);
@@ -1084,4 +1086,66 @@ fn import_sql_from_file() {
     });
     assert_eq!(n, 2);
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Hop's Data set input reads the data set's CSV file by position, with the
+/// data set's names and types; a pipeline in a subfolder finds it through
+/// `PROJECT_HOME = "${HOPPIN_DIR}/.."`, so the project can move.
+#[test]
+fn data_set_input_and_portable_project_home() {
+    let dir = std::env::temp_dir().join(format!("hoppin-data-set-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    copy_dir(
+        &PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/hop/unit-test"),
+        &dir,
+    );
+    // Header names that differ from the field names: Hop goes by position.
+    std::fs::write(
+        dir.join("datasets/golden-売上.csv"),
+        "a,b,c,d\n大阪,800.5,N,通常\n東京,1500.0,Y,通常\n",
+    )
+    .unwrap();
+    std::fs::create_dir_all(dir.join("sub")).unwrap();
+    std::fs::write(
+        dir.join("sub/読込.hpl"),
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<pipeline>
+  <info><name>読込</name></info>
+  <order>
+    <hop><from>データ</from><to>出力</to><enabled>Y</enabled></hop>
+  </order>
+  <transform>
+    <name>データ</name>
+    <type>DataSetInput</type>
+    <dataSetName>golden-売上</dataSetName>
+  </transform>
+  <transform>
+    <name>出力</name>
+    <type>TextFileOutput</type>
+    <file><name>${PROJECT_HOME}/out/結果</name><extention>csv</extention></file>
+    <separator>,</separator>
+    <header>Y</header>
+  </transform>
+</pipeline>
+"#,
+    )
+    .unwrap();
+    let (ok, out, err) = hoppin(&["hop", "import", dir.join("sub/読込.hpl").to_str().unwrap()]);
+    assert!(ok, "{out}{err}");
+    let def = dir.join("sub/読込.hoppin.toml");
+    let text = std::fs::read_to_string(&def).unwrap();
+    assert!(
+        text.contains(r#"PROJECT_HOME = "${HOPPIN_DIR}/..""#),
+        "{text}"
+    );
+    // The project moves: the definition still finds its files.
+    let moved = dir.with_extension("moved");
+    let _ = std::fs::remove_dir_all(&moved);
+    std::fs::rename(&dir, &moved).unwrap();
+    let (ok, out, err) = hoppin(&["run", moved.join("sub/読込.hoppin.toml").to_str().unwrap()]);
+    assert!(ok, "{out}{err}");
+    let csv = std::fs::read_to_string(moved.join("out/結果.csv")).unwrap();
+    assert!(csv.starts_with("店舗,売上金額,会員,区分\n"), "{csv}");
+    assert!(csv.contains("800.5"), "{csv}");
+    let _ = std::fs::remove_dir_all(&moved);
 }

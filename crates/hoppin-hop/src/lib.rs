@@ -6,10 +6,12 @@
 
 pub mod analyze;
 pub mod catalog;
+mod formula;
 pub mod import;
 mod import_std;
 pub mod import_test;
 pub mod import_wf;
+mod import_xml;
 pub mod js;
 pub mod model;
 pub mod project;

@@ -63,13 +63,13 @@ hoppin run monthly.toml --check   # ワークフローと実行するパイプ�
 
 | 種類 | キー | 内容 |
 |---|---|---|
-| `pipeline` | `file`, `params` | パイプライン定義を実行します。パイプラインが失敗すると失敗します。 |
+| `pipeline` | `file`, `params` | パイプライン定義を実行します。パイプラインが失敗すると失敗します。`to-result` ステップが渡す行は、次のパイプラインの `from-result` ステップに届きます。 |
 | `workflow` | `file`, `params` | 子ワークフローを実行します。 |
 | `sql` | `url`。`sql` または `file`（実行時に読む `.sql` ファイル。中の `${...}` も置き換える） | データベースで SQL を実行します。 |
 | `file-exists` | `file` | ファイルがあれば成功します（ファイル名に `*` と `?` を使えます）。 |
 | `copy-files` | `files`, `to`, `if-exists`, `subfolders`, `to-file` | 一致したファイルをフォルダー `to` にコピーします。同名のファイルがあるときは `if-exists = "fail"`（既定、失敗）、`"overwrite"`（上書き）、`"skip"`（残して次へ）、`"rename"`（`name_1.csv` などの別名）。`overwrite = true` は `"overwrite"` と同じです。`subfolders = true` で下のフォルダーのファイルも、`to` の下の同じフォルダーへコピーします。`to-file = true` では `to` がコピー先のファイル名です（一致するファイルは 1 つ）。 |
 | `move-files` | 同上 | 一致したファイルを同じ設定で移動します。 |
-| `delete-files` | `files` | 一致したファイルを削除します。 |
+| `delete-files` | `files`、`subfolders` | 一致したファイルを削除します。`subfolders = true` なら下のフォルダーも対象にします。 |
 | `create-folder` | `folder` | フォルダー（と親フォルダー）を作ります。 |
 | `log` | `text` | テキストを出力します。 |
 | `wait` | `seconds` | 待ちます。 |
@@ -85,6 +85,10 @@ hoppin run monthly.toml --check   # ワークフローと実行するパイプ�
 | `run-tests` | `file` か `files` | [パイプラインのテスト](tests.ja.md)を実行します。すべて成功すれば成功し、失敗した内容をメッセージに出します。 |
 | `shell` | `command`、`folder` | コマンドを `sh -c`（Linux、macOS）か `cmd /C`（Windows）で `folder`（既定はワークフローのフォルダー）で実行し、終了コード 0 なら成功です。`${NAME}` にはワークフローの値を入れ、環境変数としても渡します。それ以外の `${...}` はシェルの変数としてそのまま残します。失敗したときは標準エラーを表示します。 |
 | `success` | | ワークフローを成功で終えます。 |
+| `download` | `url`、`file`。`headers`（`{ Accept = "text/csv" }`）、`append`、`proxy`（`http://host:port`。なければ `HTTP_PROXY` / `HTTPS_PROXY`）、`insecure`（テスト用サーバー向けに、どの証明書も受け入れる） | URL の応答（HTTP GET）をファイルに保存します。2xx 以外の応答は失敗です。 |
+| `repeat` | `file`、`params`。`until`、`until-value`、`wait`（実行の間の秒数）、`max`（既定 10,000） | パイプラインまたはワークフローを繰り返し実行します。`end-repeat` アクションが動いた回、または `until` に値が入った回（`until-value` があればその値と等しいとき）の後で成功として止まります。実行が失敗したとき、`max` に達したときは失敗です。 |
+| `end-repeat` | | このワークフローを実行している `repeat` アクションに、今回で止まるよう伝えます。 |
+| `join` | | 並列の分岐が合流する場所。すべての分岐が終わるまで待ち、その後 1 回だけ先へ進みます。入ってくるホップの元のアクションがすべてここへ到達したときに成功します（`success` のホップの元が失敗した分岐があれば失敗）。 |
 | `fail` | `message` | ワークフローを失敗で終え、メッセージを表示します。 |
 
 `files` には、最後の部分に `*` と `?` を含められるパス（例: `inbox/売上_*.csv`）か、フォルダー（中のファイルが対象）を指定します。

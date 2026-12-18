@@ -92,6 +92,8 @@ pub fn run(args: &[String]) -> Result<u8, String> {
         cancel: None,
         reject_file: None,
         resume_from: None,
+        result_rows: None,
+        capture: None,
     };
     let vars = resolve(&declared, &opts, &src);
     let undefined = vars.iter().filter(|v| v.value.is_none()).count();

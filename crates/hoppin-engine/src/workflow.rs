@@ -41,6 +41,9 @@ pub const ACTION_TYPES: &[&str] = &[
     "check-db",
     "run-tests",
     "shell",
+    "download",
+    "repeat",
+    "end-repeat",
 ];
 
 /// How `check` and `row-count` compare.
@@ -275,9 +278,11 @@ pub enum ActionKind {
         subfolders: bool,
         to_file: bool,
     },
-    /// Deletes the files matching `files`; none matching is a success.
+    /// Deletes the files matching `files` (with `subfolders`, also in the
+    /// folders below); none matching is a success.
     DeleteFiles {
         files: String,
+        subfolders: bool,
     },
     CreateFolder {
         folder: String,
@@ -310,6 +315,14 @@ pub enum ActionKind {
         /// Fail when it exists (default: keep it as it is).
         fail_if_exists: bool,
     },
+    /// Saves what a URL answers (HTTP GET) to a file.
+    Download(Box<Download>),
+    /// Runs a pipeline or workflow again and again until a value is set,
+    /// an `end-repeat` action in it runs, or it fails.
+    Repeat(Box<Repeat>),
+    /// Tells the `repeat` action running this workflow to stop after this
+    /// run.
+    EndRepeat,
     /// Writes `text` (UTF-8) to a file.
     WriteFile {
         file: String,
@@ -354,6 +367,9 @@ pub enum ActionKind {
     },
     /// Ends the workflow with success.
     Success,
+    /// Waits for every action with a hop into it, then goes on once: a
+    /// success when each of them reached it (Hop's Join).
+    Join,
     /// Ends the workflow with a failure and `message`.
     Fail {
         message: Option<String>,
@@ -375,11 +391,15 @@ impl ActionKind {
             ActionKind::Wait { .. } => "wait",
             ActionKind::Notify { .. } => "notify",
             ActionKind::Success => "success",
+            ActionKind::Join => "join",
             ActionKind::Fail { .. } => "fail",
             ActionKind::DeleteFolder { .. } => "delete-folder",
             ActionKind::CompareFiles { .. } => "compare-files",
             ActionKind::CreateFile { .. } => "create-file",
             ActionKind::WriteFile { .. } => "write-file",
+            ActionKind::Download(_) => "download",
+            ActionKind::Repeat(_) => "repeat",
+            ActionKind::EndRepeat => "end-repeat",
             ActionKind::SetVariables { .. } => "set-variables",
             ActionKind::Check { .. } => "check",
             ActionKind::RowCount { .. } => "row-count",
@@ -562,17 +582,21 @@ pub fn action_keys(ty: &str) -> Option<&'static [&'static str]> {
             "subfolders",
             "to-file",
         ],
-        "delete-files" => &["files"],
+        "delete-files" => &["files", "subfolders"],
         "create-folder" => &["folder"],
         "log" => &["text"],
         "wait" => &["seconds"],
         "notify" => &["url", "text"],
         "success" => &[],
+        "join" => &[],
         "fail" => &["message"],
         "delete-folder" => &["folder"],
         "compare-files" => &["file", "other"],
         "create-file" => &["file", "fail-if-exists"],
         "write-file" => &["file", "text", "append"],
+        "download" => &["url", "file", "headers", "append", "proxy", "insecure"],
+        "repeat" => &["file", "params", "until", "until-value", "wait", "max"],
+        "end-repeat" => &[],
         "set-variables" => &["values"],
         "check" => &["value", "is", "to", "as"],
         "row-count" => &["url", "table", "query", "is", "to"],
@@ -727,6 +751,7 @@ fn action(t: &Table, i: usize) -> Result<ActionDef, String> {
         }
         "delete-files" => ActionKind::DeleteFiles {
             files: req("files")?,
+            subfolders: flag("subfolders")?,
         },
         "create-folder" => ActionKind::CreateFolder {
             folder: req("folder")?,
@@ -745,6 +770,7 @@ fn action(t: &Table, i: usize) -> Result<ActionDef, String> {
             text: req("text")?,
         },
         "success" => ActionKind::Success,
+        "join" => ActionKind::Join,
         "delete-folder" => ActionKind::DeleteFolder {
             folder: req("folder")?,
         },
@@ -756,6 +782,50 @@ fn action(t: &Table, i: usize) -> Result<ActionDef, String> {
             file: req("file")?,
             fail_if_exists: flag("fail-if-exists")?,
         },
+        "repeat" => {
+            let num = |k: &str| -> Result<Option<u64>, String> {
+                match get(k) {
+                    None => Ok(None),
+                    Some(Value::Integer(n)) if *n >= 0 => Ok(Some(*n as u64)),
+                    Some(_) => Err(format!(
+                        "{what}: `{k}` is a whole number, for example {k} = 5"
+                    )),
+                }
+            };
+            let max = num("max")?;
+            if max == Some(0) {
+                return Err(format!("{what}: `max` is at least 1"));
+            }
+            ActionKind::Repeat(Box::new(Repeat {
+                file: req("file")?,
+                params: params()?,
+                until: opt("until")?.filter(|u| !u.trim().is_empty()),
+                until_value: opt("until-value")?,
+                wait: num("wait")?.unwrap_or(0),
+                max,
+            }))
+        }
+        "end-repeat" => ActionKind::EndRepeat,
+        "download" => ActionKind::Download(Box::new(Download {
+            url: req("url")?,
+            file: req("file")?,
+            headers: match get("headers") {
+                None => Vec::new(),
+                Some(Value::Table(p)) => p
+                    .iter()
+                    .map(|(k, v)| Ok((k.clone(), text(v, &format!("headers.{k}"))?)))
+                    .collect::<Result<_, String>>()
+                    .map_err(|e| format!("{what}: {e}"))?,
+                Some(_) => {
+                    return Err(format!(
+                        "{what}: `headers` is a table, for example headers = {{ Accept = \"text/csv\" }}"
+                    ));
+                }
+            },
+            append: flag("append")?,
+            proxy: opt("proxy")?,
+            insecure: flag("insecure")?,
+        })),
         "write-file" => ActionKind::WriteFile {
             file: req("file")?,
             text: req("text")?,
@@ -1060,8 +1130,11 @@ impl WorkflowDef {
                         let _ = writeln!(o, "to-file = true");
                     }
                 }
-                ActionKind::DeleteFiles { files } => {
+                ActionKind::DeleteFiles { files, subfolders } => {
                     let _ = writeln!(o, "files = {}", q(files));
+                    if *subfolders {
+                        let _ = writeln!(o, "subfolders = true");
+                    }
                 }
                 ActionKind::CreateFolder { folder } => {
                     let _ = writeln!(o, "folder = {}", q(folder));
@@ -1075,7 +1148,7 @@ impl WorkflowDef {
                 ActionKind::Notify { url, text } => {
                     let _ = writeln!(o, "url = {}\ntext = {}", q(url), q(text));
                 }
-                ActionKind::Success => {}
+                ActionKind::Success | ActionKind::Join => {}
                 ActionKind::Fail { message } => {
                     if let Some(m) = message {
                         let _ = writeln!(o, "message = {}", q(m));
@@ -1094,6 +1167,43 @@ impl WorkflowDef {
                     let _ = writeln!(o, "file = {}", q(file));
                     if *fail_if_exists {
                         let _ = writeln!(o, "fail-if-exists = true");
+                    }
+                }
+                ActionKind::Repeat(r) => {
+                    let _ = writeln!(o, "file = {}", q(&r.file));
+                    params(&mut o, &r.params);
+                    if let Some(u) = &r.until {
+                        let _ = writeln!(o, "until = {}", q(u));
+                    }
+                    if let Some(v) = &r.until_value {
+                        let _ = writeln!(o, "until-value = {}", q(v));
+                    }
+                    if r.wait > 0 {
+                        let _ = writeln!(o, "wait = {}", r.wait);
+                    }
+                    if let Some(m) = r.max {
+                        let _ = writeln!(o, "max = {m}");
+                    }
+                }
+                ActionKind::EndRepeat => {}
+                ActionKind::Download(d) => {
+                    let _ = writeln!(o, "url = {}\nfile = {}", q(&d.url), q(&d.file));
+                    if !d.headers.is_empty() {
+                        let items: Vec<String> = d
+                            .headers
+                            .iter()
+                            .map(|(k, v)| format!("{} = {}", key(k), q(v)))
+                            .collect();
+                        let _ = writeln!(o, "headers = {{ {} }}", items.join(", "));
+                    }
+                    if d.append {
+                        let _ = writeln!(o, "append = true");
+                    }
+                    if let Some(p) = &d.proxy {
+                        let _ = writeln!(o, "proxy = {}", q(p));
+                    }
+                    if d.insecure {
+                        let _ = writeln!(o, "insecure = true");
                     }
                 }
                 ActionKind::WriteFile { file, text, append } => {
@@ -1213,6 +1323,12 @@ pub struct WorkflowResult {
     pub ok: bool,
     pub actions: Vec<ActionReport>,
     pub elapsed: Duration,
+    /// The values at the end (parameters and `set-variables`).
+    pub values: Vec<(String, String)>,
+    /// An `end-repeat` action ran.
+    pub end_repeat: bool,
+    /// The rows the last pipeline handed on (`to-result`).
+    pub rows: Option<crate::flow::ResultRows>,
 }
 
 /// Most actions one run may start (a loop of hops stops here).
@@ -1230,6 +1346,20 @@ struct Ctx<'a> {
     depth: usize,
     /// `success` / `fail` actions end the workflow.
     stop: Option<bool>,
+    /// Rows the last pipeline handed on (`to-result`), for the next one's
+    /// `from-result` steps.
+    rows: Option<crate::flow::ResultRows>,
+    /// `join` actions: how many hops reached each one so far.
+    arrivals: std::collections::HashMap<usize, usize>,
+    /// Inside a parallel branch: a `join` ends the branch, and the action
+    /// that started the branches goes on from it.
+    in_branch: bool,
+    /// A `join` that all branches are done with, run once now.
+    resolving: Option<usize>,
+    /// An `end-repeat` action ran.
+    end_repeat: bool,
+    /// What the last child workflow ended with (for `repeat`).
+    child: Option<(bool, Vec<(String, String)>)>,
 }
 
 /// Runs a workflow. Parameters: `opts.params`, then the environment (with
@@ -1269,6 +1399,12 @@ fn run_at(def: &WorkflowDef, opts: &RunOptions, depth: usize) -> Result<Workflow
         runs: 0,
         depth,
         stop: None,
+        rows: opts.result_rows.clone(),
+        arrivals: Default::default(),
+        in_branch: false,
+        resolving: None,
+        end_repeat: false,
+        child: None,
     };
     let entry = match &opts.resume_from {
         None => starts(def),
@@ -1294,6 +1430,9 @@ fn run_at(def: &WorkflowDef, opts: &RunOptions, depth: usize) -> Result<Workflow
         ok,
         actions: ctx.reports,
         elapsed: started.elapsed(),
+        values: ctx.values,
+        end_repeat: ctx.end_repeat,
+        rows: ctx.rows,
     })
 }
 
@@ -1365,15 +1504,42 @@ impl Ctx<'_> {
         }
         let def = self.def;
         let a = &def.actions[i];
+        let join = matches!(a.kind, ActionKind::Join);
+        let incoming = def.hops.iter().filter(|h| h.to == a.name).count();
+        if join && self.resolving != Some(i) {
+            *self.arrivals.entry(i).or_default() += 1;
+            // Later: when the branches are done, or the last hop arrives.
+            if self.in_branch || self.arrivals[&i] < incoming {
+                self.runs -= 1;
+                return Ok(true);
+            }
+        }
+        if join {
+            self.resolving = None;
+        }
         let started = Instant::now();
         let at = self.reports.len();
         let mut tries = 0;
-        let (ok, mut message) = loop {
-            tries += 1;
-            match self.act(&a.kind) {
-                Ok(m) => break (true, m),
-                Err(e) if tries > a.retries => break (false, e),
-                Err(_) => std::thread::sleep(Duration::from_secs(a.retry_wait)),
+        let arrived = self.arrivals.get(&i).copied().unwrap_or(0);
+        let (ok, mut message) = if join {
+            if arrived >= incoming {
+                (true, String::new())
+            } else {
+                (
+                    false,
+                    format!(
+                        "only {arrived} of the {incoming} actions before it went on to it (the others failed or did not run)"
+                    ),
+                )
+            }
+        } else {
+            loop {
+                tries += 1;
+                match self.act(&a.kind) {
+                    Ok(m) => break (true, m),
+                    Err(e) if tries > a.retries => break (false, e),
+                    Err(_) => std::thread::sleep(Duration::from_secs(a.retry_wait)),
+                }
             }
         };
         if tries > 1 {
@@ -1451,6 +1617,12 @@ impl Ctx<'_> {
                         runs: self.runs,
                         depth: self.depth,
                         stop: None,
+                        rows: self.rows.clone(),
+                        arrivals: Default::default(),
+                        in_branch: true,
+                        resolving: None,
+                        end_repeat: false,
+                        child: None,
                     };
                     scope.spawn(move || c.visit(j).map(|ok| (ok, c)))
                 })
@@ -1464,11 +1636,19 @@ impl Ctx<'_> {
                 .collect()
         });
         let mut all = true;
+        let mut joins: Vec<usize> = Vec::new();
         for r in results {
             let (ok, c) = r?;
             self.runs = self.runs.max(c.runs);
             self.reports.extend(c.reports);
+            self.end_repeat |= c.end_repeat;
             all &= ok;
+            for (j, n) in c.arrivals {
+                *self.arrivals.entry(j).or_default() += n;
+                if !joins.contains(&j) {
+                    joins.push(j);
+                }
+            }
             match (self.stop, c.stop) {
                 (_, Some(false)) => self.stop = Some(false),
                 (None, Some(true)) => self.stop = Some(true),
@@ -1477,6 +1657,16 @@ impl Ctx<'_> {
         }
         if self.stop == Some(true) && !all {
             self.stop = Some(false);
+        }
+        // Each join the branches reached goes on once, now that they are
+        // all done.
+        joins.sort_unstable();
+        for j in joins {
+            if self.stop.is_some() {
+                break;
+            }
+            self.resolving = Some(j);
+            all = self.visit(j)?;
         }
         Ok(all)
     }
@@ -1497,6 +1687,9 @@ impl Ctx<'_> {
                 }
                 let opts = self.child_opts(&path, params, &wanted)?;
                 let r = runner::run(&def, &opts)?;
+                // The rows it handed on replace the ones before (none when
+                // it has no `to-result` step), as Hop's result rows.
+                self.rows = r.rows.clone();
                 // `set-variables` steps give values to the actions after it.
                 for (k, v) in &r.variables {
                     match self.values.iter_mut().find(|(n, _)| n == k) {
@@ -1527,6 +1720,7 @@ impl Ctx<'_> {
                 let r = run_at(&def, &opts, self.depth + 1)?;
                 let n = r.actions.len();
                 self.reports.extend(r.actions);
+                self.child = Some((r.end_repeat, r.values));
                 if r.ok {
                     Ok(format!("{n} actions"))
                 } else {
@@ -1655,8 +1849,11 @@ impl Ctx<'_> {
                 }
                 Ok(m)
             }
-            ActionKind::DeleteFiles { files } => {
-                let list = matching(&self.path(files)?)?;
+            ActionKind::DeleteFiles { files, subfolders } => {
+                let list: Vec<PathBuf> = matching_tree(&self.path(files)?, *subfolders)?
+                    .into_iter()
+                    .map(|(p, _)| p)
+                    .collect();
                 for f in &list {
                     std::fs::remove_file(f)
                         .map_err(|e| format!("cannot delete {}: {e}", f.display()))?;
@@ -1678,7 +1875,7 @@ impl Ctx<'_> {
                 std::thread::sleep(Duration::from_secs(*seconds));
                 Ok(String::new())
             }
-            ActionKind::Success => Ok(String::new()),
+            ActionKind::Success | ActionKind::Join => Ok(String::new()),
             ActionKind::Fail { message } => Err(match message {
                 Some(m) => self.sub(m)?,
                 None => "the workflow was ended as failed".into(),
@@ -1724,6 +1921,69 @@ impl Ctx<'_> {
                 std::fs::File::create(&p)
                     .map_err(|e| format!("cannot create {}: {e}", p.display()))?;
                 Ok(String::new())
+            }
+            ActionKind::EndRepeat => {
+                self.end_repeat = true;
+                Ok(String::new())
+            }
+            ActionKind::Repeat(r) => {
+                let path = self.path(&r.file)?;
+                let src = std::fs::read_to_string(&path)
+                    .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+                let child = if is_workflow(&src) {
+                    ActionKind::Workflow {
+                        file: r.file.clone(),
+                        params: r.params.clone(),
+                    }
+                } else {
+                    ActionKind::Pipeline {
+                        file: r.file.clone(),
+                        params: r.params.clone(),
+                    }
+                };
+                let max = r.max.unwrap_or(MAX_RUNS as u64);
+                for i in 1..=max {
+                    if i > 1 && r.wait > 0 {
+                        std::thread::sleep(Duration::from_secs(r.wait));
+                    }
+                    self.child = None;
+                    self.act(&child).map_err(|e| format!("run {i}: {e}"))?;
+                    let (ended, values) = self.child.take().unwrap_or_default();
+                    let done = ended
+                        || r.until.as_ref().is_some_and(|u| {
+                            let v = values
+                                .iter()
+                                .chain(&self.values)
+                                .find(|(k, _)| k == u)
+                                .map(|(_, v)| v.as_str());
+                            match (&r.until_value, v) {
+                                (Some(want), Some(v)) => v == want,
+                                (None, Some(v)) => !v.is_empty(),
+                                _ => false,
+                            }
+                        });
+                    if done {
+                        return Ok(format!("{i} runs"));
+                    }
+                }
+                Err(format!(
+                    "still not done after {max} runs{}",
+                    match &r.until {
+                        Some(u) => format!(" ({u} was not set)"),
+                        None => " (no end-repeat action ran)".into(),
+                    }
+                ))
+            }
+            ActionKind::Download(d) => {
+                let p = self.path(&d.file)?;
+                let url = self.sub(&d.url)?;
+                let headers = d
+                    .headers
+                    .iter()
+                    .map(|(k, v)| Ok((k.clone(), self.sub(v)?)))
+                    .collect::<Result<Vec<_>, String>>()?;
+                let proxy = d.proxy.as_deref().map(|x| self.sub(x)).transpose()?;
+                download(&url, &p, &headers, d.append, proxy.as_deref(), d.insecure)
             }
             ActionKind::WriteFile { file, text, append } => {
                 use std::io::Write as _;
@@ -1942,6 +2202,8 @@ impl Ctx<'_> {
             cancel: self.opts.cancel.clone(),
             reject_file: None,
             resume_from: None,
+            result_rows: self.rows.clone(),
+            capture: None,
         })
     }
 }
@@ -2073,6 +2335,96 @@ pub(crate) fn wildcard(p: &str, s: &str) -> bool {
 
 /// Posts `{"text": ..., "workflow": ...}` to a webhook. The URL is left out
 /// of errors (it often holds a token).
+/// A `repeat` action's settings.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Repeat {
+    /// The pipeline or workflow to run.
+    pub file: String,
+    pub params: Vec<(String, String)>,
+    /// Stop once this value is set (not empty), or equals `until_value`.
+    pub until: Option<String>,
+    pub until_value: Option<String>,
+    /// Seconds between runs.
+    pub wait: u64,
+    /// Most runs (default 10,000); reaching it fails the action.
+    pub max: Option<u64>,
+}
+
+/// A `download` action's settings.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Download {
+    pub url: String,
+    pub file: String,
+    pub headers: Vec<(String, String)>,
+    pub append: bool,
+    /// `http://host:port` (otherwise HTTP_PROXY / HTTPS_PROXY are used).
+    pub proxy: Option<String>,
+    /// Accept any TLS certificate (self-signed test servers).
+    pub insecure: bool,
+}
+
+fn download(
+    url: &str,
+    file: &std::path::Path,
+    headers: &[(String, String)],
+    append: bool,
+    proxy: Option<&str>,
+    insecure: bool,
+) -> Result<String, String> {
+    let mut cfg = ureq::Agent::config_builder()
+        .timeout_global(Some(Duration::from_secs(300)))
+        .http_status_as_error(true);
+    if let Some(p) = proxy.filter(|p| !p.trim().is_empty()) {
+        let p = ureq::Proxy::new(p).map_err(|e| format!("proxy `{p}`: {e}"))?;
+        cfg = cfg.proxy(Some(p));
+    }
+    if insecure {
+        cfg = cfg.tls_config(
+            ureq::tls::TlsConfig::builder()
+                .disable_verification(true)
+                .build(),
+        );
+    }
+    let agent: ureq::Agent = cfg.build().into();
+    let mut req = agent
+        .get(url)
+        .header("User-Agent", concat!("hoppin/", env!("CARGO_PKG_VERSION")));
+    for (k, v) in headers {
+        req = req.header(k.as_str(), v.as_str());
+    }
+    let mut res = match req.call() {
+        Ok(r) => r,
+        Err(ureq::Error::StatusCode(code)) => {
+            return Err(format!("{url} answered HTTP {code}"));
+        }
+        Err(e) => {
+            return Err(format!(
+                "{url} could not be reached ({})",
+                match e {
+                    ureq::Error::Timeout(_) => "timed out".to_string(),
+                    ureq::Error::HostNotFound => "host not found".to_string(),
+                    ureq::Error::Io(e) => e.kind().to_string(),
+                    other => other.to_string(),
+                }
+            ));
+        }
+    };
+    if let Some(parent) = file.parent().filter(|d| !d.as_os_str().is_empty()) {
+        std::fs::create_dir_all(parent)
+            .map_err(|e| format!("cannot create {}: {e}", parent.display()))?;
+    }
+    let mut f = std::fs::OpenOptions::new()
+        .create(true)
+        .write(true)
+        .append(append)
+        .truncate(!append)
+        .open(file)
+        .map_err(|e| format!("cannot open {}: {e}", file.display()))?;
+    let n = std::io::copy(&mut res.body_mut().as_reader(), &mut f)
+        .map_err(|e| format!("cannot save {url} to {}: {e}", file.display()))?;
+    Ok(format!("{n} bytes saved to {}", file.display()))
+}
+
 fn notify(url: &str, text: &str, workflow: &str) -> Result<String, String> {
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .timeout_global(Some(Duration::from_secs(10)))
@@ -2343,6 +2695,22 @@ mod file_tests {
         assert!(r.ok && msg(&r).contains("2 files moved"), "{:?}", r.actions);
         assert_eq!(std::fs::read_to_string(dir.join("out/b.csv")).unwrap(), "b");
         assert!(!dir.join("in/a.csv").exists());
+
+        // Deleting in subfolders too.
+        std::fs::create_dir_all(dir.join("del/sub")).unwrap();
+        for f in ["del/a.csv", "del/sub/b.csv", "del/sub/c.txt"] {
+            std::fs::write(dir.join(f), "x").unwrap();
+        }
+        let r = run_toml(
+            &dir,
+            "[[actions]]\nname = 'd'\ntype = 'delete-files'\nfiles = 'del/*.csv'\nsubfolders = true\n",
+        );
+        assert!(
+            r.ok && msg(&r).contains("2 files deleted"),
+            "{:?}",
+            r.actions
+        );
+        assert!(dir.join("del/sub/c.txt").exists() && !dir.join("del/sub/b.csv").exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

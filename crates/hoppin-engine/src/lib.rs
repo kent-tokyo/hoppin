@@ -9,6 +9,7 @@
 pub mod blocking;
 pub mod checkpoint;
 pub mod compare;
+pub mod db_query;
 mod db_step;
 pub mod definition;
 pub mod dimension;
@@ -20,11 +21,13 @@ mod graph;
 pub mod http;
 pub mod join;
 pub mod json;
+pub mod kafka;
 pub mod memory;
 pub mod multi;
 pub mod parquet;
 pub mod pivot;
 pub mod remote;
+pub mod repeat;
 pub mod rest;
 pub mod run_each;
 pub mod runner;
@@ -37,6 +40,7 @@ pub mod validate;
 pub mod window;
 pub mod workflow;
 pub mod xml;
+pub mod xml_out;
 
 use std::time::{Duration, Instant};
 

@@ -80,6 +80,8 @@ pub fn convert(
     env_values: &[(String, String)],
 ) -> Result<Imported, String> {
     let mut notes = Vec::new();
+    let folded = fold_file_names(file, &mut notes);
+    let file = &folded;
     let mut problems = Vec::new();
     let mut steps = Vec::new();
     // Each Hop transform becomes one or more steps: (first, main, last).
@@ -104,14 +106,37 @@ pub fn convert(
     let config = project_values(project);
     let mut db = DbCtx {
         project,
+        folder,
         urls: Vec::new(),
         fed: file.enabled_hops().map(|h| h.to.clone()).collect(),
+        incoming: {
+            let mut m: std::collections::HashMap<String, Vec<String>> = Default::default();
+            for h in file.enabled_hops() {
+                let v = m.entry(h.to.clone()).or_default();
+                if !v.contains(&h.from) {
+                    v.push(h.from.clone());
+                }
+            }
+            m
+        },
+        integer_fields: integer_fields(file),
     };
     let mut hops: Vec<HopDef> = Vec::new();
     let mut layout = Vec::new();
     for s in order {
         match step(s, &mut notes, &mut db).map(split_repeated) {
             Ok(mut v) => {
+                if adds_columns(&s.type_id) && fed_only_by_empty_rows(file, &s.name) {
+                    // Hop's empty rows have no `row` column: drop the one
+                    // Hoppin added once this step has columns of its own.
+                    v.push(StepDef {
+                        name: named(&s.name, "without row"),
+                        kind: StepKind::Remove {
+                            columns: vec!["row".into()],
+                        },
+                        note: None,
+                    });
+                }
                 place(s, &v, &mut layout);
                 let first = v[0].name.clone();
                 let last = v[v.len() - 1].name.clone();
@@ -303,6 +328,22 @@ pub fn convert(
             when,
         });
     }
+    // A Hop transform that became a chain of joins (Join rows with more
+    // than two inputs): each input goes to the join that reads it.
+    for h in &mut hops {
+        let reads = |d: &StepDef| match &d.kind {
+            StepKind::Join { left, right, .. } => *left == h.from || *right == h.from,
+            _ => true,
+        };
+        if let Some(target) = steps.iter().find(|d| d.name == h.to)
+            && !reads(target)
+            && let Some(other) = steps
+                .iter()
+                .find(|d| matches!(&d.kind, StepKind::Join { right, .. } if *right == h.from))
+        {
+            h.to = other.name.clone();
+        }
+    }
     for s in &file.steps {
         let main_out = file
             .enabled_hops()
@@ -334,7 +375,9 @@ pub fn convert(
             ));
         }
     }
-    let parameters = parameters(file, project, &config, env_values, &db.urls, &mut notes);
+    let parameters = parameters(
+        file, project, folder, &config, env_values, &db.urls, &mut notes,
+    );
     // Hop's current-folder variables: the definition is written next to the
     // .hpl file, and relative paths are relative to it.
     let here = |s: &str| {
@@ -345,7 +388,8 @@ pub fn convert(
         ] {
             s = s.replace(&format!("{v}/"), "").replace(v, ".");
         }
-        s
+        // Java's temporary folder: the system's, as `${HOPPIN_TEMP}`.
+        s.replace("${java.io.tmpdir}", "${HOPPIN_TEMP}")
     };
     for st in &mut steps {
         replace_text(&mut st.kind, &here);
@@ -397,9 +441,11 @@ fn sftp_password(s: &str) -> Option<String> {
 /// Parameters of an imported file: its own, then the connection URLs, then
 /// the project and environment variables that its steps use (never
 /// secrets), then PROJECT_HOME.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn parameters(
     file: &HopFile,
     project: &Project,
+    folder: &Path,
     config: &[(String, String)],
     env_values: &[(String, String)],
     urls: &[(String, String)],
@@ -457,14 +503,29 @@ pub(crate) fn parameters(
         ));
     }
     if used.contains("PROJECT_HOME") {
-        parameters.push((
-            "PROJECT_HOME".into(),
-            project.root.to_string_lossy().into_owned(),
-        ));
-        notes.push(format!(
-            "PROJECT_HOME is set to {}; change it under [parameters] if the files move",
-            project.root.display()
-        ));
+        // The project folder relative to the definition's own folder
+        // (`${HOPPIN_DIR}/..`), so the files can move together.
+        let root = hoppin_core::paths::canonicalize(&project.root)
+            .unwrap_or_else(|_| project.root.clone());
+        match folder.strip_prefix(&root) {
+            Ok(rel) if !folder.as_os_str().is_empty() => {
+                let up = rel.components().count();
+                parameters.push((
+                    "PROJECT_HOME".into(),
+                    format!("${{HOPPIN_DIR}}{}", "/..".repeat(up)),
+                ));
+            }
+            _ => {
+                parameters.push((
+                    "PROJECT_HOME".into(),
+                    project.root.to_string_lossy().into_owned(),
+                ));
+                notes.push(format!(
+                    "PROJECT_HOME is set to {}; change it under [parameters] if the files move",
+                    project.root.display()
+                ));
+            }
+        }
     }
     parameters
 }
@@ -503,12 +564,161 @@ fn is_secret(name: &str) -> bool {
 }
 
 /// Database connections met while converting, as `${NAME_URL}` parameters.
+/// Hop's Data set input: the data set's CSV file (read by position, as
+/// Hop does) with the data set's field names and types.
+/// A Hop data set's CSV file and its fields (name, Hop type, format).
+type DataSetFile = (std::path::PathBuf, Vec<(String, i64, String)>);
+
+fn data_set_file(s: &Step, db: &DbCtx) -> Result<DataSetFile, String> {
+    let name = s
+        .element
+        .text_of("dataSetName")
+        .ok_or("no data set is named")?;
+    let project = db.project;
+    let meta_path = project
+        .metadata_folder
+        .join("dataset")
+        .join(format!("{name}.json"));
+    let text = std::fs::read_to_string(&meta_path)
+        .map_err(|_| format!("data set `{name}` was not found ({})", meta_path.display()))?;
+    let meta: serde_json::Value = serde_json::from_str(&text)
+        .map_err(|e| format!("data set `{name}`: not valid JSON: {e}"))?;
+    let get = |v: &serde_json::Value, k: &str| -> String {
+        v.get(k).and_then(|x| x.as_str()).unwrap_or("").to_string()
+    };
+    let file = get(&meta, "base_filename");
+    if file.is_empty() {
+        return Err(format!("data set `{name}` has no CSV file name"));
+    }
+    let config = std::fs::read_to_string(project.root.join("project-config.json"))
+        .ok()
+        .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok());
+    let folder = match get(&meta, "folder_name").as_str() {
+        "" | "${HOP_DATASETS_FOLDER}" => config
+            .as_ref()
+            .and_then(|c| c.get("dataSetsCsvFolder"))
+            .and_then(|f| f.as_str())
+            .and_then(|f| project.resolve_path(f, &project.root))
+            .unwrap_or_else(|| project.root.join("datasets")),
+        f => project.resolve_path(f, &project.root).ok_or_else(|| {
+            format!("data set `{name}`: the folder {f} uses a variable without a value")
+        })?,
+    };
+    let path = folder.join(&file);
+    let fields: Vec<(String, i64, String)> = meta
+        .get("dataset_fields")
+        .and_then(|f| f.as_array())
+        .into_iter()
+        .flatten()
+        .map(|f| {
+            (
+                get(f, "field_name"),
+                f.get("field_type").and_then(|t| t.as_i64()).unwrap_or(2),
+                get(f, "field_format"),
+            )
+        })
+        .collect();
+    if fields.is_empty() {
+        return Err(format!("data set `{name}` has no fields"));
+    }
+    Ok((path, fields))
+}
+
+/// Hop's Data set output: the data set's fields, in its order, written to
+/// its CSV file.
+fn data_set_output(s: &Step, db: &DbCtx) -> Result<Vec<StepDef>, String> {
+    let (path, fields) = data_set_file(s, db)?;
+    let rel = crate::import_test::relative(db.folder, &path);
+    Ok(vec![
+        StepDef {
+            name: named(&s.name, "columns"),
+            kind: StepKind::Select {
+                columns: fields.into_iter().map(|f| f.0).collect(),
+            },
+            note: None,
+        },
+        StepDef {
+            name: s.name.clone(),
+            kind: StepKind::CsvOutput {
+                file: rel.to_string_lossy().replace('\\', "/"),
+                encoding: Some("utf-8".into()),
+                delimiter: Some(",".into()),
+            },
+            note: None,
+        },
+    ])
+}
+
+fn data_set_input(s: &Step, db: &DbCtx) -> Result<Vec<StepDef>, String> {
+    let (path, fields) = data_set_file(s, db)?;
+    let rel = crate::import_test::relative(db.folder, &path);
+    let mut out = vec![StepDef {
+        name: s.name.clone(),
+        kind: StepKind::CsvInput {
+            file: rel.to_string_lossy().replace('\\', "/"),
+            encoding: Some("utf-8".into()),
+            delimiter: Some(",".into()),
+            header: Some(true),
+            headers: Vec::new(),
+        },
+        note: None,
+    }];
+    // The file's header names may differ: Hop goes by position.
+    let header = crate::import_test::csv_header(&path).unwrap_or_default();
+    if header.len() == fields.len() {
+        let renames: Vec<(String, String)> = header
+            .iter()
+            .zip(&fields)
+            .filter(|(h, f)| **h != f.0)
+            .map(|(h, f)| (h.clone(), f.0.clone()))
+            .collect();
+        if !renames.is_empty() {
+            out.push(StepDef {
+                name: format!("{} (names)", s.name),
+                kind: StepKind::Rename { columns: renames },
+                note: None,
+            });
+        }
+    }
+    // Hop types: 1 Number, 5 Integer, 6 BigNumber, 3 Date, 4 Boolean.
+    let mut casts = Vec::new();
+    for (n, t, format) in &fields {
+        let ty = match t {
+            5 => "integer".to_string(),
+            1 | 6 => match format.split_once('.') {
+                Some((_, d)) if !d.is_empty() => format!("decimal(38,{})", d.len()),
+                _ => "double".to_string(),
+            },
+            4 => "boolean".to_string(),
+            3 if format.contains('H') => "timestamp".to_string(),
+            3 => "date".to_string(),
+            _ => continue,
+        };
+        casts.push((n.clone(), hoppin_engine::definition::parse_type(&ty)?));
+    }
+    if !casts.is_empty() {
+        out.push(StepDef {
+            name: format!("{} (types)", s.name),
+            kind: StepKind::Cast { columns: casts },
+            note: None,
+        });
+    }
+    Ok(out)
+}
+
 pub(crate) struct DbCtx<'a> {
     pub(crate) project: &'a Project,
+    /// The folder the definition is written to.
+    pub(crate) folder: &'a Path,
     /// (parameter, default URL) in the order met.
     pub(crate) urls: Vec<(String, String)>,
     /// Transforms with an incoming hop.
     pub(crate) fed: std::collections::HashSet<String>,
+    /// The transforms each transform reads from, in hop order.
+    pub(crate) incoming: std::collections::HashMap<String, Vec<String>>,
+    /// Fields an input of the pipeline declares as Integer (Hop's group
+    /// by averages them as integers).
+    pub(crate) integer_fields: std::collections::BTreeSet<String>,
 }
 
 impl DbCtx<'_> {
@@ -563,6 +773,12 @@ impl DbCtx<'_> {
         };
         let scheme = match conn.database.as_str() {
             "POSTGRESQL" | "REDSHIFT" | "GREENPLUM" => "postgres",
+            "CRATEDB" => {
+                notes.push(format!(
+                    "connection `{name}` (CrateDB): Hoppin connects with the PostgreSQL protocol, which CrateDB speaks; CrateDB has no transactions, so a failed load can leave rows behind"
+                ));
+                "postgres"
+            }
             "MYSQL" => "mysql",
             "MARIADB" => "mariadb",
             "MSSQL" | "MSSQLNATIVE" => "sqlserver",
@@ -633,6 +849,8 @@ fn replace_text(k: &mut StepKind, f: &dyn Fn(&str) -> String) {
         | StepKind::ExcelOutput { file }
         | StepKind::JsonInput { file, .. }
         | StepKind::JsonOutput { file, .. }
+        | StepKind::XmlOutput { file, .. }
+        | StepKind::PropertiesInput { file, .. }
         | StepKind::ParquetInput { file, .. }
         | StepKind::ParquetOutput { file, .. } => *file = f(file),
         StepKind::RunEach(r) => {
@@ -703,8 +921,200 @@ fn tidy(mut imported: Imported) -> Result<Imported, String> {
     Ok(imported)
 }
 
+/// Inputs that read the files named in a field of their incoming rows
+/// (Text file input "accept file names", Parquet file input), where those
+/// rows come from a Get file names (through Select values or Dummy
+/// transforms only) or a Generate rows with the name written in it: the
+/// input reads the files itself, and the transforms that only named the
+/// files are left out.
+fn fold_file_names(file: &HopFile, notes: &mut Vec<String>) -> HopFile {
+    let mut out = file.clone();
+    let incoming = |f: &HopFile, n: &str| -> Vec<String> {
+        f.enabled_hops()
+            .filter(|h| h.to == n)
+            .map(|h| h.from.clone())
+            .collect()
+    };
+    let outgoing = |f: &HopFile, n: &str| f.enabled_hops().filter(|h| h.from == n).count();
+    for i in 0..file.steps.len() {
+        let s = &file.steps[i];
+        let e = &s.element;
+        let field = match s.type_id.as_str() {
+            "ParquetFileInput" => e.text_of("filename_field"),
+            "TextFileInput" | "TextFileInput2" if yes(e, "accept_filenames") == Some(true) => {
+                e.text_of("accept_field")
+            }
+            "JsonInput"
+                if yes(e, "IsInFields") == Some(true)
+                    && yes(e, "IsAFile") == Some(true)
+                    && yes(e, "readurl") != Some(true) =>
+            {
+                e.text_of("valueField")
+            }
+            _ => None,
+        };
+        let Some(field) = field.map(str::trim).filter(|f| !f.is_empty()) else {
+            continue;
+        };
+        // Walk up through pass-through transforms.
+        let mut chain: Vec<String> = Vec::new();
+        let mut cur = s.name.clone();
+        let source = loop {
+            let ins = incoming(&out, &cur);
+            let [prev] = ins.as_slice() else {
+                break None;
+            };
+            let Some(p) = out.step(prev) else { break None };
+            if outgoing(&out, prev) != 1 {
+                break None;
+            }
+            chain.push(prev.clone());
+            match p.type_id.as_str() {
+                "SelectValues" | "Dummy" => cur = prev.clone(),
+                "GetFileNames" | "RowGenerator" if incoming(&out, prev).is_empty() => {
+                    break names_from(p, field);
+                }
+                // Get variables fed by one Generate rows of one row (or
+                // by nothing).
+                "GetVariable" => {
+                    let feeds = incoming(&out, prev);
+                    match feeds.as_slice() {
+                        [] => {}
+                        [g] if out.step(g).is_some_and(|g| {
+                            g.type_id == "RowGenerator"
+                                && g.element.text_of("limit").map(str::trim) == Some("1")
+                        }) && incoming(&out, g).is_empty()
+                            && outgoing(&out, g) == 1 =>
+                        {
+                            chain.push(g.clone());
+                        }
+                        _ => break None,
+                    }
+                    break p
+                        .element
+                        .child("fields")
+                        .and_then(|f| {
+                            f.children_named("field")
+                                .find(|x| x.text_of("name").map(str::trim) == Some(field))
+                        })
+                        .and_then(|x| x.text_of("variable"))
+                        .map(|v| v.trim().to_string())
+                        .filter(|v| !v.is_empty());
+                }
+                _ => break None,
+            }
+        };
+        let Some(glob) = source else { continue };
+        let target = &mut out.steps[i].element;
+        target.children.retain(|c| {
+            !matches!(
+                c.name.as_str(),
+                "file"
+                    | "files"
+                    | "accept_filenames"
+                    | "filename_field"
+                    | "hoppin_file"
+                    | "IsInFields"
+                    | "valueField"
+            )
+        });
+        target.children.push(Element {
+            name: "hoppin_file".into(),
+            text: glob.clone(),
+            children: Vec::new(),
+            attrs: Vec::new(),
+        });
+        target.children.push(Element {
+            name: "file".into(),
+            text: String::new(),
+            children: vec![Element {
+                name: "name".into(),
+                text: glob.clone(),
+                children: Vec::new(),
+                attrs: Vec::new(),
+            }],
+            attrs: Vec::new(),
+        });
+        out.steps.retain(|x| !chain.contains(&x.name));
+        out.hops
+            .retain(|h| !chain.contains(&h.from) && !chain.contains(&h.to));
+        notes.push(format!(
+            "{}: reads {glob} itself; the transforms that only named the files are left out ({})",
+            s.name,
+            chain.join(", ")
+        ));
+    }
+    out
+}
+
+/// The files a Get file names (one folder or file, with a mask) or a
+/// one-row Generate rows (`field` written in it) names, as a path with
+/// `*` / `?`.
+fn names_from(p: &Step, field: &str) -> Option<String> {
+    let e = &p.element;
+    if p.type_id == "RowGenerator" {
+        if e.text_of("limit").map(str::trim) != Some("1") {
+            return None;
+        }
+        return e
+            .child("fields")?
+            .children_named("field")
+            .find(|f| f.text_of("name").map(str::trim) == Some(field))
+            .and_then(|f| f.text_of("nullif"))
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty());
+    }
+    if field != "filename" || yes(e, "filefield") == Some(true) {
+        return None;
+    }
+    let files: Vec<&Element> = e.children_named("file").collect();
+    let [f] = files.as_slice() else { return None };
+    let name = f.text_of("name").map(str::trim).filter(|n| !n.is_empty())?;
+    let mask = f.text_of("filemask").map(str::trim).unwrap_or("");
+    if f.text_of("exclude_filemask")
+        .is_some_and(|m| !m.trim().is_empty())
+        || f.text_of("include_subfolders")
+            .is_some_and(|v| v.trim() == "Y")
+    {
+        return None;
+    }
+    if mask.is_empty() {
+        // A file, or every file of a folder.
+        let last = name.rsplit(['/', '\\']).next().unwrap_or(name);
+        return Some(if last.contains(['.', '*', '?']) {
+            name.to_string()
+        } else {
+            format!("{}/*", name.trim_end_matches(['/', '\\']))
+        });
+    }
+    let glob = crate::import_wf::regex_to_glob(mask)?;
+    Some(format!("{}/{glob}", name.trim_end_matches(['/', '\\'])))
+}
+
 fn yes(e: &Element, name: &str) -> Option<bool> {
     e.text_of(name).map(|v| matches!(v, "Y" | "y" | "true"))
+}
+
+/// Hop transforms that add columns to their input rows.
+fn adds_columns(type_id: &str) -> bool {
+    matches!(
+        type_id,
+        "Sequence" | "Constant" | "Calculator" | "Formula" | "GetVariable" | "SystemInfo"
+    )
+}
+
+/// Every hop into `name` comes from a Generate rows with no fields.
+fn fed_only_by_empty_rows(file: &HopFile, name: &str) -> bool {
+    let mut from = file.enabled_hops().filter(|h| h.to == name).peekable();
+    from.peek().is_some()
+        && from.all(|h| {
+            file.step(&h.from).is_some_and(|s| {
+                s.type_id == "RowGenerator"
+                    && s.element
+                        .child("fields")
+                        .is_none_or(|f| f.children_named("field").next().is_none())
+            })
+        })
 }
 
 pub(crate) fn named(name: &str, suffix: &str) -> String {
@@ -715,7 +1125,7 @@ pub(crate) fn named(name: &str, suffix: &str) -> String {
     }
 }
 
-fn file_name(e: &Element) -> Option<String> {
+pub(crate) fn file_name(e: &Element) -> Option<String> {
     let f = e.child("file")?;
     let name = f.text_of("name")?.to_string();
     Some(
@@ -780,10 +1190,36 @@ pub(crate) fn hop_type(t: &str, length: Option<&str>, precision: Option<&str>) -
             _ => "decimal".into(),
         },
         "Boolean" => "boolean".into(),
+        // Hoppin keeps UUIDs, IP addresses, JSON documents and vectors
+        // (`[0.1,0.2]`, which pgvector and others accept as text) as text.
+        "UUID" | "Internet Address" | "JSON" | "Vector" => "string".into(),
         "Date" => "date".into(),
         "Timestamp" => "timestamp".into(),
         _ => return None,
     })
+}
+
+/// Fields that a step without an incoming hop (an input) declares with
+/// Hop type Integer.
+fn integer_fields(file: &HopFile) -> std::collections::BTreeSet<String> {
+    let fed: HashSet<&str> = file.enabled_hops().map(|h| h.to.as_str()).collect();
+    let mut out = std::collections::BTreeSet::new();
+    for s in file.steps.iter().filter(|s| !fed.contains(s.name.as_str())) {
+        for f in s
+            .element
+            .child("fields")
+            .map(|f| f.children_named("field"))
+            .into_iter()
+            .flatten()
+        {
+            if f.text_of("type").map(str::trim) == Some("Integer")
+                && let Some(n) = f.text_of("name")
+            {
+                out.insert(n.trim().to_string());
+            }
+        }
+    }
+    out
 }
 
 fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef>, String> {
@@ -795,8 +1231,14 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
             note: None,
         }])
     };
+    if matches!(s.type_id.as_str(), "GroupBy" | "MemoryGroupBy") {
+        return crate::import_std::group_by(s, &db.integer_fields);
+    }
     if let Some(r) = crate::import_std::standard(s, notes) {
         return r;
+    }
+    if s.type_id == "SimpleMapping" {
+        return simple_mapping(s, notes, db);
     }
     let mut note = |text: String| notes.push(format!("{}: {text}", s.name));
     match s.type_id.as_str() {
@@ -839,7 +1281,11 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
                 },
             )
         }
-        "JsonInput" => {
+        "JsonInput" | "YamlInput" => {
+            let yaml = s.type_id == "YamlInput";
+            if yaml && yes(e, "IsInFields") == Some(true) {
+                return Err("reads YAML from a field; only files for now".into());
+            }
             if yes(e, "IsInFields") == Some(true)
                 && yes(e, "IsAFile") != Some(true)
                 && yes(e, "readurl") != Some(true)
@@ -864,6 +1310,18 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
             {
                 let name = fld.text_of("name").unwrap_or("").trim().to_string();
                 let path = fld.text_of("path").unwrap_or("").trim();
+                // YAML input: a plain key is read from each row (document
+                // or list item).
+                let plain;
+                let path = if yaml && !path.starts_with('$') {
+                    if path.is_empty() || path.contains(['[', ']', '*', '?', '(', '@']) {
+                        return Err(format!("field {name}: path {path:?} is not supported"));
+                    }
+                    plain = format!("$[*].{path}");
+                    plain.as_str()
+                } else {
+                    path
+                };
                 let (prefix, inner, column) = json_path(path).ok_or_else(|| {
                     format!(
                         "JSONPath {path:?} of field {name}: only paths like $.items[*].name, \
@@ -920,7 +1378,7 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
                 kind: StepKind::JsonInput {
                     headers: Vec::new(),
                     file: file.clone(),
-                    format: None,
+                    format: yaml.then(|| "yaml".to_string()),
                     path: root.filter(|r| !r.is_empty()),
                     columns: keep,
                     explode: hoppin_engine::json::Explode {
@@ -928,6 +1386,95 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
                         index: Vec::new(),
                         keep_empty: true,
                     },
+                },
+                note: None,
+            }];
+            if !rename.is_empty() {
+                out.push(StepDef {
+                    name: named(&s.name, "field names"),
+                    kind: StepKind::Rename { columns: rename },
+                    note: None,
+                });
+            }
+            Ok(out)
+        }
+        "JsonNormalizeInput" => {
+            if yes(e, "IsInFields") == Some(true) || yes(e, "readurl") == Some(true) {
+                return Err("reads JSON from a field or a URL; only files for now".into());
+            }
+            let t = |k: &str| e.text_of(k).map(str::trim).unwrap_or("");
+            if !matches!(t("fieldSeparator"), "" | ".") {
+                return Err(format!(
+                    "the field separator `{}` is not supported (only `.`)",
+                    t("fieldSeparator")
+                ));
+            }
+            if !matches!(t("maxFlattenDepth"), "" | "-1") {
+                return Err("a flatten depth limit is not supported yet".into());
+            }
+            if !matches!(t("arrayHandling"), "" | "STRINGIFY") {
+                return Err(format!(
+                    "array handling {} is not supported yet (arrays stay JSON text)",
+                    t("arrayHandling")
+                ));
+            }
+            let file = input_file(e)?;
+            let path = match t("recordPath") {
+                "$" => Some("$".to_string()),
+                "" | "$[*]" => None,
+                p => {
+                    let inner = p
+                        .strip_prefix("$.")
+                        .and_then(|r| r.strip_suffix("[*]"))
+                        .filter(|r| !r.is_empty() && !r.contains(['[', ']', '*', '?', '(', '@']))
+                        .ok_or_else(|| {
+                            format!("record path {p:?}: only $, $[*] and paths like $.a.b[*] are supported")
+                        })?;
+                    Some(inner.to_string())
+                }
+            };
+            let mut keep = Vec::new();
+            let mut rename = Vec::new();
+            for fld in e
+                .child("fields")
+                .map(|f| f.children_named("field"))
+                .into_iter()
+                .flatten()
+            {
+                let name = fld.text_of("name").unwrap_or("").trim().to_string();
+                let column = fld.text_of("path").unwrap_or("").trim().to_string();
+                if name.is_empty() || column.is_empty() {
+                    return Err("a field without a name or path".into());
+                }
+                if column.contains(['[', ']', '*', '$']) {
+                    return Err(format!("field {name}: path {column:?} is not a dotted key"));
+                }
+                if column != name {
+                    rename.push((column.clone(), name));
+                }
+                keep.push(column);
+            }
+            if keep.is_empty() {
+                return Err("no fields are set".into());
+            }
+            if e.child("fields").is_some_and(|f| {
+                f.children_named("field")
+                    .any(|x| x.text_of("type").is_some_and(|t| t != "String"))
+            }) {
+                note(
+                    "field types come from the JSON values; add a cast step where a type matters"
+                        .into(),
+                );
+            }
+            let mut out = vec![StepDef {
+                name: s.name.clone(),
+                kind: StepKind::JsonInput {
+                    headers: Vec::new(),
+                    file,
+                    format: Some("array".into()),
+                    path,
+                    columns: keep,
+                    explode: Default::default(),
                 },
                 note: None,
             }];
@@ -1033,7 +1580,31 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
                 .map(str::trim)
                 .filter(|x| !x.is_empty())
                 .unwrap_or("parquet");
-            let file = format!("{base}.{}", ext.trim_start_matches('.'));
+            // Hop adds the codec's extension (parquet's
+            // CompressionCodecName.getExtension) after the file extension,
+            // or before it with filename_compression_before_extension.
+            let codec_ext = match e
+                .text_of("compression_codec")
+                .unwrap_or("")
+                .trim()
+                .to_ascii_uppercase()
+                .as_str()
+            {
+                "" | "SNAPPY" => ".snappy",
+                "GZIP" => ".gz",
+                "LZO" => ".lzo",
+                "BROTLI" => ".br",
+                "LZ4" => ".lz4hadoop",
+                "ZSTD" => ".zstd",
+                "LZ4_RAW" => ".lz4raw",
+                _ => "",
+            };
+            let ext = ext.trim_start_matches('.');
+            let file = if yes(e, "filename_compression_before_extension") == Some(true) {
+                format!("{base}{codec_ext}.{ext}")
+            } else {
+                format!("{base}.{ext}{codec_ext}")
+            };
             for (flag, what) in [
                 ("filename_include_date", "a date in the file name"),
                 ("filename_include_time", "a time in the file name"),
@@ -1108,10 +1679,49 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
             });
             Ok(out)
         }
-        "ParquetFileInput" => Err(format!(
-            "Hop reads the file names from field `{}` of the incoming rows; replace it with a parquet-input step and set its `file`",
-            e.text_of("filename_field").unwrap_or("?").trim()
-        )),
+        "ParquetFileInput" => {
+            let Some(file) = e.text_of("hoppin_file") else {
+                return Err(format!(
+                    "Hop reads the file names from field `{}` of the incoming rows; replace it with a parquet-input step and set its `file`",
+                    e.text_of("filename_field").unwrap_or("?").trim()
+                ));
+            };
+            let mut columns = Vec::new();
+            let mut rename = Vec::new();
+            for f in e
+                .child("fields")
+                .map(|f| f.children_named("field").collect::<Vec<_>>())
+                .unwrap_or_default()
+            {
+                let src = f.text_of("source_field").map(str::trim).unwrap_or("");
+                if src.is_empty() {
+                    continue;
+                }
+                let to = f.text_of("target_field").map(str::trim).unwrap_or(src);
+                if !to.is_empty() && to != src {
+                    rename.push((src.to_string(), to.to_string()));
+                }
+                columns.push(src.to_string());
+            }
+            let mut out = vec![StepDef {
+                name: s.name.clone(),
+                kind: StepKind::ParquetInput {
+                    file: file.to_string(),
+                    columns,
+                    headers: Vec::new(),
+                },
+                note: None,
+            }];
+            if !rename.is_empty() {
+                out.push(StepDef {
+                    name: named(&s.name, "names"),
+                    kind: StepKind::Rename { columns: rename },
+                    note: None,
+                });
+            }
+            note("Hop's target types are not applied; Hoppin keeps the file's types".into());
+            Ok(out)
+        }
         "TypeExitExcelWriterTransform" => {
             let file = file_name(e).ok_or("no file name")?;
             if !file.to_ascii_lowercase().ends_with(".xlsx") {
@@ -1121,6 +1731,10 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
             one(StepKind::ExcelOutput { file })
         }
         "SelectValues" => select_values(s, notes),
+        "JoinRows" => join_rows(s, db),
+        "AdvancedXMLOutput" => crate::import_xml::advanced(s, notes),
+        "LoadFileInput" => load_file_input(s, notes),
+        "PropertyInput" => property_input(s),
         "FilterRows" => {
             let c = e
                 .child("compare")
@@ -1171,20 +1785,65 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
         "SetVariable" => set_variable(s, &mut note),
         "getXMLData" => get_xml_data(s, &mut note),
         "PipelineExecutor" | "WorkflowExecutor" => executor(s, &mut note),
+        "KafkaConsumer" => kafka_consumer(s, db, &mut note),
+        "KafkaProducerOutput" => {
+            let t = |k: &str| e.text_of(k).map(str::trim).filter(|x| !x.is_empty());
+            kafka_security(e)?;
+            let topic_column = if yes(e, "topicInField") == Some(true) {
+                Some(
+                    t("topicField")
+                        .ok_or("the topic comes from a field, but no field is named")?
+                        .to_string(),
+                )
+            } else {
+                None
+            };
+            let servers = t("directBootstrapServers")
+                .ok_or("the Kafka servers come from a cluster in metadata; write them in the transform (bootstrap servers)")?;
+            one(StepKind::KafkaOutput(Box::new(
+                hoppin_engine::kafka::KafkaOutputOptions {
+                    servers: servers.to_string(),
+                    topic: match &topic_column {
+                        Some(_) => String::new(),
+                        None => t("topic").ok_or("no topic is set")?.to_string(),
+                    },
+                    topic_column,
+                    key: t("keyField").map(str::to_string),
+                    message: t("messageField")
+                        .ok_or("no message field is set")?
+                        .to_string(),
+                },
+            )))
+        }
         "ScriptValueMod" => script_values(s, &mut note),
+        "DataSetInput" => data_set_input(s, db),
+        "DataSetOutput" => data_set_output(s, db),
         "TableInput" => {
             let conn = s
                 .connection
                 .as_deref()
                 .ok_or("no database connection is set")?;
-            if yes(e, "execute_each_row") == Some(true)
-                || e.text_of("lookup").is_some_and(|l| !l.is_empty())
-            {
-                return Err("queries with `?` values from another transform need the graph engine (roadmap Phase 2)".into());
-            }
             let sql = e.text_of("sql").unwrap_or("").trim().to_string();
             if sql.is_empty() {
                 return Err("the SQL is empty".into());
+            }
+            if e.text_of("lookup").is_some_and(|l| !l.trim().is_empty()) {
+                if yes(e, "execute_each_row") != Some(true) {
+                    note("the query runs once per incoming row (Hop reads one row for the `?` values)".into());
+                }
+                if yes(e, "variables_active") == Some(false) && sql.contains("${") {
+                    note("Hop did not replace variables in this query, Hoppin does".into());
+                }
+                let url = db.url(conn, notes)?;
+                return one(StepKind::DbQuery(Box::new(
+                    hoppin_engine::db_query::DbQueryOptions {
+                        url,
+                        query: sql,
+                        params: vec!["*".into()],
+                        drop_input: true,
+                        ..Default::default()
+                    },
+                )));
             }
             if let Some(l) = e.text_of("limit").filter(|l| !matches!(*l, "" | "0")) {
                 note(format!(
@@ -1205,6 +1864,179 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
                 nulls_every_run: false,
             })
         }
+        "DBJoin" => {
+            let conn = s
+                .connection
+                .as_deref()
+                .ok_or("no database connection is set")?;
+            if e.text_of("sql_from_file")
+                .is_some_and(|f| !f.trim().is_empty())
+            {
+                return Err("SQL read from a file is not supported yet; paste the query".into());
+            }
+            let sql = e.text_of("sql").unwrap_or("").trim().to_string();
+            if sql.is_empty() {
+                return Err("the SQL is empty".into());
+            }
+            let params = e
+                .child("parameter")
+                .map(|p| {
+                    p.children_named("field")
+                        .filter_map(|f| f.text_of("name").map(|n| n.trim().to_string()))
+                        .filter(|n| !n.is_empty())
+                        .collect()
+                })
+                .unwrap_or_default();
+            if let Some(l) = e
+                .text_of("rowlimit")
+                .filter(|l| !matches!(l.trim(), "" | "0"))
+            {
+                note(format!(
+                    "the row limit ({l}) is not carried over; add LIMIT to the query"
+                ));
+            }
+            if yes(e, "replace_vars") == Some(false) && sql.contains("${") {
+                note("Hop did not replace variables in this query, Hoppin does".into());
+            }
+            let url = db.url(conn, notes)?;
+            one(StepKind::DbQuery(Box::new(
+                hoppin_engine::db_query::DbQueryOptions {
+                    url,
+                    query: sql,
+                    params,
+                    outer: yes(e, "outer_join") == Some(true),
+                    ..Default::default()
+                },
+            )))
+        }
+        "ExecSql" => {
+            let each = yes(e, "execute_each_row") == Some(true);
+            let conn = s
+                .connection
+                .as_deref()
+                .ok_or("no database connection is set")?;
+            let sql = match e
+                .text_of("sql_from_file")
+                .map(str::trim)
+                .filter(|f| !f.is_empty())
+            {
+                Some(f) => {
+                    let path = db.project.resolve_path(f, db.folder).ok_or_else(|| {
+                        format!("the SQL file {f} uses a variable without a value")
+                    })?;
+                    let text = std::fs::read_to_string(&path).map_err(|err| {
+                        format!("cannot read the SQL file {}: {err}", path.display())
+                    })?;
+                    note(format!(
+                        "the SQL was copied from {f}; edit `query` when the file changes"
+                    ));
+                    text
+                }
+                None => e.text_of("sql").unwrap_or("").to_string(),
+            };
+            let sql = sql.trim().to_string();
+            if sql.is_empty() {
+                return Err("the SQL is empty".into());
+            }
+            let params: Vec<String> = e
+                .child("arguments")
+                .map(|p| {
+                    p.children_named("argument")
+                        .filter_map(|f| f.text_of("name").map(|n| n.trim().to_string()))
+                        .filter(|n| !n.is_empty())
+                        .collect()
+                })
+                .unwrap_or_default();
+            if yes(e, "set_params") != Some(true) && !params.is_empty() {
+                return Err("arguments written into the SQL as text (not as `?` values) are not supported yet".into());
+            }
+            let count = |k: &str| {
+                e.text_of(k)
+                    .map(str::trim)
+                    .filter(|v| !v.is_empty())
+                    .map(str::to_string)
+            };
+            let url = db.url(conn, notes)?;
+            let mut o = hoppin_engine::db_query::DbQueryOptions {
+                url,
+                query: sql,
+                params,
+                execute: true,
+                inserted: count("insert_field"),
+                updated: count("update_field"),
+                deleted: count("delete_field"),
+                read: count("read_field"),
+                ..Default::default()
+            };
+            if each {
+                return one(StepKind::DbQuery(Box::new(o)));
+            }
+            // Once, before any row: Hop sends one row with the counts.
+            if db.fed.contains(&s.name) {
+                return Err(
+                    "runs once while rows come in; not supported yet (tick “execute for each row” or remove the incoming hop)"
+                        .into(),
+                );
+            }
+            if !o.params.is_empty() {
+                return Err("arguments need “execute for each row”".into());
+            }
+            o.drop_input = true;
+            Ok(vec![
+                StepDef {
+                    name: named(&s.name, "start"),
+                    kind: StepKind::DataGrid {
+                        columns: vec!["start".into()],
+                        rows: vec![vec!["1".into()]],
+                        repeat: 1,
+                    },
+                    note: None,
+                },
+                StepDef {
+                    name: s.name.clone(),
+                    kind: StepKind::DbQuery(Box::new(o)),
+                    note: None,
+                },
+            ])
+        }
+        "ExecSqlRow" => {
+            let conn = s
+                .connection
+                .as_deref()
+                .ok_or("no database connection is set")?;
+            let column = e
+                .text_of("sql_field")
+                .map(str::trim)
+                .filter(|f| !f.is_empty())
+                .ok_or("no field with the SQL is set")?;
+            if yes(e, "sqlFromfile") == Some(true) {
+                return Err("the field holds SQL file names; not supported yet".into());
+            }
+            let count = |k: &str| {
+                e.text_of(k)
+                    .map(str::trim)
+                    .filter(|v| !v.is_empty())
+                    .map(str::to_string)
+            };
+            if e.text_of("commit")
+                .is_some_and(|c| !matches!(c.trim(), "" | "0" | "1"))
+            {
+                note("the commit size is not used: each row's SQL is committed on its own".into());
+            }
+            let url = db.url(conn, notes)?;
+            one(StepKind::DbQuery(Box::new(
+                hoppin_engine::db_query::DbQueryOptions {
+                    url,
+                    query_column: Some(column.to_string()),
+                    execute: true,
+                    inserted: count("insert_field"),
+                    updated: count("update_field"),
+                    deleted: count("delete_field"),
+                    read: count("read_field"),
+                    ..Default::default()
+                },
+            )))
+        }
         "DBLookup" => {
             let conn = s
                 .connection
@@ -1212,11 +2044,7 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
                 .ok_or("no database connection is set")?;
             let l = e.child("lookup").ok_or("no lookup settings")?;
             let t = |k: &str| l.text_of(k).map(str::trim).filter(|x| !x.is_empty());
-            if yes(l, "eat_row_on_failure") == Some(true) {
-                return Err(
-                    "“do not pass the row if the lookup fails” is not supported yet".into(),
-                );
-            }
+            let drop_missing = yes(l, "eat_row_on_failure") == Some(true);
             let mut keys = Vec::new();
             for k in l.children_named("key") {
                 let kt = |n: &str| k.text_of(n).map(str::trim).filter(|x| !x.is_empty());
@@ -1255,15 +2083,52 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
             note("the table is read once at the start, not queried per row (cache settings are not needed)".into());
             let query = t("orderby").map(|o| format!("SELECT * FROM {table} ORDER BY {o}"));
             let url = db.url(conn, notes)?;
-            one(StepKind::DbLookup {
-                url,
-                table: query.is_none().then_some(table),
-                query,
-                keys,
-                values,
-                defaults,
-                memory: None,
-            })
+            // “Do not pass the row if the lookup fails”: the key column is
+            // looked up too and rows without it are dropped.
+            let mut found = "_hoppin_lookup_found".to_string();
+            let mut added = false;
+            if drop_missing {
+                let k = keys.first().ok_or("no lookup keys")?.1.clone();
+                match values.iter().find(|(c, _)| *c == k) {
+                    Some((_, to)) => found = to.clone(),
+                    None => {
+                        values.push((k, found.clone()));
+                        added = true;
+                    }
+                }
+            }
+            let mut out = vec![StepDef {
+                name: s.name.clone(),
+                kind: StepKind::DbLookup {
+                    url,
+                    table: query.is_none().then_some(table),
+                    query,
+                    keys,
+                    values,
+                    defaults,
+                    memory: None,
+                },
+                note: None,
+            }];
+            if drop_missing {
+                out.push(StepDef {
+                    name: named(&s.name, "found"),
+                    kind: StepKind::Filter {
+                        condition: format!("{} is not null", column(&found)),
+                    },
+                    note: None,
+                });
+            }
+            if added {
+                out.push(StepDef {
+                    name: named(&s.name, "found column"),
+                    kind: StepKind::Remove {
+                        columns: vec![found],
+                    },
+                    note: None,
+                });
+            }
+            Ok(out)
         }
         "DimensionLookup" => {
             let conn = s
@@ -1435,7 +2300,7 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
             });
             Ok(out)
         }
-        "PGBulkLoader" | "MySqlBulkLoader" => {
+        "PGBulkLoader" | "MySqlBulkLoader" | "MsSqlServerBulkLoader" => {
             let conn = s
                 .connection
                 .as_deref()
@@ -1448,7 +2313,9 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
                 Some(schema) => format!("{schema}.{table}"),
                 None => table.to_string(),
             };
-            let (truncate, mode) = if s.type_id == "PGBulkLoader" {
+            let (truncate, mode) = if s.type_id == "MsSqlServerBulkLoader" {
+                (yes(e, "truncate") == Some(true), None)
+            } else if s.type_id == "PGBulkLoader" {
                 match e.text_of("load_action").map(str::trim).unwrap_or("INSERT") {
                     "" | "INSERT" => (false, None),
                     "TRUNCATE" => (true, None),
@@ -1476,16 +2343,33 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
                 (false, None)
             };
             note(
-                "bulk loads use db-output: COPY on PostgreSQL, batched inserts on MySQL, \
-                  in one transaction"
+                "bulk loads use db-output: COPY on PostgreSQL, batched inserts on MySQL \
+                  and SQL Server, in one transaction"
                     .into(),
             );
             let mut keep = Vec::new();
             let mut rename = Vec::new();
-            for m in e.children_named("mapping") {
-                let column = m.text_of("field_name").unwrap_or("").trim().to_string();
+            let mssql = s.type_id == "MsSqlServerBulkLoader";
+            let mappings: Vec<&Element> = if mssql {
+                if yes(e, "specify_fields") == Some(true) {
+                    e.child("fields")
+                        .map(|f| f.children_named("field").collect())
+                        .unwrap_or_default()
+                } else {
+                    Vec::new()
+                }
+            } else {
+                e.children_named("mapping").collect()
+            };
+            let (table_key, stream_key) = if mssql {
+                ("table_field", "stream_field")
+            } else {
+                ("field_name", "stream_name")
+            };
+            for m in mappings {
+                let column = m.text_of(table_key).unwrap_or("").trim().to_string();
                 let stream = m
-                    .text_of("stream_name")
+                    .text_of(stream_key)
                     .map(str::trim)
                     .filter(|x| !x.is_empty())
                     .unwrap_or(&column)
@@ -1603,11 +2487,11 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
                 "SynchronizeAfterMerge" => MergeMode::Upsert,
                 "InsertUpdate" => {
                     if yes(e, "update_bypassed") == Some(true) || update.is_empty() {
-                        return Err(
-                            "inserting only new rows (no updates) is not supported yet".into()
-                        );
+                        // No updates: rows whose key exists are left alone.
+                        MergeMode::InsertNew
+                    } else {
+                        MergeMode::Upsert
                     }
-                    MergeMode::Upsert
                 }
                 "Update" => {
                     if yes(e, "error_ignored") == Some(true) {
@@ -1731,7 +2615,14 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
 /// A JSONPath of the form `$.a.b[*].c.d` (or `$[*].c`): (`a.b`, `c.d`).
 fn json_path(path: &str) -> Option<(String, Option<String>, String)> {
     let rest = path.strip_prefix('$')?;
-    let (prefix, column) = rest.split_once("[*]")?;
+    let Some((prefix, column)) = rest.split_once("[*]") else {
+        // `$.headers.Test`: the document is one object, one row.
+        let column = rest.strip_prefix('.')?;
+        let ok = !column.is_empty()
+            && !column.contains(['[', ']', '*', '?', '(', '@'])
+            && !column.contains("..");
+        return ok.then(|| ("$".to_string(), None, column.to_string()));
+    };
     let prefix = prefix.strip_prefix('.').unwrap_or(prefix);
     let column = column.strip_prefix('.')?;
     let ok = |s: &str| {
@@ -1754,17 +2645,28 @@ fn json_path(path: &str) -> Option<(String, Option<String>, String)> {
 /// The file a Hop file input reads: one file, or one folder with a file
 /// mask (a regular expression, turned into `*` and `?`).
 fn input_file(e: &Element) -> Result<String, String> {
-    let f = e.child("file").ok_or("no file")?;
-    let names: Vec<&str> = f
-        .children_named("name")
-        .map(|n| n.text.trim())
-        .filter(|n| !n.is_empty())
-        .collect();
-    let masks: Vec<&str> = f
-        .children_named("filemask")
-        .map(|n| n.text.trim())
-        .filter(|n| !n.is_empty())
-        .collect();
+    // Older files list `<file><name>..</name><filemask>..</filemask></file>`
+    // once; Hop 2 writes one `<file>` per entry inside `<files>`.
+    let entries: Vec<&Element> = match e.child("files") {
+        Some(fs) => fs.children_named("file").collect(),
+        None => e.child("file").into_iter().collect(),
+    };
+    fn text<'a>(f: &'a Element, k: &'a str) -> Vec<&'a str> {
+        f.children_named(k)
+            .map(|n| n.text.trim())
+            .filter(|n| !n.is_empty())
+            .collect()
+    }
+    let names: Vec<&str> = entries.iter().flat_map(|f| text(f, "name")).collect();
+    let masks: Vec<&str> = entries.iter().flat_map(|f| text(f, "filemask")).collect();
+    if !masks.is_empty()
+        && entries.iter().any(|f| {
+            f.text_of("include_subfolders")
+                .is_some_and(|v| v.trim() == "Y")
+        })
+    {
+        return Err("reads files in subfolders too; not supported yet".into());
+    }
     match (names.as_slice(), masks.as_slice()) {
         ([name], []) => Ok(name.to_string()),
         ([folder], [mask]) => {
@@ -1817,9 +2719,22 @@ fn select_values(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>, Stri
                 .text_of("rename")
                 .or_else(|| m.text_of("name"))
                 .ok_or("a type change without a name")?;
+            // The meta tab can rename a field too.
+            if let (Some(from), Some(to)) = (m.text_of("name"), m.text_of("rename"))
+                && from != to
+                && !to.trim().is_empty()
+                && !rename.iter().any(|(_, t)| t == to)
+            {
+                rename.push((from.to_string(), to.to_string()));
+            }
             if let Some(t) = m.text_of("type") {
                 let ty = hop_type(t, m.text_of("length"), m.text_of("precision"))
                     .ok_or_else(|| format!("type {t} is not supported"))?;
+                // A vector: written the way Hop does ([1.0,2.0]).
+                if t == "Vector" {
+                    dates.push((name.to_string(), format!("vector_text({})", column(name))));
+                    continue;
+                }
                 // Text to a date with a format mask: read with that pattern.
                 if let ("Date" | "Timestamp", Some(mask)) = (t, m.text_of("conversion_mask"))
                     && hoppin_engine::funcs::check_date_pattern(mask).is_ok()
@@ -1833,6 +2748,37 @@ fn select_values(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>, Stri
                             column(name),
                             mask.replace('\'', "''")
                         ),
+                    ));
+                    continue;
+                }
+                // A number to text with fixed decimals (`#.0`, `0.00`):
+                // round as Hop's rounding type says, then write it.
+                // The positive pattern only (`0.0;-0.0`); `0` or `#` alone
+                // is a whole number.
+                let places = m
+                    .text_of("conversion_mask")
+                    .filter(|_| t == "String")
+                    .map(|mask| mask.split(';').next().unwrap_or(mask))
+                    .and_then(|mask| {
+                        let (int, frac) = mask.split_once('.').unwrap_or((mask, ""));
+                        let ok = !int.is_empty()
+                            && int.chars().all(|c| "#0".contains(c))
+                            && (mask.contains('.') != frac.is_empty())
+                            && frac.chars().all(|c| c == '0');
+                        ok.then_some(frac.len())
+                    });
+                let func = match m.text_of("roundingType").unwrap_or("half_even") {
+                    "half_even" => Some("round_half_even"),
+                    "half_up" => Some("round"),
+                    "up" => Some("round_up"),
+                    "down" => Some("round_down"),
+                    _ => None,
+                };
+                if let (Some(n), Some(func)) = (places, func) {
+                    dates.push((
+                        name.to_string(),
+                        // With exactly n decimals, as Hop writes them (60.0).
+                        format!("to_text({func}({}, {n}), {n})", column(name)),
                     ));
                     continue;
                 }
@@ -1907,6 +2853,71 @@ fn select_values(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>, Stri
 }
 
 /// A Hop condition (`<condition>`) → a Hoppin condition expression.
+/// Hop's Join rows: every row of one input with every row of the other
+/// (`join` with `how = "cross"`), then the optional condition as a filter.
+fn join_rows(s: &Step, db: &DbCtx) -> Result<Vec<StepDef>, String> {
+    let e = &s.element;
+    let mut inputs = db.incoming.get(&s.name).cloned().unwrap_or_default();
+    if inputs.len() < 2 {
+        return Err(format!(
+            "joins {} input(s); Join rows needs at least two",
+            inputs.len()
+        ));
+    }
+    // The main step's rows come first.
+    let main = e.text_of("main").map(str::trim).filter(|m| !m.is_empty());
+    if let Some(m) = main
+        && let Some(i) = inputs.iter().position(|x| x == m)
+    {
+        let m = inputs.remove(i);
+        inputs.insert(0, m);
+    }
+    let condition = match e.child("compare").and_then(|c| c.child("condition")) {
+        Some(c)
+            if c.text_of("leftvalue").is_some()
+                || c.child("conditions")
+                    .is_some_and(|l| !l.children.is_empty()) =>
+        {
+            Some(condition(c)?)
+        }
+        _ => None,
+    };
+    // Two inputs: one join; more: a chain, each adding the next input.
+    let mut out = Vec::new();
+    let mut left = inputs[0].clone();
+    let last = inputs.len() - 1;
+    for (i, right) in inputs.iter().enumerate().skip(1) {
+        let name = if i < last {
+            format!("{} (pairs {i})", s.name)
+        } else if condition.is_some() {
+            format!("{} (pairs)", s.name)
+        } else {
+            s.name.clone()
+        };
+        out.push(StepDef {
+            name: name.clone(),
+            kind: StepKind::Join {
+                left: left.clone(),
+                right: right.clone(),
+                keys: Vec::new(),
+                right_keys: Vec::new(),
+                how: "cross".into(),
+                memory: None,
+            },
+            note: None,
+        });
+        left = name;
+    }
+    if let Some(condition) = condition {
+        out.push(StepDef {
+            name: s.name.clone(),
+            kind: StepKind::Filter { condition },
+            note: None,
+        });
+    }
+    Ok(out)
+}
+
 pub fn condition(c: &Element) -> Result<String, String> {
     let negated = yes(c, "negated").unwrap_or(false);
     let inner = if let Some(list) = c.child("conditions").filter(|l| !l.children.is_empty()) {
@@ -2050,13 +3061,20 @@ fn with_field_names(s: &Step, kind: StepKind) -> Result<Vec<StepDef>, String> {
         .iter()
         .filter_map(|f| {
             let n = f.text_of("name")?.trim().trim_start_matches('\u{feff}');
-            let func = match f.text_of("trim_type")?.trim() {
-                "left" => "ltrim",
-                "right" => "rtrim",
-                "both" => "trim",
-                _ => return None,
-            };
-            (!n.is_empty()).then(|| (n.to_string(), format!("{func}({})", column(n))))
+            let mut expr = column(n);
+            if let Some(func) = match f.text_of("trim_type").map(str::trim) {
+                Some("left") => Some("ltrim"),
+                Some("right") => Some("rtrim"),
+                Some("both") => Some("trim"),
+                _ => None,
+            } {
+                expr = format!("{func}({expr})");
+            }
+            // A vector field: Hop writes it back as floats ([1.0,2.0]).
+            if f.text_of("type").map(str::trim) == Some("Vector") {
+                expr = format!("vector_text({expr})");
+            }
+            (!n.is_empty() && expr != column(n)).then(|| (n.to_string(), expr))
         })
         .collect();
     if !trims.is_empty() {
@@ -2300,24 +3318,201 @@ fn get_variable(s: &Step, fed: bool) -> Result<Vec<StepDef>, String> {
     Ok(out)
 }
 
+/// Simple mapping: the sub-pipeline's transforms between its Mapping input
+/// and Mapping output, placed inline (a straight line of transforms only),
+/// with renames for the mapped field names.
+fn simple_mapping(
+    s: &Step,
+    notes: &mut Vec<String>,
+    db: &mut DbCtx,
+) -> Result<Vec<StepDef>, String> {
+    let e = &s.element;
+    let file = e
+        .text_of("filename")
+        .map(str::trim)
+        .filter(|f| !f.is_empty())
+        .ok_or("no sub-pipeline file is set")?;
+    let path = db
+        .project
+        .resolve_path(file, db.folder)
+        .ok_or_else(|| format!("the sub-pipeline {file} uses a variable without a value"))?;
+    let child =
+        HopFile::read(&path).map_err(|err| format!("sub-pipeline {}: {err}", path.display()))?;
+    let maps = e.child("mappings");
+    let side = |k: &str| -> Vec<&Element> {
+        maps.and_then(|m| m.child(k))
+            .map(|x| x.children_named("mapping").collect())
+            .unwrap_or_default()
+    };
+    let (inputs, outputs) = (side("input"), side("output"));
+    if inputs.len() > 1 || outputs.len() > 1 {
+        return Err("several input or output mappings; one of each for now".into());
+    }
+    if maps
+        .and_then(|m| m.child("parameters"))
+        .is_some_and(|p| p.children_named("variablemapping").next().is_some())
+    {
+        return Err("passes parameters to the sub-pipeline; not supported yet".into());
+    }
+    let pairs = |m: Option<&&Element>| -> Vec<(String, String)> {
+        m.map(|m| {
+            m.children_named("connector")
+                .filter_map(|c| {
+                    let p = c.text_of("parent")?.trim().to_string();
+                    let k = c.text_of("child")?.trim().to_string();
+                    (!p.is_empty() && !k.is_empty() && p != k).then_some((p, k))
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+    };
+    // The straight line from Mapping input to Mapping output.
+    let hops: Vec<_> = child.enabled_hops().collect();
+    let start = child
+        .steps
+        .iter()
+        .filter(|x| x.type_id == "MappingInput")
+        .collect::<Vec<_>>();
+    let [start] = start.as_slice() else {
+        return Err(format!("sub-pipeline {file}: one Mapping input is needed"));
+    };
+    let mut line = Vec::new();
+    let mut at = start.name.clone();
+    loop {
+        let next: Vec<_> = hops.iter().filter(|h| h.from == at).collect();
+        let [h] = next.as_slice() else {
+            return Err(format!(
+                "sub-pipeline {file}: `{at}` sends rows to {} transforms; only a straight line of transforms is placed inline",
+                next.len()
+            ));
+        };
+        if hops.iter().filter(|x| x.to == h.to).count() > 1 {
+            return Err(format!(
+                "sub-pipeline {file}: `{}` reads from several transforms; only a straight line is placed inline",
+                h.to
+            ));
+        }
+        let t = child.step(&h.to).ok_or("a hop to a missing transform")?;
+        if t.type_id == "MappingOutput" {
+            break;
+        }
+        if line.len() > child.steps.len() {
+            return Err(format!("sub-pipeline {file}: the hops go round in a loop"));
+        }
+        line.push(t);
+        at = t.name.clone();
+    }
+    let folder = path.parent().map(Path::to_path_buf).unwrap_or_default();
+    let mut sub = DbCtx {
+        project: db.project,
+        folder: &folder,
+        urls: std::mem::take(&mut db.urls),
+        fed: hops.iter().map(|h| h.to.clone()).collect(),
+        incoming: Default::default(),
+        integer_fields: db.integer_fields.clone(),
+    };
+    let mut out = Vec::new();
+    let into = pairs(inputs.first());
+    if !into.is_empty() {
+        out.push(StepDef {
+            name: named(&s.name, "input names"),
+            kind: StepKind::Rename {
+                columns: into.clone(),
+            },
+            note: None,
+        });
+    }
+    let mut problems = Vec::new();
+    for t in line {
+        let mut child_notes = Vec::new();
+        match step(t, &mut child_notes, &mut sub) {
+            Ok(v) => out.extend(v.into_iter().map(|mut d| {
+                d.name = format!("{} / {}", s.name, d.name);
+                d
+            })),
+            Err(err) => problems.push(format!("{} ({}): {err}", t.name, t.type_id)),
+        }
+        notes.extend(child_notes.into_iter().map(|n| format!("{} / {n}", s.name)));
+    }
+    db.urls = sub.urls;
+    if !problems.is_empty() {
+        return Err(format!("in sub-pipeline {file}: {}", problems.join("; ")));
+    }
+    let mut back: Vec<(String, String)> = pairs(outputs.first())
+        .into_iter()
+        .map(|(p, k)| (k, p))
+        .collect();
+    let rename_back = inputs.first().is_some_and(|m| {
+        m.text_of("rename_on_output")
+            .is_some_and(|v| v.trim() == "Y")
+    });
+    if rename_back {
+        for (p, k) in into {
+            if !back.iter().any(|(from, _)| *from == k) {
+                back.push((k, p));
+            }
+        }
+    }
+    if !back.is_empty() {
+        out.push(StepDef {
+            name: named(&s.name, "output names"),
+            kind: StepKind::Rename { columns: back },
+            note: None,
+        });
+    }
+    if out.is_empty() {
+        out.push(StepDef {
+            name: s.name.clone(),
+            kind: StepKind::Pass,
+            note: None,
+        });
+    }
+    notes.push(format!(
+        "{}: the sub-pipeline {file} is placed inline",
+        s.name
+    ));
+    for p in &child.parameters {
+        if let Some(d) = p.default.as_deref().filter(|d| !d.is_empty()) {
+            notes.push(format!(
+                "{}: the sub-pipeline's parameter {} (default {d}) is now this pipeline's ${{{}}}; give it that default here if it has none",
+                s.name, p.name, p.name
+            ));
+        }
+    }
+    Ok(out)
+}
+
 /// Pipeline executor and Workflow executor (one row per run) as
 /// `run-each`.
 fn executor(s: &Step, note: &mut dyn FnMut(String)) -> Result<Vec<StepDef>, String> {
     let e = &s.element;
     let text = |k: &str| e.text_of(k).map(str::trim).filter(|t| !t.is_empty());
-    if text("filenameInField").is_some_and(|t| t.eq_ignore_ascii_case("y")) {
-        return Err("takes the file name from a field; name the file in the transform".into());
+    let file_column = if text("filenameInField").is_some_and(|t| t.eq_ignore_ascii_case("y")) {
+        Some(
+            text("filenameField")
+                .ok_or("takes the file name from a field, but names no field")?
+                .to_string(),
+        )
+    } else {
+        None
+    };
+    let file = match &file_column {
+        Some(_) => "",
+        None => text("filename").ok_or("no file is set")?,
+    };
+    if text("group_time").is_some_and(|g| g != "0") {
+        return Err("runs once per time window; not supported yet".into());
     }
-    let file = text("filename").ok_or("no file is set")?;
-    if text("group_size").is_some_and(|g| g != "1")
-        || text("group_field").is_some()
-        || text("group_time").is_some_and(|g| g != "0")
-    {
-        return Err(
-            "runs once per group of rows (Hop passes them as result rows); only one run per row is supported"
-                .into(),
-        );
-    }
+    let group_size = match text("group_size") {
+        None | Some("1") => None,
+        Some(g) => Some(
+            g.parse::<usize>()
+                .map_err(|_| format!("the group size `{g}` is not a number of rows"))?,
+        ),
+    };
+    let group: Vec<String> = text("group_field")
+        .map(|g| vec![g.to_string()])
+        .unwrap_or_default();
     let mut params = Vec::new();
     let mut values = Vec::new();
     for m in e
@@ -2347,7 +3542,26 @@ fn executor(s: &Step, note: &mut dyn FnMut(String)) -> Result<Vec<StepDef>, Stri
         note("\"inherit all variables\" is off in Hop; Hoppin still passes this pipeline's values for the names the child uses".into());
     }
     let (mut result, mut errors) = (None, None);
-    if text("execution_result_target_transform").is_some() {
+    // The rows the child hands back, typed as Hop lists them.
+    let mut results = Vec::new();
+    if text("result_rows_target_transform").is_some() {
+        for f in e.children_named("result_rows_field") {
+            let Some(n) = f.text_of("name").map(str::trim).filter(|n| !n.is_empty()) else {
+                continue;
+            };
+            let ty = hop_type(f.text_of("type").unwrap_or("String"), None, None)
+                .unwrap_or_else(|| "string".into());
+            results.push((n.to_string(), parse_type(&ty)?));
+        }
+        if results.is_empty() {
+            note("no result field is listed, so no result rows are sent on".into());
+        }
+    }
+    if !results.is_empty() {
+        if text("execution_result_target_transform").is_some() {
+            note("the execution results are not sent on; only the child's result rows".into());
+        }
+    } else if text("execution_result_target_transform").is_some() {
         result = Some(
             text("execution_result_field")
                 .unwrap_or("ExecutionResult")
@@ -2364,34 +3578,205 @@ fn executor(s: &Step, note: &mut dyn FnMut(String)) -> Result<Vec<StepDef>, Stri
             errors.as_deref().unwrap_or_default()
         ));
     }
-    if text("result_rows_target_transform").is_some()
-        || text("result_files_target_transform").is_some()
-        || text("executors_output_transform").is_some()
+    if results.is_empty()
+        && (text("result_files_target_transform").is_some()
+            || text("executors_output_transform").is_some())
     {
-        note("the child's result rows and files are not passed back; its target transforms get the input rows".into());
+        note("the child's result files are not passed back; its target transforms get the input rows".into());
+    }
+    if (group_size.is_some() || !group.is_empty()) && results.is_empty() {
+        note(
+            "each group's input rows go on (with the outcome columns), not one row per run".into(),
+        );
     }
     if text("run_configuration").is_some_and(|r| r != "local") {
         note("the run configuration is not carried over; the child runs locally".into());
     }
-    let child = crate::import_wf::imported_name(file);
-    let short = |f: &str| f.rsplit(['/', '\\']).next().unwrap_or(f).to_string();
-    note(format!(
-        "runs {}: import {} too (hoppin hop import)",
-        short(&child),
-        short(file)
-    ));
+    let child = if file_column.is_some() {
+        note(format!(
+            "runs the files named in `{}`; import each of them too (hoppin hop import)",
+            file_column.as_deref().unwrap_or_default()
+        ));
+        String::new()
+    } else {
+        let child = crate::import_wf::imported_name(file);
+        let short = |f: &str| f.rsplit(['/', '\\']).next().unwrap_or(f).to_string();
+        note(format!(
+            "runs {}: import {} too (hoppin hop import)",
+            short(&child),
+            short(file)
+        ));
+        child
+    };
     Ok(vec![StepDef {
         name: s.name.clone(),
         kind: StepKind::RunEach(Box::new(hoppin_engine::run_each::RunEachOptions {
             file: child,
+            file_column,
             params,
             values,
             result,
             errors,
+            group,
+            group_size,
+            results,
             ..Default::default()
         })),
         note: None,
     }])
+}
+
+/// TLS and SASL settings of a Kafka transform stop the import.
+fn kafka_security(e: &Element) -> Result<(), String> {
+    for o in e
+        .child("advancedConfig")
+        .map(|a| a.children_named("option").collect::<Vec<_>>())
+        .unwrap_or_default()
+    {
+        let (Some(k), Some(v)) = (o.attr("property"), o.attr("value")) else {
+            continue;
+        };
+        if !v.trim().is_empty()
+            && (k.starts_with("ssl.") || k.starts_with("sasl.") || k == "security.protocol")
+        {
+            return Err(format!(
+                "Kafka setting `{k}` (TLS / SASL) is not supported yet; Hoppin connects in plain text"
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Kafka consumer as `kafka-input`, when its sub-pipeline only passes the
+/// records on (Get records from stream, then Dummy transforms to the one
+/// whose rows the consumer outputs).
+fn kafka_consumer(
+    s: &Step,
+    db: &DbCtx,
+    note: &mut dyn FnMut(String),
+) -> Result<Vec<StepDef>, String> {
+    let e = &s.element;
+    let t = |k: &str| e.text_of(k).map(str::trim).filter(|x| !x.is_empty());
+    kafka_security(e)?;
+    let topics: Vec<&str> = e
+        .children_named("topic")
+        .map(|x| x.text.trim())
+        .filter(|x| !x.is_empty())
+        .collect();
+    let topic = match topics.as_slice() {
+        [t] => t.to_string(),
+        [] => return Err("no topic is set".into()),
+        _ => return Err("reads several topics; one per step for now".into()),
+    };
+    let servers = t("directBootstrapServers").ok_or(
+        "the Kafka servers come from a cluster in metadata; write them in the transform (bootstrap servers)",
+    )?;
+    let sub = t("subTransform").ok_or("no transform of the sub-pipeline returns the records")?;
+    let path = t("pipelinePath").ok_or("no sub-pipeline is set")?;
+    let file = db
+        .project
+        .resolve_path(path, db.folder)
+        .ok_or_else(|| format!("the sub-pipeline {path} names a variable without a value"))?;
+    let child = crate::model::HopFile::read(&file)
+        .map_err(|e| format!("cannot read the sub-pipeline {}: {e}", file.display()))?;
+    // From the transform the consumer reads, back to the injector.
+    let mut cur = sub.to_string();
+    loop {
+        let st = child
+            .step(&cur)
+            .ok_or_else(|| format!("the sub-pipeline has no transform `{cur}`"))?;
+        match st.type_id.as_str() {
+            "Injector" | "RecordsFromStream" => break,
+            "Dummy" => {}
+            other => {
+                return Err(format!(
+                    "the sub-pipeline does more than pass the records on (`{cur}` is {other}); not supported yet"
+                ));
+            }
+        }
+        let ins: Vec<&str> = child
+            .enabled_hops()
+            .filter(|h| h.to == cur)
+            .map(|h| h.from.as_str())
+            .collect();
+        let [prev] = ins.as_slice() else {
+            return Err(format!(
+                "the sub-pipeline does more than pass the records on (`{cur}` has {} inputs); not supported yet",
+                ins.len()
+            ));
+        };
+        cur = prev.to_string();
+    }
+    let mut latest = false;
+    for o in e
+        .child("advancedConfig")
+        .map(|a| a.children_named("option").collect::<Vec<_>>())
+        .unwrap_or_default()
+    {
+        if o.attr("property") == Some("auto.offset.reset") && o.attr("value") == Some("latest") {
+            latest = true;
+        }
+    }
+    if t("consumerGroup").is_some() {
+        note("there is no consumer group: every run reads from the earliest records and commits nothing".into());
+    }
+    if yes(e, "stopWhenIdle") != Some(true) {
+        note("Hop keeps reading until it is stopped; Hoppin stops when no record came for the idle time".into());
+    }
+    let idle_ms = t("maxIdleTimeMs")
+        .and_then(|m| m.parse::<u64>().ok())
+        .filter(|m| *m > 0)
+        .unwrap_or(5_000);
+    // Hop's output field names for key, message, topic, ...
+    let mut rename = Vec::new();
+    let mut keep = Vec::new();
+    for f in e.children_named("OutputField") {
+        let (Some(k), n) = (f.attr("kafkaName"), f.text.trim()) else {
+            continue;
+        };
+        if n.is_empty() {
+            continue;
+        }
+        if !hoppin_engine::kafka::COLUMNS.iter().any(|(c, _)| *c == k) {
+            return Err(format!("Kafka field `{k}` is not supported yet"));
+        }
+        keep.push(k.to_string());
+        if k != n {
+            rename.push((k.to_string(), n.to_string()));
+        }
+    }
+    let mut out = vec![StepDef {
+        name: s.name.clone(),
+        kind: StepKind::KafkaInput(Box::new(hoppin_engine::kafka::KafkaInputOptions {
+            servers: servers.to_string(),
+            topic,
+            latest,
+            idle_ms,
+            max_ms: None,
+            max_rows: None,
+        })),
+        note: None,
+    }];
+    let unused: Vec<String> = hoppin_engine::kafka::COLUMNS
+        .iter()
+        .map(|(c, _)| c.to_string())
+        .filter(|c| !keep.contains(c))
+        .collect();
+    if !keep.is_empty() && !unused.is_empty() {
+        out.push(StepDef {
+            name: named(&s.name, "fields"),
+            kind: StepKind::Remove { columns: unused },
+            note: None,
+        });
+    }
+    if !rename.is_empty() {
+        out.push(StepDef {
+            name: named(&s.name, "field names"),
+            kind: StepKind::Rename { columns: rename },
+            note: None,
+        });
+    }
+    Ok(out)
 }
 
 /// Get data from XML (one file) as `xml-input`, then a `cast` for typed
@@ -2405,15 +3790,8 @@ fn get_xml_data(s: &Step, note: &mut dyn FnMut(String)) -> Result<Vec<StepDef>, 
     if yes("IsInFields") || yes("readurl") {
         return Err("reads XML from a field or a URL; only files for now".into());
     }
-    let f = e.child("file").ok_or("no file")?;
-    let names: Vec<&str> = f
-        .children_named("name")
-        .map(|n| n.text.trim())
-        .filter(|n| !n.is_empty())
-        .collect();
-    if names.len() != 1 || f.text_of("filemask").is_some() {
-        return Err("reads several files or a file mask; one file per pipeline for now".into());
-    }
+    // One file, or a folder and a mask (read one after the other).
+    let file = input_file(e)?;
     let lp = e
         .text_of("loopxpath")
         .map(str::trim)
@@ -2474,7 +3852,7 @@ fn get_xml_data(s: &Step, note: &mut dyn FnMut(String)) -> Result<Vec<StepDef>, 
         name: s.name.clone(),
         kind: StepKind::XmlInput {
             headers: Vec::new(),
-            file: names[0].to_string(),
+            file,
             r#loop: lp,
             fields,
         },
@@ -2491,6 +3869,286 @@ fn get_xml_data(s: &Step, note: &mut dyn FnMut(String)) -> Result<Vec<StepDef>, 
 }
 
 /// Get file names (one folder, files listed in the transform) as `file-list`.
+/// A Hop file mask (a Java regular expression) as a `file-list` pattern
+/// with `*` and `?` when it can be one, else as `regex`.
+fn name_match(mask: &str) -> Result<(String, Option<String>), String> {
+    if mask.is_empty() {
+        return Ok(("*".into(), None));
+    }
+    if let Some(glob) = crate::import_wf::regex_to_glob(mask) {
+        return Ok((glob, None));
+    }
+    regex::Regex::new(mask).map_err(|e| {
+        format!("the file mask `{mask}` is not a regular expression Hoppin reads: {e}")
+    })?;
+    Ok(("*".into(), Some(mask.to_string())))
+}
+
+/// Properties input (`.properties` files): `properties-input`, then the
+/// key and value columns kept and renamed as Hop's fields say.
+fn property_input(s: &Step) -> Result<Vec<StepDef>, String> {
+    let e = &s.element;
+    let t = |k: &str| e.text_of(k).map(str::trim).filter(|v| !v.is_empty());
+    let yes = |k: &str| t(k).is_some_and(|v| v.eq_ignore_ascii_case("y"));
+    if t("file_type").is_some_and(|f| !f.eq_ignore_ascii_case("property")) {
+        return Err("reads .ini files; only .properties files for now".into());
+    }
+    if yes("filefield") {
+        return Err("reads the files named in an incoming field; not supported yet".into());
+    }
+    for (k, what) in [
+        ("include", "adds the file name"),
+        ("rownum", "adds a row number"),
+        ("resolvevaluevariable", "resolves variables in the values"),
+    ] {
+        if yes(k) {
+            return Err(format!("{what}; not supported yet"));
+        }
+    }
+    let entries: Vec<&Element> = match e.child("files") {
+        Some(fs) => fs.children_named("file").collect(),
+        None => e.child("file").into_iter().collect(),
+    };
+    let [file] = entries[..] else {
+        return Err(format!("{} file entries; one file for now", entries.len()));
+    };
+    if file
+        .text_of("filemask")
+        .is_some_and(|m| !m.trim().is_empty())
+    {
+        return Err("reads files by a mask; one file for now".into());
+    }
+    let name = file
+        .text_of("name")
+        .map(str::trim)
+        .filter(|n| !n.is_empty())
+        .ok_or("no file")?;
+    let mut cols = Vec::new();
+    let mut renames = Vec::new();
+    for f in e
+        .child("fields")
+        .map(|f| f.children_named("field").collect::<Vec<_>>())
+        .unwrap_or_default()
+    {
+        let fname = f
+            .text_of("name")
+            .map(str::trim)
+            .filter(|n| !n.is_empty())
+            .ok_or("a field without a name")?;
+        let col = match f.text_of("column").map(str::trim).unwrap_or("key") {
+            "value" => "value",
+            "key" => "key",
+            other => return Err(format!("field {fname} reads {other}; only key and value")),
+        };
+        if cols.contains(&col.to_string()) {
+            return Err(format!("two fields read the {col}; not supported yet"));
+        }
+        if f.text_of("type").is_some_and(|ty| ty.trim() != "String") {
+            return Err(format!(
+                "field {fname} is not a String; add a cast after it"
+            ));
+        }
+        cols.push(col.to_string());
+        if col != fname {
+            renames.push((col.to_string(), fname.to_string()));
+        }
+    }
+    if cols.is_empty() {
+        return Err("no fields are read".into());
+    }
+    let mut out = vec![StepDef {
+        name: named(&s.name, "file"),
+        kind: StepKind::PropertiesInput {
+            file: name.to_string(),
+            required: file
+                .text_of("file_required")
+                .is_none_or(|v| v.trim() == "Y"),
+        },
+        note: None,
+    }];
+    out.push(StepDef {
+        name: if renames.is_empty() {
+            s.name.clone()
+        } else {
+            named(&s.name, "columns")
+        },
+        kind: StepKind::Select { columns: cols },
+        note: None,
+    });
+    if !renames.is_empty() {
+        out.push(StepDef {
+            name: s.name.clone(),
+            kind: StepKind::Rename { columns: renames },
+            note: None,
+        });
+    }
+    Ok(out)
+}
+
+/// Load file content in memory: a `file-list` with `content`, keeping and
+/// renaming the columns Hop's fields ask for.
+fn load_file_input(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>, String> {
+    let e = &s.element;
+    let t = |k: &str| e.text_of(k).map(str::trim).filter(|v| !v.is_empty());
+    let yes = |k: &str| t(k).is_some_and(|v| v.eq_ignore_ascii_case("y"));
+    if yes("IsInFields") {
+        return Err("reads the files named in an incoming field; not supported yet".into());
+    }
+    if yes("rownum") {
+        return Err("adds a row number; not supported yet".into());
+    }
+    if let Some(enc) = t("encoding")
+        && !enc.eq_ignore_ascii_case("UTF-8")
+    {
+        return Err(format!(
+            "encoding {enc}: Hoppin reads file content as UTF-8 only"
+        ));
+    }
+    let entries: Vec<&Element> = match e.child("files") {
+        Some(fs) => fs.children_named("file").collect(),
+        None => e.child("file").into_iter().collect(),
+    };
+    let [file] = entries[..] else {
+        return Err(format!(
+            "{} file entries; one file or one folder with a mask for now",
+            entries.len()
+        ));
+    };
+    let name = file
+        .text_of("name")
+        .map(str::trim)
+        .filter(|n| !n.is_empty())
+        .ok_or("no file")?;
+    if name.contains("://") || name.contains(":${") || name.starts_with("zip:") {
+        return Err(format!(
+            "{name}: files inside archives or at URLs are not supported yet"
+        ));
+    }
+    let mask = file
+        .text_of("filemask")
+        .map(str::trim)
+        .filter(|m| !m.is_empty());
+    let (folder, pattern, regex) = match mask {
+        Some(mask) => {
+            let (pattern, regex) = name_match(mask)?;
+            (
+                name.trim_end_matches(['/', '\\']).to_string(),
+                pattern,
+                regex,
+            )
+        }
+        None => match name.rsplit_once(['/', '\\']) {
+            Some((dir, f)) => (dir.to_string(), f.to_string(), None),
+            None => (".".to_string(), name.to_string(), None),
+        },
+    };
+    if file
+        .text_of("exclude_filemask")
+        .is_some_and(|m| !m.trim().is_empty())
+    {
+        return Err("an exclude mask is set; not supported yet".into());
+    }
+    // (Hoppin column, Hop field name), in Hop's order.
+    let mut keep: Vec<(&str, String)> = Vec::new();
+    for f in e
+        .child("fields")
+        .map(|f| f.children_named("field").collect::<Vec<_>>())
+        .unwrap_or_default()
+    {
+        let fname = f
+            .text_of("name")
+            .map(str::trim)
+            .filter(|n| !n.is_empty())
+            .ok_or("a field without a name")?;
+        if f.text_of("type").is_some_and(|ty| ty.trim() == "Binary") {
+            return Err(format!(
+                "field {fname} reads the file as binary; Hoppin reads file content as text only"
+            ));
+        }
+        let col = match f
+            .text_of("element_type")
+            .map(str::trim)
+            .unwrap_or("content")
+        {
+            "size" => "size",
+            _ => "content",
+        };
+        keep.push((col, fname.to_string()));
+    }
+    if yes("include")
+        && let Some(f) = t("include_field")
+    {
+        keep.push(("filename", f.to_string()));
+    }
+    for (k, col) in [
+        ("shortFileFieldName", "short_filename"),
+        ("extensionFieldName", "extension"),
+        ("pathFieldName", "path"),
+        ("lastModificationTimeFieldName", "lastmodifiedtime"),
+    ] {
+        if let Some(f) = t(k) {
+            keep.push((col, f.to_string()));
+        }
+    }
+    for k in [
+        "hiddenFieldName",
+        "uriNameFieldName",
+        "rootUriNameFieldName",
+    ] {
+        if let Some(f) = t(k) {
+            notes.push(format!("{}: field {f} ({k}) is not added", s.name));
+        }
+    }
+    let mut out = vec![StepDef {
+        name: named(&s.name, "files"),
+        kind: StepKind::FileList {
+            folder,
+            pattern,
+            regex,
+            subfolders: file
+                .text_of("include_subfolders")
+                .is_some_and(|v| v.trim() == "Y"),
+            types: hoppin_engine::flow::ListTypes::Files,
+            fail_if_none: file
+                .text_of("file_required")
+                .is_some_and(|v| v.trim() == "Y"),
+            content: true,
+        },
+        note: None,
+    }];
+    if keep.is_empty() {
+        return Err("no fields are read (add a content field)".into());
+    }
+    let mut cols: Vec<String> = Vec::new();
+    let mut renames = Vec::new();
+    for (col, hop) in &keep {
+        if cols.iter().any(|c| c == col) {
+            return Err(format!("two fields read the same {col}; not supported yet"));
+        }
+        cols.push(col.to_string());
+        if col != hop {
+            renames.push((col.to_string(), hop.clone()));
+        }
+    }
+    out.push(StepDef {
+        name: if renames.is_empty() {
+            s.name.clone()
+        } else {
+            named(&s.name, "columns")
+        },
+        kind: StepKind::Select { columns: cols },
+        note: None,
+    });
+    if !renames.is_empty() {
+        out.push(StepDef {
+            name: s.name.clone(),
+            kind: StepKind::Rename { columns: renames },
+            note: None,
+        });
+    }
+    Ok(out)
+}
+
 fn get_file_names(s: &Step, note: &mut dyn FnMut(String)) -> Result<Vec<StepDef>, String> {
     let e = &s.element;
     let yes = |e: &crate::xml::Element, k: &str| {
@@ -2525,15 +4183,7 @@ fn get_file_names(s: &Step, note: &mut dyn FnMut(String)) -> Result<Vec<StepDef>
         .ok_or("no folder is set")?
         .to_string();
     let mask = file.text_of("filemask").map(str::trim).unwrap_or("");
-    let pattern = if mask.is_empty() {
-        "*".to_string()
-    } else {
-        crate::import_wf::regex_to_glob(mask).ok_or_else(|| {
-            format!(
-                "the file mask `{mask}` is a regular expression Hoppin cannot turn into `*` and `?`; write the pattern with `*` and `?`"
-            )
-        })?
-    };
+    let (pattern, regex) = name_match(mask)?;
     if file
         .text_of("exclude_filemask")
         .is_some_and(|m| !m.trim().is_empty())
@@ -2567,9 +4217,11 @@ fn get_file_names(s: &Step, note: &mut dyn FnMut(String)) -> Result<Vec<StepDef>
         kind: StepKind::FileList {
             folder,
             pattern,
+            regex,
             subfolders: yes(file, "include_subfolders"),
             types,
             fail_if_none: yes(e, "raiseAnExceptionIfNoFile") || yes(file, "file_required"),
+            content: false,
         },
         note: None,
     }])
@@ -2624,12 +4276,9 @@ fn rest(s: &Step, note: &mut dyn FnMut(String)) -> Result<Vec<StepDef>, String> 
         (t(e, "method").filter(|m| m != "GET"), None)
     };
     if let Some(m) = &method
-        && !hoppin_engine::http::METHODS.contains(&m.to_ascii_uppercase().as_str())
+        && !hoppin_engine::http::is_method(m)
     {
-        return Err(format!(
-            "the method {m} is not supported (use one of {})",
-            hoppin_engine::http::METHODS.join(", ")
-        ));
+        return Err(format!("the method {m} is not a valid HTTP method"));
     }
     let content_type = match t(e, "applicationType").as_deref() {
         None | Some("JSON") => None,
@@ -2853,11 +4502,15 @@ fn script_values(s: &Step, note: &mut dyn FnMut(String)) -> Result<Vec<StepDef>,
             .filter(|r| !r.is_empty())
             .unwrap_or(var)
             .to_string();
+        let replace = f.text_of("replace").map(str::trim) == Some("Y");
         let expr = match assignments.iter().find(|a| a.name == var) {
-            Some(a) => a.expr.clone(),
+            Some(a) => Some(a.expr.clone()),
+            // Not assigned and replacing a field: Hop leaves the field as
+            // it is.
+            None if replace => None,
             // Not assigned: the input field, under its new name.
-            None if out != var => format!("`{var}`"),
-            None => continue,
+            None if out != var => Some(format!("`{var}`")),
+            None => None,
         };
         if let Some(t) = f
             .text_of("type")
@@ -2867,8 +4520,16 @@ fn script_values(s: &Step, note: &mut dyn FnMut(String)) -> Result<Vec<StepDef>,
             let ty = hop_type(t, f.text_of("length"), f.text_of("precision"))
                 .ok_or_else(|| format!("field `{out}`: type {t} is not supported"))?;
             casts.push((out.clone(), parse_type(&ty)?));
+            // Hop rounds a number it turns into an Integer.
+            if t == "Integer" {
+                let v = expr.clone().unwrap_or_else(|| column(&out));
+                columns.push((out, format!("round(to_number({v}), 0)")));
+                continue;
+            }
         }
-        columns.push((out, expr));
+        if let Some(expr) = expr {
+            columns.push((out, expr));
+        }
     }
     note("the JavaScript was translated into calc expressions; compare the results with `hoppin hop compare`".into());
     let mut v = vec![StepDef {
@@ -2930,6 +4591,229 @@ mod tests {
             );
         }
         assert!(d.to_toml().contains("[layout]"));
+    }
+
+    /// Fixes found when Hop's unit tests were compared by type: fixed
+    /// decimals in a data grid, an empty mapped value is NULL, a forced
+    /// enclosure, and rounding with a number-to-text mask.
+    #[test]
+    fn hop_value_formats() {
+        let dir = std::env::temp_dir().join(format!("hoppin-fmt-imp-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let hpl = dir.join("fmt.hpl");
+        std::fs::write(
+            &hpl,
+            r#"<pipeline><info><name>fmt</name></info>
+<order><hop><from>grid</from><to>map</to><enabled>Y</enabled></hop>
+<hop><from>map</from><to>join</to><enabled>Y</enabled></hop>
+<hop><from>join</from><to>mask</to><enabled>Y</enabled></hop>
+<hop><from>mask</from><to>out</to><enabled>Y</enabled></hop></order>
+<transform><name>out</name><type>Dummy</type></transform>
+<transform><name>grid</name><type>DataGrid</type>
+  <fields><field><name>code</name><type>String</type></field>
+  <field><name>price</name><type>Number</type><format>0.00</format></field></fields>
+  <data><line><item>A</item><item>2.50</item></line></data></transform>
+<transform><name>map</name><type>ValueMapper</type>
+  <field_to_use>code</field_to_use><target_field>label</target_field>
+  <fields><field><source_value>A</source_value><target_value/></field>
+  <field><source_value>B</source_value><target_value>b</target_value></field></fields></transform>
+<transform><name>join</name><type>ConcatFields</type>
+  <ConcatFields><targetFieldName>line</targetFieldName><removeSelectedFields>N</removeSelectedFields></ConcatFields>
+  <enclosure>#</enclosure><force_enclosure>Y</force_enclosure><separator>;</separator>
+  <fields><field><name>code</name><type>String</type></field></fields></transform>
+<transform><name>mask</name><type>SelectValues</type>
+  <fields><select_unspecified>Y</select_unspecified>
+  <meta><name>price</name><rename>price</rename><type>String</type>
+  <conversion_mask>#.0</conversion_mask><roundingType>up</roundingType></meta></fields></transform>
+</pipeline>"#,
+        )
+        .unwrap();
+        let toml = import(&hpl, &[]).unwrap().definition.to_toml();
+        for want in [
+            r#"price = "decimal(38,2)""#,
+            r#"label = "null_if(label, '')""#,
+            r###"replace(to_text(code), "#", "##")"###,
+            r#"price = "to_text(round_up(price, 1), 1)""#,
+        ] {
+            assert!(toml.contains(want), "{want} missing in\n{toml}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// An input that reads the files a Get file names lists reads them
+    /// itself; the listing transforms are left out.
+    #[test]
+    fn file_names_from_get_file_names() {
+        let dir = std::env::temp_dir().join(format!("hoppin-fold-imp-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let hpl = dir.join("fold.hpl");
+        std::fs::write(
+            &hpl,
+            r#"<pipeline><info><name>fold</name></info>
+<order><hop><from>list</from><to>only name</to><enabled>Y</enabled></hop>
+<hop><from>only name</from><to>read</to><enabled>Y</enabled></hop>
+<hop><from>read</from><to>out</to><enabled>Y</enabled></hop></order>
+<transform><name>list</name><type>GetFileNames</type>
+  <file><name>data</name><filemask>.*\.csv</filemask></file></transform>
+<transform><name>only name</name><type>SelectValues</type>
+  <fields><field><name>filename</name></field></fields></transform>
+<transform><name>read</name><type>TextFileInput2</type>
+  <accept_filenames>Y</accept_filenames><accept_field>filename</accept_field>
+  <file_type>CSV</file_type><separator>;</separator><header>Y</header>
+  <fields><field><name>a</name><type>String</type></field></fields></transform>
+<transform><name>out</name><type>Dummy</type></transform>
+</pipeline>"#,
+        )
+        .unwrap();
+        let d = import(&hpl, &[]).unwrap().definition;
+        let toml = d.to_toml();
+        assert!(toml.contains(r#"file = "data/*.csv""#), "{toml}");
+        assert!(
+            !d.steps
+                .iter()
+                .any(|s| s.name == "list" || s.name == "only name"),
+            "{toml}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn join_rows_becomes_cross_join_and_filter() {
+        let dir = std::env::temp_dir().join(format!("hoppin-joinrows-imp-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let hpl = dir.join("jr.hpl");
+        std::fs::write(
+            &hpl,
+            r#"<pipeline><info><name>jr</name></info>
+<order><hop><from>a</from><to>j</to><enabled>Y</enabled></hop>
+<hop><from>b</from><to>j</to><enabled>Y</enabled></hop>
+<hop><from>j</from><to>out</to><enabled>Y</enabled></hop></order>
+<transform><name>a</name><type>DataGrid</type>
+  <fields><field><name>x</name><type>Integer</type></field></fields>
+  <data><line><item>1</item></line><line><item>3</item></line></data></transform>
+<transform><name>b</name><type>DataGrid</type>
+  <fields><field><name>lo</name><type>Integer</type></field></fields>
+  <data><line><item>2</item></line></data></transform>
+<transform><name>j</name><type>JoinRows</type><main>b</main>
+  <compare><condition><negated>N</negated><leftvalue>x</leftvalue><function>&gt;</function><rightvalue>lo</rightvalue><conditions/></condition></compare></transform>
+<transform><name>out</name><type>Dummy</type></transform>
+</pipeline>"#,
+        )
+        .unwrap();
+        let d = import(&hpl, &[]).unwrap().definition;
+        let toml = d.to_toml();
+        assert!(toml.contains(r#"how = "cross""#), "{toml}");
+        assert!(toml.contains(r#"left = "b (types)""#), "{toml}");
+        assert!(toml.contains(r#"condition = "x > lo""#), "{toml}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn checksum_and_text_types() {
+        let dir = std::env::temp_dir().join(format!("hoppin-checksum-imp-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let hpl = dir.join("cs.hpl");
+        std::fs::write(
+            &hpl,
+            r#"<pipeline><info><name>cs</name></info>
+<order><hop><from>a</from><to>sum</to><enabled>Y</enabled></hop>
+<hop><from>sum</from><to>out</to><enabled>Y</enabled></hop></order>
+<transform><name>a</name><type>DataGrid</type>
+  <fields><field><name>id</name><type>UUID</type></field><field><name>doc</name><type>JSON</type></field></fields>
+  <data><line><item>6f1c</item><item>{}</item></line></data></transform>
+<transform><name>sum</name><type>CheckSum</type><checksumtype>SHA-256</checksumtype>
+  <fields><field><name>id</name></field><field><name>doc</name></field></fields>
+  <resultType>hexadecimal</resultType><resultfieldName>h</resultfieldName></transform>
+<transform><name>out</name><type>Dummy</type></transform>
+</pipeline>"#,
+        )
+        .unwrap();
+        let d = import(&hpl, &[]).unwrap().definition;
+        let toml = d.to_toml();
+        assert!(toml.contains(r#"h = "sha256(id, doc)""#), "{toml}");
+        assert!(!toml.contains("uuid"), "{toml}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn properties_and_load_file_inputs() {
+        let dir = std::env::temp_dir().join(format!("hoppin-props-imp-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let hpl = dir.join("p.hpl");
+        std::fs::write(
+            &hpl,
+            r#"<pipeline><info><name>p</name></info>
+<order><hop><from>props</from><to>out</to><enabled>Y</enabled></hop>
+<hop><from>load</from><to>out2</to><enabled>Y</enabled></hop></order>
+<transform><name>props</name><type>PropertyInput</type><file_type>property</file_type>
+  <file><name>conf/app.properties</name><filemask/><file_required>N</file_required></file>
+  <fields><field><name>Key</name><column>key</column><type>String</type></field>
+  <field><name>Value</name><column>value</column><type>String</type></field></fields></transform>
+<transform><name>load</name><type>LoadFileInput</type><encoding>UTF-8</encoding>
+  <include>Y</include><include_field>fn</include_field>
+  <files><file><name>mail</name><filemask>name.*\.mail</filemask></file></files>
+  <fields><field><name>body</name><type>String</type><element_type>content</element_type></field></fields></transform>
+<transform><name>out</name><type>Dummy</type></transform>
+<transform><name>out2</name><type>Dummy</type></transform>
+</pipeline>"#,
+        )
+        .unwrap();
+        let d = import(&hpl, &[]).unwrap().definition;
+        let toml = d.to_toml();
+        for want in [
+            r#"type = "properties-input""#,
+            "required = false",
+            r#"columns = { key = "Key", value = "Value" }"#,
+            r#"pattern = "name*.mail""#,
+            "content = true",
+            r#"columns = ["content", "filename"]"#,
+            r#"columns = { content = "body", filename = "fn" }"#,
+        ] {
+            assert!(toml.contains(want), "{want}\n{toml}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn join_rows_with_three_inputs_chain_joins() {
+        let dir = std::env::temp_dir().join(format!("hoppin-joinrows3-imp-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let hpl = dir.join("j3.hpl");
+        let grid = |n: &str, f: &str| {
+            format!(
+                "<transform><name>{n}</name><type>DataGrid</type><fields><field><name>{f}</name><type>String</type></field></fields><data><line><item>1</item></line></data></transform>"
+            )
+        };
+        std::fs::write(
+            &hpl,
+            format!(
+                r#"<pipeline><info><name>j3</name></info>
+<order><hop><from>a</from><to>j</to><enabled>Y</enabled></hop>
+<hop><from>b</from><to>j</to><enabled>Y</enabled></hop>
+<hop><from>c</from><to>j</to><enabled>Y</enabled></hop>
+<hop><from>j</from><to>out</to><enabled>Y</enabled></hop></order>
+{}{}{}
+<transform><name>j</name><type>JoinRows</type><main/><compare><condition><conditions/></condition></compare></transform>
+<transform><name>out</name><type>Dummy</type></transform>
+</pipeline>"#,
+                grid("a", "x"),
+                grid("b", "y"),
+                grid("c", "z")
+            ),
+        )
+        .unwrap();
+        let d = import(&hpl, &[]).unwrap().definition;
+        let toml = d.to_toml();
+        assert!(toml.contains("name = \"j (pairs 1)\""), "{toml}");
+        assert!(
+            toml.contains("left = \"j (pairs 1)\"\nright = \"c\""),
+            "{toml}"
+        );
+        assert!(
+            toml.contains("[[hops]]\nfrom = \"c\"\nto = \"j\""),
+            "{toml}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -3094,8 +4978,11 @@ mod tests {
         };
         let mut ctx = DbCtx {
             project: &project,
+            folder: Path::new(""),
             urls: vec![],
             fed: Default::default(),
+            incoming: Default::default(),
+            integer_fields: Default::default(),
         };
         let mut notes = vec![];
         assert_eq!(ctx.url("erp", &mut notes).unwrap(), "${ERP_URL}");

@@ -25,11 +25,15 @@
     StepForward,
     Search,
     FlaskConical,
+    ListFilter,
   } from '@lucide/svelte';
   import { i18n } from './i18n.svelte';
   import { listenForDrops } from './drop';
   import { History as Changes } from './history';
   import ColumnMap from './ColumnMap.svelte';
+  import SortButton from './SortButton.svelte';
+  import FilterRow from './FilterRow.svelte';
+  import { ariaSort, filterRows, nextSort, sortRows, type SortState } from './table';
   import { TEMPLATE_IDS, template, type TemplateId } from './templates';
   import { ApiError } from './api';
   import {
@@ -137,6 +141,24 @@
   let counts = $state<Record<string, Count>>({});
   let preview = $state<PreviewAnswer | null>(null);
   let previewTab = $state(0);
+  // Sorting and filtering of the preview rows; another step or tab starts over
+  // (refreshing the same step keeps them).
+  let pvSort: SortState = $state(null);
+  let pvFiltering = $state(false);
+  let pvFilters: string[] = $state([]);
+  const pvKey = $derived(`${preview?.step ?? ''}\u0000${previewTab}`);
+  $effect(() => {
+    void pvKey;
+    pvSort = null;
+    pvFilters = [];
+  });
+  const pvFiltered = $derived(pvFilters.some((f) => f?.trim()));
+  /** The preview rows with their position in the answer, sorted and filtered. */
+  function viewRows(rows: string[][]): { n: number; row: string[] }[] {
+    const cell = (r: { n: number; row: string[] }, c: number) => r.row[c] ?? '';
+    const all = rows.map((row, i) => ({ n: i + 1, row }));
+    return sortRows(filterRows(all, pvFilters, cell), pvSort, cell, i18n.locale);
+  }
   let previewStale = $state(false);
   let previewing = $state<string | null>(null);
   let running = $state(false);
@@ -300,6 +322,8 @@
   const redo = () => restore(changes.redo());
 
   function label(ty: string): string {
+    // Workflow actions that share a name with a step (join) have their own.
+    if (isWf && i18n.has(`act.${ty}`)) return t(`act.${ty}`);
     return i18n.has(`st.${ty}`) ? t(`st.${ty}`) : ty;
   }
 
@@ -1818,6 +1842,20 @@
             <h2>{t('pe.preview.title', { name: pv.step })}</h2>
             {#if previewStale}<span class="stale">{t('pe.preview.stale')}</span>{/if}
             <span class="spacer"></span>
+            {#if pvFiltered}
+              <button class="btn ghost sm" onclick={() => (pvFilters = [])}>
+                <X size={14} strokeWidth={1.5} />{t('tbl.clear')}
+              </button>
+            {/if}
+            <button
+              class="btn sm"
+              class:secondary={pvFiltering}
+              aria-pressed={pvFiltering}
+              title={t('tbl.note')}
+              onclick={() => (pvFiltering = !pvFiltering)}
+            >
+              <ListFilter size={14} strokeWidth={1.5} />{t('tbl.filter')}
+            </button>
             <button
               class="icon"
               title={t('pe.preview.refresh')}
@@ -1851,6 +1889,7 @@
               </div>
             {/if}
             {#if r}
+              {@const shown = viewRows(r.rows)}
               <div class="rows">
                 {#if r.columns.length}
                   <table class="data">
@@ -1858,28 +1897,38 @@
                       <tr>
                         <th class="ln mono" scope="col">#</th>
                         {#each r.columns as c, i (i)}
-                          <th scope="col">
-                            <span class="col-name">{c.name}</span>
-                            <span class="col-type mono">{typeName(c.type)}</span>
+                          <th scope="col" aria-sort={ariaSort(pvSort, i)}>
+                            <SortButton
+                              name={c.name}
+                              type={typeName(c.type)}
+                              col={i}
+                              sort={pvSort}
+                              onsort={(k) => (pvSort = nextSort(pvSort, k))}
+                            />
                           </th>
                         {/each}
                       </tr>
+                      {#if pvFiltering}
+                        <FilterRow names={r.columns.map((c) => c.name)} bind:filters={pvFilters} top={44} />
+                      {/if}
                     </thead>
                     <tbody>
-                      {#each r.rows as row, i (i)}
+                      {#each shown as { n, row } (n)}
                         <tr>
-                          <td class="ln mono">{i + 1}</td>
+                          <td class="ln mono">{n}</td>
                           {#each row as v, j (j)}<td class:null={v === ''}>{v}</td>{/each}
                         </tr>
                       {/each}
                     </tbody>
                   </table>
                 {/if}
-                {#if !r.rows.length}<p class="note">{t('pe.preview.none')}</p>{/if}
+                {#if !r.rows.length}<p class="note">{t('pe.preview.none')}</p>
+                {:else if pvFiltered && !shown.length}<p class="note">{t('tbl.none')}</p>{/if}
               </div>
               <p class="foot">
                 {#if pv.routes.length === 1}{routeLabel(r, pv.step)} ·
-                {/if}{t('pe.preview.shown', { shown: i18n.number(r.rows.length), total: i18n.number(r.total) })}
+                {/if}{t('pe.preview.shown', { shown: i18n.number(r.rows.length), total: i18n.number(r.total) })}{#if pvFiltered}
+                  · {t('tbl.matched', { shown: i18n.number(shown.length), total: i18n.number(r.rows.length) })}{/if}
                 · {seconds(pv.millis)} s · <span title={t('pe.baseDirTitle')}>{t('pe.baseDir', { dir: pv.base_dir })}</span>
               </p>
             {/if}
@@ -2790,16 +2839,6 @@
     background: var(--raised);
     font-weight: 500;
     border-bottom: 1px solid var(--line-strong);
-  }
-  .col-name,
-  .col-type {
-    display: block;
-    line-height: 1.35;
-  }
-  .col-type {
-    color: var(--muted);
-    font-size: 11px;
-    font-weight: 400;
   }
   .data .ln {
     position: sticky;

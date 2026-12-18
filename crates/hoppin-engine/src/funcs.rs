@@ -30,6 +30,13 @@ enum F {
     PadLeft,
     PadRight,
     Concat,
+    Md5,
+    Sha1,
+    Sha256,
+    Sha384,
+    Sha512,
+    Crc32,
+    Adler32,
     CsvLine,
     JsonValue,
     OnlyDigits,
@@ -38,6 +45,18 @@ enum F {
     NormalizeWidth,
     Round,
     RoundHalfEven,
+    RoundUp,
+    RoundDown,
+    Power,
+    Today,
+    Now,
+    Random,
+    VectorText,
+    HexBytes,
+    RandomInt,
+    RandomText,
+    Uuid,
+    MakeDate,
     Floor,
     Ceil,
     Abs,
@@ -90,7 +109,7 @@ const FUNCS: &[(&str, &[&str], F, usize, usize)] = &[
     ("right", &[], F::Right, 2, 2),
     ("substr", &["substring", "mid"], F::Substr, 2, 3),
     ("replace", &[], F::Replace, 3, 3),
-    ("regex_replace", &["regexp_replace"], F::RegexReplace, 3, 3),
+    ("regex_replace", &["regexp_replace"], F::RegexReplace, 3, 4),
     (
         "regex_match",
         &["regexp_like", "regex_like"],
@@ -108,6 +127,13 @@ const FUNCS: &[(&str, &[&str], F, usize, usize)] = &[
     ("pad_left", &["lpad"], F::PadLeft, 2, 3),
     ("pad_right", &["rpad"], F::PadRight, 2, 3),
     ("concat", &[], F::Concat, 1, 64),
+    ("md5", &[], F::Md5, 1, 64),
+    ("sha1", &[], F::Sha1, 1, 64),
+    ("sha256", &[], F::Sha256, 1, 64),
+    ("sha384", &[], F::Sha384, 1, 64),
+    ("sha512", &[], F::Sha512, 1, 64),
+    ("crc32", &[], F::Crc32, 1, 64),
+    ("adler32", &[], F::Adler32, 1, 64),
     ("csv_line", &["join_fields"], F::CsvLine, 3, 64),
     ("json_value", &[], F::JsonValue, 2, 2),
     ("only_digits", &["digits"], F::OnlyDigits, 1, 1),
@@ -122,6 +148,18 @@ const FUNCS: &[(&str, &[&str], F, usize, usize)] = &[
         1,
         2,
     ),
+    ("round_up", &[], F::RoundUp, 1, 2),
+    ("round_down", &[], F::RoundDown, 1, 2),
+    ("power", &["pow"], F::Power, 2, 2),
+    ("today", &["current_date"], F::Today, 0, 0),
+    ("now", &["current_timestamp"], F::Now, 0, 0),
+    ("random", &["rand"], F::Random, 0, 0),
+    ("vector_text", &[], F::VectorText, 1, 1),
+    ("hex_bytes", &[], F::HexBytes, 1, 1),
+    ("random_int", &[], F::RandomInt, 0, 0),
+    ("random_text", &[], F::RandomText, 0, 0),
+    ("uuid", &["uuid4"], F::Uuid, 0, 0),
+    ("make_date", &["date"], F::MakeDate, 3, 3),
     ("floor", &[], F::Floor, 1, 1),
     ("ceil", &["ceiling"], F::Ceil, 1, 1),
     ("abs", &[], F::Abs, 1, 1),
@@ -153,7 +191,7 @@ const FUNCS: &[(&str, &[&str], F, usize, usize)] = &[
     ("to_date", &["date"], F::ToDate, 1, 2),
     ("to_timestamp", &["timestamp"], F::ToTimestamp, 1, 2),
     ("format_date", &["date_format"], F::FormatDate, 2, 2),
-    ("to_text", &["to_string", "text", "string"], F::ToText, 1, 1),
+    ("to_text", &["to_string", "text", "string"], F::ToText, 1, 2),
     ("to_number", &["to_decimal", "number"], F::ToNumber, 1, 1),
     ("to_integer", &["to_int", "integer"], F::ToInteger, 1, 1),
 ];
@@ -262,6 +300,11 @@ impl Func {
             | F::PadLeft
             | F::PadRight
             | F::Concat
+            | F::Md5
+            | F::Sha1
+            | F::Sha256
+            | F::Sha384
+            | F::Sha512
             | F::CsvLine
             | F::JsonValue
             | F::OnlyDigits
@@ -272,6 +315,8 @@ impl Func {
             | F::ToText => DataType::String,
             F::RegexMatch => DataType::Boolean,
             F::Length
+            | F::Crc32
+            | F::Adler32
             | F::Year
             | F::Month
             | F::Day
@@ -284,7 +329,7 @@ impl Func {
             | F::Second
             | F::DaysBetween
             | F::ToInteger => DataType::Integer,
-            F::Round | F::RoundHalfEven => match numeric(a()) {
+            F::Round | F::RoundHalfEven | F::RoundUp | F::RoundDown => match numeric(a()) {
                 DataType::Decimal { .. } => DataType::Decimal {
                     precision: 38,
                     scale: match args.get(1) {
@@ -303,6 +348,12 @@ impl Func {
                 t => t,
             },
             F::Abs => numeric(a()),
+            F::Power => DataType::Float,
+            F::Today | F::MakeDate => DataType::Date,
+            F::Now => DataType::Timestamp,
+            F::Random => DataType::Float,
+            F::RandomInt => DataType::Integer,
+            F::RandomText | F::Uuid | F::VectorText | F::HexBytes => DataType::String,
             F::Mod => {
                 let (x, y) = (numeric(a()), numeric(args[1].data_type()));
                 if x == y { x } else { numeric(DataType::String) }
@@ -454,7 +505,13 @@ impl Func {
                     return Ok(Value::Null);
                 };
                 let to = text(2)?.unwrap_or_default();
-                Value::Text(self.re().replace_all(&t, to.as_str()).into_owned())
+                // A 4th argument `true` takes the replacement as written
+                // (`$1` is not a group).
+                let literal = match args.get(3) {
+                    Some(a) => crate::expr::truth(a, &*a.value(row)?)?,
+                    None => false,
+                };
+                Value::Text(replace_all(self.re(), &t, &to, literal))
             }
             F::RegexMatch => match text(0)? {
                 Some(t) => Value::Bool(self.re().is_match(&t)),
@@ -501,6 +558,22 @@ impl Func {
                     out.push_str(&text(i)?.unwrap_or_default());
                 }
                 Value::Text(out)
+            }
+            F::Md5 | F::Sha1 | F::Sha256 | F::Sha384 | F::Sha512 | F::Crc32 | F::Adler32 => {
+                // The values one after another (NULL as nothing), as UTF-8;
+                // NULL when every value is NULL (as Hop).
+                let mut all = String::new();
+                let mut any = false;
+                for i in 0..args.len() {
+                    if let Some(t) = text(i)? {
+                        all.push_str(&t);
+                        any = true;
+                    }
+                }
+                if !any {
+                    return Ok(Value::Null);
+                }
+                checksum(&self.f, all.as_bytes())
             }
             F::CsvLine => {
                 // csv_line(separator, enclosure, values...): enclosed when
@@ -569,7 +642,7 @@ impl Func {
             F::NormalizeWidth => {
                 s(&|t| hoppin_encoding::normalize::normalize_width(&t).into_owned())?
             }
-            F::Round | F::RoundHalfEven => {
+            F::Round | F::RoundHalfEven | F::RoundUp | F::RoundDown => {
                 let v = arg(0)?;
                 let Some(n) = num(&args[0], &v)? else {
                     return Ok(Value::Null);
@@ -581,10 +654,11 @@ impl Func {
                     },
                     None => 0,
                 };
-                let strategy = if self.f == F::Round {
-                    RoundingStrategy::MidpointAwayFromZero
-                } else {
-                    RoundingStrategy::MidpointNearestEven
+                let strategy = match self.f {
+                    F::Round => RoundingStrategy::MidpointAwayFromZero,
+                    F::RoundUp => RoundingStrategy::AwayFromZero,
+                    F::RoundDown => RoundingStrategy::ToZero,
+                    _ => RoundingStrategy::MidpointNearestEven,
                 };
                 round(n, places, strategy)?
             }
@@ -616,6 +690,120 @@ impl Func {
                     Some(Num::Float(f)) => Value::Float(f.abs()),
                     Some(Num::Dec(d)) => dec_value(d.abs()),
                 }
+            }
+            F::Power => {
+                let f = |i: usize| -> Result<Option<f64>, String> {
+                    let v = args[i].value(row)?;
+                    Ok(match num(&args[i], &v)? {
+                        None => None,
+                        Some(Num::Int(n)) => Some(n as f64),
+                        Some(Num::Float(f)) => Some(f),
+                        Some(Num::Dec(d)) => d.to_string().parse().ok(),
+                    })
+                };
+                match (f(0)?, f(1)?) {
+                    (Some(a), Some(b)) => {
+                        let r = a.powf(b);
+                        if !r.is_finite() {
+                            return Err(format!("power(): {a} to the power {b} is not a number"));
+                        }
+                        Value::Float(r)
+                    }
+                    _ => Value::Null,
+                }
+            }
+            F::Random => Value::Float(fastrand::f64()),
+            F::VectorText => {
+                let Some(t) = text(0)? else {
+                    return Ok(Value::Null);
+                };
+                let inner = t.trim().trim_start_matches('[').trim_end_matches(']');
+                let mut parts = Vec::new();
+                for p in inner.split(',').map(str::trim).filter(|p| !p.is_empty()) {
+                    let f: f32 = p
+                        .parse()
+                        .map_err(|_| format!("vector_text(): `{p}` in `{t}` is not a number"))?;
+                    let s = f.to_string();
+                    parts.push(if s.contains(['.', 'e', 'E', 'N', 'i']) {
+                        s
+                    } else {
+                        format!("{s}.0")
+                    });
+                }
+                Value::Text(format!("[{}]", parts.join(",")))
+            }
+            F::HexBytes => {
+                // Hex text as its bytes in decimal, joined with `-`
+                // (`e3b0` → `227-176`), as Hop writes a checksum as text.
+                let Some(t) = text(0)? else {
+                    return Ok(Value::Null);
+                };
+                let t = t.trim();
+                if t.len() % 2 != 0 || !t.bytes().all(|b| b.is_ascii_hexdigit()) {
+                    return Err(format!(
+                        "hex_bytes(): `{t}` is not hex text (pairs of 0-9 and a-f, as md5() gives)"
+                    ));
+                }
+                let parts: Vec<String> = (0..t.len())
+                    .step_by(2)
+                    .map(|i| {
+                        u8::from_str_radix(&t[i..i + 2], 16)
+                            .unwrap_or(0)
+                            .to_string()
+                    })
+                    .collect();
+                Value::Text(parts.join("-"))
+            }
+            F::RandomInt => Value::Int(i64::from(fastrand::i32(..))),
+            // 26 characters of 0-9a-v (130 random bits in base 32, as Hop).
+            F::RandomText => Value::Text(
+                (0..26)
+                    .map(|_| char::from_digit(fastrand::u32(0..32), 32).unwrap_or('0'))
+                    .collect(),
+            ),
+            F::Uuid => {
+                let mut b = [0u8; 16];
+                fastrand::fill(&mut b);
+                b[6] = (b[6] & 0x0f) | 0x40;
+                b[8] = (b[8] & 0x3f) | 0x80;
+                let h: String = b.iter().map(|x| format!("{x:02x}")).collect();
+                Value::Text(format!(
+                    "{}-{}-{}-{}-{}",
+                    &h[0..8],
+                    &h[8..12],
+                    &h[12..16],
+                    &h[16..20],
+                    &h[20..]
+                ))
+            }
+            F::Today | F::Now => {
+                use chrono::{Datelike, Timelike};
+                let n = chrono::Local::now().naive_local();
+                let date = Date::new(n.year() as u16, n.month() as u8, n.day() as u8)
+                    .ok_or("today(): the date is out of range")?;
+                if self.f == F::Today {
+                    Value::Date(date)
+                } else {
+                    Value::Timestamp(Timestamp {
+                        date,
+                        hour: n.hour() as u8,
+                        minute: n.minute() as u8,
+                        second: n.second() as u8,
+                        nanos: n.nanosecond().min(999_999_999),
+                    })
+                }
+            }
+            F::MakeDate => {
+                let (Some(y), Some(m), Some(d)) = (int(0)?, int(1)?, int(2)?) else {
+                    return Ok(Value::Null);
+                };
+                let date = u16::try_from(y)
+                    .ok()
+                    .zip(u8::try_from(m).ok())
+                    .zip(u8::try_from(d).ok())
+                    .and_then(|((y, m), d)| Date::new(y, m, d))
+                    .ok_or_else(|| format!("make_date(): {y}-{m}-{d} is not a date"))?;
+                Value::Date(date)
             }
             F::Mod => {
                 let e = Expr::Arith(
@@ -738,6 +926,30 @@ impl Func {
                 Some(t) => Value::Text(format_with(self.pattern.as_deref().unwrap_or(&[]), t)),
                 None => Value::Null,
             },
+            F::ToText if args.len() == 2 => {
+                // A number with exactly `places` decimals (60 -> "60.0").
+                let v = arg(0)?;
+                let Some(n) = num(&args[0], &v)? else {
+                    return Ok(Value::Null);
+                };
+                let Some(places) = int(1)? else {
+                    return Ok(Value::Null);
+                };
+                if !(0..=28).contains(&places) {
+                    return Err(format!(
+                        "to_text(): the number of decimals must be 0 to 28, not {places}"
+                    ));
+                }
+                let d = match n {
+                    Num::Int(i) => Decimal::from(i),
+                    Num::Dec(d) => d,
+                    Num::Float(f) => Decimal::try_from(f)
+                        .map_err(|_| "to_text(): the number is out of range".to_string())?,
+                };
+                let d =
+                    d.round_dp_with_strategy(places as u32, RoundingStrategy::MidpointNearestEven);
+                Value::Text(format!("{d:.prec$}", prec = places as usize))
+            }
             F::ToText => match arg(0)? {
                 Value::Null => Value::Null,
                 v => Value::Text(v.to_string()),
@@ -777,14 +989,46 @@ fn usage(f: F) -> Option<&'static str> {
         F::PadRight => "pad_right(名前, 10)",
         F::SplitPart => "split_part(氏名, ' ', 1)",
         F::JsonValue => "json_value(応答, '$.data.items[0].name')",
-        F::Round | F::RoundHalfEven => "round(金額 * 1.1, 0)",
+        F::Round | F::RoundHalfEven | F::RoundUp | F::RoundDown => "round(金額 * 1.1, 0)",
         F::Mod => "mod(番号, 2)",
+        F::Power => "power(金額, 2)",
+        F::MakeDate => "make_date(年, 月, 1)",
         F::AddDays => "add_days(売上日, 30)",
         F::AddMonths => "add_months(売上日, -1)",
         F::DaysBetween => "days_between(受注日, 出荷日)",
         F::FormatDate => "format_date(売上日, 'yyyyMM')",
         _ => return None,
     })
+}
+
+/// Replaces every match like Java and Python do: an empty match right
+/// after another match counts too (`\s*` → " " turns "a b" into " a  b ").
+fn replace_all(re: &regex::Regex, t: &str, to: &str, literal: bool) -> String {
+    let mut out = String::with_capacity(t.len());
+    let (mut at, mut copied) = (0, 0);
+    while at <= t.len() {
+        let Some(c) = re.captures_at(t, at) else {
+            break;
+        };
+        let m = c.get(0).map_or(at..at, |m| m.range());
+        out.push_str(&t[copied..m.start]);
+        if literal {
+            out.push_str(to);
+        } else {
+            c.expand(to, &mut out);
+        }
+        copied = m.end;
+        at = if m.is_empty() {
+            match t[m.end..].chars().next() {
+                Some(ch) => m.end + ch.len_utf8(),
+                None => break,
+            }
+        } else {
+            m.end
+        };
+    }
+    out.push_str(&t[copied..]);
+    out
 }
 
 fn initcap(t: String) -> String {
@@ -1147,6 +1391,35 @@ pub(crate) fn json_path(path: &str) -> Result<Vec<JsonStep>, String> {
     Ok(out)
 }
 
+/// A digest as lowercase hex text, or a CRC-32 / Adler-32 as a number.
+fn checksum(f: &F, b: &[u8]) -> Value {
+    use sha2::Digest as _;
+    fn hex(d: &[u8]) -> Value {
+        let mut s = String::with_capacity(d.len() * 2);
+        for x in d {
+            s.push_str(&format!("{x:02x}"));
+        }
+        Value::Text(s)
+    }
+    match f {
+        F::Md5 => hex(&<md5::Md5 as md5::Digest>::digest(b)),
+        F::Sha1 => hex(&<sha1::Sha1 as sha1::Digest>::digest(b)),
+        F::Sha256 => hex(&sha2::Sha256::digest(b)),
+        F::Sha384 => hex(&sha2::Sha384::digest(b)),
+        F::Sha512 => hex(&sha2::Sha512::digest(b)),
+        F::Crc32 => Value::Int(i64::from(crc32fast::hash(b))),
+        F::Adler32 => {
+            let (mut a, mut s) = (1u32, 0u32);
+            for x in b {
+                a = (a + u32::from(*x)) % 65521;
+                s = (s + a) % 65521;
+            }
+            Value::Int(i64::from((s << 16) | a))
+        }
+        _ => unreachable!("checksum functions only"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1211,6 +1484,25 @@ mod tests {
     }
 
     #[test]
+    fn checksums() {
+        assert_eq!(calc("md5('abc')"), t("900150983cd24fb0d6963f7d28e17f72"));
+        assert_eq!(
+            calc("md5('a', 'bc')"),
+            t("900150983cd24fb0d6963f7d28e17f72")
+        );
+        assert_eq!(
+            calc("sha1('abc')"),
+            t("a9993e364706816aba3e25717850c26c9cd0d89d")
+        );
+        assert_eq!(
+            calc("sha256('abc')"),
+            t("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
+        );
+        assert_eq!(calc("crc32('abc')"), Value::Int(0x352441c2));
+        assert_eq!(calc("adler32('abc')"), Value::Int(0x024d0127));
+    }
+
+    #[test]
     fn text() {
         assert_eq!(calc("trim(名)"), t("山田 太郎"));
         assert_eq!(calc("upper('abc') || lower('DEF')"), t("ABCdef"));
@@ -1224,6 +1516,30 @@ mod tests {
         assert_eq!(
             calc("regex_replace('Tel: 03-1234', '[^0-9]', '')"),
             t("031234")
+        );
+        assert_eq!(calc("vector_text('[1, 2.5,3]')"), t("[1.0,2.5,3.0]"));
+        // Random values: new for each call.
+        let Value::Float(r) = calc("random()") else {
+            panic!("random() is a number")
+        };
+        assert!((0.0..1.0).contains(&r));
+        let Value::Text(u) = calc("uuid()") else {
+            panic!("uuid() is text")
+        };
+        assert_eq!(u.len(), 36);
+        assert_eq!(&u[14..15], "4");
+        assert_ne!(calc("uuid()"), calc("uuid()"));
+        let Value::Text(r) = calc("random_text()") else {
+            panic!("random_text() is text")
+        };
+        assert_eq!(r.len(), 26);
+        assert!(matches!(calc("random_int()"), Value::Int(_)));
+        // Empty matches next to another match count, as in Java and Python.
+        assert_eq!(calc(r"regex_replace('a b', '\s*', ' ')"), t(" a  b "));
+        assert_eq!(calc("regex_replace('x1', '([0-9])', '<$1>')"), t("x<1>"));
+        assert_eq!(
+            calc("regex_replace('x1', '([0-9])', '$1\\', true)"),
+            t("x$1\\")
         );
         assert_eq!(
             calc("regex_match('AB123', '^[A-Z]+[0-9]+$')"),
@@ -1252,6 +1568,20 @@ mod tests {
         assert_eq!(calc("round(金額, 2)"), d("1234.57"));
         assert_eq!(calc("round(-2.5)"), d("-3"));
         assert_eq!(calc("round_half_even(2.5)"), d("2"));
+        let t = |s: &str| Value::Text(s.into());
+        assert_eq!(calc("to_text(60, 1)"), t("60.0"));
+        assert_eq!(calc("to_text(2.25, 1)"), t("2.2"));
+        assert_eq!(calc("to_text(-0.5, 3)"), t("-0.500"));
+        assert_eq!(calc("to_text(1234.5, 0)"), t("1234"));
+        assert_eq!(calc("round_up(1.21, 1)"), d("1.3"));
+        assert_eq!(calc("round_up(-1.21, 1)"), d("-1.3"));
+        assert_eq!(calc("round_down(1.29, 1)"), d("1.2"));
+        assert_eq!(calc("power(2, 10)"), Value::Float(1024.0));
+        assert_eq!(
+            calc("make_date(2026, 2, 28)"),
+            Value::Date(Date::new(2026, 2, 28).unwrap())
+        );
+        assert!(matches!(calc("today()"), Value::Date(_)));
         assert_eq!(calc("round(1234, -2)"), Value::Int(1200));
         assert_eq!(calc("floor(金額)"), d("1234"));
         assert_eq!(calc("ceil(金額)"), d("1235"));

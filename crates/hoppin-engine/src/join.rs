@@ -65,6 +65,9 @@ pub enum JoinType {
     Left,
     Right,
     Full,
+    /// Every left row with every right row (no keys), as Apache Hop's Join
+    /// rows (cartesian product).
+    Cross,
 }
 
 impl JoinType {
@@ -74,9 +77,10 @@ impl JoinType {
             "left" | "left outer" => JoinType::Left,
             "right" | "right outer" => JoinType::Right,
             "full" | "full outer" => JoinType::Full,
+            "cross" => JoinType::Cross,
             _ => {
                 return Err(format!(
-                    "unknown join type `{s}` (inner, left, right, full)"
+                    "unknown join type `{s}` (inner, left, right, full, cross)"
                 ));
             }
         })
@@ -88,6 +92,7 @@ impl JoinType {
             JoinType::Left => "left",
             JoinType::Right => "right",
             JoinType::Full => "full",
+            JoinType::Cross => "cross",
         }
     }
 }
@@ -108,6 +113,9 @@ pub struct Join {
     right: Sort,
     lw: usize,
     rw: usize,
+    /// Most bytes of one right key group held in memory (the rest is
+    /// written to temporary files).
+    budget: usize,
 }
 
 impl Join {
@@ -132,6 +140,7 @@ impl Join {
             right_schema: None,
             lw: 0,
             rw: 0,
+            budget: half,
         }
     }
 }
@@ -158,7 +167,7 @@ fn cmp_keys(a: &Row, ai: &[usize], b: &Row, bi: &[usize]) -> Ordering {
     Ordering::Equal
 }
 
-/// Reads the next group of rows with equal keys.
+/// Rows in key order, taken one at a time while their key stays the same.
 struct Groups<'a> {
     rows: Rows<'a>,
     keys: Vec<usize>,
@@ -171,24 +180,94 @@ impl<'a> Groups<'a> {
         Ok(Groups { rows, keys, next })
     }
 
+    /// The next group of rows with equal keys, whole (`diff`: keys are
+    /// meant to be unique there).
     fn group(&mut self) -> Result<Vec<Row>, DataError> {
-        let Some(first) = self.next.take() else {
+        let Some(first) = self.next.clone() else {
             return Ok(Vec::new());
         };
-        let mut g = vec![first];
-        loop {
-            match self.rows.next().transpose()? {
-                Some(r) if cmp_keys(&r, &self.keys, &g[0], &self.keys) == Ordering::Equal => {
-                    g.push(r)
-                }
-                other => {
-                    self.next = other;
-                    return Ok(g);
-                }
+        let mut g = Vec::new();
+        while let Some(r) = self.take_if(&first)? {
+            g.push(r);
+        }
+        Ok(g)
+    }
+
+    /// The first row of the next group.
+    fn head(&self) -> Option<&Row> {
+        self.next.as_ref()
+    }
+
+    /// The next row, if its key is the key of `key` (a row of this side).
+    fn take_if(&mut self, key: &Row) -> Result<Option<Row>, DataError> {
+        match &self.next {
+            Some(r) if cmp_keys(r, &self.keys, key, &self.keys) == Ordering::Equal => {
+                let r = self.next.take();
+                self.next = self.rows.next().transpose()?;
+                Ok(r)
             }
+            _ => Ok(None),
         }
     }
 }
+
+/// The right rows of one key: written to temporary files beyond the
+/// memory budget, in order (`runs`, then `held`).
+struct Group {
+    runs: Vec<Run>,
+    held: Vec<Row>,
+}
+
+impl Group {
+    fn read(r: &mut Groups, key: &Row, budget: usize) -> Result<Group, DataError> {
+        let (mut runs, mut held, mut size) = (Vec::new(), Vec::new(), 0);
+        while let Some(row) = r.take_if(key)? {
+            size += row_size(&row);
+            held.push(row);
+            if size > budget {
+                runs.push(Run::write(&std::env::temp_dir(), "join", held.drain(..))?);
+                size = 0;
+            }
+        }
+        Ok(Group { runs, held })
+    }
+
+    /// Chunk `i` of the group: each run (read whole: at most the budget),
+    /// then the rows held in memory; `None` past the end.
+    fn chunk(&self, i: usize) -> Result<Option<std::borrow::Cow<'_, [Row]>>, DataError> {
+        if let Some(run) = self.runs.get(i) {
+            let mut rows = Vec::new();
+            let mut rd = run.reader()?;
+            while let Some(row) = rd.next_row()? {
+                rows.push(row);
+            }
+            return Ok(Some(std::borrow::Cow::Owned(rows)));
+        }
+        Ok((i == self.runs.len()).then_some(std::borrow::Cow::Borrowed(&self.held[..])))
+    }
+}
+
+/// Where the join is: between groups, passing on the rows of a key found
+/// on one side only, or pairing each left row of a key with every right
+/// row of it.
+enum State {
+    Between,
+    LeftOnly(Row),
+    RightOnly(Row),
+    Pairs {
+        key: Row,
+        right: Group,
+        /// The left row being paired and its position in the right group:
+        /// chunk and row.
+        left: Option<Row>,
+        chunk: usize,
+        at: usize,
+    },
+}
+
+/// Most rows made in one go (the pairs of one left row are made in
+/// batches of this many, so a cross join never holds its output).
+const BATCH: usize = 1024;
 
 impl Transform for Join {
     fn output_schema(&mut self, input: &Schema) -> Result<Schema, DataError> {
@@ -235,14 +314,13 @@ impl Transform for Join {
     }
 
     fn finish(&mut self) -> Result<Rows<'_>, DataError> {
-        let (how, lw, rw) = (self.how, self.lw, self.rw);
+        let (how, lw, rw, budget) = (self.how, self.lw, self.rw, self.budget);
         let (li, ri) = (self.li.clone(), self.ri.clone());
         let mut l = Groups::new(self.left.finish()?, li.clone())?;
         let mut r = Groups::new(self.right.finish()?, ri.clone())?;
         let keep_left = matches!(how, JoinType::Left | JoinType::Full);
         let keep_right = matches!(how, JoinType::Right | JoinType::Full);
-        let mut lg = l.group()?;
-        let mut rg = r.group()?;
+        let mut state = State::Between;
         let mut out: std::vec::IntoIter<Row> = Vec::new().into_iter();
         let pad_right = move |a: Row| {
             let mut values = a.values;
@@ -254,51 +332,109 @@ impl Transform for Join {
             values.extend(b.values);
             Row { row: b.row, values }
         };
-        Ok(Box::new(std::iter::from_fn(move || {
-            loop {
-                if let Some(row) = out.next() {
-                    return Some(Ok(row));
-                }
-                let mut step = || -> Result<Option<Vec<Row>>, DataError> {
-                    let order = match (lg.first(), rg.first()) {
+        // The next batch of rows (empty: keep going), `None` at the end.
+        let mut step = move || -> Result<Option<Vec<Row>>, DataError> {
+            match &mut state {
+                State::Between => {
+                    let order = match (l.head(), r.head()) {
                         (None, None) => return Ok(None),
                         (Some(_), None) => Ordering::Less,
                         (None, Some(_)) => Ordering::Greater,
                         (Some(a), Some(b)) => cmp_keys(a, &li, b, &ri),
                     };
-                    let rows = match order {
-                        Ordering::Less => {
-                            let g = std::mem::replace(&mut lg, l.group()?);
-                            if keep_left {
-                                g.into_iter().map(pad_right).collect()
-                            } else {
-                                Vec::new()
-                            }
-                        }
-                        Ordering::Greater => {
-                            let g = std::mem::replace(&mut rg, r.group()?);
-                            if keep_right {
-                                g.into_iter().map(pad_left).collect()
-                            } else {
-                                Vec::new()
-                            }
-                        }
+                    state = match order {
+                        Ordering::Less => State::LeftOnly(l.head().expect("a row").clone()),
+                        Ordering::Greater => State::RightOnly(r.head().expect("a row").clone()),
                         Ordering::Equal => {
-                            let a = std::mem::replace(&mut lg, l.group()?);
-                            let b = std::mem::replace(&mut rg, r.group()?);
-                            let mut rows = Vec::with_capacity(a.len() * b.len());
-                            for x in &a {
-                                for y in &b {
-                                    let mut values = x.values.clone();
-                                    values.extend(y.values.iter().cloned());
-                                    rows.push(Row { row: x.row, values });
-                                }
+                            let key = l.head().expect("a row").clone();
+                            let right_key = r.head().expect("a row").clone();
+                            let right = Group::read(&mut r, &right_key, budget)?;
+                            State::Pairs {
+                                key,
+                                right,
+                                left: None,
+                                chunk: 0,
+                                at: 0,
                             }
-                            rows
                         }
                     };
+                    Ok(Some(Vec::new()))
+                }
+                State::LeftOnly(key) => {
+                    let mut rows = Vec::new();
+                    while rows.len() < BATCH {
+                        match l.take_if(key)? {
+                            Some(a) if keep_left => rows.push(pad_right(a)),
+                            Some(_) => {}
+                            None => {
+                                state = State::Between;
+                                break;
+                            }
+                        }
+                    }
                     Ok(Some(rows))
-                };
+                }
+                State::RightOnly(key) => {
+                    let mut rows = Vec::new();
+                    while rows.len() < BATCH {
+                        match r.take_if(key)? {
+                            Some(b) if keep_right => rows.push(pad_left(b)),
+                            Some(_) => {}
+                            None => {
+                                state = State::Between;
+                                break;
+                            }
+                        }
+                    }
+                    Ok(Some(rows))
+                }
+                State::Pairs {
+                    key,
+                    right,
+                    left,
+                    chunk,
+                    at,
+                } => {
+                    if left.is_none() {
+                        match l.take_if(key)? {
+                            Some(a) => {
+                                *left = Some(a);
+                                (*chunk, *at) = (0, 0);
+                            }
+                            None => {
+                                state = State::Between;
+                                return Ok(Some(Vec::new()));
+                            }
+                        }
+                    }
+                    let x = left.as_ref().expect("a left row");
+                    let mut rows = Vec::new();
+                    while rows.len() < BATCH {
+                        let Some(c) = right.chunk(*chunk)? else {
+                            *left = None;
+                            break;
+                        };
+                        let take = (c.len() - *at).min(BATCH - rows.len());
+                        for y in &c[*at..*at + take] {
+                            let mut values = Vec::with_capacity(lw + rw);
+                            values.extend(x.values.iter().cloned());
+                            values.extend(y.values.iter().cloned());
+                            rows.push(Row { row: x.row, values });
+                        }
+                        *at += take;
+                        if *at == c.len() {
+                            (*chunk, *at) = (*chunk + 1, 0);
+                        }
+                    }
+                    Ok(Some(rows))
+                }
+            }
+        };
+        Ok(Box::new(std::iter::from_fn(move || {
+            loop {
+                if let Some(row) = out.next() {
+                    return Some(Ok(row));
+                }
                 match step() {
                     Ok(Some(rows)) => out = rows.into_iter(),
                     Ok(None) => return None,
@@ -587,11 +723,21 @@ pub struct Diff {
     keys: Vec<String>,
     values: Vec<String>,
     flag: String,
+    changes: Option<String>,
+    keep: Vec<(String, String)>,
+    /// Positions of the kept columns: (from the reference, column).
+    keep_at: Vec<(bool, usize)>,
+    value_names: Vec<String>,
     compare_schema: Option<Schema>,
     ki: Vec<usize>,
     vi: Vec<usize>,
-    /// Reference column positions in the compare rows.
-    map: Vec<usize>,
+    /// Reference column positions in the compare rows (`None`: not
+    /// there, only when aligning).
+    map: Vec<Option<usize>>,
+    /// Line up inputs with different columns (see [`Diff::aligned`]).
+    align: bool,
+    /// Compare columns the reference lacks (when aligning).
+    extra: Vec<usize>,
     reference: Sort,
     compare: Sort,
 }
@@ -611,11 +757,53 @@ impl Diff {
             keys,
             values,
             flag,
+            changes: None,
+            keep: Vec::new(),
+            keep_at: Vec::new(),
+            value_names: Vec::new(),
             compare_schema: None,
             ki: Vec::new(),
             vi: Vec::new(),
             map: Vec::new(),
+            align: false,
+            extra: Vec::new(),
         }
+    }
+}
+
+impl Diff {
+    /// Adds a column with the changed values as JSON, like Hop's
+    /// difference field.
+    pub fn with_changes(mut self, column: Option<String>) -> Diff {
+        self.changes = column;
+        self
+    }
+
+    /// Lets the inputs have different columns, as Hop's "align input
+    /// layouts": the output has the reference's columns and then the
+    /// compared rows' other columns; a column a row's side lacks is NULL.
+    pub fn aligned(mut self, align: bool) -> Diff {
+        self.align = align;
+        self
+    }
+
+    /// Copies columns from the reference or the compared rows: (new name,
+    /// `reference.col` or `compare.col`).
+    pub fn with_keep(mut self, keep: Vec<(String, String)>) -> Diff {
+        self.keep = keep;
+        self
+    }
+}
+
+/// A value as JSON for the changes column.
+fn json_value(v: &Value) -> serde_json::Value {
+    match v {
+        Value::Null => serde_json::Value::Null,
+        Value::Bool(b) => serde_json::Value::Bool(*b),
+        Value::Int(_) | Value::Float(_) | Value::Decimal(_) => {
+            serde_json::from_str(&v.to_string()).unwrap_or_else(|_| v.to_string().into())
+        }
+        _ => serde_json::Value::String(v.to_string()),
     }
 }
 
@@ -625,27 +813,48 @@ impl Transform for Diff {
             .compare_schema
             .clone()
             .ok_or_else(|| DataError::new(Location::default(), "a diff needs a second input"))?;
+        let align = self.align;
         self.map = input
             .fields
             .iter()
-            .map(|f| {
-                compare.index_of(&f.name).ok_or_else(|| {
+            .map(|f| match compare.index_of(&f.name) {
+                Some(j) => Ok(Some(j)),
+                None if align => Ok(None),
+                None => {
                     let msg = crate::suggest::unknown_column(&f.name, &compare);
+                    Err(DataError::new(
+                        Location::default(),
+                        format!(
+                            "the compared rows need every column of the reference rows: {msg} (or set `align = true`)"
+                        ),
+                    ))
+                }
+            })
+            .collect::<Result<_, _>>()?;
+        self.extra = if align {
+            (0..compare.len())
+                .filter(|&j| input.index_of(&compare.fields[j].name).is_none())
+                .collect()
+        } else {
+            Vec::new()
+        };
+        self.ki = index(&self.keys, input, "reference")?;
+        let ck = self
+            .ki
+            .iter()
+            .map(|&i| {
+                self.map[i].ok_or_else(|| {
                     DataError::new(
                         Location::default(),
-                        format!("the compared rows need every column of the reference rows: {msg}"),
+                        format!(
+                            "the compared rows have no key column `{}`",
+                            input.fields[i].name
+                        ),
                     )
                 })
             })
-            .collect::<Result<_, _>>()?;
-        self.ki = index(&self.keys, input, "reference")?;
-        same_types(
-            input,
-            &self.ki,
-            &compare,
-            &self.ki.iter().map(|&i| self.map[i]).collect::<Vec<_>>(),
-            ("reference", "compare"),
-        )?;
+            .collect::<Result<Vec<_>, _>>()?;
+        same_types(input, &self.ki, &compare, &ck, ("reference", "compare"))?;
         self.vi = if self.values.is_empty() {
             (0..input.len()).filter(|i| !self.ki.contains(i)).collect()
         } else {
@@ -660,11 +869,49 @@ impl Transform for Diff {
                 ),
             ));
         }
+        self.value_names = self
+            .vi
+            .iter()
+            .map(|&i| input.fields[i].name.clone())
+            .collect();
         self.reference.output_schema(input)?;
         self.compare.output_schema(&compare)?;
         let mut fields = input.fields.clone();
+        fields.extend(self.extra.iter().map(|&j| compare.fields[j].clone()));
+        if let Some(c) = &self.changes {
+            fields.push(Field::new(c.clone(), DataType::String));
+        }
         fields.push(Field::new(self.flag.clone(), DataType::String));
-        Ok(Schema::new(fields))
+        self.keep_at.clear();
+        for (to, from) in &self.keep {
+            let (side, col) = from.split_once('.').unwrap_or(("reference", from));
+            let (reference, schema) = match side {
+                "compare" => (false, &compare),
+                _ => (true, input),
+            };
+            let i = schema.index_of(col).ok_or_else(|| {
+                DataError::new(
+                    Location::default(),
+                    format!("keep.{to}: {}", crate::suggest::unknown_column(col, schema)),
+                )
+            })?;
+            let mut f = schema.fields[i].clone();
+            f.name = to.clone();
+            fields.push(f);
+            self.keep_at.push((reference, i));
+        }
+        let out = Schema::new(fields);
+        let mut seen = std::collections::HashSet::new();
+        if let Some(dup) = out.fields.iter().find(|f| !seen.insert(f.name.as_str())) {
+            return Err(DataError::new(
+                Location::default(),
+                format!(
+                    "the diff would write the column `{}` twice; rename it in `keep`, `changes` or `flag`",
+                    dup.name
+                ),
+            ));
+        }
+        Ok(out)
     }
 
     fn second_input(&mut self, schema: &Schema) -> Result<(), DataError> {
@@ -682,18 +929,60 @@ impl Transform for Diff {
 
     fn finish(&mut self) -> Result<Rows<'_>, DataError> {
         let ki = self.ki.clone();
-        let ci: Vec<usize> = ki.iter().map(|&i| self.map[i]).collect();
+        let ci: Vec<usize> = ki.iter().filter_map(|&i| self.map[i]).collect();
         let (vi, map) = (self.vi.clone(), self.map.clone());
+        let (extra, extra2) = (self.extra.clone(), self.extra.len());
+        let old_values = move |r: &Row| -> Vec<Value> {
+            let mut v = r.values.clone();
+            v.extend(std::iter::repeat_n(Value::Null, extra2));
+            v
+        };
+        let names = self.value_names.clone();
+        let changes = self.changes.is_some();
+        let keep_at = self.keep_at.clone();
         let mut a = Groups::new(self.reference.finish()?, ki.clone())?;
         let mut b = Groups::new(self.compare.finish()?, ci.clone())?;
         let mut ag = a.group()?;
         let mut bg = b.group()?;
-        let flagged = |mut values: Vec<Value>, row: u64, flag: &str| {
+        // Adds the changes, the flag and the kept columns.
+        let flagged = move |mut values: Vec<Value>,
+                            row: u64,
+                            flag: &str,
+                            old: Option<&Row>,
+                            new: Option<&Row>| {
+            if changes {
+                let mut list = Vec::new();
+                if let (Some(o), "changed") = (old, flag) {
+                    for (k, &i) in vi.iter().enumerate() {
+                        let (x, y) = (&o.values[i], &values[i]);
+                        if cmp_values(x, y) != Ordering::Equal {
+                            let mut m = serde_json::Map::new();
+                            m.insert("from".into(), json_value(x));
+                            m.insert("to".into(), json_value(y));
+                            let mut c = serde_json::Map::new();
+                            c.insert(names[k].clone(), serde_json::Value::Object(m));
+                            list.push(serde_json::Value::Object(c));
+                        }
+                    }
+                }
+                values.push(Value::Text(
+                    serde_json::json!({ "changes": list }).to_string(),
+                ));
+            }
             values.push(Value::Text(flag.to_string()));
+            for &(reference, i) in &keep_at {
+                let side = if reference { old } else { new };
+                values.push(side.map_or(Value::Null, |r| r.values[i].clone()));
+            }
             Row { row, values }
         };
-        let from_compare =
-            move |r: &Row| -> Vec<Value> { map.iter().map(|&j| r.values[j].clone()).collect() };
+        let vi = self.vi.clone();
+        let from_compare = move |r: &Row| -> Vec<Value> {
+            map.iter()
+                .map(|j| j.map_or(Value::Null, |j| r.values[j].clone()))
+                .chain(extra.iter().map(|&j| r.values[j].clone()))
+                .collect()
+        };
         let mut out: std::vec::IntoIter<Row> = Vec::new().into_iter();
         Ok(Box::new(std::iter::from_fn(move || {
             loop {
@@ -710,11 +999,11 @@ impl Transform for Diff {
                     let rows = match order {
                         Ordering::Less => std::mem::replace(&mut ag, a.group()?)
                             .into_iter()
-                            .map(|r| flagged(r.values, r.row, "deleted"))
+                            .map(|r| flagged(old_values(&r), r.row, "deleted", Some(&r), None))
                             .collect(),
                         Ordering::Greater => std::mem::replace(&mut bg, b.group()?)
                             .into_iter()
-                            .map(|r| flagged(from_compare(&r), r.row, "new"))
+                            .map(|r| flagged(from_compare(&r), r.row, "new", None, Some(&r)))
                             .collect(),
                         Ordering::Equal => {
                             let x = std::mem::replace(&mut ag, a.group()?);
@@ -730,12 +1019,18 @@ impl Transform for Diff {
                                                 == Ordering::Equal
                                         });
                                         let flag = if same { "identical" } else { "changed" };
-                                        flagged(values, new.row, flag)
+                                        flagged(values, new.row, flag, Some(old), Some(new))
                                     }
-                                    (Some(old), None) => {
-                                        flagged(old.values.clone(), old.row, "deleted")
+                                    (Some(old), None) => flagged(
+                                        old_values(old),
+                                        old.row,
+                                        "deleted",
+                                        Some(old),
+                                        None,
+                                    ),
+                                    (None, Some(new)) => {
+                                        flagged(from_compare(new), new.row, "new", None, Some(new))
                                     }
-                                    (None, Some(new)) => flagged(from_compare(new), new.row, "new"),
                                     (None, None) => unreachable!("k < n"),
                                 });
                             }
@@ -936,5 +1231,130 @@ mod tests {
         d.second_input(&schema(&["k"])).unwrap();
         let e = d.output_schema(&schema(&["k", "a"])).unwrap_err();
         assert!(e.to_string().contains("every column"), "{e}");
+    }
+
+    /// Hop's merge rows with a difference field and pass-through columns.
+    #[test]
+    fn diff_changes_and_kept_columns() {
+        let mut d = Diff::new(vec!["k".into()], Vec::new(), "flag".into(), None)
+            .with_changes(Some("changes".into()))
+            .with_keep(vec![
+                ("old_a".into(), "reference.a".into()),
+                ("new_a".into(), "compare.a".into()),
+            ]);
+        d.second_input(&schema(&["k", "a"])).unwrap();
+        let s = d.output_schema(&schema(&["k", "a"])).unwrap();
+        let names: Vec<&str> = s.fields.iter().map(|f| f.name.as_str()).collect();
+        assert_eq!(names, ["k", "a", "changes", "flag", "old_a", "new_a"]);
+        for (i, v) in [["1", "x"], ["2", "y"]].iter().enumerate() {
+            d.apply(row(i as u64 + 1, v)).unwrap();
+        }
+        for (i, v) in [["1", "X"], ["3", "z"]].iter().enumerate() {
+            d.apply_second(row(i as u64 + 1, v)).unwrap();
+        }
+        let out: Vec<Row> = d.finish().unwrap().map(|r| r.unwrap()).collect();
+        let text = |r: &Row| -> Vec<String> { r.values.iter().map(|v| v.to_string()).collect() };
+        assert_eq!(
+            text(&out[0])[2..],
+            [
+                r#"{"changes":[{"a":{"from":"x","to":"X"}}]}"#,
+                "changed",
+                "x",
+                "X"
+            ]
+        );
+        assert_eq!(text(&out[1])[2..4], [r#"{"changes":[]}"#, "deleted"]);
+        assert!(out[1].values[5].is_null(), "no compared row");
+        assert!(out[2].values[4].is_null(), "no reference row");
+        // A kept column that already exists is refused.
+        let mut d = Diff::new(vec!["k".into()], Vec::new(), "flag".into(), None)
+            .with_keep(vec![("a".into(), "reference.a".into())]);
+        d.second_input(&schema(&["k", "a"])).unwrap();
+        let e = d.output_schema(&schema(&["k", "a"])).unwrap_err();
+        assert!(e.to_string().contains("twice"), "{e}");
+    }
+
+    /// Hop's merge rows with "align input layouts": columns either side
+    /// lacks are NULL.
+    #[test]
+    fn diff_aligns_different_columns() {
+        let mut d =
+            Diff::new(vec!["k".into()], vec!["s".into()], "flag".into(), None).aligned(true);
+        d.second_input(&schema(&["k", "s", "r"])).unwrap();
+        let s = d.output_schema(&schema(&["k", "n", "s"])).unwrap();
+        let names: Vec<&str> = s.fields.iter().map(|f| f.name.as_str()).collect();
+        assert_eq!(names, ["k", "n", "s", "r", "flag"]);
+        for (i, v) in [["1", "a", "x"], ["2", "b", "y"]].iter().enumerate() {
+            d.apply(row(i as u64 + 1, v)).unwrap();
+        }
+        for (i, v) in [["1", "x", "US"], ["3", "z", "EU"]].iter().enumerate() {
+            d.apply_second(row(i as u64 + 1, v)).unwrap();
+        }
+        let out: Vec<Row> = d.finish().unwrap().map(|r| r.unwrap()).collect();
+        let text = |r: &Row| -> Vec<String> {
+            r.values
+                .iter()
+                .map(|v| {
+                    if v.is_null() {
+                        "-".into()
+                    } else {
+                        v.to_string()
+                    }
+                })
+                .collect()
+        };
+        assert_eq!(text(&out[0]), ["1", "-", "x", "US", "identical"]);
+        assert_eq!(text(&out[1]), ["2", "b", "y", "-", "deleted"]);
+        assert_eq!(text(&out[2]), ["3", "-", "z", "EU", "new"]);
+    }
+
+    /// A cross join (every row is one key group) of 300 x 200 rows with a
+    /// 4 KB budget: the right rows go to temporary files, the pairs come
+    /// out one batch at a time, in order.
+    #[test]
+    fn cross_join_streams_large_groups() {
+        let mut j = Join::new(JoinType::Cross, Vec::new(), Vec::new(), Some(8 * 1024));
+        j.second_input(&schema(&["b"])).unwrap();
+        j.output_schema(&schema(&["a"])).unwrap();
+        for i in 0..300 {
+            j.apply(row(i, &[&format!("a{i}")])).unwrap();
+        }
+        for i in 0..200 {
+            j.apply_second(row(i, &[&format!("b{i}")])).unwrap();
+        }
+        assert!(j.budget < 200 * 40, "the right side must not fit in memory");
+        let mut n = 0usize;
+        for r in j.finish().unwrap() {
+            let r = r.unwrap();
+            let (a, b) = (n / 200, n % 200);
+            assert_eq!(r.values[0].to_string(), format!("a{a}"));
+            assert_eq!(r.values[1].to_string(), format!("b{b}"));
+            n += 1;
+        }
+        assert_eq!(n, 300 * 200);
+    }
+
+    /// An inner join whose key repeats on both sides: the right group is
+    /// spilled, the left rows stream.
+    #[test]
+    fn join_with_a_large_key_group() {
+        let mut j = Join::new(
+            JoinType::Inner,
+            vec!["k".into()],
+            vec!["k".into()],
+            Some(8 * 1024),
+        );
+        j.second_input(&schema(&["k", "b"])).unwrap();
+        j.output_schema(&schema(&["k", "a"])).unwrap();
+        for i in 0..100 {
+            j.apply(row(i, &["x", &format!("a{i}")])).unwrap();
+        }
+        j.apply(row(100, &["y", "alone"])).unwrap();
+        for i in 0..500 {
+            j.apply_second(row(i, &["x", &format!("b{i}")])).unwrap();
+        }
+        let rows: Vec<Row> = j.finish().unwrap().map(Result::unwrap).collect();
+        assert_eq!(rows.len(), 100 * 500);
+        assert_eq!(texts(vec![rows[501].clone()]), ["x,a1,x,b1"]);
     }
 }

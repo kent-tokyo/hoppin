@@ -30,6 +30,9 @@ pub enum JsonFormat {
     Lines,
     /// One array of objects.
     Array,
+    /// YAML (input only): a list, one mapping, or several documents
+    /// (`---`), each document one row.
+    Yaml,
 }
 
 impl JsonFormat {
@@ -39,9 +42,10 @@ impl JsonFormat {
             None | Some("" | "auto") => None,
             Some("lines" | "jsonl" | "ndjson" | "json-lines") => Some(JsonFormat::Lines),
             Some("array" | "json") => Some(JsonFormat::Array),
+            Some("yaml" | "yml") => Some(JsonFormat::Yaml),
             Some(other) => {
                 return Err(format!(
-                    "format `{other}` is not known; write format = \"lines\" (one object per line) or format = \"array\""
+                    "format `{other}` is not known; write format = \"lines\" (one object per line), format = \"array\" or format = \"yaml\""
                 ));
             }
         })
@@ -234,6 +238,10 @@ enum Records {
 /// The array of rows at dotted path `at` inside `doc` (the document itself
 /// when `at` is `None`).
 pub(crate) fn items_at(doc: J, at: Option<&str>) -> Result<Vec<J>, String> {
+    // `$`: the whole document is one row.
+    if at == Some("$") {
+        return Ok(vec![doc]);
+    }
     let mut node = doc;
     if let Some(p) = at {
         for part in p.split('.').filter(|s| !s.is_empty()) {
@@ -267,6 +275,65 @@ pub(crate) fn items_at(doc: J, at: Option<&str>) -> Result<Vec<J>, String> {
         }),
         _ => Err("the document is not an array of rows".into()),
     }
+}
+
+/// The last text value of a document, in document order.
+fn last_text(v: &mut J) -> Option<&mut String> {
+    match v {
+        J::String(s) => Some(s),
+        J::Array(a) => a.last_mut().and_then(last_text),
+        J::Object(m) => m.values_mut().next_back().and_then(last_text),
+        _ => None,
+    }
+}
+
+/// The rows of a YAML text: the documents (one row each), or the items
+/// of the one document's list (or the list at `at`). A plain value in a
+/// list becomes a row with it in the only column asked for (`value` when
+/// none or several are).
+fn yaml_items(text: &str, at: Option<&str>, columns: &[String]) -> Result<Vec<J>, String> {
+    let mut docs: Vec<J> =
+        serde_saphyr::from_multiple(text).map_err(|e| format!("not valid YAML: {e}"))?;
+    docs.retain(|d| !d.is_null());
+    if !text.ends_with('\n')
+        && let Some(last) = docs.last_mut().and_then(last_text)
+    {
+        // A block scalar (`|`) ending the file without a line break has
+        // none (the YAML reader adds one).
+        let body = last.trim_end_matches('\n');
+        if last.ends_with('\n')
+            && body
+                .lines()
+                .last()
+                .is_some_and(|l| text.trim_end().ends_with(l.trim()))
+        {
+            last.pop();
+        }
+    }
+    let doc = match docs.len() {
+        0 => return Ok(Vec::new()),
+        1 => docs.pop().expect("one"),
+        _ => J::Array(docs),
+    };
+    let doc = match (at, doc) {
+        (None, J::Object(m)) => J::Array(vec![J::Object(m)]),
+        (_, d) => d,
+    };
+    let key = match columns {
+        [one] => one.clone(),
+        _ => "value".to_string(),
+    };
+    Ok(items_at(doc, at)?
+        .into_iter()
+        .map(|v| match v {
+            J::Object(m) => J::Object(m),
+            other => {
+                let mut m = Map::new();
+                m.insert(key.clone(), other);
+                J::Object(m)
+            }
+        })
+        .collect())
 }
 
 /// The value at dotted path `at` inside `doc`, if there is one.
@@ -325,8 +392,12 @@ impl JsonSource {
             .unwrap_or_default();
         let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
         let mut reader: Box<dyn BufRead + Send> = Box::new(BufReader::new(file));
+        let yaml_name = path
+            .extension()
+            .is_some_and(|x| x.eq_ignore_ascii_case("yaml") || x.eq_ignore_ascii_case("yml"));
         let format = match format {
             Some(f) => f,
+            None if yaml_name => JsonFormat::Yaml,
             None => {
                 // The first character that is not a space or a BOM.
                 let buf = reader.fill_buf().map_err(|e| e.to_string())?;
@@ -350,6 +421,21 @@ impl JsonSource {
                     );
                 }
                 Records::Lines { reader, line: 0 }
+            }
+            JsonFormat::Yaml => {
+                let mut text = String::new();
+                reader
+                    .read_to_string(&mut text)
+                    .map_err(|e| format!("not UTF-8 text: {e}"))?;
+                let items = yaml_items(text.trim_start_matches('\u{feff}'), at, columns)?;
+                Records::Array(
+                    items
+                        .into_iter()
+                        .enumerate()
+                        .map(|(i, v)| (i as u64 + 1, v))
+                        .collect::<Vec<_>>()
+                        .into_iter(),
+                )
             }
             JsonFormat::Array => {
                 let mut text = String::new();
@@ -1175,5 +1261,15 @@ mod tests {
             .err()
             .unwrap();
         assert!(e.contains("path = \"data.items\""), "{e}");
+    }
+
+    #[test]
+    fn yaml_block_at_the_end_without_a_line_break() {
+        let rows = yaml_items("a: 1\nq: |\n  SELECT 1", None, &[]).unwrap();
+        assert_eq!(rows[0]["q"], "SELECT 1");
+        let rows = yaml_items("a: 1\nq: |\n  SELECT 1\n", None, &[]).unwrap();
+        assert_eq!(rows[0]["q"], "SELECT 1\n");
+        let rows = yaml_items("q: |\n  x\n  y\nb: z", None, &[]).unwrap();
+        assert_eq!(rows[0]["q"], "x\ny\n");
     }
 }

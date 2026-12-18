@@ -106,29 +106,31 @@ pub(crate) fn stored_name(name: &str) -> String {
 }
 
 impl OraConn {
-    pub(crate) fn run(&mut self, sql: &str) -> Result<(), DbError> {
+    pub(crate) fn run(&mut self, sql: &str) -> Result<u64, DbError> {
         let s = sql.trim();
         if s == ORACLE_BEGIN {
             self.conn.commit()?;
             self.in_tx = true;
-            return Ok(());
+            return Ok(0);
         }
         match s.to_ascii_uppercase().as_str() {
             "COMMIT" => {
                 self.in_tx = false;
-                return Ok(self.conn.commit()?);
+                self.conn.commit()?;
+                return Ok(0);
             }
             "ROLLBACK" => {
                 self.in_tx = false;
-                return Ok(self.conn.rollback()?);
+                self.conn.rollback()?;
+                return Ok(0);
             }
             _ => {}
         }
-        self.conn.execute(s, &[])?;
+        let n = self.conn.execute(s, &[])?.rows_affected();
         if !self.in_tx {
             self.conn.commit()?;
         }
-        Ok(())
+        Ok(n)
     }
 
     /// Every row of `sql`, as text.

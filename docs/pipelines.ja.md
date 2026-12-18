@@ -46,7 +46,7 @@ file = "out/売上_${YM}.csv"
 | 種類 | 設定 |
 |---|---|
 | `csv-input` | `file`。`encoding`（省略時は自動判定）、`delimiter`（自動判定。タブは `\t`）、`header`（`true` / `false`。自動判定） |
-| `json-input` | `file`。`format`（`lines`: 1 行に 1 オブジェクト、`array`。自動判定）、`path`（行の配列の位置 `data.items`）、`columns`（既定は先頭 1,000 行に出てくる全キー）。入れ子のオブジェクトはドット区切りの列（`customer.name`）、配列は JSON テキストのまま。数値は書かれた桁のまま（`0.10`、`12345678901234.567`）。`explode` で各レコード内の配列を行に展開する（[配列を行に展開](#配列を行に展開)） |
+| `json-input` | `file`。`format`（`lines`: 1 行に 1 オブジェクト、`array`、`yaml`: リスト、1 つのマッピング、`---` で区切った複数の文書で、それぞれ 1 行。自動判定し、`.yaml` / `.yml` は YAML として読む）、`path`（行の配列の位置 `data.items`。`"$"` は 1 つのオブジェクトだけの文書を 1 行として読む）、`columns`（既定は先頭 1,000 行に出てくる全キー）。入れ子のオブジェクトはドット区切りの列（`customer.name`）、配列は JSON テキストのまま。数値は書かれた桁のまま（`0.10`、`12345678901234.567`）。`explode` で各レコード内の配列を行に展開する（[配列を行に展開](#配列を行に展開)） |
 | `xml-input` | `file`、`loop`（1 行になる要素: `/orders/order`。先頭の `/` がなければ任意の深さ）、`fields`（列名 = その要素からのパス: `{ id = "@id", customer = "customer", city = "address/city" }`）。列はすべてテキスト（他の型は `cast` ステップで）。要素や属性がなければ NULL。パスは `/` 区切りの要素名、要素自身の `.`、末尾の `@属性` が使える。`ns:name` は `name` にも一致する。ファイルはストリームで読むので大きなファイルも扱える |
 | `parquet-input` | `file`。`columns`（既定はすべて、ファイルの順）。Parquet の `DECIMAL(p,s)` は正確な小数、整数は整数、`DATE` は日付、タイムスタンプはタイムスタンプとして読む（タイムゾーン付きで保存された値は UTC として読む）。その他の型（リスト・構造体・バイナリ）はテキストとして読む |
 | `rest-input` | `url`。`headers`（`{ Authorization = "Bearer ${API_TOKEN}" }`）、`method`（既定 `GET`。`POST` は `body` と一緒に）、`path`・`columns`・`explode` は `json-input` と同じ。ページ送り: `next`（次ページの URL がある応答内の位置 `links.next`。`cursor-param = "cursor"` を付けるとその値をカーソルとしてクエリに付けて送る）、または `page-param = "page"`（`page-start`、既定 1 から、行のないページまで）、どちらもなければ `Link: rel="next"` ヘッダー。`max-pages`（既定 1000）で終わらない取得を止める。HTTP 429・5xx は 3 回まで再試行（`Retry-After` に従う）。メッセージの URL はクエリを除いて表示し、ヘッダーは表示しない |
@@ -64,38 +64,64 @@ file = "out/売上_${YM}.csv"
 | `sort` | `columns = ["支店", "金額 desc"]`: 行を並べ替える（`desc` で降順、`ignore-case` で文字列を大文字・小文字の区別なしに比べる（例: `"名前 desc ignore-case"`）。空の値が先、数値は値の順、文字列は文字コード順。同じ値の行は元の順を保つ）。`memory`（[並べ替えと集計](#並べ替えと集計) を参照） |
 | `group-by` | `group = ["支店", "月"]`, `aggregates = { "売上" = "sum(金額)", "件数" = "count()" }`: グループごとに 1 行。グループ列の順に並ぶ。`group` がなければ全行で 1 行。`memory` |
 | `unique` | `columns = ["伝票番号"]`（省略時は全列）: 値ごとに最初の行を残し、残りを除く |
-| `join` | `left`・`right`（ステップ名）、`keys = ["商品コード"]`。`right-keys`（右側の列名が違うとき）、`how`（既定は `inner`。`left`・`right`・`full`）、`memory`。[結合とルックアップ](#結合とルックアップ) を参照 |
+| `join` | `left`・`right`（ステップ名）、`keys = ["商品コード"]`。`right-keys`（右側の列名が違うとき）、`how`（既定は `inner`。`left`・`right`・`full`。`cross` は `keys` なし）、`memory`。[結合とルックアップ](#結合とルックアップ) を参照 |
 | `lookup` | `from`（ルックアップ表のステップ）、`keys = { "商品コード" = "コード" }`（メインの列 = ルックアップ表の列。同じ名前なら `["コード"]`）、`values = ["商品名"]` または `{ "名前" = "商品名" }`（ルックアップ表の列 = 追加する列）、`defaults = { "商品名" = "不明" }`、`keep = "first"`（同じキーが複数あるとき最初の行を使う。既定は `"last"`）、`memory` |
 | `db-lookup` | `url` と `table`（または `query`）、ほかは `from` を除いて `lookup` と同じ。表は実行の最初に 1 回だけ読む。[結合とルックアップ](#結合とルックアップ) を参照 |
+| `db-query` | `url`、値の位置に `?` を書いた `query`、`params`（`?` に入れる列を順に。`["*"]` はすべての列）。行ごとにクエリを実行して結果の列を加える。結果が複数行なら複数行になり、0 行ならその行は捨てる（`outer = true` なら空の列で残す）。`keep-input = false` ではクエリの列だけを出力する。`execute = true` では SQL（`;` で区切った複数の文。どの文も最初の値から順に入れる）を実行するだけで、行はそのまま次へ渡す。`query-column`（`execute` のとき `query` の代わりに）は各行のその列を SQL として実行する。`inserted`、`updated`、`deleted`、`read` に列名を書くと、文が変更した（MERGE は更新として数える）または読んだ行数がその列に入る。`execute` のときはブランチの最後に置ける。値はクォートしたリテラルとして SQL に書き込む。表全体を 1 回読めば済む場合は `db-lookup` のほうが速い |
 | `switch` | `column`、`cases = { "通常" = "売上処理", "返品" = "返品処理" }`（値 = 次のステップ。`""` は空の値に一致）。`default`（それ以外の値の行き先。なければその行は除く）、`contains = true`（値がケースの文字を含めば一致。最初に一致したケースを使う）。名前を挙げたステップには switch からのホップが要る |
 | `append` | `head`・`tail`（ステップ名）: `head` の全行、続けて `tail` の全行（列は同じ）。`memory`（tail の行はその範囲で、超えた分は一時ファイルで待つ） |
 | `validate` | `rules = [{ column = "金額", required = true, min = "0" }, ...]`。`all = true`（1 行の違反を最初の 1 つだけでなくすべて報告）。[検証](#検証) を参照 |
 | `sequence` | `column`（追加する整数の列）。`start`（1）、`increment`（1）、`max`（これを超えたら最初の値に戻る）、`reset = ["顧客"]`（この列の値が前の行から変わったら最初の値に戻る） |
 | `split` | `column`、`separator = ","` または `pattern`（正規表現）、`into = ["都道府県", "市区町村"]`：分けた部分をこの文字列の列に入れ、元の列は除く（`keep = true` で残す）。部分が足りなければ空、余った部分は捨てる |
-| `split-rows` | `column`、`separator` または `pattern`：部分ごとに 1 行にする。`to`（元の列を置き換えず、この新しい列に部分を入れる）、`number`（部分の位置 1, 2, ... を入れる新しい列） |
+| `split-rows` | `column`、`separator` または `pattern`：部分ごとに 1 行にする。`to`（元の列を置き換えず、この新しい列に部分を入れる）、`number`（部分の位置 1, 2, ... を入れる新しい列）、`enclosure`（`separator` と一緒に使う。部分を囲み文字で囲める: `enclosure = '"'` なら `a,"b, c"` は `a` と `b, c`。中の二重の囲み文字は 1 文字） |
 | `json-explode` | JSON テキストの列 `column` の配列を、要素ごとに 1 行にする。`path`（JSON 内の配列の位置。`items` や `$.data.items`。既定は JSON そのもの）、`fields`（各要素から取り出す新しい文字列の列。`{ sku = "sku", "品名" = "product.name" }`。JSON の列の位置に入る。`fields` がなければ要素そのものが列を置き換える）、`number`（要素の位置を入れる新しい列）、`keep-empty`（既定 `true`: 配列が空・ない行は値が空の 1 行として残す。`false` で除く）、`keep = true`（`fields` と一緒に、JSON の列も残す）。[配列を行に展開](#配列を行に展開)を参照 |
 | `pivot` | `key`（値で新しい列を決める列）、`columns = ["4月", "5月"]`（キーの値。それぞれが列になる）と `value = "金額"`、または `{ key = "4月", name = "4月売上", value = "金額", aggregate = "sum" }` の形の項目。`aggregate`（同じグループの値のまとめ方：既定の `last`、`sum`、`count`、`avg`、`min`、`max`、`first`、`concat`）、`group`（グループの列。省くとキーと値以外のすべての列）、`memory`。グループごとに 1 行で、グループの列の順に並ぶ。キーと値の列は除き、ほかの列はグループの最後の値になる |
 | `unpivot` | `key`（ラベルを入れる新しい列）、`columns = ["4月", "5月"]` と `value = "金額"`（列ごとに 1 行にし、列名を `key` に、値を `value` に入れる）、または `{ column = "4月売上", key = "4月", value = "売上" }` の形の項目（値の列が複数のとき。同じ `key` の列は同じ行になる）。挙げた列は除く。元の列の型が混ざる値の列は文字列になる |
 | `window` | `columns = { "前回" = "lag(金額)", "次回" = "lead(金額)", "2つ前" = "lag(金額, 2)" }`：前の行（`lag`）または後の行（`lead`）の列の値。その行がなければ空。`group = ["顧客"]`（この列の値が変わると最初から数え直す）。同じグループの行は隣り合っている必要があるので、前に `sort` ステップを置く。保持するのは最大のオフセット分の行だけ |
-| `diff` | `reference`（古い行のステップ）、`compare`（新しい行のステップ）、`keys = ["コード"]`。`values`（比べる列。省くとキー以外のすべて）、`flag`（追加する列。既定は `flag`）、`memory`。各行に `identical`（同じ）、`changed`（変更）、`new`（追加）、`deleted`（削除）を付ける。削除の行は古い行、ほかは新しい行で、列は古い行に合わせ、キーの順に並ぶ。両方の入力はステップ自身が並べ替える（`memory` の範囲、超えたら一時ファイル） |
+| `repeat` | `columns = [{ to = "店舗", from = "店舗" }]`（それぞれに `when`）、`group`（値が変わると最初からやり直す列）。値を後続の行へ引き継ぐ（帳票のように最初の行にだけ値がある場合の「下へコピー」）。`when` の条件のとき `to` に `from` の値を入れ、それ以外は直前の値を保つ。`when = "not-null"`（既定。空でなければ取る）、`"first"`（グループの最初の行だけ）、または条件式（`"区分 = 'A'"`）。同じグループの行は隣り合っている必要がある |
+| `diff` | `reference`（古い行のステップ）、`compare`（新しい行のステップ）、`keys = ["コード"]`。`values`（比べる列。省くとキー以外のすべて）、`flag`（追加する列。既定は `flag`）、`changes`（変わった値を JSON で入れる新しい列: `{"changes":[{"name":{"from":"a","to":"b"}}]}`。変化がなければ空のリスト）、`keep`（どちらかの版の列をフラグの後ろにコピーする: `keep = { old_name = "reference.name", new_name = "compare.name" }`。その版に行がなければ NULL）、`align = true`（入力の列が違ってもよい。出力は古い行の列のあとに新しい行だけの列が続き、その版にない列は NULL）、`memory`。各行に `identical`（同じ）、`changed`（変更）、`new`（追加）、`deleted`（削除）を付ける。削除の行は古い行、ほかは新しい行で、列は古い行に合わせ、キーの順に並ぶ。両方の入力はステップ自身が並べ替える（`memory` の範囲、超えたら一時ファイル） |
 | `dimension` | `url`、`table`、`keys = { "顧客コード" = "code" }`（ナチュラルキー：行の列 = テーブルの列）、`key = "customer_tk"`（テクニカルキーの列）。`fields`（変わると新しい版を追加）、`update`（変わると現在の版を上書き）、`update-all`（変わるとすべての版を上書き）、`output`（テクニカルキーを入れる行の列。既定は `key`）、`version`、`valid-from` / `valid-to`（`date_from` / `date_to`）、`date`（変更日の列。既定は実行開始時刻）、`start` / `end`（`1900-01-01 00:00:00` / `2199-12-31 23:59:59`）。[ディメンション](#ディメンション) を参照 |
 | `pass` | 何もしない（Hop の Dummy の位置を保つ）。分岐の終わりに置ける（行は捨てる） |
 | `data-grid` | `columns = ["店舗", "金額"]`、`rows = [["東京", "1200"], ["大阪", ""]]`: 定義に書いた行（入力。すべて文字列で、空の値は NULL。数値や日付は `cast` で変換）。`repeat`（行を送る回数。既定 1） |
 | `abort` | `threshold`（通してよい行数。既定 0）、`message`: それより多くの行が届くと、エラーで実行を止め、何も書き込まない（チェック用。フィルターの `false` 側を `abort` へ）。分岐の終わりに置ける |
 | `log` | `columns`（既定はすべて）、`limit`（表示する行数）、`message`: 通る行を標準エラーに表示し、そのまま次へ送る。分岐の終わりに置ける |
-| `http` | 行ごとに 1 回リクエストを送り、応答を列として追加する。`url`（全行で同じ。`${...}` を使える）か `url-column`。`method`（既定 `GET`。`POST`、`PUT`、`PATCH`、`DELETE`、`HEAD`、`OPTIONS`）か `method-column`。`headers`（固定。`{ Authorization = "Bearer ${API_TOKEN}" }`）、`header-columns`（`{ X-Request-Id = "id" }`: ヘッダー = 列）、`params`（`{ q = "商品名" }`: クエリパラメーター = 列。NULL なら付けない）、`body-column`（本文として送る列。`content-type` の既定は `application/json`）。追加する列は `result`（応答本文。`result = "..."` で名前を変えられる）と、名前を指定したときの `status`（HTTP コード）、`time`（ミリ秒）、`response-headers`（JSON オブジェクト）。HTTP ステータスはそのまま残す（429・5xx は先に 3 回まで再試行）。送れなかったリクエスト（ホストが見つからない、接続拒否、タイムアウト）の行は不正行になる（`when = "error"` のホップで残せる）。リクエストは実行の途中で送るため、失敗した実行でも一部は送信済みのことがある。分岐の終わりに置ける |
-| `run-each` | 別のパイプラインまたはワークフロー（`file`、`.hoppin.toml`）を行ごとに 1 回、次の行の前に実行する。`params` は列から子のパラメーターを渡す（`{ YM = "month" }`: パラメーター = 列）、`values` は固定のテキストを渡す（`{ MODE = "daily" }`。`${NAME}` は置き換える）。子が使う名前には、このパイプラインの値も渡る。行はそのまま次へ流れる。子が失敗すると実行を止める。ただし `result`（true / false）、`errors`（0 / 1）、`message`（エラー内容。成功時は NULL）で追加する列を指定すると、すべての行が結果付きで流れる。子は終わった時点で出力を書き込む（このあと親の実行が失敗しても残る）。ブランチの終点にできる |
+| `http` | 行ごとに 1 回リクエストを送り、応答を列として追加する。`url`（全行で同じ。`${...}` を使える）か `url-column`。`method`（既定 `GET`。`POST`、`PUT`、`PATCH`、`DELETE`、`HEAD`、`OPTIONS`、または `LIST` などサーバー独自のメソッド）か `method-column`。`headers`（固定。`{ Authorization = "Bearer ${API_TOKEN}" }`）、`header-columns`（`{ X-Request-Id = "id" }`: ヘッダー = 列）、`params`（`{ q = "商品名" }`: クエリパラメーター = 列。NULL なら付けない）、`body-column`（本文として送る列。`content-type` の既定は `application/json`）。追加する列は `result`（応答本文。`result = "..."` で名前を変えられる）と、名前を指定したときの `status`（HTTP コード）、`time`（ミリ秒）、`response-headers`（JSON オブジェクト）。HTTP ステータスはそのまま残す（429・5xx は先に 3 回まで再試行）。送れなかったリクエスト（ホストが見つからない、接続拒否、タイムアウト）の行は不正行になる（`when = "error"` のホップで残せる）。リクエストは実行の途中で送るため、失敗した実行でも一部は送信済みのことがある。分岐の終わりに置ける |
+| `run-each` | 別のパイプラインまたはワークフロー（`file`、`.hoppin.toml`）を行ごとに 1 回、次の行の前に実行する。`file-column` を使うと、行ごとに列からファイルを取る（`.hpl` / `.hwf` の名前なら、隣に取り込んだ `.hoppin.toml` を実行する）。`params` は列から子のパラメーターを渡す（`{ YM = "month" }`: パラメーター = 列）、`values` は固定のテキストを渡す（`{ MODE = "daily" }`。`${NAME}` は置き換える）。子が使う名前には、このパイプラインの値も渡る。行はそのまま次へ流れる。子が失敗すると実行を止める。ただし `result`（true / false）、`errors`（0 / 1）、`message`（エラー内容。成功時は NULL）で追加する列を指定すると、すべての行が結果付きで流れる。子は終わった時点で出力を書き込む（このあと親の実行が失敗しても残る）。`group = ["key"]`（同じグループの行は隣り合っていること）または `group-size = 100` を使うと、グループごとに 1 回実行し、グループの行を結果行として渡す（子は `from-result` で読む。パラメーターはグループの最初の行から取る。`file-column` の値が変わるところでもグループを区切る）。さらに `results = { total = "integer" }` を指定すると、入力行の代わりに、子が `to-result` で返した行（指定した列と型）を出力する。ブランチの終点にできる |
 | `set-variables` | `columns = { "合計" = "TOTAL" }`（列 = 変数）、`defaults = { TOTAL = "0" }`: 行をそのまま次へ送り、1 行の値を変数として残す。[ワークフロー](workflows.ja.md)ではパイプラインの後のアクションが `${TOTAL}` として使える。行がない（または値が空の）ときは既定値か空。2 行以上なら実行を止める。分岐の終わりに置ける |
+| `to-result` | （設定なし）行をそのまま次へ送り、[ワークフロー](workflows.ja.md)に渡す。次のパイプラインアクションが `from-result` で読む（Hop の Copy rows to result）。値はテキストとして渡す。分岐の終わりに置ける |
+| `from-result` | `columns = ["code", "qty"]`（省略すると渡された列）: 前のパイプラインが `to-result` で渡した行を読む入力（Hop の Get rows from result）。その行にない列は NULL。値はテキスト（必要なら `cast` を追加）。単独で実行すると行は 0 件 |
 | `detect-empty` | なし: 入力に行がなければ NULL の行を 1 行送り、あれば何も送らない |
-| `file-list` | `folder`。`pattern`（`*` と `?`。既定 `*`）、`subfolders`（false）、`types`（`files`、`folders`、`all`。既定 `files`）、`fail-if-none`（false）: 一致したものを 1 件 1 行で、並べ替えて送る。列は `filename`（フルパス）、`short_filename`、`path`、`type`（`file` か `folder`）、`size`、`lastmodifiedtime`（UTC）、`extension`（入力） |
+| `file-list` | `folder`。`pattern`（`*` と `?`。既定 `*`）、`subfolders`（false）、`types`（`files`、`folders`、`all`。既定 `files`）、`fail-if-none`（false）、`content`（false）、`regex`（`pattern` の代わりに、ファイル名全体に一致させる正規表現。例: `"main-[0-9]+-.*\\.hwf"`）: 一致したものを 1 件 1 行で、並べ替えて送る。列は `filename`（フルパス）、`short_filename`、`path`、`type`（`file` か `folder`）、`size`、`lastmodifiedtime`（UTC）、`extension`。`content = true` で各ファイルの文字列（UTF-8。1 ファイルずつ読む）を `content` 列に加える（入力） |
+| `properties-input` | `file`。`required`（true。`false` ならファイルがないとき行なし）: Java の `.properties` ファイルの 1 項目を 1 行とし、`key` と `value` を送る（コメント、`=`・`:`・空白の区切り、継続行、`\uXXXX` は Java と同じに読む。同じキーが 2 回あれば後の値）（入力） |
+| `kafka-input` | `servers`（`"host:9092"`。カンマ区切り）、`topic`。`from`（`"earliest"`（既定）または `"latest"`）、`idle-ms`（新しいレコードが来ないままこの時間が過ぎたら終わる。既定 5000）、`max-ms`、`max-rows`。トピックの全パーティションのレコードを読む。列は `key`、`message`（テキスト）、`topic`、`partition`、`offset`、`timestamp`（ミリ秒）。コンシューマーグループはなく、毎回最初（または最新）のレコードから読み、何もコミットしない。平文の接続のみ（TLS / SASL は未対応） |
+| `kafka-output` | `servers`、`topic`（または行ごとのトピックを表す列 `topic-column`）、`message`（レコードの値として送る列）、`key`（任意。同じキーのレコードは同じパーティションへ）。行ごとにレコードを送り（1,000 件ずつまとめて）、行はそのまま次へ渡す。レコードは実行の最後ではなく、行が流れるたびに送られる。ブランチの終点にできる |
 | `csv-output` | `file`。`encoding`（UTF-8）、`delimiter`（`,`） |
 | `excel-output` | `file`（`.xlsx`） |
 | `json-output` | `file`。`format`（既定 `lines`、または `array`）。数値は正確な桁で、日付は ISO 形式の文字列で書く |
+| `xml-output` | `file`、`template`: 書き出す XML 文書。値の入る所（テキストや属性）に `{列名}` を書き、繰り返す要素に `hoppin:each` を付ける。`"row"` は 1 行ごとに 1 要素、列名（`"customer"` や `"region, customer"`）は値が同じ行の並びごとに 1 要素（先にその列で並べ替えておく）。繰り返す要素は最上位要素からの 1 本の経路上に置く。それ以外の要素は親の中に 1 回、最初の行の値で書く。`<hoppin:xml column="extra"/>` は列に入った XML をそのまま書く（`strip="true"` で外側の要素を外す）。`{{`・`}}` は波かっこそのもの。NULL の `{列名}` は属性を省き、要素は空（`<qty/>`）で書く。`empty-elements = false` なら要素も省く。`compact = true` で改行なし。行は届いた順に書く。下の例を参照 |
 | `parquet-output` | `file`。`compression`（既定 `snappy`、`zstd`、`none`）。列の型は行の型から決まる: `decimal(p,s)` → `DECIMAL(p,s)`、整数 → `INT64`、日付 → `DATE`、タイムスタンプ → タイムゾーンなしのマイクロ秒、テキスト → UTF-8 文字列。型は `cast` ステップで指定する。列の小数桁を超える値はエラーにし、丸めない。100 万行で約 1.2 秒（37 MB の CSV が 7 MB） |
 | `db-output` | `url`、`table`。`truncate`（`true`: 先にテーブルの行を削除）。`mode`（既定 `insert`、`insert-new`、`upsert`、`update`、`delete`）と `keys`（省略時はテーブルの主キー）、任意で `update` |
 | `db-sync` | `url`、`table`。`keys`（既定はテーブルの主キー）、`update`（更新で上書きする列。既定はキー以外すべて）、`flag`（既定 `flag`）、`insert-when`（`new`）、`update-when`（`changed`）、`delete-when`（`deleted`）: `diff` の結果をテーブルに反映する。new の行は追加（既にあるキーはそのまま）、changed の行は更新、deleted の行は削除し、それ以外の行は書かない。フラグの列は書き込まない。操作ごとに別のトランザクションで、すべて準備してからコミットする。同じ入力でもう一度実行しても何も変わらない |
 
 すべてのステップに `name`（重複不可）があり、`note` も書ける。入力の列は `cast` で変換するまで文字列。
+
+**XML 出力。** 注文を顧客ごとにまとめ、1 行ごとに `<order>` を書く例:
+
+```toml
+[[steps]]
+name = "orders xml"
+type = "xml-output"
+file = "orders.xml"
+template = '''
+<orders>
+  <customer hoppin:each="customer" name="{customer}">
+    <order hoppin:each="row" id="{id}">
+      <total>{total}</total>
+    </order>
+  </customer>
+</orders>
+'''
+```
 
 **複数ファイルを 1 つの入力に。** `csv-input`・`excel-input`・`json-input`・`parquet-input`・`xml-input` はファイル名に `*` と `?` を書ける。`file = "data/売上_*.csv"` は、フォルダー内の一致するファイルをすべて名前順に続けて読む。ファイルの列は同じ名前・同じ順序である必要がある。あるファイルでは整数、別のファイルでは小数として読んだ列は小数に、ほかの違いは文字列にそろえる。一致するファイルがなければ実行を止める（ローカルのファイルのみ。フォルダー部分はそのまま使う）。
 
@@ -247,10 +273,10 @@ regex_replace(電話, '[^0-9]', '')
 | 種類 | 関数 |
 |---|---|
 | 空の値 | `coalesce(a, b, ...)`（`nvl`、`if_null` も可）、`null_if(a, b)`、`if(条件, a, b)` |
-| 文字列 | `trim`、`ltrim`、`rtrim`（全角空白も除く）、`upper`、`lower`、`initcap`、`length`、`left(s, n)`、`right(s, n)`、`substr(s, 開始[, 長さ])`（1 始まり、文字単位）、`replace(s, 検索, 置換)`、`regex_replace(s, パターン, 置換)`（グループは `$1`）、`regex_match(s, パターン)`、`regex_extract(s, パターン[, グループ])`、`pad_left(s, n[, 文字])`、`pad_right`、`concat(...)`、`csv_line(区切り, 囲み文字, 値...)`（区切り・囲み文字・改行を含む値だけ囲み、囲み文字は二重にする。CSV の 1 行）、`only_digits`、`remove_digits`、`split_part(s, 区切り, n)`、`json_value(json, パス)`（JSON の文字列から値を 1 つ取り出す: `$.data.items[0].name`。オブジェクトと配列は JSON の文字列、ないパスは空）、`normalize_width`（全角英数を半角、半角カナを全角に） |
-| 数値 | `round(x[, 桁])`（四捨五入。負の桁で十の位・百の位…に丸める）、`round_half_even(x[, 桁])`（銀行丸め）、`floor`、`ceil`、`abs`、`mod(a, b)` |
-| 日付 | `year`、`month`、`day`、`quarter`、`day_of_week`（月曜 = 1 … 日曜 = 7）、`day_of_year`、`week_of_year`（ISO 週番号）、`hour`、`minute`、`second`、`add_days(d, n)`、`add_months(d, n)`（31 日は月末日に合わせる）、`add_hours`、`add_minutes`、`add_seconds`、`days_between(開始, 終了)`、`first_day`、`last_day` |
-| 変換 | `to_date(s[, パターン])`、`to_timestamp(s[, パターン])`（パターン省略時は入力ファイルと同じ日付表記を読む: `2026/11/4`、`20261104`、`令和8年11月4日` など）、`format_date(d, パターン)`、`to_text`、`to_number`（業務表記を読む）、`to_integer`（小数はリジェクト） |
+| 文字列 | `trim`、`ltrim`、`rtrim`（全角空白も除く）、`upper`、`lower`、`initcap`、`length`、`left(s, n)`、`right(s, n)`、`substr(s, 開始[, 長さ])`（1 始まり、文字単位）、`replace(s, 検索, 置換)`、`regex_replace(s, パターン, 置換[, そのまま])`（グループは `$1`。4 番目に `true` を渡すと置換文字列をそのまま使う）、`regex_match(s, パターン)`、`regex_extract(s, パターン[, グループ])`、`pad_left(s, n[, 文字])`、`pad_right`、`concat(...)`、`csv_line(区切り, 囲み文字, 値...)`（区切り・囲み文字・改行を含む値だけ囲み、囲み文字は二重にする。CSV の 1 行）、`only_digits`、`remove_digits`、`split_part(s, 区切り, n)`、`json_value(json, パス)`（JSON の文字列から値を 1 つ取り出す: `$.data.items[0].name`。オブジェクトと配列は JSON の文字列、ないパスは空）、`normalize_width`（全角英数を半角、半角カナを全角に）、`md5(...)`・`sha1`・`sha256`・`sha384`・`sha512`（値を順につないだものの 16 進ダイジェスト。NULL は空として扱い、すべて NULL なら NULL）、`crc32(...)`・`adler32(...)`（数値）、`uuid()`（ランダムな UUID、バージョン 4）、`random_text()`（0-9 と a-v のランダムな 26 文字）、`vector_text(s)`（`[1, 2.5]` のようなベクトルを `[1.0,2.5]` と書く）、`hex_bytes(s)`（16 進の文字列をバイトごとの 10 進数にして `-` でつなぐ: `e3b0` → `227-176`） |
+| 数値 | `round(x[, 桁])`（四捨五入。負の桁で十の位・百の位…に丸める）、`round_half_even(x[, 桁])`（銀行丸め）、`round_up(x[, 桁])`（切り上げ。0 から遠ざける）、`round_down(x[, 桁])`（切り捨て。0 に近づける）、`floor`、`ceil`、`abs`、`mod(a, b)`、`power(a, b)`（べき乗）、`random()`（0 以上 1 未満の乱数。行ごとに変わる）、`random_int()`（ランダムな整数） |
+| 日付 | `today()`、`now()`（式を評価した時点、ローカル時刻）、`make_date(年, 月, 日)`、`year`、`month`、`day`、`quarter`、`day_of_week`（月曜 = 1 … 日曜 = 7）、`day_of_year`、`week_of_year`（ISO 週番号）、`hour`、`minute`、`second`、`add_days(d, n)`、`add_months(d, n)`（31 日は月末日に合わせる）、`add_hours`、`add_minutes`、`add_seconds`、`days_between(開始, 終了)`、`first_day`、`last_day` |
+| 変換 | `to_date(s[, パターン])`、`to_timestamp(s[, パターン])`（パターン省略時は入力ファイルと同じ日付表記を読む: `2026/11/4`、`20261104`、`令和8年11月4日` など）、`format_date(d, パターン)`、`to_text(x[, 小数桁数])`（桁数を指定すると数値をちょうどその桁数で書く: `to_text(60, 1)` は `60.0`）、`to_number`（業務表記を読む）、`to_integer`（小数はリジェクト） |
 
 日付パターン: `yyyy`、`yy`、`MM`、`M`、`dd`、`d`、`HH`、`mm`、`ss`、`SSS`。それ以外の文字（`/`、`-`、`年`）はそのまま。英字はシングルクォートで囲む（`'T'`）。正規表現と日付パターンは引用符で囲んだ文字列で書き、実行前に検査する。
 
@@ -267,7 +293,7 @@ aggregates = { "売上" = "sum(金額)", "件数" = "count()", "顧客数" = "co
 memory = "512MB"
 ```
 
-集計関数: `sum(列)`、`avg(列)`、`min`、`max`、`count(列)`（列が空でない行数）、`count()`（全行数）、`count_distinct(列)`、`first(列)`、`last(列)`（最初・最後の空でない値）、`concat(列[, 区切り])`（省略時は `, `）。`sum` と `avg` は正確な 10 進数で計算し、数値でない値（`1,234` などの業務表記は数値扱い）がある行はリジェクトする。`min` と `max` は数値は値の順、日付は日付順、文字列は文字コード順で比べる。
+集計関数: `sum(列)`、`avg(列)`、`min`、`max`、`count(列)`（列が空でない行数）、`count()`（全行数）、`count_distinct(列)`、`first(列)`、`last(列)`（最初・最後の空でない値）、`first_value(列)`、`last_value(列)`（空の値も含む）、`concat(列[, 区切り])`（省略時は `, `）、`median(列)`、`percentile(列, 90)`（Apache Hop と同じく隣り合う値の間を補間）、`percentile_nearest(列, 90)`（最近接順位法。グループ内の値のどれか）、`stddev(列)`（母標準偏差）、`stddev_sample(列)`（標本標準偏差。1 行だけのグループは空）。`sum` と `avg` は正確な 10 進数で計算し、数値でない値（`1,234` などの業務表記は数値扱い）がある行はリジェクトする。`min` と `max` は数値は値の順、日付は日付順、文字列は文字コード順で比べる。
 
 `sort` と `group-by` は `memory`（既定 `256MB`。`KB`・`MB`・`GB`）まで行をメモリに置く。超えた分は並べ替えた塊を一時ファイルに書いてから併合するので、メモリより大きい入力も扱える（その分ディスク I/O が増える）。一時ファイルはシステムの一時フォルダー（`TMPDIR` / `TEMP`）に作り、実行の終わりに（失敗したときも）削除する。
 
@@ -301,7 +327,7 @@ to = "商品照合"
 
 どちらのステップも、2 つの入力それぞれからのホップが要る（join は `left` と `right` から、lookup は `from` とメインのステップから）。
 
-- **`join`** は左の各行を、キーが等しい右の全行と組にする。`inner` は組になった行だけ、`left` は相手のない左の行も、`right` は右の行も、`full` は両方を残す（ない側は空）。出力は左の列、続けて右の列。既にある名前の右の列には Apache Hop と同じく `_1` を付ける（`商品コード_1`）。行はキーの順に並べて出すので、入力に並べ替えステップは要らない。空のキー同士は Hop の Merge Join と同じく一致する。両入力は `memory`（既定 `256MB`、片側に半分ずつ）までメモリに置き、超えた分は一時ファイルに退避する。
+- **`join`** は左の各行を、キーが等しい右の全行と組にする。`inner` は組になった行だけ、`left` は相手のない左の行も、`right` は右の行も、`full` は両方を残す（ない側は空）。出力は左の列、続けて右の列。既にある名前の右の列には Apache Hop と同じく `_1` を付ける（`商品コード_1`）。行はキーの順に並べて出すので、入力に並べ替えステップは要らない。空のキー同士は Hop の Merge Join と同じく一致する。両入力は `memory`（既定 `256MB`、片側に半分ずつ）までメモリに置き、超えた分は一時ファイルに退避する。`how = "cross"` は `keys` を取らず、左の全行と右の全行をすべて組にする（直積。Hop の Join rows と同じ）。範囲などの結合条件は後ろに `filter` を置く。組は送り出すときに少しずつ作るので、出力全体をメモリに持つことはない。使うメモリは 1 つのキーの右の行（`memory` の半分まで。超えた分は一時ファイル）と 1 回分の出力だけで、出力行数には比例しない。10,000 行と 10,000 行のクロス結合は 1 億行を出すので、実行前に行数を確かめること。
 - **`lookup`** は、キーが等しいルックアップ表の行から `values` の列をメインの各行に追加する。メインの行の順は保ち、一致しない行には `defaults`（なければ空）を入れる。同じキーが表に複数あるときは、Hop の Stream Lookup と同じく最後の行を使う（`keep = "first"` なら最初の行）。ルックアップ表はメモリに置く。表がそろう前に届いたメインの行は `memory` まではメモリで、超えた分は一時ファイルで待つ。
 - **`db-lookup`** は、ルックアップ表がデータベースのテーブルまたはクエリ（`db-input` と同じ `url`・`table`・`query`）の `lookup`。行ごとに問い合わせず、実行の最初に 1 回だけ読む。同じキーが複数あるときは Hop の Database Lookup と同じく最初の行を使う（どれを使うかは `query` の `ORDER BY` で決める）。ステップ一覧では読み込みを `<ステップ名> (lookup table)` と表示する。
 - キー列の型は両側で同じにする（違うときは `cast` ステップを追加。エラーでどの列か示す）。
@@ -386,7 +412,7 @@ Web UI のパイプラインエディターは、各ステップを描く位置�
 3. `--env-file FILE` で指定した環境ファイル（`NAME=VALUE` の行。`#` のコメント行、`export `、引用符を使える）
 4. `[parameters]` の既定値
 
-`[parameters]` の既定値の中でも `${OTHER}` を使える。`${NAME:-文字列}` は、`NAME` に値がないか空のときに `文字列` を使う。それ以外で値のない名前があれば、読み込みを始める前に止まる。`--param` は `[parameters]` にある名前だけを受け付けるので、打ち間違いに気づける。
+`[parameters]` の既定値の中でも `${OTHER}` を使える。`${NAME:-文字列}` は、`NAME` に値がないか空のときに `文字列` を使う。`${HOPPIN_DIR}` は実行中の定義ファイルのフォルダー（`/` 区切りの絶対パス）で、`${HOPPIN_DIR}/../data` のように書けばファイルをまとめて移動しても動く。`hoppin hop import` は Hop の `PROJECT_HOME` をこの形で書く。`${HOPPIN_TEMP}` はシステムの一時ファイル用フォルダー（Hop の `${java.io.tmpdir}` はこれに変換する）。それ以外で値のない名前があれば、読み込みを始める前に止まる。`--param` は `[parameters]` にある名前だけを受け付けるので、打ち間違いに気づける。
 
 `hoppin vars sales.toml`（`--param` と `--env-file` は `hoppin run` と同じ）は、実行に使う値とその出どころ、値のない名前を一覧で示す。名前に PASSWORD、PWD、SECRET、TOKEN、KEY、CREDENTIAL を含む値と、URL の中のパスワードは伏せ字にする。
 

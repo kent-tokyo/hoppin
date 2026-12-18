@@ -497,3 +497,289 @@ to = "完了"
     let e = hoppin_engine::workflow::run(&wf, &o).unwrap_err();
     assert!(e.contains("no action `確忍`"), "{e}");
 }
+
+/// `to-result` hands a pipeline's rows to the next pipeline in the
+/// workflow, which reads them with `from-result` (a missing column is
+/// NULL); run on its own, `from-result` gives no rows.
+#[test]
+fn rows_pass_between_pipelines() {
+    let d = dir("result-rows");
+    std::fs::write(
+        d.join("出す.hoppin.toml"),
+        r#"
+format = 1
+name = "出す"
+
+[[steps]]
+name = "行"
+type = "data-grid"
+columns = ["コード", "数量"]
+rows = [["A", "2"], ["B", ""]]
+
+[[steps]]
+name = "渡す"
+type = "to-result"
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        d.join("受ける.hoppin.toml"),
+        r#"
+format = 1
+name = "受ける"
+
+[[steps]]
+name = "受け取り"
+type = "from-result"
+columns = ["コード", "数量", "備考"]
+
+[[steps]]
+name = "書く"
+type = "csv-output"
+file = "out.csv"
+"#,
+    )
+    .unwrap();
+    let wf = hoppin_engine::workflow::parse(
+        r#"
+format = 1
+name = "受け渡し"
+
+[[actions]]
+name = "出す"
+type = "pipeline"
+file = "出す.hoppin.toml"
+
+[[actions]]
+name = "受ける"
+type = "pipeline"
+file = "受ける.hoppin.toml"
+
+[[hops]]
+from = "出す"
+to = "受ける"
+"#,
+    )
+    .unwrap();
+    let r = hoppin_engine::workflow::run(&wf, &opts(&d)).unwrap();
+    assert!(r.ok, "{:?}", r.actions);
+    assert_eq!(read(&d, "out.csv"), "コード,数量,備考\nA,2,\nB,,\n");
+
+    let alone = hoppin_engine::definition::read(&d.join("受ける.hoppin.toml")).unwrap();
+    hoppin_engine::runner::run(&alone, &opts(&d)).unwrap();
+    assert_eq!(read(&d, "out.csv"), "コード,数量,備考\n");
+
+    // Without `columns`: the columns handed on.
+    std::fs::write(
+        d.join("受ける.hoppin.toml"),
+        "format = 1\nname = \"受ける\"\n[[steps]]\nname = \"受け取り\"\ntype = \"from-result\"\n[[steps]]\nname = \"書く\"\ntype = \"csv-output\"\nfile = \"out.csv\"\n",
+    )
+    .unwrap();
+    let r = hoppin_engine::workflow::run(&wf, &opts(&d)).unwrap();
+    assert!(r.ok, "{:?}", r.actions);
+    assert_eq!(read(&d, "out.csv"), "コード,数量\nA,2\nB,\n");
+}
+
+/// `how = "cross"`: every left row with every right row.
+#[test]
+fn cross_join_pairs_every_row() {
+    let d = dir("cross-join");
+    let def = hoppin_engine::definition::parse(
+        r#"
+format = 1
+name = "cross"
+
+[[steps]]
+name = "a"
+type = "data-grid"
+columns = ["x"]
+rows = [["1"], ["2"]]
+
+[[steps]]
+name = "b"
+type = "data-grid"
+columns = ["y"]
+rows = [["p"], ["q"], ["r"]]
+
+[[steps]]
+name = "j"
+type = "join"
+left = "a"
+right = "b"
+how = "cross"
+
+[[steps]]
+name = "out"
+type = "csv-output"
+file = "out.csv"
+
+[[hops]]
+from = "a"
+to = "j"
+
+[[hops]]
+from = "b"
+to = "j"
+
+[[hops]]
+from = "j"
+to = "out"
+"#,
+    )
+    .unwrap();
+    hoppin_engine::runner::run(&def, &opts(&d)).unwrap();
+    let out = read(&d, "out.csv");
+    let mut lines: Vec<&str> = out.lines().skip(1).collect();
+    lines.sort();
+    assert_eq!(lines, ["1,p", "1,q", "1,r", "2,p", "2,q", "2,r"]);
+}
+
+#[test]
+fn xml_output_follows_the_template() {
+    let d = dir("xml-output");
+    let def = parse(
+        r#"
+format = 1
+name = "xml"
+
+[[steps]]
+name = "a"
+type = "data-grid"
+columns = ["region", "id"]
+rows = [["EU", "1"], ["EU", "2"], ["US", "3"]]
+
+[[steps]]
+name = "out"
+type = "xml-output"
+file = "out.xml"
+compact = true
+template = '''
+<regions>
+  <region hoppin:each="region" code="{region}">
+    <order hoppin:each="row">{id}</order>
+  </region>
+</regions>
+'''
+
+[[hops]]
+from = "a"
+to = "out"
+"#,
+    )
+    .unwrap();
+    // The definition survives a round trip through TOML.
+    assert_eq!(parse(&def.to_toml()).unwrap().steps, def.steps);
+    run(&def, &opts(&d)).unwrap();
+    assert_eq!(
+        read(&d, "out.xml"),
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<regions><region code=\"EU\"><order>1</order><order>2</order></region><region code=\"US\"><order>3</order></region></regions>"
+    );
+    let e = parse(&def.to_toml().replace("{id}", "{id"))
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("`template`"), "{e}");
+}
+
+#[test]
+fn properties_and_file_contents() {
+    let d = dir("props");
+    std::fs::write(
+        d.join("app.properties"),
+        "# settings\nhost = db.local\nport: 5432\n",
+    )
+    .unwrap();
+    std::fs::create_dir_all(d.join("notes")).unwrap();
+    std::fs::write(d.join("notes/a.txt"), "first").unwrap();
+    std::fs::write(d.join("notes/b.txt"), "second\nline").unwrap();
+    let def = parse(
+        r#"
+format = 1
+name = "props"
+
+[[steps]]
+name = "p"
+type = "properties-input"
+file = "app.properties"
+
+[[steps]]
+name = "out"
+type = "csv-output"
+file = "props.csv"
+
+[[steps]]
+name = "missing"
+type = "properties-input"
+file = "none.properties"
+required = false
+
+[[steps]]
+name = "out2"
+type = "csv-output"
+file = "none.csv"
+
+[[steps]]
+name = "files"
+type = "file-list"
+folder = "notes"
+content = true
+
+[[steps]]
+name = "keep"
+type = "select"
+columns = ["short_filename", "content"]
+
+[[steps]]
+name = "by regex"
+type = "file-list"
+folder = "notes"
+regex = "[a]\\.txt"
+
+[[steps]]
+name = "out4"
+type = "csv-output"
+file = "regex.csv"
+
+[[hops]]
+from = "by regex"
+to = "out4"
+
+[[steps]]
+name = "out3"
+type = "csv-output"
+file = "notes.csv"
+
+[[hops]]
+from = "p"
+to = "out"
+
+[[hops]]
+from = "missing"
+to = "out2"
+
+[[hops]]
+from = "files"
+to = "keep"
+
+[[hops]]
+from = "keep"
+to = "out3"
+"#,
+    )
+    .unwrap();
+    assert_eq!(parse(&def.to_toml()).unwrap().steps, def.steps);
+    run(&def, &opts(&d)).unwrap();
+    assert_eq!(
+        read(&d, "props.csv"),
+        "key,value\nhost,db.local\nport,5432\n"
+    );
+    assert_eq!(read(&d, "none.csv"), "key,value\n");
+    let listed = read(&d, "regex.csv");
+    assert!(
+        listed.contains("a.txt") && !listed.contains("b.txt"),
+        "{listed}"
+    );
+    assert_eq!(
+        read(&d, "notes.csv"),
+        "short_filename,content\na.txt,first\nb.txt,\"second\nline\"\n"
+    );
+}
