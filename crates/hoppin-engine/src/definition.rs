@@ -418,6 +418,10 @@ pub enum StepKind {
         regex: bool,
         to: Option<String>,
         number: Option<String>,
+        /// Parts may be enclosed in this character (`"`): a separator
+        /// inside is part of the value, the enclosure is removed and a
+        /// doubled one is one character.
+        enclosure: Option<String>,
     },
     /// One row per element of a JSON array held as text in a column (see
     /// [`crate::json::JsonExplode`]).
@@ -469,6 +473,12 @@ pub enum StepKind {
         /// Columns compared (all but the keys when empty).
         values: Vec<String>,
         flag: String,
+        /// A column with the changed values as JSON
+        /// (`{"changes":[{"name":{"from":"a","to":"b"}}]}`).
+        changes: Option<String>,
+        /// Columns copied from either version: new name → `reference.col`
+        /// or `compare.col` (empty when that version has no row).
+        keep: Vec<(String, String)>,
         memory: Option<String>,
     },
     /// A slowly changing dimension (type 2) in a database table.
@@ -1200,12 +1210,28 @@ pub fn step_keys(ty: &str) -> Option<&'static [&'static str]> {
         "validate" => &["rules", "all"],
         "sequence" => &["column", "start", "increment", "max", "reset"],
         "split" => &["column", "separator", "pattern", "into", "keep"],
-        "split-rows" => &["column", "separator", "pattern", "to", "number"],
+        "split-rows" => &[
+            "column",
+            "separator",
+            "pattern",
+            "to",
+            "number",
+            "enclosure",
+        ],
         "json-explode" => &["column", "path", "fields", "number", "keep-empty", "keep"],
         "pivot" => &["key", "value", "aggregate", "columns", "group", "memory"],
         "unpivot" => &["key", "value", "columns"],
         "window" => &["group", "columns"],
-        "diff" => &["reference", "compare", "keys", "values", "flag", "memory"],
+        "diff" => &[
+            "reference",
+            "compare",
+            "keys",
+            "values",
+            "flag",
+            "changes",
+            "keep",
+            "memory",
+        ],
         "dimension" => &[
             "url",
             "table",
@@ -1256,7 +1282,15 @@ pub fn step_keys(ty: &str) -> Option<&'static [&'static str]> {
             "content",
             "regex",
         ],
-        "run-each" => &["file", "params", "values", "result", "errors", "message"],
+        "run-each" => &[
+            "file",
+            "file-column",
+            "params",
+            "values",
+            "result",
+            "errors",
+            "message",
+        ],
         _ => return None,
     })
 }
@@ -1935,12 +1969,26 @@ fn parse_step(t: &Table, n: usize) -> Result<StepDef, String> {
                     keep,
                 }
             } else {
+                let enclosure = opt("enclosure")?.filter(|e| !e.is_empty());
+                if let Some(e) = &enclosure {
+                    if e.chars().count() != 1 {
+                        return Err(format!(
+                            "{what}: `enclosure` is one character (enclosure = '\"'), not `{e}`"
+                        ));
+                    }
+                    if regex {
+                        return Err(format!(
+                            "{what}: `enclosure` works with `separator`, not with `pattern`"
+                        ));
+                    }
+                }
                 StepKind::SplitRows {
                     column,
                     separator,
                     regex,
                     to: opt("to")?,
                     number: opt("number")?,
+                    enclosure,
                 }
             }
         }
@@ -2060,6 +2108,24 @@ fn parse_step(t: &Table, n: usize) -> Result<StepDef, String> {
                     None => Vec::new(),
                 },
                 flag: opt("flag")?.unwrap_or_else(|| "flag".into()),
+                changes: opt("changes")?,
+                keep: match get("keep") {
+                    Some(v) => {
+                        let keep = pairs(v, "keep").map_err(|e| format!("{what}: {e}"))?;
+                        for (to, from) in &keep {
+                            let ok = from.split_once('.').is_some_and(|(s, c)| {
+                                matches!(s, "reference" | "compare") && !c.is_empty()
+                            });
+                            if !ok {
+                                return Err(format!(
+                                    "{what}: keep.{to} is `{from}`; write `reference.<column>` or `compare.<column>` (keep = {{ \"old_name\" = \"reference.name\" }})"
+                                ));
+                            }
+                        }
+                        keep
+                    }
+                    None => Vec::new(),
+                },
                 memory: memory(opt("memory")?)?,
             }
         }
@@ -2339,8 +2405,17 @@ fn parse_step(t: &Table, n: usize) -> Result<StepDef, String> {
                     Some(v) => pairs(v, k).map_err(|e| format!("{what}: {e}; for example {eg}")),
                 }
             };
+            let file_column = opt("file-column")?;
+            let file = match (&file_column, get("file")) {
+                (Some(_), None) => String::new(),
+                (Some(_), Some(_)) => {
+                    return Err(format!("{what}: give `file` or `file-column`, not both"));
+                }
+                (None, _) => file()?,
+            };
             StepKind::RunEach(Box::new(crate::run_each::RunEachOptions {
-                file: file()?,
+                file,
+                file_column,
                 params: table(
                     "params",
                     "params = { YM = \"月\" } (child parameter = column)",
@@ -2927,12 +3002,14 @@ impl PipelineDef {
                     regex,
                     to,
                     number,
+                    enclosure,
                 } => {
                     let _ = writeln!(o, "column = {}", q(column));
                     let k = if *regex { "pattern" } else { "separator" };
                     let _ = writeln!(o, "{k} = {}", q(separator));
                     opt(&mut o, "to", to);
                     opt(&mut o, "number", number);
+                    opt(&mut o, "enclosure", enclosure);
                 }
                 StepKind::JsonExplode {
                     column,
@@ -3071,6 +3148,8 @@ impl PipelineDef {
                     keys,
                     values,
                     flag,
+                    changes,
+                    keep,
                     memory,
                 } => {
                     let list = |v: &[String]| -> String {
@@ -3083,6 +3162,17 @@ impl PipelineDef {
                     }
                     if flag != "flag" {
                         let _ = writeln!(o, "flag = {}", q(flag));
+                    }
+                    opt(&mut o, "changes", changes);
+                    if !keep.is_empty() {
+                        let _ = writeln!(
+                            o,
+                            "keep = {{ {} }}",
+                            keep.iter()
+                                .map(|(a, b)| format!("{} = {}", q(a), q(b)))
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        );
                     }
                     opt(&mut o, "memory", memory);
                 }
@@ -3174,7 +3264,14 @@ impl PipelineDef {
                     }
                 }
                 StepKind::RunEach(r) => {
-                    let _ = writeln!(o, "file = {}", q(&r.file));
+                    match &r.file_column {
+                        Some(c) => {
+                            let _ = writeln!(o, "file-column = {}", q(c));
+                        }
+                        None => {
+                            let _ = writeln!(o, "file = {}", q(&r.file));
+                        }
+                    }
                     for (k, v) in [("params", &r.params), ("values", &r.values)] {
                         if !v.is_empty() {
                             let items: Vec<String> = v

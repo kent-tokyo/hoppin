@@ -56,6 +56,7 @@ pub fn transform(type_id: &str) -> Support {
     match type_id {
         "CSVInput" | "CsvInput" | "TextFileInput" | "TextFileInput2" => eq("CSV / text reader"),
         "ExcelInput" => eq("Excel reader"),
+        "DataSetInput" => eq("csv-input (the data set's file)"),
         "TextFileOutput" => eq("CSV writer"),
         "TypeExitExcelWriterTransform" => eq(".xlsx writer"),
         "TableInput" => eq("hoppin db export (query)"),
@@ -69,6 +70,7 @@ pub fn transform(type_id: &str) -> Support {
         "FilterRows" => eq("row filter"),
         "Constant" => eq("add constant"),
         "Dummy" => eq("no-op"),
+        "RandomValue" => eq("calc (random(), uuid(), ...)"),
         "Calculator" | "StringOperations" | "ReplaceString" | "StringCut" | "SetValueConstant"
         | "NullIf" => eq("calc (expressions)"),
         "ValueMapper" => eq("map"),
@@ -150,7 +152,7 @@ pub fn transform(type_id: &str) -> Support {
         | "DynamicSqlRow" => phase(5),
 
         // Phase 6: pipeline unit tests.
-        "DataSetInput" | "ExecuteTests" => phase(6),
+        "ExecuteTests" => phase(6),
 
         "ScriptValueMod" | "SuperScript" => Rewrite { note: "JavaScript" },
         "UserDefinedJavaClass" | "Janino" | "JavaFilter" => Rewrite { note: "Java" },
@@ -209,7 +211,8 @@ pub fn action(type_id: &str) -> Support {
 /// Database types (`pluginId` of a relational connection).
 pub fn database(plugin_id: &str) -> Support {
     match plugin_id.to_ascii_uppercase().as_str() {
-        "POSTGRESQL" | "REDSHIFT" => eq("postgres://"),
+        "POSTGRESQL" | "REDSHIFT" | "GREENPLUM" => eq("postgres://"),
+        "CRATEDB" => eq("postgres:// (PostgreSQL protocol)"),
         "MYSQL" => eq("mysql://"),
         "MARIADB" => eq("mariadb://"),
         "SQLITE" => eq("sqlite:"),

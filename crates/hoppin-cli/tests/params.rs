@@ -208,5 +208,30 @@ values = { SUFFIX = "${REGION}-each" }
         std::fs::read_to_string(dir.join("results.csv")).unwrap(),
         "月,ok,n\n202611,false,1\n202612,false,1\n"
     );
+    // `file-column`: each row names its child; a Hop `.hpl` name runs the
+    // `.hoppin.toml` imported next to it.
+    std::fs::write(
+        dir.join("each.toml"),
+        r#"
+[[steps]]
+name = "which"
+type = "data-grid"
+columns = ["job", "月"]
+rows = [["p.hpl", "202611"], ["${HOPPIN_DIR}/p.toml", "202612"]]
+[[steps]]
+name = "load"
+type = "run-each"
+file-column = "job"
+params = { YM = "月" }
+values = { REGION = "south", SUFFIX = "x" }
+"#,
+    )
+    .unwrap();
+    std::fs::copy(dir.join("p.toml"), dir.join("p.hoppin.toml")).unwrap();
+    let (code, out, err) = hoppin(&dir, &["run", "each.toml"]);
+    assert_eq!(code, Some(0), "{out}{err}");
+    for ym in ["202611", "202612"] {
+        assert!(dir.join(format!("out/{ym}_south.csv")).exists(), "{ym}");
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }

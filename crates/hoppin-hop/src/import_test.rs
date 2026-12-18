@@ -147,7 +147,25 @@ pub fn import_test(path: &Path) -> Result<ImportedTest, String> {
                 .resolve_path(f, &project.root)
                 .unwrap_or_else(|| csv_folder.clone()),
         };
+        // Hop reads the CSV file by position, in the order of the data set's
+        // fields; the header line is skipped. So a field's column in the
+        // file is the header name at its position.
+        let header = csv_header(&folder.join(file));
+        let fields: Vec<&str> = meta
+            .get("dataset_fields")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .map(|f| s(f, "field_name"))
+            .collect();
+        let in_file = |d: &str| -> String {
+            match (&header, fields.iter().position(|f| *f == d)) {
+                (Some(h), Some(i)) if h.len() == fields.len() => h[i].clone(),
+                _ => d.to_string(),
+            }
+        };
         let mut columns = Vec::new();
+        let mut mapped = Vec::new();
         for m in v
             .get("field_mappings")
             .and_then(Value::as_array)
@@ -155,10 +173,32 @@ pub fn import_test(path: &Path) -> Result<ImportedTest, String> {
             .flatten()
         {
             let (t, d) = (s(m, "transform_field"), s(m, "data_set_field"));
-            if !t.is_empty() && t != d {
-                columns.push((t.to_string(), d.to_string()));
+            if !t.is_empty() {
+                mapped.push(d.to_string());
+                let f = in_file(d);
+                if t != f {
+                    columns.push((t.to_string(), f));
+                }
             }
         }
+        // Fields without a mapping keep their name, but may still sit at
+        // another header name in the file.
+        for d in &fields {
+            if !d.is_empty() && !mapped.iter().any(|m| m == d) {
+                let f = in_file(d);
+                if *d != f {
+                    columns.push((d.to_string(), f));
+                }
+            }
+        }
+        // The step column of a data set field.
+        let step_col = |d: &str| -> String {
+            let f = in_file(d);
+            columns
+                .iter()
+                .find(|(_, c)| *c == f)
+                .map_or(f, |(t, _)| t.clone())
+        };
         let order: Vec<String> = v
             .get("field_order")
             .and_then(Value::as_array)
@@ -167,12 +207,7 @@ pub fn import_test(path: &Path) -> Result<ImportedTest, String> {
             .filter_map(Value::as_str)
             .map(|d| d.trim().trim_start_matches('\u{feff}'))
             .filter(|d| !d.is_empty())
-            .map(|d| {
-                columns
-                    .iter()
-                    .find(|(_, f)| f == d)
-                    .map_or(d.to_string(), |(t, _)| t.clone())
-            })
+            .map(&step_col)
             .collect();
         // Formats of the data set's fields, by step column (numbers with
         // separators, the order of day and month).
@@ -189,13 +224,7 @@ pub fn import_test(path: &Path) -> Result<ImportedTest, String> {
                 let useful = format.contains(',')
                     || decimals
                     || (format.contains('d') && format.contains('M'));
-                (useful && !name.is_empty()).then(|| {
-                    let col = columns
-                        .iter()
-                        .find(|(_, d)| d == name)
-                        .map_or(name.to_string(), |(t, _)| t.clone());
-                    (col, format.to_string())
-                })
+                (useful && !name.is_empty()).then(|| (step_col(name), format.to_string()))
             })
             .collect();
         // Number fields (Hop types 1 Number, 5 Integer, 6 BigNumber): Hop
@@ -208,13 +237,7 @@ pub fn import_test(path: &Path) -> Result<ImportedTest, String> {
             .filter(|f| matches!(f.get("field_type").and_then(Value::as_i64), Some(1 | 5 | 6)))
             .filter_map(|f| {
                 let name = s(f, "field_name");
-                (!name.is_empty()).then(|| {
-                    let col = columns
-                        .iter()
-                        .find(|(_, d)| d == name)
-                        .map_or(name.to_string(), |(t, _)| t.clone());
-                    (col, "number".to_string())
-                })
+                (!name.is_empty()).then(|| (step_col(name), "number".to_string()))
             })
             .collect();
         let step = s(v, "transform_name");
@@ -299,9 +322,42 @@ pub fn import_test(path: &Path) -> Result<ImportedTest, String> {
     })
 }
 
+/// The column names on the first line of a CSV file, if it can be read.
+pub(crate) fn csv_header(path: &Path) -> Option<Vec<String>> {
+    let text = std::fs::read_to_string(path).ok()?;
+    let line = text.lines().next()?.trim_start_matches('\u{feff}');
+    let mut names = Vec::new();
+    let (mut cur, mut quoted) = (String::new(), false);
+    let mut chars = line.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '"' if quoted && chars.peek() == Some(&'"') => {
+                cur.push('"');
+                chars.next();
+            }
+            '"' => quoted = !quoted,
+            ',' if !quoted => names.push(std::mem::take(&mut cur).trim().to_string()),
+            _ => cur.push(c),
+        }
+    }
+    names.push(cur.trim().to_string());
+    Some(names)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Hop reads data set files by position: the header names are only
+    /// used to find each field's column.
+    #[test]
+    fn csv_header_names() {
+        let f = std::env::temp_dir().join(format!("hoppin-header-{}.csv", std::process::id()));
+        std::fs::write(&f, "\u{feff}id, \"a,b\" ,\"q\"\"x\"\n1,2,3\n").unwrap();
+        assert_eq!(csv_header(&f).unwrap(), ["id", "a,b", "q\"x"]);
+        std::fs::remove_file(&f).ok();
+        assert!(csv_header(Path::new("/no/such/file.csv")).is_none());
+    }
 
     #[test]
     fn relative_paths() {
