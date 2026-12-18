@@ -1402,6 +1402,11 @@ fn map_text(k: &StepKind, f: &mut impl FnMut(&str) -> String) -> StepKind {
             group: group.iter().map(|c| f(c)).collect(),
             columns: columns.iter().map(|(a, b)| (f(a), f(b))).collect(),
         },
+        StepKind::DbQuery(d) => StepKind::DbQuery(Box::new(crate::db_query::DbQueryOptions {
+            url: f(&d.url),
+            query: f(&d.query),
+            ..(**d).clone()
+        })),
         StepKind::Repeat { group, columns } => StepKind::Repeat {
             group: group.iter().map(|c| f(c)).collect(),
             columns: columns
@@ -1888,6 +1893,10 @@ pub(crate) fn transform(step: &StepDef) -> Result<Option<Box<dyn Transform + Sen
                 .with_keep(keep.clone()),
         )),
         StepKind::Dimension(d) => Some(Box::new(crate::dimension::Dimension::new((**d).clone()))),
+        StepKind::DbQuery(d) => Some(Box::new(crate::db_query::DbQuery::new(
+            &step.name,
+            (**d).clone(),
+        ))),
         StepKind::Repeat { group, columns } => Some(Box::new(
             crate::repeat::Repeat::new(group.clone(), columns.clone())
                 .map_err(|e| format!("step `{}`: {e}", step.name))?,

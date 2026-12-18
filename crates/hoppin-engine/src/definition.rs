@@ -462,6 +462,8 @@ pub enum StepKind {
         /// New column, function.
         columns: Vec<(String, String)>,
     },
+    /// A query or statement run once per row (`?` from columns).
+    DbQuery(Box<crate::db_query::DbQueryOptions>),
     /// Carries values down to the next rows (fill down).
     Repeat {
         group: Vec<String>,
@@ -615,6 +617,7 @@ pub const STEP_TYPES: &[&str] = &[
     "unpivot",
     "window",
     "repeat",
+    "db-query",
     "diff",
     "dimension",
     "pass",
@@ -674,6 +677,7 @@ impl StepKind {
             StepKind::Unpivot { .. } => "unpivot",
             StepKind::Window { .. } => "window",
             StepKind::Repeat { .. } => "repeat",
+            StepKind::DbQuery(_) => "db-query",
             StepKind::Diff { .. } => "diff",
             StepKind::Dimension(_) => "dimension",
             StepKind::Pass => "pass",
@@ -1230,6 +1234,7 @@ pub fn step_keys(ty: &str) -> Option<&'static [&'static str]> {
         "unpivot" => &["key", "value", "columns"],
         "window" => &["group", "columns"],
         "repeat" => &["group", "columns"],
+        "db-query" => &["url", "query", "params", "outer", "execute", "keep-input"],
         "diff" => &[
             "reference",
             "compare",
@@ -2150,6 +2155,34 @@ fn parse_step(t: &Table, n: usize) -> Result<StepDef, String> {
                 },
                 columns,
             }
+        }
+        "db-query" => {
+            let flag = |k: &str| -> Result<bool, String> {
+                match get(k) {
+                    None => Ok(false),
+                    Some(Value::Boolean(b)) => Ok(*b),
+                    Some(_) => Err(format!("{what}: `{k}` must be true or false")),
+                }
+            };
+            let query = text(req("query")?, "query").map_err(|e| format!("{what}: {e}"))?;
+            if query.trim().is_empty() {
+                return Err(format!("{what}: `query` is empty"));
+            }
+            StepKind::DbQuery(Box::new(crate::db_query::DbQueryOptions {
+                url: text(req("url")?, "url").map_err(|e| format!("{what}: {e}"))?,
+                query,
+                params: match get("params") {
+                    Some(v) => list(v, "params").map_err(|e| format!("{what}: {e}"))?,
+                    None => Vec::new(),
+                },
+                outer: flag("outer")?,
+                execute: flag("execute")?,
+                drop_input: match get("keep-input") {
+                    None => false,
+                    Some(Value::Boolean(b)) => !*b,
+                    Some(_) => return Err(format!("{what}: `keep-input` must be true or false")),
+                },
+            }))
         }
         "repeat" => {
             let example = r#"columns = [{ to = "店舗", from = "店舗", when = "not-null" }]"#;
@@ -3231,6 +3264,23 @@ impl PipelineDef {
                         );
                     }
                     opt(&mut o, "memory", memory);
+                }
+                StepKind::DbQuery(d) => {
+                    let _ = writeln!(o, "url = {}", q(&d.url));
+                    let _ = writeln!(o, "query = {}", q(&d.query));
+                    if !d.params.is_empty() {
+                        let items: Vec<String> = d.params.iter().map(|a| q(a)).collect();
+                        let _ = writeln!(o, "params = [{}]", items.join(", "));
+                    }
+                    if d.outer {
+                        let _ = writeln!(o, "outer = true");
+                    }
+                    if d.execute {
+                        let _ = writeln!(o, "execute = true");
+                    }
+                    if d.drop_input {
+                        let _ = writeln!(o, "keep-input = false");
+                    }
                 }
                 StepKind::Repeat { group, columns } => {
                     if !group.is_empty() {
