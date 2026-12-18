@@ -69,7 +69,7 @@ Every action has a `name`, a `type` and an optional `note`. Any action can also 
 | `file-exists` | `file` | Succeeds if the file exists (`*` and `?` allowed in the file name). |
 | `copy-files` | `files`, `to`, `if-exists`, `subfolders`, `to-file` | Copies the matching files into the folder `to`. When a file of the same name is there: `if-exists = "fail"` (default), `"overwrite"`, `"skip"` or `"rename"` (`name_1.csv`, ...); `overwrite = true` is short for `"overwrite"`. `subfolders = true` also copies matching files in folders below, into the same folders below `to`. `to-file = true`: `to` is the target file name (one file must match). |
 | `move-files` | the same | Moves the matching files, with the same settings. |
-| `delete-files` | `files` | Deletes the matching files. |
+| `delete-files` | `files`, `subfolders` | Deletes the matching files; with `subfolders = true`, also in the folders below. |
 | `create-folder` | `folder` | Creates a folder (and its parents). |
 | `log` | `text` | Writes the text to the output. |
 | `wait` | `seconds` | Waits. |

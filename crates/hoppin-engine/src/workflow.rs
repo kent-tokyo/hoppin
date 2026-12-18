@@ -275,9 +275,11 @@ pub enum ActionKind {
         subfolders: bool,
         to_file: bool,
     },
-    /// Deletes the files matching `files`; none matching is a success.
+    /// Deletes the files matching `files` (with `subfolders`, also in the
+    /// folders below); none matching is a success.
     DeleteFiles {
         files: String,
+        subfolders: bool,
     },
     CreateFolder {
         folder: String,
@@ -562,7 +564,7 @@ pub fn action_keys(ty: &str) -> Option<&'static [&'static str]> {
             "subfolders",
             "to-file",
         ],
-        "delete-files" => &["files"],
+        "delete-files" => &["files", "subfolders"],
         "create-folder" => &["folder"],
         "log" => &["text"],
         "wait" => &["seconds"],
@@ -727,6 +729,7 @@ fn action(t: &Table, i: usize) -> Result<ActionDef, String> {
         }
         "delete-files" => ActionKind::DeleteFiles {
             files: req("files")?,
+            subfolders: flag("subfolders")?,
         },
         "create-folder" => ActionKind::CreateFolder {
             folder: req("folder")?,
@@ -1060,8 +1063,11 @@ impl WorkflowDef {
                         let _ = writeln!(o, "to-file = true");
                     }
                 }
-                ActionKind::DeleteFiles { files } => {
+                ActionKind::DeleteFiles { files, subfolders } => {
                     let _ = writeln!(o, "files = {}", q(files));
+                    if *subfolders {
+                        let _ = writeln!(o, "subfolders = true");
+                    }
                 }
                 ActionKind::CreateFolder { folder } => {
                     let _ = writeln!(o, "folder = {}", q(folder));
@@ -1663,8 +1669,11 @@ impl Ctx<'_> {
                 }
                 Ok(m)
             }
-            ActionKind::DeleteFiles { files } => {
-                let list = matching(&self.path(files)?)?;
+            ActionKind::DeleteFiles { files, subfolders } => {
+                let list: Vec<PathBuf> = matching_tree(&self.path(files)?, *subfolders)?
+                    .into_iter()
+                    .map(|(p, _)| p)
+                    .collect();
                 for f in &list {
                     std::fs::remove_file(f)
                         .map_err(|e| format!("cannot delete {}: {e}", f.display()))?;
@@ -2352,6 +2361,22 @@ mod file_tests {
         assert!(r.ok && msg(&r).contains("2 files moved"), "{:?}", r.actions);
         assert_eq!(std::fs::read_to_string(dir.join("out/b.csv")).unwrap(), "b");
         assert!(!dir.join("in/a.csv").exists());
+
+        // Deleting in subfolders too.
+        std::fs::create_dir_all(dir.join("del/sub")).unwrap();
+        for f in ["del/a.csv", "del/sub/b.csv", "del/sub/c.txt"] {
+            std::fs::write(dir.join(f), "x").unwrap();
+        }
+        let r = run_toml(
+            &dir,
+            "[[actions]]\nname = 'd'\ntype = 'delete-files'\nfiles = 'del/*.csv'\nsubfolders = true\n",
+        );
+        assert!(
+            r.ok && msg(&r).contains("2 files deleted"),
+            "{:?}",
+            r.actions
+        );
+        assert!(dir.join("del/sub/c.txt").exists() && !dir.join("del/sub/b.csv").exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
