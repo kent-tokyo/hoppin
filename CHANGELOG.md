@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.7.1] - 2026-12-18
+
+Quality fixes from the 0.7.0 review: Hop Formula's unary minus and `%` keep their precedence, joins of large key groups and cross joins stream instead of holding every pair in memory, and pipeline tests read expected files more strictly (NULL rows in one-column files, short rows, unclosed quotes, missing captures and missing columns).
+
+**Pull requests:** #163, #164.
+
 ### Fixed
 
 - `hoppin hop import`: Hop Formula's unary minus and `%` lost their precedence: `2 * -3` became `2 * 0 - 3` (−3 instead of −6), `[price] * -[qty]` became `price * 0 - qty` and `10 / 5%` became `10 / 5 / 100`. They are now written in parentheses (`2 * (0 - 3)`, `10 / (5 / 100)`); tests evaluate eleven such formulas. ([#163])
@@ -624,7 +630,8 @@ First published release (`hoppin` (CLI, `cargo install hoppin`), `hoppin-core`, 
 
 - `--on-missing delete`: months with no file are now deleted without being required in the stage checks, so the run no longer aborts; a run where every month is cleared skips the stage entirely. Cleared months are recorded in the new `cleared_periods` history column ([#7])
 
-[Unreleased]: https://github.com/kent-tokyo/hoppin/compare/v0.7.0...HEAD
+[Unreleased]: https://github.com/kent-tokyo/hoppin/compare/v0.7.1...HEAD
+[0.7.1]: https://github.com/kent-tokyo/hoppin/compare/v0.7.0...v0.7.1
 [0.7.0]: https://github.com/kent-tokyo/hoppin/compare/v0.6.3...v0.7.0
 [0.6.3]: https://github.com/kent-tokyo/hoppin/compare/v0.6.2...v0.6.3
 [0.6.2]: https://github.com/kent-tokyo/hoppin/compare/v0.6.1...v0.6.2
