@@ -1246,6 +1246,7 @@ pub fn step_keys(ty: &str) -> Option<&'static [&'static str]> {
         "db-query" => &[
             "url",
             "query",
+            "query-column",
             "params",
             "outer",
             "execute",
@@ -2241,11 +2242,23 @@ fn parse_step(t: &Table, n: usize) -> Result<StepDef, String> {
                     Some(_) => Err(format!("{what}: `{k}` must be true or false")),
                 }
             };
-            let query = text(req("query")?, "query").map_err(|e| format!("{what}: {e}"))?;
-            if query.trim().is_empty() {
+            let execute = flag("execute")?;
+            let query_column = opt("query-column")?;
+            let query = match (get("query"), &query_column) {
+                (None, Some(_)) if execute => String::new(),
+                (Some(_), Some(_)) => {
+                    return Err(format!("{what}: give `query` or `query-column`, not both"));
+                }
+                (None, Some(_)) => {
+                    return Err(format!(
+                        "{what}: `query-column` (SQL from each row) only goes with execute = true"
+                    ));
+                }
+                _ => text(req("query")?, "query").map_err(|e| format!("{what}: {e}"))?,
+            };
+            if query.trim().is_empty() && query_column.is_none() {
                 return Err(format!("{what}: `query` is empty"));
             }
-            let execute = flag("execute")?;
             let mut counts = Vec::new();
             for k in ["inserted", "updated", "deleted", "read"] {
                 let c = opt(k)?;
@@ -2261,6 +2274,7 @@ fn parse_step(t: &Table, n: usize) -> Result<StepDef, String> {
             StepKind::DbQuery(Box::new(crate::db_query::DbQueryOptions {
                 url: text(req("url")?, "url").map_err(|e| format!("{what}: {e}"))?,
                 query,
+                query_column,
                 inserted,
                 updated,
                 deleted,
@@ -3415,7 +3429,14 @@ impl PipelineDef {
                 }
                 StepKind::DbQuery(d) => {
                     let _ = writeln!(o, "url = {}", q(&d.url));
-                    let _ = writeln!(o, "query = {}", q(&d.query));
+                    match &d.query_column {
+                        Some(c) => {
+                            let _ = writeln!(o, "query-column = {}", q(c));
+                        }
+                        None => {
+                            let _ = writeln!(o, "query = {}", q(&d.query));
+                        }
+                    }
                     if !d.params.is_empty() {
                         let items: Vec<String> = d.params.iter().map(|a| q(a)).collect();
                         let _ = writeln!(o, "params = [{}]", items.join(", "));

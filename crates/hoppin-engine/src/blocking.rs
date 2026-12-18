@@ -243,6 +243,21 @@ pub enum AggFn {
     First,
     Last,
     Concat,
+    /// The middle value (the mean of the two middle ones for an even
+    /// count), as Hop's median.
+    Median,
+    /// Percentile in hundredths of a percent (9000 = 90 %), interpolated
+    /// between neighbours as Hop does (position p × (n + 1)).
+    Percentile(u32),
+    /// Percentile by the nearest-rank method (a value of the group).
+    NearestRank(u32),
+    /// Population standard deviation.
+    StdDev,
+    /// Sample standard deviation (n − 1).
+    StdDevSample,
+    /// The first / last value, empty values included.
+    FirstValue,
+    LastValue,
 }
 
 const AGGS: &[(&str, AggFn)] = &[
@@ -256,6 +271,13 @@ const AGGS: &[(&str, AggFn)] = &[
     ("first", AggFn::First),
     ("last", AggFn::Last),
     ("concat", AggFn::Concat),
+    ("median", AggFn::Median),
+    ("percentile", AggFn::Percentile(0)),
+    ("percentile_nearest", AggFn::NearestRank(0)),
+    ("stddev", AggFn::StdDev),
+    ("stddev_sample", AggFn::StdDevSample),
+    ("first_value", AggFn::FirstValue),
+    ("last_value", AggFn::LastValue),
 ];
 
 /// One output column of a group-by.
@@ -286,7 +308,7 @@ impl Aggregate {
                 .map(|c| format!("did you mean `{c}`? "))
                 .unwrap_or_default();
             return Err(format!(
-                "unknown aggregate `{name}` ({hint}aggregates: sum, count, count_distinct, avg, min, max, first, last, concat)"
+                "unknown aggregate `{name}` ({hint}aggregates: sum, count, count_distinct, avg, min, max, first, last, first_value, last_value, concat, median, percentile, percentile_nearest, stddev, stddev_sample)"
             ));
         };
         let quoted_sep = || -> Option<(&str, String)> {
@@ -296,6 +318,31 @@ impl Aggregate {
             let col = body[..start].trim_end().strip_suffix(',')?;
             Some((col.trim(), body[start + 1..].to_string()))
         };
+        if let AggFn::Percentile(_) | AggFn::NearestRank(_) = func {
+            let (c, p) = inner.rsplit_once(',').ok_or_else(|| {
+                format!("`{t}`: give the column and the percent, for example {name}(金額, 90)")
+            })?;
+            let p: f64 = p
+                .trim()
+                .parse()
+                .ok()
+                .filter(|p| (0.0..=100.0).contains(p))
+                .ok_or_else(|| format!("`{t}`: the percent must be a number from 0 to 100"))?;
+            let hundredths = (p * 100.0).round() as u32;
+            func = match func {
+                AggFn::Percentile(_) => AggFn::Percentile(hundredths),
+                _ => AggFn::NearestRank(hundredths),
+            };
+            let c = c.trim().trim_matches('`');
+            if c.is_empty() || c == "*" {
+                return Err(format!("`{t}`: {name}() needs a column"));
+            }
+            return Ok(Aggregate {
+                func,
+                column: Some(c.to_string()),
+                separator: None,
+            });
+        }
         let (col, sep) = if func == AggFn::Concat && inner.contains(',') {
             let (c, sep) = quoted_sep().ok_or_else(|| {
                 format!(
@@ -339,6 +386,7 @@ enum State {
     First(Option<(i64, Value)>),
     Last(Option<(i64, Value)>),
     Concat(Vec<(i64, String)>),
+    Values(Vec<Num>),
 }
 
 fn add(a: Option<Num>, b: Num) -> Result<Option<Num>, String> {
@@ -386,9 +434,14 @@ impl State {
             AggFn::Avg => State::Avg(None, 0),
             AggFn::Min => State::Min(Value::Null),
             AggFn::Max => State::Max(Value::Null),
-            AggFn::First => State::First(None),
-            AggFn::Last => State::Last(None),
+            AggFn::First | AggFn::FirstValue => State::First(None),
+            AggFn::Last | AggFn::LastValue => State::Last(None),
             AggFn::Concat => State::Concat(Vec::new()),
+            AggFn::Median
+            | AggFn::Percentile(_)
+            | AggFn::NearestRank(_)
+            | AggFn::StdDev
+            | AggFn::StdDevSample => State::Values(Vec::new()),
         }
     }
 
@@ -396,6 +449,7 @@ impl State {
         match self {
             State::Distinct(s) => s.iter().map(|t| t.len() + 40).sum(),
             State::Concat(v) => v.iter().map(|t| t.1.len() + 40).sum(),
+            State::Values(v) => v.len() * 32,
             State::Min(v) | State::Max(v) => value_size(v),
             State::First(Some((_, v))) | State::Last(Some((_, v))) => value_size(v),
             _ => 0,
@@ -437,18 +491,27 @@ impl State {
                 }
             }
             State::First(x) => {
-                if !v.is_null() && x.as_ref().is_none_or(|(s, _)| seq < *s) {
+                if (f == AggFn::FirstValue || !v.is_null())
+                    && x.as_ref().is_none_or(|(s, _)| seq < *s)
+                {
                     *x = Some((seq, v.clone()));
                 }
             }
             State::Last(x) => {
-                if !v.is_null() && x.as_ref().is_none_or(|(s, _)| seq > *s) {
+                if (f == AggFn::LastValue || !v.is_null())
+                    && x.as_ref().is_none_or(|(s, _)| seq > *s)
+                {
                     *x = Some((seq, v.clone()));
                 }
             }
             State::Concat(list) => {
                 if !v.is_null() {
                     list.push((seq, v.to_string()));
+                }
+            }
+            State::Values(list) => {
+                if let Some(n) = n {
+                    list.push(n);
                 }
             }
         }
@@ -496,12 +559,13 @@ impl State {
                 }
             }
             (State::Concat(a), State::Concat(b)) => a.extend(b),
+            (State::Values(a), State::Values(b)) => a.extend(b),
             _ => unreachable!("same aggregate"),
         }
         Ok(())
     }
 
-    fn result(self, separator: &str) -> Value {
+    fn result(self, f: AggFn, separator: &str) -> Value {
         match self {
             State::Sum(s) => num_value(s),
             State::Count(c) => Value::Int(c),
@@ -522,6 +586,63 @@ impl State {
                 },
             },
             State::Min(v) | State::Max(v) => v,
+            State::Values(mut list) => {
+                if list.is_empty() {
+                    return Value::Null;
+                }
+                let float = |n: Num| match n {
+                    Num::Float(f) => f,
+                    Num::Int(i) => i as f64,
+                    Num::Dec(d) => d.to_string().parse().unwrap_or(f64::NAN),
+                };
+                if let AggFn::StdDev | AggFn::StdDevSample = f {
+                    let n = list.len() as f64;
+                    let d = if f == AggFn::StdDev { n } else { n - 1.0 };
+                    if d <= 0.0 {
+                        return Value::Null;
+                    }
+                    let mean = list.iter().map(|x| float(*x)).sum::<f64>() / n;
+                    let ss: f64 = list.iter().map(|x| (float(*x) - mean).powi(2)).sum();
+                    return Value::Float((ss / d).sqrt());
+                }
+                list.sort_by(|a, b| cmp_values(&a.value(), &b.value()));
+                let len = list.len();
+                if let AggFn::NearestRank(h) = f {
+                    let rank = (h as f64 / 10000.0 * len as f64).ceil() as usize;
+                    return list[rank.clamp(1, len) - 1].value();
+                }
+                if let AggFn::Percentile(h) = f {
+                    let pos = h as f64 / 10000.0 * (len as f64 + 1.0);
+                    if pos < 1.0 {
+                        return Value::Float(float(list[0]));
+                    }
+                    if pos >= len as f64 {
+                        return Value::Float(float(list[len - 1]));
+                    }
+                    let lo = pos.floor();
+                    let (a, b) = (float(list[lo as usize - 1]), float(list[lo as usize]));
+                    return Value::Float(a + (pos - lo) * (b - a));
+                }
+                let mid = list.len() / 2;
+                if list.len() % 2 == 1 {
+                    return list[mid].value();
+                }
+                let (a, b) = (list[mid - 1], list[mid]);
+                match (a, b) {
+                    (Num::Float(_), _) | (_, Num::Float(_)) => {
+                        let f = |n: Num| match n {
+                            Num::Float(f) => f,
+                            Num::Int(i) => i as f64,
+                            Num::Dec(d) => d.to_string().parse().unwrap_or(f64::NAN),
+                        };
+                        Value::Float((f(a) + f(b)) / 2.0)
+                    }
+                    _ => match a.dec().zip(b.dec()) {
+                        Some((x, y)) => dec_value(((x + y) / Decimal::from(2)).normalize()),
+                        None => Value::Null,
+                    },
+                }
+            }
             State::First(x) | State::Last(x) => x.map(|(_, v)| v).unwrap_or(Value::Null),
             State::Concat(mut list) => {
                 if list.is_empty() {
@@ -570,6 +691,10 @@ impl State {
                     out.push(Value::Text(t.clone()));
                 }
             }
+            State::Values(list) => {
+                out.push(Value::Int(list.len() as i64));
+                out.extend(list.iter().map(|n| n.value()));
+            }
         }
     }
 
@@ -596,11 +721,19 @@ impl State {
             }
             AggFn::Min => State::Min(next()),
             AggFn::Max => State::Max(next()),
-            AggFn::First => State::First(pair(next(), next())),
-            AggFn::Last => State::Last(pair(next(), next())),
+            AggFn::First | AggFn::FirstValue => State::First(pair(next(), next())),
+            AggFn::Last | AggFn::LastValue => State::Last(pair(next(), next())),
             AggFn::Concat => {
                 let n = int(next());
                 State::Concat((0..n).map(|_| (int(next()), next().to_string())).collect())
+            }
+            AggFn::Median
+            | AggFn::Percentile(_)
+            | AggFn::NearestRank(_)
+            | AggFn::StdDev
+            | AggFn::StdDevSample => {
+                let n = int(next());
+                State::Values((0..n).filter_map(|_| value_num(&next())).collect())
             }
         }
     }
@@ -697,7 +830,7 @@ impl GroupBy {
     fn output(&self, key: Vec<Value>, states: Vec<State>) -> Row {
         let mut values = key;
         for ((s, (_, a)), ty) in states.into_iter().zip(&self.aggs).zip(&self.out_types) {
-            let v = s.result(a.separator.as_deref().unwrap_or(", "));
+            let v = s.result(a.func, a.separator.as_deref().unwrap_or(", "));
             values.push(conform(&v, *ty).unwrap_or(v));
         }
         Row { row: 0, values }
@@ -728,13 +861,31 @@ impl Transform for GroupBy {
             let ty = col.map(|i| input.fields[i].ty).unwrap_or(DataType::Integer);
             let out = match a.func {
                 AggFn::Sum => numeric(ty),
-                AggFn::Avg if ty == DataType::Float => DataType::Float,
+                AggFn::Avg | AggFn::Median if ty == DataType::Float => DataType::Float,
+                AggFn::Median if ty == DataType::Integer => DataType::Decimal {
+                    precision: 38,
+                    scale: 1,
+                },
+                AggFn::Median => match ty {
+                    DataType::Decimal { scale, .. } => DataType::Decimal {
+                        precision: 38,
+                        scale: (scale + 1).min(28),
+                    },
+                    other => other,
+                },
                 AggFn::Avg => DataType::Decimal {
                     precision: 38,
                     scale: DIV_SCALE as u8,
                 },
                 AggFn::Count | AggFn::CountRows | AggFn::CountDistinct => DataType::Integer,
-                AggFn::Min | AggFn::Max | AggFn::First | AggFn::Last => ty,
+                AggFn::Min
+                | AggFn::Max
+                | AggFn::First
+                | AggFn::Last
+                | AggFn::FirstValue
+                | AggFn::LastValue
+                | AggFn::NearestRank(_) => ty,
+                AggFn::Percentile(_) | AggFn::StdDev | AggFn::StdDevSample => DataType::Float,
                 AggFn::Concat => DataType::String,
             };
             if fields.iter().any(|f: &Field| f.name == *name) {
@@ -762,7 +913,16 @@ impl Transform for GroupBy {
         let mut nums = Vec::with_capacity(self.aggs.len());
         for ((name, a), col) in self.aggs.iter().zip(&self.cols) {
             let n = match (a.func, col) {
-                (AggFn::Sum | AggFn::Avg, Some(i)) => {
+                (
+                    AggFn::Sum
+                    | AggFn::Avg
+                    | AggFn::Median
+                    | AggFn::Percentile(_)
+                    | AggFn::NearestRank(_)
+                    | AggFn::StdDev
+                    | AggFn::StdDevSample,
+                    Some(i),
+                ) => {
                     let e = Expr::Idx(*i, a.column.clone().unwrap_or_default(), DataType::String);
                     match num(&e, &row.values[*i]) {
                         Ok(n) => n,
@@ -1017,6 +1177,47 @@ mod tests {
         assert_eq!(got.len(), 1, "one row without input");
         assert_eq!(got[0].values[1], Value::Int(0));
         assert_eq!(got[0].values[0], Value::Null);
+    }
+
+    #[test]
+    fn statistics_per_group() {
+        let aggs = [
+            "median(金額)",
+            "percentile(金額, 90)",
+            "percentile_nearest(金額, 50)",
+            "stddev(金額)",
+            "stddev_sample(金額)",
+            "first_value(備考)",
+            "last_value(備考)",
+        ]
+        .iter()
+        .enumerate()
+        .map(|(i, a)| (format!("a{i}"), Aggregate::parse(a).unwrap()))
+        .collect::<Vec<_>>();
+        for memory in [None, Some(1)] {
+            let mut g = GroupBy::new(vec!["区分".into()], aggs.clone(), memory);
+            let got = run(&mut g);
+            assert_eq!(
+                got,
+                [
+                    ["A", "60", "100", "20", "40", "56.568542494923804", "", "z"],
+                    [
+                        "B",
+                        "125",
+                        "300",
+                        "-50",
+                        "175",
+                        "247.48737341529164",
+                        "x",
+                        "y"
+                    ],
+                    ["C", "7", "7", "7", "0", "", "w", "w"],
+                ],
+                "memory {memory:?}"
+            );
+        }
+        assert!(Aggregate::parse("percentile(金額)").is_err());
+        assert!(Aggregate::parse("percentile(金額, 101)").is_err());
     }
 
     #[test]

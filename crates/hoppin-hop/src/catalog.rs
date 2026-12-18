@@ -64,6 +64,8 @@ pub fn transform(type_id: &str) -> Support {
         "PGBulkLoader" | "MySqlBulkLoader" | "MsSqlServerBulkLoader" => eq("db-output (bulk)"),
         "JsonInput" => eq("json-input"),
         "YamlInput" => eq("json-input (format yaml)"),
+        "SortedMerge" => eq("sort"),
+        "ExecSqlRow" => eq("db-query (query-column)"),
         "ParquetFileInput" => eq("parquet-input"),
         "ParquetFileOutput" => eq("parquet-output"),
         "InsertUpdate" | "Update" | "Delete" => eq("db-output upsert / update / delete"),
@@ -125,14 +127,14 @@ pub fn transform(type_id: &str) -> Support {
         "PropertyInput" => eq("properties-input"),
         "CheckSum" => eq("calc"),
         "AdvancedXMLOutput" => eq("xml-output"),
-        "RegexEval" | "SortedMerge" | "MultiwayMergeJoin" | "CombinationLookup"
-        | "SetValueField" | "NumberRange" | "CloneRow" | "Flattener" | "SampleRows"
-        | "ReservoirSampling" | "DetectLastRow" | "MaskFields" => phase(3),
+        "RegexEval" | "MultiwayMergeJoin" | "CombinationLookup" | "SetValueField"
+        | "NumberRange" | "CloneRow" | "Flattener" | "SampleRows" | "ReservoirSampling"
+        | "DetectLastRow" | "MaskFields" => phase(3),
 
         // Phase 4: workflows, variables, sub-pipelines.
         "SimpleMapping" | "MappingInput" | "MappingOutput" | "FilesFromResult"
-        | "FilesToResult" | "FileExists" | "ExecSqlRow" | "SystemInfo" | "ProcessFiles"
-        | "GetSubFolders" | "GetFilesRowsCount" => phase(4),
+        | "FilesToResult" | "FileExists" | "SystemInfo" | "ProcessFiles" | "GetSubFolders"
+        | "GetFilesRowsCount" => phase(4),
 
         // Phase 5: connectors and load strategies.
         "JsonOutput"
