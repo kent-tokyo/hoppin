@@ -122,6 +122,11 @@ async fn run_count(conn: &mut Conn, sql: &str) -> Result<u64, DbError> {
 }
 
 /// First column of every row, as text (simple / text protocol).
+/// SQL Server error 1205: this session was chosen as a deadlock victim.
+fn is_deadlock_victim(e: &DbError) -> bool {
+    e.0.contains("chosen as the deadlock victim")
+}
+
 async fn query_texts(conn: &mut Conn, sql: &str) -> Result<Vec<Vec<Option<String>>>, DbError> {
     let q = sqlx::raw_sql(AssertSqlSafe(sql.to_string()));
     Ok(match conn {
@@ -305,6 +310,22 @@ impl Db {
     /// Rows of a query, every value as text (NULL = `None`).
     pub async fn query_text(&mut self, sql: &str) -> Result<Vec<Vec<Option<String>>>, DbError> {
         query_texts(&mut self.conn, sql).await
+    }
+
+    /// A read of the catalog (columns, keys). SQL Server can pick such a read
+    /// as the victim of a deadlock with DDL running at the same time on other
+    /// connections ("Rerun the transaction"); it is retried a few times.
+    async fn query_catalog(&mut self, sql: &str) -> Result<Vec<Vec<Option<String>>>, DbError> {
+        let mut attempt = 0;
+        loop {
+            match query_texts(&mut self.conn, sql).await {
+                Err(e) if attempt < 4 && is_deadlock_victim(&e) => {
+                    attempt += 1;
+                    tokio::time::sleep(std::time::Duration::from_millis(50 << attempt)).await;
+                }
+                other => return other,
+            }
+        }
     }
 
     /// Column names and types of a query's result, without running it.
@@ -559,7 +580,7 @@ impl Db {
                 )
             }
         };
-        let rows = self.query_text(&sql).await?;
+        let rows = self.query_catalog(&sql).await?;
         Ok(rows
             .into_iter()
             .zip(types)
@@ -626,7 +647,7 @@ impl Db {
                 )
             }
         };
-        let rows = self.query_text(&sql).await?;
+        let rows = self.query_catalog(&sql).await?;
         Ok(rows
             .into_iter()
             .filter_map(|r| {
@@ -690,7 +711,7 @@ impl Db {
                 )
             }
         };
-        let rows = self.query_text(&sql).await?;
+        let rows = self.query_catalog(&sql).await?;
         Ok(rows
             .into_iter()
             .filter_map(|r| r.into_iter().next().flatten())
@@ -832,6 +853,19 @@ impl Session for Db {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn deadlock_victims_are_recognised() {
+        let e = DbError(
+            "Transaction (Process ID 69) was deadlocked on lock resources with another process \
+             and has been chosen as the deadlock victim. Rerun the transaction."
+                .into(),
+        );
+        assert!(is_deadlock_victim(&e));
+        assert!(!is_deadlock_victim(&DbError(
+            "Invalid object name 'x'.".into()
+        )));
+    }
 
     #[test]
     fn urls() {
