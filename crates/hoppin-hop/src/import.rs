@@ -1923,11 +1923,7 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
                 .ok_or("no database connection is set")?;
             let l = e.child("lookup").ok_or("no lookup settings")?;
             let t = |k: &str| l.text_of(k).map(str::trim).filter(|x| !x.is_empty());
-            if yes(l, "eat_row_on_failure") == Some(true) {
-                return Err(
-                    "“do not pass the row if the lookup fails” is not supported yet".into(),
-                );
-            }
+            let drop_missing = yes(l, "eat_row_on_failure") == Some(true);
             let mut keys = Vec::new();
             for k in l.children_named("key") {
                 let kt = |n: &str| k.text_of(n).map(str::trim).filter(|x| !x.is_empty());
@@ -1966,15 +1962,53 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
             note("the table is read once at the start, not queried per row (cache settings are not needed)".into());
             let query = t("orderby").map(|o| format!("SELECT * FROM {table} ORDER BY {o}"));
             let url = db.url(conn, notes)?;
-            one(StepKind::DbLookup {
-                url,
-                table: query.is_none().then_some(table),
-                query,
-                keys,
-                values,
-                defaults,
-                memory: None,
-            })
+            // “Do not pass the row if the lookup fails”: the key column is
+            // looked up too and rows without it are dropped.
+            let mut values = values;
+            let mut found = "_hoppin_lookup_found".to_string();
+            let mut added = false;
+            if drop_missing {
+                let k = keys.first().ok_or("no lookup keys")?.1.clone();
+                match values.iter().find(|(c, _)| *c == k) {
+                    Some((_, to)) => found = to.clone(),
+                    None => {
+                        values.push((k, found.clone()));
+                        added = true;
+                    }
+                }
+            }
+            let mut out = vec![StepDef {
+                name: s.name.clone(),
+                kind: StepKind::DbLookup {
+                    url,
+                    table: query.is_none().then_some(table),
+                    query,
+                    keys,
+                    values,
+                    defaults,
+                    memory: None,
+                },
+                note: None,
+            }];
+            if drop_missing {
+                out.push(StepDef {
+                    name: named(&s.name, "found"),
+                    kind: StepKind::Filter {
+                        condition: format!("{} is not null", column(&found)),
+                    },
+                    note: None,
+                });
+            }
+            if added {
+                out.push(StepDef {
+                    name: named(&s.name, "found column"),
+                    kind: StepKind::Remove {
+                        columns: vec![found],
+                    },
+                    note: None,
+                });
+            }
+            Ok(out)
         }
         "DimensionLookup" => {
             let conn = s
