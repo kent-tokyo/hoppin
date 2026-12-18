@@ -1786,6 +1786,44 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
                 },
             ])
         }
+        "ExecSqlRow" => {
+            let conn = s
+                .connection
+                .as_deref()
+                .ok_or("no database connection is set")?;
+            let column = e
+                .text_of("sql_field")
+                .map(str::trim)
+                .filter(|f| !f.is_empty())
+                .ok_or("no field with the SQL is set")?;
+            if yes(e, "sqlFromfile") == Some(true) {
+                return Err("the field holds SQL file names; not supported yet".into());
+            }
+            let count = |k: &str| {
+                e.text_of(k)
+                    .map(str::trim)
+                    .filter(|v| !v.is_empty())
+                    .map(str::to_string)
+            };
+            if e.text_of("commit")
+                .is_some_and(|c| !matches!(c.trim(), "" | "0" | "1"))
+            {
+                note("the commit size is not used: each row's SQL is committed on its own".into());
+            }
+            let url = db.url(conn, notes)?;
+            one(StepKind::DbQuery(Box::new(
+                hoppin_engine::db_query::DbQueryOptions {
+                    url,
+                    query_column: Some(column.to_string()),
+                    execute: true,
+                    inserted: count("insert_field"),
+                    updated: count("update_field"),
+                    deleted: count("delete_field"),
+                    read: count("read_field"),
+                    ..Default::default()
+                },
+            )))
+        }
         "DBLookup" => {
             let conn = s
                 .connection

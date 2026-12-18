@@ -103,5 +103,25 @@ file = '{}'
         ),
     );
     assert_eq!(text, "ins,upd,del\n2,0,1\n1,0,1\n0,0,1\n1,0,1\n");
+    // The SQL from each row (Hop's Execute row SQL script).
+    let text = run(
+        "column",
+        &format!(
+            r#"[[steps]]
+name = "sql"
+type = "calc"
+columns = {{ sql = "'DELETE FROM seen WHERE length(code) = ' || length(code)" }}
+[[steps]]
+name = "q"
+type = "db-query"
+url = '{url}'
+query-column = "sql"
+execute = true
+keep-input = false
+deleted = "n"
+"#
+        ),
+    );
+    assert_eq!(text, "n\n6\n0\n0\n2\n");
     let _ = std::fs::remove_dir_all(&dir);
 }

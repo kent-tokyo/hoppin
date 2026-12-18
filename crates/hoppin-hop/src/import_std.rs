@@ -288,6 +288,9 @@ pub(crate) fn standard(s: &Step, notes: &mut Vec<String>) -> Option<Result<Vec<S
         }
         "IfNull" => if_null(s, notes),
         "SortRows" => sort_rows(s, notes),
+        // Rows from every input are merged by the hops; sorting them by the
+        // same fields gives the merged order.
+        "SortedMerge" => sort_rows(s, notes),
         "GroupBy" | "MemoryGroupBy" => group_by(s),
         "Unique" | "UniqueRowsByHashSet" => unique(s, notes),
         "MergeJoin" => merge_join(s, notes),
@@ -1170,6 +1173,24 @@ fn group_by(s: &Step) -> Result<Vec<StepDef>, String> {
         let a = match ty {
             "SUM" => format!("sum({})", subject()?),
             "AVERAGE" => format!("avg({})", subject()?),
+            "MEDIAN" => format!("median({})", subject()?),
+            "PERCENTILE" | "PERCENTILE_NEAREST_RANK" => {
+                let p = f
+                    .text_of("valuefield")
+                    .map(str::trim)
+                    .filter(|p| !p.is_empty())
+                    .ok_or_else(|| format!("aggregate `{name}` ({ty}) has no percent"))?;
+                let func = if ty == "PERCENTILE" {
+                    "percentile"
+                } else {
+                    "percentile_nearest"
+                };
+                format!("{func}({}, {p})", subject()?)
+            }
+            "STD_DEV" => format!("stddev({})", subject()?),
+            "STD_DEV_SAMPLE" => format!("stddev_sample({})", subject()?),
+            "FIRST_INCL_NULL" => format!("first_value({})", subject()?),
+            "LAST_INCL_NULL" => format!("last_value({})", subject()?),
             "MIN" => format!("min({})", subject()?),
             "MAX" => format!("max({})", subject()?),
             "COUNT_ALL" => format!("count({})", subject()?),

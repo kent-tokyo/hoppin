@@ -16,6 +16,9 @@ pub struct DbQueryOptions {
     pub url: String,
     /// SQL with `?` for the values of `params`, in order.
     pub query: String,
+    /// With `execute`: the SQL is this column's text in each row (`query`
+    /// is not used).
+    pub query_column: Option<String>,
     /// Columns for the `?`s; `["*"]` = every input column, in order.
     pub params: Vec<String>,
     /// Keep a row the query returns nothing for (its new columns NULL).
@@ -160,6 +163,7 @@ pub struct DbQuery {
     db: Option<Db>,
     pi: Vec<usize>,
     types: Vec<DataType>,
+    qi: Option<usize>,
 }
 
 impl DbQuery {
@@ -171,6 +175,7 @@ impl DbQuery {
             db: None,
             pi: Vec::new(),
             types: Vec::new(),
+            qi: None,
         }
     }
 
@@ -250,6 +255,14 @@ impl Transform for DbQuery {
             .map_err(|e| self.err(None, e))?;
         self.db = Some(db);
         self.rt = Some(rt);
+        if let Some(c) = &self.o.query_column {
+            self.qi = Some(input.index_of(c).ok_or_else(|| {
+                self.err(
+                    None,
+                    format!("query-column: {}", crate::suggest::unknown_column(c, input)),
+                )
+            })?);
+        }
         if self.o.execute {
             let mut fields = if self.o.drop_input {
                 Vec::new()
@@ -310,7 +323,18 @@ impl Transform for DbQuery {
         let values: Vec<Value> = self.pi.iter().map(|&i| row.values[i].clone()).collect();
         if self.o.execute {
             let mut sqls = Vec::new();
-            for part in statements(&self.o.query) {
+            let from_row;
+            let script = match self.qi {
+                Some(i) => {
+                    from_row = match &row.values[i] {
+                        Value::Null => String::new(),
+                        v => v.to_string(),
+                    };
+                    &from_row
+                }
+                None => &self.o.query,
+            };
+            for part in statements(script) {
                 sqls.push(
                     self.fill_sql(part, &values, true)
                         .map_err(|e| self.err(Some(row.row), e))?,
