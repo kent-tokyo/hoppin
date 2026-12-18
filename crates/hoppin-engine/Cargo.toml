@@ -37,6 +37,7 @@ arrow-cast = { version = "60", default-features = false }
 object_store = { version = "0.14", default-features = false, features = ["aws"] }
 russh = { version = "0.66", default-features = false, features = ["ring", "rsa"] }
 russh-sftp = "4"
+rskafka = { version = "0.6", default-features = false }
 
 [dev-dependencies]
 hoppin-csv.workspace = true

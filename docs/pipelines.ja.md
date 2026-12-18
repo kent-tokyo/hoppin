@@ -93,6 +93,8 @@ file = "out/売上_${YM}.csv"
 | `detect-empty` | なし: 入力に行がなければ NULL の行を 1 行送り、あれば何も送らない |
 | `file-list` | `folder`。`pattern`（`*` と `?`。既定 `*`）、`subfolders`（false）、`types`（`files`、`folders`、`all`。既定 `files`）、`fail-if-none`（false）、`content`（false）、`regex`（`pattern` の代わりに、ファイル名全体に一致させる正規表現。例: `"main-[0-9]+-.*\\.hwf"`）: 一致したものを 1 件 1 行で、並べ替えて送る。列は `filename`（フルパス）、`short_filename`、`path`、`type`（`file` か `folder`）、`size`、`lastmodifiedtime`（UTC）、`extension`。`content = true` で各ファイルの文字列（UTF-8。1 ファイルずつ読む）を `content` 列に加える（入力） |
 | `properties-input` | `file`。`required`（true。`false` ならファイルがないとき行なし）: Java の `.properties` ファイルの 1 項目を 1 行とし、`key` と `value` を送る（コメント、`=`・`:`・空白の区切り、継続行、`\uXXXX` は Java と同じに読む。同じキーが 2 回あれば後の値）（入力） |
+| `kafka-input` | `servers`（`"host:9092"`。カンマ区切り）、`topic`。`from`（`"earliest"`（既定）または `"latest"`）、`idle-ms`（新しいレコードが来ないままこの時間が過ぎたら終わる。既定 5000）、`max-ms`、`max-rows`。トピックの全パーティションのレコードを読む。列は `key`、`message`（テキスト）、`topic`、`partition`、`offset`、`timestamp`（ミリ秒）。コンシューマーグループはなく、毎回最初（または最新）のレコードから読み、何もコミットしない。平文の接続のみ（TLS / SASL は未対応） |
+| `kafka-output` | `servers`、`topic`（または行ごとのトピックを表す列 `topic-column`）、`message`（レコードの値として送る列）、`key`（任意。同じキーのレコードは同じパーティションへ）。行ごとにレコードを送り（1,000 件ずつまとめて）、行はそのまま次へ渡す。レコードは実行の最後ではなく、行が流れるたびに送られる。ブランチの終点にできる |
 | `csv-output` | `file`。`encoding`（UTF-8）、`delimiter`（`,`） |
 | `excel-output` | `file`（`.xlsx`） |
 | `json-output` | `file`。`format`（既定 `lines`、または `array`）。数値は正確な桁で、日付は ISO 形式の文字列で書く |

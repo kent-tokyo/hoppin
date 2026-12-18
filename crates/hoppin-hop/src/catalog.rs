@@ -85,6 +85,8 @@ pub fn transform(type_id: &str) -> Support {
         "Validator" => eq("validate"),
         "DBLookup" => eq("db-lookup"),
         "DBJoin" => eq("db-query"),
+        "KafkaConsumer" => eq("kafka-input"),
+        "KafkaProducerOutput" => eq("kafka-output"),
         "ExecSql" => eq("db-query (execute)"),
         "Sequence" | "FieldsChangeSequence" => eq("sequence"),
         "FieldSplitter" => eq("split"),
@@ -116,7 +118,7 @@ pub fn transform(type_id: &str) -> Support {
         "Coalesce" => eq("calc"),
         "RowsToResult" => eq("to-result"),
         "Formula" => eq("calc"),
-        "RowsFromResult" => eq("from-result"),
+        "RowsFromResult" | "Injector" => eq("from-result"),
         "JoinRows" => eq("join"),
         "LoadFileInput" => eq("file-list"),
         "PropertyInput" => eq("properties-input"),
@@ -144,8 +146,6 @@ pub fn transform(type_id: &str) -> Support {
         | "SFTPPut"
         | "GoogleSheetsInput"
         | "GoogleSheetsOutput"
-        | "KafkaConsumer"
-        | "KafkaProducerOutput"
         | "YamlInput"
         | "SQLFileOutput"
         | "TableExists"

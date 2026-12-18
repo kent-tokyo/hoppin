@@ -974,6 +974,7 @@ fn fold_file_names(file: &HopFile, notes: &mut Vec<String>) -> HopFile {
             name: "hoppin_file".into(),
             text: glob.clone(),
             children: Vec::new(),
+            attrs: Vec::new(),
         });
         target.children.push(Element {
             name: "file".into(),
@@ -982,7 +983,9 @@ fn fold_file_names(file: &HopFile, notes: &mut Vec<String>) -> HopFile {
                 name: "name".into(),
                 text: glob.clone(),
                 children: Vec::new(),
+                attrs: Vec::new(),
             }],
+            attrs: Vec::new(),
         });
         out.steps.retain(|x| !chain.contains(&x.name));
         out.hops
@@ -1554,6 +1557,36 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
         "SetVariable" => set_variable(s, &mut note),
         "getXMLData" => get_xml_data(s, &mut note),
         "PipelineExecutor" | "WorkflowExecutor" => executor(s, &mut note),
+        "KafkaConsumer" => kafka_consumer(s, db, &mut note),
+        "KafkaProducerOutput" => {
+            let t = |k: &str| e.text_of(k).map(str::trim).filter(|x| !x.is_empty());
+            kafka_security(e)?;
+            let topic_column = if yes(e, "topicInField") == Some(true) {
+                Some(
+                    t("topicField")
+                        .ok_or("the topic comes from a field, but no field is named")?
+                        .to_string(),
+                )
+            } else {
+                None
+            };
+            let servers = t("directBootstrapServers")
+                .ok_or("the Kafka servers come from a cluster in metadata; write them in the transform (bootstrap servers)")?;
+            one(StepKind::KafkaOutput(Box::new(
+                hoppin_engine::kafka::KafkaOutputOptions {
+                    servers: servers.to_string(),
+                    topic: match &topic_column {
+                        Some(_) => String::new(),
+                        None => t("topic").ok_or("no topic is set")?.to_string(),
+                    },
+                    topic_column,
+                    key: t("keyField").map(str::to_string),
+                    message: t("messageField")
+                        .ok_or("no message field is set")?
+                        .to_string(),
+                },
+            )))
+        }
         "ScriptValueMod" => script_values(s, &mut note),
         "DataSetInput" => data_set_input(s, db),
         "TableInput" => {
@@ -3067,6 +3100,159 @@ fn executor(s: &Step, note: &mut dyn FnMut(String)) -> Result<Vec<StepDef>, Stri
         })),
         note: None,
     }])
+}
+
+/// TLS and SASL settings of a Kafka transform stop the import.
+fn kafka_security(e: &Element) -> Result<(), String> {
+    for o in e
+        .child("advancedConfig")
+        .map(|a| a.children_named("option").collect::<Vec<_>>())
+        .unwrap_or_default()
+    {
+        let (Some(k), Some(v)) = (o.attr("property"), o.attr("value")) else {
+            continue;
+        };
+        if !v.trim().is_empty()
+            && (k.starts_with("ssl.") || k.starts_with("sasl.") || k == "security.protocol")
+        {
+            return Err(format!(
+                "Kafka setting `{k}` (TLS / SASL) is not supported yet; Hoppin connects in plain text"
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Kafka consumer as `kafka-input`, when its sub-pipeline only passes the
+/// records on (Get records from stream, then Dummy transforms to the one
+/// whose rows the consumer outputs).
+fn kafka_consumer(
+    s: &Step,
+    db: &DbCtx,
+    note: &mut dyn FnMut(String),
+) -> Result<Vec<StepDef>, String> {
+    let e = &s.element;
+    let t = |k: &str| e.text_of(k).map(str::trim).filter(|x| !x.is_empty());
+    kafka_security(e)?;
+    let topics: Vec<&str> = e
+        .children_named("topic")
+        .map(|x| x.text.trim())
+        .filter(|x| !x.is_empty())
+        .collect();
+    let topic = match topics.as_slice() {
+        [t] => t.to_string(),
+        [] => return Err("no topic is set".into()),
+        _ => return Err("reads several topics; one per step for now".into()),
+    };
+    let servers = t("directBootstrapServers").ok_or(
+        "the Kafka servers come from a cluster in metadata; write them in the transform (bootstrap servers)",
+    )?;
+    let sub = t("subTransform").ok_or("no transform of the sub-pipeline returns the records")?;
+    let path = t("pipelinePath").ok_or("no sub-pipeline is set")?;
+    let file = db
+        .project
+        .resolve_path(path, db.folder)
+        .ok_or_else(|| format!("the sub-pipeline {path} names a variable without a value"))?;
+    let child = crate::model::HopFile::read(&file)
+        .map_err(|e| format!("cannot read the sub-pipeline {}: {e}", file.display()))?;
+    // From the transform the consumer reads, back to the injector.
+    let mut cur = sub.to_string();
+    loop {
+        let st = child
+            .step(&cur)
+            .ok_or_else(|| format!("the sub-pipeline has no transform `{cur}`"))?;
+        match st.type_id.as_str() {
+            "Injector" | "RecordsFromStream" => break,
+            "Dummy" => {}
+            other => {
+                return Err(format!(
+                    "the sub-pipeline does more than pass the records on (`{cur}` is {other}); not supported yet"
+                ));
+            }
+        }
+        let ins: Vec<&str> = child
+            .enabled_hops()
+            .filter(|h| h.to == cur)
+            .map(|h| h.from.as_str())
+            .collect();
+        let [prev] = ins.as_slice() else {
+            return Err(format!(
+                "the sub-pipeline does more than pass the records on (`{cur}` has {} inputs); not supported yet",
+                ins.len()
+            ));
+        };
+        cur = prev.to_string();
+    }
+    let mut latest = false;
+    for o in e
+        .child("advancedConfig")
+        .map(|a| a.children_named("option").collect::<Vec<_>>())
+        .unwrap_or_default()
+    {
+        if o.attr("property") == Some("auto.offset.reset") && o.attr("value") == Some("latest") {
+            latest = true;
+        }
+    }
+    if t("consumerGroup").is_some() {
+        note("there is no consumer group: every run reads from the earliest records and commits nothing".into());
+    }
+    if yes(e, "stopWhenIdle") != Some(true) {
+        note("Hop keeps reading until it is stopped; Hoppin stops when no record came for the idle time".into());
+    }
+    let idle_ms = t("maxIdleTimeMs")
+        .and_then(|m| m.parse::<u64>().ok())
+        .filter(|m| *m > 0)
+        .unwrap_or(5_000);
+    // Hop's output field names for key, message, topic, ...
+    let mut rename = Vec::new();
+    let mut keep = Vec::new();
+    for f in e.children_named("OutputField") {
+        let (Some(k), n) = (f.attr("kafkaName"), f.text.trim()) else {
+            continue;
+        };
+        if n.is_empty() {
+            continue;
+        }
+        if !hoppin_engine::kafka::COLUMNS.iter().any(|(c, _)| *c == k) {
+            return Err(format!("Kafka field `{k}` is not supported yet"));
+        }
+        keep.push(k.to_string());
+        if k != n {
+            rename.push((k.to_string(), n.to_string()));
+        }
+    }
+    let mut out = vec![StepDef {
+        name: s.name.clone(),
+        kind: StepKind::KafkaInput(Box::new(hoppin_engine::kafka::KafkaInputOptions {
+            servers: servers.to_string(),
+            topic,
+            latest,
+            idle_ms,
+            max_ms: None,
+            max_rows: None,
+        })),
+        note: None,
+    }];
+    let unused: Vec<String> = hoppin_engine::kafka::COLUMNS
+        .iter()
+        .map(|(c, _)| c.to_string())
+        .filter(|c| !keep.contains(c))
+        .collect();
+    if !keep.is_empty() && !unused.is_empty() {
+        out.push(StepDef {
+            name: named(&s.name, "fields"),
+            kind: StepKind::Remove { columns: unused },
+            note: None,
+        });
+    }
+    if !rename.is_empty() {
+        out.push(StepDef {
+            name: named(&s.name, "field names"),
+            kind: StepKind::Rename { columns: rename },
+            note: None,
+        });
+    }
+    Ok(out)
 }
 
 /// Get data from XML (one file) as `xml-input`, then a `cast` for typed
