@@ -705,3 +705,37 @@ file = "out.csv"
         "v,n\n1000,1000\n-150000,-150000\n0.0025,0.0025\n"
     );
 }
+
+/// `power(x, n)` with a whole-number exponent written in the expression is
+/// exact; other exponents stay floating point.
+#[test]
+fn power_with_a_whole_exponent_is_exact() {
+    let d = dir("power");
+    std::fs::write(d.join("in.csv"), "x\n0.1\n2.5\n").unwrap();
+    let def = parse(
+        r#"
+[[steps]]
+name = "in"
+type = "csv-input"
+file = "in.csv"
+
+[[steps]]
+name = "p"
+type = "calc"
+columns = { p3 = "power(x, 3)", p20 = "power(x, 20)", i = "power(3, 4)", half = "power(4, 0.5)" }
+
+[[steps]]
+name = "out"
+type = "csv-output"
+file = "out.csv"
+"#,
+    )
+    .unwrap();
+    run(&def, &opts(&d)).unwrap();
+    assert_eq!(
+        std::fs::read_to_string(d.join("out.csv")).unwrap(),
+        "x,p3,p20,i,half\n\
+         0.1,0.001,0.00000000000000000001,81,2\n\
+         2.5,15.625,90949470.17729282379150390625,81,2\n"
+    );
+}

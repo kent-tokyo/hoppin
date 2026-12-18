@@ -166,6 +166,25 @@ Apache Hop の公開 issue を調べ、Hoppin が何をどのバージョンで�
 | [#9528](https://github.com/apache/hop/issues/9528) | Sorted merge ignores descending fields | OK: インポートで `desc` を保持 |
 | [#9355](https://github.com/apache/hop/issues/9355) | `hop run` exits with 0 when the pipeline fails | OK: エラーで 1、リジェクトありで 2 |
 
+### Pentaho Data Integration (Kettle)
+
+Pentaho の公開トラッカー（[PDI プロジェクト](https://pentaho-public.atlassian.net/browse/PDI)、新しい順に 1,500 件のバグ報告、2018〜2024 年）でも同じ確認をした。1 件が Hoppin にも該当し修正した。
+
+| PDI の issue | PDI の問題 | Hoppin |
+|---|---|---|
+| [PDI-19460](https://pentaho-public.atlassian.net/browse/PDI-19460), [PDI-19427](https://pentaho-public.atlassian.net/browse/PDI-19427) | Formula: power of a small value or a BigNumber is wrong | **該当**: `power(0.1, 3)` が `0.0010000000000000002`。修正: 整数の指数なら正確 |
+| [PDI-18845](https://pentaho-public.atlassian.net/browse/PDI-18845), [PDI-17932](https://pentaho-public.atlassian.net/browse/PDI-17932), [PDI-17931](https://pentaho-public.atlassian.net/browse/PDI-17931) | CR-only line ends; empty row at CR/LF | OK |
+| [PDI-19076](https://pentaho-public.atlassian.net/browse/PDI-19076) | Last line without a line break | OK |
+| [PDI-18825](https://pentaho-public.atlassian.net/browse/PDI-18825) | Text `nullnull` read as NULL | OK（NULL になるのは空、`NULL`、`null`、`\N` だけ） |
+| [PDI-18993](https://pentaho-public.atlassian.net/browse/PDI-18993), [PDI-18739](https://pentaho-public.atlassian.net/browse/PDI-18739) | Doubled quotes; a quote inside an unquoted value | OK |
+| [PDI-19629](https://pentaho-public.atlassian.net/browse/PDI-19629) | Output doesn't enclose a value holding the separator | OK（`;` とタブ） |
+| [PDI-19639](https://pentaho-public.atlassian.net/browse/PDI-19639) | Days between dates is never negative | OK: 後の日付が先なら `days_between` は負 |
+| [PDI-19200](https://pentaho-public.atlassian.net/browse/PDI-19200), [PDI-19263](https://pentaho-public.atlassian.net/browse/PDI-19263) | JSON: large doubles fail | OK: 桁をそのまま保持 |
+| [PDI-19275](https://pentaho-public.atlassian.net/browse/PDI-19275), [PDI-19016](https://pentaho-public.atlassian.net/browse/PDI-19016) | “Execute for every input row” runs once with zero rows | OK: `run-each` は何も実行しない |
+| [PDI-19456](https://pentaho-public.atlassian.net/browse/PDI-19456), [PDI-19449](https://pentaho-public.atlassian.net/browse/PDI-19449), [PDI-19690](https://pentaho-public.atlassian.net/browse/PDI-19690) | Percentile / stddev / checksum fail on NULL | OK |
+| [PDI-19525](https://pentaho-public.atlassian.net/browse/PDI-19525) | Group by on a timestamp key | OK |
+| [PDI-18151](https://pentaho-public.atlassian.net/browse/PDI-18151) | Columns whose names differ only in case | OK: そのまま保持 |
+
 ## ロードマップへの反映
 
 [ROADMAP_ja.md](../ROADMAP_ja.md) の 0.1.0、0.2.0、0.3.0、0.4.0、0.5.0、1.0.0 に具体的な項目を追加し、「（Hop の不満点）」と印を付けました。大きな変更点は次のとおりです。

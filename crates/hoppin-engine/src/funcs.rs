@@ -348,7 +348,14 @@ impl Func {
                 t => t,
             },
             F::Abs => numeric(a()),
-            F::Power => DataType::Float,
+            F::Power => match (numeric(a()), exact_exponent(args)) {
+                (DataType::Integer, Some(_)) => DataType::Integer,
+                (DataType::Decimal { scale, .. }, Some(n)) => DataType::Decimal {
+                    precision: 38,
+                    scale: (u32::from(scale) * n).min(28) as u8,
+                },
+                _ => DataType::Float,
+            },
             F::Today | F::MakeDate => DataType::Date,
             F::Now => DataType::Timestamp,
             F::Random => DataType::Float,
@@ -689,6 +696,30 @@ impl Func {
                     },
                     Some(Num::Float(f)) => Value::Float(f.abs()),
                     Some(Num::Dec(d)) => dec_value(d.abs()),
+                }
+            }
+            F::Power
+                if exact_exponent(args).is_some() && self.data_type(args) != DataType::Float =>
+            {
+                // A whole-number exponent written in the expression: exact
+                // (0.1 ^ 3 is 0.001, not 0.0010000000000000002).
+                let n = exact_exponent(args).expect("checked");
+                let v = args[0].value(row)?;
+                match num(&args[0], &v)? {
+                    None => Value::Null,
+                    Some(Num::Int(i)) => Value::Int(i.checked_pow(n).ok_or_else(|| {
+                        format!("power(): {i} to the power {n} is too large for an integer")
+                    })?),
+                    Some(x) => {
+                        let d = x.dec().ok_or("power(): not a number")?;
+                        let mut r = rust_decimal::Decimal::ONE;
+                        for _ in 0..n {
+                            r = r.checked_mul(d).ok_or_else(|| {
+                                format!("power(): {d} to the power {n} is too large for a decimal")
+                            })?;
+                        }
+                        Num::Dec(r.normalize()).value()
+                    }
                 }
             }
             F::Power => {
@@ -1426,6 +1457,15 @@ fn checksum(f: &F, b: &[u8]) -> Value {
     }
 }
 
+/// The exponent of `power(x, n)` when it is a whole number from 0 to 64
+/// written in the expression, so the result can be computed exactly.
+fn exact_exponent(args: &[Expr]) -> Option<u32> {
+    match args.get(1) {
+        Some(Expr::Lit(Value::Int(n))) if (0..=64).contains(n) => Some(*n as u32),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1582,7 +1622,9 @@ mod tests {
         assert_eq!(calc("round_up(1.21, 1)"), d("1.3"));
         assert_eq!(calc("round_up(-1.21, 1)"), d("-1.3"));
         assert_eq!(calc("round_down(1.29, 1)"), d("1.2"));
-        assert_eq!(calc("power(2, 10)"), Value::Float(1024.0));
+        assert_eq!(calc("power(2, 10)"), Value::Int(1024));
+        assert_eq!(calc("power(0.1, 3)"), d("0.001"));
+        assert_eq!(calc("power(4, 0.5)"), Value::Float(2.0));
         assert_eq!(
             calc("make_date(2026, 2, 28)"),
             Value::Date(Date::new(2026, 2, 28).unwrap())

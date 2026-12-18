@@ -11,7 +11,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Several files read as one input (`file = "data/*.csv"`, also JSON and YAML): an empty file among them (0 bytes) stopped the run with “files read together need the same columns”. It now adds no rows and is skipped. A CSV output with no columns is now an empty file instead of a line with `""`. ([#183])
 - `cast` to `integer` or `decimal` and `to_number()` read scientific notation (`1e3`, `-1.5E+05`, `2.5e-3`), exactly, as databases, JSON and spreadsheets write floats. Type detection still keeps such values as text, so codes like `1E3` stay codes. ([#183])
-- [docs/hop-pain-points.md](docs/hop-pain-points.md) lists Apache Hop bug reports checked against Hoppin and the result of each.
+- `power(x, n)` is exact when `n` is a whole number written in the expression (0 to 64): `power(0.1, 3)` is `0.001`, not `0.0010000000000000002`. Other exponents (`power(4, 0.5)`, a column) still use floating point.
+- [docs/hop-pain-points.md](docs/hop-pain-points.md) lists Apache Hop and Pentaho PDI bug reports checked against Hoppin and the result of each.
 
 ### Changed
 

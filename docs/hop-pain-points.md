@@ -166,6 +166,25 @@ Apache Hop bug reports from 2025-06 to 2026-12 (about 530 issues titled “[Bug]
 | [#9528](https://github.com/apache/hop/issues/9528) | Sorted merge ignores descending fields | OK: import keeps `desc` |
 | [#9355](https://github.com/apache/hop/issues/9355) | `hop run` exits with 0 when the pipeline fails | OK: 1 on an error, 2 with rejected rows |
 
+### Pentaho Data Integration (Kettle)
+
+The same check on Pentaho's public tracker ([PDI project](https://pentaho-public.atlassian.net/browse/PDI), the 1,500 newest bug reports, 2018–2024): one applied to Hoppin and is fixed.
+
+| PDI issue | Problem in PDI | Hoppin |
+|---|---|---|
+| [PDI-19460](https://pentaho-public.atlassian.net/browse/PDI-19460), [PDI-19427](https://pentaho-public.atlassian.net/browse/PDI-19427) | Formula: power of a small value or a BigNumber is wrong | **Affected**: `power(0.1, 3)` gave `0.0010000000000000002`. Fixed: exact for whole-number exponents |
+| [PDI-18845](https://pentaho-public.atlassian.net/browse/PDI-18845), [PDI-17932](https://pentaho-public.atlassian.net/browse/PDI-17932), [PDI-17931](https://pentaho-public.atlassian.net/browse/PDI-17931) | CR-only line ends; empty row at CR/LF | OK |
+| [PDI-19076](https://pentaho-public.atlassian.net/browse/PDI-19076) | Last line without a line break | OK |
+| [PDI-18825](https://pentaho-public.atlassian.net/browse/PDI-18825) | Text `nullnull` read as NULL | OK (only empty, `NULL`, `null`, `\N` are NULL) |
+| [PDI-18993](https://pentaho-public.atlassian.net/browse/PDI-18993), [PDI-18739](https://pentaho-public.atlassian.net/browse/PDI-18739) | Doubled quotes; a quote inside an unquoted value | OK |
+| [PDI-19629](https://pentaho-public.atlassian.net/browse/PDI-19629) | Output doesn't enclose a value holding the separator | OK (`;` and tab) |
+| [PDI-19639](https://pentaho-public.atlassian.net/browse/PDI-19639) | Days between dates is never negative | OK: `days_between` is negative when the second date is earlier |
+| [PDI-19200](https://pentaho-public.atlassian.net/browse/PDI-19200), [PDI-19263](https://pentaho-public.atlassian.net/browse/PDI-19263) | JSON: large doubles fail | OK: exact digits |
+| [PDI-19275](https://pentaho-public.atlassian.net/browse/PDI-19275), [PDI-19016](https://pentaho-public.atlassian.net/browse/PDI-19016) | “Execute for every input row” runs once with zero rows | OK: `run-each` runs nothing |
+| [PDI-19456](https://pentaho-public.atlassian.net/browse/PDI-19456), [PDI-19449](https://pentaho-public.atlassian.net/browse/PDI-19449), [PDI-19690](https://pentaho-public.atlassian.net/browse/PDI-19690) | Percentile / stddev / checksum fail on NULL | OK |
+| [PDI-19525](https://pentaho-public.atlassian.net/browse/PDI-19525) | Group by on a timestamp key | OK |
+| [PDI-18151](https://pentaho-public.atlassian.net/browse/PDI-18151) | Columns whose names differ only in case | OK: kept as written |
+
 ## What this changes in the roadmap
 
 Concrete items were added to [ROADMAP.md](../ROADMAP.md) under 0.1.0, 0.2.0, 0.3.0, 0.4.0, 0.5.0 and 1.0.0, each marked “(Hop pain point)”. The largest shifts:
