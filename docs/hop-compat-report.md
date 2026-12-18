@@ -49,7 +49,18 @@ Smaller causes: Data grid vector and JSON types, Parquet input reading file name
 
 ## Output checks
 
-Hop's own unit tests compare a pipeline's rows with golden data sets; `hoppin hop import` converts them and `hoppin test` runs them ([Pipeline tests](tests.md)). On the `transforms` project of the integration tests, 182 of 184 unit tests import, the pipelines of 53 of them import today, and **41 of those 53 tests pass** (77 %). The rest find real differences to fix (value formats, rejected rows, steps the import does not carry over yet), and this is the number the roadmap's "output compare 100 %" goal tracks.
+Hop's own unit tests compare a pipeline's rows with golden data sets; `hoppin hop import` converts them and `hoppin test` runs them ([Pipeline tests](tests.md)). On the `transforms` project of the integration tests, 182 of 184 unit tests import, the pipelines of 51 of them import today, and **43 of those 51 tests pass** (84 %), compared by type (`typed`: NULL is not empty text, numbers and dates by value, text exactly). The 8 that fail:
+
+| Test | Difference |
+| --- | --- |
+| 0006-groupby-ignore-aggregate | Group by's "ignore" fields are not carried over |
+| 0019-split-field-to-rows-enclosure | Split field to rows ignores the enclosure |
+| 0026-replace-in-string, 0026-replace-in-string-with-backslash | Regular expression and backslash cases of Replace in string |
+| 0077-merge-rows-diff, 0077-merge-rows-passthrough | Merge rows' difference fields and passed-through columns are named differently |
+| 0084-string-to-timestamp-6306 | Hop's error descriptions and codes in the error rows |
+| 0116-vector-lazy-conversion | Vectors are written `[1,2,3]`, Hop writes `[1.0,2.0,3.0]` |
+
+This is the number the roadmap's "output match" goal tracks.
 
 ## Largest gaps
 

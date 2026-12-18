@@ -9,10 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Pipeline tests compared times wrongly: `10:00:00` matched `1:00:00` and `01:00:00` matched `0:10:00` (digits were joined without their places), and `01/02/2026` matched both 1 February and 2 January. Times now compare by hour, minute, second and fraction, and a date that can be read two ways only matches when a format names the order. ([#NN])
+- `hoppin hop import`: a Value mapper target left empty gives NULL as in Hop; Concat fields with a forced enclosure (`force_enclosure`) encloses each value; a data grid number with fixed decimals (`0.00`) keeps them (`2.50`); a Select values change from number to text with a mask such as `#.0` rounds as Hop's rounding type says. ([#NN])
 - Tests that failed on Windows (MCP path checks with a `/folder` path or a Windows path in a TOML string) or now and then on any system (two web inputs into one output arrive in either order), which stopped the 0.6.2 release run. ([#148])
 
 ### Added
 
+- Pipeline tests: `compare = "typed"` (default), `"strict"` or `"compatible"` on `[[expect]]`. In the expected CSV, an empty field without quotes is NULL and `""` is empty text. `formats` (`{ amount = "#,##0", day = "dd/MM/yyyy" }`) says how the file writes numbers and dates, and `types = { id = "number" }` reads text the step gives as a number. `hoppin hop import` fills both from Hop's data set fields. Hop 2.20's `transforms` unit tests: 43 of 51 pass under `typed`. ([#NN])
+- Functions `round_up(x[, places])` (away from zero) and `round_down(x[, places])` (toward zero). ([#NN])
 - Function `json_value(json, path)`: one value from JSON text (`$.data.items[0].name`, negative positions count from the end; objects and arrays come back as JSON text). `hoppin hop import` turns Hop JSON input that reads a field into a `calc` with it (one value per path; paths with `[*]` still stop the import); in Hop 2.20's integration tests 20 more pipelines and 16 more workflows import. ([#139])
 - JSON arrays into rows: `explode = "lines"` on `json-input` and `rest-input` makes the array inside each record (order lines inside an order) one row per element, repeating the record's other columns (`lines.sku`, `lines.qty`); `explode-index` adds the position, `explode-empty = "drop"` leaves out records with an empty array, and a list (`["lines", "lines.serials"]`) explodes arrays inside arrays. New step `json-explode` does the same for JSON text in a column (`path`, `fields`, `number`, `keep-empty`, `keep`). `hoppin hop import` converts Hop JSON input with paths such as `$.orders[*].lines[*].sku` to `explode`, and JSON input from a field with `$.items[*].sku` paths to `json-explode`.
 - File inputs (`csv-input`, `excel-input`, `json-input`, `parquet-input`, `xml-input`) read `file = "https://..."`: the file is downloaded before the run, with optional `headers` (`{ Authorization = "Bearer ${API_TOKEN}" }`), retries on HTTP 429/5xx, and the URL shown without its query. ([#143])
@@ -20,6 +24,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Pipeline tests compare by type by default: NULL no longer matches empty text, and text such as `"001"` no longer matches the number 1 unless the column is listed in `types` or `compare = "compatible"`. A failure shows numbers without quotes and NULL as NULL. ([#NN])
 - README (English, Japanese, Chinese) and the `hoppin` crate description now lead with Hoppin as a lightweight, fast ETL tool and Apache Hop migration target, with CJK and multilingual data as one strength instead of the headline; a new "Why Hoppin" section lists the general strengths ([#140])
 - Step `set-variables` (`columns = { "合計" = "TOTAL" }`, `defaults`): keeps the values of its one row as variables, which the actions after the pipeline in a workflow get as `${TOTAL}`; more than one row stops the run. `hoppin hop import` converts Hop's Set variables to it. In Hop 2.20's integration tests 14 more pipelines and 7 more workflows import. ([#147])
 

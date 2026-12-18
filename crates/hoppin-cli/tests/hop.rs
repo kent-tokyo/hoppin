@@ -971,7 +971,7 @@ fn import_and_run_unit_tests() {
     assert!(!ok);
     assert!(
         out.contains("FAIL 売上集計 UNIT")
-            && out.contains(r#"row 2, column 金額: got "1500", expected "1600""#),
+            && out.contains(r#"row 2, column 金額: got 1500, expected "1600""#),
         "{out}"
     );
     let (ok, out, err) = hoppin(&["run", wf.to_str().unwrap()]);

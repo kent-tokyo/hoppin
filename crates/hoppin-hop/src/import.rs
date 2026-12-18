@@ -1836,6 +1836,32 @@ fn select_values(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>, Stri
                     ));
                     continue;
                 }
+                // A number to text with fixed decimals (`#.0`, `0.00`):
+                // round as Hop's rounding type says, then write it.
+                let places = m
+                    .text_of("conversion_mask")
+                    .filter(|_| t == "String")
+                    .and_then(|mask| mask.split_once('.'))
+                    .filter(|(int, frac)| {
+                        int.chars().all(|c| "#0".contains(c))
+                            && !frac.is_empty()
+                            && frac.chars().all(|c| c == '0')
+                    })
+                    .map(|(_, frac)| frac.len());
+                let func = match m.text_of("roundingType").unwrap_or("half_even") {
+                    "half_even" => Some("round_half_even"),
+                    "half_up" => Some("round"),
+                    "up" => Some("round_up"),
+                    "down" => Some("round_down"),
+                    _ => None,
+                };
+                if let (Some(n), Some(func)) = (places, func) {
+                    dates.push((
+                        name.to_string(),
+                        format!("to_text({func}({}, {n}))", column(name)),
+                    ));
+                    continue;
+                }
                 if m.text_of("conversion_mask").is_some() {
                     notes.push(format!(
                         "{}: format masks of type changes are not applied ({name})",
@@ -2930,6 +2956,53 @@ mod tests {
             );
         }
         assert!(d.to_toml().contains("[layout]"));
+    }
+
+    /// Fixes found when Hop's unit tests were compared by type: fixed
+    /// decimals in a data grid, an empty mapped value is NULL, a forced
+    /// enclosure, and rounding with a number-to-text mask.
+    #[test]
+    fn hop_value_formats() {
+        let dir = std::env::temp_dir().join(format!("hoppin-fmt-imp-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let hpl = dir.join("fmt.hpl");
+        std::fs::write(
+            &hpl,
+            r#"<pipeline><info><name>fmt</name></info>
+<order><hop><from>grid</from><to>map</to><enabled>Y</enabled></hop>
+<hop><from>map</from><to>join</to><enabled>Y</enabled></hop>
+<hop><from>join</from><to>mask</to><enabled>Y</enabled></hop>
+<hop><from>mask</from><to>out</to><enabled>Y</enabled></hop></order>
+<transform><name>out</name><type>Dummy</type></transform>
+<transform><name>grid</name><type>DataGrid</type>
+  <fields><field><name>code</name><type>String</type></field>
+  <field><name>price</name><type>Number</type><format>0.00</format></field></fields>
+  <data><line><item>A</item><item>2.50</item></line></data></transform>
+<transform><name>map</name><type>ValueMapper</type>
+  <field_to_use>code</field_to_use><target_field>label</target_field>
+  <fields><field><source_value>A</source_value><target_value/></field>
+  <field><source_value>B</source_value><target_value>b</target_value></field></fields></transform>
+<transform><name>join</name><type>ConcatFields</type>
+  <ConcatFields><targetFieldName>line</targetFieldName><removeSelectedFields>N</removeSelectedFields></ConcatFields>
+  <enclosure>#</enclosure><force_enclosure>Y</force_enclosure><separator>;</separator>
+  <fields><field><name>code</name><type>String</type></field></fields></transform>
+<transform><name>mask</name><type>SelectValues</type>
+  <fields><select_unspecified>Y</select_unspecified>
+  <meta><name>price</name><rename>price</rename><type>String</type>
+  <conversion_mask>#.0</conversion_mask><roundingType>up</roundingType></meta></fields></transform>
+</pipeline>"#,
+        )
+        .unwrap();
+        let toml = import(&hpl, &[]).unwrap().definition.to_toml();
+        for want in [
+            r#"price = "decimal(38,2)""#,
+            r#"label = "null_if(label, '')""#,
+            r###"replace(to_text(code), "#", "##")"###,
+            r#"price = "to_text(round_up(price, 1))""#,
+        ] {
+            assert!(toml.contains(want), "{want} missing in\n{toml}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

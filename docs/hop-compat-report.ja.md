@@ -49,7 +49,18 @@
 
 ## 出力の照合
 
-Hop 自身のユニットテストは、パイプラインの行をゴールデンデータセットと照合する。`hoppin hop import` で変換し、`hoppin test` で実行できる（[パイプラインのテスト](tests.ja.md)）。integration-tests の `transforms` プロジェクトでは、ユニットテスト 184 件中 182 件を取り込める。そのうちパイプラインも取り込めるのは現在 53 件で、**その 53 件中 41 件のテストが成功する**（77 %）。残りは直すべき実際の違い（値の書式、リジェクトされる行、まだ引き継げないステップ）を見つけており、ロードマップの「出力の一致 100 %」目標はこの数で追跡する。
+Hop 自身のユニットテストは、パイプラインの行をゴールデンデータセットと照合する。`hoppin hop import` で変換し、`hoppin test` で実行できる（[パイプラインのテスト](tests.ja.md)）。integration-tests の `transforms` プロジェクトでは、ユニットテスト 184 件中 182 件を取り込める。そのうちパイプラインも取り込めるのは現在 51 件で、型を考慮して照合すると（`typed`: NULL と空文字は別、数値と日付は値で、テキストは完全一致）**その 51 件中 43 件のテストが成功する**（84 %）。失敗する 8 件:
+
+| テスト | 違い |
+| --- | --- |
+| 0006-groupby-ignore-aggregate | Group by の「無視」フィールドを引き継いでいない |
+| 0019-split-field-to-rows-enclosure | Split field to rows が囲み文字を使っていない |
+| 0026-replace-in-string、0026-replace-in-string-with-backslash | Replace in string の正規表現とバックスラッシュの扱い |
+| 0077-merge-rows-diff、0077-merge-rows-passthrough | Merge rows の差分フィールドと引き継ぐ列の名前が違う |
+| 0084-string-to-timestamp-6306 | エラー行の Hop のエラー説明とコード |
+| 0116-vector-lazy-conversion | ベクトルを `[1,2,3]` と書く（Hop は `[1.0,2.0,3.0]`） |
+
+ロードマップの「出力の一致」目標はこの数で追跡する。
 
 ## 大きな未対応
 

@@ -28,10 +28,32 @@ file = "data/orders.csv"
 | --- | --- |
 | `pipeline` | The pipeline definition to run (paths are relative to the test file) |
 | `[parameters]` | Values for the pipeline's parameters (and the `${NAME}`s it uses) |
-| `[[expect]]` | `step` and `file` (CSV, UTF-8, header row) of the rows the step must produce; `columns` maps step columns to file columns; `order` sorts both sides before comparing (without it, row order counts) |
+| `[[expect]]` | `step` and `file` (CSV, UTF-8, header row) of the rows the step must produce; `columns` maps step columns to file columns; `order` sorts both sides before comparing (without it, row order counts); `compare`, `formats` and `types` set how values match (below) |
 | `[[input]]` | `step` (an input step) and `file`: the step reads the CSV file instead; `columns` maps step columns to file columns |
 
-The pipeline runs as usual, so its outputs are written. The rows of each `expect` step are captured on the side (for an output step, the rows it gets). Values match when the text is equal, when both are the same number (`48` and `48.0`), the same truth value (`true` and `Y`), or the same date or time written another way (`2026-11-01` and `2026/11/01`). An empty cell matches NULL. Only the file's columns are compared, so the step may have more.
+The pipeline runs as usual, so its outputs are written. The rows of each `expect` step are captured on the side (for an output step, the rows it gets), with their types. Only the file's columns are compared, so the step may have more.
+
+## How values are compared
+
+In the expected file, an empty field without quotes is NULL and `""` is empty text, so `a,,b` and `a,"",b` differ. `compare` sets how strict the match is:
+
+| `compare` | Matches |
+| --- | --- |
+| `typed` (default) | Numbers by value (`48` and `48.0`, `001` and `1`), truth values (`true` and `Y`), dates and times by value (`2026-11-01` and `2026/11/01`, `10:00:00` and `10:00:00.000`); text exactly. NULL only matches NULL |
+| `strict` | The same text only (`48` is not `48.0`); NULL only matches NULL |
+| `compatible` | As `typed`, and also NULL with empty text, text that reads as the same number or truth value, and numbers with thousands separators (`444,444`) |
+
+A date such as `01/02/2026` can be 1 February or 2 January. `typed` matches it only when one reading is possible; name the order with `formats` (`dd/MM/yyyy` or `MM/dd/yyyy`), or use `compatible`, which accepts either reading.
+
+```toml
+[[expect]]
+step = "by month"
+file = "expected/by-month.csv"
+formats = { amount = "#,##0", day = "dd/MM/yyyy" }  # how the file writes these columns
+types = { id = "number" }                           # text from the step (" 70") is read as a number
+```
+
+`formats` says how the file writes a column: a number format with `,` lets `444,444` match 444444, and a date format fixes the order of day and month. `types = { column = "number" }` reads text the step gives as a number before comparing, as Hop does for number fields in its golden data sets.
 
 ## Running tests
 
@@ -58,4 +80,4 @@ In the web editor (`hoppin serve`), **Tests** lists the test files in the folder
 
 `hoppin hop import` converts Hop pipeline unit tests (`metadata/unit-test/<name>.json`) into `<name>.test.toml` next to them, with their golden and input data sets (`metadata/dataset/*.json`, CSV files in the project's data sets folder) and field mappings; the pipeline the test runs is imported too. Importing a workflow that runs tests (`Run pipeline unit tests`) imports its tests as well and turns the action into `run-tests`. Variable values carry over as `[parameters]`. Database replacements are not carried over (a note says so), and tests with tweaks (removing or bypassing transforms) are not imported yet.
 
-On the unit tests of Hop 2.20's `transforms` integration-test project, 182 of 184 import; 53 of their pipelines import today, and 38 of those tests pass. The [compatibility report](hop-compat-report.md) tracks this number.
+The data sets' field types and formats carry over as `types` and `formats`. On the unit tests of Hop 2.20's `transforms` integration-test project, 182 of 184 import; 51 of their pipelines import today, and 43 of those tests pass with `typed` comparison. The [compatibility report](hop-compat-report.md) tracks this number.
