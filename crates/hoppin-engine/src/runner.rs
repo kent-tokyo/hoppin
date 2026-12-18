@@ -906,6 +906,17 @@ impl Values<'_> {
     }
 }
 
+fn explode_with(
+    e: &crate::json::Explode,
+    f: &mut impl FnMut(&str) -> String,
+) -> crate::json::Explode {
+    crate::json::Explode {
+        paths: e.paths.iter().map(|p| f(p)).collect(),
+        index: e.index.iter().map(|p| f(p)).collect(),
+        keep_empty: e.keep_empty,
+    }
+}
+
 fn map_pairs(v: &[(String, String)], f: &mut impl FnMut(&str) -> String) -> Vec<(String, String)> {
     v.iter().map(|(k, v)| (k.clone(), f(v))).collect()
 }
@@ -954,12 +965,14 @@ fn map_text(k: &StepKind, f: &mut impl FnMut(&str) -> String) -> StepKind {
             format,
             path,
             columns,
+            explode,
             headers,
         } => StepKind::JsonInput {
             file: f(file),
             format: o(format, f),
             path: o(path, f),
             columns: columns.iter().map(|c| f(c)).collect(),
+            explode: explode_with(explode, f),
             headers: map_pairs(headers, f),
         },
         StepKind::JsonOutput { file, format } => StepKind::JsonOutput {
@@ -997,6 +1010,7 @@ fn map_text(k: &StepKind, f: &mut impl FnMut(&str) -> String) -> StepKind {
             body,
             path,
             columns,
+            explode,
             next,
             cursor_param,
             page_param,
@@ -1009,6 +1023,7 @@ fn map_text(k: &StepKind, f: &mut impl FnMut(&str) -> String) -> StepKind {
             body: o(body, f),
             path: o(path, f),
             columns: columns.iter().map(|c| f(c)).collect(),
+            explode: explode_with(explode, f),
             next: o(next, f),
             cursor_param: o(cursor_param, f),
             page_param: o(page_param, f),
@@ -1192,6 +1207,21 @@ fn map_text(k: &StepKind, f: &mut impl FnMut(&str) -> String) -> StepKind {
             separator: f(separator),
             regex: *regex,
             into: into.iter().map(|c| f(c)).collect(),
+            keep: *keep,
+        },
+        StepKind::JsonExplode {
+            column,
+            path,
+            fields,
+            number,
+            keep_empty,
+            keep,
+        } => StepKind::JsonExplode {
+            column: f(column),
+            path: o(path, f),
+            fields: fields.iter().map(|(a, b)| (a.clone(), f(b))).collect(),
+            number: o(number, f),
+            keep_empty: *keep_empty,
             keep: *keep,
         },
         StepKind::SplitRows {
@@ -1434,14 +1464,22 @@ pub(crate) fn open_source(
                 .map_err(|e| format!("step `{}`: {e}", step.name))?,
         ));
     }
-    if let StepKind::RestInput { columns, .. } = &step.kind {
+    if let StepKind::RestInput {
+        columns, explode, ..
+    } = &step.kind
+    {
         let o = step.kind.rest_options().expect("a rest-input step");
         let err = |e: String| format!("step `{}`: {e}", step.name);
         let mut pager = crate::rest::Pager::new(o).map_err(err)?;
         let name = input.display();
         return Ok(Box::new(
-            crate::json::JsonSource::from_pages(name, Box::new(move || pager.next_page()), columns)
-                .map_err(err)?,
+            crate::json::JsonSource::from_pages(
+                name,
+                Box::new(move || pager.next_page()),
+                columns,
+                explode,
+            )
+            .map_err(err)?,
         ));
     }
     let path = input.path().expect("a file input");
@@ -1513,12 +1551,14 @@ fn open_file(step: &StepDef, path: &Path) -> Result<Box<dyn RecordSource>, Strin
             format,
             path: at,
             columns,
+            explode,
             ..
         } => {
             let format = crate::json::JsonFormat::parse(format.as_deref())
                 .map_err(|e| format!("step `{}`: {e}", step.name))?;
             Box::new(
-                crate::json::JsonSource::open(path, format, at.as_deref(), columns).map_err(err)?,
+                crate::json::JsonSource::open(path, format, at.as_deref(), columns, explode)
+                    .map_err(err)?,
             )
         }
         StepKind::ParquetInput { columns, .. } => {
@@ -1637,6 +1677,24 @@ pub(crate) fn transform(step: &StepDef) -> Result<Option<Box<dyn Transform + Sen
             to.clone(),
             number.clone(),
         ))),
+        StepKind::JsonExplode {
+            column,
+            path,
+            fields,
+            number,
+            keep_empty,
+            keep,
+        } => Some(Box::new(
+            crate::json::JsonExplode::new(
+                column.clone(),
+                path.as_deref(),
+                fields,
+                number.clone(),
+                *keep_empty,
+                *keep,
+            )
+            .map_err(|e| format!("step `{}`: {e}", step.name))?,
+        )),
         StepKind::Sequence {
             column,
             start,
@@ -1826,6 +1884,7 @@ pub fn read_output(step: &StepDef, path: &Path) -> Result<Box<dyn RecordSource>,
             format: format.clone(),
             path: None,
             columns: Vec::new(),
+            explode: Default::default(),
         },
         StepKind::ParquetOutput { .. } => StepKind::ParquetInput {
             headers: Vec::new(),

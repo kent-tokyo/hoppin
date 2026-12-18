@@ -13,6 +13,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Function `json_value(json, path)`: one value from JSON text (`$.data.items[0].name`, negative positions count from the end; objects and arrays come back as JSON text). `hoppin hop import` turns Hop JSON input that reads a field into a `calc` with it (one value per path; paths with `[*]` still stop the import); in Hop 2.20's integration tests 20 more pipelines and 16 more workflows import. ([#139])
+- JSON arrays into rows: `explode = "lines"` on `json-input` and `rest-input` makes the array inside each record (order lines inside an order) one row per element, repeating the record's other columns (`lines.sku`, `lines.qty`); `explode-index` adds the position, `explode-empty = "drop"` leaves out records with an empty array, and a list (`["lines", "lines.serials"]`) explodes arrays inside arrays. New step `json-explode` does the same for JSON text in a column (`path`, `fields`, `number`, `keep-empty`, `keep`). `hoppin hop import` converts Hop JSON input with paths such as `$.orders[*].lines[*].sku` to `explode`, and JSON input from a field with `$.items[*].sku` paths to `json-explode`.
+- File inputs (`csv-input`, `excel-input`, `json-input`, `parquet-input`, `xml-input`) read `file = "https://..."`: the file is downloaded before the run, with optional `headers` (`{ Authorization = "Bearer ${API_TOKEN}" }`), retries on HTTP 429/5xx, and the URL shown without its query. ([#143])
+- `hoppin hop import` converts Hop's HTTP client (GET, query parameters from fields) and HTTP post (headers and query parameters from fields, the request body from a field) to `http` steps. ([#141])
+
+### Changed
+
+- README (English, Japanese, Chinese) and the `hoppin` crate description now lead with Hoppin as a lightweight, fast ETL tool and Apache Hop migration target, with CJK and multilingual data as one strength instead of the headline; a new "Why Hoppin" section lists the general strengths ([#140])
 - Step `set-variables` (`columns = { "合計" = "TOTAL" }`, `defaults`): keeps the values of its one row as variables, which the actions after the pipeline in a workflow get as `${TOTAL}`; more than one row stops the run. `hoppin hop import` converts Hop's Set variables to it. In Hop 2.20's integration tests 14 more pipelines and 7 more workflows import. ([#147])
 
 ## [0.6.2] - 2026-12-17

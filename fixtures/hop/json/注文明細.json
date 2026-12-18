@@ -1,0 +1,5 @@
+{"data": {"orders": [
+  {"id": 1, "customer": {"name": "山田"}, "lines": [{"sku": "A-01", "qty": 2}, {"sku": "B-02", "qty": 1}]},
+  {"id": 2, "customer": {"name": "李"}, "lines": []},
+  {"id": 3, "customer": {"name": "김"}, "lines": [{"sku": "C-03", "qty": 5}]}
+]}}

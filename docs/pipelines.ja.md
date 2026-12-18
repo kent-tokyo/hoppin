@@ -46,10 +46,10 @@ file = "out/売上_${YM}.csv"
 | 種類 | 設定 |
 |---|---|
 | `csv-input` | `file`。`encoding`（省略時は自動判定）、`delimiter`（自動判定。タブは `\t`）、`header`（`true` / `false`。自動判定） |
-| `json-input` | `file`。`format`（`lines`: 1 行に 1 オブジェクト、`array`。自動判定）、`path`（行の配列の位置 `data.items`）、`columns`（既定は先頭 1,000 行に出てくる全キー）。入れ子のオブジェクトはドット区切りの列（`customer.name`）、配列は JSON テキストのまま。数値は書かれた桁のまま（`0.10`、`12345678901234.567`） |
+| `json-input` | `file`。`format`（`lines`: 1 行に 1 オブジェクト、`array`。自動判定）、`path`（行の配列の位置 `data.items`）、`columns`（既定は先頭 1,000 行に出てくる全キー）。入れ子のオブジェクトはドット区切りの列（`customer.name`）、配列は JSON テキストのまま。数値は書かれた桁のまま（`0.10`、`12345678901234.567`）。`explode` で各レコード内の配列を行に展開する（[配列を行に展開](#配列を行に展開)） |
 | `xml-input` | `file`、`loop`（1 行になる要素: `/orders/order`。先頭の `/` がなければ任意の深さ）、`fields`（列名 = その要素からのパス: `{ id = "@id", customer = "customer", city = "address/city" }`）。列はすべてテキスト（他の型は `cast` ステップで）。要素や属性がなければ NULL。パスは `/` 区切りの要素名、要素自身の `.`、末尾の `@属性` が使える。`ns:name` は `name` にも一致する。ファイルはストリームで読むので大きなファイルも扱える |
 | `parquet-input` | `file`。`columns`（既定はすべて、ファイルの順）。Parquet の `DECIMAL(p,s)` は正確な小数、整数は整数、`DATE` は日付、タイムスタンプはタイムスタンプとして読む（タイムゾーン付きで保存された値は UTC として読む）。その他の型（リスト・構造体・バイナリ）はテキストとして読む |
-| `rest-input` | `url`。`headers`（`{ Authorization = "Bearer ${API_TOKEN}" }`）、`method`（既定 `GET`。`POST` は `body` と一緒に）、`path`・`columns` は `json-input` と同じ。ページ送り: `next`（次ページの URL がある応答内の位置 `links.next`。`cursor-param = "cursor"` を付けるとその値をカーソルとしてクエリに付けて送る）、または `page-param = "page"`（`page-start`、既定 1 から、行のないページまで）、どちらもなければ `Link: rel="next"` ヘッダー。`max-pages`（既定 1000）で終わらない取得を止める。HTTP 429・5xx は 3 回まで再試行（`Retry-After` に従う）。メッセージの URL はクエリを除いて表示し、ヘッダーは表示しない |
+| `rest-input` | `url`。`headers`（`{ Authorization = "Bearer ${API_TOKEN}" }`）、`method`（既定 `GET`。`POST` は `body` と一緒に）、`path`・`columns`・`explode` は `json-input` と同じ。ページ送り: `next`（次ページの URL がある応答内の位置 `links.next`。`cursor-param = "cursor"` を付けるとその値をカーソルとしてクエリに付けて送る）、または `page-param = "page"`（`page-start`、既定 1 から、行のないページまで）、どちらもなければ `Link: rel="next"` ヘッダー。`max-pages`（既定 1000）で終わらない取得を止める。HTTP 429・5xx は 3 回まで再試行（`Retry-After` に従う）。メッセージの URL はクエリを除いて表示し、ヘッダーは表示しない |
 | `excel-input` | `file`。`sheet`（省略時は先頭のシート）、`header-row`（1 始まり。`0` はヘッダーなし。省略時は自動判定）、`range`（読むセル範囲 `B3:F200`。`B3:F` は最終行まで） |
 | `db-input` | `url`。`query`（`SELECT ...`）または `table`（`schema.table`。全行を読む）。`incremental`（列名。前回以降の行だけを読む）、`incremental-key`、`lookback`、`incremental-nulls`（[増分ロード](#増分ロード)を参照） |
 | `select` | `columns = ["a", "b"]`: この列だけをこの順で残す |
@@ -73,6 +73,7 @@ file = "out/売上_${YM}.csv"
 | `sequence` | `column`（追加する整数の列）。`start`（1）、`increment`（1）、`max`（これを超えたら最初の値に戻る）、`reset = ["顧客"]`（この列の値が前の行から変わったら最初の値に戻る） |
 | `split` | `column`、`separator = ","` または `pattern`（正規表現）、`into = ["都道府県", "市区町村"]`：分けた部分をこの文字列の列に入れ、元の列は除く（`keep = true` で残す）。部分が足りなければ空、余った部分は捨てる |
 | `split-rows` | `column`、`separator` または `pattern`：部分ごとに 1 行にする。`to`（元の列を置き換えず、この新しい列に部分を入れる）、`number`（部分の位置 1, 2, ... を入れる新しい列） |
+| `json-explode` | JSON テキストの列 `column` の配列を、要素ごとに 1 行にする。`path`（JSON 内の配列の位置。`items` や `$.data.items`。既定は JSON そのもの）、`fields`（各要素から取り出す新しい文字列の列。`{ sku = "sku", "品名" = "product.name" }`。JSON の列の位置に入る。`fields` がなければ要素そのものが列を置き換える）、`number`（要素の位置を入れる新しい列）、`keep-empty`（既定 `true`: 配列が空・ない行は値が空の 1 行として残す。`false` で除く）、`keep = true`（`fields` と一緒に、JSON の列も残す）。[配列を行に展開](#配列を行に展開)を参照 |
 | `pivot` | `key`（値で新しい列を決める列）、`columns = ["4月", "5月"]`（キーの値。それぞれが列になる）と `value = "金額"`、または `{ key = "4月", name = "4月売上", value = "金額", aggregate = "sum" }` の形の項目。`aggregate`（同じグループの値のまとめ方：既定の `last`、`sum`、`count`、`avg`、`min`、`max`、`first`、`concat`）、`group`（グループの列。省くとキーと値以外のすべての列）、`memory`。グループごとに 1 行で、グループの列の順に並ぶ。キーと値の列は除き、ほかの列はグループの最後の値になる |
 | `unpivot` | `key`（ラベルを入れる新しい列）、`columns = ["4月", "5月"]` と `value = "金額"`（列ごとに 1 行にし、列名を `key` に、値を `value` に入れる）、または `{ column = "4月売上", key = "4月", value = "売上" }` の形の項目（値の列が複数のとき。同じ `key` の列は同じ行になる）。挙げた列は除く。元の列の型が混ざる値の列は文字列になる |
 | `window` | `columns = { "前回" = "lag(金額)", "次回" = "lead(金額)", "2つ前" = "lag(金額, 2)" }`：前の行（`lag`）または後の行（`lead`）の列の値。その行がなければ空。`group = ["顧客"]`（この列の値が変わると最初から数え直す）。同じグループの行は隣り合っている必要があるので、前に `sort` ステップを置く。保持するのは最大のオフセット分の行だけ |
@@ -305,6 +306,38 @@ to = "商品照合"
 - **`db-lookup`** は、ルックアップ表がデータベースのテーブルまたはクエリ（`db-input` と同じ `url`・`table`・`query`）の `lookup`。行ごとに問い合わせず、実行の最初に 1 回だけ読む。同じキーが複数あるときは Hop の Database Lookup と同じく最初の行を使う（どれを使うかは `query` の `ORDER BY` で決める）。ステップ一覧では読み込みを `<ステップ名> (lookup table)` と表示する。
 - キー列の型は両側で同じにする（違うときは `cast` ステップを追加。エラーでどの列か示す）。
 - **デッドロックしない。** join と lookup は 2 つの入力を、片方ずつではなく届いた順に読む。そのため、同じステップ同士（またはそこから group-by などで作ったもの）を結合しても実行は止まらない。これは Apache Hop でよく知られた落とし穴。
+
+## 配列を行に展開
+
+JSON では、レコードの中にリストを持つことがよくある（注文の明細行、請求書の品目など）。Hoppin は各要素を 1 行にし、レコードのほかの列を繰り返す。
+
+**JSON ファイルや API の応答**（`json-input`、`rest-input`）では、`explode` に配列の名前を書く:
+
+```toml
+[[steps]]
+name = "注文"
+type = "json-input"
+file = "orders.json"
+path = "data.orders"         # レコードの配列
+explode = "lines"            # 各レコード内の配列
+explode-index = "line_no"    # 任意: レコード内の位置 1, 2, ...
+```
+
+`{"id": 1, "customer": {"name": "山田"}, "lines": [{"sku": "A", "qty": 2}, {"sku": "B", "qty": 1}]}` は、列 `id`、`customer.name`、`line_no`、`lines.sku`、`lines.qty` を持つ 2 行になる。要素のキーは配列名の付いた列になり（入れ子のオブジェクトはさらにドットでつなぐ）、オブジェクトでない要素は配列と同じ名前の列に入る。配列が空・ないレコードは、要素の列が空の 1 行として残す（`explode-empty = "drop"` で除く）。ほかのレコードがリストなのに 1 つのオブジェクトだけのときは、1 要素として扱う。配列の中の配列は両方を書く: `explode = ["lines", "lines.serials"]`（`explode-index = ["line_no", "serial_no"]`）。どのレコードにもない配列名は、近いキーを示して実行を止める（`did you mean lines?`）。
+
+**列の中の JSON**（CSV ファイル、データベース、API から読んだ JSON テキスト）には、`json-explode` ステップを使う:
+
+```toml
+[[steps]]
+name = "明細"
+type = "json-explode"
+column = "明細JSON"
+path = "items"                                   # 任意: JSON 内の配列の位置
+fields = { sku = "sku", "品名" = "product.name" }  # 各要素から取り出す列
+number = "行番号"
+```
+
+新しい列は文字列。型が必要なら `cast` ステップを加える。読めない JSON の行は理由付きで除外（reject）する。
 
 ## 検証
 

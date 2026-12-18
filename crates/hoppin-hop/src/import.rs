@@ -853,6 +853,7 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
             // `$.data.items[*].customer.name` → path `data.items`, column
             // `customer.name` (renamed to the Hop field name).
             let mut root: Option<String> = None;
+            let mut explode: Option<String> = None;
             let mut keep = Vec::new();
             let mut rename = Vec::new();
             for fld in e
@@ -863,12 +864,23 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
             {
                 let name = fld.text_of("name").unwrap_or("").trim().to_string();
                 let path = fld.text_of("path").unwrap_or("").trim();
-                let (prefix, column) = json_path(path).ok_or_else(|| {
+                let (prefix, inner, column) = json_path(path).ok_or_else(|| {
                     format!(
-                        "JSONPath {path:?} of field {name}: only paths like $.items[*].name \
-                         or $[*].name are supported"
+                        "JSONPath {path:?} of field {name}: only paths like $.items[*].name, \
+                         $[*].name or $.orders[*].lines[*].sku are supported"
                     )
                 })?;
+                if let Some(x) = inner {
+                    match &explode {
+                        None => explode = Some(x),
+                        Some(e) if *e != x => {
+                            return Err(format!(
+                                "fields read from two arrays inside each row ({e} and {x}); one per step"
+                            ));
+                        }
+                        _ => {}
+                    }
+                }
                 match &root {
                     None => root = Some(prefix),
                     Some(r) if *r != prefix => {
@@ -885,6 +897,11 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
             }
             if keep.is_empty() {
                 return Err("no fields are set".into());
+            }
+            if let Some(x) = &explode {
+                note(format!(
+                    "one row per element of `{x}`; a row whose `{x}` is empty stays as one row with empty values (explode-empty = \"drop\" leaves it out)"
+                ));
             }
             if e.text_of("limit").is_some_and(|l| l.trim() != "0") {
                 note("the row limit is not carried over".into());
@@ -906,6 +923,11 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
                     format: None,
                     path: root.filter(|r| !r.is_empty()),
                     columns: keep,
+                    explode: hoppin_engine::json::Explode {
+                        paths: explode.into_iter().collect(),
+                        index: Vec::new(),
+                        keep_empty: true,
+                    },
                 },
                 note: None,
             }];
@@ -1707,7 +1729,7 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
 }
 
 /// A JSONPath of the form `$.a.b[*].c.d` (or `$[*].c`): (`a.b`, `c.d`).
-fn json_path(path: &str) -> Option<(String, String)> {
+fn json_path(path: &str) -> Option<(String, Option<String>, String)> {
     let rest = path.strip_prefix('$')?;
     let (prefix, column) = rest.split_once("[*]")?;
     let prefix = prefix.strip_prefix('.').unwrap_or(prefix);
@@ -1715,8 +1737,18 @@ fn json_path(path: &str) -> Option<(String, String)> {
     let ok = |s: &str| {
         !s.contains(['[', ']', '*', '?', '(', '@']) && !s.contains("..") && !s.starts_with('.')
     };
-    (ok(prefix) && ok(column) && !column.is_empty())
-        .then(|| (prefix.to_string(), column.to_string()))
+    // `lines[*].sku` inside each row: one row per line (`explode`).
+    let (explode, column) = match column.split_once("[*]") {
+        Some((inner, col)) => {
+            let col = col.strip_prefix('.')?;
+            if !ok(inner) || inner.is_empty() || !ok(col) || col.is_empty() {
+                return None;
+            }
+            (Some(inner.to_string()), format!("{inner}.{col}"))
+        }
+        None => (None, column.to_string()),
+    };
+    (ok(prefix) && ok(&column) && !column.is_empty()).then(|| (prefix.to_string(), explode, column))
 }
 
 /// The file a Hop file input reads: one file, or one folder with a file
@@ -2048,6 +2080,9 @@ fn json_in_field(s: &Step, note: &mut impl FnMut(String)) -> Result<Vec<StepDef>
         .map(str::trim)
         .filter(|f| !f.is_empty())
         .ok_or("reads JSON from a field, but the field is not set")?;
+    if let Some(out) = json_in_field_rows(s, source, note)? {
+        return Ok(out);
+    }
     let mut columns = Vec::new();
     let mut casts = Vec::new();
     for f in e
@@ -2117,6 +2152,95 @@ fn json_in_field(s: &Step, note: &mut impl FnMut(String)) -> Result<Vec<StepDef>
         });
     }
     Ok(out)
+}
+
+/// JSON input from a field whose paths name every element of one array
+/// (`$.items[*].sku`): a `json-explode` step, one row per element.
+fn json_in_field_rows(
+    s: &Step,
+    source: &str,
+    note: &mut impl FnMut(String),
+) -> Result<Option<Vec<StepDef>>, String> {
+    let e = &s.element;
+    let fields: Vec<&Element> = e
+        .child("fields")
+        .map(|f| f.children_named("field").collect())
+        .unwrap_or_default();
+    if !fields
+        .iter()
+        .any(|f| f.text_of("path").unwrap_or("").contains("[*]"))
+    {
+        return Ok(None);
+    }
+    let mut root: Option<&str> = None;
+    let mut pairs = Vec::new();
+    let mut casts = Vec::new();
+    for f in &fields {
+        let name = f
+            .text_of("name")
+            .map(str::trim)
+            .filter(|n| !n.is_empty())
+            .ok_or("a field without a name")?
+            .to_string();
+        let path = f.text_of("path").unwrap_or("").trim();
+        let split = path
+            .strip_prefix('$')
+            .and_then(|p| p.split_once("[*]"))
+            .filter(|(pre, rest)| {
+                !rest.contains(['*', '(', '?'])
+                    && !rest.contains("..")
+                    && !pre.contains(['*', '(', '?'])
+            });
+        let Some((prefix, rest)) = split else {
+            return Err(format!(
+                "field `{name}`: path {path}: with one row per array element, every field reads the same array, like $.items[*].sku"
+            ));
+        };
+        match root {
+            None => root = Some(prefix),
+            Some(r) if r != prefix => {
+                return Err(format!(
+                    "fields read from two arrays (${r}[*] and ${prefix}[*]); one array per step"
+                ));
+            }
+            _ => {}
+        }
+        pairs.push((name.clone(), format!("${rest}")));
+        if let Some(t) = f
+            .text_of("type")
+            .map(str::trim)
+            .filter(|t| !t.is_empty() && *t != "String" && *t != "None")
+        {
+            let ty = hop_type(t, f.text_of("length"), f.text_of("precision"))
+                .ok_or_else(|| format!("field `{name}`: type {t} is not supported"))?;
+            casts.push((name, parse_type(&ty)?));
+        }
+    }
+    let root = root.unwrap_or("");
+    note(
+        "one row per array element; a row whose array is empty stays as one row with empty values (keep-empty = false leaves it out)"
+            .into(),
+    );
+    let mut out = vec![StepDef {
+        name: s.name.clone(),
+        kind: StepKind::JsonExplode {
+            column: source.to_string(),
+            path: (!root.is_empty()).then(|| format!("${root}")),
+            fields: pairs,
+            number: None,
+            keep_empty: true,
+            keep: yes(e, "removeSourceField") != Some(true),
+        },
+        note: None,
+    }];
+    if !casts.is_empty() {
+        out.push(StepDef {
+            name: named(&s.name, "types"),
+            kind: StepKind::Cast { columns: casts },
+            note: None,
+        });
+    }
+    Ok(Some(out))
 }
 
 /// Get variables: one row of `${...}` values when nothing feeds it (a

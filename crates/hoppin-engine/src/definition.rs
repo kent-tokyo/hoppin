@@ -150,6 +150,8 @@ pub enum StepKind {
         /// Columns to read, in this order (empty: every key, in order of
         /// first appearance).
         columns: Vec<String>,
+        /// Arrays inside each record made into rows.
+        explode: crate::json::Explode,
         /// Request headers when `file` is an https:// URL.
         headers: Vec<(String, String)>,
     },
@@ -193,6 +195,8 @@ pub enum StepKind {
         /// Dotted path to the rows in each response.
         path: Option<String>,
         columns: Vec<String>,
+        /// Arrays inside each row made into rows.
+        explode: crate::json::Explode,
         /// Dotted path to the next page's URL (or cursor) in the response.
         next: Option<String>,
         /// Send the value at `next` as this query parameter.
@@ -405,6 +409,22 @@ pub enum StepKind {
         to: Option<String>,
         number: Option<String>,
     },
+    /// One row per element of a JSON array held as text in a column (see
+    /// [`crate::json::JsonExplode`]).
+    JsonExplode {
+        column: String,
+        /// Path to the array inside the JSON (`items`, `$.data.items`).
+        path: Option<String>,
+        /// Column name and path inside each element (empty: the element
+        /// replaces the column).
+        fields: Vec<(String, String)>,
+        /// Column for the element's position (1, 2, ...).
+        number: Option<String>,
+        /// Keep a row whose array is empty or missing (default true).
+        keep_empty: bool,
+        /// Keep the JSON column (with `fields`).
+        keep: bool,
+    },
     /// Rows to columns: one row per group, a column per key value.
     Pivot {
         /// The column whose value picks the new column.
@@ -543,6 +563,7 @@ pub const STEP_TYPES: &[&str] = &[
     "sequence",
     "split",
     "split-rows",
+    "json-explode",
     "pivot",
     "unpivot",
     "window",
@@ -596,6 +617,7 @@ impl StepKind {
             StepKind::Sequence { .. } => "sequence",
             StepKind::Split { .. } => "split",
             StepKind::SplitRows { .. } => "split-rows",
+            StepKind::JsonExplode { .. } => "json-explode",
             StepKind::Pivot { .. } => "pivot",
             StepKind::Unpivot { .. } => "unpivot",
             StepKind::Window { .. } => "window",
@@ -1070,7 +1092,16 @@ pub fn step_keys(ty: &str) -> Option<&'static [&'static str]> {
         "excel-input" => &["file", "sheet", "header-row", "range", "headers"],
         "csv-output" => &["file", "encoding", "delimiter"],
         "excel-output" => &["file"],
-        "json-input" => &["file", "format", "path", "columns", "headers"],
+        "json-input" => &[
+            "file",
+            "format",
+            "path",
+            "columns",
+            "explode",
+            "explode-index",
+            "explode-empty",
+            "headers",
+        ],
         "json-output" => &["file", "format"],
         "xml-input" => &["file", "loop", "fields", "headers"],
         "parquet-input" => &["file", "columns", "headers"],
@@ -1082,6 +1113,9 @@ pub fn step_keys(ty: &str) -> Option<&'static [&'static str]> {
             "body",
             "path",
             "columns",
+            "explode",
+            "explode-index",
+            "explode-empty",
             "next",
             "cursor-param",
             "page-param",
@@ -1124,6 +1158,7 @@ pub fn step_keys(ty: &str) -> Option<&'static [&'static str]> {
         "sequence" => &["column", "start", "increment", "max", "reset"],
         "split" => &["column", "separator", "pattern", "into", "keep"],
         "split-rows" => &["column", "separator", "pattern", "to", "number"],
+        "json-explode" => &["column", "path", "fields", "number", "keep-empty", "keep"],
         "pivot" => &["key", "value", "aggregate", "columns", "group", "memory"],
         "unpivot" => &["key", "value", "columns"],
         "window" => &["group", "columns"],
@@ -1234,6 +1269,37 @@ fn parse_step(t: &Table, n: usize) -> Result<StepDef, String> {
         }
         Ok(v)
     };
+    let explode = || -> Result<crate::json::Explode, String> {
+        let names = |k: &str| -> Result<Vec<String>, String> {
+            match get(k) {
+                None => Ok(Vec::new()),
+                Some(v) => list(v, k).map_err(|e| format!("{what}: {e}")),
+            }
+        };
+        let paths = names("explode")?;
+        let index = names("explode-index")?;
+        let keep_empty = match opt("explode-empty")?.as_deref().map(str::trim) {
+            None | Some("keep") => true,
+            Some("drop") => false,
+            Some(other) => {
+                return Err(format!(
+                    "{what}: explode-empty = \"{other}\" is not known; write \"keep\" (a record with an empty array stays as one row) or \"drop\""
+                ));
+            }
+        };
+        if paths.is_empty() && (!index.is_empty() || get("explode-empty").is_some()) {
+            return Err(format!(
+                "{what}: `explode-index` and `explode-empty` go with `explode`, the array to make into rows, for example explode = \"lines\""
+            ));
+        }
+        let e = crate::json::Explode {
+            paths,
+            index,
+            keep_empty,
+        };
+        e.check().map_err(|m| format!("{what}: {m}"))?;
+        Ok(e)
+    };
     let columns_pairs = || -> Result<Vec<(String, String)>, String> {
         let v = pairs(req("columns")?, "columns").map_err(|e| format!("{what}: {e}"))?;
         if v.is_empty() {
@@ -1286,6 +1352,7 @@ fn parse_step(t: &Table, n: usize) -> Result<StepDef, String> {
                     None => Vec::new(),
                     Some(v) => list(v, "columns").map_err(|e| format!("{what}: {e}"))?,
                 },
+                explode: explode()?,
                 headers: file_headers()?,
             }
         }
@@ -1358,6 +1425,7 @@ fn parse_step(t: &Table, n: usize) -> Result<StepDef, String> {
                     None => Vec::new(),
                     Some(v) => list(v, "columns").map_err(|e| format!("{what}: {e}"))?,
                 },
+                explode: explode()?,
                 next: opt("next")?,
                 cursor_param: opt("cursor-param")?,
                 page_param: opt("page-param")?,
@@ -1791,6 +1859,51 @@ fn parse_step(t: &Table, n: usize) -> Result<StepDef, String> {
                 }
             }
         }
+        "json-explode" => {
+            let column = text(req("column")?, "column").map_err(|e| format!("{what}: {e}"))?;
+            let fields = match get("fields") {
+                None => Vec::new(),
+                Some(v) => pairs(v, "fields").map_err(|e| {
+                    format!("{what}: {e}; for example fields = {{ sku = \"sku\", \"品名\" = \"product.name\" }}")
+                })?,
+            };
+            let keep_empty = match get("keep-empty") {
+                None => true,
+                Some(Value::Boolean(b)) => *b,
+                Some(_) => {
+                    return Err(format!(
+                        "{what}: `keep-empty` is true (a row with an empty array stays, default) or false"
+                    ));
+                }
+            };
+            let keep = match get("keep") {
+                None => false,
+                Some(Value::Boolean(b)) => *b,
+                Some(_) => return Err(format!("{what}: `keep` is true or false")),
+            };
+            let path = opt("path")?;
+            if !path.as_deref().unwrap_or("").contains("${")
+                && !fields.iter().any(|(_, p)| p.contains("${"))
+            {
+                crate::json::JsonExplode::new(
+                    column.clone(),
+                    path.as_deref(),
+                    &fields,
+                    None,
+                    keep_empty,
+                    keep,
+                )
+                .map_err(|e| format!("{what}: {e}"))?;
+            }
+            StepKind::JsonExplode {
+                column,
+                path,
+                fields,
+                number: opt("number")?,
+                keep_empty,
+                keep,
+            }
+        }
         "sequence" => {
             let int = |k: &str| -> Result<Option<i64>, String> {
                 match get(k) {
@@ -2184,6 +2297,29 @@ fn q(s: &str) -> String {
     Value::String(s.to_string()).to_string()
 }
 
+/// `explode`, `explode-index`, `explode-empty` of a JSON input.
+fn write_explode(o: &mut String, e: &crate::json::Explode) {
+    let one_or_list = |v: &[String]| -> String {
+        match v {
+            [one] => q(one),
+            _ => format!(
+                "[{}]",
+                v.iter().map(|a| q(a)).collect::<Vec<_>>().join(", ")
+            ),
+        }
+    };
+    if e.is_empty() {
+        return;
+    }
+    let _ = writeln!(o, "explode = {}", one_or_list(&e.paths));
+    if !e.index.is_empty() {
+        let _ = writeln!(o, "explode-index = {}", one_or_list(&e.index));
+    }
+    if !e.keep_empty {
+        let _ = writeln!(o, "explode-empty = \"drop\"");
+    }
+}
+
 fn key(s: &str) -> String {
     if !s.is_empty()
         && s.chars()
@@ -2291,6 +2427,7 @@ impl PipelineDef {
                     format,
                     path,
                     columns,
+                    explode,
                     headers,
                 } => {
                     let _ = writeln!(o, "file = {}", q(file));
@@ -2299,6 +2436,7 @@ impl PipelineDef {
                     if !columns.is_empty() {
                         arr(&mut o, columns);
                     }
+                    write_explode(&mut o, explode);
                     hdrs(&mut o, headers);
                 }
                 StepKind::JsonOutput { file, format } => {
@@ -2342,6 +2480,7 @@ impl PipelineDef {
                     body,
                     path,
                     columns,
+                    explode,
                     next,
                     cursor_param,
                     page_param,
@@ -2362,6 +2501,7 @@ impl PipelineDef {
                     if !columns.is_empty() {
                         arr(&mut o, columns);
                     }
+                    write_explode(&mut o, explode);
                     opt(&mut o, "next", next);
                     opt(&mut o, "cursor-param", cursor_param);
                     opt(&mut o, "page-param", page_param);
@@ -2649,6 +2789,31 @@ impl PipelineDef {
                     let _ = writeln!(o, "{k} = {}", q(separator));
                     opt(&mut o, "to", to);
                     opt(&mut o, "number", number);
+                }
+                StepKind::JsonExplode {
+                    column,
+                    path,
+                    fields,
+                    number,
+                    keep_empty,
+                    keep,
+                } => {
+                    let _ = writeln!(o, "column = {}", q(column));
+                    opt(&mut o, "path", path);
+                    if !fields.is_empty() {
+                        let items: Vec<String> = fields
+                            .iter()
+                            .map(|(a, b)| format!("{} = {}", key(a), q(b)))
+                            .collect();
+                        let _ = writeln!(o, "fields = {{ {} }}", items.join(", "));
+                    }
+                    opt(&mut o, "number", number);
+                    if !*keep_empty {
+                        let _ = writeln!(o, "keep-empty = false");
+                    }
+                    if *keep {
+                        let _ = writeln!(o, "keep = true");
+                    }
                 }
                 StepKind::Sequence {
                     column,
