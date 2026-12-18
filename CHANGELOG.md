@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- `.xlsx` files are read with elixcee's streaming row reader (elixcee 1.2.0) instead of Calamine's: `convert` of a 300,000-row sheet takes 0.8 s instead of 1.4 s, `inspect` 1.0 s instead of 1.4 s, with the same memory. Output is the same for every Excel fixture and option set; a test reads every `.xlsx` fixture with both readers and compares the cells. Calamine still reads a file elixcee can't open, and a workbook with two sheet names that differ only in case. ([#152])
+
 ## [0.8.1] - 2026-12-18
 
 Safety and precision: the web editor's preview no longer runs steps that change data, pandas keeps big integers with NULLs exact (nullable `Int64`), and Python's `collect()` no longer writes a temporary Parquet file. Output match with Apache Hop: 78 of the 86 runnable Hop unit tests of Hop 2.20's `transforms` project give Hop's rows (67 in 0.8.0). A new CI job installs the published wheel from PyPI on 3 OS.
@@ -820,6 +824,7 @@ First published release (`hoppin` (CLI, `cargo install hoppin`), `hoppin-core`, 
 [#156]: https://github.com/kent-tokyo/hoppin/pull/156
 [#155]: https://github.com/kent-tokyo/hoppin/pull/155
 [#154]: https://github.com/kent-tokyo/hoppin/pull/154
+[#152]: https://github.com/kent-tokyo/hoppin/pull/152
 [#153]: https://github.com/kent-tokyo/hoppin/pull/153
 [#149]: https://github.com/kent-tokyo/hoppin/pull/149
 [#148]: https://github.com/kent-tokyo/hoppin/pull/148

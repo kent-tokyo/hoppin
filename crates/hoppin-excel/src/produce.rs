@@ -12,7 +12,7 @@ use std::sync::mpsc::SyncSender;
 use calamine::{
     Data, DataRef, ExcelDateTime, Ods, Reader, Xls, XlsOptions, Xlsb, Xlsx, open_workbook,
 };
-use elixcee::reader::rows::{self, RowReader, RowReaderOptions};
+use elixcee::reader::rows::{self, CellMeta, RowReader, RowReaderOptions};
 use elixcee::reader::{ReadLimits, SheetCell};
 use hoppin_core::date::{parse_date, parse_timestamp};
 use hoppin_csv::{CsvOptions, CsvReader, HeaderMode};
@@ -320,19 +320,7 @@ fn format_kind(nf: Option<&calamine::NumberFormat>) -> FormatKind {
 pub(crate) fn run_decrypted(bytes: Vec<u8>, format: FileFormat, options: &ExcelOptions, tx: &Tx) {
     let cursor = Cursor::new(bytes.as_slice());
     let result = match format {
-        FileFormat::Xlsx => {
-            let scan = |sheet: &str| layout::xlsx_layout(Cursor::new(bytes.as_slice()), sheet);
-            let names = || rows::sheet_names_from_reader(Cursor::new(bytes.as_slice()));
-            let open = |sheet: &str| {
-                RowReader::open_bytes(bytes.clone(), Some(sheet), row_reader_options())
-            };
-            match xlsx_rows(names, open, options, tx, &scan) {
-                Some(result) => result,
-                None => Xlsx::new(cursor)
-                    .map_err(read_err)
-                    .and_then(|wb| xlsx_from(wb, options, tx, &scan)),
-            }
-        }
+        FileFormat::Xlsx => xlsx_bytes(&bytes, options, tx, Engine::Rows),
         FileFormat::Xlsb => Xlsb::new(cursor)
             .map_err(read_err)
             .and_then(|wb| xlsb_from(wb, options, tx)),
@@ -343,9 +331,27 @@ pub(crate) fn run_decrypted(bytes: Vec<u8>, format: FileFormat, options: &ExcelO
     }
 }
 
+/// Which library reads `.xlsx` cells: elixcee's row reader, with Calamine
+/// as the fallback, or Calamine alone (tests compare the two).
+#[derive(Clone, Copy, PartialEq)]
+enum Engine {
+    Rows,
+    #[cfg_attr(not(test), allow(dead_code))]
+    Calamine,
+}
+
 fn xlsx(path: &Path, options: &ExcelOptions, tx: &Tx) -> Result<(), ExcelError> {
+    xlsx_with(path, options, tx, Engine::Rows)
+}
+
+fn xlsx_with(
+    path: &Path,
+    options: &ExcelOptions,
+    tx: &Tx,
+    engine: Engine,
+) -> Result<(), ExcelError> {
     let scan = |sheet: &str| layout::xlsx_layout(BufReader::new(File::open(path).ok()?), sheet);
-    if let Some(p) = path.to_str() {
+    if let (Engine::Rows, Some(p)) = (engine, path.to_str()) {
         let names = || rows::sheet_names(p);
         let open = |sheet: &str| RowReader::open(p, Some(sheet), row_reader_options());
         if let Some(result) = xlsx_rows(names, open, options, tx, &scan) {
@@ -354,6 +360,27 @@ fn xlsx(path: &Path, options: &ExcelOptions, tx: &Tx) -> Result<(), ExcelError> 
     }
     let wb: Xlsx<BufReader<File>> = open_workbook(path).map_err(read_err)?;
     xlsx_from(wb, options, tx, &scan)
+}
+
+/// [`xlsx_with`] for a workbook in memory (decrypted).
+fn xlsx_bytes(
+    bytes: &[u8],
+    options: &ExcelOptions,
+    tx: &Tx,
+    engine: Engine,
+) -> Result<(), ExcelError> {
+    let scan = |sheet: &str| layout::xlsx_layout(Cursor::new(bytes), sheet);
+    if engine == Engine::Rows {
+        let names = || rows::sheet_names_from_reader(Cursor::new(bytes));
+        let open =
+            |sheet: &str| RowReader::open_bytes(bytes.to_vec(), Some(sheet), row_reader_options());
+        if let Some(result) = xlsx_rows(names, open, options, tx, &scan) {
+            return result;
+        }
+    }
+    Xlsx::new(Cursor::new(bytes))
+        .map_err(read_err)
+        .and_then(|wb| xlsx_from(wb, options, tx, &scan))
 }
 
 /// elixcee's streaming reader without its size limits: the workbook is
@@ -455,7 +482,7 @@ fn xlsx_rows_from(
             });
             cells.push(match cell {
                 None => Cell::Null,
-                Some(v) => convert_sheet_cell(v, meta.iso_date, kind, date_style, date1904),
+                Some(v) => convert_sheet_cell(v, meta, kind, date_style, date1904),
             });
         }
         // Calamine sends no row without cells.
@@ -471,7 +498,7 @@ fn xlsx_rows_from(
 
 fn convert_sheet_cell(
     v: SheetCell,
-    iso_date: bool,
+    meta: CellMeta,
     kind: Option<FormatKind>,
     date_style: bool,
     date1904: bool,
@@ -485,12 +512,14 @@ fn convert_sheet_cell(
     match v {
         SheetCell::Integer(i) => number(i as f64),
         SheetCell::Float(f) => number(f),
-        SheetCell::Str(s) if iso_date => from_iso(&s),
+        // Newer error codes (`#SPILL!`, `#CALC!`, ...) come back as text.
+        SheetCell::Str(s) if meta.error => Cell::Error(s.into_string()),
+        SheetCell::Str(s) if meta.iso_date => from_iso(&s),
         SheetCell::Str(s) => {
             if s.is_empty() {
                 Cell::Null
             } else {
-                Cell::Text(s)
+                Cell::Text(s.into_string())
             }
         }
         SheetCell::Bool(b) => Cell::Bool(b),
@@ -780,6 +809,82 @@ fn text_file(path: &Path, options: &ExcelOptions, tx: &Tx) -> Result<(), ExcelEr
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Everything the producer sends for one sheet, errors as text.
+    fn produce(read: impl FnOnce(&Tx) -> Result<(), ExcelError>) -> String {
+        let (inner, rx) = std::sync::mpsc::sync_channel(1 << 20);
+        {
+            let tx = Tx::new(inner);
+            if let Err(e) = read(&tx) {
+                let _ = tx.send(Msg::Err(e));
+            }
+        }
+        let mut out = String::new();
+        for msg in rx {
+            match msg {
+                Msg::Meta {
+                    sheets,
+                    sheet,
+                    date1904,
+                    layout,
+                } => out.push_str(&format!(
+                    "meta {sheets:?} {sheet} {date1904} {}\n",
+                    layout.is_some()
+                )),
+                Msg::Row(r, cells) => out.push_str(&row_text(r, cells)),
+                Msg::Rows(rows) => {
+                    for (r, cells) in rows {
+                        out.push_str(&row_text(r, cells));
+                    }
+                }
+                Msg::Err(e) => out.push_str(&format!("error {e}\n")),
+            }
+        }
+        out
+    }
+
+    /// A row without its trailing empty cells, and nothing for a row of
+    /// empty cells: Calamine reports styled empty cells and formula cells
+    /// without a cached value, elixcee doesn't. The reader drops trailing
+    /// empty cells and empty rows either way, so outputs are the same.
+    fn row_text(r: u32, mut cells: Vec<Cell>) -> String {
+        while cells.last() == Some(&Cell::Null) {
+            cells.pop();
+        }
+        if cells.is_empty() {
+            return String::new();
+        }
+        format!("{r} {cells:?}\n")
+    }
+
+    /// elixcee's row reader gives the same cells as Calamine's cell reader
+    /// on every `.xlsx` fixture, for each sheet, from a file and from memory.
+    #[test]
+    fn row_reader_matches_calamine() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/excel");
+        let mut checked = 0;
+        for entry in fs::read_dir(&dir).unwrap() {
+            let path = entry.unwrap().path();
+            let name = path.file_name().unwrap().to_string_lossy().into_owned();
+            if !name.ends_with(".xlsx") || name.starts_with("encrypted") {
+                continue;
+            }
+            let bytes = fs::read(&path).unwrap();
+            for sheet in 1..=4 {
+                let options = ExcelOptions {
+                    sheet: Some(SheetRef::Index(sheet)),
+                    ..ExcelOptions::default()
+                };
+                let calamine = produce(|tx| xlsx_with(&path, &options, tx, Engine::Calamine));
+                let rows = produce(|tx| xlsx_with(&path, &options, tx, Engine::Rows));
+                assert_eq!(rows, calamine, "{name} sheet {sheet}");
+                let in_memory = produce(|tx| xlsx_bytes(&bytes, &options, tx, Engine::Rows));
+                assert_eq!(in_memory, calamine, "{name} sheet {sheet} from memory");
+                checked += 1;
+            }
+        }
+        assert!(checked >= 40, "{checked}");
+    }
 
     #[test]
     fn serial_cells() {
