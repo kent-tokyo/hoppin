@@ -323,11 +323,11 @@ pub fn to_toml(t: &TestDef) -> String {
                     .collect();
                 o.push_str(&format!("columns = {{ {} }}\n", items.join(", ")));
             }
-            if !s.order.is_empty() {
+            if what == "expect" && !s.order.is_empty() {
                 let items: Vec<String> = s.order.iter().map(|c| q(c)).collect();
                 o.push_str(&format!("order = [{}]\n", items.join(", ")));
             }
-            if !s.formats.is_empty() {
+            if what == "expect" && !s.formats.is_empty() {
                 let items: Vec<String> = s
                     .formats
                     .iter()
@@ -335,7 +335,7 @@ pub fn to_toml(t: &TestDef) -> String {
                     .collect();
                 o.push_str(&format!("formats = {{ {} }}\n", items.join(", ")));
             }
-            if !s.types.is_empty() {
+            if what == "expect" && !s.types.is_empty() {
                 let items: Vec<String> = s
                     .types
                     .iter()
@@ -343,7 +343,7 @@ pub fn to_toml(t: &TestDef) -> String {
                     .collect();
                 o.push_str(&format!("types = {{ {} }}\n", items.join(", ")));
             }
-            if s.compare != Compare::default() {
+            if what == "expect" && s.compare != Compare::default() {
                 o.push_str(&format!("compare = {}\n", q(s.compare.name())));
             }
         }

@@ -2598,6 +2598,14 @@ fn select_values(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>, Stri
                 .text_of("rename")
                 .or_else(|| m.text_of("name"))
                 .ok_or("a type change without a name")?;
+            // The meta tab can rename a field too.
+            if let (Some(from), Some(to)) = (m.text_of("name"), m.text_of("rename"))
+                && from != to
+                && !to.trim().is_empty()
+                && !rename.iter().any(|(_, t)| t == to)
+            {
+                rename.push((from.to_string(), to.to_string()));
+            }
             if let Some(t) = m.text_of("type") {
                 let ty = hop_type(t, m.text_of("length"), m.text_of("precision"))
                     .ok_or_else(|| format!("type {t} is not supported"))?;
