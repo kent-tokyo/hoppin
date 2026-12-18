@@ -956,6 +956,12 @@ impl Func {
             },
             F::ToNumber => {
                 let v = arg(0)?;
+                if let Value::Text(t) = &v
+                    && let Some(n) = crate::transform::parse_scientific(t)
+                    && let Some(d) = Value::decimal(&n)
+                {
+                    return Ok(d);
+                }
                 match num(&args[0], &v)? {
                     None => Value::Null,
                     Some(n) => n.value(),

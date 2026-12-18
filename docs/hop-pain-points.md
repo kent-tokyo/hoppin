@@ -140,6 +140,32 @@ The second-largest category (228 title hits).
 
 Covered in detail by [excel-compat.md](excel-compat.md). Examples: [#3221](https://github.com/apache/hop/issues/3221), [#2025](https://github.com/apache/hop/issues/2025), [#7250](https://github.com/apache/hop/issues/7250), [#3670](https://github.com/apache/hop/issues/3670), [#8907](https://github.com/apache/hop/issues/8907), and the [full title search](https://github.com/apache/hop/issues?q=is%3Aissue+in%3Atitle+excel+OR+POI+OR+xlsx).
 
+## Bug check against Hoppin (2026-12-18)
+
+Apache Hop bug reports from 2025-06 to 2026-12 (about 530 issues titled “[Bug]”) were filtered to those about features Hoppin has, and each was reproduced with a small Hoppin pipeline or workflow. Two applied to Hoppin and are fixed; the others already behave correctly.
+
+| Hop issue | Problem in Hop | Hoppin |
+|---|---|---|
+| [#8071](https://github.com/apache/hop/issues/8071), [#7086](https://github.com/apache/hop/issues/7086) | JSON input: an empty file among several adds an empty row / keeps being read | **Affected** (the run failed: “files read together need the same columns”). Fixed: empty files are skipped |
+| [#9041](https://github.com/apache/hop/issues/9041) | YAML input: only the first map of a list; NPE on a missing path or an empty file | List: OK. Missing path: clear error. Empty file: same fix as above |
+| [#6111](https://github.com/apache/hop/issues/6111) | Numbers written in scientific notation lose precision | Output: OK (never scientific). Input: **affected**, `cast` to `decimal` rejected `1.5E+05`. Fixed: `cast` and `to_number()` read it exactly |
+| [#9912](https://github.com/apache/hop/issues/9912), [#9954](https://github.com/apache/hop/issues/9954), [#5042](https://github.com/apache/hop/issues/5042) | Formula `IF` gives FALSE / 0.0 instead of NULL | OK: `if(c, null, n)` is NULL |
+| [#9512](https://github.com/apache/hop/issues/9512), [#9299](https://github.com/apache/hop/issues/9299) | Percentile / standard deviation fail on a group without values | OK: NULL |
+| [#9296](https://github.com/apache/hop/issues/9296) | Average with no exact decimal result fails | OK: 10 decimal places |
+| [#9259](https://github.com/apache/hop/issues/9259) | Date + amount fails on NULL | OK: NULL |
+| [#8593](https://github.com/apache/hop/issues/8593) | Negative numbers can't become integers | OK |
+| [#9255](https://github.com/apache/hop/issues/9255), [#9045](https://github.com/apache/hop/issues/9045) | Tabs / non-breaking spaces not trimmed before a timestamp or number | OK |
+| [#9301](https://github.com/apache/hop/issues/9301) | `lpad` / `rpad` loop forever with an empty filler | OK: value unchanged |
+| [#9676](https://github.com/apache/hop/issues/9676) | `?` inside a literal or comment taken as a parameter marker | OK (`db-query`, also with `execute`) |
+| [#4373](https://github.com/apache/hop/issues/4373), [#7990](https://github.com/apache/hop/issues/7990) | JSON input: empty string vs null, `null` read as text | OK: `""` is empty text, `null` is NULL |
+| [#9032](https://github.com/apache/hop/issues/9032) | UTF-16 output writes a byte order mark on every write | OK: one BOM |
+| [#7316](https://github.com/apache/hop/issues/7316), [#8779](https://github.com/apache/hop/issues/8779) | Header missing with no rows; output folder not created | OK |
+| [#9242](https://github.com/apache/hop/issues/9242) | HTTP download empties the target on an error | OK: the old file is kept |
+| [#9263](https://github.com/apache/hop/issues/9263), [#8800](https://github.com/apache/hop/issues/8800) | Copy / move files into a folder ignore “replace” and “remove source” | OK (`if-exists`) |
+| [#9596](https://github.com/apache/hop/issues/9596), [#7395](https://github.com/apache/hop/issues/7395), [#3740](https://github.com/apache/hop/issues/3740), [#4514](https://github.com/apache/hop/issues/4514) | Group by output duplicated with 2 hops; hangs when one input feeds a group/join/lookup | OK: 300,000 rows through group-by + join + lookup from one input in 2 s |
+| [#9528](https://github.com/apache/hop/issues/9528) | Sorted merge ignores descending fields | OK: import keeps `desc` |
+| [#9355](https://github.com/apache/hop/issues/9355) | `hop run` exits with 0 when the pipeline fails | OK: 1 on an error, 2 with rejected rows |
+
 ## What this changes in the roadmap
 
 Concrete items were added to [ROADMAP.md](../ROADMAP.md) under 0.1.0, 0.2.0, 0.3.0, 0.4.0, 0.5.0 and 1.0.0, each marked “(Hop pain point)”. The largest shifts:

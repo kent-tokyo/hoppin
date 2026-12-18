@@ -56,7 +56,7 @@ file = "out/売上_${YM}.csv"
 | `remove` | `columns = ["a"]`: この列を削除 |
 | `rename` | `columns = { "旧" = "新" }` |
 | `constant` | `columns = { "列名" = "値" }`: 固定の文字列の列を追加 |
-| `cast` | `columns = { "金額" = "decimal(12,2)" }`: `string`、`integer`、`decimal(p,s)`、`float`、`boolean`、`date`、`timestamp`。変換できない値の行はリジェクト |
+| `cast` | `columns = { "金額" = "decimal(12,2)" }`: `string`、`integer`、`decimal(p,s)`、`float`、`boolean`、`date`、`timestamp`。変換できない値の行はリジェクト。`integer` と `decimal` は指数表記（`1.5E+05`）も正確に変換する |
 | `filter` | `condition`: 条件に合う行を残す |
 | `calc` | `columns = { "税込" = "round(金額 * 1.1)" }`: [計算式](#計算式)で列を設定。既存の列は置き換え、新しい列は末尾に追加。後の列は前の列を使える |
 | `map` | `column`、`values = { "A" = "法人", "B" = "個人" }`。`to`（この列に書く）、`default`（表にない値の置き換え先。省略時は元の値のまま、`to` を指定したときは空）。キー `""` は空の値に一致 |
@@ -123,7 +123,7 @@ template = '''
 '''
 ```
 
-**複数ファイルを 1 つの入力に。** `csv-input`・`excel-input`・`json-input`・`parquet-input`・`xml-input` はファイル名に `*` と `?` を書ける。`file = "data/売上_*.csv"` は、フォルダー内の一致するファイルをすべて名前順に続けて読む。ファイルの列は同じ名前・同じ順序である必要がある。あるファイルでは整数、別のファイルでは小数として読んだ列は小数に、ほかの違いは文字列にそろえる。一致するファイルがなければ実行を止める（ローカルのファイルのみ。フォルダー部分はそのまま使う）。
+**複数ファイルを 1 つの入力に。** `csv-input`・`excel-input`・`json-input`・`parquet-input`・`xml-input` はファイル名に `*` と `?` を書ける。`file = "data/売上_*.csv"` は、フォルダー内の一致するファイルをすべて名前順に続けて読む。ファイルの列は同じ名前・同じ順序である必要がある。あるファイルでは整数、別のファイルでは小数として読んだ列は小数に、ほかの違いは文字列にそろえる。空のファイル（0 バイトで列がないもの）は行がないものとして読み飛ばす。一致するファイルがなければ実行を止める（ローカルのファイルのみ。フォルダー部分はそのまま使う）。
 
 **Amazon S3 のファイル。** ファイルを扱うステップ（`csv-*`、`excel-*`、`json-*`、`parquet-*`）はすべて `file = "s3://bucket/folder/file.csv"` を受け付ける。入力は実行前に一時フォルダーへダウンロードする。出力はそこに書き、実行のすべての出力がコミットされてからアップロードするので、失敗した実行は既存のオブジェクトを変えない。認証情報は AWS CLI と同じ環境変数から読む: `AWS_ACCESS_KEY_ID`、`AWS_SECRET_ACCESS_KEY`、`AWS_SESSION_TOKEN`、`AWS_REGION`（または `AWS_DEFAULT_REGION`）。MinIO など S3 互換のストレージは `AWS_ENDPOINT_URL` も設定する（パス形式。`http://` も可）。16 MB を超えるファイルは分割してアップロードする。一時コピーは実行後に削除する。
 
@@ -276,7 +276,7 @@ regex_replace(電話, '[^0-9]', '')
 | 文字列 | `trim`、`ltrim`、`rtrim`（全角空白も除く）、`upper`、`lower`、`initcap`、`length`、`left(s, n)`、`right(s, n)`、`substr(s, 開始[, 長さ])`（1 始まり、文字単位）、`replace(s, 検索, 置換)`、`regex_replace(s, パターン, 置換[, そのまま])`（グループは `$1`。4 番目に `true` を渡すと置換文字列をそのまま使う）、`regex_match(s, パターン)`、`regex_extract(s, パターン[, グループ])`、`pad_left(s, n[, 文字])`、`pad_right`、`concat(...)`、`csv_line(区切り, 囲み文字, 値...)`（区切り・囲み文字・改行を含む値だけ囲み、囲み文字は二重にする。CSV の 1 行）、`only_digits`、`remove_digits`、`split_part(s, 区切り, n)`、`json_value(json, パス)`（JSON の文字列から値を 1 つ取り出す: `$.data.items[0].name`。オブジェクトと配列は JSON の文字列、ないパスは空）、`normalize_width`（全角英数を半角、半角カナを全角に）、`md5(...)`・`sha1`・`sha256`・`sha384`・`sha512`（値を順につないだものの 16 進ダイジェスト。NULL は空として扱い、すべて NULL なら NULL）、`crc32(...)`・`adler32(...)`（数値）、`uuid()`（ランダムな UUID、バージョン 4）、`random_text()`（0-9 と a-v のランダムな 26 文字）、`vector_text(s)`（`[1, 2.5]` のようなベクトルを `[1.0,2.5]` と書く）、`hex_bytes(s)`（16 進の文字列をバイトごとの 10 進数にして `-` でつなぐ: `e3b0` → `227-176`） |
 | 数値 | `round(x[, 桁])`（四捨五入。負の桁で十の位・百の位…に丸める）、`round_half_even(x[, 桁])`（銀行丸め）、`round_up(x[, 桁])`（切り上げ。0 から遠ざける）、`round_down(x[, 桁])`（切り捨て。0 に近づける）、`floor`、`ceil`、`abs`、`mod(a, b)`、`power(a, b)`（べき乗）、`random()`（0 以上 1 未満の乱数。行ごとに変わる）、`random_int()`（ランダムな整数） |
 | 日付 | `today()`、`now()`（式を評価した時点、ローカル時刻）、`make_date(年, 月, 日)`、`year`、`month`、`day`、`quarter`、`day_of_week`（月曜 = 1 … 日曜 = 7）、`day_of_year`、`week_of_year`（ISO 週番号）、`hour`、`minute`、`second`、`add_days(d, n)`、`add_months(d, n)`（31 日は月末日に合わせる）、`add_hours`、`add_minutes`、`add_seconds`、`days_between(開始, 終了)`、`first_day`、`last_day` |
-| 変換 | `to_date(s[, パターン])`、`to_timestamp(s[, パターン])`（パターン省略時は入力ファイルと同じ日付表記を読む: `2026/11/4`、`20261104`、`令和8年11月4日` など）、`format_date(d, パターン)`、`to_text(x[, 小数桁数])`（桁数を指定すると数値をちょうどその桁数で書く: `to_text(60, 1)` は `60.0`）、`to_number`（業務表記を読む）、`to_integer`（小数はリジェクト） |
+| 変換 | `to_date(s[, パターン])`、`to_timestamp(s[, パターン])`（パターン省略時は入力ファイルと同じ日付表記を読む: `2026/11/4`、`20261104`、`令和8年11月4日` など）、`format_date(d, パターン)`、`to_text(x[, 小数桁数])`（桁数を指定すると数値をちょうどその桁数で書く: `to_text(60, 1)` は `60.0`）、`to_number`（業務表記と、`1.5E+05` のような指数表記を読む）、`to_integer`（小数はリジェクト） |
 
 日付パターン: `yyyy`、`yy`、`MM`、`M`、`dd`、`d`、`HH`、`mm`、`ss`、`SSS`。それ以外の文字（`/`、`-`、`年`）はそのまま。英字はシングルクォートで囲む（`'T'`）。正規表現と日付パターンは引用符で囲んだ文字列で書き、実行前に検査する。
 
