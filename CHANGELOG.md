@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Web UI: preview tables (file check, Excel and step previews) sort by a column when its header is clicked (ascending, descending, back to file order; numbers by value, empty cells last) and can be filtered per column (text, `>1000`-style number comparisons, `=` whole cell, `!` exclude; case and full-width / half-width ignored). Only the rows on screen are sorted and filtered.
+
 ## [0.8.0] - 2026-12-18
 
 Hoppin from Python: `pip install hoppin` gives one wheel per OS (Python 3.9 or later) that runs pipelines and workflows, imports Apache Hop files, reads files into tables for pandas / Polars / Arrow and builds pipelines step by step, all in Hoppin's engine.
