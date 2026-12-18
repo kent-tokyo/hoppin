@@ -9,6 +9,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Step `properties-input` (rows from a Java `.properties` file) and `content = true` on `file-list` (each file's text as a column). `hoppin hop import` converts Hop's Properties input and Load file content in memory to them, SQL Server bulk loader to `db-output`, and Insert / update without updates to `mode = "insert-new"`. In Hop 2.20's integration tests 19 more files import (34.6 %). ([#159])
+
+- Functions `md5`, `sha1`, `sha256`, `sha384`, `sha512`, `crc32` and `adler32` over one or more values. `hoppin hop import` converts Hop's Add a checksum to them, reads Get data from XML files given as a folder and a mask, and imports fields of type UUID, Internet Address and JSON as text. In Hop 2.20's integration tests 17 more files import (33.9 %). ([#158])
+
+- Step `xml-output`: rows written into an XML document shaped by a template, with `{column}` values and `hoppin:each` on the elements that repeat per row or per group of rows; `<hoppin:xml>` copies XML held in a column. `hoppin hop import` converts Hop's XML Output (Advanced) element tree (loops, group by, attributes, document fragments, number and date formats) to it. In Hop 2.20's integration tests 15 more files import (33.2 %). ([#157])
+
+- `join` takes `how = "cross"`: every left row with every right row, no `keys`. `hoppin hop import` converts Hop's Join rows (cartesian product) to a cross join and its condition to a `filter` after it. In Hop 2.20's integration tests 6 more files import (32.6 %). ([#156])
+
+- `hoppin hop import`: Parquet file input and Text file input that read the files named in incoming rows now import when those rows come from a Get file names (through Select values / Dummy) or a one-row Generate rows: the input reads the files itself and the transforms that only named them are left out. Get rows from result without listed fields takes the columns handed on (`from-result` without `columns`). Workflow action `delete-files` takes `subfolders = true` (Hop's Delete files with subfolders). In Hop 2.20's integration tests 22 more files import (32.4 %). ([#155])
+
 - `hoppin hop import` converts Hop's Formula to `calc` (common spreadsheet functions: IF, AND / OR / NOT, CONCATENATE, `&`, `^`, `%`, LEFT / RIGHT / MID, ROUND, DATE, TODAY, YEAR / MONTH / DAY, ISEVEN / ISODD, ...; a formula naming a field it replaced still works), and reads Text file input files listed the Hop 2 way (`<files>`). New functions `power(a, b)`, `today()`, `now()` and `make_date(year, month, day)`. In Hop 2.20's integration tests 18 more files import (31.5 %). ([#154])
 
 - Steps `to-result` and `from-result`: a pipeline hands its rows to the workflow, and the next pipeline action reads them (columns by name, a missing one NULL; nothing when run on its own). `hoppin hop import` converts Hop's Copy rows to result and Get rows from result (with a `cast` for typed fields). In Hop 2.20's integration tests 15 more files import (30.8 %). ([#153])
@@ -665,6 +675,11 @@ First published release (`hoppin` (CLI, `cargo install hoppin`), `hoppin-core`, 
 [#73]: https://github.com/kent-tokyo/hoppin/pull/73
 [#142]: https://github.com/kent-tokyo/hoppin/pull/142
 [#141]: https://github.com/kent-tokyo/hoppin/pull/141
+[#159]: https://github.com/kent-tokyo/hoppin/pull/159
+[#158]: https://github.com/kent-tokyo/hoppin/pull/158
+[#157]: https://github.com/kent-tokyo/hoppin/pull/157
+[#156]: https://github.com/kent-tokyo/hoppin/pull/156
+[#155]: https://github.com/kent-tokyo/hoppin/pull/155
 [#154]: https://github.com/kent-tokyo/hoppin/pull/154
 [#153]: https://github.com/kent-tokyo/hoppin/pull/153
 [#149]: https://github.com/kent-tokyo/hoppin/pull/149

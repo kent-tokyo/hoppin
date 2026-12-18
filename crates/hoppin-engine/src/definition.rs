@@ -160,6 +160,16 @@ pub enum StepKind {
         /// `lines` (default) or `array`.
         format: Option<String>,
     },
+    /// An XML document shaped by a template (see [`crate::xml_out`]).
+    XmlOutput {
+        file: String,
+        template: String,
+        /// No line breaks or indentation.
+        compact: bool,
+        /// Write `<x/>` for a NULL value (`true`, the default) or leave the
+        /// element out.
+        empty_elements: bool,
+    },
     /// One row per element that `loop` finds (see [`crate::xml`]).
     XmlInput {
         file: String,
@@ -331,7 +341,7 @@ pub enum StepKind {
         keys: Vec<String>,
         /// Key columns of the right rows (the same names when empty).
         right_keys: Vec<String>,
-        /// `inner`, `left`, `right` or `full`.
+        /// `inner`, `left`, `right`, `full` or `cross` (every pair, no keys).
         how: String,
         memory: Option<String>,
     },
@@ -504,7 +514,8 @@ pub enum StepKind {
     ToResult,
     /// Reads the rows the previous pipeline in the workflow handed on with
     /// `to-result` (Hop's Get rows from result); values are text, a missing
-    /// column is NULL. No rows when run on its own.
+    /// column is NULL. Without `columns`, the columns handed on. No rows
+    /// when run on its own.
     FromResult {
         columns: Vec<String>,
     },
@@ -522,6 +533,14 @@ pub enum StepKind {
         types: crate::flow::ListTypes,
         /// Stop when nothing matches (default: no rows).
         fail_if_none: bool,
+        /// Add a `content` column with each file's text (UTF-8).
+        content: bool,
+    },
+    /// One row per entry of a Java `.properties` file: `key`, `value`.
+    PropertiesInput {
+        file: String,
+        /// Stop when the file is missing (default); otherwise no rows.
+        required: bool,
     },
 }
 
@@ -545,6 +564,7 @@ pub const STEP_TYPES: &[&str] = &[
     "excel-output",
     "json-input",
     "json-output",
+    "xml-output",
     "xml-input",
     "parquet-input",
     "parquet-output",
@@ -588,6 +608,7 @@ pub const STEP_TYPES: &[&str] = &[
     "to-result",
     "from-result",
     "file-list",
+    "properties-input",
     "http",
     "run-each",
 ];
@@ -602,6 +623,7 @@ impl StepKind {
             StepKind::JsonInput { .. } => "json-input",
             StepKind::RestInput { .. } => "rest-input",
             StepKind::JsonOutput { .. } => "json-output",
+            StepKind::XmlOutput { .. } => "xml-output",
             StepKind::XmlInput { .. } => "xml-input",
             StepKind::ParquetInput { .. } => "parquet-input",
             StepKind::ParquetOutput { .. } => "parquet-output",
@@ -644,6 +666,7 @@ impl StepKind {
             StepKind::FromResult { .. } => "from-result",
             StepKind::DetectEmpty => "detect-empty",
             StepKind::FileList { .. } => "file-list",
+            StepKind::PropertiesInput { .. } => "properties-input",
             StepKind::Http(_) => "http",
             StepKind::RunEach(_) => "run-each",
         }
@@ -716,6 +739,7 @@ impl StepKind {
                 | StepKind::DataGrid { .. }
                 | StepKind::FromResult { .. }
                 | StepKind::FileList { .. }
+                | StepKind::PropertiesInput { .. }
         )
     }
 
@@ -725,6 +749,7 @@ impl StepKind {
             StepKind::CsvOutput { .. }
                 | StepKind::ExcelOutput { .. }
                 | StepKind::JsonOutput { .. }
+                | StepKind::XmlOutput { .. }
                 | StepKind::ParquetOutput { .. }
                 | StepKind::DbOutput { .. }
                 | StepKind::DbSync { .. }
@@ -1118,6 +1143,7 @@ pub fn step_keys(ty: &str) -> Option<&'static [&'static str]> {
             "headers",
         ],
         "json-output" => &["file", "format"],
+        "xml-output" => &["file", "template", "compact", "empty-elements"],
         "xml-input" => &["file", "loop", "fields", "headers"],
         "parquet-input" => &["file", "columns", "headers"],
         "parquet-output" => &["file", "compression"],
@@ -1218,7 +1244,15 @@ pub fn step_keys(ty: &str) -> Option<&'static [&'static str]> {
             "time",
             "response-headers",
         ],
-        "file-list" => &["folder", "pattern", "subfolders", "types", "fail-if-none"],
+        "properties-input" => &["file", "required"],
+        "file-list" => &[
+            "folder",
+            "pattern",
+            "subfolders",
+            "types",
+            "fail-if-none",
+            "content",
+        ],
         "run-each" => &["file", "params", "values", "result", "errors", "message"],
         _ => return None,
     })
@@ -1379,6 +1413,28 @@ fn parse_step(t: &Table, n: usize) -> Result<StepDef, String> {
             StepKind::JsonOutput {
                 file: file()?,
                 format,
+            }
+        }
+        "xml-output" => {
+            let flag = |k: &str, default: bool| -> Result<bool, String> {
+                match get(k) {
+                    None => Ok(default),
+                    Some(Value::Boolean(b)) => Ok(*b),
+                    Some(_) => Err(format!("{what}: `{k}` must be true or false")),
+                }
+            };
+            let Some(template) = opt("template")? else {
+                return Err(format!(
+                    "{what}: `template` is missing: the XML to write, with {{column}} for values and hoppin:each=\"row\" on the element made for each row, for example template = '<orders><order hoppin:each=\"row\" id=\"{{id}}\"/></orders>'"
+                ));
+            };
+            crate::xml_out::Template::parse(&template)
+                .map_err(|e| format!("{what}: `template`: {e}"))?;
+            StepKind::XmlOutput {
+                file: file()?,
+                template,
+                compact: flag("compact", false)?,
+                empty_elements: flag("empty-elements", true)?,
             }
         }
         "xml-input" => {
@@ -1718,7 +1774,18 @@ fn parse_step(t: &Table, n: usize) -> Result<StepDef, String> {
                     "{what}: `left` and `right` are both `{left}`; a join needs two different steps"
                 ));
             }
-            let keys = names("keys")?;
+            let how = opt("how")?.unwrap_or_else(|| "inner".to_string());
+            let cross = how.trim().eq_ignore_ascii_case("cross");
+            let keys = if cross {
+                if get("keys").is_some() || get("right-keys").is_some() {
+                    return Err(format!(
+                        "{what}: a cross join pairs every row with every row, so it takes no `keys`"
+                    ));
+                }
+                Vec::new()
+            } else {
+                names("keys")?
+            };
             let right_keys = match get("right-keys") {
                 Some(_) => names("right-keys")?,
                 None => Vec::new(),
@@ -1730,7 +1797,6 @@ fn parse_step(t: &Table, n: usize) -> Result<StepDef, String> {
                     right_keys.len()
                 ));
             }
-            let how = opt("how")?.unwrap_or_else(|| "inner".to_string());
             if !how.contains("${") {
                 crate::join::JoinType::parse(&how).map_err(|e| format!("{what}: how: {e}"))?;
             }
@@ -2219,11 +2285,7 @@ fn parse_step(t: &Table, n: usize) -> Result<StepDef, String> {
         "from-result" => StepKind::FromResult {
             columns: match get("columns") {
                 Some(v) => list(v, "columns").map_err(|e| format!("{what}: {e}"))?,
-                None => {
-                    return Err(format!(
-                        "{what}: `columns` is missing (the columns the rows handed on have, for example [\"id\", \"name\"])"
-                    ));
-                }
+                None => Vec::new(),
             },
         },
         "set-variables" => StepKind::SetVariables {
@@ -2290,6 +2352,14 @@ fn parse_step(t: &Table, n: usize) -> Result<StepDef, String> {
                 ..Default::default()
             }))
         }
+        "properties-input" => StepKind::PropertiesInput {
+            file: file()?,
+            required: match get("required") {
+                None => true,
+                Some(Value::Boolean(b)) => *b,
+                Some(_) => return Err(format!("{what}: `required` must be true or false")),
+            },
+        },
         "file-list" => {
             let flag = |k: &str| -> Result<bool, String> {
                 match get(k) {
@@ -2309,6 +2379,7 @@ fn parse_step(t: &Table, n: usize) -> Result<StepDef, String> {
                     }
                 },
                 fail_if_none: flag("fail-if-none")?,
+                content: flag("content")?,
             }
         }
         _ => StepKind::Pass,
@@ -2322,6 +2393,16 @@ fn parse_step(t: &Table, n: usize) -> Result<StepDef, String> {
 
 fn q(s: &str) -> String {
     Value::String(s.to_string()).to_string()
+}
+
+/// A TOML string kept readable over several lines: a literal `'''`
+/// string when it can be one.
+fn multiline(s: &str) -> String {
+    if s.contains('\n') && !s.contains("'''") && !s.ends_with('\'') && !s.contains('\r') {
+        format!("'''\n{s}'''")
+    } else {
+        q(s)
+    }
 }
 
 /// `explode`, `explode-index`, `explode-empty` of a JSON input.
@@ -2469,6 +2550,21 @@ impl PipelineDef {
                 StepKind::JsonOutput { file, format } => {
                     let _ = writeln!(o, "file = {}", q(file));
                     opt(&mut o, "format", format);
+                }
+                StepKind::XmlOutput {
+                    file,
+                    template,
+                    compact,
+                    empty_elements,
+                } => {
+                    let _ = writeln!(o, "file = {}", q(file));
+                    let _ = writeln!(o, "template = {}", multiline(template));
+                    if *compact {
+                        o.push_str("compact = true\n");
+                    }
+                    if !*empty_elements {
+                        o.push_str("empty-elements = false\n");
+                    }
                 }
                 StepKind::XmlInput {
                     file,
@@ -2706,7 +2802,9 @@ impl PipelineDef {
                     let list = |v: &[String]| -> String {
                         v.iter().map(|a| q(a)).collect::<Vec<_>>().join(", ")
                     };
-                    let _ = writeln!(o, "keys = [{}]", list(keys));
+                    if !keys.is_empty() {
+                        let _ = writeln!(o, "keys = [{}]", list(keys));
+                    }
                     if !right_keys.is_empty() {
                         let _ = writeln!(o, "right-keys = [{}]", list(right_keys));
                     }
@@ -3097,12 +3195,19 @@ impl PipelineDef {
                     opt(&mut o, "time", &h.time);
                     opt(&mut o, "response-headers", &h.response_headers);
                 }
+                StepKind::PropertiesInput { file, required } => {
+                    let _ = writeln!(o, "file = {}", q(file));
+                    if !*required {
+                        o.push_str("required = false\n");
+                    }
+                }
                 StepKind::FileList {
                     folder,
                     pattern,
                     subfolders,
                     types,
                     fail_if_none,
+                    content,
                 } => {
                     let _ = writeln!(o, "folder = {}", q(folder));
                     if pattern != "*" {
@@ -3116,6 +3221,9 @@ impl PipelineDef {
                     }
                     if *fail_if_none {
                         let _ = writeln!(o, "fail-if-none = true");
+                    }
+                    if *content {
+                        let _ = writeln!(o, "content = true");
                     }
                 }
                 StepKind::Abort { threshold, message } => {

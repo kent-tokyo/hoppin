@@ -65,6 +65,9 @@ pub enum JoinType {
     Left,
     Right,
     Full,
+    /// Every left row with every right row (no keys), as Apache Hop's Join
+    /// rows (cartesian product).
+    Cross,
 }
 
 impl JoinType {
@@ -74,9 +77,10 @@ impl JoinType {
             "left" | "left outer" => JoinType::Left,
             "right" | "right outer" => JoinType::Right,
             "full" | "full outer" => JoinType::Full,
+            "cross" => JoinType::Cross,
             _ => {
                 return Err(format!(
-                    "unknown join type `{s}` (inner, left, right, full)"
+                    "unknown join type `{s}` (inner, left, right, full, cross)"
                 ));
             }
         })
@@ -88,6 +92,7 @@ impl JoinType {
             JoinType::Left => "left",
             JoinType::Right => "right",
             JoinType::Full => "full",
+            JoinType::Cross => "cross",
         }
     }
 }

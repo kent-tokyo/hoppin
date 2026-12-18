@@ -80,6 +80,8 @@ pub fn convert(
     env_values: &[(String, String)],
 ) -> Result<Imported, String> {
     let mut notes = Vec::new();
+    let folded = fold_file_names(file, &mut notes);
+    let file = &folded;
     let mut problems = Vec::new();
     let mut steps = Vec::new();
     // Each Hop transform becomes one or more steps: (first, main, last).
@@ -106,6 +108,16 @@ pub fn convert(
         project,
         urls: Vec::new(),
         fed: file.enabled_hops().map(|h| h.to.clone()).collect(),
+        incoming: {
+            let mut m: std::collections::HashMap<String, Vec<String>> = Default::default();
+            for h in file.enabled_hops() {
+                let v = m.entry(h.to.clone()).or_default();
+                if !v.contains(&h.from) {
+                    v.push(h.from.clone());
+                }
+            }
+            m
+        },
     };
     let mut hops: Vec<HopDef> = Vec::new();
     let mut layout = Vec::new();
@@ -509,6 +521,8 @@ pub(crate) struct DbCtx<'a> {
     pub(crate) urls: Vec<(String, String)>,
     /// Transforms with an incoming hop.
     pub(crate) fed: std::collections::HashSet<String>,
+    /// The transforms each transform reads from, in hop order.
+    pub(crate) incoming: std::collections::HashMap<String, Vec<String>>,
 }
 
 impl DbCtx<'_> {
@@ -633,6 +647,8 @@ fn replace_text(k: &mut StepKind, f: &dyn Fn(&str) -> String) {
         | StepKind::ExcelOutput { file }
         | StepKind::JsonInput { file, .. }
         | StepKind::JsonOutput { file, .. }
+        | StepKind::XmlOutput { file, .. }
+        | StepKind::PropertiesInput { file, .. }
         | StepKind::ParquetInput { file, .. }
         | StepKind::ParquetOutput { file, .. } => *file = f(file),
         StepKind::RunEach(r) => {
@@ -703,6 +719,133 @@ fn tidy(mut imported: Imported) -> Result<Imported, String> {
     Ok(imported)
 }
 
+/// Inputs that read the files named in a field of their incoming rows
+/// (Text file input "accept file names", Parquet file input), where those
+/// rows come from a Get file names (through Select values or Dummy
+/// transforms only) or a Generate rows with the name written in it: the
+/// input reads the files itself, and the transforms that only named the
+/// files are left out.
+fn fold_file_names(file: &HopFile, notes: &mut Vec<String>) -> HopFile {
+    let mut out = file.clone();
+    let incoming = |f: &HopFile, n: &str| -> Vec<String> {
+        f.enabled_hops()
+            .filter(|h| h.to == n)
+            .map(|h| h.from.clone())
+            .collect()
+    };
+    let outgoing = |f: &HopFile, n: &str| f.enabled_hops().filter(|h| h.from == n).count();
+    for i in 0..file.steps.len() {
+        let s = &file.steps[i];
+        let e = &s.element;
+        let field = match s.type_id.as_str() {
+            "ParquetFileInput" => e.text_of("filename_field"),
+            "TextFileInput" | "TextFileInput2" if yes(e, "accept_filenames") == Some(true) => {
+                e.text_of("accept_field")
+            }
+            _ => None,
+        };
+        let Some(field) = field.map(str::trim).filter(|f| !f.is_empty()) else {
+            continue;
+        };
+        // Walk up through pass-through transforms.
+        let mut chain: Vec<String> = Vec::new();
+        let mut cur = s.name.clone();
+        let source = loop {
+            let ins = incoming(&out, &cur);
+            let [prev] = ins.as_slice() else {
+                break None;
+            };
+            let Some(p) = out.step(prev) else { break None };
+            if outgoing(&out, prev) != 1 {
+                break None;
+            }
+            chain.push(prev.clone());
+            match p.type_id.as_str() {
+                "SelectValues" | "Dummy" => cur = prev.clone(),
+                "GetFileNames" | "RowGenerator" if incoming(&out, prev).is_empty() => {
+                    break names_from(p, field);
+                }
+                _ => break None,
+            }
+        };
+        let Some(glob) = source else { continue };
+        let target = &mut out.steps[i].element;
+        target.children.retain(|c| {
+            !matches!(
+                c.name.as_str(),
+                "file" | "files" | "accept_filenames" | "filename_field" | "hoppin_file"
+            )
+        });
+        target.children.push(Element {
+            name: "hoppin_file".into(),
+            text: glob.clone(),
+            children: Vec::new(),
+        });
+        target.children.push(Element {
+            name: "file".into(),
+            text: String::new(),
+            children: vec![Element {
+                name: "name".into(),
+                text: glob.clone(),
+                children: Vec::new(),
+            }],
+        });
+        out.steps.retain(|x| !chain.contains(&x.name));
+        out.hops
+            .retain(|h| !chain.contains(&h.from) && !chain.contains(&h.to));
+        notes.push(format!(
+            "{}: reads {glob} itself; the transforms that only named the files are left out ({})",
+            s.name,
+            chain.join(", ")
+        ));
+    }
+    out
+}
+
+/// The files a Get file names (one folder or file, with a mask) or a
+/// one-row Generate rows (`field` written in it) names, as a path with
+/// `*` / `?`.
+fn names_from(p: &Step, field: &str) -> Option<String> {
+    let e = &p.element;
+    if p.type_id == "RowGenerator" {
+        if e.text_of("limit").map(str::trim) != Some("1") {
+            return None;
+        }
+        return e
+            .child("fields")?
+            .children_named("field")
+            .find(|f| f.text_of("name").map(str::trim) == Some(field))
+            .and_then(|f| f.text_of("nullif"))
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty());
+    }
+    if field != "filename" || yes(e, "filefield") == Some(true) {
+        return None;
+    }
+    let files: Vec<&Element> = e.children_named("file").collect();
+    let [f] = files.as_slice() else { return None };
+    let name = f.text_of("name").map(str::trim).filter(|n| !n.is_empty())?;
+    let mask = f.text_of("filemask").map(str::trim).unwrap_or("");
+    if f.text_of("exclude_filemask")
+        .is_some_and(|m| !m.trim().is_empty())
+        || f.text_of("include_subfolders")
+            .is_some_and(|v| v.trim() == "Y")
+    {
+        return None;
+    }
+    if mask.is_empty() {
+        // A file, or every file of a folder.
+        let last = name.rsplit(['/', '\\']).next().unwrap_or(name);
+        return Some(if last.contains(['.', '*', '?']) {
+            name.to_string()
+        } else {
+            format!("{}/*", name.trim_end_matches(['/', '\\']))
+        });
+    }
+    let glob = crate::import_wf::regex_to_glob(mask)?;
+    Some(format!("{}/{glob}", name.trim_end_matches(['/', '\\'])))
+}
+
 fn yes(e: &Element, name: &str) -> Option<bool> {
     e.text_of(name).map(|v| matches!(v, "Y" | "y" | "true"))
 }
@@ -715,7 +858,7 @@ pub(crate) fn named(name: &str, suffix: &str) -> String {
     }
 }
 
-fn file_name(e: &Element) -> Option<String> {
+pub(crate) fn file_name(e: &Element) -> Option<String> {
     let f = e.child("file")?;
     let name = f.text_of("name")?.to_string();
     Some(
@@ -780,6 +923,8 @@ pub(crate) fn hop_type(t: &str, length: Option<&str>, precision: Option<&str>) -
             _ => "decimal".into(),
         },
         "Boolean" => "boolean".into(),
+        // Hoppin keeps UUIDs, IP addresses and JSON documents as text.
+        "UUID" | "Internet Address" | "JSON" => "string".into(),
         "Date" => "date".into(),
         "Timestamp" => "timestamp".into(),
         _ => return None,
@@ -1108,10 +1253,49 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
             });
             Ok(out)
         }
-        "ParquetFileInput" => Err(format!(
-            "Hop reads the file names from field `{}` of the incoming rows; replace it with a parquet-input step and set its `file`",
-            e.text_of("filename_field").unwrap_or("?").trim()
-        )),
+        "ParquetFileInput" => {
+            let Some(file) = e.text_of("hoppin_file") else {
+                return Err(format!(
+                    "Hop reads the file names from field `{}` of the incoming rows; replace it with a parquet-input step and set its `file`",
+                    e.text_of("filename_field").unwrap_or("?").trim()
+                ));
+            };
+            let mut columns = Vec::new();
+            let mut rename = Vec::new();
+            for f in e
+                .child("fields")
+                .map(|f| f.children_named("field").collect::<Vec<_>>())
+                .unwrap_or_default()
+            {
+                let src = f.text_of("source_field").map(str::trim).unwrap_or("");
+                if src.is_empty() {
+                    continue;
+                }
+                let to = f.text_of("target_field").map(str::trim).unwrap_or(src);
+                if !to.is_empty() && to != src {
+                    rename.push((src.to_string(), to.to_string()));
+                }
+                columns.push(src.to_string());
+            }
+            let mut out = vec![StepDef {
+                name: s.name.clone(),
+                kind: StepKind::ParquetInput {
+                    file: file.to_string(),
+                    columns,
+                    headers: Vec::new(),
+                },
+                note: None,
+            }];
+            if !rename.is_empty() {
+                out.push(StepDef {
+                    name: named(&s.name, "names"),
+                    kind: StepKind::Rename { columns: rename },
+                    note: None,
+                });
+            }
+            note("Hop's target types are not applied; Hoppin keeps the file's types".into());
+            Ok(out)
+        }
         "TypeExitExcelWriterTransform" => {
             let file = file_name(e).ok_or("no file name")?;
             if !file.to_ascii_lowercase().ends_with(".xlsx") {
@@ -1121,6 +1305,10 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
             one(StepKind::ExcelOutput { file })
         }
         "SelectValues" => select_values(s, notes),
+        "JoinRows" => join_rows(s, db),
+        "AdvancedXMLOutput" => crate::import_xml::advanced(s, notes),
+        "LoadFileInput" => load_file_input(s, notes),
+        "PropertyInput" => property_input(s),
         "FilterRows" => {
             let c = e
                 .child("compare")
@@ -1435,7 +1623,7 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
             });
             Ok(out)
         }
-        "PGBulkLoader" | "MySqlBulkLoader" => {
+        "PGBulkLoader" | "MySqlBulkLoader" | "MsSqlServerBulkLoader" => {
             let conn = s
                 .connection
                 .as_deref()
@@ -1448,7 +1636,9 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
                 Some(schema) => format!("{schema}.{table}"),
                 None => table.to_string(),
             };
-            let (truncate, mode) = if s.type_id == "PGBulkLoader" {
+            let (truncate, mode) = if s.type_id == "MsSqlServerBulkLoader" {
+                (yes(e, "truncate") == Some(true), None)
+            } else if s.type_id == "PGBulkLoader" {
                 match e.text_of("load_action").map(str::trim).unwrap_or("INSERT") {
                     "" | "INSERT" => (false, None),
                     "TRUNCATE" => (true, None),
@@ -1476,16 +1666,33 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
                 (false, None)
             };
             note(
-                "bulk loads use db-output: COPY on PostgreSQL, batched inserts on MySQL, \
-                  in one transaction"
+                "bulk loads use db-output: COPY on PostgreSQL, batched inserts on MySQL \
+                  and SQL Server, in one transaction"
                     .into(),
             );
             let mut keep = Vec::new();
             let mut rename = Vec::new();
-            for m in e.children_named("mapping") {
-                let column = m.text_of("field_name").unwrap_or("").trim().to_string();
+            let mssql = s.type_id == "MsSqlServerBulkLoader";
+            let mappings: Vec<&Element> = if mssql {
+                if yes(e, "specify_fields") == Some(true) {
+                    e.child("fields")
+                        .map(|f| f.children_named("field").collect())
+                        .unwrap_or_default()
+                } else {
+                    Vec::new()
+                }
+            } else {
+                e.children_named("mapping").collect()
+            };
+            let (table_key, stream_key) = if mssql {
+                ("table_field", "stream_field")
+            } else {
+                ("field_name", "stream_name")
+            };
+            for m in mappings {
+                let column = m.text_of(table_key).unwrap_or("").trim().to_string();
                 let stream = m
-                    .text_of("stream_name")
+                    .text_of(stream_key)
                     .map(str::trim)
                     .filter(|x| !x.is_empty())
                     .unwrap_or(&column)
@@ -1603,11 +1810,11 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
                 "SynchronizeAfterMerge" => MergeMode::Upsert,
                 "InsertUpdate" => {
                     if yes(e, "update_bypassed") == Some(true) || update.is_empty() {
-                        return Err(
-                            "inserting only new rows (no updates) is not supported yet".into()
-                        );
+                        // No updates: rows whose key exists are left alone.
+                        MergeMode::InsertNew
+                    } else {
+                        MergeMode::Upsert
                     }
-                    MergeMode::Upsert
                 }
                 "Update" => {
                     if yes(e, "error_ignored") == Some(true) {
@@ -1944,6 +2151,59 @@ fn select_values(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>, Stri
 }
 
 /// A Hop condition (`<condition>`) → a Hoppin condition expression.
+/// Hop's Join rows: every row of one input with every row of the other
+/// (`join` with `how = "cross"`), then the optional condition as a filter.
+fn join_rows(s: &Step, db: &DbCtx) -> Result<Vec<StepDef>, String> {
+    let e = &s.element;
+    let inputs = db.incoming.get(&s.name).cloned().unwrap_or_default();
+    if inputs.len() != 2 {
+        return Err(format!(
+            "joins {} inputs; Hoppin joins exactly two (chain two Join rows transforms for more)",
+            inputs.len()
+        ));
+    }
+    let main = e.text_of("main").map(str::trim).filter(|m| !m.is_empty());
+    let (left, right) = match main {
+        Some(m) if m == inputs[1] => (inputs[1].clone(), inputs[0].clone()),
+        _ => (inputs[0].clone(), inputs[1].clone()),
+    };
+    let condition = match e.child("compare").and_then(|c| c.child("condition")) {
+        Some(c)
+            if c.text_of("leftvalue").is_some()
+                || c.child("conditions")
+                    .is_some_and(|l| !l.children.is_empty()) =>
+        {
+            Some(condition(c)?)
+        }
+        _ => None,
+    };
+    let join = StepDef {
+        name: if condition.is_some() {
+            format!("{} (pairs)", s.name)
+        } else {
+            s.name.clone()
+        },
+        kind: StepKind::Join {
+            left,
+            right,
+            keys: Vec::new(),
+            right_keys: Vec::new(),
+            how: "cross".into(),
+            memory: None,
+        },
+        note: None,
+    };
+    let mut out = vec![join];
+    if let Some(condition) = condition {
+        out.push(StepDef {
+            name: s.name.clone(),
+            kind: StepKind::Filter { condition },
+            note: None,
+        });
+    }
+    Ok(out)
+}
+
 pub fn condition(c: &Element) -> Result<String, String> {
     let negated = yes(c, "negated").unwrap_or(false);
     let inner = if let Some(list) = c.child("conditions").filter(|l| !l.children.is_empty()) {
@@ -2442,15 +2702,8 @@ fn get_xml_data(s: &Step, note: &mut dyn FnMut(String)) -> Result<Vec<StepDef>, 
     if yes("IsInFields") || yes("readurl") {
         return Err("reads XML from a field or a URL; only files for now".into());
     }
-    let f = e.child("file").ok_or("no file")?;
-    let names: Vec<&str> = f
-        .children_named("name")
-        .map(|n| n.text.trim())
-        .filter(|n| !n.is_empty())
-        .collect();
-    if names.len() != 1 || f.text_of("filemask").is_some() {
-        return Err("reads several files or a file mask; one file per pipeline for now".into());
-    }
+    // One file, or a folder and a mask (read one after the other).
+    let file = input_file(e)?;
     let lp = e
         .text_of("loopxpath")
         .map(str::trim)
@@ -2511,7 +2764,7 @@ fn get_xml_data(s: &Step, note: &mut dyn FnMut(String)) -> Result<Vec<StepDef>, 
         name: s.name.clone(),
         kind: StepKind::XmlInput {
             headers: Vec::new(),
-            file: names[0].to_string(),
+            file,
             r#loop: lp,
             fields,
         },
@@ -2528,6 +2781,270 @@ fn get_xml_data(s: &Step, note: &mut dyn FnMut(String)) -> Result<Vec<StepDef>, 
 }
 
 /// Get file names (one folder, files listed in the transform) as `file-list`.
+/// Properties input (`.properties` files): `properties-input`, then the
+/// key and value columns kept and renamed as Hop's fields say.
+fn property_input(s: &Step) -> Result<Vec<StepDef>, String> {
+    let e = &s.element;
+    let t = |k: &str| e.text_of(k).map(str::trim).filter(|v| !v.is_empty());
+    let yes = |k: &str| t(k).is_some_and(|v| v.eq_ignore_ascii_case("y"));
+    if t("file_type").is_some_and(|f| !f.eq_ignore_ascii_case("property")) {
+        return Err("reads .ini files; only .properties files for now".into());
+    }
+    if yes("filefield") {
+        return Err("reads the files named in an incoming field; not supported yet".into());
+    }
+    for (k, what) in [
+        ("include", "adds the file name"),
+        ("rownum", "adds a row number"),
+        ("resolvevaluevariable", "resolves variables in the values"),
+    ] {
+        if yes(k) {
+            return Err(format!("{what}; not supported yet"));
+        }
+    }
+    let entries: Vec<&Element> = match e.child("files") {
+        Some(fs) => fs.children_named("file").collect(),
+        None => e.child("file").into_iter().collect(),
+    };
+    let [file] = entries[..] else {
+        return Err(format!("{} file entries; one file for now", entries.len()));
+    };
+    if file
+        .text_of("filemask")
+        .is_some_and(|m| !m.trim().is_empty())
+    {
+        return Err("reads files by a mask; one file for now".into());
+    }
+    let name = file
+        .text_of("name")
+        .map(str::trim)
+        .filter(|n| !n.is_empty())
+        .ok_or("no file")?;
+    let mut cols = Vec::new();
+    let mut renames = Vec::new();
+    for f in e
+        .child("fields")
+        .map(|f| f.children_named("field").collect::<Vec<_>>())
+        .unwrap_or_default()
+    {
+        let fname = f
+            .text_of("name")
+            .map(str::trim)
+            .filter(|n| !n.is_empty())
+            .ok_or("a field without a name")?;
+        let col = match f.text_of("column").map(str::trim).unwrap_or("key") {
+            "value" => "value",
+            "key" => "key",
+            other => return Err(format!("field {fname} reads {other}; only key and value")),
+        };
+        if cols.contains(&col.to_string()) {
+            return Err(format!("two fields read the {col}; not supported yet"));
+        }
+        if f.text_of("type").is_some_and(|ty| ty.trim() != "String") {
+            return Err(format!(
+                "field {fname} is not a String; add a cast after it"
+            ));
+        }
+        cols.push(col.to_string());
+        if col != fname {
+            renames.push((col.to_string(), fname.to_string()));
+        }
+    }
+    if cols.is_empty() {
+        return Err("no fields are read".into());
+    }
+    let mut out = vec![StepDef {
+        name: named(&s.name, "file"),
+        kind: StepKind::PropertiesInput {
+            file: name.to_string(),
+            required: file
+                .text_of("file_required")
+                .is_none_or(|v| v.trim() == "Y"),
+        },
+        note: None,
+    }];
+    out.push(StepDef {
+        name: if renames.is_empty() {
+            s.name.clone()
+        } else {
+            named(&s.name, "columns")
+        },
+        kind: StepKind::Select { columns: cols },
+        note: None,
+    });
+    if !renames.is_empty() {
+        out.push(StepDef {
+            name: s.name.clone(),
+            kind: StepKind::Rename { columns: renames },
+            note: None,
+        });
+    }
+    Ok(out)
+}
+
+/// Load file content in memory: a `file-list` with `content`, keeping and
+/// renaming the columns Hop's fields ask for.
+fn load_file_input(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>, String> {
+    let e = &s.element;
+    let t = |k: &str| e.text_of(k).map(str::trim).filter(|v| !v.is_empty());
+    let yes = |k: &str| t(k).is_some_and(|v| v.eq_ignore_ascii_case("y"));
+    if yes("IsInFields") {
+        return Err("reads the files named in an incoming field; not supported yet".into());
+    }
+    if yes("rownum") {
+        return Err("adds a row number; not supported yet".into());
+    }
+    if let Some(enc) = t("encoding")
+        && !enc.eq_ignore_ascii_case("UTF-8")
+    {
+        return Err(format!(
+            "encoding {enc}: Hoppin reads file content as UTF-8 only"
+        ));
+    }
+    let entries: Vec<&Element> = match e.child("files") {
+        Some(fs) => fs.children_named("file").collect(),
+        None => e.child("file").into_iter().collect(),
+    };
+    let [file] = entries[..] else {
+        return Err(format!(
+            "{} file entries; one file or one folder with a mask for now",
+            entries.len()
+        ));
+    };
+    let name = file
+        .text_of("name")
+        .map(str::trim)
+        .filter(|n| !n.is_empty())
+        .ok_or("no file")?;
+    if name.contains("://") || name.contains(":${") || name.starts_with("zip:") {
+        return Err(format!(
+            "{name}: files inside archives or at URLs are not supported yet"
+        ));
+    }
+    let mask = file
+        .text_of("filemask")
+        .map(str::trim)
+        .filter(|m| !m.is_empty());
+    let (folder, pattern) = match mask {
+        Some(mask) => (
+            name.trim_end_matches(['/', '\\']).to_string(),
+            crate::import_wf::regex_to_glob(mask).ok_or_else(|| {
+                format!(
+                    "the file mask `{mask}` is a regular expression Hoppin cannot turn into `*` and `?`; write the pattern with `*` and `?`"
+                )
+            })?,
+        ),
+        None => match name.rsplit_once(['/', '\\']) {
+            Some((dir, f)) => (dir.to_string(), f.to_string()),
+            None => (".".to_string(), name.to_string()),
+        },
+    };
+    if file
+        .text_of("exclude_filemask")
+        .is_some_and(|m| !m.trim().is_empty())
+    {
+        return Err("an exclude mask is set; not supported yet".into());
+    }
+    // (Hoppin column, Hop field name), in Hop's order.
+    let mut keep: Vec<(&str, String)> = Vec::new();
+    for f in e
+        .child("fields")
+        .map(|f| f.children_named("field").collect::<Vec<_>>())
+        .unwrap_or_default()
+    {
+        let fname = f
+            .text_of("name")
+            .map(str::trim)
+            .filter(|n| !n.is_empty())
+            .ok_or("a field without a name")?;
+        if f.text_of("type").is_some_and(|ty| ty.trim() == "Binary") {
+            return Err(format!(
+                "field {fname} reads the file as binary; Hoppin reads file content as text only"
+            ));
+        }
+        let col = match f
+            .text_of("element_type")
+            .map(str::trim)
+            .unwrap_or("content")
+        {
+            "size" => "size",
+            _ => "content",
+        };
+        keep.push((col, fname.to_string()));
+    }
+    if yes("include")
+        && let Some(f) = t("include_field")
+    {
+        keep.push(("filename", f.to_string()));
+    }
+    for (k, col) in [
+        ("shortFileFieldName", "short_filename"),
+        ("extensionFieldName", "extension"),
+        ("pathFieldName", "path"),
+        ("lastModificationTimeFieldName", "lastmodifiedtime"),
+    ] {
+        if let Some(f) = t(k) {
+            keep.push((col, f.to_string()));
+        }
+    }
+    for k in [
+        "hiddenFieldName",
+        "uriNameFieldName",
+        "rootUriNameFieldName",
+    ] {
+        if let Some(f) = t(k) {
+            notes.push(format!("{}: field {f} ({k}) is not added", s.name));
+        }
+    }
+    let mut out = vec![StepDef {
+        name: named(&s.name, "files"),
+        kind: StepKind::FileList {
+            folder,
+            pattern,
+            subfolders: file
+                .text_of("include_subfolders")
+                .is_some_and(|v| v.trim() == "Y"),
+            types: hoppin_engine::flow::ListTypes::Files,
+            fail_if_none: file
+                .text_of("file_required")
+                .is_some_and(|v| v.trim() == "Y"),
+            content: true,
+        },
+        note: None,
+    }];
+    if keep.is_empty() {
+        return Err("no fields are read (add a content field)".into());
+    }
+    let mut cols: Vec<String> = Vec::new();
+    let mut renames = Vec::new();
+    for (col, hop) in &keep {
+        if cols.iter().any(|c| c == col) {
+            return Err(format!("two fields read the same {col}; not supported yet"));
+        }
+        cols.push(col.to_string());
+        if col != hop {
+            renames.push((col.to_string(), hop.clone()));
+        }
+    }
+    out.push(StepDef {
+        name: if renames.is_empty() {
+            s.name.clone()
+        } else {
+            named(&s.name, "columns")
+        },
+        kind: StepKind::Select { columns: cols },
+        note: None,
+    });
+    if !renames.is_empty() {
+        out.push(StepDef {
+            name: s.name.clone(),
+            kind: StepKind::Rename { columns: renames },
+            note: None,
+        });
+    }
+    Ok(out)
+}
+
 fn get_file_names(s: &Step, note: &mut dyn FnMut(String)) -> Result<Vec<StepDef>, String> {
     let e = &s.element;
     let yes = |e: &crate::xml::Element, k: &str| {
@@ -2607,6 +3124,7 @@ fn get_file_names(s: &Step, note: &mut dyn FnMut(String)) -> Result<Vec<StepDef>
             subfolders: yes(file, "include_subfolders"),
             types,
             fail_if_none: yes(e, "raiseAnExceptionIfNoFile") || yes(file, "file_required"),
+            content: false,
         },
         note: None,
     }])
@@ -3016,6 +3534,140 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// An input that reads the files a Get file names lists reads them
+    /// itself; the listing transforms are left out.
+    #[test]
+    fn file_names_from_get_file_names() {
+        let dir = std::env::temp_dir().join(format!("hoppin-fold-imp-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let hpl = dir.join("fold.hpl");
+        std::fs::write(
+            &hpl,
+            r#"<pipeline><info><name>fold</name></info>
+<order><hop><from>list</from><to>only name</to><enabled>Y</enabled></hop>
+<hop><from>only name</from><to>read</to><enabled>Y</enabled></hop>
+<hop><from>read</from><to>out</to><enabled>Y</enabled></hop></order>
+<transform><name>list</name><type>GetFileNames</type>
+  <file><name>data</name><filemask>.*\.csv</filemask></file></transform>
+<transform><name>only name</name><type>SelectValues</type>
+  <fields><field><name>filename</name></field></fields></transform>
+<transform><name>read</name><type>TextFileInput2</type>
+  <accept_filenames>Y</accept_filenames><accept_field>filename</accept_field>
+  <file_type>CSV</file_type><separator>;</separator><header>Y</header>
+  <fields><field><name>a</name><type>String</type></field></fields></transform>
+<transform><name>out</name><type>Dummy</type></transform>
+</pipeline>"#,
+        )
+        .unwrap();
+        let d = import(&hpl, &[]).unwrap().definition;
+        let toml = d.to_toml();
+        assert!(toml.contains(r#"file = "data/*.csv""#), "{toml}");
+        assert!(
+            !d.steps
+                .iter()
+                .any(|s| s.name == "list" || s.name == "only name"),
+            "{toml}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn join_rows_becomes_cross_join_and_filter() {
+        let dir = std::env::temp_dir().join(format!("hoppin-joinrows-imp-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let hpl = dir.join("jr.hpl");
+        std::fs::write(
+            &hpl,
+            r#"<pipeline><info><name>jr</name></info>
+<order><hop><from>a</from><to>j</to><enabled>Y</enabled></hop>
+<hop><from>b</from><to>j</to><enabled>Y</enabled></hop>
+<hop><from>j</from><to>out</to><enabled>Y</enabled></hop></order>
+<transform><name>a</name><type>DataGrid</type>
+  <fields><field><name>x</name><type>Integer</type></field></fields>
+  <data><line><item>1</item></line><line><item>3</item></line></data></transform>
+<transform><name>b</name><type>DataGrid</type>
+  <fields><field><name>lo</name><type>Integer</type></field></fields>
+  <data><line><item>2</item></line></data></transform>
+<transform><name>j</name><type>JoinRows</type><main>b</main>
+  <compare><condition><negated>N</negated><leftvalue>x</leftvalue><function>&gt;</function><rightvalue>lo</rightvalue><conditions/></condition></compare></transform>
+<transform><name>out</name><type>Dummy</type></transform>
+</pipeline>"#,
+        )
+        .unwrap();
+        let d = import(&hpl, &[]).unwrap().definition;
+        let toml = d.to_toml();
+        assert!(toml.contains(r#"how = "cross""#), "{toml}");
+        assert!(toml.contains(r#"left = "b (types)""#), "{toml}");
+        assert!(toml.contains(r#"condition = "x > lo""#), "{toml}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn checksum_and_text_types() {
+        let dir = std::env::temp_dir().join(format!("hoppin-checksum-imp-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let hpl = dir.join("cs.hpl");
+        std::fs::write(
+            &hpl,
+            r#"<pipeline><info><name>cs</name></info>
+<order><hop><from>a</from><to>sum</to><enabled>Y</enabled></hop>
+<hop><from>sum</from><to>out</to><enabled>Y</enabled></hop></order>
+<transform><name>a</name><type>DataGrid</type>
+  <fields><field><name>id</name><type>UUID</type></field><field><name>doc</name><type>JSON</type></field></fields>
+  <data><line><item>6f1c</item><item>{}</item></line></data></transform>
+<transform><name>sum</name><type>CheckSum</type><checksumtype>SHA-256</checksumtype>
+  <fields><field><name>id</name></field><field><name>doc</name></field></fields>
+  <resultType>hexadecimal</resultType><resultfieldName>h</resultfieldName></transform>
+<transform><name>out</name><type>Dummy</type></transform>
+</pipeline>"#,
+        )
+        .unwrap();
+        let d = import(&hpl, &[]).unwrap().definition;
+        let toml = d.to_toml();
+        assert!(toml.contains(r#"h = "sha256(id, doc)""#), "{toml}");
+        assert!(!toml.contains("uuid"), "{toml}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn properties_and_load_file_inputs() {
+        let dir = std::env::temp_dir().join(format!("hoppin-props-imp-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let hpl = dir.join("p.hpl");
+        std::fs::write(
+            &hpl,
+            r#"<pipeline><info><name>p</name></info>
+<order><hop><from>props</from><to>out</to><enabled>Y</enabled></hop>
+<hop><from>load</from><to>out2</to><enabled>Y</enabled></hop></order>
+<transform><name>props</name><type>PropertyInput</type><file_type>property</file_type>
+  <file><name>conf/app.properties</name><filemask/><file_required>N</file_required></file>
+  <fields><field><name>Key</name><column>key</column><type>String</type></field>
+  <field><name>Value</name><column>value</column><type>String</type></field></fields></transform>
+<transform><name>load</name><type>LoadFileInput</type><encoding>UTF-8</encoding>
+  <include>Y</include><include_field>fn</include_field>
+  <files><file><name>mail</name><filemask>name.*\.mail</filemask></file></files>
+  <fields><field><name>body</name><type>String</type><element_type>content</element_type></field></fields></transform>
+<transform><name>out</name><type>Dummy</type></transform>
+<transform><name>out2</name><type>Dummy</type></transform>
+</pipeline>"#,
+        )
+        .unwrap();
+        let d = import(&hpl, &[]).unwrap().definition;
+        let toml = d.to_toml();
+        for want in [
+            r#"type = "properties-input""#,
+            "required = false",
+            r#"columns = { key = "Key", value = "Value" }"#,
+            r#"pattern = "name*.mail""#,
+            "content = true",
+            r#"columns = ["content", "filename"]"#,
+            r#"columns = { content = "body", filename = "fn" }"#,
+        ] {
+            assert!(toml.contains(want), "{want}\n{toml}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn http_client_and_post_become_http() {
         let dir = std::env::temp_dir().join(format!("hoppin-httpc-imp-{}", std::process::id()));
@@ -3180,6 +3832,7 @@ mod tests {
             project: &project,
             urls: vec![],
             fed: Default::default(),
+            incoming: Default::default(),
         };
         let mut notes = vec![];
         assert_eq!(ctx.url("erp", &mut notes).unwrap(), "${ERP_URL}");

@@ -60,7 +60,7 @@ pub fn transform(type_id: &str) -> Support {
         "TypeExitExcelWriterTransform" => eq(".xlsx writer"),
         "TableInput" => eq("hoppin db export (query)"),
         "TableOutput" => eq("hoppin db load / replace (append)"),
-        "PGBulkLoader" | "MySqlBulkLoader" => eq("db-output (bulk)"),
+        "PGBulkLoader" | "MySqlBulkLoader" | "MsSqlServerBulkLoader" => eq("db-output (bulk)"),
         "JsonInput" => eq("json-input"),
         "ParquetFileInput" => eq("parquet-input"),
         "ParquetFileOutput" => eq("parquet-output"),
@@ -112,10 +112,14 @@ pub fn transform(type_id: &str) -> Support {
         "RowsToResult" => eq("to-result"),
         "Formula" => eq("calc"),
         "RowsFromResult" => eq("from-result"),
-        "RegexEval" | "SortedMerge" | "MultiwayMergeJoin" | "JoinRows" | "DBJoin"
-        | "CombinationLookup" | "SetValueField" | "NumberRange" | "CloneRow" | "Flattener"
-        | "SampleRows" | "ReservoirSampling" | "CheckSum" | "DetectLastRow" | "RepeatFields"
-        | "MaskFields" => phase(3),
+        "JoinRows" => eq("join"),
+        "LoadFileInput" => eq("file-list"),
+        "PropertyInput" => eq("properties-input"),
+        "CheckSum" => eq("calc"),
+        "AdvancedXMLOutput" => eq("xml-output"),
+        "RegexEval" | "SortedMerge" | "MultiwayMergeJoin" | "DBJoin" | "CombinationLookup"
+        | "SetValueField" | "NumberRange" | "CloneRow" | "Flattener" | "SampleRows"
+        | "ReservoirSampling" | "DetectLastRow" | "RepeatFields" | "MaskFields" => phase(3),
 
         // Phase 4: workflows, variables, sub-pipelines.
         "SimpleMapping" | "MappingInput" | "MappingOutput" | "FilesFromResult"
@@ -128,10 +132,8 @@ pub fn transform(type_id: &str) -> Support {
         | "JsonNormalizeInput"
         | "XMLInputStream"
         | "XMLOutput"
-        | "AdvancedXMLOutput"
         | "AddXML"
         | "SnowflakeBulkLoader"
-        | "MsSqlServerBulkLoader"
         | "OraBulkLoader"
         | "RedshiftBulkLoader"
         | "SFTPPut"
@@ -139,8 +141,6 @@ pub fn transform(type_id: &str) -> Support {
         | "GoogleSheetsOutput"
         | "KafkaConsumer"
         | "KafkaProducerOutput"
-        | "LoadFileInput"
-        | "PropertyInput"
         | "YamlInput"
         | "SQLFileOutput"
         | "TableExists"

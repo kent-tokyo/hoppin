@@ -340,6 +340,11 @@ fn with_result_rows(def: &PipelineDef, rows: Option<&crate::flow::ResultRows>) -
     let mut d = def.clone();
     for s in &mut d.steps {
         if let StepKind::FromResult { columns } = &s.kind {
+            let columns = match (columns.is_empty(), rows) {
+                (true, Some((names, _))) => names.clone(),
+                _ => columns.clone(),
+            };
+            let columns = &columns;
             let grid = match rows {
                 Some((names, rows)) => {
                     let at: Vec<Option<usize>> = columns
@@ -627,6 +632,7 @@ fn prepare(def: &PipelineDef, opts: &RunOptions) -> Result<Plan, String> {
             | StepKind::ExcelOutput { file }
             | StepKind::JsonInput { file, .. }
             | StepKind::JsonOutput { file, .. }
+            | StepKind::XmlOutput { file, .. }
             | StepKind::ParquetInput { file, .. }
             | StepKind::XmlInput { file, .. }
             | StepKind::ParquetOutput { file, .. } => match crate::remote::Remote::parse(file) {
@@ -668,6 +674,14 @@ fn prepare(def: &PipelineDef, opts: &RunOptions) -> Result<Plan, String> {
             },
             StepKind::RestInput { url, .. } => Endpoint::Url(url.clone()),
             StepKind::DataGrid { .. } => Endpoint::Inline,
+            StepKind::PropertiesInput { file, .. } => {
+                if crate::remote::Remote::parse(file).is_some() {
+                    return Err(format!(
+                        "properties-input reads local files only for now, not {file}"
+                    ));
+                }
+                Endpoint::File(resolve_path(file, &opts.base_dir))
+            }
             StepKind::FileList { folder, .. } => {
                 if crate::remote::Remote::parse(folder).is_some() {
                     return Err(format!(
@@ -1026,6 +1040,17 @@ fn map_text(k: &StepKind, f: &mut impl FnMut(&str) -> String) -> StepKind {
         StepKind::JsonOutput { file, format } => StepKind::JsonOutput {
             file: f(file),
             format: o(format, f),
+        },
+        StepKind::XmlOutput {
+            file,
+            template,
+            compact,
+            empty_elements,
+        } => StepKind::XmlOutput {
+            file: f(file),
+            template: f(template),
+            compact: *compact,
+            empty_elements: *empty_elements,
         },
         StepKind::XmlInput {
             file,
@@ -1414,18 +1439,24 @@ fn map_text(k: &StepKind, f: &mut impl FnMut(&str) -> String) -> StepKind {
                 response_headers: h.response_headers.clone(),
             }))
         }
+        StepKind::PropertiesInput { file, required } => StepKind::PropertiesInput {
+            file: f(file),
+            required: *required,
+        },
         StepKind::FileList {
             folder,
             pattern,
             subfolders,
             types,
             fail_if_none,
+            content,
         } => StepKind::FileList {
             folder: f(folder),
             pattern: f(pattern),
             subfolders: *subfolders,
             types: *types,
             fail_if_none: *fail_if_none,
+            content: *content,
         },
         StepKind::DataGrid {
             columns,
@@ -1502,19 +1533,30 @@ pub(crate) fn open_source(
             *repeat,
         )));
     }
+    if let StepKind::PropertiesInput { required, .. } = &step.kind {
+        let file = input.path().expect("a file");
+        return Ok(Box::new(
+            crate::flow::PropertiesSource::open(file, *required)
+                .map_err(|e| format!("step `{}`: {e}", step.name))?,
+        ));
+    }
     if let StepKind::FileList {
         pattern,
         subfolders,
         types,
         fail_if_none,
+        content,
         ..
     } = &step.kind
     {
         let folder = input.path().expect("a folder");
-        return Ok(Box::new(
+        let mut source =
             crate::flow::FileListSource::open(folder, pattern, *subfolders, *types, *fail_if_none)
-                .map_err(|e| format!("step `{}`: {e}", step.name))?,
-        ));
+                .map_err(|e| format!("step `{}`: {e}", step.name))?;
+        if *content {
+            source = source.with_content();
+        }
+        return Ok(Box::new(source));
     }
     if let StepKind::RestInput {
         columns, explode, ..
@@ -1976,6 +2018,7 @@ pub fn with_output_file(def: &PipelineDef, path: &Path) -> Result<PipelineDef, S
         StepKind::CsvOutput { file, .. }
         | StepKind::ExcelOutput { file }
         | StepKind::JsonOutput { file, .. }
+        | StepKind::XmlOutput { file, .. }
         | StepKind::ParquetOutput { file, .. } => {
             *file = path.to_string_lossy().into_owned();
             Ok(def)

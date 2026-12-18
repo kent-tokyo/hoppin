@@ -64,7 +64,7 @@ file = "out/売上_${YM}.csv"
 | `sort` | `columns = ["支店", "金額 desc"]`: 行を並べ替える（`desc` で降順、`ignore-case` で文字列を大文字・小文字の区別なしに比べる（例: `"名前 desc ignore-case"`）。空の値が先、数値は値の順、文字列は文字コード順。同じ値の行は元の順を保つ）。`memory`（[並べ替えと集計](#並べ替えと集計) を参照） |
 | `group-by` | `group = ["支店", "月"]`, `aggregates = { "売上" = "sum(金額)", "件数" = "count()" }`: グループごとに 1 行。グループ列の順に並ぶ。`group` がなければ全行で 1 行。`memory` |
 | `unique` | `columns = ["伝票番号"]`（省略時は全列）: 値ごとに最初の行を残し、残りを除く |
-| `join` | `left`・`right`（ステップ名）、`keys = ["商品コード"]`。`right-keys`（右側の列名が違うとき）、`how`（既定は `inner`。`left`・`right`・`full`）、`memory`。[結合とルックアップ](#結合とルックアップ) を参照 |
+| `join` | `left`・`right`（ステップ名）、`keys = ["商品コード"]`。`right-keys`（右側の列名が違うとき）、`how`（既定は `inner`。`left`・`right`・`full`。`cross` は `keys` なし）、`memory`。[結合とルックアップ](#結合とルックアップ) を参照 |
 | `lookup` | `from`（ルックアップ表のステップ）、`keys = { "商品コード" = "コード" }`（メインの列 = ルックアップ表の列。同じ名前なら `["コード"]`）、`values = ["商品名"]` または `{ "名前" = "商品名" }`（ルックアップ表の列 = 追加する列）、`defaults = { "商品名" = "不明" }`、`keep = "first"`（同じキーが複数あるとき最初の行を使う。既定は `"last"`）、`memory` |
 | `db-lookup` | `url` と `table`（または `query`）、ほかは `from` を除いて `lookup` と同じ。表は実行の最初に 1 回だけ読む。[結合とルックアップ](#結合とルックアップ) を参照 |
 | `switch` | `column`、`cases = { "通常" = "売上処理", "返品" = "返品処理" }`（値 = 次のステップ。`""` は空の値に一致）。`default`（それ以外の値の行き先。なければその行は除く）、`contains = true`（値がケースの文字を含めば一致。最初に一致したケースを使う）。名前を挙げたステップには switch からのホップが要る |
@@ -87,17 +87,37 @@ file = "out/売上_${YM}.csv"
 | `run-each` | 別のパイプラインまたはワークフロー（`file`、`.hoppin.toml`）を行ごとに 1 回、次の行の前に実行する。`params` は列から子のパラメーターを渡す（`{ YM = "month" }`: パラメーター = 列）、`values` は固定のテキストを渡す（`{ MODE = "daily" }`。`${NAME}` は置き換える）。子が使う名前には、このパイプラインの値も渡る。行はそのまま次へ流れる。子が失敗すると実行を止める。ただし `result`（true / false）、`errors`（0 / 1）、`message`（エラー内容。成功時は NULL）で追加する列を指定すると、すべての行が結果付きで流れる。子は終わった時点で出力を書き込む（このあと親の実行が失敗しても残る）。ブランチの終点にできる |
 | `set-variables` | `columns = { "合計" = "TOTAL" }`（列 = 変数）、`defaults = { TOTAL = "0" }`: 行をそのまま次へ送り、1 行の値を変数として残す。[ワークフロー](workflows.ja.md)ではパイプラインの後のアクションが `${TOTAL}` として使える。行がない（または値が空の）ときは既定値か空。2 行以上なら実行を止める。分岐の終わりに置ける |
 | `to-result` | （設定なし）行をそのまま次へ送り、[ワークフロー](workflows.ja.md)に渡す。次のパイプラインアクションが `from-result` で読む（Hop の Copy rows to result）。値はテキストとして渡す。分岐の終わりに置ける |
-| `from-result` | `columns = ["code", "qty"]`: 前のパイプラインが `to-result` で渡した行を読む入力（Hop の Get rows from result）。その行にない列は NULL。値はテキスト（必要なら `cast` を追加）。単独で実行すると行は 0 件 |
+| `from-result` | `columns = ["code", "qty"]`（省略すると渡された列）: 前のパイプラインが `to-result` で渡した行を読む入力（Hop の Get rows from result）。その行にない列は NULL。値はテキスト（必要なら `cast` を追加）。単独で実行すると行は 0 件 |
 | `detect-empty` | なし: 入力に行がなければ NULL の行を 1 行送り、あれば何も送らない |
-| `file-list` | `folder`。`pattern`（`*` と `?`。既定 `*`）、`subfolders`（false）、`types`（`files`、`folders`、`all`。既定 `files`）、`fail-if-none`（false）: 一致したものを 1 件 1 行で、並べ替えて送る。列は `filename`（フルパス）、`short_filename`、`path`、`type`（`file` か `folder`）、`size`、`lastmodifiedtime`（UTC）、`extension`（入力） |
+| `file-list` | `folder`。`pattern`（`*` と `?`。既定 `*`）、`subfolders`（false）、`types`（`files`、`folders`、`all`。既定 `files`）、`fail-if-none`（false）、`content`（false）: 一致したものを 1 件 1 行で、並べ替えて送る。列は `filename`（フルパス）、`short_filename`、`path`、`type`（`file` か `folder`）、`size`、`lastmodifiedtime`（UTC）、`extension`。`content = true` で各ファイルの文字列（UTF-8。1 ファイルずつ読む）を `content` 列に加える（入力） |
+| `properties-input` | `file`。`required`（true。`false` ならファイルがないとき行なし）: Java の `.properties` ファイルの 1 項目を 1 行とし、`key` と `value` を送る（コメント、`=`・`:`・空白の区切り、継続行、`\uXXXX` は Java と同じに読む。同じキーが 2 回あれば後の値）（入力） |
 | `csv-output` | `file`。`encoding`（UTF-8）、`delimiter`（`,`） |
 | `excel-output` | `file`（`.xlsx`） |
 | `json-output` | `file`。`format`（既定 `lines`、または `array`）。数値は正確な桁で、日付は ISO 形式の文字列で書く |
+| `xml-output` | `file`、`template`: 書き出す XML 文書。値の入る所（テキストや属性）に `{列名}` を書き、繰り返す要素に `hoppin:each` を付ける。`"row"` は 1 行ごとに 1 要素、列名（`"customer"` や `"region, customer"`）は値が同じ行の並びごとに 1 要素（先にその列で並べ替えておく）。繰り返す要素は最上位要素からの 1 本の経路上に置く。それ以外の要素は親の中に 1 回、最初の行の値で書く。`<hoppin:xml column="extra"/>` は列に入った XML をそのまま書く（`strip="true"` で外側の要素を外す）。`{{`・`}}` は波かっこそのもの。NULL の `{列名}` は属性を省き、要素は空（`<qty/>`）で書く。`empty-elements = false` なら要素も省く。`compact = true` で改行なし。行は届いた順に書く。下の例を参照 |
 | `parquet-output` | `file`。`compression`（既定 `snappy`、`zstd`、`none`）。列の型は行の型から決まる: `decimal(p,s)` → `DECIMAL(p,s)`、整数 → `INT64`、日付 → `DATE`、タイムスタンプ → タイムゾーンなしのマイクロ秒、テキスト → UTF-8 文字列。型は `cast` ステップで指定する。列の小数桁を超える値はエラーにし、丸めない。100 万行で約 1.2 秒（37 MB の CSV が 7 MB） |
 | `db-output` | `url`、`table`。`truncate`（`true`: 先にテーブルの行を削除）。`mode`（既定 `insert`、`insert-new`、`upsert`、`update`、`delete`）と `keys`（省略時はテーブルの主キー）、任意で `update` |
 | `db-sync` | `url`、`table`。`keys`（既定はテーブルの主キー）、`update`（更新で上書きする列。既定はキー以外すべて）、`flag`（既定 `flag`）、`insert-when`（`new`）、`update-when`（`changed`）、`delete-when`（`deleted`）: `diff` の結果をテーブルに反映する。new の行は追加（既にあるキーはそのまま）、changed の行は更新、deleted の行は削除し、それ以外の行は書かない。フラグの列は書き込まない。操作ごとに別のトランザクションで、すべて準備してからコミットする。同じ入力でもう一度実行しても何も変わらない |
 
 すべてのステップに `name`（重複不可）があり、`note` も書ける。入力の列は `cast` で変換するまで文字列。
+
+**XML 出力。** 注文を顧客ごとにまとめ、1 行ごとに `<order>` を書く例:
+
+```toml
+[[steps]]
+name = "orders xml"
+type = "xml-output"
+file = "orders.xml"
+template = '''
+<orders>
+  <customer hoppin:each="customer" name="{customer}">
+    <order hoppin:each="row" id="{id}">
+      <total>{total}</total>
+    </order>
+  </customer>
+</orders>
+'''
+```
 
 **複数ファイルを 1 つの入力に。** `csv-input`・`excel-input`・`json-input`・`parquet-input`・`xml-input` はファイル名に `*` と `?` を書ける。`file = "data/売上_*.csv"` は、フォルダー内の一致するファイルをすべて名前順に続けて読む。ファイルの列は同じ名前・同じ順序である必要がある。あるファイルでは整数、別のファイルでは小数として読んだ列は小数に、ほかの違いは文字列にそろえる。一致するファイルがなければ実行を止める（ローカルのファイルのみ。フォルダー部分はそのまま使う）。
 
@@ -249,7 +269,7 @@ regex_replace(電話, '[^0-9]', '')
 | 種類 | 関数 |
 |---|---|
 | 空の値 | `coalesce(a, b, ...)`（`nvl`、`if_null` も可）、`null_if(a, b)`、`if(条件, a, b)` |
-| 文字列 | `trim`、`ltrim`、`rtrim`（全角空白も除く）、`upper`、`lower`、`initcap`、`length`、`left(s, n)`、`right(s, n)`、`substr(s, 開始[, 長さ])`（1 始まり、文字単位）、`replace(s, 検索, 置換)`、`regex_replace(s, パターン, 置換)`（グループは `$1`）、`regex_match(s, パターン)`、`regex_extract(s, パターン[, グループ])`、`pad_left(s, n[, 文字])`、`pad_right`、`concat(...)`、`csv_line(区切り, 囲み文字, 値...)`（区切り・囲み文字・改行を含む値だけ囲み、囲み文字は二重にする。CSV の 1 行）、`only_digits`、`remove_digits`、`split_part(s, 区切り, n)`、`json_value(json, パス)`（JSON の文字列から値を 1 つ取り出す: `$.data.items[0].name`。オブジェクトと配列は JSON の文字列、ないパスは空）、`normalize_width`（全角英数を半角、半角カナを全角に） |
+| 文字列 | `trim`、`ltrim`、`rtrim`（全角空白も除く）、`upper`、`lower`、`initcap`、`length`、`left(s, n)`、`right(s, n)`、`substr(s, 開始[, 長さ])`（1 始まり、文字単位）、`replace(s, 検索, 置換)`、`regex_replace(s, パターン, 置換)`（グループは `$1`）、`regex_match(s, パターン)`、`regex_extract(s, パターン[, グループ])`、`pad_left(s, n[, 文字])`、`pad_right`、`concat(...)`、`csv_line(区切り, 囲み文字, 値...)`（区切り・囲み文字・改行を含む値だけ囲み、囲み文字は二重にする。CSV の 1 行）、`only_digits`、`remove_digits`、`split_part(s, 区切り, n)`、`json_value(json, パス)`（JSON の文字列から値を 1 つ取り出す: `$.data.items[0].name`。オブジェクトと配列は JSON の文字列、ないパスは空）、`normalize_width`（全角英数を半角、半角カナを全角に）、`md5(...)`・`sha1`・`sha256`・`sha384`・`sha512`（値を順につないだものの 16 進ダイジェスト。NULL は空として扱う）、`crc32(...)`・`adler32(...)`（数値） |
 | 数値 | `round(x[, 桁])`（四捨五入。負の桁で十の位・百の位…に丸める）、`round_half_even(x[, 桁])`（銀行丸め）、`round_up(x[, 桁])`（切り上げ。0 から遠ざける）、`round_down(x[, 桁])`（切り捨て。0 に近づける）、`floor`、`ceil`、`abs`、`mod(a, b)`、`power(a, b)`（べき乗） |
 | 日付 | `today()`、`now()`（式を評価した時点、ローカル時刻）、`make_date(年, 月, 日)`、`year`、`month`、`day`、`quarter`、`day_of_week`（月曜 = 1 … 日曜 = 7）、`day_of_year`、`week_of_year`（ISO 週番号）、`hour`、`minute`、`second`、`add_days(d, n)`、`add_months(d, n)`（31 日は月末日に合わせる）、`add_hours`、`add_minutes`、`add_seconds`、`days_between(開始, 終了)`、`first_day`、`last_day` |
 | 変換 | `to_date(s[, パターン])`、`to_timestamp(s[, パターン])`（パターン省略時は入力ファイルと同じ日付表記を読む: `2026/11/4`、`20261104`、`令和8年11月4日` など）、`format_date(d, パターン)`、`to_text`、`to_number`（業務表記を読む）、`to_integer`（小数はリジェクト） |
@@ -303,7 +323,7 @@ to = "商品照合"
 
 どちらのステップも、2 つの入力それぞれからのホップが要る（join は `left` と `right` から、lookup は `from` とメインのステップから）。
 
-- **`join`** は左の各行を、キーが等しい右の全行と組にする。`inner` は組になった行だけ、`left` は相手のない左の行も、`right` は右の行も、`full` は両方を残す（ない側は空）。出力は左の列、続けて右の列。既にある名前の右の列には Apache Hop と同じく `_1` を付ける（`商品コード_1`）。行はキーの順に並べて出すので、入力に並べ替えステップは要らない。空のキー同士は Hop の Merge Join と同じく一致する。両入力は `memory`（既定 `256MB`、片側に半分ずつ）までメモリに置き、超えた分は一時ファイルに退避する。
+- **`join`** は左の各行を、キーが等しい右の全行と組にする。`inner` は組になった行だけ、`left` は相手のない左の行も、`right` は右の行も、`full` は両方を残す（ない側は空）。出力は左の列、続けて右の列。既にある名前の右の列には Apache Hop と同じく `_1` を付ける（`商品コード_1`）。行はキーの順に並べて出すので、入力に並べ替えステップは要らない。空のキー同士は Hop の Merge Join と同じく一致する。両入力は `memory`（既定 `256MB`、片側に半分ずつ）までメモリに置き、超えた分は一時ファイルに退避する。`how = "cross"` は `keys` を取らず、左の全行と右の全行をすべて組にする（直積。Hop の Join rows と同じ）。範囲などの結合条件は後ろに `filter` を置く。
 - **`lookup`** は、キーが等しいルックアップ表の行から `values` の列をメインの各行に追加する。メインの行の順は保ち、一致しない行には `defaults`（なければ空）を入れる。同じキーが表に複数あるときは、Hop の Stream Lookup と同じく最後の行を使う（`keep = "first"` なら最初の行）。ルックアップ表はメモリに置く。表がそろう前に届いたメインの行は `memory` まではメモリで、超えた分は一時ファイルで待つ。
 - **`db-lookup`** は、ルックアップ表がデータベースのテーブルまたはクエリ（`db-input` と同じ `url`・`table`・`query`）の `lookup`。行ごとに問い合わせず、実行の最初に 1 回だけ読む。同じキーが複数あるときは Hop の Database Lookup と同じく最初の行を使う（どれを使うかは `query` の `ORDER BY` で決める）。ステップ一覧では読み込みを `<ステップ名> (lookup table)` と表示する。
 - キー列の型は両側で同じにする（違うときは `cast` ステップを追加。エラーでどの列か示す）。

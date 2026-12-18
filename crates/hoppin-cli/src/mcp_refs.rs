@@ -173,6 +173,7 @@ impl Refs {
                 | StepKind::ExcelOutput { file: f }
                 | StepKind::JsonInput { file: f, .. }
                 | StepKind::JsonOutput { file: f, .. }
+                | StepKind::XmlOutput { file: f, .. }
                 | StepKind::ParquetInput { file: f, .. }
                 | StepKind::XmlInput { file: f, .. }
                 | StepKind::ParquetOutput { file: f, .. } => {
@@ -180,6 +181,9 @@ impl Refs {
                 }
                 StepKind::FileList { folder, .. } => {
                     self.path(folder, &base, &scope, file);
+                }
+                StepKind::PropertiesInput { file: f, .. } => {
+                    self.path(f, &base, &scope, file);
                 }
                 StepKind::RunEach(o) => {
                     if let Some(child) = self.path(&o.file, &base, &scope, file) {
@@ -227,7 +231,7 @@ impl Refs {
                     self.path(f, &base, &scope, file);
                 }
                 ActionKind::FileExists { file: f }
-                | ActionKind::DeleteFiles { files: f }
+                | ActionKind::DeleteFiles { files: f, .. }
                 | ActionKind::CreateFile { file: f, .. }
                 | ActionKind::WriteFile { file: f, .. } => {
                     self.path(f, &base, &scope, file);
