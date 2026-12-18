@@ -2072,16 +2072,20 @@ fn select_values(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>, Stri
                 }
                 // A number to text with fixed decimals (`#.0`, `0.00`):
                 // round as Hop's rounding type says, then write it.
+                // The positive pattern only (`0.0;-0.0`); `0` or `#` alone
+                // is a whole number.
                 let places = m
                     .text_of("conversion_mask")
                     .filter(|_| t == "String")
-                    .and_then(|mask| mask.split_once('.'))
-                    .filter(|(int, frac)| {
-                        int.chars().all(|c| "#0".contains(c))
-                            && !frac.is_empty()
-                            && frac.chars().all(|c| c == '0')
-                    })
-                    .map(|(_, frac)| frac.len());
+                    .map(|mask| mask.split(';').next().unwrap_or(mask))
+                    .and_then(|mask| {
+                        let (int, frac) = mask.split_once('.').unwrap_or((mask, ""));
+                        let ok = !int.is_empty()
+                            && int.chars().all(|c| "#0".contains(c))
+                            && (mask.contains('.') != frac.is_empty())
+                            && frac.chars().all(|c| c == '0');
+                        ok.then_some(frac.len())
+                    });
                 let func = match m.text_of("roundingType").unwrap_or("half_even") {
                     "half_even" => Some("round_half_even"),
                     "half_up" => Some("round"),
@@ -2092,7 +2096,8 @@ fn select_values(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>, Stri
                 if let (Some(n), Some(func)) = (places, func) {
                     dates.push((
                         name.to_string(),
-                        format!("to_text({func}({}, {n}))", column(name)),
+                        // With exactly n decimals, as Hop writes them (60.0).
+                        format!("to_text({func}({}, {n}), {n})", column(name)),
                     ));
                     continue;
                 }
@@ -3561,7 +3566,7 @@ mod tests {
             r#"price = "decimal(38,2)""#,
             r#"label = "null_if(label, '')""#,
             r###"replace(to_text(code), "#", "##")"###,
-            r#"price = "to_text(round_up(price, 1))""#,
+            r#"price = "to_text(round_up(price, 1), 1)""#,
         ] {
             assert!(toml.contains(want), "{want} missing in\n{toml}");
         }

@@ -30,6 +30,14 @@ impl Element {
             .filter(|t| !t.is_empty())
     }
 
+    /// The text of the child `name` as written, spaces kept (`<x> </x>`).
+    pub fn raw_text_of(&self, name: &str) -> Option<&str> {
+        self.child(name)
+            .filter(|c| c.children.is_empty())
+            .map(|c| c.text.as_str())
+            .filter(|t| !t.is_empty())
+    }
+
     /// Calls `f` with the text of this element and of every descendant.
     pub fn each_text(&self, f: &mut impl FnMut(&str)) {
         if !self.text.is_empty() {

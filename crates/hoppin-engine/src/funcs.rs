@@ -103,7 +103,7 @@ const FUNCS: &[(&str, &[&str], F, usize, usize)] = &[
     ("right", &[], F::Right, 2, 2),
     ("substr", &["substring", "mid"], F::Substr, 2, 3),
     ("replace", &[], F::Replace, 3, 3),
-    ("regex_replace", &["regexp_replace"], F::RegexReplace, 3, 3),
+    ("regex_replace", &["regexp_replace"], F::RegexReplace, 3, 4),
     (
         "regex_match",
         &["regexp_like", "regex_like"],
@@ -179,7 +179,7 @@ const FUNCS: &[(&str, &[&str], F, usize, usize)] = &[
     ("to_date", &["date"], F::ToDate, 1, 2),
     ("to_timestamp", &["timestamp"], F::ToTimestamp, 1, 2),
     ("format_date", &["date_format"], F::FormatDate, 2, 2),
-    ("to_text", &["to_string", "text", "string"], F::ToText, 1, 1),
+    ("to_text", &["to_string", "text", "string"], F::ToText, 1, 2),
     ("to_number", &["to_decimal", "number"], F::ToNumber, 1, 1),
     ("to_integer", &["to_int", "integer"], F::ToInteger, 1, 1),
 ];
@@ -490,7 +490,13 @@ impl Func {
                     return Ok(Value::Null);
                 };
                 let to = text(2)?.unwrap_or_default();
-                Value::Text(self.re().replace_all(&t, to.as_str()).into_owned())
+                // A 4th argument `true` takes the replacement as written
+                // (`$1` is not a group).
+                let literal = match args.get(3) {
+                    Some(a) => crate::expr::truth(a, &*a.value(row)?)?,
+                    None => false,
+                };
+                Value::Text(replace_all(self.re(), &t, &to, literal))
             }
             F::RegexMatch => match text(0)? {
                 Some(t) => Value::Bool(self.re().is_match(&t)),
@@ -833,6 +839,30 @@ impl Func {
                 Some(t) => Value::Text(format_with(self.pattern.as_deref().unwrap_or(&[]), t)),
                 None => Value::Null,
             },
+            F::ToText if args.len() == 2 => {
+                // A number with exactly `places` decimals (60 -> "60.0").
+                let v = arg(0)?;
+                let Some(n) = num(&args[0], &v)? else {
+                    return Ok(Value::Null);
+                };
+                let Some(places) = int(1)? else {
+                    return Ok(Value::Null);
+                };
+                if !(0..=28).contains(&places) {
+                    return Err(format!(
+                        "to_text(): the number of decimals must be 0 to 28, not {places}"
+                    ));
+                }
+                let d = match n {
+                    Num::Int(i) => Decimal::from(i),
+                    Num::Dec(d) => d,
+                    Num::Float(f) => Decimal::try_from(f)
+                        .map_err(|_| "to_text(): the number is out of range".to_string())?,
+                };
+                let d =
+                    d.round_dp_with_strategy(places as u32, RoundingStrategy::MidpointNearestEven);
+                Value::Text(format!("{d:.prec$}", prec = places as usize))
+            }
             F::ToText => match arg(0)? {
                 Value::Null => Value::Null,
                 v => Value::Text(v.to_string()),
@@ -882,6 +912,36 @@ fn usage(f: F) -> Option<&'static str> {
         F::FormatDate => "format_date(売上日, 'yyyyMM')",
         _ => return None,
     })
+}
+
+/// Replaces every match like Java and Python do: an empty match right
+/// after another match counts too (`\s*` → " " turns "a b" into " a  b ").
+fn replace_all(re: &regex::Regex, t: &str, to: &str, literal: bool) -> String {
+    let mut out = String::with_capacity(t.len());
+    let (mut at, mut copied) = (0, 0);
+    while at <= t.len() {
+        let Some(c) = re.captures_at(t, at) else {
+            break;
+        };
+        let m = c.get(0).map_or(at..at, |m| m.range());
+        out.push_str(&t[copied..m.start]);
+        if literal {
+            out.push_str(to);
+        } else {
+            c.expand(to, &mut out);
+        }
+        copied = m.end;
+        at = if m.is_empty() {
+            match t[m.end..].chars().next() {
+                Some(ch) => m.end + ch.len_utf8(),
+                None => break,
+            }
+        } else {
+            m.end
+        };
+    }
+    out.push_str(&t[copied..]);
+    out
 }
 
 fn initcap(t: String) -> String {
@@ -1370,6 +1430,13 @@ mod tests {
             calc("regex_replace('Tel: 03-1234', '[^0-9]', '')"),
             t("031234")
         );
+        // Empty matches next to another match count, as in Java and Python.
+        assert_eq!(calc(r"regex_replace('a b', '\s*', ' ')"), t(" a  b "));
+        assert_eq!(calc("regex_replace('x1', '([0-9])', '<$1>')"), t("x<1>"));
+        assert_eq!(
+            calc("regex_replace('x1', '([0-9])', '$1\\', true)"),
+            t("x$1\\")
+        );
         assert_eq!(
             calc("regex_match('AB123', '^[A-Z]+[0-9]+$')"),
             Value::Bool(true)
@@ -1397,6 +1464,11 @@ mod tests {
         assert_eq!(calc("round(金額, 2)"), d("1234.57"));
         assert_eq!(calc("round(-2.5)"), d("-3"));
         assert_eq!(calc("round_half_even(2.5)"), d("2"));
+        let t = |s: &str| Value::Text(s.into());
+        assert_eq!(calc("to_text(60, 1)"), t("60.0"));
+        assert_eq!(calc("to_text(2.25, 1)"), t("2.2"));
+        assert_eq!(calc("to_text(-0.5, 3)"), t("-0.500"));
+        assert_eq!(calc("to_text(1234.5, 0)"), t("1234"));
         assert_eq!(calc("round_up(1.21, 1)"), d("1.3"));
         assert_eq!(calc("round_up(-1.21, 1)"), d("-1.3"));
         assert_eq!(calc("round_down(1.29, 1)"), d("1.2"));
