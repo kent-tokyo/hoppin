@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- `run-each` takes `file-column`: each row names the pipeline or workflow to run (a Hop `.hpl` / `.hwf` name runs the `.hoppin.toml` imported next to it). Functions `random()`, `random_int()`, `random_text()` and `uuid()`. `hoppin hop import` converts Pipeline executor with the file name in a field, Generate random value, Vector fields (kept as text such as `[0.1,0.2]`) and CrateDB connections (through the PostgreSQL protocol, with a note that CrateDB has no transactions). In Hop 2.20's integration tests 917 of 2,521 files import (36.4 %). ([#NN])
+- `run-each` takes `file-column`: each row names the pipeline or workflow to run (a Hop `.hpl` / `.hwf` name runs the `.hoppin.toml` imported next to it). Functions `random()`, `random_int()`, `random_text()` and `uuid()`. `hoppin hop import` converts Pipeline executor with the file name in a field, Generate random value, Vector fields (kept as text such as `[0.1,0.2]`) and CrateDB connections (through the PostgreSQL protocol, with a note that CrateDB has no transactions). In Hop 2.20's integration tests 917 of 2,521 files import (36.4 %). ([#167])
 
 ### Added
 
@@ -732,6 +732,7 @@ First published release (`hoppin` (CLI, `cargo install hoppin`), `hoppin-core`, 
 [#163]: https://github.com/kent-tokyo/hoppin/pull/163
 [#165]: https://github.com/kent-tokyo/hoppin/pull/165
 [#166]: https://github.com/kent-tokyo/hoppin/pull/166
+[#167]: https://github.com/kent-tokyo/hoppin/pull/167
 [#159]: https://github.com/kent-tokyo/hoppin/pull/159
 [#158]: https://github.com/kent-tokyo/hoppin/pull/158
 [#157]: https://github.com/kent-tokyo/hoppin/pull/157
