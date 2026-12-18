@@ -455,7 +455,7 @@ export function fieldKind(type: string, key: string): FieldKind {
   if (BOOL_KEYS.has(key) || (key === 'keep' && (type === 'split' || type === 'json-explode'))) return 'bool';
   if ((key === 'required' && type === 'properties-input') || (key === 'content' && type === 'file-list')) return 'bool';
   if (INT_KEYS.has(key)) return 'int';
-  if (RAW_KEYS.has(key)) return 'raw';
+  if (RAW_KEYS.has(key) || (key === 'keep' && type === 'diff')) return 'raw';
   return 'text';
 }
 /** Settings that are lists or tables, edited as TOML. */
