@@ -110,8 +110,9 @@ pub fn transform(type_id: &str) -> Support {
         "ConcatFields" => eq("calc"),
         "Coalesce" => eq("calc"),
         "RowsToResult" => eq("to-result"),
+        "Formula" => eq("calc"),
         "RowsFromResult" => eq("from-result"),
-        "Formula" | "RegexEval" | "SortedMerge" | "MultiwayMergeJoin" | "JoinRows" | "DBJoin"
+        "RegexEval" | "SortedMerge" | "MultiwayMergeJoin" | "JoinRows" | "DBJoin"
         | "CombinationLookup" | "SetValueField" | "NumberRange" | "CloneRow" | "Flattener"
         | "SampleRows" | "ReservoirSampling" | "CheckSum" | "DetectLastRow" | "RepeatFields"
         | "MaskFields" => phase(3),

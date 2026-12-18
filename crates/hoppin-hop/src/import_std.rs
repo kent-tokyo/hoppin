@@ -225,6 +225,7 @@ pub(crate) fn standard(s: &Step, notes: &mut Vec<String>) -> Option<Result<Vec<S
             })
             .collect::<Result<Vec<_>, String>>()
             .and_then(calc),
+        "Formula" => formula(s),
         "ValueMapper" => value_mapper(s),
         "RowsToResult" => Ok(vec![StepDef {
             name: s.name.clone(),
@@ -727,6 +728,52 @@ fn string_cut(f: &Element) -> Result<(String, String), String> {
     };
     let output = txt(f, "out_stream_name").unwrap_or(input);
     Ok((output.to_string(), expr))
+}
+
+/// Formula: each formula becomes a `calc` column (see [`crate::formula`]);
+/// one step per formula, so a formula can use the fields made before it.
+fn formula(s: &Step) -> Result<Vec<StepDef>, String> {
+    let list = s
+        .element
+        .child("formulas")
+        .map(|f| f.children_named("formula").collect::<Vec<_>>())
+        .unwrap_or_default();
+    let mut columns = Vec::new();
+    // A formula that replaces a field is still named by its own field name
+    // in the formulas after it.
+    let mut aliases: Vec<(String, String)> = Vec::new();
+    for f in list {
+        let name = txt(f, "field_name").ok_or("a formula without a field name")?;
+        let target = txt(f, "replace_field").unwrap_or(name);
+        let mut src = f.text_of("formula").unwrap_or("").trim().to_string();
+        for (from, to) in &aliases {
+            src = src.replace(&format!("[{from}]"), &format!("[{to}]"));
+        }
+        if target != name {
+            aliases.push((name.to_string(), target.to_string()));
+        }
+        let src = src.as_str();
+        let expr = crate::formula::translate(src)
+            .map_err(|e| format!("formula of `{target}` ({src}): {e}"))?;
+        columns.push((target.to_string(), expr));
+    }
+    if columns.is_empty() {
+        return Err("no formulas".into());
+    }
+    let one = columns.len() == 1;
+    Ok(columns
+        .into_iter()
+        .enumerate()
+        .map(|(i, c)| StepDef {
+            name: if one || i == 0 {
+                s.name.clone()
+            } else {
+                named(&s.name, &(i + 1).to_string())
+            },
+            kind: StepKind::Calc { columns: vec![c] },
+            note: None,
+        })
+        .collect())
 }
 
 /// Get rows from result: the rows the pipeline before handed on, then a

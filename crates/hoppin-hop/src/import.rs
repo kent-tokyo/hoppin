@@ -1754,17 +1754,28 @@ fn json_path(path: &str) -> Option<(String, Option<String>, String)> {
 /// The file a Hop file input reads: one file, or one folder with a file
 /// mask (a regular expression, turned into `*` and `?`).
 fn input_file(e: &Element) -> Result<String, String> {
-    let f = e.child("file").ok_or("no file")?;
-    let names: Vec<&str> = f
-        .children_named("name")
-        .map(|n| n.text.trim())
-        .filter(|n| !n.is_empty())
-        .collect();
-    let masks: Vec<&str> = f
-        .children_named("filemask")
-        .map(|n| n.text.trim())
-        .filter(|n| !n.is_empty())
-        .collect();
+    // Older files list `<file><name>..</name><filemask>..</filemask></file>`
+    // once; Hop 2 writes one `<file>` per entry inside `<files>`.
+    let entries: Vec<&Element> = match e.child("files") {
+        Some(fs) => fs.children_named("file").collect(),
+        None => e.child("file").into_iter().collect(),
+    };
+    fn text<'a>(f: &'a Element, k: &'a str) -> Vec<&'a str> {
+        f.children_named(k)
+            .map(|n| n.text.trim())
+            .filter(|n| !n.is_empty())
+            .collect()
+    }
+    let names: Vec<&str> = entries.iter().flat_map(|f| text(f, "name")).collect();
+    let masks: Vec<&str> = entries.iter().flat_map(|f| text(f, "filemask")).collect();
+    if !masks.is_empty()
+        && entries.iter().any(|f| {
+            f.text_of("include_subfolders")
+                .is_some_and(|v| v.trim() == "Y")
+        })
+    {
+        return Err("reads files in subfolders too; not supported yet".into());
+    }
     match (names.as_slice(), masks.as_slice()) {
         ([name], []) => Ok(name.to_string()),
         ([folder], [mask]) => {
