@@ -724,6 +724,12 @@ impl DbCtx<'_> {
         };
         let scheme = match conn.database.as_str() {
             "POSTGRESQL" | "REDSHIFT" | "GREENPLUM" => "postgres",
+            "CRATEDB" => {
+                notes.push(format!(
+                    "connection `{name}` (CrateDB): Hoppin connects with the PostgreSQL protocol, which CrateDB speaks; CrateDB has no transactions, so a failed load can leave rows behind"
+                ));
+                "postgres"
+            }
             "MYSQL" => "mysql",
             "MARIADB" => "mariadb",
             "MSSQL" | "MSSQLNATIVE" => "sqlserver",
@@ -1070,8 +1076,9 @@ pub(crate) fn hop_type(t: &str, length: Option<&str>, precision: Option<&str>) -
             _ => "decimal".into(),
         },
         "Boolean" => "boolean".into(),
-        // Hoppin keeps UUIDs, IP addresses and JSON documents as text.
-        "UUID" | "Internet Address" | "JSON" => "string".into(),
+        // Hoppin keeps UUIDs, IP addresses, JSON documents and vectors
+        // (`[0.1,0.2]`, which pgvector and others accept as text) as text.
+        "UUID" | "Internet Address" | "JSON" | "Vector" => "string".into(),
         "Date" => "date".into(),
         "Timestamp" => "timestamp".into(),
         _ => return None,
@@ -2767,10 +2774,19 @@ fn get_variable(s: &Step, fed: bool) -> Result<Vec<StepDef>, String> {
 fn executor(s: &Step, note: &mut dyn FnMut(String)) -> Result<Vec<StepDef>, String> {
     let e = &s.element;
     let text = |k: &str| e.text_of(k).map(str::trim).filter(|t| !t.is_empty());
-    if text("filenameInField").is_some_and(|t| t.eq_ignore_ascii_case("y")) {
-        return Err("takes the file name from a field; name the file in the transform".into());
-    }
-    let file = text("filename").ok_or("no file is set")?;
+    let file_column = if text("filenameInField").is_some_and(|t| t.eq_ignore_ascii_case("y")) {
+        Some(
+            text("filenameField")
+                .ok_or("takes the file name from a field, but names no field")?
+                .to_string(),
+        )
+    } else {
+        None
+    };
+    let file = match &file_column {
+        Some(_) => "",
+        None => text("filename").ok_or("no file is set")?,
+    };
     if text("group_size").is_some_and(|g| g != "1")
         || text("group_field").is_some()
         || text("group_time").is_some_and(|g| g != "0")
@@ -2835,17 +2851,27 @@ fn executor(s: &Step, note: &mut dyn FnMut(String)) -> Result<Vec<StepDef>, Stri
     if text("run_configuration").is_some_and(|r| r != "local") {
         note("the run configuration is not carried over; the child runs locally".into());
     }
-    let child = crate::import_wf::imported_name(file);
-    let short = |f: &str| f.rsplit(['/', '\\']).next().unwrap_or(f).to_string();
-    note(format!(
-        "runs {}: import {} too (hoppin hop import)",
-        short(&child),
-        short(file)
-    ));
+    let child = if file_column.is_some() {
+        note(format!(
+            "runs the files named in `{}`; import each of them too (hoppin hop import)",
+            file_column.as_deref().unwrap_or_default()
+        ));
+        String::new()
+    } else {
+        let child = crate::import_wf::imported_name(file);
+        let short = |f: &str| f.rsplit(['/', '\\']).next().unwrap_or(f).to_string();
+        note(format!(
+            "runs {}: import {} too (hoppin hop import)",
+            short(&child),
+            short(file)
+        ));
+        child
+    };
     Ok(vec![StepDef {
         name: s.name.clone(),
         kind: StepKind::RunEach(Box::new(hoppin_engine::run_each::RunEachOptions {
             file: child,
+            file_column,
             params,
             values,
             result,

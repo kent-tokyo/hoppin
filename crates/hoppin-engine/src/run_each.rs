@@ -26,6 +26,10 @@ const MAX_ACTIVE: usize = 32;
 pub struct RunEachOptions {
     /// The child definition (`.hoppin.toml`, pipeline or workflow).
     pub file: String,
+    /// A column with the child's file name, read on each row instead of
+    /// `file`. A Hop `.hpl` / `.hwf` name means the `.hoppin.toml` imported
+    /// next to it.
+    pub file_column: Option<String>,
     /// Child parameter ← column of the row.
     pub params: Vec<(String, String)>,
     /// Child parameter ← fixed text (`${NAME}` filled in from the parent).
@@ -48,6 +52,7 @@ pub struct RunEach {
     step: String,
     o: RunEachOptions,
     columns: Vec<usize>,
+    file_at: Option<usize>,
     keep_going: bool,
 }
 
@@ -58,12 +63,17 @@ impl RunEach {
             step: step.to_string(),
             o,
             columns: Vec::new(),
+            file_at: None,
             keep_going,
         }
     }
 
-    fn path(&self) -> PathBuf {
-        let p = PathBuf::from(&self.o.file);
+    fn path(&self, file: &str) -> PathBuf {
+        let file = match file.rsplit_once('.') {
+            Some((stem, "hpl" | "hwf")) => format!("{stem}.hoppin.toml"),
+            _ => file.to_string(),
+        };
+        let p = PathBuf::from(file);
         if p.is_absolute() {
             p
         } else {
@@ -72,8 +82,8 @@ impl RunEach {
     }
 
     /// Runs the child with these parameter values.
-    fn run_child(&self, row_params: Vec<(String, String)>) -> Result<(), String> {
-        let path = self.path();
+    fn run_child(&self, file: &str, row_params: Vec<(String, String)>) -> Result<(), String> {
+        let path = self.path(file);
         let src = std::fs::read_to_string(&path)
             .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
         let workflow = crate::workflow::is_workflow(&src);
@@ -182,6 +192,15 @@ impl Transform for RunEach {
                 })?;
             self.columns.push(i);
         }
+        self.file_at = match &self.o.file_column {
+            None => None,
+            Some(c) => Some(input.index_of(c).ok_or_else(|| {
+                DataError::new(
+                    Location::default(),
+                    format!("file-column: {}", crate::suggest::unknown_column(c, input)),
+                )
+            })?),
+        };
         let mut fields = input.fields.clone();
         let mut add = |name: &Option<String>, ty: DataType| -> Result<(), DataError> {
             if let Some(n) = name {
@@ -206,13 +225,27 @@ impl Transform for RunEach {
         for ((k, _), &i) in self.o.params.iter().zip(&self.columns) {
             params.push((k.clone(), row.values[i].to_string()));
         }
-        let outcome = self.run_child(params);
+        let file = match self.file_at {
+            Some(i) if row.values[i].is_null() => {
+                return Err(DataError::new(
+                    Location::default().with_row(row.row),
+                    format!(
+                        "step `{}` (run-each): the file name in `{}` is empty",
+                        self.step,
+                        self.o.file_column.as_deref().unwrap_or_default()
+                    ),
+                ));
+            }
+            Some(i) => row.values[i].to_string(),
+            None => self.o.file.clone(),
+        };
+        let outcome = self.run_child(&file, params);
         if let Err(e) = &outcome
             && !self.keep_going
         {
             return Err(DataError::new(
                 Location::default().with_row(row.row),
-                format!("step `{}` (run-each) ran {}: {e}", self.step, self.o.file),
+                format!("step `{}` (run-each) ran {file}: {e}", self.step),
             ));
         }
         let ok = outcome.is_ok();

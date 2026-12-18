@@ -296,6 +296,7 @@ pub(crate) fn standard(s: &Step, notes: &mut Vec<String>) -> Option<Result<Vec<S
         "AnalyticQuery" => analytic_query(s),
         "MergeRows" => merge_rows(s),
         "DataGrid" | "RowGenerator" => grid(s, notes),
+        "RandomValue" => random_value(s, notes),
         "Abort" => {
             match txt(e, "abort_option") {
                 Some("ABORT") | Some("SAFE_STOP") => notes.push(format!(
@@ -357,6 +358,46 @@ pub(crate) fn standard(s: &Step, notes: &mut Vec<String>) -> Option<Result<Vec<S
 
 /// Data grid (rows in the transform) and Generate rows (one row, `limit`
 /// times) as a `data-grid` step, then a `cast` for typed fields.
+/// Hop's Generate random value: one `calc` column per field.
+fn random_value(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>, String> {
+    let e = &s.element;
+    if txt(e, "seed").is_some() {
+        notes.push(format!(
+            "{}: the seed is not carried over; values differ on each run",
+            s.name
+        ));
+    }
+    let mut columns = Vec::new();
+    for f in fields(e) {
+        let name = txt(f, "name").ok_or("a field without a name")?;
+        let ty = txt(f, "type").unwrap_or("");
+        let expr = match ty.to_ascii_lowercase().as_str() {
+            "random number" => "random()",
+            "random integer" => "random_int()",
+            "random string" => "random_text()",
+            "random uuid" | "random uuid4" => "uuid()",
+            other => {
+                return Err(format!(
+                    "field `{name}`: random type `{other}` is not supported yet"
+                ));
+            }
+        };
+        columns.push((name.to_string(), expr.to_string()));
+    }
+    if columns.is_empty() {
+        return Ok(vec![StepDef {
+            name: s.name.clone(),
+            kind: StepKind::Pass,
+            note: None,
+        }]);
+    }
+    Ok(vec![StepDef {
+        name: s.name.clone(),
+        kind: StepKind::Calc { columns },
+        note: None,
+    }])
+}
+
 fn grid(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>, String> {
     let e = &s.element;
     let fields = fields(e);
