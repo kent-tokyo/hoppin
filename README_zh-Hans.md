@@ -133,6 +133,22 @@ hoppin vars --env-file prod.env monthly.toml  # 列出运行时使用的每个�
 
 详见 [管道定义](docs/pipelines.md)、[工作流](docs/workflows.md) 和 [管道测试](docs/tests.md)（`hoppin test`：将步骤的行与期望的 CSV 比较）（均为英文）。
 
+## Python
+
+```python
+import hoppin
+
+hoppin.run("sales.toml", params={"YM": "202611"})        # 运行管道或工作流
+hoppin.import_hop("sales.hpl").run(params={"YM": "202611"})  # 导入 Apache Hop 文件并运行
+df = hoppin.read_excel("销售.xlsx", sheet="明细").to_pandas()
+(hoppin.scan_csv("orders.csv", encoding="gbk")           # 逐步构建管道
+    .cast(金额="decimal(12,0)")
+    .group_by(["分店"], 合计="sum(金额)")
+    .write_db("postgres://app:${PG_PASSWORD}@db/sales", "分店销售", mode="upsert"))
+```
+
+在需要之前，数据行一直留在 Hoppin 引擎中；表可以转换为 pandas、Polars 或 Arrow。详见 [Python](docs/python.md)。
+
 ## 从 Apache Hop 迁移
 
 ```sh

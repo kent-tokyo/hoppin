@@ -133,6 +133,22 @@ hoppin vars --env-file prod.env monthly.toml  # every value it would run with, a
 
 See [Pipeline definitions](docs/pipelines.md), [Workflows](docs/workflows.md) and [Pipeline tests](docs/tests.md) (`hoppin test`: compare a step's rows with expected CSV files).
 
+## Python
+
+```python
+import hoppin
+
+hoppin.run("sales.toml", params={"YM": "202611"})        # run a pipeline or workflow
+hoppin.import_hop("sales.hpl").run(params={"YM": "202611"})  # import an Apache Hop file and run it
+df = hoppin.read_excel("sales.xlsx", sheet="Detail").to_pandas()
+(hoppin.scan_csv("orders.csv", encoding="cp932")         # build a pipeline
+    .cast(amount="decimal(12,0)")
+    .group_by(["branch"], total="sum(amount)")
+    .write_db("postgres://app:${PG_PASSWORD}@db/sales", "branch_totals", mode="upsert"))
+```
+
+The rows stay in Hoppin's engine until you ask for them; tables convert to pandas, Polars or Arrow. See [Python](docs/python.md).
+
 ## Moving from Apache Hop
 
 ```sh
@@ -206,7 +222,7 @@ Safe by default: tools that change data are not offered unless the server is sta
 | `crates/hoppin-db` | PostgreSQL / MySQL / MariaDB / SQLite connector |
 | `crates/hoppin-server` | Web UI server and API (Axum, UI embedded) |
 | `crates/hoppin-cli` | CLI (`hoppin` package and binary) |
-| `crates/hoppin-python` | Python bindings (PyO3) |
+| `crates/hoppin-python` | Python package `hoppin` (PyO3 + maturin) |
 | `web/` | Web UI (Svelte 5 + TypeScript) |
 | `packaging/windows/` | `start-hoppin.bat` and the Windows zip readme |
 | `benchmarks/` | Performance comparison with Apache Hop |
