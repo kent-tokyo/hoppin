@@ -755,6 +755,7 @@ fn run_workflow(
     let opts = RunOptions {
         cancel: watch.cancel,
         resume_from: watch.resume_from,
+        result_rows: None,
         ..options(base_dir, secrets)
     };
     match workflow::run(&def, &opts) {

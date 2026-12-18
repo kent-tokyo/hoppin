@@ -68,6 +68,8 @@ struct Shared {
     reject_log: Option<Arc<Mutex<RejectLog>>>,
     /// Values kept by `set-variables` steps.
     variables: Arc<Mutex<Vec<(String, String)>>>,
+    /// Rows kept by `to-result` steps.
+    result: Arc<Mutex<Option<crate::flow::ResultRows>>>,
 }
 
 /// What a run is watched and steered with from outside.
@@ -988,6 +990,7 @@ pub(crate) fn build(mut plan: Plan) -> Result<Built, String> {
         cancel: None,
         reject_log: None,
         variables: Arc::new(Mutex::new(Vec::new())),
+        result: Arc::new(Mutex::new(None)),
     };
     let n = plan.steps.len();
     let mut built = Built {
@@ -1074,6 +1077,11 @@ pub(crate) fn build(mut plan: Plan) -> Result<Built, String> {
                 ))
                     as Box<dyn crate::transform::Transform + Send>)
             }
+            StepKind::ToResult => Some(Box::new(crate::flow::ToResult::new(
+                &step.name,
+                shared.result.clone(),
+            ))
+                as Box<dyn crate::transform::Transform + Send>),
             _ => transform(&step)?,
         };
         if let (Some(t), Some(second)) = (&mut t, &second) {
@@ -1480,5 +1488,6 @@ pub(crate) fn execute(mut built: Built, pipeline: &str, watch: Watch) -> Result<
         steps: reports,
         checkpoints,
         variables: std::mem::take(&mut *built.shared.variables.lock().expect("not poisoned")),
+        rows: built.shared.result.lock().expect("not poisoned").take(),
     })
 }

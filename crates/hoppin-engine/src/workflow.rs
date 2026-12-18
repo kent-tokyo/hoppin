@@ -1230,6 +1230,9 @@ struct Ctx<'a> {
     depth: usize,
     /// `success` / `fail` actions end the workflow.
     stop: Option<bool>,
+    /// Rows the last pipeline handed on (`to-result`), for the next one's
+    /// `from-result` steps.
+    rows: Option<crate::flow::ResultRows>,
 }
 
 /// Runs a workflow. Parameters: `opts.params`, then the environment (with
@@ -1269,6 +1272,7 @@ fn run_at(def: &WorkflowDef, opts: &RunOptions, depth: usize) -> Result<Workflow
         runs: 0,
         depth,
         stop: None,
+        rows: opts.result_rows.clone(),
     };
     let entry = match &opts.resume_from {
         None => starts(def),
@@ -1451,6 +1455,7 @@ impl Ctx<'_> {
                         runs: self.runs,
                         depth: self.depth,
                         stop: None,
+                        rows: self.rows.clone(),
                     };
                     scope.spawn(move || c.visit(j).map(|ok| (ok, c)))
                 })
@@ -1497,6 +1502,9 @@ impl Ctx<'_> {
                 }
                 let opts = self.child_opts(&path, params, &wanted)?;
                 let r = runner::run(&def, &opts)?;
+                // The rows it handed on replace the ones before (none when
+                // it has no `to-result` step), as Hop's result rows.
+                self.rows = r.rows.clone();
                 // `set-variables` steps give values to the actions after it.
                 for (k, v) in &r.variables {
                     match self.values.iter_mut().find(|(n, _)| n == k) {
@@ -1942,6 +1950,7 @@ impl Ctx<'_> {
             cancel: self.opts.cancel.clone(),
             reject_file: None,
             resume_from: None,
+            result_rows: self.rows.clone(),
         })
     }
 }

@@ -226,6 +226,12 @@ pub(crate) fn standard(s: &Step, notes: &mut Vec<String>) -> Option<Result<Vec<S
             .collect::<Result<Vec<_>, String>>()
             .and_then(calc),
         "ValueMapper" => value_mapper(s),
+        "RowsToResult" => Ok(vec![StepDef {
+            name: s.name.clone(),
+            kind: StepKind::ToResult,
+            note: None,
+        }]),
+        "RowsFromResult" => from_result(s),
         "IfNull" => if_null(s, notes),
         "SortRows" => sort_rows(s, notes),
         "GroupBy" | "MemoryGroupBy" => group_by(s),
@@ -721,6 +727,41 @@ fn string_cut(f: &Element) -> Result<(String, String), String> {
     };
     let output = txt(f, "out_stream_name").unwrap_or(input);
     Ok((output.to_string(), expr))
+}
+
+/// Get rows from result: the rows the pipeline before handed on, then a
+/// `cast` for typed fields (the rows arrive as text).
+fn from_result(s: &Step) -> Result<Vec<StepDef>, String> {
+    let mut columns = Vec::new();
+    let mut casts = Vec::new();
+    for f in fields(&s.element) {
+        let name = txt(f, "name").ok_or("a field without a name")?;
+        if let Some(t) = txt(f, "type").filter(|t| *t != "String" && *t != "None") {
+            let ty = hop_type(t, txt(f, "length"), txt(f, "precision"))
+                .ok_or_else(|| format!("field `{name}`: type {t} is not supported"))?;
+            casts.push((
+                name.to_string(),
+                hoppin_engine::definition::parse_type(&ty)?,
+            ));
+        }
+        columns.push(name.to_string());
+    }
+    if columns.is_empty() {
+        return Err("no fields are listed (Hoppin needs the columns of the rows handed on)".into());
+    }
+    let mut out = vec![StepDef {
+        name: s.name.clone(),
+        kind: StepKind::FromResult { columns },
+        note: None,
+    }];
+    if !casts.is_empty() {
+        out.push(StepDef {
+            name: named(&s.name, "types"),
+            kind: StepKind::Cast { columns: casts },
+            note: None,
+        });
+    }
+    Ok(out)
 }
 
 fn value_mapper(s: &Step) -> Result<Vec<StepDef>, String> {

@@ -126,6 +126,7 @@ impl RunEach {
             cancel: None,
             reject_file: None,
             resume_from: None,
+            result_rows: None,
         };
         if ACTIVE.fetch_add(1, Ordering::SeqCst) >= MAX_ACTIVE {
             ACTIVE.fetch_sub(1, Ordering::SeqCst);

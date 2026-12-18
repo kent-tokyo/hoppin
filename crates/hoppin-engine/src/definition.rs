@@ -498,6 +498,16 @@ pub enum StepKind {
         /// (variable, value) used when no row arrives or the value is empty.
         defaults: Vec<(String, String)>,
     },
+    /// Passes rows through and hands them to the workflow, which gives them
+    /// to the next pipeline's `from-result` step (Hop's Copy rows to
+    /// result).
+    ToResult,
+    /// Reads the rows the previous pipeline in the workflow handed on with
+    /// `to-result` (Hop's Get rows from result); values are text, a missing
+    /// column is NULL. No rows when run on its own.
+    FromResult {
+        columns: Vec<String>,
+    },
     /// One web request per row; the response is added as columns (see
     /// [`crate::http`]).
     Http(Box<crate::http::HttpOptions>),
@@ -575,6 +585,8 @@ pub const STEP_TYPES: &[&str] = &[
     "log",
     "detect-empty",
     "set-variables",
+    "to-result",
+    "from-result",
     "file-list",
     "http",
     "run-each",
@@ -628,6 +640,8 @@ impl StepKind {
             StepKind::Abort { .. } => "abort",
             StepKind::Log { .. } => "log",
             StepKind::SetVariables { .. } => "set-variables",
+            StepKind::ToResult => "to-result",
+            StepKind::FromResult { .. } => "from-result",
             StepKind::DetectEmpty => "detect-empty",
             StepKind::FileList { .. } => "file-list",
             StepKind::Http(_) => "http",
@@ -700,6 +714,7 @@ impl StepKind {
                 | StepKind::RestInput { .. }
                 | StepKind::DbInput { .. }
                 | StepKind::DataGrid { .. }
+                | StepKind::FromResult { .. }
                 | StepKind::FileList { .. }
         )
     }
@@ -1182,7 +1197,8 @@ pub fn step_keys(ty: &str) -> Option<&'static [&'static str]> {
         "db-lookup" => &[
             "url", "table", "query", "keys", "values", "defaults", "memory",
         ],
-        "pass" | "detect-empty" => &[],
+        "pass" | "detect-empty" | "to-result" => &[],
+        "from-result" => &["columns"],
         "data-grid" => &["columns", "rows", "repeat"],
         "abort" => &["threshold", "message"],
         "log" => &["columns", "limit", "message"],
@@ -2199,6 +2215,17 @@ fn parse_step(t: &Table, n: usize) -> Result<StepDef, String> {
             message: opt("message")?,
         },
         "detect-empty" => StepKind::DetectEmpty,
+        "to-result" => StepKind::ToResult,
+        "from-result" => StepKind::FromResult {
+            columns: match get("columns") {
+                Some(v) => list(v, "columns").map_err(|e| format!("{what}: {e}"))?,
+                None => {
+                    return Err(format!(
+                        "{what}: `columns` is missing (the columns the rows handed on have, for example [\"id\", \"name\"])"
+                    ));
+                }
+            },
+        },
         "set-variables" => StepKind::SetVariables {
             columns: columns_pairs()?,
             defaults: match get("defaults") {
@@ -2592,7 +2619,9 @@ impl PipelineDef {
                         }
                     }
                 }
-                StepKind::Select { columns } | StepKind::Remove { columns } => arr(&mut o, columns),
+                StepKind::Select { columns }
+                | StepKind::Remove { columns }
+                | StepKind::FromResult { columns } => arr(&mut o, columns),
                 StepKind::SetVariables { columns, defaults } => {
                     table(&mut o, columns);
                     if !defaults.is_empty() {
@@ -3010,7 +3039,7 @@ impl PipelineDef {
                         let _ = writeln!(o, "all = true");
                     }
                 }
-                StepKind::Pass | StepKind::DetectEmpty => {}
+                StepKind::Pass | StepKind::DetectEmpty | StepKind::ToResult => {}
                 StepKind::DataGrid {
                     columns,
                     rows,
@@ -3187,7 +3216,7 @@ impl PipelineDef {
                     s.name
                 ));
             }
-            // `pass`, `abort`, `log`, `set-variables`, `filter`, `http` and `run-each` (whose
+            // `pass`, `abort`, `log`, `set-variables`, `to-result`, `filter`, `http` and `run-each` (whose
             // requests or runs may be the point) may end a branch:
             // their rows are dropped (as at the end of a branch in Apache
             // Hop).
@@ -3197,6 +3226,7 @@ impl PipelineDef {
                     | StepKind::Abort { .. }
                     | StepKind::Log { .. }
                     | StepKind::SetVariables { .. }
+                    | StepKind::ToResult
                     | StepKind::Filter { .. }
                     | StepKind::Http(_)
                     | StepKind::RunEach(_)
