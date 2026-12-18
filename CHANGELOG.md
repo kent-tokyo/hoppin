@@ -11,7 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 Apache Hop migration reaches its 0.7.0 file goal: 35.0 % of the pipelines and workflows in Hop 2.20's integration tests import (883 of 2,521, from 30.2 % in 0.6.3), and 51 of 61 runnable Hop unit tests pass on the imported pipelines. New steps and settings: `to-result` / `from-result` (rows passed between workflow actions), `xml-output` (XML from a template), `properties-input`, cross joins, checksum functions, file contents and regular expressions in `file-list`, any HTTP method in `http`; Hop's Formula, Join rows, Advanced XML output, Add a checksum, Properties input, Load file content and SQL Server bulk loader now import. Transforms with a Hoppin equivalent: 78.8 % (goal 80 %); see the [compatibility report](docs/hop-compat-report.md) for what is left. `hoppin hop analyze` now counts roadmap Phases 1–7 as released.
 
-**Pull requests:** #153, #154, #155, #156, #157, #158, #159, #160, #NN.
+**Pull requests:** #153, #154, #155, #156, #157, #158, #159, #160, #161.
 
 ### Added
 
@@ -33,7 +33,7 @@ Apache Hop migration reaches its 0.7.0 file goal: 35.0 % of the pipelines and wo
 
 ### Changed
 
-- `hoppin hop analyze` counts roadmap Phases 1–7 as released: a type that was planned for Phase 6 or 7 and is still missing makes its file partial, not planned. The [compatibility report](docs/hop-compat-report.md) and the roadmap show the 0.7.0 results. ([#NN])
+- `hoppin hop analyze` counts roadmap Phases 1–7 as released: a type that was planned for Phase 6 or 7 and is still missing makes its file partial, not planned. The [compatibility report](docs/hop-compat-report.md) and the roadmap show the 0.7.0 results. ([#161])
 
 ### Fixed
 
@@ -692,6 +692,7 @@ First published release (`hoppin` (CLI, `cargo install hoppin`), `hoppin-core`, 
 [#142]: https://github.com/kent-tokyo/hoppin/pull/142
 [#141]: https://github.com/kent-tokyo/hoppin/pull/141
 [#160]: https://github.com/kent-tokyo/hoppin/pull/160
+[#161]: https://github.com/kent-tokyo/hoppin/pull/161
 [#159]: https://github.com/kent-tokyo/hoppin/pull/159
 [#158]: https://github.com/kent-tokyo/hoppin/pull/158
 [#157]: https://github.com/kent-tokyo/hoppin/pull/157
