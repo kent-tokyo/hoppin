@@ -18,6 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Python release: when the release workflow could not reach GitHub to look for the version tag, it took the version as untagged and built the wheels without publishing them (0.8.2 had to be published by hand); it now tries again and fails instead ([#NN]).
 - SQL Server: reading a table's columns or primary key is retried when SQL Server picks it as a deadlock victim (DDL on other connections at the same time); before, `db-output` could stop with "cannot read the primary key ... chosen as the deadlock victim" ([#188]).
 
 ## [0.8.2] - 2026-12-18
