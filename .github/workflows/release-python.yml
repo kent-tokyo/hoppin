@@ -1,0 +1,141 @@
+name: Release Python
+
+# Builds the `hoppin` Python wheels (one abi3 wheel per OS and CPU, Python
+# 3.9 or later) and the source distribution, and publishes them to PyPI with
+# Trusted Publishing (no token): after each Release run on main that created
+# a new `v<version>` tag, when PyPI does not have that version yet.
+# A pull request that changes the packaging, or a run by hand, builds the
+# wheels without publishing (by hand with `publish`: publish a tag again).
+
+on:
+  workflow_run:
+    workflows: [Release]
+    types: [completed]
+  # Packaging changes build the wheels (nothing is published).
+  pull_request:
+    paths:
+      - .github/workflows/release-python.yml
+      - crates/hoppin-python/pyproject.toml
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish to PyPI (the version must be tagged and not on PyPI yet)
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-python
+  cancel-in-progress: false
+
+jobs:
+  check:
+    name: Check for a new version
+    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    outputs:
+      ref: ${{ steps.v.outputs.ref }}
+      version: ${{ steps.v.outputs.version }}
+      publish: ${{ steps.v.outputs.publish }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+          fetch-depth: 0
+      - id: v
+        shell: bash
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "ref=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          publish=false
+          if [ "${{ github.event_name }}" = "workflow_run" ] || [ "${{ inputs.publish }}" = "true" ]; then
+            if ! git ls-remote --exit-code --tags origin "refs/tags/v$version" > /dev/null; then
+              echo "v$version is not tagged yet: building only."
+            elif [ "$(curl -s -o /dev/null -w '%{http_code}' "https://pypi.org/pypi/hoppin/$version/json")" = "200" ]; then
+              echo "hoppin $version is already on PyPI: building only."
+            else
+              publish=true
+            fi
+          fi
+          echo "publish=$publish" >> "$GITHUB_OUTPUT"
+          echo "version $version, publish $publish"
+
+  wheels:
+    name: wheel (${{ matrix.os }} ${{ matrix.target }})
+    needs: check
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest, target: x86_64, manylinux: "2_28" }
+          - { os: ubuntu-24.04-arm, target: aarch64, manylinux: "2_28" }
+          - { os: macos-latest, target: aarch64 }
+          - { os: macos-latest, target: x86_64 }
+          - { os: windows-latest, target: x64 }
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.check.outputs.ref }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: PyO3/maturin-action@v1
+        with:
+          working-directory: crates/hoppin-python
+          target: ${{ matrix.target }}
+          manylinux: ${{ matrix.manylinux || 'auto' }}
+          args: --release --locked --out dist
+      - name: Smoke test
+        if: matrix.target != 'x86_64' || runner.os != 'macOS'
+        shell: bash
+        run: |
+          python -m pip install --quiet --no-index --find-links crates/hoppin-python/dist hoppin
+          cd "$RUNNER_TEMP"
+          printf 'a,b\n1,x\n2,y\n' > t.csv
+          python -c "import hoppin; t = hoppin.read_csv('t.csv'); assert len(t) == 2, t; print(hoppin.__version__, t)"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wheel-${{ matrix.os }}-${{ matrix.target }}
+          path: crates/hoppin-python/dist
+
+  sdist:
+    name: source distribution
+    needs: check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.check.outputs.ref }}
+      - uses: PyO3/maturin-action@v1
+        with:
+          working-directory: crates/hoppin-python
+          command: sdist
+          args: --out dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sdist
+          path: crates/hoppin-python/dist
+
+  publish:
+    name: publish to PyPI
+    needs: [check, wheels, sdist]
+    if: needs.check.outputs.publish == 'true'
+    runs-on: ubuntu-latest
+    environment: pypi
+    permissions:
+      id-token: write # Trusted Publishing
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - run: ls -l dist
+      - uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          packages-dir: dist
+          skip-existing: true
