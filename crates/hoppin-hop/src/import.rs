@@ -1141,6 +1141,9 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
     if let Some(r) = crate::import_std::standard(s, notes) {
         return r;
     }
+    if s.type_id == "SimpleMapping" {
+        return simple_mapping(s, notes, db);
+    }
     let mut note = |text: String| notes.push(format!("{}: {text}", s.name));
     match s.type_id.as_str() {
         "CSVInput" | "CsvInput" => {
@@ -1287,6 +1290,95 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
                         index: Vec::new(),
                         keep_empty: true,
                     },
+                },
+                note: None,
+            }];
+            if !rename.is_empty() {
+                out.push(StepDef {
+                    name: named(&s.name, "field names"),
+                    kind: StepKind::Rename { columns: rename },
+                    note: None,
+                });
+            }
+            Ok(out)
+        }
+        "JsonNormalizeInput" => {
+            if yes(e, "IsInFields") == Some(true) || yes(e, "readurl") == Some(true) {
+                return Err("reads JSON from a field or a URL; only files for now".into());
+            }
+            let t = |k: &str| e.text_of(k).map(str::trim).unwrap_or("");
+            if !matches!(t("fieldSeparator"), "" | ".") {
+                return Err(format!(
+                    "the field separator `{}` is not supported (only `.`)",
+                    t("fieldSeparator")
+                ));
+            }
+            if !matches!(t("maxFlattenDepth"), "" | "-1") {
+                return Err("a flatten depth limit is not supported yet".into());
+            }
+            if !matches!(t("arrayHandling"), "" | "STRINGIFY") {
+                return Err(format!(
+                    "array handling {} is not supported yet (arrays stay JSON text)",
+                    t("arrayHandling")
+                ));
+            }
+            let file = input_file(e)?;
+            let path = match t("recordPath") {
+                "$" => Some("$".to_string()),
+                "" | "$[*]" => None,
+                p => {
+                    let inner = p
+                        .strip_prefix("$.")
+                        .and_then(|r| r.strip_suffix("[*]"))
+                        .filter(|r| !r.is_empty() && !r.contains(['[', ']', '*', '?', '(', '@']))
+                        .ok_or_else(|| {
+                            format!("record path {p:?}: only $, $[*] and paths like $.a.b[*] are supported")
+                        })?;
+                    Some(inner.to_string())
+                }
+            };
+            let mut keep = Vec::new();
+            let mut rename = Vec::new();
+            for fld in e
+                .child("fields")
+                .map(|f| f.children_named("field"))
+                .into_iter()
+                .flatten()
+            {
+                let name = fld.text_of("name").unwrap_or("").trim().to_string();
+                let column = fld.text_of("path").unwrap_or("").trim().to_string();
+                if name.is_empty() || column.is_empty() {
+                    return Err("a field without a name or path".into());
+                }
+                if column.contains(['[', ']', '*', '$']) {
+                    return Err(format!("field {name}: path {column:?} is not a dotted key"));
+                }
+                if column != name {
+                    rename.push((column.clone(), name));
+                }
+                keep.push(column);
+            }
+            if keep.is_empty() {
+                return Err("no fields are set".into());
+            }
+            if e.child("fields").is_some_and(|f| {
+                f.children_named("field")
+                    .any(|x| x.text_of("type").is_some_and(|t| t != "String"))
+            }) {
+                note(
+                    "field types come from the JSON values; add a cast step where a type matters"
+                        .into(),
+                );
+            }
+            let mut out = vec![StepDef {
+                name: s.name.clone(),
+                kind: StepKind::JsonInput {
+                    headers: Vec::new(),
+                    file,
+                    format: Some("array".into()),
+                    path,
+                    columns: keep,
+                    explode: Default::default(),
                 },
                 note: None,
             }];
@@ -1831,11 +1923,7 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
                 .ok_or("no database connection is set")?;
             let l = e.child("lookup").ok_or("no lookup settings")?;
             let t = |k: &str| l.text_of(k).map(str::trim).filter(|x| !x.is_empty());
-            if yes(l, "eat_row_on_failure") == Some(true) {
-                return Err(
-                    "“do not pass the row if the lookup fails” is not supported yet".into(),
-                );
-            }
+            let drop_missing = yes(l, "eat_row_on_failure") == Some(true);
             let mut keys = Vec::new();
             for k in l.children_named("key") {
                 let kt = |n: &str| k.text_of(n).map(str::trim).filter(|x| !x.is_empty());
@@ -1874,15 +1962,52 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
             note("the table is read once at the start, not queried per row (cache settings are not needed)".into());
             let query = t("orderby").map(|o| format!("SELECT * FROM {table} ORDER BY {o}"));
             let url = db.url(conn, notes)?;
-            one(StepKind::DbLookup {
-                url,
-                table: query.is_none().then_some(table),
-                query,
-                keys,
-                values,
-                defaults,
-                memory: None,
-            })
+            // “Do not pass the row if the lookup fails”: the key column is
+            // looked up too and rows without it are dropped.
+            let mut found = "_hoppin_lookup_found".to_string();
+            let mut added = false;
+            if drop_missing {
+                let k = keys.first().ok_or("no lookup keys")?.1.clone();
+                match values.iter().find(|(c, _)| *c == k) {
+                    Some((_, to)) => found = to.clone(),
+                    None => {
+                        values.push((k, found.clone()));
+                        added = true;
+                    }
+                }
+            }
+            let mut out = vec![StepDef {
+                name: s.name.clone(),
+                kind: StepKind::DbLookup {
+                    url,
+                    table: query.is_none().then_some(table),
+                    query,
+                    keys,
+                    values,
+                    defaults,
+                    memory: None,
+                },
+                note: None,
+            }];
+            if drop_missing {
+                out.push(StepDef {
+                    name: named(&s.name, "found"),
+                    kind: StepKind::Filter {
+                        condition: format!("{} is not null", column(&found)),
+                    },
+                    note: None,
+                });
+            }
+            if added {
+                out.push(StepDef {
+                    name: named(&s.name, "found column"),
+                    kind: StepKind::Remove {
+                        columns: vec![found],
+                    },
+                    note: None,
+                });
+            }
+            Ok(out)
         }
         "DimensionLookup" => {
             let conn = s
@@ -2473,6 +2598,14 @@ fn select_values(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>, Stri
                 .text_of("rename")
                 .or_else(|| m.text_of("name"))
                 .ok_or("a type change without a name")?;
+            // The meta tab can rename a field too.
+            if let (Some(from), Some(to)) = (m.text_of("name"), m.text_of("rename"))
+                && from != to
+                && !to.trim().is_empty()
+                && !rename.iter().any(|(_, t)| t == to)
+            {
+                rename.push((from.to_string(), to.to_string()));
+            }
             if let Some(t) = m.text_of("type") {
                 let ty = hop_type(t, m.text_of("length"), m.text_of("precision"))
                     .ok_or_else(|| format!("type {t} is not supported"))?;
@@ -3053,6 +3186,169 @@ fn get_variable(s: &Step, fed: bool) -> Result<Vec<StepDef>, String> {
             kind: StepKind::Cast { columns: casts },
             note: None,
         });
+    }
+    Ok(out)
+}
+
+/// Simple mapping: the sub-pipeline's transforms between its Mapping input
+/// and Mapping output, placed inline (a straight line of transforms only),
+/// with renames for the mapped field names.
+fn simple_mapping(
+    s: &Step,
+    notes: &mut Vec<String>,
+    db: &mut DbCtx,
+) -> Result<Vec<StepDef>, String> {
+    let e = &s.element;
+    let file = e
+        .text_of("filename")
+        .map(str::trim)
+        .filter(|f| !f.is_empty())
+        .ok_or("no sub-pipeline file is set")?;
+    let path = db
+        .project
+        .resolve_path(file, db.folder)
+        .ok_or_else(|| format!("the sub-pipeline {file} uses a variable without a value"))?;
+    let child =
+        HopFile::read(&path).map_err(|err| format!("sub-pipeline {}: {err}", path.display()))?;
+    let maps = e.child("mappings");
+    let side = |k: &str| -> Vec<&Element> {
+        maps.and_then(|m| m.child(k))
+            .map(|x| x.children_named("mapping").collect())
+            .unwrap_or_default()
+    };
+    let (inputs, outputs) = (side("input"), side("output"));
+    if inputs.len() > 1 || outputs.len() > 1 {
+        return Err("several input or output mappings; one of each for now".into());
+    }
+    if maps
+        .and_then(|m| m.child("parameters"))
+        .is_some_and(|p| p.children_named("variablemapping").next().is_some())
+    {
+        return Err("passes parameters to the sub-pipeline; not supported yet".into());
+    }
+    let pairs = |m: Option<&&Element>| -> Vec<(String, String)> {
+        m.map(|m| {
+            m.children_named("connector")
+                .filter_map(|c| {
+                    let p = c.text_of("parent")?.trim().to_string();
+                    let k = c.text_of("child")?.trim().to_string();
+                    (!p.is_empty() && !k.is_empty() && p != k).then_some((p, k))
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+    };
+    // The straight line from Mapping input to Mapping output.
+    let hops: Vec<_> = child.enabled_hops().collect();
+    let start = child
+        .steps
+        .iter()
+        .filter(|x| x.type_id == "MappingInput")
+        .collect::<Vec<_>>();
+    let [start] = start.as_slice() else {
+        return Err(format!("sub-pipeline {file}: one Mapping input is needed"));
+    };
+    let mut line = Vec::new();
+    let mut at = start.name.clone();
+    loop {
+        let next: Vec<_> = hops.iter().filter(|h| h.from == at).collect();
+        let [h] = next.as_slice() else {
+            return Err(format!(
+                "sub-pipeline {file}: `{at}` sends rows to {} transforms; only a straight line of transforms is placed inline",
+                next.len()
+            ));
+        };
+        if hops.iter().filter(|x| x.to == h.to).count() > 1 {
+            return Err(format!(
+                "sub-pipeline {file}: `{}` reads from several transforms; only a straight line is placed inline",
+                h.to
+            ));
+        }
+        let t = child.step(&h.to).ok_or("a hop to a missing transform")?;
+        if t.type_id == "MappingOutput" {
+            break;
+        }
+        if line.len() > child.steps.len() {
+            return Err(format!("sub-pipeline {file}: the hops go round in a loop"));
+        }
+        line.push(t);
+        at = t.name.clone();
+    }
+    let folder = path.parent().map(Path::to_path_buf).unwrap_or_default();
+    let mut sub = DbCtx {
+        project: db.project,
+        folder: &folder,
+        urls: std::mem::take(&mut db.urls),
+        fed: hops.iter().map(|h| h.to.clone()).collect(),
+        incoming: Default::default(),
+    };
+    let mut out = Vec::new();
+    let into = pairs(inputs.first());
+    if !into.is_empty() {
+        out.push(StepDef {
+            name: named(&s.name, "input names"),
+            kind: StepKind::Rename {
+                columns: into.clone(),
+            },
+            note: None,
+        });
+    }
+    let mut problems = Vec::new();
+    for t in line {
+        let mut child_notes = Vec::new();
+        match step(t, &mut child_notes, &mut sub) {
+            Ok(v) => out.extend(v.into_iter().map(|mut d| {
+                d.name = format!("{} / {}", s.name, d.name);
+                d
+            })),
+            Err(err) => problems.push(format!("{} ({}): {err}", t.name, t.type_id)),
+        }
+        notes.extend(child_notes.into_iter().map(|n| format!("{} / {n}", s.name)));
+    }
+    db.urls = sub.urls;
+    if !problems.is_empty() {
+        return Err(format!("in sub-pipeline {file}: {}", problems.join("; ")));
+    }
+    let mut back: Vec<(String, String)> = pairs(outputs.first())
+        .into_iter()
+        .map(|(p, k)| (k, p))
+        .collect();
+    let rename_back = inputs.first().is_some_and(|m| {
+        m.text_of("rename_on_output")
+            .is_some_and(|v| v.trim() == "Y")
+    });
+    if rename_back {
+        for (p, k) in into {
+            if !back.iter().any(|(from, _)| *from == k) {
+                back.push((k, p));
+            }
+        }
+    }
+    if !back.is_empty() {
+        out.push(StepDef {
+            name: named(&s.name, "output names"),
+            kind: StepKind::Rename { columns: back },
+            note: None,
+        });
+    }
+    if out.is_empty() {
+        out.push(StepDef {
+            name: s.name.clone(),
+            kind: StepKind::Pass,
+            note: None,
+        });
+    }
+    notes.push(format!(
+        "{}: the sub-pipeline {file} is placed inline",
+        s.name
+    ));
+    for p in &child.parameters {
+        if let Some(d) = p.default.as_deref().filter(|d| !d.is_empty()) {
+            notes.push(format!(
+                "{}: the sub-pipeline's parameter {} (default {d}) is now this pipeline's ${{{}}}; give it that default here if it has none",
+                s.name, p.name, p.name
+            ));
+        }
     }
     Ok(out)
 }

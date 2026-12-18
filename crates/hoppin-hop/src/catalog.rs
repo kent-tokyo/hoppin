@@ -65,6 +65,10 @@ pub fn transform(type_id: &str) -> Support {
         "JsonInput" => eq("json-input"),
         "YamlInput" => eq("json-input (format yaml)"),
         "SortedMerge" => eq("sort"),
+        "SimpleMapping" => eq("sub-pipeline steps placed inline"),
+        "MappingInput" => eq("from-result"),
+        "MappingOutput" => eq("to-result"),
+        "JsonNormalizeInput" => eq("json-input"),
         "ExecSqlRow" => eq("db-query (query-column)"),
         "ParquetFileInput" => eq("parquet-input"),
         "ParquetFileOutput" => eq("parquet-output"),
@@ -132,14 +136,12 @@ pub fn transform(type_id: &str) -> Support {
         | "DetectLastRow" | "MaskFields" => phase(3),
 
         // Phase 4: workflows, variables, sub-pipelines.
-        "SimpleMapping" | "MappingInput" | "MappingOutput" | "FilesFromResult"
-        | "FilesToResult" | "FileExists" | "SystemInfo" | "ProcessFiles" | "GetSubFolders"
-        | "GetFilesRowsCount" => phase(4),
+        "FilesFromResult" | "FilesToResult" | "FileExists" | "SystemInfo" | "ProcessFiles"
+        | "GetSubFolders" | "GetFilesRowsCount" => phase(4),
 
         // Phase 5: connectors and load strategies.
         "JsonOutput"
         | "EnhancedJsonOutput"
-        | "JsonNormalizeInput"
         | "XMLInputStream"
         | "XMLOutput"
         | "AddXML"

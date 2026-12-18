@@ -286,6 +286,21 @@ pub(crate) fn standard(s: &Step, notes: &mut Vec<String>) -> Option<Result<Vec<S
             ));
             from_result(s)
         }
+        // A sub-pipeline run on its own: its rows come from and go back
+        // to the pipeline that runs it (Simple mapping imports place it
+        // inline instead).
+        "MappingInput" => {
+            notes.push(format!(
+                "{}: the rows come from the pipeline that runs this one, as result rows (`from-result`); a Simple mapping that calls this file places its transforms inline",
+                s.name
+            ));
+            from_result(s)
+        }
+        "MappingOutput" => Ok(vec![StepDef {
+            name: s.name.clone(),
+            kind: StepKind::ToResult,
+            note: None,
+        }]),
         "IfNull" => if_null(s, notes),
         "SortRows" => sort_rows(s, notes),
         // Rows from every input are merged by the hops; sorting them by the

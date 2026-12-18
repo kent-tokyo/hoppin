@@ -336,3 +336,37 @@ fn yaml_documents_lists_and_hop_import() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn import_hop_json_normalize() {
+    let dir = temp("normalize");
+    std::fs::write(
+        dir.join("in.json"),
+        r#"{"events":[{"id":1,"meta":{"ip":"10.0.0.1"},"tags":["a","b"]},{"id":2,"meta":{"ip":"10.0.0.2","amount":9.99}}]}"#,
+    )
+    .unwrap();
+    let field = |n: &str, path: &str| format!("<field><name>{n}</name><path>{path}</path></field>");
+    let hpl = format!(
+        r#"<pipeline><info><name>p</name></info>
+<order><hop><from>json</from><to>out</to><enabled>Y</enabled></hop></order>
+<transform><name>json</name><type>JsonNormalizeInput</type><IsInFields>N</IsInFields>
+<recordPath>$.events[*]</recordPath><fieldSeparator>.</fieldSeparator><maxFlattenDepth>-1</maxFlattenDepth><arrayHandling>STRINGIFY</arrayHandling>
+<files><file><name>${{Internal.Entry.Current.Folder}}/in.json</name></file></files><fields>{}{}{}</fields></transform>
+<transform><name>out</name><type>TextFileOutput</type><separator>,</separator><enclosure>"</enclosure><header>Y</header><file><name>${{Internal.Entry.Current.Folder}}/out</name><extention>csv</extention></file>
+<fields/></transform>
+</pipeline>"#,
+        field("id", "id"),
+        field("meta_ip", "meta.ip"),
+        field("tags", "tags")
+    );
+    std::fs::write(dir.join("p.hpl"), hpl).unwrap();
+    let (code, out, err) = hoppin(&["hop", "import", dir.join("p.hpl").to_str().unwrap()]);
+    assert_eq!(code, Some(0), "{out}{err}");
+    let (code, out, err) = hoppin(&["run", dir.join("p.hoppin.toml").to_str().unwrap()]);
+    assert_eq!(code, Some(0), "{out}{err}");
+    assert_eq!(
+        std::fs::read_to_string(dir.join("out.csv")).unwrap(),
+        "id,meta_ip,tags\n1,10.0.0.1,\"[\"\"a\"\",\"\"b\"\"]\"\n2,10.0.0.2,\n"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
