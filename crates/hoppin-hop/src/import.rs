@@ -6,7 +6,7 @@
 //! that Hoppin does not carry over are listed as notes, never dropped
 //! silently.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::Path;
 
 use hoppin_engine::definition::{
@@ -375,6 +375,8 @@ pub fn convert(
             ));
         }
     }
+    pass_rows_on(&steps, &mut hops, &distribute, &spans);
+    end_branches(&mut steps, &mut hops);
     let parameters = parameters(
         file, project, folder, &config, env_values, &db.urls, &mut notes,
     );
@@ -426,6 +428,89 @@ pub fn convert(
         notes,
     })
     .and_then(tidy)
+}
+
+/// Hop's output transforms pass their rows on to the transforms after them;
+/// Hoppin's outputs end a branch. The rows that reach an output also go
+/// (copied) to the steps after it: the rows as they reached the Hop
+/// transform, before the steps it became.
+fn pass_rows_on(
+    steps: &[StepDef],
+    hops: &mut Vec<HopDef>,
+    distribute: &BTreeSet<String>,
+    spans: &HashMap<&str, (String, String, String)>,
+) {
+    let writes = |n: &str| steps.iter().any(|d| d.name == n && d.kind.is_output());
+    // Outputs after outputs: repeat until no hop starts at one.
+    for _ in 0..steps.len() {
+        let Some(i) = hops.iter().position(|h| writes(&h.from)) else {
+            return;
+        };
+        let after = hops.remove(i);
+        let first = spans
+            .values()
+            .find(|(_, _, last)| *last == after.from)
+            .map_or(after.from.clone(), |(first, _, _)| first.clone());
+        let before: Vec<HopDef> = hops.iter().filter(|g| g.to == first).cloned().collect();
+        for g in before {
+            if distribute.contains(&g.from) {
+                // Dealt out in turn: the rows of the output are not all of
+                // the rows; leave it to the definition check.
+                hops.push(after.clone());
+                return;
+            }
+            let hop = HopDef {
+                from: g.from,
+                to: after.to.clone(),
+                when: g.when,
+            };
+            if !hops.contains(&hop) {
+                hops.push(hop);
+            }
+        }
+    }
+}
+
+/// A Hop transform whose rows go nowhere drops them; in Hoppin a branch
+/// ends at an output or a step that may end it, so a `pass` step is added.
+fn end_branches(steps: &mut Vec<StepDef>, hops: &mut Vec<HopDef>) {
+    let open: Vec<String> = steps
+        .iter()
+        .filter(|d| !d.kind.is_output() && !d.kind.may_end_branch())
+        .filter(|d| {
+            !hops
+                .iter()
+                .any(|h| h.from == d.name && matches!(h.when, Route::Rows | Route::True))
+        })
+        .filter(|d| !used_as_second_input(steps, &d.name))
+        .map(|d| d.name.clone())
+        .collect();
+    for name in open {
+        let end = named(&name, "end");
+        hops.push(HopDef {
+            from: name,
+            to: end.clone(),
+            when: Route::Rows,
+        });
+        steps.push(StepDef {
+            name: end,
+            kind: StepKind::Pass,
+            note: None,
+        });
+    }
+}
+
+/// A step read as the other input of a join, lookup, append or diff.
+fn used_as_second_input(steps: &[StepDef], name: &str) -> bool {
+    steps.iter().any(|d| match &d.kind {
+        StepKind::Join { left, right, .. } => left == name || right == name,
+        StepKind::Lookup { from, .. } => from == name,
+        StepKind::Append { head, tail, .. } => head == name || tail == name,
+        StepKind::Diff {
+            reference, compare, ..
+        } => reference == name || compare == name,
+        _ => false,
+    })
 }
 
 /// `sftp://user:secret@host/x` → `sftp://user@host/x`; `None` when there is
@@ -4637,6 +4722,45 @@ mod tests {
         ] {
             assert!(toml.contains(want), "{want} missing in\n{toml}");
         }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Hop's outputs pass their rows on, and a transform whose rows go
+    /// nowhere drops them: both import as a pipeline Hoppin runs.
+    #[test]
+    fn rows_after_outputs_and_dead_ends() {
+        let dir = std::env::temp_dir().join(format!("hoppin-ends-imp-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let hpl = dir.join("ends.hpl");
+        std::fs::write(
+            &hpl,
+            r#"<pipeline><info><name>ends</name></info>
+<order><hop><from>grid</from><to>out</to><enabled>Y</enabled></hop>
+<hop><from>out</from><to>count</to><enabled>Y</enabled></hop>
+<hop><from>grid</from><to>keep</to><enabled>Y</enabled></hop></order>
+<transform><name>grid</name><type>DataGrid</type><distribute>N</distribute>
+  <fields><field><name>code</name><type>String</type></field></fields>
+  <data><line><item>A</item></line><line><item>B</item></line></data></transform>
+<transform><name>out</name><type>TextFileOutput</type><separator>,</separator>
+  <header>Y</header><file><name>out</name><extention>csv</extention></file>
+  <fields><field><name>code</name><type>String</type></field></fields></transform>
+<transform><name>count</name><type>GroupBy</type><all_rows>N</all_rows>
+  <fields><field><aggregate>n</aggregate><subject>code</subject><type>COUNT_ALL</type></field></fields></transform>
+<transform><name>keep</name><type>SelectValues</type>
+  <fields><field><name>code</name></field></fields></transform>
+</pipeline>"#,
+        )
+        .unwrap();
+        let d = import(&hpl, &[]).unwrap().definition;
+        d.order().unwrap();
+        let hop = |a: &str, b: &str| d.links().iter().any(|h| h.from == a && h.to == b);
+        assert!(
+            hop("grid", "out (columns)") && hop("grid", "count"),
+            "{:?}",
+            d.links()
+        );
+        assert!(!d.links().iter().any(|h| h.from == "out"));
+        assert!(hop("count", "count (end)") && hop("keep", "keep (end)"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

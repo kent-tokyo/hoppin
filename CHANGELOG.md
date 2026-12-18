@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- `hoppin hop import`: rows that reach a Hop output transform also go on to the transforms after it (Hop's outputs pass their rows on; Hoppin's end a branch), and a transform whose rows go nowhere gets a `pass` step to drop them, as Hop does. Before, both stopped the import ("writes data, so no hop can start from it", "go nowhere"). 1,051 of the 2,521 files in Hop 2.20's integration tests now import (41.7 %, from 40.1 %) ([#NN]).
+
 ### Fixed
 
 - SQL Server: reading a table's columns or primary key is retried when SQL Server picks it as a deadlock victim (DDL on other connections at the same time); before, `db-output` could stop with "cannot read the primary key ... chosen as the deadlock victim" ([#188]).
