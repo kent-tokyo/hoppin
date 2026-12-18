@@ -116,14 +116,91 @@ def test_errors_are_friendly(tmp_path):
         hoppin.read_csv(JA_CSV)["nope"]
 
 
-def test_dataframes():
-    t = hoppin.read_excel(JA_XLSX)
+BIG = 9007199254740993  # 2**53 + 1: a float cannot hold it
+
+
+def _typed(tmp_path):
+    """A table with every Hoppin type and empty values in each column."""
+    f = tmp_path / "typed.csv"
+    f.write_text(
+        "id,amount,day,at,flag,ratio,name\n"
+        f"{BIG},123456789012345.67,2026-11-30,2026-11-30 23:59:58.123456,true,0.5,a\n"
+        ",,,,,,\n"
+        "-9223372036854775808,-0.01,1999-01-01,2000-02-29 00:00:00,false,-1.25,東京\n",
+        encoding="utf-8",
+    )
+    return (
+        hoppin.scan_csv(f)
+        .cast(id="integer", amount="decimal(20,2)", day="date", at="timestamp",
+              flag="boolean", ratio="float")
+        .collect()
+    )
+
+
+def test_types_round_trip_into_python(tmp_path):
+    t = _typed(tmp_path)
+    assert t.schema == {"id": "integer", "amount": "decimal(20,2)", "day": "date",
+                        "at": "timestamp", "flag": "boolean", "ratio": "float",
+                        "name": "string"}
+    assert t[0] == {
+        "id": BIG,
+        "amount": decimal.Decimal("123456789012345.67"),
+        "day": datetime.date(2026, 11, 30),
+        "at": datetime.datetime(2026, 11, 30, 23, 59, 58, 123456),
+        "flag": True,
+        "ratio": 0.5,
+        "name": "a",
+    }
+    assert all(v is None for k, v in t[1].items() if k != "name")
+    assert t[2]["id"] == -(2**63)
+    assert t[2]["amount"] == decimal.Decimal("-0.01")
+    assert t[2]["name"] == "東京"
+
+
+def test_pandas_keeps_big_integers_and_nulls(tmp_path):
     pd = pytest.importorskip("pandas")
-    assert isinstance(t.to_pandas(), pd.DataFrame)
+    df = _typed(tmp_path).to_pandas()
+    assert str(df["id"].dtype) == "Int64"
+    assert df["id"][0] == BIG
+    assert df["id"][1] is pd.NA
+    assert df["id"][2] == -(2**63)
+    assert str(df["flag"].dtype) == "boolean" and df["flag"][1] is pd.NA
+    assert df["amount"][0] == decimal.Decimal("123456789012345.67")
+    assert df["amount"][1] is None
+    assert df["at"][0] == pd.Timestamp("2026-11-30 23:59:58.123456")
+    assert pd.isna(df["at"][1])
+    assert df["day"][0] == datetime.date(2026, 11, 30)
+    assert pd.isna(df["ratio"][1])
+
+
+def test_polars_types(tmp_path):
     pl = pytest.importorskip("polars")
-    assert t.to_polars().shape == (5, 7)
+    df = _typed(tmp_path).to_polars()
+    assert df.schema["id"] == pl.Int64
+    assert df["id"].to_list() == [BIG, None, -(2**63)]
+    assert df.schema["amount"] == pl.Decimal(20, 2)
+    assert df["amount"][0] == decimal.Decimal("123456789012345.67")
+    assert df.schema["day"] == pl.Date and df.schema["at"] == pl.Datetime("us")
+    assert df["at"][0] == datetime.datetime(2026, 11, 30, 23, 59, 58, 123456)
+    assert df["flag"].to_list() == [True, None, False]
+
+
+def test_arrow_types(tmp_path):
     pa = pytest.importorskip("pyarrow")
-    assert t.to_arrow().schema.field("数量").type == pa.int64()
+    t = _typed(tmp_path).to_arrow()
+    assert t.schema.field("id").type == pa.int64()
+    assert t.column("id").to_pylist() == [BIG, None, -(2**63)]
+    assert t.schema.field("amount").type == pa.decimal128(20, 2)
+    assert t.column("amount").to_pylist()[0] == decimal.Decimal("123456789012345.67")
+    assert t.schema.field("day").type == pa.date32()
+    assert t.schema.field("at").type == pa.timestamp("us")
+    assert t.column("name").to_pylist() == ["a", None, "東京"]
+
+
+def test_excel_to_pandas():
+    pd = pytest.importorskip("pandas")
+    df = hoppin.read_excel(JA_XLSX).to_pandas()
+    assert isinstance(df, pd.DataFrame) and df.shape == (5, 7)
 
 
 def test_sqlite(tmp_path):
@@ -205,3 +282,66 @@ def test_import_hop_workflow_saves_then_runs(tmp_path):
 def test_import_hop_missing_file():
     with pytest.raises(hoppin.HoppinError):
         hoppin.import_hop(HOP / "ない.hpl")
+
+
+# Databases from Python: set HOPPIN_TEST_MYSQL_URL / _MARIADB_URL /
+# _POSTGRES_URL (CI's db.yml does).
+DB_URLS = [
+    pytest.param(os.environ.get(f"HOPPIN_TEST_{n}_URL"), id=n.lower(),
+                 marks=pytest.mark.skipif(not os.environ.get(f"HOPPIN_TEST_{n}_URL"),
+                                          reason=f"HOPPIN_TEST_{n}_URL not set"))
+    for n in ("MYSQL", "MARIADB", "POSTGRES")
+]
+
+
+def _sql(url, sql):
+    """Runs SQL statements through a db-query step."""
+    (hoppin.source("data-grid", columns=["x"], rows=[["1"]])
+        .step("db-query", url=url, query=sql, execute=True)
+        .run())
+
+
+@pytest.mark.parametrize("url", DB_URLS)
+def test_database_write_read_and_rollback(url, tmp_path):
+    _sql(url, "DROP TABLE IF EXISTS py_types; "
+              "CREATE TABLE py_types (id BIGINT PRIMARY KEY, amount DECIMAL(20,2), "
+              "day DATE, at TIMESTAMP NULL, name VARCHAR(20))")
+    f = tmp_path / "in.csv"
+    f.write_text("id,amount,day,at,name\n"
+                 f"{BIG},123456789012345.67,2026-11-30,2026-11-30 23:59:58,東京\n"
+                 "1,,,,\n", encoding="utf-8")
+    src = hoppin.scan_csv(f).cast(id="integer", amount="decimal(20,2)", day="date",
+                                  at="timestamp")
+    assert src.write_db(url, "py_types")["rows_written"] == 2
+    t = hoppin.read_db(url, query="SELECT id, amount, day, at, name FROM py_types ORDER BY id")
+    assert t[0] == {"id": 1, "amount": None, "day": None, "at": None, "name": None}
+    assert t[1] == {"id": BIG, "amount": decimal.Decimal("123456789012345.67"),
+                    "day": datetime.date(2026, 11, 30),
+                    "at": datetime.datetime(2026, 11, 30, 23, 59, 58), "name": "東京"}
+    if _has("pandas"):
+        assert t.to_pandas()["id"][1] == BIG
+    if _has("pyarrow"):  # the database does not report DECIMAL's scale
+        assert t.to_arrow().column("amount").to_pylist()[1] == \
+            decimal.Decimal("123456789012345.67")
+
+    # A load that fails (a key that is already there) leaves the table as it was.
+    g = tmp_path / "dup.csv"
+    g.write_text("id,name\n2,new\n1,dup\n", encoding="utf-8")
+    with pytest.raises(hoppin.HoppinError):
+        hoppin.scan_csv(g).cast(id="integer").write_db(url, "py_types")
+    t = hoppin.read_db(url, query="SELECT id FROM py_types ORDER BY id")
+    assert t["id"] == [1, BIG]
+
+    upd = tmp_path / "upd.csv"
+    upd.write_text("id,name\n1,大阪\n3,名古屋\n", encoding="utf-8")
+    r = hoppin.scan_csv(upd).cast(id="integer").write_db(url, "py_types", mode="upsert")
+    assert r["rows_written"] == 2
+    t = hoppin.read_db(url, query="SELECT id, name FROM py_types ORDER BY id")
+    assert t["name"] == ["大阪", "名古屋", "東京"]
+    _sql(url, "DROP TABLE py_types")
+
+
+def _has(module):
+    import importlib.util
+
+    return importlib.util.find_spec(module) is not None

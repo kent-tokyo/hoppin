@@ -77,6 +77,8 @@ t[0]               # a row as a dict
 df = t.to_pandas() # also to_polars(), to_arrow(), to_dict(), to_dicts()
 ```
 
+Types carry over exactly. An integer column becomes pandas' nullable `Int64` (an empty value is `<NA>`, and integers above 2^53 keep every digit), a boolean column `boolean`, a timestamp `datetime64`; exact decimals stay `decimal.Decimal`. `to_polars()` and `to_arrow()` use the matching types (`Int64` / `int64`, `Decimal` / `decimal128`, `Date` / `date32`, `Datetime` / `timestamp[us]`). A decimal column from a database, whose scale the database does not report, gets a scale wide enough for its values. The rows come from Hoppin's engine in memory, with no temporary file.
+
 | Function | Reads |
 |---|---|
 | `read_csv(file, encoding=None, delimiter=None, header=None)` | CSV or text. The encoding (UTF-8, Shift_JIS / CP932, EUC-JP, GBK, Big5, EUC-KR, ...), delimiter and header are detected when left out. Every column is text; use `cast` for numbers and dates |

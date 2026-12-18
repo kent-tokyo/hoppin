@@ -153,22 +153,63 @@ class Table:
         return list(self)
 
     def to_pandas(self):
-        """A ``pandas.DataFrame`` (needs pandas)."""
+        """A ``pandas.DataFrame`` (needs pandas). Integer columns become
+        pandas' nullable ``Int64`` and boolean columns ``boolean``, so an
+        empty value stays ``<NA>`` and large integers keep every digit
+        (plain pandas would turn such a column into floats). Exact decimals
+        stay ``decimal.Decimal``; timestamps become ``datetime64``."""
         import pandas as pd
 
-        return pd.DataFrame(self.to_dict(), columns=self.columns)
+        data = {}
+        for i, (c, t) in enumerate(zip(self.columns, self.types)):
+            values = [r[i] for r in self.rows]
+            if t == "integer":
+                data[c] = pd.array(values, dtype="Int64")
+            elif t == "boolean":
+                data[c] = pd.array(values, dtype="boolean")
+            elif t == "float":
+                data[c] = pd.array([float("nan") if v is None else v for v in values],
+                                   dtype="float64")
+            elif t == "timestamp":
+                data[c] = pd.to_datetime(pd.Series(values, dtype="object"))
+            else:
+                data[c] = pd.Series(values, dtype="object")
+        return pd.DataFrame(data, columns=self.columns)
+
+    def _exact(self, i: int, t: str) -> str:
+        """A decimal type wide enough for the column's values (a database
+        may not report a column's scale)."""
+        d = _decimal(t)
+        if not d:
+            return t
+        p, sc = d
+        for r in self.rows:
+            v = r[i]
+            if v is None:
+                continue
+            exp = v.as_tuple().exponent
+            frac = -exp if isinstance(exp, int) and exp < 0 else 0
+            sc = max(sc, frac)
+            p = max(p, len(v.as_tuple().digits) - frac + sc)
+        return f"decimal({p},{sc})"
 
     def to_polars(self):
-        """A ``polars.DataFrame`` (needs polars)."""
+        """A ``polars.DataFrame`` (needs polars), typed from the Hoppin
+        types (``Int64``, ``Decimal``, ``Date``, ``Datetime`` ...)."""
         import polars as pl
 
-        return pl.DataFrame(self.to_dict(), strict=False)
+        schema = {c: _polars_type(pl, self._exact(i, t)) for i, (c, t) in
+                  enumerate(zip(self.columns, self.types))}
+        return pl.DataFrame(self.to_dict(), schema=schema, strict=False)
 
     def to_arrow(self):
-        """A ``pyarrow.Table`` (needs pyarrow)."""
+        """A ``pyarrow.Table`` (needs pyarrow), typed from the Hoppin types
+        (``int64``, ``decimal128``, ``date32``, ``timestamp[us]`` ...)."""
         import pyarrow as pa
 
-        return pa.Table.from_pydict(self.to_dict())
+        schema = pa.schema([(c, _arrow_type(pa, self._exact(i, t))) for i, (c, t) in
+                            enumerate(zip(self.columns, self.types))])
+        return pa.Table.from_pydict(self.to_dict(), schema=schema)
 
     def __repr__(self) -> str:
         cols = [f"{c} {t}" for c, t in zip(self.columns, self.types)]
@@ -178,6 +219,29 @@ class Table:
         if len(self.rows) > 5:
             lines.append("  ...")
         return "\n".join(lines)
+
+
+def _decimal(t: str) -> Optional[tuple]:
+    if t.startswith("decimal(") and t.endswith(")"):
+        p, _, sc = t[8:-1].partition(",")
+        return int(p), int(sc or 0)
+    return None
+
+
+def _arrow_type(pa, t: str):
+    d = _decimal(t)
+    if d:
+        return pa.decimal128(*d) if d[0] <= 38 else pa.decimal256(*d)
+    return {"integer": pa.int64(), "float": pa.float64(), "boolean": pa.bool_(),
+            "date": pa.date32(), "timestamp": pa.timestamp("us")}.get(t, pa.string())
+
+
+def _polars_type(pl, t: str):
+    d = _decimal(t)
+    if d:
+        return pl.Decimal(min(d[0], 38), d[1])
+    return {"integer": pl.Int64, "float": pl.Float64, "boolean": pl.Boolean,
+            "date": pl.Date, "timestamp": pl.Datetime("us")}.get(t, pl.Utf8)
 
 
 # --- building pipelines ------------------------------------------------
@@ -432,13 +496,12 @@ class Pipeline:
         return _hoppin.run_toml(self.to_toml(), self._base, _params(params))
 
     def collect(self, params: Optional[Mapping[str, Any]] = None) -> Table:
-        """Runs the pipeline and returns the rows of its last step."""
+        """Runs the pipeline and returns the rows of its last step. The rows
+        are handed over in memory (no temporary file)."""
         _need_last(self, "collect")
-        with tempfile.TemporaryDirectory(prefix="hoppin-") as tmp:
-            out = os.path.join(tmp, "rows.parquet")
-            p = self._add("parquet-output", "__hoppin_collect", {"file": out, "compression": "none"})
-            report = _hoppin.run_toml(p.to_toml(), self._base, _params(params))
-            columns, types, rows = _hoppin.read_parquet(out)
+        p = self._add("parquet-output", "__hoppin_collect", {"file": "__hoppin_collect.parquet"})
+        columns, types, rows, report = _hoppin.collect_toml(
+            p.to_toml(), self._base, "__hoppin_collect", _params(params))
         return Table(columns, types, rows, report)
 
     def _write(self, type: str, file: PathLike, settings: dict, params, name) -> dict:
