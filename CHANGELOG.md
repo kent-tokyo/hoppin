@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- `hoppin hop import` converts Hop's JSON normalize input (as `json-input`) and Simple mapping (the sub-pipeline's transforms placed inline, with renames for the mapped fields). In Hop 2.20's integration tests 1,000 of 2,521 files import (39.7 %). ([#NN])
+- `hoppin hop import` converts Hop's JSON normalize input (as `json-input`) and Simple mapping (the sub-pipeline's transforms placed inline, with renames for the mapped fields). In Hop 2.20's integration tests 1,000 of 2,521 files import (39.7 %). ([#175])
 
 - `group-by` aggregates `median`, `percentile(column, p)` (interpolated, as Hop), `percentile_nearest(column, p)`, `stddev`, `stddev_sample`, `first_value` and `last_value` (empty values included). `db-query` with `execute = true` takes the SQL from each row with `query-column`. `hoppin hop import` converts Hop's Execute row SQL script, Sorted merge, Formula's SUM and Group by's median, percentile, standard deviation and first / last including null. In Hop 2.20's integration tests 993 of 2,521 files import (39.4 %); 80.1 % of transforms have an equivalent. ([#174])
 
@@ -32,7 +32,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- `hoppin hop import` read `${PROJECT_HOME}` files from a doubled path when the pipeline was given as a relative path. ([#NN])
+- `hoppin hop import` read `${PROJECT_HOME}` files from a doubled path when the pipeline was given as a relative path. ([#175])
 - `hoppin hop import` wrote a wrong relative path to a Hop data set file when one of the folders was reached through a symbolic link (macOS's `/var` is `/private/var`). ([#171])
 
 ## [0.7.2] - 2026-12-18
@@ -761,6 +761,7 @@ First published release (`hoppin` (CLI, `cargo install hoppin`), `hoppin-core`, 
 [#172]: https://github.com/kent-tokyo/hoppin/pull/172
 [#173]: https://github.com/kent-tokyo/hoppin/pull/173
 [#174]: https://github.com/kent-tokyo/hoppin/pull/174
+[#175]: https://github.com/kent-tokyo/hoppin/pull/175
 [#159]: https://github.com/kent-tokyo/hoppin/pull/159
 [#158]: https://github.com/kent-tokyo/hoppin/pull/158
 [#157]: https://github.com/kent-tokyo/hoppin/pull/157
