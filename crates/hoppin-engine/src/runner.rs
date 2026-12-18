@@ -58,6 +58,9 @@ pub struct RunOptions {
     /// Workflows: start at this action instead of the start actions, to
     /// resume after a failure (the actions before it are not run again).
     pub resume_from: Option<String>,
+    /// Rows handed on by the pipeline before (a workflow sets them): what
+    /// `from-result` steps read.
+    pub result_rows: Option<crate::flow::ResultRows>,
 }
 
 /// Message of the error a cancelled run ends with.
@@ -264,6 +267,8 @@ pub struct RunResult {
     pub checkpoints: Vec<(String, crate::checkpoint::Mark)>,
     /// Values kept by `set-variables` steps: (variable, value).
     pub variables: Vec<(String, String)>,
+    /// Rows kept by `to-result` steps (`None`: the pipeline has none).
+    pub rows: Option<crate::flow::ResultRows>,
 }
 
 /// Counts for one step.
@@ -327,6 +332,38 @@ impl Plan {
             }
         }
     }
+}
+
+/// `from-result` steps become data grids with the rows the pipeline before
+/// handed on, by column name (a column it did not have is NULL).
+fn with_result_rows(def: &PipelineDef, rows: Option<&crate::flow::ResultRows>) -> PipelineDef {
+    let mut d = def.clone();
+    for s in &mut d.steps {
+        if let StepKind::FromResult { columns } = &s.kind {
+            let grid = match rows {
+                Some((names, rows)) => {
+                    let at: Vec<Option<usize>> = columns
+                        .iter()
+                        .map(|c| names.iter().position(|n| n == c))
+                        .collect();
+                    rows.iter()
+                        .map(|r| {
+                            at.iter()
+                                .map(|i| i.and_then(|i| r.get(i).cloned()).unwrap_or_default())
+                                .collect()
+                        })
+                        .collect()
+                }
+                None => Vec::new(),
+            };
+            s.kind = StepKind::DataGrid {
+                columns: columns.clone(),
+                rows: grid,
+                repeat: 1,
+            };
+        }
+    }
+    d
 }
 
 /// The name of the input that reads a `db-lookup` step's table.
@@ -472,7 +509,18 @@ fn expand(def: &PipelineDef) -> std::borrow::Cow<'_, PipelineDef> {
 
 /// Replaces parameters, orders the steps and checks the shape of the graph.
 fn prepare(def: &PipelineDef, opts: &RunOptions) -> Result<Plan, String> {
-    let def = &*expand(def);
+    let expanded = expand(def);
+    let filled;
+    let def = if expanded
+        .steps
+        .iter()
+        .any(|s| matches!(s.kind, StepKind::FromResult { .. }))
+    {
+        filled = with_result_rows(&expanded, opts.result_rows.as_ref());
+        &filled
+    } else {
+        &*expanded
+    };
     let used = referenced(def);
     for (k, _) in &opts.params {
         // Declared, or used as `${NAME}` (a password inside a URL default).
@@ -1332,6 +1380,10 @@ fn map_text(k: &StepKind, f: &mut impl FnMut(&str) -> String) -> StepKind {
         },
         StepKind::Pass => StepKind::Pass,
         StepKind::DetectEmpty => StepKind::DetectEmpty,
+        StepKind::ToResult => StepKind::ToResult,
+        StepKind::FromResult { columns } => StepKind::FromResult {
+            columns: columns.clone(),
+        },
         StepKind::SetVariables { columns, defaults } => StepKind::SetVariables {
             columns: columns.clone(),
             defaults: defaults.iter().map(|(k, v)| (k.clone(), f(v))).collect(),

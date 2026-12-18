@@ -109,15 +109,17 @@ pub fn transform(type_id: &str) -> Support {
         // Phase 3: standard transforms.
         "ConcatFields" => eq("calc"),
         "Coalesce" => eq("calc"),
+        "RowsToResult" => eq("to-result"),
+        "RowsFromResult" => eq("from-result"),
         "Formula" | "RegexEval" | "SortedMerge" | "MultiwayMergeJoin" | "JoinRows" | "DBJoin"
         | "CombinationLookup" | "SetValueField" | "NumberRange" | "CloneRow" | "Flattener"
         | "SampleRows" | "ReservoirSampling" | "CheckSum" | "DetectLastRow" | "RepeatFields"
         | "MaskFields" => phase(3),
 
         // Phase 4: workflows, variables, sub-pipelines.
-        "SimpleMapping" | "MappingInput" | "MappingOutput" | "RowsToResult" | "RowsFromResult"
-        | "FilesFromResult" | "FilesToResult" | "FileExists" | "ExecSql" | "ExecSqlRow"
-        | "SystemInfo" | "ProcessFiles" | "GetSubFolders" | "GetFilesRowsCount" => phase(4),
+        "SimpleMapping" | "MappingInput" | "MappingOutput" | "FilesFromResult"
+        | "FilesToResult" | "FileExists" | "ExecSql" | "ExecSqlRow" | "SystemInfo"
+        | "ProcessFiles" | "GetSubFolders" | "GetFilesRowsCount" => phase(4),
 
         // Phase 5: connectors and load strategies.
         "JsonOutput"

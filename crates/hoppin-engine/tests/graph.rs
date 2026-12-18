@@ -497,3 +497,75 @@ to = "完了"
     let e = hoppin_engine::workflow::run(&wf, &o).unwrap_err();
     assert!(e.contains("no action `確忍`"), "{e}");
 }
+
+/// `to-result` hands a pipeline's rows to the next pipeline in the
+/// workflow, which reads them with `from-result` (a missing column is
+/// NULL); run on its own, `from-result` gives no rows.
+#[test]
+fn rows_pass_between_pipelines() {
+    let d = dir("result-rows");
+    std::fs::write(
+        d.join("出す.hoppin.toml"),
+        r#"
+format = 1
+name = "出す"
+
+[[steps]]
+name = "行"
+type = "data-grid"
+columns = ["コード", "数量"]
+rows = [["A", "2"], ["B", ""]]
+
+[[steps]]
+name = "渡す"
+type = "to-result"
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        d.join("受ける.hoppin.toml"),
+        r#"
+format = 1
+name = "受ける"
+
+[[steps]]
+name = "受け取り"
+type = "from-result"
+columns = ["コード", "数量", "備考"]
+
+[[steps]]
+name = "書く"
+type = "csv-output"
+file = "out.csv"
+"#,
+    )
+    .unwrap();
+    let wf = hoppin_engine::workflow::parse(
+        r#"
+format = 1
+name = "受け渡し"
+
+[[actions]]
+name = "出す"
+type = "pipeline"
+file = "出す.hoppin.toml"
+
+[[actions]]
+name = "受ける"
+type = "pipeline"
+file = "受ける.hoppin.toml"
+
+[[hops]]
+from = "出す"
+to = "受ける"
+"#,
+    )
+    .unwrap();
+    let r = hoppin_engine::workflow::run(&wf, &opts(&d)).unwrap();
+    assert!(r.ok, "{:?}", r.actions);
+    assert_eq!(read(&d, "out.csv"), "コード,数量,備考\nA,2,\nB,,\n");
+
+    let alone = hoppin_engine::definition::read(&d.join("受ける.hoppin.toml")).unwrap();
+    hoppin_engine::runner::run(&alone, &opts(&d)).unwrap();
+    assert_eq!(read(&d, "out.csv"), "コード,数量,備考\n");
+}
