@@ -72,6 +72,7 @@ pub fn convert(
         project,
         urls: Vec::new(),
         fed: Default::default(),
+        incoming: Default::default(),
     };
     let starts: Vec<&str> = file
         .steps

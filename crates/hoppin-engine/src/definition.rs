@@ -331,7 +331,7 @@ pub enum StepKind {
         keys: Vec<String>,
         /// Key columns of the right rows (the same names when empty).
         right_keys: Vec<String>,
-        /// `inner`, `left`, `right` or `full`.
+        /// `inner`, `left`, `right`, `full` or `cross` (every pair, no keys).
         how: String,
         memory: Option<String>,
     },
@@ -1719,7 +1719,18 @@ fn parse_step(t: &Table, n: usize) -> Result<StepDef, String> {
                     "{what}: `left` and `right` are both `{left}`; a join needs two different steps"
                 ));
             }
-            let keys = names("keys")?;
+            let how = opt("how")?.unwrap_or_else(|| "inner".to_string());
+            let cross = how.trim().eq_ignore_ascii_case("cross");
+            let keys = if cross {
+                if get("keys").is_some() || get("right-keys").is_some() {
+                    return Err(format!(
+                        "{what}: a cross join pairs every row with every row, so it takes no `keys`"
+                    ));
+                }
+                Vec::new()
+            } else {
+                names("keys")?
+            };
             let right_keys = match get("right-keys") {
                 Some(_) => names("right-keys")?,
                 None => Vec::new(),
@@ -1731,7 +1742,6 @@ fn parse_step(t: &Table, n: usize) -> Result<StepDef, String> {
                     right_keys.len()
                 ));
             }
-            let how = opt("how")?.unwrap_or_else(|| "inner".to_string());
             if !how.contains("${") {
                 crate::join::JoinType::parse(&how).map_err(|e| format!("{what}: how: {e}"))?;
             }
@@ -2703,7 +2713,9 @@ impl PipelineDef {
                     let list = |v: &[String]| -> String {
                         v.iter().map(|a| q(a)).collect::<Vec<_>>().join(", ")
                     };
-                    let _ = writeln!(o, "keys = [{}]", list(keys));
+                    if !keys.is_empty() {
+                        let _ = writeln!(o, "keys = [{}]", list(keys));
+                    }
                     if !right_keys.is_empty() {
                         let _ = writeln!(o, "right-keys = [{}]", list(right_keys));
                     }

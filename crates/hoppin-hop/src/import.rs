@@ -108,6 +108,16 @@ pub fn convert(
         project,
         urls: Vec::new(),
         fed: file.enabled_hops().map(|h| h.to.clone()).collect(),
+        incoming: {
+            let mut m: std::collections::HashMap<String, Vec<String>> = Default::default();
+            for h in file.enabled_hops() {
+                let v = m.entry(h.to.clone()).or_default();
+                if !v.contains(&h.from) {
+                    v.push(h.from.clone());
+                }
+            }
+            m
+        },
     };
     let mut hops: Vec<HopDef> = Vec::new();
     let mut layout = Vec::new();
@@ -511,6 +521,8 @@ pub(crate) struct DbCtx<'a> {
     pub(crate) urls: Vec<(String, String)>,
     /// Transforms with an incoming hop.
     pub(crate) fed: std::collections::HashSet<String>,
+    /// The transforms each transform reads from, in hop order.
+    pub(crate) incoming: std::collections::HashMap<String, Vec<String>>,
 }
 
 impl DbCtx<'_> {
@@ -1289,6 +1301,7 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
             one(StepKind::ExcelOutput { file })
         }
         "SelectValues" => select_values(s, notes),
+        "JoinRows" => join_rows(s, db),
         "FilterRows" => {
             let c = e
                 .child("compare")
@@ -2112,6 +2125,59 @@ fn select_values(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>, Stri
 }
 
 /// A Hop condition (`<condition>`) → a Hoppin condition expression.
+/// Hop's Join rows: every row of one input with every row of the other
+/// (`join` with `how = "cross"`), then the optional condition as a filter.
+fn join_rows(s: &Step, db: &DbCtx) -> Result<Vec<StepDef>, String> {
+    let e = &s.element;
+    let inputs = db.incoming.get(&s.name).cloned().unwrap_or_default();
+    if inputs.len() != 2 {
+        return Err(format!(
+            "joins {} inputs; Hoppin joins exactly two (chain two Join rows transforms for more)",
+            inputs.len()
+        ));
+    }
+    let main = e.text_of("main").map(str::trim).filter(|m| !m.is_empty());
+    let (left, right) = match main {
+        Some(m) if m == inputs[1] => (inputs[1].clone(), inputs[0].clone()),
+        _ => (inputs[0].clone(), inputs[1].clone()),
+    };
+    let condition = match e.child("compare").and_then(|c| c.child("condition")) {
+        Some(c)
+            if c.text_of("leftvalue").is_some()
+                || c.child("conditions")
+                    .is_some_and(|l| !l.children.is_empty()) =>
+        {
+            Some(condition(c)?)
+        }
+        _ => None,
+    };
+    let join = StepDef {
+        name: if condition.is_some() {
+            format!("{} (pairs)", s.name)
+        } else {
+            s.name.clone()
+        },
+        kind: StepKind::Join {
+            left,
+            right,
+            keys: Vec::new(),
+            right_keys: Vec::new(),
+            how: "cross".into(),
+            memory: None,
+        },
+        note: None,
+    };
+    let mut out = vec![join];
+    if let Some(condition) = condition {
+        out.push(StepDef {
+            name: s.name.clone(),
+            kind: StepKind::Filter { condition },
+            note: None,
+        });
+    }
+    Ok(out)
+}
+
 pub fn condition(c: &Element) -> Result<String, String> {
     let negated = yes(c, "negated").unwrap_or(false);
     let inner = if let Some(list) = c.child("conditions").filter(|l| !l.children.is_empty()) {
@@ -3222,6 +3288,37 @@ mod tests {
     }
 
     #[test]
+    fn join_rows_becomes_cross_join_and_filter() {
+        let dir = std::env::temp_dir().join(format!("hoppin-joinrows-imp-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let hpl = dir.join("jr.hpl");
+        std::fs::write(
+            &hpl,
+            r#"<pipeline><info><name>jr</name></info>
+<order><hop><from>a</from><to>j</to><enabled>Y</enabled></hop>
+<hop><from>b</from><to>j</to><enabled>Y</enabled></hop>
+<hop><from>j</from><to>out</to><enabled>Y</enabled></hop></order>
+<transform><name>a</name><type>DataGrid</type>
+  <fields><field><name>x</name><type>Integer</type></field></fields>
+  <data><line><item>1</item></line><line><item>3</item></line></data></transform>
+<transform><name>b</name><type>DataGrid</type>
+  <fields><field><name>lo</name><type>Integer</type></field></fields>
+  <data><line><item>2</item></line></data></transform>
+<transform><name>j</name><type>JoinRows</type><main>b</main>
+  <compare><condition><negated>N</negated><leftvalue>x</leftvalue><function>&gt;</function><rightvalue>lo</rightvalue><conditions/></condition></compare></transform>
+<transform><name>out</name><type>Dummy</type></transform>
+</pipeline>"#,
+        )
+        .unwrap();
+        let d = import(&hpl, &[]).unwrap().definition;
+        let toml = d.to_toml();
+        assert!(toml.contains(r#"how = "cross""#), "{toml}");
+        assert!(toml.contains(r#"left = "b (types)""#), "{toml}");
+        assert!(toml.contains(r#"condition = "x > lo""#), "{toml}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn http_client_and_post_become_http() {
         let dir = std::env::temp_dir().join(format!("hoppin-httpc-imp-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -3385,6 +3482,7 @@ mod tests {
             project: &project,
             urls: vec![],
             fed: Default::default(),
+            incoming: Default::default(),
         };
         let mut notes = vec![];
         assert_eq!(ctx.url("erp", &mut notes).unwrap(), "${ERP_URL}");
