@@ -6,7 +6,7 @@ use hoppin_core::date::{Date, Timestamp, parse_date, parse_timestamp};
 use regex::Regex;
 use rust_decimal::{Decimal, RoundingStrategy};
 
-use crate::expr::{Expr, Num, conform, dec_value, num, numeric, truth, unify};
+use crate::expr::{Expr, Num, conform_into, dec_value, num, numeric, truth, unify};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum F {
@@ -52,6 +52,7 @@ enum F {
     Now,
     Random,
     VectorText,
+    HexBytes,
     RandomInt,
     RandomText,
     Uuid,
@@ -154,6 +155,7 @@ const FUNCS: &[(&str, &[&str], F, usize, usize)] = &[
     ("now", &["current_timestamp"], F::Now, 0, 0),
     ("random", &["rand"], F::Random, 0, 0),
     ("vector_text", &[], F::VectorText, 1, 1),
+    ("hex_bytes", &[], F::HexBytes, 1, 1),
     ("random_int", &[], F::RandomInt, 0, 0),
     ("random_text", &[], F::RandomText, 0, 0),
     ("uuid", &["uuid4"], F::Uuid, 0, 0),
@@ -207,6 +209,9 @@ pub struct Func {
     name: &'static str,
     re: Option<Regex>,
     pattern: Option<Vec<Pat>>,
+    /// [`Func::data_type`] of the resolved arguments, so that it isn't
+    /// worked out again for every row.
+    ty: Option<DataType>,
 }
 
 impl Func {
@@ -252,6 +257,7 @@ impl Func {
             name: canon,
             re: None,
             pattern: None,
+            ty: None,
         };
         match f {
             F::RegexReplace | F::RegexMatch | F::RegexExtract => {
@@ -275,6 +281,17 @@ impl Func {
     /// Checks resolved arguments (nothing to check yet beyond parsing).
     pub fn check(&self, _args: &[Expr]) -> Result<(), String> {
         Ok(())
+    }
+
+    /// Notes the result type once the arguments are resolved.
+    pub(crate) fn set_type(&mut self, args: &[Expr]) {
+        self.ty = None;
+        self.ty = Some(self.data_type(args));
+    }
+
+    /// The result type: noted at resolve time, or worked out.
+    pub fn result_type(&self, args: &[Expr]) -> DataType {
+        self.ty.unwrap_or_else(|| self.data_type(args))
     }
 
     pub fn data_type(&self, args: &[Expr]) -> DataType {
@@ -346,12 +363,19 @@ impl Func {
                 t => t,
             },
             F::Abs => numeric(a()),
-            F::Power => DataType::Float,
+            F::Power => match (numeric(a()), exact_exponent(args)) {
+                (DataType::Integer, Some(_)) => DataType::Integer,
+                (DataType::Decimal { scale, .. }, Some(n)) => DataType::Decimal {
+                    precision: 38,
+                    scale: (u32::from(scale) * n).min(28) as u8,
+                },
+                _ => DataType::Float,
+            },
             F::Today | F::MakeDate => DataType::Date,
             F::Now => DataType::Timestamp,
             F::Random => DataType::Float,
             F::RandomInt => DataType::Integer,
-            F::RandomText | F::Uuid | F::VectorText => DataType::String,
+            F::RandomText | F::Uuid | F::VectorText | F::HexBytes => DataType::String,
             F::Mod => {
                 let (x, y) = (numeric(a()), numeric(args[1].data_type()));
                 if x == y { x } else { numeric(DataType::String) }
@@ -372,8 +396,7 @@ impl Func {
     /// Calls the function on a row. The result has [`Func::data_type`].
     pub fn call(&self, args: &[Expr], row: &[Value]) -> Result<Value, String> {
         let v = self.raw(args, row)?;
-        let ty = self.data_type(args);
-        Ok(conform(&v, ty).unwrap_or(v))
+        Ok(conform_into(v, self.result_type(args)))
     }
 
     fn raw(&self, args: &[Expr], row: &[Value]) -> Result<Value, String> {
@@ -558,10 +581,18 @@ impl Func {
                 Value::Text(out)
             }
             F::Md5 | F::Sha1 | F::Sha256 | F::Sha384 | F::Sha512 | F::Crc32 | F::Adler32 => {
-                // The values one after another (NULL as nothing), as UTF-8.
+                // The values one after another (NULL as nothing), as UTF-8;
+                // NULL when every value is NULL (as Hop).
                 let mut all = String::new();
+                let mut any = false;
                 for i in 0..args.len() {
-                    all.push_str(&text(i)?.unwrap_or_default());
+                    if let Some(t) = text(i)? {
+                        all.push_str(&t);
+                        any = true;
+                    }
+                }
+                if !any {
+                    return Ok(Value::Null);
                 }
                 checksum(&self.f, all.as_bytes())
             }
@@ -681,6 +712,30 @@ impl Func {
                     Some(Num::Dec(d)) => dec_value(d.abs()),
                 }
             }
+            F::Power
+                if exact_exponent(args).is_some() && self.data_type(args) != DataType::Float =>
+            {
+                // A whole-number exponent written in the expression: exact
+                // (0.1 ^ 3 is 0.001, not 0.0010000000000000002).
+                let n = exact_exponent(args).expect("checked");
+                let v = args[0].value(row)?;
+                match num(&args[0], &v)? {
+                    None => Value::Null,
+                    Some(Num::Int(i)) => Value::Int(i.checked_pow(n).ok_or_else(|| {
+                        format!("power(): {i} to the power {n} is too large for an integer")
+                    })?),
+                    Some(x) => {
+                        let d = x.dec().ok_or("power(): not a number")?;
+                        let mut r = rust_decimal::Decimal::ONE;
+                        for _ in 0..n {
+                            r = r.checked_mul(d).ok_or_else(|| {
+                                format!("power(): {d} to the power {n} is too large for a decimal")
+                            })?;
+                        }
+                        Num::Dec(r.normalize()).value()
+                    }
+                }
+            }
             F::Power => {
                 let f = |i: usize| -> Result<Option<f64>, String> {
                     let v = args[i].value(row)?;
@@ -721,6 +776,28 @@ impl Func {
                     });
                 }
                 Value::Text(format!("[{}]", parts.join(",")))
+            }
+            F::HexBytes => {
+                // Hex text as its bytes in decimal, joined with `-`
+                // (`e3b0` → `227-176`), as Hop writes a checksum as text.
+                let Some(t) = text(0)? else {
+                    return Ok(Value::Null);
+                };
+                let t = t.trim();
+                if t.len() % 2 != 0 || !t.bytes().all(|b| b.is_ascii_hexdigit()) {
+                    return Err(format!(
+                        "hex_bytes(): `{t}` is not hex text (pairs of 0-9 and a-f, as md5() gives)"
+                    ));
+                }
+                let parts: Vec<String> = (0..t.len())
+                    .step_by(2)
+                    .map(|i| {
+                        u8::from_str_radix(&t[i..i + 2], 16)
+                            .unwrap_or(0)
+                            .to_string()
+                    })
+                    .collect();
+                Value::Text(parts.join("-"))
             }
             F::RandomInt => Value::Int(i64::from(fastrand::i32(..))),
             // 26 characters of 0-9a-v (130 random bits in base 32, as Hop).
@@ -924,6 +1001,12 @@ impl Func {
             },
             F::ToNumber => {
                 let v = arg(0)?;
+                if let Value::Text(t) = &v
+                    && let Some(n) = crate::transform::parse_scientific(t)
+                    && let Some(d) = Value::decimal(&n)
+                {
+                    return Ok(d);
+                }
                 match num(&args[0], &v)? {
                     None => Value::Null,
                     Some(n) => n.value(),
@@ -1197,36 +1280,40 @@ fn date_pattern(p: &str) -> Result<Vec<Pat>, String> {
 }
 
 fn format_with(p: &[Pat], t: Timestamp) -> String {
-    let mut s = String::new();
+    use std::fmt::Write as _;
+    let mut s = String::with_capacity(p.len() * 4);
     for x in p {
-        let (v, two) = match x {
-            Pat::Year4 => {
-                s.push_str(&format!("{:04}", t.date.year));
-                continue;
-            }
-            Pat::Year2 => (t.date.year as u32 % 100, true),
-            Pat::Month(w) => (t.date.month as u32, *w),
-            Pat::Day(w) => (t.date.day as u32, *w),
-            Pat::Hour(w) => (t.hour as u32, *w),
-            Pat::Minute(w) => (t.minute as u32, *w),
-            Pat::Second(w) => (t.second as u32, *w),
+        // Writing to a String does not fail.
+        let _ = match x {
+            Pat::Year4 => write!(s, "{:04}", t.date.year),
+            Pat::Year2 => write!(s, "{:02}", t.date.year as u32 % 100),
+            Pat::Month(w) => two(&mut s, t.date.month as u32, *w),
+            Pat::Day(w) => two(&mut s, t.date.day as u32, *w),
+            Pat::Hour(w) => two(&mut s, t.hour as u32, *w),
+            Pat::Minute(w) => two(&mut s, t.minute as u32, *w),
+            Pat::Second(w) => two(&mut s, t.second as u32, *w),
             Pat::Fraction(n) => {
                 let f = format!("{:09}", t.nanos);
                 s.push_str(&f[..(*n).min(9)]);
-                continue;
+                Ok(())
             }
             Pat::Lit(l) => {
                 s.push_str(l);
-                continue;
+                Ok(())
             }
         };
-        if two {
-            s.push_str(&format!("{v:02}"));
-        } else {
-            s.push_str(&v.to_string());
-        }
     }
     s
+}
+
+/// `v` with two digits at least when `two`.
+fn two(s: &mut String, v: u32, two: bool) -> std::fmt::Result {
+    use std::fmt::Write as _;
+    if two {
+        write!(s, "{v:02}")
+    } else {
+        write!(s, "{v}")
+    }
 }
 
 fn parse_with(p: &[Pat], s: &str) -> Option<Timestamp> {
@@ -1388,6 +1475,15 @@ fn checksum(f: &F, b: &[u8]) -> Value {
     }
 }
 
+/// The exponent of `power(x, n)` when it is a whole number from 0 to 64
+/// written in the expression, so the result can be computed exactly.
+fn exact_exponent(args: &[Expr]) -> Option<u32> {
+    match args.get(1) {
+        Some(Expr::Lit(Value::Int(n))) if (0..=64).contains(n) => Some(*n as u32),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1544,7 +1640,9 @@ mod tests {
         assert_eq!(calc("round_up(1.21, 1)"), d("1.3"));
         assert_eq!(calc("round_up(-1.21, 1)"), d("-1.3"));
         assert_eq!(calc("round_down(1.29, 1)"), d("1.2"));
-        assert_eq!(calc("power(2, 10)"), Value::Float(1024.0));
+        assert_eq!(calc("power(2, 10)"), Value::Int(1024));
+        assert_eq!(calc("power(0.1, 3)"), d("0.001"));
+        assert_eq!(calc("power(4, 0.5)"), Value::Float(2.0));
         assert_eq!(
             calc("make_date(2026, 2, 28)"),
             Value::Date(Date::new(2026, 2, 28).unwrap())

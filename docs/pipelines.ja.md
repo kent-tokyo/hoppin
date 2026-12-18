@@ -56,7 +56,7 @@ file = "out/売上_${YM}.csv"
 | `remove` | `columns = ["a"]`: この列を削除 |
 | `rename` | `columns = { "旧" = "新" }` |
 | `constant` | `columns = { "列名" = "値" }`: 固定の文字列の列を追加 |
-| `cast` | `columns = { "金額" = "decimal(12,2)" }`: `string`、`integer`、`decimal(p,s)`、`float`、`boolean`、`date`、`timestamp`。変換できない値の行はリジェクト |
+| `cast` | `columns = { "金額" = "decimal(12,2)" }`: `string`、`integer`、`decimal(p,s)`、`float`、`boolean`、`date`、`timestamp`。変換できない値の行はリジェクト。`integer` と `decimal` は指数表記（`1.5E+05`）も正確に変換する |
 | `filter` | `condition`: 条件に合う行を残す |
 | `calc` | `columns = { "税込" = "round(金額 * 1.1)" }`: [計算式](#計算式)で列を設定。既存の列は置き換え、新しい列は末尾に追加。後の列は前の列を使える |
 | `map` | `column`、`values = { "A" = "法人", "B" = "個人" }`。`to`（この列に書く）、`default`（表にない値の置き換え先。省略時は元の値のまま、`to` を指定したときは空）。キー `""` は空の値に一致 |
@@ -72,6 +72,7 @@ file = "out/売上_${YM}.csv"
 | `append` | `head`・`tail`（ステップ名）: `head` の全行、続けて `tail` の全行（列は同じ）。`memory`（tail の行はその範囲で、超えた分は一時ファイルで待つ） |
 | `validate` | `rules = [{ column = "金額", required = true, min = "0" }, ...]`。`all = true`（1 行の違反を最初の 1 つだけでなくすべて報告）。[検証](#検証) を参照 |
 | `sequence` | `column`（追加する整数の列）。`start`（1）、`increment`（1）、`max`（これを超えたら最初の値に戻る）、`reset = ["顧客"]`（この列の値が前の行から変わったら最初の値に戻る） |
+| `mask` | `columns = [{ column = "name", prefix = "fn", start = 1000, remember = true }]`: 各値を接頭辞・連番・`suffix` に置き換える（テストや分析用のコピーから個人情報を除く）。`remember = true`: 同じ値は 1 回の実行の中で必ず同じ置換値になる（同じ `pattern` を指定した列の間でも共有）。`trim`・`ignore-case` で値の比べ方を指定。`token = "uuid"` で連番の代わりにランダムな UUID（文字列の列）。`value = "null"` / `"empty"` で列を空にする。NULL と空の値はそのまま。数値の列には接頭辞なしの数値が入る（Hop の Mask fields） |
 | `split` | `column`、`separator = ","` または `pattern`（正規表現）、`into = ["都道府県", "市区町村"]`：分けた部分をこの文字列の列に入れ、元の列は除く（`keep = true` で残す）。部分が足りなければ空、余った部分は捨てる |
 | `split-rows` | `column`、`separator` または `pattern`：部分ごとに 1 行にする。`to`（元の列を置き換えず、この新しい列に部分を入れる）、`number`（部分の位置 1, 2, ... を入れる新しい列）、`enclosure`（`separator` と一緒に使う。部分を囲み文字で囲める: `enclosure = '"'` なら `a,"b, c"` は `a` と `b, c`。中の二重の囲み文字は 1 文字） |
 | `json-explode` | JSON テキストの列 `column` の配列を、要素ごとに 1 行にする。`path`（JSON 内の配列の位置。`items` や `$.data.items`。既定は JSON そのもの）、`fields`（各要素から取り出す新しい文字列の列。`{ sku = "sku", "品名" = "product.name" }`。JSON の列の位置に入る。`fields` がなければ要素そのものが列を置き換える）、`number`（要素の位置を入れる新しい列）、`keep-empty`（既定 `true`: 配列が空・ない行は値が空の 1 行として残す。`false` で除く）、`keep = true`（`fields` と一緒に、JSON の列も残す）。[配列を行に展開](#配列を行に展開)を参照 |
@@ -79,7 +80,7 @@ file = "out/売上_${YM}.csv"
 | `unpivot` | `key`（ラベルを入れる新しい列）、`columns = ["4月", "5月"]` と `value = "金額"`（列ごとに 1 行にし、列名を `key` に、値を `value` に入れる）、または `{ column = "4月売上", key = "4月", value = "売上" }` の形の項目（値の列が複数のとき。同じ `key` の列は同じ行になる）。挙げた列は除く。元の列の型が混ざる値の列は文字列になる |
 | `window` | `columns = { "前回" = "lag(金額)", "次回" = "lead(金額)", "2つ前" = "lag(金額, 2)" }`：前の行（`lag`）または後の行（`lead`）の列の値。その行がなければ空。`group = ["顧客"]`（この列の値が変わると最初から数え直す）。同じグループの行は隣り合っている必要があるので、前に `sort` ステップを置く。保持するのは最大のオフセット分の行だけ |
 | `repeat` | `columns = [{ to = "店舗", from = "店舗" }]`（それぞれに `when`）、`group`（値が変わると最初からやり直す列）。値を後続の行へ引き継ぐ（帳票のように最初の行にだけ値がある場合の「下へコピー」）。`when` の条件のとき `to` に `from` の値を入れ、それ以外は直前の値を保つ。`when = "not-null"`（既定。空でなければ取る）、`"first"`（グループの最初の行だけ）、または条件式（`"区分 = 'A'"`）。同じグループの行は隣り合っている必要がある |
-| `diff` | `reference`（古い行のステップ）、`compare`（新しい行のステップ）、`keys = ["コード"]`。`values`（比べる列。省くとキー以外のすべて）、`flag`（追加する列。既定は `flag`）、`changes`（変わった値を JSON で入れる新しい列: `{"changes":[{"name":{"from":"a","to":"b"}}]}`。変化がなければ空のリスト）、`keep`（どちらかの版の列をフラグの後ろにコピーする: `keep = { old_name = "reference.name", new_name = "compare.name" }`。その版に行がなければ NULL）、`memory`。各行に `identical`（同じ）、`changed`（変更）、`new`（追加）、`deleted`（削除）を付ける。削除の行は古い行、ほかは新しい行で、列は古い行に合わせ、キーの順に並ぶ。両方の入力はステップ自身が並べ替える（`memory` の範囲、超えたら一時ファイル） |
+| `diff` | `reference`（古い行のステップ）、`compare`（新しい行のステップ）、`keys = ["コード"]`。`values`（比べる列。省くとキー以外のすべて）、`flag`（追加する列。既定は `flag`）、`changes`（変わった値を JSON で入れる新しい列: `{"changes":[{"name":{"from":"a","to":"b"}}]}`。変化がなければ空のリスト）、`keep`（どちらかの版の列をフラグの後ろにコピーする: `keep = { old_name = "reference.name", new_name = "compare.name" }`。その版に行がなければ NULL）、`align = true`（入力の列が違ってもよい。出力は古い行の列のあとに新しい行だけの列が続き、その版にない列は NULL）、`memory`。各行に `identical`（同じ）、`changed`（変更）、`new`（追加）、`deleted`（削除）を付ける。削除の行は古い行、ほかは新しい行で、列は古い行に合わせ、キーの順に並ぶ。両方の入力はステップ自身が並べ替える（`memory` の範囲、超えたら一時ファイル） |
 | `dimension` | `url`、`table`、`keys = { "顧客コード" = "code" }`（ナチュラルキー：行の列 = テーブルの列）、`key = "customer_tk"`（テクニカルキーの列）。`fields`（変わると新しい版を追加）、`update`（変わると現在の版を上書き）、`update-all`（変わるとすべての版を上書き）、`output`（テクニカルキーを入れる行の列。既定は `key`）、`version`、`valid-from` / `valid-to`（`date_from` / `date_to`）、`date`（変更日の列。既定は実行開始時刻）、`start` / `end`（`1900-01-01 00:00:00` / `2199-12-31 23:59:59`）。[ディメンション](#ディメンション) を参照 |
 | `pass` | 何もしない（Hop の Dummy の位置を保つ）。分岐の終わりに置ける（行は捨てる） |
 | `data-grid` | `columns = ["店舗", "金額"]`、`rows = [["東京", "1200"], ["大阪", ""]]`: 定義に書いた行（入力。すべて文字列で、空の値は NULL。数値や日付は `cast` で変換）。`repeat`（行を送る回数。既定 1） |
@@ -123,7 +124,7 @@ template = '''
 '''
 ```
 
-**複数ファイルを 1 つの入力に。** `csv-input`・`excel-input`・`json-input`・`parquet-input`・`xml-input` はファイル名に `*` と `?` を書ける。`file = "data/売上_*.csv"` は、フォルダー内の一致するファイルをすべて名前順に続けて読む。ファイルの列は同じ名前・同じ順序である必要がある。あるファイルでは整数、別のファイルでは小数として読んだ列は小数に、ほかの違いは文字列にそろえる。一致するファイルがなければ実行を止める（ローカルのファイルのみ。フォルダー部分はそのまま使う）。
+**複数ファイルを 1 つの入力に。** `csv-input`・`excel-input`・`json-input`・`parquet-input`・`xml-input` はファイル名に `*` と `?` を書ける。`file = "data/売上_*.csv"` は、フォルダー内の一致するファイルをすべて名前順に続けて読む。ファイルの列は同じ名前・同じ順序である必要がある。あるファイルでは整数、別のファイルでは小数として読んだ列は小数に、ほかの違いは文字列にそろえる。空のファイル（0 バイトで列がないもの）は行がないものとして読み飛ばす。一致するファイルがなければ実行を止める（ローカルのファイルのみ。フォルダー部分はそのまま使う）。
 
 **Amazon S3 のファイル。** ファイルを扱うステップ（`csv-*`、`excel-*`、`json-*`、`parquet-*`）はすべて `file = "s3://bucket/folder/file.csv"` を受け付ける。入力は実行前に一時フォルダーへダウンロードする。出力はそこに書き、実行のすべての出力がコミットされてからアップロードするので、失敗した実行は既存のオブジェクトを変えない。認証情報は AWS CLI と同じ環境変数から読む: `AWS_ACCESS_KEY_ID`、`AWS_SECRET_ACCESS_KEY`、`AWS_SESSION_TOKEN`、`AWS_REGION`（または `AWS_DEFAULT_REGION`）。MinIO など S3 互換のストレージは `AWS_ENDPOINT_URL` も設定する（パス形式。`http://` も可）。16 MB を超えるファイルは分割してアップロードする。一時コピーは実行後に削除する。
 
@@ -273,10 +274,10 @@ regex_replace(電話, '[^0-9]', '')
 | 種類 | 関数 |
 |---|---|
 | 空の値 | `coalesce(a, b, ...)`（`nvl`、`if_null` も可）、`null_if(a, b)`、`if(条件, a, b)` |
-| 文字列 | `trim`、`ltrim`、`rtrim`（全角空白も除く）、`upper`、`lower`、`initcap`、`length`、`left(s, n)`、`right(s, n)`、`substr(s, 開始[, 長さ])`（1 始まり、文字単位）、`replace(s, 検索, 置換)`、`regex_replace(s, パターン, 置換[, そのまま])`（グループは `$1`。4 番目に `true` を渡すと置換文字列をそのまま使う）、`regex_match(s, パターン)`、`regex_extract(s, パターン[, グループ])`、`pad_left(s, n[, 文字])`、`pad_right`、`concat(...)`、`csv_line(区切り, 囲み文字, 値...)`（区切り・囲み文字・改行を含む値だけ囲み、囲み文字は二重にする。CSV の 1 行）、`only_digits`、`remove_digits`、`split_part(s, 区切り, n)`、`json_value(json, パス)`（JSON の文字列から値を 1 つ取り出す: `$.data.items[0].name`。オブジェクトと配列は JSON の文字列、ないパスは空）、`normalize_width`（全角英数を半角、半角カナを全角に）、`md5(...)`・`sha1`・`sha256`・`sha384`・`sha512`（値を順につないだものの 16 進ダイジェスト。NULL は空として扱う）、`crc32(...)`・`adler32(...)`（数値）、`uuid()`（ランダムな UUID、バージョン 4）、`random_text()`（0-9 と a-v のランダムな 26 文字）、`vector_text(s)`（`[1, 2.5]` のようなベクトルを `[1.0,2.5]` と書く） |
-| 数値 | `round(x[, 桁])`（四捨五入。負の桁で十の位・百の位…に丸める）、`round_half_even(x[, 桁])`（銀行丸め）、`round_up(x[, 桁])`（切り上げ。0 から遠ざける）、`round_down(x[, 桁])`（切り捨て。0 に近づける）、`floor`、`ceil`、`abs`、`mod(a, b)`、`power(a, b)`（べき乗）、`random()`（0 以上 1 未満の乱数。行ごとに変わる）、`random_int()`（ランダムな整数） |
+| 文字列 | `trim`、`ltrim`、`rtrim`（全角空白も除く）、`upper`、`lower`、`initcap`、`length`、`left(s, n)`、`right(s, n)`、`substr(s, 開始[, 長さ])`（1 始まり、文字単位）、`replace(s, 検索, 置換)`、`regex_replace(s, パターン, 置換[, そのまま])`（グループは `$1`。4 番目に `true` を渡すと置換文字列をそのまま使う）、`regex_match(s, パターン)`、`regex_extract(s, パターン[, グループ])`、`pad_left(s, n[, 文字])`、`pad_right`、`concat(...)`、`csv_line(区切り, 囲み文字, 値...)`（区切り・囲み文字・改行を含む値だけ囲み、囲み文字は二重にする。CSV の 1 行）、`only_digits`、`remove_digits`、`split_part(s, 区切り, n)`、`json_value(json, パス)`（JSON の文字列から値を 1 つ取り出す: `$.data.items[0].name`。オブジェクトと配列は JSON の文字列、ないパスは空）、`normalize_width`（全角英数を半角、半角カナを全角に）、`md5(...)`・`sha1`・`sha256`・`sha384`・`sha512`（値を順につないだものの 16 進ダイジェスト。NULL は空として扱い、すべて NULL なら NULL）、`crc32(...)`・`adler32(...)`（数値）、`uuid()`（ランダムな UUID、バージョン 4）、`random_text()`（0-9 と a-v のランダムな 26 文字）、`vector_text(s)`（`[1, 2.5]` のようなベクトルを `[1.0,2.5]` と書く）、`hex_bytes(s)`（16 進の文字列をバイトごとの 10 進数にして `-` でつなぐ: `e3b0` → `227-176`） |
+| 数値 | `round(x[, 桁])`（四捨五入。負の桁で十の位・百の位…に丸める）、`round_half_even(x[, 桁])`（銀行丸め）、`round_up(x[, 桁])`（切り上げ。0 から遠ざける）、`round_down(x[, 桁])`（切り捨て。0 に近づける）、`floor`、`ceil`、`abs`、`mod(a, b)`、`power(a, b)`（べき乗。`b` が式に書いた 0〜64 の整数なら正確: `power(1.1, 2)` は `1.21`。それ以外は浮動小数点）、`random()`（0 以上 1 未満の乱数。行ごとに変わる）、`random_int()`（ランダムな整数） |
 | 日付 | `today()`、`now()`（式を評価した時点、ローカル時刻）、`make_date(年, 月, 日)`、`year`、`month`、`day`、`quarter`、`day_of_week`（月曜 = 1 … 日曜 = 7）、`day_of_year`、`week_of_year`（ISO 週番号）、`hour`、`minute`、`second`、`add_days(d, n)`、`add_months(d, n)`（31 日は月末日に合わせる）、`add_hours`、`add_minutes`、`add_seconds`、`days_between(開始, 終了)`、`first_day`、`last_day` |
-| 変換 | `to_date(s[, パターン])`、`to_timestamp(s[, パターン])`（パターン省略時は入力ファイルと同じ日付表記を読む: `2026/11/4`、`20261104`、`令和8年11月4日` など）、`format_date(d, パターン)`、`to_text(x[, 小数桁数])`（桁数を指定すると数値をちょうどその桁数で書く: `to_text(60, 1)` は `60.0`）、`to_number`（業務表記を読む）、`to_integer`（小数はリジェクト） |
+| 変換 | `to_date(s[, パターン])`、`to_timestamp(s[, パターン])`（パターン省略時は入力ファイルと同じ日付表記を読む: `2026/11/4`、`20261104`、`令和8年11月4日` など）、`format_date(d, パターン)`、`to_text(x[, 小数桁数])`（桁数を指定すると数値をちょうどその桁数で書く: `to_text(60, 1)` は `60.0`）、`to_number`（業務表記と、`1.5E+05` のような指数表記を読む）、`to_integer`（小数はリジェクト） |
 
 日付パターン: `yyyy`、`yy`、`MM`、`M`、`dd`、`d`、`HH`、`mm`、`ss`、`SSS`。それ以外の文字（`/`、`-`、`年`）はそのまま。英字はシングルクォートで囲む（`'T'`）。正規表現と日付パターンは引用符で囲んだ文字列で書き、実行前に検査する。
 

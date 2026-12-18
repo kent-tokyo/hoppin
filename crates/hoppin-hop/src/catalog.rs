@@ -57,6 +57,7 @@ pub fn transform(type_id: &str) -> Support {
         "CSVInput" | "CsvInput" | "TextFileInput" | "TextFileInput2" => eq("CSV / text reader"),
         "ExcelInput" => eq("Excel reader"),
         "DataSetInput" => eq("csv-input (the data set's file)"),
+        "DataSetOutput" => eq("csv-output (the data set's file)"),
         "TextFileOutput" => eq("CSV writer"),
         "TypeExitExcelWriterTransform" => eq(".xlsx writer"),
         "TableInput" => eq("hoppin db export (query)"),
@@ -131,9 +132,10 @@ pub fn transform(type_id: &str) -> Support {
         "PropertyInput" => eq("properties-input"),
         "CheckSum" => eq("calc"),
         "AdvancedXMLOutput" => eq("xml-output"),
+        "MaskFields" => eq("mask"),
         "RegexEval" | "MultiwayMergeJoin" | "CombinationLookup" | "SetValueField"
         | "NumberRange" | "CloneRow" | "Flattener" | "SampleRows" | "ReservoirSampling"
-        | "DetectLastRow" | "MaskFields" => phase(3),
+        | "DetectLastRow" => phase(3),
 
         // Phase 4: workflows, variables, sub-pipelines.
         "FilesFromResult" | "FilesToResult" | "FileExists" | "SystemInfo" | "ProcessFiles"

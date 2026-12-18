@@ -53,7 +53,7 @@ formats = { amount = "#,##0", day = "dd/MM/yyyy" }  # how the file writes these 
 types = { id = "number" }                           # text from the step (" 70") is read as a number
 ```
 
-`formats` says how the file writes a column: a number format with `,` lets `444,444` match 444444, a number format with decimals (`#.0###`) compares the step's number rounded to as many decimals as the format shows, and a date format fixes the order of day and month. `types = { column = "number" }` reads text the step gives as a number before comparing, as Hop does for number fields in its golden data sets.
+`formats` says how the file writes a column: a number format with `,` lets `444,444` match 444444, a number format with decimals (`#.0###`) compares the step's number rounded to as many decimals as the format shows, and a date format fixes the order of day and month. `types = { column = "number" }` reads text the step gives as a number before comparing, as Hop does for number fields in its golden data sets; `types = { column = "text" }` lets an empty field match NULL or empty text, as Hop writes both the same way.
 
 ## Running tests
 

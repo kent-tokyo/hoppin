@@ -9,41 +9,129 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- Web editor: labels for the `db-query`, `kafka-input` and `kafka-output` steps and the workflow actions `download`, `repeat` and `end-repeat`; `idle-ms`, `max-ms`, `max-rows` and `group-size` are whole numbers; `outer`, `execute`, `keep-input` and `insecure` are yes / no choices. ([#170])
+- Web editor: labels for the `db-query`, `kafka-input`, `kafka-output` and `mask` steps and the workflow actions `download`, `repeat` and `end-repeat`; `idle-ms`, `max-ms`, `max-rows` and `group-size` are whole numbers; `outer`, `execute`, `keep-input` and `insecure` are yes / no choices. ([#170])
+- `mask` step: replaces personal data with a prefix, a running number (or a UUID) and a suffix, the same value always the same masked value with `remember`, also across columns that share a `pattern`; or blanks it (`value = "null"` / `"empty"`). Hop's Mask fields imports into it, with its masking patterns kept in memory or not at all (patterns kept in a database table are not supported yet). Hop transforms unit tests: 80 of 86 pass (from 78) ([#190]).
+- Hop import: Data grid / Generate rows whole numbers with a zero-padding format (`000000`) read as numbers (`000042` → 42) ([#190]).
+
+### Changed
+
+- `hoppin hop import`: rows that reach a Hop output transform also go on to the transforms after it (Hop's outputs pass their rows on; Hoppin's end a branch), and a transform whose rows go nowhere gets a `pass` step to drop them, as Hop does. Before, both stopped the import ("writes data, so no hop can start from it", "go nowhere"). 1,051 of the 2,521 files in Hop 2.20's integration tests now import (41.7 %, from 40.1 %) ([#189]).
+
+### Fixed
+
+- Python release: when the release workflow could not reach GitHub to look for the version tag, it took the version as untagged and built the wheels without publishing them (0.8.2 had to be published by hand); it now tries again and fails instead. A pull request that changes the packaging no longer replaces a pending release run (they shared one queue) ([#190]).
+- SQL Server: reading a table's columns or primary key is retried when SQL Server picks it as a deadlock victim (DDL on other connections at the same time); before, `db-output` could stop with "cannot read the primary key ... chosen as the deadlock victim" ([#188]).
+
+## [0.8.2] - 2026-12-18
+
+Speed: Python gets rows from the engine as Arrow record batches (no temporary files; `iter_batches()`, `collect_arrow()`, `collect_polars()`), `.xlsx` files are read with a streaming reader, and database reads, `group-by`, expressions and CSV output are faster. Also fixes from Apache Hop and Pentaho bug reports checked against Hoppin. The roadmap now lists the order after 0.8.x: 0.9.0 Hop compatibility, 0.9.1 Pentaho `.ktr` / `.kjb` import, 0.9.2 visual column mapping, 0.9.3 step debugging in the GUI, 1.0.0.
+
+**Pull requests:** #152, #183, #184, #185, #186, #187.
+
+### Added
+
+- Python: rows come from the engine as Arrow record batches through the Arrow C stream interface when pyarrow 14 or later is installed: no temporary file and no Python object per value. New `Pipeline.collect_arrow()`, `collect_polars()`, `iter_batches(batch_size)` (batches as the pipeline runs; stopping early stops it) and `arrow_stream()` (for pyarrow, polars, DuckDB or any Arrow library); `Table.to_pandas(dtype_backend="pyarrow")`; a `Table` shows as an HTML table in Jupyter; type hints for the compiled module. Without pyarrow, rows come as Python values as before ([#184]).
+
+### Changed
+
+- Python: `collect()` of one million rows (five columns, from CSV with casts) takes about 0.8 s instead of 1.9 s: Arrow batches are built on their own thread, decimals and dates convert without text, and the extension uses mimalloc (glibc's allocator was slow freeing rows built on the pipeline's threads). The `pandas` extra now installs pyarrow too ([#184]).
+- Faster pipelines: `group-by` with `count_distinct`, `concat`, `median`, `percentile` or `stddev` no longer goes through every value already held for its memory estimate on each row (1,000,000 rows, 1,000 groups: 3.5 s → 0.8 s; larger groups gained more). Expressions work out their result type once instead of on every row, keep values without copying them, and `format_date` builds its text without temporary strings (`filter` + 3 `calc` columns on 1,000,000 rows: 1.7 s → 1.4 s). CSV output reuses its text buffers between rows. Outputs are unchanged. ([#186])
+- Faster database reads: `db-input` from a SQLite file reads the file directly instead of through the async driver's worker thread, which handed over every row on its own (1,000,000 rows: 17.5 s → 1.2 s; incremental read in the load tests 18.1 s → 1.2 s). Rows between the database thread and the pipeline now cross in batches of 256 for every database (PostgreSQL read of 1,000,000 rows: 2.2 s → 1.0 s). Values are the same text SQLite gives, so outputs don't change; a test compares both ways of reading. ([#185])
+- `.xlsx` files are read with elixcee's streaming row reader (elixcee 1.2.0) instead of Calamine's: `convert` of a 300,000-row sheet takes 0.8 s instead of 1.4 s, `inspect` 1.0 s instead of 1.4 s, with the same memory. Output is the same for every Excel fixture and option set; a test reads every `.xlsx` fixture with both readers and compares the cells. Calamine still reads a file elixcee can't open, and a workbook with two sheet names that differ only in case. ([#152])
+- Roadmap: after 0.8.x come 0.9.0 Apache Hop compatibility, 0.9.1 Pentaho `.ktr` / `.kjb` import (`hoppin kettle analyze` / `import`), 0.9.2 visual column mapping like Talend tMap, 0.9.3 step debugging and partial runs in the GUI, then 1.0.0 stability and operations ([#187]).
+
+### Fixed
+
+- Several files read as one input (`file = "data/*.csv"`, also JSON and YAML): an empty file among them (0 bytes) stopped the run with “files read together need the same columns”. It now adds no rows and is skipped. A CSV output with no columns is now an empty file instead of a line with `""`. ([#183])
+- `cast` to `integer` or `decimal` and `to_number()` read scientific notation (`1e3`, `-1.5E+05`, `2.5e-3`), exactly, as databases, JSON and spreadsheets write floats. Type detection still keeps such values as text, so codes like `1E3` stay codes. ([#183])
+- `power(x, n)` is exact when `n` is a whole number written in the expression (0 to 64): `power(0.1, 3)` is `0.001`, not `0.0010000000000000002`. Other exponents (`power(4, 0.5)`, a column) still use floating point.
+- [docs/hop-pain-points.md](docs/hop-pain-points.md) lists Apache Hop and Pentaho PDI bug reports checked against Hoppin and the result of each.
+- `db-input` from SQLite no longer stops with "invalid utf-8 sequence" on a BLOB (or text) that is not UTF-8; it comes out as hex (`0xFF00`), as for other databases. ([#185])
+
+## [0.8.1] - 2026-12-18
+
+Safety and precision: the web editor's preview no longer runs steps that change data, pandas keeps big integers with NULLs exact (nullable `Int64`), and Python's `collect()` no longer writes a temporary Parquet file. Output match with Apache Hop: 78 of the 86 runnable Hop unit tests of Hop 2.20's `transforms` project give Hop's rows (67 in 0.8.0). A new CI job installs the published wheel from PyPI on 3 OS.
+
+**Pull requests:** #178, #179, #180, #181, #182.
+
+### Fixed
+
+- Snowflake staged loads: two loads in one process could get the same temporary folder (the clock read the same on Windows), and one deleted the other's files ([#182]).
+- The web editor's preview no longer runs steps that change data outside the pipeline: a `db-query` whose SQL is not a plain `SELECT` (or that has `execute` or `query-column`), `db-output`, `db-sync`, `dimension`, `kafka-output`, `run-each`, and `http` with a method other than GET / HEAD / OPTIONS. The preview names the step and runs nothing; before, a `db-query` with UPDATE before the previewed step updated the table. ([#179])
+- Python: `to_pandas()` keeps integers exact. An integer column becomes pandas' nullable `Int64`, where before a column with an empty value turned into floats and integers above 2^53 changed (9007199254740993 became 9007199254740992). Boolean columns become `boolean`. `to_polars()` and `to_arrow()` now take their column types from Hoppin's types (`Int64`, `Decimal`, `Date`, `Datetime`), and a database decimal column whose scale the database does not report gets a scale wide enough for its values. ([#179])
+- Python: `collect()` (and every `read_...`) failed on a database `DECIMAL` column with digits after the point ("has more than 0 digits after the point"). It now takes the rows from the engine in memory instead of through a temporary Parquet file. ([#179])
+- Hop unit tests: 78 of the 86 runnable tests of Hop 2.20's `transforms` project now give Hop's rows (67 in 0.8.0) ([#180]). Fixes found by them:
+  - `md5()`, `sha1()`, `sha256()`, `sha384()`, `sha512()`, `crc32()` and `adler32()` give NULL when every value is NULL (as Hop's Add a checksum), not the checksum of nothing.
+  - YAML input: a `|` block that ends the file without a line break no longer gets one.
+  - A pipeline test compares a number exactly before rounding it to the decimals of the column's format, so `0.085` with `#.#` matches `0.085` as written.
+  - `hoppin hop import`: the average of an Integer field is truncated to an integer, as in Hop (Group by and Memory group by); Parquet file output names get Hop's codec extension (`.snappy`, `.gz`, `.zstd`, ...); a JavaScript field that replaces a value with a variable the script never sets is left as it is, and a value for an Integer field is rounded as Hop does; CSV input trims and Vector fields come through in one expression; Generate rows without fields no longer leaves the `row` column Hoppin adds in the rows after the next transform; golden data sets for a transform the pipeline does not have are left out with a note (Hop never checks them).
+
+### Added
+
+- Python tests for every type through Python, pandas, Polars and Arrow (each its own test, all installed in CI). A write / read / failed-load / upsert test runs against MySQL, MariaDB and PostgreSQL in the database CI. After each PyPI release, `hoppin` is installed from PyPI on Linux, macOS and Windows and run. ([#179])
+- Web UI: preview tables (file check, Excel and step previews) sort by a column when its header is clicked (ascending, descending, back to file order; numbers by value, empty cells last) and can be filtered per column (text, `>1000`-style number comparisons, `=` whole cell, `!` exclude; case and full-width / half-width ignored). Only the rows on screen are sorted and filtered.
+- `diff` step `align = true` (Hop's Merge rows "align input layouts"): the inputs may have different columns; the output has the reference's columns and then the compared rows' others, NULL where a row's version lacks one ([#180]).
+- `hex_bytes(s)`: hex text as its bytes in decimal joined with `-` (`e3b0` → `227-176`); Hop's Add a checksum with the result as a string imports to it ([#180]).
+- Pipeline tests: `types = { column = "text" }` lets an empty field match NULL or empty text, as Hop writes both; Hop unit tests set it for String fields ([#180]).
+- `hoppin hop import` converts Hop's Data set output to a `csv-output` on the data set's CSV file, its fields in order ([#180]).
+
+## [0.8.0] - 2026-12-18
+
+Hoppin from Python: `pip install hoppin` gives one wheel per OS (Python 3.9 or later) that runs pipelines and workflows, imports Apache Hop files, reads files into tables for pandas / Polars / Arrow and builds pipelines step by step, all in Hoppin's engine.
+
+**Pull requests:** #162 (reviewed and closed; its work lands here), #177.
+
+### Added
+
+- Python package `hoppin` (crates/hoppin-python, PyO3 + maturin; Python 3.9 or later, one abi3 wheel per OS). `hoppin.run()` runs a pipeline or workflow file and returns what it did; `read_csv` / `read_excel` / `read_json` / `read_parquet` / `read_xml` / `read_db` return a `Table` with typed Python values (`Decimal`, `date`, `datetime`) that converts to pandas, Polars or Arrow; `scan_...` starts a pipeline built step by step (`filter`, `calc`, `cast`, `group_by`, `join`, `lookup`, ..., any step with `step()`), run with `collect()`, `write_csv` / `write_excel` / `write_json` / `write_parquet` / `write_db`, or saved as a definition for `hoppin run`. Runs release the GIL; errors raise `hoppin.HoppinError` with the command line's messages. See docs/python.md. Wheels for Linux (x86_64, aarch64), macOS (Apple silicon, Intel) and Windows are published to PyPI with each release (`release-python.yml`, Trusted Publishing). ([#177])
+- `hoppin.import_hop("x.hpl")` converts an Apache Hop pipeline or workflow in memory, like `hoppin hop import` (a workflow brings every file it runs). On the result, `validate()` opens the inputs and checks every step's columns without running anything, `run(params=...)` runs it, `save()` writes the definitions next to the Hop files, and `notes` lists what was not carried over. ([#177])
+
+## [0.7.3] - 2026-12-18
+
+Hop import reaches its goal: 1,009 of the 2,521 pipelines and workflows in Apache Hop 2.20's integration tests import (40.0 %, from 35.0 % in 0.7.0), and 22.0 % import without any warning (goal 20 %). New: Kafka input and output, YAML input, row counts and SQL from each row in `db-query`, median / percentile / standard deviation aggregates, and Hop's JSON normalize input, Simple mapping (placed inline), Execute SQL script, Sorted merge and more. Transforms with a Hoppin equivalent: 80.6 %.
+
+**Pull requests:** #172, #173, #174, #175, #176.
+
+### Added
+
 - `hoppin hop import` converts Hop's JSON normalize input (as `json-input`), Simple mapping (the sub-pipeline's transforms placed inline, with renames for the mapped fields), Mapping input / output in a sub-pipeline imported on its own (`from-result` / `to-result`) and Database lookup's “do not pass the row if the lookup fails”. In Hop 2.20's integration tests 1,009 of 2,521 files import (40.0 %), the 0.7.3 goal. ([#175])
+
 - `group-by` aggregates `median`, `percentile(column, p)` (interpolated, as Hop), `percentile_nearest(column, p)`, `stddev`, `stddev_sample`, `first_value` and `last_value` (empty values included). `db-query` with `execute = true` takes the SQL from each row with `query-column`. `hoppin hop import` converts Hop's Execute row SQL script, Sorted merge, Formula's SUM and Group by's median, percentile, standard deviation and first / last including null. In Hop 2.20's integration tests 993 of 2,521 files import (39.4 %); 80.1 % of transforms have an equivalent. ([#174])
+
 - `db-query` with `execute = true` can count the rows its statements inserted, updated (MERGE included), deleted and read (`inserted`, `updated`, `deleted`, `read`) and may end a branch; statements are split outside quotes and `--` / `/* */` comments. `json-input` reads YAML (`format = "yaml"`, or a `.yaml` / `.yml` file): a list, one mapping or several documents. `hoppin hop import` converts Hop's Execute SQL script run once (with its count fields and SQL from a file), YAML input from a file, Field splitter fields found by an ID, Formula's NA / ISNA / IFNA, and Data grid Binary fields (kept as text). In Hop 2.20's integration tests 984 of 2,521 files import (39.0 %); 21.9 % import without any warning. ([#173])
+
 - Pipeline steps `kafka-input` (read every partition of a Kafka topic until it goes quiet: key, message, topic, partition, offset, timestamp) and `kafka-output` (send rows as records, with a key and a topic per row if wanted), through a Kafka client written in Rust. `hoppin hop import` converts Hop's Kafka consumer (when its sub-pipeline only passes the records on), Kafka producer and Get records from stream. In Hop 2.20's integration tests 971 of 2,521 files import (38.5 %). Opt-in broker test: `HOPPIN_TEST_KAFKA_SERVERS`. ([#172])
+
+### Fixed
+
+- `hoppin hop import` read `${PROJECT_HOME}` files from a doubled path when the pipeline was given as a relative path. ([#175])
+- `hoppin hop import` left out a rename made on Select values' meta-data tab, and wrote settings into the `[[input]]` data sets of imported Hop unit tests that `hoppin test` then refused. ([#175])
+
+## [0.7.2] - 2026-12-18
+
+Output match with Apache Hop reaches its goal: 58 of 61 runnable Hop unit tests pass on the imported pipelines (95 %, from 51). New: `diff` reports what changed as JSON and keeps columns from either version, `split-rows` handles enclosed parts, `to_text` writes a fixed number of decimals, and `regex_replace` can use its replacement as written.
+
+**Pull requests:** #165, #166, #167, #168, #169, #171. (#166–#171 were merged while the release ran and are part of it.)
+
+### Added
+
 - `run-each` runs once per group of rows (`group`, `group-size`), handing the rows to the child as result rows, and can output what the child hands back (`results`). `hoppin hop import` converts Hop's Pipeline executor with a group size or a group field, and its result rows. ([#171])
+
 - Workflow actions `download` (save what a URL answers to a file, with headers, a proxy and test-server certificates), `repeat` (run a pipeline or workflow until a value is set or an `end-repeat` action runs; `wait`, `max`) and `end-repeat`. `json-input` reads a document that is one object as one row with `path = "$"`. `${HOPPIN_TEMP}` is the system's temporary folder. `hoppin hop import` converts Hop's HTTP, Repeat and End repeat actions, JSON input with the file name in a field fed by Get variables, JSONPaths without `[*]`, and `${java.io.tmpdir}`. In Hop 2.20's integration tests 959 of 2,521 files import (38.0 %). ([#171])
+
 - Pipeline step `db-query`: a query run once per row with `?` filled from the row's columns (adds the result's columns, optionally keeping rows with no match, or only the result), or statements run per row for their effect (`execute = true`). `hoppin hop import` converts Hop's Database join, Table input fed by another transform (`?` values) and Execute SQL script run for each row. In Hop 2.20's integration tests 937 of 2,521 files import (37.2 %). ([#169])
 
 - Pipeline step `repeat` (fill down: carry a value to the following rows when it is empty, only from a group's first row, or when a condition holds) and workflow action `join` (parallel branches meet and what follows runs once; it fails when a branch did not reach it). New function `vector_text`. `hoppin hop import` converts Hop's Repeat fields, the Join action and Select values to Vector. In Hop 2.20's integration tests 925 of 2,521 files import (36.7 %); 63 of 66 runnable Hop unit tests pass. ([#168])
 
 - `run-each` takes `file-column`: each row names the pipeline or workflow to run (a Hop `.hpl` / `.hwf` name runs the `.hoppin.toml` imported next to it). Functions `random()`, `random_int()`, `random_text()` and `uuid()`. `hoppin hop import` converts Pipeline executor with the file name in a field, Generate random value, Vector fields (kept as text such as `[0.1,0.2]`) and CrateDB connections (through the PostgreSQL protocol, with a note that CrateDB has no transactions). In Hop 2.20's integration tests 917 of 2,521 files import (36.4 %). ([#167])
 
-### Added
-
 - `${HOPPIN_DIR}`: the folder of the definition being run. `hoppin hop import` writes Hop's `PROJECT_HOME` as `${HOPPIN_DIR}` (or `${HOPPIN_DIR}/..` from a subfolder) instead of a fixed path, so an imported project keeps working when it moves and no longer carries a warning for it; Hop's Data set input imports as a `csv-input` of the data set's file (read by position, with the data set's names and types). In Hop 2.20's integration tests the files that import without any warning go from 13.8 % to 20.0 % (505 of 2,521), the 0.7.3 goal. ([#166])
-
-### Fixed
-
-- `hoppin hop import` read `${PROJECT_HOME}` files from a doubled path when the pipeline was given as a relative path. ([#175])
-- `hoppin hop import` left out a rename made on Select values' meta-data tab, and wrote settings into the `[[input]]` data sets of imported Hop unit tests that `hoppin test` then refused. ([#175])
-- `hoppin hop import` wrote a wrong relative path to a Hop data set file when one of the folders was reached through a symbolic link (macOS's `/var` is `/private/var`). ([#171])
-
-## [0.7.2] - 2026-12-18
-
-Output match with Apache Hop reaches its goal: 58 of 61 runnable Hop unit tests pass on the imported pipelines (95 %, from 51). New: `diff` reports what changed as JSON and keeps columns from either version, `split-rows` handles enclosed parts, `to_text` writes a fixed number of decimals, and `regex_replace` can use its replacement as written.
-
-**Pull requests:** #165.
-
-### Added
 
 - `diff` takes `changes` (a column with what changed as JSON, like Hop's merge rows difference field) and `keep` (columns copied from the old or new row, `keep = { old_name = "reference.name" }`); `split-rows` takes `enclosure` (`a,"b, c"` splits into `a` and `b, c`); `to_text(x, decimals)` writes a number with exactly that many decimals (`60.0`); `regex_replace` takes a 4th argument `true` to use the replacement as written. `hoppin hop import` uses them for Hop's Merge rows (diff field, pass-through fields), Split field to rows (enclosure), Select values number-to-text masks and Replace in string without regular expressions. ([#165])
 
 ### Fixed
 
+- `hoppin hop import` wrote a wrong relative path to a Hop data set file when one of the folders was reached through a symbolic link (macOS's `/var` is `/private/var`). ([#171])
 - Hop unit tests on the imported pipelines: 58 of 61 now pass (95 %, from 51), the 0.7.2 target. Fixes found by them: a Hop data set file is read by position like Hop does (its header names may differ from the field names); `regex_replace` replaces empty matches next to another match as Java and Python do (`\s*` → " " turns `a b` into ` a  b `); Hop data grid values and Replace in string replacements keep their leading and trailing spaces; a number in a condition (`AND(2; 3)` in a Formula) is true unless it is zero; Replace in string with `$` or `\` in a plain (non-regex) replacement no longer reads it as a group. ([#165])
 
 ## [0.7.1] - 2026-12-18
@@ -670,7 +758,11 @@ First published release (`hoppin` (CLI, `cargo install hoppin`), `hoppin-core`, 
 
 - `--on-missing delete`: months with no file are now deleted without being required in the stage checks, so the run no longer aborts; a run where every month is cleared skips the stage entirely. Cleared months are recorded in the new `cleared_periods` history column ([#7])
 
-[Unreleased]: https://github.com/kent-tokyo/hoppin/compare/v0.7.2...HEAD
+[Unreleased]: https://github.com/kent-tokyo/hoppin/compare/v0.8.2...HEAD
+[0.8.2]: https://github.com/kent-tokyo/hoppin/compare/v0.8.1...v0.8.2
+[0.8.1]: https://github.com/kent-tokyo/hoppin/compare/v0.8.0...v0.8.1
+[0.8.0]: https://github.com/kent-tokyo/hoppin/compare/v0.7.3...v0.8.0
+[0.7.3]: https://github.com/kent-tokyo/hoppin/compare/v0.7.2...v0.7.3
 [0.7.2]: https://github.com/kent-tokyo/hoppin/compare/v0.7.1...v0.7.2
 [0.7.1]: https://github.com/kent-tokyo/hoppin/compare/v0.7.0...v0.7.1
 [0.7.0]: https://github.com/kent-tokyo/hoppin/compare/v0.6.3...v0.7.0
@@ -760,12 +852,26 @@ First published release (`hoppin` (CLI, `cargo install hoppin`), `hoppin-core`, 
 [#173]: https://github.com/kent-tokyo/hoppin/pull/173
 [#174]: https://github.com/kent-tokyo/hoppin/pull/174
 [#175]: https://github.com/kent-tokyo/hoppin/pull/175
+[#176]: https://github.com/kent-tokyo/hoppin/pull/176
+[#177]: https://github.com/kent-tokyo/hoppin/pull/177
+[#179]: https://github.com/kent-tokyo/hoppin/pull/179
+[#180]: https://github.com/kent-tokyo/hoppin/pull/180
+[#182]: https://github.com/kent-tokyo/hoppin/pull/182
+[#184]: https://github.com/kent-tokyo/hoppin/pull/184
+[#185]: https://github.com/kent-tokyo/hoppin/pull/185
+[#186]: https://github.com/kent-tokyo/hoppin/pull/186
+[#187]: https://github.com/kent-tokyo/hoppin/pull/187
+[#188]: https://github.com/kent-tokyo/hoppin/pull/188
+[#189]: https://github.com/kent-tokyo/hoppin/pull/189
+[#190]: https://github.com/kent-tokyo/hoppin/pull/190
 [#159]: https://github.com/kent-tokyo/hoppin/pull/159
 [#158]: https://github.com/kent-tokyo/hoppin/pull/158
 [#157]: https://github.com/kent-tokyo/hoppin/pull/157
 [#156]: https://github.com/kent-tokyo/hoppin/pull/156
 [#155]: https://github.com/kent-tokyo/hoppin/pull/155
 [#154]: https://github.com/kent-tokyo/hoppin/pull/154
+[#152]: https://github.com/kent-tokyo/hoppin/pull/152
+[#183]: https://github.com/kent-tokyo/hoppin/pull/183
 [#153]: https://github.com/kent-tokyo/hoppin/pull/153
 [#149]: https://github.com/kent-tokyo/hoppin/pull/149
 [#148]: https://github.com/kent-tokyo/hoppin/pull/148

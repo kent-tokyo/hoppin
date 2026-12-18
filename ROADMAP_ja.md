@@ -18,9 +18,9 @@
 
 ## 現状
 
-現行バージョンは 0.7.2（[リリース](https://github.com/kent-tokyo/hoppin/releases)。crates.io: `hoppin`・`hoppin-core`・`hoppin-encoding`・`hoppin-csv`・`hoppin-excel`・`hoppin-db`・`hoppin-engine`・`hoppin-hop`・`hoppin-server`・`hoppin-snowflake`）。実装済み: CJK 文字コードの CSV 読み込みと自動判定、業務の数値表記を含む正確な型推論、Excel 読み込み（Apache POI で読めないファイルを含む）と `.xlsx` 出力、`hoppin inspect` / `convert` / `doctor` / `serve`、CSV・Excel から Snowflake（`hoppin replace --execute`）と PostgreSQL / MySQL / MariaDB / SQLite（`hoppin db load`）への期間洗い替え（`--skip-unchanged` は取込のフィンガープリントで判定）、Webhook 通知、Web UI のプレビュー版（ファイルの確認、5 言語の画面）、AI クライアント向け MCP サーバー（`hoppin mcp`）。0.3.0 で追加: 取込時の列マッピング、欧州の文字コードと数値・日付書式、期間洗い替えの変化量ガード（`--max-change`）、Apache Hop プロジェクトの解析・変換・出力比較（`hoppin hop analyze` / `import` / `compare`）、パイプライン定義ファイル（`hoppin run`）、グラフ型エンジン（分岐・合流・エラー経路・ステップの並列実行）。Phase 0〜2 は 0.3.0 でまとめてリリースし（0.3.0 は crates.io に公開できなかったため 0.3.1 として公開）、0.2.0 は欠番。0.3.1 で追加: 計算式と `calc`・`map`・`if-null` ステップ、ディスク退避付きの `sort`・`group-by`・`unique`（Phase 3）。0.4.0 で追加（Phase 3）: `join`・`lookup`・`db-lookup`・`switch`・`append`・`validate`・`sequence`・`split`・`split-rows`・`pivot`・`unpivot`・`window`（lag / lead）・`diff`。それぞれ Apache Hop の対応する Transform から変換できる。0.4.1 で追加: `dimension`（緩やかに変化するディメンション、タイプ 2）。これで Phase 3 は完了。0.5.0 で追加（Phase 4）: リトライ・並列分岐・通知付きのワークフロー、`.hwf` の取り込み、`--env-file`、`${NAME:-default}`、`hoppin vars`、`hoppin run --json`。0.5.1 で追加（Phase 4.1）: `hoppin hop analyze` のファイルごとの移行状態（Ready / Ready with warnings / Partial / Planned / Unsupported）と、Hop のコピー・移動設定の引き継ぎ。0.6.0 で追加（Phase 5）: SQL Server、Oracle、JSON、REST API 入力、Parquet、Amazon S3、SFTP。PostgreSQL の `COPY`、キーによる upsert / update / delete / insert-new、チェックポイント付きの増分読み込み、`hoppin db copy`。Web のパイプライン・ワークフローエディター。0.6.1 で追加（Phase 5.1）: 同じ時刻の行をキーで区別する増分チェックポイント、遅れて届く行を読み直す `lookback`、最初のコミット前にすべての DB 出力を検証。Web GUI では SQLite に残る実行履歴、スケジュール実行、キャンセル、接続設定の保存、ワークフローの途中再開。0.6.2 で追加（Phase 5.2）: 照合順序に関係なくバイナリ順で比べる増分の文字列キー、キーが分からないときの警告、ローカル状態を Git から除外、実際の Snowflake アカウントでのテスト（任意実行）。Web GUI では出力ごとの実行結果、停止中に過ぎたスケジュールの実行、実行履歴のエクスポート、コンピューター起動時に開始する `hoppin service`。Hop 移行では複数ファイルの一括入力、パイプラインのテスト、対応 Transform の追加。0.6.3 の新機能: パイプラインのテストを型を考慮して照合（`typed` / `strict` / `compatible`、NULL と空文字の区別、時刻の誤判定の修正）。実行できる Hop のユニットテスト 51 件中 43 件が成功。0.7.0 の新機能（Phase 7）: ワークフローのアクション間での行の受け渡し（`to-result` / `from-result`）、Hop の Formula、クロス結合、テンプレートから書く `xml-output`、チェックサム関数、`properties-input`、`file-list` でのファイル内容の読み込みと正規表現によるファイル名指定。Hop 2.20 の integration-tests のファイルの 35.0 % を取り込めるようになり（30.2 % から）、実行できる Hop のユニットテスト 61 件中 51 件が成功。0.7.1 の新機能: Formula の優先順位の修正、大きなキーグループの結合のストリーミング、パイプラインのテストファイルの厳密な読み込み。0.7.2 の新機能: 実行できる Hop のユニットテスト 61 件中 58 件が成功（95 %）。
+現行バージョンは 0.8.2（[リリース](https://github.com/kent-tokyo/hoppin/releases)。crates.io: `hoppin`・`hoppin-core`・`hoppin-encoding`・`hoppin-csv`・`hoppin-excel`・`hoppin-db`・`hoppin-engine`・`hoppin-hop`・`hoppin-server`・`hoppin-snowflake`）。実装済み: CJK 文字コードの CSV 読み込みと自動判定、業務の数値表記を含む正確な型推論、Excel 読み込み（Apache POI で読めないファイルを含む）と `.xlsx` 出力、`hoppin inspect` / `convert` / `doctor` / `serve`、CSV・Excel から Snowflake（`hoppin replace --execute`）と PostgreSQL / MySQL / MariaDB / SQLite（`hoppin db load`）への期間洗い替え（`--skip-unchanged` は取込のフィンガープリントで判定）、Webhook 通知、Web UI のプレビュー版（ファイルの確認、5 言語の画面）、AI クライアント向け MCP サーバー（`hoppin mcp`）。0.3.0 で追加: 取込時の列マッピング、欧州の文字コードと数値・日付書式、期間洗い替えの変化量ガード（`--max-change`）、Apache Hop プロジェクトの解析・変換・出力比較（`hoppin hop analyze` / `import` / `compare`）、パイプライン定義ファイル（`hoppin run`）、グラフ型エンジン（分岐・合流・エラー経路・ステップの並列実行）。Phase 0〜2 は 0.3.0 でまとめてリリースし（0.3.0 は crates.io に公開できなかったため 0.3.1 として公開）、0.2.0 は欠番。0.3.1 で追加: 計算式と `calc`・`map`・`if-null` ステップ、ディスク退避付きの `sort`・`group-by`・`unique`（Phase 3）。0.4.0 で追加（Phase 3）: `join`・`lookup`・`db-lookup`・`switch`・`append`・`validate`・`sequence`・`split`・`split-rows`・`pivot`・`unpivot`・`window`（lag / lead）・`diff`。それぞれ Apache Hop の対応する Transform から変換できる。0.4.1 で追加: `dimension`（緩やかに変化するディメンション、タイプ 2）。これで Phase 3 は完了。0.5.0 で追加（Phase 4）: リトライ・並列分岐・通知付きのワークフロー、`.hwf` の取り込み、`--env-file`、`${NAME:-default}`、`hoppin vars`、`hoppin run --json`。0.5.1 で追加（Phase 4.1）: `hoppin hop analyze` のファイルごとの移行状態（Ready / Ready with warnings / Partial / Planned / Unsupported）と、Hop のコピー・移動設定の引き継ぎ。0.6.0 で追加（Phase 5）: SQL Server、Oracle、JSON、REST API 入力、Parquet、Amazon S3、SFTP。PostgreSQL の `COPY`、キーによる upsert / update / delete / insert-new、チェックポイント付きの増分読み込み、`hoppin db copy`。Web のパイプライン・ワークフローエディター。0.6.1 で追加（Phase 5.1）: 同じ時刻の行をキーで区別する増分チェックポイント、遅れて届く行を読み直す `lookback`、最初のコミット前にすべての DB 出力を検証。Web GUI では SQLite に残る実行履歴、スケジュール実行、キャンセル、接続設定の保存、ワークフローの途中再開。0.6.2 で追加（Phase 5.2）: 照合順序に関係なくバイナリ順で比べる増分の文字列キー、キーが分からないときの警告、ローカル状態を Git から除外、実際の Snowflake アカウントでのテスト（任意実行）。Web GUI では出力ごとの実行結果、停止中に過ぎたスケジュールの実行、実行履歴のエクスポート、コンピューター起動時に開始する `hoppin service`。Hop 移行では複数ファイルの一括入力、パイプラインのテスト、対応 Transform の追加。0.6.3 の新機能: パイプラインのテストを型を考慮して照合（`typed` / `strict` / `compatible`、NULL と空文字の区別、時刻の誤判定の修正）。実行できる Hop のユニットテスト 51 件中 43 件が成功。0.7.0 の新機能（Phase 7）: ワークフローのアクション間での行の受け渡し（`to-result` / `from-result`）、Hop の Formula、クロス結合、テンプレートから書く `xml-output`、チェックサム関数、`properties-input`、`file-list` でのファイル内容の読み込みと正規表現によるファイル名指定。Hop 2.20 の integration-tests のファイルの 35.0 % を取り込めるようになり（30.2 % から）、実行できる Hop のユニットテスト 61 件中 51 件が成功。0.7.1 の新機能: Formula の優先順位の修正、大きなキーグループの結合のストリーミング、パイプラインのテストファイルの厳密な読み込み。0.7.2 の新機能: 実行できる Hop のユニットテスト 61 件中 58 件が成功（95 %）。0.7.3 の新機能: Kafka、YAML 入力、`db-query`（行ごとの SQL、件数）、中央値・パーセンタイル・標準偏差、`repeat`、グループ単位・ファイル名指定の `run-each`、`${HOPPIN_DIR}`。Hop の結合テストのファイルの 40.0 % を取り込め、22.0 % は警告なし。0.8.0 の新機能（Phase 8）: Python パッケージ（`pip install hoppin`）。定義の実行、Apache Hop ファイルの取り込み（`hoppin.import_hop(...).validate()` / `.run()`）、pandas・Polars・Arrow に渡せる表への読み込み、パイプラインの組み立て。 0.8.1 で追加: Web のプレビューは DB への書き込みや書き込み API を呼ぶステップを実行しない、NULL を含む整数を pandas で正確に扱う（`Int64`）、型ごとの往復テストと MySQL / MariaDB / PostgreSQL を使う Python テスト、PyPI 公開後のインストールテスト。Hop のユニットテストは 86 件中 78 件が成功。0.8.2 で追加: Python は Arrow C stream インターフェースで行を Arrow のレコードバッチとして受け取る（`iter_batches()`・`collect_arrow()`・`collect_polars()`・`arrow_stream()`）、100 万行の `collect()` が約 2.3 秒から約 0.8 秒に、コピーなしの `to_pandas(dtype_backend="pyarrow")`、Jupyter での表表示、型ヒント。
 
-次: 0.8.0 で Python バインディング（Phase 8）、0.9.0 → 1.0.0 で本番運用・配布（Phase 9）。Web GUI（Phase 6）は毎リリースで少しずつ出す。この順序は 0.6.1 の外部評価（総合 84.3、Apache Hop 83.6。残る大きな差は Hop 互換性 −23、Snowflake −11）に従う。
+次: 0.9.0 Apache Hop 互換性（Phase 9）→ 0.9.1 Pentaho の `.ktr` / `.kjb` の取り込み（Phase 10）→ 0.9.2 ビジュアルな列マッピング（Phase 11）→ 0.9.3 GUI でのステップのデバッグと部分実行（Phase 12）→ 1.0.0 安定性と本番運用（Phase 13）。0.8.x のパッチリリースでは精度・速度・メモリ使用量の改善を続ける。Web GUI（Phase 6）は毎リリースで少しずつ出す。主な比較対象は Apache Hop、Pentaho Data Integration（Kettle）、Talend Studio、KNIME。
 
 ## 計画
 
@@ -37,8 +37,12 @@
 | 5.2 | 信頼性の仕上げ: 文字列キーの順序、出力ごとの実行結果、停止中のスケジュール、Snowflake 実機テスト | 0.6.2 | 完了 |
 | 6 | Web GUI・テスト・運用管理（並行。毎リリースで出す） | 0.6.x → 0.7.0 | 継続 |
 | 7 | Apache Hop 互換性: ファイル取り込み率、出力の一致、Hop 自身のテスト | 0.7.0 | 3〜4 週 |
-| 8 | Python バインディング | 0.8.0 | 3〜4 週 |
-| 9 | 本番運用・配布・移行事例 | 0.9.0 → 1.0.0 | 3〜4 週 |
+| 8 | Python バインディング、Arrow での受け渡し、精度と速度 | 0.8.0 → 0.8.x | 完了（0.8.2） |
+| 9 | Apache Hop 互換性: 取り込み 50%、出力一致 100 件、子パイプライン | 0.9.0 | 3〜4 週 |
+| 10 | Pentaho の `.ktr` / `.kjb` の取り込み（`hoppin kettle analyze` / `import`） | 0.9.1 | 2〜3 週 |
+| 11 | ビジュアルな列マッピング（Talend の tMap 相当） | 0.9.2 | 3〜4 週 |
+| 12 | GUI でのステップのデバッグと部分実行（KNIME 相当） | 0.9.3 | 2〜3 週 |
+| 13 | 安定性と本番運用、配布、移行事例 | 1.0.0 | 3〜4 週 |
 
 1 名専任・既存コードを活用した場合の概算。代表的なバッチ ETL 業務を対象とし、Hop の全プラグインの網羅は含めない。Snowflake の一括投入は並行トラック（後述）として進め、準備ができたリリースに入れる。
 
@@ -199,29 +203,63 @@ Apache Hop 2.20 自身の integration-tests で測定し（[互換性レポー�
 - [ ] Hop との出力の一致: 取り込んだパイプラインで Hop 自身のユニットテスト、`hoppin hop compare`
 - [ ] このリポジトリ外の Hop プロジェクト（目標 100 件）
 
-| 指標 | 0.6.1 | 0.7.0 目標 | 0.7.0 結果 | 1.0.0 |
-|---|---:|---:|---:|---:|
-| 対応のある Transform 使用数 | 73.4% | 80% | 78.8% | 90% |
-| 対応のある Action 使用数 | 82.1% | 90% | 90.8% | 95% |
-| 対応予定のないプラグインを除く Transform 使用数 | 85.7% | 92% | 92.0% | 97% |
-| 取り込めるファイル（警告付きを含む） | 17.4% | 35% | 35.0% | 60% |
-| 外部プロジェクトの移行成功率 | 未測定 | 70% | 未測定 | 90% |
-| 対応済み機能の出力一致率（成功する Hop ユニットテスト） | 未測定 | 99.9% | 95%（61 件中 58 件） | 100% |
+| 指標 | 0.6.1 | 0.7.0 目標 | 0.7.0 結果 | 0.7.3 結果 | 1.0.0 |
+|---|---:|---:|---:|---:|---:|
+| 対応のある Transform 使用数 | 73.4% | 80% | 78.8% | 80.6% | 90% |
+| 対応のある Action 使用数 | 82.1% | 90% | 90.8% | 91.3% | 95% |
+| 対応予定のないプラグインを除く Transform 使用数 | 85.7% | 92% | 92.0% | 93.8% | 97% |
+| 警告なしで取り込めるファイル | 未測定 | — | 13.8% | 22.0%（目標 20%） | — |
+| 取り込めるファイル（警告付きを含む） | 17.4% | 35% | 35.0% | 40.0%（目標 40%） | 60% |
+| 外部プロジェクトの移行成功率 | 未測定 | 70% | 未測定 | 未測定 | 90% |
+| 対応済み機能の出力一致率（成功する Hop ユニットテスト） | 未測定 | 99.9% | 84%（61 件中 51 件） | 77%（86 件中 67 件） | 100% |
 
 ## Phase 8 — Python バインディング（0.8.0）
 
-- [ ] PyO3 + maturin、`pip install hoppin`（PyPI の Trusted Publishing は登録済み）
-- [ ] Python からパイプライン・ワークフローを実行。Hoppin の読み込み機能で Excel・CSV を読む
-- [ ] Python でパイプラインを組む（`hoppin.read_excel(...).filter(...).group_by(...)`）、DB への upsert
-- [ ] Polars / Arrow、pandas との受け渡し。Jupyter（P2）
+- [x] PyO3 + maturin、`pip install hoppin`（PyPI の Trusted Publishing は登録済み）
+- [x] Python からパイプライン・ワークフローを実行。Hoppin の読み込み機能で Excel・CSV を読む
+- [x] Python でパイプラインを組む（`hoppin.read_excel(...).filter(...).group_by(...)`）、DB への upsert
+- [x] Polars / Arrow、pandas との受け渡し。Jupyter（0.8.2: Arrow C stream、`iter_batches()`、`collect_arrow()` / `collect_polars()`、一時ファイルなし）
+- [x] NULL を含む整数を pandas で正確に、型の往復テスト、Python からの DB テスト、PyPI 公開後のインストールテスト（0.8.1）
+- [x] Web のプレビューは DB に書き込まない（0.8.1）
 
-## Phase 9 — 本番運用・配布（0.9.0 → 1.0.0）
+## Phase 9 — Apache Hop 互換性（0.9.0）
+
+- [ ] 取り込めるファイル: 40% → 50%。警告なし: 22% → 35%
+- [ ] 出力の一致: 成功する Hop ユニットテストを 100 件以上に（0.8.1 で 78 件）
+- [ ] 子パイプラインだけが原因で Partial のワークフロー、親子ファイルの依存関係
+- [ ] Mask Fields、Enhanced JSON Output、SFTP の put / get アクション
+- [ ] Python: 多数の Hop ファイルをまとめて診断（フォルダーに対する `hoppin.import_hop`）
+
+## Phase 10 — Pentaho Data Integration の取り込み（0.9.1）
+
+Pentaho Data Integration（Kettle）は Apache Hop の元になったツールなので、`.ktr`（トランスフォーメーション）と `.kjb`（ジョブ）の取り込みには Hop の取り込み処理の大部分を再利用できる。
+
+- [ ] `hoppin kettle analyze` / `hoppin kettle import`: `hoppin hop` と同じ状態レポートと TOML 出力
+- [ ] Kettle のステップ名・ジョブエントリー名を Hop の対応するものに変換。Kettle だけのステップは一覧にする
+- [ ] リポジトリ接続と共有オブジェクト（`shared.xml`）はパラメーターにし、パスワードは書き出さない
+
+## Phase 11 — ビジュアルな列マッピング（0.9.2）
+
+Talend の tMap のようなマッピング編集画面を Web GUI に作る。
+
+- [ ] 入力列・式・出力列・出力の型を並べて表示。ドラッグ＆ドロップ
+- [ ] 型変換、ルックアップと結合、NULL の扱い、条件を同じ画面で
+- [ ] マッピング結果の行をその場でプレビュー
+
+## Phase 12 — ステップのデバッグと部分実行（0.9.3）
+
+- [ ] 選んだステップまでパイプラインを実行し、どのステップの行も確認できる（KNIME 相当）
+- [ ] 前のステップの行をキャッシュし、途中のステップから再実行
+- [ ] 行の条件で止めるブレークポイント
+
+## Phase 13 — 安定性と本番運用（1.0.0）
 
 - [ ] 公式 Docker イメージ（最小、非 root、CI で脆弱性スキャン。Hop の不満点）
 - [ ] `hoppin serve` の Windows サービス・systemd・launchd 設定
 - [ ] 監査ログ、Prometheus メトリクス、スケジュール実行の失敗通知
 - [ ] パイプライン・ワークフローの Git 管理支援
-- [ ] 同じマシンでの Apache Hop とのベンチマーク公開、移行事例の公開
+- [ ] 大きなデータでの省メモリ、DB ルックアップのキャッシュ、SQL のバッチ実行、Kafka のオフセット
+- [ ] 同じマシンでの Apache Hop・Pentaho・Polars・DuckDB とのベンチマーク公開、移行事例の公開
 - [ ] 下記の到達基準を測定
 - [ ] 挙動の変更はマイナーリリースでだけ行い、必ず CHANGELOG に記載（Hop の不満点）
 

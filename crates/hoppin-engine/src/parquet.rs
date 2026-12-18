@@ -18,7 +18,7 @@ use arrow_array::types::{
 };
 use arrow_array::{
     Array, ArrayRef, BooleanArray, Date32Array, Decimal128Array, Float64Array, Int64Array,
-    RecordBatch, StringArray, TimestampMicrosecondArray,
+    RecordBatch, TimestampMicrosecondArray,
 };
 use arrow_schema::{DataType as A, Field as AField, Schema as ASchema, TimeUnit};
 use chrono::{Datelike, NaiveDate, Timelike};
@@ -413,6 +413,32 @@ impl ParquetWriter {
     }
 }
 
+/// The Arrow schema for Hoppin columns (every column nullable).
+pub fn arrow_schema(fields: &[Field]) -> Arc<ASchema> {
+    Arc::new(ASchema::new(
+        fields
+            .iter()
+            .map(|f| AField::new(f.name.clone(), arrow_type(f.ty), true))
+            .collect::<Vec<_>>(),
+    ))
+}
+
+/// Rows as an Arrow record batch with [`arrow_schema`]'s schema for
+/// `fields`. `first`: the number of the first row (for messages).
+pub fn record_batch(
+    schema: Arc<ASchema>,
+    fields: &[Field],
+    rows: &[Vec<Value>],
+    first: u64,
+) -> Result<RecordBatch, String> {
+    let columns = fields
+        .iter()
+        .enumerate()
+        .map(|(c, f)| column(f, c, rows, first))
+        .collect::<Result<Vec<ArrayRef>, String>>()?;
+    RecordBatch::try_new(schema, columns).map_err(|e| e.to_string())
+}
+
 fn arrow_type(t: DataType) -> A {
     match t {
         DataType::Boolean => A::Boolean,
@@ -442,23 +468,39 @@ fn scaled(text: &str, scale: u8) -> Result<i128, String> {
             "{text} has more than {scale} digits after the point; round it first (for example with a calc step) or widen the column's scale"
         ));
     }
-    let all = format!("{int}{frac:0<width$}", width = scale as usize);
-    let v: i128 = all
-        .parse()
-        .map_err(|_| format!("{text} is not a decimal number"))?;
+    let bad = || format!("{text} is not a decimal number");
+    if int.is_empty() && frac.is_empty() {
+        return Err(bad());
+    }
+    let mut v: i128 = 0;
+    for b in int.bytes().chain(frac.bytes()) {
+        if !b.is_ascii_digit() {
+            return Err(bad());
+        }
+        v = v
+            .checked_mul(10)
+            .and_then(|v| v.checked_add(i128::from(b - b'0')))
+            .ok_or_else(bad)?;
+    }
+    for _ in frac.len()..scale as usize {
+        v = v.checked_mul(10).ok_or_else(bad)?;
+    }
     Ok(if neg { -v } else { v })
 }
 
 fn column(f: &Field, c: usize, rows: &[Vec<Value>], first: u64) -> Result<ArrayRef, String> {
     let at = |r: usize, e: String| format!("row {}, column `{}`: {e}", first + r as u64, f.name);
-    let get = |r: &Vec<Value>| r.get(c).cloned().unwrap_or(Value::Null);
+    static NULL: Value = Value::Null;
+    fn at_ref(r: &[Value], c: usize) -> &Value {
+        r.get(c).unwrap_or(&NULL)
+    }
     Ok(match f.ty {
         DataType::Boolean => {
             let mut out = Vec::with_capacity(rows.len());
             for (r, row) in rows.iter().enumerate() {
-                out.push(match get(row) {
+                out.push(match at_ref(row, c) {
                     Value::Null => None,
-                    Value::Bool(b) => Some(b),
+                    Value::Bool(b) => Some(*b),
                     v => match v.to_string().to_ascii_lowercase().as_str() {
                         "true" | "1" => Some(true),
                         "false" | "0" => Some(false),
@@ -471,9 +513,9 @@ fn column(f: &Field, c: usize, rows: &[Vec<Value>], first: u64) -> Result<ArrayR
         DataType::Integer => {
             let mut out = Vec::with_capacity(rows.len());
             for (r, row) in rows.iter().enumerate() {
-                out.push(match get(row) {
+                out.push(match at_ref(row, c) {
                     Value::Null => None,
-                    Value::Int(i) => Some(i),
+                    Value::Int(i) => Some(*i),
                     v => {
                         let t = v.to_string();
                         Some(
@@ -491,7 +533,7 @@ fn column(f: &Field, c: usize, rows: &[Vec<Value>], first: u64) -> Result<ArrayR
             let s = scale.min(p);
             let mut out = Vec::with_capacity(rows.len());
             for (r, row) in rows.iter().enumerate() {
-                out.push(match get(row) {
+                out.push(match at_ref(row, c) {
                     Value::Null => None,
                     Value::Float(x) => Some(scaled(&x.to_string(), s).map_err(|e| at(r, e))?),
                     v => Some(scaled(v.to_string().trim(), s).map_err(|e| at(r, e))?),
@@ -511,10 +553,10 @@ fn column(f: &Field, c: usize, rows: &[Vec<Value>], first: u64) -> Result<ArrayR
         DataType::Float => {
             let mut out = Vec::with_capacity(rows.len());
             for (r, row) in rows.iter().enumerate() {
-                out.push(match get(row) {
+                out.push(match at_ref(row, c) {
                     Value::Null => None,
-                    Value::Float(x) => Some(x),
-                    Value::Int(i) => Some(i as f64),
+                    Value::Float(x) => Some(*x),
+                    Value::Int(i) => Some(*i as f64),
                     v => {
                         let t = v.to_string();
                         Some(
@@ -528,21 +570,23 @@ fn column(f: &Field, c: usize, rows: &[Vec<Value>], first: u64) -> Result<ArrayR
             Arc::new(Float64Array::from(out))
         }
         DataType::String => {
-            let out: Vec<Option<String>> = rows
-                .iter()
-                .map(|row| match get(row) {
-                    Value::Null => None,
-                    v => Some(v.to_string()),
-                })
-                .collect();
-            Arc::new(StringArray::from(out))
+            let mut b =
+                arrow_array::builder::StringBuilder::with_capacity(rows.len(), rows.len() * 8);
+            for row in rows {
+                match at_ref(row, c) {
+                    Value::Null => b.append_null(),
+                    Value::Text(t) => b.append_value(t),
+                    v => b.append_value(v.to_string()),
+                }
+            }
+            Arc::new(b.finish())
         }
         DataType::Date => {
             let mut out = Vec::with_capacity(rows.len());
             for (r, row) in rows.iter().enumerate() {
-                out.push(match get(row) {
+                out.push(match at_ref(row, c) {
                     Value::Null => None,
-                    Value::Date(d) => Some(days(d)),
+                    Value::Date(d) => Some(days(*d)),
                     Value::Timestamp(t) => Some(days(t.date)),
                     v => return Err(at(r, format!("`{v}` is not a date; cast it first"))),
                 });
@@ -552,7 +596,7 @@ fn column(f: &Field, c: usize, rows: &[Vec<Value>], first: u64) -> Result<ArrayR
         DataType::Timestamp => {
             let mut out = Vec::with_capacity(rows.len());
             for (r, row) in rows.iter().enumerate() {
-                out.push(match get(row) {
+                out.push(match at_ref(row, c) {
                     Value::Null => None,
                     Value::Timestamp(t) => {
                         if t.nanos % 1000 != 0 {
@@ -572,7 +616,7 @@ fn column(f: &Field, c: usize, rows: &[Vec<Value>], first: u64) -> Result<ArrayR
                                 + i64::from(t.nanos / 1000),
                         )
                     }
-                    Value::Date(d) => Some(i64::from(days(d)) * 86_400_000_000),
+                    Value::Date(d) => Some(i64::from(days(*d)) * 86_400_000_000),
                     v => return Err(at(r, format!("`{v}` is not a timestamp; cast it first"))),
                 });
             }
@@ -581,10 +625,16 @@ fn column(f: &Field, c: usize, rows: &[Vec<Value>], first: u64) -> Result<ArrayR
     })
 }
 
-/// Days since 1970-01-01.
+/// Days since 1970-01-01 (proleptic Gregorian; Howard Hinnant's
+/// days_from_civil).
 fn days(d: Date) -> i32 {
-    let n = NaiveDate::from_ymd_opt(d.year.into(), d.month.into(), d.day.into()).expect("valid");
-    (n - epoch()).num_days() as i32
+    let (m, dd) = (i64::from(d.month), i64::from(d.day));
+    let y = i64::from(d.year) - i64::from(m <= 2);
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let doy = (153 * (m + if m > 2 { -3 } else { 9 }) + 2) / 5 + dd - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    (era * 146_097 + doe - 719_468) as i32
 }
 
 #[cfg(test)]
@@ -601,6 +651,28 @@ mod tests {
         assert_eq!(scaled("-0.05", 2).unwrap(), -5);
         assert_eq!(scaled("1.500", 2).unwrap(), 150);
         assert!(scaled("1.005", 2).unwrap_err().contains("round it first"));
+        assert_eq!(scaled("12", 0).unwrap(), 12);
+        assert_eq!(scaled(".5", 1).unwrap(), 5);
+        assert!(scaled("1a", 0).is_err());
+        assert!(scaled("", 0).is_err());
+        assert!(scaled("-", 0).is_err());
+    }
+
+    #[test]
+    fn days_match_chrono() {
+        for (y, m, d) in [
+            (1970, 1, 1),
+            (2000, 2, 29),
+            (1969, 12, 31),
+            (1, 1, 1),
+            (9999, 12, 31),
+            (2026, 3, 1),
+        ] {
+            let n = NaiveDate::from_ymd_opt(y, m, d).unwrap();
+            let want = (n - epoch()).num_days() as i32;
+            let got = days(Date::new(y as u16, m as u8, d as u8).unwrap());
+            assert_eq!(got, want, "{y}-{m}-{d}");
+        }
     }
 
     #[test]

@@ -70,6 +70,8 @@ struct Shared {
     variables: Arc<Mutex<Vec<(String, String)>>>,
     /// Rows kept by `to-result` steps.
     result: Arc<Mutex<Option<crate::flow::ResultRows>>>,
+    /// The output whose rows are kept in memory (`RunOptions::capture`).
+    capture: Option<Arc<crate::runner::Capture>>,
 }
 
 /// What a run is watched and steered with from outside.
@@ -78,6 +80,7 @@ pub(crate) struct Watch {
     pub progress: Option<Arc<crate::runner::Progress>>,
     pub cancel: Option<Arc<AtomicBool>>,
     pub reject_file: Option<std::path::PathBuf>,
+    pub capture: Option<Arc<crate::runner::Capture>>,
 }
 
 use crate::runner::CANCELLED;
@@ -556,6 +559,17 @@ impl Segment {
         let step = &spec.step;
         let real = |e: String| Fail::Real(format!("step `{}`: {e}", step.name));
         let rep = step_report(step);
+        if let Some(c) = &self.shared.capture
+            && c.step == step.name
+        {
+            let mut sink: Box<dyn FileOut> = Box::new(MemOut(c.clone(), Vec::new()));
+            sink.begin(&spec.schema)?;
+            return Ok(Sink::File {
+                sink,
+                rep,
+                step: step.name.clone(),
+            });
+        }
         if let StepKind::DbOutput {
             url,
             table,
@@ -836,6 +850,61 @@ impl FileOut for XmlOut {
     }
 }
 
+/// Rows kept in memory (`RunOptions::capture`); nothing to commit.
+struct MemOut(Arc<crate::runner::Capture>, Vec<Vec<Value>>);
+
+impl MemOut {
+    /// Sends the rows so far to a streaming capture's reader.
+    fn send(&mut self) -> Result<(), DataError> {
+        let Some((to, _)) = &self.0.stream else {
+            return Ok(());
+        };
+        if self.1.is_empty() {
+            return Ok(());
+        }
+        let rows = std::mem::take(&mut self.1);
+        to.send(crate::runner::Captured::Rows(rows))
+            .map_err(|_| DataError::new(Location::default(), "the reader stopped reading rows"))
+    }
+}
+
+impl FileOut for MemOut {
+    fn begin(&mut self, schema: &Schema) -> Result<(), DataError> {
+        if let Some((to, _)) = &self.0.stream {
+            return to
+                .send(crate::runner::Captured::Schema(schema.clone()))
+                .map_err(|_| {
+                    DataError::new(Location::default(), "the reader stopped reading rows")
+                });
+        }
+        *self.0.schema.lock().expect("capture") = Some(schema.clone());
+        Ok(())
+    }
+    fn write(&mut self, row: &Row) -> Result<Option<String>, DataError> {
+        match &self.0.stream {
+            Some((_, chunk)) => {
+                self.1.push(row.values.clone());
+                if self.1.len() >= *chunk {
+                    self.send()?;
+                }
+            }
+            None => self
+                .0
+                .rows
+                .lock()
+                .expect("capture")
+                .push(row.values.clone()),
+        }
+        Ok(None)
+    }
+    fn finish(&mut self) -> Result<(), DataError> {
+        self.send()
+    }
+    fn pending(&mut self) -> Option<Pending> {
+        None
+    }
+}
+
 struct ParquetOut(crate::parquet::ParquetWriter);
 
 impl FileOut for ParquetOut {
@@ -1030,6 +1099,7 @@ pub(crate) fn build(mut plan: Plan) -> Result<Built, String> {
         reject_log: None,
         variables: Arc::new(Mutex::new(Vec::new())),
         result: Arc::new(Mutex::new(None)),
+        capture: None,
     };
     let n = plan.steps.len();
     let mut built = Built {
@@ -1187,6 +1257,7 @@ pub(crate) fn execute(mut built: Built, pipeline: &str, watch: Watch) -> Result<
     let started = Instant::now();
     built.shared.progress = watch.progress;
     built.shared.cancel = watch.cancel;
+    built.shared.capture = watch.capture;
     built.shared.reject_log = watch.reject_file.map(|path| {
         Arc::new(Mutex::new(RejectLog {
             path,

@@ -392,6 +392,8 @@ pub enum StepKind {
         defaults: Vec<(String, String)>,
         memory: Option<String>,
     },
+    /// Replaces personal data with made-up values (Hop's Mask fields).
+    Mask(Box<Vec<crate::mask::MaskColumn>>),
     /// Adds a column with a running number.
     Sequence {
         column: String,
@@ -486,6 +488,9 @@ pub enum StepKind {
         /// Columns copied from either version: new name → `reference.col`
         /// or `compare.col` (empty when that version has no row).
         keep: Vec<(String, String)>,
+        /// Inputs may have different columns (output: the reference's
+        /// columns, then the compared rows' others; missing ones NULL).
+        align: bool,
         memory: Option<String>,
     },
     /// A slowly changing dimension (type 2) in a database table.
@@ -614,6 +619,7 @@ pub const STEP_TYPES: &[&str] = &[
     "validate",
     "db-lookup",
     "sequence",
+    "mask",
     "split",
     "split-rows",
     "json-explode",
@@ -641,6 +647,28 @@ pub const STEP_TYPES: &[&str] = &[
 ];
 
 impl StepKind {
+    /// Whether the step changes something outside the run while it runs
+    /// (a database, a message topic, a web service, child runs), so that a
+    /// preview must not run it. Database outputs count; file outputs do
+    /// not (they write only when the run commits, to the files named).
+    pub fn writes(&self) -> bool {
+        match self {
+            StepKind::DbOutput { .. }
+            | StepKind::DbSync { .. }
+            | StepKind::Dimension(_)
+            | StepKind::KafkaOutput(_)
+            | StepKind::RunEach(_) => true,
+            StepKind::DbQuery(d) => d.may_write(),
+            StepKind::Http(h) => {
+                h.method_column.is_some()
+                    || h.method.as_deref().is_some_and(|m| {
+                        !["GET", "HEAD", "OPTIONS"].contains(&m.to_ascii_uppercase().as_str())
+                    })
+            }
+            _ => false,
+        }
+    }
+
     pub fn type_name(&self) -> &'static str {
         match self {
             StepKind::CsvInput { .. } => "csv-input",
@@ -676,6 +704,7 @@ impl StepKind {
             StepKind::Validate { .. } => "validate",
             StepKind::DbLookup { .. } => "db-lookup",
             StepKind::Sequence { .. } => "sequence",
+            StepKind::Mask(_) => "mask",
             StepKind::Split { .. } => "split",
             StepKind::SplitRows { .. } => "split-rows",
             StepKind::JsonExplode { .. } => "json-explode",
@@ -775,6 +804,26 @@ impl StepKind {
         )
     }
 
+    /// Steps that may end a branch without an output: `pass`, `abort`,
+    /// `log`, `set-variables`, `to-result`, `filter`, `http`, `run-each`,
+    /// `kafka-output` and a `db-query` with `execute` (whose requests or
+    /// runs may be the point). Their rows are dropped, as at the end of a
+    /// branch in Apache Hop.
+    pub fn may_end_branch(&self) -> bool {
+        matches!(
+            self,
+            StepKind::Pass
+                | StepKind::Abort { .. }
+                | StepKind::Log { .. }
+                | StepKind::SetVariables { .. }
+                | StepKind::ToResult
+                | StepKind::Filter { .. }
+                | StepKind::Http(_)
+                | StepKind::RunEach(_)
+                | StepKind::KafkaOutput(_)
+        ) || matches!(self, StepKind::DbQuery(d) if d.execute)
+    }
+
     pub fn is_output(&self) -> bool {
         matches!(
             self,
@@ -829,7 +878,7 @@ pub fn parse_type(s: &str) -> Result<DataType, String> {
     })
 }
 
-fn type_text(t: DataType) -> String {
+pub(crate) fn type_text(t: DataType) -> String {
     t.to_string()
 }
 
@@ -1229,6 +1278,7 @@ pub fn step_keys(ty: &str) -> Option<&'static [&'static str]> {
         "append" => &["head", "tail", "memory"],
         "validate" => &["rules", "all"],
         "sequence" => &["column", "start", "increment", "max", "reset"],
+        "mask" => &["columns"],
         "split" => &["column", "separator", "pattern", "into", "keep"],
         "split-rows" => &[
             "column",
@@ -1266,6 +1316,7 @@ pub fn step_keys(ty: &str) -> Option<&'static [&'static str]> {
             "flag",
             "changes",
             "keep",
+            "align",
             "memory",
         ],
         "dimension" => &[
@@ -2082,6 +2133,7 @@ fn parse_step(t: &Table, n: usize) -> Result<StepDef, String> {
                 keep,
             }
         }
+        "mask" => StepKind::Mask(Box::new(crate::mask::parse(req("columns")?, &what)?)),
         "sequence" => {
             let int = |k: &str| -> Result<Option<i64>, String> {
                 match get(k) {
@@ -2170,6 +2222,11 @@ fn parse_step(t: &Table, n: usize) -> Result<StepDef, String> {
                         keep
                     }
                     None => Vec::new(),
+                },
+                align: match get("align") {
+                    None => false,
+                    Some(Value::Boolean(b)) => *b,
+                    Some(_) => return Err(format!("{what}: `align` must be true or false")),
                 },
                 memory: memory(opt("memory")?)?,
             }
@@ -3257,6 +3314,9 @@ impl PipelineDef {
                         let _ = writeln!(o, "keep = true");
                     }
                 }
+                StepKind::Mask(columns) => {
+                    o.push_str(&crate::mask::to_toml(columns, q));
+                }
                 StepKind::Sequence {
                     column,
                     start,
@@ -3371,6 +3431,7 @@ impl PipelineDef {
                     flag,
                     changes,
                     keep,
+                    align,
                     memory,
                 } => {
                     let list = |v: &[String]| -> String {
@@ -3394,6 +3455,9 @@ impl PipelineDef {
                                 .collect::<Vec<_>>()
                                 .join(", ")
                         );
+                    }
+                    if *align {
+                        let _ = writeln!(o, "align = true");
                     }
                     opt(&mut o, "memory", memory);
                 }
@@ -3760,24 +3824,7 @@ impl PipelineDef {
                     s.name
                 ));
             }
-            // `pass`, `abort`, `log`, `set-variables`, `to-result`, `filter`, `http`, `run-each`,
-            // `kafka-output` and a `db-query` with `execute` (whose
-            // requests or runs may be the point) may end a branch:
-            // their rows are dropped (as at the end of a branch in Apache
-            // Hop).
-            let may_end = matches!(
-                s.kind,
-                StepKind::Pass
-                    | StepKind::Abort { .. }
-                    | StepKind::Log { .. }
-                    | StepKind::SetVariables { .. }
-                    | StepKind::ToResult
-                    | StepKind::Filter { .. }
-                    | StepKind::Http(_)
-                    | StepKind::RunEach(_)
-                    | StepKind::KafkaOutput(_)
-            ) || matches!(&s.kind, StepKind::DbQuery(d) if d.execute);
-            if !s.kind.is_output() && o == 0 && !may_end {
+            if !s.kind.is_output() && o == 0 && !s.kind.may_end_branch() {
                 return Err(format!(
                     "the rows of step `{}` ({ty}) go nowhere; add a hop to an output (or end the branch with a `pass` step to drop them on purpose)",
                     s.name

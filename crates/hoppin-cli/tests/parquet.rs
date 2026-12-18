@@ -142,7 +142,7 @@ fn import_hop_parquet_output() {
     assert_eq!(code, Some(0), "{out}{err}");
     std::fs::write(
         dir.join("back.hoppin.toml"),
-        "[[steps]]\nname = \"in\"\ntype = \"parquet-input\"\nfile = \"out/顧客.parquet\"\n\
+        "[[steps]]\nname = \"in\"\ntype = \"parquet-input\"\nfile = \"out/顧客.parquet.zstd\"\n\
          [[steps]]\nname = \"out\"\ntype = \"csv-output\"\nfile = \"back.csv\"\n",
     )
     .unwrap();

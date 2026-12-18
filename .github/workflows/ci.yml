@@ -104,6 +104,21 @@ jobs:
       # Runs the test suite once, with coverage instrumentation.
       - if: steps.changes.outputs.rust == 'true'
         run: cargo llvm-cov --workspace --locked --lcov --output-path lcov.info
+      # The Python package (crates/hoppin-python): clippy with the binding
+      # code on, then a build with maturin and its tests.
+      - if: steps.changes.outputs.rust == 'true'
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - if: steps.changes.outputs.rust == 'true'
+        name: Python package
+        run: |
+          cargo clippy -p hoppin-python --features python --all-targets --locked
+          python -m venv .venv
+          .venv/bin/pip install --quiet "maturin>=1.9,<2" pytest pandas polars pyarrow
+          (cd crates/hoppin-python && VIRTUAL_ENV=$PWD/../../.venv ../../.venv/bin/maturin develop --locked)
+          # pandas, Polars and Arrow each have their own tests; none is skipped here.
+          .venv/bin/python -m pytest -q -rs crates/hoppin-python/tests
       - if: steps.changes.outputs.rust == 'true' && !github.event.pull_request.head.repo.fork
         uses: codecov/codecov-action@v7
         with:
@@ -136,3 +151,14 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - run: cargo test --workspace --locked --no-fail-fast
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Python package
+        shell: bash
+        run: |
+          python -m venv .venv
+          if [ -d .venv/Scripts ]; then bin=.venv/Scripts; else bin=.venv/bin; fi
+          $bin/pip install --quiet "maturin>=1.9,<2" pytest
+          (cd crates/hoppin-python && VIRTUAL_ENV=$PWD/../../.venv ../../$bin/maturin develop --locked)
+          $bin/python -m pytest -q crates/hoppin-python/tests

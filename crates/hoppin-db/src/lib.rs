@@ -16,6 +16,7 @@
 
 mod check;
 mod create;
+mod lite;
 mod mssql;
 mod oracle;
 mod value;
@@ -64,6 +65,8 @@ pub struct Db {
     conn: Conn,
     dialect: Dialect,
     version: String,
+    /// SQLite: the file, read directly by [`Db::copy_query`].
+    lite: Option<std::path::PathBuf>,
 }
 
 /// Which database a URL points to, from its scheme.
@@ -119,6 +122,11 @@ async fn run_count(conn: &mut Conn, sql: &str) -> Result<u64, DbError> {
 }
 
 /// First column of every row, as text (simple / text protocol).
+/// SQL Server error 1205: this session was chosen as a deadlock victim.
+fn is_deadlock_victim(e: &DbError) -> bool {
+    e.0.contains("chosen as the deadlock victim")
+}
+
 async fn query_texts(conn: &mut Conn, sql: &str) -> Result<Vec<Vec<Option<String>>>, DbError> {
     let q = sqlx::raw_sql(AssertSqlSafe(sql.to_string()));
     Ok(match conn {
@@ -177,18 +185,21 @@ impl Db {
                 conn: Conn::Ora(Box::new(c)),
                 dialect,
                 version,
+                lite: None,
             });
         } else if dialect == Dialect::SqlServer {
             Db {
                 conn: Conn::Ms(Box::new(mssql::connect(url).await?)),
                 dialect,
                 version: String::new(),
+                lite: None,
             }
         } else if dialect == Dialect::Sqlite {
             Db {
                 conn: Conn::Lite(SqliteConnection::connect(url).await?),
                 dialect,
                 version: String::new(),
+                lite: lite::file_of(url),
             }
         } else if dialect == Dialect::Postgres {
             let conn = PgConnection::connect(url).await?;
@@ -196,6 +207,7 @@ impl Db {
                 conn: Conn::Pg(conn),
                 dialect,
                 version: String::new(),
+                lite: None,
             };
             // UTF-8 on the wire whatever the server default is; literals
             // where only `'` is special (as Dialect::Postgres quotes them);
@@ -219,6 +231,7 @@ impl Db {
                 conn: Conn::My(conn),
                 dialect,
                 version: String::new(),
+                lite: None,
             };
             db.set_mysql_mode().await?;
             db
@@ -297,6 +310,22 @@ impl Db {
     /// Rows of a query, every value as text (NULL = `None`).
     pub async fn query_text(&mut self, sql: &str) -> Result<Vec<Vec<Option<String>>>, DbError> {
         query_texts(&mut self.conn, sql).await
+    }
+
+    /// A read of the catalog (columns, keys). SQL Server can pick such a read
+    /// as the victim of a deadlock with DDL running at the same time on other
+    /// connections ("Rerun the transaction"); it is retried a few times.
+    async fn query_catalog(&mut self, sql: &str) -> Result<Vec<Vec<Option<String>>>, DbError> {
+        let mut attempt = 0;
+        loop {
+            match query_texts(&mut self.conn, sql).await {
+                Err(e) if attempt < 4 && is_deadlock_victim(&e) => {
+                    attempt += 1;
+                    tokio::time::sleep(std::time::Duration::from_millis(50 << attempt)).await;
+                }
+                other => return other,
+            }
+        }
     }
 
     /// Column names and types of a query's result, without running it.
@@ -454,6 +483,18 @@ impl Db {
                     emit(texts, None, &mut report)?;
                 }
             }
+            Conn::Lite(_)
+                if self
+                    .lite
+                    .as_ref()
+                    .and_then(lite::Reader::open)
+                    .map(|r| {
+                        r.for_each_row(sql, types.len(), |texts, seen| {
+                            emit(texts, Some(seen), &mut report)
+                        })
+                    })
+                    .transpose()?
+                    == Some(true) => {}
             Conn::Lite(c) => {
                 let mut s = q.fetch(c);
                 while let Some(r) = s.try_next().await? {
@@ -539,7 +580,7 @@ impl Db {
                 )
             }
         };
-        let rows = self.query_text(&sql).await?;
+        let rows = self.query_catalog(&sql).await?;
         Ok(rows
             .into_iter()
             .zip(types)
@@ -606,7 +647,7 @@ impl Db {
                 )
             }
         };
-        let rows = self.query_text(&sql).await?;
+        let rows = self.query_catalog(&sql).await?;
         Ok(rows
             .into_iter()
             .filter_map(|r| {
@@ -670,7 +711,7 @@ impl Db {
                 )
             }
         };
-        let rows = self.query_text(&sql).await?;
+        let rows = self.query_catalog(&sql).await?;
         Ok(rows
             .into_iter()
             .filter_map(|r| r.into_iter().next().flatten())
@@ -814,6 +855,19 @@ mod tests {
     use super::*;
 
     #[test]
+    fn deadlock_victims_are_recognised() {
+        let e = DbError(
+            "Transaction (Process ID 69) was deadlocked on lock resources with another process \
+             and has been chosen as the deadlock victim. Rerun the transaction."
+                .into(),
+        );
+        assert!(is_deadlock_victim(&e));
+        assert!(!is_deadlock_victim(&DbError(
+            "Invalid object name 'x'.".into()
+        )));
+    }
+
+    #[test]
     fn urls() {
         assert_eq!(dialect_of_url("postgresql://h/db"), Some(Dialect::Postgres));
         assert_eq!(dialect_of_url("MARIADB://h/db"), Some(Dialect::MariaDb));
@@ -827,5 +881,88 @@ mod tests {
             "mysql://root:***@db:3306/売上"
         );
         assert_eq!(redact_url("postgres://h/db"), "postgres://h/db");
+    }
+
+    #[derive(Default)]
+    struct Collect(Vec<String>);
+
+    impl RecordSink for Collect {
+        fn begin(&mut self, schema: &Schema) -> Result<(), DataError> {
+            self.0.push(format!("{:?}", schema.fields));
+            Ok(())
+        }
+        fn write(&mut self, row: &Row) -> Result<Option<String>, DataError> {
+            self.0.push(format!("{} {:?}", row.row, row.values));
+            Ok(None)
+        }
+        fn finish(&mut self) -> Result<(), DataError> {
+            Ok(())
+        }
+    }
+
+    /// Reading a SQLite file directly gives what the driver gives.
+    #[tokio::test(flavor = "current_thread")]
+    async fn sqlite_file_read_matches_driver() {
+        let file = std::env::temp_dir().join(format!(
+            "hoppin-lite-{}-{:?}.db",
+            std::process::id(),
+            std::time::SystemTime::now()
+        ));
+        let url = format!("sqlite://{}?mode=rwc", file.display());
+        let mut db = Db::connect(&url).await.unwrap();
+        db.execute(
+            "CREATE TABLE \"売上\" (id INTEGER PRIMARY KEY, n BIGINT, r REAL, \
+             d DECIMAL(14,2), dt DATE, ts DATETIME, b BOOLEAN, s TEXT, x)",
+        )
+        .await
+        .unwrap();
+        let reals = [
+            "0.1",
+            "0.3",
+            "49.47",
+            "1e15",
+            "1e16",
+            "1e17",
+            "123456789012345678",
+            "5e-324",
+            "1.7976931348623157e308",
+            "-0.0",
+            "1.0/3",
+            "2.0/3*1e-7",
+            "7639.725",
+            "-1e300",
+        ];
+        for (i, r) in reals.iter().enumerate() {
+            db.execute(&format!(
+                "INSERT INTO \"売上\" VALUES ({i}, {}, {r}, {r}, '2026-01-31', \
+                 '2026-01-31 12:34:56', {}, '漢字 {i}', {})",
+                i64::MAX - i as i64,
+                i % 2,
+                ["NULL", "1", "2.5", "'t'", "x'41'"][i % 5]
+            ))
+            .await
+            .unwrap();
+        }
+        let queries = [
+            "SELECT * FROM \"売上\"",
+            "SELECT r * 3, n - 1, d || '!', typeof(x) FROM \"売上\" ORDER BY r DESC",
+            "SELECT 1; SELECT 2",
+        ];
+        for sql in queries {
+            let mut direct = Collect::default();
+            let mut driver = Collect::default();
+            assert!(db.lite.is_some());
+            db.copy_query(sql, &mut direct).await.unwrap();
+            let lite = db.lite.take();
+            db.copy_query(sql, &mut driver).await.unwrap();
+            db.lite = lite;
+            assert_eq!(direct.0, driver.0, "{sql}");
+        }
+        // Bytes that are not UTF-8 come as hex (the driver stops there).
+        let mut direct = Collect::default();
+        db.copy_query("SELECT x'FF00'", &mut direct).await.unwrap();
+        assert!(direct.0[1].contains("0xFF00"), "{:?}", direct.0);
+        drop(db);
+        let _ = std::fs::remove_file(&file);
     }
 }

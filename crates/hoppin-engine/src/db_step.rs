@@ -14,12 +14,15 @@ use hoppin_core::sql::{
 };
 use hoppin_db::{Db, redact_url};
 
-/// Rows in flight between the threads.
-const QUEUE: usize = 1024;
+/// Batches in flight between the threads.
+const QUEUE: usize = 4;
+/// Rows sent together: one hand-over per row made each row wake the other
+/// thread.
+const BATCH: usize = 256;
 
 enum Msg {
     Begin(Schema),
-    Row(Row),
+    Rows(Vec<Row>),
     End,
     Error(String),
 }
@@ -76,7 +79,19 @@ async fn primary_key(
 }
 
 /// Sends what a pipeline (or a query) produces to the other thread.
-struct SendSink(SyncSender<Msg>);
+struct SendSink {
+    tx: SyncSender<Msg>,
+    rows: Vec<Row>,
+}
+
+impl SendSink {
+    fn new(tx: SyncSender<Msg>) -> SendSink {
+        SendSink {
+            tx,
+            rows: Vec::with_capacity(BATCH),
+        }
+    }
+}
 
 fn gone() -> DataError {
     DataError::new(Location::default(), "the database side stopped".to_string())
@@ -84,16 +99,24 @@ fn gone() -> DataError {
 
 impl RecordSink for SendSink {
     fn begin(&mut self, schema: &Schema) -> Result<(), DataError> {
-        self.0.send(Msg::Begin(schema.clone())).map_err(|_| gone())
+        self.tx.send(Msg::Begin(schema.clone())).map_err(|_| gone())
     }
 
     fn write(&mut self, row: &Row) -> Result<Option<String>, DataError> {
-        self.0.send(Msg::Row(row.clone())).map_err(|_| gone())?;
+        self.rows.push(row.clone());
+        if self.rows.len() == BATCH {
+            let rows = std::mem::replace(&mut self.rows, Vec::with_capacity(BATCH));
+            self.tx.send(Msg::Rows(rows)).map_err(|_| gone())?;
+        }
         Ok(None)
     }
 
     fn finish(&mut self) -> Result<(), DataError> {
-        self.0.send(Msg::End).map_err(|_| gone())
+        if !self.rows.is_empty() {
+            let rows = std::mem::take(&mut self.rows);
+            self.tx.send(Msg::Rows(rows)).map_err(|_| gone())?;
+        }
+        self.tx.send(Msg::End).map_err(|_| gone())
     }
 }
 
@@ -101,6 +124,8 @@ impl RecordSink for SendSink {
 /// `End` is an error, so a failed pipeline never commits a partial load.
 struct RecvSource {
     rx: Receiver<Msg>,
+    /// The rest of the batch being read.
+    rows: std::vec::IntoIter<Row>,
     schema: Schema,
     name: String,
     /// `db-output`: convert text to the target's column types.
@@ -113,6 +138,7 @@ impl RecvSource {
         match rx.recv() {
             Ok(Msg::Begin(schema)) => Ok(RecvSource {
                 rx,
+                rows: Vec::new().into_iter(),
                 schema,
                 name,
                 types: Vec::new(),
@@ -134,8 +160,24 @@ impl RecordSource for RecvSource {
             return Ok(None);
         }
         let err = |m: String| DataError::new(Location::file(&self.name), m);
-        match self.rx.recv() {
-            Ok(Msg::Row(mut row)) => {
+        let mut next = self.rows.next();
+        while next.is_none() {
+            match self.rx.recv() {
+                Ok(Msg::Rows(rows)) => {
+                    self.rows = rows.into_iter();
+                    next = self.rows.next();
+                }
+                Ok(Msg::End) => {
+                    self.done = true;
+                    return Ok(None);
+                }
+                Ok(Msg::Error(e)) => return Err(err(e)),
+                Ok(Msg::Begin(_)) => return Err(err("unexpected second header".into())),
+                Err(_) => return Err(err("the pipeline stopped; nothing was loaded".into())),
+            }
+        }
+        match next {
+            Some(mut row) => {
                 for (i, ty) in self.types.iter().enumerate() {
                     if let Some(Value::Text(t)) = row.values.get(i) {
                         match coerce(*ty, t) {
@@ -154,13 +196,7 @@ impl RecordSource for RecvSource {
                 }
                 Ok(Some(Item::Row(row)))
             }
-            Ok(Msg::End) => {
-                self.done = true;
-                Ok(None)
-            }
-            Ok(Msg::Error(e)) => Err(err(e)),
-            Ok(Msg::Begin(_)) => Err(err("unexpected second header".into())),
-            Err(_) => Err(err("the pipeline stopped; nothing was loaded".into())),
+            None => unreachable!("the loop above stops at a row"),
         }
     }
 
@@ -230,7 +266,7 @@ pub fn open_source(
                     }
                     None => sql,
                 };
-                db.copy_query(&sql, &mut SendSink(tx.clone()))
+                db.copy_query(&sql, &mut SendSink::new(tx.clone()))
                     .await
                     .map_err(|e| e.to_string())
             })
@@ -344,6 +380,8 @@ pub struct Write {
 
 pub struct DbWriter {
     tx: Option<SyncSender<Msg>>,
+    /// Rows not sent yet.
+    rows: Vec<Row>,
     handle: JoinHandle<Result<u64, String>>,
     /// The database side has loaded everything and waits to commit.
     ready: Receiver<()>,
@@ -370,6 +408,7 @@ impl DbWriter {
         });
         DbWriter {
             tx: Some(tx),
+            rows: Vec::with_capacity(BATCH),
             handle,
             ready,
             go: Some(go),
@@ -408,7 +447,12 @@ impl DbWriter {
     }
 
     pub fn write(&mut self, row: Row) -> Result<(), String> {
-        self.send(Msg::Row(row))
+        self.rows.push(row);
+        if self.rows.len() == BATCH {
+            let rows = std::mem::replace(&mut self.rows, Vec::with_capacity(BATCH));
+            self.send(Msg::Rows(rows))?;
+        }
+        Ok(())
     }
 
     /// The reason the database side stopped, after a failed `write`.
@@ -429,7 +473,8 @@ impl DbWriter {
         if self.prepared {
             return Ok(());
         }
-        if self.send(Msg::End).is_ok() {
+        let rows = std::mem::take(&mut self.rows);
+        if (rows.is_empty() || self.send(Msg::Rows(rows)).is_ok()) && self.send(Msg::End).is_ok() {
             drop(self.tx.take());
             if self.ready.recv().is_ok() {
                 self.prepared = true;

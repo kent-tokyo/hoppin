@@ -543,7 +543,9 @@ impl Expr {
             }
             Expr::Call(f, args) => {
                 args.iter_mut().try_for_each(|e| e.resolve(schema))?;
-                f.check(args)
+                f.check(args)?;
+                f.set_type(args);
+                Ok(())
             }
             Expr::Case(arms, other) => {
                 for (c, v) in arms {
@@ -574,7 +576,7 @@ impl Expr {
             | Expr::And(_)
             | Expr::Or(_)
             | Expr::Not(_) => DataType::Boolean,
-            Expr::Call(f, args) => f.data_type(args),
+            Expr::Call(f, args) => f.result_type(args),
             Expr::Case(arms, other) => {
                 let mut v: Vec<&Expr> = arms.iter().map(|(_, e)| e).collect();
                 if let Some(e) = other {
@@ -954,6 +956,18 @@ fn is_num(t: DataType) -> bool {
         t,
         DataType::Integer | DataType::Float | DataType::Decimal { .. }
     )
+}
+
+/// [`conform`] taking the value: kept as it is when it already has the
+/// type or can't be converted (no copy).
+pub fn conform_into(v: Value, ty: DataType) -> Value {
+    if v.is_null()
+        || v.data_type() == Some(ty)
+        || matches!((&v, ty), (Value::Decimal(_), DataType::Decimal { .. }))
+    {
+        return v;
+    }
+    conform(&v, ty).unwrap_or(v)
 }
 
 /// The value converted to `ty`, when it can be without losing anything

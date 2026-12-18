@@ -133,6 +133,22 @@ hoppin vars --env-file prod.env 月次.toml   # 実行時に使う値と、そ�
 
 詳しくは [パイプライン定義](docs/pipelines.ja.md)、[ワークフロー](docs/workflows.ja.md)、[パイプラインのテスト](docs/tests.ja.md)（`hoppin test`: ステップの行を期待する CSV と照合）。
 
+## Python
+
+```python
+import hoppin
+
+hoppin.run("sales.toml", params={"YM": "202611"})        # パイプライン・ワークフローを実行
+hoppin.import_hop("sales.hpl").run(params={"YM": "202611"})  # Apache Hop のファイルを取り込んで実行
+df = hoppin.read_excel("売上.xlsx", sheet="明細").to_pandas()
+(hoppin.scan_csv("orders.csv", encoding="cp932")         # パイプラインを組み立てる
+    .cast(金額="decimal(12,0)")
+    .group_by(["支店"], 合計="sum(金額)")
+    .write_db("postgres://app:${PG_PASSWORD}@db/sales", "支店別売上", mode="upsert"))
+```
+
+行は求められるまで Hoppin のエンジンの中にあり、表は pandas・Polars・Arrow に変換できる。詳しくは [Python](docs/python.ja.md)。
+
 ## Apache Hop からの移行
 
 ```sh

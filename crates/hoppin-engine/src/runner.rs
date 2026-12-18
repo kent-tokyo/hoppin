@@ -61,6 +61,53 @@ pub struct RunOptions {
     /// Rows handed on by the pipeline before (a workflow sets them): what
     /// `from-result` steps read.
     pub result_rows: Option<crate::flow::ResultRows>,
+    /// Keep the rows of this output step in memory instead of writing them
+    /// (the Python package's `collect()`).
+    pub capture: Option<std::sync::Arc<Capture>>,
+}
+
+/// Rows of one output step, kept in memory instead of written
+/// ([`RunOptions::capture`]): the step's columns and every row it got, or
+/// (with [`Capture::streaming`]) the columns and then the rows in chunks,
+/// sent to a reader as they come.
+#[derive(Debug, Default)]
+pub struct Capture {
+    /// The output step whose rows are kept.
+    pub step: String,
+    pub schema: std::sync::Mutex<Option<Schema>>,
+    pub rows: std::sync::Mutex<Vec<Vec<Value>>>,
+    /// Where chunks go instead of `rows`, and their size in rows.
+    pub stream: Option<(std::sync::mpsc::SyncSender<Captured>, usize)>,
+}
+
+/// What a streaming [`Capture`] sends: the columns once, then rows.
+#[derive(Debug)]
+pub enum Captured {
+    Schema(Schema),
+    Rows(Vec<Vec<Value>>),
+}
+
+impl Capture {
+    pub fn new(step: impl Into<String>) -> Capture {
+        Capture {
+            step: step.into(),
+            ..Capture::default()
+        }
+    }
+
+    /// Sends the columns and then chunks of `chunk` rows to `to`; the run
+    /// stops with an error when the reader is gone.
+    pub fn streaming(
+        step: impl Into<String>,
+        to: std::sync::mpsc::SyncSender<Captured>,
+        chunk: usize,
+    ) -> Capture {
+        Capture {
+            step: step.into(),
+            stream: Some((to, chunk.max(1))),
+            ..Capture::default()
+        }
+    }
 }
 
 /// Message of the error a cancelled run ends with.
@@ -901,6 +948,7 @@ pub fn run(def: &PipelineDef, opts: &RunOptions) -> Result<RunResult, String> {
             progress: opts.progress.clone(),
             cancel: opts.cancel.clone(),
             reject_file: opts.reject_file.clone(),
+            capture: opts.capture.clone(),
         },
     )?;
     // Every output has committed: copy the staged files to their places.
@@ -1336,6 +1384,18 @@ fn map_text(k: &StepKind, f: &mut impl FnMut(&str) -> String) -> StepKind {
             number: o(number, f),
             enclosure: enclosure.clone(),
         },
+        StepKind::Mask(columns) => StepKind::Mask(Box::new(
+            columns
+                .iter()
+                .map(|c| crate::mask::MaskColumn {
+                    column: f(&c.column),
+                    pattern: c.pattern.as_deref().map(&mut *f),
+                    prefix: f(&c.prefix),
+                    suffix: f(&c.suffix),
+                    ..c.clone()
+                })
+                .collect(),
+        )),
         StepKind::Sequence {
             column,
             start,
@@ -1376,6 +1436,7 @@ fn map_text(k: &StepKind, f: &mut impl FnMut(&str) -> String) -> StepKind {
             flag,
             changes,
             keep,
+            align,
             memory,
         } => StepKind::Diff {
             reference: f(reference),
@@ -1385,6 +1446,7 @@ fn map_text(k: &StepKind, f: &mut impl FnMut(&str) -> String) -> StepKind {
             flag: f(flag),
             changes: o(changes, f),
             keep: keep.iter().map(|(a, b)| (f(a), f(b))).collect(),
+            align: *align,
             memory: o(memory, f),
         },
         StepKind::Dimension(d) => {
@@ -1876,6 +1938,7 @@ pub(crate) fn transform(step: &StepDef) -> Result<Option<Box<dyn Transform + Sen
             )
             .map_err(|e| format!("step `{}`: {e}", step.name))?,
         )),
+        StepKind::Mask(columns) => Some(Box::new(crate::mask::Mask::new(columns.to_vec()))),
         StepKind::Sequence {
             column,
             start,
@@ -1917,12 +1980,14 @@ pub(crate) fn transform(step: &StepDef) -> Result<Option<Box<dyn Transform + Sen
             flag,
             changes,
             keep,
+            align,
             memory,
             ..
         } => Some(Box::new(
             crate::join::Diff::new(keys.clone(), values.clone(), flag.clone(), mem(memory)?)
                 .with_changes(changes.clone())
-                .with_keep(keep.clone()),
+                .with_keep(keep.clone())
+                .aligned(*align),
         )),
         StepKind::Dimension(d) => Some(Box::new(crate::dimension::Dimension::new((**d).clone()))),
         StepKind::KafkaOutput(k) => Some(Box::new(crate::kafka::KafkaOutput::new(
