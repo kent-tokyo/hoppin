@@ -333,6 +333,13 @@ fn call(name: &str, a: Vec<String>) -> Result<String, String> {
             want(1..=1)?;
             Ok(format!("mod(floor({}), 2) <> 0", a[0]))
         }
+        // Hop gives a NULL for #N/A.
+        "NA" => want(0..=0).map(|_| "null".into()),
+        "ISNA" => {
+            want(1..=1)?;
+            Ok(format!("{} is null", a[0]))
+        }
+        "IFNA" => simple("coalesce", 2..=2),
         "ISBLANK" => {
             want(1..=1)?;
             Ok(format!("{} is null", a[0]))
@@ -384,6 +391,8 @@ mod tests {
         assert_eq!(t("ISEVEN([n])"), "mod(floor(n), 2) = 0");
         assert_eq!(t("MONTH(TODAY())"), "month(today())");
         assert_eq!(t("[売上 金額]*2"), "`売上 金額` * 2");
+        assert_eq!(t("IF(ISNA([p]); \"N\"; [p])"), "if(p is null, 'N', p)");
+        assert_eq!(t("NA()"), "null");
         assert!(
             translate("IFERROR(1/0, -1)")
                 .unwrap_err()

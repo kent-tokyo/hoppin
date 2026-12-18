@@ -63,6 +63,7 @@ pub fn transform(type_id: &str) -> Support {
         "TableOutput" => eq("hoppin db load / replace (append)"),
         "PGBulkLoader" | "MySqlBulkLoader" | "MsSqlServerBulkLoader" => eq("db-output (bulk)"),
         "JsonInput" => eq("json-input"),
+        "YamlInput" => eq("json-input (format yaml)"),
         "ParquetFileInput" => eq("parquet-input"),
         "ParquetFileOutput" => eq("parquet-output"),
         "InsertUpdate" | "Update" | "Delete" => eq("db-output upsert / update / delete"),
@@ -146,7 +147,6 @@ pub fn transform(type_id: &str) -> Support {
         | "SFTPPut"
         | "GoogleSheetsInput"
         | "GoogleSheetsOutput"
-        | "YamlInput"
         | "SQLFileOutput"
         | "TableExists"
         | "ColumnExists"

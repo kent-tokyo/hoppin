@@ -275,3 +275,64 @@ fn import_hop_single_object_from_variable_file() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn yaml_documents_lists_and_hop_import() {
+    let dir = temp("yaml");
+    std::fs::write(
+        dir.join("docs.yaml"),
+        "# a comment\n---\nname: Spark\nsize: 10.50\n---\nname: 東京\nsize: 3\n",
+    )
+    .unwrap();
+    std::fs::write(dir.join("list.yml"), "- Spark\n- Flink\n").unwrap();
+    std::fs::write(
+        dir.join("nested.yaml"),
+        "tables:\n  - name: t_user\n    sql: |\n      SELECT 1\n  - name: t_order\n    sql: SELECT 2\n",
+    )
+    .unwrap();
+    let field = |n: &str, path: &str| format!("<field><name>{n}</name><path>{path}</path></field>");
+    let hpl = |file: &str, fields: &str| {
+        format!(
+            r#"<pipeline><info><name>p</name></info>
+<order><hop><from>yaml</from><to>out</to><enabled>Y</enabled></hop></order>
+<transform><name>yaml</name><type>YamlInput</type><IsInFields>N</IsInFields>
+<file><name>${{Internal.Entry.Current.Folder}}/{file}</name></file><fields>{fields}</fields></transform>
+<transform><name>out</name><type>TextFileOutput</type><separator>,</separator><enclosure>"</enclosure><header>Y</header><file><name>${{Internal.Entry.Current.Folder}}/{file}.out</name><extention>csv</extention></file>
+<fields/></transform>
+</pipeline>"#
+        )
+    };
+    for (file, fields, want) in [
+        (
+            "docs.yaml",
+            field("名前", "name") + &field("size", "size"),
+            "名前,size\nSpark,10.5\n東京,3\n",
+        ),
+        (
+            "list.yml",
+            field("engine", "engine"),
+            "engine\nSpark\nFlink\n",
+        ),
+        (
+            "nested.yaml",
+            field("table", "$.tables[*].name") + &field("sql", "$.tables[*].sql"),
+            "table,sql\nt_user,\"SELECT 1\n\"\nt_order,SELECT 2\n",
+        ),
+    ] {
+        let p = dir.join(format!("{file}.hpl"));
+        std::fs::write(&p, hpl(file, &fields)).unwrap();
+        let (code, out, err) = hoppin(&["hop", "import", p.to_str().unwrap()]);
+        assert_eq!(code, Some(0), "{out}{err}");
+        let def = dir.join(format!("{file}.hoppin.toml"));
+        let toml = std::fs::read_to_string(&def).unwrap();
+        assert!(toml.contains("format = \"yaml\""), "{toml}");
+        let (code, out, err) = hoppin(&["run", def.to_str().unwrap()]);
+        assert_eq!(code, Some(0), "{out}{err}");
+        assert_eq!(
+            std::fs::read_to_string(dir.join(format!("{file}.out.csv"))).unwrap(),
+            want,
+            "{file}"
+        );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

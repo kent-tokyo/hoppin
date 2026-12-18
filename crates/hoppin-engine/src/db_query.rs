@@ -26,6 +26,131 @@ pub struct DbQueryOptions {
     pub execute: bool,
     /// Output only the query's columns (Hop Table input fed by a step).
     pub drop_input: bool,
+    /// With `execute`: columns for the number of rows the statements
+    /// inserted, updated (MERGE counts here), deleted and read.
+    pub inserted: Option<String>,
+    pub updated: Option<String>,
+    pub deleted: Option<String>,
+    pub read: Option<String>,
+}
+
+impl DbQueryOptions {
+    /// The count columns that are set, in order inserted, updated,
+    /// deleted, read (with their slot 0..4).
+    pub fn counts(&self) -> Vec<(usize, &str)> {
+        [&self.inserted, &self.updated, &self.deleted, &self.read]
+            .iter()
+            .enumerate()
+            .filter_map(|(i, c)| c.as_deref().map(|c| (i, c)))
+            .collect()
+    }
+}
+
+/// Each character of `sql` with whether it is SQL code (`false` inside
+/// quotes and `--` / `/* */` comments, quote marks included).
+fn code_chars(sql: &str) -> Vec<(usize, char, bool)> {
+    #[derive(PartialEq)]
+    enum S {
+        Code,
+        Quote(char),
+        Line,
+        Block,
+    }
+    let mut out = Vec::with_capacity(sql.len());
+    let mut st = S::Code;
+    let mut it = sql.char_indices().peekable();
+    while let Some((i, c)) = it.next() {
+        let next = it.peek().map(|(_, n)| *n);
+        let code = match st {
+            S::Code => match (c, next) {
+                ('\'' | '"', _) => {
+                    st = S::Quote(c);
+                    false
+                }
+                ('-', Some('-')) => {
+                    st = S::Line;
+                    false
+                }
+                ('/', Some('*')) => {
+                    st = S::Block;
+                    out.push((i, c, false));
+                    let (j, n) = it.next().expect("peeked");
+                    out.push((j, n, false));
+                    continue;
+                }
+                _ => true,
+            },
+            S::Quote(q) => {
+                if c == q {
+                    st = S::Code;
+                }
+                false
+            }
+            S::Line => {
+                if c == '\n' {
+                    st = S::Code;
+                }
+                false
+            }
+            S::Block => {
+                if c == '*' && next == Some('/') {
+                    st = S::Code;
+                    out.push((i, c, false));
+                    let (j, n) = it.next().expect("peeked");
+                    out.push((j, n, false));
+                    continue;
+                }
+                false
+            }
+        };
+        out.push((i, c, code));
+    }
+    out
+}
+
+/// Which count a statement adds to: 0 insert, 1 update / merge, 2 delete,
+/// 3 select; `None` for anything else (DDL, …). Comments and a leading
+/// `WITH …` are skipped.
+fn statement_kind(sql: &str) -> Option<usize> {
+    let mut depth = 0i32;
+    let mut word = String::new();
+    let mut words = Vec::new();
+    for (_, c, code) in code_chars(sql) {
+        if code {
+            match c {
+                '(' => depth += 1,
+                ')' => depth -= 1,
+                c if (c.is_alphanumeric() || c == '_') && depth == 0 => {
+                    word.push(c);
+                    continue;
+                }
+                _ => {}
+            }
+        }
+        if !word.is_empty() {
+            words.push(std::mem::take(&mut word));
+        }
+    }
+    if !word.is_empty() {
+        words.push(word);
+    }
+    let mut first = true;
+    for w in words {
+        let kind = match w.to_ascii_lowercase().as_str() {
+            "insert" => Some(0),
+            "update" | "merge" => Some(1),
+            "delete" => Some(2),
+            "select" | "values" => Some(3),
+            "with" if first => {
+                first = false;
+                continue;
+            }
+            _ if first => None,
+            _ => continue,
+        };
+        return kind;
+    }
+    None
 }
 
 pub struct DbQuery {
@@ -71,36 +196,25 @@ impl DbQuery {
             .ok_or("not connected")?;
         let mut out = String::with_capacity(sql.len() + 16);
         let mut next = values.iter();
-        let mut quote: Option<char> = None;
-        for c in sql.chars() {
-            match (quote, c) {
-                (Some(q), c) if c == q => {
-                    quote = None;
-                    out.push(c);
-                }
-                (Some(_), c) => out.push(c),
-                (None, '\'' | '"') => {
-                    quote = Some(c);
-                    out.push(c);
-                }
-                (None, '?') => {
-                    let v = next.next().ok_or_else(|| {
-                        format!(
-                            "the query has more `?` than `params` ({})",
-                            self.o.params.len()
-                        )
-                    })?;
-                    out.push_str(&match v {
-                        Value::Null => "NULL".to_string(),
-                        Value::Int(n) => n.to_string(),
-                        Value::Float(f) if f.is_finite() => f.to_string(),
-                        Value::Decimal(_) => v.to_string(),
-                        Value::Bool(b) => if *b { "1" } else { "0" }.to_string(),
-                        other => d.quote_str(&other.to_string()),
-                    });
-                }
-                (None, c) => out.push(c),
+        for (_, c, code) in code_chars(sql) {
+            if !(code && c == '?') {
+                out.push(c);
+                continue;
             }
+            let v = next.next().ok_or_else(|| {
+                format!(
+                    "the query has more `?` than `params` ({})",
+                    self.o.params.len()
+                )
+            })?;
+            out.push_str(&match v {
+                Value::Null => "NULL".to_string(),
+                Value::Int(n) => n.to_string(),
+                Value::Float(f) if f.is_finite() => f.to_string(),
+                Value::Decimal(_) => v.to_string(),
+                Value::Bool(b) => if *b { "1" } else { "0" }.to_string(),
+                other => d.quote_str(&other.to_string()),
+            });
         }
         if !lenient && next.next().is_some() {
             return Err(format!(
@@ -137,7 +251,23 @@ impl Transform for DbQuery {
         self.db = Some(db);
         self.rt = Some(rt);
         if self.o.execute {
-            return Ok(input.clone());
+            let mut fields = if self.o.drop_input {
+                Vec::new()
+            } else {
+                input.fields.clone()
+            };
+            for (_, c) in self.o.counts() {
+                if fields.iter().any(|f| f.name == c) {
+                    return Err(self.err(
+                        None,
+                        format!(
+                            "the rows already have a column `{c}`; pick another name for the count"
+                        ),
+                    ));
+                }
+                fields.push(Field::new(c, DataType::Integer));
+            }
+            return Ok(Schema::new(fields));
         }
         // The result's columns: the query with NULL for every value.
         let nulls = vec![Value::Null; self.pi.len()];
@@ -189,15 +319,32 @@ impl Transform for DbQuery {
             let (Some(rt), Some(db)) = (&self.rt, &mut self.db) else {
                 return Err(self.err(Some(row.row), "not connected".into()));
             };
+            let counted = !self.o.counts().is_empty();
+            let mut n = [0i64; 4];
             for sql in sqls {
-                rt.block_on(db.execute(&sql)).map_err(|e| {
+                let res = if counted {
+                    rt.block_on(db.execute_count(&sql))
+                } else {
+                    rt.block_on(db.execute(&sql)).map(|_| 0)
+                };
+                let changed = res.map_err(|e| {
                     DataError::new(
                         Location::default().with_row(row.row),
                         format!("step `{}` (db-query): {e}", self.step),
                     )
                 })?;
+                if let Some(k) = statement_kind(&sql) {
+                    n[k] += changed as i64;
+                }
             }
-            return Ok(Outcome::Keep(row));
+            let mut r = row;
+            if self.o.drop_input {
+                r.values.clear();
+            }
+            for (k, _) in self.o.counts() {
+                r.values.push(Value::Int(n[k]));
+            }
+            return Ok(Outcome::Keep(r));
         }
         let sql = self.fill(&values).map_err(|e| self.err(Some(row.row), e))?;
         let (Some(rt), Some(db)) = (&self.rt, &mut self.db) else {
@@ -244,21 +391,15 @@ impl Transform for DbQuery {
     }
 }
 
-/// The statements of a script: split on `;` outside quotes, blanks left out.
+/// The statements of a script: split on `;` outside quotes and comments,
+/// blanks left out.
 fn statements(sql: &str) -> Vec<&str> {
     let mut out = Vec::new();
-    let mut quote: Option<char> = None;
     let mut start = 0;
-    for (i, c) in sql.char_indices() {
-        match (quote, c) {
-            (Some(q), c) if c == q => quote = None,
-            (Some(_), _) => {}
-            (None, '\'' | '"') => quote = Some(c),
-            (None, ';') => {
-                out.push(&sql[start..i]);
-                start = i + 1;
-            }
-            _ => {}
+    for (i, c, code) in code_chars(sql) {
+        if code && c == ';' {
+            out.push(&sql[start..i]);
+            start = i + 1;
         }
     }
     out.push(&sql[start..]);
@@ -293,8 +434,23 @@ mod tests {
         );
         assert!(q.fill(&[Value::Int(1)]).unwrap_err().contains("more `?`"));
         assert_eq!(
+            statement_kind("-- MERGE\n insert into t values (1)"),
+            Some(0)
+        );
+        assert_eq!(
+            statement_kind("WITH s AS (SELECT 1) UPDATE t SET a = 1 FROM s"),
+            Some(1)
+        );
+        assert_eq!(statement_kind("merge into t using s on (1=1)"), Some(1));
+        assert_eq!(statement_kind("CREATE TABLE t (a int)"), None);
+        assert_eq!(
             statements("insert into t values ('a;b', ?);\n delete from t;\n"),
             vec!["insert into t values ('a;b', ?)", "\n delete from t"]
         );
+        assert_eq!(
+            statements("-- it's; done\nselect 1;/* a;\n\"b */ delete from t"),
+            vec!["-- it's; done\nselect 1", "/* a;\n\"b */ delete from t"]
+        );
+        assert_eq!(statement_kind("/* \"License\" */ insert into t"), Some(0));
     }
 }
