@@ -358,6 +358,8 @@ fn call(name: &str, a: Vec<String>) -> Result<String, String> {
         "TODAY" => simple("today", 0..=0),
         "NOW" => simple("now", 0..=0),
         "DATE" => simple("make_date", 3..=3),
+        // Working days from start to end, both counted (no holiday list).
+        "NETWORKDAYS" => simple("workdays_between", 2..=2),
         _ => Err(format!("function {upper}() is not supported yet")),
     }
 }
@@ -398,6 +400,7 @@ mod tests {
         assert_eq!(t("[売上 金額]*2"), "`売上 金額` * 2");
         assert_eq!(t("IF(ISNA([p]); \"N\"; [p])"), "if(p is null, 'N', p)");
         assert_eq!(t("NA()"), "null");
+        assert_eq!(t("NETWORKDAYS([a]; [b])"), "workdays_between(a, b)");
         assert_eq!(t("SUM(NA(),1)"), "(null + 1)");
         assert!(
             translate("IFERROR(1/0, -1)")

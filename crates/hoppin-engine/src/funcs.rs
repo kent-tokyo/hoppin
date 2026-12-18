@@ -10,6 +10,9 @@ use crate::expr::{Expr, Num, conform_into, dec_value, num, numeric, truth, unify
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum F {
+    Base64Encode,
+    Base64Decode,
+    WorkdaysBetween,
     Coalesce,
     NullIf,
     If,
@@ -186,6 +189,15 @@ const FUNCS: &[(&str, &[&str], F, usize, usize)] = &[
         2,
         2,
     ),
+    (
+        "workdays_between",
+        &["networkdays", "working_days"],
+        F::WorkdaysBetween,
+        2,
+        2,
+    ),
+    ("base64_encode", &["to_base64"], F::Base64Encode, 1, 1),
+    ("base64_decode", &["from_base64"], F::Base64Decode, 1, 1),
     ("first_day", &["first_day_of_month"], F::FirstDay, 1, 1),
     ("last_day", &["last_day_of_month"], F::LastDay, 1, 1),
     ("to_date", &["date"], F::ToDate, 1, 2),
@@ -324,6 +336,8 @@ impl Func {
             | F::JsonValue
             | F::OnlyDigits
             | F::RemoveDigits
+            | F::Base64Encode
+            | F::Base64Decode
             | F::SplitPart
             | F::NormalizeWidth
             | F::FormatDate
@@ -343,6 +357,7 @@ impl Func {
             | F::Minute
             | F::Second
             | F::DaysBetween
+            | F::WorkdaysBetween
             | F::ToInteger => DataType::Integer,
             F::Round | F::RoundHalfEven | F::RoundUp | F::RoundDown => match numeric(a()) {
                 DataType::Decimal { .. } => DataType::Decimal {
@@ -644,6 +659,21 @@ impl Func {
                 }
             }
             F::OnlyDigits => s(&|t| t.chars().filter(char::is_ascii_digit).collect())?,
+            F::Base64Encode => s(&|t| base64_encode(t.as_bytes()))?,
+            F::Base64Decode => {
+                let Some(t) = text(0)? else {
+                    return Ok(Value::Null);
+                };
+                let bytes = base64_decode(&t).ok_or_else(|| {
+                    format!(
+                        "base64_decode(): `{}` is not Base64 text",
+                        t.chars().take(40).collect::<String>()
+                    )
+                })?;
+                Value::Text(String::from_utf8(bytes).map_err(|_| {
+                    "base64_decode(): the decoded bytes are not UTF-8 text".to_string()
+                })?)
+            }
             F::RemoveDigits => s(&|t| t.chars().filter(|c| !c.is_ascii_digit()).collect())?,
             F::SplitPart => {
                 let (Some(t), Some(sep), Some(n)) = (text(0)?, text(1)?, int(2)?) else {
@@ -914,6 +944,12 @@ impl Func {
                 };
                 Value::Int(days(b.date) - days(a.date))
             }
+            F::WorkdaysBetween => {
+                let (Some(a), Some(b)) = (date(0)?, date(1)?) else {
+                    return Ok(Value::Null);
+                };
+                Value::Int(workdays(days(a.date), days(b.date)))
+            }
             F::FirstDay | F::LastDay => {
                 let orig = arg(0)?;
                 let Some(t) = date(0)? else {
@@ -1047,9 +1083,71 @@ fn usage(f: F) -> Option<&'static str> {
         F::AddDays => "add_days(売上日, 30)",
         F::AddMonths => "add_months(売上日, -1)",
         F::DaysBetween => "days_between(受注日, 出荷日)",
+        F::WorkdaysBetween => "workdays_between(受注日, 出荷日)",
         F::FormatDate => "format_date(売上日, 'yyyyMM')",
         _ => return None,
     })
+}
+
+/// Monday to Friday from day `a` to day `b` (days since 1970-01-01), both
+/// counted; negative when `b` is before `a` (Hop's working days diff).
+fn workdays(a: i64, b: i64) -> i64 {
+    let (from, to, sign) = if a <= b { (a, b, 1) } else { (b, a, -1) };
+    // 1970-01-01 was a Thursday: weekday 0 = Monday.
+    let weekday = |d: i64| (d + 3).rem_euclid(7);
+    let span = to - from + 1;
+    let mut n = span / 7 * 5;
+    for k in 0..span % 7 {
+        if weekday(from + span / 7 * 7 + k) < 5 {
+            n += 1;
+        }
+    }
+    sign * n
+}
+
+const B64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+fn base64_encode(b: &[u8]) -> String {
+    let mut out = String::with_capacity(b.len().div_ceil(3) * 4);
+    for c in b.chunks(3) {
+        let n = (u32::from(c[0]) << 16)
+            | (u32::from(*c.get(1).unwrap_or(&0)) << 8)
+            | u32::from(*c.get(2).unwrap_or(&0));
+        for i in 0..4 {
+            if i <= c.len() {
+                out.push(B64[(n >> (18 - 6 * i) & 63) as usize] as char);
+            } else {
+                out.push('=');
+            }
+        }
+    }
+    out
+}
+
+/// Standard or URL-safe Base64, with or without padding; `None` if it
+/// is not Base64.
+fn base64_decode(t: &str) -> Option<Vec<u8>> {
+    let t = t.trim().trim_end_matches('=');
+    let mut out = Vec::with_capacity(t.len() * 3 / 4);
+    let (mut acc, mut bits) = (0u32, 0);
+    for c in t.bytes() {
+        let v = match c {
+            b'A'..=b'Z' => c - b'A',
+            b'a'..=b'z' => c - b'a' + 26,
+            b'0'..=b'9' => c - b'0' + 52,
+            b'+' | b'-' => 62,
+            b'/' | b'_' => 63,
+            _ => return None,
+        };
+        acc = (acc << 6) | u32::from(v);
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push((acc >> bits) as u8);
+            acc &= (1 << bits) - 1;
+        }
+    }
+    (bits < 6).then_some(out)
 }
 
 /// Replaces every match like Java and Python do: an empty match right
@@ -1674,6 +1772,36 @@ mod tests {
         assert_eq!(calc("last_day('2023-02-10')"), date(2023, 2, 28));
         assert_eq!(calc("day_of_week(日)"), Value::Int(3));
         assert_eq!(calc("week_of_year('2021-01-03')"), Value::Int(53));
+        // 2026-12-18 is a Friday.
+        assert_eq!(
+            calc("workdays_between('2026-12-18', '2026-12-21')"),
+            Value::Int(2)
+        );
+        assert_eq!(
+            calc("workdays_between('2026-12-21', '2026-12-18')"),
+            Value::Int(-2)
+        );
+        assert_eq!(
+            calc("workdays_between('2026-12-19', '2026-12-20')"),
+            Value::Int(0)
+        );
+        assert_eq!(
+            calc("workdays_between('2026-12-01', '2026-12-31')"),
+            Value::Int(23)
+        );
+        assert_eq!(
+            calc("base64_encode('日本')"),
+            Value::Text("5pel5pys".into())
+        );
+        assert_eq!(calc("base64_encode('ab')"), Value::Text("YWI=".into()));
+        assert_eq!(calc("base64_decode('YWI')"), Value::Text("ab".into()));
+        assert_eq!(
+            calc("base64_decode(base64_encode('true'))"),
+            Value::Text("true".into())
+        );
+        let mut x = parse("base64_decode('a*b')").unwrap();
+        x.resolve(&schema()).unwrap();
+        assert!(x.value(&row()).unwrap_err().contains("not Base64"));
         assert_eq!(calc("quarter(日)"), Value::Int(1));
         assert_eq!(calc("day_of_year('2024-12-31')"), Value::Int(366));
         assert_eq!(calc("format_date(日, 'yyyyMM')"), t("202401"));
