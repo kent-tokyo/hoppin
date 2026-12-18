@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- `file-list` takes `regex` (a regular expression for the whole file name) instead of `pattern`, and `http` sends a server's own methods such as `LIST`. `hoppin hop import` converts Join rows with three or more inputs (a chain of cross joins), a Merge join without keys (a cross join), Calculator's square root and text addition (joined, as in Hop), and Get file names / Load file content masks that are not simple wildcards. In Hop 2.20's integration tests 10 more files import: 883 of 2,521 (35.0 %), the 0.7.0 target. ([#NN])
+- `file-list` takes `regex` (a regular expression for the whole file name) instead of `pattern`, and `http` sends a server's own methods such as `LIST`. `hoppin hop import` converts Join rows with three or more inputs (a chain of cross joins), a Merge join without keys (a cross join), Calculator's square root and text addition (joined, as in Hop), and Get file names / Load file content masks that are not simple wildcards. In Hop 2.20's integration tests 10 more files import: 883 of 2,521 (35.0 %), the 0.7.0 target. ([#160])
 
 - Step `properties-input` (rows from a Java `.properties` file) and `content = true` on `file-list` (each file's text as a column). `hoppin hop import` converts Hop's Properties input and Load file content in memory to them, SQL Server bulk loader to `db-output`, and Insert / update without updates to `mode = "insert-new"`. In Hop 2.20's integration tests 19 more files import (34.6 %). ([#159])
 
@@ -675,6 +675,7 @@ First published release (`hoppin` (CLI, `cargo install hoppin`), `hoppin-core`, 
 [#73]: https://github.com/kent-tokyo/hoppin/pull/73
 [#142]: https://github.com/kent-tokyo/hoppin/pull/142
 [#141]: https://github.com/kent-tokyo/hoppin/pull/141
+[#160]: https://github.com/kent-tokyo/hoppin/pull/160
 [#159]: https://github.com/kent-tokyo/hoppin/pull/159
 [#158]: https://github.com/kent-tokyo/hoppin/pull/158
 [#157]: https://github.com/kent-tokyo/hoppin/pull/157
