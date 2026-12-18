@@ -312,6 +312,26 @@ impl Transform for Cast {
     }
 }
 
+/// A number in scientific notation (`1e3`, `-1.5E+05`, `2.5e-3`), as
+/// databases, JSON and Excel exports write large or small floats, as
+/// plain decimal text (`1000`, `-150000`, `0.0025`), exactly. `None` for
+/// anything else. Only for explicit conversions (`cast`, `to_number`):
+/// type detection keeps such values as text, so codes like `1E3` stay
+/// codes.
+pub fn parse_scientific(s: &str) -> Option<String> {
+    let t = s.trim();
+    let (mantissa, exp) = t.split_once(['e', 'E'])?;
+    let m = mantissa.strip_prefix(['-', '+']).unwrap_or(mantissa);
+    let (int, frac) = m.split_once('.').unwrap_or((m, ""));
+    let e = exp.strip_prefix(['-', '+']).unwrap_or(exp);
+    let digits = |x: &str| x.bytes().all(|b| b.is_ascii_digit());
+    if int.is_empty() || !digits(int) || !digits(frac) || e.is_empty() || !digits(e) {
+        return None;
+    }
+    let d = rust_decimal::Decimal::from_scientific(t).ok()?;
+    Some(d.normalize().to_string())
+}
+
 /// Converts one value. NULL stays NULL.
 pub fn cast(v: &Value, ty: DataType) -> Result<Value, String> {
     if v.is_null() {
@@ -331,13 +351,17 @@ pub fn cast(v: &Value, ty: DataType) -> Result<Value, String> {
         DataType::Integer => match v {
             Value::Int(i) => Value::Int(*i),
             _ => {
-                let n = parse_number(t).ok_or_else(fail)?;
+                let n = parse_number(t)
+                    .or_else(|| parse_scientific(t))
+                    .ok_or_else(fail)?;
                 Value::Int(n.parse().map_err(|_| fail())?)
             }
         },
         DataType::Decimal { precision, scale } => {
             // Business formats (1,234 / (1,234) / ▲1,234 / ¥1,234) are exact.
-            let n = parse_number(t).ok_or_else(fail)?;
+            let n = parse_number(t)
+                .or_else(|| parse_scientific(t))
+                .ok_or_else(fail)?;
             let Some(Value::Decimal(d)) = Value::decimal(&n) else {
                 return Err(fail());
             };
@@ -518,10 +542,7 @@ impl Transform for Calc {
     fn apply(&mut self, mut row: Row) -> Result<Outcome, DataError> {
         for (at, e, ty, name) in &self.exprs {
             let v = match e.value(&row.values) {
-                Ok(v) => {
-                    let v = v.into_owned();
-                    crate::expr::conform(&v, *ty).unwrap_or(v)
-                }
+                Ok(v) => crate::expr::conform_into(v.into_owned(), *ty),
                 Err(reason) => {
                     let column = reason
                         .split_once("column `")

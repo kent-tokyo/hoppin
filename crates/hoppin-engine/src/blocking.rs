@@ -9,7 +9,7 @@ use std::path::PathBuf;
 use hoppin_core::data::{DataError, DataType, Field, Location, Row, Schema, Value};
 use rust_decimal::Decimal;
 
-use crate::expr::{DIV_SCALE, Expr, Num, conform, dec_value, num, numeric};
+use crate::expr::{DIV_SCALE, Expr, Num, dec_value, num, numeric};
 use crate::spill::{DEFAULT_MEMORY, Key, Merge, Run, cmp_rows, cmp_values, row_size, value_size};
 use crate::transform::{Outcome, Rows, Transform};
 
@@ -456,8 +456,18 @@ impl State {
         }
     }
 
+    /// Whether [`State::size`] goes through a list (then [`State::update`]
+    /// tells how much it grew instead).
+    fn is_list(&self) -> bool {
+        matches!(
+            self,
+            State::Distinct(_) | State::Concat(_) | State::Values(_)
+        )
+    }
+
     /// Adds one row's value (`n`: the value as a number, for sum / avg).
-    fn update(&mut self, f: AggFn, v: &Value, n: Option<Num>, seq: i64) -> Result<(), String> {
+    /// Returns how much [`State::size`] of a list state grew.
+    fn update(&mut self, f: AggFn, v: &Value, n: Option<Num>, seq: i64) -> Result<usize, String> {
         match self {
             State::Sum(s) => {
                 if let Some(n) = n {
@@ -471,7 +481,11 @@ impl State {
             }
             State::Distinct(set) => {
                 if !v.is_null() {
-                    set.insert(key_text(&[v]));
+                    let t = key_text(&[v]);
+                    let grown = t.len() + 40;
+                    if set.insert(t) {
+                        return Ok(grown);
+                    }
                 }
             }
             State::Avg(s, c) => {
@@ -506,16 +520,20 @@ impl State {
             }
             State::Concat(list) => {
                 if !v.is_null() {
-                    list.push((seq, v.to_string()));
+                    let t = v.to_string();
+                    let grown = t.len() + 40;
+                    list.push((seq, t));
+                    return Ok(grown);
                 }
             }
             State::Values(list) => {
                 if let Some(n) = n {
                     list.push(n);
+                    return Ok(32);
                 }
             }
         }
-        Ok(())
+        Ok(0)
     }
 
     /// Combines the state of the same group from another run.
@@ -831,7 +849,7 @@ impl GroupBy {
         let mut values = key;
         for ((s, (_, a)), ty) in states.into_iter().zip(&self.aggs).zip(&self.out_types) {
             let v = s.result(a.func, a.separator.as_deref().unwrap_or(", "));
-            values.push(conform(&v, *ty).unwrap_or(v));
+            values.push(crate::expr::conform_into(v, *ty));
         }
         Row { row: 0, values }
     }
@@ -959,11 +977,18 @@ impl Transform for GroupBy {
         let states = &mut self.states[at].1;
         for (((s, (_, a)), col), n) in states.iter_mut().zip(&self.aggs).zip(&self.cols).zip(nums) {
             let v = col.map(|i| &row.values[i]).unwrap_or(&Value::Null);
-            let before = s.size();
-            if let Err(reason) = s.update(a.func, v, n, seq) {
-                return Err(DataError::new(Location::default(), reason));
-            }
-            self.size += s.size().saturating_sub(before);
+            // A list's size is the sum over its items: not worked out
+            // again for every row.
+            let list = s.is_list();
+            let before = if list { 0 } else { s.size() };
+            let grown = s
+                .update(a.func, v, n, seq)
+                .map_err(|reason| DataError::new(Location::default(), reason))?;
+            self.size += if list {
+                grown
+            } else {
+                s.size().saturating_sub(before)
+            };
         }
         if self.size > self.budget {
             self.spill()?;

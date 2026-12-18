@@ -121,19 +121,19 @@ fn variant(v: &Value) -> Result<Variant, String> {
         Value::Float(f) => return Err(format!("{f} can't be stored in Excel")),
         Value::Decimal(s) => match exact_number(s) {
             Some(f) => Variant::Float(f),
-            None => Variant::Str(s.clone()),
+            None => Variant::Str(s.as_str().into()),
         },
         Value::Text(s) if s.chars().count() > MAX_TEXT => {
             return Err(format!("text longer than Excel's {MAX_TEXT} characters"));
         }
-        Value::Text(s) => Variant::Str(s.clone()),
+        Value::Text(s) => Variant::Str(s.as_str().into()),
         Value::Date(d) => match serial(d) {
             Some(n) => Variant::Date(n),
-            None => Variant::Str(d.to_string()),
+            None => Variant::Str(d.to_string().into()),
         },
         Value::Timestamp(t) => match serial(&t.date) {
             Some(n) => Variant::Float(n as f64 + time_fraction(t)),
-            None => Variant::Str(t.to_string()),
+            None => Variant::Str(t.to_string().into()),
         },
     })
 }
@@ -260,7 +260,7 @@ impl RecordSink for XlsxSink {
             XlsxStreamWriter::create_with(&self.target, options).map_err(|e| err(&self.path, e))?;
         let header: Vec<Variant> = schema
             .names()
-            .map(|n| Variant::Str(n.to_string()))
+            .map(|n| Variant::Str(n.to_string().into()))
             .collect();
         writer.append_row(&header).map_err(|e| err(&self.path, e))?;
         self.writer = Some(writer);

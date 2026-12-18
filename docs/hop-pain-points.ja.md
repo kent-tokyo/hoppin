@@ -140,6 +140,51 @@ Apache Hop の公開 issue を調べ、Hoppin が何をどのバージョンで�
 
 詳細は [excel-compat.ja.md](excel-compat.ja.md) で扱います。例: [#3221](https://github.com/apache/hop/issues/3221)、[#2025](https://github.com/apache/hop/issues/2025)、[#7250](https://github.com/apache/hop/issues/7250)、[#3670](https://github.com/apache/hop/issues/3670)、[#8907](https://github.com/apache/hop/issues/8907)、[タイトル検索の全件](https://github.com/apache/hop/issues?q=is%3Aissue+in%3Atitle+excel+OR+POI+OR+xlsx)。
 
+## Hoppin での再現確認（2026-12-18）
+
+2025-06〜2026-12 の Apache Hop のバグ報告（タイトルが「[Bug]」の約 530 件）から Hoppin にある機能のものを選び、小さなパイプライン・ワークフローで再現を試した。2 件が Hoppin にも該当し修正した。ほかは正しく動くことを確認した。
+
+| Hop の issue | Hop の問題 | Hoppin |
+|---|---|---|
+| [#8071](https://github.com/apache/hop/issues/8071), [#7086](https://github.com/apache/hop/issues/7086) | JSON input: an empty file among several adds an empty row / keeps being read | **該当**（「同じ列が必要」で実行が失敗）。修正: 空ファイルは読み飛ばす |
+| [#9041](https://github.com/apache/hop/issues/9041) | YAML input: only the first map of a list; NPE on a missing path or an empty file | リスト: OK。パスなし: 分かりやすいエラー。空ファイル: 上と同じ修正 |
+| [#6111](https://github.com/apache/hop/issues/6111) | Numbers written in scientific notation lose precision | 出力: OK（指数表記にしない）。入力: **該当**、`cast` で `decimal` にすると `1.5E+05` をリジェクト。修正: `cast` と `to_number()` が正確に読む |
+| [#9912](https://github.com/apache/hop/issues/9912), [#9954](https://github.com/apache/hop/issues/9954), [#5042](https://github.com/apache/hop/issues/5042) | Formula `IF` gives FALSE / 0.0 instead of NULL | OK: `if(c, null, n)` は NULL |
+| [#9512](https://github.com/apache/hop/issues/9512), [#9299](https://github.com/apache/hop/issues/9299) | Percentile / standard deviation fail on a group without values | OK: NULL |
+| [#9296](https://github.com/apache/hop/issues/9296) | Average with no exact decimal result fails | OK: 小数 10 桁 |
+| [#9259](https://github.com/apache/hop/issues/9259) | Date + amount fails on NULL | OK: NULL |
+| [#8593](https://github.com/apache/hop/issues/8593) | Negative numbers can't become integers | OK |
+| [#9255](https://github.com/apache/hop/issues/9255), [#9045](https://github.com/apache/hop/issues/9045) | Tabs / non-breaking spaces not trimmed before a timestamp or number | OK |
+| [#9301](https://github.com/apache/hop/issues/9301) | `lpad` / `rpad` loop forever with an empty filler | OK: 値はそのまま |
+| [#9676](https://github.com/apache/hop/issues/9676) | `?` inside a literal or comment taken as a parameter marker | OK（`db-query`、`execute` でも） |
+| [#4373](https://github.com/apache/hop/issues/4373), [#7990](https://github.com/apache/hop/issues/7990) | JSON input: empty string vs null, `null` read as text | OK: `""` は空文字、`null` は NULL |
+| [#9032](https://github.com/apache/hop/issues/9032) | UTF-16 output writes a byte order mark on every write | OK: BOM は 1 つ |
+| [#7316](https://github.com/apache/hop/issues/7316), [#8779](https://github.com/apache/hop/issues/8779) | Header missing with no rows; output folder not created | OK |
+| [#9242](https://github.com/apache/hop/issues/9242) | HTTP download empties the target on an error | OK: 元のファイルを残す |
+| [#9263](https://github.com/apache/hop/issues/9263), [#8800](https://github.com/apache/hop/issues/8800) | Copy / move files into a folder ignore “replace” and “remove source” | OK（`if-exists`） |
+| [#9596](https://github.com/apache/hop/issues/9596), [#7395](https://github.com/apache/hop/issues/7395), [#3740](https://github.com/apache/hop/issues/3740), [#4514](https://github.com/apache/hop/issues/4514) | Group by output duplicated with 2 hops; hangs when one input feeds a group/join/lookup | OK: 1 つの入力から group-by + join + lookup に分岐した 30 万行が 2 秒 |
+| [#9528](https://github.com/apache/hop/issues/9528) | Sorted merge ignores descending fields | OK: インポートで `desc` を保持 |
+| [#9355](https://github.com/apache/hop/issues/9355) | `hop run` exits with 0 when the pipeline fails | OK: エラーで 1、リジェクトありで 2 |
+
+### Pentaho Data Integration (Kettle)
+
+Pentaho の公開トラッカー（[PDI プロジェクト](https://pentaho-public.atlassian.net/browse/PDI)、新しい順に 1,500 件のバグ報告、2018〜2024 年）でも同じ確認をした。1 件が Hoppin にも該当し修正した。
+
+| PDI の issue | PDI の問題 | Hoppin |
+|---|---|---|
+| [PDI-19460](https://pentaho-public.atlassian.net/browse/PDI-19460), [PDI-19427](https://pentaho-public.atlassian.net/browse/PDI-19427) | Formula: power of a small value or a BigNumber is wrong | **該当**: `power(0.1, 3)` が `0.0010000000000000002`。修正: 整数の指数なら正確 |
+| [PDI-18845](https://pentaho-public.atlassian.net/browse/PDI-18845), [PDI-17932](https://pentaho-public.atlassian.net/browse/PDI-17932), [PDI-17931](https://pentaho-public.atlassian.net/browse/PDI-17931) | CR-only line ends; empty row at CR/LF | OK |
+| [PDI-19076](https://pentaho-public.atlassian.net/browse/PDI-19076) | Last line without a line break | OK |
+| [PDI-18825](https://pentaho-public.atlassian.net/browse/PDI-18825) | Text `nullnull` read as NULL | OK（NULL になるのは空、`NULL`、`null`、`\N` だけ） |
+| [PDI-18993](https://pentaho-public.atlassian.net/browse/PDI-18993), [PDI-18739](https://pentaho-public.atlassian.net/browse/PDI-18739) | Doubled quotes; a quote inside an unquoted value | OK |
+| [PDI-19629](https://pentaho-public.atlassian.net/browse/PDI-19629) | Output doesn't enclose a value holding the separator | OK（`;` とタブ） |
+| [PDI-19639](https://pentaho-public.atlassian.net/browse/PDI-19639) | Days between dates is never negative | OK: 後の日付が先なら `days_between` は負 |
+| [PDI-19200](https://pentaho-public.atlassian.net/browse/PDI-19200), [PDI-19263](https://pentaho-public.atlassian.net/browse/PDI-19263) | JSON: large doubles fail | OK: 桁をそのまま保持 |
+| [PDI-19275](https://pentaho-public.atlassian.net/browse/PDI-19275), [PDI-19016](https://pentaho-public.atlassian.net/browse/PDI-19016) | “Execute for every input row” runs once with zero rows | OK: `run-each` は何も実行しない |
+| [PDI-19456](https://pentaho-public.atlassian.net/browse/PDI-19456), [PDI-19449](https://pentaho-public.atlassian.net/browse/PDI-19449), [PDI-19690](https://pentaho-public.atlassian.net/browse/PDI-19690) | Percentile / stddev / checksum fail on NULL | OK |
+| [PDI-19525](https://pentaho-public.atlassian.net/browse/PDI-19525) | Group by on a timestamp key | OK |
+| [PDI-18151](https://pentaho-public.atlassian.net/browse/PDI-18151) | Columns whose names differ only in case | OK: そのまま保持 |
+
 ## ロードマップへの反映
 
 [ROADMAP_ja.md](../ROADMAP_ja.md) の 0.1.0、0.2.0、0.3.0、0.4.0、0.5.0、1.0.0 に具体的な項目を追加し、「（Hop の不満点）」と印を付けました。大きな変更点は次のとおりです。
