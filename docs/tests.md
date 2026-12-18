@@ -35,7 +35,7 @@ The pipeline runs as usual, so its outputs are written. The rows of each `expect
 
 ## How values are compared
 
-In the expected file, an empty field without quotes is NULL and `""` is empty text, so `a,,b` and `a,"",b` differ. `compare` sets how strict the match is:
+In the expected file, an empty field without quotes is NULL and `""` is empty text, so `a,,b` and `a,"",b` differ. In a file with one column an empty line is a row whose value is NULL (`v` and a newline is zero rows; `v`, a newline and an empty line is one NULL row); with more columns empty lines are skipped. A row with fewer or more values than the header, or a quote that is never closed, is an error that names the line, and a captured row without one of the file's columns fails the test instead of counting as NULL. A step whose rows were not captured at all fails the test; it is not taken as zero rows. `compare` sets how strict the match is:
 
 | `compare` | Matches |
 | --- | --- |
