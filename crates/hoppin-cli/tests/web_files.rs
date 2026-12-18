@@ -159,8 +159,11 @@ to = "out"
         !out.contains("secret") && !err.contains("secret") && !err.contains("t0ken"),
         "{out}{err}"
     );
+    // Two inputs into one output: their rows may interleave in any order.
     let text = std::fs::read_to_string(dir.join("out.csv")).unwrap();
-    assert_eq!(text, "id,名前\n1,東京\n2,서울\n3,上海\n");
+    let mut lines: Vec<&str> = text.lines().collect();
+    lines[1..].sort_unstable();
+    assert_eq!(lines, ["id,名前", "1,東京", "2,서울", "3,上海"], "{text}");
     assert_eq!(seen.lock().unwrap().len(), 3, "one retry");
     let _ = std::fs::remove_dir_all(&dir);
 }
