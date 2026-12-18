@@ -353,10 +353,7 @@ impl Template {
                 }
             }
         };
-        fn walk(
-            n: &mut Node,
-            find: &Finder,
-        ) -> Result<(), String> {
+        fn walk(n: &mut Node, find: &Finder) -> Result<(), String> {
             let parts = |p: &mut Vec<Part>| -> Result<(), String> {
                 for x in p {
                     if let Part::Col(name, i) = x {
