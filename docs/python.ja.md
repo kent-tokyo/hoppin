@@ -103,6 +103,26 @@ df = t.to_pandas() # to_polars()、to_arrow()、to_dict()、to_dicts() も使え
 
 [パイプライン定義](pipelines.ja.md)にあるステップの設定は、どれもキーワード引数で渡せる。設定名の `-` は `_` と書く。たとえば `header_row=2` は設定 `header-row = 2` になる。
 
+## Arrow、polars、大きな結果
+
+pyarrow 14 以降があれば（`pip install "hoppin[arrow]"`）、行はエンジンから Arrow のレコードバッチとして Arrow C stream インターフェースで渡される。一時ファイルも、値ごとの Python オブジェクトも作らない。`to_pandas()`、`to_polars()`、`to_arrow()` は Arrow から変換し、パイプラインはバッチを読む間も自分のスレッドで動く。pyarrow がなければ、これまでどおり Python の値で受け取る。
+
+```python
+p = hoppin.scan_csv("orders.csv").cast(amount="decimal(12,2)")
+
+p.collect_arrow()                # pyarrow.Table
+p.collect_polars()               # polars.DataFrame
+for batch in p.iter_batches(batch_size=100_000):
+    ...                          # pyarrow.RecordBatch（パイプラインの実行中に届く）
+s = p.arrow_stream()             # Arrow を読めるライブラリならどれでも: pyarrow.table(s)、polars.DataFrame(s)、DuckDB
+t = p.collect()
+t.to_pandas(dtype_backend="pyarrow")   # Arrow 型の pandas: 小数は正確なまま、Python オブジェクトを作らない
+```
+
+`iter_batches` はメモリーに数バッチしか持たないので、メモリーに収まらない結果もバッチごとに処理できる。途中でやめるとパイプラインも止まる。ストリームは 1 回だけ読める。パイプラインのエラーは、エンジンのメッセージのまま `HoppinError` になる。`to_pandas()` は正確な小数を `decimal.Decimal` オブジェクトにするため、大きな小数列ではそこが遅い。`dtype_backend="pyarrow"` なら `decimal128` のまま保つ。Jupyter では、`Table` が先頭 10 行を列の型つきの HTML 表で表示する。
+
+5 列（整数、小数、文字列、日付、浮動小数点）100 万行で（4 コア、Linux）、`collect()` は Parquet ファイルから約 0.5 秒、型変換つきの CSV ファイルから約 0.8 秒（0.8.1 では約 1.9 秒）。そのあとの `to_pandas(dtype_backend="pyarrow")` は約 1 ミリ秒、`to_pandas()` は小数列を除けば 0.03 秒（小数列を `decimal.Decimal` オブジェクトにすると 0.4 秒）。
+
 ## パイプラインを組み立てる
 
 `scan_csv`、`scan_excel`、`scan_json`、`scan_parquet`、`scan_xml`、`scan_db` は、何も読まずにパイプラインを始める。各メソッドはステップを 1 つ足した新しいパイプラインを返すので、1 つのパイプラインを何通りにも続けられる。`collect()`、`write_...` メソッド、`run()` を呼ぶまでは何も実行しない。

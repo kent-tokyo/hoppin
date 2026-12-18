@@ -67,19 +67,44 @@ pub struct RunOptions {
 }
 
 /// Rows of one output step, kept in memory instead of written
-/// ([`RunOptions::capture`]): the step's columns and every row it got.
+/// ([`RunOptions::capture`]): the step's columns and every row it got, or
+/// (with [`Capture::streaming`]) the columns and then the rows in chunks,
+/// sent to a reader as they come.
 #[derive(Debug, Default)]
 pub struct Capture {
     /// The output step whose rows are kept.
     pub step: String,
     pub schema: std::sync::Mutex<Option<Schema>>,
     pub rows: std::sync::Mutex<Vec<Vec<Value>>>,
+    /// Where chunks go instead of `rows`, and their size in rows.
+    pub stream: Option<(std::sync::mpsc::SyncSender<Captured>, usize)>,
+}
+
+/// What a streaming [`Capture`] sends: the columns once, then rows.
+#[derive(Debug)]
+pub enum Captured {
+    Schema(Schema),
+    Rows(Vec<Vec<Value>>),
 }
 
 impl Capture {
     pub fn new(step: impl Into<String>) -> Capture {
         Capture {
             step: step.into(),
+            ..Capture::default()
+        }
+    }
+
+    /// Sends the columns and then chunks of `chunk` rows to `to`; the run
+    /// stops with an error when the reader is gone.
+    pub fn streaming(
+        step: impl Into<String>,
+        to: std::sync::mpsc::SyncSender<Captured>,
+        chunk: usize,
+    ) -> Capture {
+        Capture {
+            step: step.into(),
+            stream: Some((to, chunk.max(1))),
             ..Capture::default()
         }
     }

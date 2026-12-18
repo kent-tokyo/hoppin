@@ -21,12 +21,12 @@ create_exception!(
     "A run or a definition failed."
 );
 
-fn err(e: String) -> PyErr {
+pub(crate) fn err(e: String) -> PyErr {
     HoppinError::new_err(e)
 }
 
 /// Options shared by the run functions.
-fn options(
+pub(crate) fn options(
     base_dir: PathBuf,
     params: Option<Vec<(String, String)>>,
     env_file: Option<PathBuf>,
@@ -307,7 +307,7 @@ impl Converter {
     }
 }
 
-fn pipeline_result(py: Python<'_>, r: &RunResult) -> PyResult<Py<PyAny>> {
+pub(crate) fn pipeline_result(py: Python<'_>, r: &RunResult) -> PyResult<Py<PyAny>> {
     let d = PyDict::new(py);
     let rep = &r.report;
     d.set_item("ok", true)?;
@@ -384,6 +384,8 @@ fn _hoppin(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(run_toml, m)?)?;
     m.add_function(wrap_pyfunction!(check_toml, m)?)?;
     m.add_function(wrap_pyfunction!(collect_toml, m)?)?;
+    m.add_function(wrap_pyfunction!(crate::stream::stream_toml, m)?)?;
+    m.add_class::<crate::stream::ArrowStream>()?;
     m.add_function(wrap_pyfunction!(import_hop, m)?)?;
     m.add_function(wrap_pyfunction!(check_workflow_toml, m)?)?;
     Ok(())

@@ -17,9 +17,9 @@ classifiers = [
 ]
 
 [project.optional-dependencies]
-pandas = ["pandas"]
+pandas = ["pandas", "pyarrow>=14"]
 polars = ["polars"]
-arrow = ["pyarrow"]
+arrow = ["pyarrow>=14"]
 
 [project.urls]
 Homepage = "https://github.com/kent-tokyo/hoppin"

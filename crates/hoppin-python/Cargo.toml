@@ -18,10 +18,13 @@ hoppin-core.workspace = true
 hoppin-engine.workspace = true
 hoppin-hop.workspace = true
 pyo3 = { workspace = true, optional = true }
+arrow-array = { version = "60", features = ["ffi"], optional = true }
+arrow-schema = { version = "60", optional = true }
+mimalloc = { version = "0.1", default-features = false, features = ["no_thp"], optional = true }
 
 [features]
 # The Python module (maturin turns it on).
-python = ["dep:pyo3"]
+python = ["dep:pyo3", "dep:arrow-array", "dep:arrow-schema", "dep:mimalloc"]
 
 [lints]
 workspace = true

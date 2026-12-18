@@ -562,7 +562,7 @@ impl Segment {
         if let Some(c) = &self.shared.capture
             && c.step == step.name
         {
-            let mut sink: Box<dyn FileOut> = Box::new(MemOut(c.clone()));
+            let mut sink: Box<dyn FileOut> = Box::new(MemOut(c.clone(), Vec::new()));
             sink.begin(&spec.schema)?;
             return Ok(Sink::File {
                 sink,
@@ -851,23 +851,54 @@ impl FileOut for XmlOut {
 }
 
 /// Rows kept in memory (`RunOptions::capture`); nothing to commit.
-struct MemOut(Arc<crate::runner::Capture>);
+struct MemOut(Arc<crate::runner::Capture>, Vec<Vec<Value>>);
+
+impl MemOut {
+    /// Sends the rows so far to a streaming capture's reader.
+    fn send(&mut self) -> Result<(), DataError> {
+        let Some((to, _)) = &self.0.stream else {
+            return Ok(());
+        };
+        if self.1.is_empty() {
+            return Ok(());
+        }
+        let rows = std::mem::take(&mut self.1);
+        to.send(crate::runner::Captured::Rows(rows))
+            .map_err(|_| DataError::new(Location::default(), "the reader stopped reading rows"))
+    }
+}
 
 impl FileOut for MemOut {
     fn begin(&mut self, schema: &Schema) -> Result<(), DataError> {
+        if let Some((to, _)) = &self.0.stream {
+            return to
+                .send(crate::runner::Captured::Schema(schema.clone()))
+                .map_err(|_| {
+                    DataError::new(Location::default(), "the reader stopped reading rows")
+                });
+        }
         *self.0.schema.lock().expect("capture") = Some(schema.clone());
         Ok(())
     }
     fn write(&mut self, row: &Row) -> Result<Option<String>, DataError> {
-        self.0
-            .rows
-            .lock()
-            .expect("capture")
-            .push(row.values.clone());
+        match &self.0.stream {
+            Some((_, chunk)) => {
+                self.1.push(row.values.clone());
+                if self.1.len() >= *chunk {
+                    self.send()?;
+                }
+            }
+            None => self
+                .0
+                .rows
+                .lock()
+                .expect("capture")
+                .push(row.values.clone()),
+        }
         Ok(None)
     }
     fn finish(&mut self) -> Result<(), DataError> {
-        Ok(())
+        self.send()
     }
     fn pending(&mut self) -> Option<Pending> {
         None

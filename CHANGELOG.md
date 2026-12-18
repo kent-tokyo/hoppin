@@ -7,8 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Python: rows come from the engine as Arrow record batches through the Arrow C stream interface when pyarrow 14 or later is installed: no temporary file and no Python object per value. New `Pipeline.collect_arrow()`, `collect_polars()`, `iter_batches(batch_size)` (batches as the pipeline runs; stopping early stops it) and `arrow_stream()` (for pyarrow, polars, DuckDB or any Arrow library); `Table.to_pandas(dtype_backend="pyarrow")`; a `Table` shows as an HTML table in Jupyter; type hints for the compiled module. Without pyarrow, rows come as Python values as before ([#184]).
+
 ### Changed
 
+- Python: `collect()` of one million rows (five columns, from CSV with casts) takes about 0.8 s instead of 1.9 s: Arrow batches are built on their own thread, decimals and dates convert without text, and the extension uses mimalloc (glibc's allocator was slow freeing rows built on the pipeline's threads). The `pandas` extra now installs pyarrow too ([#184]).
 - Faster pipelines: `group-by` with `count_distinct`, `concat`, `median`, `percentile` or `stddev` no longer goes through every value already held for its memory estimate on each row (1,000,000 rows, 1,000 groups: 3.5 s → 0.8 s; larger groups gained more). Expressions work out their result type once instead of on every row, keep values without copying them, and `format_date` builds its text without temporary strings (`filter` + 3 `calc` columns on 1,000,000 rows: 1.7 s → 1.4 s). CSV output reuses its text buffers between rows. Outputs are unchanged. ([#186])
 - Faster database reads: `db-input` from a SQLite file reads the file directly instead of through the async driver's worker thread, which handed over every row on its own (1,000,000 rows: 17.5 s → 1.2 s; incremental read in the load tests 18.1 s → 1.2 s). Rows between the database thread and the pipeline now cross in batches of 256 for every database (PostgreSQL read of 1,000,000 rows: 2.2 s → 1.0 s). Values are the same text SQLite gives, so outputs don't change; a test compares both ways of reading. ([#185])
 - `.xlsx` files are read with elixcee's streaming row reader (elixcee 1.2.0) instead of Calamine's: `convert` of a 300,000-row sheet takes 0.8 s instead of 1.4 s, `inspect` 1.0 s instead of 1.4 s, with the same memory. Output is the same for every Excel fixture and option set; a test reads every `.xlsx` fixture with both readers and compares the cells. Calamine still reads a file elixcee can't open, and a workbook with two sheet names that differ only in case. ([#152])
@@ -828,6 +833,7 @@ First published release (`hoppin` (CLI, `cargo install hoppin`), `hoppin-core`, 
 [#179]: https://github.com/kent-tokyo/hoppin/pull/179
 [#180]: https://github.com/kent-tokyo/hoppin/pull/180
 [#182]: https://github.com/kent-tokyo/hoppin/pull/182
+[#184]: https://github.com/kent-tokyo/hoppin/pull/184
 [#185]: https://github.com/kent-tokyo/hoppin/pull/185
 [#186]: https://github.com/kent-tokyo/hoppin/pull/186
 [#159]: https://github.com/kent-tokyo/hoppin/pull/159

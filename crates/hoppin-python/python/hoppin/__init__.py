@@ -106,16 +106,33 @@ class Table:
                  report: Optional[dict] = None):
         self.columns = list(columns)
         self.types = list(types)
-        self.rows = list(rows)
+        self._rows: Optional[list] = list(rows)
+        self._arrow = None
         #: What the run that made the table did (see :func:`run`).
         self.report = report
 
+    @classmethod
+    def _of_arrow(cls, table, types: Sequence[str], report: Optional[dict]) -> "Table":
+        """A table kept as a ``pyarrow.Table`` (rows made only when asked)."""
+        t = cls(table.column_names, types, (), report)
+        t._rows = None
+        t._arrow = table
+        return t
+
+    @property
+    def rows(self) -> list:
+        """The rows, as tuples."""
+        if self._rows is None:
+            cols = [c.to_pylist() for c in self._arrow.columns]
+            self._rows = list(zip(*cols)) if cols else []
+        return self._rows
+
     def __len__(self) -> int:
-        return len(self.rows)
+        return self._arrow.num_rows if self._rows is None else len(self._rows)
 
     @property
     def shape(self) -> tuple:
-        return (len(self.rows), len(self.columns))
+        return (len(self), len(self.columns))
 
     @property
     def schema(self) -> dict:
@@ -141,7 +158,9 @@ class Table:
         return self[name]
 
     def head(self, n: int = 5) -> "Table":
-        return Table(self.columns, self.types, self.rows[:n])
+        if self._rows is None:
+            return Table._of_arrow(self._arrow.slice(0, n), self.types, None)
+        return Table(self.columns, self.types, self._rows[:n])
 
     def to_dict(self) -> dict:
         """``{column: [values]}`` (what ``pandas.DataFrame`` and
@@ -152,14 +171,29 @@ class Table:
         """One dict per row."""
         return list(self)
 
-    def to_pandas(self):
+    def to_pandas(self, dtype_backend: str = "numpy_nullable"):
         """A ``pandas.DataFrame`` (needs pandas). Integer columns become
         pandas' nullable ``Int64`` and boolean columns ``boolean``, so an
         empty value stays ``<NA>`` and large integers keep every digit
         (plain pandas would turn such a column into floats). Exact decimals
-        stay ``decimal.Decimal``; timestamps become ``datetime64``."""
+        stay ``decimal.Decimal``; timestamps become ``datetime64``.
+
+        ``dtype_backend="pyarrow"`` (needs pyarrow) keeps every column as
+        pandas' Arrow types instead (``int64[pyarrow]``,
+        ``decimal128(12, 2)[pyarrow]`` ...): exact, and fast even for
+        decimal and date columns, which otherwise become Python objects."""
         import pandas as pd
 
+        if dtype_backend not in ("numpy_nullable", "pyarrow"):
+            raise ValueError(
+                f"dtype_backend={dtype_backend!r}: use 'numpy_nullable' (the default) or 'pyarrow'")
+        if dtype_backend == "pyarrow":
+            return self.to_arrow().to_pandas(types_mapper=pd.ArrowDtype)
+        if self._rows is None:
+            import pyarrow as pa
+
+            nullable = {pa.int64(): pd.Int64Dtype(), pa.bool_(): pd.BooleanDtype()}
+            return self._arrow.to_pandas(types_mapper=nullable.get)
         data = {}
         for i, (c, t) in enumerate(zip(self.columns, self.types)):
             values = [r[i] for r in self.rows]
@@ -198,6 +232,8 @@ class Table:
         types (``Int64``, ``Decimal``, ``Date``, ``Datetime`` ...)."""
         import polars as pl
 
+        if self._rows is None:
+            return pl.from_arrow(self._arrow)
         schema = {c: _polars_type(pl, self._exact(i, t)) for i, (c, t) in
                   enumerate(zip(self.columns, self.types))}
         return pl.DataFrame(self.to_dict(), schema=schema, strict=False)
@@ -207,18 +243,76 @@ class Table:
         (``int64``, ``decimal128``, ``date32``, ``timestamp[us]`` ...)."""
         import pyarrow as pa
 
+        if self._rows is None:
+            return self._arrow
         schema = pa.schema([(c, _arrow_type(pa, self._exact(i, t))) for i, (c, t) in
                             enumerate(zip(self.columns, self.types))])
         return pa.Table.from_pydict(self.to_dict(), schema=schema)
 
+    def _first(self, n: int) -> list:
+        return self.head(n).rows
+
     def __repr__(self) -> str:
         cols = [f"{c} {t}" for c, t in zip(self.columns, self.types)]
-        lines = [f"<hoppin.Table {len(self.rows)} rows: {', '.join(cols)}>"]
-        for r in self.rows[:5]:
+        lines = [f"<hoppin.Table {len(self)} rows: {', '.join(cols)}>"]
+        for r in self._first(5):
             lines.append("  " + " | ".join("" if v is None else str(v) for v in r))
-        if len(self.rows) > 5:
+        if len(self) > 5:
             lines.append("  ...")
         return "\n".join(lines)
+
+    def _repr_html_(self) -> str:
+        """The first 10 rows as an HTML table (Jupyter)."""
+        from html import escape
+
+        head = "".join(f"<th>{escape(c)}<br><small>{escape(t)}</small></th>"
+                       for c, t in zip(self.columns, self.types))
+        body = "".join(
+            "<tr>" + "".join(f"<td>{'' if v is None else escape(str(v))}</td>" for v in r)
+            + "</tr>" for r in self._first(10))
+        more = f"<p>{len(self):,} rows</p>" if len(self) > 10 else ""
+        return f"<table><thead><tr>{head}</tr></thead><tbody>{body}</tbody></table>{more}"
+
+
+def _pyarrow():
+    """pyarrow when version 14 or later is installed (the Arrow PyCapsule
+    interface), else ``None``."""
+    try:
+        import pyarrow as pa
+    except ImportError:
+        return None
+    try:
+        major = int(pa.__version__.split(".")[0])
+    except ValueError:
+        return None
+    return pa if major >= 14 else None
+
+
+def _reader(stream):
+    """A ``pyarrow.RecordBatchReader`` over an Arrow stream."""
+    pa = _pyarrow()
+    if pa is None:
+        raise ImportError("Arrow batches need pyarrow 14 or later: pip install -U pyarrow")
+    if hasattr(pa.RecordBatchReader, "from_stream"):
+        return pa.RecordBatchReader.from_stream(stream)
+    return pa.RecordBatchReader._import_from_c_capsule(stream.__arrow_c_stream__())
+
+
+def _arrow_error():
+    return _pyarrow().ArrowException
+
+
+def _hoppin_error(e: Exception) -> HoppinError:
+    """The run's own message from an error that came through Arrow."""
+    msg = str(e)
+    return HoppinError(msg[len("External error: "):] if msg.startswith("External error: ") else msg)
+
+
+def _read_all(stream):
+    try:
+        return _reader(stream).read_all()
+    except _arrow_error() as e:
+        raise _hoppin_error(e) from None
 
 
 def _decimal(t: str) -> Optional[tuple]:
@@ -497,12 +591,65 @@ class Pipeline:
 
     def collect(self, params: Optional[Mapping[str, Any]] = None) -> Table:
         """Runs the pipeline and returns the rows of its last step. The rows
-        are handed over in memory (no temporary file)."""
+        are handed over in memory (no temporary file): as Arrow batches
+        when pyarrow 14 or later is installed (fast ``to_pandas()``,
+        ``to_polars()`` and ``to_arrow()``), else as Python values."""
         _need_last(self, "collect")
-        p = self._add("parquet-output", "__hoppin_collect", {"file": "__hoppin_collect.parquet"})
+        if _pyarrow() is not None:
+            stream = self.arrow_stream(params)
+            table = _read_all(stream)
+            return Table._of_arrow(table, stream.types, stream.report())
+        p = self._collector()
         columns, types, rows, report = _hoppin.collect_toml(
             p.to_toml(), self._base, "__hoppin_collect", _params(params))
         return Table(columns, types, rows, report)
+
+    def _collector(self) -> "Pipeline":
+        return self._add("parquet-output", "__hoppin_collect", {"file": "__hoppin_collect.parquet"})
+
+    def arrow_stream(self, params: Optional[Mapping[str, Any]] = None,
+                     batch_size: int = 65536) -> "_hoppin.ArrowStream":
+        """Runs the pipeline and returns the rows of its last step as an
+        Arrow stream (the Arrow PyCapsule interface, ``__arrow_c_stream__``):
+        ``pyarrow.table(s)``, ``polars.DataFrame(s)``, DuckDB and other
+        Arrow libraries read it without copying values through Python. The
+        pipeline runs while the stream is read; read it once."""
+        _need_last(self, "stream")
+        return _hoppin.stream_toml(self._collector().to_toml(), self._base, "__hoppin_collect",
+                                   _params(params), batch_size)
+
+    def iter_batches(self, params: Optional[Mapping[str, Any]] = None,
+                     batch_size: int = 65536) -> Iterator[Any]:
+        """Runs the pipeline and yields the rows of its last step as
+        ``pyarrow.RecordBatch`` es of up to ``batch_size`` rows, as they
+        come: only a few batches are in memory at a time (needs pyarrow 14
+        or later). Stopping early stops the pipeline."""
+        reader = _reader(self.arrow_stream(params, batch_size))
+        try:
+            while True:
+                try:
+                    batch = reader.read_next_batch()
+                except StopIteration:
+                    return
+                except _arrow_error() as e:
+                    raise _hoppin_error(e) from None
+                yield batch
+        finally:
+            reader.close()
+
+    def collect_arrow(self, params: Optional[Mapping[str, Any]] = None):
+        """Runs the pipeline and returns the rows of its last step as a
+        ``pyarrow.Table`` (needs pyarrow 14 or later)."""
+        return _read_all(self.arrow_stream(params))
+
+    def collect_polars(self, params: Optional[Mapping[str, Any]] = None):
+        """Runs the pipeline and returns the rows of its last step as a
+        ``polars.DataFrame`` (needs polars; uses pyarrow when installed)."""
+        import polars as pl
+
+        if _pyarrow() is not None:
+            return pl.from_arrow(self.collect_arrow(params))
+        return pl.DataFrame(self.arrow_stream(params))
 
     def _write(self, type: str, file: PathLike, settings: dict, params, name) -> dict:
         _need_last(self, "write")
