@@ -674,6 +674,14 @@ fn prepare(def: &PipelineDef, opts: &RunOptions) -> Result<Plan, String> {
             },
             StepKind::RestInput { url, .. } => Endpoint::Url(url.clone()),
             StepKind::DataGrid { .. } => Endpoint::Inline,
+            StepKind::PropertiesInput { file, .. } => {
+                if crate::remote::Remote::parse(file).is_some() {
+                    return Err(format!(
+                        "properties-input reads local files only for now, not {file}"
+                    ));
+                }
+                Endpoint::File(resolve_path(file, &opts.base_dir))
+            }
             StepKind::FileList { folder, .. } => {
                 if crate::remote::Remote::parse(folder).is_some() {
                     return Err(format!(
@@ -1431,18 +1439,24 @@ fn map_text(k: &StepKind, f: &mut impl FnMut(&str) -> String) -> StepKind {
                 response_headers: h.response_headers.clone(),
             }))
         }
+        StepKind::PropertiesInput { file, required } => StepKind::PropertiesInput {
+            file: f(file),
+            required: *required,
+        },
         StepKind::FileList {
             folder,
             pattern,
             subfolders,
             types,
             fail_if_none,
+            content,
         } => StepKind::FileList {
             folder: f(folder),
             pattern: f(pattern),
             subfolders: *subfolders,
             types: *types,
             fail_if_none: *fail_if_none,
+            content: *content,
         },
         StepKind::DataGrid {
             columns,
@@ -1519,19 +1533,30 @@ pub(crate) fn open_source(
             *repeat,
         )));
     }
+    if let StepKind::PropertiesInput { required, .. } = &step.kind {
+        let file = input.path().expect("a file");
+        return Ok(Box::new(
+            crate::flow::PropertiesSource::open(file, *required)
+                .map_err(|e| format!("step `{}`: {e}", step.name))?,
+        ));
+    }
     if let StepKind::FileList {
         pattern,
         subfolders,
         types,
         fail_if_none,
+        content,
         ..
     } = &step.kind
     {
         let folder = input.path().expect("a folder");
-        return Ok(Box::new(
+        let mut source =
             crate::flow::FileListSource::open(folder, pattern, *subfolders, *types, *fail_if_none)
-                .map_err(|e| format!("step `{}`: {e}", step.name))?,
-        ));
+                .map_err(|e| format!("step `{}`: {e}", step.name))?;
+        if *content {
+            source = source.with_content();
+        }
+        return Ok(Box::new(source));
     }
     if let StepKind::RestInput {
         columns, explode, ..

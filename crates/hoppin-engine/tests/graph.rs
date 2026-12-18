@@ -679,3 +679,87 @@ to = "out"
         .to_string();
     assert!(e.contains("`template`"), "{e}");
 }
+
+#[test]
+fn properties_and_file_contents() {
+    let d = dir("props");
+    std::fs::write(
+        d.join("app.properties"),
+        "# settings\nhost = db.local\nport: 5432\n",
+    )
+    .unwrap();
+    std::fs::create_dir_all(d.join("notes")).unwrap();
+    std::fs::write(d.join("notes/a.txt"), "first").unwrap();
+    std::fs::write(d.join("notes/b.txt"), "second\nline").unwrap();
+    let def = parse(
+        r#"
+format = 1
+name = "props"
+
+[[steps]]
+name = "p"
+type = "properties-input"
+file = "app.properties"
+
+[[steps]]
+name = "out"
+type = "csv-output"
+file = "props.csv"
+
+[[steps]]
+name = "missing"
+type = "properties-input"
+file = "none.properties"
+required = false
+
+[[steps]]
+name = "out2"
+type = "csv-output"
+file = "none.csv"
+
+[[steps]]
+name = "files"
+type = "file-list"
+folder = "notes"
+content = true
+
+[[steps]]
+name = "keep"
+type = "select"
+columns = ["short_filename", "content"]
+
+[[steps]]
+name = "out3"
+type = "csv-output"
+file = "notes.csv"
+
+[[hops]]
+from = "p"
+to = "out"
+
+[[hops]]
+from = "missing"
+to = "out2"
+
+[[hops]]
+from = "files"
+to = "keep"
+
+[[hops]]
+from = "keep"
+to = "out3"
+"#,
+    )
+    .unwrap();
+    assert_eq!(parse(&def.to_toml()).unwrap().steps, def.steps);
+    run(&def, &opts(&d)).unwrap();
+    assert_eq!(
+        read(&d, "props.csv"),
+        "key,value\nhost,db.local\nport,5432\n"
+    );
+    assert_eq!(read(&d, "none.csv"), "key,value\n");
+    assert_eq!(
+        read(&d, "notes.csv"),
+        "short_filename,content\na.txt,first\nb.txt,\"second\nline\"\n"
+    );
+}

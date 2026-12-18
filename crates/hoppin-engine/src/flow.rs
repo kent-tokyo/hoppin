@@ -497,6 +497,8 @@ pub struct FileListSource {
     rows: std::vec::IntoIter<Vec<Value>>,
     count: u64,
     name: String,
+    /// Add each file's text as a `content` column (read row by row).
+    content: bool,
 }
 
 /// The columns of a `file-list` step.
@@ -575,7 +577,18 @@ impl FileListSource {
             rows: rows.into_iter(),
             count: 0,
             name: folder.display().to_string(),
+            content: false,
         })
+    }
+
+    /// Adds a `content` column: the text of each file (UTF-8; a byte order
+    /// mark is dropped), NULL for a folder.
+    pub fn with_content(mut self) -> FileListSource {
+        self.content = true;
+        self.schema
+            .fields
+            .push(Field::new("content", DataType::String));
+        self
     }
 }
 
@@ -629,6 +642,182 @@ impl RecordSource for FileListSource {
     }
 
     fn next_item(&mut self) -> Result<Option<Item>, DataError> {
+        let Some(mut values) = self.rows.next() else {
+            return Ok(None);
+        };
+        self.count += 1;
+        if self.content {
+            let text = match &values[0] {
+                Value::Text(p) if values[3] == Value::Text("file".into()) => {
+                    let bytes = std::fs::read(p).map_err(|e| {
+                        DataError::new(
+                            hoppin_core::data::Location::default(),
+                            format!("cannot read {p}: {e}"),
+                        )
+                    })?;
+                    let bytes = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&bytes);
+                    match std::str::from_utf8(bytes) {
+                        Ok(s) => Value::Text(s.to_string()),
+                        Err(_) => {
+                            return Err(DataError::new(
+                                hoppin_core::data::Location::default(),
+                                format!("{p} is not UTF-8 text; `content` reads text files only"),
+                            ));
+                        }
+                    }
+                }
+                _ => Value::Null,
+            };
+            values.push(text);
+        }
+        Ok(Some(Item::Row(Row {
+            row: self.count,
+            values,
+        })))
+    }
+
+    fn name(&self) -> String {
+        self.name.clone()
+    }
+}
+
+/// Rows from a Java `.properties` file: `key` and `value`, in file order.
+pub struct PropertiesSource {
+    schema: Schema,
+    rows: std::vec::IntoIter<Vec<Value>>,
+    count: u64,
+    name: String,
+}
+
+impl PropertiesSource {
+    pub fn open(file: &std::path::Path, required: bool) -> Result<PropertiesSource, String> {
+        let text = match std::fs::read(file) {
+            Ok(b) => {
+                let b = b.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&b).to_vec();
+                String::from_utf8(b).unwrap_or_else(|e| {
+                    // Java's own default for .properties files.
+                    e.into_bytes().iter().map(|&c| c as char).collect()
+                })
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound && !required => String::new(),
+            Err(e) => return Err(format!("cannot read {}: {e}", file.display())),
+        };
+        let rows: Vec<Vec<Value>> = parse_properties(&text)
+            .into_iter()
+            .map(|(k, v)| vec![Value::Text(k), Value::Text(v)])
+            .collect();
+        Ok(PropertiesSource {
+            schema: Schema::new(vec![
+                Field::new("key", DataType::String),
+                Field::new("value", DataType::String),
+            ]),
+            rows: rows.into_iter(),
+            count: 0,
+            name: file.display().to_string(),
+        })
+    }
+}
+
+/// Entries of a `.properties` file, as Java reads them: `#` and `!`
+/// comments, `=`, `:` or blanks between key and value, `\` at the end of a
+/// line continues it, and `\t`, `\n`, `\uXXXX` escapes. A key given twice
+/// keeps its last value, in the place of its first.
+pub fn parse_properties(text: &str) -> Vec<(String, String)> {
+    // Logical lines.
+    let mut lines = Vec::new();
+    let mut cur = String::new();
+    let mut joining = false;
+    for raw in text.lines() {
+        let line = if joining {
+            raw.trim_start()
+        } else {
+            let l = raw.trim_start();
+            if l.is_empty() || l.starts_with('#') || l.starts_with('!') {
+                continue;
+            }
+            l
+        };
+        // An odd number of trailing backslashes continues the line.
+        let tail = line.chars().rev().take_while(|c| *c == '\\').count();
+        if tail % 2 == 1 {
+            cur.push_str(&line[..line.len() - 1]);
+            joining = true;
+        } else {
+            cur.push_str(line);
+            lines.push(std::mem::take(&mut cur));
+            joining = false;
+        }
+    }
+    if joining {
+        lines.push(cur);
+    }
+    fn unescape(s: &str) -> String {
+        let mut out = String::new();
+        let mut it = s.chars();
+        while let Some(c) = it.next() {
+            if c != '\\' {
+                out.push(c);
+                continue;
+            }
+            match it.next() {
+                Some('t') => out.push('\t'),
+                Some('n') => out.push('\n'),
+                Some('r') => out.push('\r'),
+                Some('f') => out.push('\u{c}'),
+                Some('u') => {
+                    let hex: String = it.by_ref().take(4).collect();
+                    match u32::from_str_radix(&hex, 16).ok().and_then(char::from_u32) {
+                        Some(ch) => out.push(ch),
+                        None => {
+                            out.push('u');
+                            out.push_str(&hex);
+                        }
+                    }
+                }
+                Some(other) => out.push(other),
+                None => {}
+            }
+        }
+        out
+    }
+    let mut out: Vec<(String, String)> = Vec::new();
+    for line in lines {
+        // The key ends at the first unescaped `=`, `:` or blank.
+        let chars: Vec<(usize, char)> = line.char_indices().collect();
+        let mut end = line.len();
+        let mut i = 0;
+        while i < chars.len() {
+            let (pos, c) = chars[i];
+            if c == '\\' {
+                i += 2;
+                continue;
+            }
+            if c == '=' || c == ':' || c.is_whitespace() {
+                end = pos;
+                break;
+            }
+            i += 1;
+        }
+        let key = unescape(&line[..end]);
+        let mut rest = line[end..].trim_start();
+        if let Some(r) = rest.strip_prefix(['=', ':']) {
+            rest = r.trim_start();
+        }
+        let value = unescape(rest);
+        match out.iter_mut().find(|(k, _)| *k == key) {
+            Some(e) => e.1 = value,
+            None => out.push((key, value)),
+        }
+    }
+    out
+}
+
+impl RecordSource for PropertiesSource {
+    fn schema(&self) -> &Schema {
+        &self.schema
+    }
+
+    fn next_item(&mut self) -> Result<Option<Item>, DataError> {
         Ok(self.rows.next().map(|values| {
             self.count += 1;
             Item::Row(Row {
@@ -640,6 +829,28 @@ impl RecordSource for FileListSource {
 
     fn name(&self) -> String {
         self.name.clone()
+    }
+}
+
+#[cfg(test)]
+mod properties_tests {
+    #[test]
+    fn java_properties() {
+        let p = super::parse_properties(
+            "# comment\n! also\na=1\nb : two words\nc   3\nlong = x\\\n    y\nk\\=e=v\\u00e9\na=last\nempty\n",
+        );
+        let p: Vec<(&str, &str)> = p.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+        assert_eq!(
+            p,
+            [
+                ("a", "last"),
+                ("b", "two words"),
+                ("c", "3"),
+                ("long", "xy"),
+                ("k=e", "v\u{e9}"),
+                ("empty", ""),
+            ]
+        );
     }
 }
 

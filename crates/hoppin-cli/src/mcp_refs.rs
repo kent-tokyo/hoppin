@@ -182,6 +182,9 @@ impl Refs {
                 StepKind::FileList { folder, .. } => {
                     self.path(folder, &base, &scope, file);
                 }
+                StepKind::PropertiesInput { file: f, .. } => {
+                    self.path(f, &base, &scope, file);
+                }
                 StepKind::RunEach(o) => {
                     if let Some(child) = self.path(&o.file, &base, &scope, file) {
                         let given = self.child_given(&o.values, &scope);
