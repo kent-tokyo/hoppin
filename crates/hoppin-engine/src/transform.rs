@@ -542,10 +542,7 @@ impl Transform for Calc {
     fn apply(&mut self, mut row: Row) -> Result<Outcome, DataError> {
         for (at, e, ty, name) in &self.exprs {
             let v = match e.value(&row.values) {
-                Ok(v) => {
-                    let v = v.into_owned();
-                    crate::expr::conform(&v, *ty).unwrap_or(v)
-                }
+                Ok(v) => crate::expr::conform_into(v.into_owned(), *ty),
                 Err(reason) => {
                     let column = reason
                         .split_once("column `")

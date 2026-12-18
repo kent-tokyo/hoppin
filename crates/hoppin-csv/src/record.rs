@@ -104,6 +104,8 @@ pub struct CsvSink<W: Write> {
     bom: &'static [u8],
     header: bool,
     name: String,
+    /// The text of each value, reused from row to row.
+    fields: Vec<String>,
 }
 
 impl<W: Write> CsvSink<W> {
@@ -114,6 +116,7 @@ impl<W: Write> CsvSink<W> {
             bom: options.encoding.bom(),
             header: true,
             name: name.into(),
+            fields: Vec::new(),
         }
     }
 
@@ -157,10 +160,20 @@ impl<W: Write> RecordSink for CsvSink<W> {
     }
 
     fn write(&mut self, row: &DataRow) -> Result<Option<String>, DataError> {
-        let fields: Vec<String> = row.values.iter().map(ToString::to_string).collect();
+        use std::fmt::Write as _;
+        self.fields.resize_with(row.values.len(), String::new);
+        for (f, v) in self.fields.iter_mut().zip(&row.values) {
+            f.clear();
+            match v {
+                Value::Text(t) => f.push_str(t),
+                v => {
+                    let _ = write!(f, "{v}");
+                }
+            }
+        }
         match self
             .encoder
-            .write_line(&fields, &mut self.out)
+            .write_line(&self.fields[..row.values.len()], &mut self.out)
             .map_err(|e| self.io(e))?
         {
             Ok(()) => Ok(None),
