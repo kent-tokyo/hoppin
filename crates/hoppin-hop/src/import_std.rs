@@ -523,16 +523,20 @@ fn calculation(c: &Element) -> Result<Option<(String, String)>, String> {
         |re: &str| -> Result<String, String> { Ok(format!("regex_replace({}, '{re}', '')", a()?)) };
     let expr = match ty {
         "NONE" => return Ok(None),
+        // The constant as written: spaces count (" - ").
         "CONSTANT" => literal(
-            c.text_of("field_a").unwrap_or(""),
+            c.child("field_a").map_or("", |f| f.text.as_str()),
             txt(c, "value_type").unwrap_or("String"),
         ),
-        "COPY_OF_FIELD" => a()?,
+        "COPY_OF_FIELD" | "COPY_FIELD" => a()?,
+        // Hop adds texts by joining them.
+        "ADD" if txt(c, "value_type") == Some("String") => format!("concat({}, {})", a()?, b()?),
         "ADD" => format!("{} + {}", a()?, b()?),
         "SUBTRACT" => format!("{} - {}", a()?, b()?),
         "MULTIPLY" => format!("{} * {}", a()?, b()?),
         "DIVIDE" => format!("{} / {}", a()?, b()?),
         "SQUARE" => format!("{} * {}", a()?, a()?),
+        "SQUARE_ROOT" => format!("power({}, 0.5)", a()?),
         "PERCENT_1" => format!("100 * {} / {}", a()?, b()?),
         "PERCENT_2" => format!("{a} - {a} * {} / 100", b()?, a = a()?),
         "PERCENT_3" => format!("{a} + {a} * {} / 100", b()?, a = a()?),
@@ -1049,7 +1053,20 @@ fn group_by(s: &Step) -> Result<Vec<StepDef>, String> {
         };
         aggregates.push((name.to_string(), a));
     }
-    Ok(vec![StepDef {
+    let mut out = Vec::new();
+    // “Ignore aggregate”: rows whose ignore field is true are left out.
+    if flag(e, "ignore_aggregate")
+        && let Some(f) = txt(e, "field_ignore")
+    {
+        out.push(StepDef {
+            name: named(&s.name, "ignored rows"),
+            kind: StepKind::Filter {
+                condition: format!("coalesce({}, false) = false", column(f)),
+            },
+            note: None,
+        });
+    }
+    out.push(StepDef {
         name: s.name.clone(),
         kind: StepKind::GroupBy {
             group,
@@ -1057,7 +1074,8 @@ fn group_by(s: &Step) -> Result<Vec<StepDef>, String> {
             memory: None,
         },
         note: None,
-    }])
+    });
+    Ok(out)
 }
 
 /// A column inside an aggregate: backticks when it has `,` or `)`.
@@ -1111,16 +1129,19 @@ fn merge_join(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>, String>
             .unwrap_or_default()
     };
     let (left_keys, right_keys) = (keys("keys_1"), keys("keys_2"));
-    if left_keys.is_empty() || left_keys.len() != right_keys.len() {
+    let cross = left_keys.is_empty() && right_keys.is_empty();
+    if !cross && left_keys.len() != right_keys.len() {
         return Err(format!(
-            "{} left keys and {} right keys; a join needs the same number (at least one)",
+            "{} left keys and {} right keys; a join needs the same number",
             left_keys.len(),
             right_keys.len()
         ));
     }
     let left = txt(e, "transform1").ok_or("no first transform")?;
     let right = txt(e, "transform2").ok_or("no second transform")?;
+    // No keys: every pair matches, as in Hop.
     let how = match txt(e, "join_type").unwrap_or("INNER") {
+        _ if cross => "cross",
         "INNER" => "inner",
         "LEFT OUTER" => "left",
         "RIGHT OUTER" => "right",

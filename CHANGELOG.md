@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `file-list` takes `regex` (a regular expression for the whole file name) instead of `pattern`, and `http` sends a server's own methods such as `LIST`. `hoppin hop import` converts Join rows with three or more inputs (a chain of cross joins), a Merge join without keys (a cross join), Calculator's square root and text addition (joined, as in Hop), and Get file names / Load file content masks that are not simple wildcards. In Hop 2.20's integration tests 10 more files import: 883 of 2,521 (35.0 %), the 0.7.0 target. ([#160])
+
 - Step `properties-input` (rows from a Java `.properties` file) and `content = true` on `file-list` (each file's text as a column). `hoppin hop import` converts Hop's Properties input and Load file content in memory to them, SQL Server bulk loader to `db-output`, and Insert / update without updates to `mode = "insert-new"`. In Hop 2.20's integration tests 19 more files import (34.6 %). ([#159])
 
 - Functions `md5`, `sha1`, `sha256`, `sha384`, `sha512`, `crc32` and `adler32` over one or more values. `hoppin hop import` converts Hop's Add a checksum to them, reads Get data from XML files given as a folder and a mask, and imports fields of type UUID, Internet Address and JSON as text. In Hop 2.20's integration tests 17 more files import (33.9 %). ([#158])
@@ -22,6 +24,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `hoppin hop import` converts Hop's Formula to `calc` (common spreadsheet functions: IF, AND / OR / NOT, CONCATENATE, `&`, `^`, `%`, LEFT / RIGHT / MID, ROUND, DATE, TODAY, YEAR / MONTH / DAY, ISEVEN / ISODD, ...; a formula naming a field it replaced still works), and reads Text file input files listed the Hop 2 way (`<files>`). New functions `power(a, b)`, `today()`, `now()` and `make_date(year, month, day)`. In Hop 2.20's integration tests 18 more files import (31.5 %). ([#154])
 
 - Steps `to-result` and `from-result`: a pipeline hands its rows to the workflow, and the next pipeline action reads them (columns by name, a missing one NULL; nothing when run on its own). `hoppin hop import` converts Hop's Copy rows to result and Get rows from result (with a `cast` for typed fields). In Hop 2.20's integration tests 15 more files import (30.8 %). ([#153])
+
+### Fixed
+
+- Pipeline tests compare a number with the golden data set's number format: `#.0###` shows at most 4 decimals, so 0.12499924 matches `0.1250` (Hop unit tests import these formats). `hoppin hop import`: a Calculator constant keeps its spaces (`" - "`), and Group by with “ignore aggregate” leaves out the rows whose ignore field is true. Hop 2.20's `transforms` unit tests: 51 of the 61 runnable ones pass. ([#160])
 
 ## [0.6.3] - 2026-12-18
 
@@ -673,6 +679,7 @@ First published release (`hoppin` (CLI, `cargo install hoppin`), `hoppin-core`, 
 [#73]: https://github.com/kent-tokyo/hoppin/pull/73
 [#142]: https://github.com/kent-tokyo/hoppin/pull/142
 [#141]: https://github.com/kent-tokyo/hoppin/pull/141
+[#160]: https://github.com/kent-tokyo/hoppin/pull/160
 [#159]: https://github.com/kent-tokyo/hoppin/pull/159
 [#158]: https://github.com/kent-tokyo/hoppin/pull/158
 [#157]: https://github.com/kent-tokyo/hoppin/pull/157

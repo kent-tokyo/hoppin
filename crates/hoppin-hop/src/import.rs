@@ -315,6 +315,22 @@ pub fn convert(
             when,
         });
     }
+    // A Hop transform that became a chain of joins (Join rows with more
+    // than two inputs): each input goes to the join that reads it.
+    for h in &mut hops {
+        let reads = |d: &StepDef| match &d.kind {
+            StepKind::Join { left, right, .. } => *left == h.from || *right == h.from,
+            _ => true,
+        };
+        if let Some(target) = steps.iter().find(|d| d.name == h.to)
+            && !reads(target)
+            && let Some(other) = steps
+                .iter()
+                .find(|d| matches!(&d.kind, StepKind::Join { right, .. } if *right == h.from))
+        {
+            h.to = other.name.clone();
+        }
+    }
     for s in &file.steps {
         let main_out = file
             .enabled_hops()
@@ -2155,18 +2171,21 @@ fn select_values(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>, Stri
 /// (`join` with `how = "cross"`), then the optional condition as a filter.
 fn join_rows(s: &Step, db: &DbCtx) -> Result<Vec<StepDef>, String> {
     let e = &s.element;
-    let inputs = db.incoming.get(&s.name).cloned().unwrap_or_default();
-    if inputs.len() != 2 {
+    let mut inputs = db.incoming.get(&s.name).cloned().unwrap_or_default();
+    if inputs.len() < 2 {
         return Err(format!(
-            "joins {} inputs; Hoppin joins exactly two (chain two Join rows transforms for more)",
+            "joins {} input(s); Join rows needs at least two",
             inputs.len()
         ));
     }
+    // The main step's rows come first.
     let main = e.text_of("main").map(str::trim).filter(|m| !m.is_empty());
-    let (left, right) = match main {
-        Some(m) if m == inputs[1] => (inputs[1].clone(), inputs[0].clone()),
-        _ => (inputs[0].clone(), inputs[1].clone()),
-    };
+    if let Some(m) = main
+        && let Some(i) = inputs.iter().position(|x| x == m)
+    {
+        let m = inputs.remove(i);
+        inputs.insert(0, m);
+    }
     let condition = match e.child("compare").and_then(|c| c.child("condition")) {
         Some(c)
             if c.text_of("leftvalue").is_some()
@@ -2177,23 +2196,32 @@ fn join_rows(s: &Step, db: &DbCtx) -> Result<Vec<StepDef>, String> {
         }
         _ => None,
     };
-    let join = StepDef {
-        name: if condition.is_some() {
+    // Two inputs: one join; more: a chain, each adding the next input.
+    let mut out = Vec::new();
+    let mut left = inputs[0].clone();
+    let last = inputs.len() - 1;
+    for (i, right) in inputs.iter().enumerate().skip(1) {
+        let name = if i < last {
+            format!("{} (pairs {i})", s.name)
+        } else if condition.is_some() {
             format!("{} (pairs)", s.name)
         } else {
             s.name.clone()
-        },
-        kind: StepKind::Join {
-            left,
-            right,
-            keys: Vec::new(),
-            right_keys: Vec::new(),
-            how: "cross".into(),
-            memory: None,
-        },
-        note: None,
-    };
-    let mut out = vec![join];
+        };
+        out.push(StepDef {
+            name: name.clone(),
+            kind: StepKind::Join {
+                left: left.clone(),
+                right: right.clone(),
+                keys: Vec::new(),
+                right_keys: Vec::new(),
+                how: "cross".into(),
+                memory: None,
+            },
+            note: None,
+        });
+        left = name;
+    }
     if let Some(condition) = condition {
         out.push(StepDef {
             name: s.name.clone(),
@@ -2781,6 +2809,21 @@ fn get_xml_data(s: &Step, note: &mut dyn FnMut(String)) -> Result<Vec<StepDef>, 
 }
 
 /// Get file names (one folder, files listed in the transform) as `file-list`.
+/// A Hop file mask (a Java regular expression) as a `file-list` pattern
+/// with `*` and `?` when it can be one, else as `regex`.
+fn name_match(mask: &str) -> Result<(String, Option<String>), String> {
+    if mask.is_empty() {
+        return Ok(("*".into(), None));
+    }
+    if let Some(glob) = crate::import_wf::regex_to_glob(mask) {
+        return Ok((glob, None));
+    }
+    regex::Regex::new(mask).map_err(|e| {
+        format!("the file mask `{mask}` is not a regular expression Hoppin reads: {e}")
+    })?;
+    Ok(("*".into(), Some(mask.to_string())))
+}
+
 /// Properties input (`.properties` files): `properties-input`, then the
 /// key and value columns kept and renamed as Hop's fields say.
 fn property_input(s: &Step) -> Result<Vec<StepDef>, String> {
@@ -2925,18 +2968,18 @@ fn load_file_input(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>, St
         .text_of("filemask")
         .map(str::trim)
         .filter(|m| !m.is_empty());
-    let (folder, pattern) = match mask {
-        Some(mask) => (
-            name.trim_end_matches(['/', '\\']).to_string(),
-            crate::import_wf::regex_to_glob(mask).ok_or_else(|| {
-                format!(
-                    "the file mask `{mask}` is a regular expression Hoppin cannot turn into `*` and `?`; write the pattern with `*` and `?`"
-                )
-            })?,
-        ),
+    let (folder, pattern, regex) = match mask {
+        Some(mask) => {
+            let (pattern, regex) = name_match(mask)?;
+            (
+                name.trim_end_matches(['/', '\\']).to_string(),
+                pattern,
+                regex,
+            )
+        }
         None => match name.rsplit_once(['/', '\\']) {
-            Some((dir, f)) => (dir.to_string(), f.to_string()),
-            None => (".".to_string(), name.to_string()),
+            Some((dir, f)) => (dir.to_string(), f.to_string(), None),
+            None => (".".to_string(), name.to_string(), None),
         },
     };
     if file
@@ -3001,6 +3044,7 @@ fn load_file_input(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>, St
         kind: StepKind::FileList {
             folder,
             pattern,
+            regex,
             subfolders: file
                 .text_of("include_subfolders")
                 .is_some_and(|v| v.trim() == "Y"),
@@ -3079,15 +3123,7 @@ fn get_file_names(s: &Step, note: &mut dyn FnMut(String)) -> Result<Vec<StepDef>
         .ok_or("no folder is set")?
         .to_string();
     let mask = file.text_of("filemask").map(str::trim).unwrap_or("");
-    let pattern = if mask.is_empty() {
-        "*".to_string()
-    } else {
-        crate::import_wf::regex_to_glob(mask).ok_or_else(|| {
-            format!(
-                "the file mask `{mask}` is a regular expression Hoppin cannot turn into `*` and `?`; write the pattern with `*` and `?`"
-            )
-        })?
-    };
+    let (pattern, regex) = name_match(mask)?;
     if file
         .text_of("exclude_filemask")
         .is_some_and(|m| !m.trim().is_empty())
@@ -3121,6 +3157,7 @@ fn get_file_names(s: &Step, note: &mut dyn FnMut(String)) -> Result<Vec<StepDef>
         kind: StepKind::FileList {
             folder,
             pattern,
+            regex,
             subfolders: yes(file, "include_subfolders"),
             types,
             fail_if_none: yes(e, "raiseAnExceptionIfNoFile") || yes(file, "file_required"),
@@ -3179,12 +3216,9 @@ fn rest(s: &Step, note: &mut dyn FnMut(String)) -> Result<Vec<StepDef>, String> 
         (t(e, "method").filter(|m| m != "GET"), None)
     };
     if let Some(m) = &method
-        && !hoppin_engine::http::METHODS.contains(&m.to_ascii_uppercase().as_str())
+        && !hoppin_engine::http::is_method(m)
     {
-        return Err(format!(
-            "the method {m} is not supported (use one of {})",
-            hoppin_engine::http::METHODS.join(", ")
-        ));
+        return Err(format!("the method {m} is not a valid HTTP method"));
     }
     let content_type = match t(e, "applicationType").as_deref() {
         None | Some("JSON") => None,
@@ -3665,6 +3699,48 @@ mod tests {
         ] {
             assert!(toml.contains(want), "{want}\n{toml}");
         }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn join_rows_with_three_inputs_chain_joins() {
+        let dir = std::env::temp_dir().join(format!("hoppin-joinrows3-imp-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let hpl = dir.join("j3.hpl");
+        let grid = |n: &str, f: &str| {
+            format!(
+                "<transform><name>{n}</name><type>DataGrid</type><fields><field><name>{f}</name><type>String</type></field></fields><data><line><item>1</item></line></data></transform>"
+            )
+        };
+        std::fs::write(
+            &hpl,
+            format!(
+                r#"<pipeline><info><name>j3</name></info>
+<order><hop><from>a</from><to>j</to><enabled>Y</enabled></hop>
+<hop><from>b</from><to>j</to><enabled>Y</enabled></hop>
+<hop><from>c</from><to>j</to><enabled>Y</enabled></hop>
+<hop><from>j</from><to>out</to><enabled>Y</enabled></hop></order>
+{}{}{}
+<transform><name>j</name><type>JoinRows</type><main/><compare><condition><conditions/></condition></compare></transform>
+<transform><name>out</name><type>Dummy</type></transform>
+</pipeline>"#,
+                grid("a", "x"),
+                grid("b", "y"),
+                grid("c", "z")
+            ),
+        )
+        .unwrap();
+        let d = import(&hpl, &[]).unwrap().definition;
+        let toml = d.to_toml();
+        assert!(toml.contains("name = \"j (pairs 1)\""), "{toml}");
+        assert!(
+            toml.contains("left = \"j (pairs 1)\"\nright = \"c\""),
+            "{toml}"
+        );
+        assert!(
+            toml.contains("[[hops]]\nfrom = \"c\"\nto = \"j\""),
+            "{toml}"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

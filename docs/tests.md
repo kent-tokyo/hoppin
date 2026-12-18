@@ -53,7 +53,7 @@ formats = { amount = "#,##0", day = "dd/MM/yyyy" }  # how the file writes these 
 types = { id = "number" }                           # text from the step (" 70") is read as a number
 ```
 
-`formats` says how the file writes a column: a number format with `,` lets `444,444` match 444444, and a date format fixes the order of day and month. `types = { column = "number" }` reads text the step gives as a number before comparing, as Hop does for number fields in its golden data sets.
+`formats` says how the file writes a column: a number format with `,` lets `444,444` match 444444, a number format with decimals (`#.0###`) compares the step's number rounded to as many decimals as the format shows, and a date format fixes the order of day and month. `types = { column = "number" }` reads text the step gives as a number before comparing, as Hop does for number fields in its golden data sets.
 
 ## Running tests
 
@@ -80,4 +80,4 @@ In the web editor (`hoppin serve`), **Tests** lists the test files in the folder
 
 `hoppin hop import` converts Hop pipeline unit tests (`metadata/unit-test/<name>.json`) into `<name>.test.toml` next to them, with their golden and input data sets (`metadata/dataset/*.json`, CSV files in the project's data sets folder) and field mappings; the pipeline the test runs is imported too. Importing a workflow that runs tests (`Run pipeline unit tests`) imports its tests as well and turns the action into `run-tests`. Variable values carry over as `[parameters]`. Database replacements are not carried over (a note says so), and tests with tweaks (removing or bypassing transforms) are not imported yet.
 
-The data sets' field types and formats carry over as `types` and `formats`. On the unit tests of Hop 2.20's `transforms` integration-test project, 182 of 184 import; 51 of their pipelines import today, and 43 of those tests pass with `typed` comparison. The [compatibility report](hop-compat-report.md) tracks this number.
+The data sets' field types and formats carry over as `types` and `formats`. On the unit tests of Hop 2.20's `transforms` integration-test project, 182 of 184 import; 61 of their pipelines import today, and 51 of those tests pass with `typed` comparison. The [compatibility report](hop-compat-report.md) tracks this number.

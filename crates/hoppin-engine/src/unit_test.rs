@@ -475,7 +475,15 @@ fn matches(
         J::Null => how == Compare::Compatible && e.is_empty(),
         J::Bool(b) => truth(e) == Some(*b),
         J::Number(n) => {
-            let n = n.to_string().parse::<rust_decimal::Decimal>().ok();
+            let mut n = n.to_string().parse::<rust_decimal::Decimal>().ok();
+            // A number format (`#,##0.0###`) shows at most so many
+            // decimals: compare the value as written with it.
+            if let (Some(v), Some(dp)) = (n, format.and_then(decimals)) {
+                n = Some(v.round_dp_with_strategy(
+                    dp,
+                    rust_decimal::RoundingStrategy::MidpointNearestEven,
+                ));
+            }
             let grouped = how == Compare::Compatible || format.is_some_and(|f| f.contains(','));
             n.is_some() && n == number(e, grouped)
         }
@@ -499,6 +507,15 @@ fn matches(
         }
         other => how == Compare::Compatible && json_text(other) == e,
     }
+}
+
+/// The most decimals a number format shows (`0.00`: 2, `#.0###`: 4);
+/// `None` when it is not a number format with a decimal part.
+fn decimals(format: &str) -> Option<u32> {
+    let positive = format.split(';').next()?;
+    let (_, frac) = positive.split_once('.')?;
+    let n = frac.chars().take_while(|c| matches!(c, '0' | '#')).count();
+    (n > 0).then_some(n as u32)
 }
 
 fn truth(s: &str) -> Option<bool> {
@@ -991,6 +1008,32 @@ fn compare(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn number_formats_round_to_their_decimals() {
+        let n = |x: f64| serde_json::json!(x);
+        let f = Some("####0.0#########;-####0.0#########");
+        assert!(super::matches(
+            Compare::Typed,
+            f,
+            &n(0.11560043689432174),
+            Some("0.1156004369")
+        ));
+        assert!(!super::matches(
+            Compare::Typed,
+            None,
+            &n(0.11560043689432174),
+            Some("0.1156004369")
+        ));
+        assert!(super::matches(
+            Compare::Typed,
+            Some("#.000"),
+            &n(1.2345),
+            Some("1.234")
+        ));
+        assert_eq!(super::decimals("#,##0"), None);
+        assert_eq!(super::decimals("0.00"), Some(2));
+    }
+
     use super::*;
 
     fn m(how: Compare, actual: serde_json::Value, expected: Option<&str>) -> bool {
