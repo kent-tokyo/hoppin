@@ -72,6 +72,7 @@ file = "out/売上_${YM}.csv"
 | `append` | `head`・`tail`（ステップ名）: `head` の全行、続けて `tail` の全行（列は同じ）。`memory`（tail の行はその範囲で、超えた分は一時ファイルで待つ） |
 | `validate` | `rules = [{ column = "金額", required = true, min = "0" }, ...]`。`all = true`（1 行の違反を最初の 1 つだけでなくすべて報告）。[検証](#検証) を参照 |
 | `sequence` | `column`（追加する整数の列）。`start`（1）、`increment`（1）、`max`（これを超えたら最初の値に戻る）、`reset = ["顧客"]`（この列の値が前の行から変わったら最初の値に戻る） |
+| `mask` | `columns = [{ column = "name", prefix = "fn", start = 1000, remember = true }]`: 各値を接頭辞・連番・`suffix` に置き換える（テストや分析用のコピーから個人情報を除く）。`remember = true`: 同じ値は 1 回の実行の中で必ず同じ置換値になる（同じ `pattern` を指定した列の間でも共有）。`trim`・`ignore-case` で値の比べ方を指定。`token = "uuid"` で連番の代わりにランダムな UUID（文字列の列）。`value = "null"` / `"empty"` で列を空にする。NULL と空の値はそのまま。数値の列には接頭辞なしの数値が入る（Hop の Mask fields） |
 | `split` | `column`、`separator = ","` または `pattern`（正規表現）、`into = ["都道府県", "市区町村"]`：分けた部分をこの文字列の列に入れ、元の列は除く（`keep = true` で残す）。部分が足りなければ空、余った部分は捨てる |
 | `split-rows` | `column`、`separator` または `pattern`：部分ごとに 1 行にする。`to`（元の列を置き換えず、この新しい列に部分を入れる）、`number`（部分の位置 1, 2, ... を入れる新しい列）、`enclosure`（`separator` と一緒に使う。部分を囲み文字で囲める: `enclosure = '"'` なら `a,"b, c"` は `a` と `b, c`。中の二重の囲み文字は 1 文字） |
 | `json-explode` | JSON テキストの列 `column` の配列を、要素ごとに 1 行にする。`path`（JSON 内の配列の位置。`items` や `$.data.items`。既定は JSON そのもの）、`fields`（各要素から取り出す新しい文字列の列。`{ sku = "sku", "品名" = "product.name" }`。JSON の列の位置に入る。`fields` がなければ要素そのものが列を置き換える）、`number`（要素の位置を入れる新しい列）、`keep-empty`（既定 `true`: 配列が空・ない行は値が空の 1 行として残す。`false` で除く）、`keep = true`（`fields` と一緒に、JSON の列も残す）。[配列を行に展開](#配列を行に展開)を参照 |

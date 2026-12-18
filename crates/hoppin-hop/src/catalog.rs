@@ -132,9 +132,10 @@ pub fn transform(type_id: &str) -> Support {
         "PropertyInput" => eq("properties-input"),
         "CheckSum" => eq("calc"),
         "AdvancedXMLOutput" => eq("xml-output"),
+        "MaskFields" => eq("mask"),
         "RegexEval" | "MultiwayMergeJoin" | "CombinationLookup" | "SetValueField"
         | "NumberRange" | "CloneRow" | "Flattener" | "SampleRows" | "ReservoirSampling"
-        | "DetectLastRow" | "MaskFields" => phase(3),
+        | "DetectLastRow" => phase(3),
 
         // Phase 4: workflows, variables, sub-pipelines.
         "FilesFromResult" | "FilesToResult" | "FileExists" | "SystemInfo" | "ProcessFiles"

@@ -1384,6 +1384,18 @@ fn map_text(k: &StepKind, f: &mut impl FnMut(&str) -> String) -> StepKind {
             number: o(number, f),
             enclosure: enclosure.clone(),
         },
+        StepKind::Mask(columns) => StepKind::Mask(Box::new(
+            columns
+                .iter()
+                .map(|c| crate::mask::MaskColumn {
+                    column: f(&c.column),
+                    pattern: c.pattern.as_deref().map(&mut *f),
+                    prefix: f(&c.prefix),
+                    suffix: f(&c.suffix),
+                    ..c.clone()
+                })
+                .collect(),
+        )),
         StepKind::Sequence {
             column,
             start,
@@ -1926,6 +1938,7 @@ pub(crate) fn transform(step: &StepDef) -> Result<Option<Box<dyn Transform + Sen
             )
             .map_err(|e| format!("step `{}`: {e}", step.name))?,
         )),
+        StepKind::Mask(columns) => Some(Box::new(crate::mask::Mask::new(columns.to_vec()))),
         StepKind::Sequence {
             column,
             start,

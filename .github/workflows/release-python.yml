@@ -26,8 +26,10 @@ on:
 permissions:
   contents: read
 
+# Releases wait for each other; a pull request's build has a group of its
+# own, so it never replaces a pending release.
 concurrency:
-  group: release-python
+  group: ${{ github.event_name == 'pull_request' && format('release-python-pr-{0}', github.ref) || 'release-python' }}
   cancel-in-progress: false
 
 jobs:
@@ -52,7 +54,25 @@ jobs:
           echo "ref=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
           publish=false
           if [ "${{ github.event_name }}" = "workflow_run" ] || [ "${{ inputs.publish }}" = "true" ]; then
-            if ! git ls-remote --exit-code --tags origin "refs/tags/v$version" > /dev/null; then
+            # ls-remote exits with 2 when the tag is missing; any other
+            # failure (the network) is retried, then stops the run, so that
+            # a lost connection never reads as "not tagged".
+            tagged=
+            for attempt in 1 2 3 4 5; do
+              set +e
+              git ls-remote --exit-code --tags origin "refs/tags/v$version" > /dev/null
+              code=$?
+              set -e
+              if [ "$code" = 0 ]; then tagged=yes; break; fi
+              if [ "$code" = 2 ]; then tagged=no; break; fi
+              echo "git ls-remote failed (exit $code); trying again in $((attempt * 10)) s"
+              sleep $((attempt * 10))
+            done
+            if [ -z "$tagged" ]; then
+              echo "::error::cannot reach the repository to see whether v$version is tagged"
+              exit 1
+            fi
+            if [ "$tagged" = no ]; then
               echo "v$version is not tagged yet: building only."
             elif [ "$(curl -s -o /dev/null -w '%{http_code}' "https://pypi.org/pypi/hoppin/$version/json")" = "200" ]; then
               echo "hoppin $version is already on PyPI: building only."
