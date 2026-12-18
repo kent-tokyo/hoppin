@@ -119,6 +119,17 @@ def test_errors_are_friendly(tmp_path):
 BIG = 9007199254740993  # 2**53 + 1: a float cannot hold it
 
 
+@pytest.fixture(params=["arrow", "values"])
+def backend(request, monkeypatch):
+    """Runs a test with rows handed over as Arrow batches (pyarrow 14 or
+    later installed) and as Python values (without pyarrow)."""
+    if request.param == "values":
+        monkeypatch.setattr(hoppin, "_pyarrow", lambda: None)
+    elif hoppin._pyarrow() is None:
+        pytest.skip("pyarrow 14 or later is not installed")
+    return request.param
+
+
 def _typed(tmp_path):
     """A table with every Hoppin type and empty values in each column."""
     f = tmp_path / "typed.csv"
@@ -137,7 +148,7 @@ def _typed(tmp_path):
     )
 
 
-def test_types_round_trip_into_python(tmp_path):
+def test_types_round_trip_into_python(tmp_path, backend):
     t = _typed(tmp_path)
     assert t.schema == {"id": "integer", "amount": "decimal(20,2)", "day": "date",
                         "at": "timestamp", "flag": "boolean", "ratio": "float",
@@ -157,7 +168,7 @@ def test_types_round_trip_into_python(tmp_path):
     assert t[2]["name"] == "東京"
 
 
-def test_pandas_keeps_big_integers_and_nulls(tmp_path):
+def test_pandas_keeps_big_integers_and_nulls(tmp_path, backend):
     pd = pytest.importorskip("pandas")
     df = _typed(tmp_path).to_pandas()
     assert str(df["id"].dtype) == "Int64"
@@ -173,7 +184,7 @@ def test_pandas_keeps_big_integers_and_nulls(tmp_path):
     assert pd.isna(df["ratio"][1])
 
 
-def test_polars_types(tmp_path):
+def test_polars_types(tmp_path, backend):
     pl = pytest.importorskip("polars")
     df = _typed(tmp_path).to_polars()
     assert df.schema["id"] == pl.Int64
@@ -185,7 +196,7 @@ def test_polars_types(tmp_path):
     assert df["flag"].to_list() == [True, None, False]
 
 
-def test_arrow_types(tmp_path):
+def test_arrow_types(tmp_path, backend):
     pa = pytest.importorskip("pyarrow")
     t = _typed(tmp_path).to_arrow()
     assert t.schema.field("id").type == pa.int64()
@@ -302,7 +313,7 @@ def _sql(url, sql):
 
 
 @pytest.mark.parametrize("url", DB_URLS)
-def test_database_write_read_and_rollback(url, tmp_path):
+def test_database_write_read_and_rollback(url, tmp_path, backend):
     _sql(url, "DROP TABLE IF EXISTS py_types; "
               "CREATE TABLE py_types (id BIGINT PRIMARY KEY, amount DECIMAL(20,2), "
               "day DATE, at TIMESTAMP NULL, name VARCHAR(20))")
@@ -345,3 +356,79 @@ def _has(module):
     import importlib.util
 
     return importlib.util.find_spec(module) is not None
+
+
+def _numbers(tmp_path, n=10):
+    f = tmp_path / "n.csv"
+    f.write_text("n,name\n" + "".join(f"{i},r{i}\n" for i in range(1, n + 1)), encoding="utf-8")
+    return hoppin.scan_csv(f).cast(n="integer")
+
+
+def test_iter_batches_come_as_the_pipeline_runs(tmp_path):
+    pa = pytest.importorskip("pyarrow")
+    if hoppin._pyarrow() is None:
+        pytest.skip("pyarrow 14 or later is not installed")
+    batches = list(_numbers(tmp_path).iter_batches(batch_size=3))
+    assert [b.num_rows for b in batches] == [3, 3, 3, 1]
+    assert all(isinstance(b, pa.RecordBatch) for b in batches)
+    assert batches[0].schema.field("n").type == pa.int64()
+    assert pa.Table.from_batches(batches).column("n").to_pylist() == list(range(1, 11))
+    # Stopping early stops the pipeline; the next run is unaffected.
+    for b in _numbers(tmp_path, 100_000).iter_batches(batch_size=10):
+        break
+    assert _numbers(tmp_path).collect_arrow().num_rows == 10
+
+
+def test_arrow_stream_for_other_libraries(tmp_path):
+    pa = pytest.importorskip("pyarrow")
+    if hoppin._pyarrow() is None:
+        pytest.skip("pyarrow 14 or later is not installed")
+    s = _numbers(tmp_path).arrow_stream()
+    assert s.columns == ["n", "name"] and s.types == ["integer", "string"]
+    assert s.report() is None
+    t = pa.table(s)
+    assert t.num_rows == 10
+    assert s.report()["ok"] is True
+    with pytest.raises(hoppin.HoppinError, match="read already"):
+        pa.table(s)
+
+
+def test_collect_arrow_and_polars(tmp_path):
+    pl = pytest.importorskip("polars")
+    if hoppin._pyarrow() is None:
+        pytest.skip("pyarrow 14 or later is not installed")
+    p = _numbers(tmp_path)
+    assert p.collect_arrow().column("name").to_pylist()[-1] == "r10"
+    df = p.collect_polars()
+    assert isinstance(df, pl.DataFrame) and df.schema["n"] == pl.Int64
+    assert df["n"].sum() == 55
+
+
+def test_stream_errors_reach_python(tmp_path):
+    if hoppin._pyarrow() is None:
+        pytest.skip("pyarrow 14 or later is not installed")
+    # The pipeline stops after some batches were handed over.
+    p = _numbers(tmp_path, 50).step("abort", threshold=40, message="too many rows")
+    with pytest.raises(hoppin.HoppinError, match="^row 42: .*too many rows"):
+        list(p.iter_batches(batch_size=5))
+    with pytest.raises(hoppin.HoppinError, match="too many rows"):
+        p.collect()
+
+
+def test_to_pandas_with_arrow_types(tmp_path, backend):
+    pd = pytest.importorskip("pandas")
+    pytest.importorskip("pyarrow")
+    df = _typed(tmp_path).to_pandas(dtype_backend="pyarrow")
+    assert str(df["id"].dtype) == "int64[pyarrow]"
+    assert df["id"][0] == BIG and df["id"][1] is pd.NA
+    assert str(df["amount"].dtype).startswith("decimal128(20, 2)")
+    with pytest.raises(ValueError, match="dtype_backend"):
+        _typed(tmp_path).to_pandas(dtype_backend="numpy")
+
+
+def test_table_shows_in_jupyter(tmp_path, backend):
+    t = _numbers(tmp_path, 12).collect()
+    html = t._repr_html_()
+    assert "<th>n<br><small>integer</small></th>" in html
+    assert html.count("<tr>") == 11 and "12 rows" in html
+    assert len(t) == 12 and t.shape == (12, 2) and t.head(2).rows == [(1, "r1"), (2, "r2")]

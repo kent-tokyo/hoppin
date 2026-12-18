@@ -103,6 +103,26 @@ Values come back as Python types:
 
 Every other setting of the step in [Pipeline definitions](pipelines.md) can be passed as a keyword argument. Write `-` in the setting's name as `_`: `header_row=2` is the setting `header-row = 2`.
 
+## Arrow, polars and large results
+
+With pyarrow 14 or later installed (`pip install "hoppin[arrow]"`), rows come from the engine as Arrow record batches through the Arrow C stream interface: no temporary file and no Python object per value. `to_pandas()`, `to_polars()` and `to_arrow()` then convert from Arrow, and the pipeline runs on its own thread while the batches are read. Without pyarrow, rows come as Python values, as before.
+
+```python
+p = hoppin.scan_csv("orders.csv").cast(amount="decimal(12,2)")
+
+p.collect_arrow()                # pyarrow.Table
+p.collect_polars()               # polars.DataFrame
+for batch in p.iter_batches(batch_size=100_000):
+    ...                          # pyarrow.RecordBatch, as the pipeline runs
+s = p.arrow_stream()             # any Arrow library: pyarrow.table(s), polars.DataFrame(s), DuckDB
+t = p.collect()
+t.to_pandas(dtype_backend="pyarrow")   # pandas with Arrow types: exact decimals, no Python objects
+```
+
+`iter_batches` keeps only a few batches in memory, so a result larger than memory can be processed batch by batch; stopping early stops the pipeline. A stream is read once. An error in the pipeline is raised as `HoppinError` with the engine's message. `to_pandas()` keeps exact decimals as `decimal.Decimal` objects, which is the slow part for large decimal columns; `dtype_backend="pyarrow"` keeps them as `decimal128` instead. In Jupyter, a `Table` shows its first 10 rows as an HTML table with the column types.
+
+On one million rows of five columns (integer, decimal, text, date, float; 4 cores, Linux), `collect()` from a Parquet file takes about 0.5 s and from a CSV file with casts about 0.8 s (0.8.1: about 1.9 s). Then `to_pandas(dtype_backend="pyarrow")` takes about 1 ms, and `to_pandas()` 0.03 s without the decimal column (0.4 s with it, as `decimal.Decimal` objects).
+
 ## Build a pipeline
 
 `scan_csv`, `scan_excel`, `scan_json`, `scan_parquet`, `scan_xml` and `scan_db` start a pipeline without reading anything. Each method adds a step and returns a new pipeline, so one pipeline can be continued in several ways. Nothing runs until `collect()`, a `write_...` method or `run()`.
