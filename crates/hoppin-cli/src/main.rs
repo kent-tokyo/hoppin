@@ -47,7 +47,7 @@ Usage:
   hoppin service install|uninstall|status    start hoppin serve with the computer (see `hoppin service --help`)
   hoppin mcp [--root DIR] [--allow-execute]  MCP server for AI clients (see `hoppin mcp --help`)
   hoppin db check|export|load [options]      PostgreSQL / MySQL / MariaDB / SQLite (see `hoppin db --help`)
-  hoppin kettle analyze ...                   Pentaho asset inventory (see `hoppin kettle --help`)
+  hoppin kettle analyze|import ...            Pentaho assets (see `hoppin kettle --help`)
   hoppin hop analyze|import ...              Apache Hop projects: migration report, import (see `hoppin hop --help`)
   hoppin run [--param K=V] <file.toml>       run a pipeline or workflow definition (see `hoppin run --help`)
   hoppin vars [--param K=V] <file.toml>      values a definition would run with (see `hoppin vars --help`)

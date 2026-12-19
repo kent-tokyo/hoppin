@@ -128,12 +128,21 @@ fn dependencies(root: &Element, file: &Path) -> Vec<serde_json::Value> {
 }
 
 pub fn run(args: &[String]) -> Result<u8, String> {
-    if args.is_empty() || args == ["--help"] || args == ["analyze", "--help"] {
-        println!("Usage: hoppin kettle analyze [--json] <file.ktr | file.kjb | directory>");
+    if args.is_empty()
+        || args == ["--help"]
+        || args == ["analyze", "--help"]
+        || args == ["import", "--help"]
+    {
+        println!(
+            "Usage: hoppin kettle analyze [--json] <file.ktr | file.kjb | directory>\n       hoppin kettle import [-o FILE] <file.ktr>"
+        );
         return Ok(0);
     }
+    if args[0] == "import" {
+        return import(&args[1..]);
+    }
     if args[0] != "analyze" {
-        return Err("use: hoppin kettle analyze [--json] <file.ktr | file.kjb | directory>".into());
+        return Err("commands: hoppin kettle analyze or hoppin kettle import (see --help)".into());
     }
     let mut json = false;
     let mut input = None;
@@ -214,6 +223,53 @@ pub fn run(args: &[String]) -> Result<u8, String> {
         }
         println!("This inventory does not yet assess importability.");
     }
+    Ok(0)
+}
+
+fn import(args: &[String]) -> Result<u8, String> {
+    use std::io::Write;
+
+    let mut input = None;
+    let mut output = None;
+    let mut iter = args.iter();
+    while let Some(arg) = iter.next() {
+        match arg.as_str() {
+            "-o" => output = Some(PathBuf::from(iter.next().ok_or("-o needs a file")?)),
+            value if value.starts_with('-') => return Err(format!("unknown option {value}")),
+            value if input.is_none() => input = Some(PathBuf::from(value)),
+            _ => return Err("give one .ktr file".into()),
+        }
+    }
+    let input = input.ok_or("give a .ktr file")?;
+    let output = output.unwrap_or_else(|| crate::hop_cmd::default_output(&input));
+    let bytes = std::fs::read(&input).map_err(|e| format!("{}: {e}", input.display()))?;
+    let file = hoppin_hop::HopFile::parse_kettle(&bytes)?;
+    let project = hoppin_hop::Project::find(&input);
+    let absolute = input
+        .canonicalize()
+        .map_err(|e| format!("{}: {e}", input.display()))?;
+    let folder = absolute.parent().ok_or("input has no parent folder")?;
+    let imported = hoppin_hop::import::convert(&file, &project, folder, &[])?;
+    let mut text = String::new();
+    for note in &imported.notes {
+        for line in note.lines() {
+            text.push_str("# ");
+            text.push_str(line);
+            text.push('\n');
+        }
+    }
+    text.push_str(&imported.definition.to_toml());
+    let mut destination = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&output)
+        .map_err(|e| format!("{}: {e}", output.display()))?;
+    if let Err(error) = destination.write_all(text.as_bytes()) {
+        drop(destination);
+        let _ = std::fs::remove_file(&output);
+        return Err(format!("{}: {error}", output.display()));
+    }
+    println!("{} -> {}", input.display(), output.display());
     Ok(0)
 }
 

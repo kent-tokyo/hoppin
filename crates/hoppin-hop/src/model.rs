@@ -110,6 +110,62 @@ impl HopFile {
         }
     }
 
+    /// Parses a Pentaho transformation using the shared pipeline model.
+    /// Only explicitly reviewed step types are accepted; unsupported steps
+    /// and error routes stop conversion before any output is written.
+    pub fn parse_kettle(bytes: &[u8]) -> Result<HopFile, String> {
+        let mut root = xml::parse(bytes)?;
+        if root.name != "transformation" {
+            return Err("expected a Pentaho transformation; jobs are not supported yet".into());
+        }
+        if root
+            .child("info")
+            .and_then(|info| info.text_of("trans_type"))
+            .is_some_and(|kind| !kind.eq_ignore_ascii_case("normal"))
+        {
+            return Err("only normal Pentaho transformations are supported".into());
+        }
+        if root
+            .child("step_error_handling")
+            .is_some_and(|e| !e.children.is_empty())
+        {
+            return Err("Pentaho step error handling is not supported yet".into());
+        }
+        for child in &mut root.children {
+            if child.name != "step" {
+                continue;
+            }
+            let ty = child.text_of("type").ok_or("a step has no type")?;
+            if !matches!(
+                ty,
+                "DataGrid"
+                    | "Dummy"
+                    | "TextFileOutput"
+                    | "RowGenerator"
+                    | "Sequence"
+                    | "SortRows"
+                    | "Unique"
+                    | "RowsToResult"
+            ) {
+                return Err(format!("Pentaho step type {ty} is not supported yet"));
+            }
+            if child.text_of("copies").is_some_and(|n| n != "1") {
+                return Err(format!(
+                    "Pentaho {ty} with multiple copies is not supported yet"
+                ));
+            }
+            if child
+                .child("partitioning")
+                .and_then(|p| p.text_of("method"))
+                .is_some_and(|method| !method.eq_ignore_ascii_case("none"))
+            {
+                return Err(format!("partitioned Pentaho {ty} is not supported yet"));
+            }
+            child.name = "transform".to_string();
+        }
+        Ok(pipeline(&root))
+    }
+
     pub fn step(&self, name: &str) -> Option<&Step> {
         self.steps.iter().find(|s| s.name == name)
     }

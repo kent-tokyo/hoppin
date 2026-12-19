@@ -70,3 +70,64 @@ fn analyzes_pentaho_files_without_exposing_credentials() {
     assert_eq!(report["files"][0]["path"], "sample.ktr");
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn imports_and_runs_a_pentaho_transformation() {
+    let dir = std::env::temp_dir().join(format!("hoppin-kettle-import-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let source = dir.join("source.ktr");
+    std::fs::write(&source, r#"<transformation><info><name>sample</name></info>
+<order><hop><from>source</from><to>out</to><enabled>Y</enabled></hop></order>
+<step><name>source</name><type>DataGrid</type>
+<fields><field><name>name</name><type>String</type></field></fields>
+<data><line><item>東京</item></line><line><item>大阪</item></line></data></step>
+<step><name>out</name><type>TextFileOutput</type><file><name>result</name><extention>csv</extention></file><separator>,</separator><header>Y</header></step>
+</transformation>"#).unwrap();
+    let binary = env!("CARGO_BIN_EXE_hoppin").to_string();
+    let imported = Command::new(&binary)
+        .args(["kettle", "import"])
+        .arg(&source)
+        .output()
+        .unwrap();
+    assert!(
+        imported.status.success(),
+        "{}",
+        String::from_utf8_lossy(&imported.stderr)
+    );
+    let definition = dir.join("source.hoppin.toml");
+    let run = Command::new(&binary)
+        .arg("run")
+        .arg(&definition)
+        .output()
+        .unwrap();
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert_eq!(
+        std::fs::read_to_string(dir.join("result.csv")).unwrap(),
+        "name\n東京\n大阪\n"
+    );
+    let repeated = Command::new(&binary)
+        .args(["kettle", "import"])
+        .arg(&source)
+        .output()
+        .unwrap();
+    assert!(!repeated.status.success());
+    std::fs::write(
+        &source,
+        r#"<transformation><step><name>unsafe</name><type>Unknown</type></step></transformation>"#,
+    )
+    .unwrap();
+    let missing = dir.join("unsupported.toml");
+    let unsupported = Command::new(&binary)
+        .args(["kettle", "import", "-o"])
+        .arg(&missing)
+        .arg(&source)
+        .output()
+        .unwrap();
+    assert!(!unsupported.status.success());
+    assert!(!missing.exists());
+    std::fs::remove_dir_all(dir).unwrap();
+}
