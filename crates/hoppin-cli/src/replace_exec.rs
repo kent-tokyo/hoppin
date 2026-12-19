@@ -141,14 +141,20 @@ fn execute(p: &Prepared) -> Result<Outcome, String> {
         let files = stage.as_mut().map(|s| s as &mut dyn StageFiles);
         let preflight = std::mem::take(&mut session.timings);
         let plan_started = Instant::now();
+        let mut timed_source = TimedRowSource {
+            inner: &mut source,
+            enabled: p.profile,
+            read_ns: 0,
+        };
         let result = run_plan_staged(
             &mut session,
             plan,
-            &mut source,
+            &mut timed_source,
             RunOptions::default(),
             files,
         )
         .await;
+        let read_ns = timed_source.read_ns;
         if p.profile {
             let timings = &session.timings;
             let profile = serde_json::json!({"unit": "nanoseconds", "connect": connect_ns,
@@ -156,7 +162,11 @@ fn execute(p: &Prepared) -> Result<Outcome, String> {
                 "preflight_sql": preflight.query_ns + preflight.statement_ns + preflight.copy_ns,
                 "copy_calls": timings.copy_ns,
                 "query_calls": timings.query_ns, "other_sql_calls": timings.statement_ns,
-                "sql_call_count": timings.calls, "success": result.is_ok()});
+                "sql_call_count": timings.calls, "source_read_calls": read_ns,
+                "upload_wait": stage.as_ref().map(|s| s.wait_ns),
+                "uploaded_compressed_bytes": stage.as_ref().map(|s| s.bytes),
+                "upload_files": stage.as_ref().map(|s| s.files),
+                "success": result.is_ok()});
             let text = serde_json::to_string_pretty(&profile).map_err(|e| e.to_string())?;
             eprintln!("{text}");
             if let Some(path) = &p.profile_output
@@ -183,6 +193,32 @@ fn execute(p: &Prepared) -> Result<Outcome, String> {
     })
 }
 
+/// Times row retrieval only when profiling is enabled. It includes decoding,
+/// parsing, input hashing, and any source-side transformations.
+struct TimedRowSource<'a, S> {
+    inner: &'a mut S,
+    enabled: bool,
+    read_ns: u128,
+}
+
+impl<S: RowSource> RowSource for TimedRowSource<'_, S> {
+    fn columns(&self) -> &[String] {
+        self.inner.columns()
+    }
+    fn source_hashes(&self) -> Option<Vec<String>> {
+        self.inner.source_hashes()
+    }
+    fn next_row(&mut self) -> Result<Option<Vec<Option<String>>>, String> {
+        if !self.enabled {
+            return self.inner.next_row();
+        }
+        let started = Instant::now();
+        let result = self.inner.next_row();
+        self.read_ns += started.elapsed().as_nanos();
+        result
+    }
+}
+
 /// The S3 folder behind a Snowflake external stage (`--stage`,
 /// `--stage-url`). Each load writes into a folder of its own, so two loads
 /// never see each other's files and Snowflake never skips a file it loaded
@@ -191,6 +227,9 @@ struct S3Stage {
     location: String,
     url: String,
     uploads: std::collections::VecDeque<std::thread::JoinHandle<Result<(), String>>>,
+    wait_ns: u128,
+    bytes: u64,
+    files: u64,
 }
 
 impl S3Stage {
@@ -204,15 +243,22 @@ impl S3Stage {
             location: format!("{}/{folder}/", t.stage),
             url: format!("{}/{folder}", t.url),
             uploads: std::collections::VecDeque::new(),
+            wait_ns: 0,
+            bytes: 0,
+            files: 0,
         }
     }
 
     fn wait_for_upload(&mut self) -> Result<(), String> {
-        self.uploads
+        let started = Instant::now();
+        let result = self
+            .uploads
             .pop_front()
             .expect("an upload is pending")
             .join()
-            .map_err(|_| "the S3 upload thread panicked".to_string())?
+            .map_err(|_| "the S3 upload thread panicked".to_string())?;
+        self.wait_ns += started.elapsed().as_nanos();
+        result
     }
 
     fn remote(&self, name: &str) -> Result<hoppin_engine::remote::Remote, String> {
@@ -238,6 +284,8 @@ impl StageFiles for S3Stage {
             self.wait_for_upload()?;
         }
         let remote = self.remote(name)?;
+        self.bytes += std::fs::metadata(path).map_err(|e| e.to_string())?.len();
+        self.files += 1;
         let path = path.to_owned();
         self.uploads
             .push_back(std::thread::spawn(move || remote.upload(&path)));
@@ -766,12 +814,35 @@ mod tests {
     use super::*;
 
     #[test]
+    fn timed_row_source_preserves_rows_and_hashes() {
+        let mut rows = hoppin_snowflake::VecSource::new(
+            vec!["name".into()],
+            vec![vec![Some("日本語".into())]],
+        );
+        let mut source = TimedRowSource {
+            inner: &mut rows,
+            enabled: true,
+            read_ns: 0,
+        };
+        assert_eq!(source.columns(), &["name"]);
+        assert_eq!(
+            source.next_row().unwrap(),
+            Some(vec![Some("日本語".into())])
+        );
+        assert_eq!(source.next_row().unwrap(), None);
+        assert_eq!(source.source_hashes(), None);
+    }
+
+    #[test]
     fn upload_errors_wait_for_all_workers() {
         let completed = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let signal = completed.clone();
         let mut stage = S3Stage {
             location: "@stage/".into(),
             url: "s3://bucket/path".into(),
+            wait_ns: 0,
+            bytes: 0,
+            files: 0,
             uploads: std::collections::VecDeque::from([
                 std::thread::spawn(|| Err("upload failed".into())),
                 std::thread::spawn(move || {
