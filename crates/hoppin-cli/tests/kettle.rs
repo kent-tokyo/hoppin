@@ -327,3 +327,131 @@ fn pentaho_and_hop_keep_duplicate_selected_columns_in_order() {
     assert!(!dir.join("collision.hoppin.toml").exists());
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn pentaho_filter_routes_true_and_false_and_rejects_unmatched_hops() {
+    let dir = std::env::temp_dir().join(format!("hoppin-kettle-filter-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let source = dir.join("filter.ktr");
+    let xml = r#"<transformation><info><name>filter</name></info>
+<order><hop><from>source</from><to>filter</to><enabled>Y</enabled></hop>
+<hop><from>filter</from><to>yes</to><enabled>Y</enabled></hop>
+<hop><from>filter</from><to>no</to><enabled>Y</enabled></hop></order>
+<step><name>source</name><type>DataGrid</type><fields><field><name>city</name><type>String</type></field></fields>
+<data><line><item>Tokyo</item></line><line><item>Osaka</item></line></data></step>
+<step><name>filter</name><type>FilterRows</type><send_true_to>yes</send_true_to><send_false_to>no</send_false_to>
+<compare><condition><leftvalue>city</leftvalue><function>=</function><value><type>String</type><text>Tokyo</text><isnull>N</isnull></value></condition></compare></step>
+<step><name>yes</name><type>TextFileOutput</type><file><name>yes</name><extention>csv</extention></file><separator>,</separator><header>Y</header></step>
+<step><name>no</name><type>TextFileOutput</type><file><name>no</name><extention>csv</extention></file><separator>,</separator><header>Y</header></step></transformation>"#;
+    std::fs::write(&source, xml).unwrap();
+    let binary = env!("CARGO_BIN_EXE_hoppin");
+    let imported = Command::new(binary)
+        .args(["kettle", "import"])
+        .arg(&source)
+        .output()
+        .unwrap();
+    assert!(
+        imported.status.success(),
+        "{}",
+        String::from_utf8_lossy(&imported.stderr)
+    );
+    let definition = dir.join("filter.hoppin.toml");
+    assert!(
+        std::fs::read_to_string(&definition)
+            .unwrap()
+            .contains("NULL comparisons")
+    );
+    let run = Command::new(binary)
+        .arg("run")
+        .arg(&definition)
+        .output()
+        .unwrap();
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert_eq!(
+        std::fs::read_to_string(dir.join("yes.csv")).unwrap(),
+        "city\nTokyo\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(dir.join("no.csv")).unwrap(),
+        "city\nOsaka\n"
+    );
+    // When only the false target is configured, true rows are discarded.
+    let false_only = dir.join("false-only.ktr");
+    let xml_false_only = xml
+        .replace("<send_true_to>yes</send_true_to>", "<send_true_to/>")
+        .replace(
+            "<hop><from>filter</from><to>yes</to><enabled>Y</enabled></hop>",
+            "",
+        );
+    std::fs::write(&false_only, xml_false_only).unwrap();
+    let imported = Command::new(binary)
+        .args(["kettle", "import"])
+        .arg(&false_only)
+        .output()
+        .unwrap();
+    assert!(
+        imported.status.success(),
+        "{}",
+        String::from_utf8_lossy(&imported.stderr)
+    );
+    let run = Command::new(binary)
+        .arg("run")
+        .arg(dir.join("false-only.hoppin.toml"))
+        .output()
+        .unwrap();
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert_eq!(
+        std::fs::read_to_string(dir.join("no.csv")).unwrap(),
+        "city\nOsaka\n"
+    );
+    let bad = dir.join("unmatched.ktr");
+    std::fs::write(
+        &bad,
+        xml.replace(
+            "<send_false_to>no</send_false_to>",
+            "<send_false_to>missing</send_false_to>",
+        ),
+    )
+    .unwrap();
+    let refused = Command::new(binary)
+        .args(["kettle", "import"])
+        .arg(&bad)
+        .output()
+        .unwrap();
+    assert!(!refused.status.success());
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("outgoing hops"));
+    assert!(!dir.join("unmatched.hoppin.toml").exists());
+    let bad = dir.join("true-condition.ktr");
+    std::fs::write(
+        &bad,
+        xml.replace("<function>=</function>", "<function>TRUE</function>"),
+    )
+    .unwrap();
+    let refused = Command::new(binary)
+        .args(["kettle", "import"])
+        .arg(&bad)
+        .output()
+        .unwrap();
+    assert!(!refused.status.success());
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("TRUE"));
+    assert!(!dir.join("true-condition.hoppin.toml").exists());
+    let bad = dir.join("duplicate-hop.ktr");
+    std::fs::write(&bad, xml.replace("<hop><from>filter</from><to>yes</to><enabled>Y</enabled></hop>", "<hop><from>filter</from><to>yes</to><enabled>Y</enabled></hop><hop><from>filter</from><to>yes</to><enabled>Y</enabled></hop>")).unwrap();
+    let refused = Command::new(binary)
+        .args(["kettle", "import"])
+        .arg(&bad)
+        .output()
+        .unwrap();
+    assert!(!refused.status.success());
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("outgoing hops"));
+    assert!(!dir.join("duplicate-hop.hoppin.toml").exists());
+    std::fs::remove_dir_all(dir).unwrap();
+}

@@ -134,6 +134,20 @@ impl HopFile {
         {
             return Err("Pentaho step error handling is not supported yet".into());
         }
+        let mut outgoing: std::collections::BTreeMap<String, Vec<String>> = Default::default();
+        if let Some(order) = root.child("order") {
+            for hop in order
+                .children_named("hop")
+                .filter(|h| yes(h, "enabled", true))
+            {
+                if let (Some(from), Some(to)) = (hop.text_of("from"), hop.text_of("to")) {
+                    outgoing
+                        .entry(from.to_string())
+                        .or_default()
+                        .push(to.to_string());
+                }
+            }
+        }
         for child in &mut root.children {
             if child.name != "step" {
                 continue;
@@ -150,8 +164,41 @@ impl HopFile {
                     | "Unique"
                     | "RowsToResult"
                     | "SelectValues"
+                    | "FilterRows"
             ) {
                 return Err(format!("Pentaho step type {ty} is not supported yet"));
+            }
+            if ty == "FilterRows" {
+                let condition = child
+                    .child("compare")
+                    .and_then(|e| e.child("condition"))
+                    .ok_or("Pentaho FilterRows has no condition")?;
+                validate_kettle_condition(condition)?;
+                let targets: Vec<&str> = [
+                    child.text_of("send_true_to"),
+                    child.text_of("send_false_to"),
+                ]
+                .into_iter()
+                .flatten()
+                .collect();
+                if !targets.is_empty() {
+                    if targets.len() == 2 && targets[0] == targets[1] {
+                        return Err("Pentaho FilterRows with the same true and false target is not supported".into());
+                    }
+                    let name = child
+                        .text_of("name")
+                        .ok_or("Pentaho FilterRows has no name")?;
+                    let hops = outgoing.get(name).map(Vec::as_slice).unwrap_or_default();
+                    if targets.iter().any(|target| {
+                        hops.iter().filter(|hop| hop.as_str() == *target).count() != 1
+                    }) || hops.iter().any(|hop| !targets.contains(&hop.as_str()))
+                    {
+                        return Err(
+                            "Pentaho FilterRows targets must match its enabled outgoing hops"
+                                .into(),
+                        );
+                    }
+                }
             }
             if ty == "SelectValues"
                 && child
@@ -273,6 +320,27 @@ fn pipeline(root: &Element) -> HopFile {
         error_routes,
         error_fields,
     }
+}
+
+// Pentaho's TRUE condition ignores its left field, unlike the Hop importer;
+// null constants also require semantics the shared importer does not provide.
+fn validate_kettle_condition(condition: &Element) -> Result<(), String> {
+    if let Some(conditions) = condition
+        .child("conditions")
+        .filter(|c| !c.children.is_empty())
+    {
+        for child in conditions.children_named("condition") {
+            validate_kettle_condition(child)?;
+        }
+    } else if condition.text_of("function") == Some("TRUE")
+        || condition
+            .child("value")
+            .and_then(|v| v.text_of("isnull"))
+            .is_some_and(|v| v.eq_ignore_ascii_case("Y"))
+    {
+        return Err("Pentaho FilterRows TRUE and null constants are not supported yet".into());
+    }
+    Ok(())
 }
 
 // Restrict job conversion to local, synchronous child executions whose

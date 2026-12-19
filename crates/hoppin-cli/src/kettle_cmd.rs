@@ -381,7 +381,11 @@ fn plan_import(
     let (definition, notes, children) = match file.kind {
         hoppin_hop::model::Kind::Pipeline => {
             let imported = hoppin_hop::import::convert(&file, &project, folder, &[])?;
-            (imported.definition.to_toml(), imported.notes, Vec::new())
+            let mut notes = imported.notes;
+            for step in file.steps.iter().filter(|s| s.type_id == "FilterRows") {
+                notes.push(format!("{}: verify conditions against Pentaho, especially NULL comparisons and typed constants", step.name));
+            }
+            (imported.definition.to_toml(), notes, Vec::new())
         }
         hoppin_hop::model::Kind::Workflow => {
             let imported = hoppin_hop::import_wf::convert(&file, &project, folder, &[])?;
