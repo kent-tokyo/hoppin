@@ -22,4 +22,6 @@ pub use model::HopFile;
 pub use project::Project;
 
 #[cfg(test)]
+mod field_splitter_tests;
+#[cfg(test)]
 mod string_cut_tests;

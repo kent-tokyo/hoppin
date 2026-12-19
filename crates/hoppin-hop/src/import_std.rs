@@ -1863,6 +1863,7 @@ fn field_splitter(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>, Str
             regex: false,
             into,
             keep: flag(e, "keep_split_field"),
+            append: flag(e, "keep_split_field"),
         },
         note: None,
     }])

@@ -1707,12 +1707,14 @@ fn map_text(k: &StepKind, f: &mut impl FnMut(&str) -> String) -> StepKind {
             regex,
             into,
             keep,
+            append,
         } => StepKind::Split {
             column: f(column),
             separator: f(separator),
             regex: *regex,
             into: into.iter().map(|c| f(c)).collect(),
             keep: *keep,
+            append: *append,
         },
         StepKind::JsonExplode {
             column,
@@ -2314,12 +2316,16 @@ pub(crate) fn transform(step: &StepDef) -> Result<Option<Box<dyn Transform + Sen
             regex,
             into,
             keep,
-        } => Some(Box::new(crate::transform::Split::new(
-            column.clone(),
-            separator_of(step, separator, *regex)?,
-            into.clone(),
-            *keep,
-        ))),
+            append,
+        } => Some(Box::new(
+            crate::transform::Split::new(
+                column.clone(),
+                separator_of(step, separator, *regex)?,
+                into.clone(),
+                *keep,
+            )
+            .append_kept(*append),
+        )),
         StepKind::DetectLastRow { column } => Some(Box::new(crate::transform::DetectLastRow::new(
             column.clone(),
         ))),
