@@ -898,7 +898,7 @@ fn prepare(
             name: name.clone(),
             kind: StepKind::JsonOutput {
                 file: file.display().to_string(),
-                format: Some("lines".into()),
+                format: Some("__test_lines".into()),
             },
             note: None,
         });

@@ -1183,6 +1183,38 @@ fn hop_formula_integer_rounding_and_blank_inputs() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+fn checked_local_input(project: &std::path::Path, pipeline: &std::path::Path, file: &str) -> bool {
+    let (base, relative) = match file.strip_prefix("${PROJECT_HOME}/") {
+        Some(relative) => (project, relative),
+        None => (pipeline.parent().unwrap(), file),
+    };
+    !relative.contains("${")
+        && !relative.contains("://")
+        && !std::path::Path::new(relative).is_absolute()
+        && base
+            .join(relative)
+            .canonicalize()
+            .is_ok_and(|p| p.starts_with(project))
+}
+
+#[test]
+fn official_input_guard_rejects_escape_and_unresolved_paths() {
+    let project = std::env::temp_dir().canonicalize().unwrap();
+    let pipeline = project.join("pipeline.toml");
+    assert!(checked_local_input(&project, &pipeline, "."));
+    assert!(!checked_local_input(&project, &pipeline, "../../"));
+    assert!(!checked_local_input(
+        &project,
+        &pipeline,
+        "${UNRESOLVED}/data.csv"
+    ));
+    assert!(!checked_local_input(
+        &project,
+        &pipeline,
+        "https://example.com/data.csv"
+    ));
+}
+
 // The selected official tests are copied and checked before execution: test
 // runs execute pipelines, so a changed corpus must not introduce side effects.
 fn checked_official_import(project: &std::path::Path, name: &str) -> PathBuf {
@@ -1233,6 +1265,17 @@ fn checked_official_import(project: &std::path::Path, name: &str) -> PathBuf {
         "CloneRow",
         "JoinRows",
         "ScriptValueMod",
+        "CheckSum",
+        "MemoryGroupBy",
+        "NullIf",
+        "StringCut",
+        "RepeatFields",
+        "SortedMerge",
+        "Sequence",
+        "PropertyInput",
+        "Abort",
+        "LoadFileInput",
+        "DataSetInput",
     ];
     assert!(
         hop.steps
@@ -1289,6 +1332,11 @@ fn checked_official_import(project: &std::path::Path, name: &str) -> PathBuf {
         "pivot",
         "yaml-fields",
         "xml-input",
+        "repeat",
+        "sequence",
+        "properties-input",
+        "abort",
+        "file-list",
     ];
     for step in &def.steps {
         assert!(
@@ -1300,13 +1348,20 @@ fn checked_official_import(project: &std::path::Path, name: &str) -> PathBuf {
             StepKind::CsvInput { file, .. }
             | StepKind::ExcelInput { file, .. }
             | StepKind::JsonInput { file, .. }
-            | StepKind::XmlInput { file, .. } => Some(file),
+            | StepKind::XmlInput { file, .. }
+            | StepKind::PropertiesInput { file, .. } => Some(file),
             _ => None,
         };
         if let Some(file) = file {
-            let relative = file
+            assert!(
+                checked_local_input(&project, &pipeline_path, file),
+                "{name}: input must be inside the copied project"
+            );
+        }
+        if let StepKind::FileList { folder, .. } = &step.kind {
+            let relative = folder
                 .strip_prefix("${PROJECT_HOME}/")
-                .expect("project-local input");
+                .expect("project-local folder");
             assert!(!relative.contains("${") && !relative.contains("://"));
             assert!(
                 project
@@ -1330,6 +1385,53 @@ fn run_checked_official(project: &std::path::Path, name: &str) {
         imported.to_str().unwrap(),
     ]);
     assert!(ok, "{name}: {out}{err}");
+}
+
+/// The 0108 verification pipeline reads the output of this earlier pipeline.
+/// Check the source and converted steps before allowing its one local output.
+fn prepare_0108_dataset(project: &std::path::Path) {
+    use hoppin_engine::definition::{self, StepKind};
+    let input = project.join("0108-data-set-output-generate.hpl");
+    let source = hoppin_hop::model::HopFile::read(&input).unwrap();
+    assert!(
+        source.steps.iter().all(
+            |s| ["DataGrid", "DataSetOutput"].contains(&s.type_id.as_str()) && s.runs.is_empty()
+        )
+    );
+    let (ok, out, err) = hoppin(&["hop", "import", "--force", input.to_str().unwrap()]);
+    assert!(ok, "{out}{err}");
+    let def_path = project.join("0108-data-set-output-generate.hoppin.toml");
+    let def = definition::read(&def_path).unwrap();
+    let mut outputs = 0;
+    for step in &def.steps {
+        match &step.kind {
+            StepKind::CsvOutput { file, .. } => {
+                assert_eq!(file, "output/0108-data-set-output/0108-data-set-output.csv");
+                outputs += 1;
+            }
+            other => assert!(["data-grid", "cast", "select"].contains(&other.type_name())),
+        }
+    }
+    assert_eq!(outputs, 1);
+    let root = project.canonicalize().unwrap();
+    let mut parent = root.clone();
+    for component in ["output", "0108-data-set-output"] {
+        parent.push(component);
+        match std::fs::create_dir(&parent) {
+            Ok(()) => (),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => (),
+            Err(e) => panic!("cannot create output directory: {e}"),
+        }
+        assert!(
+            !std::fs::symlink_metadata(&parent)
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+        assert!(parent.canonicalize().unwrap().starts_with(&root));
+    }
+    let (ok, out, err) = hoppin(&["run", def_path.to_str().unwrap()]);
+    assert!(ok, "{out}{err}");
 }
 
 #[test]
@@ -1625,4 +1727,122 @@ fn hop_other_projects_official_golden_tests() {
         run_checked_official(&dir.join(project), name);
     }
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+fn golden_regressions(
+    reference: &[serde_json::Value],
+    results: &[serde_json::Value],
+) -> Vec<String> {
+    reference
+        .iter()
+        .filter(|previous| previous["status"] == "matched")
+        .filter(|previous| {
+            !results.iter().any(|current| {
+                current["path"] == previous["path"] && current["status"] == "matched"
+            })
+        })
+        .map(|case| case["path"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+#[test]
+fn golden_regressions_include_failures_skips_and_missing_cases() {
+    let previous = serde_json::json!([
+        {"path":"a", "status":"matched"}, {"path":"b", "status":"matched"},
+        {"path":"c", "status":"matched"}, {"path":"d", "status":"failed"}
+    ]);
+    let current = serde_json::json!([
+        {"path":"a", "status":"failed"}, {"path":"b", "status":"not_run"},
+        {"path":"d", "status":"failed"}
+    ]);
+    assert_eq!(
+        golden_regressions(previous.as_array().unwrap(), current.as_array().unwrap()),
+        ["a", "b", "c"]
+    );
+}
+
+/// Exercise the fixed v0.8.3 import cohort only after the same checks as the
+/// curated suite. A rejected or unimportable case remains explicitly untested.
+#[test]
+#[ignore = "requires HOPPIN_HOP_TRANSFORMS and HOPPIN_FIXED_RESULTS"]
+fn hop_fixed_083_output_comparison() {
+    let source = PathBuf::from(std::env::var_os("HOPPIN_HOP_TRANSFORMS").unwrap());
+    let output = PathBuf::from(std::env::var_os("HOPPIN_FIXED_RESULTS").unwrap());
+    let inventory: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../fixtures/hop/coverage/0.8.3-golden-inventory.json"
+    ))
+    .unwrap();
+    let mut results = Vec::new();
+    for case in inventory["cases"].as_array().unwrap() {
+        if case["pipeline_imported"].as_bool() != Some(true) {
+            continue;
+        }
+        let path = case["path"].as_str().unwrap();
+        let name = path
+            .strip_prefix("metadata/unit-test/")
+            .unwrap()
+            .strip_suffix(".json")
+            .unwrap();
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("hoppin-fixed-{}-{stamp}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let project = dir.join("transforms");
+        copy_dir(&source, &project);
+        let checked = std::panic::catch_unwind(|| {
+            if name == "0108-data-set-output-verify UNIT" {
+                prepare_0108_dataset(&project);
+            }
+            checked_official_import(&project, name)
+        });
+        let entry = match checked {
+            Ok(imported) => {
+                let project_param = format!("PROJECT_HOME={}", project.display());
+                let (ok, out, err) = hoppin(&[
+                    "test",
+                    "--param",
+                    &project_param,
+                    imported.to_str().unwrap(),
+                ]);
+                serde_json::json!({"path": path, "status": if ok { "matched" } else { "failed" }, "output": out, "error": err})
+            }
+            Err(error) => {
+                let reason = error
+                    .downcast_ref::<String>()
+                    .cloned()
+                    .or_else(|| error.downcast_ref::<&str>().map(|s| (*s).to_owned()))
+                    .unwrap_or_else(|| "import or safety check panicked".to_owned());
+                serde_json::json!({"path": path, "status": "not_run", "reason": reason})
+            }
+        };
+        results.push(entry);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+    assert_eq!(results.len(), 89);
+    let matched = results.iter().filter(|r| r["status"] == "matched").count();
+    let failed = results.iter().filter(|r| r["status"] == "failed").count();
+    let not_run = results.len() - matched - failed;
+    let reference: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../fixtures/hop/coverage/0.8.4-golden-output.json"
+    ))
+    .unwrap();
+    let regressions = golden_regressions(reference["cases"].as_array().unwrap(), &results);
+    std::fs::write(
+        output,
+        serde_json::to_vec_pretty(&serde_json::json!({
+            "cohort": "v0.8.3 isolated imports", "total": results.len(),
+            "matched": matched, "failed": failed, "not_run": not_run,
+            "matched_all_rate": matched as f64 / results.len() as f64,
+            "matched_executed_rate": if matched + failed > 0 { Some(matched as f64 / (matched + failed) as f64) } else { None },
+            "regressions": regressions, "results": results
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    assert!(
+        regressions.is_empty(),
+        "previously matching cases regressed: {regressions:?}"
+    );
 }

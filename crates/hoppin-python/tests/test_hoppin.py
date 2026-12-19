@@ -457,6 +457,22 @@ def test_analyze_hop_project(tmp_path):
 
 
 
+def test_hop_coverage_includes_unreadable():
+    report = {"files": [{"path": "ok.hpl", "kind": "pipeline", "name": "ok",
+                        "steps": 0, "status": "ready_with_warnings",
+                        "status_notes": [], "needs": [], "warnings": []}],
+              "unreadable": [{"path": "broken.hpl", "error": "invalid XML"}]}
+    analysis = hoppin.HopAnalysis("project", report)
+    assert analysis.rate == 1.0
+    assert analysis.parsed_files_rate == 1.0
+    assert analysis.all_files_rate == 0.5
+    assert analysis.warning_free_rate == 0.0
+    empty = hoppin.HopAnalysis("empty", {"files": [], "unreadable": []})
+    assert empty.all_files_rate is None
+    assert empty.parsed_files_rate is None
+    assert empty.warning_free_rate is None
+
+
 def test_unsupported_types_rank_distinct_files():
     report = {
         "files": [], "unreadable": [],
@@ -510,5 +526,10 @@ def test_dependency_blockers_follow_cycles_and_local_causes():
          "chain": ["a", "b", "c"]},
     ]
     assert a.dependency_blockers("ready") == []
+    impact = {item["reason"]: item["paths"] for item in a.dependency_impact()}
+    assert impact["local setting unsupported"] == ["a", "b"]
+    assert impact["bad plugin"] == ["a", "b", "c"]
+    sole = {item["reason"]: item["sole_reported"] for item in a.dependency_impact()}
+    assert sole == {"local setting unsupported": 0, "bad plugin": 1}
     with pytest.raises(KeyError):
         a.dependency_blockers("missing")

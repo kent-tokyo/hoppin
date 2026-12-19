@@ -1,0 +1,925 @@
+{
+  "version": "hoppin 0.8.3",
+  "cases": [
+    {
+      "path": "metadata/unit-test/0003-field-splitter-delimiter UNIT.json",
+      "test_imported": true,
+      "pipeline_imported": true
+    },
+    {
+      "path": "metadata/unit-test/0003-field-splitter-id UNIT.json",
+      "test_imported": true,
+      "pipeline_imported": true
+    },
+    {
+      "path": "metadata/unit-test/0003-field-splitter-keep-field UNIT.json",
+      "test_imported": true,
+      "pipeline_imported": true
+    },
+    {
+      "path": "metadata/unit-test/0004-concat-fields UNIT.json",
+      "test_imported": true,
+      "pipeline_imported": true
+    },
+    {
+      "path": "metadata/unit-test/0004-concat-fields-all-remove UNIT.json",
+      "test_imported": true,
+      "pipeline_imported": false
+    },
+    {
+      "path": "metadata/unit-test/0004-concat-fields-remove UNIT.json",
+      "test_imported": true,
+      "pipeline_imported": false
+    },
+    {
+      "path": "metadata/unit-test/0004-concat-some-fields UNIT.json",
+      "test_imported": true,
+      "pipeline_imported": true
+    },
+    {
+      "path": "metadata/unit-test/0004-concat-with-trim UNIT.json",
+      "test_imported": true,
+      "pipeline_imported": false
+    },
+    {
+      "path": "metadata/unit-test/0005-metastructure UNIT.json",
+      "test_imported": true,
+      "pipeline_imported": false
+    },
+    {
+      "path": "metadata/unit-test/0005-metastructure-options UNIT.json",
+      "test_imported": true,
+      "pipeline_imported": false
+    },
+    {
+      "path": "metadata/unit-test/0006-groupby-all-rows UNIT.json",
+      "test_imported": true,
+      "pipeline_imported": false
+    },
+    {
+      "path": "metadata/unit-test/0006-groupby-basics UNIT.json",
+      "test_imported": true,
+      "pipeline_imported": true
+    },
+    {
+      "path": "metadata/unit-test/0006-groupby-concat UNIT.json",
+      "test_imported": true,
+      "pipeline_imported": false
+    },
+    {
+      "path": "metadata/unit-test/0006-groupby-ignore-aggregate UNIT.json",
+      "test_imported": true,
+      "pipeline_imported": true
+    },
+    {
+      "path": "metadata/unit-test/0006-groupby-moving-average UNIT.json",
+      "test_imported": true,
+      "pipeline_imported": false
+    },
+    {
+      "path": "metadata/unit-test/0006-groupby-no-group UNIT.json",
+      "test_imported": true,
+      "pipeline_imported": true
+    },
+    {
+      "path": "metadata/unit-test/0007-analytic-query-no-group UNIT.json",
+      "test_imported": true,
+      "pipeline_imported": true
+    },
+    {
+      "path": "metadata/unit-test/0007-analytic-query-with-group UNIT.json",
+      "test_imported": true,
+      "pipeline_imported": true
+    },
+    {
+      "path": "metadata/unit-test/0008-append UNIT.json",
+      "test_imported": true,
+      "pipeline_imported": true
+    },
+    {
+      "path": "metadata/unit-test/0011-calculator-base64 UNIT.json",
+      "test_imported": true,
+      "pipeline_imported": true
+    },
+    {
+      "path": "metadata/unit-test/0011-calculator-basics UNIT.json",
+      "test_imported": true,
+      "pipeline_imported": true
+    },
+    {
+      "path": "metadata/unit-test/0011-calculator-dates UNIT.json",
+      "test_imported": true,
+      "pipeline_imported": false
+    },
+    {
+      "path": "metadata/unit-test/0011-calculator-jde-julian UNIT.json",
+      "test_imported": true,
+      "pipeline_imported": false
+    },
+    {
+      "path": "metadata/unit-test/0012-fuzzymatch UNIT.json",
+      "test_imported": true,
+      "pipeline_imported": false
+    },
+    {
+      "path": "metadata/unit-test/0012-fuzzymatch-all-concat UNIT.json",
+      "test_imported": true,
+      "pipeline_imported": false
+    },
+    {
+      "path": "metadata/unit-test/0012-fuzzymatch-all-rows UNIT.json",
+      "test_imported": true,
+      "pipeline_imported": false
+    },
+    {
+      "path": "metadata/unit-test/0012-fuzzymatch-closest UNIT.json",
+      "test_imported": true,
+      "pipeline_imported": false
+    },
+    {
+      "path": "metadata/unit-test/0013-row-generator UNIT.json",
+      "test_imported": true,
+      "pipeline_imported": true
+    },
+    {
+      "path": "metadata/unit-test/0014-merge-join UNIT.json",
+      "test_imported": true,
+      "pipeline_imported": true
+    },
+    {
+      "path": "metadata/unit-test/0014-merge-join-double-fields UNIT.json",
+      "test_imported": true,
+      "pipeline_imported": true
+    },
+    {
+      "path": "metadata/unit-test/0015-add-checksum UNIT.json",
+      "test_imported": true,
+      "pipeline_imported": true
+    },
+    {
+      "path": "metadata/unit-test/0016-coalesce-binary-string UNIT.json",
+      "test_imported": true,
+      "pipeline_imported": false
+    },
+    {
+      "path": "metadata/unit-test/0016-coalesce-fields UNIT.json",
+      "test_imported": true,
+      "pipeline_imported": true
+    },
+    {
+      "path": "metadata/unit-test/0018-avro-file-input UNIT.json",
+      "test_imported": true,
+      "pipeline_imported": false
+    },
+    {
+      "path": "metadata/unit-test/0019-split-field-to-rows-basic UNIT.json",
+      "test_imported": true,
+      "pipeline_imported": true
+    },
+    {
+      "path": "metadata/unit-test/0019-split-field-to-rows-enclosure UNIT.json",
+      "test_imported": true,
+      "pipeline_imported": true
+    },
+    {
+      "path": "metadata/unit-test/0020-row-normaliser-mixed-types UNIT.json",
+      "test_imported": true,
+      "pipeline_imported": true
+    },
+    {
+      "path": "metadata/unit-test/0020-row-normaliser-multiple-targets UNIT.json",
+      "test_imported": true,
+      "pipeline_imported": true
+    },
+    {
+      "path": "metadata/unit-test/0020-row-normaliser-single-target UNIT.json",
+      "test_imported": true,
+      "pipeline_imported": true
+    },
+    {
+      "path": "metadata/unit-test/0021-row-denormaliser UNIT.json",
+      "test_imported": true,
+      "pipeline_imported": true
+    },
+    {
+      "path": "metadata/unit-test/0021-row-denormaliser-beam-validation UNIT.json",
+      "test_imported": true,
+      "pipeline_imported": true
+    },
+    {
+      "path": "metadata/unit-test/0022-stream-lookup UNIT.json",
+      "test_imported": true,
+      "pipeline_imported": true
+    },
+    {
+      "path": "metadata/unit-test/0022-stream-lookup-buffer-deadlock UNIT.json",
+      "test_imported": true,
+      "pipeline_imported": true
+    },
+    {
+      "path": "metadata/unit-test/0022-stream-lookup-default-variables UNIT.json",
+      "test_imported": true,
+      "pipeline_imported": true
+    },
+    {
+      "path": "metadata/unit-test/0023-number-range UNIT.json",
+      "test_imported": true,
+      "pipeline_imported": false
+    },
+    {
+      "path": "metadata/unit-test/0024-if-null-all-fields UNIT.json",
+      "test_imported": true,
+      "pipeline_imported": true
+    },
+    {
+      "path": "metadata/unit-test/0024-if-null-by-type UNIT.json",
+      "test_imported": true,
+      "pipeline_imported": false
+    },
+    {
+      "path": "metadata/unit-test/0024-if-null-specific-fields UNIT.json",
+      "test_imported": true,
+      "pipeline_imported": true
+    },
+    {
+      "path": "metadata/unit-test/0025-null-if-basic UNIT.json",
+      "test_imported": true,
+      "pipeline_imported": true
+    },
+    {
+      "path": "metadata/unit-test/0026-replace-in-string UNIT.json",
+      "test_imported": true,
+      "pipeline_imported": true
+    },
+    {
+      "path": "metadata/unit-test/0026-replace-in-string-with-backslash UNIT.json",
+      "test_imported": true,
+      "pipeline_imported": true
+    },
+    {
+      "path": "metadata/unit-test/0027-switch-case-basic UNIT.json",
+      "test_imported": true,
+      "pipeline_imported": false
+    },
+    {
+      "path": "metadata/unit-test/0028-set-field-value UNIT.json",
+      "test_imported": true,
+      "pipeline_imported": false
+    },
+    {
+      "path": "metadata/unit-test/0029-parquet-input UNIT.json",
+      "test_imported": true,
+      "pipeline_imported": true
+    },
+    {
+      "path": "metadata/unit-test/0029-parquet-input-no-files UNIT.json",
+      "test_imported": true,
+      "pipeline_imported": false
+    },
+    {
+      "path": "metadata/unit-test/0029-parquet-input-nulls UNIT.json",
+      "test_imported": true,
+      "pipeline_imported": false
+    },
+    {
+      "path": "metadata/unit-test/0030-data-grid UNIT.json",
+      "test_imported": true,
+      "pipeline_imported": true
+    },
+    {
+      "path": "metadata/unit-test/0031-stringcut-basics UNIT.json",
+      "test_imported": true,
+      "pipeline_imported": true
+    },
+    {
+      "path": "metadata/unit-test/0032-fields-change-sequence UNIT.json",
+      "test_imported": false,
+      "pipeline_imported": false
+    },
+    {
+      "path": "metadata/unit-test/0033-clone-row UNIT.json",
+      "test_imported": true,
+      "pipeline_imported": false
+    },
+    {
+      "path": "metadata/unit-test/0034-unique-rows UNIT.json",
+      "test_imported": true,
+      "pipeline_imported": false
+    },
+    {
+      "path": "metadata/unit-test/0034-unique-rows-hashset UNIT.json",
+      "test_imported": true,
+      "pipeline_imported": false
+    },
+    {
+      "path": "metadata/unit-test/0035-get-variables UNIT.json",
+      "test_imported": true,
+      "pipeline_imported": false
+    },
+    {
+      "path": "metadata/unit-test/0036-rows-filter-disabled-hop UNIT.json",
+      "test_imported": true,
+      "pipeline_imported": true
+    },
+    {
+      "path": "metadata/unit-test/0037-apache-tika UNIT.json",
+      "test_imported": true,
+      "pipeline_imported": false
+    },
+    {
+      "path": "metadata/unit-test/0037-apache-tika-from-getfilenames UNIT.json",
+      "test_imported": true,
+      "pipeline_imported": false
+    },
+    {
+      "path": "metadata/unit-test/0039-csv-input-schema-definition UNIT.json",
+      "test_imported": true,
+      "pipeline_imported": false
+    },
+    {
+      "path": "metadata/unit-test/0039-csv-input-utf-bom UNIT.json",
+      "test_imported": true,
+      "pipeline_imported": true
+    },
+    {
+      "path": "metadata/unit-test/0040-text-file-input-utf-bom UNIT.json",
+      "test_imported": true,
+      "pipeline_imported": true
+    },
+    {
+      "path": "metadata/unit-test/0041-properties-file-input-valid-file UNIT.json",
+      "test_imported": true,
+      "pipeline_imported": true
+    },
+    {
+      "path": "metadata/unit-test/0042-formula-basic-computations UNIT.json",
+      "test_imported": true,
+      "pipeline_imported": true
+    },
+    {
+      "path": "metadata/unit-test/0042-formula-information UNIT.json",
+      "test_imported": true,
+      "pipeline_imported": false
+    },
+    {
+      "path": "metadata/unit-test/0042-formula-logical UNIT.json",
+      "test_imported": true,
+      "pipeline_imported": true
+    },
+    {
+      "path": "metadata/unit-test/0042-formula-logical-error UNIT.json",
+      "test_imported": true,
+      "pipeline_imported": true
+    },
+    {
+      "path": "metadata/unit-test/0042-formula-nested-replace UNIT.json",
+      "test_imported": true,
+      "pipeline_imported": true
+    },
+    {
+      "path": "metadata/unit-test/0042-formula-use-fields-created-in-previous-formula UNIT.json",
+      "test_imported": true,
+      "pipeline_imported": true
+    },
+    {
+      "path": "metadata/unit-test/0042-formula-variables UNIT.json",
+      "test_imported": true,
+      "pipeline_imported": false
+    },
+    {
+      "path": "metadata/unit-test/0043-checksum UNIT.json",
+      "test_imported": true,
+      "pipeline_imported": true
+    },
+    {
+      "path": "metadata/unit-test/0044-join-rows UNIT.json",
+      "test_imported": true,
+      "pipeline_imported": true
+    },
+    {
+      "path": "metadata/unit-test/0044-join-rows-same-fields UNIT.json",
+      "test_imported": true,
+      "pipeline_imported": false
+    },
+    {
+      "path": "metadata/unit-test/0045-value-mapper UNIT.json",
+      "test_imported": true,
+      "pipeline_imported": true
+    },
+    {
+      "path": "metadata/unit-test/0045-value-mapper-default-value UNIT.json",
+      "test_imported": false,
+      "pipeline_imported": false
+    },
+    {
+      "path": "metadata/unit-test/0045-value-mapper-empty-string UNIT.json",
+      "test_imported": true,
+      "pipeline_imported": true
+    },
+    {
+      "path": "metadata/unit-test/0046-java-filter UNIT.json",
+      "test_imported": true,
+      "pipeline_imported": false
+    },
+    {
+      "path": "metadata/unit-test/0047-multiway-merge-join UNIT.json",
+      "test_imported": true,
+      "pipeline_imported": false
+    },
+    {
+      "path": "metadata/unit-test/0048-simple-mapping-parent-01 UNIT.json",
+      "test_imported": true,
+      "pipeline_imported": false
+    },
+    {
+      "path": "metadata/unit-test/0049-closure-generator UNIT.json",
+      "test_imported": true,
+      "pipeline_imported": false
+    },
+    {
+      "path": "metadata/unit-test/0051-creditcard-validator-verify UNIT.json",
+      "test_imported": true,
+      "pipeline_imported": false
+    },
+    {
+      "path": "metadata/unit-test/0052-edi-to-xml-verify UNIT.json",
+      "test_imported": true,
+      "pipeline_imported": false
+    },
+    {
+      "path": "metadata/unit-test/0053-excel-input-ods-basic UNIT.json",
+      "test_imported": true,
+      "pipeline_imported": true
+    },
+    {
+      "path": "metadata/unit-test/0053-excel-input-xls-basic UNIT.json",
+      "test_imported": true,
+      "pipeline_imported": true
+    },
+    {
+      "path": "metadata/unit-test/0053-excel-input-xlsx-basic UNIT.json",
+      "test_imported": true,
+      "pipeline_imported": true
+    },
+    {
+      "path": "metadata/unit-test/0055-file-metadata-embedded-enclosure-verify UNIT.json",
+      "test_imported": true,
+      "pipeline_imported": false
+    },
+    {
+      "path": "metadata/unit-test/0055-file-metadata-filename-fromfield-verify UNIT.json",
+      "test_imported": true,
+      "pipeline_imported": false
+    },
+    {
+      "path": "metadata/unit-test/0055-file-metadata-verify UNIT.json",
+      "test_imported": true,
+      "pipeline_imported": false
+    },
+    {
+      "path": "metadata/unit-test/0056-result-files-verify UNIT.json",
+      "test_imported": true,
+      "pipeline_imported": false
+    },
+    {
+      "path": "metadata/unit-test/0057-filter-rows-basic UNIT.json",
+      "test_imported": true,
+      "pipeline_imported": true
+    },
+    {
+      "path": "metadata/unit-test/0057-filter-rows-basic-old UNIT.json",
+      "test_imported": true,
+      "pipeline_imported": true
+    },
+    {
+      "path": "metadata/unit-test/0057-filter-rows-targets UNIT.json",
+      "test_imported": true,
+      "pipeline_imported": true
+    },
+    {
+      "path": "metadata/unit-test/0058-flattener UNIT.json",
+      "test_imported": true,
+      "pipeline_imported": false
+    },
+    {
+      "path": "metadata/unit-test/0059-get-files-rows-count UNIT.json",
+      "test_imported": true,
+      "pipeline_imported": false
+    },
+    {
+      "path": "metadata/unit-test/0060-get-subfolder-names UNIT.json",
+      "test_imported": true,
+      "pipeline_imported": false
+    },
+    {
+      "path": "metadata/unit-test/0061-reservoir-sampling-validation UNIT.json",
+      "test_imported": true,
+      "pipeline_imported": false
+    },
+    {
+      "path": "metadata/unit-test/0062-execute-process UNIT.json",
+      "test_imported": true,
+      "pipeline_imported": false
+    },
+    {
+      "path": "metadata/unit-test/0063-generate-random-values UNIT.json",
+      "test_imported": true,
+      "pipeline_imported": false
+    },
+    {
+      "path": "metadata/unit-test/0066-script-groovy-aggregate UNIT.json",
+      "test_imported": true,
+      "pipeline_imported": false
+    },
+    {
+      "path": "metadata/unit-test/0066-script-groovy-generate-rows UNIT.json",
+      "test_imported": true,
+      "pipeline_imported": false
+    },
+    {
+      "path": "metadata/unit-test/0066-script-javascript-aggregate UNIT.json",
+      "test_imported": true,
+      "pipeline_imported": false
+    },
+    {
+      "path": "metadata/unit-test/0066-script-javascript-generate-rows UNIT.json",
+      "test_imported": true,
+      "pipeline_imported": false
+    },
+    {
+      "path": "metadata/unit-test/0066-script-javascript-truncDate UNIT.json",
+      "test_imported": true,
+      "pipeline_imported": false
+    },
+    {
+      "path": "metadata/unit-test/0066-script-python-aggregate UNIT.json",
+      "test_imported": true,
+      "pipeline_imported": false
+    },
+    {
+      "path": "metadata/unit-test/0066-script-python-generate-rows UNIT.json",
+      "test_imported": true,
+      "pipeline_imported": false
+    },
+    {
+      "path": "metadata/unit-test/0067-data-validator-allowed UNIT.json",
+      "test_imported": true,
+      "pipeline_imported": true
+    },
+    {
+      "path": "metadata/unit-test/0067-data-validator-basic UNIT.json",
+      "test_imported": true,
+      "pipeline_imported": false
+    },
+    {
+      "path": "metadata/unit-test/0067-data-validator-numeric UNIT.json",
+      "test_imported": true,
+      "pipeline_imported": true
+    },
+    {
+      "path": "metadata/unit-test/0067-data-validator-source UNIT.json",
+      "test_imported": true,
+      "pipeline_imported": false
+    },
+    {
+      "path": "metadata/unit-test/0067-data-validator-source-multicopy UNIT.json",
+      "test_imported": true,
+      "pipeline_imported": false
+    },
+    {
+      "path": "metadata/unit-test/0067-data-validator-source-multifield UNIT.json",
+      "test_imported": true,
+      "pipeline_imported": false
+    },
+    {
+      "path": "metadata/unit-test/0068-enhanced-json-grouping-test.json",
+      "test_imported": true,
+      "pipeline_imported": false
+    },
+    {
+      "path": "metadata/unit-test/0070-schema-mapping UNIT.json",
+      "test_imported": true,
+      "pipeline_imported": false
+    },
+    {
+      "path": "metadata/unit-test/0074-select-values-metadata UNIT.json",
+      "test_imported": true,
+      "pipeline_imported": true
+    },
+    {
+      "path": "metadata/unit-test/0074-select-values-remove UNIT.json",
+      "test_imported": true,
+      "pipeline_imported": true
+    },
+    {
+      "path": "metadata/unit-test/0074-select-values-select-alter UNIT.json",
+      "test_imported": true,
+      "pipeline_imported": true
+    },
+    {
+      "path": "metadata/unit-test/0074-selet-values-metadata-rounding-type UNIT.json",
+      "test_imported": true,
+      "pipeline_imported": true
+    },
+    {
+      "path": "metadata/unit-test/0075-load-file-content-in-memory-file-size-5218 UNIT.json",
+      "test_imported": true,
+      "pipeline_imported": true
+    },
+    {
+      "path": "metadata/unit-test/0076-concat-fields-with-enclosure UNIT.json",
+      "test_imported": true,
+      "pipeline_imported": true
+    },
+    {
+      "path": "metadata/unit-test/0077-merge-rows UNIT.json",
+      "test_imported": true,
+      "pipeline_imported": true
+    },
+    {
+      "path": "metadata/unit-test/0077-merge-rows-align UNIT.json",
+      "test_imported": true,
+      "pipeline_imported": true
+    },
+    {
+      "path": "metadata/unit-test/0077-merge-rows-align-off UNIT.json",
+      "test_imported": true,
+      "pipeline_imported": true
+    },
+    {
+      "path": "metadata/unit-test/0077-merge-rows-diff UNIT.json",
+      "test_imported": true,
+      "pipeline_imported": true
+    },
+    {
+      "path": "metadata/unit-test/0077-merge-rows-passthrough UNIT.json",
+      "test_imported": true,
+      "pipeline_imported": true
+    },
+    {
+      "path": "metadata/unit-test/0080-test-duplicate-field-logic UNIT.json",
+      "test_imported": true,
+      "pipeline_imported": false
+    },
+    {
+      "path": "metadata/unit-test/0080-test-duplicate-field-logic-database-join UNIT.json",
+      "test_imported": true,
+      "pipeline_imported": false
+    },
+    {
+      "path": "metadata/unit-test/0082-repeat-fields-current-when-indicated UNIT.json",
+      "test_imported": true,
+      "pipeline_imported": true
+    },
+    {
+      "path": "metadata/unit-test/0082-repeat-fields-mdi-main UNIT.json",
+      "test_imported": true,
+      "pipeline_imported": false
+    },
+    {
+      "path": "metadata/unit-test/0082-repeat-fields-previous UNIT.json",
+      "test_imported": true,
+      "pipeline_imported": true
+    },
+    {
+      "path": "metadata/unit-test/0082-repeat-fields-previous-when-null UNIT.json",
+      "test_imported": true,
+      "pipeline_imported": true
+    },
+    {
+      "path": "metadata/unit-test/0084-string-to-timestamp-6306 UNIT.json",
+      "test_imported": true,
+      "pipeline_imported": true
+    },
+    {
+      "path": "metadata/unit-test/0085-data-set-input UNIT.json",
+      "test_imported": true,
+      "pipeline_imported": true
+    },
+    {
+      "path": "metadata/unit-test/0086-html2text UNIT.json",
+      "test_imported": true,
+      "pipeline_imported": false
+    },
+    {
+      "path": "metadata/unit-test/0086-string-operations UNIT.json",
+      "test_imported": true,
+      "pipeline_imported": false
+    },
+    {
+      "path": "metadata/unit-test/0087-javascript-basics UNIT.json",
+      "test_imported": true,
+      "pipeline_imported": false
+    },
+    {
+      "path": "metadata/unit-test/0087-javascript-loadscript-from-tab UNIT.json",
+      "test_imported": true,
+      "pipeline_imported": false
+    },
+    {
+      "path": "metadata/unit-test/0087-javascript-replaced-field-8724 UNIT.json",
+      "test_imported": true,
+      "pipeline_imported": true
+    },
+    {
+      "path": "metadata/unit-test/0088-yaml-input-field-validate UNIT.json",
+      "test_imported": true,
+      "pipeline_imported": false
+    },
+    {
+      "path": "metadata/unit-test/0088-yaml-input-list-validate UNIT.json",
+      "test_imported": true,
+      "pipeline_imported": true
+    },
+    {
+      "path": "metadata/unit-test/0088-yaml-input-multi-level UNIT.json",
+      "test_imported": true,
+      "pipeline_imported": true
+    },
+    {
+      "path": "metadata/unit-test/0088-yaml-input-multidoc-validate UNIT.json",
+      "test_imported": true,
+      "pipeline_imported": true
+    },
+    {
+      "path": "metadata/unit-test/0088-yaml-input-validate UNIT.json",
+      "test_imported": true,
+      "pipeline_imported": true
+    },
+    {
+      "path": "metadata/unit-test/0089-regex-eval UNIT.json",
+      "test_imported": true,
+      "pipeline_imported": false
+    },
+    {
+      "path": "metadata/unit-test/0090-sort-rows UNIT.json",
+      "test_imported": true,
+      "pipeline_imported": true
+    },
+    {
+      "path": "metadata/unit-test/0091-stream-schema-merge UNIT.json",
+      "test_imported": true,
+      "pipeline_imported": false
+    },
+    {
+      "path": "metadata/unit-test/0094-token-replacement-validate UNIT.json",
+      "test_imported": true,
+      "pipeline_imported": false
+    },
+    {
+      "path": "metadata/unit-test/0094-xml-output-validate UNIT.json",
+      "test_imported": true,
+      "pipeline_imported": true
+    },
+    {
+      "path": "metadata/unit-test/0095-data-stream-random-access-file-read UNIT.json",
+      "test_imported": true,
+      "pipeline_imported": false
+    },
+    {
+      "path": "metadata/unit-test/0096-data-stream-stream-file-read UNIT.json",
+      "test_imported": true,
+      "pipeline_imported": false
+    },
+    {
+      "path": "metadata/unit-test/0099-standardize-phone-number-edge-cases UNIT.json",
+      "test_imported": true,
+      "pipeline_imported": false
+    },
+    {
+      "path": "metadata/unit-test/0100-json-input-include-subfolders UNIT.json",
+      "test_imported": true,
+      "pipeline_imported": false
+    },
+    {
+      "path": "metadata/unit-test/0100-json-normalize-input-include-subfolders UNIT.json",
+      "test_imported": true,
+      "pipeline_imported": false
+    },
+    {
+      "path": "metadata/unit-test/0100-load-file-content-include-subfolders UNIT.json",
+      "test_imported": true,
+      "pipeline_imported": true
+    },
+    {
+      "path": "metadata/unit-test/0100-text-file-input-include-subfolders UNIT.json",
+      "test_imported": true,
+      "pipeline_imported": false
+    },
+    {
+      "path": "metadata/unit-test/0102-sorted-merge-multi-copy UNIT.json",
+      "test_imported": true,
+      "pipeline_imported": true
+    },
+    {
+      "path": "metadata/unit-test/0103-vcard-input-validate UNIT.json",
+      "test_imported": true,
+      "pipeline_imported": false
+    },
+    {
+      "path": "metadata/unit-test/0104-vcard-output-verify UNIT.json",
+      "test_imported": true,
+      "pipeline_imported": false
+    },
+    {
+      "path": "metadata/unit-test/0106-sorted-schema-merge UNIT.json",
+      "test_imported": true,
+      "pipeline_imported": false
+    },
+    {
+      "path": "metadata/unit-test/0108-data-set-output-verify UNIT.json",
+      "test_imported": true,
+      "pipeline_imported": true
+    },
+    {
+      "path": "metadata/unit-test/0108-multi-mapping-parent-01 UNIT.json",
+      "test_imported": true,
+      "pipeline_imported": false
+    },
+    {
+      "path": "metadata/unit-test/0109-odata-input UNIT.json",
+      "test_imported": true,
+      "pipeline_imported": false
+    },
+    {
+      "path": "metadata/unit-test/0110-output-transform-metrics UNIT.json",
+      "test_imported": true,
+      "pipeline_imported": false
+    },
+    {
+      "path": "metadata/unit-test/0111-vcard-input-accept-filenames UNIT.json",
+      "test_imported": true,
+      "pipeline_imported": false
+    },
+    {
+      "path": "metadata/unit-test/0113-plugin-catalog UNIT.json",
+      "test_imported": true,
+      "pipeline_imported": false
+    },
+    {
+      "path": "metadata/unit-test/0114-vector-conversions UNIT.json",
+      "test_imported": true,
+      "pipeline_imported": true
+    },
+    {
+      "path": "metadata/unit-test/0114-vector-value-type UNIT.json",
+      "test_imported": true,
+      "pipeline_imported": false
+    },
+    {
+      "path": "metadata/unit-test/0115-text-chunker-character UNIT.json",
+      "test_imported": true,
+      "pipeline_imported": false
+    },
+    {
+      "path": "metadata/unit-test/0115-text-chunker-paragraph UNIT.json",
+      "test_imported": true,
+      "pipeline_imported": false
+    },
+    {
+      "path": "metadata/unit-test/0115-text-chunker-paragraph-separator UNIT.json",
+      "test_imported": true,
+      "pipeline_imported": false
+    },
+    {
+      "path": "metadata/unit-test/0115-text-chunker-structure-markdown UNIT.json",
+      "test_imported": true,
+      "pipeline_imported": false
+    },
+    {
+      "path": "metadata/unit-test/0116-vector-lazy-conversion UNIT.json",
+      "test_imported": true,
+      "pipeline_imported": true
+    },
+    {
+      "path": "metadata/unit-test/0117-text-chunker-redaction UNIT.json",
+      "test_imported": true,
+      "pipeline_imported": false
+    },
+    {
+      "path": "metadata/unit-test/0118-boolean-format-read-back UNIT.json",
+      "test_imported": true,
+      "pipeline_imported": true
+    },
+    {
+      "path": "metadata/unit-test/0119-mask-fields UNIT.json",
+      "test_imported": true,
+      "pipeline_imported": true
+    },
+    {
+      "path": "metadata/unit-test/0120-mask-fields-normalize UNIT.json",
+      "test_imported": true,
+      "pipeline_imported": true
+    },
+    {
+      "path": "metadata/unit-test/0123-text-file-output-inherited-formats-read-back UNIT.json",
+      "test_imported": true,
+      "pipeline_imported": true
+    },
+    {
+      "path": "metadata/unit-test/0124-text-file-input-fixed-blank-length UNIT.json",
+      "test_imported": true,
+      "pipeline_imported": false
+    }
+  ]
+}

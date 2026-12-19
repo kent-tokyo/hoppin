@@ -1357,7 +1357,7 @@ pub(crate) fn group_by(
                 format!("{func}({}, {p})", subject()?)
             }
             "STD_DEV" => format!("stddev({})", subject()?),
-            "STD_DEV_SAMPLE" => format!("stddev_sample({})", subject()?),
+            "STD_DEV_SAMPLE" => format!("stddev_sample_hop({})", subject()?),
             "FIRST_INCL_NULL" => format!("first_value({})", subject()?),
             "LAST_INCL_NULL" => format!("last_value({})", subject()?),
             "MIN" => format!("min({})", subject()?),

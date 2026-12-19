@@ -304,6 +304,8 @@ memory = "512MB"
 
 集計関数: `sum(列)`、`avg(列)`、`min`、`max`、`count(列)`（列が空でない行数）、`count()`（全行数）、`count_distinct(列)`、`first(列)`、`last(列)`（最初・最後の空でない値）、`first_value(列)`、`last_value(列)`（空の値も含む）、`concat(列[, 区切り])`（省略時は `, `）、`median(列)`、`percentile(列, 90)`（Apache Hop と同じく隣り合う値の間を補間）、`percentile_nearest(列, 90)`（最近接順位法。グループ内の値のどれか）、`stddev(列)`（母標準偏差）、`stddev_sample(列)`（標本標準偏差。1 行だけのグループは空）。`sum` と `avg` は正確な 10 進数で計算し、数値でない値（`1,234` などの業務表記は数値扱い）がある行はリジェクトする。`min` と `max` は数値は値の順、日付は日付順、文字列は文字コード順で比べる。
 
+Hop の `STD_DEV_SAMPLE` は `stddev_sample_hop(列)` として取り込む。値が1つの場合は浮動小数点の `NaN`、値がない場合は NULL を返す。通常の `stddev_sample` は値が1つの場合に NULL を返す。`round` は NaN を保持し、`to_text(value, places)` は `NaN` と書く。JSON 出力では非有限数を引き続き `null` として書く。
+
 `sort` と `group-by` は `memory`（既定 `256MB`。`KB`・`MB`・`GB`）まで行をメモリに置く。超えた分は並べ替えた塊を一時ファイルに書いてから併合するので、メモリより大きい入力も扱える（その分ディスク I/O が増える）。一時ファイルはシステムの一時フォルダー（`TMPDIR` / `TEMP`）に作り、実行の終わりに（失敗したときも）削除する。
 
 ## 結合とルックアップ

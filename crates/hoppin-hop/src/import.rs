@@ -255,7 +255,7 @@ pub fn convert(
                     }
                 }
             }
-            if columns.is_empty() {
+            if columns.is_empty() && named.and_then(|n| n.codes.as_ref()).is_none() {
                 notes.push(format!(
                     "{}: error rows go to {} with the columns error_step, error_column and error_reason",
                     h.from, h.to
@@ -275,7 +275,10 @@ pub fn convert(
             let mut map = None;
             if let Some(name) = named.and_then(|n| n.codes.clone()) {
                 let known = error_codes(src);
-                if known.is_empty() {
+                if src.type_id == "SelectValues" {
+                    // Hop SelectValues sends every routed error with SELECT001.
+                    columns.push((name, "'SELECT001'".into()));
+                } else if known.is_empty() {
                     notes.push(format!(
                         "{}: Hop's error codes are not known; `{name}` is empty",
                         h.from
@@ -3167,11 +3170,20 @@ fn select_values(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>, Stri
                     && hoppin_engine::funcs::check_date_pattern(mask).is_ok()
                 {
                     let timed = t == "Timestamp" || mask.contains(['H', 'm', 's']);
+                    if t == "Timestamp" {
+                        notes.push(format!("{}: JDBC timestamps with ordinary one- or two-digit fields are accepted before the mask; Java overflow normalization, unusual numeric fields and time-zone behavior may differ", s.name));
+                    }
                     dates.push((
                         name.to_string(),
                         format!(
                             "{}({}, '{}')",
-                            if timed { "to_timestamp" } else { "to_date" },
+                            if t == "Timestamp" {
+                                "hop_to_timestamp"
+                            } else if timed {
+                                "to_timestamp"
+                            } else {
+                                "to_date"
+                            },
                             column(name),
                             mask.replace('\'', "''")
                         ),
@@ -5224,6 +5236,35 @@ fn error_codes(s: &Step) -> Vec<(String, String)> {
 mod tests {
     use super::*;
     use crate::xml;
+
+    #[test]
+    fn select_values_error_route_preserves_hop_error_code() {
+        let input = r#"<pipeline><info><name>select errors</name></info>
+          <order><hop><from>input</from><to>convert</to><enabled>Y</enabled></hop><hop><from>convert</from><to>errors</to><enabled>Y</enabled></hop></order>
+          <transform><name>input</name><type>DataGrid</type><fields><field><name>x</name><type>String</type></field></fields><data><line><item>bad</item></line></data></transform>
+          <transform><name>convert</name><type>SelectValues</type><fields><meta><name>x</name><rename>x</rename><type>Timestamp</type><conversion_mask>MM-dd-yyyy HH:mm:ss</conversion_mask></meta></fields></transform>
+          <transform><name>errors</name><type>Dummy</type></transform>
+          <transform_error_handling><error><source_transform>convert</source_transform><target_transform>errors</target_transform><is_enabled>Y</is_enabled><codes_valuename>error_codes</codes_valuename></error></transform_error_handling>
+        </pipeline>"#;
+        let file = HopFile::parse(input.as_bytes()).unwrap();
+        let folder = std::env::temp_dir();
+        let imported = convert(&file, &Project::find(&folder), &folder, &[]).unwrap();
+        let toml = imported.definition.to_toml();
+        assert!(toml.contains("SELECT001"), "{toml}");
+        assert!(toml.contains("hop_to_timestamp"), "{toml}");
+        assert!(
+            imported
+                .notes
+                .iter()
+                .any(|n| n.contains("Java overflow normalization"))
+        );
+        assert!(
+            !imported
+                .notes
+                .iter()
+                .any(|n| n.contains("error codes are not known"))
+        );
+    }
 
     #[test]
     fn pipeline_import_retains_canvas_notes() {

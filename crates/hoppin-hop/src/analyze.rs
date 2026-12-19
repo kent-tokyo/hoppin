@@ -68,6 +68,20 @@ pub struct Report {
     pub actions: Vec<TypeUse>,
     pub connections: Vec<ConnectionUse>,
     pub summary: Summary,
+    /// Import coverage, including files that could not be parsed.
+    pub coverage: Coverage,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Coverage {
+    pub total: usize,
+    pub parsed: usize,
+    pub ready: usize,
+    pub ready_without_warnings: usize,
+    /// Fractions are null when their denominator is zero.
+    pub all_files_rate: Option<f64>,
+    pub parsed_files_rate: Option<f64>,
+    pub warning_free_rate: Option<f64>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -97,8 +111,48 @@ pub struct FileReport {
     pub needs: Vec<String>,
     /// Settings to check (undefined variables, missing connections or files).
     pub warnings: Vec<String>,
+    /// Classified diagnostics. Unknown warnings remain explicitly unclassified.
+    pub warning_details: Vec<WarningDetail>,
     /// Resolved direct workflow dependencies within the analyzed project.
     pub dependencies: Vec<FileDependency>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct WarningDetail {
+    pub code: &'static str,
+    pub impact: &'static str,
+    pub message: String,
+}
+
+fn classify_warning(message: &str) -> WarningDetail {
+    let (code, impact) = if message
+        == "Hop canvas note styles are approximated; other display settings are preserved but not displayed"
+    {
+        ("hop_note_style", "display")
+    } else if message
+        == "XML comments are saved as metadata; exact XML layout cannot be restored. Keep the original file"
+    {
+        ("hop_xml_comment_layout", "information_loss")
+    } else if message.ends_with(": verify Formula blank, #N/A, type conversion, rounding and numeric precision against Hop") {
+        ("formula_semantics", "data")
+    } else if message.ends_with(": decoded values use Hoppin's type conversions; check locale-specific formats and invalid values against Hop") {
+        ("type_conversion", "data")
+    } else if message.ends_with(": JDBC timestamps with ordinary one- or two-digit fields are accepted before the mask; Java overflow normalization, unusual numeric fields and time-zone behavior may differ") {
+        ("timestamp_jdbc_subset", "data")
+    } else if message.ends_with(": CSV NULL markers, duplicate headers, invalid rows and locale-specific conversions may differ from Hop; verify the input") {
+        ("csv_semantics", "data")
+    } else if message.contains(": field types or formats for ") && message.ends_with(" are not applied; verify them and add conversions") {
+        ("field_formats_not_applied", "data")
+    } else if message.contains(": validation `") && message.ends_with(": the conversion mask is not used (values are read like input data)") {
+        ("validation_conversion_mask", "data")
+    } else {
+        ("unclassified", "review")
+    };
+    WarningDetail {
+        code,
+        impact,
+        message: message.to_owned(),
+    }
 }
 
 /// A workflow action and the analyzed file it runs.
@@ -505,6 +559,12 @@ fn build(
             Some(p) if p > RELEASED_PHASE => (Status::Planned, Vec::new()),
             Some(_) => trial_import(f, project, folder, env_values, &warnings),
         };
+        let warning_details = status_notes
+            .iter()
+            .filter(|_| status == Status::ReadyWithWarnings)
+            .chain(warnings.iter())
+            .map(|w| classify_warning(w))
+            .collect();
         files.push(FileReport {
             path: relative(path, &projects.top.root),
             kind: f.kind,
@@ -515,6 +575,7 @@ fn build(
             status_notes,
             needs,
             warnings,
+            warning_details,
             dependencies: Vec::new(),
         });
     }
@@ -632,6 +693,23 @@ fn build(
         .map(|r| relative(r, &projects.top.root))
         .collect();
     subprojects.sort();
+    let parsed_count = files.len();
+    let total = parsed_count + unreadable.len();
+    let ready = files
+        .iter()
+        .filter(|f| matches!(f.status, Status::Ready | Status::ReadyWithWarnings))
+        .count();
+    let warning_free = files.iter().filter(|f| f.status == Status::Ready).count();
+    let fraction = |n: usize, d: usize| (d != 0).then(|| n as f64 / d as f64);
+    let coverage = Coverage {
+        total,
+        parsed: parsed_count,
+        ready,
+        ready_without_warnings: warning_free,
+        all_files_rate: fraction(ready, total),
+        parsed_files_rate: fraction(ready, parsed_count),
+        warning_free_rate: fraction(warning_free, total),
+    };
     Report {
         project: projects.top,
         subprojects,
@@ -641,6 +719,7 @@ fn build(
         actions: uses(actions, catalog::action),
         connections,
         summary,
+        coverage,
     }
 }
 
@@ -720,6 +799,30 @@ impl Report {
         let _ = writeln!(o);
         let _ = writeln!(o, "Pipelines            {}", s.pipelines);
         let _ = writeln!(o, "Workflows            {}", s.workflows);
+        let c = &self.coverage;
+        let rate =
+            |r: Option<f64>| r.map_or_else(|| "n/a".to_string(), |v| format!("{:.1}%", v * 100.0));
+        let _ = writeln!(
+            o,
+            "Importable / all     {} / {} ({})",
+            c.ready,
+            c.total,
+            rate(c.all_files_rate)
+        );
+        let _ = writeln!(
+            o,
+            "Importable / parsed  {} / {} ({})",
+            c.ready,
+            c.parsed,
+            rate(c.parsed_files_rate)
+        );
+        let _ = writeln!(
+            o,
+            "Warning-free / all   {} / {} ({})",
+            c.ready_without_warnings,
+            c.total,
+            rate(c.warning_free_rate)
+        );
         if !self.unreadable.is_empty() {
             let _ = writeln!(o, "Could not be read    {}", self.unreadable.len());
         }
@@ -837,13 +940,19 @@ impl Report {
             };
             let _ = writeln!(o, "  {}  [{label}]", f.path.display());
             for n in &f.status_notes {
-                let _ = writeln!(o, "      {n}");
+                if f.status == Status::ReadyWithWarnings {
+                    let detail = classify_warning(n);
+                    let _ = writeln!(o, "      [{}] {n}", detail.impact);
+                } else {
+                    let _ = writeln!(o, "      {n}");
+                }
             }
             for n in &f.needs {
                 let _ = writeln!(o, "      {n}");
             }
             for w in &f.warnings {
-                let _ = writeln!(o, "      warning: {w}");
+                let detail = classify_warning(w);
+                let _ = writeln!(o, "      warning [{}]: {w}", detail.impact);
             }
         }
         for u in &self.unreadable {
@@ -878,6 +987,36 @@ mod tests {
             s += &format!("<transform><name>{n}</name><type>{t}</type>{extra}</transform>");
         }
         s + "</pipeline>"
+    }
+
+    #[test]
+    fn warning_classification_does_not_guess_unknown_impact() {
+        let note = classify_warning(
+            "Hop canvas note styles are approximated; other display settings are preserved but not displayed",
+        );
+        assert_eq!((note.code, note.impact), ("hop_note_style", "display"));
+        let xml = classify_warning(
+            "XML comments are saved as metadata; exact XML layout cannot be restored. Keep the original file",
+        );
+        assert_eq!(
+            (xml.code, xml.impact),
+            ("hop_xml_comment_layout", "information_loss")
+        );
+        assert_eq!(
+            classify_warning("potential data conversion difference").impact,
+            "review"
+        );
+        let csv = classify_warning(
+            "input: CSV NULL markers, duplicate headers, invalid rows and locale-specific conversions may differ from Hop; verify the input",
+        );
+        assert_eq!((csv.code, csv.impact), ("csv_semantics", "data"));
+        let format = classify_warning(
+            "input: field types or formats for id are not applied; verify them and add conversions",
+        );
+        assert_eq!(
+            (format.code, format.impact),
+            ("field_formats_not_applied", "data")
+        );
     }
 
     #[test]
@@ -944,6 +1083,15 @@ mod tests {
         let s = &r.summary;
         assert!(r.project.has_config);
         assert_eq!((s.pipelines, s.workflows, r.unreadable.len()), (3, 1, 1));
+        assert_eq!((r.coverage.total, r.coverage.parsed), (5, 4));
+        assert_eq!(
+            r.coverage.all_files_rate,
+            Some(r.coverage.ready as f64 / 5.0)
+        );
+        assert_eq!(
+            r.coverage.parsed_files_rate,
+            Some(r.coverage.ready as f64 / 4.0)
+        );
         assert_eq!((s.transforms, s.transforms_with_equivalent), (7, 5));
         assert_eq!(s.pipelines_ready_after, [1, 1, 2, 2, 2, 2, 2]);
         assert_eq!(s.workflows_ready_after, [0, 0, 0, 1, 1, 1, 1]);
