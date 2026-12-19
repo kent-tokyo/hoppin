@@ -179,6 +179,16 @@ impl SnowflakeSession {
         sql: &str,
         sink: &mut dyn hoppin_core::data::RecordSink,
     ) -> Result<u64, ExecError> {
+        self.copy_query_incremental(sql, sink, &[]).await
+    }
+
+    /// Fetch rows while preserving types needed for checkpoint comparison.
+    pub async fn copy_query_incremental(
+        &mut self,
+        sql: &str,
+        sink: &mut dyn hoppin_core::data::RecordSink,
+        checkpoint_columns: &[String],
+    ) -> Result<u64, ExecError> {
         use hoppin_core::data::{DataType, Field, Row, Schema};
         use snowflake_connector_rs::ColumnType;
 
@@ -187,6 +197,27 @@ impl SnowflakeSession {
             .query(sql.to_string())
             .await
             .map_err(driver_error)?;
+        let metadata = cursor.schema().columns();
+        for name in checkpoint_columns {
+            let column = metadata.iter().find(|c| c.name() == name)
+                .ok_or_else(|| ExecError(format!("checkpoint column {name:?} not in result; Snowflake column names are case-sensitive")))?;
+            if !matches!(
+                column.ty(),
+                ColumnType::Fixed { .. }
+                    | ColumnType::Text { .. }
+                    | ColumnType::Date
+                    | ColumnType::TimestampNtz { .. }
+            ) {
+                return Err(ExecError(format!(
+                    "checkpoint column {name:?} has unsupported Snowflake type {}; use NUMBER, VARCHAR, DATE or TIMESTAMP_NTZ",
+                    column.ty()
+                )));
+            }
+        }
+        let selected: Vec<bool> = metadata
+            .iter()
+            .map(|c| checkpoint_columns.iter().any(|name| name == c.name()))
+            .collect();
         let fields = cursor
             .schema()
             .columns()
@@ -195,6 +226,14 @@ impl SnowflakeSession {
                 let ty = match column.ty() {
                     ColumnType::Boolean => DataType::Boolean,
                     ColumnType::Real => DataType::Float,
+                    ColumnType::Date if checkpoint_columns.iter().any(|n| n == column.name()) => {
+                        DataType::Date
+                    }
+                    ColumnType::TimestampNtz { .. }
+                        if checkpoint_columns.iter().any(|n| n == column.name()) =>
+                    {
+                        DataType::Timestamp
+                    }
                     ColumnType::Fixed {
                         precision, scale, ..
                     } => DataType::Decimal {
@@ -221,7 +260,14 @@ impl SnowflakeSession {
                     .1
                     .into_vec()
                     .into_iter()
-                    .map(query_value)
+                    .zip(&selected)
+                    .map(|(value, selected)| {
+                        if *selected {
+                            checkpoint_value(value)
+                        } else {
+                            query_value(value)
+                        }
+                    })
                     .collect::<Result<Vec<_>, _>>()?;
                 count += 1;
                 if let Some(reason) = sink
@@ -234,6 +280,28 @@ impl SnowflakeSession {
         }
         sink.finish().map_err(|e| ExecError(e.to_string()))?;
         Ok(count)
+    }
+}
+
+fn checkpoint_value(
+    value: snowflake_connector_rs::CellValue,
+) -> Result<hoppin_core::data::Value, ExecError> {
+    use hoppin_core::data::Value;
+    use snowflake_connector_rs::CellValue;
+    match value {
+        CellValue::Date(date) => {
+            let text = date.format("%Y-%m-%d").to_string();
+            hoppin_core::date::parse_date(&text)
+                .map(Value::Date)
+                .ok_or_else(|| ExecError(format!("checkpoint date {text:?} is out of range")))
+        }
+        CellValue::TimestampNtz(timestamp) => {
+            let text = timestamp.format("%Y-%m-%d %H:%M:%S%.f").to_string();
+            hoppin_core::date::parse_timestamp(&text)
+                .map(Value::Timestamp)
+                .ok_or_else(|| ExecError(format!("checkpoint timestamp {text:?} is out of range")))
+        }
+        value => query_value(value),
     }
 }
 

@@ -36,6 +36,8 @@ pub struct Pipeline {
     /// Step name → `[x, y]` on the canvas.
     #[serde(default)]
     pub layout: BTreeMap<String, [i64; 2]>,
+    #[serde(default)]
+    pub canvas_notes: Vec<definition::CanvasNote>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -246,6 +248,9 @@ fn model(root: &Table) -> Pipeline {
             })
             .collect();
     }
+    if let Some(notes) = root.get("canvas_notes") {
+        p.canvas_notes = definition::parse_canvas_notes(notes).unwrap_or_default();
+    }
     if let Some(Value::Table(t)) = root.get("layout") {
         for (k, v) in t {
             if let Some([x, y]) = v.as_array().map(Vec::as_slice) {
@@ -280,6 +285,16 @@ pub fn parse_text(src: &str) -> Answer {
             };
         }
     };
+    if let Some(value) = root.get("canvas_notes")
+        && let Err(message) = definition::parse_canvas_notes(value)
+    {
+        return Answer {
+            pipeline: None,
+            toml: src.to_string(),
+            problem: Some(Problem::from_engine(message, None)),
+            notes: Vec::new(),
+        };
+    }
     if root.contains_key("actions") {
         return match workflow::parse(src) {
             Ok(def) => {
@@ -407,6 +422,7 @@ pub fn compose(p: &Pipeline) -> Answer {
             let _ = writeln!(o, "when = {}", quote(&h.when));
         }
     }
+    definition::write_canvas_notes(&mut o, &p.canvas_notes);
     let placed: Vec<_> = p
         .steps
         .iter()
@@ -516,6 +532,72 @@ file = "out.csv"
             (p.hops[1].from.as_str(), p.hops[1].to.as_str()),
             ("列", "出力")
         );
+    }
+
+    #[test]
+    fn importing_hop_then_editor_save_retains_annotations() {
+        let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/hop/convert/売上変換.hpl");
+        let xml = std::fs::read_to_string(fixture).unwrap().replace("<notepads>", "<notepads><notepad><note>注釈\n改行</note><xloc>14</xloc><yloc>20</yloc><fontname>日本語</fontname></notepad>");
+        let path =
+            std::env::temp_dir().join(format!("hoppin-notes-api-{}.hpl", std::process::id()));
+        std::fs::write(&path, xml).unwrap();
+        let answer = import_hop(&path);
+        std::fs::remove_file(path).unwrap();
+        assert!(answer.problem.is_none(), "{:?}", answer.problem);
+        assert!(answer.notes.iter().any(|n| n.contains("canvas note")));
+        let pipeline = answer.pipeline.unwrap();
+        let saved = compose(&pipeline);
+        assert!(saved.problem.is_none(), "{:?}", saved.problem);
+        let reopened = parse_text(&saved.toml).pipeline.unwrap();
+        assert_eq!(reopened.canvas_notes, pipeline.canvas_notes);
+        assert_eq!(reopened.canvas_notes[0].text, "注釈\n改行");
+        assert!(
+            reopened.canvas_notes[0]
+                .hop_source
+                .as_ref()
+                .unwrap()
+                .contains("日本語")
+        );
+    }
+
+    #[test]
+    fn canvas_notes_survive_editor_roundtrip_for_both_kinds() {
+        for src in [
+            "[[steps]]\nname='input'\ntype='csv-input'\nfile='in.csv'\n",
+            "[[actions]]\nname='done'\ntype='success'\n",
+        ] {
+            let note = definition::CanvasNote {
+                text: "一行目\n二行目 ".into(),
+                x: Some(80),
+                y: Some(30),
+                width: Some(200),
+                height: Some(42),
+                hop_source: Some("{\"fontname\":\"Noto Sans\"}".into()),
+            };
+            let mut pipeline = parse_text(src).pipeline.unwrap();
+            pipeline.canvas_notes.push(note.clone());
+            pipeline.canvas_notes.push(definition::CanvasNote {
+                text: "もう一つ".into(),
+                ..Default::default()
+            });
+            let written = compose(&pipeline);
+            assert!(
+                written.problem.is_none(),
+                "{:?} {}",
+                written.problem,
+                written.toml
+            );
+            let reopened = parse_text(&written.toml);
+            assert!(reopened.problem.is_none(), "{:?}", reopened.problem);
+            let notes = reopened.pipeline.unwrap().canvas_notes;
+            assert_eq!(notes, pipeline.canvas_notes);
+            assert_eq!(notes[0], note);
+        }
+        let invalid = format!("{SRC}\n[[canvas_notes]]\ntext='x'\nwidth='invalid'\n");
+        let answer = parse_text(&invalid);
+        assert!(answer.pipeline.is_none());
+        assert!(answer.problem.unwrap().message.contains("canvas_notes"));
     }
 
     #[test]

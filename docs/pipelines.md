@@ -430,3 +430,5 @@ DWH_URL postgres://etl:********@db/dwh  (default)
 ## Results
 
 `hoppin run` prints rows read, written, left out by filters and rejected, and the first rejected rows with file, row and reason. Exit status: 0, 2 when rows were rejected, 1 on an error. With `--json` the result is printed as JSON (rows per step, rejected rows, inputs and outputs; `{"ok": false, "error": ...}` on an error). A CSV output is written under a temporary name and moved into place at the end.
+
+Canvas annotations imported from Hop are stored as `[[canvas_notes]]` with `text`, optional `x`, `y`, `width`, and `height`. They do not affect execution. `hop_source` retains a JSON snapshot of the Hop note element, including display settings the editor does not yet show; after an edit, the explicit text and geometry are authoritative. The importer warns that those settings are not displayed. Hand-written XML comments are not included in this snapshot.
