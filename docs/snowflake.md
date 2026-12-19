@@ -119,6 +119,20 @@ The workflow "Snowflake (real account)" runs these tests on GitHub Actions when 
 - Inputs: CSV / TSV / TXT (also gzip-compressed, such as `.csv.gz`) and Excel (`.xlsx` / `.xlsm` / `.xlsb` / `.xls` / `.ods`)
 - The stage is filled by batched `INSERT` into a temporary table. One `INSERT` holds at most 16,000 bound values (2,000 rows of 8 columns, 320 rows of 50 columns) and at most Snowflake's limit of 16,384 rows. For large files use `--stage` (external stage on Amazon S3; internal stages with `PUT` are not supported)
 
+## SQL in pipelines and workflows
+
+A workflow `sql` action accepts `url = "snowflake://"` and runs its SQL
+using the same environment settings. A pipeline `db-query` also accepts this
+URL with `execute = true`. Its `params` values are bound to `?` placeholders,
+including SQL NULL, rather than interpolated into the statement. Multiple
+statements are executed in order and each uses the parameters from the start.
+Like other `db-query` executions, statements take effect during the pipeline
+run, independently of later output commits.
+
+Snowflake `db-query` currently does not return query rows or row counts and
+rejects dollar-quoted scripts. Use `db-input` for a query that produces rows.
+
+
 ## Reading Snowflake in a pipeline
 
 Use `db-input` with `url = "snowflake://"` and either `query` or `table`.
