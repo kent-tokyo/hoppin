@@ -51,6 +51,8 @@ hoppin hop analyze --env ./environments/dev.json --json ./hop-project > report.j
 
 ## `hoppin hop import`
 
+Select Values が名前を変更せずトリムもしない Timestamp の年を含む書式付き変換を 1 件だけ行う場合、英字と空白だけの不正な文字列のエラー経路では、Hop の JDBC 形式の説明文を再現する。それ以外の変換エラーは Hoppin の説明文を残す。生成する説明文の改行は取り込みを行った OS の形式なので、別の OS に定義を移す場合はエラー文を再確認する。
+
 ```sh
 hoppin hop import sales.hpl                 # 同じフォルダーに sales.hoppin.toml を書く
 hoppin hop import -o jobs/sales.toml --env ./environments/prod.json sales.hpl

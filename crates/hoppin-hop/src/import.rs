@@ -245,13 +245,21 @@ pub fn convert(
             let named = file.error_fields.iter().find(|e| e.source == h.from);
             let mut columns: Vec<(String, String)> = Vec::new();
             if let Some(n) = named {
+                let timestamp_reason = hop_timestamp_error_description(src, n);
                 for (name, expr) in [
                     (&n.count, "1"),
                     (&n.descriptions, ERROR_REASON),
                     (&n.fields, "error_column"),
                 ] {
                     if let Some(name) = name {
-                        columns.push((name.clone(), expr.to_string()));
+                        columns.push((
+                            name.clone(),
+                            if expr == ERROR_REASON {
+                                timestamp_reason.clone().unwrap_or_else(|| expr.to_string())
+                            } else {
+                                expr.to_string()
+                            },
+                        ));
                     }
                 }
             }
@@ -5213,6 +5221,84 @@ fn script_values(s: &Step, note: &mut dyn FnMut(String)) -> Result<Vec<StepDef>,
 
 const ERROR_REASON: &str = hoppin_engine::definition::ERROR_COLUMNS[2];
 
+/// Reproduce the common Java JDBC-format error only when the generated
+/// Select Values transform has a single unrenamed timestamp conversion.
+/// Other errors keep their original Hoppin diagnostic.
+fn hop_timestamp_error_description(s: &Step, fields: &crate::model::ErrorFields) -> Option<String> {
+    if s.type_id != "SelectValues" || fields.descriptions.is_none() {
+        return None;
+    }
+    let settings = s.element.child("fields")?;
+    if settings.children_named("field").next().is_some()
+        || settings.children_named("remove").next().is_some()
+    {
+        return None;
+    }
+    let mut metas = settings.children_named("meta");
+    let meta = metas.next()?;
+    if metas.next().is_some()
+        || meta.text_of("type") != Some("Timestamp")
+        || meta
+            .text_of("trim_type")
+            .is_some_and(|trim| !trim.eq_ignore_ascii_case("none"))
+    {
+        return None;
+    }
+    let mask = meta.text_of("conversion_mask")?;
+    // A year outside quoted literals requires digits in Java's formatter;
+    // without it, an alphabetic value could still parse with a literal mask.
+    let mut quoted = false;
+    let mut chars = mask.chars().peekable();
+    let mut numeric_year = false;
+    while let Some(c) = chars.next() {
+        if c == '\'' {
+            if chars.peek() == Some(&'\'') {
+                chars.next();
+            } else {
+                quoted = !quoted;
+            }
+        } else if !quoted && c == 'y' {
+            numeric_year = true;
+        }
+    }
+    if !numeric_year || hoppin_engine::funcs::check_date_pattern(mask).is_err() {
+        return None;
+    }
+    let name = meta.text_of("name")?.trim();
+    if name.is_empty()
+        || meta
+            .text_of("rename")
+            .is_some_and(|rename| !rename.trim().is_empty() && rename != name)
+        || hoppin_engine::definition::ERROR_COLUMNS.contains(&name)
+        || [
+            &fields.count,
+            &fields.descriptions,
+            &fields.fields,
+            &fields.codes,
+        ]
+        .iter()
+        .any(|field| field.as_deref() == Some(name))
+        || fields.count.as_deref() == Some(ERROR_REASON)
+    {
+        return None;
+    }
+    let value = column(name);
+    let lit = |s: &str| literal(s, "String");
+    let internal_prefix = lit(&format!("{name}: hop_to_timestamp(): column `{name}` is `"));
+    let internal_suffix = lit("`, which does not match the pattern");
+    // Hop's Const.CR uses the line separator of the JVM's host.
+    let nl = if cfg!(windows) { "\r\n" } else { "\n" };
+    let hop_prefix = lit(&format!(
+        "{nl}{nl}{name} Timestamp : couldn't convert string ["
+    ));
+    let hop_suffix = lit(&format!(
+        "] to a timestamp, expecting format [yyyy-mm-dd hh:mm:ss.ffffff]{nl}Timestamp format must be yyyy-mm-dd hh:mm:ss[.fffffffff]{nl}{nl}"
+    ));
+    Some(format!(
+        "if(regex_match({value}, '^[A-Za-z ]+$') and {ERROR_REASON} = concat({internal_prefix}, {value}, {internal_suffix}), concat({hop_prefix}, {value}, {hop_suffix}), {ERROR_REASON})"
+    ))
+}
+
 /// A Data validator's error codes by the description its validations give
 /// (only validations with both).
 fn error_codes(s: &Step) -> Vec<(String, String)> {
@@ -5236,6 +5322,110 @@ fn error_codes(s: &Step) -> Vec<(String, String)> {
 mod tests {
     use super::*;
     use crate::xml;
+
+    #[test]
+    fn select_timestamp_formats_common_jdbc_errors_and_keeps_other_reasons() {
+        use hoppin_core::data::Value;
+        use hoppin_engine::runner::{self, Capture, RunOptions};
+        use std::sync::Arc;
+        let input = r#"<pipeline><info><name>select errors</name></info>
+          <order><hop><from>input</from><to>convert</to><enabled>Y</enabled></hop><hop><from>convert</from><to>errors</to><enabled>Y</enabled></hop></order>
+          <transform><name>input</name><type>DataGrid</type><fields><field><name>x</name><type>String</type></field></fields><data><line><item>I am not a timestamp</item></line><line><item>null</item></line><line><item>2026-99-99 99:99:99</item></line></data></transform>
+          <transform><name>convert</name><type>SelectValues</type><fields><meta><name>x</name><rename>x</rename><type>Timestamp</type><conversion_mask>MM-dd-yyyy HH:mm:ss</conversion_mask></meta></fields></transform>
+          <transform><name>errors</name><type>TextFileOutput</type><separator>,</separator><header>Y</header><file><name>unused</name><extention>csv</extention></file></transform>
+          <transform_error_handling><error><source_transform>convert</source_transform><target_transform>errors</target_transform><is_enabled>Y</is_enabled><nr_valuename>n</nr_valuename><descriptions_valuename>description</descriptions_valuename><fields_valuename>field</fields_valuename><codes_valuename>code</codes_valuename></error></transform_error_handling>
+        </pipeline>"#;
+        let file = HopFile::parse(input.as_bytes()).unwrap();
+        assert!(
+            hop_timestamp_error_description(file.step("convert").unwrap(), &file.error_fields[0])
+                .is_some()
+        );
+        let renamed = HopFile::parse(
+            input
+                .replace("<rename>x</rename>", "<rename>renamed</rename>")
+                .as_bytes(),
+        )
+        .unwrap();
+        assert!(
+            hop_timestamp_error_description(
+                renamed.step("convert").unwrap(),
+                &renamed.error_fields[0]
+            )
+            .is_none()
+        );
+        let collision = HopFile::parse(
+            input
+                .replace(
+                    "<nr_valuename>n</nr_valuename>",
+                    "<nr_valuename>x</nr_valuename>",
+                )
+                .as_bytes(),
+        )
+        .unwrap();
+        assert!(
+            hop_timestamp_error_description(
+                collision.step("convert").unwrap(),
+                &collision.error_fields[0]
+            )
+            .is_none()
+        );
+        let literal_year =
+            HopFile::parse(input.replace("MM-dd-yyyy HH:mm:ss", "'yyyy'").as_bytes()).unwrap();
+        assert!(
+            hop_timestamp_error_description(
+                literal_year.step("convert").unwrap(),
+                &literal_year.error_fields[0]
+            )
+            .is_none()
+        );
+        let trimmed = HopFile::parse(
+            input
+                .replace(
+                    "<type>Timestamp</type>",
+                    "<type>Timestamp</type><trim_type>both</trim_type>",
+                )
+                .as_bytes(),
+        )
+        .unwrap();
+        assert!(
+            hop_timestamp_error_description(
+                trimmed.step("convert").unwrap(),
+                &trimmed.error_fields[0]
+            )
+            .is_none()
+        );
+        let folder = std::env::temp_dir();
+        let imported = convert(&file, &Project::find(&folder), &folder, &[]).unwrap();
+        let definition = hoppin_engine::definition::parse(&imported.definition.to_toml()).unwrap();
+        let capture = Arc::new(Capture::new("errors"));
+        runner::run(
+            &definition,
+            &RunOptions {
+                base_dir: folder,
+                capture: Some(capture.clone()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let schema = capture.schema.lock().unwrap().clone().unwrap();
+        let rows = capture.rows.lock().unwrap();
+        assert_eq!(rows.len(), 3);
+        let at = |row: usize, name| rows[row][schema.index_of(name).unwrap()].clone();
+        let nl = if cfg!(windows) { "\r\n" } else { "\n" };
+        for (i, text) in ["I am not a timestamp", "null"].iter().enumerate() {
+            let expected = format!(
+                "{nl}{nl}x Timestamp : couldn't convert string [{text}] to a timestamp, expecting format [yyyy-mm-dd hh:mm:ss.ffffff]{nl}Timestamp format must be yyyy-mm-dd hh:mm:ss[.fffffffff]{nl}{nl}"
+            );
+            assert_eq!(at(i, "description"), Value::Text(expected));
+            assert_eq!(at(i, "field"), Value::Text("x".into()));
+            assert_eq!(at(i, "code"), Value::Text("SELECT001".into()));
+        }
+        assert!(
+            at(2, "description")
+                .to_string()
+                .contains("does not match the pattern")
+        );
+    }
 
     #[test]
     fn select_values_error_route_preserves_hop_error_code() {
