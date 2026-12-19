@@ -1047,6 +1047,14 @@ fn formula(s: &Step) -> Result<Vec<StepDef>, String> {
         if txt(f, "value_type") == Some("5") {
             expr = format!("to_integer(floor(({expr}) + 0.5))");
         }
+        // Hop Date and Timestamp outputs both carry a time; represent a
+        // statically known date at midnight so comparisons use the same type.
+        if matches!(txt(f, "value_type"), Some("3" | "9"))
+            && hoppin_engine::expr::parse(&expr)
+                .is_ok_and(|e| e.data_type() == hoppin_core::data::DataType::Date)
+        {
+            expr = format!("to_timestamp({expr})");
+        }
         columns.push((target.to_string(), expr));
     }
     if columns.is_empty() {

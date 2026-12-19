@@ -1185,6 +1185,35 @@ fn hop_formula_integer_rounding_and_blank_inputs() {
 
 #[test]
 #[ignore = "requires HOPPIN_HOP_TRANSFORMS pointing to the pinned Hop transforms project"]
+fn hop_official_system_info_datetime_pipeline() {
+    let source = PathBuf::from(
+        std::env::var_os("HOPPIN_HOP_TRANSFORMS").expect("set HOPPIN_HOP_TRANSFORMS"),
+    );
+    let dir = std::env::temp_dir().join(format!(
+        "hoppin-hop-system-info-official-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    copy_dir(&source, &dir);
+    let workflow = dir.join("main-0042-formula-datetime.hwf");
+    let (ok, out, err) = hoppin(&["hop", "import", workflow.to_str().unwrap()]);
+    assert!(ok, "{out}{err}");
+    let pipeline = dir.join("0042-formula-datetime.hoppin.toml");
+    let (ok, out, err) = hoppin(&["run", "--json", pipeline.to_str().unwrap()]);
+    assert!(ok, "{out}{err}");
+    let report: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(report["status"], "success", "{report}");
+    assert_eq!(report["rows_rejected"], 0, "{report}");
+    let steps = report["steps"].as_array().unwrap();
+    let named = |name: &str| steps.iter().find(|step| step["name"] == name).unwrap();
+    assert_eq!(named("Verify")["rows_out"], 1, "{report}");
+    assert_eq!(named("Invalid")["rows_in"], 0, "{report}");
+    assert_eq!(named("Valid")["rows_in"], 1, "{report}");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+#[ignore = "requires HOPPIN_HOP_TRANSFORMS pointing to the pinned Hop transforms project"]
 fn hop_formula_official_golden_tests() {
     let source = PathBuf::from(
         std::env::var_os("HOPPIN_HOP_TRANSFORMS").expect("set HOPPIN_HOP_TRANSFORMS"),
