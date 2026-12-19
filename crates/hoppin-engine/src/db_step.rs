@@ -14,6 +14,10 @@ use hoppin_core::sql::{
 };
 use hoppin_db::{Db, redact_url};
 
+#[cfg(test)]
+#[path = "snowflake_incremental_tests.rs"]
+mod snowflake_incremental_tests;
+
 /// Batches in flight between the threads.
 const QUEUE: usize = 4;
 /// Rows sent together: one hand-over per row made each row wake the other
@@ -213,9 +217,6 @@ pub fn open_source(
     point: Option<crate::checkpoint::Point>,
 ) -> Result<Box<dyn RecordSource>, String> {
     if url == "snowflake://" {
-        if point.is_some() {
-            return Err("incremental Snowflake input is not supported yet".into());
-        }
         let sql = match (query, table) {
             (Some(query), _) => query.to_string(),
             (None, Some(table)) => format!(
@@ -225,27 +226,47 @@ pub fn open_source(
             (None, None) => return Err("Snowflake input needs a query or table".into()),
         };
         let name = table.unwrap_or("Snowflake query").to_string();
+        let table = table.map(str::to_string);
+        let point_db = point.clone();
         let (tx, rx) = sync_channel(QUEUE);
         thread::spawn(move || {
-            let result = runtime().and_then(|rt| {
-                rt.block_on(async {
-                    let config =
-                        hoppin_snowflake::SnowflakeConfig::from_env().map_err(|e| e.to_string())?;
-                    let mut session = hoppin_snowflake::connect(&config)
-                        .await
-                        .map_err(|e| e.to_string())?;
-                    session
-                        .copy_query(&sql, &mut SendSink::new(tx.clone()))
-                        .await
-                        .map_err(|e| e.to_string())?;
-                    Ok(())
-                })
-            });
+            let result = runtime().and_then(|rt| rt.block_on(async {
+                use hoppin_snowflake::Executor;
+                use hoppin_snowflake::replace::{quote_ident, quote_name, quote_str};
+                let config = hoppin_snowflake::SnowflakeConfig::from_env().map_err(|e| e.to_string())?;
+                let mut session = hoppin_snowflake::connect(&config).await.map_err(|e| e.to_string())?;
+                let mut checkpoint_columns = Vec::new();
+                let sql = if let Some(point) = &point_db {
+                    if point.key().is_empty() && point.settings.lookback.is_none()
+                        && let Some(table) = &table {
+                        let sql = format!("SHOW PRIMARY KEYS IN TABLE {} ->> SELECT \"column_name\" FROM $1 ORDER BY \"key_sequence\"", quote_name(table));
+                        let keys = session.query_strings(&sql).await
+                            .map_err(|e| format!("cannot read Snowflake primary key: {e}"))?
+                            .ok_or("Snowflake did not return primary key metadata")?;
+                        point.default_key(keys);
+                    }
+                    if let Some(warning) = point.no_key_warning(table.as_deref()) { eprintln!("warning: {warning}"); }
+                    validate_snowflake_checkpoint(point)?;
+                    checkpoint_columns.push(point.column().to_string());
+                    checkpoint_columns.extend(point.key());
+                    let condition = point.condition(quote_ident, |value, kind| {
+                        use crate::checkpoint::Kind;
+                        match kind {
+                            Kind::Date => format!("TO_DATE({})", quote_str(value)),
+                            Kind::Timestamp => format!("TO_TIMESTAMP_NTZ({})", quote_str(value)),
+                            _ => quote_str(value),
+                        }
+                    }, |expression| format!("COLLATE({expression}, 'utf8')"))?;
+                    match condition { Some(condition) => format!("SELECT * FROM ({sql}) hoppin_since WHERE {condition}"), None => sql }
+                } else { sql };
+                session.copy_query_incremental(&sql, &mut SendSink::new(tx.clone()), &checkpoint_columns).await.map_err(|e| e.to_string())?;
+                Ok(())
+            }));
             if let Err(error) = result {
                 let _ = tx.send(Msg::Error(error));
             }
         });
-        return Ok(Box::new(RecvSource::open(rx, name)?));
+        return watch_source(RecvSource::open(rx, name)?, point, true);
     }
     let (tx, rx) = sync_channel(QUEUE);
     let url = url.to_string();
@@ -310,7 +331,48 @@ pub fn open_source(
             let _ = tx.send(Msg::Error(e));
         }
     });
-    let source = RecvSource::open(rx, name)?;
+    watch_source(RecvSource::open(rx, name)?, point, false)
+}
+
+fn validate_snowflake_checkpoint(point: &crate::checkpoint::Point) -> Result<(), String> {
+    use crate::checkpoint::Kind;
+    let Some(mark) = &point.since else {
+        return Ok(());
+    };
+    let number_is_safe =
+        |kind: Kind, value: &str| kind != Kind::Number || Value::decimal(value).is_some();
+    if !number_is_safe(mark.kind, &mark.value)
+        || mark.key.iter().any(|key| {
+            key.value
+                .as_deref()
+                .is_some_and(|v| !number_is_safe(key.kind, v))
+        })
+    {
+        return Err("invalid numeric value in the Snowflake checkpoint".into());
+    }
+    let keys = point.key();
+    if point.settings.lookback.is_none()
+        && !keys.is_empty()
+        && (mark.key.len() != keys.len()
+            || mark
+                .key
+                .iter()
+                .zip(&keys)
+                .any(|(saved, expected)| saved.column != *expected || saved.value.is_none()))
+    {
+        return Err(
+            "the Snowflake checkpoint has missing or changed keys; run with --full to rebuild it"
+                .into(),
+        );
+    }
+    Ok(())
+}
+
+fn watch_source(
+    source: RecvSource,
+    point: Option<crate::checkpoint::Point>,
+    require_key_non_null: bool,
+) -> Result<Box<dyn RecordSource>, String> {
     let Some(point) = point else {
         return Ok(Box::new(source));
     };
@@ -342,6 +404,7 @@ pub fn open_source(
         column,
         key,
         point,
+        require_key_non_null,
     }))
 }
 
@@ -352,6 +415,7 @@ struct Watch {
     column: usize,
     key: Vec<usize>,
     point: crate::checkpoint::Point,
+    require_key_non_null: bool,
 }
 
 impl RecordSource for Watch {
@@ -364,11 +428,17 @@ impl RecordSource for Watch {
         if let Some(Item::Row(r)) = &item
             && let Some(v) = r.values.get(self.column)
         {
-            let key = self
+            let key: Vec<Value> = self
                 .key
                 .iter()
                 .map(|&i| r.values.get(i).cloned().unwrap_or(Value::Null))
                 .collect();
+            if self.require_key_non_null && !v.is_null() && key.iter().any(Value::is_null) {
+                return Err(DataError::new(
+                    Location::file(&self.inner.name).with_row(r.row),
+                    "a Snowflake incremental key is NULL; use non-NULL keys to avoid missing rows",
+                ));
+            }
             self.point.see(v, key);
         }
         Ok(item)
