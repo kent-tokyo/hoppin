@@ -564,6 +564,11 @@ pub enum StepKind {
         /// Append the split fields at the end when keeping the source.
         append: bool,
     },
+    /// Put consecutive rows into columns using the last row as a base.
+    Flatten {
+        column: String,
+        into: Vec<String>,
+    },
     /// One row per part of a column.
     SplitRows {
         column: String,
@@ -806,6 +811,7 @@ pub const STEP_TYPES: &[&str] = &[
     "mask",
     "split",
     "split-rows",
+    "flatten",
     "clone-rows",
     "file-exists",
     "detect-last-row",
@@ -899,6 +905,7 @@ impl StepKind {
             StepKind::Mask(_) => "mask",
             StepKind::Split { .. } => "split",
             StepKind::SplitRows { .. } => "split-rows",
+            StepKind::Flatten { .. } => "flatten",
             StepKind::DetectLastRow { .. } => "detect-last-row",
             StepKind::CloneRows { .. } => "clone-rows",
             StepKind::FileExists { .. } => "file-exists",
@@ -1509,6 +1516,7 @@ pub fn step_keys(ty: &str) -> Option<&'static [&'static str]> {
         "sequence" => &["column", "start", "increment", "max", "reset"],
         "mask" => &["columns"],
         "split" => &["column", "separator", "pattern", "into", "keep", "append"],
+        "flatten" => &["column", "into"],
         "split-rows" => &[
             "column",
             "separator",
@@ -2312,6 +2320,14 @@ fn parse_step(t: &Table, n: usize) -> Result<StepDef, String> {
                 tail,
                 memory: memory(opt("memory")?)?,
             }
+        }
+        "flatten" => {
+            let column = text(req("column")?, "column").map_err(|e| format!("{what}: {e}"))?;
+            let into = list(req("into")?, "into").map_err(|e| format!("{what}: {e}"))?;
+            if into.is_empty() {
+                return Err(format!("{what}: flatten needs at least one target"));
+            }
+            StepKind::Flatten { column, into }
         }
         "split" | "split-rows" => {
             let column = text(req("column")?, "column").map_err(|e| format!("{what}: {e}"))?;
@@ -3668,6 +3684,11 @@ impl PipelineDef {
                     if *append {
                         let _ = writeln!(o, "append = true");
                     }
+                }
+                StepKind::Flatten { column, into } => {
+                    let _ = writeln!(o, "column = {}", q(column));
+                    let items: Vec<String> = into.iter().map(|a| q(a)).collect();
+                    let _ = writeln!(o, "into = [{}]", items.join(", "));
                 }
                 StepKind::SplitRows {
                     column,

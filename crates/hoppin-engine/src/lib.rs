@@ -16,6 +16,7 @@ pub mod definition;
 pub mod dimension;
 pub mod download;
 pub mod expr;
+pub mod flatten;
 pub mod flow;
 pub mod funcs;
 mod graph;
