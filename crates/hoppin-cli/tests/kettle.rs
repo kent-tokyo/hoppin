@@ -457,6 +457,137 @@ fn pentaho_filter_routes_true_and_false_and_rejects_unmatched_hops() {
 }
 
 #[test]
+fn pentaho_database_steps_require_urls_and_run_against_sqlite() {
+    let dir = std::env::temp_dir().join(format!("hoppin-kettle-db-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("metadata/rdbms")).unwrap();
+    // Unrelated Hop metadata must never be treated as the Pentaho connection.
+    std::fs::write(dir.join("metadata/rdbms/Source.json"), r#"{"name":"Source","rdbms":{"SQLITE":{"databaseName":"wrong.db","password":"hop-secret"}}}"#).unwrap();
+    let source_url = format!("sqlite://{}?mode=rwc", dir.join("source.db").display());
+    let target_url = format!("sqlite://{}?mode=rwc", dir.join("target.db").display());
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    rt.block_on(async {
+        let mut source = hoppin_db::Db::connect(&source_url).await.unwrap();
+        source
+            .execute("CREATE TABLE source (name TEXT, amount INTEGER)")
+            .await
+            .unwrap();
+        source
+            .execute("INSERT INTO source VALUES ('東京', 42), ('大阪', 17)")
+            .await
+            .unwrap();
+        let mut target = hoppin_db::Db::connect(&target_url).await.unwrap();
+        target
+            .execute("CREATE TABLE target (city TEXT, amount INTEGER)")
+            .await
+            .unwrap();
+    });
+    let input = dir.join("database.ktr");
+    let xml = r#"<transformation><info><name>database</name><parameters><parameter><name>DB_PASSWORD</name><default_value>parameter-secret</default_value></parameter></parameters></info>
+<connection><name>Source</name><password>pentaho-secret</password></connection>
+<connection><name>Target</name><password>other-secret</password></connection>
+<order><hop><from>read</from><to>write</to><enabled>Y</enabled></hop></order>
+<step><name>read</name><type>TableInput</type><connection>Source</connection><sql>SELECT name, amount FROM source</sql><limit>0</limit><variables_active>N</variables_active></step>
+<step><name>write</name><type>TableOutput</type><connection>Target</connection><table>target</table><specify_fields>Y</specify_fields><fields>
+<field><stream_name>name</stream_name><column_name>city</column_name></field>
+<field><stream_name>amount</stream_name><column_name>amount</column_name></field>
+</fields></step></transformation>"#;
+    std::fs::write(&input, xml).unwrap();
+    let bin = env!("CARGO_BIN_EXE_hoppin");
+    let run = |args: &[&str]| Command::new(bin).args(args).output().unwrap();
+    let analysis = run(&["kettle", "analyze", "--json", input.to_str().unwrap()]);
+    assert!(analysis.status.success());
+    let report = String::from_utf8(analysis.stdout).unwrap();
+    assert!(report.contains("importable_with_notes"), "{report}");
+    for secret in [
+        "pentaho-secret",
+        "other-secret",
+        "hop-secret",
+        "wrong.db",
+        "parameter-secret",
+    ] {
+        assert!(!report.contains(secret));
+    }
+    let imported = run(&["kettle", "import", input.to_str().unwrap()]);
+    assert!(
+        imported.status.success(),
+        "{}",
+        String::from_utf8_lossy(&imported.stderr)
+    );
+    let definition = dir.join("database.hoppin.toml");
+    let text = std::fs::read_to_string(&definition).unwrap();
+    for secret in [
+        "pentaho-secret",
+        "other-secret",
+        "hop-secret",
+        "wrong.db",
+        "parameter-secret",
+    ] {
+        assert!(!text.contains(secret));
+    }
+    assert!(text.contains("SOURCE_URL") && text.contains("TARGET_URL"));
+    let result = run(&[
+        "run",
+        definition.to_str().unwrap(),
+        "--param",
+        &format!("SOURCE_URL={source_url}"),
+        "--param",
+        &format!("TARGET_URL={target_url}"),
+    ]);
+    assert!(
+        result.status.success(),
+        "{} {}",
+        String::from_utf8_lossy(&result.stdout),
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let rows = rt.block_on(async {
+        hoppin_db::Db::connect(&target_url)
+            .await
+            .unwrap()
+            .query_text("SELECT city, amount FROM target ORDER BY amount DESC")
+            .await
+            .unwrap()
+    });
+    assert_eq!(
+        rows,
+        vec![
+            vec![Some("東京".into()), Some("42".into())],
+            vec![Some("大阪".into()), Some("17".into())]
+        ]
+    );
+
+    // Reject options that would otherwise silently alter the results, and do not create output.
+    for (n, changed) in [
+        ("limit", xml.replace("<limit>0</limit>", "<limit>2</limit>")),
+        (
+            "keys",
+            xml.replace(
+                "<table>target</table>",
+                "<table>target</table><return_keys>Y</return_keys>",
+            ),
+        ),
+        (
+            "collision",
+            xml.replace(
+                "<connection>Target</connection>",
+                "<connection>source</connection>",
+            ),
+        ),
+        ("parameter", xml.replace("DB_PASSWORD", "SOURCE_URL")),
+    ] {
+        let path = dir.join(format!("{n}.ktr"));
+        std::fs::write(&path, changed).unwrap();
+        let output = run(&["kettle", "import", path.to_str().unwrap()]);
+        assert!(!output.status.success(), "{n}");
+        assert!(!dir.join(format!("{n}.hoppin.toml")).exists(), "{n}");
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn pentaho_csv_analyzes_imports_and_runs() {
     let dir = std::env::temp_dir().join(format!("hoppin-kettle-csv-cli-{}", std::process::id()));
     std::fs::create_dir_all(dir.join("files")).unwrap();

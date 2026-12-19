@@ -375,13 +375,73 @@ fn plan_import(
         return Err(format!("multiple imports target {}", output.display()));
     }
     let bytes = std::fs::read(&absolute).map_err(|e| format!("{}: {e}", input.display()))?;
-    let file = hoppin_hop::HopFile::parse_kettle(&bytes)?;
-    let project = hoppin_hop::Project::find(&absolute);
+    let mut file = hoppin_hop::HopFile::parse_kettle(&bytes)?;
+    let mut cleared_secrets = Vec::new();
+    for parameter in &mut file.parameters {
+        if hoppin_hop::import::is_secret(&parameter.name) && parameter.default.take().is_some() {
+            cleared_secrets.push(parameter.name.clone());
+        }
+    }
+    // PDI connections are not Hop metadata. Require explicit URL parameters,
+    // avoiding accidental use of an unrelated Hop project or copied credentials.
+    let project = hoppin_hop::Project {
+        root: folder.to_path_buf(),
+        ..Default::default()
+    };
+    let mut db_params = BTreeMap::<String, String>::new();
+    for step in file
+        .steps
+        .iter()
+        .filter(|s| matches!(s.type_id.as_str(), "TableInput" | "TableOutput"))
+    {
+        let name = step
+            .connection
+            .as_deref()
+            .ok_or("Pentaho database step has no connection")?;
+        let stem = name
+            .chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() {
+                    c.to_ascii_uppercase()
+                } else {
+                    '_'
+                }
+            })
+            .collect::<String>();
+        let stem = stem.trim_matches('_');
+        let param = if stem.is_empty() {
+            "DB_URL".to_string()
+        } else {
+            format!("{stem}_URL")
+        };
+        if db_params
+            .get(&param)
+            .is_some_and(|existing| existing != name)
+            || file.parameters.iter().any(|p| p.name == param)
+        {
+            return Err(format!(
+                "Pentaho connection URL parameter {param} collides with another connection or parameter"
+            ));
+        }
+        db_params.insert(param, name.to_string());
+    }
     active.push(absolute.clone());
     let (definition, notes, children) = match file.kind {
         hoppin_hop::model::Kind::Pipeline => {
             let imported = hoppin_hop::import::convert(&file, &project, folder, &[])?;
             let mut notes = imported.notes;
+            for note in &mut notes {
+                *note = note.replace(
+                    "was not found under metadata/rdbms; set",
+                    "requires a database URL; set",
+                );
+            }
+            for step in file.steps.iter().filter(|s| s.type_id == "TableInput") {
+                notes.push(format!("{}: set the connection URL explicitly; verify SQL dialect, data types and NULL handling against Pentaho", step.name));
+            }
+            for step in file.steps.iter().filter(|s| s.type_id == "TableOutput") {
+                notes.push(format!("{}: set the connection URL explicitly; verify column types and transaction behavior. Hoppin commits at the end rather than using Pentaho's commit size", step.name));
+            }
             for step in file.steps.iter().filter(|s| s.type_id == "FilterRows") {
                 notes.push(format!("{}: verify conditions against Pentaho, especially NULL comparisons and typed constants", step.name));
             }
@@ -410,6 +470,12 @@ fn plan_import(
             (imported.definition.to_toml(), imported.notes, imported.runs)
         }
     };
+    let mut notes = notes;
+    for name in cleared_secrets {
+        notes.push(format!(
+            "{name}: sensitive parameter default omitted; provide its value at runtime"
+        ));
+    }
     let mut text = String::new();
     for note in notes {
         for line in note.lines() {

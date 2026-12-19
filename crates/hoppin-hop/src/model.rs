@@ -169,9 +169,76 @@ impl HopFile {
                     | "SelectValues"
                     | "FilterRows"
                     | "GroupBy"
+                    | "TableInput"
+                    | "TableOutput"
                     | "CsvInput"
             ) {
                 return Err(format!("Pentaho step type {ty} is not supported yet"));
+            }
+            if ty == "TableInput" {
+                if child.text_of("lookup").is_some()
+                    || yes(child, "execute_each_row", false)
+                    || yes(child, "lazy_conversion_active", false)
+                    || child.text_of("limit").is_some_and(|v| v != "0")
+                {
+                    return Err("Pentaho TableInput row parameters, lazy conversion and limits are not supported yet".into());
+                }
+                if !yes(child, "variables_active", false)
+                    && child.text_of("sql").is_some_and(|sql| sql.contains("${"))
+                {
+                    return Err(
+                        "Pentaho TableInput SQL with inactive variables cannot be imported safely"
+                            .into(),
+                    );
+                }
+                let name = child
+                    .text_of("name")
+                    .ok_or("Pentaho TableInput has no name")?;
+                if outgoing
+                    .values()
+                    .any(|targets| targets.iter().any(|target| target == name))
+                {
+                    return Err("Pentaho TableInput with incoming rows is not supported yet".into());
+                }
+            }
+            if ty == "TableOutput" {
+                for flag in [
+                    "ignore_errors",
+                    "return_keys",
+                    "tablename_in_field",
+                    "partitioning_enabled",
+                ] {
+                    if yes(child, flag, false) {
+                        return Err(format!(
+                            "Pentaho TableOutput option {flag} is not supported yet"
+                        ));
+                    }
+                }
+                if yes(child, "specify_fields", false) {
+                    let fields: Vec<_> = child
+                        .child("fields")
+                        .map(|f| f.children_named("field").collect())
+                        .unwrap_or_default();
+                    if fields.is_empty() {
+                        return Err("Pentaho TableOutput requires mapped fields".into());
+                    }
+                    let mut streams = BTreeSet::new();
+                    let mut columns = BTreeSet::new();
+                    for field in fields {
+                        let stream = field
+                            .text_of("stream_name")
+                            .ok_or("Pentaho TableOutput has an empty stream field")?;
+                        let column = field
+                            .text_of("column_name")
+                            .ok_or("Pentaho TableOutput has an empty target field")?;
+                        if !streams.insert(stream) || !columns.insert(column) {
+                            return Err(
+                                "Pentaho TableOutput duplicate mapped fields are not supported"
+                                    .into(),
+                            );
+                        }
+                    }
+                }
             }
             if ty == "CsvInput" {
                 if child.text_of("enclosure") != Some("\"") {

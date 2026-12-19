@@ -617,6 +617,9 @@ pub(crate) fn parameters(
 }
 
 pub(crate) fn project_values(project: &Project) -> Vec<(String, String)> {
+    if !project.has_config {
+        return Vec::new();
+    }
     let path = project.root.join("project-config.json");
     let Ok(text) = std::fs::read_to_string(path) else {
         return Vec::new();
@@ -642,7 +645,7 @@ pub(crate) fn project_values(project: &Project) -> Vec<(String, String)> {
         .unwrap_or_default()
 }
 
-pub(crate) fn is_secret(name: &str) -> bool {
+pub fn is_secret(name: &str) -> bool {
     let n = name.to_ascii_uppercase();
     ["PASS", "PWD", "SECRET", "TOKEN", "KEY", "CREDENTIAL"]
         .iter()
