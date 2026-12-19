@@ -161,6 +161,8 @@ pub struct SourceComment {
     pub before_child: usize,
     pub text_offset: usize,
     pub text: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub generated_header: bool,
 }
 
 pub fn parse_source_comments(value: &Value) -> Result<Vec<SourceComment>, String> {
@@ -182,6 +184,9 @@ pub fn write_source_comments(out: &mut String, comments: &[SourceComment]) {
                 .expect("strings are JSON serializable")
                 .replace('\u{7f}', "\\u007f")
         );
+        if comment.generated_header {
+            out.push_str("generated_header = true\n");
+        }
     }
 }
 

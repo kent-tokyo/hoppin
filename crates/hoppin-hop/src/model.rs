@@ -632,12 +632,33 @@ fn canvas_notes(root: &Element) -> Vec<Element> {
 
 pub(crate) fn import_source_comments(
     file: &HopFile,
+    project: &crate::project::Project,
+    folder: &std::path::Path,
     warnings: &mut Vec<String>,
 ) -> Vec<hoppin_engine::definition::SourceComment> {
-    if !file.source_comments.is_empty() {
+    // Only a configured, readable header is evidence of automatic insertion.
+    // Keep the original comment regardless of whether it matches.
+    let header = crate::import::project_values(project)
+        .into_iter()
+        .find(|(name, _)| name == "HOP_LICENSE_HEADER_FILE")
+        .and_then(|(_, value)| project.resolve_path(&value, folder))
+        .filter(|path| std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.len() <= 1024 * 1024))
+        .and_then(|path| std::fs::read_to_string(path).ok())
+        .filter(|text| !text.trim().is_empty())
+        .map(|text| text.replace("\r\n", "\n"));
+    let mut comments = file.source_comments.clone();
+    for (index, comment) in comments.iter_mut().enumerate() {
+        comment.generated_header = index == 0
+            && comment.parent == "/"
+            && comment.before_child == 0
+            && header
+                .as_ref()
+                .is_some_and(|header| comment.text.replace("\r\n", "\n").trim() == header.trim());
+    }
+    if comments.iter().any(|comment| !comment.generated_header) {
         warnings.push("XML comments are saved as metadata; exact XML layout cannot be restored. Keep the original file".into());
     }
-    file.source_comments.clone()
+    comments
 }
 
 pub(crate) fn import_canvas_notes(
@@ -905,6 +926,69 @@ mod tests {
             assert!(original.contains("nested"));
             assert!(warnings.iter().any(|w| w.contains("preserved")));
         }
+    }
+
+    #[test]
+    fn configured_generated_header_preserves_text_and_warns_for_other_comments() {
+        let root = std::env::temp_dir().join(format!("hoppin-header-test-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("header.txt"), "License 日本語\nsecond line\n").unwrap();
+        std::fs::write(root.join("project-config.json"), r#"{"config":{"variables":[{"name":"HOP_LICENSE_HEADER_FILE","value":"${PROJECT_HOME}/header.txt"}]}}"#).unwrap();
+        let project = crate::project::Project::load(&root);
+        let check = |xml: &str, expected: &[bool], warning: bool| {
+            let file = HopFile::parse(xml.as_bytes()).unwrap();
+            let mut warnings = Vec::new();
+            let comments = import_source_comments(&file, &project, &root, &mut warnings);
+            assert_eq!(
+                comments
+                    .iter()
+                    .map(|c| c.generated_header)
+                    .collect::<Vec<_>>(),
+                expected
+            );
+            assert_eq!(!warnings.is_empty(), warning);
+            assert_eq!(
+                comments.iter().map(|c| &c.text).collect::<Vec<_>>(),
+                file.source_comments
+                    .iter()
+                    .map(|c| &c.text)
+                    .collect::<Vec<_>>()
+            );
+            let mut encoded = String::new();
+            hoppin_engine::definition::write_source_comments(&mut encoded, &comments);
+        };
+        check(
+            "<!--\r\nLicense 日本語\r\nsecond line\r\n--><pipeline/>",
+            &[true],
+            false,
+        );
+        check(
+            "<!--License 日本語\nsecond line + manual--><pipeline/>",
+            &[false],
+            true,
+        );
+        check(
+            "<pipeline><!--License 日本語\nsecond line--></pipeline>",
+            &[false],
+            true,
+        );
+        check(
+            "<!--License 日本語\nsecond line--><!--human--><pipeline/>",
+            &[true, false],
+            true,
+        );
+        check(
+            "<!--License 日本語\nsecond line--><!--License 日本語\nsecond line--><pipeline/>",
+            &[true, false],
+            true,
+        );
+        std::fs::remove_file(root.join("header.txt")).unwrap();
+        check(
+            "<!--License 日本語\nsecond line--><pipeline/>",
+            &[false],
+            true,
+        );
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

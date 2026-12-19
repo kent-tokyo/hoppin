@@ -168,6 +168,7 @@ pub fn parse_with_comments(
                     }),
                     text_offset: stack.last().map_or(0, |element| element.text.len()),
                     text: comment.as_ref().to_string(),
+                    generated_header: false,
                 });
             }
             Event::Eof => break,

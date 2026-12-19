@@ -634,6 +634,7 @@ file = "out.csv"
                 before_child: 2,
                 text_offset: 5,
                 text: "日本語\r\n2行目 & <説明>".into(),
+                generated_header: true,
             });
             let saved = compose(&pipeline);
             assert!(saved.problem.is_none(), "{:?}", saved.problem);

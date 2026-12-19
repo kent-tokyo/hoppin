@@ -54,6 +54,7 @@ export interface SourceComment {
   before_child: number;
   text_offset: number;
   text: string;
+  generated_header?: boolean;
 }
 
 export interface Pipeline {

@@ -38,3 +38,31 @@ for (const kind of ['pipeline', 'workflow'] as const) {
     expect(warning).toContain('original XML cannot be recreated');
   });
 }
+
+test('a preserved generated header alone downloads without a comment warning', async ({ page }) => {
+  const source = `[[steps]]
+name = 'input'
+type = 'csv-input'
+file = 'in.csv'
+
+[[source_comments]]
+parent = '/'
+before_child = 0
+text_offset = 0
+text = 'Configured license header'
+generated_header = true
+`;
+  await page.goto('/#pipeline');
+  await page.evaluate(() => { localStorage.setItem('hoppin.locale', 'en'); localStorage.removeItem('hoppin.pipeline'); });
+  await page.reload();
+  await page.locator('input[type=file]').setInputFiles({ name: 'header.hoppin.toml', mimeType: 'text/plain', buffer: Buffer.from(source) });
+  await expect(page.locator('.source-comments summary')).toContainText('(1)');
+  let warned = false;
+  page.on('dialog', async dialog => { warned = true; await dialog.dismiss(); });
+  const download = page.waitForEvent('download');
+  await page.locator('.toolbar button', { hasText: 'Download' }).click();
+  const saved = readFileSync(await (await download).path(), 'utf8');
+  expect(warned).toBe(false);
+  expect(saved).toContain('Configured license header');
+  expect(saved).toContain('generated_header = true');
+});
