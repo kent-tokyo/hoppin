@@ -42,6 +42,12 @@ jobs:
           HOPPIN_HOP_TRANSFORMS: ${{ runner.temp }}/hop/integration-tests/transforms
           HOPPIN_FIXED_RESULTS: ${{ github.workspace }}/hop-coverage/fixed-output-results.json
         run: cargo test --locked -p hoppin --test hop hop_fixed_083_output_comparison -- --ignored
+      - name: Summarize fixed-cohort output coverage
+        if: always()
+        run: |
+          if test -f hop-coverage/fixed-output-results.json; then
+            python3 scripts/hop_output_summary.py --results hop-coverage/fixed-output-results.json --inventory fixtures/hop/coverage/0.8.3-golden-inventory.json --output hop-coverage/fixed-output-summary.md
+          fi
       - uses: actions/upload-artifact@v4
         if: always()
         with:
