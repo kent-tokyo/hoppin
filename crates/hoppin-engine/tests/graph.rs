@@ -783,3 +783,50 @@ to = "out3"
         "short_filename,content\na.txt,first\nb.txt,\"second\nline\"\n"
     );
 }
+
+#[test]
+fn profiling_reports_each_step_without_changing_rows() {
+    use hoppin_engine::runner::Progress;
+    use std::sync::Arc;
+    let d = dir("profile");
+    std::fs::write(d.join("tokyo.csv"), "伝票,金額\nT1,100\nT2,-10\n").unwrap();
+    std::fs::write(d.join("osaka.csv"), "伝票,金額\nO1,500\n").unwrap();
+    let def = parse(&format!("{STEPS}{HOPS}")).unwrap();
+    let plain = run(&def, &opts(&d)).unwrap();
+    assert!(plain.steps.iter().all(|s| s.processing_ns.is_none()));
+    let plain_out = read(&d, "out/ok.csv");
+    let progress = Arc::new(Progress::profiled());
+    let profiled = run(
+        &def,
+        &RunOptions {
+            progress: Some(progress.clone()),
+            ..opts(&d)
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        (plain.report.read, plain.report.written),
+        (profiled.report.read, profiled.report.written)
+    );
+    let sorted = |s: String| {
+        let mut lines: Vec<_> = s.lines().map(str::to_owned).collect();
+        lines[1..].sort();
+        lines
+    };
+    assert_eq!(sorted(plain_out), sorted(read(&d, "out/ok.csv")));
+    assert_eq!(profiled.steps.len(), 7);
+    assert!(profiled.steps.iter().all(|s| s.processing_ns.is_some()));
+    assert!(
+        profiled
+            .steps
+            .iter()
+            .filter(|s| s.rows_in > 0)
+            .all(|s| s.processing_ns.unwrap() > 0)
+    );
+    assert!(
+        progress
+            .snapshot()
+            .iter()
+            .all(|s| s.processing_ns.is_some())
+    );
+}
