@@ -94,3 +94,16 @@ HOPPIN_HOP_TRANSFORMS=/path/to/apache-hop/integration-tests/transforms \
 For the reference corpus, use Apache Hop commit `f7b464dbf123de6832f79dc0e53a0673066c9d51`. Other Hop versions may change the fixtures.
 
 Two other cases examined under the same conditions are excluded from the passing set: `0006-groupby-basics` differs because Hop returns NaN and Hoppin returns NULL for sample standard deviation of one row; `0084-string-to-timestamp-6306` differs in error descriptions and codes. Tests that require external services or files produced by other runs are outside this comparison.
+
+The fixed-cohort release summary also reports how many distinct importable files have at least one executed output test and at least one matched test. It maps each test's pipeline filename to the same analyzed Hop corpus and writes `fixed-output-file-coverage.json` with the mapped paths and any tests that could not be mapped. A file can have both passing and failing tests; one passing test does not prove all of its output matches. These figures cover only the fixed cohort, not every possible test.
+
+To produce the file coverage outside the release workflow, pass the analysis report and the transforms project from the same corpus:
+
+```sh
+python3 scripts/hop_output_summary.py \
+  --results fixed-output-results.json \
+  --inventory fixtures/hop/coverage/0.8.3-golden-inventory.json \
+  --analysis hop-coverage/from-0.8.4/report.json \
+  --transforms /path/to/apache-hop/integration-tests/transforms \
+  --output fixed-output-summary.md
+```
