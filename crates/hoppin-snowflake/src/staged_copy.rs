@@ -124,7 +124,7 @@ pub fn copy_sql(
         )
     };
     Ok(format!(
-        "COPY INTO {} FROM {location}{path}{file_clause} FILE_FORMAT = (TYPE = {}) ON_ERROR = ABORT_STATEMENT",
+        "COPY INTO {} FROM {location}{path}{file_clause} FILE_FORMAT = (TYPE = {}) ON_ERROR = ABORT_STATEMENT PURGE = FALSE FORCE = FALSE",
         quote_name(table),
         format.sql()
     ))
@@ -146,6 +146,7 @@ mod tests {
             "COPY INTO \"DB\".\"PUBLIC\".\"売上\" FROM @\"DB\".\"PUBLIC\".\"STAGE\"/sub-dir/"
         ));
         assert!(sql.contains("FILES = ('a''b.csv')"));
+        assert!(sql.contains("PURGE = FALSE FORCE = FALSE"));
         assert!(copy_sql("T", "@STAGE/a;DROP", &[], FileFormat::Json).is_err());
         assert!(copy_sql("T", "stage", &[], FileFormat::Json).is_err());
         assert!(
