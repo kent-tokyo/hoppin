@@ -33,6 +33,8 @@ pub enum JsonFormat {
     /// YAML (input only): a list, one mapping, or several documents
     /// (`---`), each document one row.
     Yaml,
+    /// Hop YAML input: selected lists are aligned by position.
+    HopYaml,
 }
 
 impl JsonFormat {
@@ -43,6 +45,7 @@ impl JsonFormat {
             Some("lines" | "jsonl" | "ndjson" | "json-lines") => Some(JsonFormat::Lines),
             Some("array" | "json") => Some(JsonFormat::Array),
             Some("yaml" | "yml") => Some(JsonFormat::Yaml),
+            Some("hop-yaml") => Some(JsonFormat::HopYaml),
             Some(other) => {
                 return Err(format!(
                     "format `{other}` is not known; write format = \"lines\" (one object per line), format = \"array\" or format = \"yaml\""
@@ -336,6 +339,76 @@ fn yaml_items(text: &str, at: Option<&str>, columns: &[String]) -> Result<Vec<J>
         .collect())
 }
 
+/// Match Hop's map value rendering for string fields (in insertion order).
+fn hop_yaml_text(v: &J) -> String {
+    match v {
+        J::Null => "null".into(),
+        J::String(s) => s.clone(),
+        J::Object(m) => format!(
+            "{{{}}}",
+            m.iter()
+                .map(|(k, v)| format!("{k}:  {}", hop_yaml_text(v)))
+                .collect::<Vec<_>>()
+                .join(",")
+        ),
+        J::Array(a) => format!(
+            "[{}]",
+            a.iter().map(hop_yaml_text).collect::<Vec<_>>().join(", ")
+        ),
+        other => other.to_string(),
+    }
+}
+
+fn contains_nested_array(v: &J) -> bool {
+    match v {
+        J::Array(_) => true,
+        J::Object(m) => m.values().any(contains_nested_array),
+        _ => false,
+    }
+}
+
+/// Hop reads each selected field as a list, zips the lists to the longest,
+/// broadcasts singleton values, and fills missing positions with nulls.
+fn hop_yaml_items(text: &str, at: Option<&str>, columns: &[String]) -> Result<Vec<J>, String> {
+    if columns.is_empty() {
+        return Err("hop-yaml requires explicit columns".into());
+    }
+    let docs = yaml_items(text, at, columns)?;
+    let mut rows = Vec::new();
+    for doc in docs {
+        let fields: Vec<Vec<J>> = columns
+            .iter()
+            .map(|path| match value_at(&doc, path) {
+                Some(J::Array(a)) if !a.is_empty() => a.clone(),
+                Some(J::Array(_)) | None | Some(J::Null) => vec![J::Null],
+                Some(v) => vec![v.clone()],
+            })
+            .collect();
+        let count = fields.iter().map(Vec::len).max().unwrap_or(1);
+        for index in 0..count {
+            let mut row = Map::new();
+            for (name, values) in columns.iter().zip(&fields) {
+                let v = if values.len() == 1 {
+                    &values[0]
+                } else {
+                    values.get(index).unwrap_or(&J::Null)
+                };
+                if contains_nested_array(v) {
+                    return Err("hop-yaml nested list values are not supported yet".into());
+                }
+                let v = if v.is_object() {
+                    J::String(hop_yaml_text(v))
+                } else {
+                    v.clone()
+                };
+                row.insert(name.clone(), v);
+            }
+            rows.push(J::Object(row));
+        }
+    }
+    Ok(rows)
+}
+
 /// The value at dotted path `at` inside `doc`, if there is one.
 pub(crate) fn value_at<'a>(doc: &'a J, at: &str) -> Option<&'a J> {
     let mut node = doc;
@@ -422,12 +495,17 @@ impl JsonSource {
                 }
                 Records::Lines { reader, line: 0 }
             }
-            JsonFormat::Yaml => {
+            JsonFormat::Yaml | JsonFormat::HopYaml => {
                 let mut text = String::new();
                 reader
                     .read_to_string(&mut text)
                     .map_err(|e| format!("not UTF-8 text: {e}"))?;
-                let items = yaml_items(text.trim_start_matches('\u{feff}'), at, columns)?;
+                let text = text.trim_start_matches('\u{feff}');
+                let items = if format == JsonFormat::HopYaml {
+                    hop_yaml_items(text, at, columns)?
+                } else {
+                    yaml_items(text, at, columns)?
+                };
                 Records::Array(
                     items
                         .into_iter()
@@ -1261,6 +1339,51 @@ mod tests {
             .err()
             .unwrap();
         assert!(e.contains("path = \"data.items\""), "{e}");
+    }
+
+    #[test]
+    fn hop_yaml_aligns_lists_and_renders_maps_without_changing_yaml_mode() {
+        let text = "name: A\na: [one, two, three]\nb: [xx, yy]\nempty: []\ninfo: {first: 1, nested: {second: 2}}\n";
+        let columns = ["name", "a", "b", "empty", "info"].map(str::to_string);
+        let rows = hop_yaml_items(text, None, &columns).unwrap();
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[0]["a"], "one");
+        assert_eq!(rows[1]["b"], "yy");
+        assert!(rows[2]["b"].is_null());
+        assert!(rows[0]["empty"].is_null());
+        assert_eq!(rows[2]["name"], "A");
+        assert_eq!(rows[0]["info"], "{first:  1,nested:  {second:  2}}");
+        let standard = yaml_items(text, None, &columns).unwrap();
+        assert_eq!(standard.len(), 1);
+        assert!(standard[0]["a"].is_array());
+        assert!(hop_yaml_items(text, None, &[]).is_err());
+        assert!(
+            hop_yaml_items("info: {nested: [x, y]}", None, &["info".into()])
+                .unwrap_err()
+                .contains("nested list")
+        );
+    }
+
+    #[test]
+    fn hop_yaml_handles_nested_path_and_multiple_documents() {
+        let columns = ["name".to_string(), "values".to_string()];
+        let rows = hop_yaml_items(
+            "---\nname: a\nvalues: [1, 2]\n---\nname: b\nvalues: [3]\n",
+            None,
+            &columns,
+        )
+        .unwrap();
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[1]["values"], 2);
+        assert_eq!(rows[2]["name"], "b");
+        let rows = hop_yaml_items(
+            "items:\n  - name: first\n    values: [1, 2]\n  - name: second\n    values: [3]\n",
+            Some("items"),
+            &columns,
+        )
+        .unwrap();
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[2]["name"], "second");
     }
 
     #[test]
