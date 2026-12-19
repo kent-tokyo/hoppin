@@ -27,6 +27,8 @@ enum F {
     Right,
     Substr,
     HopStringCut,
+    HopEscapeXml10,
+    HopXmlCdata,
     Replace,
     RegexReplace,
     RegexMatch,
@@ -119,6 +121,8 @@ const FUNCS: &[(&str, &[&str], F, usize, usize)] = &[
     ("right", &[], F::Right, 2, 2),
     ("substr", &["substring", "mid"], F::Substr, 2, 3),
     ("hop_string_cut", &[], F::HopStringCut, 3, 3),
+    ("hop_escape_xml10", &[], F::HopEscapeXml10, 1, 1),
+    ("hop_xml_cdata", &[], F::HopXmlCdata, 1, 1),
     ("replace", &[], F::Replace, 3, 3),
     ("regex_replace", &["regexp_replace"], F::RegexReplace, 3, 4),
     (
@@ -336,6 +340,8 @@ impl Func {
             | F::Right
             | F::Substr
             | F::HopStringCut
+            | F::HopEscapeXml10
+            | F::HopXmlCdata
             | F::Replace
             | F::RegexReplace
             | F::RegexExtract
@@ -551,6 +557,14 @@ impl Func {
                 };
                 hop_string_cut(&t, from, to)?
             }
+            F::HopEscapeXml10 => s(&|t| hop_escape_xml10(&t))?,
+            F::HopXmlCdata => s(&|t| {
+                if t.is_empty() {
+                    t
+                } else {
+                    format!("<![CDATA[{t}]]>")
+                }
+            })?,
             F::Replace => {
                 let (Some(t), Some(from)) = (text(0)?, text(1)?) else {
                     return Ok(Value::Null);
@@ -1311,6 +1325,29 @@ fn round(n: Num, places: i64, strategy: RoundingStrategy) -> Result<Value, Strin
 
 /// Apache Hop String Cut indexes Java UTF-16 code units, with an exclusive
 /// end. Rust strings cannot hold a lone surrogate, so reject such a cut.
+// Matches Apache Commons Text escapeXml10, used by Hop String Operations.
+fn hop_escape_xml10(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for c in input.chars() {
+        match c {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '\"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&apos;"),
+            '\u{0}'..='\u{8}'
+            | '\u{b}'
+            | '\u{c}'
+            | '\u{e}'..='\u{1f}'
+            | '\u{fffe}'
+            | '\u{ffff}' => {}
+            '\u{7f}'..='\u{84}' | '\u{86}'..='\u{9f}' => out.push_str(&format!("&#{};", c as u32)),
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
 fn hop_string_cut(text: &str, from: i64, mut to: i64) -> Result<Value, String> {
     if text.is_empty() {
         return Ok(Value::Text(String::new()));
@@ -1906,6 +1943,21 @@ mod tests {
             t("ABC123アイウ")
         );
         assert_eq!(calc("trim(空)"), Value::Null);
+    }
+
+    #[test]
+    fn hop_xml_operations_match_xml10_and_hop_cdata() {
+        assert_eq!(
+            hop_escape_xml10("<&>\"'\u{0}\t\n\r\u{7f}\u{85}\u{86}\u{9f}\u{fffe}東京😀"),
+            "&lt;&amp;&gt;&quot;&apos;\t\n\r&#127;\u{85}&#134;&#159;東京😀"
+        );
+        assert_eq!(calc("hop_escape_xml10(空)"), Value::Null);
+        assert_eq!(calc("hop_xml_cdata(空)"), Value::Null);
+        assert_eq!(calc("hop_xml_cdata('')"), Value::Text(String::new()));
+        assert_eq!(
+            calc("hop_xml_cdata('a]]>b')"),
+            Value::Text("<![CDATA[a]]>b]]>".into())
+        );
     }
 
     #[test]

@@ -947,6 +947,16 @@ fn string_operation(f: &Element) -> Result<(String, String), String> {
     }
     let pad = |side: &str, x: &str| -> Result<String, String> {
         let len = txt(f, "pad_len").ok_or(format!("`{input}`: padding needs a length"))?;
+        if len.contains("${") {
+            return Err(format!(
+                "`{input}`: variable padding length is not supported yet"
+            ));
+        }
+        // Hop parses invalid lengths as -1; non-positive lengths do not pad.
+        let len = len.parse::<i32>().unwrap_or(-1);
+        if len <= 0 {
+            return Ok(x.to_string());
+        }
         let c = txt(f, "pad_char").unwrap_or(" ");
         Ok(format!("{side}({x}, {len}, {})", text(c)))
     };
@@ -958,8 +968,15 @@ fn string_operation(f: &Element) -> Result<(String, String), String> {
     if flag(f, "init_cap") {
         x = format!("initcap({x})");
     }
-    if txt(f, "mask_xml").is_some_and(|m| m != "none") {
-        return Err(format!("`{input}`: XML escaping is not supported yet"));
+    match txt(f, "mask_xml").unwrap_or("none") {
+        "none" => {}
+        "escapexml" => x = format!("hop_escape_xml10({x})"),
+        "cdata" => x = format!("hop_xml_cdata({x})"),
+        mode => {
+            return Err(format!(
+                "`{input}`: escaping mode `{mode}` is not supported yet"
+            ));
+        }
     }
     match txt(f, "digits").unwrap_or("none") {
         "digits_only" => x = format!("only_digits({x})"),
@@ -2169,6 +2186,48 @@ mod tests {
 
     fn el(xml: &str) -> Element {
         crate::xml::parse(xml.as_bytes()).unwrap()
+    }
+
+    #[test]
+    fn string_operations_xml_and_invalid_padding() {
+        let field = |extra: &str| {
+            el(&format!(
+                "<field><in_stream_name>x</in_stream_name>{extra}</field>"
+            ))
+        };
+        assert_eq!(
+            string_operation(&field(
+                "<mask_xml>escapexml</mask_xml><digits>remove_digits</digits>"
+            ))
+            .unwrap()
+            .1,
+            "remove_digits(hop_escape_xml10(x))"
+        );
+        assert_eq!(
+            string_operation(&field("<mask_xml>cdata</mask_xml>"))
+                .unwrap()
+                .1,
+            "hop_xml_cdata(x)"
+        );
+        assert!(
+            string_operation(&field("<mask_xml>escapehtml</mask_xml>"))
+                .unwrap_err()
+                .contains("escapehtml")
+        );
+        assert_eq!(
+            string_operation(&field(
+                "<padding_type>right</padding_type><pad_len>-</pad_len><pad_char>20</pad_char>"
+            ))
+            .unwrap()
+            .1,
+            "x"
+        );
+        assert!(
+            string_operation(&field(
+                "<padding_type>right</padding_type><pad_len>${LEN}</pad_len>"
+            ))
+            .is_err()
+        );
     }
 
     #[test]
