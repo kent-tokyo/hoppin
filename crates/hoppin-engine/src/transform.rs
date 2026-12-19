@@ -1064,6 +1064,7 @@ pub struct Split {
     separator: Separator,
     into: Vec<String>,
     keep: bool,
+    append: bool,
     index: usize,
 }
 
@@ -1074,8 +1075,14 @@ impl Split {
             separator,
             into,
             keep,
+            append: false,
             index: 0,
         }
+    }
+
+    pub fn append_kept(mut self, append: bool) -> Self {
+        self.append = append;
+        self
     }
 }
 
@@ -1086,7 +1093,11 @@ impl Transform for Split {
             .ok_or_else(|| missing(&self.column, input))?;
         let mut fields = input.fields.clone();
         let at = if self.keep {
-            self.index + 1
+            if self.append {
+                fields.len()
+            } else {
+                self.index + 1
+            }
         } else {
             fields.remove(self.index);
             self.index
@@ -1117,7 +1128,11 @@ impl Transform for Split {
         };
         parts.resize(self.into.len(), Value::Null);
         let at = if self.keep {
-            self.index + 1
+            if self.append {
+                row.values.len()
+            } else {
+                self.index + 1
+            }
         } else {
             row.values.remove(self.index);
             self.index
@@ -1904,6 +1919,55 @@ mod tests {
         );
         let mut dup = Sequence::new("g".into(), 1, 1, None, vec![]);
         assert!(dup.output_schema(&schema).is_err());
+    }
+
+    #[test]
+    fn split_kept_columns_can_append_without_changing_default_order() {
+        let input = Schema::new(vec![
+            Field::new("source", DataType::String),
+            Field::new("tail", DataType::String),
+        ]);
+        for (append, expected_names, expected_values) in [
+            (
+                false,
+                vec!["source", "first", "second", "tail"],
+                vec!["a,b", "a", "b", "z"],
+            ),
+            (
+                true,
+                vec!["source", "tail", "first", "second"],
+                vec!["a,b", "z", "a", "b"],
+            ),
+        ] {
+            let mut split = Split::new(
+                "source".into(),
+                Separator::Text(",".into()),
+                vec!["first".into(), "second".into()],
+                true,
+            )
+            .append_kept(append);
+            assert_eq!(
+                split
+                    .output_schema(&input)
+                    .unwrap()
+                    .names()
+                    .collect::<Vec<_>>(),
+                expected_names
+            );
+            let Outcome::Keep(row) = split
+                .apply(Row {
+                    row: 1,
+                    values: vec![t("a,b"), t("z")],
+                })
+                .unwrap()
+            else {
+                panic!()
+            };
+            assert_eq!(
+                row.values,
+                expected_values.into_iter().map(t).collect::<Vec<_>>()
+            );
+        }
     }
 
     #[test]

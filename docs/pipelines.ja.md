@@ -139,6 +139,8 @@ template = '''
 **Web 上のファイル。** `csv-input`・`excel-input`・`json-input`・`parquet-input`・`xml-input` は `file = "https://example.com/export/sales.csv"`（または `http://`）も読める。ファイルを丸ごと返す API やサイト向け。実行前に一時フォルダーへダウンロードする（S3 と同じ）。`headers` でリクエストヘッダーを付けられる。トークンはパラメーターか環境変数から渡すのが普通: `headers = { Authorization = "Bearer ${API_TOKEN}" }`。HTTP 429・5xx とタイムアウトは 3 回まで再試行する（`Retry-After` に従う）。メッセージの URL はクエリを省く（キーが入っていることが多いため）。ヘッダーは表示しない。Web アドレスは読み込み専用で、出力に `https://` を指定すると実行前に止まる（API へ行を送るには `http` ステップを使う）。ページ単位で行を返す JSON API には `rest-input` を使う。
 
 
+Hop の Field Splitter を `keep_split_field` 有効で取り込むと、`split` の `append = true` を使い、分割後の列を末尾に追加します。`append = true` には `keep = true` が必要です。
+
 ## グラフ
 
 ```toml
