@@ -113,6 +113,7 @@ pub fn transform(type_id: &str) -> Support {
         "DetectEmptyStream" => eq("detect-empty"),
         "GetVariable" => eq("data-grid / constant"),
         "SystemInfo" => eq("data-grid / calc"),
+        id if crate::hop_flatten::supports(id) => eq("flatten"),
         "GetFileNames" => eq("file-list"),
         "Rest" | "Http" | "HttpPost" => eq("http"),
         "SetVariable" => eq("set-variables"),

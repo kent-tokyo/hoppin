@@ -1731,6 +1731,10 @@ fn map_text(k: &StepKind, f: &mut impl FnMut(&str) -> String) -> StepKind {
             keep: *keep,
             append: *append,
         },
+        StepKind::Flatten { column, into } => StepKind::Flatten {
+            column: f(column),
+            into: into.iter().map(|c| f(c)).collect(),
+        },
         StepKind::JsonExplode {
             column,
             path,
@@ -2355,6 +2359,10 @@ pub(crate) fn transform(step: &StepDef) -> Result<Option<Box<dyn Transform + Sen
             cases.clone(),
             default.is_some(),
             *contains,
+        ))),
+        StepKind::Flatten { column, into } => Some(Box::new(crate::flatten::Flatten::new(
+            column.clone(),
+            into.clone(),
         ))),
         StepKind::Split {
             column,

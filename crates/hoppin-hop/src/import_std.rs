@@ -353,6 +353,7 @@ pub(crate) fn standard(s: &Step, notes: &mut Vec<String>) -> Option<Result<Vec<S
         "CheckSum" => checksum(s, notes),
         "Sequence" | "FieldsChangeSequence" => sequence(s),
         "FieldSplitter" => field_splitter(s, notes),
+        "Flattener" => crate::hop_flatten::import(s),
         "SplitFieldToRows3" => split_to_rows(s),
         "Normaliser" => normaliser(s),
         "Denormaliser" => denormaliser(s, notes),
