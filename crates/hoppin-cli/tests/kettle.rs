@@ -723,3 +723,75 @@ fn pentaho_shared_sqlite_connection_defaults_are_explicit_and_safe() {
 
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn pentaho_csv_analyzes_imports_and_runs() {
+    let dir = std::env::temp_dir().join(format!("hoppin-kettle-csv-cli-{}", std::process::id()));
+    std::fs::create_dir_all(dir.join("files")).unwrap();
+    std::fs::write(dir.join("files/input.csv"), "unused;id;name\nx;12;東京\n").unwrap();
+    let source = dir.join("sample.ktr");
+    let xml = r#"<transformation><info><name>csv</name></info>
+<order><hop><from>input</from><to>output</to><enabled>Y</enabled></hop></order>
+<step><name>input</name><type>CsvInput</type><filename>${Internal.Transformation.Filename.Directory}/files/input.csv</filename><separator>;</separator><enclosure>"</enclosure><header>Y</header><add_filename_result>Y</add_filename_result>
+<fields><field><name>name</name><type>String</type></field><field><name>id</name><type>Integer</type></field></fields></step>
+<step><name>output</name><type>TextFileOutput</type><file><name>${Internal.Transformation.Filename.Directory}/result</name><extention>csv</extention></file><separator>,</separator><header>Y</header></step></transformation>"#;
+    std::fs::write(&source, xml).unwrap();
+    let binary = env!("CARGO_BIN_EXE_hoppin");
+    let analysis = Command::new(binary)
+        .args(["kettle", "analyze", "--json"])
+        .arg(&source)
+        .output()
+        .unwrap();
+    assert!(
+        analysis.status.success(),
+        "{}",
+        String::from_utf8_lossy(&analysis.stderr)
+    );
+    let report: serde_json::Value = serde_json::from_slice(&analysis.stdout).unwrap();
+    assert_eq!(report["files"][0]["status"], "importable_with_notes");
+    let imported = Command::new(binary)
+        .args(["kettle", "import"])
+        .arg(&source)
+        .output()
+        .unwrap();
+    assert!(
+        imported.status.success(),
+        "{}",
+        String::from_utf8_lossy(&imported.stderr)
+    );
+    let output = dir.join("sample.hoppin.toml");
+    let text = std::fs::read_to_string(&output).unwrap();
+    assert!(text.contains("input filename is not added"));
+    assert!(!text.contains("Internal.Transformation.Filename.Directory"));
+    let run = Command::new(binary)
+        .arg("run")
+        .arg(&output)
+        .output()
+        .unwrap();
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert_eq!(
+        std::fs::read_to_string(dir.join("result.csv")).unwrap(),
+        "name,id\n東京,12\n"
+    );
+    let unsupported = dir.join("unsupported.ktr");
+    std::fs::write(
+        &unsupported,
+        xml.replace(
+            "<header>Y</header>",
+            "<header>Y</header><parallel>Y</parallel>",
+        ),
+    )
+    .unwrap();
+    let failed = Command::new(binary)
+        .args(["kettle", "import"])
+        .arg(&unsupported)
+        .output()
+        .unwrap();
+    assert!(!failed.status.success());
+    assert!(!dir.join("unsupported.hoppin.toml").exists());
+    std::fs::remove_dir_all(dir).unwrap();
+}

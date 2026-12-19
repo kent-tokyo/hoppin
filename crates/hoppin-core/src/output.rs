@@ -172,6 +172,15 @@ impl OutputFile {
         &self.target
     }
 
+    /// Sets the staged file's modification time before it is committed.
+    pub fn set_modified(&mut self, modified: std::time::SystemTime) -> io::Result<()> {
+        let writer = self.writer.as_mut().expect("writer present until commit");
+        writer.flush()?;
+        writer
+            .get_ref()
+            .set_times(std::fs::FileTimes::new().set_modified(modified))
+    }
+
     /// Flushes, syncs and moves the file into place, replacing any file there.
     pub fn commit(mut self) -> io::Result<()> {
         let writer = self.writer.take().expect("writer present until commit");

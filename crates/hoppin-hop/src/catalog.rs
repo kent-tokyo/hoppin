@@ -135,6 +135,7 @@ pub fn transform(type_id: &str) -> Support {
         "CheckSum" => eq("calc"),
         "AdvancedXMLOutput" => eq("xml-output"),
         "MaskFields" => eq("mask"),
+        "EnhancedJsonOutput" => eq("json-group"),
         "RegexEval" | "MultiwayMergeJoin" | "CombinationLookup" | "SetValueField"
         | "NumberRange" | "Flattener" | "SampleRows" | "ReservoirSampling" => phase(3),
 
@@ -144,7 +145,6 @@ pub fn transform(type_id: &str) -> Support {
 
         // Phase 5: connectors and load strategies.
         "JsonOutput"
-        | "EnhancedJsonOutput"
         | "XMLInputStream"
         | "XMLOutput"
         | "AddXML"
@@ -213,8 +213,10 @@ pub fn action(type_id: &str) -> Support {
         "EndRepeat" => eq("end-repeat"),
         "TABLE_EXISTS" | "COLUMNS_EXIST" | "WAIT_FOR_FILE" | "WAIT_FOR_SQL" | "FOLDER_IS_EMPTY"
         | "ZIP_FILE" | "UNZIP" | "MAIL" | "TRUNCATE_TABLES" | "EVAL_FILES_METRICS" => phase(4),
-        "SFTP" | "SFTPPUT" | "FTP" | "FTP_PUT" | "FTP_DELETE" | "MYSQL_BULK_LOAD"
-        | "MYSQL_BULK_FILE" | "MSSQL_BULK_LOAD" => phase(5),
+        "SFTP" => eq("sftp-get"),
+        "SFTPPUT" => eq("sftp-put"),
+        "FTP" | "FTP_PUT" | "FTP_DELETE" | "MYSQL_BULK_LOAD" | "MYSQL_BULK_FILE"
+        | "MSSQL_BULK_LOAD" => phase(5),
         "RunPipelineTests" => eq("run-tests"),
         "EVAL" => Rewrite { note: "JavaScript" },
         _ => NotPlanned,

@@ -59,6 +59,7 @@ impl From<DataError> for Fail {
 /// Shared by every step of a run.
 #[derive(Clone)]
 struct Shared {
+    profile_steps: bool,
     stop: Arc<AtomicBool>,
     rejects: Arc<Mutex<Vec<Rejected>>>,
     progress: Option<Arc<crate::runner::Progress>>,
@@ -79,6 +80,7 @@ struct Shared {
 /// What a run is watched and steered with from outside.
 #[derive(Default)]
 pub(crate) struct Watch {
+    pub profile_steps: bool,
     pub progress: Option<Arc<crate::runner::Progress>>,
     pub cancel: Option<Arc<AtomicBool>>,
     pub reject_file: Option<std::path::PathBuf>,
@@ -428,6 +430,19 @@ fn step_report(s: &StepDef) -> StepReport {
     }
 }
 
+/// Accumulate wall time only around the step's own processing call. Waiting
+/// for another step, routing rows and running downstream steps are excluded.
+fn timed<T>(total: &mut Option<u64>, f: impl FnOnce() -> T) -> T {
+    if let Some(ns) = total {
+        let start = Instant::now();
+        let result = f();
+        *ns = ns.saturating_add(start.elapsed().as_nanos().min(u64::MAX as u128) as u64);
+        result
+    } else {
+        f()
+    }
+}
+
 /// A transform step run inside a segment.
 struct Unit {
     step: StepDef,
@@ -486,7 +501,7 @@ impl Sink {
             Sink::Outs(o) => o.send(row),
             Sink::File { sink, rep, step } => {
                 rep.rows_in += 1;
-                match sink.write(&row)? {
+                match timed(&mut rep.processing_ns, || sink.write(&row))? {
                     None => rep.rows_out += 1,
                     Some(reason) => {
                         rep.rejected += 1;
@@ -505,7 +520,7 @@ impl Sink {
             Sink::Db { w, rep } => {
                 rep.rows_in += 1;
                 let writer = w.as_mut().expect("open until the end");
-                if writer.write(row).is_err() {
+                if timed(&mut rep.processing_ns, || writer.write(row)).is_err() {
                     let failed = w.take().expect("open");
                     return Err(Fail::Real(failed.failure()));
                 }
@@ -526,7 +541,9 @@ impl Segment {
     fn push_second(&mut self, row: Row) -> Result<(), Fail> {
         let u = &mut self.units[0];
         u.rep.rows_in += 1;
-        u.t.as_mut().expect("a join or lookup").apply_second(row)?;
+        timed(&mut u.rep.processing_ns, || {
+            u.t.as_mut().expect("a join or lookup").apply_second(row)
+        })?;
         Ok(())
     }
 
@@ -536,7 +553,8 @@ impl Segment {
         let (head, tail) = self.units.split_at_mut(1);
         let u = &mut head[0];
         let t = u.t.as_mut().expect("a join or lookup");
-        for row in t.second_done()? {
+        let mut rows = timed(&mut u.rep.processing_ns, || t.second_done())?;
+        while let Some(row) = timed(&mut u.rep.processing_ns, || rows.next()) {
             u.rep.rows_out += 1;
             push_through(tail, &self.shared, row?, sink)?;
             self.shared.check()?;
@@ -551,7 +569,8 @@ impl Segment {
             let (head, tail) = self.units.split_at_mut(k + 1);
             let u = &mut head[k];
             let Some(t) = u.t.as_mut() else { continue };
-            for row in t.finish()? {
+            let mut rows = timed(&mut u.rep.processing_ns, || t.finish())?;
+            while let Some(row) = timed(&mut u.rep.processing_ns, || rows.next()) {
                 u.rep.rows_out += 1;
                 push_through(tail, &self.shared, row?, sink)?;
                 self.shared.check()?;
@@ -653,6 +672,22 @@ impl Segment {
                 let file = OutputFile::create(&path).map_err(|e| werr(e.to_string()))?;
                 Box::new(JsonOut(crate::json::JsonWriter::new(file, format)))
             }
+            StepKind::JsonGroupFile {
+                config,
+                key_elements,
+                newline,
+                create_empty,
+                ..
+            } => Box::new(JsonGroupFileOut(
+                crate::json_group::JsonFile::new(
+                    path.clone(),
+                    config.as_ref().clone(),
+                    key_elements.clone(),
+                    *newline,
+                    *create_empty,
+                )
+                .map_err(real)?,
+            )),
             StepKind::XmlOutput {
                 template,
                 compact,
@@ -694,8 +729,10 @@ impl Segment {
                 o.end()?;
                 Ok((None, None))
             }
-            Sink::File { mut sink, rep, .. } => {
-                sink.finish()?;
+            Sink::File {
+                mut sink, mut rep, ..
+            } => {
+                timed(&mut rep.processing_ns, || sink.finish())?;
                 Ok((Some(rep), sink.pending()))
             }
             Sink::Db { w, rep } => Ok((Some(rep), w.map(Pending::Db))),
@@ -750,7 +787,7 @@ fn push_through(
         };
         let last = k + 1 == n;
         let original = (last && sink.has_false()).then(|| row.clone());
-        match t.apply(row)? {
+        match timed(&mut u.rep.processing_ns, || t.apply(row))? {
             Outcome::Keep(r) => {
                 u.rep.rows_out += 1;
                 row = r;
@@ -860,6 +897,22 @@ impl FileOut for JsonOut {
         self.0
             .finish()
             .map_err(|e| DataError::new(Location::default(), e.to_string()))
+    }
+    fn pending(&mut self) -> Option<Pending> {
+        self.0.into_file().map(Pending::File)
+    }
+}
+
+struct JsonGroupFileOut(crate::json_group::JsonFile);
+impl FileOut for JsonGroupFileOut {
+    fn begin(&mut self, schema: &Schema) -> Result<(), DataError> {
+        self.0.begin(schema)
+    }
+    fn write(&mut self, row: &Row) -> Result<Option<String>, DataError> {
+        self.0.write(row).map(|_| None)
+    }
+    fn finish(&mut self) -> Result<(), DataError> {
+        self.0.finish()
     }
     fn pending(&mut self) -> Option<Pending> {
         self.0.into_file().map(Pending::File)
@@ -1040,6 +1093,15 @@ fn run_segment(
         Ok(s) => s,
         Err(f) => return (seg.reports(None), Err(f)),
     };
+    if seg.shared.profile_steps {
+        for unit in &mut seg.units {
+            unit.rep.processing_ns = Some(0);
+        }
+        match &mut sink {
+            Sink::File { rep, .. } | Sink::Db { rep, .. } => rep.processing_ns = Some(0),
+            Sink::Outs(_) => {}
+        }
+    }
     let result = (|| -> Result<(), Fail> {
         while next(&mut seg, &mut sink)? {
             seg.shared.check()?;
@@ -1111,9 +1173,12 @@ fn spawn_input(
             // Only checking (`--check`) or another step failed to open.
             return Ok((vec![rep], Vec::new()));
         };
+        if seg.shared.profile_steps {
+            rep.processing_ns = Some(0);
+        }
         let (mut reports, result) = run_segment(seg, |seg, sink| {
             for _ in 0..BATCH {
-                let Some(item) = source.next_item()? else {
+                let Some(item) = timed(&mut rep.processing_ns, || source.next_item())? else {
                     return Ok(false);
                 };
                 rep.rows_in += 1;
@@ -1163,6 +1228,7 @@ pub(crate) fn build_cached(
     cached: &[(String, Arc<crate::runner::CachedRows>)],
 ) -> Result<Built, String> {
     let shared = Shared {
+        profile_steps: false,
         stop: Arc::new(AtomicBool::new(false)),
         rejects: Arc::new(Mutex::new(Vec::new())),
         progress: None,
@@ -1332,6 +1398,7 @@ fn delimiter(d: &Option<String>, step: &StepDef) -> Result<u8, String> {
 /// Runs a built graph and commits its outputs.
 pub(crate) fn execute(mut built: Built, pipeline: &str, watch: Watch) -> Result<RunResult, String> {
     let started = Instant::now();
+    built.shared.profile_steps = watch.profile_steps;
     built.shared.progress = watch.progress;
     built.shared.cancel = watch.cancel;
     built.shared.capture = watch.capture;

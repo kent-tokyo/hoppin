@@ -548,6 +548,19 @@ fn plan_import(
             for step in file.steps.iter().filter(|s| s.type_id == "FilterRows") {
                 notes.push(format!("{}: verify conditions against Pentaho, especially NULL comparisons and typed constants", step.name));
             }
+            for step in file.steps.iter().filter(|s| s.type_id == "CsvInput") {
+                notes.push(format!("{}: verify quoted newlines, NULL values and CSV type/format conversions against Pentaho", step.name));
+                if step
+                    .element
+                    .text_of("add_filename_result")
+                    .is_some_and(|v| v.eq_ignore_ascii_case("Y"))
+                {
+                    notes.push(format!(
+                        "{}: the input filename is not added to the job result",
+                        step.name
+                    ));
+                }
+            }
             for step in file.steps.iter().filter(|s| s.type_id == "GroupBy") {
                 notes.push(format!("{}: Pentaho groups consecutive rows; Hoppin groups all rows by key and sorts the output. Sort the input by the group fields before migrating and verify downstream row order", step.name));
                 notes.push(format!("{}: verify empty-input behavior: Pentaho's give_back_row setting and Hoppin's global aggregate may produce a different number of rows", step.name));

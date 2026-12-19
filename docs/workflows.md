@@ -57,6 +57,27 @@ hoppin run monthly.toml --check   # read the workflow and every pipeline it runs
 - `success` and `fail` actions stop the workflow at once with that result.
 - `hoppin run` prints one line per action and exits with 0 on success and 1 on failure. With `--json` it prints the result as JSON: `ok`, `status`, and each action's `name`, `type`, `ok`, `message` and `seconds`.
 
+## SFTP folders
+
+`sftp-put` sends regular files from `local` to `remote`; `sftp-get` downloads them in the other direction. `pattern` is a regular expression matched against the entire file name, defaulting to `.*`. Both use the configured `known_hosts`; set `HOPPIN_SFTP_KNOWN_HOSTS` when it is elsewhere. Sign in with `HOPPIN_SFTP_KEY` or `HOPPIN_SFTP_PASSWORD`, or set `password` to a variable reference such as `${SFTP_PASSWORD}`. A literal password in the action is rejected.
+
+```toml
+[[actions]]
+name = "send files"
+type = "sftp-put"
+host = "${SFTP_HOST}"
+port = "22"
+user = "${SFTP_USER}"
+remote = "/upload"
+local = "export"
+pattern = '.*\.csv'
+create-target = true
+preserve-time = true
+fail-if-empty = true
+```
+
+`create-target` creates the destination folder, `preserve-time` preserves modification times to SFTP's one-second precision, and `fail-if-empty` fails when no file matches. Transfers commit each file separately: a later failure may leave earlier files transferred. Subfolders and symbolic links are skipped. Existing remote files are replaced atomically when the server supports that operation; otherwise an unsupported replacement fails without deleting the existing file.
+
 ## Actions
 
 Every action has a `name`, a `type` and an optional `note`. Any action can also have `retries = N` (try again up to N times when it fails), `retry-wait = SECONDS` (wait between tries) and `parallel = true` (see above). Relative paths are relative to the workflow file.
