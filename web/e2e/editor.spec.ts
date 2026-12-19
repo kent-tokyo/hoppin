@@ -573,3 +573,97 @@ test('a step preview can be sorted and filtered', async ({ page }) => {
   expect(await preview.locator('tbody tr td:nth-child(2)').allInnerTexts()).toEqual(['札幌', '東京']);
   await expect(preview.locator('.foot')).toContainText('2 of 4 shown match');
 });
+
+
+test('maps expressions from input columns and refreshes the live preview', async ({ page }) => {
+  const pipeline = structuredClone(FILTER);
+  pipeline.steps[1] = { name: '東京', type: 'calc', fields: [field('columns', '{ "初期" = "店舗" }')] };
+  await openWith(page, pipeline);
+  await page.locator('.node[data-name="東京"]').click();
+  const editor = page.locator('section[aria-label="Expressions"]');
+  await expect(editor).toBeVisible();
+  await editor.getByRole('button', { name: 'Read columns from 売上' }).click();
+  await expect(editor.getByRole('button', { name: /商品/ })).toBeVisible();
+  await editor.getByLabel('New output column').fill('装飾');
+  await editor.getByRole('button', { name: /商品/ }).click();
+  await expect(editor.getByLabel('New expression')).toHaveValue('`商品`');
+  await editor.getByLabel('New expression').fill("`商品` || '!'");
+  await editor.getByRole('button', { name: 'Add', exact: true }).click();
+  await expect(editor.getByLabel('Expression: 装飾')).toHaveValue("`商品` || '!'");
+  await editor.getByLabel('New output column').fill('装飾');
+  await editor.getByLabel('New expression').fill('1');
+  await editor.getByRole('button', { name: 'Add', exact: true }).click();
+  await expect(editor.getByRole('alert')).toContainText('unique output name');
+  await editor.getByLabel('New output column').fill('店舗コピー');
+  await editor.getByLabel('New expression').fill('');
+  await editor.getByRole('button', { name: /店舗/ }).dragTo(editor.getByLabel('New expression'));
+  await expect(editor.getByLabel('New expression')).toHaveValue('`店舗`');
+  await editor.getByRole('button', { name: 'Add', exact: true }).click();
+  await expect(editor.getByLabel('Expression: 店舗コピー')).toHaveValue('`店舗`');
+  await editor.getByLabel('Output column: 店舗コピー').fill('装飾');
+  await editor.getByLabel('Output column: 店舗コピー').press('Tab');
+  await expect(editor.getByLabel('Output column: 店舗コピー')).toHaveValue('店舗コピー');
+  await editor.getByLabel('Convert using: 店舗コピー').selectOption('to_text');
+  await expect(editor.getByLabel('Expression: 店舗コピー')).toHaveValue('to_text(`店舗`)');
+  await editor.getByLabel('Update preview after changes').check();
+  await expect(editor.locator('.preview-table')).toContainText('りんご!');
+  await editor.getByLabel('Expression: 装飾').fill("`商品` || '?'");
+  await editor.getByLabel('Expression: 装飾').press('Tab');
+  await expect(editor.locator('.preview-table')).toContainText('りんご?');
+  await expect(editor.locator('.preview-table')).not.toContainText('りんご!');
+});
+
+test('a slow old expression preview does not replace newer rows', async ({ page }) => {
+  const pipeline = structuredClone(FILTER);
+  pipeline.steps[1] = { name: '東京', type: 'calc', fields: [field('columns', `{ "status" = "'old'" }`)] };
+  await openWith(page, pipeline);
+  await page.locator('.node[data-name="東京"]').click();
+  const editor = page.locator('section[aria-label="Expressions"]');
+  let release!: () => void;
+  let received!: () => void;
+  let finished!: () => void;
+  const gate = new Promise<void>((resolve) => (release = resolve));
+  const firstReceived = new Promise<void>((resolve) => (received = resolve));
+  const firstFinished = new Promise<void>((resolve) => (finished = resolve));
+  let calls = 0;
+  await page.route('**/api/pipeline/preview', async (route) => {
+    if (++calls === 1) {
+      const response = await route.fetch();
+      received();
+      await gate;
+      await route.fulfill({ response });
+      finished();
+    } else {
+      await route.continue();
+    }
+  });
+  try {
+    await editor.getByLabel('Update preview after changes').check();
+    await firstReceived;
+    await editor.getByLabel('Expression: status').fill("'new'");
+    await editor.getByLabel('Expression: status').press('Tab');
+    await expect(editor.locator('.preview-table')).toContainText('new');
+    release();
+    await firstFinished;
+    await expect(editor.locator('.preview-table')).toContainText('new');
+    await expect(editor.locator('.preview-table')).not.toContainText('old');
+  } finally {
+    release();
+  }
+});
+
+test('expression mapping remains usable at a narrow viewport', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const pipeline = structuredClone(FILTER);
+  pipeline.steps[1] = { name: '東京', type: 'calc', fields: [field('columns', `{ "表示" = "商品" }`)] };
+  await openWith(page, pipeline);
+  await page.locator('.node[data-name="東京"]').click();
+  const editor = page.locator('section[aria-label="Expressions"]');
+  await expect(editor).toBeVisible();
+  await editor.getByLabel('New output column').fill('コピー');
+  await editor.getByLabel('New expression').fill('店舗');
+  await editor.getByRole('button', { name: 'Add', exact: true }).click();
+  await expect(editor.getByLabel('Expression: コピー')).toHaveValue('店舗');
+  const width = await editor.evaluate((node) => ({ width: node.getBoundingClientRect().width, screen: window.innerWidth }));
+  expect(width.width).toBeLessThanOrEqual(width.screen);
+});
