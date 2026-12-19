@@ -1,0 +1,50 @@
+name: Hop coverage report
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  coverage:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.release.tag_name || github.sha }}
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build Hoppin
+        run: cargo build --locked -p hoppin --bin hoppin
+      - name: Download pinned Apache Hop corpus
+        run: |
+          curl -fsSL https://codeload.github.com/apache/hop/tar.gz/f7b464dbf123de6832f79dc0e53a0673066c9d51 -o "$RUNNER_TEMP/hop.tar.gz"
+          mkdir -p "$RUNNER_TEMP/hop"
+          tar -xzf "$RUNNER_TEMP/hop.tar.gz" -C "$RUNNER_TEMP/hop" --strip-components=1 hop-f7b464dbf123de6832f79dc0e53a0673066c9d51/integration-tests
+      - name: Analyze and compare fixed baselines
+        run: |
+          python3 scripts/hop_coverage_report.py --hoppin target/debug/hoppin --corpus "$RUNNER_TEMP/hop/integration-tests" --baseline fixtures/hop/coverage/0.8.3-status.json --output hop-coverage/from-0.8.3
+          python3 scripts/hop_coverage_report.py --hoppin target/debug/hoppin --corpus "$RUNNER_TEMP/hop/integration-tests" --baseline fixtures/hop/coverage/0.8.4-status.json --output hop-coverage/from-0.8.4
+      - name: Run curated Hop golden tests
+        env:
+          HOPPIN_HOP_TRANSFORMS: ${{ runner.temp }}/hop/integration-tests/transforms
+        run: |
+          set -o pipefail
+          cargo test --locked -p hoppin --test hop official_golden_tests -- --ignored 2>&1 | tee hop-coverage/golden-tests.log
+      - name: Compare fixed unit-test import inventory
+        run: python3 scripts/hop_golden_inventory.py --hoppin target/debug/hoppin --transforms "$RUNNER_TEMP/hop/integration-tests/transforms" --baseline fixtures/hop/coverage/0.8.3-golden-inventory.json --output hop-coverage/golden-inventory.json
+      - name: Compare output for the fixed import cohort
+        env:
+          HOPPIN_HOP_TRANSFORMS: ${{ runner.temp }}/hop/integration-tests/transforms
+          HOPPIN_FIXED_RESULTS: ${{ github.workspace }}/hop-coverage/fixed-output-results.json
+        run: cargo test --locked -p hoppin --test hop hop_fixed_083_output_comparison -- --ignored
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: hop-coverage-${{ github.sha }}
+          path: hop-coverage/
+          if-no-files-found: error

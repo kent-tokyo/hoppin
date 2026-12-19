@@ -210,3 +210,7 @@ python3 benchmarks/snowflake/compare_group.py \
   --jdbc-classpath "/tmp/hoppin-projection-classes:/path/to/snowflake-jdbc.jar" \
   --rows 1000000 --runs 7 --output /tmp/group-results.json
 ```
+
+### Comparing recorded Talend results
+
+`python3 benchmarks/snowflake/compare_talend.py measurements.json --output comparison.json` evaluates recorded measurements from both products. It does not connect to Snowflake or execute Talend. The input object has `hoppin` and `talend` arrays, each with exactly five entries named `csv_bulk`, `excel_period_replace`, `incremental_merge`, `join_aggregate` and `schema_recovery`. Each entry contains `name`, `metric` (the same unit and definition for both products), `samples` (positive numbers), `credits` (nonnegative total compute credits for that workflow), and `correct` (true only after independent verification). Use at least 10 measurements for CSV and join/aggregate and at least three for the human-operated workflows. The input must use equivalent work and identical conditions; record versions, participant identities, environment, input and correctness evidence separately. A provisional pass must be reproduced on another day. Missing real measurements are not a pass.

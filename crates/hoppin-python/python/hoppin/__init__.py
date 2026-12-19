@@ -941,6 +941,7 @@ class HopAnalysis:
                 "notes": list(f["status_notes"]),
                 "needs": list(f["needs"]),
                 "warnings": list(f["warnings"]),
+                "warning_details": list(f.get("warning_details", [])),
                 "dependencies": list(f.get("dependencies", [])),
             }
             for f in report["files"]
@@ -957,10 +958,27 @@ class HopAnalysis:
 
     @property
     def rate(self) -> float:
-        """Share of the files that import (with or without warnings), 0 to 1."""
+        """Share of parsed files that import, retained for compatibility."""
         if not self.files:
             return 0.0
         return sum(f["status"] in _READY for f in self.files) / len(self.files)
+
+    @property
+    def all_files_rate(self) -> Optional[float]:
+        """Importable files divided by all files, including unreadable files."""
+        total = len(self.files) + len(self.unreadable)
+        return sum(f["status"] in _READY for f in self.files) / total if total else None
+
+    @property
+    def parsed_files_rate(self) -> Optional[float]:
+        """Importable files divided by parsed files, or None if none parsed."""
+        return self.rate if self.files else None
+
+    @property
+    def warning_free_rate(self) -> Optional[float]:
+        """Files ready without warnings divided by all files."""
+        total = len(self.files) + len(self.unreadable)
+        return sum(f["status"] == "ready" for f in self.files) / total if total else None
 
     def ready(self) -> list:
         """Paths of the files that import (with or without warnings)."""
@@ -1024,6 +1042,29 @@ class HopAnalysis:
                     queue.append((child, chain + [child]))
         return found
 
+    def dependency_impact(self) -> list:
+        """Count blocked parent files reaching each local cause.
+
+        Counts overlap and do not predict how many files a single fix will
+        unblock. ``sole_reported`` counts files whose reachable reported
+        causes contain only this reason. Unresolved references and hidden
+        blockers can still prevent import.
+        """
+        causes = {}
+        sole = {}
+        for f in self.files:
+            if f["status"] in _READY:
+                continue
+            reasons = {reason for entry in self.dependency_blockers(f["path"])
+                       for reason in entry["reasons"]}
+            for reason in reasons:
+                causes.setdefault(reason, set()).add(f["path"])
+                if len(reasons) == 1:
+                    sole.setdefault(reason, set()).add(f["path"])
+        return [{"reason": reason, "files": len(paths), "paths": sorted(paths),
+                 "sole_reported": len(sole.get(reason, set()))}
+                for reason, paths in sorted(causes.items(), key=lambda item: (-len(item[1]), item[0]))]
+
     def unsupported_types(self, top: Optional[int] = 20) -> list:
         """Transform and action types without an equivalent, by file count.
 
@@ -1073,6 +1114,7 @@ class HopAnalysis:
         import html
 
         c = self.counts()
+        all_rate = "n/a" if self.all_files_rate is None else f"{self.all_files_rate:.1%}"
         rows = "".join(
             f"<tr><td>{html.escape(k)}</td><td style='text-align:right'>{v}</td></tr>"
             for k, v in sorted(c.items(), key=lambda kv: -kv[1])
@@ -1083,15 +1125,18 @@ class HopAnalysis:
         )
         return (
             f"<div><b>{html.escape(os.path.basename(self.path) or self.path)}</b>: "
-            f"{len(self.files)} files, {self.rate:.1%} import"
+            f"{len(self.files) + len(self.unreadable)} total files, {all_rate} import; "
+            f"{len(self.files)} files, {self.rate:.1%} import of parsed files"
             f"<table><tr><th>status</th><th>files</th></tr>{rows}</table>"
             + (f"<table><tr><th>blocker</th><th>files</th></tr>{top}</table>" if top else "")
             + "</div>"
         )
 
     def __repr__(self) -> str:
+        all_rate = "n/a" if self.all_files_rate is None else f"{self.all_files_rate:.1%}"
         return (f"<HopAnalysis {os.path.basename(self.path) or self.path}: "
-                f"{len(self.files)} files, {self.rate:.1%} import>")
+                f"{len(self.files) + len(self.unreadable)} total files, {all_rate} import; "
+                f"{len(self.files)} files, {self.rate:.1%} import of parsed files>")
 
 
 def analyze_hop(path: PathLike, env_file: Optional[PathLike] = None) -> HopAnalysis:
