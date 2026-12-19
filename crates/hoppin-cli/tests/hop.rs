@@ -1312,3 +1312,199 @@ fn import_yaml_field_with_array_path_and_preserve_input() {
     assert!(!dir.join("invalid.hoppin.toml").exists());
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+#[ignore = "requires HOPPIN_HOP_TRANSFORMS pointing to the pinned Hop transforms project"]
+fn hop_calculator_base64_official_golden_test() {
+    let source = PathBuf::from(
+        std::env::var_os("HOPPIN_HOP_TRANSFORMS").expect("set HOPPIN_HOP_TRANSFORMS"),
+    );
+    let dir = std::env::temp_dir().join(format!(
+        "hoppin-hop-calculator-golden-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    copy_dir(&source, &dir);
+    let input = dir.join("metadata/unit-test/0011-calculator-base64 UNIT.json");
+    let (ok, out, err) = hoppin(&["hop", "import", input.to_str().unwrap()]);
+    assert!(ok, "{out}{err}");
+    let imported = dir.join("metadata/unit-test/0011-calculator-base64 UNIT.test.toml");
+    let (ok, out, err) = hoppin(&["test", imported.to_str().unwrap()]);
+    assert!(ok, "{out}{err}");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// A curated set of independent Hop unit tests with no external input/output
+/// transforms. Run only against a copied pinned project: test runs execute the
+/// pipeline, so the list must not contain database, shell, network or file sinks.
+#[test]
+#[ignore = "requires HOPPIN_HOP_TRANSFORMS pointing to the pinned Hop transforms project"]
+fn hop_pure_transforms_official_golden_tests() {
+    let source = PathBuf::from(
+        std::env::var_os("HOPPIN_HOP_TRANSFORMS").expect("set HOPPIN_HOP_TRANSFORMS"),
+    );
+    let dir = std::env::temp_dir().join(format!("hoppin-hop-pure-golden-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    copy_dir(&source, &dir);
+    let tests = dir.join("metadata/unit-test");
+    for name in [
+        "0003-field-splitter-delimiter UNIT",
+        "0003-field-splitter-id UNIT",
+        "0003-field-splitter-keep-field UNIT",
+        "0006-groupby-ignore-aggregate UNIT",
+        "0007-analytic-query-no-group UNIT",
+        "0007-analytic-query-with-group UNIT",
+        "0008-append UNIT",
+        "0011-calculator-base64 UNIT",
+        "0011-calculator-basics UNIT",
+        "0013-row-generator UNIT",
+        "0014-merge-join UNIT",
+        "0014-merge-join-double-fields UNIT",
+        "0016-coalesce-fields UNIT",
+        "0019-split-field-to-rows-basic UNIT",
+        "0019-split-field-to-rows-enclosure UNIT",
+        "0020-row-normaliser-mixed-types UNIT",
+        "0020-row-normaliser-multiple-targets UNIT",
+        "0020-row-normaliser-single-target UNIT",
+        "0021-row-denormaliser UNIT",
+        "0022-stream-lookup UNIT",
+        "0022-stream-lookup-default-variables UNIT",
+        "0024-if-null-all-fields UNIT",
+        "0024-if-null-specific-fields UNIT",
+        "0026-replace-in-string UNIT",
+        "0026-replace-in-string-with-backslash UNIT",
+        "0030-data-grid UNIT",
+        "0036-rows-filter-disabled-hop UNIT",
+        "0042-formula-basic-computations UNIT",
+        "0042-formula-logical UNIT",
+        "0042-formula-logical-error UNIT",
+        "0042-formula-nested-replace UNIT",
+        "0042-formula-use-fields-created-in-previous-formula UNIT",
+        "0044-join-rows UNIT",
+        "0045-value-mapper UNIT",
+        "0045-value-mapper-empty-string UNIT",
+        "0057-filter-rows-basic-old UNIT",
+        "0067-data-validator-allowed UNIT",
+        "0067-data-validator-numeric UNIT",
+        "0074-selet-values-metadata-rounding-type UNIT",
+        "0076-concat-fields-with-enclosure UNIT",
+        "0077-merge-rows UNIT",
+        "0077-merge-rows-align UNIT",
+        "0077-merge-rows-align-off UNIT",
+        "0077-merge-rows-diff UNIT",
+        "0077-merge-rows-passthrough UNIT",
+        "0090-sort-rows UNIT",
+        "0114-vector-conversions UNIT",
+        "0119-mask-fields UNIT",
+        "0120-mask-fields-normalize UNIT",
+    ] {
+        let input = tests.join(format!("{name}.json"));
+        let (ok, out, err) = hoppin(&["hop", "import", "--force", input.to_str().unwrap()]);
+        assert!(ok, "{name}: {out}{err}");
+        let imported = tests.join(format!("{name}.test.toml"));
+        let (ok, out, err) = hoppin(&["test", imported.to_str().unwrap()]);
+        assert!(ok, "{name}: {out}{err}");
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+#[ignore = "requires HOPPIN_HOP_TRANSFORMS pointing to the pinned Hop transforms project"]
+fn hop_formula_official_golden_tests() {
+    let source = PathBuf::from(
+        std::env::var_os("HOPPIN_HOP_TRANSFORMS").expect("set HOPPIN_HOP_TRANSFORMS"),
+    );
+    let dir =
+        std::env::temp_dir().join(format!("hoppin-hop-formula-golden-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    copy_dir(&source, &dir);
+    let tests = dir.join("metadata/unit-test");
+    for name in [
+        "0042-formula-basic-computations UNIT",
+        "0042-formula-logical UNIT",
+        "0042-formula-logical-error UNIT",
+        "0042-formula-nested-replace UNIT",
+        "0042-formula-use-fields-created-in-previous-formula UNIT",
+    ] {
+        let input = tests.join(format!("{name}.json"));
+        let (ok, out, err) = hoppin(&["hop", "import", input.to_str().unwrap()]);
+        assert!(ok, "{name}: {out}{err}");
+        let imported = tests.join(format!("{name}.test.toml"));
+        let (ok, out, err) = hoppin(&["test", imported.to_str().unwrap()]);
+        assert!(ok, "{name}: {out}{err}");
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+#[ignore = "requires HOPPIN_HOP_TRANSFORMS pointing to the pinned Hop transforms project"]
+fn hop_yaml_official_golden_tests() {
+    let source = PathBuf::from(
+        std::env::var_os("HOPPIN_HOP_TRANSFORMS").expect("set HOPPIN_HOP_TRANSFORMS"),
+    );
+    let dir = std::env::temp_dir().join(format!("hoppin-hop-yaml-golden-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    copy_dir(&source, &dir);
+    let tests = dir.join("metadata/unit-test");
+    for name in [
+        "0088-yaml-input-validate UNIT",
+        "0088-yaml-input-list-validate UNIT",
+        "0088-yaml-input-multi-level UNIT",
+        "0088-yaml-input-multidoc-validate UNIT",
+        "0088-yaml-input-field-validate UNIT",
+    ] {
+        let input = tests.join(format!("{name}.json"));
+        let (ok, out, err) = hoppin(&["hop", "import", input.to_str().unwrap()]);
+        assert!(ok, "{name}: {out}{err}");
+        let imported = tests.join(format!("{name}.test.toml"));
+        let (ok, out, err) = hoppin(&["test", imported.to_str().unwrap()]);
+        assert!(ok, "{name}: {out}{err}");
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn import_yaml_field_with_array_path_and_preserve_input() {
+    let dir = std::env::temp_dir().join(format!(
+        "hoppin-hop-yaml-field-wildcard-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("yaml-field.hpl");
+    let xml = r#"<pipeline><info><name>YAML field</name></info>
+<order><hop><from>grid</from><to>yaml</to><enabled>Y</enabled></hop><hop><from>yaml</from><to>out</to><enabled>Y</enabled></hop></order>
+<transform><name>grid</name><type>DataGrid</type><fields>
+<field><name>id</name><type>Integer</type></field><field><name>doc</name><type>String</type></field></fields>
+<data><line><item>7</item><item>items: [{name: Tokyo}, {name: Osaka}]</item></line></data></transform>
+<transform><name>yaml</name><type>YamlInput</type><IsInFields>Y</IsInFields><IsAFile>N</IsAFile><YamlField>doc</YamlField><fields>
+<field><name>city</name><path>$.items[*].name</path><type>String</type></field></fields></transform>
+<transform><name>out</name><type>TextFileOutput</type><file><name>result</name><extention>csv</extention></file><separator>,</separator><header>Y</header></transform>
+</pipeline>"#;
+    std::fs::write(&path, xml).unwrap();
+    let (ok, stdout, stderr) = hoppin(&["hop", "import", path.to_str().unwrap()]);
+    assert!(ok, "{stdout}{stderr}");
+    let definition = dir.join("yaml-field.hoppin.toml");
+    let (ok, stdout, stderr) = hoppin(&["run", definition.to_str().unwrap()]);
+    assert!(ok, "{stdout}{stderr}");
+    let output = std::fs::read_to_string(dir.join("result.csv")).unwrap();
+    let mut csv = csv::Reader::from_reader(output.as_bytes());
+    assert_eq!(
+        csv.headers().unwrap().iter().collect::<Vec<_>>(),
+        ["id", "doc", "city"]
+    );
+    let rows: Vec<_> = csv.records().map(Result::unwrap).collect();
+    assert_eq!(rows.len(), 2);
+    assert_eq!((rows[0].get(0), rows[0].get(2)), (Some("7"), Some("Tokyo")));
+    assert_eq!((rows[1].get(0), rows[1].get(2)), (Some("7"), Some("Osaka")));
+    let invalid = dir.join("invalid.hpl");
+    std::fs::write(
+        &invalid,
+        xml.replace("$.items[*].name", "$.items[?(@.name)].name"),
+    )
+    .unwrap();
+    let (ok, _, _) = hoppin(&["hop", "import", invalid.to_str().unwrap()]);
+    assert!(!ok);
+    assert!(!dir.join("invalid.hoppin.toml").exists());
+    std::fs::remove_dir_all(dir).unwrap();
+}

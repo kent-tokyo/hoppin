@@ -88,6 +88,8 @@ enum F {
     ToText,
     ToNumber,
     ToInteger,
+    ToBoolean,
+    ToFloat,
 }
 
 /// Name, other accepted names, function, fewest and most arguments.
@@ -206,6 +208,8 @@ const FUNCS: &[(&str, &[&str], F, usize, usize)] = &[
     ("to_text", &["to_string", "text", "string"], F::ToText, 1, 2),
     ("to_number", &["to_decimal", "number"], F::ToNumber, 1, 1),
     ("to_integer", &["to_int", "integer"], F::ToInteger, 1, 1),
+    ("to_boolean", &["to_bool"], F::ToBoolean, 1, 1),
+    ("to_float", &[], F::ToFloat, 1, 1),
 ];
 
 /// Names of all functions (for documentation and hints).
@@ -342,7 +346,8 @@ impl Func {
             | F::NormalizeWidth
             | F::FormatDate
             | F::ToText => DataType::String,
-            F::RegexMatch => DataType::Boolean,
+            F::RegexMatch | F::ToBoolean => DataType::Boolean,
+            F::ToFloat => DataType::Float,
             F::Length
             | F::Crc32
             | F::Adler32
@@ -1048,6 +1053,8 @@ impl Func {
                     Some(n) => n.value(),
                 }
             }
+            F::ToBoolean => crate::transform::cast(&arg(0)?, DataType::Boolean)?,
+            F::ToFloat => crate::transform::cast(&arg(0)?, DataType::Float)?,
             F::ToInteger => match int(0)? {
                 Some(i) => Value::Int(i),
                 None => Value::Null,
@@ -1753,6 +1760,9 @@ mod tests {
         assert_eq!(calc("mod(数, 3)"), Value::Int(-1));
         assert_eq!(calc("to_number('▲1,200')"), d("-1200"));
         assert_eq!(calc("to_integer('12')"), Value::Int(12));
+        assert_eq!(calc("to_boolean('N')"), Value::Bool(false));
+        assert_eq!(calc("to_float('12.34')"), Value::Float(12.34));
+        assert_eq!(calc("to_boolean(空)"), Value::Null);
         assert_eq!(calc("coalesce(空, 名, 'x')"), t("　山田 太郎 "));
         assert_eq!(calc("coalesce(空, '0') "), t("0"));
         assert_eq!(calc("null_if(数, -7)"), Value::Null);
@@ -1839,5 +1849,7 @@ mod tests {
         assert!(err("format_date(日, 'yyyy-QQ')").contains("unknown letter `Q`"));
         assert!(err("to_date('2024-13-01', 'yyyy-MM-dd')").contains("does not match the pattern"));
         assert!(err("to_integer(1.5)").contains("not a whole number"));
+        assert!(err("to_boolean('maybe')").contains("valid boolean"));
+        assert!(err("to_float('not a number')").contains("valid float"));
     }
 }

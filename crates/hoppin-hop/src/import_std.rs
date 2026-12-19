@@ -800,7 +800,20 @@ fn calculation(c: &Element) -> Result<Option<(String, String)>, String> {
         "DATE_WORKING_DIFF" => format!("workdays_between({}, {})", b()?, a()?),
         "BASE64_ENCODE" => format!("regex_replace(base64_encode({}), '=+$', '')", a()?),
         "BASE64_ENCODE_PADDED" => f1("base64_encode")?,
-        "BASE64_DECODE" => f1("base64_decode")?,
+        "BASE64_DECODE" => {
+            let decoded = f1("base64_decode")?;
+            match txt(c, "value_type").unwrap_or("String") {
+                "String" => decoded,
+                "Boolean" => format!("to_boolean({decoded})"),
+                "Integer" => format!("to_integer({decoded})"),
+                "Number" => format!("to_float({decoded})"),
+                other => {
+                    return Err(format!(
+                        "calculation `{name}`: Base64 decoded type `{other}` is not supported yet"
+                    ));
+                }
+            }
+        }
         "INIT_CAP" => f1("initcap")?,
         "UPPER_CASE" => f1("upper")?,
         "LOWER_CASE" => f1("lower")?,
@@ -838,6 +851,12 @@ fn calculator(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>, String>
             kind: StepKind::Pass,
             note: None,
         }]);
+    }
+    if e.children_named("calculation").any(|c| {
+        txt(c, "calc_type") == Some("BASE64_DECODE")
+            && matches!(txt(c, "value_type"), Some("Boolean" | "Integer" | "Number"))
+    }) {
+        notes.push(format!("{}: decoded values use Hoppin's type conversions; check locale-specific formats and invalid values against Hop", s.name));
     }
     if e.children_named("calculation")
         .any(|c| txt(c, "conversion_mask").is_some())
