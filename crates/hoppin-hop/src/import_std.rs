@@ -2,6 +2,10 @@
 //! Replace in string, Value mapper, If null, ...) as `calc`, `map` and
 //! `if-null` steps.
 
+#[cfg(test)]
+#[path = "unique_consecutive_tests.rs"]
+mod unique_consecutive_tests;
+
 use hoppin_engine::definition::{PivotColumn, StepDef, StepKind};
 
 use crate::import::{column, hop_type, literal, named};
@@ -1418,8 +1422,8 @@ fn column_arg(name: &str) -> String {
 
 fn unique(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>, String> {
     let e = &s.element;
-    if flag(e, "count_rows") {
-        return Err("counting duplicates is not supported yet".into());
+    if flag(e, "count_rows") && s.type_id != "Unique" {
+        return Err("counting duplicates is not supported for this transform".into());
     }
     if flag(e, "reject_duplicate_row") {
         return Err("sending duplicates to error handling is not supported yet".into());
@@ -1432,15 +1436,25 @@ fn unique(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>, String> {
         }
         columns.push(name.to_string());
     }
-    if s.type_id == "Unique" {
-        notes.push(format!(
-            "{}: duplicates are removed across all rows, not only next to each other (the same result on sorted input)",
-            s.name
-        ));
-    }
+    let kind = if s.type_id == "Unique" {
+        StepKind::UniqueConsecutive {
+            columns,
+            count: if flag(e, "count_rows") {
+                Some(
+                    txt(e, "count_field")
+                        .ok_or("counting duplicates needs a count field")?
+                        .to_string(),
+                )
+            } else {
+                None
+            },
+        }
+    } else {
+        StepKind::Unique { columns }
+    };
     Ok(vec![StepDef {
         name: s.name.clone(),
-        kind: StepKind::Unique { columns },
+        kind,
         note: None,
     }])
 }

@@ -16,7 +16,7 @@ use hoppin_encoding::TextEncoding;
 use hoppin_excel::{ExcelOptions, ExcelSource, HeaderRow, SheetRef};
 
 use crate::RunReport;
-use crate::blocking::{Aggregate, GroupBy, Sort, Unique, sort_key};
+use crate::blocking::{Aggregate, GroupBy, Sort, Unique, UniqueConsecutive, sort_key};
 use crate::definition::{HopDef, PipelineDef, Route, StepDef, StepKind, resolve_path, substitute};
 use crate::graph;
 use crate::join::{Append, Join, JoinType, Lookup};
@@ -1634,6 +1634,10 @@ fn map_text(k: &StepKind, f: &mut impl FnMut(&str) -> String) -> StepKind {
         StepKind::Unique { columns } => StepKind::Unique {
             columns: columns.iter().map(|c| f(c)).collect(),
         },
+        StepKind::UniqueConsecutive { columns, count } => StepKind::UniqueConsecutive {
+            columns: columns.iter().map(|c| f(c)).collect(),
+            count: o(count, f),
+        },
         StepKind::Join {
             left,
             right,
@@ -2273,6 +2277,10 @@ pub(crate) fn transform(step: &StepDef) -> Result<Option<Box<dyn Transform + Sen
             mem(memory)?,
         ))),
         StepKind::Unique { columns } => Some(Box::new(Unique::new(columns.clone()))),
+        StepKind::UniqueConsecutive { columns, count } => Some(Box::new(UniqueConsecutive::new(
+            columns.clone(),
+            count.clone(),
+        ))),
         StepKind::Join {
             keys,
             right_keys,
