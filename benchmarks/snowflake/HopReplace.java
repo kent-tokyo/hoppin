@@ -48,9 +48,10 @@ public final class HopReplace {
     }
 
     public static void main(String[] args) throws Exception {
-        boolean verifyOnly = args.length == 5 && args[0].equals("--verify");
+        boolean verifyFull = args.length == 5 && args[0].equals("--verify-full");
+        boolean verifyOnly = args.length == 5 && (args[0].equals("--verify") || verifyFull);
         if (args.length != 4 && !verifyOnly)
-            throw new IllegalArgumentException("Expected [--verify] stage, target, rows, sum");
+            throw new IllegalArgumentException("Expected [--verify|--verify-full] stage, target, rows, sum");
         int offset = verifyOnly ? 1 : 0;
         String stage = table(args[offset]);
         String target = table(args[offset + 1]);
@@ -79,6 +80,19 @@ public final class HopReplace {
                     if (!result.next() || result.getLong(1) != expectedRows
                             || result.getBigDecimal(2).compareTo(expectedSum) != 0)
                         throw new IllegalStateException("Target data failed validation");
+                }
+                if (verifyFull) {
+                    String left = "SELECT PERIOD, DESCRIPTION, AMOUNT, COUNT(*) N FROM " + stage
+                            + " GROUP BY PERIOD, DESCRIPTION, AMOUNT";
+                    String right = "SELECT PERIOD, DESCRIPTION, AMOUNT, COUNT(*) N FROM " + target
+                            + " WHERE PERIOD = '" + period + "' GROUP BY PERIOD, DESCRIPTION, AMOUNT";
+                    String sql = "SELECT COUNT(*) FROM (" + left + ") a FULL OUTER JOIN (" + right + ") b ON "
+                            + "EQUAL_NULL(a.PERIOD,b.PERIOD) AND EQUAL_NULL(a.DESCRIPTION,b.DESCRIPTION) "
+                            + "AND EQUAL_NULL(a.AMOUNT,b.AMOUNT) WHERE COALESCE(a.N,0) <> COALESCE(b.N,0)";
+                    try (ResultSet mismatches = statement.executeQuery(sql)) {
+                        if (!mismatches.next() || mismatches.getLong(1) != 0)
+                            throw new IllegalStateException("Target rows differ from staging rows");
+                    }
                 }
                 return;
             }

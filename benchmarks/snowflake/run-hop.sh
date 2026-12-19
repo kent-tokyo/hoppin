@@ -14,8 +14,8 @@ case "${1:-}" in
       "--parameters=BENCH_INPUT=$BENCH_INPUT,BENCH_SCHEMA=$BENCH_SCHEMA,BENCH_STAGE_TABLE=$BENCH_STAGE_TABLE" --level=ERROR
     "$HOP_JAVA_HOME/bin/java" "${java_args[@]}" "$stage_table" "$BENCH_TARGET_TABLE" "$BENCH_ROWS" "$BENCH_SUM"
     ;;
-  verify)
-    "$HOP_JAVA_HOME/bin/java" "${java_args[@]}" --verify "$stage_table" "$BENCH_TARGET_TABLE" "$BENCH_ROWS" "$BENCH_SUM"
+  verify|verify-full)
+    "$HOP_JAVA_HOME/bin/java" "${java_args[@]}" "--$1" "$stage_table" "$BENCH_TARGET_TABLE" "$BENCH_ROWS" "$BENCH_SUM"
     ;;
-  *) echo 'usage: run-hop.sh run|verify' >&2; exit 2 ;;
+  *) echo 'usage: run-hop.sh run|verify|verify-full' >&2; exit 2 ;;
 esac

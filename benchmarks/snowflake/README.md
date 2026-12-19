@@ -50,7 +50,9 @@ and target tables must already exist and have compatible columns. Stage and
 target must be distinct. The staging table is truncated on each run. Use only
 dedicated benchmark tables. Run `bash benchmarks/snowflake/run-hop.sh run` and
 use the same script with `verify` as the comparison runner's verification
-command. Input and table parameter values must not contain commas.
+command. Use `verify-full` to compare all stage and target rows, including
+duplicates and NULLs, after the benchmark. The stage must still contain the
+same expected input. Input and table parameter values must not contain commas.
 
 Hop uses a Snowflake user stage. Hoppin's tested path uses an S3 external
 stage. The Hop helper checks period, count and sum, computes a source hash, and
