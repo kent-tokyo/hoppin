@@ -5434,6 +5434,99 @@ mod tests {
     }
 
     #[test]
+    fn pentaho_csv_input_maps_types_and_internal_directory() {
+        let dir = std::env::temp_dir().join(format!("hoppin-kettle-csv-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("files")).unwrap();
+        std::fs::write(
+            dir.join("files/input.csv"),
+            "other;id;name\nignored;12;東京\n",
+        )
+        .unwrap();
+        let path = dir.join("source.ktr");
+        let xml = r#"<transformation><info><name>csv</name></info>
+<order><hop><from>input</from><to>output</to><enabled>Y</enabled></hop></order>
+<step><name>input</name><type>CsvInput</type><filename>${Internal.Transformation.Filename.Directory}/files/input.csv</filename><separator>;</separator><enclosure>"</enclosure><header>Y</header>
+<fields><field><name>name</name><type>String</type></field><field><name>id</name><type>Integer</type></field></fields></step>
+<step><name>output</name><type>TextFileOutput</type><file><name>${Internal.Transformation.Filename.Directory}/result</name><extention>csv</extention></file><separator>,</separator><header>Y</header></step></transformation>"#;
+        std::fs::write(&path, xml).unwrap();
+        let source = HopFile::parse_kettle(xml.as_bytes()).unwrap();
+        let project = Project::find(&path);
+        let imported = convert(&source, &project, &dir, &[]).unwrap();
+        let toml = imported.definition.to_toml();
+        assert!(!toml.contains("Internal.Transformation.Filename.Directory"));
+        assert!(toml.contains("${HOPPIN_DIR}"));
+        let def = hoppin_engine::definition::parse(&toml).unwrap();
+        let opts = hoppin_engine::runner::RunOptions {
+            base_dir: dir.clone(),
+            ..Default::default()
+        };
+        let result = hoppin_engine::runner::run(&def, &opts).unwrap();
+        assert_eq!(result.report.rejected, 0);
+        assert_eq!(
+            std::fs::read_to_string(dir.join("result.csv")).unwrap(),
+            "name,id\n東京,12\n"
+        );
+        for (bad, expected) in [
+            (
+                xml.replace(r#"<enclosure>"</enclosure>"#, "<enclosure>'</enclosure>"),
+                "double-quote enclosure",
+            ),
+            (
+                xml.replace(
+                    "<header>Y</header>",
+                    "<header>Y</header><rownum_field>row</rownum_field>",
+                ),
+                "rownum_field",
+            ),
+            (
+                xml.replace(
+                    "<header>Y</header>",
+                    "<header>Y</header><include_filename>Y</include_filename>",
+                ),
+                "include_filename",
+            ),
+        ] {
+            assert!(
+                HopFile::parse_kettle(bad.as_bytes())
+                    .unwrap_err()
+                    .contains(expected)
+            );
+        }
+        let literal = r#"<transformation><step><name>grid</name><type>DataGrid</type><fields><field><name>text</name><type>String</type></field></fields><data><line><item>${Internal.Transformation.Filename.Directory}</item></line></data></step></transformation>"#;
+        let parsed = HopFile::parse_kettle(literal.as_bytes()).unwrap();
+        assert_eq!(
+            parsed.steps[0]
+                .element
+                .child("data")
+                .unwrap()
+                .child("line")
+                .unwrap()
+                .child("item")
+                .unwrap()
+                .text,
+            "${Internal.Transformation.Filename.Directory}"
+        );
+        // Missing header is false in Pentaho's XML loader.
+        let no_header = xml.replace("<header>Y</header>", "");
+        std::fs::write(dir.join("files/input.csv"), "東京;12\n").unwrap();
+        let source = HopFile::parse_kettle(no_header.as_bytes()).unwrap();
+        let imported = convert(&source, &project, &dir, &[]).unwrap();
+        let def = hoppin_engine::definition::parse(&imported.definition.to_toml()).unwrap();
+        assert_eq!(
+            hoppin_engine::runner::run(&def, &opts)
+                .unwrap()
+                .report
+                .rejected,
+            0
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.join("result.csv")).unwrap(),
+            "name,id\n東京,12\n"
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     #[ignore = "requires HOPPIN_HOP_JSON pointing to the pinned Hop JSON integration project"]
     fn enhanced_json_official_grouped_file_examples() {
         use hoppin_core::data::{DataType, Field, Row, Schema, Value};
