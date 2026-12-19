@@ -157,6 +157,16 @@ P2:
 - [ ] ファイルの増分同期（新規・変更されたファイルのみ）
 - [ ] スキーマ変更への追従（列追加・型変更。確認ステップ付き）
 
+### 今後追加するデータベース
+
+SQL Server と Oracle は実装済み。Snowflake の一括ロードを実環境で確認した後、Databricks、BigQuery の順に検討する。Databricks で毎月使う入力ファイルと検証用のワークスペースが先にそろえば、Databricks を前倒しする。
+
+- [ ] Databricks: Excel・CSV のデータを Unity Catalog のボリュームに置き、ステージで検証する。SQL ウェアハウスから `REPLACE WHERE` を実行し、既存の Delta テーブルの指定月を洗い替える
+- [ ] BigQuery: ステージ表に一括投入し、行数と設定した集計値を照合する。指定月の削除と挿入を一つのトランザクションで実行する
+- [ ] 各接続先の公開前に、実環境で CJK の識別子と値、検証エラーや空の入力での中止、指定月以外の行の保持、重複のない再実行を確認する
+
+Microsoft Fabric Warehouse と Amazon Redshift は、具体的な取り込み手順と検証に使える一時保存先がそろった段階で検討する。Azure SQL Database は認証と一括投入を実環境で確認してから対応先に加える。
+
 ## Phase 5.1 — 信頼性（0.6.1）
 
 - [x] 最後の行の時刻とキーを保存する増分チェックポイント（`incremental-key`。省略時は主キー）、`lookback`、`incremental-nulls`
@@ -229,6 +239,13 @@ Apache Hop 2.20 自身の integration-tests で測定し（[互換性レポー�
 - [ ] 子パイプラインだけが原因で Partial のワークフロー、親子ファイルの依存関係
 - [ ] Mask Fields、Enhanced JSON Output、SFTP の put / get アクション
 - [ ] Python: 多数の Hop ファイルをまとめて診断（フォルダーに対する `hoppin.import_hop`）
+
+### 注釈とコメント
+
+- [ ] Hop の Note を文章・位置・大きさ・表示設定とともに取り込む。Hoppin で表示できない設定も保持し、移行時に知らせる。Note は実行結果に影響しない
+- [ ] パイプライン・ワークフローのエディターで Note を作成・表示・編集し、Transform・Action やその設定にも説明を残せるようにする。Note の検索可能な一覧を用意し、選択した場所に移動できるようにする
+- [ ] Hop の `.hpl` / `.hwf` ファイルを使い、Note の読み込みと保存をテストする。日本語・改行・複数の Note・位置や表示設定を含める。Hop 形式への書き出しを追加する場合は、保存したファイルを Hop でも確認する
+- [ ] Hop ファイルの編集・保存時に、手書きの XML コメントをどう扱うか明文化する。対応する場合は保持し、失われる場合は保存前に警告する
 
 ## Phase 10 — Pentaho Data Integration の取り込み（0.9.1）
 

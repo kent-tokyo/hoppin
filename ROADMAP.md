@@ -157,6 +157,16 @@ Order of work: MySQL bulk load, PostgreSQL `COPY`, upsert / merge, incremental s
 - [ ] Incremental sync of files (only new or changed files)
 - [ ] Schema evolution (new columns, type changes) with a confirmation step
 
+### Additional database destinations
+
+SQL Server and Oracle are implemented. After Snowflake bulk loading is verified in a live environment, consider Databricks followed by BigQuery; start with Databricks when recurring input files and a workspace for integration testing are available.
+
+- [ ] Databricks: load Excel and CSV through a Unity Catalog volume, validate in staging, and replace the selected month in an existing Delta table with `REPLACE WHERE` through a SQL warehouse.
+- [ ] BigQuery: batch-load into staging, reconcile row counts and configured totals, and replace the selected month with a transactional `DELETE` and `INSERT`.
+- [ ] Before releasing each connector, test CJK identifiers and values, validation failures, empty input, preservation of other months, and duplicate-free reruns in a live environment.
+
+Consider Microsoft Fabric Warehouse and Amazon Redshift when a concrete ingestion workflow and staging location are available for testing. Verify Azure SQL Database authentication and bulk loading before listing it as supported.
+
 ## Phase 5.1 — Reliability (0.6.1)
 
 - [x] Incremental checkpoints with the time and the key of the last row (`incremental-key`, default the primary key), `lookback`, `incremental-nulls`
@@ -229,6 +239,13 @@ Measured on Apache Hop 2.20's own integration tests ([compatibility report](docs
 - [ ] Workflows that are partial only because of their child pipelines; dependencies between parent and child files
 - [ ] Mask Fields, Enhanced JSON Output, SFTP put / get actions
 - [ ] Python: diagnose many Hop files at once (`hoppin.import_hop` over a folder)
+
+### Notes and comments
+
+- [ ] Import Hop notes with their text, position, size, and display settings; preserve settings Hoppin cannot display and report them during migration. Notes do not affect execution.
+- [ ] In the pipeline and workflow editor, create, display, and edit notes and add descriptions to transforms, actions, and their settings. Provide a searchable note list that navigates to the selected note.
+- [ ] Test note import and save with Hop `.hpl` / `.hwf` files, including Japanese text, line breaks, multiple notes, and layout and display settings. If Hop-format export is added, verify the saved files in Hop too.
+- [ ] Define how hand-written XML comments are handled when editing and saving Hop files. Preserve them where supported; warn before saving if they would be lost.
 
 ## Phase 10 — Pentaho Data Integration import (0.9.1)
 
