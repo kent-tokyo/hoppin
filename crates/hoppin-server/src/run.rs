@@ -1257,6 +1257,31 @@ when = "false"
     }
 
     #[test]
+    fn preview_json_group_output_never_creates_the_target() {
+        let (dir, mut pipeline) = setup();
+        let output = pipeline
+            .steps
+            .iter_mut()
+            .find(|step| step.name == "小口出力")
+            .unwrap();
+        output.ty = "json-group-output".into();
+        output.fields = vec![
+            Field {
+                key: "file".into(),
+                value: "\"untouched.json\"".into(),
+            },
+            Field {
+                key: "config".into(),
+                value: "{ output = \"json\", fields = [] }".into(),
+            },
+        ];
+        let result = preview(&pipeline, "小口出力", &[], dir.path());
+        assert_eq!(result.problem, None);
+        assert_eq!(result.routes[0].rows, [["みかん", "3"]]);
+        assert!(!dir.path().join("untouched.json").exists());
+    }
+
+    #[test]
     fn passwords_named_only_in_a_url_can_be_given() {
         // The editor writes `${DB_PASSWORD}` into the URL without declaring
         // DB_PASSWORD; the password typed in the page must still be used.
