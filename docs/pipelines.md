@@ -291,6 +291,8 @@ Operators: `+`, `-`, `*`, `/`, `%`, `||` (joins text; an empty value joins as no
 
 Imported Hop String Cut steps use `hop_string_cut(s, from, to)`, which follows Hop's zero-based UTF-16 positions and negative offsets. If a cut splits a surrogate pair, the row is rejected: a lone surrogate cannot be represented as Hoppin text.
 
+`iso_week_year(date)` returns the year of the ISO week. `date_to_jde_julian(date)` converts a date from 1900 onward to JD Edwards CYYDDD; `jde_julian_to_date(number)` converts a whole number back to a date. Invalid day-of-year values are rejected. Hoppin dates end at year 65535; Hop may accept a wider range. The ISO function uses a proleptic Gregorian calendar; Hop's historical calendar and time zone can differ. The Hop Calculator importer accepts the default Integer output type for ISO week-year and date-to-JDE, and Date for JDE-to-date; other declared output types stop import.
+
 Date patterns: `yyyy`, `yy`, `MM`, `M`, `dd`, `d`, `HH`, `mm`, `ss`, `SSS`; other characters (`/`, `-`, `年`) stand for themselves, letters go in single quotes (`'T'`). Regular expression patterns and date patterns are text in quotes, checked before the run starts.
 
 A `calc` column's type follows from its expression: `数量 * 2` with an integer column is an integer, `数量 * 単価` a decimal, `format_date(...)` text, `coalesce(数量, '0')` an integer (the text `'0'` is read as a number).

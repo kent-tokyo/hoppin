@@ -1387,6 +1387,19 @@ fn run_checked_official(project: &std::path::Path, name: &str) {
     assert!(ok, "{name}: {out}{err}");
 }
 
+#[test]
+#[ignore = "requires HOPPIN_HOP_TRANSFORMS pointing to the pinned Hop transforms project"]
+fn hop_calculator_jde_official_golden_tests() {
+    let source = PathBuf::from(
+        std::env::var_os("HOPPIN_HOP_TRANSFORMS").expect("set HOPPIN_HOP_TRANSFORMS"),
+    );
+    let dir = std::env::temp_dir().join(format!("hoppin-hop-jde-golden-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    copy_dir(&source, &dir);
+    run_checked_official(&dir, "0011-calculator-jde-julian UNIT");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// The 0108 verification pipeline reads the output of this earlier pipeline.
 /// Check the source and converted steps before allowing its one local output.
 fn prepare_0108_dataset(project: &std::path::Path) {

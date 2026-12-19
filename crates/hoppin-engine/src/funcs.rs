@@ -72,6 +72,9 @@ enum F {
     DayOfWeek,
     DayOfYear,
     WeekOfYear,
+    IsoWeekYear,
+    DateToJdeJulian,
+    JdeJulianToDate,
     Hour,
     Minute,
     Second,
@@ -179,6 +182,9 @@ const FUNCS: &[(&str, &[&str], F, usize, usize)] = &[
     ("day_of_week", &["weekday", "dayofweek"], F::DayOfWeek, 1, 1),
     ("day_of_year", &["dayofyear"], F::DayOfYear, 1, 1),
     ("week_of_year", &["week", "iso_week"], F::WeekOfYear, 1, 1),
+    ("iso_week_year", &[], F::IsoWeekYear, 1, 1),
+    ("date_to_jde_julian", &[], F::DateToJdeJulian, 1, 1),
+    ("jde_julian_to_date", &[], F::JdeJulianToDate, 1, 1),
     ("hour", &[], F::Hour, 1, 1),
     ("minute", &[], F::Minute, 1, 1),
     ("second", &[], F::Second, 1, 1),
@@ -363,6 +369,8 @@ impl Func {
             | F::DayOfWeek
             | F::DayOfYear
             | F::WeekOfYear
+            | F::IsoWeekYear
+            | F::DateToJdeJulian
             | F::Hour
             | F::Minute
             | F::Second
@@ -412,7 +420,7 @@ impl Func {
             F::AddHours | F::AddMinutes | F::AddSeconds | F::ToTimestamp | F::ToTimestampHop => {
                 DataType::Timestamp
             }
-            F::ToDate => DataType::Date,
+            F::ToDate | F::JdeJulianToDate => DataType::Date,
             F::ToNumber => match a() {
                 t @ (DataType::Decimal { .. } | DataType::Integer | DataType::Float) => t,
                 _ => numeric(DataType::String),
@@ -915,6 +923,58 @@ impl Func {
                 part(&|t| days(t.date) - days(Date::new(t.date.year, 1, 1).unwrap()) + 1)?
             }
             F::WeekOfYear => part(&|t| iso_week(t.date))?,
+            F::IsoWeekYear => part(&|t| {
+                let year = i64::from(t.date.year);
+                let thursday = i64::from(t.date.day) + 4 - iso_weekday(t.date);
+                if t.date.month == 1 && thursday < 1 {
+                    year - 1
+                } else if t.date.month == 12 && thursday > 31 {
+                    year + 1
+                } else {
+                    year
+                }
+            })?,
+            F::DateToJdeJulian => match date(0)? {
+                None => Value::Null,
+                Some(t) if t.date.year < 1900 => {
+                    return Err(format!(
+                        "date_to_jde_julian(): date {} is before 1900",
+                        t.date
+                    ));
+                }
+                Some(t) => {
+                    let first = Date::new(t.date.year, 1, 1).expect("valid year");
+                    Value::Int(
+                        (i64::from(t.date.year) - 1900) * 1000 + days(t.date) - days(first) + 1,
+                    )
+                }
+            },
+            F::JdeJulianToDate => match int(0)? {
+                None => match arg(0)? {
+                    Value::Null => Value::Null,
+                    Value::Text(s) if s.trim().is_empty() => Value::Null,
+                    _ => {
+                        return Err(
+                            "jde_julian_to_date(): input is outside the integer range".into()
+                        );
+                    }
+                },
+                Some(julian) => {
+                    let year = 1900_i64.checked_add(julian / 1000);
+                    let ordinal = julian % 1000;
+                    let result = year
+                        .and_then(|y| u16::try_from(y).ok())
+                        .filter(|y| julian >= 1 && *y >= 1900)
+                        .and_then(|y| {
+                            let jan1 = Date::new(y, 1, 1)?;
+                            let date = from_days(days(jan1) + ordinal - 1)?;
+                            (ordinal >= 1 && date.year == y).then_some(date)
+                        });
+                    Value::Date(result.ok_or_else(|| {
+                        format!("jde_julian_to_date(): invalid Julian date `{julian}`")
+                    })?)
+                }
+            },
             F::Hour => part(&|t| t.hour as i64)?,
             F::Minute => part(&|t| t.minute as i64)?,
             F::Second => part(&|t| t.second as i64)?,
@@ -1981,6 +2041,32 @@ mod tests {
         assert_eq!(calc("last_day('2023-02-10')"), date(2023, 2, 28));
         assert_eq!(calc("day_of_week(日)"), Value::Int(3));
         assert_eq!(calc("week_of_year('2021-01-03')"), Value::Int(53));
+        assert_eq!(calc("iso_week_year('2021-01-03')"), Value::Int(2020));
+        assert_eq!(calc("iso_week_year('2019-12-30')"), Value::Int(2020));
+        assert_eq!(calc("iso_week_year('2021-01-04')"), Value::Int(2021));
+        assert_eq!(calc("iso_week_year(空)"), Value::Null);
+        assert_eq!(calc("date_to_jde_julian('1900-01-01')"), Value::Int(1));
+        assert_eq!(calc("date_to_jde_julian('1995-01-01')"), Value::Int(95001));
+        assert_eq!(calc("date_to_jde_julian('2000-12-31')"), Value::Int(100366));
+        assert_eq!(calc("jde_julian_to_date(100366)"), date(2000, 12, 31));
+        assert_eq!(calc("jde_julian_to_date(109001)"), date(2009, 1, 1));
+        assert_eq!(calc("jde_julian_to_date(1)"), date(1900, 1, 1));
+        assert_eq!(calc("jde_julian_to_date(空)"), Value::Null);
+        assert_eq!(calc("jde_julian_to_date('')"), Value::Null);
+        for expression in [
+            "date_to_jde_julian('1899-12-31')",
+            "jde_julian_to_date(0)",
+            "jde_julian_to_date(99366)",
+            "jde_julian_to_date(366)",
+            "jde_julian_to_date(100000)",
+            "jde_julian_to_date(-1)",
+            "jde_julian_to_date(100001.5)",
+            "jde_julian_to_date(99999999999999999999.0)",
+        ] {
+            let mut parsed = parse(expression).unwrap();
+            parsed.resolve(&schema()).unwrap();
+            assert!(parsed.value(&row()).is_err(), "{expression}");
+        }
         // 2026-12-18 is a Friday.
         assert_eq!(
             calc("workdays_between('2026-12-18', '2026-12-21')"),
