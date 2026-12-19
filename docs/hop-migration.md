@@ -98,6 +98,10 @@ Calculator `BASE64_DECODE` retains declared String, Boolean, Integer and Number 
 
 Hop File exists becomes `file-exists`: local paths are resolved relative to the Hoppin definition, and the existence and optional type columns are retained. Remote VFS URLs, non-text paths and unresolved variables reject rows; adding filenames to Hop result files stops import. Verify relative paths against the original working directory.
 
+### Calculator week numbering
+
+Hop Calculator `WEEK_OF_YEAR` uses the Java runtime's locale-dependent week rules, which a Hop file does not record. Imported definitions default to Sunday as the first day and one minimum day in week 1. Set `HOPPIN_HOP_WEEK_FIRST_DAY` (Monday = 1 through Sunday = 7) and `HOPPIN_HOP_WEEK_MIN_DAYS` (1 through 7) with `--param`, an environment file or environment variables to match the source runtime. For ISO rules use `1` and `4`. The calculation uses a proleptic Gregorian calendar and the Hoppin date/time value; historical Java calendar cutovers and time-zone conversions may differ. `WEEK_OF_YEAR_ISO8601` remains independent of these settings.
+
 ## `hoppin hop compare`
 
 ```sh

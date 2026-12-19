@@ -16,6 +16,10 @@ use crate::import::{column, hop_type, literal, named};
 use crate::model::Step;
 use crate::xml::Element;
 
+#[cfg(test)]
+#[path = "week_number_tests.rs"]
+mod week_number_tests;
+
 /// Text of a child element; `None` when missing or empty.
 fn txt<'a>(e: &'a Element, name: &str) -> Option<&'a str> {
     e.text_of(name).map(str::trim).filter(|t| !t.is_empty())
@@ -758,7 +762,7 @@ fn calculation(c: &Element) -> Result<Option<(String, String)>, String> {
     let name = txt(c, "field_name").ok_or("a calculation without a field name")?;
     let ty = txt(c, "calc_type").unwrap_or("NONE");
     let expected = match ty {
-        "YEAR_OF_DATE_ISO8601" | "DATE_TO_JDE_JULIAN" => Some("Integer"),
+        "WEEK_OF_YEAR" | "YEAR_OF_DATE_ISO8601" | "DATE_TO_JDE_JULIAN" => Some("Integer"),
         "JDE_JULIAN_TO_DATE" => Some("Date"),
         _ => None,
     };
@@ -825,6 +829,10 @@ fn calculation(c: &Element) -> Result<Option<(String, String)>, String> {
         // Hop counts Sunday = 1 … Saturday = 7.
         "DAY_OF_WEEK" => format!("day_of_week({}) % 7 + 1", a()?),
         "WEEK_OF_YEAR_ISO8601" => f1("week_of_year")?,
+        "WEEK_OF_YEAR" => format!(
+            "hop_week_of_year({}, ${{HOPPIN_HOP_WEEK_FIRST_DAY:-7}}, ${{HOPPIN_HOP_WEEK_MIN_DAYS:-1}})",
+            a()?
+        ),
         "QUARTER_OF_DATE" => f1("quarter")?,
         "HOUR_OF_DAY" => f1("hour")?,
         "MINUTE_OF_HOUR" => f1("minute")?,
@@ -903,6 +911,11 @@ fn calculator(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>, String>
         )
     }) {
         notes.push(format!("{}: JDE dates use Hoppin's date range (1900–65535) and whole-number input; Hop accepts a wider range, may convert fractional inputs differently, and uses the local time zone", s.name));
+    }
+    if e.children_named("calculation")
+        .any(|c| txt(c, "calc_type") == Some("WEEK_OF_YEAR"))
+    {
+        notes.push(format!("{}: Hop week numbering depends on the Java locale. Defaults are Sunday/1 day; set HOPPIN_HOP_WEEK_FIRST_DAY (Monday=1, Sunday=7) and HOPPIN_HOP_WEEK_MIN_DAYS to match Hop. Historical calendar and time zone may differ", s.name));
     }
     if e.children_named("calculation")
         .any(|c| txt(c, "calc_type") == Some("YEAR_OF_DATE_ISO8601"))
@@ -2379,6 +2392,13 @@ mod tests {
             ),
             "iso_week_year(日)"
         );
+        assert_eq!(
+            e(
+                "<field_name>n</field_name><calc_type>WEEK_OF_YEAR</calc_type><field_a>日</field_a><value_type>Integer</value_type>"
+            ),
+            "hop_week_of_year(日, ${HOPPIN_HOP_WEEK_FIRST_DAY:-7}, ${HOPPIN_HOP_WEEK_MIN_DAYS:-1})"
+        );
+        assert!(c("<field_name>n</field_name><calc_type>WEEK_OF_YEAR</calc_type><field_a>日</field_a><value_type>String</value_type>").unwrap_err().contains("output type"));
         assert_eq!(
             e(
                 "<field_name>n</field_name><calc_type>DATE_TO_JDE_JULIAN</calc_type><field_a>日</field_a><value_type>Integer</value_type>"
