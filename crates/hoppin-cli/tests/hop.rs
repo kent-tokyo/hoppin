@@ -1185,6 +1185,101 @@ fn hop_formula_integer_rounding_and_blank_inputs() {
 
 #[test]
 #[ignore = "requires HOPPIN_HOP_TRANSFORMS pointing to the pinned Hop transforms project"]
+fn hop_calculator_base64_official_golden_test() {
+    let source = PathBuf::from(
+        std::env::var_os("HOPPIN_HOP_TRANSFORMS").expect("set HOPPIN_HOP_TRANSFORMS"),
+    );
+    let dir = std::env::temp_dir().join(format!(
+        "hoppin-hop-calculator-golden-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    copy_dir(&source, &dir);
+    let input = dir.join("metadata/unit-test/0011-calculator-base64 UNIT.json");
+    let (ok, out, err) = hoppin(&["hop", "import", input.to_str().unwrap()]);
+    assert!(ok, "{out}{err}");
+    let imported = dir.join("metadata/unit-test/0011-calculator-base64 UNIT.test.toml");
+    let (ok, out, err) = hoppin(&["test", imported.to_str().unwrap()]);
+    assert!(ok, "{out}{err}");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// A curated set of independent Hop unit tests with no external input/output
+/// transforms. Run only against a copied pinned project: test runs execute the
+/// pipeline, so the list must not contain database, shell, network or file sinks.
+#[test]
+#[ignore = "requires HOPPIN_HOP_TRANSFORMS pointing to the pinned Hop transforms project"]
+fn hop_pure_transforms_official_golden_tests() {
+    let source = PathBuf::from(
+        std::env::var_os("HOPPIN_HOP_TRANSFORMS").expect("set HOPPIN_HOP_TRANSFORMS"),
+    );
+    let dir = std::env::temp_dir().join(format!("hoppin-hop-pure-golden-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    copy_dir(&source, &dir);
+    let tests = dir.join("metadata/unit-test");
+    for name in [
+        "0003-field-splitter-delimiter UNIT",
+        "0003-field-splitter-id UNIT",
+        "0003-field-splitter-keep-field UNIT",
+        "0006-groupby-ignore-aggregate UNIT",
+        "0007-analytic-query-no-group UNIT",
+        "0007-analytic-query-with-group UNIT",
+        "0008-append UNIT",
+        "0011-calculator-base64 UNIT",
+        "0011-calculator-basics UNIT",
+        "0013-row-generator UNIT",
+        "0014-merge-join UNIT",
+        "0014-merge-join-double-fields UNIT",
+        "0016-coalesce-fields UNIT",
+        "0019-split-field-to-rows-basic UNIT",
+        "0019-split-field-to-rows-enclosure UNIT",
+        "0020-row-normaliser-mixed-types UNIT",
+        "0020-row-normaliser-multiple-targets UNIT",
+        "0020-row-normaliser-single-target UNIT",
+        "0021-row-denormaliser UNIT",
+        "0022-stream-lookup UNIT",
+        "0022-stream-lookup-default-variables UNIT",
+        "0024-if-null-all-fields UNIT",
+        "0024-if-null-specific-fields UNIT",
+        "0026-replace-in-string UNIT",
+        "0026-replace-in-string-with-backslash UNIT",
+        "0030-data-grid UNIT",
+        "0036-rows-filter-disabled-hop UNIT",
+        "0042-formula-basic-computations UNIT",
+        "0042-formula-logical UNIT",
+        "0042-formula-logical-error UNIT",
+        "0042-formula-nested-replace UNIT",
+        "0042-formula-use-fields-created-in-previous-formula UNIT",
+        "0044-join-rows UNIT",
+        "0045-value-mapper UNIT",
+        "0045-value-mapper-empty-string UNIT",
+        "0057-filter-rows-basic-old UNIT",
+        "0067-data-validator-allowed UNIT",
+        "0067-data-validator-numeric UNIT",
+        "0074-selet-values-metadata-rounding-type UNIT",
+        "0076-concat-fields-with-enclosure UNIT",
+        "0077-merge-rows UNIT",
+        "0077-merge-rows-align UNIT",
+        "0077-merge-rows-align-off UNIT",
+        "0077-merge-rows-diff UNIT",
+        "0077-merge-rows-passthrough UNIT",
+        "0090-sort-rows UNIT",
+        "0114-vector-conversions UNIT",
+        "0119-mask-fields UNIT",
+        "0120-mask-fields-normalize UNIT",
+    ] {
+        let input = tests.join(format!("{name}.json"));
+        let (ok, out, err) = hoppin(&["hop", "import", "--force", input.to_str().unwrap()]);
+        assert!(ok, "{name}: {out}{err}");
+        let imported = tests.join(format!("{name}.test.toml"));
+        let (ok, out, err) = hoppin(&["test", imported.to_str().unwrap()]);
+        assert!(ok, "{name}: {out}{err}");
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+#[ignore = "requires HOPPIN_HOP_TRANSFORMS pointing to the pinned Hop transforms project"]
 fn hop_formula_official_golden_tests() {
     let source = PathBuf::from(
         std::env::var_os("HOPPIN_HOP_TRANSFORMS").expect("set HOPPIN_HOP_TRANSFORMS"),

@@ -87,6 +87,9 @@ Hop's SFTP get and put actions, including named `sftp-connection` metadata, beco
 
 CSV input assigns declared fields by matching header names first and then assigning remaining columns in order, as Hop does. With no header it assigns by position. Plain integer, number and boolean fields are converted; fields with explicit formats or unsupported types remain text and are named in the import notes. Hoppin's NULL markers, duplicate header normalization, malformed rows and locale-specific conversions can differ, so verify the imported results on the source data.
 
+
+Calculator `BASE64_DECODE` retains declared String, Boolean, Integer and Number output types, including for subsequent calculations in the same transform. Other decoded types stop import. Hoppin uses its own text-to-type conversions; check locale-specific formats and invalid input handling against Hop.
+
 ## `hoppin hop compare`
 
 ```sh

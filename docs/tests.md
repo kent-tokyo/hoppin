@@ -81,3 +81,14 @@ In the web editor (`hoppin serve`), **Tests** lists the test files in the folder
 `hoppin hop import` converts Hop pipeline unit tests (`metadata/unit-test/<name>.json`) into `<name>.test.toml` next to them, with their golden and input data sets (`metadata/dataset/*.json`, CSV files in the project's data sets folder) and field mappings; the pipeline the test runs is imported too. Importing a workflow that runs tests (`Run pipeline unit tests`) imports its tests as well and turns the action into `run-tests`. Variable values carry over as `[parameters]`. Database replacements are not carried over (a note says so), and tests with tweaks (removing or bypassing transforms) are not imported yet.
 
 The data sets' field types and formats carry over as `types` and `formats`. On the unit tests of Hop 2.20's `transforms` integration-test project, 182 of 184 import; 61 of their pipelines import today, and 51 of those tests pass with `typed` comparison. The [compatibility report](hop-compat-report.md) tracks this number.
+
+## Reproducing the curated Hop golden tests
+
+The repository includes 49 selected Hop 2.20.0-rc1 transform unit tests whose pipelines have no database, shell, network or file-output transforms. They cover only the selected cases; passing them does not establish the output match rate of an entire Hop project. The test copies the `transforms` project before importing and running the pipelines.
+
+```sh
+HOPPIN_HOP_TRANSFORMS=/path/to/apache-hop/integration-tests/transforms \
+  cargo test -p hoppin --test hop hop_pure_transforms_official_golden_tests -- --ignored
+```
+
+For the reference corpus, use Apache Hop commit `f7b464dbf123de6832f79dc0e53a0673066c9d51`. Other Hop versions may change the fixtures.

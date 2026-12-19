@@ -81,3 +81,14 @@ Web エディター（`hoppin serve`）の「テスト」では、`hoppin serve`
 `hoppin hop import` は、Hop のパイプラインユニットテスト（`metadata/unit-test/<名前>.json`）を、隣の `<名前>.test.toml` に変換します。ゴールデン・入力データセット（`metadata/dataset/*.json` と、プロジェクトのデータセットフォルダーの CSV）とフィールドの対応も引き継ぎ、テスト対象のパイプラインも取り込みます。テストを実行するワークフロー（`Run pipeline unit tests`）を取り込むと、そのテストも取り込み、アクションは `run-tests` になります。変数の値は `[parameters]` になります。データベースの置き換えは引き継がず（注記が出ます）、Transform を除外・迂回する tweak のあるテストはまだ取り込めません。
 
 データセットのフィールドの型と書式は `types` と `formats` になります。Hop 2.20 の integration-tests にある `transforms` プロジェクトでは、ユニットテスト 184 件のうち 182 件を取り込めます。そのうちパイプラインも取り込めるのは現在 61 件で、`typed` で照合して 51 件のテストが成功します。この数は[互換性レポート](hop-compat-report.ja.md)で追跡します。
+
+## 選定した Hop ゴールデンテストの再実行
+
+Hop 2.20.0-rc1 の Transform 単体テストから、データベース、シェル、ネットワーク、ファイル出力を使わない 49 件を選んでいる。選定したケースだけの結果であり、Hop プロジェクト全体の出力一致率を示すものではない。テストは `transforms` プロジェクトをコピーしてからパイプラインを取り込み、実行する。
+
+```sh
+HOPPIN_HOP_TRANSFORMS=/path/to/apache-hop/integration-tests/transforms \
+  cargo test -p hoppin --test hop hop_pure_transforms_official_golden_tests -- --ignored
+```
+
+基準データには Apache Hop のコミット `f7b464dbf123de6832f79dc0e53a0673066c9d51` を使う。別のバージョンではテストデータが変わる場合がある。

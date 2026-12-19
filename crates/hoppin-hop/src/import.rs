@@ -5848,6 +5848,48 @@ mod tests {
     }
 
     #[test]
+    fn calculator_base64_decode_preserves_declared_types_and_dependencies() {
+        let dir =
+            std::env::temp_dir().join(format!("hoppin-calculator-types-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let hpl = dir.join("typed.hpl");
+        std::fs::write(&hpl, r#"<pipeline><info><name>typed</name></info>
+<order><hop><from>source</from><to>calc</to><enabled>Y</enabled></hop><hop><from>calc</from><to>output</to><enabled>Y</enabled></hop></order>
+<transform><name>source</name><type>DataGrid</type><fields><field><name>b</name><type>String</type></field><field><name>i</name><type>String</type></field><field><name>n</name><type>String</type></field></fields><data><line><item>ZmFsc2U=</item><item>MTIz</item><item>MTIuMzQ=</item></line></data></transform>
+<transform><name>calc</name><type>Calculator</type>
+<calculation><calc_type>BASE64_DECODE</calc_type><field_name>flag</field_name><field_a>b</field_a><value_type>Boolean</value_type></calculation>
+<calculation><calc_type>BASE64_DECODE</calc_type><field_name>count</field_name><field_a>i</field_a><value_type>Integer</value_type></calculation>
+<calculation><calc_type>BASE64_DECODE</calc_type><field_name>amount</field_name><field_a>n</field_a><value_type>Number</value_type></calculation>
+<calculation><calc_type>ADD</calc_type><field_name>double</field_name><field_a>count</field_a><field_b>count</field_b><value_type>Integer</value_type></calculation></transform>
+<transform><name>output</name><type>TextFileOutput</type><file><name>out</name><extention>csv</extention></file><separator>,</separator><header>Y</header></transform></pipeline>"#).unwrap();
+        let imported = import(&hpl, &[]).unwrap();
+        let toml = imported.definition.to_toml();
+        assert!(toml.contains("to_boolean(base64_decode(b))"));
+        assert!(toml.contains("to_integer(base64_decode(i))"));
+        assert!(toml.contains("to_float(base64_decode(n))"));
+        let definition = hoppin_engine::definition::parse(&toml).unwrap();
+        let options = hoppin_engine::runner::RunOptions {
+            base_dir: dir.clone(),
+            ..Default::default()
+        };
+        let result = hoppin_engine::runner::run(&definition, &options).unwrap();
+        assert_eq!(result.report.rejected, 0);
+        let csv = std::fs::read_to_string(dir.join("out.csv")).unwrap();
+        assert!(csv.contains("false,123,12.34,246"), "{csv}");
+        let xml = std::fs::read_to_string(&hpl).unwrap().replace(
+            "<value_type>Boolean</value_type>",
+            "<value_type>Binary</value_type>",
+        );
+        std::fs::write(&hpl, xml).unwrap();
+        assert!(
+            import(&hpl, &[])
+                .unwrap_err()
+                .contains("decoded type `Binary`")
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn clone_row_import_runs_with_flags_and_count() {
         let dir = std::env::temp_dir().join(format!("hoppin-clone-import-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
