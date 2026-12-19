@@ -108,6 +108,10 @@ class S3FixtureTest(unittest.TestCase):
         transforms = {t.findtext('type'): t for t in root.findall('transform')}
         self.assertEqual(transforms['CSVInput'].findtext('newline_possible'), 'Y')
         self.assertEqual(transforms['TextFileOutput'].findtext('enclosure_forced'), 'Y')
+        excel = ET.parse(directory / 'hop-s3-excel.hpl').getroot()
+        inputs = [t for t in excel.findall('transform') if t.findtext('type') == 'ExcelInput']
+        self.assertEqual(len(inputs), 1)
+        self.assertEqual(inputs[0].findtext('file/name'), '${BENCH_INPUT}')
 
 
 if __name__ == '__main__':

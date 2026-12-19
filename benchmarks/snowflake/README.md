@@ -116,3 +116,9 @@ Japanese text, empty fields, and the default NULL tokens `NULL`, `null`, and
 `\N`. Both paths loaded its eight rows through the shared S3 stage and the
 results passed `verify-full` on the dedicated Snowflake account. This is a
 fixed set of cases and does not establish general CSV or failure equivalence.
+
+Use `run-s3-excel` in place of `run-s3` for the provided XLSX sample. The
+Excel pipeline reads the `Sales` sheet with a header and all three fields as
+strings. A 100,000-row string-cell workbook was checked against Hoppin with
+`verify-full` on the dedicated account. Other sheets, formulas, dates and
+number formatting require separate tests.
