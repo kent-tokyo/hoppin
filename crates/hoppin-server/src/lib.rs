@@ -576,7 +576,7 @@ struct Started {
 
 async fn pipeline_run(Json(r): Json<run::RunRequest>) -> Json<Started> {
     Json(Started {
-        id: run::start(r.pipeline, r.secrets, base_dir()).await,
+        id: run::start_profiled(r.pipeline, r.secrets, base_dir(), r.profile_steps).await,
     })
 }
 

@@ -51,6 +51,8 @@ pub struct PreviewRequest {
 pub struct RunRequest {
     pub pipeline: Pipeline,
     #[serde(default)]
+    pub profile_steps: bool,
+    #[serde(default)]
     pub secrets: Vec<(String, String)>,
 }
 
@@ -97,6 +99,8 @@ pub struct Column {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Count {
     pub step: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub processing_ns: Option<u64>,
     pub rows_in: u64,
     pub rows_out: u64,
     pub skipped: u64,
@@ -109,6 +113,7 @@ impl From<&StepReport> for Count {
     fn from(r: &StepReport) -> Count {
         Count {
             step: r.name.clone(),
+            processing_ns: r.processing_ns,
             rows_in: r.rows_in,
             rows_out: r.rows_out,
             skipped: r.skipped,
@@ -473,7 +478,7 @@ pub async fn pipeline_of(id: u64) -> Option<Pipeline> {
 /// Runs the pipeline of run `id` again.
 pub async fn again(id: u64, secrets: Vec<(String, String)>, base_dir: PathBuf) -> Option<u64> {
     let p = pipeline_of(id).await?;
-    Some(start_job(p, secrets, base_dir, Some(id), None, None).await)
+    Some(start_job(p, secrets, base_dir, Some(id), None, None, false).await)
 }
 
 /// Runs the workflow of run `id` again from the action that failed, so the
@@ -504,7 +509,7 @@ pub async fn resume(
         .find(|a| !a.ok && a.depth == 0)
         .map(|a| a.name.clone())
         .ok_or_else(|| format!("run {id} has no failed action to resume from"))?;
-    Ok(start_job(p, secrets, base_dir, Some(id), None, Some(failed)).await)
+    Ok(start_job(p, secrets, base_dir, Some(id), None, Some(failed), false).await)
 }
 
 /// Answer of `GET /api/pipeline/run/{id}`.
@@ -529,13 +534,22 @@ fn jobs() -> &'static Mutex<Vec<Arc<Job>>> {
 
 /// Starts the whole pipeline on its own thread; follow it with [`status`].
 pub async fn start(p: Pipeline, secrets: Vec<(String, String)>, base_dir: PathBuf) -> u64 {
-    start_job(p, secrets, base_dir, None, None, None).await
+    start_profiled(p, secrets, base_dir, false).await
+}
+
+pub async fn start_profiled(
+    p: Pipeline,
+    secrets: Vec<(String, String)>,
+    base_dir: PathBuf,
+    profile_steps: bool,
+) -> u64 {
+    start_job(p, secrets, base_dir, None, None, None, profile_steps).await
 }
 
 /// Starts `p` for a schedule (no secrets: passwords come from environment
 /// variables); `trigger` names it in the history.
 pub async fn start_triggered(p: Pipeline, base_dir: PathBuf, trigger: String) -> u64 {
-    start_job(p, Vec::new(), base_dir, None, Some(trigger), None).await
+    start_job(p, Vec::new(), base_dir, None, Some(trigger), None, false).await
 }
 
 /// Whether run `id` is still going.
@@ -550,6 +564,7 @@ async fn start_job(
     again_of: Option<u64>,
     trigger: Option<String>,
     resume_from: Option<String>,
+    profile_steps: bool,
 ) -> u64 {
     let started_at = history::now_millis();
     let stored = match history::store() {
@@ -567,7 +582,11 @@ async fn start_job(
         started_at,
         again_of,
         trigger,
-        progress: Arc::new(Progress::new()),
+        progress: Arc::new(if profile_steps {
+            Progress::profiled()
+        } else {
+            Progress::new()
+        }),
         cancel: Arc::new(AtomicBool::new(false)),
         started: Instant::now(),
         answer: Mutex::new(None),
@@ -718,6 +737,7 @@ fn run_with(
         }
     };
     let reject_file = watch.reject_file.clone();
+    let progress = watch.progress.clone();
     let opts = RunOptions {
         progress: watch.progress,
         cancel: watch.cancel,
@@ -737,7 +757,12 @@ fn run_with(
             answer.rejected = r.report.rejected;
             answer.rejected_rows = reject_file.is_some_and(|f| f.exists());
         }
-        Err(e) => answer.problem = Some(Problem::from_engine(e, Some(p))),
+        Err(e) => {
+            answer.problem = Some(Problem::from_engine(e, Some(p)));
+            if let Some(progress) = progress {
+                answer.counts = progress.snapshot().iter().map(Count::from).collect();
+            }
+        }
     }
     answer.millis = started.elapsed().as_millis() as u64;
     answer
@@ -1490,6 +1515,29 @@ when = "false"
         assert_eq!(a.state, Some(RunState::RolledBack));
         assert!(a.output_states.iter().all(|o| o.state == "rolled-back"));
         assert!(!a.output_states.is_empty());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn step_timing_is_opt_in_and_survives_serialization() {
+        let (dir, p) = setup();
+        let id = start_profiled(p, Vec::new(), dir.path().to_path_buf(), true).await;
+        let answer = wait(id).await;
+        assert_eq!(answer.problem, None);
+        assert_eq!(answer.counts.len(), 4);
+        assert!(answer.counts.iter().all(|c| c.processing_ns.is_some()));
+        assert!(answer.counts.iter().any(|c| c.processing_ns.unwrap() > 0));
+        let encoded = serde_json::to_string(&answer).unwrap();
+        let decoded: RunAnswer = serde_json::from_str(&encoded).unwrap();
+        assert_eq!(
+            decoded.counts[0].processing_ns,
+            answer.counts[0].processing_ns
+        );
+        // Old run history has no timing field.
+        let old = r#"{"step":"old","rows_in":1,"rows_out":1,"skipped":0,"rejected":0,"to_false":0,"to_error":0}"#;
+        assert_eq!(
+            serde_json::from_str::<Count>(old).unwrap().processing_ns,
+            None
+        );
     }
 
     #[tokio::test(flavor = "multi_thread")]

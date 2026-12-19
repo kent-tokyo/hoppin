@@ -173,6 +173,7 @@
   let previewStale = $state(false);
   let previewing = $state<string | null>(null);
   let running = $state(false);
+  let profileSteps = $state(false);
   let runMillis = $state(0);
   let showHistory = $state(false);
   let showSchedules = $state(false);
@@ -839,7 +840,7 @@
 
   async function runNow() {
     if (!confirm(t('pe.runConfirm'))) return;
-    await follow(() => startRun($state.snapshot(p), secretList()));
+    await follow(() => startRun($state.snapshot(p), secretList(), profileSteps));
   }
 
   /** Runs a past run's pipeline again, after opening it in the editor. */
@@ -1358,6 +1359,11 @@
           <Play size={16} strokeWidth={1.5} />{t('pe.runNow')}
         </button>
       {/if}
+      {#if !isWf}
+        <label class="profile-toggle" title={t('pe.profile.hint')}>
+          <input type="checkbox" bind:checked={profileSteps} disabled={running} /> {t('pe.profile.enable')}
+        </label>
+      {/if}
       <button class="btn primary" onclick={download} disabled={!answer}>
         <Download size={16} strokeWidth={1.5} />{t('pe.save')}
       </button>
@@ -1603,6 +1609,7 @@
                   {#if role === 'input'}{i18n.number(c.rows_out)}{:else if role === 'output'}{i18n.number(
                       c.rows_in,
                     )}{:else}{i18n.number(c.rows_in)} → {i18n.number(c.rows_out)}{/if}
+                  {#if c.processing_ns !== undefined}<span class="muted" title={t('pe.profile.hint')}> · {t('pe.profile.time', { seconds: (c.processing_ns / 1e9).toFixed(3) })}</span>{/if}
                   {#if c.to_false}<span class="muted">· {t('pe.count.false', { n: i18n.number(c.to_false) })}</span>{/if}
                   {#if c.rejected + c.to_error}<span class="neg">· {t('pe.count.error', { n: i18n.number(c.rejected + c.to_error) })}</span>{/if}
                   {#if running && rates[s.name] !== undefined}<span class="muted rate">· {t('pe.count.rate', {
@@ -3390,6 +3397,7 @@
     flex-direction: column;
     gap: 12px;
   }
+  .profile-toggle { display: inline-flex; align-items: center; gap: 4px; font-size: .8125rem; }
   .step-settings { display: flex; flex-direction: column; gap: 12px; min-width: 0; margin: 0; padding: 0; border: 0; }
   .cache-controls { display: flex; flex-direction: column; gap: 8px; border: 1px solid var(--line); border-radius: var(--r-control); padding: 10px; }
   .cache-controls h3 { margin: 0; font-size: .8125rem; }
