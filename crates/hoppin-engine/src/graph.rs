@@ -618,6 +618,8 @@ impl Segment {
             mode,
             keys,
             update,
+            stage,
+            stage_url,
         } = &step.kind
         {
             let how = crate::db_step::Write {
@@ -625,6 +627,8 @@ impl Segment {
                 mode: *mode,
                 keys: keys.clone(),
                 update: update.clone(),
+                stage: stage.clone(),
+                stage_url: stage_url.clone(),
             };
             let mut w = DbWriter::start(url, table, how, &spec.pipeline);
             if w.begin(&spec.schema).is_err() {

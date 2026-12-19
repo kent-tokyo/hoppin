@@ -261,6 +261,9 @@ pub enum StepKind {
         keys: Vec<String>,
         /// Columns to overwrite on a match (empty: all but the keys).
         update: Vec<String>,
+        /// External Snowflake stage and matching S3 folder for bulk COPY.
+        stage: Option<String>,
+        stage_url: Option<String>,
     },
     /// Applies the rows of a `diff` to a table by their flag: inserts the
     /// new ones, updates the changed ones and deletes the deleted ones (as
@@ -1291,7 +1294,16 @@ pub fn step_keys(ty: &str) -> Option<&'static [&'static str]> {
             "lookback",
             "incremental-nulls",
         ],
-        "db-output" => &["url", "table", "truncate", "mode", "keys", "update"],
+        "db-output" => &[
+            "url",
+            "table",
+            "truncate",
+            "mode",
+            "keys",
+            "update",
+            "stage",
+            "stage-url",
+        ],
         "db-sync" => &[
             "url",
             "table",
@@ -1828,6 +1840,13 @@ fn parse_step(t: &Table, n: usize) -> Result<StepDef, String> {
                 }
                 _ => {}
             }
+            let stage = opt("stage")?;
+            let stage_url = opt("stage-url")?;
+            if stage.is_some() != stage_url.is_some() {
+                return Err(format!(
+                    "{what}: `stage` and `stage-url` must be specified together"
+                ));
+            }
             StepKind::DbOutput {
                 url: text(req("url")?, "url").map_err(|e| format!("{what}: {e}"))?,
                 table: text(req("table")?, "table").map_err(|e| format!("{what}: {e}"))?,
@@ -1835,6 +1854,8 @@ fn parse_step(t: &Table, n: usize) -> Result<StepDef, String> {
                 mode,
                 keys,
                 update,
+                stage,
+                stage_url,
             }
         }
         "db-sync" => {
@@ -3171,9 +3192,13 @@ impl PipelineDef {
                     mode,
                     keys,
                     update,
+                    stage,
+                    stage_url,
                 } => {
                     let _ = writeln!(o, "url = {}", q(url));
                     let _ = writeln!(o, "table = {}", q(table));
+                    opt(&mut o, "stage", stage);
+                    opt(&mut o, "stage-url", stage_url);
                     if *truncate {
                         let _ = writeln!(o, "truncate = true");
                     }
@@ -4307,6 +4332,21 @@ file = "out.xlsx"
         assert!(e.contains("did you mean `table`?"), "{e}");
 
         let base = "[[steps]]\nname='i'\ntype='csv-input'\nfile='a.csv'\n[[steps]]\nname='o'\ntype='db-output'\nurl='x'\ntable='t'\n";
+        let d = parse(&format!(
+            "{base}stage='@DB.PUBLIC.S/prefix'\nstage-url='s3://bucket/prefix'"
+        ))
+        .unwrap();
+        assert_eq!(parse(&d.to_toml()).unwrap(), d);
+        assert!(
+            parse(&format!("{base}stage='@DB.PUBLIC.S'"))
+                .unwrap_err()
+                .contains("must be specified together")
+        );
+        assert!(
+            parse(&format!("{base}stage-url='s3://bucket'"))
+                .unwrap_err()
+                .contains("must be specified together")
+        );
         let d = parse(&format!(
             "{base}mode='upsert'\nkeys=['伝票番号']\nupdate=['金額']"
         ))

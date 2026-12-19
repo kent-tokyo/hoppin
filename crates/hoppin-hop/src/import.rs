@@ -2626,6 +2626,8 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
             out.push(StepDef {
                 name: s.name.clone(),
                 kind: StepKind::DbOutput {
+                    stage: None,
+                    stage_url: None,
                     url: db.url(conn, notes)?,
                     table,
                     truncate: yes(e, "truncate") == Some(true),
@@ -2737,6 +2739,8 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
             out.push(StepDef {
                 name: s.name.clone(),
                 kind: StepKind::DbOutput {
+                    stage: None,
+                    stage_url: None,
                     url: db.url(conn, notes)?,
                     table,
                     truncate,
@@ -2926,6 +2930,8 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
             out.push(StepDef {
                 name: s.name.clone(),
                 kind: StepKind::DbOutput {
+                    stage: None,
+                    stage_url: None,
                     url: db.url(conn, notes)?,
                     table,
                     truncate: false,
