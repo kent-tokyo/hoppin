@@ -122,3 +122,9 @@ Excel pipeline reads the `Sales` sheet with a header and all three fields as
 strings. A 100,000-row string-cell workbook was checked against Hoppin with
 `verify-full` on the dedicated account. Other sheets, formulas, dates and
 number formatting require separate tests.
+
+`wrong_period_202612.csv` has two rows, one outside the target period. On the
+dedicated account, `run-s3` with `BENCH_ROWS=2` and `BENCH_SUM=3` failed its
+stage validation before replacement. The existing target retained its prior
+row count and amount sum, and the temporary S3 prefix was removed. The check
+was not a complete before/after comparison of all target rows.
