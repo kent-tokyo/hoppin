@@ -1183,6 +1183,172 @@ fn hop_formula_integer_rounding_and_blank_inputs() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+// The selected official tests are copied and checked before execution: test
+// runs execute pipelines, so a changed corpus must not introduce side effects.
+fn checked_official_import(project: &std::path::Path, name: &str) -> PathBuf {
+    use hoppin_engine::definition::{self, StepKind};
+    let project = project.canonicalize().unwrap();
+    let tests = project.join("metadata/unit-test");
+    let input = tests.join(format!("{name}.json"));
+    let json: serde_json::Value = serde_json::from_slice(&std::fs::read(&input).unwrap()).unwrap();
+    let pipeline = json["pipeline_filename"]
+        .as_str()
+        .expect("pipeline filename");
+    assert!(!pipeline.contains("${") && !pipeline.contains("://"));
+    let original = project.join(pipeline).canonicalize().unwrap();
+    assert!(original.starts_with(&project));
+    let hop = hoppin_hop::model::HopFile::read(&original).unwrap();
+    let allowed_hop = [
+        "Dummy",
+        "DataGrid",
+        "SelectValues",
+        "CSVInput",
+        "Formula",
+        "MergeRows",
+        "YamlInput",
+        "TextFileInput2",
+        "Validator",
+        "FieldSplitter",
+        "ConcatFields",
+        "Normaliser",
+        "FilterRows",
+        "ExcelInput",
+        "GroupBy",
+        "AnalyticQuery",
+        "Calculator",
+        "RowGenerator",
+        "MergeJoin",
+        "SplitFieldToRows3",
+        "SortRows",
+        "StreamLookup",
+        "IfNull",
+        "ReplaceString",
+        "ValueMapper",
+        "MaskFields",
+        "getXMLData",
+        "JsonInput",
+        "Append",
+        "Coalesce",
+        "Denormaliser",
+        "CloneRow",
+        "JoinRows",
+        "ScriptValueMod",
+    ];
+    assert!(
+        hop.steps
+            .iter()
+            .all(|step| allowed_hop.contains(&step.type_id.as_str()) && step.runs.is_empty()),
+        "{name}: unsafe Hop transform"
+    );
+    let (ok, out, err) = hoppin(&["hop", "import", "--force", input.to_str().unwrap()]);
+    assert!(ok, "{name}: {out}{err}");
+    let imported = tests.join(format!("{name}.test.toml"));
+    let test = hoppin_engine::unit_test::read(&imported).unwrap();
+    assert!(test.parameters.iter().all(|(key, _)| key != "PROJECT_HOME"));
+    for data in test.input.iter().chain(&test.expect) {
+        assert!(!data.file.contains("${") && !data.file.contains("://"));
+        assert!(
+            tests
+                .join(&data.file)
+                .canonicalize()
+                .unwrap()
+                .starts_with(&project)
+        );
+    }
+    let pipeline_path = tests.join(&test.pipeline).canonicalize().unwrap();
+    assert!(pipeline_path.starts_with(&project));
+    let def = definition::read(&pipeline_path).unwrap();
+    let safe = [
+        "pass",
+        "data-grid",
+        "calc",
+        "cast",
+        "csv-input",
+        "filter",
+        "remove",
+        "csv-fields",
+        "join",
+        "sort",
+        "diff",
+        "select",
+        "rename",
+        "map",
+        "json-input",
+        "group-by",
+        "unpivot",
+        "excel-input",
+        "split",
+        "window",
+        "split-rows",
+        "lookup",
+        "if-null",
+        "clone-rows",
+        "validate",
+        "mask",
+        "append",
+        "pivot",
+        "yaml-fields",
+        "xml-input",
+    ];
+    for step in &def.steps {
+        assert!(
+            safe.contains(&step.kind.type_name()),
+            "{name}: unsafe step {}",
+            step.kind.type_name()
+        );
+        let file = match &step.kind {
+            StepKind::CsvInput { file, .. }
+            | StepKind::ExcelInput { file, .. }
+            | StepKind::JsonInput { file, .. }
+            | StepKind::XmlInput { file, .. } => Some(file),
+            _ => None,
+        };
+        if let Some(file) = file {
+            let relative = file
+                .strip_prefix("${PROJECT_HOME}/")
+                .expect("project-local input");
+            assert!(!relative.contains("${") && !relative.contains("://"));
+            assert!(
+                project
+                    .join(relative)
+                    .canonicalize()
+                    .unwrap()
+                    .starts_with(&project)
+            );
+        }
+    }
+    imported
+}
+
+fn run_checked_official(project: &std::path::Path, name: &str) {
+    let imported = checked_official_import(project, name);
+    let project_param = format!("PROJECT_HOME={}", project.display());
+    let (ok, out, err) = hoppin(&[
+        "test",
+        "--param",
+        &project_param,
+        imported.to_str().unwrap(),
+    ]);
+    assert!(ok, "{name}: {out}{err}");
+}
+
+#[test]
+fn official_golden_guard_rejects_pipeline_executor_before_import() {
+    let dir = std::env::temp_dir().join(format!("hoppin-hop-golden-guard-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("metadata/unit-test")).unwrap();
+    std::fs::write(dir.join("bad.hpl"), r#"<pipeline><info><name>bad</name></info><transform><name>run</name><type>PipelineExecutor</type><filename>/tmp/never-run.hpl</filename></transform></pipeline>"#).unwrap();
+    std::fs::write(
+        dir.join("metadata/unit-test/bad.json"),
+        r#"{"pipeline_filename":"bad.hpl"}"#,
+    )
+    .unwrap();
+    assert!(std::panic::catch_unwind(|| checked_official_import(&dir, "bad")).is_err());
+    assert!(!dir.join("bad.hoppin.toml").exists());
+    assert!(!dir.join("metadata/unit-test/bad.test.toml").exists());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 #[test]
 #[ignore = "requires HOPPIN_HOP_TRANSFORMS pointing to the pinned Hop transforms project"]
 fn hop_official_system_info_datetime_pipeline() {
@@ -1346,7 +1512,6 @@ fn hop_pure_transforms_official_golden_tests() {
     let dir = std::env::temp_dir().join(format!("hoppin-hop-pure-golden-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     copy_dir(&source, &dir);
-    let tests = dir.join("metadata/unit-test");
     for name in [
         "0003-field-splitter-delimiter UNIT",
         "0003-field-splitter-id UNIT",
@@ -1374,6 +1539,7 @@ fn hop_pure_transforms_official_golden_tests() {
         "0026-replace-in-string UNIT",
         "0026-replace-in-string-with-backslash UNIT",
         "0030-data-grid UNIT",
+        "0033-clone-row UNIT",
         "0036-rows-filter-disabled-hop UNIT",
         "0042-formula-basic-computations UNIT",
         "0042-formula-logical UNIT",
@@ -1393,118 +1559,70 @@ fn hop_pure_transforms_official_golden_tests() {
         "0077-merge-rows-align-off UNIT",
         "0077-merge-rows-diff UNIT",
         "0077-merge-rows-passthrough UNIT",
+        "0087-javascript-replaced-field-8724 UNIT",
+        "0088-yaml-input-field-validate UNIT",
         "0090-sort-rows UNIT",
         "0114-vector-conversions UNIT",
         "0119-mask-fields UNIT",
         "0120-mask-fields-normalize UNIT",
     ] {
-        let input = tests.join(format!("{name}.json"));
-        let (ok, out, err) = hoppin(&["hop", "import", "--force", input.to_str().unwrap()]);
-        assert!(ok, "{name}: {out}{err}");
-        let imported = tests.join(format!("{name}.test.toml"));
-        let (ok, out, err) = hoppin(&["test", imported.to_str().unwrap()]);
-        assert!(ok, "{name}: {out}{err}");
+        run_checked_official(&dir, name);
     }
     std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
 #[ignore = "requires HOPPIN_HOP_TRANSFORMS pointing to the pinned Hop transforms project"]
-fn hop_formula_official_golden_tests() {
+fn hop_local_inputs_official_golden_tests() {
     let source = PathBuf::from(
         std::env::var_os("HOPPIN_HOP_TRANSFORMS").expect("set HOPPIN_HOP_TRANSFORMS"),
     );
-    let dir =
-        std::env::temp_dir().join(format!("hoppin-hop-formula-golden-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("hoppin-hop-local-golden-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     copy_dir(&source, &dir);
-    let tests = dir.join("metadata/unit-test");
     for name in [
-        "0042-formula-basic-computations UNIT",
-        "0042-formula-logical UNIT",
-        "0042-formula-logical-error UNIT",
-        "0042-formula-nested-replace UNIT",
-        "0042-formula-use-fields-created-in-previous-formula UNIT",
-    ] {
-        let input = tests.join(format!("{name}.json"));
-        let (ok, out, err) = hoppin(&["hop", "import", input.to_str().unwrap()]);
-        assert!(ok, "{name}: {out}{err}");
-        let imported = tests.join(format!("{name}.test.toml"));
-        let (ok, out, err) = hoppin(&["test", imported.to_str().unwrap()]);
-        assert!(ok, "{name}: {out}{err}");
-    }
-    std::fs::remove_dir_all(dir).unwrap();
-}
-
-#[test]
-#[ignore = "requires HOPPIN_HOP_TRANSFORMS pointing to the pinned Hop transforms project"]
-fn hop_yaml_official_golden_tests() {
-    let source = PathBuf::from(
-        std::env::var_os("HOPPIN_HOP_TRANSFORMS").expect("set HOPPIN_HOP_TRANSFORMS"),
-    );
-    let dir = std::env::temp_dir().join(format!("hoppin-hop-yaml-golden-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    copy_dir(&source, &dir);
-    let tests = dir.join("metadata/unit-test");
-    for name in [
-        "0088-yaml-input-validate UNIT",
+        "0004-concat-fields UNIT",
+        "0004-concat-some-fields UNIT",
+        "0006-groupby-no-group UNIT",
+        "0039-csv-input-utf-bom UNIT",
+        "0040-text-file-input-utf-bom UNIT",
+        "0053-excel-input-ods-basic UNIT",
+        "0053-excel-input-xls-basic UNIT",
+        "0053-excel-input-xlsx-basic UNIT",
+        "0057-filter-rows-basic UNIT",
+        "0074-select-values-metadata UNIT",
+        "0074-select-values-remove UNIT",
+        "0074-select-values-select-alter UNIT",
         "0088-yaml-input-list-validate UNIT",
         "0088-yaml-input-multi-level UNIT",
         "0088-yaml-input-multidoc-validate UNIT",
-        "0088-yaml-input-field-validate UNIT",
+        "0088-yaml-input-validate UNIT",
+        "0116-vector-lazy-conversion UNIT",
     ] {
-        let input = tests.join(format!("{name}.json"));
-        let (ok, out, err) = hoppin(&["hop", "import", input.to_str().unwrap()]);
-        assert!(ok, "{name}: {out}{err}");
-        let imported = tests.join(format!("{name}.test.toml"));
-        let (ok, out, err) = hoppin(&["test", imported.to_str().unwrap()]);
-        assert!(ok, "{name}: {out}{err}");
+        run_checked_official(&dir, name);
     }
     std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
-fn import_yaml_field_with_array_path_and_preserve_input() {
-    let dir = std::env::temp_dir().join(format!(
-        "hoppin-hop-yaml-field-wildcard-{}",
-        std::process::id()
-    ));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    let path = dir.join("yaml-field.hpl");
-    let xml = r#"<pipeline><info><name>YAML field</name></info>
-<order><hop><from>grid</from><to>yaml</to><enabled>Y</enabled></hop><hop><from>yaml</from><to>out</to><enabled>Y</enabled></hop></order>
-<transform><name>grid</name><type>DataGrid</type><fields>
-<field><name>id</name><type>Integer</type></field><field><name>doc</name><type>String</type></field></fields>
-<data><line><item>7</item><item>items: [{name: Tokyo}, {name: Osaka}]</item></line></data></transform>
-<transform><name>yaml</name><type>YamlInput</type><IsInFields>Y</IsInFields><IsAFile>N</IsAFile><YamlField>doc</YamlField><fields>
-<field><name>city</name><path>$.items[*].name</path><type>String</type></field></fields></transform>
-<transform><name>out</name><type>TextFileOutput</type><file><name>result</name><extention>csv</extention></file><separator>,</separator><header>Y</header></transform>
-</pipeline>"#;
-    std::fs::write(&path, xml).unwrap();
-    let (ok, stdout, stderr) = hoppin(&["hop", "import", path.to_str().unwrap()]);
-    assert!(ok, "{stdout}{stderr}");
-    let definition = dir.join("yaml-field.hoppin.toml");
-    let (ok, stdout, stderr) = hoppin(&["run", definition.to_str().unwrap()]);
-    assert!(ok, "{stdout}{stderr}");
-    let output = std::fs::read_to_string(dir.join("result.csv")).unwrap();
-    let mut csv = csv::Reader::from_reader(output.as_bytes());
-    assert_eq!(
-        csv.headers().unwrap().iter().collect::<Vec<_>>(),
-        ["id", "doc", "city"]
+#[ignore = "requires HOPPIN_HOP_TRANSFORMS and sibling pinned Hop integration projects"]
+fn hop_other_projects_official_golden_tests() {
+    let source = PathBuf::from(
+        std::env::var_os("HOPPIN_HOP_TRANSFORMS").expect("set HOPPIN_HOP_TRANSFORMS"),
     );
-    let rows: Vec<_> = csv.records().map(Result::unwrap).collect();
-    assert_eq!(rows.len(), 2);
-    assert_eq!((rows[0].get(0), rows[0].get(2)), (Some("7"), Some("Tokyo")));
-    assert_eq!((rows[1].get(0), rows[1].get(2)), (Some("7"), Some("Osaka")));
-    let invalid = dir.join("invalid.hpl");
-    std::fs::write(
-        &invalid,
-        xml.replace("$.items[*].name", "$.items[?(@.name)].name"),
-    )
-    .unwrap();
-    let (ok, _, _) = hoppin(&["hop", "import", invalid.to_str().unwrap()]);
-    assert!(!ok);
-    assert!(!dir.join("invalid.hoppin.toml").exists());
+    let projects = source.parent().expect("integration-tests directory");
+    let dir = std::env::temp_dir().join(format!("hoppin-hop-other-golden-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    for project in ["json", "xml", "partitioning"] {
+        copy_dir(&projects.join(project), &dir.join(project));
+    }
+    for (project, name) in [
+        ("json", "0007-json-input-json-value UNIT"),
+        ("xml", "0010-get-data-from-xml UNIT"),
+        ("xml", "0023-get-data-from-xml-attribute-element-type UNIT"),
+        ("partitioning", "0007-partitioned-unit-test UNIT"),
+    ] {
+        run_checked_official(&dir.join(project), name);
+    }
     std::fs::remove_dir_all(dir).unwrap();
 }

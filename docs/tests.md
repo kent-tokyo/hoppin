@@ -84,11 +84,13 @@ The data sets' field types and formats carry over as `types` and `formats`. On t
 
 ## Reproducing the curated Hop golden tests
 
-The repository includes 49 selected Hop 2.20.0-rc1 transform unit tests whose pipelines have no database, shell, network or file-output transforms. They cover only the selected cases; passing them does not establish the output match rate of an entire Hop project. The test copies the `transforms` project before importing and running the pipelines.
+The repository includes 73 selected Hop 2.20.0-rc1 unit tests: 52 pure transform cases, 17 cases with local inputs, and four from the JSON, XML and partitioning projects. They use copied inputs and expected data, with no database, shell, network or file-output transforms. The harness checks transform types and paths before running. These selected cases do not establish the output match rate of an entire Hop project.
 
 ```sh
 HOPPIN_HOP_TRANSFORMS=/path/to/apache-hop/integration-tests/transforms \
-  cargo test -p hoppin --test hop hop_pure_transforms_official_golden_tests -- --ignored
+  cargo test -p hoppin --test hop official_golden_tests -- --ignored
 ```
 
 For the reference corpus, use Apache Hop commit `f7b464dbf123de6832f79dc0e53a0673066c9d51`. Other Hop versions may change the fixtures.
+
+Two other cases examined under the same conditions are excluded from the passing set: `0006-groupby-basics` differs because Hop returns NaN and Hoppin returns NULL for sample standard deviation of one row; `0084-string-to-timestamp-6306` differs in error descriptions and codes. Tests that require external services or files produced by other runs are outside this comparison.
