@@ -5206,6 +5206,48 @@ mod tests {
     }
 
     #[test]
+    fn pentaho_group_by_import_runs_sorted_groups() {
+        let dir = std::env::temp_dir().join(format!("hoppin-kettle-group-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let xml = br#"<transformation><info><name>groups</name></info>
+<order><hop><from>source</from><to>group</to><enabled>Y</enabled></hop>
+<hop><from>group</from><to>output</to><enabled>Y</enabled></hop></order>
+<step><name>source</name><type>DataGrid</type><fields>
+<field><name>city</name><type>String</type></field><field><name>amount</name><type>Integer</type></field>
+</fields><data><line><item>Osaka</item><item>2</item></line><line><item>Osaka</item><item>4</item></line>
+<line><item>Tokyo</item><item>3</item></line></data></step>
+<step><name>group</name><type>GroupBy</type><all_rows>N</all_rows><ignore_aggregate>N</ignore_aggregate>
+<add_linenr>N</add_linenr><give_back_row>N</give_back_row><group><field><name>city</name></field></group>
+<fields><field><aggregate>total</aggregate><subject>amount</subject><type>SUM</type></field>
+<field><aggregate>count</aggregate><type>COUNT_ANY</type></field></fields></step>
+<step><name>output</name><type>TextFileOutput</type><file><name>out</name><extention>csv</extention></file>
+<separator>,</separator><header>Y</header></step></transformation>"#;
+        let file = HopFile::parse_kettle(xml).unwrap();
+        let ignored = String::from_utf8(xml.to_vec()).unwrap().replace(
+            "<ignore_aggregate>N</ignore_aggregate>",
+            "<ignore_aggregate>Y</ignore_aggregate>",
+        );
+        assert!(
+            HopFile::parse_kettle(ignored.as_bytes())
+                .unwrap_err()
+                .contains("ignore aggregate")
+        );
+        let project = Project::find(&dir.join("groups.ktr"));
+        let imported = convert(&file, &project, &dir, &[]).unwrap();
+        let definition = hoppin_engine::definition::parse(&imported.definition.to_toml()).unwrap();
+        let options = hoppin_engine::runner::RunOptions {
+            base_dir: dir.clone(),
+            ..Default::default()
+        };
+        let result = hoppin_engine::runner::run(&definition, &options).unwrap();
+        assert_eq!(result.report.rejected, 0);
+        let csv = std::fs::read_to_string(dir.join("out.csv")).unwrap();
+        assert!(csv.contains("Osaka,6,2"), "{csv}");
+        assert!(csv.contains("Tokyo,3,1"), "{csv}");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn detect_last_row_import_runs() {
         let dir =
             std::env::temp_dir().join(format!("hoppin-last-row-import-{}", std::process::id()));

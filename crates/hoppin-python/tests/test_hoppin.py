@@ -487,3 +487,28 @@ def test_analyze_hop_to_pandas(tmp_path):
 def test_analyze_hop_missing_folder(tmp_path):
     with pytest.raises(hoppin.HoppinError):
         hoppin.analyze_hop(tmp_path / "nope")
+
+
+def test_dependency_blockers_follow_cycles_and_local_causes():
+    def file(path, status, notes=(), dependencies=()):
+        return {"path": path, "kind": "workflow", "name": path, "steps": 1,
+                "status": status, "status_notes": list(notes), "needs": [],
+                "warnings": [], "dependencies": [
+                    {"path": child, "action": child, "status": "partial"}
+                    for child in dependencies]}
+
+    report = {"files": [
+        file("a", "partial", ["runs b (action), which is partial"], ["b"]),
+        file("b", "partial", ["local setting unsupported"], ["a", "c"]),
+        file("c", "unsupported", ["runs b (action), which is partial", "bad plugin"]),
+        file("ready", "ready")], "unreadable": []}
+    a = hoppin.HopAnalysis("project", report)
+    assert a.dependency_blockers("a") == [
+        {"path": "b", "status": "partial", "reasons": ["local setting unsupported"],
+         "chain": ["a", "b"]},
+        {"path": "c", "status": "unsupported", "reasons": ["bad plugin"],
+         "chain": ["a", "b", "c"]},
+    ]
+    assert a.dependency_blockers("ready") == []
+    with pytest.raises(KeyError):
+        a.dependency_blockers("missing")
