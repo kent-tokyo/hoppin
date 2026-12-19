@@ -2147,6 +2147,10 @@ fn normaliser(s: &Step) -> Result<Vec<StepDef>, String> {
     }])
 }
 
+#[cfg(test)]
+#[path = "hop_denormaliser_runs_tests.rs"]
+mod hop_denormaliser_runs_tests;
+
 fn denormaliser(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>, String> {
     let e = &s.element;
     let key = txt(e, "key_field").ok_or("no key field")?;
@@ -2178,7 +2182,7 @@ fn denormaliser(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>, Strin
                 ));
             }
         };
-        typed |= txt(f, "target_format").is_some();
+        typed |= txt(f, "target_format").is_some() || txt(f, "target_type").is_some();
         columns.push(PivotColumn {
             name: name.to_string(),
             key: f.text_of("key_value").unwrap_or("").to_string(),
@@ -2191,23 +2195,28 @@ fn denormaliser(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>, Strin
     }
     if typed {
         notes.push(format!(
-            "{}: the new columns keep the value column's type and the target formats are not used; add a cast step where it matters",
+            "{}: target type metadata and conversion formats are not fully applied; verify resulting types, rounding and precision",
             s.name
         ));
     }
-    if group.is_empty() {
+    if columns
+        .iter()
+        .any(|c| matches!(c.aggregate.as_str(), "sum" | "avg" | "min" | "max"))
+    {
         notes.push(format!(
-            "{}: no group fields: Hop makes one row of all rows, Hoppin one row per combination of the columns other than the key and value fields",
+            "{}: Hop aggregation null-behavior variables are not applied; verify null results",
             s.name
         ));
     }
-    notes.push(format!(
-        "{}: rows are grouped over the whole input and come out sorted by the group fields (Hop combines only neighbouring rows, after a sort)",
-        s.name
-    ));
+    if columns.iter().any(|c| c.aggregate == "concat") {
+        notes.push(format!(
+            "{}: concatenation of null values may differ from Hop",
+            s.name
+        ));
+    }
     Ok(vec![StepDef {
         name: s.name.clone(),
-        kind: StepKind::Pivot {
+        kind: StepKind::HopPivot {
             key: key.to_string(),
             group,
             columns,

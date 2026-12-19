@@ -1874,6 +1874,25 @@ fn map_text(k: &StepKind, f: &mut impl FnMut(&str) -> String) -> StepKind {
                 .collect(),
             memory: o(memory, f),
         },
+        StepKind::HopPivot {
+            key,
+            group,
+            columns,
+            memory,
+        } => StepKind::HopPivot {
+            key: f(key),
+            group: group.iter().map(|c| f(c)).collect(),
+            columns: columns
+                .iter()
+                .map(|c| crate::definition::PivotColumn {
+                    name: f(&c.name),
+                    key: f(&c.key),
+                    value: f(&c.value),
+                    aggregate: f(&c.aggregate),
+                })
+                .collect(),
+            memory: o(memory, f),
+        },
         StepKind::Diff {
             reference,
             compare,
@@ -2503,6 +2522,31 @@ pub(crate) fn transform(step: &StepDef) -> Result<Option<Box<dyn Transform + Sen
                 .collect::<Result<_, String>>()?,
             mem(memory)?,
         ))),
+        StepKind::HopPivot {
+            key,
+            group,
+            columns,
+            memory,
+        } => Some(Box::new(
+            crate::pivot::Pivot::new(
+                key.clone(),
+                group.clone(),
+                columns
+                    .iter()
+                    .map(|c| {
+                        Ok(crate::pivot::PivotTarget {
+                            name: c.name.clone(),
+                            key: c.key.clone(),
+                            value: c.value.clone(),
+                            func: crate::pivot::agg_fn(&c.aggregate)
+                                .map_err(|e| format!("step `{}`: {}: {e}", step.name, c.name))?,
+                        })
+                    })
+                    .collect::<Result<_, String>>()?,
+                mem(memory)?,
+            )
+            .consecutive(),
+        )),
         StepKind::Diff {
             keys,
             values,

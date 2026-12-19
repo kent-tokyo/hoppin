@@ -655,6 +655,13 @@ pub enum StepKind {
         columns: Vec<PivotColumn>,
         memory: Option<String>,
     },
+    /// Hop-style pivot: groups consecutive rows.
+    HopPivot {
+        key: String,
+        group: Vec<String>,
+        columns: Vec<PivotColumn>,
+        memory: Option<String>,
+    },
     /// Columns to rows: one row per label.
     Unpivot {
         /// New column with the label.
@@ -847,6 +854,7 @@ pub const STEP_TYPES: &[&str] = &[
     "hop-field-split",
     "json-group",
     "pivot",
+    "hop-pivot",
     "unpivot",
     "window",
     "repeat",
@@ -945,6 +953,7 @@ impl StepKind {
             StepKind::HopFieldSplit { .. } => "hop-field-split",
             StepKind::JsonGroup(_) => "json-group",
             StepKind::Pivot { .. } => "pivot",
+            StepKind::HopPivot { .. } => "hop-pivot",
             StepKind::Unpivot { .. } => "unpivot",
             StepKind::Window { .. } => "window",
             StepKind::Repeat { .. } => "repeat",
@@ -1566,7 +1575,7 @@ pub fn step_keys(ty: &str) -> Option<&'static [&'static str]> {
         "json-explode" => &["column", "path", "fields", "number", "keep-empty", "keep"],
         "yaml-fields" => &["column", "fields"],
         "json-group" => &["config"],
-        "pivot" => &["key", "value", "aggregate", "columns", "group", "memory"],
+        "pivot" | "hop-pivot" => &["key", "value", "aggregate", "columns", "group", "memory"],
         "unpivot" => &["key", "value", "columns"],
         "window" => &["group", "columns"],
         "repeat" => &["group", "columns"],
@@ -2854,11 +2863,11 @@ fn parse_step(t: &Table, n: usize) -> Result<StepDef, String> {
                 columns,
             }
         }
-        "pivot" | "unpivot" => {
+        "pivot" | "hop-pivot" | "unpivot" => {
             let key = text(req("key")?, "key").map_err(|e| format!("{what}: {e}"))?;
             let value = opt("value")?;
             let aggregate = opt("aggregate")?.unwrap_or_else(|| "last".into());
-            let example = if ty == "pivot" {
+            let example = if ty != "unpivot" {
                 "columns = [\"4月\", \"5月\"] with value = \"金額\", or columns = [{ key = \"4月\", name = \"4月売上\", value = \"金額\", aggregate = \"sum\" }]"
             } else {
                 "columns = [\"4月\", \"5月\"] with value = \"金額\", or columns = [{ column = \"4月売上\", key = \"4月\", value = \"売上\" }]"
@@ -2881,7 +2890,7 @@ fn parse_step(t: &Table, n: usize) -> Result<StepDef, String> {
                 let w = format!("columns[{}]", k + 1);
                 let (column, label, val, agg, name) = match item {
                     Value::Table(t) => {
-                        let allowed: &[&str] = if ty == "pivot" {
+                        let allowed: &[&str] = if ty != "unpivot" {
                             &["key", "name", "value", "aggregate"]
                         } else {
                             &["column", "key", "value"]
@@ -2923,7 +2932,7 @@ fn parse_step(t: &Table, n: usize) -> Result<StepDef, String> {
                 let val = val.or_else(|| value.clone()).ok_or_else(|| no_value(&w))?;
                 entries.push((column, label, val, agg, name));
             }
-            if ty == "pivot" {
+            if ty != "unpivot" {
                 let mut columns = Vec::new();
                 for (k, (_, label, val, agg, name)) in entries.into_iter().enumerate() {
                     let agg = agg.unwrap_or_else(|| aggregate.clone());
@@ -2936,14 +2945,25 @@ fn parse_step(t: &Table, n: usize) -> Result<StepDef, String> {
                         aggregate: agg,
                     });
                 }
-                StepKind::Pivot {
-                    key,
-                    group: match get("group") {
-                        Some(v) => list(v, "group").map_err(|e| format!("{what}: {e}"))?,
-                        None => Vec::new(),
-                    },
-                    columns,
-                    memory: memory(opt("memory")?)?,
+                let group = match get("group") {
+                    Some(v) => list(v, "group").map_err(|e| format!("{what}: {e}"))?,
+                    None => Vec::new(),
+                };
+                let memory = memory(opt("memory")?)?;
+                if ty == "hop-pivot" {
+                    StepKind::HopPivot {
+                        key,
+                        group,
+                        columns,
+                        memory,
+                    }
+                } else {
+                    StepKind::Pivot {
+                        key,
+                        group,
+                        columns,
+                        memory,
+                    }
                 }
             } else {
                 if get("aggregate").is_some() || get("group").is_some() || get("memory").is_some() {
@@ -3934,6 +3954,12 @@ impl PipelineDef {
                     }
                 }
                 StepKind::Pivot {
+                    key: k,
+                    group,
+                    columns,
+                    memory,
+                }
+                | StepKind::HopPivot {
                     key: k,
                     group,
                     columns,
