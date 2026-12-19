@@ -214,3 +214,19 @@ python3 benchmarks/snowflake/compare_group.py \
 ### Comparing recorded Talend results
 
 `python3 benchmarks/snowflake/compare_talend.py measurements.json --output comparison.json` evaluates recorded measurements from both products. It does not connect to Snowflake or execute Talend. The input object has `hoppin` and `talend` arrays, each with exactly five entries named `csv_bulk`, `excel_period_replace`, `incremental_merge`, `join_aggregate` and `schema_recovery`. Each entry contains `name`, `metric` (`credits` for `join_aggregate`, `seconds` for the other four workflows), `samples` (positive numbers), `credits` (nonnegative total compute credits for that workflow), and `correct` (true only after independent verification). Use at least 10 measurements for CSV and join/aggregate and at least three for the human-operated workflows. The input must use equivalent work and identical conditions; record versions, participant identities, environment, input and correctness evidence separately. A provisional pass must be reproduced on another day. Missing real measurements are not a pass.
+
+
+### Shared incremental MERGE reference fixture
+
+Generate a deterministic, local input package before preparing the Hoppin and Talend jobs:
+
+```sh
+python3 benchmarks/snowflake/generate_merge_fixture.py /tmp/hoppin-merge-fixture
+python3 -m unittest discover -s benchmarks/snowflake -p test_merge_fixture.py -v
+```
+
+The output directory must not already exist. `manifest.json` records the CSV schema, SHA-256 hashes, row counts, scenario order and expected checkpoint. Both jobs must use the same generated files. Interpret the literal `\N` as SQL NULL, not an empty string. `EVENT_TIME` is UTC and `AMOUNT` is an exact `NUMBER(12,2)`.
+
+Start each product from `initial.csv` and a `2026-12-01T09:00:00Z` checkpoint, then apply `on_time.csv`: A, B and D share a timestamp and A has a NULL amount. Read the next batch with a 120-second lookback and apply `late.csv`: C is older than the checkpoint but newer than C's stored value. Replaying that batch must leave the logical state and checkpoint unchanged. From that final state, run each invalid batch separately: duplicate keys and NULL keys must reject the entire batch without writing E or advancing the checkpoint. Compare every column of every row with the expected CSV and verify the checkpoint after every scenario.
+
+This package specifies input and expected outcomes only. It does not execute Hoppin, Talend or Snowflake, implement a Talend job, or simulate lost commit responses. Run and validate both products in an authorized Snowflake environment before recording a comparison.
