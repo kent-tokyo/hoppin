@@ -23,9 +23,14 @@ def test_report_and_transition(tmp_path):
     baseline.write_text(json.dumps({'ok.hpl': 'partial'}))
     output = tmp_path / 'out'
     subprocess.run([sys.executable, str(SCRIPT), '--hoppin', str(fake), '--corpus',
-                    str(corpus), '--output', str(output), '--baseline', str(baseline)], check=True)
+                    str(corpus), '--output', str(output), '--baseline', str(baseline),
+                    '--hoppin-revision', 'abc', '--corpus-revision', 'def'], check=True)
     manifest = json.loads((output / 'manifest.json').read_text())
     assert [item['path'] for item in manifest['files']] == ['bad.hwf', 'ok.hpl']
+    assert manifest['hoppin_revision'] == 'abc'
+    assert manifest['corpus_revision'] == 'def'
+    import hashlib
+    assert manifest['executable_sha256'] == hashlib.sha256(fake.read_bytes()).hexdigest()
     transitions = json.loads((output / 'transitions.json').read_text())
     assert transitions == [{'path': 'bad.hwf', 'before': 'not_in_corpus', 'after': 'unreadable'},
                            {'path': 'ok.hpl', 'before': 'partial', 'after': 'ready'}]

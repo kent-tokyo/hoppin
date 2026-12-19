@@ -4,6 +4,7 @@ import argparse
 import hashlib
 import json
 import pathlib
+import shutil
 import subprocess
 
 
@@ -13,6 +14,8 @@ def main():
     parser.add_argument('--corpus', required=True, type=pathlib.Path)
     parser.add_argument('--output', required=True, type=pathlib.Path)
     parser.add_argument('--baseline', type=pathlib.Path, help='Previous report.json or path-to-status JSON')
+    parser.add_argument('--hoppin-revision', help='Source revision used to build the executable')
+    parser.add_argument('--corpus-revision', help='Revision from which the corpus was obtained')
     args = parser.parse_args()
     root = args.corpus.resolve(strict=True)
     if not root.is_dir():
@@ -33,7 +36,15 @@ def main():
         raise SystemExit('analyzed paths do not match the corpus manifest; inspect exclusions and duplicates')
     args.output.mkdir(parents=True, exist_ok=True)
     (args.output / 'report.json').write_text(json.dumps(report, ensure_ascii=False, indent=2) + '\n')
-    (args.output / 'manifest.json').write_text(json.dumps({'version': version, 'files': manifest}, ensure_ascii=False, indent=2) + '\n')
+    executable = pathlib.Path(shutil.which(args.hoppin) or args.hoppin).resolve(strict=True)
+    binary_hash = hashlib.sha256()
+    with executable.open('rb') as f:
+        for chunk in iter(lambda: f.read(1024 * 1024), b''):
+            binary_hash.update(chunk)
+    provenance = {'version': version, 'executable_sha256': binary_hash.hexdigest(),
+                  'hoppin_revision': args.hoppin_revision, 'corpus_revision': args.corpus_revision,
+                  'files': manifest}
+    (args.output / 'manifest.json').write_text(json.dumps(provenance, ensure_ascii=False, indent=2) + '\n')
     coverage = report['coverage']
     summary = [f'# Hop migration coverage — {version}', '', f"Parsed: {coverage['parsed']} / {coverage['total']}", f"Importable: {coverage['ready']} / {coverage['total']}", f"Warning-free: {coverage['ready_without_warnings']} / {coverage['total']}", '', 'Importability does not establish matching execution results.']
     if args.baseline:
