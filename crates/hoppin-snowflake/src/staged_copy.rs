@@ -64,11 +64,33 @@ pub fn copy_sql(
     }
     let location = if name == "~" {
         "@~".to_string()
-    } else if let Some(table) = name.strip_prefix('%') {
-        if !valid_name(table) {
+    } else if name.starts_with('%')
+        || name
+            .rsplit('.')
+            .next()
+            .is_some_and(|part| part.starts_with('%'))
+    {
+        let table = if let Some(table) = name.strip_prefix('%') {
+            table.to_string()
+        } else {
+            let (namespace, part) = name.rsplit_once('.').expect("qualified table stage");
+            format!(
+                "{namespace}.{}",
+                part.strip_prefix('%').expect("table stage marker")
+            )
+        };
+        if !valid_name(&table) {
             return Err("invalid table stage".into());
         }
-        format!("@%{}", quote_name(table))
+        let location = match table.rsplit_once('.') {
+            Some((namespace, table)) => format!(
+                "{}.%{}",
+                quote_name(namespace),
+                crate::replace::quote_ident(table)
+            ),
+            None => format!("%{}", crate::replace::quote_ident(&table)),
+        };
+        format!("@{location}")
     } else {
         if !valid_name(name) {
             return Err("invalid stage name".into());
@@ -132,9 +154,14 @@ mod tests {
                 .contains("FROM @~")
         );
         assert!(
+            copy_sql("T", "@DB.S.%T/path", &[], FileFormat::Csv)
+                .unwrap()
+                .contains("@\"DB\".\"S\".%\"T\"/path")
+        );
+        assert!(
             copy_sql("T", "@%S.T", &[], FileFormat::Avro)
                 .unwrap()
-                .contains("@%\"S\".\"T\"")
+                .contains("@\"S\".%\"T\"")
         );
     }
 }
