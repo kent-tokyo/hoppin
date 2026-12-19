@@ -55,7 +55,9 @@
   let copied = $state('');
 
   $effect(() => {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(form));
+    const snapshot = JSON.stringify(form);
+    localStorage.setItem(STORAGE_KEY, snapshot);
+    answer = null;
   });
 
   // Columns to pick from: the first file's header, plus anything already chosen.
@@ -97,11 +99,15 @@
     if (form.period_column && !form.columns.includes(form.period_column)) {
       form.columns = [form.period_column, ...form.columns];
     }
+    const snapshot = JSON.stringify(form);
     try {
-      answer = await planReplace(form);
+      const result = await planReplace(JSON.parse(snapshot));
+      if (snapshot === JSON.stringify(form)) answer = result;
     } catch (e) {
-      answer = null;
-      error = message(e);
+      if (snapshot === JSON.stringify(form)) {
+        answer = null;
+        error = message(e);
+      }
     } finally {
       busy = false;
     }
