@@ -645,6 +645,7 @@ mod tests {
             .cloned()
             .collect::<Vec<_>>();
         Plan {
+            base_dir: Default::default(),
             steps,
             links: def.links(),
             distribute: vec![],
@@ -907,6 +908,7 @@ table = "{target}"
     }
     fn plan(def: &PipelineDef) -> Plan {
         Plan {
+            base_dir: Default::default(),
             steps: def.order().unwrap().into_iter().cloned().collect(),
             links: def.links(),
             distribute: vec![],

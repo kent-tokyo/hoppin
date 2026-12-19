@@ -14,10 +14,10 @@ name = "_hoppin"
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-hoppin-core.workspace = true
-hoppin-engine.workspace = true
-hoppin-hop.workspace = true
-serde_json.workspace = true
+hoppin-core = { workspace = true, optional = true }
+hoppin-engine = { workspace = true, optional = true }
+hoppin-hop = { workspace = true, optional = true }
+serde_json = { workspace = true, optional = true }
 pyo3 = { workspace = true, optional = true }
 arrow-array = { version = "60", features = ["ffi"], optional = true }
 arrow-schema = { version = "60", optional = true }
@@ -30,7 +30,7 @@ mimalloc = { version = "0.1", default-features = false, features = ["no_thp", "v
 
 [features]
 # The Python module (maturin turns it on).
-python = ["dep:pyo3", "dep:arrow-array", "dep:arrow-schema", "dep:mimalloc"]
+python = ["dep:hoppin-core", "dep:hoppin-engine", "dep:hoppin-hop", "dep:serde_json", "dep:pyo3", "dep:arrow-array", "dep:arrow-schema", "dep:mimalloc"]
 
 [lints]
 workspace = true
