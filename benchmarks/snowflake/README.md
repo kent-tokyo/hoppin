@@ -140,3 +140,47 @@ Divide by wall time for an approximate average number of busy CPU cores. The
 sampling misses processes that start and finish between samples and work after
 a process's last sample, so it can underestimate CPU time. It excludes the
 separate verification command and is not a process-accounting total.
+
+## Projection pushdown versus staged pipeline
+
+`compare_projection.py` builds a synthetic Snowflake table and compares two
+Hoppin pipelines: an opt-in projection executed in Snowflake and the same
+input, projection and output schema using the S3 staged path. It alternates
+execution order, warms each path once, verifies the count, numeric sum and
+`HASH_AGG` after every run, and records each wall time in JSON. The generated
+strings include Japanese text and NULL values; the integer column is unique.
+The check is an aggregate fingerprint, not a proof of equality for arbitrary
+data. This is an internal Hoppin comparison, not an Apache Hop comparison.
+
+Use a dedicated Snowflake database/schema, warehouse, external stage and S3
+folder, with key-pair authentication and the normal `HOPPIN_SNOWFLAKE_*` and
+AWS environment variables. Only use the opt-in path when session-dependent
+policies cannot alter the source or staging results. The Snowflake role needs
+CREATE TABLE, SELECT, INSERT, DELETE and DROP rights on its own test tables;
+the AWS identity needs list, upload and delete rights on the test prefix.
+The script creates random table names and an initially empty S3 prefix and
+removes only those test resources. A hard kill, lost CREATE response or cleanup
+failure can leave resources; inspect the named test objects and result file.
+
+Compile the JDBC helper using a JDK and obtain the Snowflake JDBC driver
+separately. For example, with a Unix classpath:
+
+```bash
+mkdir -p /tmp/hoppin-projection-classes
+javac -d /tmp/hoppin-projection-classes benchmarks/snowflake/ProjectionSql.java
+python3 benchmarks/snowflake/compare_projection.py \
+  --binary target/release/hoppin --java "$JAVA_HOME/bin/java" \
+  --jdbc-classpath "/tmp/hoppin-projection-classes:/path/to/snowflake-jdbc.jar" \
+  --stage @DB.SCHEMA.BENCH_STAGE --s3-url s3://dedicated-bucket/bench \
+  --rows 1000000 --runs 7 --output /tmp/projection-results.json
+```
+
+The result file must not already exist. Timings include process startup and the
+pipeline run, but not table setup, deletion between runs, result verification
+or cleanup. The report does not yet measure memory, CPU or Snowflake credits;
+use a separate measurement for those. The two paths have different staging
+mechanisms and query histories, even though the requested data and output are
+the same.
+
+See the [2026-12-19 projection results](results-projection-2026-12-19.md) for
+100,000- and 1,000,000-row samples on the dedicated test account.

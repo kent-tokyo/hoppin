@@ -174,6 +174,35 @@ the column specifies another collation. `lookback = "10m"` rereads a time
 window. Use an upsert output when rereading rows into a database. Numeric
 lookback currently requires values within the range of Rust's `Decimal`.
 
+## Snowflake projection pushdown
+
+For a pipeline that reads one Snowflake table, optionally uses `select` and
+`rename`, and appends to one Snowflake table, Hoppin can perform the projection
+inside Snowflake. This first path is opt-in:
+
+```bash
+export HOPPIN_SNOWFLAKE_PUSHDOWN=1
+hoppin run projection.toml
+```
+
+Enable it only after verifying that session-dependent masking, row-access and
+other policies cannot change the source or staging results. The usual pipeline
+uses separate Snowflake sessions for input and output; pushdown uses one, so
+session-dependent policies can otherwise produce different results. Coordinate
+schema changes during a run; the metadata check and load are separate statements.
+
+The optimizer checks for a single linear path, base tables, matching types and
+all destination columns, and currently accepts NUMBER, VARCHAR and BOOLEAN
+source columns. It preserves the temporary staging table and the final
+transaction. Incremental inputs, replace or merge modes, external stages,
+branches, other transforms, unsupported types, capture, cancellation and live
+progress use the regular executor. When metadata cannot be read or the shape is
+not eligible, it also falls back without writing anything. An eligible run logs
+`Snowflake pushdown` on standard error; a failure after staging begins is
+reported rather than retried automatically. This is a projection-only first
+step: filter, joins and aggregates are not pushed down yet.
+
+
 ## Writing a pipeline to Snowflake
 
 Use `db-output` with `url = "snowflake://"` and an existing `table`. The
