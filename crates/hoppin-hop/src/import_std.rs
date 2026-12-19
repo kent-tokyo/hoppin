@@ -3,6 +3,10 @@
 //! `if-null` steps.
 
 #[cfg(test)]
+#[path = "calculator_calendar_tests.rs"]
+mod calculator_calendar_tests;
+
+#[cfg(test)]
 #[path = "unique_consecutive_tests.rs"]
 mod unique_consecutive_tests;
 
@@ -752,6 +756,19 @@ fn grid(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>, String> {
 fn calculation(c: &Element) -> Result<Option<(String, String)>, String> {
     let name = txt(c, "field_name").ok_or("a calculation without a field name")?;
     let ty = txt(c, "calc_type").unwrap_or("NONE");
+    let expected = match ty {
+        "YEAR_OF_DATE_ISO8601" | "DATE_TO_JDE_JULIAN" => Some("Integer"),
+        "JDE_JULIAN_TO_DATE" => Some("Date"),
+        _ => None,
+    };
+    if let (Some(expected), Some(actual)) = (expected, txt(c, "value_type"))
+        && actual != expected
+        && actual != "None"
+    {
+        return Err(format!(
+            "calculation `{name}` ({ty}): output type `{actual}` is not supported; expected `{expected}`"
+        ));
+    }
     let arg = |k: &str| -> Result<String, String> {
         txt(c, k)
             .map(column)
@@ -798,6 +815,9 @@ fn calculation(c: &Element) -> Result<Option<(String, String)>, String> {
         "ADD_MINUTES" => f2("add_minutes")?,
         "ADD_SECONDS" => f2("add_seconds")?,
         "YEAR_OF_DATE" => f1("year")?,
+        "YEAR_OF_DATE_ISO8601" => f1("iso_week_year")?,
+        "DATE_TO_JDE_JULIAN" => f1("date_to_jde_julian")?,
+        "JDE_JULIAN_TO_DATE" => f1("jde_julian_to_date")?,
         "MONTH_OF_DATE" => f1("month")?,
         "DAY_OF_MONTH" => f1("day")?,
         "DAY_OF_YEAR" => f1("day_of_year")?,
@@ -874,6 +894,19 @@ fn calculator(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>, String>
             && matches!(txt(c, "value_type"), Some("Boolean" | "Integer" | "Number"))
     }) {
         notes.push(format!("{}: decoded values use Hoppin's type conversions; check locale-specific formats and invalid values against Hop", s.name));
+    }
+    if e.children_named("calculation").any(|c| {
+        matches!(
+            txt(c, "calc_type"),
+            Some("DATE_TO_JDE_JULIAN" | "JDE_JULIAN_TO_DATE")
+        )
+    }) {
+        notes.push(format!("{}: JDE dates use Hoppin's date range (1900–65535) and whole-number input; Hop accepts a wider range, may convert fractional inputs differently, and uses the local time zone", s.name));
+    }
+    if e.children_named("calculation")
+        .any(|c| txt(c, "calc_type") == Some("YEAR_OF_DATE_ISO8601"))
+    {
+        notes.push(format!("{}: ISO week-year uses the proleptic Gregorian calendar; Hop's historical calendar and time zone may differ", s.name));
     }
     if e.children_named("calculation")
         .any(|c| txt(c, "conversion_mask").is_some())
@@ -2168,6 +2201,31 @@ mod tests {
     fn calculations() {
         let c = |x: &str| calculation(&el(&format!("<calculation>{x}</calculation>")));
         let e = |x: &str| c(x).unwrap().unwrap().1;
+        assert_eq!(
+            e(
+                "<field_name>n</field_name><calc_type>YEAR_OF_DATE_ISO8601</calc_type><field_a>日</field_a><value_type>Integer</value_type>"
+            ),
+            "iso_week_year(日)"
+        );
+        assert_eq!(
+            e(
+                "<field_name>n</field_name><calc_type>DATE_TO_JDE_JULIAN</calc_type><field_a>日</field_a><value_type>Integer</value_type>"
+            ),
+            "date_to_jde_julian(日)"
+        );
+        assert_eq!(
+            e(
+                "<field_name>n</field_name><calc_type>JDE_JULIAN_TO_DATE</calc_type><field_a>n</field_a><value_type>Date</value_type>"
+            ),
+            "jde_julian_to_date(n)"
+        );
+        assert!(c("<field_name>n</field_name><calc_type>JDE_JULIAN_TO_DATE</calc_type><field_a>n</field_a><value_type>String</value_type>").unwrap_err().contains("output type"));
+        assert_eq!(
+            e(
+                "<field_name>n</field_name><calc_type>JDE_JULIAN_TO_DATE</calc_type><field_a>n</field_a>"
+            ),
+            "jde_julian_to_date(n)"
+        );
         assert_eq!(
             e(
                 "<field_name>n</field_name><calc_type>DATE_WORKING_DIFF</calc_type><field_a>to</field_a><field_b>from</field_b>"
