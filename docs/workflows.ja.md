@@ -68,6 +68,7 @@ hoppin run monthly.toml --check   # ワークフローと実行するパイプ�
 | `sql` | `url`。`sql` または `file`（実行時に読む `.sql` ファイル。中の `${...}` も置き換える） | データベースで SQL を実行します。 |
 | `snowflake-warehouse` | `warehouse`、`operation`。サイズ変更時は `size` | Snowflake ウェアハウスの状態確認・操作を行います。 |
 | `file-exists` | `file` | ファイルがあれば成功します（ファイル名に `*` と `?` を使えます）。 |
+| `folder-empty` | `folder`、`regex`（省略可）、`subfolders`（既定 `false`） | 名前全体が正規表現に一致するファイルがなければ成功します。空のサブフォルダーはファイルとして数えません。シンボリックリンクとリモートフォルダーは未対応です。 |
 | `copy-files` | `files`, `to`, `if-exists`, `subfolders`, `to-file` | 一致したファイルをフォルダー `to` にコピーします。同名のファイルがあるときは `if-exists = "fail"`（既定、失敗）、`"overwrite"`（上書き）、`"skip"`（残して次へ）、`"rename"`（`name_1.csv` などの別名）。`overwrite = true` は `"overwrite"` と同じです。`subfolders = true` で下のフォルダーのファイルも、`to` の下の同じフォルダーへコピーします。`to-file = true` では `to` がコピー先のファイル名です（一致するファイルは 1 つ）。 |
 | `move-files` | 同上 | 一致したファイルを同じ設定で移動します。 |
 | `delete-files` | `files`、`subfolders` | 一致したファイルを削除します。`subfolders = true` なら下のフォルダーも対象にします。 |
