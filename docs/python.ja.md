@@ -78,6 +78,8 @@ a.to_pandas()                           # 1 ファイル 1 行
 a.import_all(save=True)                 # 取り込めるファイルをすべて変換する
 ```
 
+unsupported_types() は Hoppin に相当機能のない Transform・Action を、それを使う解析済みファイルの数で並べる。ファイルは複数の種類に重複して数えられ、ほかの障害を持つファイルも含む。対応済みの種類の未対応設定は blockers() で確認できる。
+
 `analyze_hop` は `hoppin hop analyze` と同じ分析をし、何も書かない。`files` は各パイプライン・ワークフローの `status`（`ready`、`ready_with_warnings`、`partial`、`planned`、`unsupported`）、`notes`、`needs`、`warnings` を持つ。`blockers()` はファイルを止めている理由をまとめる。原因は Transform・Action ごとで、パイプラインを待つだけのワークフローは「runs a file that does not import」になる。`import_all(save=False, force=False)` は取り込めるファイルを取り込み、ファイルごとに `(パス, HopImport またはエラーメッセージ)` を返す。Jupyter ではステータスの表と主な原因を表示する。
 
 ## ファイルを表に読み込む

@@ -988,6 +988,23 @@ class HopAnalysis:
         out = sorted(((c, len(p), p) for c, p in found.items()), key=lambda x: (-x[1], x[0]))
         return out[:top] if top else out
 
+    def unsupported_types(self, top: Optional[int] = 20) -> list:
+        """Transform and action types without an equivalent, by file count.
+
+        Each result has kind, type_id, files, uses and support. Counts include
+        every parsed file using the type, including files with other blockers.
+        Different types can occur in the same file. Unsupported settings of
+        an otherwise supported type are reported by blockers().
+        """
+        entries = []
+        for kind, key in (("transform", "transforms"), ("action", "actions")):
+            for item in self.report[key]:
+                if item["support"]["status"] != "equivalent":
+                    entries.append({"kind": kind, **item})
+        entries.sort(key=lambda item: (-item["files"], -item["uses"],
+                                       item["kind"], item["type_id"]))
+        return entries[:top] if top else entries
+
     def to_pandas(self):
         """The files as a pandas DataFrame (one row per file)."""
         import pandas as pd

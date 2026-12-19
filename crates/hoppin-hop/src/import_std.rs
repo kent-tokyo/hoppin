@@ -327,6 +327,52 @@ pub(crate) fn standard(s: &Step, notes: &mut Vec<String>) -> Option<Result<Vec<S
         "MergeRows" => merge_rows(s),
         "DataGrid" | "RowGenerator" => grid(s, notes),
         "RandomValue" => random_value(s, notes),
+        "DetectLastRow" => Ok(vec![step(StepKind::DetectLastRow {
+            column: txt(e, "resultfieldname").map(str::to_string),
+        })]),
+        "CloneRow" => (|| {
+            let count_column = if flag(e, "nrcloneinfield") {
+                Some(
+                    txt(e, "nrclonefield")
+                        .ok_or("no clone count field")?
+                        .to_string(),
+                )
+            } else {
+                None
+            };
+            let count = if count_column.is_some() {
+                0
+            } else {
+                txt(e, "nrclones")
+                    .unwrap_or("0")
+                    .parse::<i64>()
+                    .map_err(|_| "clone count must be an integer")?
+            };
+            let flag_name = if flag(e, "addcloneflag") {
+                Some(
+                    txt(e, "cloneflagfield")
+                        .ok_or("no clone flag field")?
+                        .to_string(),
+                )
+            } else {
+                None
+            };
+            let number = if flag(e, "addclonenum") {
+                Some(
+                    txt(e, "clonenumfield")
+                        .ok_or("no clone number field")?
+                        .to_string(),
+                )
+            } else {
+                None
+            };
+            Ok(vec![step(StepKind::CloneRows {
+                count,
+                count_column,
+                flag: flag_name,
+                number,
+            })])
+        })(),
         "RepeatFields" => repeat_fields(s),
         "Abort" => {
             match txt(e, "abort_option") {
