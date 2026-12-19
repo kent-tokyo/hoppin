@@ -561,6 +561,8 @@ pub enum StepKind {
         regex: bool,
         into: Vec<String>,
         keep: bool,
+        /// Append the split fields at the end when keeping the source.
+        append: bool,
     },
     /// One row per part of a column.
     SplitRows {
@@ -1504,7 +1506,7 @@ pub fn step_keys(ty: &str) -> Option<&'static [&'static str]> {
         "validate" => &["rules", "all"],
         "sequence" => &["column", "start", "increment", "max", "reset"],
         "mask" => &["columns"],
-        "split" => &["column", "separator", "pattern", "into", "keep"],
+        "split" => &["column", "separator", "pattern", "into", "keep", "append"],
         "split-rows" => &[
             "column",
             "separator",
@@ -2334,12 +2336,21 @@ fn parse_step(t: &Table, n: usize) -> Result<StepDef, String> {
                     Some(Value::Boolean(b)) => *b,
                     Some(_) => return Err(format!("{what}: `keep` is true or false")),
                 };
+                let append = match get("append") {
+                    None => false,
+                    Some(Value::Boolean(b)) => *b,
+                    Some(_) => return Err(format!("{what}: `append` is true or false")),
+                };
+                if append && !keep {
+                    return Err(format!("{what}: `append` requires `keep = true`"));
+                }
                 StepKind::Split {
                     column,
                     separator,
                     regex,
                     into,
                     keep,
+                    append,
                 }
             } else {
                 let enclosure = opt("enclosure")?.filter(|e| !e.is_empty());
@@ -3628,6 +3639,7 @@ impl PipelineDef {
                     regex,
                     into,
                     keep,
+                    append,
                 } => {
                     let _ = writeln!(o, "column = {}", q(column));
                     let k = if *regex { "pattern" } else { "separator" };
@@ -3636,6 +3648,9 @@ impl PipelineDef {
                     let _ = writeln!(o, "into = [{}]", items.join(", "));
                     if *keep {
                         let _ = writeln!(o, "keep = true");
+                    }
+                    if *append {
+                        let _ = writeln!(o, "append = true");
                     }
                 }
                 StepKind::SplitRows {
@@ -4441,6 +4456,27 @@ pub fn resolve_path(file: &str, base: &Path) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn split_append_requires_keep_and_a_boolean() {
+        let split = |options: &str| {
+            format!(
+                "[[steps]]\nname = 'split'\ntype = 'split'\ncolumn = 'x'\nseparator = ','\ninto = ['a']\n{options}\n"
+            )
+        };
+        assert!(
+            parse(&split("append = true"))
+                .unwrap_err()
+                .contains("requires `keep = true`")
+        );
+        assert!(
+            parse(&split("keep = true\nappend = 'yes'"))
+                .unwrap_err()
+                .contains("`append` is true or false")
+        );
+        let def = parse(&split("keep = true\nappend = true")).unwrap();
+        assert_eq!(parse(&def.to_toml()).unwrap().to_toml(), def.to_toml());
+    }
 
     #[test]
     fn substitute_with_defaults() {
