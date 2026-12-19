@@ -84,11 +84,13 @@ Web エディター（`hoppin serve`）の「テスト」では、`hoppin serve`
 
 ## 選定した Hop ゴールデンテストの再実行
 
-Hop 2.20.0-rc1 の Transform 単体テストから、データベース、シェル、ネットワーク、ファイル出力を使わない 49 件を選んでいる。選定したケースだけの結果であり、Hop プロジェクト全体の出力一致率を示すものではない。テストは `transforms` プロジェクトをコピーしてからパイプラインを取り込み、実行する。
+Hop 2.20.0-rc1 の単体テストから、Transform 52 件、ローカル入力を使う 17 件、JSON・XML・partitioning の 4 件を選んでいる。データベース、シェル、ネットワーク、ファイル出力は実行せず、コピー内の入力と期待値を使う。選定した 73 件だけの結果であり、Hop プロジェクト全体の出力一致率を示すものではない。取り込み前後に変換の種類とパスを検証する。
 
 ```sh
 HOPPIN_HOP_TRANSFORMS=/path/to/apache-hop/integration-tests/transforms \
-  cargo test -p hoppin --test hop hop_pure_transforms_official_golden_tests -- --ignored
+  cargo test -p hoppin --test hop official_golden_tests -- --ignored
 ```
 
 基準データには Apache Hop のコミット `f7b464dbf123de6832f79dc0e53a0673066c9d51` を使う。別のバージョンではテストデータが変わる場合がある。
+
+同じ条件で調べた他の 2 件は選定対象に含めていない。`0006-groupby-basics` は単一行の標本標準偏差が Hop の NaN に対して Hoppin では NULL、`0084-string-to-timestamp-6306` はエラー文とエラーコードが異なる。外部サービスや他の実行結果を必要とするテストは、この比較には含めていない。
