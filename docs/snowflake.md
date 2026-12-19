@@ -259,3 +259,31 @@ reports errors or a partial load, the command exits with status 1 even when
 some rows were loaded. Inspect its per-file CSV report before retrying. COPY
 reports at most one error message per file with `continue`; use validation for
 more detail. The original stage files remain available for investigation.
+
+## Inspecting and extending a table schema
+
+`snowflake-schema` compares a declared set of columns with a live Snowflake
+base table. It prints a `CREATE TABLE` when the table is absent, or `ALTER TABLE
+... ADD COLUMN` for missing columns. The default is a preview; pass `--execute`
+to apply the displayed changes.
+
+```bash
+hoppin snowflake-schema --table SALES.PUBLIC.ORDERS \
+  --column 'ID=NUMBER(38,0)' --column '商品名=VARCHAR(200)' \
+  --column 'ORDERED_AT=TIMESTAMP_TZ(9)'
+```
+
+Names are quoted and case-sensitive. Provide Snowflake credentials and a role
+that can inspect the database and schema; execution additionally needs the
+relevant CREATE TABLE or ALTER TABLE privileges. The command supports NUMBER,
+VARCHAR, BINARY, FLOAT, BOOLEAN, DATE, TIME, the three timestamp types, VARIANT,
+OBJECT and ARRAY. It compares type and declared precision/length exactly. A
+type mismatch stops all changes and is reported for manual review. Existing
+columns outside the declaration remain untouched. New columns are nullable;
+constraints, defaults, type changes, dropping columns, views and temporary
+tables are not managed.
+
+Snowflake DDL statements commit individually. If several columns are added and
+a later statement fails, earlier additions remain; the error reports how many
+succeeded. Coordinate concurrent schema changes, and review the preview again
+before executing.
