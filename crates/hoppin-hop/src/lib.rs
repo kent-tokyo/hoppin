@@ -17,6 +17,9 @@ pub mod import_wf;
 mod import_xml;
 pub mod js;
 pub mod model;
+mod number_range;
+#[cfg(test)]
+mod number_range_tests;
 pub mod project;
 mod set_value_field;
 #[cfg(test)]

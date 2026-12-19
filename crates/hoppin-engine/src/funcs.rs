@@ -1,6 +1,8 @@
 //! Functions for expressions ([`crate::expr`]): text, numbers, dates,
 //! NULL handling and conversions.
 
+mod hop_number_range;
+
 use hoppin_core::data::{DataType, Value};
 use hoppin_core::date::{Date, Timestamp, parse_date, parse_timestamp};
 use regex::Regex;
@@ -98,6 +100,7 @@ enum F {
     ToInteger,
     ToBoolean,
     ToFloat,
+    HopNumberRange,
 }
 
 /// Name, other accepted names, function, fewest and most arguments.
@@ -143,6 +146,7 @@ const FUNCS: &[(&str, &[&str], F, usize, usize)] = &[
     ("pad_left", &["lpad"], F::PadLeft, 2, 3),
     ("pad_right", &["rpad"], F::PadRight, 2, 3),
     ("concat", &[], F::Concat, 1, 64),
+    ("hop_number_range", &[], F::HopNumberRange, 2, 3002),
     ("md5", &[], F::Md5, 1, 64),
     ("sha1", &[], F::Sha1, 1, 64),
     ("sha256", &[], F::Sha256, 1, 64),
@@ -241,6 +245,7 @@ pub struct Func {
     name: &'static str,
     re: Option<Regex>,
     pattern: Option<Vec<Pat>>,
+    ranges: Option<Vec<hop_number_range::Rule>>,
     /// [`Func::data_type`] of the resolved arguments, so that it isn't
     /// worked out again for every row.
     ty: Option<DataType>,
@@ -289,9 +294,11 @@ impl Func {
             name: canon,
             re: None,
             pattern: None,
+            ranges: None,
             ty: None,
         };
         match f {
+            F::HopNumberRange => func.ranges = Some(hop_number_range::compile(args)?),
             F::RegexReplace | F::RegexMatch | F::RegexExtract => {
                 let p = lit(1, "pattern")?;
                 func.re =
@@ -350,6 +357,7 @@ impl Func {
             | F::PadLeft
             | F::PadRight
             | F::Concat
+            | F::HopNumberRange
             | F::Md5
             | F::Sha1
             | F::Sha256
@@ -631,6 +639,11 @@ impl Func {
                     t + &pad
                 })
             }
+            F::HopNumberRange => hop_number_range::evaluate(
+                &arg(0)?,
+                arg(1)?,
+                self.ranges.as_deref().expect("compiled rules"),
+            )?,
             F::Concat => {
                 let mut out = String::new();
                 for i in 0..args.len() {
