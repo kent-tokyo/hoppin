@@ -206,6 +206,20 @@ export const cacheInputs = (pipeline: Pipeline, step: string, secrets: Secrets) 
 export const previewCached = (pipeline: Pipeline, step: string, cache_id: number, secrets: Secrets) =>
   call<PreviewAnswer>('/api/pipeline/preview-cached', json({ pipeline, step, cache_id, secrets }));
 export const clearCachedInputs = () => call<void>('/api/pipeline/cache', { method: 'DELETE' });
+export interface DebugStatus {
+  id: number;
+  state: 'running' | 'paused' | 'finished' | 'failed' | 'cancelled';
+  hits: number;
+  row: { number: number; cells: { name: string; type: string; value: string | null }[] } | null;
+  answer: PreviewAnswer | null;
+  error: string | null;
+}
+export const startDebug = (pipeline: Pipeline, step: string, cache_id: number, condition: string, secrets: Secrets) =>
+  call<{ id: number }>('/api/pipeline/debug', json({ pipeline, step, cache_id, condition, secrets }));
+export const getDebug = (id: number) => call<DebugStatus>(`/api/pipeline/debug/${id}`, {});
+export const resumeDebug = (id: number) => call<void>(`/api/pipeline/debug/${id}/resume`, { method: 'POST' });
+export const cancelDebug = (id: number) => call<void>(`/api/pipeline/debug/${id}/cancel`, { method: 'POST' });
+
 export interface RunStatus {
   id: number;
   done: boolean;

@@ -204,6 +204,7 @@ pub fn cache_inputs(
     if fingerprint(&p, step, secrets, base)?.0 != stamp {
         return Err("the environment changed while preparing the cache; try again".into());
     }
+    super::debug_session::cancel_any();
     let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
     *CACHE.lock().map_err(|_| "cache lock poisoned")? = Some(CacheEntry {
         id,
@@ -219,6 +220,7 @@ pub fn cache_inputs(
 
 /// Explicitly forget the server's in-memory snapshot.
 pub fn clear_cache() {
+    super::debug_session::cancel_any();
     let Ok(_building) = BUILDING.lock() else {
         return;
     };
@@ -234,6 +236,29 @@ pub fn replay_cached(
     id: u64,
     secrets: &[(String, String)],
     base: &Path,
+) -> Result<PreviewAnswer, String> {
+    replay_inner(p, step, id, secrets, base, None)
+}
+
+pub(super) fn replay_debug(
+    p: &Pipeline,
+    step: &str,
+    id: u64,
+    secrets: &[(String, String)],
+    base: &Path,
+    breakpoint: Arc<hoppin_engine::debug::Breakpoint>,
+    cancel: Arc<AtomicBool>,
+) -> Result<PreviewAnswer, String> {
+    replay_inner(p, step, id, secrets, base, Some((breakpoint, cancel)))
+}
+
+fn replay_inner(
+    p: &Pipeline,
+    step: &str,
+    id: u64,
+    secrets: &[(String, String)],
+    base: &Path,
+    debug: Option<(Arc<hoppin_engine::debug::Breakpoint>, Arc<AtomicBool>)>,
 ) -> Result<PreviewAnswer, String> {
     let started = Instant::now();
     let p = declared(p, secrets);
@@ -299,9 +324,15 @@ pub fn replay_cached(
             .cloned(),
     );
     let def = safe_definition(&out, dir.path())?;
-    let opts = options(base, secrets);
+    let mut opts = options(base, secrets);
+    if let Some((_, cancel)) = &debug {
+        opts.cancel = Some(cancel.clone());
+    }
     let plan = runner::plan_cached(&def, &opts, &cached)?;
-    let result = runner::run_cached(&def, &opts, &cached, None)?;
+    let result = match debug {
+        Some((breakpoint, _)) => runner::run_cached_debug(&def, &opts, &cached, None, breakpoint)?,
+        None => runner::run_cached(&def, &opts, &cached, None)?,
+    };
     let mut answer = PreviewAnswer {
         step: step.into(),
         base_dir: base.display().to_string(),
@@ -414,6 +445,57 @@ file = "result.csv"
         assert_eq!(a.routes[0].rows[0], ["item0", "0", "0"]);
         assert_eq!(a.routes[0].rows[99], ["item99", "99", "297"]);
         assert!(!dir.path().join("result.csv").exists());
+        // Stop on matching input rows, resume for the next hit, then cancel.
+        let debug = super::super::start_debug(
+            p.clone(),
+            "calc".into(),
+            snapshot.cache_id,
+            "to_integer(n) >= 2".into(),
+            vec![],
+            dir.path().to_path_buf(),
+        )
+        .unwrap();
+        let wait = |state: &str, hits: u64| {
+            let deadline = Instant::now() + std::time::Duration::from_secs(5);
+            loop {
+                let result = super::super::debug_status(debug.id).unwrap();
+                if result.state == state && result.hits == hits {
+                    break result;
+                }
+                assert!(
+                    Instant::now() < deadline,
+                    "debug session did not reach {state}: {result:?}"
+                );
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+        };
+        let hit = wait("paused", 1);
+        assert_eq!(
+            hit.row
+                .unwrap()
+                .cells
+                .iter()
+                .find(|c| c.name == "n")
+                .unwrap()
+                .value
+                .as_deref(),
+            Some("2")
+        );
+        super::super::resume_debug(debug.id).unwrap();
+        let hit = wait("paused", 2);
+        assert_eq!(
+            hit.row
+                .unwrap()
+                .cells
+                .iter()
+                .find(|c| c.name == "n")
+                .unwrap()
+                .value
+                .as_deref(),
+            Some("3")
+        );
+        super::super::cancel_debug(debug.id).unwrap();
+        wait("cancelled", 2);
         assert!(
             safe_definition(&p, dir.path())
                 .unwrap_err()
@@ -539,7 +621,7 @@ to = "out"
             .build()
             .unwrap();
         runtime.block_on(async {
-            let send = |method: &'static str, path: &'static str, body: serde_json::Value| async move {
+            async fn send(method: &str, path: &str, body: serde_json::Value) -> (StatusCode, serde_json::Value) {
                 let request = Request::builder()
                     .method(method)
                     .uri(path)
@@ -551,7 +633,7 @@ to = "out"
                 let bytes = response.into_body().collect().await.unwrap().to_bytes();
                 let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap_or_default();
                 (status, json)
-            };
+            }
             let (status, answer) = send(
                 "POST",
                 "/api/pipeline/cache",
@@ -577,6 +659,41 @@ to = "out"
             )
             .await;
             assert_eq!(status, StatusCode::BAD_REQUEST);
+
+            let (status, answer) = send("POST", "/api/pipeline/cache", serde_json::json!({"pipeline": branch, "step": "calc"})).await;
+            assert_eq!(status, StatusCode::OK, "{answer}");
+            let cache_id = answer["cache_id"].as_u64().unwrap();
+            let (status, answer) = send("POST", "/api/pipeline/debug", serde_json::json!({"pipeline": branch, "step": "calc", "cache_id": cache_id, "condition": "city = 'Osaka'"})).await;
+            assert_eq!(status, StatusCode::OK, "{answer}");
+            let debug_id = answer["id"].as_u64().unwrap();
+            let url = format!("/api/pipeline/debug/{debug_id}");
+            let deadline = Instant::now() + std::time::Duration::from_secs(5);
+            loop {
+                let (status, result) = send("GET", &url, serde_json::json!({})).await;
+                assert_eq!(status, StatusCode::OK);
+                if result["state"] == "paused" {
+                    assert_eq!(result["row"]["cells"][0]["value"], "Osaka");
+                    break;
+                }
+                assert!(Instant::now() < deadline, "debug session did not pause: {result}");
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+            let (status, _) = send("POST", &format!("{url}/resume"), serde_json::json!({})).await;
+            assert_eq!(status, StatusCode::NO_CONTENT);
+            loop {
+                let (status, result) = send("GET", &url, serde_json::json!({})).await;
+                assert_eq!(status, StatusCode::OK);
+                if result["state"] == "finished" {
+                    assert_eq!(result["answer"]["routes"][0]["total"], 1);
+                    break;
+                }
+                assert!(Instant::now() < deadline, "debug session did not finish: {result}");
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+            let (status, _) = send("DELETE", "/api/pipeline/cache", serde_json::json!({})).await;
+            assert_eq!(status, StatusCode::NO_CONTENT);
+            let (status, _) = send("GET", &url, serde_json::json!({})).await;
+            assert_eq!(status, StatusCode::NOT_FOUND);
         });
     }
 }

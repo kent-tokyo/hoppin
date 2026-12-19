@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { onMount, onDestroy } from 'svelte';
   import {
     FilePlus,
     FolderOpen,
@@ -65,6 +65,10 @@
     cacheInputs,
     previewCached,
     clearCachedInputs,
+    startDebug,
+    getDebug,
+    resumeDebug,
+    cancelDebug,
     removeStep,
     renameStep,
     arrange,
@@ -104,6 +108,7 @@
     type Count,
     type PreviewAnswer,
     type CachedInputs,
+    type DebugStatus,
     type RunAnswer,
     type RunEntry,
     type ConnectionLibrary,
@@ -634,6 +639,7 @@
 
   let previewRequest = 0;
   async function showPreview(step: string) {
+    if (caching || cachedPreviewing || debugActive || debugBusy) return;
     const request = ++previewRequest;
     const snapshot = $state.snapshot(p);
     const original = JSON.stringify(snapshot);
@@ -658,6 +664,88 @@
 
   let cachedInputs = $state<(CachedInputs & { step: string }) | null>(null);
   let caching = $state(false);
+  let cachedPreviewing = $state(false);
+  let debugCondition = $state('');
+  let debugStep = $state('');
+  let debugOriginal = $state('');
+  let debugId = $state<number | null>(null);
+  let debugInfo = $state<DebugStatus | null>(null);
+  let debugActive = $state(false);
+  let debugBusy = $state(false);
+  let debugControlVersion = 0;
+  let disposed = false;
+  onDestroy(() => {
+    disposed = true;
+    if (debugActive && debugId !== null) void cancelDebug(debugId).catch(() => {});
+  });
+
+  async function pollDebug(id: number, original: string) {
+    try {
+      while (!disposed && debugId === id) {
+        if (debugBusy) { await new Promise((resolve) => setTimeout(resolve, 50)); continue; }
+        const version = debugControlVersion;
+        const status = await getDebug(id);
+        if (disposed || debugId !== id) return;
+        if (debugBusy || version !== debugControlVersion) continue;
+        debugInfo = status;
+        if (status.state === 'finished' || status.state === 'failed' || status.state === 'cancelled') {
+          debugActive = false;
+          if (status.answer) {
+            if (preview?.step !== debugStep) previewTab = 0;
+            preview = status.answer;
+            previewStale = original !== JSON.stringify($state.snapshot(p));
+            previewTab = Math.min(previewTab, Math.max(0, status.answer.routes.length - 1));
+            counts = Object.fromEntries(status.answer.counts.map((c) => [c.step, c]));
+          }
+          return;
+        }
+        await new Promise((resolve) => setTimeout(resolve, 250));
+      }
+    } catch (e) {
+      if (!disposed && debugId === id) {
+        void cancelDebug(id).catch(() => {});
+        debugActive = false;
+        loadError = failure(e);
+      }
+    }
+  }
+
+  async function beginDebug(step: string) {
+    if (!cachedInputs || cachedInputs.step !== step || !debugCondition.trim()) return;
+    const snapshot = $state.snapshot(p);
+    const original = JSON.stringify(snapshot);
+    debugBusy = true;
+    loadError = '';
+    try {
+      const started = await startDebug(snapshot, step, cachedInputs.cache_id, debugCondition, secretList());
+      if (disposed) { void cancelDebug(started.id).catch(() => {}); return; }
+      debugStep = step;
+      debugOriginal = original;
+      debugId = started.id;
+      debugInfo = null;
+      debugActive = true;
+      void pollDebug(started.id, original);
+    } catch (e) { loadError = failure(e); }
+    finally { debugBusy = false; }
+  }
+  async function continueDebug() {
+    if (debugId === null) return;
+    debugControlVersion++;
+    debugBusy = true;
+    const previousHits = debugInfo?.hits;
+    try {
+      await resumeDebug(debugId);
+      if (debugInfo?.state === 'paused' && debugInfo.hits === previousHits) debugInfo = { ...debugInfo, state: 'running', row: null };
+    } catch (e) { loadError = failure(e); }
+    finally { debugBusy = false; }
+  }
+  async function stopDebug() {
+    if (debugId === null) return;
+    debugControlVersion++;
+    debugBusy = true;
+    try { await cancelDebug(debugId); } catch (e) { loadError = failure(e); }
+    finally { debugBusy = false; }
+  }
 
   async function prepareCachedInputs(step: string) {
     const snapshot = $state.snapshot(p);
@@ -684,6 +772,7 @@
     const snapshot = $state.snapshot(p);
     const original = JSON.stringify(snapshot);
     previewing = step;
+    cachedPreviewing = true;
     loadError = '';
     try {
       const a = await previewCached(snapshot, step, cachedInputs.cache_id, secretList());
@@ -696,6 +785,7 @@
     } catch (e) {
       if (original === JSON.stringify($state.snapshot(p))) loadError = failure(e);
     } finally {
+      cachedPreviewing = false;
       previewing = null;
     }
   }
@@ -1277,6 +1367,15 @@
 
   {#if loadError}
     <div class="banner bad" role="alert"><TriangleAlert size={16} strokeWidth={1.5} /><p class="mono">{loadError}</p></div>
+  {/if}
+  {#if debugActive && selectedStep?.name !== debugStep}
+    <div class="banner neutral" role="status">
+      <p>{t('pe.debug.running')}: {debugStep}</p>
+      {#if p.steps.some((step) => step.name === debugStep)}
+        <button class="btn" onclick={() => (sel = { kind: 'step', name: debugStep })}>{t('pe.debug.show')}</button>
+      {/if}
+      <button class="btn" onclick={stopDebug} disabled={debugBusy}>{t('pe.debug.cancel')}</button>
+    </div>
   {/if}
   {#if runResult?.cancelled}
     <div class="banner neutral" role="status">
@@ -2019,7 +2118,7 @@
           </button>
         </div>
         {#if !isWf}
-          <button class="btn preview-btn" onclick={() => showPreview(s.name)} disabled={!!previewing || caching || running}>
+          <button class="btn preview-btn" onclick={() => showPreview(s.name)} disabled={!!previewing || caching || debugActive || debugBusy || running}>
             <TableProperties size={16} strokeWidth={1.5} />{previewing === s.name
               ? t('pe.preview.loading')
               : t('pe.preview.button')}
@@ -2029,17 +2128,47 @@
             <section class="cache-controls" aria-label={t('pe.cache.title')}>
               <h3>{t('pe.cache.title')}</h3>
               <p class="muted small">{t('pe.cache.hint')}</p>
-              <button class="btn" onclick={() => prepareCachedInputs(s.name)} disabled={caching || !!previewing || running}>
+              <button class="btn" onclick={() => prepareCachedInputs(s.name)} disabled={caching || !!previewing || debugActive || debugBusy || running}>
                 {caching ? t('pe.cache.working') : t('pe.cache.prepare')}
               </button>
               {#if cachedInputs?.step === s.name}
                 <p class="muted small">{cachedInputs.inputs.map((input) => `${input.from}: ${input.rows}`).join(', ')}</p>
-                <button class="btn" onclick={() => showCachedPreview(s.name)} disabled={caching || !!previewing || running}>
+                <button class="btn" onclick={() => showCachedPreview(s.name)} disabled={caching || !!previewing || debugActive || debugBusy || running}>
                   {t('pe.cache.replay')}
                 </button>
-                <button class="btn" onclick={forgetCachedInputs} disabled={caching || !!previewing || running}>
+                <button class="btn" onclick={forgetCachedInputs} disabled={caching || !!previewing || debugActive || debugBusy || running}>
                   {t('pe.cache.clear')}
                 </button>
+                {#if ty?.role === 'transform'}
+                <label class="field">
+                  <span>{t('pe.debug.condition')}</span>
+                  <input class="input mono" bind:value={debugCondition} placeholder={t('pe.debug.example')} disabled={debugActive || debugBusy} />
+                </label>
+                <p class="muted small">{t('pe.debug.hint')}</p>
+                {#if !debugActive}
+                  <button class="btn" onclick={() => beginDebug(s.name)} disabled={!debugCondition.trim() || debugBusy || caching || !!previewing || running}>{t('pe.debug.start')}</button>
+                {:else if debugStep === s.name}
+                  <p class="muted small">{debugInfo?.state === 'paused' ? t('pe.debug.paused', { n: debugInfo.hits }) : t('pe.debug.running')}</p>
+                  {#if debugOriginal !== JSON.stringify(p)}<p class="muted small">{t('pe.debug.changed')}</p>{/if}
+                  {#if debugInfo?.row}
+                    <p class="muted small">{t('pe.debug.row', { n: debugInfo.row.number })}</p>
+                    <div class="debug-row"><table><tbody>
+                      {#each debugInfo.row.cells as cell, i (i)}
+                        <tr><th>{cell.name} <span class="muted">{cell.type}</span></th><td class="mono">{cell.value === null ? 'NULL' : cell.value === '' ? '""' : cell.value}</td></tr>
+                      {/each}
+                    </tbody></table></div>
+                  {/if}
+                  <button class="btn" onclick={continueDebug} disabled={debugBusy || debugInfo?.state !== 'paused'}>{t('pe.debug.continue')}</button>
+                  <button class="btn" onclick={stopDebug} disabled={debugBusy}>{t('pe.debug.cancel')}</button>
+                {/if}
+                {#if !debugActive && debugStep === s.name && debugInfo?.state === 'finished'}
+                  <p class="muted small" role="status">{t('pe.debug.completed', { n: debugInfo.hits })}</p>
+                {:else if !debugActive && debugStep === s.name && debugInfo?.state === 'cancelled'}
+                  <p class="muted small" role="status">{t('pe.debug.cancelled')}</p>
+                {:else if !debugActive && debugStep === s.name && debugInfo?.error}
+                  <p class="err" role="alert">{debugInfo.error}</p>
+                {/if}
+                {/if}
               {/if}
             </section>
           {/if}
@@ -2047,6 +2176,7 @@
           {@const ar = actionResults.get(s.name)!}
           <p class="action-result mono" class:neg={!ar.ok}>{ar.message}</p>
         {/if}
+        <fieldset class="step-settings" disabled={debugActive || debugBusy}>
         <label class="field">
           <span>{t('pe.stepName')}</span>
           <input
@@ -2182,6 +2312,7 @@
             {/if}
           </label>
         {/each}
+        </fieldset>
       {:else if sel?.kind === 'conn' && draft}
         <div class="insp-head">
           <span class="kind">{t('pe.db.connection')}</span>
@@ -3235,8 +3366,12 @@
     flex-direction: column;
     gap: 12px;
   }
+  .step-settings { display: flex; flex-direction: column; gap: 12px; min-width: 0; margin: 0; padding: 0; border: 0; }
   .cache-controls { display: flex; flex-direction: column; gap: 8px; border: 1px solid var(--line); border-radius: var(--r-control); padding: 10px; }
   .cache-controls h3 { margin: 0; font-size: .8125rem; }
+  .debug-row { overflow-x: auto; }
+  .debug-row table { width: 100%; border-collapse: collapse; font-size: .8125rem; }
+  .debug-row th, .debug-row td { text-align: left; border-bottom: 1px solid var(--line); padding: 4px; overflow-wrap: anywhere; }
   .cache-controls p { margin: 0; }
   .inspector h2 {
     margin: 8px 0 0;

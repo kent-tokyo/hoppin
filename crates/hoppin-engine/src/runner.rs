@@ -1139,6 +1139,31 @@ pub fn run_cached(
     cached: &[(String, std::sync::Arc<CachedRows>)],
     capture: Option<std::sync::Arc<BoundedCapture>>,
 ) -> Result<RunResult, String> {
+    run_cached_inner(def, opts, cached, capture, None)
+}
+
+/// Runs a cached pipeline with a conditional breakpoint before one
+/// single-input transform. A cancellation flag is required to stop a paused run.
+pub fn run_cached_debug(
+    def: &PipelineDef,
+    opts: &RunOptions,
+    cached: &[(String, std::sync::Arc<CachedRows>)],
+    capture: Option<std::sync::Arc<BoundedCapture>>,
+    breakpoint: std::sync::Arc<crate::debug::Breakpoint>,
+) -> Result<RunResult, String> {
+    breakpoint.claim()?;
+    let result = run_cached_inner(def, opts, cached, capture, Some(breakpoint.clone()));
+    breakpoint.finish();
+    result
+}
+
+fn run_cached_inner(
+    def: &PipelineDef,
+    opts: &RunOptions,
+    cached: &[(String, std::sync::Arc<CachedRows>)],
+    capture: Option<std::sync::Arc<BoundedCapture>>,
+    breakpoint: Option<std::sync::Arc<crate::debug::Breakpoint>>,
+) -> Result<RunResult, String> {
     if let Some(capture) = &capture
         && capture
             .started
@@ -1166,7 +1191,32 @@ pub fn run_cached(
             return Err(format!("output `{}` cannot use two captures", capture.step));
         }
     }
+    if let Some(bp) = &breakpoint {
+        if opts.cancel.is_none() {
+            return Err("a breakpoint run needs a cancellation flag".into());
+        }
+        let target = plan
+            .steps
+            .iter()
+            .find(|s| s.name == bp.step())
+            .ok_or("breakpoint step not found")?;
+        let incoming = plan.links.iter().filter(|h| h.to == target.name).count();
+        if target.kind.is_input()
+            || target.kind.is_output()
+            || target.kind.second_input().is_some()
+            || incoming != 1
+        {
+            return Err("breakpoints require a single-input transform".into());
+        }
+    }
     let built = graph::build_cached(plan, cached)?;
+    if let Some(bp) = &breakpoint {
+        bp.arm(
+            built
+                .input_schema(bp.step())
+                .ok_or("breakpoint step not found")?,
+        )?;
+    }
     let r = graph::execute(
         built,
         &def.name,
@@ -1176,6 +1226,7 @@ pub fn run_cached(
             reject_file: opts.reject_file.clone(),
             capture: opts.capture.clone(),
             bounded_capture: capture.clone(),
+            breakpoint: breakpoint.clone(),
         },
     )?;
     // Every output has committed: copy the staged files to their places.

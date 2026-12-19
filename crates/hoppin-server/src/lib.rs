@@ -125,6 +125,16 @@ pub fn router_with(options: Options) -> Router {
             "/api/pipeline/preview-cached",
             post(pipeline_preview_cached),
         )
+        .route("/api/pipeline/debug", post(pipeline_debug_start))
+        .route("/api/pipeline/debug/{id}", get(pipeline_debug_status))
+        .route(
+            "/api/pipeline/debug/{id}/resume",
+            post(pipeline_debug_resume),
+        )
+        .route(
+            "/api/pipeline/debug/{id}/cancel",
+            post(pipeline_debug_cancel),
+        )
         .route("/api/pipeline/run", post(pipeline_run))
         .route("/api/pipeline/run/{id}", get(pipeline_run_status))
         .route("/api/pipeline/run/{id}/cancel", post(pipeline_run_cancel))
@@ -502,6 +512,60 @@ async fn pipeline_cache_clear() -> Response {
     match tokio::task::spawn_blocking(run::clear_cache).await {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
         Err(error) => server_error(error.to_string()),
+    }
+}
+
+async fn pipeline_debug_start(Json(req): Json<run::DebugRequest>) -> Response {
+    match tokio::task::spawn_blocking(move || {
+        let secrets = secret::fill(&req.pipeline, &req.secrets);
+        run::start_debug(
+            req.pipeline,
+            req.step,
+            req.cache_id,
+            req.condition,
+            secrets,
+            base_dir(),
+        )
+    })
+    .await
+    {
+        Ok(Ok(started)) => Json(started).into_response(),
+        Ok(Err(error)) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({"error": error})),
+        )
+            .into_response(),
+        Err(error) => server_error(error.to_string()),
+    }
+}
+async fn pipeline_debug_status(axum::extract::Path(id): axum::extract::Path<u64>) -> Response {
+    match run::debug_status(id) {
+        Ok(status) => Json(status).into_response(),
+        Err(error) => (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({"error": error})),
+        )
+            .into_response(),
+    }
+}
+async fn pipeline_debug_resume(axum::extract::Path(id): axum::extract::Path<u64>) -> Response {
+    match run::resume_debug(id) {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(error) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({"error": error})),
+        )
+            .into_response(),
+    }
+}
+async fn pipeline_debug_cancel(axum::extract::Path(id): axum::extract::Path<u64>) -> Response {
+    match run::cancel_debug(id) {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(error) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({"error": error})),
+        )
+            .into_response(),
     }
 }
 
