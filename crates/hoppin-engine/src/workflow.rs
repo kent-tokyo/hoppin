@@ -23,6 +23,8 @@ pub const ACTION_TYPES: &[&str] = &[
     "sql",
     "file-exists",
     "copy-files",
+    "sftp-get",
+    "sftp-put",
     "move-files",
     "delete-files",
     "create-folder",
@@ -235,6 +237,21 @@ impl When {
     }
 }
 
+/// Folder-to-folder SFTP transfer settings. Passwords are variable references.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SftpAction {
+    pub host: String,
+    pub port: String,
+    pub user: String,
+    pub password: Option<String>,
+    pub remote: String,
+    pub local: String,
+    pub pattern: String,
+    pub preserve_time: bool,
+    pub create_target: bool,
+    pub fail_if_empty: bool,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum ActionKind {
     /// Runs a pipeline definition; `params` are passed to it.
@@ -259,6 +276,9 @@ pub enum ActionKind {
     FileExists {
         file: String,
     },
+    /// Send or receive matching files over SFTP.
+    SftpGet(Box<SftpAction>),
+    SftpPut(Box<SftpAction>),
     /// Copies the files matching `files` (`*` and `?` in the last part, or
     /// a folder: the files in it) into the folder `to`.
     CopyFiles {
@@ -383,6 +403,8 @@ impl ActionKind {
             ActionKind::Workflow { .. } => "workflow",
             ActionKind::Sql { .. } => "sql",
             ActionKind::FileExists { .. } => "file-exists",
+            ActionKind::SftpGet(_) => "sftp-get",
+            ActionKind::SftpPut(_) => "sftp-put",
             ActionKind::CopyFiles { .. } => "copy-files",
             ActionKind::MoveFiles { .. } => "move-files",
             ActionKind::DeleteFiles { .. } => "delete-files",
@@ -574,6 +596,18 @@ pub fn action_keys(ty: &str) -> Option<&'static [&'static str]> {
         "pipeline" | "workflow" => &["file", "params"],
         "sql" => &["url", "sql", "file"],
         "file-exists" => &["file"],
+        "sftp-get" | "sftp-put" => &[
+            "host",
+            "port",
+            "user",
+            "password",
+            "remote",
+            "local",
+            "pattern",
+            "preserve-time",
+            "create-target",
+            "fail-if-empty",
+        ],
         "copy-files" | "move-files" => &[
             "files",
             "to",
@@ -710,6 +744,39 @@ fn action(t: &Table, i: usize) -> Result<ActionDef, String> {
             }
         }
         "file-exists" => ActionKind::FileExists { file: req("file")? },
+        "sftp-get" | "sftp-put" => {
+            let password = opt("password")?;
+            if let Some(p) = &password {
+                let valid = p
+                    .strip_prefix("${")
+                    .and_then(|v| v.strip_suffix('}'))
+                    .is_some_and(|v| {
+                        !v.is_empty() && v.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+                    });
+                if !valid {
+                    return Err(format!(
+                        "{what}: password must be a variable reference such as ${{SFTP_PASSWORD}}"
+                    ));
+                }
+            }
+            let spec = Box::new(SftpAction {
+                host: req("host")?,
+                port: opt("port")?.unwrap_or_else(|| "22".into()),
+                user: req("user")?,
+                password,
+                remote: req("remote")?,
+                local: req("local")?,
+                pattern: opt("pattern")?.unwrap_or_else(|| ".*".into()),
+                preserve_time: flag("preserve-time")?,
+                create_target: flag("create-target")?,
+                fail_if_empty: flag("fail-if-empty")?,
+            });
+            if ty == "sftp-get" {
+                ActionKind::SftpGet(spec)
+            } else {
+                ActionKind::SftpPut(spec)
+            }
+        }
         "copy-files" | "move-files" => {
             let (files, to) = (req("files")?, req("to")?);
             let if_exists = match (opt("if-exists")?, flag("overwrite")?) {
@@ -1104,6 +1171,34 @@ impl WorkflowDef {
                 }
                 ActionKind::FileExists { file } => {
                     let _ = writeln!(o, "file = {}", q(file));
+                }
+                ActionKind::SftpGet(s) | ActionKind::SftpPut(s) => {
+                    let _ = writeln!(
+                        o,
+                        "host = {}\nport = {}\nuser = {}",
+                        q(&s.host),
+                        q(&s.port),
+                        q(&s.user)
+                    );
+                    if let Some(password) = &s.password {
+                        let _ = writeln!(o, "password = {}", q(password));
+                    }
+                    let _ = writeln!(
+                        o,
+                        "remote = {}\nlocal = {}\npattern = {}",
+                        q(&s.remote),
+                        q(&s.local),
+                        q(&s.pattern)
+                    );
+                    if s.preserve_time {
+                        let _ = writeln!(o, "preserve-time = true");
+                    }
+                    if s.create_target {
+                        let _ = writeln!(o, "create-target = true");
+                    }
+                    if s.fail_if_empty {
+                        let _ = writeln!(o, "fail-if-empty = true");
+                    }
                 }
                 ActionKind::CopyFiles {
                     files,
@@ -1755,6 +1850,37 @@ impl Ctx<'_> {
                 } else {
                     Err(format!("{} does not exist", p.display()))
                 }
+            }
+            ActionKind::SftpGet(spec) | ActionKind::SftpPut(spec) => {
+                let port: u16 = self
+                    .sub(&spec.port)?
+                    .parse()
+                    .map_err(|_| "SFTP port must be a number from 1 to 65535")?;
+                if port == 0 {
+                    return Err("SFTP port must be a number from 1 to 65535".into());
+                }
+                let server = crate::sftp::SftpFile {
+                    host: self.sub(&spec.host)?,
+                    user: self.sub(&spec.user)?,
+                    port,
+                    password: spec.password.as_deref().map(|p| self.sub(p)).transpose()?,
+                    path: self.sub(&spec.remote)?,
+                };
+                let transfer = crate::sftp::Transfer {
+                    server,
+                    local: self.path(&spec.local)?,
+                    pattern: self.sub(&spec.pattern)?,
+                    direction: if matches!(k, ActionKind::SftpGet(_)) {
+                        crate::sftp::TransferDirection::Get
+                    } else {
+                        crate::sftp::TransferDirection::Put
+                    },
+                    preserve_time: spec.preserve_time,
+                    create_target: spec.create_target,
+                    fail_if_empty: spec.fail_if_empty,
+                };
+                let count = transfer.run()?;
+                Ok(format!("{count} files transferred"))
             }
             ActionKind::CopyFiles {
                 files,
@@ -2473,6 +2599,16 @@ mod tests {
         assert!(text.contains("[layout]\n\"取込\" = [40, 80]"), "{text}");
         assert!(!text.contains("gone"), "{text}");
         assert_eq!(parse(&text).unwrap().layout.len(), 1);
+    }
+
+    #[test]
+    fn sftp_action_password_must_be_a_reference() {
+        let prefix = "format = 1\n[[actions]]\nname = 'send'\ntype = 'sftp-put'\nhost = 'host'\nuser = 'user'\nremote = '/data'\nlocal = 'data'\n";
+        let workflow = parse(&format!("{prefix}password = '${{AUTH}}'\n")).unwrap();
+        assert_eq!(parse(&workflow.to_toml()).unwrap(), workflow);
+        let error = parse(&format!("{prefix}password = 'sensitive-literal'\n")).unwrap_err();
+        assert!(error.contains("variable reference"));
+        assert!(!error.contains("sensitive-literal"));
     }
 
     #[test]
