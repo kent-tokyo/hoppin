@@ -18,6 +18,7 @@ include = ["src/**", "ui-dist/**", "Cargo.toml"]
 workspace = true
 
 [dependencies]
+glob = "0.3"
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "query", "tokio"] }
 chrono.workspace = true
 hoppin-core.workspace = true

@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Web UI: review a monthly Snowflake period replacement, inspect selected files, and copy the dry-run and load commands before execution. ([#29])
+
 ## [0.8.3] - 2026-12-19
 
 The macOS Python wheel can exchange Arrow batches with PyArrow 24 without terminating the process. The release workflow tests the installed wheels before publishing to PyPI, including macOS ARM64 with Python 3.13 and PyArrow 24.
@@ -945,3 +949,5 @@ First published release (`hoppin` (CLI, `cargo install hoppin`), `hoppin-core`, 
 [#59]: https://github.com/kent-tokyo/hoppin/pull/59
 [#58]: https://github.com/kent-tokyo/hoppin/pull/58
 [#57]: https://github.com/kent-tokyo/hoppin/pull/57
+
+[#29]: https://github.com/kent-tokyo/hoppin/pull/29

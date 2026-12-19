@@ -148,11 +148,36 @@ pub fn run(args: &[String]) -> Result<u8, String> {
         if a.open {
             open_browser(&shown);
         }
-        hoppin_server::serve(listener)
+        let options = hoppin_server::Options {
+            planner: Some(std::sync::Arc::new(plan_view)),
+            any_host: !a.host.is_loopback(),
+        };
+        hoppin_server::serve_with(listener, options)
             .await
             .map_err(|e| e.to_string())?;
         Ok(0)
     })
+}
+
+/// The replace dry run for the web UI's confirmation screen.
+fn plan_view(args: &[String]) -> Result<hoppin_server::replace::PlanView, String> {
+    let p = crate::replace_plan::prepare(args)?;
+    let r = &p.review;
+    let mut view = hoppin_server::replace::PlanView::new(
+        &r.months,
+        &r.picked,
+        &r.cleared,
+        r.run_month.clone(),
+    );
+    view.unknown_files = r.unknown.clone();
+    view.duplicate_files = r.duplicates.clone();
+    view.sql = p
+        .plan
+        .as_ref()
+        .map(|plan| plan.to_sql_script())
+        .unwrap_or_default();
+    view.text = p.text;
+    Ok(view)
 }
 
 fn open_browser(url: &str) {
@@ -187,6 +212,32 @@ mod tests {
 
     fn s(v: &[&str]) -> Vec<String> {
         v.iter().map(|x| x.to_string()).collect()
+    }
+
+    #[test]
+    fn plan_view_from_replace_plan() {
+        let v = plan_view(&s(&[
+            "--table",
+            "DB.S.T",
+            "--month-column",
+            "YM",
+            "--columns",
+            "YM,店舗,金額",
+            "--period",
+            "202610,202611",
+            "--today",
+            "202612",
+            "/data/売上_202611.csv",
+        ]))
+        .unwrap();
+        let rows: Vec<_> = v
+            .months
+            .iter()
+            .map(|m| (m.month.as_str(), m.action))
+            .collect();
+        assert_eq!(rows, [("202610", "skip"), ("202611", "replace")]);
+        assert_eq!(v.run_month, "202612");
+        assert!(v.sql.contains("DELETE"), "{}", v.sql);
     }
 
     #[test]

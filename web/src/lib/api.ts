@@ -157,3 +157,71 @@ export function humanBytes(n: number, locale: string): string {
 export function formatPeriod(p: string): string {
   return p.length === 6 ? `${p.slice(0, 4)}-${p.slice(4)}` : p;
 }
+
+// Period replace ("洗い替え") review.
+
+export interface FoundFile {
+  name: string;
+  path: string;
+  months: string[];
+  bytes: number;
+}
+
+export interface ReplaceForm {
+  folder: string;
+  pattern: string;
+  table: string;
+  period_kind: 'month' | 'date';
+  period_column: string;
+  columns: string[];
+  sum_columns: string[];
+  period: string;
+  on_missing: 'skip' | 'error' | 'delete';
+  same_month: 'all' | 'error';
+  skip_unrecognized: boolean;
+  period_from_name: string;
+  today: string;
+}
+
+export interface MonthRow {
+  month: string;
+  action: 'replace' | 'skip' | 'delete';
+  files: string[];
+}
+
+export interface PlanAnswer {
+  plan: {
+    months: MonthRow[];
+    run_month: string;
+    unknown_files: string[];
+    duplicate_files: string[];
+    sql: string;
+    text: string;
+  };
+  command: string;
+  command_execute: string;
+}
+
+async function postJson<T>(url: string, body: unknown): Promise<T> {
+  let res: Response;
+  try {
+    res = await fetch(url, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+  } catch {
+    throw new ApiError('offline', true);
+  }
+  const json = await res.json().catch(() => null);
+  if (!res.ok) throw new ApiError(json?.error ?? `HTTP ${res.status}`);
+  return json as T;
+}
+
+export function findFiles(folder: string, pattern: string) {
+  return postJson<{ files: FoundFile[]; headers: string[] }>('/api/replace/files', { folder, pattern });
+}
+
+export function planReplace(form: ReplaceForm) {
+  return postJson<PlanAnswer>('/api/replace/plan', form);
+}
