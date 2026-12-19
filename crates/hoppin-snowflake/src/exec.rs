@@ -144,6 +144,10 @@ pub trait StageFiles {
     fn location(&self) -> &str;
     /// Put the local file `path` into the stage folder as `name`.
     fn upload(&mut self, name: &str, path: &Path) -> Result<(), String>;
+    /// Wait for any uploads scheduled by `upload`.
+    fn finish_uploads(&mut self) -> Result<(), String> {
+        Ok(())
+    }
     /// Delete the uploaded files (after the copy, or after a failure).
     fn remove(&mut self, names: &[String]) -> Result<(), String>;
 }
@@ -566,6 +570,13 @@ async fn load_stage_copy<E: Executor, S: RowSource>(
         &mut writer,
     )
     .await;
+    // Even if source reading failed, wait for pending uploads before deleting
+    // their remote objects or the local temporary directory.
+    let finish = files.finish_uploads();
+    let result = match result {
+        Ok(rows) => finish.map(|()| rows).map_err(RunErrorKind::Sql),
+        Err(error) => Err(error),
+    };
     if writer.uploaded.is_empty() {
         return result;
     }
@@ -621,6 +632,7 @@ async fn copy_into<E: Executor, S: RowSource>(
         }
     }
     writer.finish_file(files).map_err(upload)?;
+    files.finish_uploads().map_err(upload)?;
     if total == 0 {
         return Ok(0);
     }
@@ -1186,6 +1198,8 @@ mod tests {
         /// Refuse uploads after this many files.
         fail_upload_after: Option<usize>,
         fail_remove: bool,
+        fail_finish: bool,
+        finish_calls: usize,
     }
 
     impl StageFiles for FakeStage {
@@ -1205,7 +1219,15 @@ mod tests {
             self.uploaded.push((name.to_string(), text));
             Ok(())
         }
+        fn finish_uploads(&mut self) -> Result<(), String> {
+            self.finish_calls += 1;
+            if self.fail_finish {
+                return Err("upload failed".into());
+            }
+            Ok(())
+        }
         fn remove(&mut self, names: &[String]) -> Result<(), String> {
+            assert!(self.finish_calls > 0, "uploads must finish before cleanup");
             if self.fail_remove {
                 return Err("access denied".into());
             }
@@ -1265,6 +1287,39 @@ mod tests {
             "{:?}",
             m.log
         );
+    }
+
+    #[test]
+    fn asynchronous_upload_failure_prevents_copy_and_cleans_up() {
+        let mut executor = Mock::default();
+        let mut stage = FakeStage {
+            fail_finish: true,
+            ..FakeStage::default()
+        };
+        let error = staged(&mut executor, &mut stage, &mut source(5), 2).unwrap_err();
+        assert!(error.to_string().contains("upload failed"));
+        assert!(!executor.log.iter().any(|sql| sql.starts_with("COPY INTO")));
+        assert_eq!(stage.removed.len(), 3);
+        assert!(stage.finish_calls >= 1);
+    }
+
+    #[test]
+    fn source_failure_waits_for_uploads_before_cleanup() {
+        let mut executor = Mock::default();
+        let mut stage = FakeStage::default();
+        let mut rows = VecSource::new(
+            vec!["年月".into(), "金額".into()],
+            vec![
+                vec![Some("202611".into()), Some("1".into())],
+                vec![Some("202611".into()), Some("2".into())],
+                vec![Some("202611".into())],
+            ],
+        );
+        let error = staged(&mut executor, &mut stage, &mut rows, 2).unwrap_err();
+        assert!(matches!(error.kind, RunErrorKind::BadSource(_)));
+        assert_eq!(stage.finish_calls, 1);
+        assert_eq!(stage.removed, vec!["part-00001.csv.gz"]);
+        assert!(!executor.log.iter().any(|sql| sql.starts_with("COPY INTO")));
     }
 
     #[test]
