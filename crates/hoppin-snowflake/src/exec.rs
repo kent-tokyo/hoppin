@@ -1476,8 +1476,10 @@ mod tests {
         std::fs::remove_dir(&writer.dir).unwrap();
         let mut stage = FakeStage::default();
         writer.write(b"row\n").unwrap();
-        writer.finish_file(&mut stage).unwrap();
-        let error = writer.finish_compression(&mut stage).unwrap_err();
+        let error = writer
+            .finish_file(&mut stage)
+            .and_then(|()| writer.finish_compression(&mut stage))
+            .unwrap_err();
         assert!(!error.is_empty());
         assert!(stage.uploaded.is_empty());
     }
