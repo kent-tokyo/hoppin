@@ -720,6 +720,115 @@ async fn load(
     Ok(rows)
 }
 
+/// Read column types together with their names, preserving quoted names.
+/// Fail closed when metadata is unavailable: an unknown binary or JSON type
+/// must not be silently coerced according to session-specific settings.
+async fn snowflake_output_types<E: hoppin_snowflake::Executor>(
+    session: &mut E,
+    table: &str,
+    columns: &[String],
+) -> Result<Vec<String>, String> {
+    let sql = hoppin_snowflake::columns_query(table).replacen(
+        "SELECT COLUMN_NAME FROM",
+        "SELECT TO_JSON(ARRAY_CONSTRUCT(COLUMN_NAME, DATA_TYPE)) FROM",
+        1,
+    );
+    let rows = session
+        .query_strings(&sql)
+        .await
+        .map_err(|e| format!("cannot read column types for {table}: {e}"))?
+        .ok_or_else(|| format!("cannot read column types for {table}"))?;
+    if rows.is_empty() {
+        return Err(format!(
+            "table {table} not found (or no access to it). Names are case-sensitive: a table created without quotes has an upper-case name"
+        ));
+    }
+    let mut names = Vec::with_capacity(rows.len());
+    let mut types = Vec::with_capacity(rows.len());
+    for row in rows {
+        let pair: [String; 2] = serde_json::from_str(&row)
+            .map_err(|e| format!("cannot decode column metadata for {table}: {e}"))?;
+        names.push(pair[0].clone());
+        types.push(pair[1].clone());
+    }
+    check_columns(table, columns, &names, true)?;
+    Ok(columns
+        .iter()
+        .map(|c| {
+            let pos = names
+                .iter()
+                .position(|n| n == c)
+                .expect("columns were checked");
+            types[pos].clone()
+        })
+        .collect())
+}
+
+/// Snowflake cannot implicitly insert VARCHAR into semi-structured columns.
+/// Parse those values in a SELECT over the bound VALUES; use explicit HEX for
+/// BINARY so session-level BINARY_INPUT_FORMAT cannot change their meaning.
+fn snowflake_insert_sql(
+    stage: &str,
+    names: &str,
+    placeholders: &str,
+    batch_rows: usize,
+    types: Option<&[String]>,
+) -> String {
+    let values = vec![placeholders; batch_rows].join(", ");
+    let Some(types) = types.filter(|types| {
+        types
+            .iter()
+            .any(|t| matches!(t.as_str(), "VARIANT" | "OBJECT" | "ARRAY" | "BINARY"))
+    }) else {
+        return format!("INSERT INTO {stage} ({names}) VALUES {values}");
+    };
+    let expressions = types
+        .iter()
+        .enumerate()
+        .map(|(i, ty)| {
+            let column = format!("column{}", i + 1);
+            match ty.as_str() {
+                "VARIANT" => format!("PARSE_JSON({column})"),
+                "OBJECT" => format!("PARSE_JSON({column})::OBJECT"),
+                "ARRAY" => format!("PARSE_JSON({column})::ARRAY"),
+                "BINARY" => format!("TO_BINARY({column}, 'HEX')"),
+                _ => column,
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!("INSERT INTO {stage} ({names}) SELECT {expressions} FROM VALUES {values}")
+}
+
+/// Snowflake's casts from VARIANT to OBJECT/ARRAY return NULL for a
+/// mismatched type, so check before sending instead of losing data silently.
+fn validate_snowflake_complex_row(
+    row: &Row,
+    columns: &[String],
+    types: &[String],
+) -> Result<(), String> {
+    for (i, ty) in types.iter().enumerate() {
+        if !matches!(ty.as_str(), "VARIANT" | "OBJECT" | "ARRAY") {
+            continue;
+        }
+        if let Value::Null = &row.values[i] {
+            continue;
+        }
+        let text = row.values[i].to_string();
+        let json: serde_json::Value = serde_json::from_str(&text)
+            .map_err(|e| format!("row {}, column {}: invalid JSON: {e}", row.row, columns[i]))?;
+        if (ty == "OBJECT" && !json.is_object()) || (ty == "ARRAY" && !json.is_array()) {
+            return Err(format!(
+                "row {}, column {}: expected JSON {}",
+                row.row,
+                columns[i],
+                ty.to_ascii_lowercase()
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// Load into a session-local staging table before preparing the transaction.
 async fn load_snowflake(
     table: String,
@@ -744,7 +853,7 @@ async fn load_snowflake(
     let mut session = hoppin_snowflake::connect(&config)
         .await
         .map_err(|e| e.to_string())?;
-    hoppin_snowflake::check_target_columns(&mut session, &table, &columns).await?;
+    let target_types = snowflake_output_types(&mut session, &table, &columns).await?;
     let target = quote_name(&table);
     let keys = if how.mode.is_some() && how.keys.is_empty() {
         let sql = format!(
@@ -801,6 +910,7 @@ async fn load_snowflake(
                         row.values.len()
                     ));
                 }
+                validate_snowflake_complex_row(&row, &columns, &target_types)?;
                 batch.extend(row.values.into_iter().map(|v| match v {
                     Value::Null => None,
                     other => Some(other.to_string()),
@@ -811,9 +921,12 @@ async fn load_snowflake(
             None => {}
         }
         if batch_rows > 0 && (batch_rows == batch_size || done) {
-            let sql = format!(
-                "INSERT INTO {stage} ({names}) VALUES {}",
-                vec![placeholders.as_str(); batch_rows].join(", ")
+            let sql = snowflake_insert_sql(
+                &stage,
+                &names,
+                &placeholders,
+                batch_rows,
+                Some(&target_types),
             );
             session
                 .execute_bound(&sql, std::mem::take(&mut batch))
@@ -1417,6 +1530,106 @@ file = {:?}
         let csv = std::fs::read_to_string(&path).unwrap();
         assert!(csv.contains("東京,12.30"), "{csv:?}");
         std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn snowflake_insert_parses_complex_types_and_preserves_nulls() {
+        let types = vec![
+            "TEXT".into(),
+            "VARIANT".into(),
+            "OBJECT".into(),
+            "ARRAY".into(),
+            "BINARY".into(),
+        ];
+        let sql = snowflake_insert_sql("T", "C1,C2,C3,C4,C5", "(?,?,?,?,?)", 2, Some(&types));
+        assert_eq!(
+            sql,
+            "INSERT INTO T (C1,C2,C3,C4,C5) SELECT column1, PARSE_JSON(column2), PARSE_JSON(column3)::OBJECT, PARSE_JSON(column4)::ARRAY, TO_BINARY(column5, 'HEX') FROM VALUES (?,?,?,?,?), (?,?,?,?,?)"
+        );
+        assert_eq!(
+            snowflake_insert_sql("T", "C", "(?)", 1, None),
+            "INSERT INTO T (C) VALUES (?)"
+        );
+    }
+
+    #[test]
+    fn live_snowflake_type_round_trip() {
+        use hoppin_snowflake::Executor;
+        if std::env::var("HOPPIN_TEST_SNOWFLAKE").as_deref() != Ok("1") {
+            return;
+        }
+        let config = hoppin_snowflake::SnowflakeConfig::from_env().unwrap();
+        let table = format!("HOPPIN_TYPES_TEST_{:016X}", fastrand::u64(..));
+        struct Cleanup {
+            config: hoppin_snowflake::SnowflakeConfig,
+            table: String,
+        }
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                if let Ok(rt) = runtime() {
+                    rt.block_on(async {
+                        if let Ok(mut s) = hoppin_snowflake::connect(&self.config).await {
+                            let _ = s
+                                .execute(&format!("DROP TABLE IF EXISTS {}", self.table))
+                                .await;
+                        }
+                    });
+                }
+            }
+        }
+        let _cleanup = Cleanup {
+            config: config.clone(),
+            table: table.clone(),
+        };
+        let rt = runtime().unwrap();
+        let mut session = rt.block_on(hoppin_snowflake::connect(&config)).unwrap();
+        rt.block_on(session.execute(&format!("CREATE TABLE {table} (N NUMBER(38,0), D NUMBER(38,9), DAY DATE, TM TIME(9), NTZ TIMESTAMP_NTZ(9), LTZ TIMESTAMP_LTZ(9), TZ TIMESTAMP_TZ(9), FLAG BOOLEAN, BIN BINARY, V VARIANT, O OBJECT, A ARRAY, TXT VARCHAR, EMPTY_TEXT VARCHAR, MISSING VARCHAR)"))).unwrap();
+        let query = r#"SELECT 12345678901234567890123456789012345678::NUMBER(38,0) N,
+            12345678901234567890123456789.123456789::NUMBER(38,9) D,
+            TO_DATE('2026-12-19') DAY, TO_TIME('12:34:56.123456789') TM,
+            TO_TIMESTAMP_NTZ('2026-12-19 12:34:56.123456789') NTZ,
+            TO_TIMESTAMP_LTZ('2026-12-19 12:34:56.123456789 +09:00') LTZ,
+            TO_TIMESTAMP_TZ('2026-12-19 12:34:56.123456789 +09:00') TZ,
+            TRUE FLAG, TO_BINARY('00ABFF', 'HEX') BIN,
+            PARSE_JSON('{"x":"日本語","n":123456789012345678901234567890}') V,
+            OBJECT_CONSTRUCT('k', '中文') O, PARSE_JSON('["한글",7,null]')::ARRAY A,
+            '日本語中文한글' TXT, '' EMPTY_TEXT, NULL::VARCHAR MISSING"#;
+        let mut source = open_source("snowflake://", Some(query), None, None).unwrap();
+        let mut output =
+            DbWriter::start("snowflake://", &table, Write::default(), "round-trip test");
+        output.begin(source.schema()).unwrap();
+        let row = match source.next_item().unwrap() {
+            Some(Item::Row(row)) => row,
+            other => panic!("expected one row, got {other:?}"),
+        };
+        output.write(row.clone()).unwrap();
+        assert!(source.next_item().unwrap().is_none());
+        output.commit().unwrap();
+        for (index, value) in [(9, "not json"), (10, "[1]"), (11, "{}"), (8, "not hex")] {
+            let mut bad = row.clone();
+            bad.values[index] = Value::Text(value.into());
+            let mut output =
+                DbWriter::start("snowflake://", &table, Write::default(), "bad type test");
+            output.begin(source.schema()).unwrap();
+            output.write(bad).unwrap();
+            assert!(
+                output.commit().is_err(),
+                "invalid value accepted for column {index}"
+            );
+        }
+        let verify = format!(
+            r#"SELECT COUNT(*) FROM {table} WHERE
+            N=12345678901234567890123456789012345678 AND D=12345678901234567890123456789.123456789
+            AND DAY='2026-12-19'::DATE AND TM='12:34:56.123456789'::TIME
+            AND NTZ='2026-12-19 12:34:56.123456789'::TIMESTAMP_NTZ
+            AND LTZ='2026-12-19 12:34:56.123456789 +09:00'::TIMESTAMP_LTZ
+            AND TZ='2026-12-19 12:34:56.123456789 +09:00'::TIMESTAMP_TZ
+            AND FLAG AND BIN=TO_BINARY('00ABFF','HEX') AND V:x::STRING='日本語'
+            AND V:n::NUMBER(30,0)=123456789012345678901234567890
+            AND O:k::STRING='中文' AND A[0]::STRING='한글' AND A[1]::NUMBER=7
+            AND IS_NULL_VALUE(A[2]) AND TXT='日本語中文한글' AND EMPTY_TEXT='' AND MISSING IS NULL"#
+        );
+        assert_eq!(rt.block_on(session.query_i64(&verify)).unwrap(), 1);
     }
 
     #[test]
