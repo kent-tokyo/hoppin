@@ -26,6 +26,17 @@ public final class HopReplace {
         return value;
     }
 
+    private static String identity(String name) {
+        String[] parts = table(name).toUpperCase(java.util.Locale.ROOT).split("\\.");
+        String database = required("HOPPIN_SNOWFLAKE_DATABASE").toUpperCase(java.util.Locale.ROOT);
+        String schema = required("HOPPIN_SNOWFLAKE_SCHEMA").toUpperCase(java.util.Locale.ROOT);
+        if (!database.matches("[A-Z_][A-Z0-9_]*") || !schema.matches("[A-Z_][A-Z0-9_]*"))
+            throw new IllegalArgumentException("Invalid session identifier");
+        if (parts.length == 3) return String.join(".", parts);
+        if (parts.length == 2) return database + "." + String.join(".", parts);
+        return database + "." + schema + "." + parts[0];
+    }
+
     private static String hashFile(String path) throws Exception {
         MessageDigest digest = MessageDigest.getInstance("SHA-256");
         try (InputStream input = Files.newInputStream(Path.of(path))) {
@@ -55,7 +66,7 @@ public final class HopReplace {
         int offset = verifyOnly ? 1 : 0;
         String stage = table(args[offset]);
         String target = table(args[offset + 1]);
-        if (stage.equalsIgnoreCase(target)) throw new IllegalArgumentException("Stage and target must differ");
+        if (identity(stage).equals(identity(target))) throw new IllegalArgumentException("Stage and target must differ");
         String period = required("BENCH_PERIOD");
         if (!period.matches("[0-9]{6}")) throw new IllegalArgumentException("Invalid period");
         long expectedRows = Long.parseLong(args[offset + 2]);
@@ -97,7 +108,7 @@ public final class HopReplace {
                 return;
             }
             String history = table(required("BENCH_HISTORY_TABLE"));
-            if (history.equalsIgnoreCase(stage) || history.equalsIgnoreCase(target))
+            if (identity(history).equals(identity(stage)) || identity(history).equals(identity(target)))
                 throw new IllegalArgumentException("History table must be separate");
             String inputPath = required("BENCH_INPUT");
             String inputHash = hashFile(inputPath);
