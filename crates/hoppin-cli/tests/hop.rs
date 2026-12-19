@@ -1165,6 +1165,7 @@ fn hop_yaml_official_golden_tests() {
         "0088-yaml-input-list-validate UNIT",
         "0088-yaml-input-multi-level UNIT",
         "0088-yaml-input-multidoc-validate UNIT",
+        "0088-yaml-input-field-validate UNIT",
     ] {
         let input = tests.join(format!("{name}.json"));
         let (ok, out, err) = hoppin(&["hop", "import", input.to_str().unwrap()]);

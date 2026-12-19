@@ -1086,6 +1086,106 @@ impl crate::transform::Transform for JsonExplode {
     }
 }
 
+/// Parse YAML in an input column and append the selected fields. Input rows
+/// are retained for every output row, matching Hop's field-input mode.
+pub struct YamlFields {
+    column: String,
+    fields: Vec<(String, String)>,
+    index: usize,
+}
+
+impl YamlFields {
+    pub fn new(column: String, fields: Vec<(String, String)>) -> Result<Self, String> {
+        if column.trim().is_empty() || fields.is_empty() {
+            return Err("yaml-fields needs a column and at least one field".into());
+        }
+        let mut names = std::collections::HashSet::new();
+        let mut normalized = Vec::new();
+        for (name, path) in fields {
+            if name.trim().is_empty() || !names.insert(name.clone()) {
+                return Err("yaml-fields output names must be nonempty and unique".into());
+            }
+            let path = path.trim().strip_prefix("$.").unwrap_or(path.trim());
+            if path.is_empty()
+                || path.split('.').any(str::is_empty)
+                || path.contains(['[', ']', '*', '?', '(', ')', '@', '$'])
+            {
+                return Err(format!(
+                    "yaml-fields path for `{name}` must be a simple dotted path"
+                ));
+            }
+            normalized.push((name, path.to_string()));
+        }
+        Ok(Self {
+            column,
+            fields: normalized,
+            index: 0,
+        })
+    }
+}
+
+impl crate::transform::Transform for YamlFields {
+    fn output_schema(&mut self, input: &Schema) -> Result<Schema, DataError> {
+        self.index = input.index_of(&self.column).ok_or_else(|| {
+            DataError::new(
+                Location::default(),
+                crate::suggest::unknown_column(&self.column, input),
+            )
+        })?;
+        let mut fields = input.fields.clone();
+        for (name, _) in &self.fields {
+            if fields.iter().any(|f| &f.name == name) {
+                return Err(DataError::new(
+                    Location::default(),
+                    format!("the rows already have a column `{name}`"),
+                ));
+            }
+            fields.push(Field::new(name.clone(), DataType::String));
+        }
+        Ok(Schema::new(fields))
+    }
+
+    fn apply(&mut self, row: Row) -> Result<crate::transform::Outcome, DataError> {
+        use crate::transform::Outcome;
+        let text = match &row.values[self.index] {
+            Value::Text(s) if !s.trim().is_empty() => s,
+            Value::Null | Value::Text(_) => return Ok(Outcome::Skip),
+            _ => {
+                return Ok(Outcome::Reject {
+                    row,
+                    reason: "the YAML field is not text".into(),
+                    column: Some(self.column.clone()),
+                });
+            }
+        };
+        let columns: Vec<String> = self.fields.iter().map(|(_, path)| path.clone()).collect();
+        let parsed = match hop_yaml_items(text, None, &columns) {
+            Ok(parsed) => parsed,
+            Err(error) => {
+                return Ok(Outcome::Reject {
+                    row,
+                    reason: error,
+                    column: Some(self.column.clone()),
+                });
+            }
+        };
+        let rows = parsed
+            .into_iter()
+            .map(|item| {
+                let mut values = row.values.clone();
+                for (_, path) in &self.fields {
+                    values.push(text_value(item.get(path)));
+                }
+                Row {
+                    row: row.row,
+                    values,
+                }
+            })
+            .collect();
+        Ok(Outcome::Many(rows))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1339,6 +1439,59 @@ mod tests {
             .err()
             .unwrap();
         assert!(e.contains("path = \"data.items\""), "{e}");
+    }
+
+    #[test]
+    fn yaml_fields_preserves_input_and_aligns_lists() {
+        use crate::transform::{Outcome, Transform};
+        let mut parser = YamlFields::new(
+            "yaml".into(),
+            vec![
+                ("name".into(), "$.name".into()),
+                ("tag".into(), "tag".into()),
+            ],
+        )
+        .unwrap();
+        let input = Schema::new(vec![
+            Field::new("id", DataType::Integer),
+            Field::new("yaml", DataType::String),
+            Field::new("tail", DataType::String),
+        ]);
+        let output = parser.output_schema(&input).unwrap();
+        assert_eq!(
+            output.names().collect::<Vec<_>>(),
+            ["id", "yaml", "tail", "name", "tag"]
+        );
+        let original = Row {
+            row: 9,
+            values: vec![
+                Value::Int(1),
+                Value::Text("name: Tokyo\ntag: [one, two]".into()),
+                Value::Text("kept".into()),
+            ],
+        };
+        let Outcome::Many(rows) = parser.apply(original.clone()).unwrap() else {
+            panic!("expected rows")
+        };
+        assert_eq!(rows.len(), 2);
+        assert_eq!(&rows[0].values[..3], &original.values);
+        assert_eq!(
+            rows[0].values[3..],
+            [Value::Text("Tokyo".into()), Value::Text("one".into())]
+        );
+        assert_eq!(
+            rows[1].values[3..],
+            [Value::Text("Tokyo".into()), Value::Text("two".into())]
+        );
+        let bad = Row {
+            row: 10,
+            values: vec![Value::Int(2), Value::Text("x: [".into()), Value::Null],
+        };
+        assert!(matches!(parser.apply(bad).unwrap(), Outcome::Reject { .. }));
+        assert!(YamlFields::new("yaml".into(), vec![("x".into(), "$.items[*].x".into())]).is_err());
+        let mut duplicate =
+            YamlFields::new("yaml".into(), vec![("id".into(), "id".into())]).unwrap();
+        assert!(duplicate.output_schema(&input).is_err());
     }
 
     #[test]
