@@ -135,6 +135,7 @@ pub fn transform(type_id: &str) -> Support {
         "CheckSum" => eq("calc"),
         "AdvancedXMLOutput" => eq("xml-output"),
         "MaskFields" => eq("mask"),
+        "EnhancedJsonOutput" => eq("json-group"),
         "RegexEval" | "MultiwayMergeJoin" | "CombinationLookup" | "SetValueField"
         | "NumberRange" | "Flattener" | "SampleRows" | "ReservoirSampling" => phase(3),
 
@@ -144,7 +145,6 @@ pub fn transform(type_id: &str) -> Support {
 
         // Phase 5: connectors and load strategies.
         "JsonOutput"
-        | "EnhancedJsonOutput"
         | "XMLInputStream"
         | "XMLOutput"
         | "AddXML"
