@@ -57,6 +57,8 @@ pub struct PipelineDef {
     pub layout: Layout,
     /// Annotations on the editor canvas; they do not affect execution.
     pub canvas_notes: Vec<CanvasNote>,
+    /// Descriptions of individual settings; not used when running.
+    pub setting_notes: Vec<SettingNote>,
 }
 
 /// A canvas annotation. The original Hop element is retained as JSON so
@@ -105,6 +107,47 @@ pub fn write_canvas_notes(out: &mut String, notes: &[CanvasNote]) {
         if let Some(source) = &note.hop_source {
             let _ = writeln!(out, "hop_source = {}", q(source));
         }
+    }
+}
+
+/// A description attached to a step or action setting.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SettingNote {
+    pub step: String,
+    pub key: String,
+    pub text: String,
+}
+
+pub fn parse_setting_notes(value: &Value) -> Result<Vec<SettingNote>, String> {
+    let notes: Vec<SettingNote> = value
+        .clone()
+        .try_into()
+        .map_err(|e| format!("setting_notes: {e}"))?;
+    let mut seen = BTreeSet::new();
+    for note in &notes {
+        if note.step.is_empty() || note.key.is_empty() {
+            return Err("setting_notes: step and key must not be empty".into());
+        }
+        if !seen.insert((&note.step, &note.key)) {
+            return Err(format!(
+                "setting_notes: duplicate description for `{}` / `{}`",
+                note.step, note.key
+            ));
+        }
+    }
+    Ok(notes)
+}
+
+pub fn write_setting_notes(out: &mut String, notes: &[SettingNote]) {
+    for note in notes {
+        let _ = writeln!(
+            out,
+            "\n[[setting_notes]]\nstep = {}\nkey = {}\ntext = {}",
+            q(&note.step),
+            q(&note.key),
+            q(&note.text)
+        );
     }
 }
 
@@ -1055,6 +1098,7 @@ pub fn parse(src: &str) -> Result<PipelineDef, String> {
         "hops",
         "layout",
         "canvas_notes",
+        "setting_notes",
     ];
     for k in root.keys() {
         if !TOP.contains(&k.as_str()) {
@@ -1190,6 +1234,11 @@ pub fn parse(src: &str) -> Result<PipelineDef, String> {
         canvas_notes: root
             .get("canvas_notes")
             .map(parse_canvas_notes)
+            .transpose()?
+            .unwrap_or_default(),
+        setting_notes: root
+            .get("setting_notes")
+            .map(parse_setting_notes)
             .transpose()?
             .unwrap_or_default(),
     })
@@ -4025,6 +4074,7 @@ impl PipelineDef {
             }
         }
         write_canvas_notes(&mut o, &self.canvas_notes);
+        write_setting_notes(&mut o, &self.setting_notes);
         let placed: Vec<_> = self
             .layout
             .iter()

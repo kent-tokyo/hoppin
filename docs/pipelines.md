@@ -435,3 +435,14 @@ DWH_URL postgres://etl:********@db/dwh  (default)
 Canvas annotations imported from Hop are stored as `[[canvas_notes]]` with `text`, optional `x`, `y`, `width`, and `height`. They do not affect execution. Imported note geometry is expanded along with step positions for the editor; the original Hop geometry remains in `hop_source`. `hop_source` retains a JSON snapshot of the Hop note element, including display settings. The editor approximates font, text, background and border colors; fonts and other display settings may differ. After an edit, the explicit text and geometry are authoritative. The importer reports the display limitation. Hand-written XML comments are not included in this snapshot.
 
 The optional `note` on a step is its description. The editor provides a multiline field for it. Hop transform descriptions are imported into the corresponding step; when file-listing transforms are folded into an input, their descriptions are appended to that input’s note.
+
+A description of an individual step setting is stored separately from its value:
+
+```toml
+[[setting_notes]]
+step = "Input"
+key = "file"
+text = "The monthly sales file"
+```
+
+The editor can edit these descriptions and find them alongside canvas and step notes. They do not affect execution. Renaming a step moves its descriptions with it; deleting the step removes them.

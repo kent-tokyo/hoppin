@@ -475,6 +475,7 @@ pub struct WorkflowDef {
     /// `action name = [x, y]`), as in pipelines. Not used when running.
     pub layout: definition::Layout,
     pub canvas_notes: Vec<definition::CanvasNote>,
+    pub setting_notes: Vec<definition::SettingNote>,
 }
 
 /// Whether definition text is a workflow (it has `[[actions]]`).
@@ -522,6 +523,7 @@ pub fn parse(src: &str) -> Result<WorkflowDef, String> {
         "hops",
         "layout",
         "canvas_notes",
+        "setting_notes",
     ];
     for k in root.keys() {
         if !TOP.contains(&k.as_str()) {
@@ -602,6 +604,9 @@ pub fn parse(src: &str) -> Result<WorkflowDef, String> {
                 when,
             });
         }
+    }
+    if let Some(notes) = root.get("setting_notes") {
+        def.setting_notes = definition::parse_setting_notes(notes)?;
     }
     if let Some(notes) = root.get("canvas_notes") {
         def.canvas_notes = definition::parse_canvas_notes(notes)?;
@@ -1444,6 +1449,7 @@ impl WorkflowDef {
             }
         }
         definition::write_canvas_notes(&mut o, &self.canvas_notes);
+        definition::write_setting_notes(&mut o, &self.setting_notes);
         let placed: Vec<_> = self
             .layout
             .iter()

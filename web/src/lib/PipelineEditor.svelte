@@ -285,7 +285,7 @@
     canUndo = changes.canUndo;
     canRedo = changes.canRedo;
     // Counts and rows no longer match once a step or hop changes (moving a step does not count).
-    const next = JSON.stringify({ ...p, layout: {}, canvas_notes: [] });
+    const next = JSON.stringify({ ...p, layout: {}, canvas_notes: [], setting_notes: [] });
     if (next !== shape) {
       if (shape) {
         counts = {};
@@ -426,6 +426,37 @@
 
   function setRoute(index: number, when: When) {
     update({ ...p, hops: p.hops.map((h, i) => (i === index ? { ...h, when } : h)) });
+  }
+
+  function setSettingNote(step: string, key: string, text: string) {
+    const remaining = (p.setting_notes ?? []).filter((note) => note.step !== step || note.key !== key);
+    update({ ...p, setting_notes: text ? [...remaining, { step, key, text }] : remaining });
+  }
+
+  function settingNote(step: string, key: string): string {
+    return (p.setting_notes ?? []).find((note) => note.step === step && note.key === key)?.text ?? '';
+  }
+
+  function focusSettingNote(step: string, key: string) {
+    sel = { kind: 'step', name: step };
+    requestAnimationFrame(() => {
+      const panel = document.querySelector<HTMLElement>('.inspector');
+      const detail = [...(panel?.querySelectorAll<HTMLDetailsElement>('.setting-note') ?? [])].find((d) => d.dataset.settingKey === key);
+      if (!detail) return;
+      detail.open = true;
+      const target = detail.querySelector<HTMLTextAreaElement>('textarea');
+      target?.scrollIntoView({ block: 'nearest' });
+      target?.focus();
+    });
+  }
+
+  function focusStepDescription(step: string) {
+    sel = { kind: 'step', name: step };
+    requestAnimationFrame(() => {
+      const target = document.querySelector<HTMLTextAreaElement>('.inspector .step-description textarea');
+      target?.scrollIntoView({ block: 'nearest' });
+      target?.focus();
+    });
   }
 
   function setNote(index: number, values: Partial<CanvasNote>) {
@@ -924,7 +955,7 @@
   async function again(e: RunEntry) {
     try {
       const old = await pipelineOfRun(e.id);
-      const same = JSON.stringify({ ...old, layout: {}, canvas_notes: [] }) === JSON.stringify({ ...$state.snapshot(p), layout: {}, canvas_notes: [] });
+      const same = JSON.stringify({ ...old, layout: {}, canvas_notes: [], setting_notes: [] }) === JSON.stringify({ ...$state.snapshot(p), layout: {}, canvas_notes: [], setting_notes: [] });
       if (!same && !confirm(t('pe.history.replace', { name: e.name || t('pe.untitled') }))) return;
       if (!same) {
         p = old;
@@ -1594,12 +1625,23 @@
       <section class="canvas-note-list" aria-label={t('pe.canvasNotes')}>
         <h2>{t('pe.canvasNotes')}</h2>
         <button type="button" class="note-add" onclick={addNote}><Plus size={14} /> {t('pe.addNote')}</button>
-        {#if (p.canvas_notes ?? []).length}
+        {#if (p.canvas_notes ?? []).length || (p.setting_notes ?? []).length || p.steps.some((step) => step.fields.some((field) => field.key === 'note' && plainString(field.value)))}
           <input class="input palette-q" type="search" bind:value={noteQuery} placeholder={t('pe.searchNotes')} aria-label={t('pe.searchNotes')} />
           <ul>
             {#each p.canvas_notes ?? [] as note, i (i)}
               {#if matchesAll(noteQuery, note.text)}
                 <li><button type="button" class="note-link" onclick={() => focusNote(i)}>{note.text.trim().split('\n')[0] || t('pe.emptyNote')}</button></li>
+              {/if}
+            {/each}
+            {#each p.steps as step (step.name)}
+              {@const description = plainString(step.fields.find((field) => field.key === 'note')?.value ?? '')}
+              {#if description && matchesAll(noteQuery, step.name, description)}
+                <li><button type="button" class="note-link" onclick={() => focusStepDescription(step.name)}>{step.name}: {description.trim().split('\n')[0]}</button></li>
+              {/if}
+            {/each}
+            {#each p.setting_notes ?? [] as note (`${note.step}\0${note.key}`)}
+              {#if p.steps.some((step) => step.name === note.step) && matchesAll(noteQuery, note.step, note.key, note.text)}
+                <li><button type="button" class="note-link" onclick={() => focusSettingNote(note.step, note.key)}>{note.step} / {note.key}: {note.text.trim().split('\n')[0]}</button></li>
               {/if}
             {/each}
           </ul>
@@ -2375,12 +2417,12 @@
             onchange={(v) => setField(s.name, 'columns', v)}
           />
         {/if}
-        {#each [...(ty?.keys ?? []), ...s.fields.map((f) => f.key).filter((k) => !ty?.keys.includes(k))] as k (k)}
+        {#each [...new Set([...(ty?.keys ?? []), ...s.fields.map((f) => f.key), ...(p.setting_notes ?? []).filter((note) => note.step === s.name).map((note) => note.key)])] as k (k)}
           {@const v = fieldValue(s.name, k)}
           {@const kind = fieldKind(s.type, k)}
           {@const plain = plainString(v)}
           {@const bad = problem?.step === s.name && (problem.key === k || problem.message.includes(`\`${k}\``))}
-          <label class="field" class:bad>
+          <label class="field" class:bad class:step-description={k === 'note'}>
             <span class:mono={k !== 'note'}>{k === 'note' ? t('pe.description') : k}</span>
             {#if k === 'note' && (plain !== null || !v.trim())}
               <textarea class="input" rows="3" value={plain ?? ''} onchange={(e) => {
@@ -2478,6 +2520,12 @@
               ></textarea>
             {/if}
           </label>
+          {#if k !== 'note'}
+            <details class="setting-note" data-setting-key={k} open={!!settingNote(s.name, k)}>
+              <summary>{t('pe.settingDescription', { key: k })}{settingNote(s.name, k) ? ' •' : ''}</summary>
+              <textarea class="input" rows="2" aria-label={t('pe.settingDescription', { key: k })} value={settingNote(s.name, k)} onchange={(e) => setSettingNote(s.name, k, e.currentTarget.value)}></textarea>
+            </details>
+          {/if}
         {/each}
         </fieldset>
       {:else if sel?.kind === 'conn' && draft}
@@ -2915,6 +2963,9 @@
   .note-delete { padding: 3px 6px; }
   .canvas-note textarea { flex: 1; width: 100%; min-height: 0; resize: none; padding: 6px 8px; border: 0; background: transparent; color: inherit; font: inherit; }
   .note-resize { position: absolute; bottom: 0; right: 0; cursor: nwse-resize; touch-action: none; }
+  .setting-note { margin: -4px 0 10px; font-size: 12px; color: var(--text-2); }
+  .setting-note summary { cursor: pointer; }
+  .setting-note textarea { width: 100%; margin-top: 4px; }
   .canvas-note-list { border-top: 1px solid var(--line); margin-top: 16px; padding-top: 4px; }
   .canvas-note-list .note-add { display: flex; align-items: center; gap: 4px; }
   .canvas-note-list .note-link { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

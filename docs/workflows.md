@@ -165,3 +165,5 @@ size = "X-Small"
 status response may omit size, for example for an Adaptive warehouse. `resume`
 uses Snowflake's `IF SUSPENDED` option. Stop and resize actions require the
 corresponding warehouse privileges.
+
+Individual action settings can also have descriptions in `[[setting_notes]]`; see [pipeline setting descriptions](pipelines.md). These descriptions do not affect execution.

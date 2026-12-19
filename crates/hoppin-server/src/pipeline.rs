@@ -38,6 +38,8 @@ pub struct Pipeline {
     pub layout: BTreeMap<String, [i64; 2]>,
     #[serde(default)]
     pub canvas_notes: Vec<definition::CanvasNote>,
+    #[serde(default)]
+    pub setting_notes: Vec<definition::SettingNote>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -259,6 +261,9 @@ fn model(root: &Table) -> Pipeline {
             })
             .collect();
     }
+    if let Some(notes) = root.get("setting_notes") {
+        p.setting_notes = definition::parse_setting_notes(notes).unwrap_or_default();
+    }
     if let Some(notes) = root.get("canvas_notes") {
         p.canvas_notes = definition::parse_canvas_notes(notes).unwrap_or_default();
     }
@@ -296,6 +301,16 @@ pub fn parse_text(src: &str) -> Answer {
             };
         }
     };
+    if let Some(value) = root.get("setting_notes")
+        && let Err(message) = definition::parse_setting_notes(value)
+    {
+        return Answer {
+            pipeline: None,
+            toml: src.to_string(),
+            problem: Some(Problem::from_engine(message, None)),
+            notes: Vec::new(),
+        };
+    }
     if let Some(value) = root.get("canvas_notes")
         && let Err(message) = definition::parse_canvas_notes(value)
     {
@@ -434,6 +449,7 @@ pub fn compose(p: &Pipeline) -> Answer {
         }
     }
     definition::write_canvas_notes(&mut o, &p.canvas_notes);
+    definition::write_setting_notes(&mut o, &p.setting_notes);
     let placed: Vec<_> = p
         .steps
         .iter()
@@ -588,6 +604,40 @@ file = "out.csv"
                 .unwrap()
                 .contains("日本語")
         );
+    }
+
+    #[test]
+    fn setting_descriptions_round_trip_and_invalid_data_is_not_discarded() {
+        for src in [
+            "[[steps]]\nname='入力'\ntype='csv-input'\nfile='in.csv'\n",
+            "[[actions]]\nname='入力'\ntype='log'\ntext='x'\n",
+        ] {
+            let mut model = parse_text(src).pipeline.unwrap();
+            model.setting_notes.push(definition::SettingNote {
+                step: "入力".into(),
+                key: "file".into(),
+                text: "一行目\n二行目 ".into(),
+            });
+            model.setting_notes.push(definition::SettingNote {
+                step: "後で追加".into(),
+                key: "unknown".into(),
+                text: "保存する".into(),
+            });
+            let saved = compose(&model);
+            assert!(saved.problem.is_none(), "{:?}", saved.problem);
+            let reopened = parse_text(&saved.toml);
+            assert!(reopened.problem.is_none(), "{:?}", reopened.problem);
+            assert_eq!(
+                reopened.pipeline.unwrap().setting_notes,
+                model.setting_notes
+            );
+            let duplicate = format!(
+                "{src}\n[[setting_notes]]\nstep='入力'\nkey='file'\ntext='a'\n[[setting_notes]]\nstep='入力'\nkey='file'\ntext='b'\n"
+            );
+            let invalid = parse_text(&duplicate);
+            assert!(invalid.pipeline.is_none());
+            assert!(invalid.problem.unwrap().message.contains("duplicate"));
+        }
     }
 
     #[test]
