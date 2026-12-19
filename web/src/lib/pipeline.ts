@@ -754,5 +754,8 @@ export const listToml = (xs: string[]) => (xs.length ? `[${xs.map(tomlString).jo
 export const tableToml = (pairs: [string, string][]) =>
   pairs.length ? `{ ${pairs.map(([k, v]) => `${tomlString(k)} = ${tomlString(v)}`).join(', ')} }` : '';
 
+/** Quote any input column for Hoppin expressions, including spaces and backticks. */
+export const columnExpression = (name: string) => `\`${name.replaceAll('`', '``')}\``;
+
 /** The step whose rows come into `step` (the first, if several). */
 export const inputOf = (p: Pipeline, step: string): string | null => p.hops.find((h) => h.to === step)?.from ?? null;

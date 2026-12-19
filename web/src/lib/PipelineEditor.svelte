@@ -31,6 +31,7 @@
   import { listenForDrops } from './drop';
   import { History as Changes } from './history';
   import ColumnMap from './ColumnMap.svelte';
+  import ExpressionMap from './ExpressionMap.svelte';
   import SortButton from './SortButton.svelte';
   import FilterRow from './FilterRow.svelte';
   import { ariaSort, filterRows, nextSort, sortRows, type SortState } from './table';
@@ -627,20 +628,27 @@
     return e instanceof ApiError && e.offline ? t('error.server') : String(e);
   }
 
+  let previewRequest = 0;
   async function showPreview(step: string) {
+    const request = ++previewRequest;
+    const snapshot = $state.snapshot(p);
+    const original = JSON.stringify(snapshot);
     previewing = step;
     loadError = '';
     try {
-      const a = await previewStep($state.snapshot(p), step, secretList());
+      const a = await previewStep(snapshot, step, secretList());
+      // A slow request must never replace a newer preview, or present rows
+      // from an older pipeline as current.
+      if (request !== previewRequest || original !== JSON.stringify($state.snapshot(p))) return;
       if (preview?.step !== step) previewTab = 0;
       preview = a;
       previewStale = false;
       previewTab = Math.min(previewTab, Math.max(0, a.routes.length - 1));
       if (!a.problem) counts = { ...counts, ...Object.fromEntries(a.counts.map((c) => [c.step, c])) };
     } catch (e) {
-      loadError = failure(e);
+      if (request === previewRequest && original === JSON.stringify($state.snapshot(p))) loadError = failure(e);
     } finally {
-      previewing = null;
+      if (request === previewRequest) previewing = null;
     }
   }
 
@@ -1971,7 +1979,21 @@
           {#if nameError}<span class="err">{nameError}</span>{/if}
         </label>
         <h2>{t('pe.settings')} <span class="mono muted small">{s.type}</span></h2>
-        {#if COLUMN_STEPS[s.type]}
+        {#if s.type === 'calc'}
+          <ExpressionMap
+            value={fieldValue(s.name, 'columns')}
+            from={inputOf(p, s.name)}
+            columns={incoming[s.name] ?? null}
+            reading={readingColumns === s.name}
+            error={incomingError[s.name] ?? ''}
+            preview={preview?.step === s.name ? preview : null}
+            previewing={previewing === s.name}
+            stale={previewStale}
+            onread={() => readColumns(s.name)}
+            onchange={(v) => setField(s.name, 'columns', v)}
+            onpreview={() => showPreview(s.name)}
+          />
+        {:else if COLUMN_STEPS[s.type]}
           <ColumnMap
             type={s.type}
             value={fieldValue(s.name, 'columns')}
