@@ -72,6 +72,7 @@ struct Shared {
     result: Arc<Mutex<Option<crate::flow::ResultRows>>>,
     /// The output whose rows are kept in memory (`RunOptions::capture`).
     capture: Option<Arc<crate::runner::Capture>>,
+    bounded_capture: Option<Arc<crate::runner::BoundedCapture>>,
 }
 
 /// What a run is watched and steered with from outside.
@@ -81,6 +82,7 @@ pub(crate) struct Watch {
     pub cancel: Option<Arc<AtomicBool>>,
     pub reject_file: Option<std::path::PathBuf>,
     pub capture: Option<Arc<crate::runner::Capture>>,
+    pub bounded_capture: Option<Arc<crate::runner::BoundedCapture>>,
 }
 
 use crate::runner::CANCELLED;
@@ -559,6 +561,17 @@ impl Segment {
         let step = &spec.step;
         let real = |e: String| Fail::Real(format!("step `{}`: {e}", step.name));
         let rep = step_report(step);
+        if let Some(c) = &self.shared.bounded_capture
+            && c.step == step.name
+        {
+            let mut sink: Box<dyn FileOut> = Box::new(BoundedOut(c.clone()));
+            sink.begin(&spec.schema)?;
+            return Ok(Sink::File {
+                sink,
+                rep,
+                step: step.name.clone(),
+            });
+        }
         if let Some(c) = &self.shared.capture
             && c.step == step.name
         {
@@ -917,6 +930,25 @@ impl FileOut for MemOut {
     }
 }
 
+/// A size-limited typed capture; no output file is committed.
+struct BoundedOut(Arc<crate::runner::BoundedCapture>);
+impl FileOut for BoundedOut {
+    fn begin(&mut self, schema: &Schema) -> Result<(), DataError> {
+        self.0.begin(schema);
+        Ok(())
+    }
+    fn write(&mut self, row: &Row) -> Result<Option<String>, DataError> {
+        self.0.keep(row)?;
+        Ok(None)
+    }
+    fn finish(&mut self) -> Result<(), DataError> {
+        Ok(())
+    }
+    fn pending(&mut self) -> Option<Pending> {
+        None
+    }
+}
+
 struct ParquetOut(crate::parquet::ParquetWriter);
 
 impl FileOut for ParquetOut {
@@ -1035,13 +1067,21 @@ fn spawn_input(
     step: StepDef,
     endpoint: Endpoint,
     point: Option<crate::checkpoint::Point>,
+    cached: Option<Arc<crate::runner::CachedRows>>,
 ) -> (InputThread, Result<Schema, String>) {
     let name = step.name.clone();
     let (schema_tx, schema_rx) = sync_channel::<Result<Schema, String>>(1);
     let (go_tx, go_rx) = sync_channel::<Segment>(1);
     let handle = thread::spawn(move || -> Done {
         let mut rep = step_report(&step);
-        let mut source = match open_source(&step, &endpoint, point) {
+        let source: Result<Box<dyn hoppin_core::data::RecordSource>, String> = match cached {
+            Some(data) => Ok(Box::new(crate::runner::CachedSource::new(
+                step.name.clone(),
+                data,
+            ))),
+            None => open_source(&step, &endpoint, point),
+        };
+        let mut source = match source {
             Ok(s) => s,
             Err(e) => {
                 let _ = schema_tx.send(Err(e.clone()));
@@ -1102,7 +1142,10 @@ fn spawn_input(
 }
 
 /// Opens the inputs and works out the columns of every step and route.
-pub(crate) fn build(mut plan: Plan) -> Result<Built, String> {
+pub(crate) fn build_cached(
+    mut plan: Plan,
+    cached: &[(String, Arc<crate::runner::CachedRows>)],
+) -> Result<Built, String> {
     let shared = Shared {
         stop: Arc::new(AtomicBool::new(false)),
         rejects: Arc::new(Mutex::new(Vec::new())),
@@ -1112,6 +1155,7 @@ pub(crate) fn build(mut plan: Plan) -> Result<Built, String> {
         variables: Arc::new(Mutex::new(Vec::new())),
         result: Arc::new(Mutex::new(None)),
         capture: None,
+        bounded_capture: None,
     };
     let n = plan.steps.len();
     let mut built = Built {
@@ -1141,7 +1185,11 @@ pub(crate) fn build(mut plan: Plan) -> Result<Built, String> {
             .iter()
             .find(|p| p.step == step.name)
             .cloned();
-        let (t, schema) = spawn_input(step.clone(), endpoint, point);
+        let data = cached
+            .iter()
+            .find(|(name, _)| *name == step.name)
+            .map(|(_, data)| data.clone());
+        let (t, schema) = spawn_input(step.clone(), endpoint, point, data);
         built.threads[i] = Some(t);
         built.inputs[i] = schema?;
     }
@@ -1270,6 +1318,7 @@ pub(crate) fn execute(mut built: Built, pipeline: &str, watch: Watch) -> Result<
     built.shared.progress = watch.progress;
     built.shared.cancel = watch.cancel;
     built.shared.capture = watch.capture;
+    built.shared.bounded_capture = watch.bounded_capture;
     built.shared.reject_log = watch.reject_file.map(|path| {
         Arc::new(Mutex::new(RejectLog {
             path,

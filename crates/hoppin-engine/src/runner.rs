@@ -110,6 +110,167 @@ impl Capture {
     }
 }
 
+/// A bounded, single-use typed capture for partial reruns.
+#[derive(Debug)]
+pub struct BoundedCapture {
+    pub step: String,
+    schema: std::sync::Mutex<Option<Schema>>,
+    rows: std::sync::Mutex<Vec<hoppin_core::data::Row>>,
+    max_rows: usize,
+    max_bytes: usize,
+    bytes: std::sync::atomic::AtomicUsize,
+    overflow: std::sync::atomic::AtomicBool,
+    started: std::sync::atomic::AtomicBool,
+    completed: std::sync::atomic::AtomicBool,
+}
+
+impl BoundedCapture {
+    pub fn new(step: impl Into<String>, max_rows: usize, max_bytes: usize) -> Self {
+        Self {
+            step: step.into(),
+            schema: Default::default(),
+            rows: Default::default(),
+            max_rows,
+            max_bytes,
+            bytes: Default::default(),
+            overflow: Default::default(),
+            started: Default::default(),
+            completed: Default::default(),
+        }
+    }
+    /// Returns a reusable snapshot only after the entire run succeeded.
+    pub fn snapshot(&self) -> Result<CachedRows, String> {
+        use std::sync::atomic::Ordering;
+        if self.overflow.load(Ordering::Acquire) {
+            return Err("capture limit exceeded".into());
+        }
+        if !self.completed.load(Ordering::Acquire) {
+            return Err("capture has not completed successfully".into());
+        }
+        let schema = self
+            .schema
+            .lock()
+            .map_err(|_| "capture lock poisoned")?
+            .clone()
+            .ok_or("capture has no schema")?;
+        let rows = self
+            .rows
+            .lock()
+            .map_err(|_| "capture lock poisoned")?
+            .clone();
+        CachedRows::new(schema, rows)
+    }
+    pub(crate) fn begin(&self, schema: &Schema) {
+        *self.schema.lock().expect("capture") = Some(schema.clone());
+    }
+    pub(crate) fn keep(
+        &self,
+        row: &hoppin_core::data::Row,
+    ) -> Result<(), hoppin_core::data::DataError> {
+        use std::sync::atomic::Ordering;
+        let mut rows = self.rows.lock().expect("capture");
+        let size = row
+            .values
+            .iter()
+            .fold(std::mem::size_of::<hoppin_core::data::Row>(), |n, v| {
+                let heap = match v {
+                    Value::Text(s) | Value::Decimal(s) => s.len(),
+                    _ => 0,
+                };
+                n.saturating_add(std::mem::size_of::<Value>())
+                    .saturating_add(heap)
+            });
+        let used = self.bytes.load(Ordering::Relaxed);
+        if rows.len() >= self.max_rows || size > self.max_bytes.saturating_sub(used) {
+            self.overflow.store(true, Ordering::Release);
+            return Err(hoppin_core::data::DataError::new(
+                Default::default(),
+                "capture limit exceeded",
+            ));
+        }
+        rows.push(row.clone());
+        self.bytes.store(used + size, Ordering::Relaxed);
+        Ok(())
+    }
+}
+
+/// Typed rows for a single reusable input. They retain NULL, empty text,
+/// column types, order, and the source row numbers.
+#[derive(Debug, Clone)]
+pub struct CachedRows {
+    schema: Schema,
+    rows: Vec<hoppin_core::data::Row>,
+}
+
+impl CachedRows {
+    pub fn new(schema: Schema, rows: Vec<hoppin_core::data::Row>) -> Result<Self, String> {
+        for row in &rows {
+            if row.values.len() != schema.fields.len() {
+                return Err(format!(
+                    "cached row {} has {} values for {} columns",
+                    row.row,
+                    row.values.len(),
+                    schema.fields.len()
+                ));
+            }
+            for (field, value) in schema.fields.iter().zip(&row.values) {
+                if let Some(actual) = value.data_type() {
+                    if std::mem::discriminant(&actual) != std::mem::discriminant(&field.ty) {
+                        return Err(format!(
+                            "cached row {}: column `{}` has the wrong type",
+                            row.row, field.name
+                        ));
+                    }
+                } else if !field.nullable {
+                    return Err(format!(
+                        "cached row {}: column `{}` cannot be NULL",
+                        row.row, field.name
+                    ));
+                }
+            }
+        }
+        Ok(Self { schema, rows })
+    }
+    pub fn schema(&self) -> &Schema {
+        &self.schema
+    }
+    pub fn rows(&self) -> &[hoppin_core::data::Row] {
+        &self.rows
+    }
+}
+
+pub(crate) struct CachedSource {
+    name: String,
+    data: std::sync::Arc<CachedRows>,
+    next: usize,
+}
+impl CachedSource {
+    pub(crate) fn new(name: String, data: std::sync::Arc<CachedRows>) -> Self {
+        Self {
+            name,
+            data,
+            next: 0,
+        }
+    }
+}
+impl RecordSource for CachedSource {
+    fn schema(&self) -> &Schema {
+        &self.data.schema
+    }
+    fn next_item(
+        &mut self,
+    ) -> Result<Option<hoppin_core::data::Item>, hoppin_core::data::DataError> {
+        let row = self.data.rows.get(self.next).cloned();
+        if row.is_some() {
+            self.next += 1;
+        }
+        Ok(row.map(hoppin_core::data::Item::Row))
+    }
+    fn name(&self) -> String {
+        self.name.clone()
+    }
+}
+
 /// Message of the error a cancelled run ends with.
 pub const CANCELLED: &str = "the run was cancelled; nothing was written";
 
@@ -583,7 +744,11 @@ fn expand(def: &PipelineDef) -> std::borrow::Cow<'_, PipelineDef> {
 }
 
 /// Replaces parameters, orders the steps and checks the shape of the graph.
-fn prepare(def: &PipelineDef, opts: &RunOptions) -> Result<Plan, String> {
+fn prepare(
+    def: &PipelineDef,
+    opts: &RunOptions,
+    cached: &[(String, std::sync::Arc<CachedRows>)],
+) -> Result<Plan, String> {
     let expanded = expand(def);
     let filled;
     let def = if expanded
@@ -772,6 +937,19 @@ fn prepare(def: &PipelineDef, opts: &RunOptions) -> Result<Plan, String> {
             _ => unreachable!("only inputs and outputs"),
         })
     };
+    let mut cache_names = std::collections::BTreeSet::new();
+    for (name, _) in cached {
+        if !cache_names.insert(name) {
+            return Err(format!("duplicate cached input `{name}`"));
+        }
+        if !steps.iter().any(|s| {
+            s.name == *name && matches!(&s.kind, StepKind::DataGrid { rows, .. } if rows.is_empty())
+        }) {
+            return Err(format!(
+                "cached input `{name}` must name an empty data-grid placeholder"
+            ));
+        }
+    }
     let mut inputs: Vec<(String, Endpoint)> = Vec::new();
     let mut outputs: Vec<(String, Endpoint)> = Vec::new();
     for s in &steps {
@@ -930,8 +1108,18 @@ fn checkpoints(
 /// Opens the inputs and checks every step's columns without writing
 /// anything (`hoppin run --check`).
 pub fn plan(def: &PipelineDef, opts: &RunOptions) -> Result<Plan, String> {
-    let plan = prepare(def, opts)?;
-    let built = graph::build(plan)?;
+    plan_cached(def, opts, &[])
+}
+
+/// Checks a pipeline using typed snapshots for named empty data-grid placeholders.
+/// `Plan::inputs` still describes the placeholder as inline data.
+pub fn plan_cached(
+    def: &PipelineDef,
+    opts: &RunOptions,
+    cached: &[(String, std::sync::Arc<CachedRows>)],
+) -> Result<Plan, String> {
+    let plan = prepare(def, opts, cached)?;
+    let built = graph::build_cached(plan, cached)?;
     Ok(built.into_plan())
 }
 
@@ -939,8 +1127,46 @@ pub fn plan(def: &PipelineDef, opts: &RunOptions) -> Result<Plan, String> {
 /// failed run leaves no half-written file and no partial table load
 /// (several databases commit one after the other).
 pub fn run(def: &PipelineDef, opts: &RunOptions) -> Result<RunResult, String> {
-    let plan = prepare(def, opts)?;
-    let built = graph::build(plan)?;
+    run_cached(def, opts, &[], None)
+}
+
+/// Runs with typed snapshots replacing explicitly named empty data-grid placeholders.
+/// `RunResult::inputs` still describes the placeholder as inline data. A bounded
+/// capture is single-use and is available only after the entire run succeeds.
+pub fn run_cached(
+    def: &PipelineDef,
+    opts: &RunOptions,
+    cached: &[(String, std::sync::Arc<CachedRows>)],
+    capture: Option<std::sync::Arc<BoundedCapture>>,
+) -> Result<RunResult, String> {
+    if let Some(capture) = &capture
+        && capture
+            .started
+            .swap(true, std::sync::atomic::Ordering::AcqRel)
+    {
+        return Err("a bounded capture can only be used for one run".into());
+    }
+    let plan = prepare(def, opts, cached)?;
+    if let Some(capture) = &capture {
+        if !plan
+            .steps
+            .iter()
+            .any(|step| step.name == capture.step && step.kind.is_output())
+        {
+            return Err(format!(
+                "bounded capture `{}` must name an output step",
+                capture.step
+            ));
+        }
+        if opts
+            .capture
+            .as_ref()
+            .is_some_and(|other| other.step == capture.step)
+        {
+            return Err(format!("output `{}` cannot use two captures", capture.step));
+        }
+    }
+    let built = graph::build_cached(plan, cached)?;
     let r = graph::execute(
         built,
         &def.name,
@@ -949,6 +1175,7 @@ pub fn run(def: &PipelineDef, opts: &RunOptions) -> Result<RunResult, String> {
             cancel: opts.cancel.clone(),
             reject_file: opts.reject_file.clone(),
             capture: opts.capture.clone(),
+            bounded_capture: capture.clone(),
         },
     )?;
     // Every output has committed: copy the staged files to their places.
@@ -975,6 +1202,11 @@ pub fn run(def: &PipelineDef, opts: &RunOptions) -> Result<RunResult, String> {
                  the next run reads the same rows again"
             )
         })?;
+    }
+    if let Some(capture) = &capture {
+        capture
+            .completed
+            .store(true, std::sync::atomic::Ordering::Release);
     }
     Ok(r)
 }

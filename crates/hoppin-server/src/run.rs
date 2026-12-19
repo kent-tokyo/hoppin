@@ -23,6 +23,11 @@ use serde::{Deserialize, Serialize};
 use crate::history;
 use crate::pipeline::{Field, Hop, Pipeline, Problem, Step, compose};
 
+mod debug_cache;
+pub use debug_cache::{
+    CacheAnswer, CacheRequest, ReplayRequest, cache_inputs, clear_cache, replay_cached,
+};
+
 /// Rows returned for each way out of the previewed step.
 pub const PREVIEW_ROWS: usize = 100;
 

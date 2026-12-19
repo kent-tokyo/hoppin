@@ -62,6 +62,9 @@
     placeMissing,
     plainString,
     previewStep,
+    cacheInputs,
+    previewCached,
+    clearCachedInputs,
     removeStep,
     renameStep,
     arrange,
@@ -100,6 +103,7 @@
     type Secrets,
     type Count,
     type PreviewAnswer,
+    type CachedInputs,
     type RunAnswer,
     type RunEntry,
     type ConnectionLibrary,
@@ -649,6 +653,62 @@
       if (request === previewRequest && original === JSON.stringify($state.snapshot(p))) loadError = failure(e);
     } finally {
       if (request === previewRequest) previewing = null;
+    }
+  }
+
+  let cachedInputs = $state<(CachedInputs & { step: string }) | null>(null);
+  let caching = $state(false);
+
+  async function prepareCachedInputs(step: string) {
+    const snapshot = $state.snapshot(p);
+    const original = JSON.stringify(snapshot);
+    caching = true;
+    loadError = '';
+    try {
+      const cache = await cacheInputs(snapshot, step, secretList());
+      if (original !== JSON.stringify($state.snapshot(p))) {
+        cachedInputs = null;
+        loadError = t('pe.cache.changed');
+        return;
+      }
+      cachedInputs = { ...cache, step };
+    } catch (e) {
+      loadError = failure(e);
+    } finally {
+      caching = false;
+    }
+  }
+
+  async function showCachedPreview(step: string) {
+    if (!cachedInputs || cachedInputs.step !== step) return;
+    const snapshot = $state.snapshot(p);
+    const original = JSON.stringify(snapshot);
+    previewing = step;
+    loadError = '';
+    try {
+      const a = await previewCached(snapshot, step, cachedInputs.cache_id, secretList());
+      if (original !== JSON.stringify($state.snapshot(p))) return;
+      if (preview?.step !== step) previewTab = 0;
+      preview = a;
+      previewStale = false;
+      previewTab = Math.min(previewTab, Math.max(0, a.routes.length - 1));
+      counts = Object.fromEntries(a.counts.map((c) => [c.step, c]));
+    } catch (e) {
+      if (original === JSON.stringify($state.snapshot(p))) loadError = failure(e);
+    } finally {
+      previewing = null;
+    }
+  }
+
+  async function forgetCachedInputs() {
+    caching = true;
+    try {
+      await clearCachedInputs();
+      cachedInputs = null;
+    } catch (e) {
+      loadError = failure(e);
+    } finally {
+      caching = false;
     }
   }
 
@@ -1959,12 +2019,30 @@
           </button>
         </div>
         {#if !isWf}
-          <button class="btn preview-btn" onclick={() => showPreview(s.name)} disabled={!!previewing || running}>
+          <button class="btn preview-btn" onclick={() => showPreview(s.name)} disabled={!!previewing || caching || running}>
             <TableProperties size={16} strokeWidth={1.5} />{previewing === s.name
               ? t('pe.preview.loading')
               : t('pe.preview.button')}
           </button>
           <p class="muted small">{t('pe.preview.hint')}</p>
+          {#if inputOf(p, s.name)}
+            <section class="cache-controls" aria-label={t('pe.cache.title')}>
+              <h3>{t('pe.cache.title')}</h3>
+              <p class="muted small">{t('pe.cache.hint')}</p>
+              <button class="btn" onclick={() => prepareCachedInputs(s.name)} disabled={caching || !!previewing || running}>
+                {caching ? t('pe.cache.working') : t('pe.cache.prepare')}
+              </button>
+              {#if cachedInputs?.step === s.name}
+                <p class="muted small">{cachedInputs.inputs.map((input) => `${input.from}: ${input.rows}`).join(', ')}</p>
+                <button class="btn" onclick={() => showCachedPreview(s.name)} disabled={caching || !!previewing || running}>
+                  {t('pe.cache.replay')}
+                </button>
+                <button class="btn" onclick={forgetCachedInputs} disabled={caching || !!previewing || running}>
+                  {t('pe.cache.clear')}
+                </button>
+              {/if}
+            </section>
+          {/if}
         {:else if actionResults.get(s.name)}
           {@const ar = actionResults.get(s.name)!}
           <p class="action-result mono" class:neg={!ar.ok}>{ar.message}</p>
@@ -3157,6 +3235,9 @@
     flex-direction: column;
     gap: 12px;
   }
+  .cache-controls { display: flex; flex-direction: column; gap: 8px; border: 1px solid var(--line); border-radius: var(--r-control); padding: 10px; }
+  .cache-controls h3 { margin: 0; font-size: .8125rem; }
+  .cache-controls p { margin: 0; }
   .inspector h2 {
     margin: 8px 0 0;
     display: flex;

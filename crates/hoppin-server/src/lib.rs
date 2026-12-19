@@ -29,6 +29,9 @@
 //!   relative paths read from the folder `hoppin serve` was started in
 //!   (see [`run`]); `secrets` are values typed in the editor and never
 //!   saved (passwords), given like `--param`
+//! - `POST /api/pipeline/cache`, `POST /api/pipeline/preview-cached`,
+//!   `DELETE /api/pipeline/cache`: one bounded, in-memory input snapshot
+//!   and read-only reruns of its selected step (see [`run`])
 //! - `GET /api/pipeline/runs`: `{runs, store}`, past runs newest first,
 //!   from the history file `hoppin serve` keeps (`store`: its path and
 //!   retention) or, without one, since it started;
@@ -114,6 +117,14 @@ pub fn router_with(options: Options) -> Router {
         .route("/api/pipeline/compose", post(pipeline_compose))
         .route("/api/pipeline/import-hop", post(pipeline_import_hop))
         .route("/api/pipeline/preview", post(pipeline_preview))
+        .route(
+            "/api/pipeline/cache",
+            post(pipeline_cache).delete(pipeline_cache_clear),
+        )
+        .route(
+            "/api/pipeline/preview-cached",
+            post(pipeline_preview_cached),
+        )
         .route("/api/pipeline/run", post(pipeline_run))
         .route("/api/pipeline/run/{id}", get(pipeline_run_status))
         .route("/api/pipeline/run/{id}/cancel", post(pipeline_run_cancel))
@@ -444,6 +455,53 @@ async fn pipeline_preview(Json(req): Json<run::PreviewRequest>) -> Response {
     {
         Ok(a) => Json(a).into_response(),
         Err(e) => server_error(e.to_string()),
+    }
+}
+
+async fn pipeline_cache(Json(req): Json<run::CacheRequest>) -> Response {
+    match tokio::task::spawn_blocking(move || {
+        let secrets = secret::fill(&req.pipeline, &req.secrets);
+        run::cache_inputs(&req.pipeline, &req.step, &secrets, &base_dir())
+    })
+    .await
+    {
+        Ok(Ok(answer)) => Json(answer).into_response(),
+        Ok(Err(error)) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({"error": error})),
+        )
+            .into_response(),
+        Err(error) => server_error(error.to_string()),
+    }
+}
+
+async fn pipeline_preview_cached(Json(req): Json<run::ReplayRequest>) -> Response {
+    match tokio::task::spawn_blocking(move || {
+        let secrets = secret::fill(&req.pipeline, &req.secrets);
+        run::replay_cached(
+            &req.pipeline,
+            &req.step,
+            req.cache_id,
+            &secrets,
+            &base_dir(),
+        )
+    })
+    .await
+    {
+        Ok(Ok(answer)) => Json(answer).into_response(),
+        Ok(Err(error)) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({"error": error})),
+        )
+            .into_response(),
+        Err(error) => server_error(error.to_string()),
+    }
+}
+
+async fn pipeline_cache_clear() -> Response {
+    match tokio::task::spawn_blocking(run::clear_cache).await {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(error) => server_error(error.to_string()),
     }
 }
 

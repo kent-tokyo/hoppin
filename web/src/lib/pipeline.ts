@@ -196,6 +196,16 @@ export type Secrets = [string, string][];
 
 export const previewStep = (pipeline: Pipeline, step: string, secrets: Secrets) =>
   call<PreviewAnswer>('/api/pipeline/preview', json({ pipeline, step, secrets }));
+
+export interface CachedInputs {
+  cache_id: number;
+  inputs: { from: string; when: When; rows: number }[];
+}
+export const cacheInputs = (pipeline: Pipeline, step: string, secrets: Secrets) =>
+  call<CachedInputs>('/api/pipeline/cache', json({ pipeline, step, secrets }));
+export const previewCached = (pipeline: Pipeline, step: string, cache_id: number, secrets: Secrets) =>
+  call<PreviewAnswer>('/api/pipeline/preview-cached', json({ pipeline, step, cache_id, secrets }));
+export const clearCachedInputs = () => call<void>('/api/pipeline/cache', { method: 'DELETE' });
 export interface RunStatus {
   id: number;
   done: boolean;
