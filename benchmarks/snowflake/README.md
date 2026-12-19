@@ -33,3 +33,12 @@ an equivalent comparison. Record product versions, warehouse settings and
 pipeline configuration alongside results. The runner cannot itself establish
 that commands have equivalent semantics or measure peak memory, phase timings,
 network isolation or credit usage.
+
+`hoppin replace --execute --profile --profile-output profile.json` emits
+client-observed connection time, preflight SQL time, plan wall time, cumulative COPY calls,
+query calls, other SQL calls, and the call count. Durations are nanoseconds.
+SQL timings include network and server wait, and do not include connection
+setup. The plan wall time includes loading, compression, transfer, checks and
+other plan steps. These fields are not a breakdown of compression or transfer,
+and no per-stage CPU time or peak memory is captured. Profiling output is
+best-effort and a write failure does not change the load outcome.

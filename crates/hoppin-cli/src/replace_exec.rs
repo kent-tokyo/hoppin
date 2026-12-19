@@ -120,9 +120,12 @@ fn execute(p: &Prepared) -> Result<Outcome, String> {
         .build()
         .map_err(|e| format!("cannot start the async runtime: {e}"))?;
     runtime.block_on(async {
-        let mut session = connect(&config)
+        let connect_started = Instant::now();
+        let session = connect(&config)
             .await
             .map_err(|e| format!("cannot connect to Snowflake: {e}"))?;
+        let connect_ns = connect_started.elapsed().as_nanos();
+        let mut session = hoppin_snowflake::exec::TimedExecutor::new(session);
         if p.skip_unchanged
             && is_unchanged(&mut session, plan)
                 .await
@@ -136,28 +139,47 @@ fn execute(p: &Prepared) -> Result<Outcome, String> {
         hoppin_snowflake::check_target_columns(&mut session, &p.table, source.columns()).await?;
         let mut stage = p.stage.as_ref().map(S3Stage::new);
         let files = stage.as_mut().map(|s| s as &mut dyn StageFiles);
-        run_plan_staged(
+        let preflight = std::mem::take(&mut session.timings);
+        let plan_started = Instant::now();
+        let result = run_plan_staged(
             &mut session,
             plan,
             &mut source,
             RunOptions::default(),
             files,
         )
-        .await
-        .map(|r| {
-            if let Some(s) = source.row_filter().summary() {
-                println!("{s}");
+        .await;
+        if p.profile {
+            let timings = &session.timings;
+            let profile = serde_json::json!({"unit": "nanoseconds", "connect": connect_ns,
+                "plan_wall": plan_started.elapsed().as_nanos(),
+                "preflight_sql": preflight.query_ns + preflight.statement_ns + preflight.copy_ns,
+                "copy_calls": timings.copy_ns,
+                "query_calls": timings.query_ns, "other_sql_calls": timings.statement_ns,
+                "sql_call_count": timings.calls, "success": result.is_ok()});
+            let text = serde_json::to_string_pretty(&profile).map_err(|e| e.to_string())?;
+            eprintln!("{text}");
+            if let Some(path) = &p.profile_output {
+                if let Err(error) = std::fs::write(path, format!("{text}\n")) {
+                    eprintln!("warning: cannot write profile {path}: {error}");
+                }
             }
-            if let Some(s) = source.unpivot_summary() {
-                println!("{s}");
-            }
-            crate::db_load::print_comparisons(&r.comparisons);
-            Outcome {
-                rows: r.rows,
-                unchanged: false,
-            }
-        })
-        .map_err(|e| e.to_string())
+        }
+        result
+            .map(|r| {
+                if let Some(s) = source.row_filter().summary() {
+                    println!("{s}");
+                }
+                if let Some(s) = source.unpivot_summary() {
+                    println!("{s}");
+                }
+                crate::db_load::print_comparisons(&r.comparisons);
+                Outcome {
+                    rows: r.rows,
+                    unchanged: false,
+                }
+            })
+            .map_err(|e| e.to_string())
     })
 }
 

@@ -56,6 +56,75 @@ pub trait Executor {
     }
 }
 
+/// Accumulated client-observed database call times by statement category.
+/// These durations include network and server waits and can overlap other work.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct SqlTimings {
+    pub copy_ns: u128,
+    pub query_ns: u128,
+    pub statement_ns: u128,
+    pub calls: u64,
+}
+
+/// Executor wrapper that times calls without recording SQL or bound values.
+pub struct TimedExecutor<E> {
+    pub inner: E,
+    pub timings: SqlTimings,
+}
+
+impl<E> TimedExecutor<E> {
+    pub fn new(inner: E) -> Self {
+        Self {
+            inner,
+            timings: SqlTimings::default(),
+        }
+    }
+}
+
+impl<E: Executor> Executor for TimedExecutor<E> {
+    async fn execute(&mut self, sql: &str) -> Result<(), ExecError> {
+        let started = std::time::Instant::now();
+        let result = self.inner.execute(sql).await;
+        let elapsed = started.elapsed().as_nanos();
+        self.timings.calls += 1;
+        if sql
+            .trim_start()
+            .to_ascii_uppercase()
+            .starts_with("COPY INTO ")
+        {
+            self.timings.copy_ns += elapsed;
+        } else {
+            self.timings.statement_ns += elapsed;
+        }
+        result
+    }
+    async fn execute_bound(
+        &mut self,
+        sql: &str,
+        binds: Vec<Option<String>>,
+    ) -> Result<(), ExecError> {
+        let started = std::time::Instant::now();
+        let result = self.inner.execute_bound(sql, binds).await;
+        self.timings.calls += 1;
+        self.timings.statement_ns += started.elapsed().as_nanos();
+        result
+    }
+    async fn query_i64(&mut self, sql: &str) -> Result<i64, ExecError> {
+        let started = std::time::Instant::now();
+        let result = self.inner.query_i64(sql).await;
+        self.timings.calls += 1;
+        self.timings.query_ns += started.elapsed().as_nanos();
+        result
+    }
+    async fn query_strings(&mut self, sql: &str) -> Result<Option<Vec<String>>, ExecError> {
+        let started = std::time::Instant::now();
+        let result = self.inner.query_strings(sql).await;
+        self.timings.calls += 1;
+        self.timings.query_ns += started.elapsed().as_nanos();
+        result
+    }
+}
+
 /// The SQL that lists `table`'s columns (`DB.SCHEMA.TABLE`, `SCHEMA.TABLE`
 /// or `TABLE`), names compared exactly as `quote_name` writes them.
 pub fn columns_query(table: &str) -> String {
@@ -469,14 +538,24 @@ fn csv_line(row: &[Option<String>], out: &mut Vec<u8>) {
         }
         if let Some(v) = v {
             out.push(b'"');
-            out.extend_from_slice(v.replace('"', "\"\"").as_bytes());
+            let mut start = 0;
+            for (index, byte) in v.bytes().enumerate() {
+                if byte == b'"' {
+                    out.extend_from_slice(&v.as_bytes()[start..=index]);
+                    out.push(b'"');
+                    start = index + 1;
+                }
+            }
+            out.extend_from_slice(&v.as_bytes()[start..]);
             out.push(b'"');
         }
     }
     out.push(b'\n');
 }
 
-/// Gzip CSV files written to a local folder, then uploaded one by one.
+/// Bounded parallel gzip writers produce files for staged uploads.
+const STAGE_CHUNK_BYTES: usize = 256 * 1024;
+const STAGE_COMPRESSION_WORKERS: usize = 4;
 struct StageWriter {
     dir: std::path::PathBuf,
     names: Vec<String>,
@@ -484,7 +563,9 @@ struct StageWriter {
     uploaded: Vec<String>,
     /// `COPY INTO` has seen the files.
     copied: bool,
-    current: Option<flate2::write::GzEncoder<std::io::BufWriter<std::fs::File>>>,
+    current: Option<std::sync::mpsc::SyncSender<Vec<u8>>>,
+    buffer: Vec<u8>,
+    pending: std::collections::VecDeque<(String, std::thread::JoinHandle<Result<(), String>>)>,
 }
 
 impl StageWriter {
@@ -506,6 +587,8 @@ impl StageWriter {
             uploaded: Vec::new(),
             copied: false,
             current: None,
+            buffer: Vec::new(),
+            pending: std::collections::VecDeque::new(),
         })
     }
 
@@ -513,37 +596,89 @@ impl StageWriter {
         if self.current.is_none() {
             let name = format!("part-{:05}.csv.gz", self.names.len() + 1);
             let path = self.dir.join(&name);
-            let file =
-                std::fs::File::create(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-            self.current = Some(flate2::write::GzEncoder::new(
-                std::io::BufWriter::new(file),
-                flate2::Compression::fast(),
-            ));
-            self.names.push(name);
+            let (sender, receiver) = std::sync::mpsc::sync_channel::<Vec<u8>>(2);
+            let thread = std::thread::spawn(move || {
+                let file =
+                    std::fs::File::create(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+                let mut writer = flate2::write::GzEncoder::new(
+                    std::io::BufWriter::new(file),
+                    flate2::Compression::fast(),
+                );
+                for chunk in receiver {
+                    writer
+                        .write_all(&chunk)
+                        .map_err(|e| format!("writing a stage file: {e}"))?;
+                }
+                writer
+                    .finish()
+                    .and_then(|b| b.into_inner().map_err(|e| e.into_error()))
+                    .and_then(|f| f.sync_all())
+                    .map_err(|e| format!("writing a stage file: {e}"))
+            });
+            self.current = Some(sender);
+            self.names.push(name.clone());
+            self.pending.push_back((name, thread));
         }
-        let w = self.current.as_mut().expect("opened above");
-        w.write_all(line)
-            .map_err(|e| format!("writing a stage file: {e}"))
+        let mut remaining = line;
+        while !remaining.is_empty() {
+            let take = remaining.len().min(STAGE_CHUNK_BYTES - self.buffer.len());
+            self.buffer.extend_from_slice(&remaining[..take]);
+            remaining = &remaining[take..];
+            if self.buffer.len() == STAGE_CHUNK_BYTES {
+                self.flush_buffer()?;
+            }
+        }
+        Ok(())
     }
 
-    /// Closes the current file and uploads it.
-    fn finish_file(&mut self, files: &mut dyn StageFiles) -> Result<(), String> {
-        let Some(w) = self.current.take() else {
-            return Ok(());
-        };
-        w.finish()
-            .and_then(|b| b.into_inner().map_err(|e| e.into_error()))
-            .and_then(|f| f.sync_all())
-            .map_err(|e| format!("writing a stage file: {e}"))?;
-        let name = self.names.last().expect("a file is open").clone();
+    fn flush_buffer(&mut self) -> Result<(), String> {
+        if !self.buffer.is_empty() {
+            let chunk = std::mem::take(&mut self.buffer);
+            self.current
+                .as_ref()
+                .expect("file open")
+                .send(chunk)
+                .map_err(|_| "stage compression failed".to_string())?;
+        }
+        Ok(())
+    }
+
+    fn collect_one(&mut self, files: &mut dyn StageFiles) -> Result<(), String> {
+        let (name, thread) = self.pending.pop_front().expect("pending compression");
+        thread
+            .join()
+            .map_err(|_| "stage compression thread panicked".to_string())??;
         files.upload(&name, &self.dir.join(&name))?;
         self.uploaded.push(name);
+        Ok(())
+    }
+
+    fn finish_file(&mut self, files: &mut dyn StageFiles) -> Result<(), String> {
+        if self.current.is_none() {
+            return Ok(());
+        }
+        self.flush_buffer()?;
+        self.current.take();
+        if self.pending.len() >= STAGE_COMPRESSION_WORKERS {
+            self.collect_one(files)?;
+        }
+        Ok(())
+    }
+
+    fn finish_compression(&mut self, files: &mut dyn StageFiles) -> Result<(), String> {
+        while !self.pending.is_empty() {
+            self.collect_one(files)?;
+        }
         Ok(())
     }
 }
 
 impl Drop for StageWriter {
     fn drop(&mut self) {
+        self.current.take();
+        while let Some((_, thread)) = self.pending.pop_front() {
+            let _ = thread.join();
+        }
         let _ = std::fs::remove_dir_all(&self.dir);
     }
 }
@@ -632,6 +767,7 @@ async fn copy_into<E: Executor, S: RowSource>(
         }
     }
     writer.finish_file(files).map_err(upload)?;
+    writer.finish_compression(files).map_err(upload)?;
     files.finish_uploads().map_err(upload)?;
     if total == 0 {
         return Ok(0);
@@ -777,6 +913,26 @@ mod tests {
             self.checks_seen += 1;
             Ok(v)
         }
+    }
+
+    #[test]
+    fn timed_executor_preserves_results_and_counts_failures() {
+        let inner = Mock {
+            fail_on: Some("bad".into()),
+            ..Mock::default()
+        };
+        let mut timed = TimedExecutor::new(inner);
+        block_on(async {
+            timed.execute("COPY INTO stage").await.unwrap();
+            assert!(timed.execute("bad statement").await.is_err());
+            assert_eq!(timed.query_i64("SELECT 0").await.unwrap(), 0);
+            timed
+                .execute_bound("INSERT", vec![Some("sensitive".into())])
+                .await
+                .unwrap();
+        });
+        assert_eq!(timed.timings.calls, 4);
+        assert_eq!(timed.inner.binds.len(), 1);
     }
 
     fn plan() -> ReplacePlan {
@@ -1304,6 +1460,29 @@ mod tests {
     }
 
     #[test]
+    fn compression_preserves_rows_larger_than_a_chunk() {
+        let mut writer = StageWriter::new().unwrap();
+        let mut stage = FakeStage::default();
+        let row = format!("{}\n", "日本語\"".repeat(STAGE_CHUNK_BYTES / 4));
+        writer.write(row.as_bytes()).unwrap();
+        writer.finish_file(&mut stage).unwrap();
+        writer.finish_compression(&mut stage).unwrap();
+        assert_eq!(stage.uploaded[0].1, row);
+    }
+
+    #[test]
+    fn compression_file_error_stops_before_upload() {
+        let mut writer = StageWriter::new().unwrap();
+        std::fs::remove_dir(&writer.dir).unwrap();
+        let mut stage = FakeStage::default();
+        writer.write(b"row\n").unwrap();
+        writer.finish_file(&mut stage).unwrap();
+        let error = writer.finish_compression(&mut stage).unwrap_err();
+        assert!(!error.is_empty());
+        assert!(stage.uploaded.is_empty());
+    }
+
+    #[test]
     fn source_failure_waits_for_uploads_before_cleanup() {
         let mut executor = Mock::default();
         let mut stage = FakeStage::default();
@@ -1312,6 +1491,12 @@ mod tests {
             vec![
                 vec![Some("202611".into()), Some("1".into())],
                 vec![Some("202611".into()), Some("2".into())],
+                vec![Some("202611".into()), Some("3".into())],
+                vec![Some("202611".into()), Some("4".into())],
+                vec![Some("202611".into()), Some("5".into())],
+                vec![Some("202611".into()), Some("6".into())],
+                vec![Some("202611".into()), Some("7".into())],
+                vec![Some("202611".into()), Some("8".into())],
                 vec![Some("202611".into())],
             ],
         );
@@ -1356,6 +1541,15 @@ mod tests {
         let mut line = Vec::new();
         csv_line(&[None, Some("a".into())], &mut line);
         assert_eq!(line, b",\"a\"\n");
+        line.clear();
+        csv_line(
+            &[Some("\"a\"\"".into()), Some("日本語,\n".into()), None],
+            &mut line,
+        );
+        assert_eq!(
+            line,
+            concat!("\"\"\"a", "\"\"\"\"\"", ",\"日本語,\n\",\n").as_bytes()
+        );
     }
 
     #[test]
@@ -1417,10 +1611,10 @@ mod tests {
         // A bad row after two files went up: same.
         let mut m = Mock::default();
         let mut stage = FakeStage::default();
-        let mut rows: Vec<Vec<Option<String>>> = (0..5)
+        let mut rows: Vec<Vec<Option<String>>> = (0..11)
             .map(|i| vec![Some("202611".into()), Some(i.to_string())])
             .collect();
-        rows[4].pop();
+        rows[10].pop();
         let mut src = VecSource::new(vec!["年月".into(), "金額".into()], rows);
         let e = staged(&mut m, &mut stage, &mut src, 2).unwrap_err();
         assert!(matches!(e.kind, RunErrorKind::BadSource(_)), "{e}");
