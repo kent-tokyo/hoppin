@@ -90,6 +90,7 @@ Every action has a `name`, a `type` and an optional `note`. Any action can also 
 | `snowflake-warehouse` | `warehouse`, `operation`; `size` for resize | Shows status or manages a Snowflake warehouse. |
 | `file-exists` | `file` | Succeeds if the file exists (`*` and `?` allowed in the file name). |
 | `folder-empty` | `folder`, `regex` (optional), `subfolders` (default `false`) | Succeeds if no regular file matches the whole-name regex. Empty subfolders do not count; symbolic links and remote folders are unsupported. |
+| `file-metrics` | `source`, `metric` (`count` or `size`), `is`, `value`, optional `regex`, `subfolders`, `scale` (`bytes`, `kbytes`, `mbytes`, `gbytes`) | Compares the number or total bytes of matching local files. A direct file ignores `regex`; folders are searched optionally recursively. Missing files and symbolic links fail. |
 | `copy-files` | `files`, `to`, `if-exists`, `subfolders`, `to-file` | Copies the matching files into the folder `to`. When a file of the same name is there: `if-exists = "fail"` (default), `"overwrite"`, `"skip"` or `"rename"` (`name_1.csv`, ...); `overwrite = true` is short for `"overwrite"`. `subfolders = true` also copies matching files in folders below, into the same folders below `to`. `to-file = true`: `to` is the target file name (one file must match). |
 | `move-files` | the same | Moves the matching files, with the same settings. |
 | `delete-files` | `files`, `subfolders` | Deletes the matching files; with `subfolders = true`, also in the folders below. |

@@ -28,6 +28,7 @@ pub const ACTION_TYPES: &[&str] = &[
     "snowflake-warehouse",
     "file-exists",
     "folder-empty",
+    "file-metrics",
     "copy-files",
     "sftp-get",
     "sftp-put",
@@ -294,6 +295,16 @@ pub enum ActionKind {
         regex: Option<String>,
         subfolders: bool,
     },
+    /// Compare the count or total size of files from one local source.
+    FileMetrics {
+        source: String,
+        regex: Option<String>,
+        subfolders: bool,
+        size: bool,
+        scale: u64,
+        is: Compare,
+        value: String,
+    },
     /// Send or receive matching files over SFTP.
     SftpGet(Box<SftpAction>),
     SftpPut(Box<SftpAction>),
@@ -423,6 +434,7 @@ impl ActionKind {
             ActionKind::SnowflakeWarehouse { .. } => "snowflake-warehouse",
             ActionKind::FileExists { .. } => "file-exists",
             ActionKind::FolderEmpty { .. } => "folder-empty",
+            ActionKind::FileMetrics { .. } => "file-metrics",
             ActionKind::SftpGet(_) => "sftp-get",
             ActionKind::SftpPut(_) => "sftp-put",
             ActionKind::CopyFiles { .. } => "copy-files",
@@ -640,6 +652,15 @@ pub fn action_keys(ty: &str) -> Option<&'static [&'static str]> {
         "snowflake-warehouse" => &["warehouse", "operation", "size"],
         "file-exists" => &["file"],
         "folder-empty" => &["folder", "regex", "subfolders"],
+        "file-metrics" => &[
+            "source",
+            "regex",
+            "subfolders",
+            "metric",
+            "scale",
+            "is",
+            "value",
+        ],
         "sftp-get" | "sftp-put" => &[
             "host",
             "port",
@@ -821,6 +842,51 @@ fn action(t: &Table, i: usize) -> Result<ActionDef, String> {
                 folder: req("folder")?,
                 regex,
                 subfolders: flag("subfolders")?,
+            }
+        }
+        "file-metrics" => {
+            let metric = req("metric")?;
+            let size = match metric.as_str() {
+                "count" => false,
+                "size" => true,
+                _ => return Err(format!("{what}: metric must be count or size")),
+            };
+            let scale = match opt("scale")?.as_deref().unwrap_or("bytes") {
+                "bytes" => 1,
+                "kbytes" => 1024,
+                "mbytes" => 1024 * 1024,
+                "gbytes" => 1024 * 1024 * 1024,
+                _ => return Err(format!("{what}: unknown size scale")),
+            };
+            let cmp = req("is")?;
+            let is = Compare::parse(&cmp)
+                .filter(|v| {
+                    matches!(
+                        v,
+                        Compare::Equal
+                            | Compare::NotEqual
+                            | Compare::Less
+                            | Compare::LessOrEqual
+                            | Compare::Greater
+                            | Compare::GreaterOrEqual
+                    )
+                })
+                .ok_or_else(|| format!("{what}: unsupported comparison `{cmp}`"))?;
+            let regex = opt("regex")?;
+            if let Some(r) = &regex
+                && !r.contains("${")
+            {
+                regex::Regex::new(&format!(r"\A(?:{r})\z"))
+                    .map_err(|e| format!("{what}: invalid regex: {e}"))?;
+            }
+            ActionKind::FileMetrics {
+                source: req("source")?,
+                regex,
+                subfolders: flag("subfolders")?,
+                size,
+                scale,
+                is,
+                value: req("value")?,
             }
         }
         "sftp-get" | "sftp-put" => {
@@ -1276,6 +1342,37 @@ impl WorkflowDef {
                     if *subfolders {
                         let _ = writeln!(o, "subfolders = true");
                     }
+                }
+                ActionKind::FileMetrics {
+                    source,
+                    regex,
+                    subfolders,
+                    size,
+                    scale,
+                    is,
+                    value,
+                } => {
+                    let _ = writeln!(o, "source = {}", q(source));
+                    if let Some(r) = regex {
+                        let _ = writeln!(o, "regex = {}", q(r));
+                    }
+                    if *subfolders {
+                        let _ = writeln!(o, "subfolders = true");
+                    }
+                    let _ = writeln!(o, "metric = {}", q(if *size { "size" } else { "count" }));
+                    let unit = match scale {
+                        1024 => "kbytes",
+                        1048576 => "mbytes",
+                        1073741824 => "gbytes",
+                        _ => "bytes",
+                    };
+                    let _ = writeln!(
+                        o,
+                        "scale = {}\nis = {}\nvalue = {}",
+                        q(unit),
+                        q(is.name()),
+                        q(value)
+                    );
                 }
                 ActionKind::SftpGet(s) | ActionKind::SftpPut(s) => {
                     let _ = writeln!(
@@ -2084,6 +2181,57 @@ impl Ctx<'_> {
                     Ok(format!("{} has no matching files", path.display()))
                 }
             }
+            ActionKind::FileMetrics {
+                source,
+                regex,
+                subfolders,
+                size,
+                scale,
+                is,
+                value,
+            } => {
+                let source = self.sub(source)?;
+                if source.contains("://") {
+                    return Err("file-metrics supports local files only".into());
+                }
+                let path = definition::resolve_path(&source, self.base);
+                let pattern = regex.as_ref().map(|r| self.sub(r)).transpose()?;
+                let pattern = pattern
+                    .as_ref()
+                    .map(|r| regex::Regex::new(&format!(r"\A(?:{r})\z")))
+                    .transpose()
+                    .map_err(|e| format!("invalid file-metrics regex: {e}"))?;
+                let measured = file_metrics(&path, pattern.as_ref(), *subfolders, *size)?;
+                let target_text = self.sub(value)?;
+                if target_text.contains('_') {
+                    return Err("invalid file-metrics value: underscores are not supported".into());
+                }
+                let base = target_text.split(['e', 'E']).next().unwrap_or("");
+                let exact = rust_decimal::Decimal::from_str_exact(base)
+                    .map_err(|e| format!("invalid or imprecise file-metrics value: {e}"))?;
+                let target = if target_text.contains(['e', 'E']) {
+                    rust_decimal::Decimal::from_scientific(&target_text)
+                        .map_err(|e| format!("invalid file-metrics value: {e}"))?
+                } else {
+                    exact
+                };
+                let multiplier = if *size { *scale } else { 1 };
+                let mantissa = target
+                    .mantissa()
+                    .checked_mul(i128::from(multiplier))
+                    .ok_or("file-metrics target overflows")?;
+                let target =
+                    rust_decimal::Decimal::try_from_i128_with_scale(mantissa, target.scale())
+                        .map_err(|_| "file-metrics target exceeds exact numeric precision")?;
+                if is.test(&measured.to_string(), &target.to_string(), true)? {
+                    Ok(format!("file metric {measured} {} {target}", is.sign()))
+                } else {
+                    Err(format!(
+                        "file metric {measured} is not {} {target}",
+                        is.sign()
+                    ))
+                }
+            }
             ActionKind::SftpGet(spec) | ActionKind::SftpPut(spec) => {
                 let port: u16 = self
                     .sub(&spec.port)?
@@ -2692,6 +2840,65 @@ pub(crate) fn wildcard(p: &str, s: &str) -> bool {
     i == p.len()
 }
 
+/// Count regular files or their bytes; a direct file ignores the wildcard, as Hop does.
+fn file_metrics(
+    source: &Path,
+    regex: Option<&regex::Regex>,
+    subfolders: bool,
+    size: bool,
+) -> Result<u64, String> {
+    let meta =
+        std::fs::symlink_metadata(source).map_err(|e| format!("{}: {e}", source.display()))?;
+    if meta.file_type().is_symlink() {
+        return Err(format!(
+            "{}: symbolic links are not supported",
+            source.display()
+        ));
+    }
+    if meta.is_file() {
+        return Ok(if size { meta.len() } else { 1 });
+    }
+    if !meta.is_dir() {
+        return Err(format!("{} is not a file or folder", source.display()));
+    }
+    let mut pending = vec![source.to_path_buf()];
+    let mut total = 0u64;
+    while let Some(dir) = pending.pop() {
+        for entry in std::fs::read_dir(&dir).map_err(|e| format!("{}: {e}", dir.display()))? {
+            let entry = entry.map_err(|e| format!("{}: {e}", dir.display()))?;
+            let kind = entry
+                .file_type()
+                .map_err(|e| format!("{}: {e}", entry.path().display()))?;
+            if kind.is_symlink() {
+                return Err(format!(
+                    "{}: symbolic links are not supported",
+                    entry.path().display()
+                ));
+            }
+            if kind.is_dir() && subfolders {
+                pending.push(entry.path());
+            }
+            if kind.is_file() {
+                let name = entry.file_name().to_string_lossy().into_owned();
+                if regex.is_none_or(|r| r.is_match(&name)) {
+                    let add = if size {
+                        entry
+                            .metadata()
+                            .map_err(|e| format!("{}: {e}", entry.path().display()))?
+                            .len()
+                    } else {
+                        1
+                    };
+                    total = total
+                        .checked_add(add)
+                        .ok_or("file-metrics total overflows")?;
+                }
+            }
+        }
+    }
+    Ok(total)
+}
+
 /// Hop's empty-folder check ignores directories and optionally searches below them.
 fn folder_has_matching_file(
     folder: &Path,
@@ -3029,6 +3236,47 @@ mod file_tests {
         }
         std::fs::remove_dir_all(&dir).unwrap();
         assert!(!run_toml(&dir, &workflow("")).ok);
+    }
+
+    #[test]
+    fn file_metrics_count_size_wildcards_and_direct_files() {
+        let dir = std::env::temp_dir().join(format!("hoppin-wf-metrics-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("data/sub")).unwrap();
+        std::fs::write(dir.join("data/a.txt"), b"ab").unwrap();
+        std::fs::write(dir.join("data/sub/b.txt"), b"abcd").unwrap();
+        std::fs::write(dir.join("data/ignore.csv"), b"other").unwrap();
+        let action = |rest: &str| format!("[[actions]]\nname='m'\ntype='file-metrics'\n{rest}\n");
+        let count = action(
+            "source='data'\nregex='.*[.]txt'\nsubfolders=true\nmetric='count'\nis='equal'\nvalue='2'",
+        );
+        let def = parse(&count).unwrap();
+        assert_eq!(parse(&def.to_toml()).unwrap(), def);
+        assert!(run_toml(&dir, &count).ok);
+        assert!(run_toml(&dir, &count.replace("value='2'", "value='2e0'")).ok);
+        assert!(
+            !run_toml(
+                &dir,
+                &count.replace("value='2'", "value='0.00000000000000000000000000001'")
+            )
+            .ok
+        );
+        assert!(!run_toml(&dir, &count.replace("value='2'", "value='1_0'")).ok);
+        let size = action(
+            "source='data'\nregex='.*[.]txt'\nsubfolders=true\nmetric='size'\nscale='kbytes'\nis='equal'\nvalue='0.005859375'",
+        );
+        assert!(run_toml(&dir, &size).ok);
+        assert!(!run_toml(&dir, &size.replace("0.005859375", "1")).ok);
+        let single =
+            action("source='data/a.txt'\nregex='never'\nmetric='size'\nis='equal'\nvalue='2'");
+        assert!(run_toml(&dir, &single).ok);
+        assert!(!run_toml(&dir, &single.replace("data/a.txt", "missing")).ok);
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink("a.txt", dir.join("data/link")).unwrap();
+            assert!(!run_toml(&dir, &count).ok);
+        }
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
