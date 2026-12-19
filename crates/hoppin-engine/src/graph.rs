@@ -734,6 +734,18 @@ fn push_through(
                 }
                 return Ok(());
             }
+            Outcome::Clones {
+                row,
+                count,
+                flag,
+                number,
+            } => {
+                for r in crate::transform::clone_rows(row, count, flag, number) {
+                    u.rep.rows_out += 1;
+                    push_through(rest, shared, r, sink)?;
+                }
+                return Ok(());
+            }
             Outcome::Skip => {
                 match (original, &mut *sink) {
                     (Some(r), Sink::Outs(o)) => {

@@ -22,6 +22,35 @@ pub enum Outcome {
     Hold,
     /// Several rows for one (splitting a value into rows).
     Many(Vec<Row>),
+    /// Original row and copies generated as the downstream step consumes them.
+    Clones {
+        row: Row,
+        count: i64,
+        flag: bool,
+        number: bool,
+    },
+}
+
+/// Generates each copy on demand, keeping only the input row between calls.
+pub(crate) fn clone_rows(
+    row: Row,
+    count: i64,
+    flag: bool,
+    number: bool,
+) -> impl Iterator<Item = Row> {
+    (0..=count).map(move |i| {
+        let mut values = row.values.clone();
+        if flag {
+            values.push(Value::Bool(i > 0));
+        }
+        if number {
+            values.push(Value::Int(i));
+        }
+        Row {
+            row: row.row,
+            values,
+        }
+    })
 }
 
 /// Rows a transform yields after its input ended.
@@ -1106,28 +1135,12 @@ impl Transform for CloneRows {
         } else {
             self.count
         };
-        let count = count.max(0);
-        let capacity = usize::try_from(count)
-            .ok()
-            .and_then(|n| n.checked_add(1))
-            .ok_or_else(|| DataError::new(Location::default(), "clone count is too large"))?;
-        let mut rows = Vec::new();
-        rows.try_reserve(capacity)
-            .map_err(|_| DataError::new(Location::default(), "cannot allocate clone rows"))?;
-        for i in 0..=count {
-            let mut values = row.values.clone();
-            if self.flag.is_some() {
-                values.push(Value::Bool(i > 0));
-            }
-            if self.number.is_some() {
-                values.push(Value::Int(i));
-            }
-            rows.push(Row {
-                row: row.row,
-                values,
-            });
-        }
-        Ok(Outcome::Many(rows))
+        Ok(Outcome::Clones {
+            row,
+            count: count.max(0),
+            flag: self.flag.is_some(),
+            number: self.number.is_some(),
+        })
     }
 }
 
@@ -1406,9 +1419,16 @@ mod tests {
             (Value::Decimal("2.9".into()), 3),
             (Value::Bool(true), 2),
         ] {
-            let Outcome::Many(rows) = step.apply(row(value)).unwrap() else {
+            let Outcome::Clones {
+                row,
+                count,
+                flag,
+                number,
+            } = step.apply(row(value)).unwrap()
+            else {
                 panic!("expected rows")
             };
+            let rows: Vec<Row> = clone_rows(row, count, flag, number).collect();
             assert_eq!(rows.len(), expected);
             assert_eq!(&rows[0].values[1..], &[Value::Bool(false), Value::Int(0)]);
             if expected > 1 {
@@ -1423,6 +1443,25 @@ mod tests {
             step.apply(row(Value::Text("bad".into()))).unwrap(),
             Outcome::Reject { .. }
         ));
+        let mut large = CloneRows::new(
+            1_000_000_000,
+            None,
+            Some("copy".into()),
+            Some("index".into()),
+        );
+        large.output_schema(&schema).unwrap();
+        let Outcome::Clones {
+            row,
+            count,
+            flag,
+            number,
+        } = large.apply(row(Value::Int(1))).unwrap()
+        else {
+            panic!("expected lazy clones");
+        };
+        let first: Vec<Row> = clone_rows(row, count, flag, number).take(3).collect();
+        assert_eq!(first.len(), 3);
+        assert_eq!(first[2].values[2], Value::Int(2));
         let mut duplicate = CloneRows::new(1, None, Some("count".into()), None);
         assert!(duplicate.output_schema(&schema).is_err());
     }
