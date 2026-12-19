@@ -3170,11 +3170,20 @@ fn select_values(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>, Stri
                     && hoppin_engine::funcs::check_date_pattern(mask).is_ok()
                 {
                     let timed = t == "Timestamp" || mask.contains(['H', 'm', 's']);
+                    if t == "Timestamp" {
+                        notes.push(format!("{}: JDBC timestamps in standard fixed-width format are accepted before the mask; Java overflow normalization, variable-width fields and time-zone behavior may differ", s.name));
+                    }
                     dates.push((
                         name.to_string(),
                         format!(
                             "{}({}, '{}')",
-                            if timed { "to_timestamp" } else { "to_date" },
+                            if t == "Timestamp" {
+                                "hop_to_timestamp"
+                            } else if timed {
+                                "to_timestamp"
+                            } else {
+                                "to_date"
+                            },
                             column(name),
                             mask.replace('\'', "''")
                         ),
@@ -5242,6 +5251,13 @@ mod tests {
         let imported = convert(&file, &Project::find(&folder), &folder, &[]).unwrap();
         let toml = imported.definition.to_toml();
         assert!(toml.contains("SELECT001"), "{toml}");
+        assert!(toml.contains("hop_to_timestamp"), "{toml}");
+        assert!(
+            imported
+                .notes
+                .iter()
+                .any(|n| n.contains("Java overflow normalization"))
+        );
         assert!(
             !imported
                 .notes

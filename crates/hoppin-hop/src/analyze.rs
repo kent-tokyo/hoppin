@@ -137,6 +137,8 @@ fn classify_warning(message: &str) -> WarningDetail {
         ("formula_semantics", "data")
     } else if message.ends_with(": decoded values use Hoppin's type conversions; check locale-specific formats and invalid values against Hop") {
         ("type_conversion", "data")
+    } else if message.ends_with(": JDBC timestamps in standard fixed-width format are accepted before the mask; Java overflow normalization, variable-width fields and time-zone behavior may differ") {
+        ("timestamp_jdbc_subset", "data")
     } else if message.ends_with(": CSV NULL markers, duplicate headers, invalid rows and locale-specific conversions may differ from Hop; verify the input") {
         ("csv_semantics", "data")
     } else if message.contains(": field types or formats for ") && message.ends_with(" are not applied; verify them and add conversions") {

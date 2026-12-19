@@ -84,6 +84,7 @@ enum F {
     LastDay,
     ToDate,
     ToTimestamp,
+    ToTimestampHop,
     FormatDate,
     ToText,
     ToNumber,
@@ -204,6 +205,7 @@ const FUNCS: &[(&str, &[&str], F, usize, usize)] = &[
     ("last_day", &["last_day_of_month"], F::LastDay, 1, 1),
     ("to_date", &["date"], F::ToDate, 1, 2),
     ("to_timestamp", &["timestamp"], F::ToTimestamp, 1, 2),
+    ("hop_to_timestamp", &[], F::ToTimestampHop, 2, 2),
     ("format_date", &["date_format"], F::FormatDate, 2, 2),
     ("to_text", &["to_string", "text", "string"], F::ToText, 1, 2),
     ("to_number", &["to_decimal", "number"], F::ToNumber, 1, 1),
@@ -282,7 +284,7 @@ impl Func {
                     Some(Regex::new(&p).map_err(|e| format!("{canon}(): bad pattern `{p}`: {e}"))?);
             }
             F::FormatDate => func.pattern = Some(date_pattern(&lit(1, "date pattern")?)?),
-            F::ToDate | F::ToTimestamp if args.len() == 2 => {
+            F::ToDate | F::ToTimestamp | F::ToTimestampHop if args.len() == 2 => {
                 func.pattern = Some(date_pattern(&lit(1, "date pattern")?)?)
             }
             _ => {}
@@ -404,7 +406,9 @@ impl Func {
                 DataType::Timestamp => DataType::Timestamp,
                 _ => DataType::Date,
             },
-            F::AddHours | F::AddMinutes | F::AddSeconds | F::ToTimestamp => DataType::Timestamp,
+            F::AddHours | F::AddMinutes | F::AddSeconds | F::ToTimestamp | F::ToTimestampHop => {
+                DataType::Timestamp
+            }
             F::ToDate => DataType::Date,
             F::ToNumber => match a() {
                 t @ (DataType::Decimal { .. } | DataType::Integer | DataType::Float) => t,
@@ -974,7 +978,7 @@ impl Func {
                     },
                 )
             }
-            F::ToDate | F::ToTimestamp => {
+            F::ToDate | F::ToTimestamp | F::ToTimestampHop => {
                 let v = arg(0)?;
                 if v.is_null() {
                     return Ok(Value::Null);
@@ -983,7 +987,13 @@ impl Func {
                 let t = match (&self.pattern, &v) {
                     (Some(p), v) if !matches!(v, Value::Date(_) | Value::Timestamp(_)) => {
                         let s = v.to_string();
-                        parse_with(p, s.trim()).ok_or_else(|| {
+                        (if self.f == F::ToTimestampHop {
+                            hop_jdbc_timestamp(&s)
+                        } else {
+                            None
+                        })
+                        .or_else(|| parse_with(p, s.trim()))
+                        .ok_or_else(|| {
                             format!(
                                 "{}(): {} is `{s}`, which does not match the pattern",
                                 self.name,
@@ -1239,6 +1249,33 @@ pub(crate) fn midnight(d: Date) -> Timestamp {
         second: 0,
         nanos: 0,
     }
+}
+
+/// The strictly valid, fixed-width JDBC timestamp subset that Hop tries
+/// before the declared mask. Java also normalizes overflow and depends on
+/// the JVM time zone; importers warn that those cases can differ.
+fn hop_jdbc_timestamp(value: &str) -> Option<Timestamp> {
+    let text = value.trim();
+    let b = text.as_bytes();
+    if b.len() < 19
+        || b[4] != b'-'
+        || b[7] != b'-'
+        || b[10] != b' '
+        || b[13] != b':'
+        || b[16] != b':'
+        || ![0, 1, 2, 3, 5, 6, 8, 9, 11, 12, 14, 15, 17, 18]
+            .into_iter()
+            .all(|i| b[i].is_ascii_digit())
+        || (b.len() > 19
+            && (b[19] != b'.'
+                || b.len() == 20
+                || b.len() > 29
+                || !b[20..].iter().all(u8::is_ascii_digit)))
+    {
+        return None;
+    }
+    let result = parse_timestamp(text)?;
+    (result.second < 60).then_some(result)
 }
 
 /// A date or timestamp from a value; text is read like input files
@@ -1788,6 +1825,25 @@ mod tests {
             formatted.value(&row).unwrap().as_ref(),
             &Value::Text("NaN".into())
         );
+    }
+
+    #[test]
+    fn hop_timestamp_accepts_standard_jdbc_before_mask() {
+        let jdbc = calc("hop_to_timestamp('2026-01-02 03:04:05.123', 'MM-dd-yyyy HH:mm:ss')");
+        let masked = calc("hop_to_timestamp('01-02-2026 03:04:05', 'MM-dd-yyyy HH:mm:ss')");
+        assert_eq!(jdbc.to_string(), "2026-01-02 03:04:05.123");
+        assert_eq!(masked.to_string(), "2026-01-02 03:04:05");
+        let mut ordinary =
+            parse("to_timestamp('2026-01-02 03:04:05', 'MM-dd-yyyy HH:mm:ss')").unwrap();
+        ordinary.resolve(&schema()).unwrap();
+        assert!(ordinary.value(&row()).is_err());
+        assert!(hop_jdbc_timestamp("2026-02-30 03:04:05").is_none());
+        assert!(hop_jdbc_timestamp("2026-01-02T03:04:05").is_none());
+        assert!(hop_jdbc_timestamp("2026-01-02 03:04:60").is_none());
+        assert!(hop_jdbc_timestamp("2026-01-02 03:04:05.1234567890").is_none());
+        let mut invalid = parse("hop_to_timestamp('bad', 'MM-dd-yyyy HH:mm:ss')").unwrap();
+        invalid.resolve(&Schema::new(vec![])).unwrap();
+        assert!(invalid.value(&[]).is_err());
     }
 
     #[test]
