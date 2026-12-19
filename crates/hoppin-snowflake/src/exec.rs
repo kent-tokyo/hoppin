@@ -438,7 +438,8 @@ pub async fn run_plan_staged<E: Executor, S: RowSource>(
             Step::LoadStage { stage_table } => {
                 let loaded = match files.as_deref_mut() {
                     Some(f) => {
-                        load_stage_copy(exec, stage_table, source, options, &mut totals, f).await
+                        load_stage_copy(exec, stage_table, source, options, &mut totals, None, f)
+                            .await
                     }
                     None => load_stage(exec, stage_table, source, options, &mut totals).await,
                 };
@@ -692,9 +693,18 @@ impl Drop for StageWriter {
     }
 }
 
-/// Loads the stage table with `COPY INTO` from gzip CSV files uploaded to
-/// `files`, checks that every row arrived, and deletes the files (kept when
-/// something failed, to see what Snowflake was given).
+/// Validate JSON before casting it to a Snowflake semi-structured type.
+/// OBJECT and ARRAY casts return SQL NULL on a mismatch, so an explicit
+/// check is required to prevent silent data loss.
+pub fn validate_json_value(ty: &str, text: &str) -> Result<(), String> {
+    let json: serde_json::Value =
+        serde_json::from_str(text).map_err(|e| format!("invalid JSON: {e}"))?;
+    if (ty == "OBJECT" && !json.is_object()) || (ty == "ARRAY" && !json.is_array()) {
+        return Err(format!("expected JSON {}", ty.to_ascii_lowercase()));
+    }
+    Ok(())
+}
+
 /// Load rows into an empty temporary table through an external stage.
 /// The source is fully read and uploaded before COPY; files are cleaned up
 /// on success or failures before COPY. A failed COPY retains files for diagnosis.
@@ -702,16 +712,25 @@ pub async fn load_rows_staged<E: Executor, S: RowSource>(
     exec: &mut E,
     table: &str,
     source: &mut S,
+    types: &[String],
     files: &mut dyn StageFiles,
 ) -> Result<u64, RunError> {
-    load_stage_copy(exec, table, source, RunOptions::default(), &mut [], files)
-        .await
-        .map_err(|kind| RunError {
-            kind,
-            step: 0,
-            rolled_back: false,
-            rollback_error: None,
-        })
+    load_stage_copy(
+        exec,
+        table,
+        source,
+        RunOptions::default(),
+        &mut [],
+        Some(types),
+        files,
+    )
+    .await
+    .map_err(|kind| RunError {
+        kind,
+        step: 0,
+        rolled_back: false,
+        rollback_error: None,
+    })
 }
 
 async fn load_stage_copy<E: Executor, S: RowSource>(
@@ -720,6 +739,7 @@ async fn load_stage_copy<E: Executor, S: RowSource>(
     source: &mut S,
     options: RunOptions,
     totals: &mut [(String, DecimalTotal)],
+    types: Option<&[String]>,
     files: &mut dyn StageFiles,
 ) -> Result<u64, RunErrorKind> {
     let mut writer = StageWriter::new().map_err(RunErrorKind::Source)?;
@@ -727,7 +747,10 @@ async fn load_stage_copy<E: Executor, S: RowSource>(
         exec,
         stage_table,
         source,
-        options,
+        StageCopyOptions {
+            run: options,
+            types,
+        },
         totals,
         files,
         &mut writer,
@@ -764,11 +787,16 @@ async fn load_stage_copy<E: Executor, S: RowSource>(
     result
 }
 
+struct StageCopyOptions<'a> {
+    run: RunOptions,
+    types: Option<&'a [String]>,
+}
+
 async fn copy_into<E: Executor, S: RowSource>(
     exec: &mut E,
     stage_table: &str,
     source: &mut S,
-    options: RunOptions,
+    options: StageCopyOptions<'_>,
     totals: &mut [(String, DecimalTotal)],
     files: &mut dyn StageFiles,
     writer: &mut StageWriter,
@@ -778,14 +806,40 @@ async fn copy_into<E: Executor, S: RowSource>(
         return Err(RunErrorKind::BadSource("the source has no columns".into()));
     }
     let width = columns.len();
+    let types = options.types;
+    if types.is_some_and(|types| types.len() != width) {
+        return Err(RunErrorKind::BadSource(
+            "column types do not match source columns".into(),
+        ));
+    }
     let sums = sum_positions(&columns, totals);
-    let file_rows = options.file_rows.max(1) as u64;
+    let json_types = types.filter(|types| {
+        types
+            .iter()
+            .any(|t| matches!(t.as_str(), "VARIANT" | "OBJECT" | "ARRAY"))
+    });
+    let file_rows = options.run.file_rows.max(1) as u64;
     let location = files.location().to_string();
     let upload = |e: String| RunErrorKind::Sql(format!("uploading to {location}: {e}"));
     let mut total = 0u64;
     let mut line = Vec::new();
     while let Some(mut row) = source.next_row().map_err(RunErrorKind::Source)? {
         prepare_row(&mut row, width, total + 1, &sums, totals)?;
+        if let Some(types) = json_types {
+            for (i, ty) in types.iter().enumerate() {
+                if matches!(ty.as_str(), "VARIANT" | "OBJECT" | "ARRAY")
+                    && let Some(text) = &row[i]
+                {
+                    validate_json_value(ty, text).map_err(|e| {
+                        RunErrorKind::BadSource(format!(
+                            "row {}, column {}: {e}",
+                            total + 1,
+                            columns[i]
+                        ))
+                    })?;
+                }
+            }
+        }
         line.clear();
         csv_line(&row, &mut line);
         writer.write(&line).map_err(RunErrorKind::Source)?;
@@ -812,9 +866,32 @@ async fn copy_into<E: Executor, S: RowSource>(
             .map(|n| crate::replace::quote_str(n))
             .collect::<Vec<_>>()
             .join(", ");
+        let from = if let Some(types) = types.filter(|types| {
+            types
+                .iter()
+                .any(|t| matches!(t.as_str(), "VARIANT" | "OBJECT" | "ARRAY" | "BINARY"))
+        }) {
+            let expressions = types
+                .iter()
+                .enumerate()
+                .map(|(i, ty)| {
+                    let column = format!("t.${}", i + 1);
+                    match ty.as_str() {
+                        "VARIANT" => format!("PARSE_JSON({column})"),
+                        "OBJECT" => format!("PARSE_JSON({column})::OBJECT"),
+                        "ARRAY" => format!("PARSE_JSON({column})::ARRAY"),
+                        "BINARY" => format!("TO_BINARY({column}, 'HEX')"),
+                        _ => column,
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join(", ");
+            format!("(SELECT {expressions} FROM {} t)", files.location())
+        } else {
+            files.location().to_string()
+        };
         let sql = format!(
-            "COPY INTO {stage_table} ({cols})\n  FROM {}\n  FILES = ({names})\n  {COPY_FILE_FORMAT}\n  ON_ERROR = ABORT_STATEMENT",
-            files.location()
+            "COPY INTO {stage_table} ({cols})\n  FROM {from}\n  FILES = ({names})\n  {COPY_FILE_FORMAT}\n  ON_ERROR = ABORT_STATEMENT"
         );
         exec.execute(&sql)
             .await
@@ -1034,6 +1111,18 @@ mod tests {
             self.1.push(sql.to_string());
             Ok(self.0.clone())
         }
+    }
+
+    #[test]
+    fn complex_values_reject_wrong_json_containers() {
+        assert!(validate_json_value("VARIANT", "123456789012345678901234567890").is_ok());
+        assert!(validate_json_value("VARIANT", "null").is_ok());
+        assert!(validate_json_value("OBJECT", r#"{"x":1}"#).is_ok());
+        assert!(validate_json_value("ARRAY", "[1,null]").is_ok());
+        assert!(validate_json_value("OBJECT", "[]").is_err());
+        assert!(validate_json_value("ARRAY", "{}").is_err());
+        assert!(validate_json_value("ARRAY", "null").is_err());
+        assert!(validate_json_value("VARIANT", "not json").is_err());
     }
 
     #[test]

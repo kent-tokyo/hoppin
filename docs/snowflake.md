@@ -206,6 +206,13 @@ unchanged. `stage` and `stage-url` support variable substitution and must be
 specified together. Currently this path supports unquoted stage names and S3,
 with ASCII letters, digits, `_`, `-` and `.` in folder names.
 
+Both output paths use the target's column metadata to parse JSON text for
+VARIANT, OBJECT and ARRAY and decode BINARY text as hexadecimal. Invalid JSON
+or a value of the wrong JSON container type stops the load before the target
+changes. Column metadata must be visible to the Snowflake role. Snowflake's
+`undefined` array element is normalized to JSON `null` by the current driver;
+non-finite numbers in JSON are rejected, so neither can be losslessly round-tripped.
+
 Key-based modes
 `"upsert"`, `"update"`, `"delete"` and `"insert-new"` are supported. Set `keys = ["ID"]` for one or more matching columns, or
 omit `keys` to use the table primary key. The source must not contain
