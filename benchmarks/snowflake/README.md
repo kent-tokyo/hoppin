@@ -70,3 +70,11 @@ Pass `--sample-memory` to `compare.py` to sample the combined RSS of each
 command and its descendants every 50 ms. This option requires `psutil`. The
 report stores each run's maximum observed byte count. Short-lived peaks may be
 missed, shared pages may be counted more than once, and sampling adds overhead.
+
+Hop 2.20's Snowflake Bulk Loader exposes user, table, and named internal stage
+locations. It uploads with PUT, which [Snowflake documents as supporting internal
+stages rather than external stages](https://docs.snowflake.com/en/sql-reference/sql/put).
+Consequently this transform cannot use the S3 external stage configured for
+Hoppin through its normal PUT path. A same-stage comparison requires an
+additional Hoppin internal-stage upload path or a different Hop pipeline that
+uploads to S3. Until then, retain the stage distinction in published results.
