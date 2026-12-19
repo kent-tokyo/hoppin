@@ -31,8 +31,8 @@ values, totals and the preservation of unaffected periods. Commands must have
 matching load and transaction semantics before their timings are presented as
 an equivalent comparison. Record product versions, warehouse settings and
 pipeline configuration alongside results. The runner cannot itself establish
-that commands have equivalent semantics or measure peak memory, phase timings,
-network isolation or credit usage.
+that commands have equivalent semantics or measure phase timings, network
+isolation or credit usage. Optional sampled memory is described below.
 
 ## Apache Hop staging and replacement
 
@@ -78,3 +78,18 @@ Consequently this transform cannot use the S3 external stage configured for
 Hoppin through its normal PUT path. A same-stage comparison requires an
 additional Hoppin internal-stage upload path or a different Hop pipeline that
 uploads to S3. Until then, retain the stage distinction in published results.
+
+`hoppin replace --execute --profile --profile-output profile.json` emits
+client-observed connection time, preflight SQL time, plan wall time, cumulative COPY calls,
+query calls, other SQL calls, and the call count. Durations are nanoseconds.
+SQL timings include network and server wait, and do not include connection
+setup. The plan wall time includes loading, compression, transfer, checks and
+other plan steps. The report does not capture peak memory or CPU time. `source_read_calls`
+accumulates row retrieval time including decoding, parsing, hashing and source
+transformations. `upload_wait` records time blocked joining upload workers,
+not total transfer time. `compression_worker_calls` sums worker time spent in
+gzip writes, finalization and file synchronization, excluding waiting for input.
+Compressed byte and file counts are also reported.
+Work may overlap, so these values cannot be added to obtain wall time. Per-row
+timing has overhead and is enabled only with profiling. Profiling output is
+best-effort and a write failure does not change the load outcome.

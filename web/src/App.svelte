@@ -4,6 +4,7 @@
   import { ApiError, health, inspectFile, type Preview, type ReadOptions } from './lib/api';
   import DropZone from './lib/DropZone.svelte';
   import Result from './lib/Result.svelte';
+  import ReplaceReview from './lib/ReplaceReview.svelte';
   import ExcelResult from './lib/ExcelResult.svelte';
   import PipelineEditor from './lib/PipelineEditor.svelte';
   import { DEFAULT_EXCEL, EXCEL_NAME, inspectExcel, type ExcelOptions, type ExcelPreview } from './lib/excel';
@@ -12,7 +13,8 @@
 
   let version = $state('');
   // `#pipeline` opens the editor; anything else the file check.
-  let view = $state<'inspect' | 'pipeline'>(location.hash === '#pipeline' ? 'pipeline' : 'inspect');
+  const viewFromHash = () => location.hash === '#pipeline' ? 'pipeline' : location.hash === '#/replace' ? 'replace' : 'inspect';
+  let view = $state<'inspect' | 'pipeline' | 'replace'>(viewFromHash());
   let file = $state<File | null>(null);
   let preview = $state<Preview | null>(null);
   let error = $state('');
@@ -30,7 +32,7 @@
 
   onMount(() => {
     health().then((h) => (version = h?.version ?? ''));
-    const onHash = () => (view = location.hash === '#pipeline' ? 'pipeline' : 'inspect');
+    const onHash = () => (view = viewFromHash());
     window.addEventListener('hashchange', onHash);
     return () => window.removeEventListener('hashchange', onHash);
   });
@@ -120,6 +122,7 @@
     </a>
     <nav class="crumbs" aria-label="Hoppin">
       <a href="#inspect" aria-current={view === 'inspect' ? 'page' : undefined}>{t('nav.inspect')}</a>
+      <a href="#/replace" aria-current={view === 'replace' ? 'page' : undefined}>{t('nav.replace')}</a>
       <a href="#pipeline" aria-current={view === 'pipeline' ? 'page' : undefined}>{t('nav.pipeline')}</a>
     </nav>
     <div class="bar-end">
@@ -142,6 +145,8 @@
   <main class:wide={view === 'pipeline'}>
     {#if view === 'pipeline'}
       <PipelineEditor />
+    {:else if view === 'replace'}
+      <ReplaceReview />
     {:else if file && isExcel}
       <ExcelResult
         {file}

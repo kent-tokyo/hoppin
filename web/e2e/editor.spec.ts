@@ -268,25 +268,46 @@ test('a long run shows rows per second for each step', async ({ page }) => {
     hops: [{ from: '読込', to: '出力', when: 'rows' }],
     layout: {},
   });
+  // A fast machine may finish before the first 250 ms poll. Preserve the
+  // real run and its final answer, but expose two progress samples so the
+  // transient rate display can be tested independently of machine speed.
+  let samples = 0;
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => (release = resolve));
+  await page.route(/\/api\/pipeline\/run\/\d+$/, async (route) => {
+    const response = await route.fetch();
+    if (samples < 2) {
+      const status = await response.json();
+      samples++;
+      await route.fulfill({ response, json: { ...status, done: false, answer: null, millis: samples * 250 } });
+    } else {
+      await gate;
+      await route.fulfill({ response });
+    }
+  });
   page.on('dialog', (d) => d.accept());
   await page.locator('.toolbar button', { hasText: /^\s*Run\s*$/ }).click();
-  await expect(page.locator('.node[data-name="出力"] .rate')).toContainText(/rows\/s/, { timeout: 15_000 });
+  try {
+    await expect(page.locator('.node[data-name="出力"] .rate')).toContainText(/rows\/s/, { timeout: 15_000 });
+  } finally {
+    release();
+  }
   await expect(page.locator('.banner.ok')).toContainText('wrote 1,500,000', { timeout: 30_000 });
   await expect(page.locator('.rate')).toHaveCount(0);
 });
 
 test('a run can be stopped and writes nothing', async ({ page }) => {
-  const lines = ['番号,店舗,金額'];
-  for (let i = 0; i < 3_000_000; i++) lines.push(`${i},大阪,${i % 1000}`);
-  writeFileSync(join(WORK, '中断.csv'), lines.join('\n') + '\n');
+  // A generated input with a per-row calculation stays active long enough
+  // to exercise real cancellation without writing a huge fixture file.
   await openWith(page, {
     ...FILTER,
     name: '中断',
     steps: [
-      { name: '読込', type: 'csv-input', fields: [field('file', '"中断.csv"')] },
+      { name: '読込', type: 'data-grid', fields: [field('columns', '["店舗", "金額"]'), field('rows', '[["大阪", "1"]]'), field('repeat', '100000000')] },
+      { name: '計算', type: 'calc', fields: [field('columns', '{ "計算" = "to_integer(金額) * 2" }')] },
       { name: '出力', type: 'csv-output', fields: [field('file', '"中断_out.csv"')] },
     ],
-    hops: [{ from: '読込', to: '出力', when: 'rows' }],
+    hops: [{ from: '読込', to: '計算', when: 'rows' }, { from: '計算', to: '出力', when: 'rows' }],
     layout: {},
   });
   page.on('dialog', (d) => d.accept());
@@ -572,4 +593,98 @@ test('a step preview can be sorted and filtered', async ({ page }) => {
   await preview.locator('tr.filters input[data-col="1"]').fill('りんご');
   expect(await preview.locator('tbody tr td:nth-child(2)').allInnerTexts()).toEqual(['札幌', '東京']);
   await expect(preview.locator('.foot')).toContainText('2 of 4 shown match');
+});
+
+
+test('maps expressions from input columns and refreshes the live preview', async ({ page }) => {
+  const pipeline = structuredClone(FILTER);
+  pipeline.steps[1] = { name: '東京', type: 'calc', fields: [field('columns', '{ "初期" = "店舗" }')] };
+  await openWith(page, pipeline);
+  await page.locator('.node[data-name="東京"]').click();
+  const editor = page.locator('section[aria-label="Expressions"]');
+  await expect(editor).toBeVisible();
+  await editor.getByRole('button', { name: 'Read columns from 売上' }).click();
+  await expect(editor.getByRole('button', { name: /商品/ })).toBeVisible();
+  await editor.getByLabel('New output column').fill('装飾');
+  await editor.getByRole('button', { name: /商品/ }).click();
+  await expect(editor.getByLabel('New expression')).toHaveValue('`商品`');
+  await editor.getByLabel('New expression').fill("`商品` || '!'");
+  await editor.getByRole('button', { name: 'Add', exact: true }).click();
+  await expect(editor.getByLabel('Expression: 装飾')).toHaveValue("`商品` || '!'");
+  await editor.getByLabel('New output column').fill('装飾');
+  await editor.getByLabel('New expression').fill('1');
+  await editor.getByRole('button', { name: 'Add', exact: true }).click();
+  await expect(editor.getByRole('alert')).toContainText('unique output name');
+  await editor.getByLabel('New output column').fill('店舗コピー');
+  await editor.getByLabel('New expression').fill('');
+  await editor.getByRole('button', { name: /店舗/ }).dragTo(editor.getByLabel('New expression'));
+  await expect(editor.getByLabel('New expression')).toHaveValue('`店舗`');
+  await editor.getByRole('button', { name: 'Add', exact: true }).click();
+  await expect(editor.getByLabel('Expression: 店舗コピー')).toHaveValue('`店舗`');
+  await editor.getByLabel('Output column: 店舗コピー').fill('装飾');
+  await editor.getByLabel('Output column: 店舗コピー').press('Tab');
+  await expect(editor.getByLabel('Output column: 店舗コピー')).toHaveValue('店舗コピー');
+  await editor.getByLabel('Convert using: 店舗コピー').selectOption('to_text');
+  await expect(editor.getByLabel('Expression: 店舗コピー')).toHaveValue('to_text(`店舗`)');
+  await editor.getByLabel('Update preview after changes').check();
+  await expect(editor.locator('.preview-table')).toContainText('りんご!');
+  await editor.getByLabel('Expression: 装飾').fill("`商品` || '?'");
+  await editor.getByLabel('Expression: 装飾').press('Tab');
+  await expect(editor.locator('.preview-table')).toContainText('りんご?');
+  await expect(editor.locator('.preview-table')).not.toContainText('りんご!');
+});
+
+test('a slow old expression preview does not replace newer rows', async ({ page }) => {
+  const pipeline = structuredClone(FILTER);
+  pipeline.steps[1] = { name: '東京', type: 'calc', fields: [field('columns', `{ "status" = "'old'" }`)] };
+  await openWith(page, pipeline);
+  await page.locator('.node[data-name="東京"]').click();
+  const editor = page.locator('section[aria-label="Expressions"]');
+  let release!: () => void;
+  let received!: () => void;
+  let finished!: () => void;
+  const gate = new Promise<void>((resolve) => (release = resolve));
+  const firstReceived = new Promise<void>((resolve) => (received = resolve));
+  const firstFinished = new Promise<void>((resolve) => (finished = resolve));
+  let calls = 0;
+  await page.route('**/api/pipeline/preview', async (route) => {
+    if (++calls === 1) {
+      const response = await route.fetch();
+      received();
+      await gate;
+      await route.fulfill({ response });
+      finished();
+    } else {
+      await route.continue();
+    }
+  });
+  try {
+    await editor.getByLabel('Update preview after changes').check();
+    await firstReceived;
+    await editor.getByLabel('Expression: status').fill("'new'");
+    await editor.getByLabel('Expression: status').press('Tab');
+    await expect(editor.locator('.preview-table')).toContainText('new');
+    release();
+    await firstFinished;
+    await expect(editor.locator('.preview-table')).toContainText('new');
+    await expect(editor.locator('.preview-table')).not.toContainText('old');
+  } finally {
+    release();
+  }
+});
+
+test('expression mapping remains usable at a narrow viewport', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const pipeline = structuredClone(FILTER);
+  pipeline.steps[1] = { name: '東京', type: 'calc', fields: [field('columns', `{ "表示" = "商品" }`)] };
+  await openWith(page, pipeline);
+  await page.locator('.node[data-name="東京"]').click();
+  const editor = page.locator('section[aria-label="Expressions"]');
+  await expect(editor).toBeVisible();
+  await editor.getByLabel('New output column').fill('コピー');
+  await editor.getByLabel('New expression').fill('店舗');
+  await editor.getByRole('button', { name: 'Add', exact: true }).click();
+  await expect(editor.getByLabel('Expression: コピー')).toHaveValue('店舗');
+  const width = await editor.evaluate((node) => ({ width: node.getBoundingClientRect().width, screen: window.innerWidth }));
+  expect(width.width).toBeLessThanOrEqual(width.screen);
 });

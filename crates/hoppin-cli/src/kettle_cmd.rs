@@ -1,0 +1,435 @@
+//! Inventory of Pentaho Data Integration transformation and job files.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+use hoppin_hop::xml::{self, Element};
+
+fn files(path: &Path, found: &mut Vec<PathBuf>) -> Result<(), String> {
+    if path.is_file() {
+        found.push(path.to_path_buf());
+    } else {
+        let entries =
+            std::fs::read_dir(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+        for entry in entries {
+            let entry = entry.map_err(|e| e.to_string())?;
+            let ty = entry.file_type().map_err(|e| e.to_string())?;
+            let path = entry.path();
+            if ty.is_dir() {
+                files(&path, found)?;
+            } else if ty.is_file()
+                && path
+                    .extension()
+                    .and_then(|x| x.to_str())
+                    .is_some_and(|s| s.eq_ignore_ascii_case("ktr") || s.eq_ignore_ascii_case("kjb"))
+            {
+                found.push(path);
+            }
+        }
+    }
+    Ok(())
+}
+
+fn inventory(root: &Element) -> Result<(&'static str, Vec<String>), String> {
+    let (kind, nodes): (&str, Vec<&Element>) = match root.name.as_str() {
+        "transformation" => ("transformation", root.children_named("step").collect()),
+        "job" => (
+            "job",
+            root.child("entries")
+                .map(|e| e.children_named("entry").collect())
+                .unwrap_or_default(),
+        ),
+        other => return Err(format!("unexpected root element <{other}>")),
+    };
+    let mut types = Vec::with_capacity(nodes.len());
+    for node in nodes {
+        let kind = node
+            .text_of("type")
+            .ok_or("a step or job entry has no type")?;
+        types.push(kind.to_string());
+    }
+    Ok((kind, types))
+}
+
+/// Identifies file-based child jobs and transformations without disclosing
+/// repository credentials or attempting to run the referenced assets.
+fn dependencies(root: &Element, file: &Path) -> Vec<serde_json::Value> {
+    let nodes: Vec<&Element> = match root.name.as_str() {
+        "transformation" => root.children_named("step").collect(),
+        "job" => root
+            .child("entries")
+            .map(|entries| entries.children_named("entry").collect())
+            .unwrap_or_default(),
+        _ => Vec::new(),
+    };
+    let folder = file
+        .canonicalize()
+        .ok()
+        .and_then(|p| p.parent().map(Path::to_path_buf));
+    let mut result = Vec::new();
+    for node in nodes {
+        let kind = node.text_of("type").unwrap_or("");
+        if !matches!(
+            kind,
+            "TRANS" | "JOB" | "TransExecutor" | "JobExecutor" | "Mapping" | "SimpleMapping"
+        ) {
+            continue;
+        }
+        let name = node.text_of("name").unwrap_or("");
+        if node
+            .text_of("specification_method")
+            .is_some_and(|method| !method.eq_ignore_ascii_case("filename"))
+        {
+            result.push(serde_json::json!({"step": name, "type": kind, "status": "repository"}));
+            continue;
+        }
+        let Some(filename) = node.text_of("filename") else {
+            result.push(serde_json::json!({"step": name, "type": kind, "status": "repository_or_unspecified"}));
+            continue;
+        };
+        if filename.contains("://") {
+            result.push(serde_json::json!({"step": name, "type": kind, "status": "remote"}));
+            continue;
+        }
+        let Some(folder) = &folder else {
+            result.push(serde_json::json!({"step": name, "type": kind, "status": "unresolved"}));
+            continue;
+        };
+        let mut target = filename.to_string();
+        for variable in [
+            "${Internal.Job.Filename.Directory}",
+            "${Internal.Transformation.Filename.Directory}",
+        ] {
+            target = target.replace(variable, &folder.to_string_lossy());
+        }
+        if target.contains("${") || target.contains("%%") {
+            result.push(serde_json::json!({"step": name, "type": kind, "status": "variable", "filename": filename}));
+            continue;
+        }
+        if !cfg!(windows) {
+            target = target.replace('\\', "/");
+        }
+        let target = PathBuf::from(target);
+        let target = if target.is_absolute() {
+            target
+        } else {
+            folder.join(target)
+        };
+        let status = if target.is_file() {
+            "available"
+        } else {
+            "missing"
+        };
+        result.push(
+            serde_json::json!({"step": name, "type": kind, "status": status, "filename": filename}),
+        );
+    }
+    result
+}
+
+pub fn run(args: &[String]) -> Result<u8, String> {
+    if args.is_empty()
+        || args == ["--help"]
+        || args == ["analyze", "--help"]
+        || args == ["import", "--help"]
+    {
+        println!(
+            "Usage: hoppin kettle analyze [--json] <file.ktr | file.kjb | directory>\n       hoppin kettle import [-o FILE] <file.ktr | file.kjb>"
+        );
+        return Ok(0);
+    }
+    if args[0] == "import" {
+        return import(&args[1..]);
+    }
+    if args[0] != "analyze" {
+        return Err("commands: hoppin kettle analyze or hoppin kettle import (see --help)".into());
+    }
+    let mut json = false;
+    let mut input = None;
+    for arg in &args[1..] {
+        if arg == "--json" {
+            json = true;
+        } else if arg.starts_with('-') {
+            return Err(format!("unknown option {arg}"));
+        } else if input.replace(PathBuf::from(arg)).is_some() {
+            return Err("give one file or directory".into());
+        }
+    }
+    let input = input.ok_or("give a .ktr, .kjb or directory")?;
+    let mut paths = Vec::new();
+    files(&input, &mut paths)?;
+    paths.sort();
+    if paths.is_empty() {
+        return Err(format!("no .ktr or .kjb files in {}", input.display()));
+    }
+    let mut types = BTreeMap::<String, usize>::new();
+    let mut statuses = BTreeMap::<String, usize>::new();
+    let mut records = Vec::new();
+    for path in paths {
+        let record = (|| {
+            let bytes = std::fs::read(&path).map_err(|e| e.to_string())?;
+            let root = xml::parse(&bytes)?;
+            let (kind, steps) = inventory(&root)?;
+            for ty in &steps {
+                *types.entry(ty.clone()).or_default() += 1;
+            }
+            let dependencies = dependencies(&root, &path);
+            Ok::<_, String>((kind, steps, dependencies))
+        })();
+        let label = if input.is_file() {
+            path.file_name().unwrap_or_default().to_string_lossy()
+        } else {
+            path.strip_prefix(&input).unwrap_or(&path).to_string_lossy()
+        };
+        match record {
+            Ok((kind, steps, dependencies)) => {
+                // The same planner used by import checks every child without
+                // creating files. Do not emit raw conversion errors or notes:
+                // arbitrary source values can contain passwords or URL secrets.
+                let mut planned = Vec::new();
+                let assessment = plan_import(
+                    &path,
+                    &crate::hop_cmd::default_output(&path),
+                    &mut Vec::new(),
+                    &mut planned,
+                );
+                let (status, reason, notes) = match assessment {
+                    Ok(()) => {
+                        let notes = planned
+                            .iter()
+                            .map(|(_, text)| {
+                                text.lines()
+                                    .take_while(|line| line.starts_with("# "))
+                                    .count()
+                            })
+                            .sum::<usize>();
+                        (
+                            if notes == 0 {
+                                "importable"
+                            } else {
+                                "importable_with_notes"
+                            },
+                            None,
+                            notes,
+                        )
+                    }
+                    Err(error) => {
+                        let reason = if error.contains("cyclic Pentaho job dependency") {
+                            "cyclic dependency"
+                        } else if error.contains("multiple imports target") {
+                            "child output name collision"
+                        } else if error.contains("not supported")
+                            || error.contains("cannot import yet")
+                        {
+                            "unsupported type or setting"
+                        } else {
+                            "conversion or dependency could not be resolved"
+                        };
+                        ("not_importable", Some(reason), 0)
+                    }
+                };
+                *statuses.entry(status.to_string()).or_default() += 1;
+                records.push(serde_json::json!({"path": label, "kind": kind, "steps": steps.len(), "step_types": steps, "status": status, "reason": reason, "note_lines": notes, "dependencies": dependencies}))
+            }
+            Err(error) => {
+                *statuses.entry("unreadable".to_string()).or_default() += 1;
+                records.push(
+                    serde_json::json!({"path": label, "status": "unreadable", "error": error}),
+                );
+            }
+        }
+    }
+    let report = serde_json::json!({"assessment": "trial_conversion", "files": records, "types": types, "summary": statuses});
+    if json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&report).map_err(|e| e.to_string())?
+        );
+    } else {
+        println!("Pentaho inventory: {}", input.display());
+        for file in report["files"].as_array().expect("files") {
+            if let Some(error) = file.get("error") {
+                println!(
+                    "  {}: error: {}",
+                    file["path"].as_str().unwrap_or(""),
+                    error.as_str().unwrap_or("")
+                );
+            } else {
+                println!(
+                    "  {}: {} ({} steps): {}{}",
+                    file["path"].as_str().unwrap_or(""),
+                    file["kind"].as_str().unwrap_or(""),
+                    file["steps"],
+                    file["status"].as_str().unwrap_or(""),
+                    file["reason"]
+                        .as_str()
+                        .map(|s| format!(" ({s})"))
+                        .unwrap_or_default()
+                );
+            }
+            if let Some(dependencies) = file["dependencies"].as_array() {
+                for dep in dependencies {
+                    println!(
+                        "    {}: {}",
+                        dep["step"].as_str().unwrap_or(""),
+                        dep["status"].as_str().unwrap_or("")
+                    );
+                }
+            }
+        }
+        if let Some(summary) = report["summary"].as_object() {
+            let counts = summary
+                .iter()
+                .map(|(status, count)| format!("{status}: {count}"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            println!("Summary: {counts}");
+        }
+        println!("Trial conversion only; verify behavior against Pentaho before use.");
+    }
+    Ok(0)
+}
+
+fn import(args: &[String]) -> Result<u8, String> {
+    use std::io::Write;
+
+    let mut input = None;
+    let mut output = None;
+    let mut iter = args.iter();
+    while let Some(arg) = iter.next() {
+        match arg.as_str() {
+            "-o" => output = Some(PathBuf::from(iter.next().ok_or("-o needs a file")?)),
+            value if value.starts_with('-') => return Err(format!("unknown option {value}")),
+            value if input.is_none() => input = Some(PathBuf::from(value)),
+            _ => return Err("give one .ktr or .kjb file".into()),
+        }
+    }
+    let input = input.ok_or("give a .ktr or .kjb file")?;
+    let output = output.unwrap_or_else(|| crate::hop_cmd::default_output(&input));
+    let mut planned = Vec::new();
+    let mut active = Vec::new();
+    plan_import(&input, &output, &mut active, &mut planned)?;
+    // Create all destinations exclusively. Roll back only files created by this
+    // invocation if any destination exists or a write fails.
+    let mut created = Vec::new();
+    for (path, text) in &planned {
+        let result = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(path);
+        let mut destination = match result {
+            Ok(file) => file,
+            Err(error) => {
+                for created_path in &created {
+                    let _ = std::fs::remove_file(created_path);
+                }
+                return Err(format!("{}: {error}", path.display()));
+            }
+        };
+        created.push(path.clone());
+        if let Err(error) = destination.write_all(text.as_bytes()) {
+            drop(destination);
+            for created_path in &created {
+                let _ = std::fs::remove_file(created_path);
+            }
+            return Err(format!("{}: {error}", path.display()));
+        }
+    }
+    for (path, _) in &planned {
+        println!("created {}", path.display());
+    }
+
+    Ok(0)
+}
+
+fn plan_import(
+    input: &Path,
+    output: &Path,
+    active: &mut Vec<PathBuf>,
+    planned: &mut Vec<(PathBuf, String)>,
+) -> Result<(), String> {
+    let absolute = input
+        .canonicalize()
+        .map_err(|e| format!("{}: {e}", input.display()))?;
+    if active.contains(&absolute) {
+        return Err(format!(
+            "cyclic Pentaho job dependency: {}",
+            input.display()
+        ));
+    }
+    let folder = absolute.parent().ok_or("input has no parent folder")?;
+    let output_parent = output
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let output_folder = output_parent
+        .canonicalize()
+        .map_err(|e| format!("{}: {e}", output_parent.display()))?;
+    if folder != output_folder {
+        return Err(
+            "the output must be in the input folder so relative paths retain their meaning".into(),
+        );
+    }
+    let output = output_folder.join(output.file_name().ok_or("output has no filename")?);
+    if planned.iter().any(|(path, _)| *path == output) {
+        return Err(format!("multiple imports target {}", output.display()));
+    }
+    let bytes = std::fs::read(&absolute).map_err(|e| format!("{}: {e}", input.display()))?;
+    let file = hoppin_hop::HopFile::parse_kettle(&bytes)?;
+    let project = hoppin_hop::Project::find(&absolute);
+    active.push(absolute.clone());
+    let (definition, notes, children) = match file.kind {
+        hoppin_hop::model::Kind::Pipeline => {
+            let imported = hoppin_hop::import::convert(&file, &project, folder, &[])?;
+            let mut notes = imported.notes;
+            for step in file.steps.iter().filter(|s| s.type_id == "FilterRows") {
+                notes.push(format!("{}: verify conditions against Pentaho, especially NULL comparisons and typed constants", step.name));
+            }
+            (imported.definition.to_toml(), notes, Vec::new())
+        }
+        hoppin_hop::model::Kind::Workflow => {
+            let imported = hoppin_hop::import_wf::convert(&file, &project, folder, &[])?;
+            (imported.definition.to_toml(), imported.notes, imported.runs)
+        }
+    };
+    let mut text = String::new();
+    for note in notes {
+        for line in note.lines() {
+            text.push_str("# ");
+            text.push_str(line);
+            text.push('\n');
+        }
+    }
+    text.push_str(&definition);
+    planned.push((output, text));
+    for child in children {
+        let child_output = crate::hop_cmd::default_output(&child);
+        plan_import(&child, &child_output, active, planned)?;
+    }
+    active.pop();
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn recognizes_pentaho_xml_roots() {
+        let ktr = xml::parse(
+            br#"<transformation><step><name>x</name><type>Dummy</type></step></transformation>"#,
+        )
+        .unwrap();
+        assert_eq!(
+            inventory(&ktr).unwrap(),
+            ("transformation", vec!["Dummy".into()])
+        );
+        let kjb = xml::parse(
+            br#"<job><entries><entry><name>s</name><type>SPECIAL</type></entry></entries></job>"#,
+        )
+        .unwrap();
+        assert_eq!(inventory(&kjb).unwrap(), ("job", vec!["SPECIAL".into()]));
+        let malformed = xml::parse(b"<transformation><step/></transformation>").unwrap();
+        assert!(inventory(&malformed).is_err());
+    }
+}

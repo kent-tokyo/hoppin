@@ -456,6 +456,27 @@ def test_analyze_hop_project(tmp_path):
     assert (d / "pipelines" / "01-load-sales.hoppin.toml").exists()
 
 
+
+def test_unsupported_types_rank_distinct_files():
+    report = {
+        "files": [], "unreadable": [],
+        "transforms": [
+            {"type_id": "A", "uses": 20, "files": 2, "support": {"status": "planned"}},
+            {"type_id": "B", "uses": 5, "files": 4, "support": {"status": "unsupported"}},
+            {"type_id": "C", "uses": 30, "files": 10, "support": {"status": "equivalent"}},
+        ],
+        "actions": [
+            {"type_id": "D", "uses": 8, "files": 4, "support": {"status": "planned"}},
+        ],
+    }
+    a = hoppin.HopAnalysis("project", report)
+    assert [(x["kind"], x["type_id"]) for x in a.unsupported_types()] == [
+        ("action", "D"), ("transform", "B"), ("transform", "A"),
+    ]
+    assert a.unsupported_types(1)[0]["files"] == 4
+    assert len(a.unsupported_types(0)) == 3
+
+
 def test_analyze_hop_to_pandas(tmp_path):
     pytest.importorskip("pandas")
     df = hoppin.analyze_hop(HOP.parent / "sales-project").to_pandas()

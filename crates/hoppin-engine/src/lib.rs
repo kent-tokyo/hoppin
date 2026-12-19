@@ -11,6 +11,7 @@ pub mod checkpoint;
 pub mod compare;
 pub mod db_query;
 mod db_step;
+pub mod debug;
 pub mod definition;
 pub mod dimension;
 pub mod download;
@@ -206,6 +207,17 @@ impl Out<'_, '_> {
                 Outcome::Hold => return Ok(()),
                 Outcome::Many(rows) => {
                     for r in rows {
+                        self.through(&mut transforms[k + 1..], r)?;
+                    }
+                    return Ok(());
+                }
+                Outcome::Clones {
+                    row,
+                    count,
+                    flag,
+                    number,
+                } => {
+                    for r in transform::clone_rows(row, count, flag, number) {
                         self.through(&mut transforms[k + 1..], r)?;
                     }
                     return Ok(());

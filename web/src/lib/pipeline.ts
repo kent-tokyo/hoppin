@@ -196,6 +196,30 @@ export type Secrets = [string, string][];
 
 export const previewStep = (pipeline: Pipeline, step: string, secrets: Secrets) =>
   call<PreviewAnswer>('/api/pipeline/preview', json({ pipeline, step, secrets }));
+
+export interface CachedInputs {
+  cache_id: number;
+  inputs: { from: string; when: When; rows: number }[];
+}
+export const cacheInputs = (pipeline: Pipeline, step: string, secrets: Secrets) =>
+  call<CachedInputs>('/api/pipeline/cache', json({ pipeline, step, secrets }));
+export const previewCached = (pipeline: Pipeline, step: string, cache_id: number, secrets: Secrets) =>
+  call<PreviewAnswer>('/api/pipeline/preview-cached', json({ pipeline, step, cache_id, secrets }));
+export const clearCachedInputs = () => call<void>('/api/pipeline/cache', { method: 'DELETE' });
+export interface DebugStatus {
+  id: number;
+  state: 'running' | 'paused' | 'finished' | 'failed' | 'cancelled';
+  hits: number;
+  row: { number: number; cells: { name: string; type: string; value: string | null }[] } | null;
+  answer: PreviewAnswer | null;
+  error: string | null;
+}
+export const startDebug = (pipeline: Pipeline, step: string, cache_id: number, condition: string, secrets: Secrets) =>
+  call<{ id: number }>('/api/pipeline/debug', json({ pipeline, step, cache_id, condition, secrets }));
+export const getDebug = (id: number) => call<DebugStatus>(`/api/pipeline/debug/${id}`, {});
+export const resumeDebug = (id: number) => call<void>(`/api/pipeline/debug/${id}/resume`, { method: 'POST' });
+export const cancelDebug = (id: number) => call<void>(`/api/pipeline/debug/${id}/cancel`, { method: 'POST' });
+
 export interface RunStatus {
   id: number;
   done: boolean;
@@ -447,8 +471,8 @@ export const DB_STEPS = new Set(['db-input', 'db-output', 'db-lookup', 'dimensio
 
 export type FieldKind = 'text' | 'bool' | 'int' | 'raw';
 
-const BOOL_KEYS = new Set(['header', 'truncate', 'all', 'contains', 'reset', 'parallel', 'subfolders', 'to-file', 'overwrite', 'fail-if-none', 'fail-if-exists', 'append', 'keep-empty', 'compact', 'empty-elements']);
-const INT_KEYS = new Set(['header-row', 'start', 'increment', 'max', 'retries', 'retry-wait', 'seconds', 'page-start', 'max-pages', 'repeat', 'threshold', 'limit']);
+const BOOL_KEYS = new Set(['header', 'truncate', 'all', 'contains', 'reset', 'parallel', 'subfolders', 'to-file', 'overwrite', 'fail-if-none', 'fail-if-exists', 'append', 'keep-empty', 'compact', 'empty-elements', 'outer', 'execute', 'keep-input', 'insecure']);
+const INT_KEYS = new Set(['header-row', 'start', 'increment', 'max', 'retries', 'retry-wait', 'seconds', 'page-start', 'max-pages', 'repeat', 'threshold', 'limit', 'idle-ms', 'max-ms', 'max-rows', 'group-size']);
 
 /** How a setting is edited: text, a yes / no choice, a whole number or TOML. */
 export function fieldKind(type: string, key: string): FieldKind {
@@ -753,6 +777,9 @@ export function stringTable(v: string): [string, string][] | null {
 export const listToml = (xs: string[]) => (xs.length ? `[${xs.map(tomlString).join(', ')}]` : '');
 export const tableToml = (pairs: [string, string][]) =>
   pairs.length ? `{ ${pairs.map(([k, v]) => `${tomlString(k)} = ${tomlString(v)}`).join(', ')} }` : '';
+
+/** Quote any input column for Hoppin expressions, including spaces and backticks. */
+export const columnExpression = (name: string) => `\`${name.replaceAll('`', '``')}\``;
 
 /** The step whose rows come into `step` (the first, if several). */
 export const inputOf = (p: Pipeline, step: string): string | null => p.hops.find((h) => h.to === step)?.from ?? null;

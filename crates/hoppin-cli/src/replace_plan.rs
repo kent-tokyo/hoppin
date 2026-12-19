@@ -37,6 +37,8 @@ Period SPEC (comma-separated):
   Days and months cannot be mixed in one SPEC.
 
 Run it (hoppin replace … --execute):
+  --profile               print Snowflake timing data as JSON to stderr.
+  --profile-output PATH   also save timing data to PATH.
   --execute               connect to Snowflake and run the plan (default: print it).
                           Connection settings come from HOPPIN_SNOWFLAKE_* variables.
   --job NAME              job name used in notifications
@@ -187,6 +189,8 @@ struct Args {
     nulls_given: bool,
     execute: bool,
     skip_unchanged: bool,
+    profile: bool,
+    profile_output: Option<String>,
     stage: Option<String>,
     stage_url: Option<String>,
     job: Option<String>,
@@ -274,6 +278,11 @@ fn parse_args(raw: &[String]) -> Result<Option<Args>, String> {
             "-h" | "--help" => return Ok(None),
             "--execute" => a.execute = true,
             "--skip-unchanged" => a.skip_unchanged = true,
+            "--profile" => a.profile = true,
+            "--profile-output" => {
+                a.profile = true;
+                a.profile_output = Some(val(arg)?);
+            }
             "--stage" => a.stage = Some(val(arg)?),
             "--stage-url" => a.stage_url = Some(val(arg)?),
             "--skip-hidden" => a.excel.skip_hidden = true,
@@ -455,8 +464,26 @@ fn stage_target(stage: Option<&str>, url: Option<&str>) -> Result<Option<StageTa
     }
 }
 
+/// What the plan decided, for screens that show it (the web UI).
+#[derive(Debug, Default, Clone)]
+pub struct Review {
+    /// Every selected month (`YYYYMM`), oldest first.
+    pub months: Vec<String>,
+    /// `YYYYMM` of the run.
+    pub run_month: String,
+    /// Files to load with their month.
+    pub picked: Vec<(String, String)>,
+    /// Files without a month in the name, excluded.
+    pub unknown: Vec<String>,
+    /// Months deleted without new data (`--on-missing delete`).
+    pub cleared: Vec<String>,
+    /// The same file given twice, ignored.
+    pub duplicates: Vec<String>,
+}
+
 /// Everything needed to print or execute a replace load.
 pub struct Prepared {
+    pub review: Review,
     /// Dry-run report and SQL.
     pub text: String,
     /// `None` when there is nothing to do.
@@ -473,6 +500,8 @@ pub struct Prepared {
     pub skipped: Vec<String>,
     pub execute: bool,
     pub skip_unchanged: bool,
+    pub profile: bool,
+    pub profile_output: Option<String>,
     /// `--stage` and `--stage-url`: load through this external stage.
     pub stage: Option<StageTarget>,
     pub job: Option<String>,
@@ -512,6 +541,7 @@ pub fn run(raw: &[String]) -> Result<String, String> {
 pub fn prepare(raw: &[String]) -> Result<Prepared, String> {
     let Some(mut a) = parse_args(raw)? else {
         return Ok(Prepared {
+            review: Review::default(),
             text: HELP.to_string(),
             plan: None,
             table: String::new(),
@@ -522,6 +552,8 @@ pub fn prepare(raw: &[String]) -> Result<Prepared, String> {
             skipped: Vec::new(),
             execute: false,
             skip_unchanged: false,
+            profile: false,
+            profile_output: None,
             stage: None,
             job: None,
             notify: NotifyConfig::default(),
@@ -695,6 +727,18 @@ pub fn prepare(raw: &[String]) -> Result<Prepared, String> {
         Vec::new()
     };
 
+    let review = Review {
+        months: months.months().iter().map(|m| m.key()).collect(),
+        run_month: format!("{:04}{:02}", run_date.0, run_date.1),
+        picked: picked
+            .iter()
+            .map(|f| (f.path.clone(), f.month.key()))
+            .collect(),
+        unknown: unknown.clone(),
+        cleared: cleared.iter().map(|m| m.key()).collect(),
+        duplicates: duplicates.clone(),
+    };
+
     // Several files for one month (for example one per store) are loaded
     // together, unless --same-month error asks to stop.
     let mut per_month: Vec<(Period, Vec<&str>)> = Vec::new();
@@ -797,6 +841,7 @@ pub fn prepare(raw: &[String]) -> Result<Prepared, String> {
             "-- nothing to load: no file for any selected {unit}\n"
         ));
         return Ok(Prepared {
+            review,
             header: out.clone(),
             inputs: None,
             text: out,
@@ -809,6 +854,8 @@ pub fn prepare(raw: &[String]) -> Result<Prepared, String> {
             skipped: skipped_keys,
             execute: a.execute,
             skip_unchanged: a.skip_unchanged,
+            profile: a.profile,
+            profile_output: a.profile_output,
             stage: stage.clone(),
             job: a.job,
             notify: a.notify,
@@ -948,6 +995,7 @@ pub fn prepare(raw: &[String]) -> Result<Prepared, String> {
         history_given,
     };
     Ok(Prepared {
+        review,
         header,
         inputs: Some(inputs),
         text: out,
@@ -960,6 +1008,8 @@ pub fn prepare(raw: &[String]) -> Result<Prepared, String> {
         skipped: skipped_keys,
         execute: a.execute,
         skip_unchanged: a.skip_unchanged,
+        profile: a.profile,
+        profile_output: a.profile_output,
         stage,
         job: a.job,
         notify: a.notify,
@@ -1005,6 +1055,18 @@ pub fn sha256_file(path: &Path) -> std::io::Result<String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn profile_flags_are_parsed() {
+        let args = super::parse_args(&["--profile-output".into(), "timings.json".into()])
+            .unwrap()
+            .unwrap();
+        assert!(args.profile);
+        assert_eq!(args.profile_output.as_deref(), Some("timings.json"));
+        let args = super::parse_args(&["--profile".into()]).unwrap().unwrap();
+        assert!(args.profile);
+        assert!(args.profile_output.is_none());
+        assert!(super::parse_args(&["--profile-output".into()]).is_err());
+    }
     use super::*;
 
     fn args(s: &[&str]) -> Vec<String> {

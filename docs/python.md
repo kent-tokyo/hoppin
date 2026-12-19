@@ -78,6 +78,8 @@ a.to_pandas()                           # one row per file
 a.import_all(save=True)                 # converts every ready file
 ```
 
+The unsupported_types() method ranks transform and action types without a Hoppin equivalent by the number of parsed files that use them. Counts can overlap and include files with other blockers. The blockers() method also reports unsupported settings of otherwise supported types.
+
 `analyze_hop` runs the same analysis as `hoppin hop analyze` and writes nothing. `files` lists each pipeline and workflow with its `status` (`ready`, `ready_with_warnings`, `partial`, `planned`, `unsupported`), `notes`, `needs` and `warnings`. `blockers()` groups the reasons that stop files: one cause per transform or action, and "runs a file that does not import" for a workflow that only waits on its pipelines. `import_all(save=False, force=False)` imports the ready files and returns `(path, HopImport or error message)` for each. In Jupyter, the analysis shows as a table of statuses and the top blockers.
 
 ## Read files into tables

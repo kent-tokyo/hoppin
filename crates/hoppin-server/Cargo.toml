@@ -18,6 +18,7 @@ include = ["src/**", "ui-dist/**", "Cargo.toml"]
 workspace = true
 
 [dependencies]
+glob = "0.3"
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "query", "tokio"] }
 chrono.workspace = true
 hoppin-core.workspace = true
@@ -33,6 +34,7 @@ rust-embed = { version = "8", features = ["mime-guess"] }
 serde.workspace = true
 sqlx = { version = "0.9", default-features = false, features = ["sqlite", "runtime-tokio"] }
 serde_json.workspace = true
+sha2.workspace = true
 tempfile = "3"
 toml = { version = "1", features = ["preserve_order"] }
 unicode-normalization = "0.1"

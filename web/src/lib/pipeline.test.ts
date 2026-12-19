@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { arrange, connectionUrl, fold, matchesAll, shownUrl, emptyPipeline, listToml, removeStep, stringList, stringTable, tableToml, renameCaseTargets, renameStep, type Pipeline, type Step } from './pipeline';
+import { columnExpression, arrange, connectionUrl, fold, matchesAll, shownUrl, emptyPipeline, listToml, removeStep, stringList, stringTable, tableToml, renameCaseTargets, renameStep, type Pipeline, type Step } from './pipeline';
 
 const step = (name: string, type: string, fields: Record<string, string> = {}): Step => ({
   name,
@@ -203,5 +203,13 @@ describe('CJK text', () => {
     expect(url).toBe('postgres://%E6%8B%85%E5%BD%93:${DB_PASSWORD}@db:5432/%E5%A3%B2%E4%B8%8A');
     expect(shownUrl(url)).toBe('postgres://担当:${DB_PASSWORD}@db:5432/売上');
     expect(shownUrl('%E0%A4%A')).toBe('%E0%A4%A');
+  });
+});
+
+
+describe('columnExpression', () => {
+  it('quotes names and escapes embedded backticks', () => {
+    expect(columnExpression('first name')).toBe('`first name`');
+    expect(columnExpression('項目`名')).toBe('`項目``名`');
   });
 });

@@ -29,6 +29,9 @@
 //!   relative paths read from the folder `hoppin serve` was started in
 //!   (see [`run`]); `secrets` are values typed in the editor and never
 //!   saved (passwords), given like `--param`
+//! - `POST /api/pipeline/cache`, `POST /api/pipeline/preview-cached`,
+//!   `DELETE /api/pipeline/cache`: one bounded, in-memory input snapshot
+//!   and read-only reruns of its selected step (see [`run`])
 //! - `GET /api/pipeline/runs`: `{runs, store}`, past runs newest first,
 //!   from the history file `hoppin serve` keeps (`store`: its path and
 //!   retention) or, without one, since it started;
@@ -60,6 +63,7 @@ pub mod files;
 pub mod history;
 pub mod messages;
 pub mod pipeline;
+pub mod replace;
 pub mod run;
 pub mod schedule;
 pub mod secret;
@@ -71,7 +75,7 @@ use std::path::{Path, PathBuf};
 
 use axum::Router;
 use axum::body::Body;
-use axum::extract::Query;
+use axum::extract::{Query, State};
 use axum::http::{StatusCode, Uri, header};
 use axum::response::{IntoResponse, Json, Response};
 use axum::routing::{get, post};
@@ -90,8 +94,21 @@ pub const PREVIEW_ROWS: usize = 200;
 struct Ui;
 
 /// The router with the API and the embedded UI.
+#[derive(Clone, Default)]
+pub struct Options {
+    pub planner: Option<replace::Planner>,
+    pub any_host: bool,
+}
+
 pub fn router() -> Router {
+    router_with(Options::default())
+}
+
+pub fn router_with(options: Options) -> Router {
+    let any_host = options.any_host;
     Router::new()
+        .route("/api/replace/files", post(replace_files))
+        .route("/api/replace/plan", post(replace_plan))
         .route("/api/health", get(health))
         .route("/api/inspect", post(inspect))
         .route("/api/excel", post(excel_preview))
@@ -100,6 +117,24 @@ pub fn router() -> Router {
         .route("/api/pipeline/compose", post(pipeline_compose))
         .route("/api/pipeline/import-hop", post(pipeline_import_hop))
         .route("/api/pipeline/preview", post(pipeline_preview))
+        .route(
+            "/api/pipeline/cache",
+            post(pipeline_cache).delete(pipeline_cache_clear),
+        )
+        .route(
+            "/api/pipeline/preview-cached",
+            post(pipeline_preview_cached),
+        )
+        .route("/api/pipeline/debug", post(pipeline_debug_start))
+        .route("/api/pipeline/debug/{id}", get(pipeline_debug_status))
+        .route(
+            "/api/pipeline/debug/{id}/resume",
+            post(pipeline_debug_resume),
+        )
+        .route(
+            "/api/pipeline/debug/{id}/cancel",
+            post(pipeline_debug_cancel),
+        )
         .route("/api/pipeline/run", post(pipeline_run))
         .route("/api/pipeline/run/{id}", get(pipeline_run_status))
         .route("/api/pipeline/run/{id}/cancel", post(pipeline_run_cancel))
@@ -131,20 +166,28 @@ pub fn router() -> Router {
         .route("/api/tests", get(tests_list))
         .route("/api/tests/run", post(tests_run))
         .fallback(static_file)
-        .layer(axum::middleware::from_fn(local_host_only))
+        .with_state(options)
+        .layer(axum::middleware::from_fn_with_state(
+            any_host,
+            local_host_only,
+        ))
 }
 
 /// Answers only requests addressed to `localhost` or an IP address. A web
 /// page on another site could otherwise point its own name at this
 /// computer (DNS rebinding) and use the API, which runs pipelines.
-async fn local_host_only(req: axum::extract::Request, next: axum::middleware::Next) -> Response {
+async fn local_host_only(
+    State(any_host): State<bool>,
+    req: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> Response {
     let host = req
         .headers()
         .get(header::HOST)
         .and_then(|h| h.to_str().ok())
         .map(str::to_string);
     if let Some(host) = host
-        && !is_local_host(&host)
+        && (!is_local_host(&host) || (!any_host && !is_loopback_host(&host)))
     {
         return (
             StatusCode::FORBIDDEN,
@@ -153,6 +196,21 @@ async fn local_host_only(req: axum::extract::Request, next: axum::middleware::Ne
             .into_response();
     }
     next.run(req).await
+}
+
+fn is_loopback_host(host: &str) -> bool {
+    if let Ok(ip) = host.parse::<std::net::IpAddr>() {
+        return ip.is_loopback();
+    }
+    let name = if let Some(rest) = host.strip_prefix('[') {
+        rest.split(']').next().unwrap_or_default()
+    } else {
+        host.rsplit_once(':').map_or(host, |(name, _)| name)
+    };
+    name.eq_ignore_ascii_case("localhost")
+        || name
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback())
 }
 
 fn is_local_host(host: &str) -> bool {
@@ -176,8 +234,12 @@ fn is_local_host(host: &str) -> bool {
 
 /// Serves until the process ends.
 pub async fn serve(listener: tokio::net::TcpListener) -> io::Result<()> {
+    serve_with(listener, Options::default()).await
+}
+
+pub async fn serve_with(listener: tokio::net::TcpListener, options: Options) -> io::Result<()> {
     schedule::spawn(base_dir());
-    axum::serve(listener, router()).await
+    axum::serve(listener, router_with(options)).await
 }
 
 /// Whether the UI was built and embedded.
@@ -403,6 +465,107 @@ async fn pipeline_preview(Json(req): Json<run::PreviewRequest>) -> Response {
     {
         Ok(a) => Json(a).into_response(),
         Err(e) => server_error(e.to_string()),
+    }
+}
+
+async fn pipeline_cache(Json(req): Json<run::CacheRequest>) -> Response {
+    match tokio::task::spawn_blocking(move || {
+        let secrets = secret::fill(&req.pipeline, &req.secrets);
+        run::cache_inputs(&req.pipeline, &req.step, &secrets, &base_dir())
+    })
+    .await
+    {
+        Ok(Ok(answer)) => Json(answer).into_response(),
+        Ok(Err(error)) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({"error": error})),
+        )
+            .into_response(),
+        Err(error) => server_error(error.to_string()),
+    }
+}
+
+async fn pipeline_preview_cached(Json(req): Json<run::ReplayRequest>) -> Response {
+    match tokio::task::spawn_blocking(move || {
+        let secrets = secret::fill(&req.pipeline, &req.secrets);
+        run::replay_cached(
+            &req.pipeline,
+            &req.step,
+            req.cache_id,
+            &secrets,
+            &base_dir(),
+        )
+    })
+    .await
+    {
+        Ok(Ok(answer)) => Json(answer).into_response(),
+        Ok(Err(error)) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({"error": error})),
+        )
+            .into_response(),
+        Err(error) => server_error(error.to_string()),
+    }
+}
+
+async fn pipeline_cache_clear() -> Response {
+    match tokio::task::spawn_blocking(run::clear_cache).await {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(error) => server_error(error.to_string()),
+    }
+}
+
+async fn pipeline_debug_start(Json(req): Json<run::DebugRequest>) -> Response {
+    match tokio::task::spawn_blocking(move || {
+        let secrets = secret::fill(&req.pipeline, &req.secrets);
+        run::start_debug(
+            req.pipeline,
+            req.step,
+            req.cache_id,
+            req.condition,
+            secrets,
+            base_dir(),
+        )
+    })
+    .await
+    {
+        Ok(Ok(started)) => Json(started).into_response(),
+        Ok(Err(error)) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({"error": error})),
+        )
+            .into_response(),
+        Err(error) => server_error(error.to_string()),
+    }
+}
+async fn pipeline_debug_status(axum::extract::Path(id): axum::extract::Path<u64>) -> Response {
+    match run::debug_status(id) {
+        Ok(status) => Json(status).into_response(),
+        Err(error) => (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({"error": error})),
+        )
+            .into_response(),
+    }
+}
+async fn pipeline_debug_resume(axum::extract::Path(id): axum::extract::Path<u64>) -> Response {
+    match run::resume_debug(id) {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(error) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({"error": error})),
+        )
+            .into_response(),
+    }
+}
+async fn pipeline_debug_cancel(axum::extract::Path(id): axum::extract::Path<u64>) -> Response {
+    match run::cancel_debug(id) {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(error) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({"error": error})),
+        )
+            .into_response(),
     }
 }
 
@@ -698,6 +861,85 @@ async fn pipeline_import_hop(Query(q): Query<NameQuery>, body: Body) -> Response
     }
 }
 
+#[derive(Deserialize)]
+struct FilesQuery {
+    #[serde(default)]
+    folder: String,
+    #[serde(default)]
+    pattern: String,
+}
+
+#[derive(Serialize)]
+struct FilesAnswer {
+    files: Vec<replace::FoundFile>,
+    /// Column names of the first CSV / TSV file, to pick columns from.
+    headers: Vec<String>,
+}
+
+async fn replace_files(Json(q): Json<FilesQuery>) -> Response {
+    let result = tokio::task::spawn_blocking(move || {
+        let files = replace::find_files(&q.folder, &q.pattern)?;
+        let headers = files
+            .iter()
+            .find(|f| {
+                let n = f.name.to_ascii_lowercase();
+                [".csv", ".tsv", ".txt", ".csv.gz", ".tsv.gz"]
+                    .iter()
+                    .any(|e| n.ends_with(e))
+            })
+            .and_then(|f| CsvReader::open(&f.path, CsvOptions::default()).ok())
+            .map(|r| r.headers().to_vec())
+            .unwrap_or_default();
+        Ok::<_, String>(FilesAnswer { files, headers })
+    })
+    .await;
+    match result {
+        Ok(Ok(a)) => Json(a).into_response(),
+        Ok(Err(e)) => bad_request(e),
+        Err(e) => server_error(e.to_string()),
+    }
+}
+
+#[derive(Serialize)]
+struct PlanAnswer {
+    plan: replace::PlanView,
+    /// Runs the same dry run from a terminal.
+    command: String,
+    /// Runs the load.
+    command_execute: String,
+}
+
+async fn replace_plan(
+    State(o): State<Options>,
+    Json(form): Json<replace::ReplaceForm>,
+) -> Response {
+    let Some(planner) = o.planner.clone() else {
+        return (
+            StatusCode::NOT_IMPLEMENTED,
+            Json(ApiError::new(
+                "this server cannot plan period replaces".into(),
+            )),
+        )
+            .into_response();
+    };
+    let result = tokio::task::spawn_blocking(move || {
+        let files = replace::find_files(&form.folder, &form.pattern)?;
+        let args = replace::args(&form, &files)?;
+        let plan = planner(&args)?;
+        Ok::<_, String>(PlanAnswer {
+            plan,
+            command: replace::command_line(&args, false),
+            command_execute: replace::command_line(&args, true),
+        })
+    })
+    .await;
+    match result {
+        Ok(Ok(a)) => Json(a).into_response(),
+        Ok(Err(e)) => bad_request(e),
+        Err(e) => server_error(e.to_string()),
+    }
+}
+
 /// Streams the request body to `path` (files can be larger than memory).
 async fn save_body(body: Body, path: &Path) -> io::Result<()> {
     let mut file = File::create(path)?;
@@ -944,6 +1186,43 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(res.status(), StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn replace_api_and_loopback_policy() {
+        let res = router()
+            .oneshot(
+                Request::get("/api/health")
+                    .header(header::HOST, "192.168.1.5:4580")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::FORBIDDEN);
+        let res = router_with(Options {
+            planner: None,
+            any_host: true,
+        })
+        .oneshot(
+            Request::get("/api/health")
+                .header(header::HOST, "192.168.1.5:4580")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let res = router()
+            .oneshot(
+                Request::post("/api/replace/plan")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from("{}"))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::NOT_IMPLEMENTED);
     }
 
     #[tokio::test]
