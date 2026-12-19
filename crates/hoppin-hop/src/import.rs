@@ -5368,7 +5368,7 @@ mod tests {
                 other => panic!("expected timestamp, got {other:?}"),
             })
             .collect();
-        for pair in months.chunks_exact(2) {
+        for pair in months.as_chunks::<2>().0 {
             assert_eq!(pair[0].date.day, 1);
             assert_eq!(
                 (pair[0].date.year, pair[0].date.month),
