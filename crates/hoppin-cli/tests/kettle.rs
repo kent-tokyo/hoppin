@@ -254,3 +254,76 @@ fn imports_job_and_its_child_or_leaves_no_files_on_failure() {
     assert!(!dir.join("main.hoppin.toml").exists());
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn pentaho_and_hop_keep_duplicate_selected_columns_in_order() {
+    let dir = std::env::temp_dir().join(format!("hoppin-select-copies-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let binary = env!("CARGO_BIN_EXE_hoppin");
+    for (dialect, root, node, ext) in [
+        ("kettle", "transformation", "step", "ktr"),
+        ("hop", "pipeline", "transform", "hpl"),
+    ] {
+        let source = dir.join(format!("{dialect}.{ext}"));
+        let xml = format!(
+            r#"<{root}><info><name>copies</name></info>
+<order><hop><from>source</from><to>select</to><enabled>Y</enabled></hop>
+<hop><from>select</from><to>out</to><enabled>Y</enabled></hop></order>
+<{node}><name>source</name><type>DataGrid</type>
+<fields><field><name>original</name><type>String</type></field></fields>
+<data><line><item>Tokyo</item></line><line><item>Osaka</item></line></data></{node}>
+<{node}><name>select</name><type>SelectValues</type><fields>
+<field><name>original</name></field><field><name>original</name><rename>copy1</rename></field>
+<field><name>original</name><rename>copy2</rename></field><select_unspecified>N</select_unspecified>
+</fields></{node}>
+<{node}><name>out</name><type>TextFileOutput</type><file><name>{dialect}-result</name><extention>csv</extention></file><separator>,</separator><header>Y</header></{node}>
+</{root}>"#
+        );
+        std::fs::write(&source, xml).unwrap();
+        let imported = Command::new(binary)
+            .args([dialect, "import"])
+            .arg(&source)
+            .output()
+            .unwrap();
+        assert!(
+            imported.status.success(),
+            "{dialect}: {}",
+            String::from_utf8_lossy(&imported.stderr)
+        );
+        let run = Command::new(binary)
+            .arg("run")
+            .arg(dir.join(format!("{dialect}.hoppin.toml")))
+            .output()
+            .unwrap();
+        assert!(
+            run.status.success(),
+            "{dialect}: {}",
+            String::from_utf8_lossy(&run.stderr)
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.join(format!("{dialect}-result.csv"))).unwrap(),
+            "original,copy1,copy2\nTokyo,Tokyo,Tokyo\nOsaka,Osaka,Osaka\n"
+        );
+    }
+    // Kettle metadata options are not silently treated as simple selection.
+    let source = dir.join("metadata.ktr");
+    std::fs::write(&source, r#"<transformation><step><name>select</name><type>SelectValues</type><fields><meta><name>a</name><type>Date</type></meta></fields></step></transformation>"#).unwrap();
+    let unsupported = Command::new(binary)
+        .args(["kettle", "import"])
+        .arg(source)
+        .output()
+        .unwrap();
+    assert!(!unsupported.status.success());
+    assert!(!dir.join("metadata.hoppin.toml").exists());
+    let collision = dir.join("collision.ktr");
+    std::fs::write(&collision, r#"<transformation><step><name>select</name><type>SelectValues</type><fields><field><name>a</name></field><field><name>a</name><rename>b</rename></field><field><name>b</name></field></fields></step></transformation>"#).unwrap();
+    let unsupported = Command::new(binary)
+        .args(["kettle", "import"])
+        .arg(collision)
+        .output()
+        .unwrap();
+    assert!(!unsupported.status.success());
+    assert!(String::from_utf8_lossy(&unsupported.stderr).contains("overwrite"));
+    assert!(!dir.join("collision.hoppin.toml").exists());
+    std::fs::remove_dir_all(dir).unwrap();
+}

@@ -149,8 +149,16 @@ impl HopFile {
                     | "SortRows"
                     | "Unique"
                     | "RowsToResult"
+                    | "SelectValues"
             ) {
                 return Err(format!("Pentaho step type {ty} is not supported yet"));
+            }
+            if ty == "SelectValues"
+                && child
+                    .child("fields")
+                    .is_some_and(|fields| fields.children_named("meta").next().is_some())
+            {
+                return Err("Pentaho SelectValues metadata conversion is not supported yet".into());
             }
             if child.text_of("copies").is_some_and(|n| n != "1") {
                 return Err(format!(
