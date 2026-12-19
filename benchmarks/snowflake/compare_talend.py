@@ -11,6 +11,9 @@ import math
 import statistics
 
 WORKFLOWS = {'csv_bulk', 'excel_period_replace', 'incremental_merge', 'join_aggregate', 'schema_recovery'}
+METRICS = {'csv_bulk': 'seconds', 'excel_period_replace': 'seconds',
+           'incremental_merge': 'seconds', 'join_aggregate': 'credits',
+           'schema_recovery': 'seconds'}
 
 
 def evaluate(data):
@@ -23,8 +26,8 @@ def evaluate(data):
     results = []
     for name in sorted(WORKFLOWS):
         h, t = groups['hoppin'][name], groups['talend'][name]
-        if h['metric'] != t['metric']:
-            raise ValueError(f'{name}: metrics differ')
+        if h['metric'] != METRICS[name] or t['metric'] != METRICS[name]:
+            raise ValueError(f'{name}: both products must use {METRICS[name]}')
         minimum = 3 if name in {'excel_period_replace', 'incremental_merge', 'schema_recovery'} else 10
         for row in (h, t):
             if row.get('correct') is not True:

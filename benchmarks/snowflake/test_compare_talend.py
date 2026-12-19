@@ -1,11 +1,11 @@
 import copy
 import pytest
-from compare_talend import WORKFLOWS, evaluate
+from compare_talend import METRICS, WORKFLOWS, evaluate
 
 
 def data():
     def rows(n):
-        return [{'name': name, 'metric': 'seconds', 'samples': [n] * 10,
+        return [{'name': name, 'metric': METRICS[name], 'samples': [n] * 10,
                  'correct': True, 'credits': 1} for name in sorted(WORKFLOWS)]
     return {'hoppin': rows(8), 'talend': rows(10)}
 
@@ -23,7 +23,12 @@ def test_requires_correct_results_and_comparable_measurements():
     with pytest.raises(ValueError):
         evaluate(bad)
     bad = copy.deepcopy(example)
-    bad['talend'][0]['metric'] = 'credits'
+    bad['talend'][0]['metric'] = 'unexpected'
+    with pytest.raises(ValueError):
+        evaluate(bad)
+    bad = copy.deepcopy(example)
+    for product in ('hoppin', 'talend'):
+        next(row for row in bad[product] if row['name'] == 'join_aggregate')['metric'] = 'seconds'
     with pytest.raises(ValueError):
         evaluate(bad)
 
