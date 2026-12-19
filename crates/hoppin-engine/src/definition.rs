@@ -452,6 +452,8 @@ pub enum StepKind {
         /// Keep the JSON column (with `fields`).
         keep: bool,
     },
+    /// Generate a JSON value per group of consecutive rows.
+    JsonGroup(Box<crate::json_group::JsonGroupConfig>),
     /// Rows to columns: one row per group, a column per key value.
     Pivot {
         /// The column whose value picks the new column.
@@ -636,6 +638,7 @@ pub const STEP_TYPES: &[&str] = &[
     "clone-rows",
     "detect-last-row",
     "json-explode",
+    "json-group",
     "pivot",
     "unpivot",
     "window",
@@ -723,6 +726,7 @@ impl StepKind {
             StepKind::DetectLastRow { .. } => "detect-last-row",
             StepKind::CloneRows { .. } => "clone-rows",
             StepKind::JsonExplode { .. } => "json-explode",
+            StepKind::JsonGroup(_) => "json-group",
             StepKind::Pivot { .. } => "pivot",
             StepKind::Unpivot { .. } => "unpivot",
             StepKind::Window { .. } => "window",
@@ -1306,6 +1310,7 @@ pub fn step_keys(ty: &str) -> Option<&'static [&'static str]> {
         "detect-last-row" => &["column"],
         "clone-rows" => &["count", "count-column", "flag", "number"],
         "json-explode" => &["column", "path", "fields", "number", "keep-empty", "keep"],
+        "json-group" => &["config"],
         "pivot" => &["key", "value", "aggregate", "columns", "group", "memory"],
         "unpivot" => &["key", "value", "columns"],
         "window" => &["group", "columns"],
@@ -2169,6 +2174,16 @@ fn parse_step(t: &Table, n: usize) -> Result<StepDef, String> {
                 keep_empty,
                 keep,
             }
+        }
+        "json-group" => {
+            let config: crate::json_group::JsonGroupConfig = req("config")?
+                .clone()
+                .try_into()
+                .map_err(|e| format!("{what}: invalid JSON group config: {e}"))?;
+            if config.output.trim().is_empty() {
+                return Err(format!("{what}: JSON output column is empty"));
+            }
+            StepKind::JsonGroup(Box::new(config))
         }
         "mask" => StepKind::Mask(Box::new(crate::mask::parse(req("columns")?, &what)?)),
         "sequence" => {
@@ -3364,6 +3379,11 @@ impl PipelineDef {
                     if *keep {
                         let _ = writeln!(o, "keep = true");
                     }
+                }
+                StepKind::JsonGroup(config) => {
+                    let config = toml::Value::try_from(config.as_ref())
+                        .expect("JSON group config serializes");
+                    let _ = writeln!(o, "config = {config}");
                 }
                 StepKind::Mask(columns) => {
                     o.push_str(&crate::mask::to_toml(columns, q));

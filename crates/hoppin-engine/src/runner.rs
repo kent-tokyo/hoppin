@@ -1681,6 +1681,24 @@ fn map_text(k: &StepKind, f: &mut impl FnMut(&str) -> String) -> StepKind {
             number: o(number, f),
             enclosure: enclosure.clone(),
         },
+        StepKind::JsonGroup(config) => {
+            StepKind::JsonGroup(Box::new(crate::json_group::JsonGroupConfig {
+                output: f(&config.output),
+                keys: config.keys.iter().map(|key| f(key)).collect(),
+                fields: config
+                    .fields
+                    .iter()
+                    .map(|field| crate::json_group::JsonField {
+                        column: f(&field.column),
+                        element: f(&field.element),
+                        ..field.clone()
+                    })
+                    .collect(),
+                block: f(&config.block),
+                size: config.size.as_deref().map(&mut *f),
+                ..config.as_ref().clone()
+            }))
+        }
         StepKind::Mask(columns) => StepKind::Mask(Box::new(
             columns
                 .iter()
@@ -2249,6 +2267,9 @@ pub(crate) fn transform(step: &StepDef) -> Result<Option<Box<dyn Transform + Sen
             )
             .map_err(|e| format!("step `{}`: {e}", step.name))?,
         )),
+        StepKind::JsonGroup(config) => Some(Box::new(crate::json_group::JsonGroup::new(
+            config.as_ref().clone(),
+        ))),
         StepKind::Mask(columns) => Some(Box::new(crate::mask::Mask::new(columns.to_vec()))),
         StepKind::Sequence {
             column,
