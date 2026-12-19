@@ -154,8 +154,8 @@
       <do_not_open_new_file_init>N</do_not_open_new_file_init>
       <extention>csv</extention>
       <append>N</append>
-      <split>N</split>
-      <haspartno>N</haspartno>
+      <split>Y</split>
+      <haspartno>Y</haspartno>
       <add_date>N</add_date>
       <add_time>N</add_time>
       <SpecifyFormat>N</SpecifyFormat>
@@ -163,7 +163,7 @@
       <add_to_result_filenames>Y</add_to_result_filenames>
       <pad>N</pad>
       <fast_dump>N</fast_dump>
-      <splitevery />
+      <splitevery>500000</splitevery>
     </file>
     <fields>
       <field>
