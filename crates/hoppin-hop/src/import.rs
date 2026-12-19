@@ -120,6 +120,7 @@ pub fn convert(
             m
         },
         integer_fields: integer_fields(file),
+        mapping_paths: Vec::new(),
     };
     let mut hops: Vec<HopDef> = Vec::new();
     let mut layout = Vec::new();
@@ -889,6 +890,8 @@ pub(crate) struct DbCtx<'a> {
     /// Fields an input of the pipeline declares as Integer (Hop's group
     /// by averages them as integers).
     pub(crate) integer_fields: std::collections::BTreeSet<String>,
+    /// Canonical paths of mappings currently being expanded.
+    pub(crate) mapping_paths: Vec<std::path::PathBuf>,
 }
 
 impl DbCtx<'_> {
@@ -3509,6 +3512,14 @@ fn simple_mapping(
         .project
         .resolve_path(file, db.folder)
         .ok_or_else(|| format!("the sub-pipeline {file} uses a variable without a value"))?;
+    let canonical = hoppin_core::paths::canonicalize(&path)
+        .map_err(|err| format!("sub-pipeline {}: {err}", path.display()))?;
+    if db.mapping_paths.contains(&canonical) {
+        return Err(format!(
+            "sub-pipeline {}: recursive Simple mapping",
+            path.display()
+        ));
+    }
     let child =
         HopFile::read(&path).map_err(|err| format!("sub-pipeline {}: {err}", path.display()))?;
     let maps = e.child("mappings");
@@ -3583,6 +3594,11 @@ fn simple_mapping(
         fed: hops.iter().map(|h| h.to.clone()).collect(),
         incoming: Default::default(),
         integer_fields: db.integer_fields.clone(),
+        mapping_paths: {
+            let mut paths = db.mapping_paths.clone();
+            paths.push(canonical);
+            paths
+        },
     };
     let mut out = Vec::new();
     let into = pairs(inputs.first());
@@ -4948,6 +4964,32 @@ mod tests {
     }
 
     #[test]
+    fn simple_mapping_recursive_files_return_error() {
+        let dir = std::env::temp_dir().join(format!("hoppin-mapping-cycle-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mapping = |child: &str| {
+            format!(
+                r#"<pipeline><info><name>mapping</name></info>
+<order><hop><from>in</from><to>nested</to><enabled>Y</enabled></hop>
+<hop><from>nested</from><to>out</to><enabled>Y</enabled></hop></order>
+<transform><name>in</name><type>MappingInput</type></transform>
+<transform><name>nested</name><type>SimpleMapping</type><filename>{child}</filename></transform>
+<transform><name>out</name><type>MappingOutput</type></transform></pipeline>"#
+            )
+        };
+        let a = dir.join("a.hpl");
+        let b = dir.join("b.hpl");
+        std::fs::write(&a, mapping("a.hpl")).unwrap();
+        let error = import(&a, &[]).unwrap_err();
+        assert!(error.contains("recursive Simple mapping"), "{error}");
+        std::fs::write(&a, mapping("b.hpl")).unwrap();
+        std::fs::write(&b, mapping("a.hpl")).unwrap();
+        let error = import(&a, &[]).unwrap_err();
+        assert!(error.contains("recursive Simple mapping"), "{error}");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
     fn properties_and_load_file_inputs() {
         let dir = std::env::temp_dir().join(format!("hoppin-props-imp-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -5195,6 +5237,7 @@ mod tests {
             fed: Default::default(),
             incoming: Default::default(),
             integer_fields: Default::default(),
+            mapping_paths: Vec::new(),
         };
         let mut notes = vec![];
         assert_eq!(ctx.url("erp", &mut notes).unwrap(), "${ERP_URL}");
