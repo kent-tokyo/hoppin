@@ -128,3 +128,10 @@ dedicated account, `run-s3` with `BENCH_ROWS=2` and `BENCH_SUM=3` failed its
 stage validation before replacement. The existing target retained its prior
 row count and amount sum, and the temporary S3 prefix was removed. The check
 was not a complete before/after comparison of all target rows.
+
+With `--sample-memory`, the runner also reports `sampled_cpu_seconds`, the sum
+of the last observed user and system CPU times for each observed process.
+Divide by wall time for an approximate average number of busy CPU cores. The
+sampling misses processes that start and finish between samples and work after
+a process's last sample, so it can underestimate CPU time. It excludes the
+separate verification command and is not a process-accounting total.

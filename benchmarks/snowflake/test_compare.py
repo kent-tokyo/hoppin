@@ -63,6 +63,24 @@ class CompareTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         report = json.loads((self.path / 'result.json').read_text())
         self.assertGreater(report['peak_rss_bytes']['hop'][0], 8_000_000)
+        self.assertGreaterEqual(report['sampled_cpu_seconds']['hop'][0], 0)
+
+    def test_samples_cpu_for_active_process(self):
+        try:
+            import psutil
+        except ImportError:
+            self.skipTest('psutil is not installed')
+        for variant in self.config['variants']:
+            variant['command'] = [sys.executable, '-c',
+                                  'import time; end=time.monotonic()+.3\nwhile time.monotonic()<end: pass']
+        config = self.path / 'config.json'
+        config.write_text(json.dumps(self.config))
+        result = subprocess.run([sys.executable, str(RUNNER), str(config), '--output',
+                                 str(self.path / 'result.json'), '--runs', '1', '--warmup', '0',
+                                 '--sample-memory'], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        report = json.loads((self.path / 'result.json').read_text())
+        self.assertGreater(report['sampled_cpu_seconds']['hop'][0], 0)
 
     def test_failed_verification_aborts(self):
         self.config['variants'][0]['verify'] = [sys.executable, '-c', 'raise SystemExit(1)']
