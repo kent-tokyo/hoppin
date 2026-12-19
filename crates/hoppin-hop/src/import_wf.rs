@@ -371,6 +371,7 @@ pub fn convert(
             hops,
             layout,
             canvas_notes: crate::model::import_canvas_notes(file, &mut notes),
+            setting_notes: Vec::new(),
         },
         notes,
         runs,

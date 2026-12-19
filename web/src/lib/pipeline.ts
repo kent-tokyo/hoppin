@@ -42,6 +42,12 @@ export interface CanvasNote {
   hop_source?: string | null;
 }
 
+export interface SettingNote {
+  step: string;
+  key: string;
+  text: string;
+}
+
 export interface Pipeline {
   /** A workflow's steps are its actions. */
   kind?: Kind;
@@ -52,6 +58,7 @@ export interface Pipeline {
   hops: Hop[];
   layout: Record<string, [number, number]>;
   canvas_notes?: CanvasNote[];
+  setting_notes?: SettingNote[];
 }
 
 export interface Problem {
@@ -666,6 +673,7 @@ export function renameStep(p: Pipeline, from: string, to: string): Pipeline {
     })),
     hops: p.hops.map((h) => ({ ...h, from: h.from === from ? to : h.from, to: h.to === from ? to : h.to })),
     layout: Object.fromEntries(Object.entries(p.layout).map(([k, v]) => [k === from ? to : k, v])),
+    setting_notes: p.setting_notes?.map((note) => note.step === from ? { ...note, step: to } : note),
   };
 }
 
@@ -703,6 +711,7 @@ export function removeStep(p: Pipeline, name: string): Pipeline {
     ...p,
     steps: p.steps.filter((s) => s.name !== name),
     hops: p.hops.filter((h) => h.from !== name && h.to !== name),
+    setting_notes: p.setting_notes?.filter((note) => note.step !== name),
     layout,
   };
 }
