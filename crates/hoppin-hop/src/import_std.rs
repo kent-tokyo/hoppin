@@ -1822,6 +1822,10 @@ fn sequence(s: &Step) -> Result<Vec<StepDef>, String> {
     }])
 }
 
+#[cfg(test)]
+#[path = "field_split_enclosure_tests.rs"]
+mod field_split_enclosure_tests;
+
 fn field_splitter(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>, String> {
     let e = &s.element;
     let column = txt(e, "splitfield").ok_or("no field to split")?;
@@ -1832,11 +1836,50 @@ fn field_splitter(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>, Str
     if separator.is_empty() {
         return Err("splitting by position (no delimiter) is not supported yet".into());
     }
-    if txt(e, "enclosure").is_some() || txt(e, "escape_string").is_some() {
-        notes.push(format!(
-            "{}: the enclosure and escape characters are not used; a separator inside quotes splits too",
-            s.name
-        ));
+    if let Some(enclosure) = txt(e, "enclosure") {
+        if txt(e, "escape_string").is_some() {
+            return Err("Field Splitter with both enclosure and escape is not supported".into());
+        }
+        if fields(e).iter().any(|f| txt(f, "id").is_some()) {
+            return Err("Field Splitter with enclosure and field IDs is not supported".into());
+        }
+        let mut into = Vec::new();
+        for f in fields(e) {
+            let name = txt(f, "name").ok_or("a field without a name")?;
+            if txt(f, "type").is_some_and(|t| t != "String" && t != "None") {
+                return Err(format!(
+                    "enclosed field `{name}` needs a non-string conversion, which is not supported"
+                ));
+            }
+            if ["nullif", "ifnull", "format", "group", "decimal", "currency"]
+                .iter()
+                .any(|k| txt(f, k).is_some())
+                || txt(f, "trimtype").is_some_and(|v| v != "none")
+            {
+                return Err(format!(
+                    "enclosed field `{name}` uses conversion or trimming options that are not supported"
+                ));
+            }
+            into.push(name.to_string());
+        }
+        if into.is_empty() {
+            return Err("no fields to split into".into());
+        }
+        notes.push(format!("{}: enclosure is retained as in Hop's default; HOP_SPLIT_FIELDS_REMOVE_ENCLOSURE is not applied", s.name));
+        return Ok(vec![StepDef {
+            name: s.name.clone(),
+            kind: StepKind::HopFieldSplit {
+                column: column.to_string(),
+                separator,
+                enclosure: enclosure.to_string(),
+                into,
+                keep: flag(e, "keep_split_field"),
+            },
+            note: None,
+        }]);
+    }
+    if txt(e, "escape_string").is_some() {
+        notes.push(format!("{}: escape characters are not used", s.name));
     }
     if fields(e).iter().any(|f| txt(f, "id").is_some()) {
         return split_by_id(s, column, &separator);

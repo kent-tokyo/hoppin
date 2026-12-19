@@ -19,6 +19,7 @@ pub mod expr;
 pub mod flow;
 pub mod funcs;
 mod graph;
+pub mod hop_field_split;
 pub mod http;
 pub mod join;
 pub mod json;
