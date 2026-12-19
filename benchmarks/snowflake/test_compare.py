@@ -1,3 +1,5 @@
+import csv
+import decimal
 import hashlib
 import json
 import subprocess
@@ -45,11 +47,51 @@ class CompareTest(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(output.read_text(), 'old report')
 
+    def test_samples_process_memory(self):
+        try:
+            import psutil
+        except ImportError:
+            self.skipTest('psutil is not installed')
+        for variant in self.config['variants']:
+            variant['command'] = [sys.executable, '-c', 'import time; x=bytearray(8000000); time.sleep(.15)']
+        config = self.path / 'config.json'
+        config.write_text(json.dumps(self.config))
+        result = subprocess.run([sys.executable, str(RUNNER), str(config), '--output',
+                                 str(self.path / 'result.json'), '--runs', '1', '--warmup', '0',
+                                 '--sample-memory'], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        report = json.loads((self.path / 'result.json').read_text())
+        self.assertGreater(report['peak_rss_bytes']['hop'][0], 8_000_000)
+
     def test_failed_verification_aborts(self):
         self.config['variants'][0]['verify'] = [sys.executable, '-c', 'raise SystemExit(1)']
         result = self.run_compare()
         self.assertNotEqual(result.returncode, 0)
         self.assertFalse((self.path / 'result.json').exists())
+
+
+class GenerateTest(unittest.TestCase):
+    def test_reproducible_rows_and_total(self):
+        generator = Path(__file__).with_name('generate.py')
+        with tempfile.TemporaryDirectory() as temp:
+            first, second = Path(temp) / 'a.csv', Path(temp) / 'b.csv'
+            def generate(path):
+                return subprocess.run([sys.executable, str(generator), str(path), '--rows', '100'],
+                                      capture_output=True, text=True, check=True)
+            result = generate(first)
+            self.assertEqual(result.stdout, generate(second).stdout)
+            self.assertEqual(first.read_bytes(), second.read_bytes())
+            with first.open(encoding='utf-8', newline='') as source:
+                rows = list(csv.DictReader(source))
+            self.assertEqual(len(rows), 100)
+            self.assertEqual(len({row['DESCRIPTION'] for row in rows}), 100)
+            total_cents = sum(int(decimal.Decimal(row['AMOUNT']) * 100) for row in rows)
+            self.assertIn(f'total_cents={total_cents} ', result.stdout)
+            failed = subprocess.run([sys.executable, str(generator), str(first), '--rows', '1'], capture_output=True)
+            self.assertNotEqual(failed.returncode, 0)
+            invalid = subprocess.run([sys.executable, str(generator), str(Path(temp) / 'bad'),
+                                      '--rows', '1', '--period', '202613'], capture_output=True)
+            self.assertNotEqual(invalid.returncode, 0)
 
 
 if __name__ == '__main__':
