@@ -1,0 +1,568 @@
+//! `dimension` steps: slowly changing dimensions (type 2), as Apache Hop's
+//! dimension lookup / update.
+//!
+//! The current version of every natural key is read from the table when
+//! the first row arrives. Each row gets the technical key of its version:
+//! a new key gets version 1, a change in a versioned column closes the
+//! current version and adds a new one, a change in an `update` column
+//! overwrites the current version (`update-all`: every version). The
+//! changes are written in one transaction when the run succeeds, together
+//! with the outputs; a failed run writes nothing.
+
+use std::collections::HashMap;
+
+use hoppin_core::data::{DataError, DataType, Field, Location, Row, Schema, Value};
+use hoppin_core::sql::{ColumnType, Dialect, Session};
+use rust_decimal::Decimal;
+
+use crate::db_step::{connect, runtime};
+use crate::transform::{Commit, Outcome, Transform};
+
+/// First and last moment of the versions' validity, as Hop's defaults.
+pub const START: &str = "1900-01-01 00:00:00";
+pub const END: &str = "2199-12-31 23:59:59";
+
+/// What a `dimension` step does (column pairs are stream column, table
+/// column).
+#[derive(Debug, Clone, PartialEq)]
+pub struct DimensionSpec {
+    pub url: String,
+    pub table: String,
+    /// Natural key.
+    pub keys: Vec<(String, String)>,
+    /// A change adds a version.
+    pub fields: Vec<(String, String)>,
+    /// A change overwrites the current version.
+    pub update: Vec<(String, String)>,
+    /// A change overwrites every version.
+    pub update_all: Vec<(String, String)>,
+    /// Technical key column of the table.
+    pub key: String,
+    /// Column the rows get the technical key in (`key` when `None`).
+    pub output: Option<String>,
+    pub version: Option<String>,
+    pub valid_from: String,
+    pub valid_to: String,
+    /// Stream column with the date of a change (the run's start when
+    /// `None`).
+    pub date: Option<String>,
+    pub start: String,
+    pub end: String,
+}
+
+fn error(reason: String) -> DataError {
+    DataError::new(Location::default(), reason)
+}
+
+fn text_of(v: &Value) -> Option<String> {
+    match v {
+        Value::Null => None,
+        Value::Text(t) => Some(t.clone()),
+        other => Some(other.to_string()),
+    }
+}
+
+/// A value as compared with the table: numbers by value, text trimmed.
+fn norm(s: Option<&str>) -> Option<String> {
+    let t = s?.trim();
+    if let Ok(d) = t.parse::<Decimal>() {
+        return Some(d.normalize().to_string());
+    }
+    Some(t.to_string())
+}
+
+/// One version of a natural key.
+struct Current {
+    key: i64,
+    version: i64,
+    from: String,
+    to: String,
+    /// Normalized values of `fields`, `update`, `update_all`.
+    values: Vec<Option<String>>,
+    /// The version is not in the table yet: its place in `inserts`.
+    pending: Option<usize>,
+}
+
+#[derive(Default)]
+struct Changes {
+    /// Key, version, valid from, valid to, then the stream values of keys,
+    /// fields, update and update-all columns.
+    inserts: Vec<Vec<Value>>,
+    /// Versions to close: key, valid to.
+    closes: Vec<(i64, String)>,
+    /// Current versions to overwrite: key, new values of `update`.
+    updates: HashMap<i64, Vec<Value>>,
+    /// Natural keys whose versions all get new `update_all` values.
+    /// (natural key → its stream values, new values).
+    updates_all: HashMap<String, (Vec<Value>, Vec<Value>)>,
+}
+
+pub struct Dimension {
+    spec: DimensionSpec,
+    key_idx: Vec<usize>,
+    field_idx: Vec<usize>,
+    date_idx: Option<usize>,
+    /// Versions of each natural key, oldest first.
+    current: Option<HashMap<String, Vec<Current>>>,
+    next_key: i64,
+    run_date: String,
+    /// The validity columns hold dates without a time.
+    date_only: bool,
+    changes: Changes,
+}
+
+impl Dimension {
+    pub fn new(spec: DimensionSpec) -> Dimension {
+        Dimension {
+            spec,
+            key_idx: Vec::new(),
+            field_idx: Vec::new(),
+            date_idx: None,
+            current: None,
+            next_key: 0,
+            run_date: chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string(),
+            date_only: false,
+            changes: Changes::default(),
+        }
+    }
+
+    /// Stream / table pairs of the compared columns, in order.
+    fn compared(&self) -> impl Iterator<Item = &(String, String)> {
+        self.spec
+            .fields
+            .iter()
+            .chain(&self.spec.update)
+            .chain(&self.spec.update_all)
+    }
+
+    fn date(&self, d: String) -> String {
+        if self.date_only {
+            d.chars().take(10).collect()
+        } else {
+            d
+        }
+    }
+
+    /// Reads the current versions (once, at the first row).
+    fn load(&mut self) -> Result<(), DataError> {
+        let spec = self.spec.clone();
+        let loaded = std::thread::spawn(move || -> Result<_, String> {
+            runtime()?.block_on(async move {
+                let mut db = connect(&spec.url).await?;
+                let d = db.dialect();
+                let types = db
+                    .column_types(&spec.table)
+                    .await
+                    .map_err(|e| format!("cannot read the columns of {}: {e}", spec.table))?;
+                if types.is_empty() {
+                    return Err(format!(
+                        "table {} not found; create it first (a dimension step adds rows to an existing table)",
+                        spec.table
+                    ));
+                }
+                let names: Vec<&str> = types.iter().map(|(n, _)| n.as_str()).collect();
+                let wanted = table_columns(&spec);
+                for c in &wanted {
+                    if !names.iter().any(|n| n.eq_ignore_ascii_case(c)) {
+                        let hint = crate::suggest::closest(c, names.iter().copied())
+                            .map(|n| format!(" (did you mean `{n}`?)"))
+                            .unwrap_or_default();
+                        return Err(format!(
+                            "table {} has no column `{c}`{hint}; columns: {}",
+                            spec.table,
+                            names.join(", ")
+                        ));
+                    }
+                }
+                let date_only = types
+                    .iter()
+                    .find(|(n, _)| n.eq_ignore_ascii_case(&spec.valid_to))
+                    .is_some_and(|(_, t)| *t == ColumnType::Date);
+                let max = db
+                    .query_text(&format!(
+                        "SELECT MAX({}) FROM {}",
+                        d.quote_ident(&spec.key),
+                        d.quote_name(&spec.table)
+                    ))
+                    .await
+                    .map_err(|e| format!("cannot read {}: {e}", spec.table))?;
+                let cols = wanted
+                    .iter()
+                    .map(|c| d.quote_ident(c))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let rows = db
+                    .query_text(&format!(
+                        "SELECT {cols} FROM {}",
+                        d.quote_name(&spec.table)
+                    ))
+                    .await
+                    .map_err(|e| format!("cannot read {}: {e}", spec.table))?;
+                Ok((max, rows, date_only))
+            })
+        })
+        .join()
+        .map_err(|_| error("the database side crashed".into()))?
+        .map_err(error)?;
+        let (max, rows, date_only) = loaded;
+        let int = |s: &Option<String>| -> i64 {
+            s.as_deref()
+                .and_then(|t| {
+                    let t = t.trim();
+                    t.parse::<i64>()
+                        .ok()
+                        .or_else(|| t.parse::<f64>().ok().map(|f| f as i64))
+                })
+                .unwrap_or(0)
+        };
+        self.next_key = max.first().and_then(|r| r.first()).map_or(0, int);
+        self.date_only = date_only;
+        // Columns: key, version?, valid from, valid to, natural keys,
+        // compared.
+        let has_version = self.spec.version.is_some();
+        let base = if has_version { 4 } else { 3 };
+        let nk = self.spec.keys.len();
+        let mut current: HashMap<String, Vec<Current>> = HashMap::new();
+        for r in rows {
+            let natural = natural_key(r[base..base + nk].iter().map(|v| norm(v.as_deref())));
+            current.entry(natural).or_default().push(Current {
+                key: int(&r[0]),
+                version: if has_version { int(&r[1]) } else { 0 },
+                from: r[base - 2].clone().unwrap_or_default(),
+                to: r[base - 1].clone().unwrap_or_default(),
+                values: r[base + nk..].iter().map(|v| norm(v.as_deref())).collect(),
+                pending: None,
+            });
+        }
+        for v in current.values_mut() {
+            v.sort_by(|a, b| (a.version, &a.from, a.key).cmp(&(b.version, &b.from, b.key)));
+        }
+        self.current = Some(current);
+        Ok(())
+    }
+}
+
+/// The table columns read: key, version, valid from, valid to, natural
+/// keys, then
+/// the compared columns.
+fn table_columns(spec: &DimensionSpec) -> Vec<String> {
+    let mut c = vec![spec.key.clone()];
+    c.extend(spec.version.clone());
+    c.push(spec.valid_from.clone());
+    c.push(spec.valid_to.clone());
+    c.extend(spec.keys.iter().map(|(_, t)| t.clone()));
+    for (_, t) in spec
+        .fields
+        .iter()
+        .chain(&spec.update)
+        .chain(&spec.update_all)
+    {
+        c.push(t.clone());
+    }
+    c
+}
+
+fn natural_key(values: impl Iterator<Item = Option<String>>) -> String {
+    values
+        .map(|v| v.unwrap_or_default())
+        .collect::<Vec<_>>()
+        .join("\u{1f}")
+}
+
+impl Transform for Dimension {
+    fn output_schema(&mut self, input: &Schema) -> Result<Schema, DataError> {
+        let find = |n: &str| {
+            input
+                .index_of(n)
+                .ok_or_else(|| error(crate::suggest::unknown_column(n, input)))
+        };
+        self.key_idx = self
+            .spec
+            .keys
+            .iter()
+            .map(|(s, _)| find(s))
+            .collect::<Result<_, _>>()?;
+        self.field_idx = self
+            .compared()
+            .map(|(s, _)| find(s))
+            .collect::<Result<_, _>>()?;
+        self.date_idx = self.spec.date.as_deref().map(find).transpose()?;
+        let out = self.spec.output.as_ref().unwrap_or(&self.spec.key);
+        if input.index_of(out).is_some() {
+            return Err(error(format!(
+                "the rows already have a column `{out}`; set `output` to another name for the technical key"
+            )));
+        }
+        let mut fields = input.fields.clone();
+        fields.push(Field::new(out.clone(), DataType::Integer));
+        Ok(Schema::new(fields))
+    }
+
+    fn apply(&mut self, mut row: Row) -> Result<Outcome, DataError> {
+        if self.current.is_none() {
+            self.load()?;
+        }
+        let natural = natural_key(
+            self.key_idx
+                .iter()
+                .map(|&i| norm(text_of(&row.values[i]).as_deref())),
+        );
+        let values: Vec<Option<String>> = self
+            .field_idx
+            .iter()
+            .map(|&i| norm(text_of(&row.values[i]).as_deref()))
+            .collect();
+        let date = match self.date_idx {
+            Some(i) => match text_of(&row.values[i]) {
+                Some(d) => d,
+                None => {
+                    return Ok(Outcome::Reject {
+                        column: self.spec.date.clone(),
+                        reason: "the date of the change is empty".into(),
+                        row,
+                    });
+                }
+            },
+            None => self.run_date.clone(),
+        };
+        let date = self.date(date);
+        let (nf, nu) = (self.spec.fields.len(), self.spec.update.len());
+        let stream = |r: &Row, idx: &[usize]| -> Vec<Value> {
+            idx.iter().map(|&i| r.values[i].clone()).collect()
+        };
+        let keys = stream(&row, &self.key_idx);
+        let compared = stream(&row, &self.field_idx);
+        let insert = |key: i64, version: i64, from: String, to: String| -> Vec<Value> {
+            let mut v = vec![
+                Value::Int(key),
+                Value::Int(version),
+                Value::Text(from),
+                Value::Text(to),
+            ];
+            v.extend(keys.iter().cloned());
+            v.extend(compared.iter().cloned());
+            v
+        };
+        let start = self.date(self.spec.start.clone());
+        let end = self.date(self.spec.end.clone());
+        let current = self.current.as_mut().expect("loaded");
+        let versions = current.get_mut(&natural).filter(|v| !v.is_empty());
+        // A row dated within an older version that it matches (a file
+        // loaded again) changes nothing.
+        let n = values.len();
+        if self.date_idx.is_some()
+            && let Some(v) = versions.as_ref().and_then(|vs| {
+                vs.iter()
+                    .find(|v| v.from.as_str() <= date.as_str() && date.as_str() < v.to.as_str())
+            })
+            && v.values[..n] == values[..]
+        {
+            row.values.push(Value::Int(v.key));
+            return Ok(Outcome::Keep(row));
+        }
+        let tk = match versions {
+            None => {
+                self.next_key += 1;
+                let key = self.next_key;
+                self.changes
+                    .inserts
+                    .push(insert(key, 1, start.clone(), end.clone()));
+                current.insert(
+                    natural,
+                    vec![Current {
+                        key,
+                        version: 1,
+                        from: start,
+                        to: end,
+                        values,
+                        pending: Some(self.changes.inserts.len() - 1),
+                    }],
+                );
+                key
+            }
+            Some(vs) => {
+                let cur = vs.last_mut().expect("not empty");
+                let differs = |a: usize, b: usize| (a..b).any(|k| cur.values[k] != values[k]);
+                let versioned = differs(0, nf);
+                let updated = differs(nf, nf + nu);
+                let updated_all = differs(nf + nu, values.len());
+                if updated_all {
+                    let all = compared[nf + nu..].to_vec();
+                    for ins in &mut self.changes.inserts {
+                        if ins[4..4 + keys.len()] == keys[..] {
+                            let at = 4 + keys.len() + nf + nu;
+                            ins.splice(at.., all.iter().cloned());
+                        }
+                    }
+                    self.changes
+                        .updates_all
+                        .insert(natural.clone(), (keys.clone(), all));
+                }
+                if versioned {
+                    match cur.pending {
+                        Some(i) => self.changes.inserts[i][3] = Value::Text(date.clone()),
+                        None => self.changes.closes.push((cur.key, date.clone())),
+                    }
+                    cur.to = date.clone();
+                    let version = cur.version + 1;
+                    self.next_key += 1;
+                    let key = self.next_key;
+                    self.changes
+                        .inserts
+                        .push(insert(key, version, date.clone(), end.clone()));
+                    vs.push(Current {
+                        key,
+                        version,
+                        from: date,
+                        to: end,
+                        values,
+                        pending: Some(self.changes.inserts.len() - 1),
+                    });
+                    key
+                } else {
+                    if updated {
+                        let new = compared[nf..nf + nu].to_vec();
+                        match cur.pending {
+                            Some(i) => {
+                                let at = 4 + keys.len() + nf;
+                                self.changes.inserts[i].splice(at..at + nu, new);
+                            }
+                            None => {
+                                self.changes.updates.insert(cur.key, new);
+                            }
+                        }
+                    }
+                    cur.values = values;
+                    cur.key
+                }
+            }
+        };
+        row.values.push(Value::Int(tk));
+        Ok(Outcome::Keep(row))
+    }
+
+    fn pending(&mut self) -> Option<Box<dyn Commit + Send>> {
+        let c = std::mem::take(&mut self.changes);
+        if c.inserts.is_empty()
+            && c.closes.is_empty()
+            && c.updates.is_empty()
+            && c.updates_all.is_empty()
+        {
+            return None;
+        }
+        Some(Box::new(DimensionWrite {
+            spec: self.spec.clone(),
+            changes: c,
+        }))
+    }
+}
+
+struct DimensionWrite {
+    spec: DimensionSpec,
+    changes: Changes,
+}
+
+fn literal(d: Dialect, v: &Value) -> String {
+    match text_of(v) {
+        None => "NULL".into(),
+        Some(t) => d.quote_str(&t),
+    }
+}
+
+impl Commit for DimensionWrite {
+    fn commit(self: Box<Self>) -> Result<(), String> {
+        let DimensionWrite { spec, changes } = *self;
+        let table = spec.table.clone();
+        std::thread::spawn(move || -> Result<(), String> {
+            runtime()?.block_on(async move {
+                let mut db = connect(&spec.url).await?;
+                let d = Session::dialect(&db);
+                let t = d.quote_name(&spec.table);
+                let q = |c: &str| d.quote_ident(c);
+                let mut sql = Vec::new();
+                for (key, to) in &changes.closes {
+                    sql.push(format!(
+                        "UPDATE {t} SET {} = {} WHERE {} = {key}",
+                        q(&spec.valid_to),
+                        d.quote_str(to),
+                        q(&spec.key)
+                    ));
+                }
+                let set = |cols: &[(String, String)], values: &[Value]| -> String {
+                    cols.iter()
+                        .zip(values)
+                        .map(|((_, c), v)| format!("{} = {}", q(c), literal(d, v)))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                };
+                for (key, values) in &changes.updates {
+                    sql.push(format!(
+                        "UPDATE {t} SET {} WHERE {} = {key}",
+                        set(&spec.update, values),
+                        q(&spec.key)
+                    ));
+                }
+                for (keys, values) in changes.updates_all.values() {
+                    let cond = spec
+                        .keys
+                        .iter()
+                        .zip(keys)
+                        .map(|((_, c), v)| match v {
+                            Value::Null => format!("{} IS NULL", q(c)),
+                            v => format!("{} = {}", q(c), literal(d, v)),
+                        })
+                        .collect::<Vec<_>>()
+                        .join(" AND ");
+                    sql.push(format!(
+                        "UPDATE {t} SET {} WHERE {cond}",
+                        set(&spec.update_all, values)
+                    ));
+                }
+                let mut columns = vec![spec.key.clone()];
+                columns.extend(spec.version.clone());
+                columns.push(spec.valid_from.clone());
+                columns.push(spec.valid_to.clone());
+                for (_, c) in spec
+                    .keys
+                    .iter()
+                    .chain(&spec.fields)
+                    .chain(&spec.update)
+                    .chain(&spec.update_all)
+                {
+                    columns.push(c.clone());
+                }
+                let rows: Vec<Vec<Value>> = changes
+                    .inserts
+                    .into_iter()
+                    .map(|mut r| {
+                        if spec.version.is_none() {
+                            r.remove(1);
+                        }
+                        r
+                    })
+                    .collect();
+                db.execute(d.begin())
+                    .await
+                    .map_err(|e| format!("cannot start a transaction: {e}"))?;
+                let result = async {
+                    for s in &sql {
+                        Session::execute(&mut db, s).await?;
+                    }
+                    for batch in rows.chunks(500) {
+                        db.insert_rows(&t, &columns, batch).await?;
+                    }
+                    Session::execute(&mut db, "COMMIT").await
+                }
+                .await;
+                if let Err(e) = result {
+                    let _ = Session::execute(&mut db, d.rollback()).await;
+                    return Err(e);
+                }
+                Ok(())
+            })
+        })
+        .join()
+        .map_err(|_| "the database side crashed".to_string())?
+        .map_err(|e| format!("dimension table {table}: {e}"))
+    }
+}

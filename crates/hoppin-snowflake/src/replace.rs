@@ -13,7 +13,8 @@
 //! and a failure before `COMMIT` leaves the target as it was.
 
 use hoppin_core::fingerprint::LoadFingerprint;
-use hoppin_core::{MonthSet, Period};
+use hoppin_core::sql::{ChangeCheck, Dialect, change_checks};
+use hoppin_core::{Granularity, MonthSet, Period};
 
 /// How the target table records which month a row belongs to.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -39,6 +40,10 @@ pub struct ReplaceTarget {
     /// the target after the load (for example `金額`). Row counts are always
     /// checked.
     pub sum_columns: Vec<String>,
+    /// Stop before deleting anything when a month's row count or a sum
+    /// column's total differs from the rows already in the target by more
+    /// than this percentage (`--max-change`). `None`: no comparison.
+    pub max_change: Option<u32>,
 }
 
 /// One step of a replace plan, run in order by the executor.
@@ -51,10 +56,23 @@ pub enum Step {
     /// Run a `SELECT` that returns one number; anything but 0 aborts the
     /// load (with `ROLLBACK` if a transaction is open).
     ExpectZero { sql: String, reason: String },
+    /// Compare `sum_sql` (a `SUM` over the stage) with the exact total of
+    /// `column` computed while reading the source files; a difference
+    /// aborts the load.
+    ExpectSourceTotal {
+        column: String,
+        sum_sql: String,
+        reason: String,
+    },
     /// Record the load in the history table ([`ReplacePlan::record`]). Run
     /// after the files are read, so content hashes computed while reading
     /// can be recorded.
     RecordLoad,
+    /// Compare one period's rows in the target with the stage
+    /// (`--max-change`); collected for [`Step::EnforceMaxChange`].
+    CompareExisting(ChangeCheck),
+    /// Stop when a comparison differs by more than `max_percent`.
+    EnforceMaxChange { max_percent: u32 },
 }
 
 /// A full replace plan.
@@ -178,6 +196,21 @@ impl ReplacePlan {
                 Step::ExpectZero { sql, reason } => out.push_str(&format!(
                     "-- [check] must return 0, otherwise abort: {reason}\n{sql};\n"
                 )),
+                Step::ExpectSourceTotal {
+                    column,
+                    sum_sql,
+                    reason,
+                } => out.push_str(&format!(
+                    "-- [check] must equal the total of {column} computed from the source files, \
+                     otherwise abort: {reason}\n{sum_sql};\n"
+                )),
+                Step::CompareExisting(c) => out.push_str(&format!(
+                    "-- [compare] {} {}: rows in the table now vs the new files\n{};\n{};\n",
+                    c.period, c.measure, c.old_sql, c.new_sql
+                )),
+                Step::EnforceMaxChange { max_percent } => out.push_str(&format!(
+                    "-- [check] abort if any period above changes by more than {max_percent}%\n"
+                )),
                 Step::RecordLoad => {
                     if self.record.hashes(None).is_none() {
                         out.push_str(
@@ -226,6 +259,8 @@ impl LoadMeta {
 pub enum PlanError {
     NoMonths,
     NoColumns,
+    /// Days were selected but the period column holds `YYYYMM` months.
+    DaysNeedDateColumn(String),
     /// The period column is not among the columns loaded into the target.
     PeriodColumnNotLoaded(String),
     /// A column to reconcile totals for is not among the loaded columns.
@@ -240,6 +275,11 @@ impl std::fmt::Display for PlanError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             PlanError::NoMonths => f.write_str("no months selected"),
+            PlanError::DaysNeedDateColumn(c) => write!(
+                f,
+                "replacing single days needs a date column (--date-column); \
+                 {c:?} holds YYYYMM months"
+            ),
             PlanError::NoColumns => f.write_str("no columns to load"),
             PlanError::SumColumnNotLoaded(c) => write!(
                 f,
@@ -338,11 +378,16 @@ pub fn plan_replace(
         .map(|c| quote_ident(c))
         .collect::<Vec<_>>()
         .join(", ");
+    let days = deleted.granularity() == Some(Granularity::Day);
     let (col, month_expr) = match &target.period_column {
+        PeriodColumn::YearMonthText(c) if days => {
+            return Err(PlanError::DaysNeedDateColumn(c.clone()));
+        }
         PeriodColumn::YearMonthText(c) => (quote_ident(c), quote_ident(c)),
         PeriodColumn::Date(c) => {
             let q = quote_ident(c);
-            (q.clone(), format!("TO_CHAR({q}, 'YYYYMM')"))
+            let fmt = if days { "YYYYMMDD" } else { "YYYYMM" };
+            (q.clone(), format!("TO_CHAR({q}, '{fmt}')"))
         }
     };
     let in_months = months_predicate(&target.period_column, &col, months);
@@ -441,7 +486,10 @@ pub fn plan_replace(
                 sql: format!(
                     "SELECT COUNT(*) FROM {stage} WHERE {col} IS NULL OR NOT ({in_months})"
                 ),
-                reason: "stage has rows outside the months being loaded".into(),
+                reason: "stage has rows outside the months being loaded, or with an empty period column \
+                         (total lines of reports often have one: --skip-total-rows or \
+                         --skip-rows leaves them out)"
+                    .into(),
             },
             Step::ExpectZero {
                 sql: format!(
@@ -451,6 +499,24 @@ pub fn plan_replace(
                 reason: "a month being loaded has no rows in the source files".into(),
             },
         ]);
+        steps.extend(target.sum_columns.iter().map(|c| Step::ExpectSourceTotal {
+            column: c.clone(),
+            sum_sql: format!("SELECT SUM({}) FROM {stage}", quote_ident(c)),
+            reason: format!("total of {c} in the stage does not match the source files"),
+        }));
+        if let Some(max_percent) = target.max_change {
+            let checks = change_checks(
+                Dialect::Snowflake,
+                &table,
+                &stage,
+                months,
+                &target.sum_columns,
+                quote_ident,
+                |m| months_predicate(&target.period_column, &col, m),
+            );
+            steps.extend(checks.into_iter().map(Step::CompareExisting));
+            steps.push(Step::EnforceMaxChange { max_percent });
+        }
     }
     steps.push(Step::Sql("BEGIN TRANSACTION".into()));
     steps.push(Step::Sql(format!("DELETE FROM {table} WHERE {in_deleted}")));
@@ -509,9 +575,11 @@ fn months_predicate(kind: &PeriodColumn, col: &str, months: &MonthSet) -> String
                 .ranges()
                 .iter()
                 .map(|(first, last)| {
-                    let (y0, m0) = first.first_month();
-                    let (y1, m1) = last.end_exclusive_month();
-                    format!("({col} >= '{y0:04}-{m0:02}-01' AND {col} < '{y1:04}-{m1:02}-01')")
+                    let (y0, m0, d0) = first.start_date();
+                    let (y1, m1, d1) = last.end_exclusive_date();
+                    format!(
+                        "({col} >= '{y0:04}-{m0:02}-{d0:02}' AND {col} < '{y1:04}-{m1:02}-{d1:02}')"
+                    )
                 })
                 .collect();
             if parts.len() == 1 {
@@ -577,6 +645,7 @@ mod tests {
             columns: vec!["対象月".into(), "売上日".into(), "金額".into()],
             history_table: "SALES.PUBLIC.HOPPIN_LOAD_HISTORY".into(),
             sum_columns: vec!["金額".into()],
+            max_change: None,
         }
     }
 
@@ -703,6 +772,24 @@ mod tests {
             stage_table_name("db.s.t", "2026-12-16T00:00"),
             "db.s.HOPPIN_STAGE_t_2026_12_16T00_00"
         );
+    }
+
+    #[test]
+    fn single_days_on_a_date_column() {
+        let t = target(PeriodColumn::Date("売上日".into()));
+        let days = PeriodSpec::parse("20261216,20261214")
+            .unwrap()
+            .resolve_on((2000, 1, 1));
+        let plan = plan_replace(&t, &days, &LoadMeta::new("r")).unwrap();
+        let sql = plan.to_sql_script();
+        assert!(sql.contains(
+            r#"WHERE ("売上日" >= '2026-12-14' AND "売上日" < '2026-12-15') OR ("売上日" >= '2026-12-16' AND "売上日" < '2026-12-17')"#
+        ), "{sql}");
+        assert!(sql.contains(r#"TO_CHAR("売上日", 'YYYYMMDD')"#), "{sql}");
+        assert!(sql.contains("('20261214'), ('20261216')"), "{sql}");
+        let text = target(PeriodColumn::YearMonthText("対象月".into()));
+        let e = plan_replace(&text, &days, &LoadMeta::new("r")).unwrap_err();
+        assert!(matches!(e, PlanError::DaysNeedDateColumn(_)));
     }
 
     #[test]

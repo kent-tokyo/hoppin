@@ -1,0 +1,413 @@
+//! `xml-input`: one row per element found by a path (`/orders/order`), with
+//! a column per field path relative to that element (`customer`,
+//! `address/city`, `@id`), as Apache Hop's "Get data from XML" does.
+//!
+//! The file is read as a stream; only the element of the current row is
+//! kept in memory, so large files are fine. Paths are the simple subset of
+//! XPath that Hop projects use: element names separated by `/`, `.` for
+//! the element itself, and `@name` at the end for an attribute. A path that
+//! does not start with `/` (or starts with `//`) finds the element at any
+//! depth.
+
+use std::io::BufRead;
+
+use hoppin_core::data::{
+    DataError, DataType, Field, Item, Location, RecordSource, Row, Schema, Value,
+};
+use quick_xml::Reader;
+use quick_xml::events::{BytesStart, Event};
+
+/// An element of the current row, with its attributes and string value.
+#[derive(Debug, Default)]
+struct Node {
+    name: String,
+    attrs: Vec<(String, String)>,
+    /// The text directly inside the element.
+    own: String,
+    children: Vec<Node>,
+}
+
+impl Node {
+    /// The XPath string value: every text inside, in document order.
+    fn string_value(&self, out: &mut String) {
+        out.push_str(&self.own);
+        for c in &self.children {
+            c.string_value(out);
+        }
+    }
+}
+
+/// Whether an element name matches a path step (`ns:a` also matches `a`).
+fn matches(name: &str, step: &str) -> bool {
+    step == "*" || name == step || name.rsplit(':').next() == Some(step)
+}
+
+/// A field path, checked when the definition is read.
+#[derive(Debug, Clone, PartialEq)]
+struct FieldPath {
+    steps: Vec<String>,
+    attr: Option<String>,
+}
+
+fn field_path(p: &str) -> Result<FieldPath, String> {
+    let mut steps: Vec<String> = Vec::new();
+    let mut attr = None;
+    let parts: Vec<&str> = p.trim().split('/').collect();
+    for (i, s) in parts.iter().enumerate() {
+        let s = s.trim();
+        if let Some(a) = s.strip_prefix('@') {
+            if i + 1 != parts.len() || a.is_empty() {
+                return Err(format!(
+                    "field path `{p}`: an attribute (`@name`) can only be the last part, as in `address/@type`"
+                ));
+            }
+            attr = Some(a.to_string());
+        } else if s == "." || (s.is_empty() && parts.len() == 1) {
+        } else if s == ".." {
+            return Err(format!(
+                "field path `{p}`: `..` (the parent element) is not supported; choose the parent in `loop` and use a longer path for the fields"
+            ));
+        } else if s.is_empty() || s.contains(['[', '(', ']', ')']) {
+            return Err(format!(
+                "field path `{p}`: only element names separated by `/` and a final `@attribute` are supported"
+            ));
+        } else {
+            steps.push(s.to_string());
+        }
+    }
+    Ok(FieldPath { steps, attr })
+}
+
+fn eval(node: &Node, path: &FieldPath) -> Value {
+    let mut at = node;
+    for s in &path.steps {
+        match at.children.iter().find(|c| matches(&c.name, s)) {
+            Some(c) => at = c,
+            None => return Value::Null,
+        }
+    }
+    match &path.attr {
+        Some(a) => at
+            .attrs
+            .iter()
+            .find(|(k, _)| matches(k, a))
+            .map_or(Value::Null, |(_, v)| Value::Text(v.clone())),
+        None => {
+            let mut s = String::new();
+            at.string_value(&mut s);
+            Value::Text(s)
+        }
+    }
+}
+
+/// Checks a `loop` path and field paths (for the definition parser).
+pub fn check(loop_path: &str, fields: &[(String, String)]) -> Result<(), String> {
+    loop_steps(loop_path)?;
+    if fields.is_empty() {
+        return Err(
+            "`fields` is empty: name the columns and their paths, for example fields = { id = \"@id\", customer = \"customer\" }"
+                .into(),
+        );
+    }
+    for (_, p) in fields {
+        field_path(p)?;
+    }
+    Ok(())
+}
+
+/// The element names of `loop` and whether it is anchored at the root.
+fn loop_steps(p: &str) -> Result<(Vec<String>, bool), String> {
+    let t = p.trim();
+    let (anchored, rest) = if let Some(r) = t.strip_prefix("//") {
+        (false, r)
+    } else if let Some(r) = t.strip_prefix('/') {
+        (true, r)
+    } else {
+        (false, t)
+    };
+    let steps: Vec<String> = rest.split('/').map(|s| s.trim().to_string()).collect();
+    if steps
+        .iter()
+        .any(|s| s.is_empty() || s.starts_with('@') || s.contains(['[', '(', '.']))
+    {
+        return Err(format!(
+            "loop path `{p}`: write element names separated by `/`, for example \"/orders/order\""
+        ));
+    }
+    Ok((steps, anchored))
+}
+
+pub struct XmlSource {
+    name: String,
+    schema: Schema,
+    reader: Reader<Box<dyn BufRead + Send>>,
+    buf: Vec<u8>,
+    loop_steps: Vec<String>,
+    anchored: bool,
+    fields: Vec<FieldPath>,
+    /// Names of the open elements outside the current row.
+    stack: Vec<String>,
+    count: u64,
+}
+
+impl XmlSource {
+    pub fn open(
+        path: &std::path::Path,
+        loop_path: &str,
+        fields: &[(String, String)],
+    ) -> Result<XmlSource, String> {
+        let name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
+        let (loop_steps, anchored) = loop_steps(loop_path)?;
+        let mut paths = Vec::new();
+        for (_, p) in fields {
+            paths.push(field_path(p)?);
+        }
+        let mut inner: Box<dyn BufRead + Send> = Box::new(std::io::BufReader::new(file));
+        // Skip a UTF-8 byte order mark.
+        if inner
+            .fill_buf()
+            .map_err(|e| e.to_string())?
+            .starts_with(b"\xEF\xBB\xBF")
+        {
+            inner.consume(3);
+        }
+        Ok(XmlSource {
+            name,
+            schema: Schema::new(
+                fields
+                    .iter()
+                    .map(|(n, _)| Field::new(n, DataType::String))
+                    .collect(),
+            ),
+            reader: Reader::from_reader(inner),
+            buf: Vec::new(),
+            loop_steps,
+            anchored,
+            fields: paths,
+            stack: Vec::new(),
+            count: 0,
+        })
+    }
+
+    fn is_loop(&self, name: &str) -> bool {
+        let n = self.loop_steps.len();
+        let depth = self.stack.len() + 1;
+        if (self.anchored && depth != n) || depth < n {
+            return false;
+        }
+        let names = self.stack[depth - n..]
+            .iter()
+            .map(String::as_str)
+            .chain(std::iter::once(name));
+        names.zip(&self.loop_steps).all(|(a, s)| matches(a, s))
+    }
+
+    fn err(&self, e: impl std::fmt::Display) -> String {
+        format!(
+            "not valid XML near byte {}: {e}",
+            self.reader.buffer_position()
+        )
+    }
+
+    /// Reads the rest of the element that `start` opened.
+    fn read_node(&mut self, start: Node) -> Result<Node, String> {
+        let mut open = vec![start];
+        loop {
+            self.buf.clear();
+            let ev = self.reader.read_event_into(&mut self.buf);
+            let ev = match ev {
+                Ok(ev) => ev.into_owned(),
+                Err(e) => return Err(self.err(e)),
+            };
+            match ev {
+                Event::Start(e) => open.push(node(&e).map_err(|e| self.err(e))?),
+                Event::Empty(e) => {
+                    let n = node(&e).map_err(|e| self.err(e))?;
+                    open.last_mut().expect("open").children.push(n);
+                }
+                Event::End(_) => {
+                    let n = open.pop().expect("open");
+                    match open.last_mut() {
+                        Some(p) => p.children.push(n),
+                        None => return Ok(n),
+                    }
+                }
+                Event::Text(t) => open
+                    .last_mut()
+                    .expect("open")
+                    .own
+                    .push_str(&t.xml10_content()),
+                Event::CData(t) => open
+                    .last_mut()
+                    .expect("open")
+                    .own
+                    .push_str(&t.xml10_content()),
+                Event::GeneralRef(r) => entity(&r, &mut open.last_mut().expect("open").own),
+                Event::Eof => {
+                    return Err(format!(
+                        "the file ends inside <{}>",
+                        open.last().expect("open").name
+                    ));
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn next_node(&mut self) -> Result<Option<Node>, String> {
+        loop {
+            self.buf.clear();
+            let ev = match self.reader.read_event_into(&mut self.buf) {
+                Ok(ev) => ev.into_owned(),
+                Err(e) => return Err(self.err(e)),
+            };
+            match ev {
+                Event::Start(e) => {
+                    let n = node(&e).map_err(|e| self.err(e))?;
+                    if self.is_loop(&n.name) {
+                        return self.read_node(n).map(Some);
+                    }
+                    self.stack.push(n.name);
+                }
+                Event::Empty(e) => {
+                    let n = node(&e).map_err(|e| self.err(e))?;
+                    if self.is_loop(&n.name) {
+                        return Ok(Some(n));
+                    }
+                }
+                Event::End(_) => {
+                    self.stack.pop();
+                }
+                Event::Eof => return Ok(None),
+                _ => {}
+            }
+        }
+    }
+}
+
+fn node(e: &BytesStart) -> Result<Node, String> {
+    let mut attrs = Vec::new();
+    for a in e.attributes() {
+        let a = a.map_err(|e| e.to_string())?;
+        let v = a
+            .normalized_value(quick_xml::XmlVersion::Implicit1_0)
+            .map_err(|e| e.to_string())?;
+        attrs.push((a.key.as_ref().to_string(), v.into_owned()));
+    }
+    Ok(Node {
+        name: e.name().as_ref().to_string(),
+        attrs,
+        ..Node::default()
+    })
+}
+
+pub(crate) fn entity(r: &quick_xml::events::BytesRef, out: &mut String) {
+    if let Ok(Some(c)) = r.resolve_char_ref() {
+        out.push(c);
+        return;
+    }
+    match r.xml10_content().as_ref() {
+        "amp" => out.push('&'),
+        "lt" => out.push('<'),
+        "gt" => out.push('>'),
+        "quot" => out.push('"'),
+        "apos" => out.push('\''),
+        other => {
+            out.push('&');
+            out.push_str(other);
+            out.push(';');
+        }
+    }
+}
+
+impl RecordSource for XmlSource {
+    fn schema(&self) -> &Schema {
+        &self.schema
+    }
+
+    fn next_item(&mut self) -> Result<Option<Item>, DataError> {
+        let node = self
+            .next_node()
+            .map_err(|e| DataError::new(Location::file(&self.name), e))?;
+        Ok(node.map(|n| {
+            self.count += 1;
+            Item::Row(Row {
+                row: self.count,
+                values: self.fields.iter().map(|p| eval(&n, p)).collect(),
+            })
+        }))
+    }
+
+    fn name(&self) -> String {
+        self.name.clone()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rows(xml: &str, lp: &str, fields: &[(&str, &str)]) -> Vec<Vec<Value>> {
+        let dir = std::env::temp_dir().join(format!("hoppin-xml-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = dir.join(format!("{}.xml", lp.len() + fields.len() * 100 + xml.len()));
+        std::fs::write(&f, xml).unwrap();
+        let fields: Vec<(String, String)> = fields
+            .iter()
+            .map(|(a, b)| (a.to_string(), b.to_string()))
+            .collect();
+        let mut s = XmlSource::open(&f, lp, &fields).unwrap();
+        let mut out = Vec::new();
+        while let Some(Item::Row(r)) = s.next_item().unwrap() {
+            out.push(r.values);
+        }
+        out
+    }
+
+    fn t(s: &str) -> Value {
+        Value::Text(s.into())
+    }
+
+    #[test]
+    fn rows_from_elements_and_attributes() {
+        let xml = "\u{feff}<?xml version=\"1.0\"?><orders>\
+            <order id=\"1\" status=\"new\"><customer>A &amp; B</customer><address><city>東京</city></address></order>\
+            <other><order id=\"x\"/></other>\
+            <order id=\"2\"/></orders>";
+        let r = rows(
+            xml,
+            "/orders/order",
+            &[
+                ("id", "@id"),
+                ("status", "@status"),
+                ("customer", "customer"),
+                ("city", "address/city"),
+            ],
+        );
+        assert_eq!(
+            r,
+            vec![
+                vec![t("1"), t("new"), t("A & B"), t("東京")],
+                vec![t("2"), Value::Null, Value::Null, Value::Null],
+            ]
+        );
+        // Unanchored: every `order`, at any depth.
+        let r = rows(xml, "order", &[("id", "@id")]);
+        assert_eq!(r, vec![vec![t("1")], vec![t("x")], vec![t("2")]]);
+    }
+
+    #[test]
+    fn bad_paths_are_explained() {
+        assert!(check("/a/b", &[]).unwrap_err().contains("fields"));
+        let f = |p: &str| vec![("x".to_string(), p.to_string())];
+        assert!(check("/a/@b", &f("c")).is_err());
+        assert!(check("/a", &f("../c")).unwrap_err().contains("parent"));
+        assert!(check("/a", &f("@b/c")).unwrap_err().contains("last"));
+        assert!(check("/a", &f("c[1]")).is_err());
+        assert!(check("/a", &f(".")).is_ok());
+    }
+}

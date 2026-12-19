@@ -4,6 +4,8 @@ English | [日本語](hop-pain-points.ja.md)
 
 Research notes from the public Apache Hop issue tracker, used to decide what Hoppin must do better and when. Every item below ends up as a concrete line in [ROADMAP.md](../ROADMAP.md).
 
+> The “Version” column and the version numbers below come from the roadmap before it was reordered to catch up with Apache Hop (2026-12-16). The items are unchanged; [ROADMAP.md](../ROADMAP.md) shows the phase each one now belongs to.
+
 ## Method
 
 - Source: [github.com/apache/hop/issues](https://github.com/apache/hop/issues), read on 2026-12-16 through the public GitHub search API. At that date the repository had **4,019 issues** (233 open, 565 labelled `bug`) and **5,599 pull requests**. Issues before the end of 2022 lived in the Apache JIRA (`HOP-` keys); they are not counted here.
@@ -137,6 +139,51 @@ The second-largest category (228 title hits).
 ## 13. Excel / Apache POI
 
 Covered in detail by [excel-compat.md](excel-compat.md). Examples: [#3221](https://github.com/apache/hop/issues/3221), [#2025](https://github.com/apache/hop/issues/2025), [#7250](https://github.com/apache/hop/issues/7250), [#3670](https://github.com/apache/hop/issues/3670), [#8907](https://github.com/apache/hop/issues/8907), and the [full title search](https://github.com/apache/hop/issues?q=is%3Aissue+in%3Atitle+excel+OR+POI+OR+xlsx).
+
+## Bug check against Hoppin (2026-12-18)
+
+Apache Hop bug reports from 2025-06 to 2026-12 (about 530 issues titled “[Bug]”) were filtered to those about features Hoppin has, and each was reproduced with a small Hoppin pipeline or workflow. Two applied to Hoppin and are fixed; the others already behave correctly.
+
+| Hop issue | Problem in Hop | Hoppin |
+|---|---|---|
+| [#8071](https://github.com/apache/hop/issues/8071), [#7086](https://github.com/apache/hop/issues/7086) | JSON input: an empty file among several adds an empty row / keeps being read | **Affected** (the run failed: “files read together need the same columns”). Fixed: empty files are skipped |
+| [#9041](https://github.com/apache/hop/issues/9041) | YAML input: only the first map of a list; NPE on a missing path or an empty file | List: OK. Missing path: clear error. Empty file: same fix as above |
+| [#6111](https://github.com/apache/hop/issues/6111) | Numbers written in scientific notation lose precision | Output: OK (never scientific). Input: **affected**, `cast` to `decimal` rejected `1.5E+05`. Fixed: `cast` and `to_number()` read it exactly |
+| [#9912](https://github.com/apache/hop/issues/9912), [#9954](https://github.com/apache/hop/issues/9954), [#5042](https://github.com/apache/hop/issues/5042) | Formula `IF` gives FALSE / 0.0 instead of NULL | OK: `if(c, null, n)` is NULL |
+| [#9512](https://github.com/apache/hop/issues/9512), [#9299](https://github.com/apache/hop/issues/9299) | Percentile / standard deviation fail on a group without values | OK: NULL |
+| [#9296](https://github.com/apache/hop/issues/9296) | Average with no exact decimal result fails | OK: 10 decimal places |
+| [#9259](https://github.com/apache/hop/issues/9259) | Date + amount fails on NULL | OK: NULL |
+| [#8593](https://github.com/apache/hop/issues/8593) | Negative numbers can't become integers | OK |
+| [#9255](https://github.com/apache/hop/issues/9255), [#9045](https://github.com/apache/hop/issues/9045) | Tabs / non-breaking spaces not trimmed before a timestamp or number | OK |
+| [#9301](https://github.com/apache/hop/issues/9301) | `lpad` / `rpad` loop forever with an empty filler | OK: value unchanged |
+| [#9676](https://github.com/apache/hop/issues/9676) | `?` inside a literal or comment taken as a parameter marker | OK (`db-query`, also with `execute`) |
+| [#4373](https://github.com/apache/hop/issues/4373), [#7990](https://github.com/apache/hop/issues/7990) | JSON input: empty string vs null, `null` read as text | OK: `""` is empty text, `null` is NULL |
+| [#9032](https://github.com/apache/hop/issues/9032) | UTF-16 output writes a byte order mark on every write | OK: one BOM |
+| [#7316](https://github.com/apache/hop/issues/7316), [#8779](https://github.com/apache/hop/issues/8779) | Header missing with no rows; output folder not created | OK |
+| [#9242](https://github.com/apache/hop/issues/9242) | HTTP download empties the target on an error | OK: the old file is kept |
+| [#9263](https://github.com/apache/hop/issues/9263), [#8800](https://github.com/apache/hop/issues/8800) | Copy / move files into a folder ignore “replace” and “remove source” | OK (`if-exists`) |
+| [#9596](https://github.com/apache/hop/issues/9596), [#7395](https://github.com/apache/hop/issues/7395), [#3740](https://github.com/apache/hop/issues/3740), [#4514](https://github.com/apache/hop/issues/4514) | Group by output duplicated with 2 hops; hangs when one input feeds a group/join/lookup | OK: 300,000 rows through group-by + join + lookup from one input in 2 s |
+| [#9528](https://github.com/apache/hop/issues/9528) | Sorted merge ignores descending fields | OK: import keeps `desc` |
+| [#9355](https://github.com/apache/hop/issues/9355) | `hop run` exits with 0 when the pipeline fails | OK: 1 on an error, 2 with rejected rows |
+
+### Pentaho Data Integration (Kettle)
+
+The same check on Pentaho's public tracker ([PDI project](https://pentaho-public.atlassian.net/browse/PDI), the 1,500 newest bug reports, 2018–2024): one applied to Hoppin and is fixed.
+
+| PDI issue | Problem in PDI | Hoppin |
+|---|---|---|
+| [PDI-19460](https://pentaho-public.atlassian.net/browse/PDI-19460), [PDI-19427](https://pentaho-public.atlassian.net/browse/PDI-19427) | Formula: power of a small value or a BigNumber is wrong | **Affected**: `power(0.1, 3)` gave `0.0010000000000000002`. Fixed: exact for whole-number exponents |
+| [PDI-18845](https://pentaho-public.atlassian.net/browse/PDI-18845), [PDI-17932](https://pentaho-public.atlassian.net/browse/PDI-17932), [PDI-17931](https://pentaho-public.atlassian.net/browse/PDI-17931) | CR-only line ends; empty row at CR/LF | OK |
+| [PDI-19076](https://pentaho-public.atlassian.net/browse/PDI-19076) | Last line without a line break | OK |
+| [PDI-18825](https://pentaho-public.atlassian.net/browse/PDI-18825) | Text `nullnull` read as NULL | OK (only empty, `NULL`, `null`, `\N` are NULL) |
+| [PDI-18993](https://pentaho-public.atlassian.net/browse/PDI-18993), [PDI-18739](https://pentaho-public.atlassian.net/browse/PDI-18739) | Doubled quotes; a quote inside an unquoted value | OK |
+| [PDI-19629](https://pentaho-public.atlassian.net/browse/PDI-19629) | Output doesn't enclose a value holding the separator | OK (`;` and tab) |
+| [PDI-19639](https://pentaho-public.atlassian.net/browse/PDI-19639) | Days between dates is never negative | OK: `days_between` is negative when the second date is earlier |
+| [PDI-19200](https://pentaho-public.atlassian.net/browse/PDI-19200), [PDI-19263](https://pentaho-public.atlassian.net/browse/PDI-19263) | JSON: large doubles fail | OK: exact digits |
+| [PDI-19275](https://pentaho-public.atlassian.net/browse/PDI-19275), [PDI-19016](https://pentaho-public.atlassian.net/browse/PDI-19016) | “Execute for every input row” runs once with zero rows | OK: `run-each` runs nothing |
+| [PDI-19456](https://pentaho-public.atlassian.net/browse/PDI-19456), [PDI-19449](https://pentaho-public.atlassian.net/browse/PDI-19449), [PDI-19690](https://pentaho-public.atlassian.net/browse/PDI-19690) | Percentile / stddev / checksum fail on NULL | OK |
+| [PDI-19525](https://pentaho-public.atlassian.net/browse/PDI-19525) | Group by on a timestamp key | OK |
+| [PDI-18151](https://pentaho-public.atlassian.net/browse/PDI-18151) | Columns whose names differ only in case | OK: kept as written |
 
 ## What this changes in the roadmap
 

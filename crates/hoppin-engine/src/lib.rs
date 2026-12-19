@@ -6,8 +6,42 @@
 //! and kept in the [`RunReport`] (and passed to an optional reject handler),
 //! never silently dropped.
 
+pub mod blocking;
+pub mod checkpoint;
+pub mod compare;
+pub mod db_query;
+mod db_step;
+pub mod definition;
+pub mod dimension;
+pub mod download;
+pub mod expr;
+pub mod flow;
+pub mod funcs;
+mod graph;
+pub mod http;
+pub mod join;
+pub mod json;
+pub mod kafka;
+pub mod mask;
 pub mod memory;
+pub mod multi;
+pub mod parquet;
+pub mod pivot;
+pub mod remote;
+pub mod repeat;
+pub mod rest;
+pub mod run_each;
+pub mod runner;
+pub mod sftp;
+pub mod spill;
+pub mod suggest;
 pub mod transform;
+pub mod unit_test;
+pub mod validate;
+pub mod window;
+pub mod workflow;
+pub mod xml;
+pub mod xml_out;
 
 use std::time::{Duration, Instant};
 
@@ -67,6 +101,12 @@ impl<'a> Pipeline<'a> {
         self
     }
 
+    /// Appends a boxed transform.
+    pub fn boxed_transform(mut self, t: Box<dyn Transform + 'a>) -> Pipeline<'a> {
+        self.transforms.push(t);
+        self
+    }
+
     /// Called for every rejected row (e.g. to write a reject file).
     pub fn on_reject(
         mut self,
@@ -103,54 +143,106 @@ impl<'a> Pipeline<'a> {
             schema,
             ..RunReport::default()
         };
-        let mut reject = |report: &mut RunReport, r: Rejected| -> Result<(), DataError> {
-            report.rejected += 1;
-            if let Some(f) = self.on_reject.as_mut() {
-                f(&r)?;
-            }
-            if report.rejects.len() < self.keep_rejects {
-                report.rejects.push(r);
-            }
-            Ok(())
+        let keep = self.keep_rejects;
+        let mut on_reject = self.on_reject.take();
+        let mut out = Out {
+            sink,
+            report: &mut report,
+            on_reject: &mut on_reject,
+            keep,
+            name: &name,
         };
-        'rows: while let Some(item) = self.source.next_item()? {
-            report.read += 1;
-            let mut row = match item {
-                Item::Row(row) => row,
-                Item::Rejected(r) => {
-                    reject(&mut report, r)?;
-                    continue;
-                }
-            };
-            for t in &mut self.transforms {
-                match t.apply(row)? {
-                    Outcome::Keep(r) => row = r,
-                    Outcome::Skip => {
-                        report.skipped += 1;
-                        continue 'rows;
-                    }
-                    Outcome::Reject {
-                        row: r,
-                        reason,
-                        column,
-                    } => {
-                        let rej = rejected(&name, &r, reason, column);
-                        reject(&mut report, rej)?;
-                        continue 'rows;
-                    }
-                }
-            }
-            match sink.write(&row)? {
-                None => report.written += 1,
-                Some(reason) => {
-                    let rej = rejected(&name, &row, reason, None);
-                    reject(&mut report, rej)?;
-                }
+        while let Some(item) = self.source.next_item()? {
+            out.report.read += 1;
+            match item {
+                Item::Row(row) => out.through(&mut self.transforms, row)?,
+                Item::Rejected(r) => out.reject(r)?,
             }
         }
+        // Rows held back by sorts and aggregates, step by step.
+        for k in 0..self.transforms.len() {
+            let (head, tail) = self.transforms.split_at_mut(k + 1);
+            for row in head[k].finish()? {
+                out.through(tail, row?)?;
+            }
+        }
+        let sink = out.sink;
         sink.finish()?;
         report.elapsed = started.elapsed();
         Ok(report)
+    }
+}
+
+/// Where [`Pipeline::run`] sends rows and rejects.
+struct Out<'s, 'f> {
+    sink: &'s mut dyn RecordSink,
+    report: &'s mut RunReport,
+    on_reject: &'s mut Option<RejectHandler<'f>>,
+    keep: usize,
+    name: &'s str,
+}
+
+impl Out<'_, '_> {
+    fn reject(&mut self, r: Rejected) -> Result<(), DataError> {
+        self.report.rejected += 1;
+        if let Some(f) = self.on_reject.as_mut() {
+            f(&r)?;
+        }
+        if self.report.rejects.len() < self.keep {
+            self.report.rejects.push(r);
+        }
+        Ok(())
+    }
+
+    /// Runs a row through `transforms` and writes what comes out.
+    fn through<T: Transform + ?Sized>(
+        &mut self,
+        transforms: &mut [Box<T>],
+        mut row: Row,
+    ) -> Result<(), DataError> {
+        for k in 0..transforms.len() {
+            match transforms[k].apply(row)? {
+                Outcome::Keep(r) => row = r,
+                Outcome::Hold => return Ok(()),
+                Outcome::Many(rows) => {
+                    for r in rows {
+                        self.through(&mut transforms[k + 1..], r)?;
+                    }
+                    return Ok(());
+                }
+                Outcome::Clones {
+                    row,
+                    count,
+                    flag,
+                    number,
+                } => {
+                    for r in transform::clone_rows(row, count, flag, number) {
+                        self.through(&mut transforms[k + 1..], r)?;
+                    }
+                    return Ok(());
+                }
+                Outcome::Skip => {
+                    self.report.skipped += 1;
+                    return Ok(());
+                }
+                Outcome::Reject {
+                    row: r,
+                    reason,
+                    column,
+                } => {
+                    let rej = rejected(self.name, &r, reason, column);
+                    return self.reject(rej);
+                }
+            }
+        }
+        match self.sink.write(&row)? {
+            None => self.report.written += 1,
+            Some(reason) => {
+                let rej = rejected(self.name, &row, reason, None);
+                self.reject(rej)?;
+            }
+        }
+        Ok(())
     }
 }
 

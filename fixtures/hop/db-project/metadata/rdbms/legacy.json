@@ -1,0 +1,17 @@
+{
+  "rdbms" : {
+    "GOOGLEBIGQUERY" : {
+      "databaseName" : "ORCL",
+      "pluginId" : "GOOGLEBIGQUERY",
+      "accessType" : 0,
+      "hostname" : "legacy.example.internal",
+      "password" : "${LEGACY_PASSWORD}",
+      "pluginName" : "Google BigQuery",
+      "port" : "1521",
+      "attributes" : { },
+      "manualUrl" : "",
+      "username" : "etl"
+    }
+  },
+  "name" : "legacy"
+}

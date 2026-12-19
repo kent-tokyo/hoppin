@@ -3,11 +3,17 @@
 pub mod data;
 pub mod date;
 pub mod fingerprint;
+pub mod locale;
 pub mod notify;
 pub mod number;
+pub mod output;
+pub mod paths;
 pub mod period;
+pub mod rowfilter;
+pub mod sql;
+pub mod unpivot;
 
-pub use period::{MonthSet, Period, PeriodSpec};
+pub use period::{Granularity, MonthSet, Period, PeriodSpec};
 
 /// Hoppin version, taken from the workspace manifest.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

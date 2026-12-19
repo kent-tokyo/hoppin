@@ -1,0 +1,5 @@
+{"meta": {"count": 3}, "data": {"orders": [
+  {"id": 1, "amount": 1234.50, "customer": {"name": "山田"}, "note": "通常"},
+  {"id": 2, "amount": 0.10, "customer": {"name": "𠮷田"}, "note": null},
+  {"id": 3, "amount": 99999999999999.99, "customer": {"name": "王"}, "note": "返品"}
+]}}

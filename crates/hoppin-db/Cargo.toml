@@ -1,0 +1,44 @@
+[package]
+name = "hoppin-db"
+description = "Hoppin: PostgreSQL / MySQL / MariaDB / SQL Server connector (source and destination)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+keywords = ["etl", "postgresql", "mysql", "sqlserver", "cjk"]
+categories = ["command-line-utilities", "database"]
+readme = "../../README.md"
+
+[lints]
+workspace = true
+
+[dependencies]
+chrono.workspace = true
+futures-util = { version = "0.3", default-features = false }
+hoppin-core.workspace = true
+serde_json.workspace = true
+oracledb = "=26.0.0-beta.6"
+tiberius = { version = "0.12", default-features = false, features = [
+    "tds73",
+    "rustls",
+    "chrono",
+] }
+tokio = { version = "1", features = ["net", "time"] }
+# Same libsqlite3-sys as sqlx (one SQLite in the binary).
+rusqlite = { version = "0.40", default-features = false }
+tokio-util = { version = "0.7", features = ["compat"] }
+sqlx = { version = "0.9", default-features = false, features = [
+    "postgres",
+    "mysql",
+    "mysql-rsa",
+    "sqlite",
+    "runtime-tokio",
+    "tls-rustls-ring-webpki",
+    "chrono",
+    "json",
+] }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["rt", "macros", "sync"] }

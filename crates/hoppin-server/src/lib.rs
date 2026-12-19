@@ -11,17 +11,60 @@
 //! - `POST /api/inspect?name=<file name>[&encoding=..][&lang=..][&delimiter=..]`
 //!   with the file as the request body: what `hoppin inspect` reports,
 //!   plus the column names and the first rows for a preview
-//! - `POST /api/replace/files` `{folder, pattern}`: monthly files in a folder,
-//!   with the months in their names and the first file's columns
-//! - `POST /api/replace/plan` [`replace::ReplaceForm`]: the period replace
-//!   dry run and the command that runs it
+//! - `POST /api/excel?name=<file name>[&sheet=..][&header=..][&header_rows=..][&range=..][&lang=..]`
+//!   with a spreadsheet as the request body: the same for one sheet, plus
+//!   the raw top-left corner of the sheet (see [`excel`])
+//! - `GET  /api/pipeline/steps`: step types and their settings
+//! - `POST /api/pipeline/parse` (definition file text),
+//!   `POST /api/pipeline/compose` (the editor's model as JSON) and
+//!   `POST /api/pipeline/import-hop?name=<file name>` (an Apache Hop
+//!   `.hpl` file): the pipeline editor (see [`pipeline`])
+//! - `GET /api/pipeline/files?q=WORDS`: pipelines and workflows in the
+//!   folder `hoppin serve` was started in, searched; `GET
+//!   /api/pipeline/file?path=REL`: one of them, opened (see [`files`])
+//! - `POST /api/pipeline/preview` (`{pipeline, step}`) and
+//!   `POST /api/pipeline/run` (`{pipeline, secrets}`; answers `{id}`, then
+//!   `GET /api/pipeline/run/{id}` gives the counts so far and, once
+//!   done, how it ended): run from the editor, with
+//!   relative paths read from the folder `hoppin serve` was started in
+//!   (see [`run`]); `secrets` are values typed in the editor and never
+//!   saved (passwords), given like `--param`
+//! - `GET /api/pipeline/runs`: `{runs, store}`, past runs newest first,
+//!   from the history file `hoppin serve` keeps (`store`: its path and
+//!   retention) or, without one, since it started;
+//!   `GET /api/pipeline/runs/{id}`: the pipeline a run ran;
+//!   `POST /api/pipeline/runs/{id}/again` (`{secrets}`): run it again;
+//!   `POST /api/pipeline/runs/{id}/resume` (`{secrets}`): run a workflow
+//!   again from the action that failed;
+//!   `GET /api/pipeline/runs/{id}/rejected`: the rows its steps rejected
+//!   (CSV); `POST /api/pipeline/run/{id}/cancel`: stop a run, writing
+//!   nothing
+//! - `GET /api/connections`, `POST /api/connections`,
+//!   `DELETE /api/connections/{name}`: connections saved for reuse, with
+//!   passwords in the operating system's credential store (see
+//!   [`connections`], [`secret`])
+//! - `GET /api/schedules`, `POST /api/schedules` (add or change),
+//!   `GET /api/schedules/{id}` (its pipeline), `DELETE /api/schedules/{id}`:
+//!   runs `hoppin serve` starts on a timetable (see [`schedule`])
+//! - `POST /api/db/test` (`{url, parameters, secrets}`): connects and
+//!   lists the tables (see [`db`])
 //!
-//! When the server listens on this computer only, requests must name
-//! `localhost` (or a loopback address) as their host, so a web page on
-//! another site cannot reach the API through DNS rebinding.
+//! Requests must be addressed to `localhost` or an IP address (not to
+//! another name that points here), and bodies with JSON need the JSON
+//! content type, so other web sites cannot use the API.
 
+pub mod connections;
+pub mod db;
+pub mod excel;
+pub mod files;
+pub mod history;
 pub mod messages;
+pub mod pipeline;
 pub mod replace;
+pub mod run;
+pub mod schedule;
+pub mod secret;
+pub mod unit_tests;
 
 use std::fs::File;
 use std::io::{self, Write as _};
@@ -29,9 +72,8 @@ use std::path::{Path, PathBuf};
 
 use axum::Router;
 use axum::body::Body;
-use axum::extract::{Query, Request, State};
+use axum::extract::{Query, State};
 use axum::http::{StatusCode, Uri, header};
-use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Json, Response};
 use axum::routing::{get, post};
 use hoppin_csv::{CsvOptions, CsvReader, Inspection, Row};
@@ -48,17 +90,13 @@ pub const PREVIEW_ROWS: usize = 200;
 #[allow_missing = true]
 struct Ui;
 
-/// Server settings.
+/// The router with the API and the embedded UI.
 #[derive(Clone, Default)]
 pub struct Options {
-    /// Builds period replace plans (from the `hoppin` command line package).
     pub planner: Option<replace::Planner>,
-    /// Accept requests for any host name (the server listens on a network
-    /// address). Otherwise only `localhost` and loopback addresses.
     pub any_host: bool,
 }
 
-/// The router with the API and the embedded UI, without a replace planner.
 pub fn router() -> Router {
     router_with(Options::default())
 }
@@ -66,13 +104,111 @@ pub fn router() -> Router {
 pub fn router_with(options: Options) -> Router {
     let any_host = options.any_host;
     Router::new()
-        .route("/api/health", get(health))
-        .route("/api/inspect", post(inspect))
         .route("/api/replace/files", post(replace_files))
         .route("/api/replace/plan", post(replace_plan))
+        .route("/api/health", get(health))
+        .route("/api/inspect", post(inspect))
+        .route("/api/excel", post(excel_preview))
+        .route("/api/pipeline/steps", get(pipeline_steps))
+        .route("/api/pipeline/parse", post(pipeline_parse))
+        .route("/api/pipeline/compose", post(pipeline_compose))
+        .route("/api/pipeline/import-hop", post(pipeline_import_hop))
+        .route("/api/pipeline/preview", post(pipeline_preview))
+        .route("/api/pipeline/run", post(pipeline_run))
+        .route("/api/pipeline/run/{id}", get(pipeline_run_status))
+        .route("/api/pipeline/run/{id}/cancel", post(pipeline_run_cancel))
+        .route("/api/pipeline/runs", get(pipeline_runs))
+        .route("/api/pipeline/runs/export", get(pipeline_runs_export))
+        .route("/api/pipeline/runs/{id}", get(pipeline_of_run))
+        .route("/api/pipeline/files", get(pipeline_files))
+        .route("/api/pipeline/file", get(pipeline_file))
+        .route("/api/pipeline/runs/{id}/again", post(pipeline_run_again))
+        .route("/api/pipeline/runs/{id}/resume", post(pipeline_run_resume))
+        .route(
+            "/api/pipeline/runs/{id}/rejected",
+            get(pipeline_run_rejected),
+        )
+        .route("/api/db/test", post(db_test))
+        .route(
+            "/api/connections",
+            get(connections_list).post(connections_save),
+        )
+        .route(
+            "/api/connections/{name}",
+            axum::routing::delete(connection_delete),
+        )
+        .route("/api/schedules", get(schedules_list).post(schedules_save))
+        .route(
+            "/api/schedules/{id}",
+            get(schedule_pipeline).delete(schedule_delete),
+        )
+        .route("/api/tests", get(tests_list))
+        .route("/api/tests/run", post(tests_run))
         .fallback(static_file)
         .with_state(options)
-        .layer(middleware::from_fn_with_state(any_host, check_host))
+        .layer(axum::middleware::from_fn_with_state(
+            any_host,
+            local_host_only,
+        ))
+}
+
+/// Answers only requests addressed to `localhost` or an IP address. A web
+/// page on another site could otherwise point its own name at this
+/// computer (DNS rebinding) and use the API, which runs pipelines.
+async fn local_host_only(
+    State(any_host): State<bool>,
+    req: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> Response {
+    let host = req
+        .headers()
+        .get(header::HOST)
+        .and_then(|h| h.to_str().ok())
+        .map(str::to_string);
+    if let Some(host) = host
+        && (!is_local_host(&host) || (!any_host && !is_loopback_host(&host)))
+    {
+        return (
+            StatusCode::FORBIDDEN,
+            "hoppin answers only on localhost or an IP address",
+        )
+            .into_response();
+    }
+    next.run(req).await
+}
+
+fn is_loopback_host(host: &str) -> bool {
+    if let Ok(ip) = host.parse::<std::net::IpAddr>() {
+        return ip.is_loopback();
+    }
+    let name = if let Some(rest) = host.strip_prefix('[') {
+        rest.split(']').next().unwrap_or_default()
+    } else {
+        host.rsplit_once(':').map_or(host, |(name, _)| name)
+    };
+    name.eq_ignore_ascii_case("localhost")
+        || name
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback())
+}
+
+fn is_local_host(host: &str) -> bool {
+    let name = if let Some(rest) = host.strip_prefix('[') {
+        // [::1]:4580
+        return rest
+            .split(']')
+            .next()
+            .is_some_and(|ip| ip.parse::<std::net::Ipv6Addr>().is_ok());
+    } else {
+        host.rsplit_once(':').map_or(host, |(n, port)| {
+            if port.chars().all(|c| c.is_ascii_digit()) {
+                n
+            } else {
+                host
+            }
+        })
+    };
+    name.eq_ignore_ascii_case("localhost") || name.parse::<std::net::IpAddr>().is_ok()
 }
 
 /// Serves until the process ends.
@@ -81,37 +217,8 @@ pub async fn serve(listener: tokio::net::TcpListener) -> io::Result<()> {
 }
 
 pub async fn serve_with(listener: tokio::net::TcpListener, options: Options) -> io::Result<()> {
+    schedule::spawn(base_dir());
     axum::serve(listener, router_with(options)).await
-}
-
-/// Whether `host` (a Host header, with or without port) names this computer.
-pub fn is_local_host(host: &str) -> bool {
-    if let Ok(ip) = host.parse::<std::net::IpAddr>() {
-        return ip.is_loopback();
-    }
-    let name = if let Some(rest) = host.strip_prefix('[') {
-        rest.split(']').next().unwrap_or_default()
-    } else {
-        host.rsplit_once(':').map_or(host, |(h, _)| h)
-    };
-    name.eq_ignore_ascii_case("localhost")
-        || name
-            .parse::<std::net::IpAddr>()
-            .is_ok_and(|ip| ip.is_loopback())
-}
-
-async fn check_host(State(any_host): State<bool>, req: Request, next: Next) -> Response {
-    if !any_host {
-        let host = req
-            .headers()
-            .get(header::HOST)
-            .and_then(|h| h.to_str().ok())
-            .unwrap_or_default();
-        if !is_local_host(host) {
-            return (StatusCode::FORBIDDEN, "Hoppin answers to localhost only").into_response();
-        }
-    }
-    next.run(req).await
 }
 
 /// Whether the UI was built and embedded.
@@ -166,20 +273,31 @@ pub struct SampleRow {
 #[derive(Serialize)]
 struct ApiError {
     error: String,
+    /// For the UI to show the error in its language.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    code: Option<&'static str>,
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    params: std::collections::BTreeMap<&'static str, String>,
+}
+
+impl ApiError {
+    fn new(error: String) -> ApiError {
+        ApiError {
+            error,
+            code: None,
+            params: Default::default(),
+        }
+    }
 }
 
 fn bad_request(msg: impl Into<String>) -> Response {
-    (
-        StatusCode::BAD_REQUEST,
-        Json(ApiError { error: msg.into() }),
-    )
-        .into_response()
+    (StatusCode::BAD_REQUEST, Json(ApiError::new(msg.into()))).into_response()
 }
 
 fn server_error(msg: impl Into<String>) -> Response {
     (
         StatusCode::INTERNAL_SERVER_ERROR,
-        Json(ApiError { error: msg.into() }),
+        Json(ApiError::new(msg.into())),
     )
         .into_response()
 }
@@ -262,6 +380,365 @@ async fn inspect(Query(q): Query<InspectQuery>, body: Body) -> Response {
     }
 }
 
+async fn excel_preview(Query(q): Query<excel::ExcelQuery>, body: Body) -> Response {
+    let failed = |status: StatusCode, f: excel::ExcelFailure| {
+        (
+            status,
+            Json(ApiError {
+                error: f.message,
+                code: Some(f.code),
+                params: f.params,
+            }),
+        )
+            .into_response()
+    };
+    let options = match excel::options_from_query(&q) {
+        Ok(o) => o,
+        Err(f) => return failed(StatusCode::BAD_REQUEST, f),
+    };
+    let name = safe_file_name(q.name.as_deref());
+    let dir = match tempfile::tempdir() {
+        Ok(d) => d,
+        Err(e) => return server_error(format!("cannot create a temporary folder: {e}")),
+    };
+    let path = dir.path().join(&name);
+    if let Err(e) = save_body(body, &path).await {
+        return bad_request(format!("upload failed: {e}"));
+    }
+    let result = tokio::task::spawn_blocking(move || {
+        let r = excel::preview_excel(&path, options, &name);
+        drop(dir);
+        r
+    })
+    .await;
+    match result {
+        Ok(Ok(p)) => Json(p).into_response(),
+        Ok(Err(f)) => failed(StatusCode::BAD_REQUEST, f),
+        Err(e) => server_error(e.to_string()),
+    }
+}
+
+async fn pipeline_steps() -> Json<Vec<pipeline::StepType>> {
+    Json(pipeline::step_types())
+}
+
+async fn pipeline_parse(body: String) -> Json<pipeline::Answer> {
+    Json(pipeline::parse_text(&body))
+}
+
+async fn pipeline_compose(Json(p): Json<pipeline::Pipeline>) -> Json<pipeline::Answer> {
+    Json(pipeline::compose(&p))
+}
+
+/// Folder that relative paths in pipelines are resolved against.
+fn base_dir() -> PathBuf {
+    std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
+}
+
+async fn pipeline_preview(Json(req): Json<run::PreviewRequest>) -> Response {
+    match tokio::task::spawn_blocking(move || {
+        let secrets = secret::fill(&req.pipeline, &req.secrets);
+        run::preview(&req.pipeline, &req.step, &secrets, &base_dir())
+    })
+    .await
+    {
+        Ok(a) => Json(a).into_response(),
+        Err(e) => server_error(e.to_string()),
+    }
+}
+
+#[derive(Serialize)]
+struct Started {
+    id: u64,
+}
+
+async fn pipeline_run(Json(r): Json<run::RunRequest>) -> Json<Started> {
+    Json(Started {
+        id: run::start(r.pipeline, r.secrets, base_dir()).await,
+    })
+}
+
+async fn pipeline_runs() -> Json<run::RunList> {
+    Json(run::history().await)
+}
+
+#[derive(Deserialize)]
+struct ExportQuery {
+    /// `csv` (default) or `json`.
+    #[serde(default)]
+    format: Option<String>,
+}
+
+/// Every run kept, to download: CSV for a spreadsheet or JSON.
+async fn pipeline_runs_export(Query(q): Query<ExportQuery>) -> Response {
+    let runs = run::history_upto(1_000_000).await.runs;
+    let day = chrono::Local::now().format("%Y%m%d");
+    match q.format.as_deref().unwrap_or("csv") {
+        "csv" => (
+            [
+                (header::CONTENT_TYPE, "text/csv; charset=utf-8".to_string()),
+                (
+                    header::CONTENT_DISPOSITION,
+                    format!("attachment; filename=\"hoppin-runs-{day}.csv\""),
+                ),
+            ],
+            run::runs_csv(&runs),
+        )
+            .into_response(),
+        "json" => (
+            [(
+                header::CONTENT_DISPOSITION,
+                format!("attachment; filename=\"hoppin-runs-{day}.json\""),
+            )],
+            Json(runs),
+        )
+            .into_response(),
+        other => bad_request(format!("unknown format `{other}`: use csv or json")),
+    }
+}
+
+async fn pipeline_of_run(axum::extract::Path(id): axum::extract::Path<u64>) -> Response {
+    match run::pipeline_of(id).await {
+        Some(p) => Json(p).into_response(),
+        None => (
+            StatusCode::NOT_FOUND,
+            Json(ApiError::new(format!("no run {id}"))),
+        )
+            .into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+struct Again {
+    #[serde(default)]
+    secrets: Vec<(String, String)>,
+}
+
+async fn pipeline_run_again(
+    axum::extract::Path(id): axum::extract::Path<u64>,
+    Json(a): Json<Again>,
+) -> Response {
+    match run::again(id, a.secrets, base_dir()).await {
+        Some(id) => Json(Started { id }).into_response(),
+        None => (
+            StatusCode::NOT_FOUND,
+            Json(ApiError::new(format!("no run {id}"))),
+        )
+            .into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+struct FindQuery {
+    #[serde(default)]
+    q: String,
+}
+
+async fn pipeline_files(Query(f): Query<FindQuery>) -> Response {
+    match tokio::task::spawn_blocking(move || files::find(&base_dir(), &f.q)).await {
+        Ok(a) => Json(a).into_response(),
+        Err(e) => server_error(e.to_string()),
+    }
+}
+
+#[derive(Deserialize)]
+struct FileQuery {
+    path: String,
+}
+
+async fn pipeline_file(Query(f): Query<FileQuery>) -> Response {
+    match tokio::task::spawn_blocking(move || files::open(&base_dir(), &f.path)).await {
+        Ok(Ok(a)) => Json(a).into_response(),
+        Ok(Err(e)) => bad_request(e),
+        Err(e) => server_error(e.to_string()),
+    }
+}
+
+async fn tests_list() -> Response {
+    match tokio::task::spawn_blocking(move || unit_tests::list(&base_dir())).await {
+        Ok(a) => Json(a).into_response(),
+        Err(e) => server_error(e.to_string()),
+    }
+}
+
+#[derive(Deserialize)]
+struct TestRun {
+    path: String,
+    #[serde(default)]
+    secrets: Vec<(String, String)>,
+}
+
+async fn tests_run(Json(r): Json<TestRun>) -> Response {
+    match tokio::task::spawn_blocking(move || unit_tests::run(&base_dir(), &r.path, &r.secrets))
+        .await
+    {
+        Ok(Ok(a)) => Json(a).into_response(),
+        Ok(Err(e)) => bad_request(e),
+        Err(e) => server_error(e.to_string()),
+    }
+}
+
+async fn pipeline_run_resume(
+    axum::extract::Path(id): axum::extract::Path<u64>,
+    Json(a): Json<Again>,
+) -> Response {
+    match run::resume(id, a.secrets, base_dir()).await {
+        Ok(id) => Json(Started { id }).into_response(),
+        Err(e) => bad_request(e),
+    }
+}
+
+#[derive(Serialize)]
+struct Cancelled {
+    /// False: no such run is going.
+    cancelled: bool,
+}
+
+async fn pipeline_run_cancel(axum::extract::Path(id): axum::extract::Path<u64>) -> Json<Cancelled> {
+    Json(Cancelled {
+        cancelled: run::cancel(id),
+    })
+}
+
+async fn pipeline_run_rejected(axum::extract::Path(id): axum::extract::Path<u64>) -> Response {
+    let file = run::rejected_file(id).filter(|f| f.exists());
+    match file.map(std::fs::read) {
+        Some(Ok(bytes)) => (
+            [
+                (header::CONTENT_TYPE, "text/csv; charset=utf-8".to_string()),
+                (
+                    header::CONTENT_DISPOSITION,
+                    format!("attachment; filename=\"rejected-{id}.csv\""),
+                ),
+            ],
+            bytes,
+        )
+            .into_response(),
+        _ => (
+            StatusCode::NOT_FOUND,
+            Json(ApiError::new(format!("run {id} has no rejected rows"))),
+        )
+            .into_response(),
+    }
+}
+
+async fn connections_list() -> Response {
+    match connections::list().await {
+        Ok(l) => Json(l).into_response(),
+        Err(e) => bad_request(e),
+    }
+}
+
+async fn connections_save(Json(r): Json<connections::SaveRequest>) -> Response {
+    match connections::save(r).await {
+        Ok(c) => Json(c).into_response(),
+        Err(e) => bad_request(e),
+    }
+}
+
+async fn connection_delete(axum::extract::Path(name): axum::extract::Path<String>) -> Response {
+    match connections::delete(&name).await {
+        Ok(true) => Json(serde_json::json!({ "deleted": true })).into_response(),
+        Ok(false) => (
+            StatusCode::NOT_FOUND,
+            Json(ApiError::new(format!("no saved connection {name}"))),
+        )
+            .into_response(),
+        Err(e) => bad_request(e),
+    }
+}
+
+async fn schedules_list() -> Response {
+    match schedule::list().await {
+        Ok(l) => Json(l).into_response(),
+        Err(e) => bad_request(e),
+    }
+}
+
+async fn schedules_save(Json(r): Json<schedule::ScheduleRequest>) -> Response {
+    match schedule::save(r).await {
+        Ok(s) => Json(s).into_response(),
+        Err(e) => bad_request(e),
+    }
+}
+
+async fn schedule_pipeline(axum::extract::Path(id): axum::extract::Path<u64>) -> Response {
+    match schedule::pipeline(id).await {
+        Ok(Some(p)) => Json(p).into_response(),
+        Ok(None) => (
+            StatusCode::NOT_FOUND,
+            Json(ApiError::new(format!("no schedule {id}"))),
+        )
+            .into_response(),
+        Err(e) => bad_request(e),
+    }
+}
+
+async fn schedule_delete(axum::extract::Path(id): axum::extract::Path<u64>) -> Response {
+    match schedule::delete(id).await {
+        Ok(true) => Json(serde_json::json!({ "deleted": true })).into_response(),
+        Ok(false) => (
+            StatusCode::NOT_FOUND,
+            Json(ApiError::new(format!("no schedule {id}"))),
+        )
+            .into_response(),
+        Err(e) => bad_request(e),
+    }
+}
+
+async fn db_test(Json(mut r): Json<db::DbRequest>) -> Json<db::DbAnswer> {
+    // Passwords kept in the credential store for what was not typed.
+    r = tokio::task::spawn_blocking(move || {
+        let names = secret::wanted_in(&r.parameters, std::iter::once(r.url.as_str()));
+        r.secrets = secret::fill_names(names, &r.secrets);
+        r
+    })
+    .await
+    .expect("the password lookup does not panic");
+    Json(db::test(r).await)
+}
+
+async fn pipeline_run_status(axum::extract::Path(id): axum::extract::Path<u64>) -> Response {
+    match run::status(id).await {
+        Some(s) => Json(s).into_response(),
+        None => (
+            StatusCode::NOT_FOUND,
+            Json(ApiError::new(format!("no run {id}"))),
+        )
+            .into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+struct NameQuery {
+    name: Option<String>,
+}
+
+async fn pipeline_import_hop(Query(q): Query<NameQuery>, body: Body) -> Response {
+    let mut name = safe_file_name(q.name.as_deref());
+    if !name.to_ascii_lowercase().ends_with(".hpl") {
+        name.push_str(".hpl");
+    }
+    let dir = match tempfile::tempdir() {
+        Ok(d) => d,
+        Err(e) => return server_error(format!("cannot create a temporary folder: {e}")),
+    };
+    let path = dir.path().join(&name);
+    if let Err(e) = save_body(body, &path).await {
+        return bad_request(format!("upload failed: {e}"));
+    }
+    match tokio::task::spawn_blocking(move || {
+        let a = pipeline::import_hop(&path);
+        drop(dir);
+        a
+    })
+    .await
+    {
+        Ok(a) => Json(a).into_response(),
+        Err(e) => server_error(e.to_string()),
+    }
+}
+
 #[derive(Deserialize)]
 struct FilesQuery {
     #[serde(default)]
@@ -317,9 +794,9 @@ async fn replace_plan(
     let Some(planner) = o.planner.clone() else {
         return (
             StatusCode::NOT_IMPLEMENTED,
-            Json(ApiError {
-                error: "this server cannot plan period replaces".into(),
-            }),
+            Json(ApiError::new(
+                "this server cannot plan period replaces".into(),
+            )),
         )
             .into_response();
     };
@@ -394,9 +871,7 @@ async fn static_file(uri: Uri) -> Response {
     if path.starts_with("api/") {
         return (
             StatusCode::NOT_FOUND,
-            Json(ApiError {
-                error: "not found".into(),
-            }),
+            Json(ApiError::new("not found".into())),
         )
             .into_response();
     }
@@ -433,57 +908,6 @@ async fn static_file(uri: Uri) -> Response {
 mod tests {
     use super::*;
     use axum::http::Request;
-
-    #[test]
-    fn local_hosts() {
-        for h in [
-            "localhost",
-            "localhost:4580",
-            "LOCALHOST:1",
-            "127.0.0.1:4580",
-            "[::1]:4580",
-            "::1",
-        ] {
-            assert!(is_local_host(h), "{h}");
-        }
-        for h in [
-            "",
-            "evil.example:4580",
-            "192.168.1.5:4580",
-            "localhost.evil.example",
-        ] {
-            assert!(!is_local_host(h), "{h}");
-        }
-    }
-
-    #[tokio::test]
-    async fn other_hosts_are_refused() {
-        let req = Request::get("/api/health")
-            .header(header::HOST, "evil.example:4580")
-            .body(Body::empty())
-            .unwrap();
-        let res = router().oneshot(req).await.unwrap();
-        assert_eq!(res.status(), StatusCode::FORBIDDEN);
-        let open = router_with(Options {
-            any_host: true,
-            ..Options::default()
-        });
-        let req = Request::get("/api/health")
-            .header(header::HOST, "192.168.1.5:4580")
-            .body(Body::empty())
-            .unwrap();
-        assert_eq!(open.oneshot(req).await.unwrap().status(), StatusCode::OK);
-    }
-
-    #[tokio::test]
-    async fn plan_needs_a_planner() {
-        let req = Request::post("/api/replace/plan")
-            .header(header::CONTENT_TYPE, "application/json")
-            .body(Body::from("{}"))
-            .unwrap();
-        let (status, _) = call(req).await;
-        assert_eq!(status, StatusCode::NOT_IMPLEMENTED);
-    }
     use tower::ServiceExt as _;
 
     #[test]
@@ -521,15 +945,13 @@ mod tests {
         assert_eq!(o.lang, None);
 
         let bad = InspectQuery {
-            encoding: Some("latin-9".into()),
+            encoding: Some("koi8-r".into()),
             ..Default::default()
         };
         assert!(options_from_query(&bad).is_err());
     }
 
-    async fn call(mut req: Request<Body>) -> (StatusCode, serde_json::Value) {
-        req.headers_mut()
-            .insert(header::HOST, "localhost:4580".parse().unwrap());
+    async fn call(req: Request<Body>) -> (StatusCode, serde_json::Value) {
         let res = router().oneshot(req).await.unwrap();
         let status = res.status();
         let bytes = res.into_body().collect().await.unwrap().to_bytes();
@@ -576,6 +998,143 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn excel_upload() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/excel/report_layout.xlsx");
+        let bytes = std::fs::read(path).unwrap();
+        let req = Request::post("/api/excel?name=report_layout.xlsx&range=B4:C&lang=ja")
+            .body(Body::from(bytes.clone()))
+            .unwrap();
+        let (status, v) = call(req).await;
+        assert_eq!(status, StatusCode::OK, "{v}");
+        assert_eq!(v["format"], "xlsx");
+        assert_eq!(v["range"], "B4:C");
+        assert_eq!(v["headers"], serde_json::json!(["日付", "得意先名"]));
+        assert!(v["grid"]["rows"].as_array().unwrap().len() > 3);
+
+        let req = Request::post("/api/excel?name=report_layout.xlsx&range=Z1:A1")
+            .body(Body::from(bytes))
+            .unwrap();
+        let (status, v) = call(req).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(v["code"], "excel_bad_range");
+        assert_eq!(v["params"]["value"], "Z1:A1");
+    }
+
+    #[test]
+    fn local_hosts() {
+        for h in [
+            "localhost",
+            "localhost:4580",
+            "127.0.0.1:4580",
+            "192.168.1.5",
+            "[::1]:4580",
+        ] {
+            assert!(is_local_host(h), "{h}");
+        }
+        for h in [
+            "evil.example",
+            "evil.example:4580",
+            "localhost.evil.example",
+            "[evil]:1",
+        ] {
+            assert!(!is_local_host(h), "{h}");
+        }
+    }
+
+    #[tokio::test]
+    async fn other_host_names_are_refused() {
+        let res = router()
+            .oneshot(
+                Request::get("/api/health")
+                    .header(header::HOST, "rebind.example:4580")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::FORBIDDEN);
+        let res = router()
+            .oneshot(
+                Request::get("/api/health")
+                    .header(header::HOST, "127.0.0.1:4580")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn replace_api_and_loopback_policy() {
+        let res = router()
+            .oneshot(
+                Request::get("/api/health")
+                    .header(header::HOST, "192.168.1.5:4580")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::FORBIDDEN);
+        let res = router_with(Options {
+            planner: None,
+            any_host: true,
+        })
+        .oneshot(
+            Request::get("/api/health")
+                .header(header::HOST, "192.168.1.5:4580")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let res = router()
+            .oneshot(
+                Request::post("/api/replace/plan")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from("{}"))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::NOT_IMPLEMENTED);
+    }
+
+    #[tokio::test]
+    async fn pipeline_api() {
+        let (status, v) = call(
+            Request::get("/api/pipeline/steps")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(v.as_array().unwrap().len() > 30);
+
+        let src = "[[steps]]\nname = \"in\"\ntype = \"csv-input\"\nfile = \"a.csv\"\n[[steps]]\nname = \"out\"\ntype = \"csv-output\"\nfile = \"b.csv\"\n";
+        let (status, v) = call(
+            Request::post("/api/pipeline/parse")
+                .body(Body::from(src))
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(v["problem"], serde_json::Value::Null);
+        assert_eq!(v["pipeline"]["hops"][0]["from"], "in");
+
+        let req = Request::post("/api/pipeline/compose")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(v["pipeline"].to_string()))
+            .unwrap();
+        let (status, c) = call(req).await;
+        assert_eq!(status, StatusCode::OK, "{c}");
+        assert!(c["toml"].as_str().unwrap().contains("name = \"out\""));
+    }
+
+    #[tokio::test]
     async fn unknown_api_path_is_json_404() {
         let (status, _) = call(Request::get("/api/nope").body(Body::empty()).unwrap()).await;
         assert_eq!(status, StatusCode::NOT_FOUND);
@@ -584,12 +1143,7 @@ mod tests {
     #[tokio::test]
     async fn root_serves_html() {
         let res = router()
-            .oneshot(
-                Request::get("/")
-                    .header(header::HOST, "127.0.0.1:4580")
-                    .body(Body::empty())
-                    .unwrap(),
-            )
+            .oneshot(Request::get("/").body(Body::empty()).unwrap())
             .await
             .unwrap();
         assert_eq!(res.status(), StatusCode::OK);

@@ -1,0 +1,393 @@
+//! `hoppin run`: runs a pipeline or workflow definition file.
+
+use std::path::PathBuf;
+
+use hoppin_engine::runner::{self, RunOptions};
+use hoppin_engine::{definition, workflow};
+
+pub const HELP: &str = "\
+hoppin run: run a pipeline or workflow definition (.toml)
+
+Usage:
+  hoppin run [--param NAME=VALUE]... [--env-file FILE] [--check] [--json]
+             [--full] <pipeline.toml | workflow.toml>
+
+A definition lists steps: inputs (csv-input, excel-input, json-input,
+parquet-input, rest-input, db-input), transforms (select, remove, rename,
+constant, cast, filter, pass) and outputs (csv-output, excel-output,
+json-output, parquet-output, db-output), and [[hops]] between them
+for branches, merges, a filter's `false` rows and `error` rows. `hoppin hop
+import` writes one from an Apache Hop pipeline; see docs/pipelines.md.
+Every step runs on its own thread.
+
+A workflow lists [[actions]] (pipeline, workflow, sql, file-exists,
+copy-files, move-files, delete-files, create-folder, log, wait, success,
+fail) and [[hops]] followed on success, failure or always; see
+docs/workflows.md.
+
+Options:
+  --param NAME=VALUE  value for ${NAME}; overrides the environment variable
+                      and the default under [parameters]
+  --env-file FILE     NAME=VALUE lines (# comments): values after --param
+                      and environment variables, before the defaults.
+                      `hoppin vars` shows every value and where it came from
+  --json              print the result as JSON (also when it fails)
+  --check             open the inputs and check every step's columns, then
+                      print the columns after each step; nothing is written
+  --full              db-input steps with `incremental` read every row, not
+                      only the rows after the saved checkpoint (the new
+                      checkpoint is still saved, in NAME.state.json next to
+                      the definition)
+
+Relative paths in the file are relative to the file's folder. Outputs are
+all-or-nothing: files are written under temporary names and database rows
+held in an open transaction until every step has finished.
+
+${NAME:-text} uses text when NAME has no value; any other ${NAME} without
+a value is an error.
+
+Exit status: 0 success, 2 finished but some rows were rejected, 1 error
+(a workflow: 0 success, 1 failed).
+";
+
+pub fn run(args: &[String]) -> Result<u8, String> {
+    let json = args.iter().any(|a| a == "--json");
+    match execute(args, json) {
+        Err(e) if json => {
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&serde_json::json!({ "ok": false, "error": e }))
+                    .expect("JSON")
+            );
+            Ok(1)
+        }
+        r => r,
+    }
+}
+
+fn execute(args: &[String], json: bool) -> Result<u8, String> {
+    let mut params = Vec::new();
+    let mut env_file = Vec::new();
+    let mut check = false;
+    let mut full = false;
+    let mut file: Option<PathBuf> = None;
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "-h" | "--help" => {
+                print!("{HELP}");
+                return Ok(0);
+            }
+            "--check" => check = true,
+            "--full" => full = true,
+            "--json" => {}
+            "--env-file" => {
+                let f = it
+                    .next()
+                    .ok_or("--env-file needs a file of NAME=VALUE lines")?;
+                env_file.extend(runner::read_env_file(std::path::Path::new(f))?);
+            }
+            "--param" | "-p" => {
+                let v = it
+                    .next()
+                    .ok_or("--param needs NAME=VALUE, for example --param YM=202611")?;
+                params.push(split_param(v)?);
+            }
+            s if s.starts_with("--param=") => params.push(split_param(&s["--param=".len()..])?),
+            s if s.starts_with('-') => {
+                return Err(format!("unknown option {s} (see `hoppin run --help`)"));
+            }
+            s => {
+                if file.is_some() {
+                    return Err(format!("give one definition file (got a second one: {s})"));
+                }
+                file = Some(PathBuf::from(s));
+            }
+        }
+    }
+    let file = file.ok_or("give a pipeline definition file, for example: hoppin run sales.toml")?;
+    let src = std::fs::read_to_string(&file)
+        .map_err(|e| format!("cannot read {}: {e}", file.display()))?;
+    let base_dir = file
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("."));
+    if workflow::is_workflow(&src) {
+        let def = workflow::parse(&src).map_err(|e| format!("{}: {e}", file.display()))?;
+        let opts = RunOptions {
+            base_dir,
+            params,
+            use_env: true,
+            env_file,
+            state_file: None,
+            full,
+            progress: None,
+            cancel: None,
+            reject_file: None,
+            resume_from: None,
+            result_rows: None,
+            capture: None,
+        };
+        return run_workflow(&file, &def, &opts, check, json);
+    }
+    let def = definition::read(&file)?;
+    let opts = RunOptions {
+        base_dir: file
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from(".")),
+        params,
+        use_env: true,
+        env_file,
+        state_file: Some(hoppin_engine::checkpoint::state_file(&file)),
+        full,
+        progress: None,
+        cancel: None,
+        reject_file: None,
+        resume_from: None,
+        result_rows: None,
+        capture: None,
+    };
+    let label = if def.name.is_empty() {
+        file.display().to_string()
+    } else {
+        def.name.clone()
+    };
+    if check {
+        let plan = runner::plan(&def, &opts)?;
+        println!("{label}: {} -> {}", ends(&plan.inputs), ends(&plan.outputs));
+        for (s, schema) in plan.steps.iter().zip(&plan.schemas) {
+            let cols: Vec<String> = schema
+                .fields
+                .iter()
+                .map(|f| format!("{} {}", f.name, f.ty))
+                .collect();
+            println!("  {} ({}): {}", s.name, s.kind.type_name(), cols.join(", "));
+        }
+        println!("ok: every step's columns check out; nothing was written");
+        return Ok(0);
+    }
+    let r = runner::run(&def, &opts)?;
+    let rep = &r.report;
+    if json {
+        let ends = |l: &[(String, runner::Endpoint)]| -> Vec<serde_json::Value> {
+            l.iter()
+                .map(|(name, e)| serde_json::json!({ "step": name, "target": e.display() }))
+                .collect()
+        };
+        let steps: Vec<serde_json::Value> = r
+            .steps
+            .iter()
+            .map(|s| {
+                serde_json::json!({
+                    "name": s.name,
+                    "type": s.kind,
+                    "rows_in": s.rows_in,
+                    "rows_out": s.rows_out,
+                    "left_out": s.skipped,
+                    "to_false_route": s.to_false,
+                    "to_error_route": s.to_error,
+                    "rejected": s.rejected,
+                })
+            })
+            .collect();
+        let rejects: Vec<serde_json::Value> = rep
+            .rejects
+            .iter()
+            .map(|x| serde_json::json!({ "location": x.location, "reason": x.reason }))
+            .collect();
+        let out = serde_json::json!({
+            "ok": true,
+            "kind": "pipeline",
+            "name": label,
+            "status": if rep.rejected > 0 { "rejected_rows" } else { "success" },
+            "rows_read": rep.read,
+            "rows_written": rep.written,
+            "rows_left_out": rep.skipped,
+            "rows_rejected": rep.rejected,
+            "seconds": rep.elapsed.as_secs_f64(),
+            "inputs": ends(&r.inputs),
+            "outputs": ends(&r.outputs),
+            "steps": steps,
+            "rejects": rejects,
+            "checkpoints": r.checkpoints.iter().map(|(step, m)| {
+                let mut j = m.to_json();
+                j["step"] = serde_json::json!(step);
+                j
+            }).collect::<Vec<_>>(),
+        });
+        println!("{}", serde_json::to_string_pretty(&out).expect("JSON"));
+        return Ok(if rep.rejected > 0 { 2 } else { 0 });
+    }
+    let n = hoppin_csv::inspect::thousands;
+    println!(
+        "{label}: {} -> {}: {} rows read, {} written, {} left out by filters, {} rejected ({:.2} s)",
+        ends(&r.inputs),
+        ends(&r.outputs),
+        n(rep.read),
+        n(rep.written),
+        n(rep.skipped),
+        n(rep.rejected),
+        rep.elapsed.as_secs_f64()
+    );
+    for (step, m) in &r.checkpoints {
+        println!("  checkpoint {step}: {m}");
+    }
+    let graph = r.inputs.len() > 1
+        || r.outputs.len() > 1
+        || r.steps.iter().any(|s| s.to_false > 0 || s.to_error > 0);
+    if graph {
+        for s in &r.steps {
+            let mut extra = String::new();
+            for (k, v) in [
+                ("left out", s.skipped),
+                ("to false route", s.to_false),
+                ("to error route", s.to_error),
+                ("rejected", s.rejected),
+            ] {
+                if v > 0 {
+                    extra.push_str(&format!(", {} {k}", n(v)));
+                }
+            }
+            println!(
+                "  {} ({}): {} in, {} out{extra}",
+                s.name,
+                s.kind,
+                n(s.rows_in),
+                n(s.rows_out)
+            );
+        }
+    }
+    for rej in rep.rejects.iter().take(10) {
+        eprintln!("  rejected: {}: {}", rej.location, rej.reason);
+    }
+    if rep.rejected > 10 {
+        eprintln!("  ... and {} more", n(rep.rejected - 10));
+    }
+    Ok(if rep.rejected > 0 { 2 } else { 0 })
+}
+
+pub(crate) fn split_param(s: &str) -> Result<(String, String), String> {
+    let (k, v) = s
+        .split_once('=')
+        .ok_or_else(|| format!("--param {s}: write NAME=VALUE, for example --param YM=202611"))?;
+    let k = k.trim();
+    if k.is_empty() {
+        return Err(format!("--param {s}: the name is empty"));
+    }
+    Ok((k.to_string(), v.to_string()))
+}
+
+fn ends(list: &[(String, runner::Endpoint)]) -> String {
+    if list.is_empty() {
+        return "(no output)".into();
+    }
+    list.iter()
+        .map(|(_, e)| e.display())
+        .collect::<Vec<_>>()
+        .join(" + ")
+}
+
+fn run_workflow(
+    file: &std::path::Path,
+    def: &workflow::WorkflowDef,
+    opts: &RunOptions,
+    check: bool,
+    json: bool,
+) -> Result<u8, String> {
+    let label = if def.name.is_empty() {
+        file.display().to_string()
+    } else {
+        def.name.clone()
+    };
+    if check {
+        // Every pipeline and workflow the actions name must read and plan.
+        for a in &def.actions {
+            let f = match &a.kind {
+                workflow::ActionKind::Pipeline { file: f, .. }
+                | workflow::ActionKind::Workflow { file: f, .. } => Some(f),
+                workflow::ActionKind::Repeat(r) => Some(&r.file),
+                _ => None,
+            };
+            if let Some(f) = f
+                && !f.contains("${")
+            {
+                let path = definition::resolve_path(f, &opts.base_dir);
+                let is_pipeline = match &a.kind {
+                    workflow::ActionKind::Pipeline { .. } => true,
+                    workflow::ActionKind::Repeat(_) => {
+                        std::fs::read_to_string(&path).is_ok_and(|src| !workflow::is_workflow(&src))
+                    }
+                    _ => false,
+                };
+                if is_pipeline {
+                    definition::read(&path).map_err(|e| format!("action `{}`: {e}", a.name))?;
+                } else {
+                    workflow::read(&path).map_err(|e| format!("action `{}`: {e}", a.name))?;
+                }
+            }
+        }
+        println!(
+            "{label}: {} actions, {} hops; ok: the files they run read correctly; nothing was run",
+            def.actions.len(),
+            def.hops.len()
+        );
+        return Ok(0);
+    }
+    let r = workflow::run(def, opts)?;
+    if json {
+        let actions: Vec<serde_json::Value> = r
+            .actions
+            .iter()
+            .map(|a| {
+                serde_json::json!({
+                    "name": a.name,
+                    "type": a.kind,
+                    "ok": a.ok,
+                    "message": a.message,
+                    "seconds": a.elapsed.as_secs_f64(),
+                    "depth": a.depth,
+                })
+            })
+            .collect();
+        let out = serde_json::json!({
+            "ok": r.ok,
+            "kind": "workflow",
+            "name": label,
+            "status": if r.ok { "success" } else { "failed" },
+            "seconds": r.elapsed.as_secs_f64(),
+            "actions": actions,
+        });
+        println!("{}", serde_json::to_string_pretty(&out).expect("JSON"));
+        return Ok(if r.ok { 0 } else { 1 });
+    }
+    for a in &r.actions {
+        let indent = "  ".repeat(a.depth + 1);
+        let mark = if a.ok { "ok" } else { "FAILED" };
+        let msg = if a.message.is_empty() {
+            String::new()
+        } else {
+            format!(": {}", a.message)
+        };
+        let line = format!(
+            "{indent}{} ({}) {mark} ({:.2} s){msg}",
+            a.name,
+            a.kind,
+            a.elapsed.as_secs_f64()
+        );
+        if a.ok {
+            println!("{line}");
+        } else {
+            eprintln!("{line}");
+        }
+    }
+    println!(
+        "{label}: {} ({} actions, {:.2} s)",
+        if r.ok { "success" } else { "failed" },
+        r.actions.len(),
+        r.elapsed.as_secs_f64()
+    );
+    Ok(if r.ok { 0 } else { 1 })
+}

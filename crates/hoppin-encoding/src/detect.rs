@@ -4,9 +4,11 @@
 //! 1. byte order mark (UTF-8 / UTF-16)
 //! 2. UTF-16 without BOM (zero bytes in alternate positions)
 //! 3. plain ASCII, then valid UTF-8
-//! 4. legacy CJK encodings: every candidate is decoded and must be free of
+//! 4. legacy encodings: every CJK candidate is decoded and must be free of
 //!    invalid sequences; ties are broken by the language hint and by
-//!    `chardetng`'s statistical guess.
+//!    `chardetng`'s statistical guess. European single-byte code pages
+//!    decode any bytes, so they are chosen by the statistical guess (or by a
+//!    European language hint) instead.
 
 use std::fmt;
 use std::io::Read;
@@ -18,7 +20,8 @@ use crate::TextEncoding;
 use crate::decode::{DecodeReader, ErrorMode};
 
 /// The language a file is expected to be in. Narrows the candidates for
-/// legacy encodings (e.g. CP932 vs. GBK for a short Kanji-only sample).
+/// legacy encodings (e.g. CP932 vs. GBK for a short Kanji-only sample, or
+/// Windows-1250 vs. Windows-1252 for Hungarian).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LangHint {
     /// Japanese: CP932, EUC-JP.
@@ -29,6 +32,20 @@ pub enum LangHint {
     ZhHant,
     /// Korean: CP949 (EUC-KR).
     Ko,
+    /// Central European (Hungarian, Polish, Czech, Slovak, Slovenian,
+    /// Croatian, Romanian): Windows-1250, ISO-8859-2.
+    CentralEu,
+    /// Western European (German, French, Spanish, Italian, Dutch, Portuguese,
+    /// Nordic, English): Windows-1252, ISO-8859-15.
+    WesternEu,
+    /// Cyrillic (Russian, Ukrainian, Bulgarian, Serbian): Windows-1251.
+    Cyrillic,
+    /// Greek: Windows-1253.
+    Greek,
+    /// Turkish: Windows-1254.
+    Turkish,
+    /// Baltic (Estonian, Latvian, Lithuanian): Windows-1257.
+    Baltic,
 }
 
 impl LangHint {
@@ -38,32 +55,75 @@ impl LangHint {
             LangHint::ZhHans => &[TextEncoding::Gb18030],
             LangHint::ZhHant => &[TextEncoding::Big5],
             LangHint::Ko => &[TextEncoding::EucKr],
+            LangHint::CentralEu => &[TextEncoding::Windows1250, TextEncoding::Iso8859_2],
+            LangHint::WesternEu => &[TextEncoding::Windows1252, TextEncoding::Iso8859_15],
+            LangHint::Cyrillic => &[TextEncoding::Windows1251],
+            LangHint::Greek => &[TextEncoding::Windows1253],
+            LangHint::Turkish => &[TextEncoding::Windows1254],
+            LangHint::Baltic => &[TextEncoding::Windows1257],
         }
     }
 
+    /// A country domain of the region, which biases `chardetng`.
     fn tld(self) -> &'static [u8] {
         match self {
             LangHint::Ja => b"jp",
             LangHint::ZhHans => b"cn",
             LangHint::ZhHant => b"tw",
             LangHint::Ko => b"kr",
+            LangHint::CentralEu => b"hu",
+            LangHint::WesternEu => b"de",
+            LangHint::Cyrillic => b"ru",
+            LangHint::Greek => b"gr",
+            LangHint::Turkish => b"tr",
+            LangHint::Baltic => b"lt",
         }
+    }
+
+    /// Whether the region writes Chinese, Japanese or Korean.
+    pub fn is_cjk(self) -> bool {
+        matches!(
+            self,
+            LangHint::Ja | LangHint::ZhHans | LangHint::ZhHant | LangHint::Ko
+        )
     }
 }
 
 impl FromStr for LangHint {
     type Err = String;
 
+    /// Accepts a language (`ja`, `hu`, `de`, `pl`, `ru`, ...) or a region
+    /// name (`central-eu`, `western-eu`, `cyrillic`, ...).
     fn from_str(s: &str) -> Result<Self, Self::Err> {
-        match s.to_ascii_lowercase().replace('_', "-").as_str() {
-            "ja" | "jp" | "ja-jp" => Ok(LangHint::Ja),
-            "zh" | "zh-hans" | "zh-cn" | "cn" | "zh-sg" => Ok(LangHint::ZhHans),
-            "zh-hant" | "zh-tw" | "zh-hk" | "tw" | "hk" => Ok(LangHint::ZhHant),
-            "ko" | "kr" | "ko-kr" => Ok(LangHint::Ko),
-            _ => Err(format!(
-                "unknown language `{s}` (use ja, zh-Hans, zh-Hant or ko)"
-            )),
-        }
+        let key = s.to_ascii_lowercase().replace('_', "-");
+        // A language tag with a region (`hu-HU`, `de-AT`) counts as its language,
+        // except for the Chinese tags, whose region picks the script.
+        let lang = key.split('-').next().unwrap_or("");
+        Ok(match key.as_str() {
+            "ja" | "jp" | "ja-jp" => LangHint::Ja,
+            "zh" | "zh-hans" | "zh-cn" | "cn" | "zh-sg" => LangHint::ZhHans,
+            "zh-hant" | "zh-tw" | "zh-hk" | "tw" | "hk" => LangHint::ZhHant,
+            "ko" | "kr" | "ko-kr" => LangHint::Ko,
+            "central-eu" | "central-europe" => LangHint::CentralEu,
+            "western-eu" | "western-europe" => LangHint::WesternEu,
+            "cyrillic" => LangHint::Cyrillic,
+            "baltic" => LangHint::Baltic,
+            _ => match lang {
+                "hu" | "pl" | "cs" | "sk" | "sl" | "hr" | "ro" | "bs" | "sq" => LangHint::CentralEu,
+                "en" | "de" | "fr" | "es" | "it" | "nl" | "pt" | "ca" | "eu" | "gl" | "da"
+                | "sv" | "no" | "nb" | "nn" | "fi" | "is" | "ga" | "lb" => LangHint::WesternEu,
+                "ru" | "uk" | "bg" | "be" | "mk" | "sr" => LangHint::Cyrillic,
+                "el" => LangHint::Greek,
+                "tr" => LangHint::Turkish,
+                "et" | "lv" | "lt" => LangHint::Baltic,
+                _ => {
+                    return Err(format!(
+                        "unknown language `{s}` (use ja, zh-Hans, zh-Hant, ko, or a European \
+                         language such as hu, pl, cs, de, fr, ru, el, tr, lt)"
+                    ));
+                }
+            },
+        })
     }
 }
 
@@ -202,9 +262,37 @@ pub fn detect(sample: &[u8], complete: bool, hint: Option<LangHint>) -> Detectio
 
     let mut detector = EncodingDetector::new(Iso2022JpDetection::Deny);
     detector.feed(sample, complete);
-    let guess =
-        TextEncoding::from_codec(detector.guess(hint.map(LangHint::tld), Utf8Detection::Deny))
-            .map(gbk_as_gb18030);
+    let guess_for = |tld: Option<&[u8]>| {
+        TextEncoding::from_codec(detector.guess(tld, Utf8Detection::Deny)).map(gbk_as_gb18030)
+    };
+    // The statistics without any hint: what the bytes look like on their own.
+    let plain = guess_for(None);
+
+    // European code pages decode every byte, so error counts cannot tell
+    // them apart: the statistics (with the hint's region bias) choose.
+    if let Some(h) = hint.filter(|h| !h.is_cjk()) {
+        let candidates = h.candidates();
+        let encoding = guess_for(Some(h.tld()))
+            .filter(|g| candidates.contains(g))
+            .map_or(candidates[0], |g| prefer_windows(sample, g));
+        let alternatives = if plain == Some(encoding) || plain.is_none_or(|p| !p.is_single_byte()) {
+            Vec::new()
+        } else {
+            candidates
+                .iter()
+                .copied()
+                .filter(|&e| e != encoding)
+                .collect()
+        };
+        return Detection {
+            encoding,
+            reason: DetectionReason::Statistics,
+            alternatives,
+            errors_in_sample: 0,
+        };
+    }
+
+    let guess = hint.map_or(plain, |h| guess_for(Some(h.tld())));
 
     let scored = |list: &[TextEncoding]| -> Vec<(TextEncoding, usize)> {
         list.iter()
@@ -229,6 +317,44 @@ pub fn detect(sample: &[u8], complete: bool, hint: Option<LangHint>) -> Detectio
         .filter(|&&(_, n)| n == 0)
         .map(|&(e, _)| e)
         .collect();
+
+    // Without a CJK hint, a file the statistics read as a European code page
+    // is one, even when some CJK encoding (GB18030 in particular, which
+    // accepts most byte pairs) also decodes it. When no CJK encoding decodes
+    // it and the statistics do not point to one either (a damaged CJK file
+    // stays a best-effort CJK guess), it is read as European text.
+    if hint.is_none() {
+        let plain = plain.map(|p| hungarian(sample, prefer_windows(sample, p)));
+        let fewest_errors = scores.iter().map(|&(_, n)| n).min().unwrap_or(0);
+        let european = plain
+            .filter(|p| {
+                p.is_single_byte() && looks_single_byte(sample, *p, clean.is_empty(), fewest_errors)
+            })
+            .or_else(|| {
+                (clean.is_empty()
+                    && plain.is_none()
+                    && looks_single_byte(sample, TextEncoding::Windows1252, true, fewest_errors))
+                .then(|| {
+                    [LangHint::CentralEu, LangHint::WesternEu, LangHint::Cyrillic]
+                        .into_iter()
+                        .find_map(|h| guess_for(Some(h.tld())).filter(|g| g.is_single_byte()))
+                        .unwrap_or(TextEncoding::Windows1252)
+                })
+            });
+        if let Some(encoding) = european {
+            return Detection {
+                encoding,
+                reason: DetectionReason::Statistics,
+                alternatives: if plain == Some(encoding) {
+                    Vec::new()
+                } else {
+                    clean
+                },
+                errors_in_sample: 0,
+            };
+        }
+    }
+
     let (encoding, reason, errors) = match clean.len() {
         0 => {
             let &(e, n) = scores
@@ -251,8 +377,6 @@ pub fn detect(sample: &[u8], complete: bool, hint: Option<LangHint>) -> Detectio
     // Legacy encodings accept most byte pairs (GB18030 in particular), so
     // several of them nearly always decode cleanly. Only call the result
     // ambiguous when the statistics, without any hint, disagree with it.
-    let plain =
-        TextEncoding::from_codec(detector.guess(None, Utf8Detection::Deny)).map(gbk_as_gb18030);
     let alternatives = if plain == Some(encoding) {
         Vec::new()
     } else {
@@ -284,10 +408,10 @@ fn best_by_score(
     clean: &[TextEncoding],
     hint: Option<LangHint>,
 ) -> Option<TextEncoding> {
-    if let Some(h) = hint {
-        if let Some(&e) = h.candidates().iter().find(|e| clean.contains(e)) {
-            return Some(e);
-        }
+    if let Some(h) = hint
+        && let Some(&e) = h.candidates().iter().find(|e| clean.contains(e))
+    {
+        return Some(e);
     }
     // Ask the statistical detector again with each region's bias.
     [
@@ -300,6 +424,91 @@ fn best_by_score(
     .filter_map(|h| TextEncoding::from_codec(detector.guess(Some(h.tld()), Utf8Detection::Deny)))
     .map(gbk_as_gb18030)
     .find(|e| clean.contains(e))
+}
+
+/// Whether the non-ASCII bytes look like letters of the single-byte code
+/// page `e` rather than double-byte CJK characters.
+///
+/// European text puts its accented letters inside words, next to ASCII
+/// letters (`Győr`, `Müller`, `Ügynökség`). CJK bytes read as a code page
+/// mostly come out as symbols (`“•` for Shift_JIS `伝票`) or stand between
+/// commas and quotes. When some CJK encoding decodes the sample
+/// (`cjk_failed` false), most non-ASCII bytes must be such letters, or
+/// there must be enough of them for the statistics to be reliable on their
+/// own: a two-character CJK word (`売上`) is too short for that.
+///
+/// When every CJK encoding fails, the letters decide too (in a sample that
+/// is not tiny), or many invalid
+/// bytes do: a damaged CJK file has a few, Cyrillic or Greek text has one
+/// wherever a word ends before a space, comma or line break.
+fn looks_single_byte(sample: &[u8], e: TextEncoding, cjk_failed: bool, cjk_errors: usize) -> bool {
+    let codec = e.codec();
+    let ascii_letter = |i: usize| sample.get(i).is_some_and(u8::is_ascii_alphabetic);
+    let mut high = 0usize;
+    let mut letters = 0usize;
+    for (i, &b) in sample.iter().enumerate() {
+        if b < 0x80 {
+            continue;
+        }
+        high += 1;
+        let is_letter = codec
+            .decode_without_bom_handling(&[b])
+            .0
+            .chars()
+            .all(char::is_alphabetic);
+        let in_word = (i > 0 && ascii_letter(i - 1)) || ascii_letter(i + 1);
+        letters += usize::from(is_letter && in_word);
+    }
+    if cjk_failed {
+        // Shift_JIS trail bytes are often ASCII letters, so a few CJK
+        // characters can pass for letters: a damaged sample needs more.
+        (high >= 6 && letters * 2 > high) || (cjk_errors >= 3 && cjk_errors * 20 >= high)
+    } else {
+        high >= 24 || letters * 2 > high
+    }
+}
+
+/// Windows-1250 instead of a Western code page for Hungarian text.
+///
+/// Hungarian letters are the same bytes in Windows-1250 and Windows-1252,
+/// except `ő ű Ő Ű`, which Windows-1252 reads as `õ û Õ Û`. The
+/// statistics cannot tell a short Hungarian sample (`Győr`) from Western
+/// text, so: when the only bytes the two code pages read differently are
+/// those four, the text is Hungarian. Portuguese `õ`, Estonian `õ` and
+/// French `û` come with `ã`, `ä`, `è`, `ê`... which differ too.
+fn hungarian(sample: &[u8], e: TextEncoding) -> TextEncoding {
+    if !matches!(e, TextEncoding::Windows1252 | TextEncoding::Iso8859_15) {
+        return e;
+    }
+    let mut seen = false;
+    for &b in sample.iter().filter(|&&b| b >= 0x80) {
+        let one = [b];
+        let central = TextEncoding::Windows1250
+            .codec()
+            .decode_without_bom_handling(&one)
+            .0;
+        if central == e.codec().decode_without_bom_handling(&one).0 {
+            continue;
+        }
+        if !matches!(b, 0xF5 | 0xFB | 0xD5 | 0xDB) {
+            return e;
+        }
+        seen = true;
+    }
+    if seen { TextEncoding::Windows1250 } else { e }
+}
+
+/// The Windows code page instead of its ISO counterpart when both read the
+/// sample the same (Hungarian text, for one, is identical in Windows-1250
+/// and ISO-8859-2): Windows is what Excel and most exports write.
+fn prefer_windows(sample: &[u8], e: TextEncoding) -> TextEncoding {
+    let windows = match e {
+        TextEncoding::Iso8859_2 => TextEncoding::Windows1250,
+        TextEncoding::Iso8859_15 => TextEncoding::Windows1252,
+        _ => return e,
+    };
+    let read = |e: TextEncoding| e.codec().decode_without_bom_handling(sample).0;
+    if read(windows) == read(e) { windows } else { e }
 }
 
 fn gbk_as_gb18030(e: TextEncoding) -> TextEncoding {
@@ -316,10 +525,10 @@ fn count_errors(sample: &[u8], encoding: TextEncoding, complete: bool) -> usize 
     let mut n = r.error_count() as usize;
     if !complete {
         // A character cut by the end of the sample is not an error.
-        if let Some(last) = r.errors().last() {
-            if last.offset + 4 > sample.len() as u64 {
-                n -= 1;
-            }
+        if let Some(last) = r.errors().last()
+            && last.offset + 4 > sample.len() as u64
+        {
+            n -= 1;
         }
     }
     n
@@ -331,7 +540,7 @@ fn utf16_pattern(sample: &[u8]) -> Option<TextEncoding> {
         return None;
     }
     let (mut even_zero, mut odd_zero) = (0usize, 0usize);
-    for pair in sample[..n].chunks_exact(2) {
+    for pair in sample[..n].as_chunks::<2>().0 {
         even_zero += usize::from(pair[0] == 0);
         odd_zero += usize::from(pair[1] == 0);
     }
@@ -400,7 +609,21 @@ mod tests {
         assert_eq!("zh-TW".parse::<LangHint>().unwrap(), LangHint::ZhHant);
         assert_eq!("zh_Hans".parse::<LangHint>().unwrap(), LangHint::ZhHans);
         assert_eq!("ko".parse::<LangHint>().unwrap(), LangHint::Ko);
-        assert!("fr".parse::<LangHint>().is_err());
+        assert_eq!("hu".parse::<LangHint>().unwrap(), LangHint::CentralEu);
+        assert_eq!("hu-HU".parse::<LangHint>().unwrap(), LangHint::CentralEu);
+        assert_eq!("pl".parse::<LangHint>().unwrap(), LangHint::CentralEu);
+        assert_eq!("de_AT".parse::<LangHint>().unwrap(), LangHint::WesternEu);
+        assert_eq!("fr".parse::<LangHint>().unwrap(), LangHint::WesternEu);
+        assert_eq!("uk".parse::<LangHint>().unwrap(), LangHint::Cyrillic);
+        assert_eq!("el".parse::<LangHint>().unwrap(), LangHint::Greek);
+        assert_eq!("tr".parse::<LangHint>().unwrap(), LangHint::Turkish);
+        assert_eq!("lt".parse::<LangHint>().unwrap(), LangHint::Baltic);
+        assert_eq!(
+            "central-eu".parse::<LangHint>().unwrap(),
+            LangHint::CentralEu
+        );
+        assert!("xx".parse::<LangHint>().is_err());
+        assert!("zh-xx".parse::<LangHint>().is_err());
     }
 
     #[test]
@@ -419,5 +642,103 @@ mod tests {
         assert_eq!(d.encoding, TextEncoding::ShiftJis);
         assert!(d.is_ambiguous());
         assert_eq!(d.confidence(), Confidence::Low);
+    }
+
+    /// Business-file-like samples in European code pages.
+    const HU: &str = "Vevő,Település,Összeg,Dátum\nKovács Árpád Kft.,Győr,\"1 234,56\",2026.12.16.\nSzőke Ügynökség Zrt.,Székesfehérvár,\"98 765,00\",2026.12.01.\nTűzoltó Bt.,Hódmezővásárhely,\"12,50\",2026.11.30.\n";
+    const PL: &str = "Klient,Miasto,Kwota\nŁukasz Żółć,Łódź,\"1 234,56\"\nŚwiętokrzyska spółka,Gdańsk,\"2,50\"\nZakład Źródło,Kraków,10\n";
+    const DE: &str = "Kunde;Straße;Betrag\nMüller GmbH;Königstraße 5;1.234,56 €\nBäckerei Schäfer;Hauptstraße 12;99,00 €\nGrüße aus Köln;Ölmühle;12,50 €\n";
+    const RU: &str = "Клиент,Город,Сумма\nООО Ромашка,Москва,\"1 234,56\"\nИванов Пётр,Санкт-Петербург,\"99,00\"\n";
+    const EL: &str =
+        "Πελάτης,Πόλη,Ποσό\nΠαπαδόπουλος Α.Ε.,Αθήνα,\"1.234,56\"\nΓεωργίου,Θεσσαλονίκη,\"99,00\"\n";
+    const TR: &str = "Müşteri,Şehir,Tutar\nYılmaz Ticaret,İstanbul,\"1.234,56\"\nÇağlar Gıda,İzmir,\"99,00\"\nĞüneş Şirketi,Muğla,5\n";
+    const LT: &str = "Klientas,Miestas,Suma\nUAB Žalgiris,Kaunas,\"1 234,56\"\nŠiaulių prekyba,Šiauliai,\"99,00\"\nĮmonė Ąžuolas,Klaipėda,5\n";
+
+    #[test]
+    fn european_code_pages_without_hint() {
+        for (text, e) in [
+            (HU, TextEncoding::Windows1250),
+            (PL, TextEncoding::Windows1250),
+            (DE, TextEncoding::Windows1252),
+            (RU, TextEncoding::Windows1251),
+            (EL, TextEncoding::Windows1253),
+            (TR, TextEncoding::Windows1254),
+            (LT, TextEncoding::Windows1257),
+        ] {
+            let bytes = enc(text, e);
+            let d = detect(&bytes, true, None);
+            assert_eq!(d.encoding, e, "{text}");
+            assert_eq!(crate::decode_strict(&bytes, d.encoding).unwrap(), text);
+        }
+        // Short Hungarian samples: ő / ű decide.
+        for text in [
+            "Győr",
+            "Név,Város\nSzőlő Kft.,Pécs\nTűzoltó Bt.,Győr\n",
+            "Árvíztűrő tükörfúrógép",
+        ] {
+            let bytes = enc(text, TextEncoding::Windows1250);
+            assert_eq!(
+                detect(&bytes, true, None).encoding,
+                TextEncoding::Windows1250,
+                "{text}"
+            );
+        }
+        // Portuguese õ comes with ã / ç and stays Western.
+        let pt = "Informações,São Paulo,Situação,Observações\n".repeat(4);
+        let bytes = enc(&pt, TextEncoding::Windows1252);
+        assert_eq!(
+            detect(&bytes, true, None).encoding,
+            TextEncoding::Windows1252
+        );
+        // A tiny sample that no CJK encoding decodes stays a best-effort CJK
+        // guess (it could be a damaged CJK file): --lang hu settles it.
+        let bytes = enc("Szőlő Kft.,Pécs,\"1 000,00\"\n", TextEncoding::Windows1250);
+        assert!(detect(&bytes, true, None).is_ambiguous());
+        assert_eq!(
+            detect(&bytes, true, Some(LangHint::CentralEu)).encoding,
+            TextEncoding::Windows1250
+        );
+        // Polish in Latin-2 differs from Windows-1250 in ą ś ź.
+        let bytes = enc(PL, TextEncoding::Iso8859_2);
+        assert_eq!(detect(&bytes, true, None).encoding, TextEncoding::Iso8859_2);
+    }
+
+    #[test]
+    fn european_hint() {
+        let bytes = enc(HU, TextEncoding::Windows1250);
+        let d = detect(&bytes, true, Some(LangHint::CentralEu));
+        assert_eq!(d.encoding, TextEncoding::Windows1250);
+        assert_eq!(d.confidence(), Confidence::Medium);
+        // Hungarian ő / ű do not exist in Windows-1252: the hint keeps a
+        // short sample in the right code page.
+        let bytes = enc("Győr,Tűz", TextEncoding::Windows1250);
+        let d = detect(&bytes, true, Some(LangHint::CentralEu));
+        assert_eq!(d.encoding, TextEncoding::Windows1250);
+        // A European hint never picks a CJK encoding.
+        let bytes = enc(DE, TextEncoding::Windows1252);
+        let d = detect(&bytes, true, Some(LangHint::WesternEu));
+        assert_eq!(d.encoding, TextEncoding::Windows1252);
+        // UTF-8 stays UTF-8 whatever the hint.
+        let d = detect(HU.as_bytes(), true, Some(LangHint::CentralEu));
+        assert_eq!(d.encoding, TextEncoding::Utf8);
+    }
+
+    #[test]
+    fn european_round_trip() {
+        for (text, e) in [
+            ("Győr ő ű Ő Ű", TextEncoding::Windows1250),
+            ("Győr ő ű Ő Ű", TextEncoding::Iso8859_2),
+            ("€ Š Ž Œ é", TextEncoding::Iso8859_15),
+            ("€ „Straße“ é", TextEncoding::Windows1252),
+        ] {
+            let b = enc(text, e);
+            assert_eq!(crate::decode_strict(&b, e).unwrap(), text, "{e}");
+        }
+        // ő is not in Windows-1252: reported, not replaced.
+        let err = encode_strict("Győr", TextEncoding::Windows1252).unwrap_err();
+        assert_eq!(err.ch, 'ő');
+        // Byte values: ő is F5 and ű is FB in both Central European pages.
+        assert_eq!(enc("őű", TextEncoding::Windows1250), b"\xF5\xFB");
+        assert_eq!(enc("őű", TextEncoding::Iso8859_2), b"\xF5\xFB");
     }
 }

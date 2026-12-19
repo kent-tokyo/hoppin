@@ -1,0 +1,754 @@
+//! Apache Parquet files: `parquet-input` and `parquet-output`.
+//!
+//! Types map both ways without losing digits: Parquet `DECIMAL(p,s)` is a
+//! Hoppin decimal with the same precision and scale, integers are 64-bit,
+//! dates are days, timestamps are microseconds without a time zone
+//! (a column stored with a zone is read as UTC).
+
+use std::fs::File;
+use std::path::Path;
+use std::sync::Arc;
+
+use arrow_array::RecordBatchReader;
+use arrow_array::cast::AsArray;
+use arrow_array::types::{
+    Date32Type, Date64Type, Decimal128Type, Float16Type, Float32Type, Float64Type, Int8Type,
+    Int16Type, Int32Type, Int64Type, TimestampMicrosecondType, TimestampMillisecondType,
+    TimestampNanosecondType, TimestampSecondType, UInt8Type, UInt16Type, UInt32Type, UInt64Type,
+};
+use arrow_array::{
+    Array, ArrayRef, BooleanArray, Date32Array, Decimal128Array, Float64Array, Int64Array,
+    RecordBatch, TimestampMicrosecondArray,
+};
+use arrow_schema::{DataType as A, Field as AField, Schema as ASchema, TimeUnit};
+use chrono::{Datelike, NaiveDate, Timelike};
+use hoppin_core::data::{
+    DataError, DataType, Field, Item, Location, RecordSource, Row, Schema, Value,
+};
+use hoppin_core::date::{Date, Timestamp};
+use hoppin_core::output::OutputFile;
+use parquet::arrow::ArrowWriter;
+use parquet::arrow::ProjectionMask;
+use parquet::arrow::arrow_reader::{ParquetRecordBatchReader, ParquetRecordBatchReaderBuilder};
+use parquet::basic::{Compression, ZstdLevel};
+use parquet::file::properties::WriterProperties;
+
+/// Rows per record batch, read or written.
+const BATCH: usize = 8192;
+
+/// `compression` of `parquet-output`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ParquetCompression {
+    Snappy,
+    Zstd,
+    None,
+}
+
+impl ParquetCompression {
+    /// `None` (not set) is Snappy, the common default of Spark and Hop.
+    pub fn parse(s: Option<&str>) -> Result<ParquetCompression, String> {
+        match s.map(|s| s.trim().to_ascii_lowercase()).as_deref() {
+            None | Some("snappy") => Ok(ParquetCompression::Snappy),
+            Some("zstd") => Ok(ParquetCompression::Zstd),
+            Some("none" | "uncompressed") => Ok(ParquetCompression::None),
+            Some(other) => Err(format!(
+                "`compression` must be \"snappy\", \"zstd\" or \"none\", not \"{other}\""
+            )),
+        }
+    }
+}
+
+pub struct ParquetSource {
+    name: String,
+    schema: Schema,
+    reader: ParquetRecordBatchReader,
+    batch: Option<RecordBatch>,
+    /// Next row in `batch`.
+    at: usize,
+    /// Rows handed out so far.
+    n: u64,
+}
+
+impl ParquetSource {
+    /// Opens `path`; `columns` picks columns in this order (empty: all).
+    pub fn open(path: &Path, columns: &[String]) -> Result<ParquetSource, String> {
+        let name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let file = File::open(path).map_err(|e| e.to_string())?;
+        let builder = ParquetRecordBatchReaderBuilder::try_new(file)
+            .map_err(|e| format!("not a Parquet file: {e}"))?;
+        let all = builder.schema().clone();
+        let builder = if columns.is_empty() {
+            builder
+        } else {
+            let mut roots = Vec::new();
+            for c in columns {
+                let Some(i) = all.fields().iter().position(|f| f.name() == c) else {
+                    let names: Vec<&str> = all.fields().iter().map(|f| f.name().as_str()).collect();
+                    return Err(format!(
+                        "column `{c}` is not in the file{}; its columns are: {}",
+                        crate::suggest::closest(c, names.iter().copied())
+                            .map(|s| format!(" (did you mean `{s}`?)"))
+                            .unwrap_or_default(),
+                        names.join(", ")
+                    ));
+                };
+                roots.push(i);
+            }
+            let mask = ProjectionMask::roots(builder.parquet_schema(), roots);
+            builder.with_projection(mask)
+        };
+        let reader = builder
+            .with_batch_size(BATCH)
+            .build()
+            .map_err(|e| e.to_string())?;
+        // A projection keeps the file's column order; `columns` sets ours.
+        let fields: Vec<Field> = reader
+            .schema()
+            .fields()
+            .iter()
+            .map(|f| Field::new(f.name().clone(), hoppin_type(f.data_type())))
+            .collect();
+        let schema = if columns.is_empty() {
+            Schema::new(fields)
+        } else {
+            Schema::new(
+                columns
+                    .iter()
+                    .map(|c| {
+                        fields
+                            .iter()
+                            .find(|f| &f.name == c)
+                            .expect("checked")
+                            .clone()
+                    })
+                    .collect(),
+            )
+        };
+        Ok(ParquetSource {
+            name,
+            schema,
+            reader,
+            batch: None,
+            at: 0,
+            n: 0,
+        })
+    }
+}
+
+/// The Hoppin type of an Arrow column (other types are read as text).
+fn hoppin_type(t: &A) -> DataType {
+    match t {
+        A::Boolean => DataType::Boolean,
+        A::Int8 | A::Int16 | A::Int32 | A::Int64 | A::UInt8 | A::UInt16 | A::UInt32 => {
+            DataType::Integer
+        }
+        A::UInt64 => DataType::Decimal {
+            precision: 20,
+            scale: 0,
+        },
+        A::Float16 | A::Float32 | A::Float64 => DataType::Float,
+        A::Decimal128(p, s) | A::Decimal256(p, s) if *s >= 0 => DataType::Decimal {
+            precision: (*p).min(38),
+            scale: (*s as u8).min(37),
+        },
+        A::Date32 | A::Date64 => DataType::Date,
+        A::Timestamp(_, _) => DataType::Timestamp,
+        _ => DataType::String,
+    }
+}
+
+impl RecordSource for ParquetSource {
+    fn schema(&self) -> &Schema {
+        &self.schema
+    }
+
+    fn next_item(&mut self) -> Result<Option<Item>, DataError> {
+        loop {
+            if let Some(b) = &self.batch
+                && self.at < b.num_rows()
+            {
+                break;
+            }
+            match self.reader.next() {
+                None => return Ok(None),
+                Some(Err(e)) => {
+                    return Err(DataError::new(
+                        Location::file(&self.name).with_row(self.n + 1),
+                        e.to_string(),
+                    ));
+                }
+                Some(Ok(b)) => {
+                    self.batch = Some(b);
+                    self.at = 0;
+                }
+            }
+        }
+        let b = self.batch.as_ref().expect("a batch");
+        let i = self.at;
+        self.at += 1;
+        self.n += 1;
+        let mut values = Vec::with_capacity(self.schema.fields.len());
+        for f in &self.schema.fields {
+            let col = b.column_by_name(&f.name).expect("projected");
+            let v = value(col.as_ref(), i).map_err(|e| {
+                DataError::new(
+                    Location::file(&self.name)
+                        .with_row(self.n)
+                        .with_column(&f.name),
+                    e,
+                )
+            })?;
+            values.push(v);
+        }
+        Ok(Some(Item::Row(Row {
+            row: self.n,
+            values,
+        })))
+    }
+
+    fn name(&self) -> String {
+        self.name.clone()
+    }
+}
+
+fn date_of(d: NaiveDate) -> Result<Date, String> {
+    Date::new(
+        u16::try_from(d.year()).map_err(|_| format!("date {d} is out of range"))?,
+        d.month() as u8,
+        d.day() as u8,
+    )
+    .ok_or_else(|| format!("date {d} is out of range"))
+}
+
+fn timestamp_of(t: chrono::NaiveDateTime) -> Result<Timestamp, String> {
+    Ok(Timestamp {
+        date: date_of(t.date())?,
+        hour: t.hour() as u8,
+        minute: t.minute() as u8,
+        second: t.second() as u8,
+        nanos: t.nanosecond(),
+    })
+}
+
+fn epoch() -> NaiveDate {
+    NaiveDate::from_ymd_opt(1970, 1, 1).expect("valid")
+}
+
+/// `12345` with scale 2 is `123.45`.
+fn decimal_text(v: i128, scale: i8) -> String {
+    if scale <= 0 {
+        let mut s = v.to_string();
+        if v != 0 {
+            s.extend(std::iter::repeat_n('0', (-scale) as usize));
+        }
+        return s;
+    }
+    let scale = scale as usize;
+    let digits = v.unsigned_abs().to_string();
+    let digits = format!("{digits:0>width$}", width = scale + 1);
+    let (int, frac) = digits.split_at(digits.len() - scale);
+    format!("{}{int}.{frac}", if v < 0 { "-" } else { "" })
+}
+
+fn value(col: &dyn Array, i: usize) -> Result<Value, String> {
+    if col.is_null(i) {
+        return Ok(Value::Null);
+    }
+    Ok(match col.data_type() {
+        A::Boolean => Value::Bool(col.as_boolean().value(i)),
+        A::Int8 => Value::Int(col.as_primitive::<Int8Type>().value(i).into()),
+        A::Int16 => Value::Int(col.as_primitive::<Int16Type>().value(i).into()),
+        A::Int32 => Value::Int(col.as_primitive::<Int32Type>().value(i).into()),
+        A::Int64 => Value::Int(col.as_primitive::<Int64Type>().value(i)),
+        A::UInt8 => Value::Int(col.as_primitive::<UInt8Type>().value(i).into()),
+        A::UInt16 => Value::Int(col.as_primitive::<UInt16Type>().value(i).into()),
+        A::UInt32 => Value::Int(col.as_primitive::<UInt32Type>().value(i).into()),
+        A::UInt64 => Value::Decimal(col.as_primitive::<UInt64Type>().value(i).to_string()),
+        A::Float16 => Value::Float(col.as_primitive::<Float16Type>().value(i).to_f64()),
+        A::Float32 => Value::Float(col.as_primitive::<Float32Type>().value(i).into()),
+        A::Float64 => Value::Float(col.as_primitive::<Float64Type>().value(i)),
+        A::Decimal128(_, s) if *s >= 0 => Value::Decimal(decimal_text(
+            col.as_primitive::<Decimal128Type>().value(i),
+            *s,
+        )),
+        A::Date32 => {
+            let days = col.as_primitive::<Date32Type>().value(i);
+            let d = epoch()
+                .checked_add_signed(chrono::Duration::days(days.into()))
+                .ok_or("date out of range")?;
+            Value::Date(date_of(d)?)
+        }
+        A::Date64 => {
+            let ms = col.as_primitive::<Date64Type>().value(i);
+            let t = chrono::DateTime::from_timestamp_millis(ms).ok_or("date out of range")?;
+            Value::Date(date_of(t.date_naive())?)
+        }
+        A::Timestamp(unit, _) => {
+            let t = match unit {
+                TimeUnit::Second => chrono::DateTime::from_timestamp(
+                    col.as_primitive::<TimestampSecondType>().value(i),
+                    0,
+                ),
+                TimeUnit::Millisecond => chrono::DateTime::from_timestamp_millis(
+                    col.as_primitive::<TimestampMillisecondType>().value(i),
+                ),
+                TimeUnit::Microsecond => chrono::DateTime::from_timestamp_micros(
+                    col.as_primitive::<TimestampMicrosecondType>().value(i),
+                ),
+                TimeUnit::Nanosecond => Some(chrono::DateTime::from_timestamp_nanos(
+                    col.as_primitive::<TimestampNanosecondType>().value(i),
+                )),
+            }
+            .ok_or("timestamp out of range")?;
+            Value::Timestamp(timestamp_of(t.naive_utc())?)
+        }
+        A::Utf8 => Value::Text(col.as_string::<i32>().value(i).to_string()),
+        A::LargeUtf8 => Value::Text(col.as_string::<i64>().value(i).to_string()),
+        A::Utf8View => Value::Text(col.as_string_view().value(i).to_string()),
+        _ => {
+            // Decimal256, binary, lists, structs, times: their text form.
+            let options = arrow_cast::display::FormatOptions::default();
+            let f = arrow_cast::display::ArrayFormatter::try_new(col, &options)
+                .map_err(|e| e.to_string())?;
+            Value::Text(f.value(i).to_string())
+        }
+    })
+}
+
+/// Writes rows to a Parquet file, one row group per 8192 rows at most
+/// (Parquet's writer merges them up to its own row-group size).
+pub struct ParquetWriter {
+    file: Option<OutputFile>,
+    compression: ParquetCompression,
+    writer: Option<ArrowWriter<OutputFile>>,
+    schema: Option<Arc<ASchema>>,
+    fields: Vec<Field>,
+    rows: Vec<Vec<Value>>,
+    /// Rows written so far (for messages).
+    n: u64,
+}
+
+impl ParquetWriter {
+    pub fn new(file: OutputFile, compression: ParquetCompression) -> ParquetWriter {
+        ParquetWriter {
+            file: Some(file),
+            compression,
+            writer: None,
+            schema: None,
+            fields: Vec::new(),
+            rows: Vec::new(),
+            n: 0,
+        }
+    }
+
+    pub fn begin(&mut self, schema: &Schema) -> Result<(), String> {
+        let fields: Vec<AField> = schema
+            .fields
+            .iter()
+            .map(|f| AField::new(f.name.clone(), arrow_type(f.ty), true))
+            .collect();
+        let schema_ref = Arc::new(ASchema::new(fields));
+        let props = WriterProperties::builder()
+            .set_compression(match self.compression {
+                ParquetCompression::Snappy => Compression::SNAPPY,
+                ParquetCompression::Zstd => Compression::ZSTD(ZstdLevel::default()),
+                ParquetCompression::None => Compression::UNCOMPRESSED,
+            })
+            .set_created_by(format!("hoppin {}", env!("CARGO_PKG_VERSION")))
+            .build();
+        let file = self.file.take().expect("begin once");
+        self.writer = Some(
+            ArrowWriter::try_new(file, schema_ref.clone(), Some(props))
+                .map_err(|e| e.to_string())?,
+        );
+        self.schema = Some(schema_ref);
+        self.fields = schema.fields.clone();
+        Ok(())
+    }
+
+    pub fn write(&mut self, row: &Row) -> Result<(), String> {
+        self.rows.push(row.values.clone());
+        if self.rows.len() >= BATCH {
+            self.flush_rows()?;
+        }
+        Ok(())
+    }
+
+    fn flush_rows(&mut self) -> Result<(), String> {
+        if self.rows.is_empty() {
+            return Ok(());
+        }
+        let rows = std::mem::take(&mut self.rows);
+        let first = self.n + 1;
+        let columns = self
+            .fields
+            .iter()
+            .enumerate()
+            .map(|(c, f)| column(f, c, &rows, first))
+            .collect::<Result<Vec<ArrayRef>, String>>()?;
+        let batch = RecordBatch::try_new(self.schema.clone().expect("begun"), columns)
+            .map_err(|e| e.to_string())?;
+        self.writer
+            .as_mut()
+            .expect("begun")
+            .write(&batch)
+            .map_err(|e| e.to_string())?;
+        self.n += rows.len() as u64;
+        Ok(())
+    }
+
+    pub fn finish(&mut self) -> Result<(), String> {
+        self.flush_rows()?;
+        let writer = self.writer.take().expect("begun");
+        self.file = Some(writer.into_inner().map_err(|e| e.to_string())?);
+        Ok(())
+    }
+
+    /// The finished file, to commit with the other outputs.
+    pub fn into_file(&mut self) -> Option<OutputFile> {
+        self.file.take()
+    }
+}
+
+/// The Arrow schema for Hoppin columns (every column nullable).
+pub fn arrow_schema(fields: &[Field]) -> Arc<ASchema> {
+    Arc::new(ASchema::new(
+        fields
+            .iter()
+            .map(|f| AField::new(f.name.clone(), arrow_type(f.ty), true))
+            .collect::<Vec<_>>(),
+    ))
+}
+
+/// Rows as an Arrow record batch with [`arrow_schema`]'s schema for
+/// `fields`. `first`: the number of the first row (for messages).
+pub fn record_batch(
+    schema: Arc<ASchema>,
+    fields: &[Field],
+    rows: &[Vec<Value>],
+    first: u64,
+) -> Result<RecordBatch, String> {
+    let columns = fields
+        .iter()
+        .enumerate()
+        .map(|(c, f)| column(f, c, rows, first))
+        .collect::<Result<Vec<ArrayRef>, String>>()?;
+    RecordBatch::try_new(schema, columns).map_err(|e| e.to_string())
+}
+
+fn arrow_type(t: DataType) -> A {
+    match t {
+        DataType::Boolean => A::Boolean,
+        DataType::Integer => A::Int64,
+        DataType::Decimal { precision, scale } => {
+            let p = precision.clamp(1, 38);
+            A::Decimal128(p, (scale.min(p)) as i8)
+        }
+        DataType::Float => A::Float64,
+        DataType::String => A::Utf8,
+        DataType::Date => A::Date32,
+        DataType::Timestamp => A::Timestamp(TimeUnit::Microsecond, None),
+    }
+}
+
+/// `"123.4"` at scale 2 is 12340; more digits after the point than the
+/// scale (other than trailing zeros) is an error, never a rounding.
+fn scaled(text: &str, scale: u8) -> Result<i128, String> {
+    let (neg, digits) = match text.strip_prefix('-') {
+        Some(d) => (true, d),
+        None => (false, text.strip_prefix('+').unwrap_or(text)),
+    };
+    let (int, frac) = digits.split_once('.').unwrap_or((digits, ""));
+    let frac = frac.trim_end_matches('0');
+    if frac.len() > scale as usize {
+        return Err(format!(
+            "{text} has more than {scale} digits after the point; round it first (for example with a calc step) or widen the column's scale"
+        ));
+    }
+    let bad = || format!("{text} is not a decimal number");
+    if int.is_empty() && frac.is_empty() {
+        return Err(bad());
+    }
+    let mut v: i128 = 0;
+    for b in int.bytes().chain(frac.bytes()) {
+        if !b.is_ascii_digit() {
+            return Err(bad());
+        }
+        v = v
+            .checked_mul(10)
+            .and_then(|v| v.checked_add(i128::from(b - b'0')))
+            .ok_or_else(bad)?;
+    }
+    for _ in frac.len()..scale as usize {
+        v = v.checked_mul(10).ok_or_else(bad)?;
+    }
+    Ok(if neg { -v } else { v })
+}
+
+fn column(f: &Field, c: usize, rows: &[Vec<Value>], first: u64) -> Result<ArrayRef, String> {
+    let at = |r: usize, e: String| format!("row {}, column `{}`: {e}", first + r as u64, f.name);
+    static NULL: Value = Value::Null;
+    fn at_ref(r: &[Value], c: usize) -> &Value {
+        r.get(c).unwrap_or(&NULL)
+    }
+    Ok(match f.ty {
+        DataType::Boolean => {
+            let mut out = Vec::with_capacity(rows.len());
+            for (r, row) in rows.iter().enumerate() {
+                out.push(match at_ref(row, c) {
+                    Value::Null => None,
+                    Value::Bool(b) => Some(*b),
+                    v => match v.to_string().to_ascii_lowercase().as_str() {
+                        "true" | "1" => Some(true),
+                        "false" | "0" => Some(false),
+                        other => return Err(at(r, format!("`{other}` is not true or false"))),
+                    },
+                });
+            }
+            Arc::new(BooleanArray::from(out))
+        }
+        DataType::Integer => {
+            let mut out = Vec::with_capacity(rows.len());
+            for (r, row) in rows.iter().enumerate() {
+                out.push(match at_ref(row, c) {
+                    Value::Null => None,
+                    Value::Int(i) => Some(*i),
+                    v => {
+                        let t = v.to_string();
+                        Some(
+                            t.trim()
+                                .parse::<i64>()
+                                .map_err(|_| at(r, format!("`{t}` is not a whole number")))?,
+                        )
+                    }
+                });
+            }
+            Arc::new(Int64Array::from(out))
+        }
+        DataType::Decimal { precision, scale } => {
+            let p = precision.clamp(1, 38);
+            let s = scale.min(p);
+            let mut out = Vec::with_capacity(rows.len());
+            for (r, row) in rows.iter().enumerate() {
+                out.push(match at_ref(row, c) {
+                    Value::Null => None,
+                    Value::Float(x) => Some(scaled(&x.to_string(), s).map_err(|e| at(r, e))?),
+                    v => Some(scaled(v.to_string().trim(), s).map_err(|e| at(r, e))?),
+                });
+            }
+            let a = Decimal128Array::from(out)
+                .with_precision_and_scale(p, s as i8)
+                .map_err(|e| e.to_string())?;
+            a.validate_decimal_precision(p).map_err(|_| {
+                format!(
+                    "column `{}`: a value has more than {p} digits; widen the column (cast to decimal(38,{s}))",
+                    f.name
+                )
+            })?;
+            Arc::new(a)
+        }
+        DataType::Float => {
+            let mut out = Vec::with_capacity(rows.len());
+            for (r, row) in rows.iter().enumerate() {
+                out.push(match at_ref(row, c) {
+                    Value::Null => None,
+                    Value::Float(x) => Some(*x),
+                    Value::Int(i) => Some(*i as f64),
+                    v => {
+                        let t = v.to_string();
+                        Some(
+                            t.trim()
+                                .parse::<f64>()
+                                .map_err(|_| at(r, format!("`{t}` is not a number")))?,
+                        )
+                    }
+                });
+            }
+            Arc::new(Float64Array::from(out))
+        }
+        DataType::String => {
+            let mut b =
+                arrow_array::builder::StringBuilder::with_capacity(rows.len(), rows.len() * 8);
+            for row in rows {
+                match at_ref(row, c) {
+                    Value::Null => b.append_null(),
+                    Value::Text(t) => b.append_value(t),
+                    v => b.append_value(v.to_string()),
+                }
+            }
+            Arc::new(b.finish())
+        }
+        DataType::Date => {
+            let mut out = Vec::with_capacity(rows.len());
+            for (r, row) in rows.iter().enumerate() {
+                out.push(match at_ref(row, c) {
+                    Value::Null => None,
+                    Value::Date(d) => Some(days(*d)),
+                    Value::Timestamp(t) => Some(days(t.date)),
+                    v => return Err(at(r, format!("`{v}` is not a date; cast it first"))),
+                });
+            }
+            Arc::new(Date32Array::from(out))
+        }
+        DataType::Timestamp => {
+            let mut out = Vec::with_capacity(rows.len());
+            for (r, row) in rows.iter().enumerate() {
+                out.push(match at_ref(row, c) {
+                    Value::Null => None,
+                    Value::Timestamp(t) => {
+                        if t.nanos % 1000 != 0 {
+                            return Err(at(
+                                r,
+                                format!(
+                                    "{t} has nanoseconds; Parquet timestamps here keep microseconds"
+                                ),
+                            ));
+                        }
+                        Some(
+                            i64::from(days(t.date)) * 86_400_000_000
+                                + (i64::from(t.hour) * 3600
+                                    + i64::from(t.minute) * 60
+                                    + i64::from(t.second))
+                                    * 1_000_000
+                                + i64::from(t.nanos / 1000),
+                        )
+                    }
+                    Value::Date(d) => Some(i64::from(days(*d)) * 86_400_000_000),
+                    v => return Err(at(r, format!("`{v}` is not a timestamp; cast it first"))),
+                });
+            }
+            Arc::new(TimestampMicrosecondArray::from(out))
+        }
+    })
+}
+
+/// Days since 1970-01-01 (proleptic Gregorian; Howard Hinnant's
+/// days_from_civil).
+fn days(d: Date) -> i32 {
+    let (m, dd) = (i64::from(d.month), i64::from(d.day));
+    let y = i64::from(d.year) - i64::from(m <= 2);
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let doy = (153 * (m + if m > 2 { -3 } else { 9 }) + 2) / 5 + dd - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    (era * 146_097 + doe - 719_468) as i32
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn decimals_keep_their_digits() {
+        assert_eq!(decimal_text(12345, 2), "123.45");
+        assert_eq!(decimal_text(-5, 2), "-0.05");
+        assert_eq!(decimal_text(0, 2), "0.00");
+        assert_eq!(decimal_text(7, 0), "7");
+        assert_eq!(scaled("123.4", 2).unwrap(), 12340);
+        assert_eq!(scaled("-0.05", 2).unwrap(), -5);
+        assert_eq!(scaled("1.500", 2).unwrap(), 150);
+        assert!(scaled("1.005", 2).unwrap_err().contains("round it first"));
+        assert_eq!(scaled("12", 0).unwrap(), 12);
+        assert_eq!(scaled(".5", 1).unwrap(), 5);
+        assert!(scaled("1a", 0).is_err());
+        assert!(scaled("", 0).is_err());
+        assert!(scaled("-", 0).is_err());
+    }
+
+    #[test]
+    fn days_match_chrono() {
+        for (y, m, d) in [
+            (1970, 1, 1),
+            (2000, 2, 29),
+            (1969, 12, 31),
+            (1, 1, 1),
+            (9999, 12, 31),
+            (2026, 3, 1),
+        ] {
+            let n = NaiveDate::from_ymd_opt(y, m, d).unwrap();
+            let want = (n - epoch()).num_days() as i32;
+            let got = days(Date::new(y as u16, m as u8, d as u8).unwrap());
+            assert_eq!(got, want, "{y}-{m}-{d}");
+        }
+    }
+
+    #[test]
+    fn round_trip_with_cjk_names() {
+        let dir = std::env::temp_dir().join(format!("hoppin-pq-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("売上.parquet");
+        let schema = Schema::new(vec![
+            Field::new("店舗", DataType::String),
+            Field::new("件数", DataType::Integer),
+            Field::new(
+                "金額",
+                DataType::Decimal {
+                    precision: 14,
+                    scale: 2,
+                },
+            ),
+            Field::new("日付", DataType::Date),
+            Field::new("時刻", DataType::Timestamp),
+            Field::new("有効", DataType::Boolean),
+            Field::new("率", DataType::Float),
+        ]);
+        let d = Date::new(2026, 11, 3).unwrap();
+        let rows = [
+            vec![
+                Value::Text("𠮷野家 本店".into()),
+                Value::Int(3),
+                Value::Decimal("99999999999.99".into()),
+                Value::Date(d),
+                Value::Timestamp(Timestamp {
+                    date: d,
+                    hour: 9,
+                    minute: 30,
+                    second: 5,
+                    nanos: 123_000,
+                }),
+                Value::Bool(true),
+                Value::Float(0.25),
+            ],
+            vec![Value::Null; 7],
+        ];
+        let mut w =
+            ParquetWriter::new(OutputFile::create(&path).unwrap(), ParquetCompression::Zstd);
+        w.begin(&schema).unwrap();
+        for (i, v) in rows.iter().enumerate() {
+            w.write(&Row {
+                row: i as u64 + 1,
+                values: v.clone(),
+            })
+            .unwrap();
+        }
+        w.finish().unwrap();
+        w.into_file().unwrap().commit().unwrap();
+
+        let mut src = ParquetSource::open(&path, &[]).unwrap();
+        assert_eq!(src.schema(), &schema);
+        let Some(Item::Row(r)) = src.next_item().unwrap() else {
+            panic!()
+        };
+        assert_eq!(r.values, rows[0]);
+        let Some(Item::Row(r)) = src.next_item().unwrap() else {
+            panic!()
+        };
+        assert_eq!(r.values, rows[1]);
+        assert!(src.next_item().unwrap().is_none());
+
+        let src = ParquetSource::open(&path, &["金額".into(), "店舗".into()]).unwrap();
+        let names: Vec<&str> = src
+            .schema()
+            .fields
+            .iter()
+            .map(|f| f.name.as_str())
+            .collect();
+        assert_eq!(names, ["金額", "店舗"]);
+        let e = ParquetSource::open(&path, &["金頭".into()]).err().unwrap();
+        assert!(e.contains("did you mean `金額`"), "{e}");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+}

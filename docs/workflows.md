@@ -1,0 +1,109 @@
+# Workflows
+
+A workflow runs actions in order: pipelines, child workflows, SQL statements and file operations. It is the counterpart of an Apache Hop workflow (`.hwf`). A workflow file is TOML with `[[actions]]` and `[[hops]]`; `hoppin run` recognises it by its `actions`.
+
+```toml
+name = "monthly"
+
+[parameters]
+YM = "202611"
+
+[[actions]]
+name = "check file"
+type = "file-exists"
+file = "inbox/sales_${YM}.csv"
+
+[[actions]]
+name = "load"
+type = "pipeline"
+file = "load.toml"
+params = { YM = "${YM}" }
+
+[[actions]]
+name = "archive"
+type = "move-files"
+files = "inbox/sales_*.csv"
+to = "done"
+
+[[actions]]
+name = "no file"
+type = "fail"
+message = "sales_${YM}.csv is missing"
+
+[[hops]]
+from = "check file"
+to = "load"
+
+[[hops]]
+from = "load"
+to = "archive"
+
+[[hops]]
+from = "check file"
+to = "no file"
+when = "failure"
+```
+
+```sh
+hoppin run monthly.toml --param YM=202612
+hoppin run monthly.toml --check   # read the workflow and every pipeline it runs, run nothing
+```
+
+## How a workflow runs
+
+- It starts at the actions that no hop leads to, in file order.
+- After an action, the hops from it are followed in file order: `when = "success"` (the default) if the action succeeded, `"failure"` if it failed, `"always"` either way. The next action runs only after the previous branch has finished, unless the action has `parallel = true`: then its branches run at the same time, the workflow waits for all of them, and the result is a success only if every branch succeeded.
+- The workflow's result is the result of the last action that ran. A failed action with a `failure` hop is therefore handled: if the actions on that route succeed, so does the workflow.
+- `success` and `fail` actions stop the workflow at once with that result.
+- `hoppin run` prints one line per action and exits with 0 on success and 1 on failure. With `--json` it prints the result as JSON: `ok`, `status`, and each action's `name`, `type`, `ok`, `message` and `seconds`.
+
+## Actions
+
+Every action has a `name`, a `type` and an optional `note`. Any action can also have `retries = N` (try again up to N times when it fails), `retry-wait = SECONDS` (wait between tries) and `parallel = true` (see above). Relative paths are relative to the workflow file.
+
+| Type | Keys | What it does |
+|---|---|---|
+| `pipeline` | `file`, `params` | Runs a pipeline definition. Fails if the pipeline fails. Rows its `to-result` steps hand on go to the next pipeline's `from-result` steps. |
+| `workflow` | `file`, `params` | Runs a child workflow. |
+| `sql` | `url`; `sql` or `file` (a `.sql` file read when the action runs; `${...}` is replaced in it too) | Runs SQL on a database. |
+| `file-exists` | `file` | Succeeds if the file exists (`*` and `?` allowed in the file name). |
+| `copy-files` | `files`, `to`, `if-exists`, `subfolders`, `to-file` | Copies the matching files into the folder `to`. When a file of the same name is there: `if-exists = "fail"` (default), `"overwrite"`, `"skip"` or `"rename"` (`name_1.csv`, ...); `overwrite = true` is short for `"overwrite"`. `subfolders = true` also copies matching files in folders below, into the same folders below `to`. `to-file = true`: `to` is the target file name (one file must match). |
+| `move-files` | the same | Moves the matching files, with the same settings. |
+| `delete-files` | `files`, `subfolders` | Deletes the matching files; with `subfolders = true`, also in the folders below. |
+| `create-folder` | `folder` | Creates a folder (and its parents). |
+| `log` | `text` | Writes the text to the output. |
+| `wait` | `seconds` | Waits. |
+| `notify` | `url`, `text` | Posts `{"text": ..., "workflow": ...}` to a webhook (Slack, Teams, or your own). Fails if the webhook cannot be reached or answers with an error, so a failure hop can handle it. |
+| `delete-folder` | `folder` | Deletes the folder and everything in it. A folder that does not exist is a success. |
+| `compare-files` | `file`, `other` | Succeeds when the two files have the same bytes. |
+| `create-file` | `file`; `fail-if-exists` | Creates an empty file. An existing file is kept, or fails the action with `fail-if-exists = true`. |
+| `write-file` | `file`, `text`; `append` | Writes `text` (UTF-8, `${...}` filled in) to the file, creating its folder; `append = true` adds to the end. |
+| `set-variables` | `values` | `values = { YM = "202612" }`: sets values for the actions after it, and for the pipelines and workflows they run (for the parameters those declare, and for the `${NAME}`s a pipeline uses without declaring them). |
+| `check` | `value`, `is`; `to`, `as` | Succeeds when `value` (usually `"${COUNT}"`) compares with `to` as `is` says: `equal`, `not-equal`, `less`, `less-or-equal`, `greater`, `greater-or-equal`, `contains`, `not-contains`, `starts-with`, `ends-with`, `empty`, `not-empty`, `in`, `not-in` (`to` is a comma-separated list). `as = "number"` compares as numbers (otherwise as numbers when both are numbers, else as text). |
+| `row-count` | `url`, `table` or `query`; `is`, `to` | Counts the rows and compares the count with `to` (default 0) as `is` says (default `greater`: succeeds when there are rows). |
+| `check-db` | `url` or `urls` | Succeeds when every connection opens. |
+| `run-tests` | `file` or `files` | Runs [pipeline tests](tests.md); succeeds when every test passes, and the message lists what failed. |
+| `shell` | `command`; `folder` | Runs the command with `sh -c` (Linux, macOS) or `cmd /C` (Windows) in `folder` (default: the workflow's folder); succeeds when it exits with 0. The workflow's values are filled in for `${NAME}` and passed as environment variables; other `${...}` stay for the shell. The last lines of standard error are shown when it fails. |
+| `success` | | Ends the workflow successfully. |
+| `download` | `url`, `file`; `headers` (`{ Accept = "text/csv" }`), `append`, `proxy` (`http://host:port`; otherwise `HTTP_PROXY` / `HTTPS_PROXY`), `insecure` (accept any certificate, for test servers) | Saves what the URL answers (HTTP GET) to the file. An answer other than 2xx fails. |
+| `repeat` | `file`, `params`; `until`, `until-value`, `wait` (seconds between runs), `max` (default 10,000) | Runs a pipeline or workflow again and again. It stops, as a success, after a run in which an `end-repeat` action ran or in which `until` got a value (equal to `until-value` when given); a failed run fails it, and so does reaching `max`. |
+| `end-repeat` | | Tells the `repeat` action that runs this workflow to stop after this run. |
+| `join` | | Where parallel branches meet: waits until every branch is done, then goes on once. It succeeds when each action with a hop into it reached it (a branch whose action failed with a `success` hop makes it fail). |
+| `fail` | `message` | Ends the workflow with a failure and the message. |
+
+`files` takes a path whose last part may contain `*` and `?`, such as `inbox/sales_*.csv`, or a folder (the files in it).
+
+## Parameters
+
+`${NAME}` in any value is replaced, as in [pipelines](pipelines.md#parameters): `--param NAME=VALUE`, then the environment variable `NAME`, then `--env-file`, then the default under `[parameters]`; `${NAME:-text}` gives a fallback. An unknown `--param` is an error that suggests the closest name. `hoppin vars monthly.toml` shows every value and where it came from.
+
+A child pipeline or workflow gets the values of the parameters it declares that the parent also has (a pipeline also those it uses as `${NAME}` without declaring them, as Hop variables reach child pipelines), plus anything listed in `params`. Values in `params` can use the parent's parameters.
+
+## Layout
+
+The web UI's editor (Pipeline page, **New** → **Workflow**) keeps where it draws each action in a `[layout]` section (`action name = [x, y]`), as in pipeline files. Running ignores it, and it can be left out or deleted.
+
+## Importing from Apache Hop
+
+`hoppin hop import monthly.hwf` writes `monthly.hoppin.toml` and imports each pipeline and workflow it runs next to its Hop file (`load.hpl` → `load.hoppin.toml`); see [Moving from Apache Hop](hop-migration.md#hoppin-hop-import).
+

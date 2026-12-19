@@ -3,20 +3,28 @@
 [![CI](https://github.com/kent-tokyo/hoppin/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/kent-tokyo/hoppin/actions/workflows/ci.yml)
 [![codecov](https://codecov.io/gh/kent-tokyo/hoppin/graph/badge.svg)](https://codecov.io/gh/kent-tokyo/hoppin)
 
-[English](README.md) | 日本語
+[English](README.md) | 日本語 | [简体中文](README_zh-Hans.md)
 
-**CJK に強い ETL ツール。** Hoppin は、日本語・中国語・韓国語の業務データを前提に作った、軽量・高速な Rust 製 ETL ツールです。Apache Hop からの乗り換え先として設計しています。
+**シングルバイナリで動く、軽量・高速な ETL ツール。** Hoppin は Rust 製の ETL ツールで、Apache Hop からの乗り換え先として設計しています。CSV・Excel・JSON・Parquet・データベース・REST API から Snowflake・PostgreSQL・MySQL・SQL Server・Oracle などへデータを取り込み、Hop から変換したパイプラインとワークフローを実行し、指定した期間のデータを安全に洗い替えます。どんな文字コードの業務ファイルも読め、日本語・中国語・韓国語のデータには特に強く対応しています。
 
-> Hoppin は開発初期（0.x）です。以下は設計上の目標で、時期は [ROADMAP_ja.md](ROADMAP_ja.md) を参照してください。
+> Hoppin は開発中（0.x、現在のリリースは 0.6.2）です。「プレビュー版」と書いたもの以外は、以下はすべて現在使えます。今後の予定は [ROADMAP_ja.md](ROADMAP_ja.md)、リリースごとの変更点は [CHANGELOG.md](CHANGELOG.md)（英語）を参照してください。
 
-## CJK データに Hoppin を選ぶ理由
+## Hoppin の特長
 
-- **レガシー文字コードの判定と変換**: Shift_JIS / CP932、EUC-JP、GBK / GB18030、Big5、EUC-KR / CP949、UTF-16、UTF-8（BOM 有無）に対応。ストリーミングで読み、メモリ使用量はファイルサイズに依存しない（0.1.0）
+- **軽量・高速**: JVM 不要のシングルバイナリ。[ベンチマーク](benchmarks/README.md)では 1,000 万行の CSV の読み込み・変換が Apache Hop の 4〜6 倍速く、メモリは約 9 MiB
+- **Apache Hop からの移行先**: `hoppin hop analyze` で Hop プロジェクトの移行に必要な作業を報告し、`hoppin hop import` で `.hpl` / `.hwf` を Hoppin のパイプライン・ワークフローに変換、`hoppin hop compare` で出力が一致するかを確認
+- **ファイルから DB・DWH へ**: CSV、Excel（Apache POI で読めないファイルを含む）、JSON、Parquet、REST API、S3、SFTP から Snowflake、PostgreSQL、MySQL / MariaDB、SQL Server、Oracle、SQLite へ。一括ロード、upsert、増分読み込みに対応
+- **安全な洗い替え**: 新しいデータを検証したうえで、指定した月（または日）だけを 1 トランザクションで入れ替え。取込履歴と Webhook 通知付き
+- **パイプライン・ワークフロー・Web エディター**: 結合、ルックアップ、集計、ピボット、緩やかに変化するディメンション、リトライ、スケジュール実行を TOML ファイルまたはビジュアルなキャンバスで
+
+## 多言語・CJK データ
+
+- **レガシー文字コードの判定と変換**: Shift_JIS / CP932、EUC-JP、GBK / GB18030、Big5、EUC-KR / CP949、欧州のコードページ（ハンガリー語・ポーランド語・チェコ語の Windows-1250、Windows-1252 / Latin-1、ISO-8859-2、キリル文字、ギリシャ語、トルコ語、バルト語）、UTF-16、UTF-8（BOM 有無）に対応。ストリーミングで読み、メモリ使用量はファイルサイズに依存しない（0.1.0）
 - **文字化け・データ欠損を出さない**: 不正なバイトや出力先の文字コードにない文字は行番号付きで報告し、黙って落としたり `?` に置き換えたりしない。`縺ゅ≠` のような文字化けらしき値も検出（0.1.0）
-- **Snowflake の CJK 識別子**: 日本語・中国語・韓国語のテーブル名・列名をそのまま引用符付きで扱う（SQL 生成は実装済み、実行は 0.2.0 予定）
+- **Snowflake の CJK 識別子**: 日本語・中国語・韓国語のテーブル名・列名をそのまま引用符付きで扱う（`hoppin replace --execute`）
 - **全角・半角の正規化**: `ＡＢＣ１２３` → `ABC123`、`ｶﾞｲﾄﾞ` → `ガイド` を選択可能。CP932 出力時の波ダッシュ問題（`〜` と `～`）にも対応（0.1.0）
 - **和暦の日付**: `令和8年11月4日`、`令和元年5月1日`、`R8.11.4` を日付として認識（0.1.0）
-- **UI は日本語・英語・簡体字・繁体字・韓国語**（0.4.0 予定）
+- **UI は日本語・英語・簡体字・繁体字・韓国語**（Web UI プレビュー版）
 
 ## クイックスタート: CSV ファイル（0.1.0）
 
@@ -56,9 +64,103 @@ hoppin convert data.csv for_excel.csv --to cp932 --cp932-compat --crlf
 
 gzip 圧縮（`.csv.gz`）のまま読めます。`'data/*.csv'` のようなパターンは OS を問わず Hoppin が展開し、1 件も一致しなければエラーにします。`hoppin doctor` でバージョン・OS・対応文字コードを表示できます（不具合報告用）。
 
-オプション: `--encoding`（既定は自動判定）、`--lang ja|zh-Hans|zh-Hant|ko`（レガシー文字コードの判別を補助）、`--delimiter`、`--header auto|yes|no`、`--null`、`--normalize-width`、`--json`、`--fail-on-invalid`。詳細は `hoppin inspect --help`、`hoppin convert --help`。
+オプション: `--encoding`（既定は自動判定）、`--lang ja|zh-Hans|zh-Hant|ko|hu|de|...`（レガシー文字コードの判別を補助）、`--locale hu|de|en-US|...` または `--decimal comma` / `--date-order dmy`（`1.234,56` や `16.12.2026` など欧州式の数値・日付。ハンガリー式の `2026.12.16.` は常に読める）、`--delimiter`、`--header auto|yes|no`、`--null`、`--normalize-width`、`--json`、`--fail-on-invalid`。詳細は `hoppin inspect --help`、`hoppin convert --help`。
 
 先頭ゼロのコード（`007`、`0120…`）は文字列のまま扱うため、郵便番号や商品コードが数値に変わることはありません。`1,234`、`(1,234)`、`▲1,234`、`△1,234`、`¥1,234` のような金額表記は正確な小数として認識します（浮動小数点は使いません）。`--type 金額=decimal` で列の型を指定すると、合わない値の件数を表示します。`--empty-is-text` を付けると空欄を NULL ではなく空文字として扱います。
+
+## Excel ファイル
+
+`hoppin inspect` と `hoppin convert` は Excel ファイル（`.xlsx`・`.xlsm`・`.xlsb`・`.xls`・`.ods`）も読めます。Apache POI で開けないファイルにも対応しています: Strict OOXML、コードページ指定の Excel 95 `.xls`、中身が HTML や CSV の `.xls`、パスワード付きブック、和暦の日付書式。`hoppin convert old.xls out.xlsx` は日付セル・固定した見出し行・CJK フォント付きの `.xlsx` を書き出します。詳細は [Excel 互換性](docs/excel-compat.ja.md)。
+
+## Snowflake・データベースへの取り込み
+
+月次ファイルのうち指定した月だけを安全に洗い替えます。ファイルをいったん一時テーブルに入れて検査し（期間外の行、空の月、正確な合計）、1 トランザクションでその月を削除・登録します。取込履歴と Webhook 通知にも対応しています。
+
+```sh
+# ドライラン: SQL を表示
+hoppin replace-plan --table SALES.PUBLIC.売上明細 --month-column 対象月 \
+  --columns 対象月,売上日,金額 --sum-columns 金額 \
+  --period this-month,last-month 'data/売上明細表_*.xlsx'
+
+# Snowflake で実行（接続設定は HOPPIN_SNOWFLAKE_* 環境変数）
+hoppin replace --execute …同じオプション… --skip-unchanged --notify-failure https://hooks.slack.com/…
+
+# PostgreSQL / MySQL / MariaDB / SQLite（URL は HOPPIN_DB_URL）
+hoppin db load --mode replace …同じオプション…
+```
+
+詳細は [期間指定の洗い替え](docs/period-replace.ja.md)、[Snowflake](docs/snowflake.ja.md)、[データベース](docs/databases.ja.md)、[通知](docs/notifications.ja.md)。
+
+## パイプラインとワークフロー
+
+パイプラインは、入力・変換・出力のステップを並べた TOML ファイルです。分岐・合流・エラー経路を持つグラフとして実行します。ワークフローは、パイプライン、子ワークフロー、SQL、ファイル操作を順に実行します。
+
+```toml
+format = 1
+name = "売上明細の取込"
+
+[parameters]
+YM = "202611"
+
+[[steps]]
+name = "売上明細"
+type = "excel-input"
+file = "data/売上明細表_${YM}.xlsx"
+
+[[steps]]
+name = "対象行"
+type = "filter"
+condition = "金額 >= 0"
+
+[[steps]]
+name = "出力"
+type = "csv-output"
+file = "out/売上_${YM}.csv"
+```
+
+```sh
+hoppin run 売上.toml --param YM=202612      # パイプラインまたはワークフローを実行
+hoppin run --check 売上.toml                # 各ステップの列を検査（何も書き込まない）
+hoppin run --json --env-file prod.env 月次.toml
+hoppin vars --env-file prod.env 月次.toml   # 実行時に使う値と、その値の出どころを一覧表示
+```
+
+- **ステップ**: CSV・Excel・データベースの入力と出力、`select`、`rename`、`cast`、`filter`、`calc`（正確な 10 進数の計算と 50 以上の関数）、`map`、`if-null`、`sort`、`group-by`、`unique`、`join`、`lookup`、`db-lookup`、`switch`、`append`、`validate`、`sequence`、`split`、`split-rows`、`json-explode`、`pivot`、`unpivot`、`window`（`lag` / `lead`）、`diff`（一致・変更・新規・削除の判定）、`dimension`（緩やかに変化するディメンション、タイプ 2）。行をためるステップは `memory`（既定 256 MB）の範囲に収め、超えた分は一時ファイルに書き出します。
+- **出力はすべて成功するか、何も書かないか**: ファイルは一時的な名前で書き、データベースへの書き込みは 1 トランザクションで行い、最後にまとめて確定します。
+- **ワークフロー**: パイプライン・子ワークフローの実行、SQL、ファイルの確認・コピー・移動・削除、フォルダー作成、ログ、待機、Webhook 通知、成功、失敗。成功時・失敗時・常に進むホップ、`retries`・`retry-wait` による再試行、`parallel = true` による並列実行。
+- **変数**: `--param`、環境変数、`--env-file`、ファイルの既定値の順に優先。`${NAME:-既定値}` で代わりの値を指定できます。`hoppin vars` ではパスワードなどを伏せて表示します。
+- **結果**: 終了コードは 0（成功）、2（除外された行あり）、1（エラー）。`--json` で結果を JSON で出力し、スケジューラーやスクリプトから扱えます。
+
+詳しくは [パイプライン定義](docs/pipelines.ja.md)、[ワークフロー](docs/workflows.ja.md)、[パイプラインのテスト](docs/tests.ja.md)（`hoppin test`: ステップの行を期待する CSV と照合）。
+
+## Python
+
+```python
+import hoppin
+
+hoppin.run("sales.toml", params={"YM": "202611"})        # パイプライン・ワークフローを実行
+hoppin.import_hop("sales.hpl").run(params={"YM": "202611"})  # Apache Hop のファイルを取り込んで実行
+df = hoppin.read_excel("売上.xlsx", sheet="明細").to_pandas()
+(hoppin.scan_csv("orders.csv", encoding="cp932")         # パイプラインを組み立てる
+    .cast(金額="decimal(12,0)")
+    .group_by(["支店"], 合計="sum(金額)")
+    .write_db("postgres://app:${PG_PASSWORD}@db/sales", "支店別売上", mode="upsert"))
+```
+
+行は求められるまで Hoppin のエンジンの中にあり、表は pandas・Polars・Arrow に変換できる。詳しくは [Python](docs/python.ja.md)。
+
+## Apache Hop からの移行
+
+```sh
+hoppin hop analyze ./hop-project            # .hpl / .hwf 1 ファイルでも可
+hoppin hop analyze --json --env dev-env.json ./hop-project
+hoppin hop import sales.hpl                 # -> sales.hoppin.toml
+hoppin hop import monthly.hwf               # ワークフローと、そこから実行するパイプラインをすべて変換
+hoppin run sales.hoppin.toml                # 変換したパイプラインを実行
+hoppin hop compare --hop ~/tools/hop sales.hpl  # Hop と Hoppin の出力を比較
+```
+
+すべてのパイプラインとワークフローを、プロジェクト設定（`project-config.json`、環境ファイル、`metadata/rdbms` の接続）と合わせて読み込み、Hoppin への移行に必要なことを報告します。各パイプライン・ワークフローが現在のバージョンでそのまま移行できるか（Ready / Ready with warnings / Partial / Planned / Unsupported）、Transform・アクションの種類ごとの Hoppin の対応状況、ロードマップの各 Phase で対応できるパイプライン・ワークフローの数、確認が必要な設定（未定義の変数、定義のない接続、実行対象なのに存在しないパイプライン）です。ファイルの変更や実行はしません。`hoppin hop import` はパイプラインを [パイプライン定義](docs/pipelines.ja.md) に、ワークフローを [ワークフロー](docs/workflows.ja.md)（そこから実行するパイプライン・ワークフローも含む）に変換し、`hoppin run` で実行できます。`hoppin hop compare` は Hop と Hoppin の両方で実行して出力を比較します。詳しくは [Apache Hop からの移行](docs/hop-migration.ja.md)。Hop 自身のサンプルプロジェクトをいまどれだけ引き継げるかは [互換性レポート](docs/hop-compat-report.ja.md) を参照。
 
 ## Web UI（プレビュー版）
 
@@ -66,11 +168,45 @@ gzip 圧縮（`.csv.gz`）のまま読めます。`'data/*.csv'` のようなパ
 hoppin serve --open        # http://localhost:4580/
 ```
 
-CSV / TSV ファイルをドロップすると、Hoppin がどう読むかを表示します。判定した文字コードとその確度、区切り文字、列の型、取り分けた行、文字化けの疑い、先頭 200 行です。文字コードと区切り文字は画面で変更できます。「期間置換」タブでは、月次の洗い替えを実行前に確認できます（置き換える月・変更しない月・削除する月と、実行する `hoppin replace` コマンド）。データ中の文字はその言語の字形（日本語・簡体字・繁体字・韓国語）で表示し、画面は ja / en / zh-Hans / zh-Hant / ko に対応しています。サーバーは `127.0.0.1` だけで待ち受け、ファイルがコンピューターの外に出ることはありません。
+CSV / TSV ファイルをドロップすると、Hoppin がどう読むかを表示します。判定した文字コードとその確度、区切り文字、列の型、取り分けた行、文字化けの疑い、先頭 200 行です。文字コードと区切り文字は画面で変更できます。Excel ファイル（`.xlsx`・`.xlsm`・`.xlsb`・`.xls`・`.ods`）では、行番号と列記号つきでシートそのものを表示します。タブでシートを切り替え、行番号のクリックで見出し行を選び、セルをドラッグするとその範囲（`B3:F200`）だけを読みます。Hoppin の読み取り結果も並べて表示します。
+
+「パイプライン」画面はビジュアルエディターです。一覧からステップを追加し、ドラッグで配置してつなぎ（ホップごとに送る行を「すべて・条件に合う行・合わない行・エラーの行」から選択）、各ステップの設定を入力します。Hoppin のパイプラインファイルや Apache Hop の `.hpl`（Hop での配置どおりに描画）を開けます。変更のたびに Hoppin 自身のパーサーで確認し、`hoppin run` で実行できる `.hoppin.toml` をダウンロードできます。ステップの「行をプレビュー」は、そのステップと前のステップだけを実行し、ホップごとに先頭の行を表示します（何も書き込みません）。「実行」はパイプライン全体を実行し、各ステップを通った行数を実行中からキャンバスに表示します。過去の実行は「履歴」に並び、開く・再実行する・CSV や JSON で書き出すことができます。履歴は `hoppin serve` を起動したフォルダの `.hoppin/history.sqlite` に 90 日間保存されます（パスワードは保存しません。`--history FILE`、`--keep-days N`、`--no-history` で変更できます）。失敗した実行は、ロールバックしたのか一部だけ書き込んだのか（どの出力に行が入ったか、再実行でどう復旧するか）を表示します。「停止」で実行を中断でき（何も書き込みません）、失敗したワークフローは失敗したアクションから再開でき、除外された行はすべて CSV でダウンロードできます。「定期実行」では、開いているパイプラインやワークフローを数分ごと・毎日・指定曜日・毎月に実行できます（`hoppin serve` の起動中のみ。停止中に逃した回は、再開時に 1 回だけ実行するか飛ばすかをスケジュールごとに選べ、逃した回数を表示します）。パスワードは定期実行に保存しないため、`hoppin serve` の環境変数で渡すか、資格情報ストアに保存してください。データベース接続は他のパイプラインでも使えるよう保存でき、パスワードはコンピューターの資格情報ストア（macOS のキーチェーン、Windows の資格情報マネージャー、Linux の Secret Service）に保存できます（`--no-keychain` で無効化）。「新規」→「ワークフロー」で、ワークフローも同じキャンバスで編集・実行できます。「新規」からはテンプレートも選べ、「検索」でフォルダ内のパイプラインを探して開けます。「テスト」ではフォルダ内のパイプラインテスト（`*.test.toml`）を一覧・実行し、違う行と列を表示します。列の選択・削除・名前変更・型変換のステップでは、入ってくる列を一覧表示し、表で選択・名前変更・型指定ができます。実行が失敗すると止まったステップを強調表示します。変更は元に戻す・やり直す（Ctrl+Z / Ctrl+Shift+Z）ことができ、ステップを自動で並べ直すこともできます。データベース接続（PostgreSQL・MySQL・MariaDB・SQLite）も接続テスト付きで画面から設定でき、パスワードは画面内だけに保持してファイルには書きません。相対パスは `hoppin serve` を起動したフォルダから読みます。データ中の文字はその言語の字形（日本語・簡体字・繁体字・韓国語）で表示し、画面は ja / en / zh-Hans / zh-Hant / ko に対応しています。サーバーは `127.0.0.1` だけで待ち受け、ファイルがコンピューターの外に出ることはありません。
 
 Windows では、[GitHub Release](https://github.com/kent-tokyo/hoppin/releases) の `hoppin-<version>-windows-x64.zip` を展開し、`start-hoppin.bat` をダブルクリックします。ブラウザーが開き、コンソール画面を閉じると Hoppin が終了します。`start-hoppin.bat 4581` で別のポートを使えます。
 
+定期実行を誰も起動しなくても動かすには、`hoppin service install --folder DIR` で `hoppin serve` をコンピューターの起動時に自分のアカウントで立ち上げます（Linux は systemd ユーザーユニット、macOS は launchd エージェント、Windows は起動時のタスク スケジューラ タスク。`--dry-run` で設定内容を確認、`hoppin service uninstall` で削除）。`hoppin serve --folder DIR` は現在のフォルダではなく DIR で動作します。
+
 UI の開発方法は [web/README.md](web/README.md) を参照してください。
+
+## AI クライアント（MCP）
+
+`hoppin mcp` は標準入出力で動く [Model Context Protocol](https://modelcontextprotocol.io/) サーバーです。Claude などの AI クライアントから、ファイルの検査、変換、ロードの計画、パイプラインとワークフローの確認と実行、Apache Hop プロジェクトの解析と取り込みを Hoppin で実行できます。Claude Desktop の設定（`claude_desktop_config.json`）:
+
+```json
+{
+  "mcpServers": {
+    "hoppin": { "command": "hoppin", "args": ["mcp", "--root", "/Users/me/data"] }
+  }
+}
+```
+
+Claude Code: `claude mcp add hoppin -- hoppin mcp --root ~/data`
+
+| ツール | 内容 |
+| --- | --- |
+| `doctor` | バージョン、文字コード、接続先 |
+| `inspect` | CSV / TSV / Excel ファイルの読み取り結果（JSON） |
+| `convert` | 新しい CSV / .xlsx ファイルを書き出す（上書きしない） |
+| `replace_plan` | Snowflake の期間洗い替えのドライラン |
+| `db_check` | CJK の文字が失われるデータベース設定の確認 |
+| `db_load_plan` | データベースへのロードのドライラン |
+| `pipeline_check` | パイプラインやワークフローを実行せずに確認（`hoppin run --check`） |
+| `hop_analyze` | Apache Hop のプロジェクトやファイルを Hoppin へ移す見通し（JSON） |
+| `hop_import` | Hop のパイプライン、ワークフロー、ユニットテストを Hoppin の定義に変換（新しいファイルだけ） |
+| `replace_execute`、`db_load_execute` | ロードを実行（`--allow-execute` を付けたときだけ） |
+| `run_execute`、`test_execute` | パイプラインやワークフロー、パイプラインテストを実行（`--allow-execute` を付けたときだけ） |
+
+既定は安全側です。データを変更するツールは、`--allow-execute` を付けて起動しない限り提供しません。オプションはツールごとの許可リストで確認するため、クライアントが `--execute` を足すことはできません。`convert` と `hop_import` は新しいファイルだけを書きます。`--root DIR` を指定すると、すべてのパスをそのフォルダー内に限定します。パイプライン、ワークフロー、テストの中に書かれたファイルや、そこから実行する定義も対象です（実行中にしか決まらない `${NAME}` を含むパスは拒否します）。`shell` アクションを含むワークフローは実行しません。接続設定はクライアントがサーバーを起動するときの環境変数（`env` に設定する `HOPPIN_DB_URL`、`HOPPIN_SNOWFLAKE_*`）からだけ読むため、パスワードが会話に入ることはありません。
 
 ## リポジトリ構成
 
@@ -79,10 +215,11 @@ UI の開発方法は [web/README.md](web/README.md) を参照してください
 | `crates/hoppin-core` | 共通データモデル |
 | `crates/hoppin-engine` | 実行エンジン |
 | `crates/hoppin-hop` | Apache Hop（`.hpl` / `.hwf`）互換 |
-| `crates/hoppin-excel` | Excel 処理 |
+| `crates/hoppin-excel` | Excel の読み込みと `.xlsx` 出力 |
 | `crates/hoppin-csv` | CSV・テキストファイル処理 |
 | `crates/hoppin-encoding` | 多言語・文字コード |
 | `crates/hoppin-snowflake` | Snowflake 連携 |
+| `crates/hoppin-db` | PostgreSQL / MySQL / MariaDB / SQLite 連携 |
 | `crates/hoppin-server` | Web UI サーバーと API（Axum、UI を同梱） |
 | `crates/hoppin-cli` | CLI（パッケージ・バイナリ名 `hoppin`） |
 | `crates/hoppin-python` | Python Binding（PyO3） |

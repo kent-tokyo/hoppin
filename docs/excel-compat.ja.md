@@ -64,13 +64,23 @@ Hop と同等にするために Hoppin が足す必要があるもの: **パス�
 5. **古い `.xls` のコードページ指定**（#1）: `--xls-codepage 932` を Calamine の `force_codepage` に渡す。
 6. **独自の安全上限**（#7）: 展開後サイズとセル数の上限（設定可）。エラーには上限と設定名を出す。
 7. **形式ごとの値の正規化**: ODS の ISO 日付（#5）、1904 年日付システム（#11）、ふりがなを値に混ぜない（#10）。
-8. **本体への還元**: Calamine が `Simple.xlsb` を読めない問題を報告・修正（#4）。
+8. **本体への還元**: Calamine が `Simple.xlsb` を読めない問題を報告・修正（#4）。Hoppin では対応済み: このファイルは Excel 2007 Beta 2 で作られ、`BrtBundleSh` レコードのリレーションシップ ID の前に 4 バイト余分な欄がある。Calamine が "Unrecognized sheet relationship id" を返したとき、Hoppin はパッケージの複製をメモリ上で作り、そのレコードを書き直して読む（`xlsbfix.rs`）。本体へはまだ報告していない。
 
-0.2.0 の後: BIFF2〜4 のワークシート（#2）、ふりがなを別の列として出す機能（日本語の名前の並べ替えに使える）、Excel への書き出し。
+0.2.0 の後: BIFF2〜4 のワークシート（#2）、ふりがなを別の列として出す機能（日本語の名前の並べ替えに使える）。
+
+Excel への書き出しは実装済み: `.xlsx` 出力（`hoppin convert … out.xlsx` とエンジンの `XlsxSink`）は elixcee のストリーミング書き込みを使い、日付は日付セル、見出し行は太字・固定・フィルター付き、列幅は CJK 文字を 2 文字分として計算し、既定フォントは `--lang` か列名から CJK 向けのものを選ぶ。
+
+### 実装状況
+
+`hoppin-excel` に実装済み（`hoppin inspect` でスプレッドシートを読める）: 1（出力は行単位で、Arrow のバッチはまだ。`.xls` と `.ods` は範囲全体で読む）、3、4、5、6（セル数の上限 `--max-cells`）、7。2 は `.xlsx` / `.xlsm` / `.xlsb` に対応（Agile / Standard 暗号化。`office-crypto` クレートを使う。パスワードは `--password-env 変数名` で渡す。復号したパッケージはメモリに置く）。`.xls`（RC4 と RC4 CryptoAPI。Hoppin 自身のコード `xlscrypt.rs` で復号する。Excel 既定のパスワード `VelvetSweatshop` で保護されたファイルはパスワードなしで開く。XOR 難読化は分かりやすいエラーにする）にも対応。未実装: 8。
+
+レイアウトの指定（特記のない限り全形式）: `--header-rows N` は複数のヘッダー行を 1 つの列名にまとめる（`売上_数量`）。`--data-start N` はデータより上の行を飛ばす。`--range B3:F200` はそのセルだけを読む（`B3:F` は最終行まで、`A:F` は列全体。見出し行は範囲の中で探し、行番号はシートのまま）。`--merged fill` は結合範囲の値を範囲内の全セルに入れる。`--skip-hidden` は非表示の行・列を除く。結合範囲と非表示行は、`.xlsx` ではワークシートの XML から（セル値を除いてもう一度読む）、`.xls` では `MERGEDCELLS`・`ROW`・`COLINFO` レコードから取る。`.xlsb` と `.ods` では、この 2 つの指定は分かりやすいエラーになる。数式セルは POI と同じく、ファイルに保存された値を読む。`hoppin inspect` は値が保存されていない数式セル（openpyxl など計算しないツールが書いたファイル）の数を表示する。これらは空として読まれる。`.xls`・`.ods`・暗号化ブックは全体を読むので、推定メモリが `--max-memory`（既定 2 GB）を超えると分かりやすいメッセージで止める。`.xlsx` と `.xlsb` はストリーミングで読むので制限しない。
+
+実装中に見つけた問題: Calamine 0.40 は Excel 95（BIFF5）の `FORMAT` レコードの文字列長を 16 ビットとして読む（BIFF5 では 8 ビット）。書式文字列が欠けて、ただの数値が日付になる（POI の `testEXCEL_95.xls` で 1、2、3 が 1900-01-01、1900-01-02… になる）。また Calamine は `.xls` のセルがどの書式を使うかを返さない。そこで Hoppin は `.xls` の `FORMAT`・`XF`・セルのレコードを自分で読み、セルごとに独自の判定で日付か数値かを決める。これで `.xls` の和暦書式も日付として読める。Calamine 本体に [tafia/calamine#870](https://github.com/tafia/calamine/issues/870) として報告し、修正を [tafia/calamine#873](https://github.com/tafia/calamine/pull/873) で提案済み。
 
 ## フィクスチャ計画
 
-置き場所は `fixtures/excel/`。フィクスチャごとに、テストで期待する値（シート名、先頭の数行、列の型）を隣の `.expected.json` に書く。
+置き場所は `fixtures/excel/`。期待する値（シート名、ヘッダー、セルの値、エラー）は `crates/hoppin-excel/tests/fixtures.rs` に書く。各ファイルの作り方は `fixtures/excel/README.md` にある。
 
 | フィクスチャ | ケース | 入手元 |
 |---|---|---|
@@ -98,7 +108,7 @@ Hop と同等にするために Hoppin が足す必要があるもの: **パス�
 
 ### 実際のファイル
 
-ネット上で見つけた公開ファイルは、URL・SHA-256・ライセンス・出典表記とともに [`fixtures/excel/real-world.toml`](../fixtures/excel/real-world.toml) に記録する。リポジトリには入れず、テストは `HOPPIN_REAL_FIXTURES=1` のときにダウンロードしてハッシュを確認し、`target/real-fixtures/` にキャッシュする。再利用を認めるライセンスのファイルだけを載せる。
+ネット上で見つけた公開ファイルは、URL・SHA-256・ライセンス・出典表記とともに [`fixtures/excel/real-world.toml`](../fixtures/excel/real-world.toml) に記録する。リポジトリには入れず、テストは `HOPPIN_REAL_FIXTURES=1` のときにダウンロードしてハッシュを確認し、`target/real-fixtures/` にキャッシュする。再利用を認めるライセンスのファイルだけを載せる。実行は `HOPPIN_REAL_FIXTURES=1 cargo test -p hoppin-excel --test real_world`。
 
 | ファイル | 実際の形式 | ケース | ライセンス |
 |---|---|---|---|

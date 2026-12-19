@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<pipeline>
+  <info>
+    <name>まとめ読込</name>
+  </info>
+  <order>
+    <hop><from>月別売上</from><to>出力</to><enabled>Y</enabled></hop>
+  </order>
+  <transform>
+    <name>月別売上</name>
+    <type>TextFileInput2</type>
+    <file>
+      <name>${Internal.Entry.Current.Folder}</name>
+      <filemask>売上_2026.*\.csv</filemask>
+      <exclude_filemask/>
+      <file_required>N</file_required>
+      <include_subfolders>N</include_subfolders>
+    </file>
+    <file_type>CSV</file_type>
+    <separator>,</separator>
+    <enclosure>"</enclosure>
+    <header>Y</header>
+    <encoding>UTF-8</encoding>
+  </transform>
+  <transform>
+    <name>出力</name>
+    <type>TextFileOutput</type>
+    <separator>,</separator>
+    <enclosure>"</enclosure>
+    <header>Y</header>
+    <encoding>UTF-8</encoding>
+    <file>
+      <name>${Internal.Entry.Current.Folder}/out/まとめ</name>
+      <extention>csv</extention>
+    </file>
+    <fields>
+    </fields>
+  </transform>
+</pipeline>

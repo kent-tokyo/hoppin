@@ -1,0 +1,2142 @@
+//! Import of Hop's value transforms (Calculator, String operations,
+//! Replace in string, Value mapper, If null, ...) as `calc`, `map` and
+//! `if-null` steps.
+
+use hoppin_engine::definition::{PivotColumn, StepDef, StepKind};
+
+use crate::import::{column, hop_type, literal, named};
+use crate::model::Step;
+use crate::xml::Element;
+
+/// Text of a child element; `None` when missing or empty.
+fn txt<'a>(e: &'a Element, name: &str) -> Option<&'a str> {
+    e.text_of(name).map(str::trim).filter(|t| !t.is_empty())
+}
+
+fn flag(e: &Element, name: &str) -> bool {
+    matches!(
+        txt(e, name).map(|t| t.to_ascii_lowercase()).as_deref(),
+        Some("y" | "yes" | "true")
+    )
+}
+
+fn fields(e: &Element) -> Vec<&Element> {
+    e.child("fields")
+        .map(|f| f.children_named("field").collect())
+        .unwrap_or_default()
+}
+
+/// Add a checksum: a `calc` with `md5(...)`, `crc32(...)` and so on over
+/// the listed fields.
+fn checksum(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>, String> {
+    let e = &s.element;
+    let kind = txt(e, "checksumtype").unwrap_or("CRC32");
+    let func = match kind.to_ascii_uppercase().as_str() {
+        "CRC32" => "crc32",
+        "ADLER32" => "adler32",
+        "MD5" => "md5",
+        "SHA-1" | "SHA1" => "sha1",
+        "SHA-256" | "SHA256" => "sha256",
+        "SHA-384" | "SHA384" => "sha384",
+        "SHA-512" | "SHA512" => "sha512",
+        other => return Err(format!("checksum type {other} is not supported")),
+    };
+    let target = txt(e, "resultfieldName")
+        .or_else(|| txt(e, "resultFieldName"))
+        .ok_or("no result field")?;
+    let names: Vec<String> = fields(e)
+        .iter()
+        .filter_map(|f| txt(f, "name"))
+        .map(column)
+        .collect();
+    if names.is_empty() {
+        return Err("no fields listed (Hop then uses every field); list them".into());
+    }
+    let mut expr = format!("{func}({})", names.join(", "));
+    if !matches!(func, "crc32" | "adler32") {
+        match txt(e, "resultType").unwrap_or("hexadecimal") {
+            "hexadecimal" => {}
+            // Hop's "string": the bytes in decimal, joined with `-`.
+            "string" => expr = format!("hex_bytes({expr})"),
+            other => notes.push(format!(
+                "{}: the checksum is written as hexadecimal text, not as {other}",
+                s.name
+            )),
+        }
+    }
+    Ok(vec![StepDef {
+        name: s.name.clone(),
+        kind: StepKind::Calc {
+            columns: vec![(target.to_string(), expr)],
+        },
+        note: None,
+    }])
+}
+
+/// Coalesce: the first non-empty value of several fields.
+fn coalesce(s: &Step) -> Result<Vec<StepDef>, String> {
+    let e = &s.element;
+    let mut columns = Vec::new();
+    let mut casts = Vec::new();
+    let mut remove = Vec::new();
+    for f in fields(e) {
+        let name = txt(f, "name").ok_or("a result field without a name")?;
+        let inputs: Vec<&str> = txt(f, "input")
+            .unwrap_or_default()
+            .split(',')
+            .map(str::trim)
+            .filter(|x| !x.is_empty())
+            .collect();
+        if inputs.is_empty() {
+            return Err(format!("field `{name}`: no input fields"));
+        }
+        let args: Vec<String> = inputs.iter().map(|i| column(i)).collect();
+        // coalesce() needs two arguments.
+        let expr = if args.len() == 1 {
+            args[0].clone()
+        } else {
+            format!("coalesce({})", args.join(", "))
+        };
+        columns.push((name.to_string(), expr));
+        if let Some(t) = txt(f, "type").filter(|t| *t != "None") {
+            let ty = hop_type(t, None, None).ok_or_else(|| format!("type {t} is not supported"))?;
+            casts.push((
+                name.to_string(),
+                hoppin_engine::definition::parse_type(&ty)?,
+            ));
+        }
+        if flag(f, "remove") {
+            for i in inputs {
+                if i != name && !remove.iter().any(|r: &String| r == i) {
+                    remove.push(i.to_string());
+                }
+            }
+        }
+    }
+    if columns.is_empty() {
+        return Err("no fields".into());
+    }
+    let mut out = vec![StepDef {
+        name: s.name.clone(),
+        kind: StepKind::Calc { columns },
+        note: None,
+    }];
+    if !casts.is_empty() {
+        out.push(StepDef {
+            name: named(&s.name, "types"),
+            kind: StepKind::Cast { columns: casts },
+            note: None,
+        });
+    }
+    if !remove.is_empty() {
+        out.push(StepDef {
+            name: named(&s.name, "remove"),
+            kind: StepKind::Remove { columns: remove },
+            note: None,
+        });
+    }
+    Ok(out)
+}
+
+/// Concat fields: a `calc` column joining the fields like a CSV line.
+fn concat_fields(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>, String> {
+    let e = &s.element;
+    let cf = e.child("ConcatFields");
+    let target = cf
+        .and_then(|c| txt(c, "targetFieldName"))
+        .ok_or("no target field")?;
+    let list = fields(e);
+    let names: Vec<&str> = list.iter().filter_map(|f| txt(f, "name")).collect();
+    if names.is_empty() {
+        return Err("no fields to join".into());
+    }
+    if list.iter().any(|f| {
+        txt(f, "format").is_some_and(|x| x != "#")
+            || txt(f, "trim_type").is_some_and(|x| x != "none")
+    }) {
+        notes.push(format!(
+            "{}: field formats and trimming are not applied; values are joined as they are",
+            s.name
+        ));
+    }
+    // A separator or enclosure may be a space: not trimmed.
+    let sep = e.text_of("separator").unwrap_or_default();
+    let enc = e.text_of("enclosure").unwrap_or_default();
+    let forced = flag(e, "enclosure_forced") || flag(e, "force_enclosure");
+    let expr = if forced && !enc.is_empty() {
+        let doubled = if flag(e, "enclosure_fix_disabled") {
+            enc.to_string()
+        } else {
+            format!("{enc}{enc}")
+        };
+        let parts: Vec<String> = names
+            .iter()
+            .map(|n| {
+                format!(
+                    "{}, replace(to_text({}), {}, {}), {}",
+                    text(enc),
+                    column(n),
+                    text(enc),
+                    text(&doubled),
+                    text(enc)
+                )
+            })
+            .collect();
+        format!("concat({})", parts.join(&format!(", {}, ", text(sep))))
+    } else {
+        let cols: Vec<String> = names.iter().map(|n| column(n)).collect();
+        format!(
+            "csv_line({}, {}, {})",
+            text(sep),
+            text(enc),
+            cols.join(", ")
+        )
+    };
+    let mut out = vec![StepDef {
+        name: s.name.clone(),
+        kind: StepKind::Calc {
+            columns: vec![(target.to_string(), expr)],
+        },
+        note: None,
+    }];
+    if cf.is_some_and(|c| flag(c, "removeSelectedFields")) {
+        out.push(StepDef {
+            name: crate::import::named(&s.name, "remove"),
+            kind: StepKind::Remove {
+                columns: names.iter().map(|n| n.to_string()).collect(),
+            },
+            note: None,
+        });
+    }
+    Ok(out)
+}
+
+/// A text literal for an expression.
+fn text(s: &str) -> String {
+    literal(s, "String")
+}
+
+/// Steps for one of the transforms this module handles; `None` for others.
+pub(crate) fn standard(s: &Step, notes: &mut Vec<String>) -> Option<Result<Vec<StepDef>, String>> {
+    let e = &s.element;
+    let step = |kind: StepKind| StepDef {
+        name: s.name.clone(),
+        kind,
+        note: None,
+    };
+    let calc = |columns: Vec<(String, String)>| -> Result<Vec<StepDef>, String> {
+        if columns.is_empty() {
+            return Ok(vec![step(StepKind::Pass)]);
+        }
+        Ok(vec![step(StepKind::Calc { columns })])
+    };
+    Some(match s.type_id.as_str() {
+        "Calculator" => calculator(s, notes),
+        "StringOperations" => fields(e)
+            .into_iter()
+            .map(string_operation)
+            .collect::<Result<Vec<_>, _>>()
+            .and_then(calc),
+        "ReplaceString" => fields(e)
+            .into_iter()
+            .map(replace_string)
+            .collect::<Result<Vec<_>, _>>()
+            .and_then(calc),
+        "StringCut" => fields(e)
+            .into_iter()
+            .map(string_cut)
+            .collect::<Result<Vec<_>, _>>()
+            .and_then(calc),
+        "SetValueConstant" => fields(e)
+            .into_iter()
+            .map(|f| {
+                let name = txt(f, "name").ok_or("a field without a name")?;
+                let value = if flag(f, "set_empty_string") {
+                    ""
+                } else {
+                    txt(f, "value").unwrap_or("")
+                };
+                Ok((name.to_string(), text(value)))
+            })
+            .collect::<Result<Vec<_>, String>>()
+            .and_then(calc),
+        "NullIf" => fields(e)
+            .into_iter()
+            .map(|f| {
+                let name = txt(f, "name").ok_or("a field without a name")?;
+                let value = txt(f, "value").unwrap_or("");
+                Ok((
+                    name.to_string(),
+                    format!("null_if({}, {})", column(name), text(value)),
+                ))
+            })
+            .collect::<Result<Vec<_>, String>>()
+            .and_then(calc),
+        "Formula" => formula(s),
+        "ValueMapper" => value_mapper(s),
+        "RowsToResult" => Ok(vec![StepDef {
+            name: s.name.clone(),
+            kind: StepKind::ToResult,
+            note: None,
+        }]),
+        "RowsFromResult" => from_result(s),
+        // Rows handed in by the pipeline that runs this one (Kafka
+        // consumer, ...): result rows in Hoppin.
+        "Injector" => {
+            notes.push(format!(
+                "{}: the rows come from the pipeline that runs this one, as result rows (`from-result`)",
+                s.name
+            ));
+            from_result(s)
+        }
+        // A sub-pipeline run on its own: its rows come from and go back
+        // to the pipeline that runs it (Simple mapping imports place it
+        // inline instead).
+        "MappingInput" => {
+            notes.push(format!(
+                "{}: the rows come from the pipeline that runs this one, as result rows (`from-result`); a Simple mapping that calls this file places its transforms inline",
+                s.name
+            ));
+            from_result(s)
+        }
+        "MappingOutput" => Ok(vec![StepDef {
+            name: s.name.clone(),
+            kind: StepKind::ToResult,
+            note: None,
+        }]),
+        "IfNull" => if_null(s, notes),
+        "SortRows" => sort_rows(s, notes),
+        // Rows from every input are merged by the hops; sorting them by the
+        // same fields gives the merged order.
+        "SortedMerge" => sort_rows(s, notes),
+        "GroupBy" | "MemoryGroupBy" => group_by(s, &Default::default()),
+        "Unique" | "UniqueRowsByHashSet" => unique(s, notes),
+        "MergeJoin" => merge_join(s, notes),
+        "StreamLookup" => stream_lookup(s, notes),
+        "SwitchCase" => switch_case(s),
+        "Validator" => validator(s, notes),
+        "ConcatFields" => concat_fields(s, notes),
+        "Coalesce" => coalesce(s),
+        "CheckSum" => checksum(s, notes),
+        "Sequence" | "FieldsChangeSequence" => sequence(s),
+        "FieldSplitter" => field_splitter(s, notes),
+        "SplitFieldToRows3" => split_to_rows(s),
+        "Normaliser" => normaliser(s),
+        "Denormaliser" => denormaliser(s, notes),
+        "AnalyticQuery" => analytic_query(s),
+        "MergeRows" => merge_rows(s),
+        "DataGrid" | "RowGenerator" => grid(s, notes),
+        "RandomValue" => random_value(s, notes),
+        "DetectLastRow" => Ok(vec![step(StepKind::DetectLastRow {
+            column: txt(e, "resultfieldname").map(str::to_string),
+        })]),
+        "CloneRow" => (|| {
+            let count_column = if flag(e, "nrcloneinfield") {
+                Some(
+                    txt(e, "nrclonefield")
+                        .ok_or("no clone count field")?
+                        .to_string(),
+                )
+            } else {
+                None
+            };
+            let count = if count_column.is_some() {
+                0
+            } else {
+                txt(e, "nrclones")
+                    .unwrap_or("0")
+                    .parse::<i64>()
+                    .map_err(|_| "clone count must be an integer")?
+            };
+            let flag_name = if flag(e, "addcloneflag") {
+                Some(
+                    txt(e, "cloneflagfield")
+                        .ok_or("no clone flag field")?
+                        .to_string(),
+                )
+            } else {
+                None
+            };
+            let number = if flag(e, "addclonenum") {
+                Some(
+                    txt(e, "clonenumfield")
+                        .ok_or("no clone number field")?
+                        .to_string(),
+                )
+            } else {
+                None
+            };
+            Ok(vec![step(StepKind::CloneRows {
+                count,
+                count_column,
+                flag: flag_name,
+                number,
+            })])
+        })(),
+        "RepeatFields" => repeat_fields(s),
+        "Abort" => {
+            match txt(e, "abort_option") {
+                Some("ABORT") | Some("SAFE_STOP") => notes.push(format!(
+                    "{}: Hop stops the run without an error here ({}); Hoppin ends it with an error and writes nothing",
+                    s.name,
+                    txt(e, "abort_option").unwrap_or_default()
+                )),
+                _ => {}
+            }
+            let threshold = match txt(e, "row_threshold") {
+                None => Ok(0),
+                Some(t) => t
+                    .parse::<u64>()
+                    .map_err(|_| format!("the row threshold `{t}` is not a whole number")),
+            };
+            threshold.map(|threshold| {
+                vec![step(StepKind::Abort {
+                    threshold,
+                    message: txt(e, "message").map(str::to_string),
+                })]
+            })
+        }
+        "WriteToLog" => {
+            let limit = flag(e, "limitRows")
+                .then(|| txt(e, "limitRowsNumber").and_then(|n| n.parse().ok()))
+                .flatten();
+            Ok(vec![step(StepKind::Log {
+                columns: fields(e)
+                    .into_iter()
+                    .filter_map(|f| txt(f, "name").map(str::to_string))
+                    .collect(),
+                limit,
+                message: txt(e, "logmessage").map(str::to_string),
+            })])
+        }
+        "DetectEmptyStream" => Ok(vec![step(StepKind::DetectEmpty)]),
+        "BlockingTransform" | "BlockUntilTransformsFinish" => {
+            notes.push(format!(
+                "{}: not needed in Hoppin (outputs are written together when the run ends); kept as a pass-through step",
+                s.name
+            ));
+            Ok(vec![step(StepKind::Pass)])
+        }
+        "Append" => {
+            let head = txt(e, "head_name").ok_or("no head transform");
+            let tail = txt(e, "tail_name").ok_or("no tail transform");
+            match (head, tail) {
+                (Ok(head), Ok(tail)) => Ok(vec![step(StepKind::Append {
+                    head: head.to_string(),
+                    tail: tail.to_string(),
+                    memory: None,
+                })]),
+                (Err(e), _) | (_, Err(e)) => Err(e.to_string()),
+            }
+        }
+        _ => return None,
+    })
+}
+
+/// Data grid (rows in the transform) and Generate rows (one row, `limit`
+/// times) as a `data-grid` step, then a `cast` for typed fields.
+/// Hop's Repeat fields as `repeat`.
+fn repeat_fields(s: &Step) -> Result<Vec<StepDef>, String> {
+    let e = &s.element;
+    let group: Vec<String> = e
+        .child("group_fields")
+        .map(|g| {
+            g.children_named("group_field")
+                .map(|f| f.text.trim().to_string())
+                .filter(|t| !t.is_empty())
+                .collect()
+        })
+        .unwrap_or_default();
+    let mut columns = Vec::new();
+    for f in e
+        .child("repeats")
+        .map(|r| r.children_named("field").collect::<Vec<_>>())
+        .unwrap_or_default()
+    {
+        let from = txt(f, "source_field").ok_or("a field without a source")?;
+        let to = txt(f, "target_field").unwrap_or(from);
+        let take = match txt(f, "type").unwrap_or("previous") {
+            "previous" => hoppin_engine::repeat::Take::First,
+            "previous_when_null" => hoppin_engine::repeat::Take::NotNull,
+            "current_when_indicated" => {
+                let ind = txt(f, "indicator_field_name")
+                    .ok_or_else(|| format!("`{to}`: no indicator field"))?;
+                let value = f.text_of("indicator_value").unwrap_or("");
+                hoppin_engine::repeat::Take::When(format!("{} = {}", column(ind), text(value)))
+            }
+            other => {
+                return Err(format!(
+                    "`{to}`: repeat type `{other}` is not supported yet"
+                ));
+            }
+        };
+        columns.push(hoppin_engine::repeat::RepeatColumn {
+            to: to.to_string(),
+            from: from.to_string(),
+            take,
+        });
+    }
+    if columns.is_empty() {
+        return Err("no fields to repeat".into());
+    }
+    Ok(vec![StepDef {
+        name: s.name.clone(),
+        kind: StepKind::Repeat { group, columns },
+        note: None,
+    }])
+}
+
+/// Hop's Generate random value: one `calc` column per field.
+fn random_value(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>, String> {
+    let e = &s.element;
+    if txt(e, "seed").is_some() {
+        notes.push(format!(
+            "{}: the seed is not carried over; values differ on each run",
+            s.name
+        ));
+    }
+    let mut columns = Vec::new();
+    for f in fields(e) {
+        let name = txt(f, "name").ok_or("a field without a name")?;
+        let ty = txt(f, "type").unwrap_or("");
+        let expr = match ty.to_ascii_lowercase().as_str() {
+            "random number" => "random()",
+            "random integer" => "random_int()",
+            "random string" => "random_text()",
+            "random uuid" | "random uuid4" => "uuid()",
+            other => {
+                return Err(format!(
+                    "field `{name}`: random type `{other}` is not supported yet"
+                ));
+            }
+        };
+        columns.push((name.to_string(), expr.to_string()));
+    }
+    if columns.is_empty() {
+        return Ok(vec![StepDef {
+            name: s.name.clone(),
+            kind: StepKind::Pass,
+            note: None,
+        }]);
+    }
+    Ok(vec![StepDef {
+        name: s.name.clone(),
+        kind: StepKind::Calc { columns },
+        note: None,
+    }])
+}
+
+/// `000042` → `42`, `-007` → `-7`, `000` → `0`; other text as it is.
+fn without_leading_zeros(v: &str) -> String {
+    let (sign, digits) = match v.trim().strip_prefix('-') {
+        Some(d) => ("-", d),
+        None => ("", v.trim()),
+    };
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return v.to_string();
+    }
+    let rest = digits.trim_start_matches('0');
+    if rest.is_empty() {
+        "0".into()
+    } else {
+        format!("{sign}{rest}")
+    }
+}
+
+fn grid(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>, String> {
+    let e = &s.element;
+    let fields = fields(e);
+    let mut columns = Vec::new();
+    let mut casts = Vec::new();
+    let mut dates: Vec<(String, String)> = Vec::new();
+    let mut fixed: Vec<(usize, usize, usize)> = Vec::new();
+    // Whole numbers written with leading zeros (format `000000`).
+    let mut padded: Vec<usize> = Vec::new();
+    for f in &fields {
+        let name = txt(f, "name").ok_or("a field without a name")?;
+        // A date with a format mask: read with that pattern (a time in the
+        // mask makes it a timestamp, as Hop dates carry a time).
+        if let (Some(t @ ("Date" | "Timestamp")), Some(mask)) = (txt(f, "type"), txt(f, "format"))
+            && hoppin_engine::funcs::check_date_pattern(mask).is_ok()
+        {
+            let timed = t == "Timestamp" || mask.contains(['H', 'm', 's']);
+            dates.push((
+                name.to_string(),
+                format!(
+                    "{}({}, '{}')",
+                    if timed { "to_timestamp" } else { "to_date" },
+                    column(name),
+                    mask.replace('\'', "''")
+                ),
+            ));
+            columns.push(name.to_string());
+            continue;
+        }
+        if txt(f, "type") == Some("Binary") {
+            notes.push(format!(
+                "{}: field `{name}` is binary in Hop; Hoppin keeps the text as written",
+                s.name
+            ));
+            columns.push(name.to_string());
+            continue;
+        }
+        if let Some(t) = txt(f, "type").filter(|t| *t != "String" && *t != "None") {
+            let ty = hop_type(t, txt(f, "length"), txt(f, "precision"))
+                .ok_or_else(|| format!("field `{name}`: type {t} is not supported"))?;
+            // A number shown with fixed decimals (`0.00`): a decimal keeps
+            // them ("2.50"), if every value fits (checked below).
+            let scale = txt(f, "format")
+                .filter(|_| t == "Number")
+                .and_then(|m| m.split_once('.'))
+                .filter(|(int, frac)| {
+                    int.chars().all(|c| "#0".contains(c))
+                        && !frac.is_empty()
+                        && frac.chars().all(|c| c == '0')
+                })
+                .map(|(_, frac)| frac.len());
+            if let Some(n) = scale {
+                fixed.push((casts.len(), columns.len(), n));
+            }
+            casts.push((
+                name.to_string(),
+                hoppin_engine::definition::parse_type(&ty)?,
+            ));
+            let zeros = txt(f, "format").is_some_and(|m| {
+                t == "Integer" && !m.is_empty() && m.chars().all(|c| "#0".contains(c))
+            });
+            if zeros {
+                padded.push(columns.len());
+            }
+            if txt(f, "format").is_some() && scale.is_none() && !zeros {
+                notes.push(format!(
+                    "{}: field `{name}` has a format mask; Hoppin reads ISO dates and plain numbers, so check the values",
+                    s.name
+                ));
+            }
+        }
+        if flag(f, "set_empty_string") {
+            notes.push(format!(
+                "{}: field `{name}` is an empty string in Hop; Hoppin reads an empty value as NULL",
+                s.name
+            ));
+        }
+        columns.push(name.to_string());
+    }
+    let (rows, repeat) = if s.type_id == "DataGrid" {
+        let rows: Vec<Vec<String>> = e
+            .child("data")
+            .map(|d| {
+                d.children_named("line")
+                    .map(|l| {
+                        let mut items: Vec<String> =
+                            l.children_named("item").map(|i| i.text.clone()).collect();
+                        items.resize(columns.len(), String::new());
+                        for &i in &padded {
+                            items[i] = without_leading_zeros(&items[i]);
+                        }
+                        items
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        (rows, 1)
+    } else {
+        if flag(e, "never_ending") {
+            return Err("rows are generated without end (never ending); Hoppin runs end when the input ends".into());
+        }
+        let limit = txt(e, "limit").unwrap_or("10");
+        let repeat: u64 = limit.parse().map_err(|_| {
+            format!("the row limit `{limit}` is not a whole number (variables are not supported here yet)")
+        })?;
+        let row = fields
+            .iter()
+            .map(|f| txt(f, "nullif").unwrap_or("").to_string())
+            .collect();
+        (vec![row], repeat)
+    };
+    if columns.is_empty() {
+        // Hop's Generate rows with no fields: empty rows, used to trigger
+        // the next transform. Hoppin needs a column.
+        columns.push("row".into());
+        let rows = if rows.is_empty() { vec![vec![]] } else { rows };
+        let rows: Vec<Vec<String>> = rows.into_iter().map(|_| vec!["1".into()]).collect();
+        notes.push(format!(
+            "{}: Hop sends rows with no fields; Hoppin adds a column `row` (value 1)",
+            s.name
+        ));
+        return Ok(vec![StepDef {
+            name: s.name.clone(),
+            kind: StepKind::DataGrid {
+                columns,
+                rows,
+                repeat,
+            },
+            note: None,
+        }]);
+    }
+    for (ci, col, n) in fixed {
+        let fits = rows.iter().all(|r| {
+            let v = r.get(col).map_or("", |v| v.trim());
+            v.is_empty()
+                || (v.parse::<f64>().is_ok() && v.split_once('.').is_none_or(|(_, f)| f.len() <= n))
+        });
+        if fits {
+            casts[ci].1 = hoppin_engine::definition::parse_type(&format!("decimal(38,{n})"))?;
+        }
+    }
+    let mut out = vec![StepDef {
+        name: s.name.clone(),
+        kind: StepKind::DataGrid {
+            columns,
+            rows,
+            repeat,
+        },
+        note: None,
+    }];
+    if !casts.is_empty() {
+        out.push(StepDef {
+            name: named(&s.name, "types"),
+            kind: StepKind::Cast { columns: casts },
+            note: None,
+        });
+    }
+    if !dates.is_empty() {
+        out.push(StepDef {
+            name: named(&s.name, "dates"),
+            kind: StepKind::Calc { columns: dates },
+            note: None,
+        });
+    }
+    Ok(out)
+}
+
+/// One Calculator calculation as an expression.
+fn calculation(c: &Element) -> Result<Option<(String, String)>, String> {
+    let name = txt(c, "field_name").ok_or("a calculation without a field name")?;
+    let ty = txt(c, "calc_type").unwrap_or("NONE");
+    let arg = |k: &str| -> Result<String, String> {
+        txt(c, k)
+            .map(column)
+            .ok_or_else(|| format!("calculation `{name}` ({ty}) needs {k}"))
+    };
+    let (a, b, cc) = (|| arg("field_a"), || arg("field_b"), || arg("field_c"));
+    let f1 = |f: &str| -> Result<String, String> { Ok(format!("{f}({})", a()?)) };
+    let f2 = |f: &str| -> Result<String, String> { Ok(format!("{f}({}, {})", a()?, b()?)) };
+    let strip =
+        |re: &str| -> Result<String, String> { Ok(format!("regex_replace({}, '{re}', '')", a()?)) };
+    let expr = match ty {
+        "NONE" => return Ok(None),
+        // The constant as written: spaces count (" - ").
+        "CONSTANT" => literal(
+            c.child("field_a").map_or("", |f| f.text.as_str()),
+            txt(c, "value_type").unwrap_or("String"),
+        ),
+        "COPY_OF_FIELD" | "COPY_FIELD" => a()?,
+        // Hop adds texts by joining them.
+        "ADD" if txt(c, "value_type") == Some("String") => format!("concat({}, {})", a()?, b()?),
+        "ADD" => format!("{} + {}", a()?, b()?),
+        "SUBTRACT" => format!("{} - {}", a()?, b()?),
+        "MULTIPLY" => format!("{} * {}", a()?, b()?),
+        "DIVIDE" => format!("{} / {}", a()?, b()?),
+        "SQUARE" => format!("{} * {}", a()?, a()?),
+        "SQUARE_ROOT" => format!("power({}, 0.5)", a()?),
+        "PERCENT_1" => format!("100 * {} / {}", a()?, b()?),
+        "PERCENT_2" => format!("{a} - {a} * {} / 100", b()?, a = a()?),
+        "PERCENT_3" => format!("{a} + {a} * {} / 100", b()?, a = a()?),
+        "COMBINATION_1" => format!("{} + {} * {}", a()?, b()?, cc()?),
+        "ADD3" => format!("{} + {} + {}", a()?, b()?, cc()?),
+        "ROUND_1" => f1("round_half_even")?,
+        "ROUND_2" => f2("round_half_even")?,
+        "ROUND_STD_1" => f1("round")?,
+        "ROUND_STD_2" => f2("round")?,
+        "CEIL" => f1("ceil")?,
+        "FLOOR" => f1("floor")?,
+        "ABS" => f1("abs")?,
+        "REMAINDER" => f2("mod")?,
+        "NVL" => f2("coalesce")?,
+        "ADD_DAYS" => f2("add_days")?,
+        "ADD_MONTHS" => f2("add_months")?,
+        "ADD_HOURS" => f2("add_hours")?,
+        "ADD_MINUTES" => f2("add_minutes")?,
+        "ADD_SECONDS" => f2("add_seconds")?,
+        "YEAR_OF_DATE" => f1("year")?,
+        "MONTH_OF_DATE" => f1("month")?,
+        "DAY_OF_MONTH" => f1("day")?,
+        "DAY_OF_YEAR" => f1("day_of_year")?,
+        // Hop counts Sunday = 1 … Saturday = 7.
+        "DAY_OF_WEEK" => format!("day_of_week({}) % 7 + 1", a()?),
+        "WEEK_OF_YEAR_ISO8601" => f1("week_of_year")?,
+        "QUARTER_OF_DATE" => f1("quarter")?,
+        "HOUR_OF_DAY" => f1("hour")?,
+        "MINUTE_OF_HOUR" => f1("minute")?,
+        "SECOND_OF_MINUTE" => f1("second")?,
+        "FIRST_DAY_OF_MONTH" => f1("first_day")?,
+        "LAST_DAY_OF_MONTH" => f1("last_day")?,
+        "REMOVE_TIME_FROM_DATE" => f1("to_date")?,
+        // Hop: A - B in days.
+        "DATE_DIFF" => format!("days_between({}, {})", b()?, a()?),
+        // Hop: Monday to Friday from B to A, both counted.
+        "DATE_WORKING_DIFF" => format!("workdays_between({}, {})", b()?, a()?),
+        "BASE64_ENCODE" => format!("regex_replace(base64_encode({}), '=+$', '')", a()?),
+        "BASE64_ENCODE_PADDED" => f1("base64_encode")?,
+        "BASE64_DECODE" => f1("base64_decode")?,
+        "INIT_CAP" => f1("initcap")?,
+        "UPPER_CASE" => f1("upper")?,
+        "LOWER_CASE" => f1("lower")?,
+        "STRING_LEN" => f1("length")?,
+        "GET_ONLY_DIGITS" => f1("only_digits")?,
+        "REMOVE_DIGITS" => f1("remove_digits")?,
+        "REMOVE_CR" => strip(r"\r")?,
+        "REMOVE_LF" => strip(r"\n")?,
+        "REMOVE_CRLF" => strip(r"[\r\n]")?,
+        "REMOVE_TAB" => strip(r"\t")?,
+        other => {
+            return Err(format!(
+                "calculation `{name}`: {other} is not supported yet"
+            ));
+        }
+    };
+    Ok(Some((name.to_string(), expr)))
+}
+
+fn calculator(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>, String> {
+    let e = &s.element;
+    let mut columns = Vec::new();
+    let mut temporary = Vec::new();
+    for c in e.children_named("calculation") {
+        if let Some((name, expr)) = calculation(c)? {
+            if flag(c, "remove") {
+                temporary.push(name.clone());
+            }
+            columns.push((name, expr));
+        }
+    }
+    if columns.is_empty() {
+        return Ok(vec![StepDef {
+            name: s.name.clone(),
+            kind: StepKind::Pass,
+            note: None,
+        }]);
+    }
+    if e.children_named("calculation")
+        .any(|c| txt(c, "conversion_mask").is_some())
+    {
+        notes.push(format!(
+            "{}: conversion masks are not applied; format values with format_date() or a cast step",
+            s.name
+        ));
+    }
+    let mut out = vec![StepDef {
+        name: s.name.clone(),
+        kind: StepKind::Calc { columns },
+        note: None,
+    }];
+    if !temporary.is_empty() {
+        out.push(StepDef {
+            name: named(&s.name, "temporary fields"),
+            kind: StepKind::Remove { columns: temporary },
+            note: None,
+        });
+    }
+    Ok(out)
+}
+
+fn string_operation(f: &Element) -> Result<(String, String), String> {
+    let input = txt(f, "in_stream_name").ok_or("a field without a name")?;
+    let mut x = column(input);
+    match txt(f, "trim_type").unwrap_or("none") {
+        "left" => x = format!("ltrim({x})"),
+        "right" => x = format!("rtrim({x})"),
+        "both" => x = format!("trim({x})"),
+        _ => {}
+    }
+    match txt(f, "lower_upper").unwrap_or("none") {
+        "lower" => x = format!("lower({x})"),
+        "upper" => x = format!("upper({x})"),
+        _ => {}
+    }
+    let pad = |side: &str, x: &str| -> Result<String, String> {
+        let len = txt(f, "pad_len").ok_or(format!("`{input}`: padding needs a length"))?;
+        let c = txt(f, "pad_char").unwrap_or(" ");
+        Ok(format!("{side}({x}, {len}, {})", text(c)))
+    };
+    match txt(f, "padding_type").unwrap_or("none") {
+        "left" => x = pad("pad_left", &x)?,
+        "right" => x = pad("pad_right", &x)?,
+        _ => {}
+    }
+    if flag(f, "init_cap") {
+        x = format!("initcap({x})");
+    }
+    if txt(f, "mask_xml").is_some_and(|m| m != "none") {
+        return Err(format!("`{input}`: XML escaping is not supported yet"));
+    }
+    match txt(f, "digits").unwrap_or("none") {
+        "digits_only" => x = format!("only_digits({x})"),
+        "remove_digits" => x = format!("remove_digits({x})"),
+        _ => {}
+    }
+    let special = match txt(f, "remove_special_characters").unwrap_or("none") {
+        "cr" => Some(r"\r"),
+        "lf" => Some(r"\n"),
+        "crlf" => Some(r"[\r\n]"),
+        "tab" => Some(r"\t"),
+        "espace" | "space" => Some(" "),
+        _ => None,
+    };
+    if let Some(re) = special {
+        x = format!("regex_replace({x}, '{re}', '')");
+    }
+    let output = txt(f, "out_stream_name").unwrap_or(input);
+    Ok((output.to_string(), x))
+}
+
+/// Escapes regular expression characters.
+fn escape(s: &str) -> String {
+    let mut out = String::new();
+    for c in s.chars() {
+        if "\\.+*?()|[]{}^$#&-~".contains(c) {
+            out.push('\\');
+        }
+        out.push(c);
+    }
+    out
+}
+
+fn replace_string(f: &Element) -> Result<(String, String), String> {
+    let input = txt(f, "in_stream_name").ok_or("a field without a name")?;
+    let search = f.text_of("replace_string").unwrap_or("");
+    if search.is_empty() {
+        return Err(format!("`{input}`: nothing to search for"));
+    }
+    let regex = flag(f, "use_regex");
+    let mut pattern = if regex {
+        search.to_string()
+    } else {
+        escape(search)
+    };
+    if flag(f, "whole_word") {
+        pattern = format!(r"\b(?:{pattern})\b");
+    }
+    if !flag(f, "case_sensitive") {
+        pattern = format!("(?i){pattern}");
+    }
+    let replacement = if let Some(field) = txt(f, "replace_field_by_string") {
+        if !regex {
+            return Ok((
+                txt(f, "out_stream_name").unwrap_or(input).to_string(),
+                format!(
+                    "regex_replace({}, {}, {}, true)",
+                    column(input),
+                    text(&pattern),
+                    column(field)
+                ),
+            ));
+        }
+        column(field)
+    } else if flag(f, "set_empty_string") {
+        text("")
+    } else {
+        // Spaces count: Hop replaces with " " as written.
+        let by = f.raw_text_of("replace_by_string").unwrap_or("");
+        if !regex {
+            return Ok((
+                txt(f, "out_stream_name").unwrap_or(input).to_string(),
+                format!(
+                    "regex_replace({}, {}, {}, true)",
+                    column(input),
+                    text(&pattern),
+                    text(by)
+                ),
+            ));
+        }
+        text(&if regex {
+            // Java's `$1` is `${1}` here (so `$1a` stays group 1 then `a`).
+            let mut out = String::new();
+            let mut chars = by.chars().peekable();
+            while let Some(c) = chars.next() {
+                if c == '$' && chars.peek().is_some_and(char::is_ascii_digit) {
+                    out.push_str("${");
+                    out.push(chars.next().unwrap_or('0'));
+                    out.push('}');
+                } else {
+                    out.push(c);
+                }
+            }
+            out
+        } else {
+            by.replace('$', "$$")
+        })
+    };
+    let output = txt(f, "out_stream_name").unwrap_or(input);
+    Ok((
+        output.to_string(),
+        format!(
+            "regex_replace({}, {}, {replacement})",
+            column(input),
+            text(&pattern)
+        ),
+    ))
+}
+
+fn string_cut(f: &Element) -> Result<(String, String), String> {
+    let input = txt(f, "in_stream_name").ok_or("a field without a name")?;
+    let num = |k: &str| -> Result<Option<i64>, String> {
+        txt(f, k)
+            .map(|v| {
+                v.parse::<i64>()
+                    .map_err(|_| format!("`{input}`: {k} is `{v}`, not a number"))
+            })
+            .transpose()
+    };
+    let from = num("cut_from")?.unwrap_or(0);
+    let expr = match num("cut_to")? {
+        _ if from < 0 => {
+            return Err(format!(
+                "`{input}`: cutting from the end is not supported yet"
+            ));
+        }
+        None => format!("substr({}, {})", column(input), from + 1),
+        Some(to) if to >= from => {
+            format!("substr({}, {}, {})", column(input), from + 1, to - from)
+        }
+        Some(_) => {
+            return Err(format!(
+                "`{input}`: cutting from the end is not supported yet"
+            ));
+        }
+    };
+    let output = txt(f, "out_stream_name").unwrap_or(input);
+    Ok((output.to_string(), expr))
+}
+
+/// Formula: each formula becomes a `calc` column (see [`crate::formula`]);
+/// one step per formula, so a formula can use the fields made before it.
+fn formula(s: &Step) -> Result<Vec<StepDef>, String> {
+    let list = s
+        .element
+        .child("formulas")
+        .map(|f| f.children_named("formula").collect::<Vec<_>>())
+        .unwrap_or_default();
+    let mut columns = Vec::new();
+    // A formula that replaces a field is still named by its own field name
+    // in the formulas after it.
+    let mut aliases: Vec<(String, String)> = Vec::new();
+    for f in list {
+        let name = txt(f, "field_name").ok_or("a formula without a field name")?;
+        let target = txt(f, "replace_field").unwrap_or(name);
+        let mut src = f.text_of("formula").unwrap_or("").trim().to_string();
+        for (from, to) in &aliases {
+            src = src.replace(&format!("[{from}]"), &format!("[{to}]"));
+        }
+        if target != name {
+            aliases.push((name.to_string(), target.to_string()));
+        }
+        let src = src.as_str();
+        let expr = crate::formula::translate(src)
+            .map_err(|e| format!("formula of `{target}` ({src}): {e}"))?;
+        columns.push((target.to_string(), expr));
+    }
+    if columns.is_empty() {
+        return Err("no formulas".into());
+    }
+    let one = columns.len() == 1;
+    Ok(columns
+        .into_iter()
+        .enumerate()
+        .map(|(i, c)| StepDef {
+            name: if one || i == 0 {
+                s.name.clone()
+            } else {
+                named(&s.name, &(i + 1).to_string())
+            },
+            kind: StepKind::Calc { columns: vec![c] },
+            note: None,
+        })
+        .collect())
+}
+
+/// Get rows from result: the rows the pipeline before handed on, then a
+/// `cast` for typed fields (the rows arrive as text).
+fn from_result(s: &Step) -> Result<Vec<StepDef>, String> {
+    let mut columns = Vec::new();
+    let mut casts = Vec::new();
+    for f in fields(&s.element) {
+        // An Injector field without a name gives nothing.
+        let name = match txt(f, "name") {
+            Some(n) => n,
+            None if s.type_id == "Injector" => continue,
+            None => return Err("a field without a name".into()),
+        };
+        if let Some(t) = txt(f, "type").filter(|t| *t != "String" && *t != "None") {
+            let ty = hop_type(t, txt(f, "length"), txt(f, "precision"))
+                .ok_or_else(|| format!("field `{name}`: type {t} is not supported"))?;
+            casts.push((
+                name.to_string(),
+                hoppin_engine::definition::parse_type(&ty)?,
+            ));
+        }
+        columns.push(name.to_string());
+    }
+    let mut out = vec![StepDef {
+        name: s.name.clone(),
+        kind: StepKind::FromResult { columns },
+        note: None,
+    }];
+    if !casts.is_empty() {
+        out.push(StepDef {
+            name: named(&s.name, "types"),
+            kind: StepKind::Cast { columns: casts },
+            note: None,
+        });
+    }
+    Ok(out)
+}
+
+fn value_mapper(s: &Step) -> Result<Vec<StepDef>, String> {
+    let e = &s.element;
+    let source = txt(e, "field_to_use").ok_or("no field to map")?.to_string();
+    let target = txt(e, "target_field").map(str::to_string);
+    let mut values = Vec::new();
+    for f in fields(e) {
+        values.push((
+            f.text_of("source_value").unwrap_or("").to_string(),
+            f.text_of("target_value").unwrap_or("").to_string(),
+        ));
+    }
+    if values.is_empty() {
+        return Err("no values to map".into());
+    }
+    let keep = flag(e, "keep_original_value_on_non_match");
+    let default = if keep {
+        None
+    } else {
+        txt(e, "non_match_default").map(str::to_string)
+    };
+    let map = |column: String, to: Option<String>| StepDef {
+        name: s.name.clone(),
+        kind: StepKind::Map {
+            column,
+            to,
+            values: values.clone(),
+            default: default.clone(),
+        },
+        note: None,
+    };
+    // Hop reads an empty target value as NULL.
+    let written = target.clone().unwrap_or_else(|| source.clone());
+    let empty = values.iter().any(|(k, v)| v.is_empty() && !k.is_empty());
+    let mut out = match target {
+        // Hop keeps the original value in the new column: copy it, then
+        // map the copy in place.
+        Some(t) if keep => vec![
+            StepDef {
+                name: named(&s.name, "copy"),
+                kind: StepKind::Calc {
+                    columns: vec![(t.clone(), column(&source))],
+                },
+                note: None,
+            },
+            map(t, None),
+        ],
+        t => vec![map(source, t)],
+    };
+    if empty {
+        out.push(StepDef {
+            name: named(&s.name, "empty is NULL"),
+            kind: StepKind::Calc {
+                columns: vec![(
+                    written.clone(),
+                    format!("null_if({}, '')", column(&written)),
+                )],
+            },
+            note: None,
+        });
+    }
+    Ok(out)
+}
+
+fn if_null(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>, String> {
+    let e = &s.element;
+    if flag(e, "selectValuesType") {
+        return Err(
+            "replaces NULL by value type; not supported yet (list the columns instead)".into(),
+        );
+    }
+    let mut columns = Vec::new();
+    let mut all = None;
+    if flag(e, "selectFields") {
+        for f in fields(e) {
+            let name = txt(f, "name").ok_or("a field without a name")?;
+            let value = if flag(f, "set_empty_string") {
+                String::new()
+            } else {
+                f.text_of("value").unwrap_or("").to_string()
+            };
+            columns.push((name.to_string(), value));
+        }
+    } else {
+        all = Some(if flag(e, "setEmptyStringAll") {
+            String::new()
+        } else {
+            e.text_of("replaceAllByValue").unwrap_or("").to_string()
+        });
+    }
+    if e.children_named("fields")
+        .flat_map(|f| f.children_named("field"))
+        .any(|f| txt(f, "mask").is_some())
+        || txt(e, "replaceAllMask").is_some()
+    {
+        notes.push(format!(
+            "{}: masks are not used; values are read like input data",
+            s.name
+        ));
+    }
+    Ok(vec![StepDef {
+        name: s.name.clone(),
+        kind: StepKind::IfNull { columns, all },
+        note: None,
+    }])
+}
+
+fn sort_rows(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>, String> {
+    let e = &s.element;
+    let mut columns = Vec::new();
+    let mut names = Vec::new();
+    for f in fields(e) {
+        let name = txt(f, "name").ok_or("a sort field without a name")?;
+        names.push(name.to_string());
+        let mut column = name.to_string();
+        if txt(f, "ascending").is_some_and(|a| a == "N") {
+            column.push_str(" desc");
+        }
+        if txt(f, "case_sensitive").is_some_and(|c| c == "N") {
+            column.push_str(" ignore-case");
+        }
+        columns.push(column);
+        if flag(f, "collator_enabled") {
+            notes.push(format!(
+                "{}: `{name}` is sorted by character code (no collator)",
+                s.name
+            ));
+        }
+    }
+    if columns.is_empty() {
+        return Err("no sort fields".into());
+    }
+    let mut out = vec![StepDef {
+        name: s.name.clone(),
+        kind: StepKind::Sort {
+            columns,
+            memory: None,
+        },
+        note: None,
+    }];
+    if flag(e, "unique_rows") {
+        out.push(StepDef {
+            name: named(&s.name, "unique"),
+            kind: StepKind::Unique { columns: names },
+            note: None,
+        });
+    }
+    Ok(out)
+}
+
+/// `ints`: fields the pipeline's inputs declare as Integer; Hop averages
+/// them as integers (cut toward zero), so the import does too.
+pub(crate) fn group_by(
+    s: &Step,
+    ints: &std::collections::BTreeSet<String>,
+) -> Result<Vec<StepDef>, String> {
+    let e = &s.element;
+    if flag(e, "all_rows") {
+        return Err("“include all rows” is not supported yet".into());
+    }
+    if flag(e, "add_linenr") {
+        return Err("adding a line number per group is not supported yet".into());
+    }
+    let group = e
+        .child("group")
+        .map(|g| {
+            g.children_named("field")
+                .filter_map(|f| txt(f, "name").map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default();
+    let mut aggregates = Vec::new();
+    let mut whole = Vec::new();
+    for f in fields(e) {
+        let name = txt(f, "aggregate").ok_or("an aggregate without a name")?;
+        let ty = txt(f, "type").unwrap_or("");
+        let subject = || {
+            txt(f, "subject")
+                .map(column_arg)
+                .ok_or_else(|| format!("aggregate `{name}` ({ty}) has no subject field"))
+        };
+        let a = match ty {
+            "SUM" => format!("sum({})", subject()?),
+            "AVERAGE" => {
+                if txt(f, "subject").is_some_and(|c| ints.contains(c)) {
+                    whole.push((
+                        name.to_string(),
+                        format!("to_integer(round_down({}, 0))", column(name)),
+                    ));
+                }
+                format!("avg({})", subject()?)
+            }
+            "MEDIAN" => format!("median({})", subject()?),
+            "PERCENTILE" | "PERCENTILE_NEAREST_RANK" => {
+                let p = f
+                    .text_of("valuefield")
+                    .map(str::trim)
+                    .filter(|p| !p.is_empty())
+                    .ok_or_else(|| format!("aggregate `{name}` ({ty}) has no percent"))?;
+                let func = if ty == "PERCENTILE" {
+                    "percentile"
+                } else {
+                    "percentile_nearest"
+                };
+                format!("{func}({}, {p})", subject()?)
+            }
+            "STD_DEV" => format!("stddev({})", subject()?),
+            "STD_DEV_SAMPLE" => format!("stddev_sample({})", subject()?),
+            "FIRST_INCL_NULL" => format!("first_value({})", subject()?),
+            "LAST_INCL_NULL" => format!("last_value({})", subject()?),
+            "MIN" => format!("min({})", subject()?),
+            "MAX" => format!("max({})", subject()?),
+            "COUNT_ALL" => format!("count({})", subject()?),
+            "COUNT_ANY" => "count()".to_string(),
+            "COUNT_DISTINCT" => format!("count_distinct({})", subject()?),
+            "FIRST" => format!("first({})", subject()?),
+            "LAST" => format!("last({})", subject()?),
+            "CONCAT_COMMA" => format!("concat({}, ', ')", subject()?),
+            "CONCAT_STRING" => format!(
+                "concat({}, {})",
+                subject()?,
+                text(f.text_of("valuefield").unwrap_or(""))
+            ),
+            other => {
+                return Err(format!("aggregate `{name}`: {other} is not supported yet"));
+            }
+        };
+        aggregates.push((name.to_string(), a));
+    }
+    let mut out = Vec::new();
+    // “Ignore aggregate”: rows whose ignore field is true are left out.
+    if flag(e, "ignore_aggregate")
+        && let Some(f) = txt(e, "field_ignore")
+    {
+        out.push(StepDef {
+            name: named(&s.name, "ignored rows"),
+            kind: StepKind::Filter {
+                condition: format!("coalesce({}, false) = false", column(f)),
+            },
+            note: None,
+        });
+    }
+    out.push(StepDef {
+        name: s.name.clone(),
+        kind: StepKind::GroupBy {
+            group,
+            aggregates,
+            memory: None,
+        },
+        note: None,
+    });
+    if !whole.is_empty() {
+        out.push(StepDef {
+            name: named(&s.name, "integer averages"),
+            kind: StepKind::Calc { columns: whole },
+            note: None,
+        });
+    }
+    Ok(out)
+}
+
+/// A column inside an aggregate: backticks when it has `,` or `)`.
+fn column_arg(name: &str) -> String {
+    if name.contains([',', '(', ')', '`']) || name.trim() != name {
+        format!("`{name}`")
+    } else {
+        name.to_string()
+    }
+}
+
+fn unique(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>, String> {
+    let e = &s.element;
+    if flag(e, "count_rows") {
+        return Err("counting duplicates is not supported yet".into());
+    }
+    if flag(e, "reject_duplicate_row") {
+        return Err("sending duplicates to error handling is not supported yet".into());
+    }
+    let mut columns = Vec::new();
+    for f in fields(e) {
+        let name = txt(f, "name").ok_or("a field without a name")?;
+        if flag(f, "case_insensitive") {
+            notes.push(format!("{}: `{name}` is compared case-sensitively", s.name));
+        }
+        columns.push(name.to_string());
+    }
+    if s.type_id == "Unique" {
+        notes.push(format!(
+            "{}: duplicates are removed across all rows, not only next to each other (the same result on sorted input)",
+            s.name
+        ));
+    }
+    Ok(vec![StepDef {
+        name: s.name.clone(),
+        kind: StepKind::Unique { columns },
+        note: None,
+    }])
+}
+
+fn merge_join(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>, String> {
+    let e = &s.element;
+    let keys = |k: &str| -> Vec<String> {
+        e.child(k)
+            .map(|g| {
+                g.children_named("key")
+                    .map(|x| x.text.trim().to_string())
+                    .filter(|x| !x.is_empty())
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let (left_keys, right_keys) = (keys("keys_1"), keys("keys_2"));
+    let cross = left_keys.is_empty() && right_keys.is_empty();
+    if !cross && left_keys.len() != right_keys.len() {
+        return Err(format!(
+            "{} left keys and {} right keys; a join needs the same number",
+            left_keys.len(),
+            right_keys.len()
+        ));
+    }
+    let left = txt(e, "transform1").ok_or("no first transform")?;
+    let right = txt(e, "transform2").ok_or("no second transform")?;
+    // No keys: every pair matches, as in Hop.
+    let how = match txt(e, "join_type").unwrap_or("INNER") {
+        _ if cross => "cross",
+        "INNER" => "inner",
+        "LEFT OUTER" => "left",
+        "RIGHT OUTER" => "right",
+        "FULL OUTER" => "full",
+        other => return Err(format!("join type {other} is not supported")),
+    };
+    notes.push(format!(
+        "{}: Hoppin sorts both inputs itself, so the sort steps in front of the merge join are no longer needed (they do no harm)",
+        s.name
+    ));
+    Ok(vec![StepDef {
+        name: s.name.clone(),
+        kind: StepKind::Join {
+            left: left.to_string(),
+            right: right.to_string(),
+            right_keys: if right_keys == left_keys {
+                Vec::new()
+            } else {
+                right_keys
+            },
+            keys: left_keys,
+            how: how.to_string(),
+            memory: None,
+        },
+        note: None,
+    }])
+}
+
+fn stream_lookup(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>, String> {
+    let e = &s.element;
+    let from = txt(e, "from").ok_or("no lookup transform (`from`)")?;
+    let lookup = e.child("lookup").ok_or("no lookup keys")?;
+    let mut keys = Vec::new();
+    for k in lookup.children_named("key") {
+        let main = txt(k, "name").ok_or("a key without a field")?;
+        let other = txt(k, "field").unwrap_or(main);
+        keys.push((main.to_string(), other.to_string()));
+    }
+    let mut values = Vec::new();
+    let mut defaults = Vec::new();
+    for v in lookup.children_named("value") {
+        let name = txt(v, "name").ok_or("a value without a field")?;
+        let to = txt(v, "rename").unwrap_or(name);
+        values.push((name.to_string(), to.to_string()));
+        if let Some(d) = txt(v, "default") {
+            defaults.push((to.to_string(), d.to_string()));
+        }
+        if txt(v, "type").is_some_and(|t| t != "String" && t != "None") {
+            notes.push(format!(
+                "{}: `{to}` keeps the lookup column's type (the type in the Hop dialog is not applied)",
+                s.name
+            ));
+        }
+    }
+    if keys.is_empty() || values.is_empty() {
+        return Err("a stream lookup needs at least one key and one value".into());
+    }
+    Ok(vec![StepDef {
+        name: s.name.clone(),
+        kind: StepKind::Lookup {
+            from: from.to_string(),
+            keys,
+            values,
+            defaults,
+            first: false,
+            memory: None,
+        },
+        note: None,
+    }])
+}
+
+fn switch_case(s: &Step) -> Result<Vec<StepDef>, String> {
+    let e = &s.element;
+    let column = txt(e, "fieldname").ok_or("no field to switch on")?;
+    let mut cases: Vec<(String, String)> = Vec::new();
+    if let Some(list) = e.child("cases") {
+        for c in list.children_named("case") {
+            let value = c.text_of("value").map(str::trim).unwrap_or("").to_string();
+            let target = txt(c, "target_transform").ok_or("a case without a target")?;
+            if let Some((_, other)) = cases.iter().find(|(v, _)| *v == value) {
+                return Err(format!(
+                    "the value `{value}` goes to both {other} and {target}; sending one row to several targets is not supported yet"
+                ));
+            }
+            cases.push((value, target.to_string()));
+        }
+    }
+    if cases.is_empty() {
+        return Err("no cases".into());
+    }
+    Ok(vec![StepDef {
+        name: s.name.clone(),
+        kind: StepKind::Switch {
+            column: column.to_string(),
+            cases,
+            default: txt(e, "default_target_transform").map(str::to_string),
+            contains: flag(e, "use_contains"),
+        },
+        note: None,
+    }])
+}
+
+/// `s` as a regular expression that matches it literally.
+fn escape_regex(s: &str) -> String {
+    let mut o = String::new();
+    for c in s.chars() {
+        if r"\.+*?()|[]{}^$#&-~".contains(c) {
+            o.push('\\');
+        }
+        o.push(c);
+    }
+    o
+}
+
+fn validator(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>, String> {
+    let e = &s.element;
+    let mut rules = Vec::new();
+    for v in e.children_named("validator_field") {
+        let column = txt(v, "name").ok_or("a validation without a field")?;
+        let what = txt(v, "validation_name").unwrap_or(column);
+        for k in [
+            "only_null_allowed",
+            "is_sourcing_values",
+            "start_string_not_allowed",
+            "end_string_not_allowed",
+            "regular_expression_not_allowed",
+        ] {
+            let set = if k.ends_with("allowed") && k != "only_null_allowed" {
+                txt(v, k).is_some()
+            } else {
+                flag(v, k)
+            };
+            if set {
+                return Err(format!("validation `{what}`: `{k}` is not supported yet"));
+            }
+        }
+        let mut patterns = Vec::new();
+        if let Some(p) = txt(v, "regular_expression") {
+            patterns.push(p.to_string());
+        }
+        if let Some(p) = txt(v, "start_string") {
+            patterns.push(format!("{}.*", escape_regex(p)));
+        }
+        if let Some(p) = txt(v, "end_string") {
+            patterns.push(format!(".*{}", escape_regex(p)));
+        }
+        if patterns.len() > 1 {
+            return Err(format!(
+                "validation `{what}`: a regular expression and start / end texts together are not supported yet"
+            ));
+        }
+        let ty = if flag(v, "data_type_verified") {
+            let t = txt(v, "data_type").unwrap_or("String");
+            let t = crate::import::hop_type(t, None, None)
+                .ok_or_else(|| format!("validation `{what}`: type {t} is not supported"))?;
+            Some(hoppin_engine::definition::parse_type(&t)?)
+        } else if flag(v, "only_numeric_allowed") {
+            Some(hoppin_core::data::DataType::Float)
+        } else {
+            None
+        };
+        if txt(v, "conversion_mask").is_some() {
+            notes.push(format!(
+                "{}: validation `{what}`: the conversion mask is not used (values are read like input data)",
+                s.name
+            ));
+        }
+        let length = |k: &str| -> Option<usize> {
+            txt(v, k)
+                .and_then(|x| x.parse::<i64>().ok())
+                .filter(|n| *n >= 0)
+                .map(|n| n as usize)
+        };
+        let allowed: Vec<String> = v
+            .child("allowed_value")
+            .map(|a| {
+                a.children_named("value")
+                    .map(|x| x.text.trim().to_string())
+                    .filter(|x| !x.is_empty())
+                    .collect()
+            })
+            .unwrap_or_default();
+        let rule = hoppin_engine::validate::Rule {
+            column: column.to_string(),
+            required: txt(v, "null_allowed").is_some_and(|n| n == "N"),
+            ty,
+            min: txt(v, "min_value").map(str::to_string),
+            max: txt(v, "max_value").map(str::to_string),
+            min_length: length("min_length"),
+            max_length: length("max_length"),
+            pattern: patterns.pop(),
+            allowed,
+            message: txt(v, "error_description").map(str::to_string),
+        };
+        if rule
+            != (hoppin_engine::validate::Rule {
+                column: rule.column.clone(),
+                message: rule.message.clone(),
+                ..Default::default()
+            })
+        {
+            rules.push(rule);
+        }
+    }
+    if rules.is_empty() {
+        return Ok(vec![StepDef {
+            name: s.name.clone(),
+            kind: StepKind::Pass,
+            note: None,
+        }]);
+    }
+    if flag(e, "concat_errors") {
+        notes.push(format!(
+            "{}: the reasons of a row are joined with `; ` (Hop's separator and error codes are not carried over)",
+            s.name
+        ));
+    }
+    Ok(vec![StepDef {
+        name: s.name.clone(),
+        kind: StepKind::Validate {
+            rules,
+            all: flag(e, "validate_all"),
+        },
+        note: None,
+    }])
+}
+
+fn sequence(s: &Step) -> Result<Vec<StepDef>, String> {
+    let e = &s.element;
+    let int = |k: &str, default: i64| -> Result<i64, String> {
+        match txt(e, k) {
+            None => Ok(default),
+            Some(v) => v.parse().map_err(|_| {
+                format!("`{k}` = {v} is not a whole number (variables are not supported here yet)")
+            }),
+        }
+    };
+    let kind = if s.type_id == "Sequence" {
+        if flag(e, "use_database") {
+            return Err("database sequences are not supported yet".into());
+        }
+        if txt(e, "configuration_transform").is_some() {
+            return Err(
+                "reading the start and increment from another transform is not supported yet"
+                    .into(),
+            );
+        }
+        let increment = int("increment_by", 1)?;
+        if increment == 0 {
+            return Err("the increment is 0".into());
+        }
+        StepKind::Sequence {
+            column: txt(e, "valuename")
+                .ok_or("no field name for the sequence")?
+                .to_string(),
+            start: int("start_at", 1)?,
+            increment,
+            max: txt(e, "max_value")
+                .map(|_| int("max_value", 0))
+                .transpose()?,
+            reset: Vec::new(),
+        }
+    } else {
+        StepKind::Sequence {
+            column: txt(e, "resultfieldName")
+                .ok_or("no result field")?
+                .to_string(),
+            start: int("start", 1)?,
+            increment: int("increment", 1)?,
+            max: None,
+            reset: fields(e)
+                .into_iter()
+                .filter_map(|f| txt(f, "name").map(str::to_string))
+                .collect(),
+        }
+    };
+    Ok(vec![StepDef {
+        name: s.name.clone(),
+        kind,
+        note: None,
+    }])
+}
+
+fn field_splitter(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>, String> {
+    let e = &s.element;
+    let column = txt(e, "splitfield").ok_or("no field to split")?;
+    let separator = e
+        .child("delimiter")
+        .map(|d| d.text.clone())
+        .unwrap_or_default();
+    if separator.is_empty() {
+        return Err("splitting by position (no delimiter) is not supported yet".into());
+    }
+    if txt(e, "enclosure").is_some() || txt(e, "escape_string").is_some() {
+        notes.push(format!(
+            "{}: the enclosure and escape characters are not used; a separator inside quotes splits too",
+            s.name
+        ));
+    }
+    if fields(e).iter().any(|f| txt(f, "id").is_some()) {
+        return split_by_id(s, column, &separator);
+    }
+    let mut into = Vec::new();
+    for f in fields(e) {
+        let name = txt(f, "name").ok_or("a field without a name")?;
+        if txt(f, "type").is_some_and(|t| t != "String" && t != "None") {
+            notes.push(format!(
+                "{}: `{name}` is text; add a cast step where its type matters",
+                s.name
+            ));
+        }
+        into.push(name.to_string());
+    }
+    if into.is_empty() {
+        return Err("no fields to split into".into());
+    }
+    Ok(vec![StepDef {
+        name: s.name.clone(),
+        kind: StepKind::Split {
+            column: column.to_string(),
+            separator,
+            regex: false,
+            into,
+            keep: flag(e, "keep_split_field"),
+        },
+        note: None,
+    }])
+}
+
+/// Field splitter with IDs: each field takes the part that starts with its
+/// ID (`a=100` for ID `a=`), wherever it is; the ID is removed when asked.
+fn split_by_id(s: &Step, column_name: &str, sep: &str) -> Result<Vec<StepDef>, String> {
+    let e = &s.element;
+    let esc = |x: &str| regex_escape(x).replace('\'', "''");
+    let mut columns = Vec::new();
+    let mut casts = Vec::new();
+    for f in fields(e) {
+        let name = txt(f, "name").ok_or("a field without a name")?;
+        let id = txt(f, "id").ok_or_else(|| format!("field `{name}` has no ID while others do"))?;
+        let part = format!("[^{}]*", esc(sep));
+        let pattern = if flag(f, "idrem") {
+            format!("(?:^|{}){}({part})", esc(sep), esc(id))
+        } else {
+            format!("(?:^|{})({}{part})", esc(sep), esc(id))
+        };
+        columns.push((
+            name.to_string(),
+            format!(
+                "null_if(regex_extract({}, '{pattern}'), '')",
+                column(column_name)
+            ),
+        ));
+        if let Some(t) = txt(f, "type").filter(|t| *t != "String" && *t != "None") {
+            let ty = hop_type(t, txt(f, "length"), txt(f, "precision"))
+                .ok_or_else(|| format!("field `{name}`: type {t} is not supported"))?;
+            casts.push((
+                name.to_string(),
+                hoppin_engine::definition::parse_type(&ty)?,
+            ));
+        }
+    }
+    let mut out = vec![StepDef {
+        name: s.name.clone(),
+        kind: StepKind::Calc { columns },
+        note: None,
+    }];
+    if !casts.is_empty() {
+        out.push(StepDef {
+            name: crate::import::named(&s.name, "types"),
+            kind: StepKind::Cast { columns: casts },
+            note: None,
+        });
+    }
+    if !flag(e, "keep_split_field") {
+        out.push(StepDef {
+            name: crate::import::named(&s.name, "remove"),
+            kind: StepKind::Remove {
+                columns: vec![column_name.to_string()],
+            },
+            note: None,
+        });
+    }
+    Ok(out)
+}
+
+fn regex_escape(x: &str) -> String {
+    let mut o = String::new();
+    for c in x.chars() {
+        if "\\.+*?()|[]{}^$#&-~".contains(c) {
+            o.push('\\');
+        }
+        o.push(c);
+    }
+    o
+}
+
+fn normaliser(s: &Step) -> Result<Vec<StepDef>, String> {
+    let e = &s.element;
+    let key = txt(e, "typefield").ok_or("no type field name")?;
+    let mut columns = Vec::new();
+    for f in fields(e) {
+        let name = txt(f, "name").ok_or("a field without a name")?;
+        let label = txt(f, "value").unwrap_or(name);
+        let norm = txt(f, "norm").ok_or_else(|| format!("field `{name}` has no new field"))?;
+        columns.push((name.to_string(), label.to_string(), norm.to_string()));
+    }
+    if columns.is_empty() {
+        return Err("no fields to normalise".into());
+    }
+    Ok(vec![StepDef {
+        name: s.name.clone(),
+        kind: StepKind::Unpivot {
+            key: key.to_string(),
+            columns,
+        },
+        note: None,
+    }])
+}
+
+fn denormaliser(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>, String> {
+    let e = &s.element;
+    let key = txt(e, "key_field").ok_or("no key field")?;
+    let group: Vec<String> = e
+        .child("group")
+        .map(|g| {
+            g.children_named("field")
+                .filter_map(|f| txt(f, "name").map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default();
+    let mut columns = Vec::new();
+    let mut typed = false;
+    for f in fields(e) {
+        let name = txt(f, "target_name").ok_or("a target field without a name")?;
+        let value = txt(f, "field_name")
+            .ok_or_else(|| format!("target field `{name}` has no value field"))?;
+        let aggregate = match txt(f, "target_aggregation_type").unwrap_or("-") {
+            "-" | "NONE" => "last",
+            "SUM" => "sum",
+            "AVERAGE" => "avg",
+            "MIN" => "min",
+            "MAX" => "max",
+            "COUNT_ALL" => "count",
+            "CONCAT_COMMA" => "concat",
+            other => {
+                return Err(format!(
+                    "target field `{name}`: aggregation `{other}` is not supported yet"
+                ));
+            }
+        };
+        typed |= txt(f, "target_format").is_some();
+        columns.push(PivotColumn {
+            name: name.to_string(),
+            key: f.text_of("key_value").unwrap_or("").to_string(),
+            value: value.to_string(),
+            aggregate: aggregate.to_string(),
+        });
+    }
+    if columns.is_empty() {
+        return Err("no target fields".into());
+    }
+    if typed {
+        notes.push(format!(
+            "{}: the new columns keep the value column's type and the target formats are not used; add a cast step where it matters",
+            s.name
+        ));
+    }
+    if group.is_empty() {
+        notes.push(format!(
+            "{}: no group fields: Hop makes one row of all rows, Hoppin one row per combination of the columns other than the key and value fields",
+            s.name
+        ));
+    }
+    notes.push(format!(
+        "{}: rows are grouped over the whole input and come out sorted by the group fields (Hop combines only neighbouring rows, after a sort)",
+        s.name
+    ));
+    Ok(vec![StepDef {
+        name: s.name.clone(),
+        kind: StepKind::Pivot {
+            key: key.to_string(),
+            group,
+            columns,
+            memory: None,
+        },
+        note: None,
+    }])
+}
+
+fn analytic_query(s: &Step) -> Result<Vec<StepDef>, String> {
+    let e = &s.element;
+    let group: Vec<String> = e
+        .child("group")
+        .map(|g| {
+            g.children_named("field")
+                .filter_map(|f| txt(f, "name").map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default();
+    let mut columns = Vec::new();
+    for f in fields(e) {
+        let name = txt(f, "aggregate").ok_or("a field without a new field name")?;
+        let subject = txt(f, "subject").ok_or_else(|| format!("`{name}` has no subject field"))?;
+        let n = txt(f, "valuefield").unwrap_or("1");
+        let func = match txt(f, "type").unwrap_or("") {
+            "LAG" => "lag",
+            "LEAD" => "lead",
+            other => return Err(format!("`{name}`: type `{other}` is not supported yet")),
+        };
+        if n.parse::<usize>().map_or(true, |n| n == 0) {
+            return Err(format!(
+                "`{name}`: the offset `{n}` is not a whole number from 1"
+            ));
+        }
+        let text = if n == "1" {
+            format!("{func}({subject})")
+        } else {
+            format!("{func}({subject}, {n})")
+        };
+        columns.push((name.to_string(), text));
+    }
+    if columns.is_empty() {
+        return Err("no fields".into());
+    }
+    Ok(vec![StepDef {
+        name: s.name.clone(),
+        kind: StepKind::Window { group, columns },
+        note: None,
+    }])
+}
+
+fn merge_rows(s: &Step) -> Result<Vec<StepDef>, String> {
+    let e = &s.element;
+    let names = |group: &str, item: &str| -> Vec<String> {
+        e.child(group)
+            .map(|g| {
+                g.children_named(item)
+                    .filter_map(|k| Some(k.text.trim().to_string()).filter(|t| !t.is_empty()))
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let keys = names("keys", "key");
+    if keys.is_empty() {
+        return Err("no key fields".into());
+    }
+    Ok(vec![StepDef {
+        name: s.name.clone(),
+        kind: StepKind::Diff {
+            reference: txt(e, "reference")
+                .ok_or("no reference transform")?
+                .to_string(),
+            compare: txt(e, "compare").ok_or("no compare transform")?.to_string(),
+            keys,
+            values: names("values", "value"),
+            flag: txt(e, "flag_field").unwrap_or("flagfield").to_string(),
+            changes: txt(e, "diff-field").map(str::to_string),
+            keep: e
+                .child("passthrough-fields")
+                .map(|g| {
+                    g.children_named("passthrough-field")
+                        .filter_map(|p| {
+                            let col = txt(p, "sourceField")?;
+                            let side = if flag(p, "referenceField") {
+                                "reference"
+                            } else {
+                                "compare"
+                            };
+                            let to = txt(p, "renameTo").unwrap_or(col);
+                            Some((to.to_string(), format!("{side}.{col}")))
+                        })
+                        .collect()
+                })
+                .unwrap_or_default(),
+            align: flag(e, "align_input_layouts"),
+            memory: None,
+        },
+        note: None,
+    }])
+}
+
+fn split_to_rows(s: &Step) -> Result<Vec<StepDef>, String> {
+    let e = &s.element;
+    let column = txt(e, "splitfield").ok_or("no field to split")?;
+    let separator = e
+        .child("delimiter")
+        .map(|d| d.text.clone())
+        .unwrap_or_default();
+    if separator.is_empty() {
+        return Err("no delimiter".into());
+    }
+    let to = txt(e, "newfield").ok_or("no new field name")?;
+    let number = if flag(e, "rownum") {
+        if !flag(e, "resetrownumber") {
+            return Err(
+                "a row number that does not start over for each row is not supported yet".into(),
+            );
+        }
+        Some(
+            txt(e, "rownum_field")
+                .ok_or("no row number field")?
+                .to_string(),
+        )
+    } else {
+        None
+    };
+    let mut out = vec![StepDef {
+        name: s.name.clone(),
+        kind: StepKind::SplitRows {
+            column: column.to_string(),
+            separator,
+            regex: flag(e, "delimiter_is_regex"),
+            to: Some(to.to_string()),
+            number,
+            enclosure: txt(e, "enclosure")
+                .filter(|q| !q.is_empty() && !flag(e, "delimiter_is_regex"))
+                .map(str::to_string),
+        },
+        note: None,
+    }];
+    if flag(e, "exclude_split_field") {
+        out.push(StepDef {
+            name: named(&s.name, "remove"),
+            kind: StepKind::Remove {
+                columns: vec![column.to_string()],
+            },
+            note: None,
+        });
+    }
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn zero_padded_whole_numbers() {
+        assert_eq!(without_leading_zeros("000042"), "42");
+        assert_eq!(without_leading_zeros("-007"), "-7");
+        assert_eq!(without_leading_zeros("000"), "0");
+        assert_eq!(without_leading_zeros(""), "");
+        assert_eq!(without_leading_zeros("A01"), "A01");
+    }
+
+    fn el(xml: &str) -> Element {
+        crate::xml::parse(xml.as_bytes()).unwrap()
+    }
+
+    #[test]
+    fn replace_in_string() {
+        let f = el(
+            "<field><in_stream_name>電話</in_stream_name><use_regex>no</use_regex>\
+            <replace_string>(03)</replace_string><replace_by_string>$1</replace_by_string>\
+            <case_sensitive>no</case_sensitive></field>",
+        );
+        assert_eq!(
+            replace_string(&f).unwrap(),
+            (
+                "電話".into(),
+                r#"regex_replace(電話, "(?i)\(03\)", "$1", true)"#.into()
+            )
+        );
+        let f = el(
+            "<field><in_stream_name>a b</in_stream_name><out_stream_name>c</out_stream_name>\
+            <use_regex>Y</use_regex><replace_string>(\\d+)-(\\d+)</replace_string>\
+            <replace_by_string>$2$1x</replace_by_string><case_sensitive>Y</case_sensitive>\
+            <whole_word>Y</whole_word></field>",
+        );
+        assert_eq!(
+            replace_string(&f).unwrap().1,
+            r#"regex_replace(`a b`, "\b(?:(\d+)-(\d+))\b", "${2}${1}x")"#
+        );
+    }
+
+    #[test]
+    fn calculations() {
+        let c = |x: &str| calculation(&el(&format!("<calculation>{x}</calculation>")));
+        let e = |x: &str| c(x).unwrap().unwrap().1;
+        assert_eq!(
+            e(
+                "<field_name>n</field_name><calc_type>DATE_WORKING_DIFF</calc_type><field_a>to</field_a><field_b>from</field_b>"
+            ),
+            "workdays_between(from, to)"
+        );
+        assert_eq!(
+            e("<field_name>n</field_name><calc_type>BASE64_ENCODE</calc_type><field_a>x</field_a>"),
+            "regex_replace(base64_encode(x), '=+$', '')"
+        );
+        assert_eq!(
+            c("<field_name>曜日</field_name><calc_type>DAY_OF_WEEK</calc_type><field_a>日</field_a>")
+                .unwrap()
+                .unwrap()
+                .1,
+            "day_of_week(日) % 7 + 1"
+        );
+        assert_eq!(
+            c("<field_name>差</field_name><calc_type>DATE_DIFF</calc_type><field_a>a</field_a><field_b>b</field_b>")
+                .unwrap()
+                .unwrap()
+                .1,
+            "days_between(b, a)"
+        );
+        assert!(
+            c("<field_name>x</field_name><calc_type>SOUNDEX</calc_type><field_a>a</field_a>")
+                .unwrap_err()
+                .contains("SOUNDEX is not supported yet")
+        );
+        assert!(
+            c("<field_name>x</field_name><calc_type>ADD</calc_type><field_a>a</field_a>")
+                .unwrap_err()
+                .contains("needs field_b")
+        );
+    }
+
+    #[test]
+    fn string_cut() {
+        let f = el(
+            "<field><in_stream_name>コード</in_stream_name><cut_from>2</cut_from><cut_to>5</cut_to></field>",
+        );
+        assert_eq!(super::string_cut(&f).unwrap().1, "substr(コード, 3, 3)");
+    }
+}

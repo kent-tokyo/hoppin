@@ -3,20 +3,28 @@
 [![CI](https://github.com/kent-tokyo/hoppin/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/kent-tokyo/hoppin/actions/workflows/ci.yml)
 [![codecov](https://codecov.io/gh/kent-tokyo/hoppin/graph/badge.svg)](https://codecov.io/gh/kent-tokyo/hoppin)
 
-English | [日本語](README_ja.md)
+English | [Japanese](README_ja.md) | [Simplified Chinese](README_zh-Hans.md)
 
-**The CJK-first ETL tool.** Hoppin is a lightweight, fast ETL tool written in Rust, built for Chinese, Japanese and Korean business data and designed as a migration target for Apache Hop.
+**Lightweight, fast ETL in a single binary.** Hoppin is an ETL tool written in Rust and a migration target for Apache Hop: it loads CSV, Excel, JSON, Parquet, databases and REST APIs into Snowflake, PostgreSQL, MySQL, SQL Server, Oracle and more, runs pipelines and workflows imported from Hop, and reloads a chosen period of data safely. It reads business files in any encoding, with first-class support for Chinese, Japanese and Korean data.
 
-> Hoppin is in early development (0.x). The features below are the design goals; see [ROADMAP.md](ROADMAP.md) for what is planned and when.
+> Hoppin is in development (0.x; the current release is 0.6.2). Everything below works today unless it is marked as a preview; see [ROADMAP.md](ROADMAP.md) for what comes next and [CHANGELOG.md](CHANGELOG.md) for what changed in each release.
 
-## Why Hoppin for CJK data
+## Why Hoppin
 
-- **Legacy encodings, detected and converted**: Shift_JIS / CP932, EUC-JP, GBK / GB18030, Big5, EUC-KR / CP949, UTF-16 and UTF-8 with or without BOM, read as a stream in constant memory (0.1.0).
-- **No mojibake, no silent data loss**: invalid bytes and characters the target encoding cannot hold are reported with their line, never dropped or replaced with `?`; values that look like mojibake (`縺ゅ≠`) are flagged (0.1.0).
-- **CJK identifiers in Snowflake**: Japanese / Chinese / Korean table and column names are quoted and kept as-is (SQL generation implemented; execution planned for 0.2.0).
-- **Full-width / half-width normalization**: optional `ＡＢＣ１２３` → `ABC123`, `ｶﾞｲﾄﾞ` → `ガイド`; the CP932 "wave dash" problem (`〜` vs `～`) handled on output (0.1.0).
-- **Japanese era dates**: `令和8年11月4日`, `令和元年5月1日`, `R8.11.4` are recognized as dates (0.1.0).
-- **UI in Japanese, English, Simplified Chinese, Traditional Chinese and Korean** (planned for 0.4.0).
+- **Light and fast**: one binary, no JVM; in our [benchmark](benchmarks/README.md) it reads and converts 10-million-row CSV files 4–6× faster than Apache Hop in about 9 MiB of memory.
+- **A migration target for Apache Hop**: `hoppin hop analyze` reports what a Hop project needs to move, `hoppin hop import` turns `.hpl` / `.hwf` files into Hoppin pipelines and workflows, and `hoppin hop compare` checks the outputs match.
+- **Files to databases and warehouses**: CSV, Excel (including files Apache POI cannot open), JSON, Parquet, REST APIs, S3 and SFTP into Snowflake, PostgreSQL, MySQL / MariaDB, SQL Server, Oracle and SQLite, with bulk loads, upsert and incremental reads.
+- **Safe reloads**: replace only the chosen months (or days) in one transaction, after checking the new data, with a load history and webhook notifications.
+- **Pipelines, workflows and a web editor**: joins, lookups, aggregates, pivots, slowly changing dimensions, retries and schedules, in a TOML file or on a visual canvas.
+
+## Multilingual and CJK data
+
+- **Legacy encodings, detected and converted**: Shift_JIS / CP932, EUC-JP, GBK / GB18030, Big5, EUC-KR / CP949, European code pages (Windows-1250 for Hungarian / Polish / Czech, Windows-1252 / Latin-1, ISO-8859-2, Cyrillic, Greek, Turkish, Baltic), UTF-16 and UTF-8 with or without BOM, read as a stream in constant memory (0.1.0).
+- **No mojibake, no silent data loss**: invalid bytes and characters the target encoding cannot hold are reported with their line, never dropped or replaced with `?`; values that look like mojibake (text decoded with the wrong encoding) are flagged (0.1.0).
+- **CJK identifiers in Snowflake**: Japanese / Chinese / Korean table and column names are quoted and kept as-is (`hoppin replace --execute`).
+- **Full-width / half-width normalization**: optional conversion of full-width letters and digits to ASCII and of half-width katakana to full-width; the CP932 "wave dash" problem (U+301C vs U+FF5E) handled on output (0.1.0).
+- **Japanese era dates**: Reiwa-era dates, written out in full or abbreviated as `R8.11.4`, are recognized as dates (0.1.0).
+- **UI in Japanese, English, Simplified Chinese, Traditional Chinese and Korean** (web UI preview).
 
 ## Quick start: CSV files (0.1.0)
 
@@ -24,11 +32,11 @@ English | [日本語](README_ja.md)
 cargo install hoppin
 
 # What is in this file? Encoding, delimiter, rows, invalid rows, column types.
-hoppin inspect 売上明細表_202611.csv
+hoppin inspect sales_202611.csv
 ```
 
 ```text
-File           売上明細表_202611.csv (63.0 MB)
+File           sales_202611.csv (63.0 MB)
 Encoding       cp932 (only encoding without invalid bytes)
 Delimiter      comma (,)
 Header         yes
@@ -39,26 +47,120 @@ Mojibake rows  0
 Period         202611
 
 Columns:
-  name      type            nulls  max chars
-  伝票番号  string              0         10
-  売上日    date                0         10
-  数量      integer             0          2
+  name        type            nulls  max chars
+  invoice_no  string              0         10
+  sale_date   date                0         10
+  quantity    integer             0          2
   ...
 ```
 
 ```sh
 # CP932 → UTF-8 for Snowflake; rows that cannot be converted go to rejects.csv
-hoppin convert 売上明細表_202611.csv out.csv --to utf-8 --reject rejects.csv
+hoppin convert sales_202611.csv out.csv --to utf-8 --reject rejects.csv
 
-# UTF-8 → CP932 for Excel on Windows, mapping 〜 − to ～ －
+# UTF-8 → CP932 for Excel on Windows, mapping characters CP932 lacks (such as U+301C wave dash) to their CP932 equivalents
 hoppin convert data.csv for_excel.csv --to cp932 --cp932-compat --crlf
 ```
 
 Inputs may be gzip-compressed (`.csv.gz`), and patterns such as `'data/*.csv'` are expanded by Hoppin on every OS (a pattern that matches nothing is an error). `hoppin doctor` prints the version, OS and supported encodings for bug reports.
 
-Options: `--encoding` (default: auto-detect), `--lang ja|zh-Hans|zh-Hant|ko` (helps tell legacy encodings apart), `--delimiter`, `--header auto|yes|no`, `--null`, `--normalize-width`, `--json`, `--fail-on-invalid`. See `hoppin inspect --help` and `hoppin convert --help`.
+Options: `--encoding` (default: auto-detect), `--lang ja|zh-Hans|zh-Hant|ko|hu|de|...` (helps tell legacy encodings apart), `--locale hu|de|en-US|...` or `--decimal comma` / `--date-order dmy` (European numbers and dates such as `1.234,56` and `16.12.2026`; Hungarian `2026.12.16.` is always read), `--delimiter`, `--header auto|yes|no`, `--null`, `--normalize-width`, `--json`, `--fail-on-invalid`. See `hoppin inspect --help` and `hoppin convert --help`.
 
-Codes with leading zeros (`007`, `0120…`) stay text, so postal codes and product codes are never turned into numbers. Amounts written as `1,234`, `(1,234)`, `▲1,234`, `△1,234` or `¥1,234` are recognized as exact decimals (never floating point). `--type 金額=decimal` fixes a column's type and counts values that do not fit; `--empty-is-text` keeps empty fields as empty strings instead of NULL.
+Codes with leading zeros (`007`, `0120…`) stay text, so postal codes and product codes are never turned into numbers. Amounts written as `1,234`, `(1,234)`, `▲1,234`, `△1,234` or `¥1,234` are recognized as exact decimals (never floating point). `--type amount=decimal` fixes a column's type and counts values that do not fit; `--empty-is-text` keeps empty fields as empty strings instead of NULL.
+
+## Excel files
+
+`hoppin inspect` and `hoppin convert` read Excel files too (`.xlsx`, `.xlsm`, `.xlsb`, `.xls`, `.ods`), including files Apache POI cannot open: Strict OOXML, Excel 95 `.xls` with a code page, `.xls` files that are really HTML or CSV, password-protected workbooks, and Japanese era date formats. `hoppin convert old.xls out.xlsx` writes `.xlsx` with date cells, a frozen header and CJK fonts. See [Excel compatibility](docs/excel-compat.md).
+
+## Loading into Snowflake and databases
+
+Reload only the chosen months of monthly files, safely: the files are loaded into a stage table and checked first (rows outside the period, empty months, exact totals), then the months are deleted and inserted in one transaction, with a load history and webhook notifications.
+
+```sh
+# Dry run: print the SQL
+hoppin replace-plan --table SALES.PUBLIC.SALES_DETAIL --month-column TARGET_MONTH \
+  --columns TARGET_MONTH,SALE_DATE,AMOUNT --sum-columns AMOUNT \
+  --period this-month,last-month 'data/sales_detail_*.xlsx'
+
+# Run it on Snowflake (connection settings from HOPPIN_SNOWFLAKE_* variables)
+hoppin replace --execute ...same options... --skip-unchanged --notify-failure https://hooks.slack.com/...
+
+# PostgreSQL / MySQL / MariaDB / SQLite (URL in HOPPIN_DB_URL)
+hoppin db load --mode replace ...same options...
+```
+
+See [Period replace](docs/period-replace.md), [Snowflake](docs/snowflake.md), [Databases](docs/databases.md) and [Notifications](docs/notifications.md).
+
+## Pipelines and workflows
+
+A pipeline is a TOML file of steps: inputs, transforms and outputs, run as a graph with branches, merges and error routes. A workflow runs pipelines, child workflows, SQL and file actions in order.
+
+```toml
+format = 1
+name = "monthly sales"
+
+[parameters]
+YM = "202611"
+
+[[steps]]
+name = "sales"
+type = "excel-input"
+file = "data/sales_detail_${YM}.xlsx"
+
+[[steps]]
+name = "valid rows"
+type = "filter"
+condition = "AMOUNT >= 0"
+
+[[steps]]
+name = "output"
+type = "csv-output"
+file = "out/sales_${YM}.csv"
+```
+
+```sh
+hoppin run sales.toml --param YM=202612     # run a pipeline or a workflow
+hoppin run --check sales.toml               # check every step's columns; write nothing
+hoppin run --json --env-file prod.env monthly.toml
+hoppin vars --env-file prod.env monthly.toml  # every value it would run with, and where it came from
+```
+
+- **Steps**: CSV, Excel and database inputs and outputs; `select`, `rename`, `cast`, `filter`, `calc` (exact decimal arithmetic and more than 50 functions), `map`, `if-null`; `sort`, `group-by`, `unique`; `join`, `lookup`, `db-lookup`; `switch`, `append`; `validate`; `sequence`, `split`, `split-rows`, `json-explode` (JSON arrays into rows); `pivot`, `unpivot`; `window` (`lag` / `lead`); `diff` (identical / changed / new / deleted); `dimension` (slowly changing dimension, type 2). Steps that hold rows stay within `memory` (default 256 MB) and spill to temporary files beyond it.
+- **Outputs are all or nothing**: files are written under a temporary name and database writes run in one transaction, all committed together at the end.
+- **Workflows**: run a pipeline or child workflow, SQL, check / copy / move / delete files, create folders, log, wait, notify a webhook, success, fail; hops on success, failure or always; `retries`, `retry-wait` and `parallel = true` branches.
+- **Variables**: `--param`, then environment variables, then `--env-file`, then the file's defaults; `${NAME:-text}` fallbacks. Secrets are masked in `hoppin vars`.
+- **Results**: exit status 0 (success), 2 (rows rejected) or 1 (error); `--json` prints the result as JSON for schedulers and scripts.
+
+See [Pipeline definitions](docs/pipelines.md), [Workflows](docs/workflows.md) and [Pipeline tests](docs/tests.md) (`hoppin test`: compare a step's rows with expected CSV files).
+
+## Python
+
+```python
+import hoppin
+
+hoppin.run("sales.toml", params={"YM": "202611"})        # run a pipeline or workflow
+hoppin.import_hop("sales.hpl").run(params={"YM": "202611"})  # import an Apache Hop file and run it
+df = hoppin.read_excel("sales.xlsx", sheet="Detail").to_pandas()
+(hoppin.scan_csv("orders.csv", encoding="cp932")         # build a pipeline
+    .cast(amount="decimal(12,0)")
+    .group_by(["branch"], total="sum(amount)")
+    .write_db("postgres://app:${PG_PASSWORD}@db/sales", "branch_totals", mode="upsert"))
+```
+
+The rows stay in Hoppin's engine until you ask for them; tables convert to pandas, Polars or Arrow. See [Python](docs/python.md).
+
+## Moving from Apache Hop
+
+```sh
+hoppin hop analyze ./hop-project            # or a single .hpl / .hwf file
+hoppin hop analyze --json --env dev-env.json ./hop-project
+hoppin hop import sales.hpl                 # -> sales.hoppin.toml
+hoppin hop import monthly.hwf               # a workflow and every pipeline it runs
+hoppin run sales.hoppin.toml                # run the imported pipeline
+hoppin hop compare --hop ~/tools/hop sales.hpl  # compare outputs of Hop and Hoppin
+```
+
+Reads every pipeline and workflow with the project settings (`project-config.json`, environment files, `metadata/rdbms` connections) and reports what it takes to move them to Hoppin: whether each pipeline and workflow is Ready, Ready with warnings, Partial, Planned or Unsupported with this version, each transform and action type with Hoppin's support, how many pipelines and workflows each roadmap phase covers, and settings to check (undefined variables, missing connections, pipelines that are run but do not exist). Nothing is changed or run. `hoppin hop import` converts a pipeline to a [pipeline definition](docs/pipelines.md) and a workflow to a [workflow](docs/workflows.md) (with every pipeline and workflow it runs) that `hoppin run` executes, and `hoppin hop compare` runs it on Hop and on Hoppin and compares the outputs. See [Moving from Apache Hop](docs/hop-migration.md) and how much of Hop's own sample projects Hoppin covers today in the [compatibility report](docs/hop-compat-report.md).
 
 ## Web UI (preview)
 
@@ -66,11 +168,45 @@ Codes with leading zeros (`007`, `0120…`) stay text, so postal codes and produ
 hoppin serve --open        # http://localhost:4580/
 ```
 
-Drop a CSV / TSV file to see how Hoppin reads it: the detected encoding and how sure the guess is, the delimiter, column types, rows set aside, suspected mojibake and the first 200 rows. The encoding and delimiter can be changed on the page. The **Period replace** tab reviews a monthly replace load before it runs: which months are replaced, left unchanged or deleted, and the exact `hoppin replace` command. Text in the data is shown with the glyphs of its language (Japanese, Simplified / Traditional Chinese, Korean), and the UI is available in ja / en / zh-Hans / zh-Hant / ko. The server listens on `127.0.0.1` only; files never leave the computer.
+Drop a CSV / TSV file to see how Hoppin reads it: the detected encoding and how sure the guess is, the delimiter, column types, rows set aside, suspected mojibake and the first 200 rows. The encoding and delimiter can be changed on the page. Excel files (`.xlsx`, `.xlsm`, `.xlsb`, `.xls`, `.ods`) show the sheet itself with row numbers and column letters: switch sheets with the tabs, pick the header row by clicking its number, and drag over cells to read only that range (`B3:F200`), next to the table as Hoppin reads it.
+
+The **Pipeline** page is a visual editor: add steps from the list, drag them into place, connect them (choosing which rows a hop carries: all, rows that match, rows that do not match, error rows) and fill in each step's settings. It opens Hoppin pipeline files and Apache Hop `.hpl` pipelines (drawn where Hop drew them), checks every change with Hoppin's own parser, and downloads a `.hoppin.toml` file for `hoppin run`. **Preview rows** on a step runs only that step and the steps before it and shows the first rows on each of its hops (nothing is written); **Run** runs the whole pipeline and shows the rows through each step on the canvas as it goes; past runs are listed under **History**, where they can be opened, run again or exported as CSV or JSON; they are kept for 90 days in `.hoppin/history.sqlite` in the folder `hoppin serve` was started in, without passwords (`--history FILE`, `--keep-days N`, `--no-history`). A failed run says whether it was rolled back or partly written (which outputs hold rows, and how a rerun recovers them). **Stop** cancels a run (nothing is written), a failed workflow can be resumed from the action that failed,, and every rejected row can be downloaded as CSV. **Schedules** runs the open pipeline or workflow every few minutes, every day, on chosen weekdays or once a month while `hoppin serve` is running (starts missed while it was stopped are run once when it is back, or skipped, as each schedule says, and the schedule shows how many it missed); passwords are not saved with a schedule, so set them as environment variables for `hoppin serve` or keep them in the credential store. Connections can be saved for other pipelines, with their passwords kept in the computer's credential store (Keychain, Credential Manager, Secret Service; `--no-keychain` turns this off). **New** → **Workflow** edits and runs workflows on the same canvas; **New** also offers templates, and **Find** searches the pipelines in the folder; **Tests** lists the pipeline tests (`*.test.toml`) in the folder and runs them, showing the rows and columns that differ. Select, remove, rename and cast steps list the columns coming in, to pick, rename or type them in a table; a failed run marks the step it stopped at; changes can be undone and redone (Ctrl+Z / Ctrl+Shift+Z), and the steps can be laid out automatically. Database connections (PostgreSQL, MySQL, MariaDB, SQLite) are set up in the editor with a connection test; passwords stay in the page and are never written to the file. Relative paths are read from the folder `hoppin serve` was started in. Text in the data is shown with the glyphs of its language (Japanese, Simplified / Traditional Chinese, Korean), and the UI is available in ja / en / zh-Hans / zh-Hant / ko. The server listens on `127.0.0.1` only; files never leave the computer.
 
 On Windows, unzip `hoppin-<version>-windows-x64.zip` from the [GitHub Release](https://github.com/kent-tokyo/hoppin/releases) and double-click `start-hoppin.bat`. It opens the browser, and closing the console window stops Hoppin. `start-hoppin.bat 4581` uses another port.
 
+To keep `hoppin serve` running so schedules run without anyone starting it, `hoppin service install --folder DIR` starts it with the computer under your account: a systemd user unit on Linux, a launchd agent on macOS, a Task Scheduler task at boot on Windows (`--dry-run` shows what it would set up; `hoppin service uninstall` removes it). `hoppin serve --folder DIR` works in DIR instead of the current folder.
+
 Developing the UI: see [web/README.md](web/README.md).
+
+## AI clients (MCP)
+
+`hoppin mcp` is a [Model Context Protocol](https://modelcontextprotocol.io/) server on standard input / output, so Claude and other AI clients can inspect files, convert them, plan loads, check and run pipelines and workflows, and analyze and import Apache Hop projects with Hoppin. Claude Desktop (`claude_desktop_config.json`):
+
+```json
+{
+  "mcpServers": {
+    "hoppin": { "command": "hoppin", "args": ["mcp", "--root", "/Users/me/data"] }
+  }
+}
+```
+
+Claude Code: `claude mcp add hoppin -- hoppin mcp --root ~/data`
+
+| Tool | What it does |
+| --- | --- |
+| `doctor` | version, encodings, connectors |
+| `inspect` | how a CSV / TSV / Excel file is read (JSON) |
+| `convert` | write a new CSV / .xlsx file (never overwrites) |
+| `replace_plan` | Snowflake period replace, dry run |
+| `db_check` | database settings that lose CJK text |
+| `db_load_plan` | database load, dry run |
+| `pipeline_check` | check a pipeline or workflow without running it (`hoppin run --check`) |
+| `hop_analyze` | what an Apache Hop project or file takes to move to Hoppin (JSON) |
+| `hop_import` | turn a Hop pipeline, workflow or unit test into Hoppin definitions (new files only) |
+| `replace_execute`, `db_load_execute` | run the load: only with `--allow-execute` |
+| `run_execute`, `test_execute` | run a pipeline or workflow, or pipeline tests: only with `--allow-execute` |
+
+Safe by default: tools that change data are not offered unless the server is started with `--allow-execute`; every option is checked against a list per tool (a client cannot add `--execute`); `convert` and `hop_import` only write new files; `--root DIR` keeps every path inside the given folders, including the files a pipeline, workflow or test names and the definitions it runs (a path whose `${NAME}` is only known during the run is refused); workflows with `shell` actions are not run. Connection settings come only from the environment the client starts the server with (`HOPPIN_DB_URL`, `HOPPIN_SNOWFLAKE_*`, set in its `env`), so passwords stay out of the conversation.
 
 ## Repository layout
 
@@ -79,13 +215,14 @@ Developing the UI: see [web/README.md](web/README.md).
 | `crates/hoppin-core` | Shared data model |
 | `crates/hoppin-engine` | Execution engine |
 | `crates/hoppin-hop` | Apache Hop (`.hpl` / `.hwf`) compatibility |
-| `crates/hoppin-excel` | Excel input |
+| `crates/hoppin-excel` | Excel input and `.xlsx` output |
 | `crates/hoppin-csv` | CSV / text files |
 | `crates/hoppin-encoding` | Multilingual text and encodings |
 | `crates/hoppin-snowflake` | Snowflake connector |
+| `crates/hoppin-db` | PostgreSQL / MySQL / MariaDB / SQLite connector |
 | `crates/hoppin-server` | Web UI server and API (Axum, UI embedded) |
 | `crates/hoppin-cli` | CLI (`hoppin` package and binary) |
-| `crates/hoppin-python` | Python bindings (PyO3) |
+| `crates/hoppin-python` | Python package `hoppin` (PyO3 + maturin) |
 | `web/` | Web UI (Svelte 5 + TypeScript) |
 | `packaging/windows/` | `start-hoppin.bat` and the Windows zip readme |
 | `benchmarks/` | Performance comparison with Apache Hop |

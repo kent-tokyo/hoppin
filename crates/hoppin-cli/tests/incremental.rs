@@ -1,0 +1,960 @@
+//! `db-input` with `incremental`: checkpoints across runs.
+
+use std::process::Command;
+
+fn hoppin(args: &[&str]) -> (Option<i32>, String, String) {
+    let out = Command::new(env!("CARGO_BIN_EXE_hoppin"))
+        .args(args)
+        .output()
+        .unwrap();
+    (
+        out.status.code(),
+        String::from_utf8(out.stdout).unwrap(),
+        String::from_utf8(out.stderr).unwrap(),
+    )
+}
+
+fn sql(url: &str, statements: &[&str]) {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(async {
+            let mut db = hoppin_db::Db::connect(url).await.unwrap();
+            for s in statements {
+                db.execute(s).await.unwrap();
+            }
+        });
+}
+
+#[test]
+fn checkpoints_across_runs() {
+    let dir = std::env::temp_dir().join(format!("hoppin-incr-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let url = format!("sqlite://{}?mode=rwc", dir.join("shop.db").display());
+    sql(
+        &url,
+        &[
+            "CREATE TABLE 注文 (注文番号 INTEGER, 更新日時 TEXT, 金額 INTEGER)",
+            "INSERT INTO 注文 VALUES (1, '2026-12-01 09:00:00', 100), \
+             (2, '2026-12-01 10:00:00', 200), (3, '2026-12-01 10:00:00', 300)",
+            "CREATE TABLE 注文コピー (注文番号 INTEGER, 更新日時 TEXT, 金額 INTEGER)",
+        ],
+    );
+    let def = dir.join("注文同期.hoppin.toml");
+    let text = format!(
+        r#"
+[[steps]]
+name = "注文"
+type = "db-input"
+url = '{url}'
+table = "注文"
+incremental = "更新日時"
+[[steps]]
+name = "コピー"
+type = "db-output"
+url = '{url}'
+table = "${{TARGET:-注文コピー}}"
+mode = "upsert"
+keys = ["注文番号"]
+
+[parameters]
+TARGET = ""
+"#
+    );
+    std::fs::write(&def, text).unwrap();
+    let def = def.to_str().unwrap();
+    let state = dir.join("注文同期.hoppin.state.json");
+
+    let (code, out, err) = hoppin(&["run", def]);
+    assert_eq!(code, Some(0), "{out}{err}");
+    assert!(out.contains("3 rows read, 3 written"), "{out}");
+    assert!(
+        out.contains("checkpoint 注文: 更新日時 = 2026-12-01 10:00:00"),
+        "{out}"
+    );
+    assert!(
+        std::fs::read_to_string(&state)
+            .unwrap()
+            .contains("2026-12-01 10:00:00")
+    );
+
+    // Nothing new: nothing read, the checkpoint stays.
+    let (code, out, err) = hoppin(&["run", def]);
+    assert_eq!(code, Some(0), "{out}{err}");
+    assert!(out.contains("0 rows read"), "{out}");
+
+    // A changed row and a new one.
+    sql(
+        &url,
+        &[
+            "UPDATE 注文 SET 金額 = 250, 更新日時 = '2026-12-02 08:00:00' WHERE 注文番号 = 2",
+            "INSERT INTO 注文 VALUES (4, '2026-12-02 09:30:00', 400)",
+        ],
+    );
+    // A failed run (the target table is missing) keeps the old checkpoint.
+    let (code, out, err) = hoppin(&["run", "--param", "TARGET=ない", def]);
+    assert_eq!(code, Some(1), "{out}{err}");
+    assert!(err.contains("ない"), "{err}");
+    assert!(
+        std::fs::read_to_string(&state)
+            .unwrap()
+            .contains("2026-12-01 10:00:00")
+    );
+
+    let (code, out, err) = hoppin(&["run", "--json", def]);
+    assert_eq!(code, Some(0), "{out}{err}");
+    assert!(out.contains("\"rows_read\": 2"), "{out}");
+    assert!(out.contains("\"value\": \"2026-12-02 09:30:00\""), "{out}");
+
+    // --full reads everything again; the upsert keeps one row per order.
+    let (code, out, err) = hoppin(&["run", "--full", def]);
+    assert_eq!(code, Some(0), "{out}{err}");
+    assert!(out.contains("4 rows read, 4 written"), "{out}");
+
+    // A broken state file stops the run and says how to recover; --full
+    // reads everything and keeps the broken file aside.
+    std::fs::write(&state, "{\"checkpoints\": {\"注文\": {\"col").unwrap();
+    let (code, out, err) = hoppin(&["run", def]);
+    assert_eq!(code, Some(1), "{out}{err}");
+    assert!(
+        err.contains("not a valid Hoppin state file") && err.contains("--full"),
+        "{err}"
+    );
+    let (code, out, err) = hoppin(&["run", "--full", def]);
+    assert_eq!(code, Some(0), "{out}{err}");
+    assert!(dir.join("注文同期.hoppin.state.json.broken").exists());
+    let (code, out, err) = hoppin(&["run", def]);
+    assert_eq!(code, Some(0), "{out}{err}");
+    assert!(out.contains("0 rows read"), "{out}");
+
+    // A typo in the column name gets a hint.
+    let t = std::fs::read_to_string(def).unwrap();
+    std::fs::write(
+        def,
+        t.replace("incremental = \"更新日時\"", "incremental = \"更新日\""),
+    )
+    .unwrap();
+    let (code, out, err) = hoppin(&["run", "--full", def]);
+    assert_eq!(code, Some(1), "{out}{err}");
+    assert!(err.contains("did you mean `更新日時`?"), "{err}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn copy_between_databases() {
+    let dir = std::env::temp_dir().join(format!("hoppin-copy-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let from = format!("sqlite://{}?mode=rwc", dir.join("店.db").display());
+    let to = format!("sqlite://{}?mode=rwc", dir.join("集計.db").display());
+    sql(
+        &from,
+        &[
+            "CREATE TABLE 注文 (注文番号 INTEGER NOT NULL, 顧客 VARCHAR(20), 金額 DECIMAL(14,2), 更新 TEXT)",
+            "INSERT INTO 注文 VALUES (1, '山田', 1234.50, '2026-12-01'), (2, '𠮷田', -5.00, '2026-12-02')",
+        ],
+    );
+    let state = dir.join("注文.state.json");
+    let args = |extra: &[&str]| -> Vec<String> {
+        let mut v: Vec<String> = [
+            "db", "copy", "--from", &from, "--table", "注文", "--to", &to,
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        v.extend(extra.iter().map(|s| s.to_string()));
+        v
+    };
+    let run = |extra: &[&str]| {
+        let a = args(extra);
+        hoppin(&a.iter().map(String::as_str).collect::<Vec<_>>())
+    };
+    let (code, out, err) = run(&["--create", "--keys", "注文番号"]);
+    assert_eq!(code, Some(0), "{out}{err}");
+    assert!(
+        out.contains("created 注文") && out.contains("2 rows read, 2 written"),
+        "{out}"
+    );
+    // Upsert with a checkpoint: a second copy changes nothing.
+    let inc = [
+        "--mode",
+        "upsert",
+        "--keys",
+        "注文番号",
+        "--incremental",
+        "更新",
+        "--state",
+        state.to_str().unwrap(),
+    ];
+    let (code, out, err) = run(&inc);
+    assert_eq!(code, Some(0), "{out}{err}");
+    assert!(out.contains("checkpoint: 更新 = 2026-12-02"), "{out}");
+    sql(
+        &from,
+        &["UPDATE 注文 SET 金額 = 0, 更新 = '2026-12-03' WHERE 注文番号 = 1"],
+    );
+    let (code, out, err) = run(&inc);
+    assert_eq!(code, Some(0), "{out}{err}");
+    assert!(out.contains("1 rows read, 1 written"), "{out}");
+    // Without a key mode the primary key stops a second plain copy.
+    let (code, out, err) = run(&[]);
+    assert_eq!(code, Some(1), "{out}{err}");
+    let (code, _, err) = run(&["--incremental", "更新"]);
+    assert_eq!(code, Some(1));
+    assert!(err.contains("--state FILE"), "{err}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// `db copy --create` and an incremental upsert into each server database
+/// whose test URL is set (HOPPIN_TEST_POSTGRES_URL, HOPPIN_TEST_MYSQL_URL,
+/// HOPPIN_TEST_SQLSERVER_URL), then the rows read back exactly.
+#[test]
+fn copy_into_server_databases() {
+    let dir = std::env::temp_dir().join(format!("hoppin-copy-srv-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let from = format!("sqlite://{}?mode=rwc", dir.join("店.db").display());
+    sql(
+        &from,
+        &[
+            "CREATE TABLE 注文 (注文番号 INTEGER NOT NULL, 顧客 VARCHAR(20), 金額 DECIMAL(14,2), 更新 TEXT)",
+            "INSERT INTO 注文 VALUES (1, '山田 太郎', 1234.50, '2026-12-01'), (2, '𠮷田', -5.00, '2026-12-02'), (3, '김민준', 0.01, '2026-12-02')",
+        ],
+    );
+    for var in [
+        "HOPPIN_TEST_POSTGRES_URL",
+        "HOPPIN_TEST_MYSQL_URL",
+        "HOPPIN_TEST_SQLSERVER_URL",
+        "HOPPIN_TEST_ORACLE_URL",
+    ] {
+        let Ok(to) = std::env::var(var) else {
+            eprintln!("skipping: {var} is not set");
+            continue;
+        };
+        sql(&to, &["DROP TABLE IF EXISTS hoppin_copy_注文"]);
+        let state = dir.join(format!("{var}.state.json"));
+        let run = |extra: &[&str]| {
+            let mut a = vec![
+                "db",
+                "copy",
+                "--from",
+                &from,
+                "--table",
+                "注文",
+                "--to",
+                &to,
+                "--to-table",
+                "hoppin_copy_注文",
+            ];
+            a.extend(extra);
+            hoppin(&a)
+        };
+        let (code, out, err) = run(&["--create", "--keys", "注文番号"]);
+        assert_eq!(code, Some(0), "{var}: {out}{err}");
+        assert!(out.contains("3 rows read, 3 written"), "{var}: {out}");
+        let inc = [
+            "--mode",
+            "upsert",
+            "--keys",
+            "注文番号",
+            "--incremental",
+            "更新",
+            "--state",
+            state.to_str().unwrap(),
+        ];
+        let (code, out, err) = run(&inc);
+        assert_eq!(code, Some(0), "{var}: {out}{err}");
+        // Without --keys: the primary key that --create made. insert-new
+        // leaves the existing rows alone, upsert overwrites them.
+        sql(
+            &to,
+            &["UPDATE hoppin_copy_注文 SET 金額 = 9 WHERE 注文番号 = 1"],
+        );
+        let (code, out, err) = run(&["--mode", "insert-new"]);
+        assert_eq!(code, Some(0), "{var}: {out}{err}");
+        assert!(out.contains("3 rows read"), "{var}: {out}");
+        let amount = || {
+            let (_, out, _) = hoppin(&[
+                "db",
+                "export",
+                "--url",
+                &to,
+                "--query",
+                "SELECT 金額 FROM hoppin_copy_注文 WHERE 注文番号 = 1",
+            ]);
+            out.lines().nth(1).unwrap_or_default().to_string()
+        };
+        assert_eq!(amount(), "9.00", "{var}");
+        let (code, out, err) = run(&["--mode", "upsert"]);
+        assert_eq!(code, Some(0), "{var}: {out}{err}");
+        assert_eq!(amount(), "1234.50", "{var}");
+        let (code, out, err) = hoppin(&[
+            "db",
+            "export",
+            "--url",
+            &to,
+            "--query",
+            "SELECT 注文番号, 顧客, 金額 FROM hoppin_copy_注文 ORDER BY 注文番号",
+        ]);
+        assert_eq!(code, Some(0), "{var}: {out}{err}");
+        assert_eq!(
+            out.replace("\r\n", "\n"),
+            "注文番号,顧客,金額\n1,山田 太郎,1234.50\n2,𠮷田,-5.00\n3,김민준,0.01\n",
+            "{var}"
+        );
+        sql(&to, &["DROP TABLE hoppin_copy_注文"]);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Rows that get the same timestamp as the last row after a run, rows
+/// written late with an older timestamp (`lookback`) and rows with no
+/// timestamp (`incremental-nulls`), read from SQLite and from each server
+/// database whose test URL is set.
+#[test]
+fn same_time_late_and_null_rows() {
+    let dir = std::env::temp_dir().join(format!("hoppin-incr-same-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut sources = vec![(
+        "sqlite".to_string(),
+        format!("sqlite://{}?mode=rwc", dir.join("src.db").display()),
+    )];
+    for var in [
+        "HOPPIN_TEST_POSTGRES_URL",
+        "HOPPIN_TEST_MYSQL_URL",
+        "HOPPIN_TEST_SQLSERVER_URL",
+        "HOPPIN_TEST_ORACLE_URL",
+    ] {
+        match std::env::var(var) {
+            Ok(url) => sources.push((var.to_string(), url)),
+            Err(_) => eprintln!("skipping: {var} is not set"),
+        }
+    }
+    for (name, url) in &sources {
+        let (ts_type, ts): (&str, fn(&str) -> String) = match name.as_str() {
+            "sqlite" => ("TEXT", |t| format!("'{t}'")),
+            "HOPPIN_TEST_SQLSERVER_URL" => ("DATETIME2", |t| format!("'{t}'")),
+            "HOPPIN_TEST_MYSQL_URL" => ("DATETIME", |t| format!("TIMESTAMP '{t}'")),
+            _ => ("TIMESTAMP", |t| format!("TIMESTAMP '{t}'")),
+        };
+        let add = |id: i32, t: Option<&str>| {
+            let t = t.map_or("NULL".to_string(), ts);
+            sql(
+                url,
+                &[&format!(
+                    "INSERT INTO hoppin_incr_src (id, updated, amount) VALUES ({id}, {t}, {id}0)"
+                )],
+            );
+        };
+        sql(url, &["DROP TABLE IF EXISTS hoppin_incr_src"]);
+        sql(
+            url,
+            &[&format!(
+                "CREATE TABLE hoppin_incr_src (id INT NOT NULL PRIMARY KEY, updated {ts_type}, amount INT)"
+            )],
+        );
+        add(1, Some("2026-12-17 12:00:00"));
+        let def = |file: &str, input: &str| {
+            let path = dir.join(format!("{name}-{file}.hoppin.toml"));
+            let out = dir.join(format!("{name}-{file}.csv"));
+            std::fs::write(
+                &path,
+                format!(
+                    "[[steps]]\nname = \"in\"\ntype = \"db-input\"\nurl = '{url}'\n{input}\n\
+                     [[steps]]\nname = \"out\"\ntype = \"csv-output\"\nfile = '{}'\n",
+                    out.display()
+                ),
+            )
+            .unwrap();
+            path
+        };
+        let read = |def: &std::path::Path| -> String {
+            let (code, out, err) = hoppin(&["run", def.to_str().unwrap()]);
+            assert_eq!(code, Some(0), "{name}: {out}{err}");
+            out.split(" rows read")
+                .next()
+                .and_then(|s| s.rsplit(' ').next())
+                .unwrap_or_default()
+                .to_string()
+        };
+        // No key given: the primary key tells rows with the same time apart.
+        let by_pk = def(
+            "pk",
+            "table = \"hoppin_incr_src\"\nincremental = \"updated\"",
+        );
+        // A query has no primary key: name the key.
+        let by_key = def(
+            "key",
+            "query = \"SELECT id, updated, amount FROM hoppin_incr_src\"\n\
+             incremental = \"updated\"\nincremental-key = \"id\"",
+        );
+        let late = def(
+            "late",
+            "table = \"hoppin_incr_src\"\nincremental = \"updated\"\nlookback = \"5m\"",
+        );
+        assert_eq!(read(&by_pk), "1", "{name}");
+        assert_eq!(read(&by_key), "1", "{name}");
+        assert_eq!(read(&late), "1", "{name}");
+        // Added after the run: one with the same time, one a second later.
+        add(2, Some("2026-12-17 12:00:00"));
+        add(3, Some("2026-12-17 12:00:01"));
+        assert_eq!(
+            read(&by_pk),
+            "2",
+            "{name}: the row with the same time was missed"
+        );
+        assert_eq!(read(&by_key), "2", "{name}");
+        assert_eq!(read(&by_pk), "0", "{name}");
+        let state =
+            std::fs::read_to_string(dir.join(format!("{name}-pk.hoppin.state.json"))).unwrap();
+        assert!(
+            state.contains("\"type\": \"timestamp\"") || name == "sqlite",
+            "{name}: {state}"
+        );
+        // Written late, with a time before the last one: only lookback
+        // (the 5 minutes before 12:00:01) reads it.
+        add(4, Some("2026-12-17 11:58:00"));
+        assert_eq!(read(&by_pk), "0", "{name}");
+        assert_eq!(read(&late), "4", "{name}");
+        // No time: read by the first run only, or by every run.
+        add(5, None);
+        assert_eq!(read(&by_pk), "0", "{name}");
+        let nulls = def(
+            "nulls",
+            "table = \"hoppin_incr_src\"\nincremental = \"updated\"\nincremental-nulls = \"every-run\"",
+        );
+        assert_eq!(read(&nulls), "5", "{name}");
+        assert_eq!(read(&nulls), "1", "{name}");
+        sql(url, &["DROP TABLE hoppin_incr_src"]);
+    }
+
+    // Rows read again must not be added twice.
+    let url = &sources[0].1;
+    let path = dir.join("twice.hoppin.toml");
+    std::fs::write(
+        &path,
+        format!(
+            "[[steps]]\nname = \"in\"\ntype = \"db-input\"\nurl = '{url}'\ntable = \"t\"\n\
+             incremental = \"updated\"\nlookback = \"1h\"\n\
+             [[steps]]\nname = \"コピー\"\ntype = \"db-output\"\nurl = '{url}'\ntable = \"t2\"\n"
+        ),
+    )
+    .unwrap();
+    let (code, out, err) = hoppin(&["run", path.to_str().unwrap()]);
+    assert_eq!(code, Some(1), "{out}{err}");
+    assert!(
+        err.contains("loaded twice") && err.contains("mode = \"upsert\""),
+        "{err}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Text keys under a collation that ignores case, accents or width: rows
+/// with the same time are told apart in binary order on both sides (Hoppin
+/// picks the last key, the database reads the keys after it), so none is
+/// missed and none read twice.
+#[test]
+fn text_keys_in_any_collation() {
+    let dir = std::env::temp_dir().join(format!("hoppin-incr-text-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut sources = vec![(
+        "sqlite".to_string(),
+        format!("sqlite://{}?mode=rwc", dir.join("src.db").display()),
+    )];
+    for var in [
+        "HOPPIN_TEST_POSTGRES_URL",
+        "HOPPIN_TEST_MYSQL_URL",
+        "HOPPIN_TEST_MARIADB_URL",
+        "HOPPIN_TEST_SQLSERVER_URL",
+        "HOPPIN_TEST_ORACLE_URL",
+    ] {
+        match std::env::var(var) {
+            Ok(url) => sources.push((var.to_string(), url)),
+            Err(_) => eprintln!("skipping: {var} is not set"),
+        }
+    }
+    for (name, url) in &sources {
+        // (setup, key column type, time type, time literal)
+        let (setup, code_type, ts_type, ts): (&[&str], &str, &str, &str) = match name.as_str() {
+            "sqlite" => (&[], "TEXT COLLATE NOCASE", "TEXT", "'2026-12-17 12:00:00'"),
+            "HOPPIN_TEST_POSTGRES_URL" => (
+                &[
+                    "CREATE COLLATION IF NOT EXISTS hoppin_ci (provider = icu, locale = 'und-u-ks-level1', deterministic = false)",
+                ],
+                "VARCHAR(20) COLLATE hoppin_ci",
+                "TIMESTAMP",
+                "TIMESTAMP '2026-12-17 12:00:00'",
+            ),
+            "HOPPIN_TEST_MYSQL_URL" => (
+                &[],
+                "VARCHAR(20) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci",
+                "DATETIME",
+                "TIMESTAMP '2026-12-17 12:00:00'",
+            ),
+            "HOPPIN_TEST_MARIADB_URL" => (
+                &[],
+                "VARCHAR(20) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci",
+                "DATETIME",
+                "TIMESTAMP '2026-12-17 12:00:00'",
+            ),
+            "HOPPIN_TEST_SQLSERVER_URL" => (
+                &[],
+                "NVARCHAR(20) COLLATE Latin1_General_100_CI_AI",
+                "DATETIME2",
+                "'2026-12-17 12:00:00'",
+            ),
+            _ => (
+                &[],
+                "VARCHAR2(20 CHAR)",
+                "TIMESTAMP",
+                "TIMESTAMP '2026-12-17 12:00:00'",
+            ),
+        };
+        let n = |s: &str| {
+            if name == "HOPPIN_TEST_SQLSERVER_URL" {
+                format!("N'{s}'")
+            } else {
+                format!("'{s}'")
+            }
+        };
+        sql(url, setup);
+        sql(url, &["DROP TABLE IF EXISTS hoppin_incr_text"]);
+        sql(
+            url,
+            &[&format!(
+                "CREATE TABLE hoppin_incr_text (code {code_type} NOT NULL PRIMARY KEY, updated {ts_type})"
+            )],
+        );
+        let add = |codes: &[&str]| {
+            for c in codes {
+                sql(
+                    url,
+                    &[&format!(
+                        "INSERT INTO hoppin_incr_text (code, updated) VALUES ({}, {ts})",
+                        n(c)
+                    )],
+                );
+            }
+        };
+        let def = dir.join(format!("{name}.hoppin.toml"));
+        let out = dir.join(format!("{name}.csv"));
+        std::fs::write(
+            &def,
+            format!(
+                "[[steps]]\nname = \"in\"\ntype = \"db-input\"\nurl = '{url}'\n\
+                 table = \"hoppin_incr_text\"\nincremental = \"updated\"\n\
+                 [[steps]]\nname = \"out\"\ntype = \"csv-output\"\nfile = '{}'\n",
+                out.display()
+            ),
+        )
+        .unwrap();
+        let read = || -> Vec<String> {
+            let (code, o, err) = hoppin(&["run", def.to_str().unwrap()]);
+            assert_eq!(code, Some(0), "{name}: {o}{err}");
+            let mut v: Vec<String> = std::fs::read_to_string(&out)
+                .unwrap()
+                .lines()
+                .skip(1)
+                .map(|l| l.split(',').next().unwrap_or_default().to_string())
+                .collect();
+            v.sort();
+            v
+        };
+        // In binary order `b` comes last; a case-insensitive collation puts
+        // `C` after it.
+        add(&["C", "b"]);
+        assert_eq!(read(), ["C", "b"], "{name}");
+        // All after `b` in binary order; `á` comes before it when accents
+        // are ignored.
+        let later = ["á", "Ｄ", "ア", "中", "𠮷"];
+        add(&later);
+        let mut want: Vec<String> = later.iter().map(|s| s.to_string()).collect();
+        want.sort();
+        assert_eq!(read(), want, "{name}: rows missed or read twice");
+        assert_eq!(read(), Vec::<String>::new(), "{name}");
+        sql(url, &["DROP TABLE hoppin_incr_text"]);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Two outputs in two databases. A missing table or a failed check in the
+/// second stops the run before the first commits; a failure in the
+/// second's COMMIT itself (a deferred foreign key) comes after the first
+/// committed: the checkpoint is not saved, so the next run reads the same
+/// rows again and the upsert outputs end up right.
+#[test]
+fn partial_failure_then_rerun() {
+    let dir = std::env::temp_dir().join(format!("hoppin-incr-partial-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let url = format!("sqlite://{}?mode=rwc", dir.join("db.db").display());
+    let url_b = format!("sqlite://{}?mode=rwc", dir.join("b.db").display());
+    sql(
+        &url,
+        &[
+            "CREATE TABLE src (id INTEGER PRIMARY KEY, updated TEXT, shop INTEGER, amount INTEGER)",
+            "CREATE TABLE a (id INTEGER PRIMARY KEY, updated TEXT, shop INTEGER, amount INTEGER)",
+            "INSERT INTO src VALUES (1, '2026-12-17 12:00:00', 1, 100), (2, '2026-12-17 12:00:00', 2, 200)",
+        ],
+    );
+    sql(
+        &url_b,
+        &[
+            "CREATE TABLE shops (id INTEGER PRIMARY KEY)",
+            "CREATE TABLE b (id INTEGER PRIMARY KEY, updated TEXT, \
+             shop INTEGER REFERENCES shops(id) DEFERRABLE INITIALLY DEFERRED, amount INTEGER)",
+            "INSERT INTO shops VALUES (1)",
+        ],
+    );
+    let def = dir.join("two.hoppin.toml");
+    std::fs::write(
+        &def,
+        format!(
+            r#"
+[[steps]]
+name = "in"
+type = "db-input"
+url = '{url}'
+table = "src"
+incremental = "updated"
+[[steps]]
+name = "a"
+type = "db-output"
+url = '{url}'
+table = "a"
+mode = "upsert"
+[[steps]]
+name = "b"
+type = "db-output"
+url = '{url_b}'
+table = "${{B:-b}}"
+mode = "upsert"
+[[hops]]
+from = "in"
+to = "a"
+[[hops]]
+from = "in"
+to = "b"
+[parameters]
+B = ""
+"#
+        ),
+    )
+    .unwrap();
+    let def = def.to_str().unwrap();
+    let state = dir.join("two.hoppin.state.json");
+    let count = |t: &str| {
+        let (_, out, _) = hoppin(&[
+            "db",
+            "export",
+            "--url",
+            if t == "b" { &url_b } else { &url },
+            "--query",
+            &format!("SELECT COUNT(*) AS n, COALESCE(SUM(amount), 0) AS s FROM {t}"),
+        ]);
+        out.lines().nth(1).unwrap_or_default().to_string()
+    };
+
+    // Fails while running (b's table is missing): nothing is written.
+    let (code, out, err) = hoppin(&["run", "--param", "B=missing", def]);
+    assert_eq!(code, Some(1), "{out}{err}");
+    assert_eq!(
+        (count("a"), count("b")),
+        ("0,0".into(), "0,0".into()),
+        "{err}"
+    );
+    assert!(!state.exists());
+
+    // Fails when b commits (shop 2 does not exist), after a committed.
+    let (code, out, err) = hoppin(&["run", def]);
+    assert_eq!(code, Some(1), "{out}{err}");
+    assert!(
+        err.contains("output `b`") && err.contains("already written: a"),
+        "{err}"
+    );
+    assert!(err.contains("upsert"), "{err}");
+    assert_eq!((count("a"), count("b")), ("2,300".into(), "0,0".into()));
+    assert!(!state.exists(), "the checkpoint must not move");
+
+    // Fixed: the same rows are read again; a does not get them twice.
+    sql(&url_b, &["INSERT INTO shops VALUES (2)"]);
+    let (code, out, err) = hoppin(&["run", def]);
+    assert_eq!(code, Some(0), "{out}{err}");
+    assert!(out.contains("2 rows read"), "{out}");
+    assert_eq!((count("a"), count("b")), ("2,300".into(), "2,300".into()));
+    let (code, out, err) = hoppin(&["run", def]);
+    assert_eq!(code, Some(0), "{out}{err}");
+    assert!(out.contains("0 rows read"), "{out}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Running the same upsert again (or reading rows again with lookback)
+/// leaves every target database exactly as it was.
+#[test]
+fn upsert_is_idempotent() {
+    let dir = std::env::temp_dir().join(format!("hoppin-idem-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let from = format!("sqlite://{}?mode=rwc", dir.join("src.db").display());
+    sql(
+        &from,
+        &[
+            "CREATE TABLE 注文 (注文番号 INTEGER NOT NULL PRIMARY KEY, 顧客 VARCHAR(20), 金額 DECIMAL(14,2), 更新 TEXT)",
+            "INSERT INTO 注文 VALUES (1, '山田 太郎', 1234.50, '2026-12-01 10:00:00'), \
+             (2, '𠮷田', -5.00, '2026-12-01 10:00:00'), (3, NULL, 0.01, '2026-12-02 09:00:00')",
+        ],
+    );
+    let mut targets = vec![(
+        "sqlite".to_string(),
+        format!("sqlite://{}?mode=rwc", dir.join("dwh.db").display()),
+    )];
+    for var in [
+        "HOPPIN_TEST_POSTGRES_URL",
+        "HOPPIN_TEST_MYSQL_URL",
+        "HOPPIN_TEST_SQLSERVER_URL",
+        "HOPPIN_TEST_ORACLE_URL",
+    ] {
+        match std::env::var(var) {
+            Ok(url) => targets.push((var.to_string(), url)),
+            Err(_) => eprintln!("skipping: {var} is not set"),
+        }
+    }
+    for (name, to) in &targets {
+        sql(to, &["DROP TABLE IF EXISTS hoppin_idem_注文"]);
+        let (code, out, err) = hoppin(&[
+            "db",
+            "copy",
+            "--from",
+            &from,
+            "--table",
+            "注文",
+            "--to",
+            to,
+            "--to-table",
+            "hoppin_idem_注文",
+            "--create",
+            "--keys",
+            "注文番号",
+        ]);
+        assert_eq!(code, Some(0), "{name}: {out}{err}");
+        let def = dir.join(format!("{name}.hoppin.toml"));
+        std::fs::write(
+            &def,
+            format!(
+                "[[steps]]\nname = \"in\"\ntype = \"db-input\"\nurl = '{from}'\ntable = \"注文\"\n\
+                 incremental = \"更新\"\nlookback = \"1d\"\n\
+                 [[steps]]\nname = \"out\"\ntype = \"db-output\"\nurl = '{to}'\n\
+                 table = \"hoppin_idem_注文\"\nmode = \"upsert\"\n"
+            ),
+        )
+        .unwrap();
+        let export = || {
+            let (code, out, err) = hoppin(&[
+                "db",
+                "export",
+                "--url",
+                to,
+                "--query",
+                "SELECT 注文番号, 顧客, 金額 FROM hoppin_idem_注文 ORDER BY 注文番号",
+            ]);
+            assert_eq!(code, Some(0), "{name}: {out}{err}");
+            out.replace("\r\n", "\n")
+        };
+        let first = export();
+        assert_eq!(first.lines().count(), 4, "{name}: {first}");
+        assert!(first.contains("\n2,𠮷田,-5"), "{name}: {first}");
+        for args in [
+            &["run"][..],
+            &["run"],
+            &["run", "--full"],
+            &["run", "--full"],
+        ] {
+            let mut a = args.to_vec();
+            a.push(def.to_str().unwrap());
+            let (code, out, err) = hoppin(&a);
+            assert_eq!(code, Some(0), "{name}: {out}{err}");
+            assert_eq!(export(), first, "{name}: {args:?} changed the table");
+        }
+        sql(to, &["DROP TABLE hoppin_idem_注文"]);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// `--param` also sets names the definition only uses as `${NAME}`, such
+/// as a password inside a URL, without declaring them.
+#[test]
+fn param_for_a_name_used_in_a_url() {
+    let dir = std::env::temp_dir().join(format!("hoppin-param-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let db = dir.join("a.db");
+    sql(
+        &format!("sqlite://{}?mode=rwc", db.display()),
+        &["CREATE TABLE t (x INTEGER)", "INSERT INTO t VALUES (1)"],
+    );
+    let def = dir.join("p.hoppin.toml");
+    std::fs::write(
+        &def,
+        format!(
+            "[[steps]]\nname = \"in\"\ntype = \"db-input\"\nurl = '${{DB_URL}}'\ntable = \"t\"\n\
+             [[steps]]\nname = \"out\"\ntype = \"csv-output\"\nfile = '{}'\n\
+             [parameters]\nDB_URL = \"sqlite://${{DB_FILE}}\"\n",
+            dir.join("o.csv").display()
+        ),
+    )
+    .unwrap();
+    let def = def.to_str().unwrap();
+    let (code, out, err) = hoppin(&["run", "--param", &format!("DB_FILE={}", db.display()), def]);
+    assert_eq!(code, Some(0), "{out}{err}");
+    assert!(out.contains("1 rows read"), "{out}");
+    let (code, _, err) = hoppin(&["run", "--param", "DB_FIEL=x", def]);
+    assert_eq!(code, Some(1));
+    assert!(
+        err.contains("unknown parameter DB_FIEL (did you mean DB_FILE?)"),
+        "{err}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// `diff` then `db-sync`: new rows inserted, changed rows updated, deleted
+/// rows deleted, identical rows left alone; a second run changes nothing.
+/// SQLite always, the others when their test URL is set.
+#[test]
+fn sync_after_diff() {
+    let dir = std::env::temp_dir().join(format!("hoppin-sync-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut targets = vec![(
+        "sqlite".to_string(),
+        format!("sqlite://{}?mode=rwc", dir.join("dwh.db").display()),
+    )];
+    for var in [
+        "HOPPIN_TEST_POSTGRES_URL",
+        "HOPPIN_TEST_MYSQL_URL",
+        "HOPPIN_TEST_SQLSERVER_URL",
+        "HOPPIN_TEST_ORACLE_URL",
+    ] {
+        match std::env::var(var) {
+            Ok(url) => targets.push((var.to_string(), url)),
+            Err(_) => eprintln!("skipping: {var} is not set"),
+        }
+    }
+    for (name, url) in &targets {
+        sql(
+            url,
+            &[
+                "DROP TABLE IF EXISTS hoppin_sync",
+                "CREATE TABLE hoppin_sync (code INTEGER NOT NULL PRIMARY KEY, name VARCHAR(20), price INTEGER)",
+                "INSERT INTO hoppin_sync VALUES (1, 'Tokyo', 100)",
+                "INSERT INTO hoppin_sync VALUES (2, 'Osaka', 200)",
+                "INSERT INTO hoppin_sync VALUES (3, 'Fukuoka', 300)",
+            ],
+        );
+        let def = dir.join("sync.hoppin.toml");
+        std::fs::write(
+            &def,
+            r#"
+[parameters]
+DB = ""
+SELECT = ""
+[[steps]]
+name = "old"
+type = "db-input"
+url = "${DB}"
+query = "${SELECT}"
+[[steps]]
+name = "old types"
+type = "cast"
+columns = { code = "integer", price = "integer" }
+[[steps]]
+name = "new"
+type = "data-grid"
+columns = ["code", "name", "price"]
+rows = [["1", "Tokyo", "100"], ["2", "Osaka", "250"], ["4", "Sapporo", "400"]]
+[[steps]]
+name = "new types"
+type = "cast"
+columns = { code = "integer", price = "integer" }
+[[steps]]
+name = "compare"
+type = "diff"
+reference = "old types"
+compare = "new types"
+keys = ["code"]
+[[steps]]
+name = "apply"
+type = "db-sync"
+url = "${DB}"
+table = "hoppin_sync"
+keys = ["code"]
+[[hops]]
+from = "old"
+to = "old types"
+[[hops]]
+from = "new"
+to = "new types"
+[[hops]]
+from = "old types"
+to = "compare"
+[[hops]]
+from = "new types"
+to = "compare"
+[[hops]]
+from = "compare"
+to = "apply"
+"#,
+        )
+        .unwrap();
+        let read = dir.join("read.hoppin.toml");
+        std::fs::write(
+            &read,
+            r#"
+[parameters]
+DB = ""
+[[steps]]
+name = "in"
+type = "db-input"
+url = "${DB}"
+query = "SELECT code AS c, name AS n, price AS p FROM hoppin_sync ORDER BY code"
+[[steps]]
+name = "out"
+type = "csv-output"
+file = "now.csv"
+"#,
+        )
+        .unwrap();
+        let param = format!("DB={url}");
+        // Oracle upper-cases unquoted names.
+        let select = if url.starts_with("oracle") {
+            r#"SELECT=SELECT code AS "code", name AS "name", price AS "price" FROM hoppin_sync"#
+        } else {
+            "SELECT=SELECT code, name, price FROM hoppin_sync"
+        };
+        for round in 1..=2 {
+            let (code, out, err) = hoppin(&[
+                "run",
+                def.to_str().unwrap(),
+                "--param",
+                &param,
+                "--param",
+                select,
+            ]);
+            assert_eq!(code, Some(0), "{name} round {round}: {out}{err}");
+            let (code, out, err) = hoppin(&["run", read.to_str().unwrap(), "--param", &param]);
+            assert_eq!(code, Some(0), "{name}: {out}{err}");
+            let got = std::fs::read_to_string(dir.join("now.csv")).unwrap();
+            let body: Vec<&str> = got.lines().skip(1).collect();
+            assert_eq!(
+                body,
+                ["1,Tokyo,100", "2,Osaka,250", "4,Sapporo,400"],
+                "{name} round {round}: {got}"
+            );
+        }
+        sql(url, &["DROP TABLE IF EXISTS hoppin_sync"]);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

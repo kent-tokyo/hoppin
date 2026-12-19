@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<workflow>
+  <name>初期化</name>
+  <parameters>
+    <parameter>
+      <name>KIND</name>
+      <default_value>R</default_value>
+    </parameter>
+  </parameters>
+  <actions>
+    <action>
+      <name>Start</name>
+      <type>SPECIAL</type>
+      <start>Y</start>
+    </action>
+    <action>
+      <name>表の作成</name>
+      <type>SQL</type>
+      <sql/>
+      <useVariableSubstitution>T</useVariableSubstitution>
+      <sqlfromfile>T</sqlfromfile>
+      <sqlfilename>${PROJECT_HOME}/sql/初期化.sql</sqlfilename>
+      <sendOneStatement>F</sendOneStatement>
+      <connection>local</connection>
+    </action>
+  </actions>
+  <hops>
+    <hop>
+      <from>Start</from>
+      <to>表の作成</to>
+      <enabled>Y</enabled>
+      <evaluation>Y</evaluation>
+      <unconditional>Y</unconditional>
+    </hop>
+  </hops>
+</workflow>

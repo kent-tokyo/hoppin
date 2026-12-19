@@ -1,8 +1,52 @@
 //! Date and timestamp parsing for business files, including Japanese
 //! calendar eras (和暦): `令和8年11月4日`, `R8.11.4`, `平成31年4月30日`,
-//! `令和元年5月1日`.
+//! `令和元年5月1日`, Hungarian dates (`2026.12.16.`, `2026. 12. 16.`) and,
+//! when the order is given, day-first and month-first dates
+//! (`16.12.2026`, `16/12/2026`, `12/16/2026`).
 
 use std::fmt;
+use std::str::FromStr;
+
+/// The order of day, month and year in dates whose year comes last.
+///
+/// Dates that start with a four-digit year (`2026-12-16`, `2026.12.16.`)
+/// are read in every order. `01/02/2026` is 1 February in Europe and
+/// January 2 in the US, so dates with the year last are only read when the
+/// order is given (`--date-order dmy`, `--locale de`), never guessed.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub enum DateOrder {
+    /// Year first only (`2026-12-16`, `2026/12/16`, `2026.12.16.`). The default.
+    #[default]
+    Ymd,
+    /// Also day first: `16.12.2026`, `16/12/2026`, `16-12-2026`
+    /// (continental Europe, the UK).
+    Dmy,
+    /// Also month first: `12/16/2026` (the US).
+    Mdy,
+}
+
+impl fmt::Display for DateOrder {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            DateOrder::Ymd => "ymd",
+            DateOrder::Dmy => "dmy",
+            DateOrder::Mdy => "mdy",
+        })
+    }
+}
+
+impl FromStr for DateOrder {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "ymd" => Ok(DateOrder::Ymd),
+            "dmy" => Ok(DateOrder::Dmy),
+            "mdy" => Ok(DateOrder::Mdy),
+            _ => Err(format!("date order must be ymd, dmy or mdy, not `{s}`")),
+        }
+    }
+}
 
 /// A calendar date (proleptic Gregorian).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -54,7 +98,7 @@ impl fmt::Display for Timestamp {
 }
 
 fn is_leap(y: u16) -> bool {
-    (y % 4 == 0 && y % 100 != 0) || y % 400 == 0
+    (y.is_multiple_of(4) && !y.is_multiple_of(100)) || y.is_multiple_of(400)
 }
 
 fn days_in_month(y: u16, m: u8) -> u8 {
@@ -121,11 +165,27 @@ const ERAS: [(&str, char, Date); 5] = [
 /// - `2026-11-04`, `2026/11/04`, `2026/11/4`, `2026.11.04`, `20261104`
 /// - `2026年11月4日`
 /// - `令和8年11月4日`, `令和元年5月1日`, `R8.11.4`, `R08/11/04`, `H31-04-30`
+/// - Hungarian: `2026.11.04.`, `2026. 11. 04.`
 ///
 /// Era dates must fall on or after the era's first day (`平成31年5月1日` is
 /// rejected: that day is `令和元年5月1日`).
 pub fn parse_date(s: &str) -> Option<Date> {
-    let s = s.trim();
+    parse_date_with(s, DateOrder::Ymd)
+}
+
+/// Like [`parse_date`], also reading dates with the year last in `order`:
+/// `16.12.2026`, `16/12/2026`, `16-12-2026`, `16.12.2026.` ([`DateOrder::Dmy`])
+/// or `12/16/2026` ([`DateOrder::Mdy`]). The year has four digits.
+pub fn parse_date_with(s: &str, order: DateOrder) -> Option<Date> {
+    let s = trim(s);
+    // Hungarian: a dot after every part, often with a space after it.
+    let compact;
+    let s = if s.ends_with('.') || s.contains(". ") {
+        compact = s.replace(". ", ".");
+        compact.strip_suffix('.').unwrap_or(&compact)
+    } else {
+        s
+    };
     if let Some(d) = parse_era_date(s) {
         return Some(d);
     }
@@ -143,10 +203,19 @@ pub fn parse_date(s: &str) -> Option<Date> {
     }
     let sep = s.chars().find(|c| matches!(c, '-' | '/' | '.'))?;
     let mut parts = s.split(sep);
-    let (y, m, d) = (parts.next()?, parts.next()?, parts.next()?);
+    let (a, b, c) = (parts.next()?, parts.next()?, parts.next()?);
     if parts.next().is_some() {
         return None;
     }
+    let (y, m, d) = if a.len() == 4 {
+        (a, b, c)
+    } else {
+        match order {
+            DateOrder::Ymd => return None,
+            DateOrder::Dmy => (c, b, a),
+            DateOrder::Mdy => (c, a, b),
+        }
+    };
     Date::new(num(y, 4, 4)?, num(m, 1, 2)? as u8, num(d, 1, 2)? as u8)
 }
 
@@ -193,10 +262,16 @@ fn parse_era_date(s: &str) -> Option<Date> {
 /// and time. Also accepts a date written as `2026年11月4日` followed by a
 /// time. A trailing `Z` or zone offset is not accepted.
 pub fn parse_timestamp(s: &str) -> Option<Timestamp> {
-    let s = s.trim();
+    parse_timestamp_with(s, DateOrder::Ymd)
+}
+
+/// Like [`parse_timestamp`], with the date read as [`parse_date_with`] does
+/// (`16.12.2026 14:30`, `2026. 12. 16. 14:30:00`).
+pub fn parse_timestamp_with(s: &str, order: DateOrder) -> Option<Timestamp> {
+    let s = trim(s);
     let split = s.rfind([' ', 'T'])?;
     let (d, t) = (&s[..split], &s[split + 1..]);
-    let date = parse_date(d)?;
+    let date = parse_date_with(d, order)?;
     let (hms, frac) = match t.split_once('.') {
         Some((hms, frac)) => (hms, Some(frac)),
         None => (t, None),
@@ -229,9 +304,21 @@ pub fn parse_timestamp(s: &str) -> Option<Timestamp> {
 }
 
 /// ASCII digits only, with a length between `min` and `max`.
+/// `str::trim`, decoding only the first and last characters.
+fn trim(s: &str) -> &str {
+    let mut chars = s.chars();
+    match (chars.next(), chars.next_back()) {
+        (Some(a), Some(b)) if a.is_whitespace() || b.is_whitespace() => s.trim(),
+        (Some(a), None) if a.is_whitespace() => "",
+        _ => s,
+    }
+}
+
 fn num(s: &str, min: usize, max: usize) -> Option<u16> {
+    // At most 4 digits here, so the value always fits in a u16.
+    debug_assert!(max <= 4);
     if (min..=max).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_digit()) {
-        s.parse().ok()
+        Some(s.bytes().fold(0u16, |n, b| n * 10 + u16::from(b - b'0')))
     } else {
         None
     }
@@ -298,6 +385,43 @@ mod tests {
             "2026-11-04 09:30Z",
         ] {
             assert_eq!(parse_timestamp(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn hungarian_and_european() {
+        assert_eq!(parse_date("2026.12.16."), d(2026, 12, 16));
+        assert_eq!(parse_date("2026. 12. 16."), d(2026, 12, 16));
+        assert_eq!(parse_date("2026. 12. 16"), d(2026, 12, 16));
+        assert_eq!(parse_date("2026.1.5."), d(2026, 1, 5));
+        let t = parse_timestamp("2026. 12. 16. 14:30:00").unwrap();
+        assert_eq!(t.to_string(), "2026-12-16 14:30:00");
+        let t = parse_timestamp("2026.12.16. 9:05").unwrap();
+        assert_eq!(t.to_string(), "2026-12-16 09:05:00");
+        // Year last: only with an order.
+        for s in ["16.12.2026", "16/12/2026", "12/16/2026", "16-12-2026"] {
+            assert_eq!(parse_date(s), None, "{s}");
+        }
+        let dmy = |s: &str| parse_date_with(s, DateOrder::Dmy);
+        assert_eq!(dmy("16.12.2026"), d(2026, 12, 16));
+        assert_eq!(dmy("16.12.2026."), d(2026, 12, 16));
+        assert_eq!(dmy("16/12/2026"), d(2026, 12, 16));
+        assert_eq!(dmy("1-2-2026"), d(2026, 2, 1));
+        assert_eq!(dmy("2026-12-16"), d(2026, 12, 16));
+        assert_eq!(dmy("12/16/2026"), None);
+        assert_eq!(dmy("16.12.26"), None);
+        assert_eq!(dmy("31.02.2026"), None);
+        let mdy = |s: &str| parse_date_with(s, DateOrder::Mdy);
+        assert_eq!(mdy("12/16/2026"), d(2026, 12, 16));
+        assert_eq!(mdy("16/12/2026"), None);
+        assert_eq!(mdy("2026/12/16"), d(2026, 12, 16));
+        let t = parse_timestamp_with("16.12.2026 14:30", DateOrder::Dmy).unwrap();
+        assert_eq!(t.to_string(), "2026-12-16 14:30:00");
+        assert_eq!("DMY".parse::<DateOrder>(), Ok(DateOrder::Dmy));
+        assert!("dym".parse::<DateOrder>().is_err());
+        // Not dates.
+        for s in ["2026..12.16", "2026. 12.", "1.234.567", "12.50"] {
+            assert_eq!(parse_date(s), None, "{s}");
         }
     }
 }

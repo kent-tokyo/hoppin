@@ -18,17 +18,26 @@ include = ["src/**", "ui-dist/**", "Cargo.toml"]
 workspace = true
 
 [dependencies]
+glob = "0.3"
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "query", "tokio"] }
+chrono.workspace = true
 hoppin-core.workspace = true
 hoppin-csv.workspace = true
+hoppin-db.workspace = true
 hoppin-encoding.workspace = true
-glob.workspace = true
+hoppin-engine.workspace = true
+hoppin-excel.workspace = true
+hoppin-hop.workspace = true
 http-body-util = "0.1"
+keyring = "4"
 rust-embed = { version = "8", features = ["mime-guess"] }
 serde.workspace = true
+sqlx = { version = "0.9", default-features = false, features = ["sqlite", "runtime-tokio"] }
 serde_json.workspace = true
 tempfile = "3"
-tokio = { version = "1", features = ["rt-multi-thread", "net", "macros"] }
+toml = { version = "1", features = ["preserve_order"] }
+unicode-normalization = "0.1"
+tokio = { version = "1", features = ["rt-multi-thread", "net", "macros", "time"] }
 
 [dev-dependencies]
 encoding_rs.workspace = true

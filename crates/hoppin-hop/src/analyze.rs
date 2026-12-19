@@ -1,0 +1,1083 @@
+//! `hoppin hop analyze`: what it takes to move a Hop project to Hoppin.
+
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::fmt::Write as _;
+use std::path::{Path, PathBuf};
+
+use serde::Serialize;
+
+use crate::catalog::{self, Support};
+use crate::model::{HopFile, Kind};
+use crate::project::Project;
+
+/// The last roadmap phase (Phase 7: migration validation).
+pub const LAST_PHASE: u8 = 7;
+
+/// The roadmap phases this version of Hoppin has shipped.
+pub const RELEASED_PHASE: u8 = 7;
+
+/// What a file needs to run on this version of Hoppin.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Status {
+    /// `hoppin hop import` converts it and nothing is left out.
+    Ready,
+    /// Converts, but some settings are not carried over or behave
+    /// differently, or a variable or file needs checking.
+    ReadyWithWarnings,
+    /// Every part is supported, but the import stops on a setting (or a
+    /// file it runs is not ready): needs a manual change.
+    Partial,
+    /// Needs a later roadmap phase.
+    Planned,
+    /// Needs a rewrite or a plugin that is not planned.
+    Unsupported,
+}
+
+impl Status {
+    pub fn label(self) -> &'static str {
+        match self {
+            Status::Ready => "Ready",
+            Status::ReadyWithWarnings => "Ready with warnings",
+            Status::Partial => "Partial",
+            Status::Planned => "Planned",
+            Status::Unsupported => "Unsupported",
+        }
+    }
+
+    const ALL: [Status; 5] = [
+        Status::Ready,
+        Status::ReadyWithWarnings,
+        Status::Partial,
+        Status::Planned,
+        Status::Unsupported,
+    ];
+}
+
+/// Analysis of a Hop project (or of single files).
+#[derive(Debug, Clone, Serialize)]
+pub struct Report {
+    pub project: Project,
+    /// Hop projects found below the folder analysed (each with its own
+    /// `project-config.json`); their files use their own settings.
+    pub subprojects: Vec<PathBuf>,
+    pub files: Vec<FileReport>,
+    /// Files that could not be read or parsed.
+    pub unreadable: Vec<Unreadable>,
+    pub transforms: Vec<TypeUse>,
+    pub actions: Vec<TypeUse>,
+    pub connections: Vec<ConnectionUse>,
+    pub summary: Summary,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Unreadable {
+    pub path: PathBuf,
+    pub error: String,
+}
+
+/// One pipeline or workflow.
+#[derive(Debug, Clone, Serialize)]
+pub struct FileReport {
+    /// Relative to the project folder.
+    pub path: PathBuf,
+    pub kind: Kind,
+    pub name: String,
+    pub steps: usize,
+    /// The roadmap phase after which Hoppin covers every part of it
+    /// (`None`: some parts need a rewrite or are not planned).
+    pub ready_after: Option<u8>,
+    /// What it needs with this version (a trial import decides between
+    /// ready, ready with warnings and partial).
+    pub status: Status,
+    /// Why it is not simply ready: what the import leaves out, or why it
+    /// stops.
+    pub status_notes: Vec<String>,
+    /// What keeps it from running on Hoppin today, by phase.
+    pub needs: Vec<String>,
+    /// Settings to check (undefined variables, missing connections or files).
+    pub warnings: Vec<String>,
+}
+
+/// How often a plugin is used, and Hoppin's support for it.
+#[derive(Debug, Clone, Serialize)]
+pub struct TypeUse {
+    pub type_id: String,
+    pub uses: usize,
+    pub files: usize,
+    pub support: Support,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ConnectionUse {
+    pub name: String,
+    /// Hop database type, if the connection is defined in the metadata.
+    pub database: Option<String>,
+    /// Steps that use it.
+    pub uses: usize,
+    pub support: Option<Support>,
+}
+
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct Summary {
+    pub pipelines: usize,
+    pub workflows: usize,
+    pub transforms: usize,
+    /// Transforms with a Hoppin equivalent today.
+    pub transforms_with_equivalent: usize,
+    pub actions: usize,
+    /// Cumulative: pipelines / workflows fully covered after each phase
+    /// (index 0 = Phase 1).
+    pub pipelines_ready_after: Vec<usize>,
+    pub workflows_ready_after: Vec<usize>,
+    /// Need a rewrite or a plugin that is not planned.
+    pub pipelines_not_covered: usize,
+    pub workflows_not_covered: usize,
+    /// With this version, by status (in the order of [`Status`]).
+    pub pipelines_by_status: Vec<usize>,
+    pub workflows_by_status: Vec<usize>,
+}
+
+impl Summary {
+    /// Share of transforms with a Hoppin equivalent, in percent.
+    pub fn transform_rate(&self) -> f64 {
+        if self.transforms == 0 {
+            0.0
+        } else {
+            self.transforms_with_equivalent as f64 * 100.0 / self.transforms as f64
+        }
+    }
+}
+
+/// Analyses a project folder or a single `.hpl` / `.hwf` file.
+/// `env_files` are Hop environment files whose variables count as defined.
+pub fn analyze(path: &Path, env_files: &[PathBuf]) -> Result<Report, String> {
+    if !path.exists() {
+        return Err(format!("{} does not exist", path.display()));
+    }
+    let path = &hoppin_core::paths::canonicalize(path)
+        .map_err(|e| format!("cannot open {}: {e}", path.display()))?;
+    let mut project = Project::find(path);
+    for f in env_files {
+        project.add_environment_file(f)?;
+    }
+    let mut paths = Vec::new();
+    if path.is_file() {
+        paths.push(path.to_path_buf());
+    } else {
+        collect_files(path, &mut paths);
+    }
+    paths.sort();
+    if paths.is_empty() {
+        return Err(format!(
+            "no .hpl or .hwf files in {} (give a Hop project folder or a pipeline / workflow file)",
+            path.display()
+        ));
+    }
+
+    let mut parsed = Vec::new();
+    let mut unreadable = Vec::new();
+    for p in paths {
+        match HopFile::read(&p) {
+            Ok(f) => parsed.push((p, f)),
+            Err(error) => unreadable.push(Unreadable {
+                path: relative(&p, &project.root),
+                error,
+            }),
+        }
+    }
+    let mut env_values = Vec::new();
+    for f in env_files {
+        env_values.extend(crate::import::environment_values(f)?);
+    }
+    Ok(build(project, parsed, unreadable, &env_values))
+}
+
+/// The project of each file: the nearest `project-config.json` at or above
+/// its folder, or the project analysed.
+struct Projects {
+    top: Project,
+    by_root: HashMap<PathBuf, Project>,
+    root_of_folder: HashMap<PathBuf, PathBuf>,
+}
+
+impl Projects {
+    fn for_file(&mut self, file: &Path) -> &Project {
+        let folder = file.parent().unwrap_or(Path::new(".")).to_path_buf();
+        if !self.root_of_folder.contains_key(&folder) {
+            let mut root = self.top.root.clone();
+            let mut dir = Some(folder.as_path());
+            while let Some(d) = dir {
+                if d == self.top.root {
+                    break;
+                }
+                if d.join("project-config.json").is_file() {
+                    root = d.to_path_buf();
+                    break;
+                }
+                dir = d.parent();
+            }
+            if root != self.top.root && !self.by_root.contains_key(&root) {
+                let mut p = Project::load(&root);
+                p.variables.extend(self.top.variables.iter().cloned());
+                self.by_root.insert(root.clone(), p);
+            }
+            self.root_of_folder.insert(folder.clone(), root);
+        }
+        let root = &self.root_of_folder[&folder];
+        self.by_root.get(root).unwrap_or(&self.top)
+    }
+}
+
+fn collect_files(dir: &Path, out: &mut Vec<PathBuf>) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for e in entries.flatten() {
+        let p = e.path();
+        let name = e.file_name().to_string_lossy().into_owned();
+        if p.is_dir() {
+            if !name.starts_with('.') && name != "target" && name != "node_modules" {
+                collect_files(&p, out);
+            }
+        } else {
+            let lower = name.to_ascii_lowercase();
+            if lower.ends_with(".hpl") || lower.ends_with(".hwf") {
+                out.push(p);
+            }
+        }
+    }
+}
+
+fn relative(p: &Path, root: &Path) -> PathBuf {
+    hoppin_core::paths::slashed(p.strip_prefix(root).unwrap_or(p))
+}
+
+fn builtin(name: &str) -> bool {
+    name == "PROJECT_HOME"
+        || [
+            "Internal.",
+            "HOP_",
+            "java.",
+            "user.",
+            "os.",
+            "file.",
+            "line.",
+            "path.",
+        ]
+        .iter()
+        .any(|p| name.starts_with(p))
+}
+
+fn build(
+    project: Project,
+    parsed: Vec<(PathBuf, HopFile)>,
+    unreadable: Vec<Unreadable>,
+    env_values: &[(String, String)],
+) -> Report {
+    let mut projects = Projects {
+        top: project,
+        by_root: HashMap::new(),
+        root_of_folder: HashMap::new(),
+    };
+    // Variables set anywhere (Set Variables), and parameters passed down by
+    // the pipelines / workflows that run a file.
+    let mut set_anywhere: BTreeSet<&str> = BTreeSet::new();
+    let mut caller_params: HashMap<PathBuf, BTreeSet<&str>> = HashMap::new();
+    for (path, f) in &parsed {
+        let folder = path.parent().unwrap_or(Path::new("."));
+        let project = projects.for_file(path);
+        for s in &f.steps {
+            set_anywhere.extend(s.sets_variables.iter().map(String::as_str));
+            for r in &s.runs {
+                if let Some(target) = project.resolve_path(r, folder) {
+                    caller_params
+                        .entry(normalize(&target))
+                        .or_default()
+                        .extend(f.parameters.iter().map(|p| p.name.as_str()));
+                }
+            }
+        }
+    }
+    // Connection types by name, from every project (for the summary).
+    let mut all_connections: BTreeMap<String, String> = BTreeMap::new();
+
+    let mut files = Vec::new();
+    let mut transforms: BTreeMap<String, (usize, BTreeSet<usize>)> = BTreeMap::new();
+    let mut actions: BTreeMap<String, (usize, BTreeSet<usize>)> = BTreeMap::new();
+    let mut connection_uses: BTreeMap<String, usize> = BTreeMap::new();
+    let mut summary = Summary {
+        pipelines_ready_after: vec![0; LAST_PHASE as usize],
+        workflows_ready_after: vec![0; LAST_PHASE as usize],
+        ..Summary::default()
+    };
+
+    for (i, (path, f)) in parsed.iter().enumerate() {
+        let folder = path.parent().unwrap_or(Path::new("."));
+        let project = projects.for_file(path);
+        let defined_connections: BTreeMap<&str, &str> = project
+            .connections
+            .iter()
+            .map(|c| (c.name.as_str(), c.database.as_str()))
+            .collect();
+        for (name, db) in &defined_connections {
+            all_connections.insert(name.to_string(), db.to_string());
+        }
+        let mut needs: BTreeMap<u8, Vec<String>> = BTreeMap::new();
+        let mut warnings = Vec::new();
+        let mut ready: Option<u8> = Some(1);
+        let mut need = |phase: Option<u8>, what: String, ready: &mut Option<u8>| {
+            *ready = match (*ready, phase) {
+                (Some(a), Some(b)) => Some(a.max(b)),
+                _ => None,
+            };
+            needs
+                .entry(phase.unwrap_or(u8::MAX))
+                .or_default()
+                .push(what);
+        };
+
+        let mut workflow_engine = 0;
+        let support_of = |t: &str| match f.kind {
+            Kind::Pipeline => catalog::transform(t),
+            Kind::Workflow => catalog::action(t),
+        };
+        for s in &f.steps {
+            let support = support_of(&s.type_id);
+            let table = match f.kind {
+                Kind::Pipeline => &mut transforms,
+                Kind::Workflow => &mut actions,
+            };
+            let e = table.entry(s.type_id.clone()).or_default();
+            e.0 += 1;
+            e.1.insert(i);
+            match f.kind {
+                Kind::Pipeline => {
+                    summary.transforms += 1;
+                    if matches!(support, Support::Equivalent { .. }) {
+                        summary.transforms_with_equivalent += 1;
+                    }
+                }
+                Kind::Workflow => summary.actions += 1,
+            }
+            if f.kind == Kind::Workflow
+                && matches!(
+                    support,
+                    Support::Planned { phase: 4 } | Support::Equivalent { .. }
+                )
+            {
+                workflow_engine += 1;
+            } else if f.kind == Kind::Workflow || !matches!(support, Support::Equivalent { .. }) {
+                // JavaScript made of plain assignments is translated on
+                // import; the trial import below tells whether this one is.
+                let after = if s.type_id == "ScriptValueMod" {
+                    Some(1)
+                } else {
+                    support.ready_after()
+                };
+                need(after, format!("{} ({})", s.name, s.type_id), &mut ready);
+            }
+            if let Some(c) = &s.connection {
+                *connection_uses.entry(c.clone()).or_default() += 1;
+                match defined_connections.get(c.as_str()) {
+                    None if !c.contains("${") => warnings.push(format!(
+                        "connection \"{c}\" (used by {}) is not defined in {}",
+                        s.name,
+                        relative(&project.metadata_folder.join("rdbms"), &project.root).display()
+                    )),
+                    Some(db) => {
+                        let support = catalog::database(db);
+                        if !matches!(support, Support::Equivalent { .. }) {
+                            need(
+                                support.ready_after(),
+                                format!("connection \"{c}\" ({db})"),
+                                &mut ready,
+                            );
+                        }
+                    }
+                    None => {}
+                }
+            }
+            for r in &s.runs {
+                if !r.contains("://")
+                    && let Some(target) = project.resolve_path(r, folder)
+                    && !target.is_file()
+                {
+                    warnings.push(format!("{} runs {r}, which does not exist", s.name));
+                }
+            }
+        }
+
+        if workflow_engine > 0 {
+            need(
+                Some(4),
+                format!("workflow engine ({workflow_engine} actions)"),
+                &mut ready,
+            );
+        }
+        if f.kind == Kind::Pipeline {
+            if !is_linear(f) {
+                need(
+                    Some(2),
+                    "branches or merges between transforms".into(),
+                    &mut ready,
+                );
+            }
+            for (from, to) in &f.error_routes {
+                need(
+                    Some(2),
+                    format!("error rows from {from} to {to}"),
+                    &mut ready,
+                );
+            }
+        }
+
+        // Variables.
+        let own: BTreeSet<&str> = f.parameters.iter().map(|p| p.name.as_str()).collect();
+        let callers = caller_params.get(&normalize(path));
+        let mut undefined = BTreeSet::new();
+        for s in &f.steps {
+            for v in &s.variables {
+                let known = builtin(v)
+                    || own.contains(v.as_str())
+                    || project.variables.iter().any(|p| p == v)
+                    || set_anywhere.contains(v.as_str())
+                    || callers.is_some_and(|c| c.contains(v.as_str()));
+                if !known {
+                    undefined.insert(v.as_str());
+                }
+            }
+        }
+        if !undefined.is_empty() {
+            let list: Vec<String> = undefined.iter().map(|v| format!("${{{v}}}")).collect();
+            warnings.push(format!(
+                "variables not defined in the project, an environment file or a parameter: {}",
+                list.join(", ")
+            ));
+        }
+
+        let counts = match f.kind {
+            Kind::Pipeline => {
+                summary.pipelines += 1;
+                &mut summary.pipelines_ready_after
+            }
+            Kind::Workflow => {
+                summary.workflows += 1;
+                &mut summary.workflows_ready_after
+            }
+        };
+        match ready {
+            Some(p) => {
+                for c in counts.iter_mut().skip(p.saturating_sub(1) as usize) {
+                    *c += 1;
+                }
+            }
+            None => match f.kind {
+                Kind::Pipeline => summary.pipelines_not_covered += 1,
+                Kind::Workflow => summary.workflows_not_covered += 1,
+            },
+        }
+
+        // Only what this version does not have yet.
+        let needs = needs
+            .into_iter()
+            .filter(|(phase, _)| *phase > RELEASED_PHASE)
+            .map(|(phase, what)| {
+                let label = match phase {
+                    u8::MAX => "rewrite or not planned".to_string(),
+                    p => format!("Phase {p}"),
+                };
+                format!("{label}: {}", what.join(", "))
+            })
+            .collect();
+        let (status, status_notes) = match ready {
+            None => (Status::Unsupported, Vec::new()),
+            Some(p) if p > RELEASED_PHASE => (Status::Planned, Vec::new()),
+            Some(_) => trial_import(f, project, folder, env_values, &warnings),
+        };
+        files.push(FileReport {
+            path: relative(path, &projects.top.root),
+            kind: f.kind,
+            name: f.name.clone(),
+            steps: f.steps.len(),
+            ready_after: ready,
+            status,
+            status_notes,
+            needs,
+            warnings,
+        });
+    }
+    // A workflow is only as ready as the files it runs, and those may be
+    // workflows themselves: repeat until nothing changes. Statuses only move
+    // from ready to partial, so this ends, also when workflows run each other.
+    let index_of: HashMap<PathBuf, usize> = parsed
+        .iter()
+        .enumerate()
+        .map(|(i, (p, _))| (normalize(p), i))
+        .collect();
+    let mut runs: Vec<(usize, Vec<(usize, String)>)> = Vec::new();
+    for (i, (path, f)) in parsed.iter().enumerate() {
+        if f.kind != Kind::Workflow {
+            continue;
+        }
+        let folder = path.parent().unwrap_or(Path::new("."));
+        let project = projects.for_file(path);
+        let children: Vec<(usize, String)> = f
+            .steps
+            .iter()
+            .flat_map(|s| s.runs.iter().map(move |run| (s, run)))
+            .filter_map(|(s, run)| {
+                let target = project.resolve_path(run, folder)?;
+                let child = *index_of.get(&normalize(&target))?;
+                Some((child, s.name.clone()))
+            })
+            .collect();
+        if !children.is_empty() {
+            runs.push((i, children));
+        }
+    }
+    loop {
+        let mut changed = false;
+        for (i, children) in &runs {
+            if files[*i].status > Status::ReadyWithWarnings {
+                continue;
+            }
+            let notes: Vec<String> = children
+                .iter()
+                .filter(|(c, _)| files[*c].status > Status::ReadyWithWarnings)
+                .map(|(c, step)| {
+                    format!(
+                        "runs {} ({step}), which is {}",
+                        files[*c].path.display(),
+                        files[*c].status.label().to_lowercase()
+                    )
+                })
+                .collect();
+            if !notes.is_empty() {
+                files[*i].status = Status::Partial;
+                files[*i].status_notes.extend(notes);
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    summary.pipelines_by_status = vec![0; Status::ALL.len()];
+    summary.workflows_by_status = vec![0; Status::ALL.len()];
+    for r in &files {
+        let i = Status::ALL
+            .iter()
+            .position(|s| *s == r.status)
+            .expect("listed");
+        match r.kind {
+            Kind::Pipeline => summary.pipelines_by_status[i] += 1,
+            Kind::Workflow => summary.workflows_by_status[i] += 1,
+        }
+    }
+
+    let uses = |m: BTreeMap<String, (usize, BTreeSet<usize>)>, f: fn(&str) -> Support| {
+        let mut v: Vec<TypeUse> = m
+            .into_iter()
+            .map(|(type_id, (uses, files))| TypeUse {
+                support: f(&type_id),
+                type_id,
+                uses,
+                files: files.len(),
+            })
+            .collect();
+        v.sort_by(|a, b| b.uses.cmp(&a.uses).then(a.type_id.cmp(&b.type_id)));
+        v
+    };
+    let connections = connection_uses
+        .into_iter()
+        .map(|(name, uses)| {
+            let database = all_connections.get(&name).cloned();
+            ConnectionUse {
+                support: database.as_deref().map(catalog::database),
+                database,
+                name,
+                uses,
+            }
+        })
+        .collect();
+    let mut subprojects: Vec<PathBuf> = projects
+        .by_root
+        .keys()
+        .map(|r| relative(r, &projects.top.root))
+        .collect();
+    subprojects.sort();
+    Report {
+        project: projects.top,
+        subprojects,
+        files,
+        unreadable,
+        transforms: uses(transforms, catalog::transform),
+        actions: uses(actions, catalog::action),
+        connections,
+        summary,
+    }
+}
+
+fn normalize(p: &Path) -> PathBuf {
+    hoppin_core::paths::canonicalize(p).unwrap_or_else(|_| p.to_path_buf())
+}
+
+/// Converts the file as `hoppin hop import` would, without writing
+/// anything: ready (nothing left out), ready with warnings (notes from
+/// the import or the analysis), or partial (the import stops).
+fn trial_import(
+    f: &HopFile,
+    project: &Project,
+    folder: &Path,
+    env_values: &[(String, String)],
+    warnings: &[String],
+) -> (Status, Vec<String>) {
+    let result = match f.kind {
+        Kind::Pipeline => crate::import::convert(f, project, folder, env_values).map(|i| i.notes),
+        Kind::Workflow => {
+            crate::import_wf::convert(f, project, folder, env_values).map(|i| i.notes)
+        }
+    };
+    match result {
+        Ok(notes) if notes.is_empty() && warnings.is_empty() => (Status::Ready, notes),
+        Ok(notes) => (Status::ReadyWithWarnings, notes),
+        Err(e) => (
+            Status::Partial,
+            e.lines()
+                .map(str::trim)
+                .filter(|l| !l.is_empty() && !l.starts_with("Run `hoppin hop analyze`"))
+                .map(str::to_string)
+                .collect(),
+        ),
+    }
+}
+
+/// One chain of transforms: at most one enabled hop into and out of each
+/// transform, and every transform connected.
+fn is_linear(f: &HopFile) -> bool {
+    let mut inputs: HashMap<&str, usize> = HashMap::new();
+    let mut outputs: HashMap<&str, usize> = HashMap::new();
+    let mut hops = 0;
+    for h in f.enabled_hops() {
+        *outputs.entry(h.from.as_str()).or_default() += 1;
+        *inputs.entry(h.to.as_str()).or_default() += 1;
+        hops += 1;
+    }
+    let n = f.steps.len();
+    inputs.values().all(|&c| c <= 1)
+        && outputs.values().all(|&c| c <= 1)
+        && (n <= 1 || hops == n - 1)
+}
+
+impl Report {
+    /// The report as text, for the terminal.
+    pub fn to_text(&self) -> String {
+        let s = &self.summary;
+        let mut o = String::new();
+        let _ = writeln!(o, "Hop project: {}", self.project.root.display());
+        if !self.project.has_config {
+            let _ = writeln!(
+                o,
+                "  (no project-config.json found here or above; project variables are not known)"
+            );
+        }
+        for p in &self.project.problems {
+            let _ = writeln!(o, "  warning: {p}");
+        }
+        if !self.subprojects.is_empty() {
+            let _ = writeln!(
+                o,
+                "  {} projects below it (own project-config.json), analysed with their own settings",
+                self.subprojects.len()
+            );
+        }
+        let _ = writeln!(o);
+        let _ = writeln!(o, "Pipelines            {}", s.pipelines);
+        let _ = writeln!(o, "Workflows            {}", s.workflows);
+        if !self.unreadable.is_empty() {
+            let _ = writeln!(o, "Could not be read    {}", self.unreadable.len());
+        }
+        let _ = writeln!(
+            o,
+            "Transforms           {} ({} types)",
+            s.transforms,
+            self.transforms.len()
+        );
+        let _ = writeln!(
+            o,
+            "  with a Hoppin equivalent  {} ({:.1}%)",
+            s.transforms_with_equivalent,
+            s.transform_rate()
+        );
+        let _ = writeln!(
+            o,
+            "Workflow actions     {} ({} types)",
+            s.actions,
+            self.actions.len()
+        );
+        let _ = writeln!(o);
+
+        let _ = writeln!(
+            o,
+            "With Hoppin {} (roadmap Phases 1-{RELEASED_PHASE} released):",
+            hoppin_core::VERSION
+        );
+        let _ = writeln!(o, "  {:<20} {:>9} {:>10}", "", "pipelines", "workflows");
+        for (i, st) in Status::ALL.iter().enumerate() {
+            let _ = writeln!(
+                o,
+                "  {:<20} {:>9} {:>10}",
+                st.label(),
+                s.pipelines_by_status[i],
+                s.workflows_by_status[i]
+            );
+        }
+        let _ = writeln!(
+            o,
+            "  (Ready: `hoppin hop import` converts it and nothing is left out. Ready with warnings: converts, check the notes. Partial: needs a manual change first. Planned: needs a later phase. Unsupported: needs a rewrite.)"
+        );
+        let _ = writeln!(o);
+        let _ = writeln!(
+            o,
+            "Covered after each roadmap phase, including planned work (cumulative):"
+        );
+        let _ = writeln!(o, "  {:<14} {:>9} {:>10}", "", "pipelines", "workflows");
+        let names = [
+            "1 import",
+            "2 graph",
+            "3 transforms",
+            "4 workflows",
+            "5 connectors",
+            "6 GUI, tests",
+            "7 migration",
+        ];
+        for (i, name) in names.iter().enumerate() {
+            let _ = writeln!(
+                o,
+                "  {:<14} {:>9} {:>10}",
+                name, s.pipelines_ready_after[i], s.workflows_ready_after[i]
+            );
+        }
+        let _ = writeln!(
+            o,
+            "  {:<14} {:>9} {:>10}",
+            "rewrite/other", s.pipelines_not_covered, s.workflows_not_covered
+        );
+        let _ = writeln!(o);
+
+        for (title, list) in [
+            ("Transform types", &self.transforms),
+            ("Action types", &self.actions),
+        ] {
+            if list.is_empty() {
+                continue;
+            }
+            let _ = writeln!(o, "{title} (uses, files, Hoppin):");
+            for t in list {
+                let _ = writeln!(
+                    o,
+                    "  {:<28} {:>5} {:>5}  {}",
+                    t.type_id,
+                    t.uses,
+                    t.files,
+                    t.support.label()
+                );
+            }
+            let _ = writeln!(o);
+        }
+
+        if !self.connections.is_empty() {
+            let _ = writeln!(o, "Connections (uses, database, Hoppin):");
+            for c in &self.connections {
+                let _ = writeln!(
+                    o,
+                    "  {:<28} {:>5}  {:<12} {}",
+                    c.name,
+                    c.uses,
+                    c.database.as_deref().unwrap_or("?"),
+                    c.support
+                        .map(|s| s.label())
+                        .unwrap_or_else(|| "not defined in the metadata".into())
+                );
+            }
+            let _ = writeln!(o);
+        }
+
+        let _ = writeln!(o, "Files:");
+        for f in &self.files {
+            let label = match (f.status, f.ready_after) {
+                (Status::Planned, Some(p)) => format!("Planned: Phase {p}"),
+                (st, _) => st.label().to_string(),
+            };
+            let _ = writeln!(o, "  {}  [{label}]", f.path.display());
+            for n in &f.status_notes {
+                let _ = writeln!(o, "      {n}");
+            }
+            for n in &f.needs {
+                let _ = writeln!(o, "      {n}");
+            }
+            for w in &f.warnings {
+                let _ = writeln!(o, "      warning: {w}");
+            }
+        }
+        for u in &self.unreadable {
+            let _ = writeln!(
+                o,
+                "  {}  [could not be read: {}]",
+                u.path.display(),
+                u.error
+            );
+        }
+        o
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn write(dir: &Path, name: &str, text: &str) {
+        let p = dir.join(name);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, text).unwrap();
+    }
+
+    fn pipeline(transforms: &[(&str, &str)], hops: &[(&str, &str)], extra: &str) -> String {
+        let mut s = String::from("<pipeline><info><name>p</name></info><order>");
+        for (a, b) in hops {
+            s += &format!("<hop><from>{a}</from><to>{b}</to><enabled>Y</enabled></hop>");
+        }
+        s += "</order>";
+        for (n, t) in transforms {
+            s += &format!("<transform><name>{n}</name><type>{t}</type>{extra}</transform>");
+        }
+        s + "</pipeline>"
+    }
+
+    #[test]
+    fn project_report() {
+        let dir = std::env::temp_dir().join(format!("hoppin-hop-analyze-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        write(
+            &dir,
+            "project-config.json",
+            r#"{"metadataBaseFolder":"${PROJECT_HOME}/metadata","config":{"variables":[{"name":"DATA_DIR","value":"/d"}]}}"#,
+        );
+        write(
+            &dir,
+            "metadata/rdbms/dwh.json",
+            r#"{"name":"dwh","rdbms":{"POSTGRESQL":{"pluginId":"POSTGRESQL"}}}"#,
+        );
+        write(
+            &dir,
+            "linear.hpl",
+            &pipeline(
+                &[
+                    ("in", "CSVInput"),
+                    ("sel", "SelectValues"),
+                    ("out", "TableOutput"),
+                ],
+                &[("in", "sel"), ("sel", "out")],
+                "<connection>dwh</connection><filename>${DATA_DIR}/a.csv</filename>",
+            ),
+        );
+        write(
+            &dir,
+            "sub/branch.hpl",
+            &pipeline(
+                &[
+                    ("in", "CSVInput"),
+                    ("a", "Dummy"),
+                    ("b", "CombinationLookup"),
+                ],
+                &[("in", "a"), ("in", "b")],
+                "<filename>${MISSING}/x.csv</filename>",
+            ),
+        );
+        write(
+            &dir,
+            "js.hpl",
+            &pipeline(
+                &[("inject", "MetaInject")],
+                &[],
+                "<connection>nowhere</connection>",
+            ),
+        );
+        write(
+            &dir,
+            "main.hwf",
+            r#"<workflow><name>main</name><actions>
+              <action><name>Start</name><type>SPECIAL</type></action>
+              <action><name>run</name><type>PIPELINE</type><filename>${PROJECT_HOME}/linear.hpl</filename></action>
+              <action><name>gone</name><type>PIPELINE</type><filename>${PROJECT_HOME}/gone.hpl</filename></action>
+            </actions><hops/></workflow>"#,
+        );
+        write(&dir, "broken.hpl", "<pipeline><info>");
+
+        let r = analyze(&dir, &[]).unwrap();
+        let s = &r.summary;
+        assert!(r.project.has_config);
+        assert_eq!((s.pipelines, s.workflows, r.unreadable.len()), (3, 1, 1));
+        assert_eq!((s.transforms, s.transforms_with_equivalent), (7, 5));
+        assert_eq!(s.pipelines_ready_after, [1, 1, 2, 2, 2, 2, 2]);
+        assert_eq!(s.workflows_ready_after, [0, 0, 0, 1, 1, 1, 1]);
+        assert_eq!(s.pipelines_not_covered, 1);
+
+        let file = |name: &str| r.files.iter().find(|f| f.path == Path::new(name)).unwrap();
+        let linear = file("linear.hpl");
+        assert_eq!(linear.ready_after, Some(1));
+        assert!(
+            linear.needs.is_empty() && linear.warnings.is_empty(),
+            "{linear:?}"
+        );
+        let branch = file("sub/branch.hpl");
+        assert_eq!(branch.ready_after, Some(3));
+        // Phases 2 and 3 are released: nothing left to wait for.
+        assert!(branch.needs.is_empty(), "{branch:?}");
+        assert!(branch.status <= Status::Partial, "{branch:?}");
+        assert!(branch.warnings[0].contains("${MISSING}"), "{branch:?}");
+        let js = file("js.hpl");
+        assert_eq!(js.ready_after, None);
+        assert_eq!(js.status, Status::Unsupported);
+        let counted: usize = s.pipelines_by_status.iter().sum::<usize>()
+            + s.workflows_by_status.iter().sum::<usize>();
+        assert_eq!(counted, 4);
+        assert!(js.warnings[0].contains("\"nowhere\""), "{js:?}");
+        let main = file("main.hwf");
+        assert!(
+            main.warnings.iter().any(|w| w.contains("gone.hpl")),
+            "{main:?}"
+        );
+
+        let pg = r.connections.iter().find(|c| c.name == "dwh").unwrap();
+        assert_eq!(pg.database.as_deref(), Some("POSTGRESQL"));
+        let text = r.to_text();
+        assert!(
+            text.contains("with a Hoppin equivalent  5 (71.4%)"),
+            "{text}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn workflow(runs: &[(&str, &str)]) -> String {
+        let mut s = String::from(
+            "<workflow><name>w</name><actions><action><name>Start</name><type>SPECIAL</type><start>Y</start></action>",
+        );
+        for (kind, file) in runs {
+            s += &format!(
+                "<action><name>{file}</name><type>{kind}</type><filename>${{PROJECT_HOME}}/{file}</filename></action>"
+            );
+        }
+        s += "</actions><hops>";
+        let mut from = "Start";
+        for (_, file) in runs {
+            s += &format!(
+                "<hop><from>{from}</from><to>{file}</to><enabled>Y</enabled><evaluation>Y</evaluation><unconditional>Y</unconditional></hop>"
+            );
+            from = file;
+        }
+        s + "</hops></workflow>"
+    }
+
+    #[test]
+    fn nested_workflow_status_propagates() {
+        let dir = std::env::temp_dir().join(format!("hoppin-hop-nested-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        write(
+            &dir,
+            "project-config.json",
+            r#"{"config":{"variables":[]}}"#,
+        );
+        // a → b → c (unsupported): a sorts before b, so b's new status must
+        // reach a in a later round.
+        write(&dir, "a.hwf", &workflow(&[("WORKFLOW", "b.hwf")]));
+        write(&dir, "b.hwf", &workflow(&[("PIPELINE", "c.hpl")]));
+        write(
+            &dir,
+            "c.hpl",
+            &pipeline(&[("inject", "MetaInject")], &[], ""),
+        );
+        // x ⇄ y run each other and z is fine: the loop ends, both stay ready.
+        write(
+            &dir,
+            "x.hwf",
+            &workflow(&[("WORKFLOW", "y.hwf"), ("PIPELINE", "z.hpl")]),
+        );
+        write(&dir, "y.hwf", &workflow(&[("WORKFLOW", "x.hwf")]));
+        write(
+            &dir,
+            "z.hpl",
+            &pipeline(
+                &[("in", "CSVInput"), ("out", "TextFileOutput")],
+                &[("in", "out")],
+                "<filename>/d/a.csv</filename><file><name>/d/b</name><extention>csv</extention></file>",
+            ),
+        );
+        // p ⇄ q run each other and q also runs c: both end partial.
+        write(&dir, "p.hwf", &workflow(&[("WORKFLOW", "q.hwf")]));
+        write(
+            &dir,
+            "q.hwf",
+            &workflow(&[("WORKFLOW", "p.hwf"), ("PIPELINE", "c.hpl")]),
+        );
+
+        let r = analyze(&dir, &[]).unwrap();
+        let file = |name: &str| r.files.iter().find(|f| f.path == Path::new(name)).unwrap();
+        assert!(
+            file("z.hpl").status <= Status::ReadyWithWarnings,
+            "{:?}",
+            file("z.hpl")
+        );
+        assert_eq!(file("c.hpl").status, Status::Unsupported);
+        let b = file("b.hwf");
+        assert_eq!(b.status, Status::Partial, "{b:?}");
+        assert!(
+            b.status_notes
+                .iter()
+                .any(|n| n.contains("c.hpl") && n.contains("unsupported")),
+            "{b:?}"
+        );
+        let a = file("a.hwf");
+        assert_eq!(a.status, Status::Partial, "{a:?}");
+        assert!(
+            a.status_notes
+                .iter()
+                .any(|n| n.contains("b.hwf") && n.contains("partial")),
+            "{a:?}"
+        );
+        for name in ["x.hwf", "y.hwf"] {
+            assert!(
+                file(name).status <= Status::ReadyWithWarnings,
+                "{:?}",
+                file(name)
+            );
+        }
+        for name in ["p.hwf", "q.hwf"] {
+            let f = file(name);
+            assert_eq!(f.status, Status::Partial, "{f:?}");
+            assert_eq!(
+                f.status_notes
+                    .iter()
+                    .filter(|n| n.starts_with("runs "))
+                    .count(),
+                1,
+                "notes are not repeated: {f:?}"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn nothing_to_analyze() {
+        let dir = std::env::temp_dir().join(format!("hoppin-hop-empty-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        assert!(analyze(&dir, &[]).unwrap_err().contains("no .hpl or .hwf"));
+        assert!(
+            analyze(&dir.join("nope"), &[])
+                .unwrap_err()
+                .contains("does not exist")
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

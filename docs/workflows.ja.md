@@ -1,0 +1,109 @@
+# ワークフロー
+
+ワークフローは、パイプライン、子ワークフロー、SQL 文、ファイル操作などのアクションを順に実行します。Apache Hop のワークフロー（`.hwf`）に相当します。ワークフローは `[[actions]]` と `[[hops]]` を持つ TOML ファイルで、`hoppin run` は `actions` があることでワークフローと判断します。
+
+```toml
+name = "月次"
+
+[parameters]
+YM = "202611"
+
+[[actions]]
+name = "ファイル確認"
+type = "file-exists"
+file = "inbox/売上_${YM}.csv"
+
+[[actions]]
+name = "取込"
+type = "pipeline"
+file = "load.toml"
+params = { YM = "${YM}" }
+
+[[actions]]
+name = "退避"
+type = "move-files"
+files = "inbox/売上_*.csv"
+to = "done"
+
+[[actions]]
+name = "ファイルなし"
+type = "fail"
+message = "売上_${YM}.csv がありません"
+
+[[hops]]
+from = "ファイル確認"
+to = "取込"
+
+[[hops]]
+from = "取込"
+to = "退避"
+
+[[hops]]
+from = "ファイル確認"
+to = "ファイルなし"
+when = "failure"
+```
+
+```sh
+hoppin run monthly.toml --param YM=202612
+hoppin run monthly.toml --check   # ワークフローと実行するパイプラインを読み込むだけで、何も実行しない
+```
+
+## 実行のしかた
+
+- どのホップの行き先にもなっていないアクションから、ファイルの順に始まります。
+- アクションのあと、そこから出るホップをファイルの順にたどります。`when = "success"`（既定）は成功したとき、`"failure"` は失敗したとき、`"always"` はどちらでもたどります。前の分岐が終わってから次のアクションを実行します。ただしアクションに `parallel = true` があれば、その先の分岐を同時に実行してすべての完了を待ちます。結果はすべての分岐が成功したときだけ成功です。
+- ワークフローの結果は、最後に実行したアクションの結果です。失敗したアクションに `failure` のホップがあり、その先のアクションが成功すれば、ワークフローも成功です。
+- `success` と `fail` のアクションは、その結果でワークフローをすぐに終えます。
+- `hoppin run` はアクションごとに 1 行を表示し、成功なら 0、失敗なら 1 で終了します。`--json` を付けると結果を JSON で出力します（`ok`、`status`、アクションごとの `name`、`type`、`ok`、`message`、`seconds`）。
+
+## アクション
+
+どのアクションにも `name`、`type`、任意の `note` があります。どのアクションにも `retries = N`（失敗したら最大 N 回やり直す）、`retry-wait = 秒`（やり直しの間隔）、`parallel = true`（上記）を書けます。相対パスはワークフローファイルからの相対です。
+
+| 種類 | キー | 内容 |
+|---|---|---|
+| `pipeline` | `file`, `params` | パイプライン定義を実行します。パイプラインが失敗すると失敗します。`to-result` ステップが渡す行は、次のパイプラインの `from-result` ステップに届きます。 |
+| `workflow` | `file`, `params` | 子ワークフローを実行します。 |
+| `sql` | `url`。`sql` または `file`（実行時に読む `.sql` ファイル。中の `${...}` も置き換える） | データベースで SQL を実行します。 |
+| `file-exists` | `file` | ファイルがあれば成功します（ファイル名に `*` と `?` を使えます）。 |
+| `copy-files` | `files`, `to`, `if-exists`, `subfolders`, `to-file` | 一致したファイルをフォルダー `to` にコピーします。同名のファイルがあるときは `if-exists = "fail"`（既定、失敗）、`"overwrite"`（上書き）、`"skip"`（残して次へ）、`"rename"`（`name_1.csv` などの別名）。`overwrite = true` は `"overwrite"` と同じです。`subfolders = true` で下のフォルダーのファイルも、`to` の下の同じフォルダーへコピーします。`to-file = true` では `to` がコピー先のファイル名です（一致するファイルは 1 つ）。 |
+| `move-files` | 同上 | 一致したファイルを同じ設定で移動します。 |
+| `delete-files` | `files`、`subfolders` | 一致したファイルを削除します。`subfolders = true` なら下のフォルダーも対象にします。 |
+| `create-folder` | `folder` | フォルダー（と親フォルダー）を作ります。 |
+| `log` | `text` | テキストを出力します。 |
+| `wait` | `seconds` | 待ちます。 |
+| `notify` | `url`, `text` | Webhook（Slack、Teams、独自のもの）に `{"text": ..., "workflow": ...}` を送ります。届かないときやエラーが返ったときは失敗するので、失敗のホップで扱えます。 |
+| `delete-folder` | `folder` | フォルダーを中身ごと削除します。フォルダーがなければ成功です。 |
+| `compare-files` | `file`, `other` | 2 つのファイルの中身（バイト）が同じなら成功です。 |
+| `create-file` | `file`、`fail-if-exists` | 空のファイルを作ります。既にあるファイルはそのまま残します（`fail-if-exists = true` なら失敗）。 |
+| `write-file` | `file`, `text`、`append` | `text`（UTF-8。`${...}` は置き換え）をファイルに書きます。フォルダーがなければ作ります。`append = true` なら末尾に追加します。 |
+| `set-variables` | `values` | `values = { YM = "202612" }`: 後のアクションと、それが実行するパイプライン・ワークフロー（宣言しているパラメーターと、パイプラインが宣言せずに `${NAME}` で使っている名前）に値を設定します。 |
+| `check` | `value`, `is`、`to`, `as` | `value`（ふつうは `"${COUNT}"`）を `to` と `is` の方法で比べ、成り立てば成功です: `equal`、`not-equal`、`less`、`less-or-equal`、`greater`、`greater-or-equal`、`contains`、`not-contains`、`starts-with`、`ends-with`、`empty`、`not-empty`、`in`、`not-in`（`to` はカンマ区切りの一覧）。`as = "number"` で数値として比べます（指定がなければ、両方が数値なら数値、それ以外は文字列として比べます）。 |
+| `row-count` | `url`、`table` か `query`、`is`, `to` | 行数を数え、`to`（既定 0）と `is`（既定 `greater`: 行があれば成功）で比べます。 |
+| `check-db` | `url` か `urls` | すべての接続を開ければ成功です。 |
+| `run-tests` | `file` か `files` | [パイプラインのテスト](tests.ja.md)を実行します。すべて成功すれば成功し、失敗した内容をメッセージに出します。 |
+| `shell` | `command`、`folder` | コマンドを `sh -c`（Linux、macOS）か `cmd /C`（Windows）で `folder`（既定はワークフローのフォルダー）で実行し、終了コード 0 なら成功です。`${NAME}` にはワークフローの値を入れ、環境変数としても渡します。それ以外の `${...}` はシェルの変数としてそのまま残します。失敗したときは標準エラーを表示します。 |
+| `success` | | ワークフローを成功で終えます。 |
+| `download` | `url`、`file`。`headers`（`{ Accept = "text/csv" }`）、`append`、`proxy`（`http://host:port`。なければ `HTTP_PROXY` / `HTTPS_PROXY`）、`insecure`（テスト用サーバー向けに、どの証明書も受け入れる） | URL の応答（HTTP GET）をファイルに保存します。2xx 以外の応答は失敗です。 |
+| `repeat` | `file`、`params`。`until`、`until-value`、`wait`（実行の間の秒数）、`max`（既定 10,000） | パイプラインまたはワークフローを繰り返し実行します。`end-repeat` アクションが動いた回、または `until` に値が入った回（`until-value` があればその値と等しいとき）の後で成功として止まります。実行が失敗したとき、`max` に達したときは失敗です。 |
+| `end-repeat` | | このワークフローを実行している `repeat` アクションに、今回で止まるよう伝えます。 |
+| `join` | | 並列の分岐が合流する場所。すべての分岐が終わるまで待ち、その後 1 回だけ先へ進みます。入ってくるホップの元のアクションがすべてここへ到達したときに成功します（`success` のホップの元が失敗した分岐があれば失敗）。 |
+| `fail` | `message` | ワークフローを失敗で終え、メッセージを表示します。 |
+
+`files` には、最後の部分に `*` と `?` を含められるパス（例: `inbox/売上_*.csv`）か、フォルダー（中のファイルが対象）を指定します。
+
+## パラメーター
+
+値の中の `${NAME}` は[パイプライン](pipelines.ja.md#パラメーター)と同じく置き換えられます。値は `--param NAME=VALUE`、環境変数 `NAME`、`--env-file`、`[parameters]` の既定値の順に決まり、`${NAME:-文字列}` で代わりの値を書けます。知らない名前の `--param` はエラーになり、近い名前を提案します。`hoppin vars monthly.toml` で、すべての値と出どころを確認できます。
+
+子パイプライン・子ワークフローには、子が宣言しているパラメーターのうち親にもあるものの値（パイプラインでは、宣言せずに `${NAME}` で使っている名前も。Hop の変数が子パイプラインに届くのと同じ）と、`params` に書いた値が渡されます。`params` の値には親のパラメーターを使えます。
+
+## レイアウト
+
+Web UI のエディター（「パイプライン」画面の「新規」→「ワークフロー」）は、各アクションを描く位置を `[layout]` セクション（`アクション名 = [x, y]`）に保存します。パイプラインファイルと同じで、実行時には使わず、省略や削除もできます。
+
+## Apache Hop からの取り込み
+
+`hoppin hop import monthly.hwf` は `monthly.hoppin.toml` を書き、実行するパイプラインとワークフローもそれぞれの Hop ファイルの隣に取り込みます（`load.hpl` → `load.hoppin.toml`）。[Apache Hop からの移行](hop-migration.ja.md#hoppin-hop-import)を参照してください。
+

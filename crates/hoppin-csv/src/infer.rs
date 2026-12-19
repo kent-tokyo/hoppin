@@ -8,7 +8,8 @@
 use std::fmt;
 
 use hoppin_core::date::{parse_date, parse_timestamp};
-use hoppin_core::number::parse_number;
+use hoppin_core::locale::ValueFormat;
+use hoppin_core::number::{DecimalMark, parse_number};
 use serde::Serialize;
 
 use crate::CsvOptions;
@@ -76,6 +77,23 @@ pub fn fits(v: &str, ty: ColumnType) -> bool {
     }
 }
 
+/// Like [`fits`], for values written in `format`.
+pub fn fits_with(v: &str, ty: ColumnType, format: &ValueFormat) -> bool {
+    if format.is_default() {
+        return fits(v, ty);
+    }
+    match ty {
+        ColumnType::String | ColumnType::Empty => true,
+        ColumnType::Integer => classify_with(v, format) == ColumnType::Integer,
+        ColumnType::Decimal => format.parse_number(v).is_some(),
+        ColumnType::Date => format.parse_date(v).is_some(),
+        ColumnType::Timestamp => {
+            format.parse_timestamp(v).is_some() || format.parse_date(v).is_some()
+        }
+        ColumnType::Boolean => classify(v) == ColumnType::Boolean,
+    }
+}
+
 impl ColumnType {
     /// The narrowest type that holds values of both types.
     pub fn merge(self, other: ColumnType) -> ColumnType {
@@ -126,6 +144,46 @@ pub fn classify(v: &str) -> ColumnType {
     ColumnType::String
 }
 
+/// Like [`classify`], for values written in `format` (`1.234,56`,
+/// `16.12.2026`).
+pub fn classify_with(v: &str, format: &ValueFormat) -> ColumnType {
+    if format.is_default() {
+        return classify(v);
+    }
+    if v.is_empty() {
+        return ColumnType::String;
+    }
+    let b = v.as_bytes();
+    if (b[0].is_ascii_digit() || matches!(b[0], b'-' | b'+')) && is_integer(v) {
+        return ColumnType::Integer;
+    }
+    if format.decimal == DecimalMark::Point
+        && (b[0].is_ascii_digit() || matches!(b[0], b'-' | b'+'))
+        && is_decimal(v)
+    {
+        return ColumnType::Decimal;
+    }
+    if let Some(n) = format.parse_number(v) {
+        return if n.contains('.') {
+            ColumnType::Decimal
+        } else if n.trim_start_matches('-').len() <= 18 {
+            ColumnType::Integer
+        } else {
+            ColumnType::String
+        };
+    }
+    if matches!(v, "true" | "false" | "TRUE" | "FALSE" | "True" | "False") {
+        return ColumnType::Boolean;
+    }
+    if format.parse_date(v).is_some() {
+        return ColumnType::Date;
+    }
+    if format.parse_timestamp(v).is_some() {
+        return ColumnType::Timestamp;
+    }
+    ColumnType::String
+}
+
 fn digits_ok(d: &str) -> bool {
     !d.is_empty() && d.bytes().all(|c| c.is_ascii_digit()) && (d == "0" || !d.starts_with('0'))
 }
@@ -147,6 +205,17 @@ fn is_decimal(v: &str) -> bool {
 }
 
 /// Statistics for one column.
+/// `str::trim`, decoding only the first and last characters: values
+/// rarely start or end with whitespace.
+fn trim(v: &str) -> &str {
+    let mut chars = v.chars();
+    match (chars.next(), chars.next_back()) {
+        (Some(a), Some(b)) if a.is_whitespace() || b.is_whitespace() => v.trim(),
+        (Some(a), None) if a.is_whitespace() => "",
+        _ => v,
+    }
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct ColumnStats {
     pub name: String,
@@ -217,14 +286,17 @@ impl ColumnInference {
         Ok(())
     }
 
-    pub fn add(&mut self, fields: &[String], options: &CsvOptions) {
+    pub fn add<S: AsRef<str>>(&mut self, fields: &[S], options: &CsvOptions) {
         self.add_at(0, fields, options);
     }
 
     /// Like [`add`](Self::add), with the row's line for error reports.
-    pub fn add_at(&mut self, line: u64, fields: &[String], options: &CsvOptions) {
+    pub fn add_at<S: AsRef<str>>(&mut self, line: u64, fields: &[S], options: &CsvOptions) {
         for (col, v) in self.columns.iter_mut().zip(fields) {
-            if options.is_null(v) {
+            let v = v.as_ref();
+            // Trimmed once, for the NULL rule and the type checks.
+            let t = trim(v);
+            if options.null_values.iter().any(|n| n == t) {
                 col.nulls += 1;
                 continue;
             }
@@ -233,9 +305,9 @@ impl ColumnInference {
             col.non_ascii |= !ascii;
             let chars = if ascii { v.len() } else { v.chars().count() };
             col.max_chars = col.max_chars.max(chars);
-            let t = v.trim();
+            let format = &options.format;
             if col.overridden {
-                if !fits(t, col.ty) {
+                if !fits_with(t, col.ty, format) {
                     col.type_errors += 1;
                     col.first_type_error_line.get_or_insert(line);
                 }
@@ -245,13 +317,27 @@ impl ColumnInference {
             } else if col.ty == ColumnType::String {
                 continue;
             }
-            let ty = classify(t);
+            let ty = classify_with(t, format);
             if matches!(ty, ColumnType::Integer | ColumnType::Decimal) {
-                let normalized = parse_number(t).unwrap_or_else(|| t.to_string());
-                if normalized != t.strip_prefix('+').unwrap_or(t) {
-                    col.formatted_numbers += 1;
-                }
-                let digits = normalized.trim_start_matches('-');
+                // Plain numbers (the common case) are measured in place;
+                // parse_number would return them unchanged, except that a
+                // negative zero loses its sign.
+                let owned;
+                let plain =
+                    is_integer(t) || (format.decimal == DecimalMark::Point && is_decimal(t));
+                let digits = if plain {
+                    let d = t.strip_prefix(['-', '+']).unwrap_or(t);
+                    if t.starts_with('-') && d.bytes().all(|b| matches!(b, b'0' | b'.')) {
+                        col.formatted_numbers += 1;
+                    }
+                    d
+                } else {
+                    owned = format.parse_number(t).unwrap_or_else(|| t.to_string());
+                    if owned != t.strip_prefix('+').unwrap_or(t) {
+                        col.formatted_numbers += 1;
+                    }
+                    owned.trim_start_matches('-')
+                };
                 let scale = digits.split_once('.').map_or(0, |(_, f)| f.len());
                 let int = digits.split_once('.').map_or(digits, |(i, _)| i);
                 let int_digits = if int == "0" { 0 } else { int.len() };
@@ -266,6 +352,40 @@ impl ColumnInference {
 
     pub fn columns(&self) -> &[ColumnStats] {
         &self.columns
+    }
+
+    /// Splits the columns round-robin into `parts` inferences, with the
+    /// original index of every column, for inferring columns on threads.
+    pub(crate) fn split(self, parts: usize) -> Vec<(Vec<usize>, ColumnInference)> {
+        let parts = parts.max(1);
+        let mut out: Vec<(Vec<usize>, ColumnInference)> = (0..parts)
+            .map(|_| {
+                (
+                    Vec::new(),
+                    ColumnInference {
+                        columns: Vec::new(),
+                    },
+                )
+            })
+            .collect();
+        for (i, c) in self.columns.into_iter().enumerate() {
+            let (idx, part) = &mut out[i % parts];
+            idx.push(i);
+            part.columns.push(c);
+        }
+        out
+    }
+
+    /// Puts columns from [`split`](Self::split) back in their order.
+    pub(crate) fn join(parts: Vec<(Vec<usize>, ColumnInference)>) -> ColumnInference {
+        let mut all: Vec<(usize, ColumnStats)> = parts
+            .into_iter()
+            .flat_map(|(idx, part)| idx.into_iter().zip(part.columns))
+            .collect();
+        all.sort_by_key(|(i, _)| *i);
+        ColumnInference {
+            columns: all.into_iter().map(|(_, c)| c).collect(),
+        }
     }
 }
 
@@ -347,5 +467,54 @@ mod tests {
         assert_eq!(c[1].ty, ColumnType::String);
         assert!(c[1].overridden);
         assert_eq!((c[2].type_errors, c[2].first_type_error_line), (1, Some(3)));
+    }
+
+    #[test]
+    fn european_formats() {
+        use ColumnType::*;
+        let hu = ValueFormat::for_locale("hu").unwrap();
+        let de = ValueFormat::for_locale("de").unwrap();
+        for (v, want) in [
+            ("1 234,56", Decimal),
+            ("1.234,56", Decimal),
+            ("1.234", Integer),
+            ("12,5", Decimal),
+            ("1234", Integer),
+            ("007", String),
+            ("1.5", String),
+            ("1,234.56", String),
+            ("12 500 Ft", Integer),
+            ("2026.12.16.", Date),
+            ("2026. 12. 16. 14:30", Timestamp),
+            ("16.12.2026", String),
+        ] {
+            assert_eq!(classify_with(v, &hu), want, "{v}");
+        }
+        assert_eq!(classify_with("16.12.2026", &de), Date);
+        assert_eq!(classify_with("16.12.2026 08:00", &de), Timestamp);
+        // The default format is unchanged.
+        assert_eq!(classify("2026.12.16."), Date);
+        assert_eq!(classify("1 234,56"), String);
+        assert_eq!(classify("1.5"), Decimal);
+
+        let o = CsvOptions {
+            format: hu,
+            ..CsvOptions::default()
+        };
+        let names: Vec<std::string::String> =
+            ["Összeg", "Dátum"].map(std::string::String::from).to_vec();
+        let mut inf = ColumnInference::new(&names);
+        for r in [
+            ["1 234,56", "2026.12.16."],
+            ["-12,5", "2026. 12. 01."],
+            ["1.000", "2026.11.30."],
+        ] {
+            inf.add(&r.map(std::string::String::from), &o);
+        }
+        let c = inf.columns();
+        assert_eq!(c[0].ty, Decimal);
+        assert_eq!((c[0].max_precision, c[0].max_scale), (6, 2));
+        assert_eq!(c[0].formatted_numbers, 3);
+        assert_eq!(c[1].ty, Date);
     }
 }

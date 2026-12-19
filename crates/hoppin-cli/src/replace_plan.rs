@@ -2,14 +2,21 @@
 //! and build the Snowflake replace ("洗い替え") plan. `replace-plan` prints it;
 //! `replace --execute` runs it (see `replace_exec`).
 
+use hoppin_core::rowfilter::{RowFilter, Rule};
+use hoppin_core::unpivot::{LabelFormat, Unpivot};
 use std::collections::HashSet;
+
+use hoppin_csv::CsvOptions;
+use hoppin_excel::ExcelOptions;
 use std::path::Path;
 
 use hoppin_core::MonthSet;
 use hoppin_core::notify::NotifyConfig;
-use hoppin_core::period::{NameRule, current_month, missing_months, select_files_by};
+use hoppin_core::period::{Granularity, NameRule, current_date, missing_months, select_files_by};
 use hoppin_core::{Period, PeriodSpec};
 use hoppin_snowflake::{LoadMeta, PeriodColumn, ReplacePlan, ReplaceTarget, plan_replace};
+
+use crate::load_columns::{AddColumn, Resolved};
 
 pub const HELP: &str = "\
 hoppin replace-plan: show what a period replace load would do (dry run)
@@ -24,6 +31,10 @@ Period SPEC (comma-separated):
   this-month, last-month  relative to today (daily jobs)
   this-year, last-year
   last-N-months           this month and the N-1 months before it
+  20261216 / 2026-12-16   one day (needs --date-column; files named with YYYYMMDD)
+  today, yesterday        relative to today
+  last-N-days             today and the N-1 days before it
+  Days and months cannot be mixed in one SPEC.
 
 Run it (hoppin replace … --execute):
   --execute               connect to Snowflake and run the plan (default: print it).
@@ -34,25 +45,115 @@ Run it (hoppin replace … --execute):
                           (SHA-256, recorded in the load history)
   --notify URL / --notify-success URL / --notify-failure URL
                           webhook for the result (Slack / Teams compatible)
+  --stage @DB.SCHEMA.STAGE --stage-url s3://bucket/folder
+                          bulk load: write the rows as gzip CSV files to the S3
+                          folder behind this external stage and load them with
+                          COPY INTO (much faster than INSERT for large files).
+                          The files are deleted afterwards. S3 access comes from
+                          the AWS_* variables.
+
+CSV / TSV files (plain or .gz):
+  --encoding ENC          utf-8, cp932, gb18030, big5, cp949, windows-1250, ... (default: detect)
+  --null VALUE            text read as NULL; repeat for several
+                          (default: empty, NULL, null, \\N)
+  --decimal, --date-order, --locale
+                          European number and date formats (1.234,56,
+                          16.12.2026; `hoppin db load` only, see `hoppin inspect --help`)
+
+Excel files (.xlsx, .xlsm, .xlsb, .xls, .ods) are read like `hoppin inspect`:
+  --sheet NAME|N          sheet to read (default: the first)
+  --header-row auto|none|N  row with the column names (default auto: skips title rows)
+  --header-rows N         the header has N rows; names are joined with _
+  --data-start N          first data row
+  --range B3:F200         read only these cells
+  --merged keep|fill      fill merged cells with their value
+  --skip-hidden           leave out hidden rows and columns
+  --xls-codepage N        code page of old .xls files (932, 936, 949, 950)
+  --password-env VAR      password of an encrypted workbook, from the environment
+  --max-cells N / --max-memory SIZE   limits for very large workbooks
+
+Columns (--columns, comma-separated, in the target's names):
+  A,B,C                   read each from the file column with the same name;
+                          the order of the file's columns does not matter
+  sales_no=売上番号       read the target column sales_no from the file column 売上番号
+  sales_no=#2             read it from the file's 2nd column
+  --match-columns MODE    name (default): match columns by header name
+                          position: column N of --columns is the file's column N
+                          (TARGET=FILE_COLUMN entries still match by name)
+  --sum-columns, --month-column and --date-column use the target's names.
 
 Options:
-  --sum-columns A,B       numeric columns whose totals must match after the load
-                          (row counts are always checked)
+  --add-column NAME=VALUE add a column that is not in the files; every row gets the
+                          value (repeat for several). VALUE is one of:
+                            now / now(ZONE)        time of the run, 2026-12-17 08:30:00
+                            now-tz / now-tz(ZONE)  the same with its offset,
+                                                   2026-12-17 08:30:00 +08:00
+                                                   (for TIMESTAMP_TZ columns)
+                            today / today(ZONE)    date of the run, 2026-12-17
+                            file                   source file name (売上_202611.xlsx)
+                            path                   source file path as given
+                            sheet                  sheet name (NULL for CSV files)
+                            load-id                the run's load id (see --load-id)
+                            text:VALUE             a fixed text, e.g. text:東京支店
+                          ZONE is like --tz: Asia/Shanghai, 北京时间, JST, UTC,
+                          +08:00 (default: --tz / HOPPIN_TZ, else this computer's
+                          time zone). One run gives every row the same time.
+  --sum-columns A,B       numeric columns whose totals must match: the exact total
+                          read from the files = the stage = the target after the
+                          load (row counts are always checked). Amounts written as
+                          1,234 / ▲234 / (234) / ¥1,234 load as numbers; any
+                          other text in these columns stops the load
+  --skip-rows RULE        leave out rows while reading the files (repeatable):
+                            店舗=合計       the value is 合計
+                            区分=返品|テスト one of several values
+                            売上番号=       the value is empty (total lines often
+                                            have no code)
+                            品名~小計       the value contains 小計
+                          the column may be one that is not loaded
+  --skip-total-rows       leave out total and subtotal lines of reports: any cell
+                          that is, or ends with, 合計 / 小計 / 総計 / 計, 合计 / 小计 /
+                          总计 / 總計, 합계 / 소계 / 총계, Total / Subtotal
+                          (【小計】, 東京都 小計 and 11月合計 too). Skipped rows are
+                          counted, and the first few are listed after the load
+  --unpivot COLS          turn columns into rows, for reports with one column per
+                          month: COLS is a list (4月,5月,6月) or a range in the
+                          file's order (2026年4月..2027年3月)
+  --unpivot-to NAME,VALUE the two new columns: one for the column names, one for
+                          the values (--unpivot-to 対象月,金額). When NAME is the
+                          --month-column (or --date-column), names such as
+                          2026年4月, 令和8年4月, 2026/04 or 2026년 4월 become 202604
+                          (or 2026-04-01), and only the months being loaded are
+                          kept, so a report that also shows earlier months
+                          replaces just this month. --columns names the columns
+                          after the unpivot (店舗,対象月,金額)
+  --unpivot-keep-empty    load empty cells as NULL rows (default: leave them out,
+                          counted)
+  --max-change PCT        before deleting anything, compare each month with the rows
+                          already in the table: stop when its row count (or a
+                          --sum-columns total) differs by more than PCT percent,
+                          e.g. --max-change 30 stops when 12,000 rows would become
+                          3,000. Catches truncated files and files from another
+                          month. Months not in the table yet are not compared.
   --history-table NAME    load history table (default: <DB.SCHEMA>.HOPPIN_LOAD_HISTORY)
-  --tz-offset +09:00      time zone for relative periods
-                          (default: HOPPIN_TZ_OFFSET, else this computer's time zone)
-  --today YYYYMM          pretend this is the current month (for testing schedules)
+  --tz ZONE               time zone for relative periods (today, this-month, ...):
+                          Asia/Tokyo, Asia/Shanghai, Asia/Taipei, Asia/Seoul, JST,
+                          日本時間, 北京时间, or an offset like +09:00
+                          (default: HOPPIN_TZ, else this computer's time zone;
+                          --tz-offset / HOPPIN_TZ_OFFSET are the same)
+  --today YYYYMM[DD]      pretend this is the current month or day (for testing schedules)
   --load-id ID            id recorded in the history table
                           (default: unique per run, e.g. hoppin-202611-20261216T073500Z-1a2b3c4d)
   --period-from-name RULE file names with several months (売上_202610_修正202611.csv):
                           strict (default: stop), first, last, or
                           pattern:<name>, e.g. pattern:売上_{YYYYMM}_*.csv
-  --skip-unrecognized     ignore files with no YYYYMM in their name (default: stop)
+                          (pattern:売上_{YYYYMMDD}_*.csv for days)
+  --skip-unrecognized     ignore files with no YYYYMM (YYYYMMDD for days) in their
+                          name (default: stop)
   --allow-delete-all      allow a run that only deletes (every selected month has no file;
                           needed with --on-missing delete), and an --execute run that
                           deletes months with no file after --skip-unrecognized
                           excluded files
-  --on-missing MODE       what to do with a month that has no file:
+  --on-missing MODE       what to do with a month (or day) that has no file:
                             skip   (default) leave that month as it is, load the others
                             error  stop without loading anything
                             delete delete that month's rows (--allow-missing is the same)
@@ -78,8 +179,16 @@ enum SameMonth {
 
 #[derive(Default)]
 struct Args {
+    /// How to read Excel source files (`--sheet`, `--header-row`, ...).
+    excel: ExcelOptions,
+    /// How to read CSV / TSV source files (`--encoding`, `--null`).
+    csv: CsvOptions,
+    /// `--null` was given (it replaces the default NULL markers).
+    nulls_given: bool,
     execute: bool,
     skip_unchanged: bool,
+    stage: Option<String>,
+    stage_url: Option<String>,
     job: Option<String>,
     notify: NotifyConfig,
     table: Option<String>,
@@ -87,6 +196,12 @@ struct Args {
     date_column: Option<String>,
     columns: Vec<String>,
     sum_columns: Vec<String>,
+    max_change: Option<u32>,
+    /// `--skip-rows` / `--skip-total-rows`.
+    skip_rules: Vec<Rule>,
+    unpivot_cols: Option<String>,
+    unpivot_to: Option<String>,
+    unpivot_keep_empty: bool,
     period: Option<String>,
     history_table: Option<String>,
     tz_offset: Option<String>,
@@ -97,11 +212,54 @@ struct Args {
     allow_delete_all: bool,
     on_missing: OnMissing,
     same_month: SameMonth,
+    /// `--match-columns position`.
+    by_position: bool,
+    /// `--columns` with the file column of each target column.
+    column_map: crate::load_columns::ColumnMap,
+    /// `--add-column NAME=VALUE`, in order.
+    add_columns: Vec<AddColumn>,
     files: Vec<String>,
 }
 
+/// `--unpivot COLS --unpivot-to NAME,VALUE [--unpivot-keep-empty]`.
+pub(crate) fn build_unpivot(
+    cols: Option<&str>,
+    to: Option<&str>,
+    keep_empty: bool,
+) -> Result<Option<Unpivot>, String> {
+    match (cols, to) {
+        (None, None) if !keep_empty => Ok(None),
+        (None, _) => Err(
+            "--unpivot-to and --unpivot-keep-empty go with --unpivot COLUMNS, \
+             which names the columns to turn into rows (for example \
+             --unpivot 2026年4月..2027年3月 --unpivot-to 対象月,金額)"
+                .into(),
+        ),
+        (Some(c), t) => {
+            let mut u = Unpivot::parse(c, t)?;
+            u.keep_empty = keep_empty;
+            Ok(Some(u))
+        }
+    }
+}
+
+/// `--max-change 30` or `30%`.
+pub(crate) fn parse_max_change(v: &str) -> Result<u32, String> {
+    let n = v.trim().trim_end_matches('%').trim();
+    n.parse::<u32>().map_err(|_| {
+        format!(
+            "--max-change takes a whole percentage, such as --max-change 30 (stop when a month \
+             changes by more than 30%); got {v:?}"
+        )
+    })
+}
+
 fn parse_args(raw: &[String]) -> Result<Option<Args>, String> {
-    let mut a = Args::default();
+    let mut a = Args {
+        excel: crate::excel_cmd::default_options(),
+        csv: crate::replace_exec::read_options(),
+        ..Args::default()
+    };
     let mut it = raw.iter();
     while let Some(arg) = it.next() {
         let mut val = |name: &str| {
@@ -116,16 +274,44 @@ fn parse_args(raw: &[String]) -> Result<Option<Args>, String> {
             "-h" | "--help" => return Ok(None),
             "--execute" => a.execute = true,
             "--skip-unchanged" => a.skip_unchanged = true,
+            "--stage" => a.stage = Some(val(arg)?),
+            "--stage-url" => a.stage_url = Some(val(arg)?),
+            "--skip-hidden" => a.excel.skip_hidden = true,
+            "--password-env" => {
+                a.excel.password = Some(crate::excel_cmd::password_from(&val(arg)?, |v| {
+                    std::env::var(v).ok()
+                })?)
+            }
+            s if crate::excel_cmd::is_excel_value_option(s) => {
+                crate::excel_cmd::parse_excel_option(s, &val(arg)?, &mut a.excel)?;
+            }
+            "--encoding" => {
+                let v = val(arg)?;
+                a.csv.encoding = if v == "auto" {
+                    None
+                } else {
+                    Some(v.parse().map_err(|e| format!("{arg}: {e}"))?)
+                };
+            }
+            "--null" => {
+                let v = val(arg)?;
+                if !a.nulls_given {
+                    a.csv.null_values.clear();
+                    a.nulls_given = true;
+                }
+                a.csv.null_values.push(v);
+            }
+            s if crate::format_opts::is_format_option(s) => {
+                crate::format_opts::apply(s, &val(arg)?, &mut a.csv.format)?;
+            }
             "--job" => a.job = Some(val(arg)?),
             "--table" => a.table = Some(val(arg)?),
             "--month-column" => a.month_column = Some(val(arg)?),
             "--date-column" => a.date_column = Some(val(arg)?),
             "--columns" => {
-                a.columns = val(arg)?
-                    .split(',')
-                    .map(|c| c.trim().to_string())
-                    .filter(|c| !c.is_empty())
-                    .collect()
+                let map = crate::load_columns::ColumnMap::parse(&val(arg)?)?;
+                a.columns = map.targets.clone();
+                a.column_map = map;
             }
             "--period" => a.period = Some(val(arg)?),
             "--sum-columns" => {
@@ -135,12 +321,24 @@ fn parse_args(raw: &[String]) -> Result<Option<Args>, String> {
                     .filter(|c| !c.is_empty())
                     .collect()
             }
+            "--max-change" => a.max_change = Some(parse_max_change(&val(arg)?)?),
             "--history-table" => a.history_table = Some(val(arg)?),
-            "--tz-offset" => a.tz_offset = Some(val(arg)?),
+            "--tz" | "--tz-offset" => a.tz_offset = Some(val(arg)?),
             "--today" => a.today = Some(val(arg)?),
+            "--match-columns" => a.by_position = crate::load_columns::parse_match(&val(arg)?)?,
+            "--add-column" => a.add_columns.push(crate::load_columns::parse(&val(arg)?)?),
             "--load-id" => a.load_id = Some(val(arg)?),
             "--allow-missing" => a.on_missing = OnMissing::Delete,
             "--skip-unrecognized" => a.skip_unrecognized = true,
+            "--skip-rows" => a.skip_rules.push(Rule::parse(&val(arg)?)?),
+            "--unpivot" => a.unpivot_cols = Some(val(arg)?),
+            "--unpivot-to" => a.unpivot_to = Some(val(arg)?),
+            "--unpivot-keep-empty" => a.unpivot_keep_empty = true,
+            "--skip-total-rows" => {
+                if !a.skip_rules.contains(&Rule::Totals) {
+                    a.skip_rules.push(Rule::Totals);
+                }
+            }
             "--period-from-name" => {
                 a.name_rule = NameRule::parse(&val(arg)?).map_err(|e| format!("{arg}: {e}"))?
             }
@@ -169,23 +367,6 @@ fn parse_args(raw: &[String]) -> Result<Option<Args>, String> {
         }
     }
     Ok(Some(a))
-}
-
-/// Parse `+09:00`, `-05:30`, `+9` into minutes.
-fn parse_offset(s: &str) -> Result<i32, String> {
-    let err = || format!("invalid --tz-offset {s:?} (expected like +09:00)");
-    let (sign, rest) = match s.as_bytes().first() {
-        Some(b'+') => (1, &s[1..]),
-        Some(b'-') => (-1, &s[1..]),
-        _ => (1, s),
-    };
-    let (h, m) = rest.split_once(':').unwrap_or((rest, "0"));
-    let h: i32 = h.parse().map_err(|_| err())?;
-    let m: i32 = m.parse().map_err(|_| err())?;
-    if !(0..=14).contains(&h) || !(0..60).contains(&m) {
-        return Err(err());
-    }
-    Ok(sign * (h * 60 + m))
 }
 
 /// Unique id for one run: `hoppin-<periods>-<UTC time>-<random>`.
@@ -226,6 +407,54 @@ fn local_offset_minutes() -> i32 {
     chrono::Local::now().offset().local_minus_utc() / 60
 }
 
+/// An external stage and the S3 folder it reads (`--stage`, `--stage-url`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StageTarget {
+    /// `@DB.SCHEMA.STAGE`, optionally with a folder of the stage.
+    pub stage: String,
+    /// `s3://bucket/folder`, the same place as the stage's URL (and folder).
+    pub url: String,
+}
+
+/// `--stage` and `--stage-url` go together.
+fn stage_target(stage: Option<&str>, url: Option<&str>) -> Result<Option<StageTarget>, String> {
+    let example = "--stage @SALES.PUBLIC.HOPPIN_STAGE --stage-url s3://my-bucket/hoppin";
+    match (stage, url) {
+        (None, None) => Ok(None),
+        (Some(_), None) | (None, Some(_)) => Err(format!(
+            "--stage and --stage-url go together: the external stage, and the S3 folder its \
+             URL points at (for example {example})"
+        )),
+        (Some(stage), Some(url)) => {
+            let stage = stage.trim().trim_end_matches('/');
+            let url = url.trim().trim_end_matches('/');
+            if !stage.starts_with('@') || stage.len() < 2 {
+                return Err(format!(
+                    "--stage {stage:?}: write the stage name with @, for example {example}"
+                ));
+            }
+            if stage.contains(['\'', ' ', ';']) {
+                return Err(format!(
+                    "--stage {stage:?}: a stage name has no quotes, spaces or semicolons"
+                ));
+            }
+            match url.strip_prefix("s3://") {
+                Some(rest) if !rest.is_empty() => {}
+                _ => {
+                    return Err(format!(
+                        "--stage-url {url:?}: give the S3 folder of the stage, for example {example} \
+                         (only Amazon S3 and S3-compatible storage for now)"
+                    ));
+                }
+            }
+            Ok(Some(StageTarget {
+                stage: stage.to_string(),
+                url: url.to_string(),
+            }))
+        }
+    }
+}
+
 /// What the plan decided, for screens that show it (the web UI).
 #[derive(Debug, Default, Clone)]
 pub struct Review {
@@ -245,22 +474,51 @@ pub struct Review {
 
 /// Everything needed to print or execute a replace load.
 pub struct Prepared {
-    /// What was decided, structured.
     pub review: Review,
     /// Dry-run report and SQL.
     pub text: String,
     /// `None` when there is nothing to do.
     pub plan: Option<ReplacePlan>,
     pub table: String,
-    /// Columns to read from each file, in load order.
+    /// Target columns read from the files, in load order.
     pub columns: Vec<String>,
+    /// The file column (header name) of each of `columns`.
+    pub sources: Vec<String>,
+    /// Columns added to every row (`--add-column`), loaded after `columns`.
+    pub added: Vec<Resolved>,
     /// Source files to load, oldest month first.
     pub files: Vec<String>,
     pub skipped: Vec<String>,
     pub execute: bool,
     pub skip_unchanged: bool,
+    /// `--stage` and `--stage-url`: load through this external stage.
+    pub stage: Option<StageTarget>,
     pub job: Option<String>,
     pub notify: NotifyConfig,
+    /// How to read Excel source files.
+    pub excel: ExcelOptions,
+    /// How to read CSV / TSV source files.
+    pub csv: CsvOptions,
+    /// Rows left out of the files (`--skip-rows`, `--skip-total-rows`).
+    pub row_filter: RowFilter,
+    /// Columns turned into rows (`--unpivot`).
+    pub unpivot: Option<Unpivot>,
+    /// The plan's inputs, so other databases can build their own plan
+    /// (`hoppin db load`). `None` when there is nothing to do.
+    pub inputs: Option<PlanInputs>,
+    /// The dry-run report without the SQL.
+    pub header: String,
+}
+
+/// What [`prepare`] decided: the target, the months to load and the run's
+/// metadata.
+#[derive(Debug, Clone)]
+pub struct PlanInputs {
+    pub target: ReplaceTarget,
+    pub months: MonthSet,
+    pub meta: LoadMeta,
+    /// `--history-table` was given (otherwise the Snowflake default name).
+    pub history_given: bool,
 }
 
 /// `hoppin replace-plan`: the dry-run text.
@@ -270,22 +528,35 @@ pub fn run(raw: &[String]) -> Result<String, String> {
 
 /// Parse arguments, pick files and build the plan. `Ok(None)` for `--help`.
 pub fn prepare(raw: &[String]) -> Result<Prepared, String> {
-    let Some(a) = parse_args(raw)? else {
+    let Some(mut a) = parse_args(raw)? else {
         return Ok(Prepared {
             review: Review::default(),
             text: HELP.to_string(),
             plan: None,
             table: String::new(),
             columns: Vec::new(),
+            sources: Vec::new(),
+            added: Vec::new(),
             files: Vec::new(),
             skipped: Vec::new(),
             execute: false,
             skip_unchanged: false,
+            stage: None,
             job: None,
             notify: NotifyConfig::default(),
+            excel: ExcelOptions::default(),
+            csv: CsvOptions::default(),
+            row_filter: RowFilter::default(),
+            unpivot: None,
+            inputs: None,
+            header: HELP.to_string(),
         });
     };
+    if a.by_position {
+        a.column_map = std::mem::take(&mut a.column_map).by_position();
+    }
     let table = a.table.ok_or("--table is required")?;
+    let stage = stage_target(a.stage.as_deref(), a.stage_url.as_deref())?;
     let period_column = match (a.month_column, a.date_column) {
         (Some(c), None) => PeriodColumn::YearMonthText(c),
         (None, Some(c)) => PeriodColumn::Date(c),
@@ -293,22 +564,49 @@ pub fn prepare(raw: &[String]) -> Result<Prepared, String> {
     };
     let spec =
         PeriodSpec::parse(&a.period.ok_or("--period is required")?).map_err(|e| e.to_string())?;
-    let today = match a.today {
-        Some(t) => match Period::parse(&t).map_err(|e| e.to_string())? {
-            Period::Month { year, month } => (year, month),
-            Period::Year(_) => return Err("--today must be a month (YYYYMM)".into()),
-        },
-        None => {
-            let off = a
-                .tz_offset
-                .or_else(|| std::env::var("HOPPIN_TZ_OFFSET").ok())
-                .map(|s| parse_offset(&s))
-                .transpose()?
-                .unwrap_or_else(local_offset_minutes);
-            current_month(off)
-        }
+    let granularity = spec.granularity();
+    let days = granularity == Granularity::Day;
+    if days && let PeriodColumn::YearMonthText(c) = &period_column {
+        return Err(format!(
+            "--period selects days: replacing single days needs --date-column; \
+             --month-column {c} holds YYYYMM months"
+        ));
+    }
+    if let Some(g) = a.name_rule.granularity()
+        && g != granularity
+    {
+        return Err(format!(
+            "--period-from-name: the pattern reads {{{}}} but --period selects {}s \
+             (use {{{}}} in the pattern)",
+            g.token(),
+            granularity.name(),
+            granularity.token()
+        ));
+    }
+    // The time zone for relative periods, also the default for --add-column now.
+    let given = match a.tz_offset.clone() {
+        Some(v) => Some(("--tz", v)),
+        None => ["HOPPIN_TZ", "HOPPIN_TZ_OFFSET"]
+            .into_iter()
+            .find_map(|k| std::env::var(k).ok().map(|v| (k, v))),
     };
-    let months = spec.resolve(today);
+    let zone = given
+        .map(|(from, v)| crate::tz::parse_zone(&v).map_err(|e| format!("{from}: {e}")))
+        .transpose()?;
+    let run_date = match a.today {
+        Some(t) => match Period::parse(&t).map_err(|e| e.to_string())? {
+            Period::Day { year, month, day } => (year, month, day),
+            Period::Month { year, month } if !days => (year, month, 1),
+            _ if days => return Err("--today must be a day (YYYYMMDD) for day periods".into()),
+            Period::Year(_) | Period::Month { .. } => {
+                return Err("--today must be a month (YYYYMM) or a day (YYYYMMDD)".into());
+            }
+        },
+        None => current_date(zone.map_or_else(local_offset_minutes, |z| z.offset_minutes_now())),
+    };
+    let months = spec.resolve_on(run_date);
+    // Words for messages: "month" / "YYYYMM" or "day" / "YYYYMMDD".
+    let (unit, tok) = (granularity.name(), granularity.token());
 
     for (flag, list) in [("--columns", &a.columns), ("--sum-columns", &a.sum_columns)] {
         let mut seen = HashSet::new();
@@ -316,6 +614,15 @@ pub fn prepare(raw: &[String]) -> Result<Prepared, String> {
             return Err(format!("{flag}: column {c:?} is listed more than once"));
         }
     }
+    let period_name = match &period_column {
+        PeriodColumn::YearMonthText(c) | PeriodColumn::Date(c) => c.as_str(),
+    };
+    crate::load_columns::check(
+        &a.add_columns,
+        &a.columns,
+        &a.sum_columns,
+        Some(period_name),
+    )?;
 
     // The same file given twice (e.g. by overlapping globs) is loaded once.
     let mut files: Vec<String> = Vec::new();
@@ -340,8 +647,8 @@ pub fn prepare(raw: &[String]) -> Result<Prepared, String> {
             })
             .collect();
         return Err(format!(
-            "file name(s) with more than one month: {} — stopping. Choose how to read them \
-             with --period-from-name first | last | pattern:<name with {{YYYYMM}}>.",
+            "file name(s) with more than one {unit}: {} — stopping. Choose how to read them \
+             with --period-from-name first | last | pattern:<name with {{{tok}}}>.",
             detail.join("; ")
         ));
     }
@@ -351,14 +658,19 @@ pub fn prepare(raw: &[String]) -> Result<Prepared, String> {
     if !unknown.is_empty() {
         if unknown.len() == files.len() {
             return Err(format!(
-                "cannot read a YYYYMM month from any input file name ({}) — stopping. \
-                 Rename the files, e.g. 売上明細表_202611.xlsx.",
-                unknown.join(", ")
+                "cannot read a {tok} {unit} from any input file name ({}) — stopping. \
+                 Rename the files, e.g. {}.",
+                unknown.join(", "),
+                if days {
+                    "売上明細表_20261216.xlsx"
+                } else {
+                    "売上明細表_202611.xlsx"
+                }
             ));
         }
         if !a.skip_unrecognized {
             return Err(format!(
-                "cannot read a YYYYMM month from file name(s): {} — stopping. \
+                "cannot read a {tok} {unit} from file name(s): {} — stopping. \
                  Rename them, or pass --skip-unrecognized to ignore them.",
                 unknown.join(", ")
             ));
@@ -370,8 +682,8 @@ pub fn prepare(raw: &[String]) -> Result<Prepared, String> {
         _ if missing.is_empty() => (months.clone(), Vec::new()),
         OnMissing::Error => {
             return Err(format!(
-                "no file for month(s) {} — stopping without loading. \
-                 Use --on-missing skip to load the other months.",
+                "no file for {unit}(s) {} — stopping without loading. \
+                 Use --on-missing skip to load the other {unit}s.",
                 list(&missing)
             ));
         }
@@ -402,6 +714,18 @@ pub fn prepare(raw: &[String]) -> Result<Prepared, String> {
         Vec::new()
     };
 
+    let review = Review {
+        months: months.months().iter().map(|m| m.key()).collect(),
+        run_month: format!("{:04}{:02}", run_date.0, run_date.1),
+        picked: picked
+            .iter()
+            .map(|f| (f.path.clone(), f.month.key()))
+            .collect(),
+        unknown: unknown.clone(),
+        cleared: cleared.iter().map(|m| m.key()).collect(),
+        duplicates: duplicates.clone(),
+    };
+
     // Several files for one month (for example one per store) are loaded
     // together, unless --same-month error asks to stop.
     let mut per_month: Vec<(Period, Vec<&str>)> = Vec::new();
@@ -424,26 +748,31 @@ pub fn prepare(raw: &[String]) -> Result<Prepared, String> {
         ));
     }
 
-    let review = Review {
-        months: months.months().iter().map(|m| m.key()).collect(),
-        run_month: format!("{:04}{:02}", today.0, today.1),
-        picked: picked
-            .iter()
-            .map(|f| (f.path.clone(), f.month.key()))
-            .collect(),
-        unknown: unknown.clone(),
-        cleared: cleared.iter().map(|m| m.key()).collect(),
-        duplicates: duplicates.clone(),
+    let mut out = if days {
+        format!(
+            "-- days: {} (run date {:04}{:02}{:02})\n",
+            months.label(),
+            run_date.0,
+            run_date.1,
+            run_date.2
+        )
+    } else {
+        format!(
+            "-- months: {} (run month {:04}{:02})\n",
+            months.label(),
+            run_date.0,
+            run_date.1
+        )
     };
-
-    let mut out = format!(
-        "-- months: {} (run month {:04}{:02})\n",
-        months.label(),
-        today.0,
-        today.1
-    );
     for f in &picked {
         out.push_str(&format!("-- file: {} ({})\n", f.path, f.month));
+    }
+    if !a.skip_rules.is_empty() {
+        let rules: Vec<String> = a.skip_rules.iter().map(|r| r.to_string()).collect();
+        out.push_str(&format!(
+            "-- rows skipped while reading: {} (counted and listed after the load)\n",
+            rules.join("; ")
+        ));
     }
     for f in &duplicates {
         out.push_str(&format!(
@@ -451,11 +780,11 @@ pub fn prepare(raw: &[String]) -> Result<Prepared, String> {
         ));
     }
     for f in &unknown {
-        out.push_str(&format!("-- skipped (no YYYYMM in name): {f}\n"));
+        out.push_str(&format!("-- skipped (no {tok} in name): {f}\n"));
     }
     if !skipped.is_empty() {
         out.push_str(&format!(
-            "-- skipped month(s) with no file, left unchanged: {}\n",
+            "-- skipped {unit}(s) with no file, left unchanged: {}\n",
             list(&skipped)
         ));
     }
@@ -483,7 +812,7 @@ pub fn prepare(raw: &[String]) -> Result<Prepared, String> {
         ));
         if a.execute && !a.allow_delete_all {
             return Err(format!(
-                "files were excluded ({}) and month(s) {} would be deleted without new data \
+                "files were excluded ({}) and {unit}(s) {} would be deleted without new data \
                  — stopping. Check the dry run, then pass --allow-delete-all to run it.",
                 unknown.join(", "),
                 list(&cleared)
@@ -495,29 +824,93 @@ pub fn prepare(raw: &[String]) -> Result<Prepared, String> {
     }
     let skipped_keys: Vec<String> = skipped.iter().map(|m| m.key()).collect();
     if load_months.is_empty() && cleared.is_empty() {
-        out.push_str("-- nothing to load: no file for any selected month\n");
+        out.push_str(&format!(
+            "-- nothing to load: no file for any selected {unit}\n"
+        ));
         return Ok(Prepared {
             review,
+            header: out.clone(),
+            inputs: None,
             text: out,
             plan: None,
             table,
             columns: a.columns,
+            sources: a.column_map.sources,
+            added: Vec::new(),
             files: Vec::new(),
             skipped: skipped_keys,
             execute: a.execute,
             skip_unchanged: a.skip_unchanged,
+            stage: stage.clone(),
             job: a.job,
             notify: a.notify,
+            excel: a.excel.clone(),
+            csv: a.csv.clone(),
+            row_filter: RowFilter::new(a.skip_rules.clone()),
+            unpivot: None,
         });
     }
     if load_months.is_empty() && !a.allow_delete_all {
         return Err(format!(
-            "no file for any selected month ({}) — with --on-missing delete this would only \
+            "no file for any selected {unit} ({}) — with --on-missing delete this would only \
              delete data. Pass --allow-delete-all if that is intended.",
             months.label()
         ));
     }
 
+    let mut unpivot = build_unpivot(
+        a.unpivot_cols.as_deref(),
+        a.unpivot_to.as_deref(),
+        a.unpivot_keep_empty,
+    )?;
+    if let Some(u) = &mut unpivot {
+        let period_name = match &period_column {
+            PeriodColumn::YearMonthText(c) | PeriodColumn::Date(c) => c,
+        };
+        if &u.name_column == period_name {
+            if days {
+                return Err(format!(
+                    "--unpivot-to {}: the unpivoted columns become months, but --period \
+                     selects days; use months in --period (for example this-month)",
+                    u.name_column
+                ));
+            }
+            u.labels = match &period_column {
+                PeriodColumn::YearMonthText(_) => LabelFormat::YearMonth,
+                PeriodColumn::Date(_) => LabelFormat::FirstDay,
+            };
+            // A report that also shows earlier months: only the months
+            // being replaced are loaded.
+            u.only = Some(
+                load_months
+                    .months()
+                    .iter()
+                    .map(|m| match (u.labels, m) {
+                        (LabelFormat::FirstDay, Period::Month { year, month }) => {
+                            format!("{year:04}-{month:02}-01")
+                        }
+                        _ => m.to_string(),
+                    })
+                    .collect(),
+            );
+        }
+        let rules: Vec<String> = vec![format!(
+            "-- unpivot: {} → rows of {}, {}{}\n",
+            match &u.columns {
+                hoppin_core::unpivot::Columns::List(l) => l.join(", "),
+                hoppin_core::unpivot::Columns::Range(x, y) => format!("{x}..{y}"),
+            },
+            u.name_column,
+            u.value_column,
+            if u.only.is_some() {
+                " (only the months being loaded)"
+            } else {
+                ""
+            }
+        )];
+        out.push_str(&rules.concat());
+    }
+    let history_given = a.history_table.is_some();
     let history_table = a
         .history_table
         .unwrap_or_else(|| match table.rsplit_once('.') {
@@ -527,9 +920,16 @@ pub fn prepare(raw: &[String]) -> Result<Prepared, String> {
     let target = ReplaceTarget {
         table: table.clone(),
         period_column,
-        columns: a.columns.clone(),
+        // Columns read from the files, then the added ones.
+        columns: a
+            .columns
+            .iter()
+            .cloned()
+            .chain(a.add_columns.iter().map(|c| c.name.clone()))
+            .collect(),
         history_table,
         sum_columns: a.sum_columns,
+        max_change: a.max_change,
     };
     let load_id = a.load_id.unwrap_or_else(|| new_run_id(&months.label()));
     let source_files: Vec<String> = picked.iter().map(|f| f.path.clone()).collect();
@@ -545,24 +945,61 @@ pub fn prepare(raw: &[String]) -> Result<Prepared, String> {
         load_id,
         source_hashes,
         source_files,
-        read_options: crate::replace_exec::read_options_label(),
+        read_options: crate::replace_exec::read_options_label(
+            &a.csv,
+            &a.excel,
+            &a.skip_rules,
+            unpivot.as_ref(),
+        ) + &a.column_map.label()
+            + &crate::load_columns::label(&a.add_columns),
         skipped,
         cleared,
     };
     let plan = plan_replace(&target, &load_months, &meta).map_err(|e| e.to_string())?;
+    // Every row of this run gets the same time.
+    let added =
+        crate::load_columns::resolve(&a.add_columns, chrono::Utc::now(), zone, &meta.load_id);
+    out.push_str(&a.column_map.report());
+    out.push_str(&crate::load_columns::report(&added));
+    let header = out.clone();
+    out.push_str(&match &stage {
+        Some(t) => format!(
+            "-- load: rows written as gzip CSV files to {}/<folder of this run>/, loaded with \
+             COPY INTO through {} and deleted afterwards\n",
+            t.url, t.stage
+        ),
+        None => "-- load: INSERT statements (--stage and --stage-url load large files faster \
+                 with COPY INTO)\n"
+            .to_string(),
+    });
     out.push_str(&plan.to_sql_script());
+    let inputs = PlanInputs {
+        target,
+        months: load_months,
+        meta: meta.clone(),
+        history_given,
+    };
     Ok(Prepared {
         review,
+        header,
+        inputs: Some(inputs),
         text: out,
         plan: Some(plan),
         table,
         columns: a.columns,
+        sources: a.column_map.sources,
+        added,
         files: meta.source_files,
         skipped: skipped_keys,
         execute: a.execute,
         skip_unchanged: a.skip_unchanged,
+        stage,
         job: a.job,
         notify: a.notify,
+        excel: a.excel,
+        csv: a.csv,
+        row_filter: RowFilter::new(a.skip_rules),
+        unpivot,
     })
 }
 
@@ -617,6 +1054,70 @@ mod tests {
     ];
 
     #[test]
+    fn max_change_compares_each_month_before_the_delete() {
+        let mut a = args(&BASE);
+        a.extend(args(&[
+            "--period",
+            "202611",
+            "--sum-columns",
+            "金額",
+            "--max-change",
+            "30%",
+            "売上明細表_202611.xlsx",
+        ]));
+        let out = run(&a).unwrap();
+        assert!(out.contains("-- [compare] 202611 rows"), "{out}");
+        assert!(out.contains("-- [compare] 202611 金額"), "{out}");
+        assert!(out.contains("changes by more than 30%"), "{out}");
+        let compare = out.find("-- [compare]").unwrap();
+        let delete = out.find("DELETE FROM").unwrap();
+        assert!(compare < delete);
+
+        let mut bad = args(&BASE);
+        bad.extend(args(&[
+            "--period",
+            "202611",
+            "--max-change",
+            "三割",
+            "a_202611.csv",
+        ]));
+        let e = run(&bad).unwrap_err();
+        assert!(e.contains("--max-change 30"), "{e}");
+        assert!(e.contains("三割"), "{e}");
+    }
+
+    #[test]
+    fn skip_rows_are_shown_in_the_plan_and_bad_rules_explained() {
+        let mut a = args(&BASE);
+        a.extend(args(&[
+            "--period",
+            "202611",
+            "--skip-total-rows",
+            "--skip-rows",
+            "売上番号=",
+            "売上明細表_202611.xlsx",
+        ]));
+        let p = prepare(&a).unwrap();
+        assert!(
+            p.text
+                .contains("-- rows skipped while reading: total row; 売上番号 is empty"),
+            "{}",
+            p.text
+        );
+        assert_eq!(p.row_filter.rules().len(), 2);
+        let mut bad = args(&BASE);
+        bad.extend(args(&[
+            "--period",
+            "202611",
+            "--skip-rows",
+            "合計",
+            "a_202611.csv",
+        ]));
+        let e = run(&bad).unwrap_err();
+        assert!(e.contains("--skip-rows 店舗=合計"), "{e}");
+    }
+
+    #[test]
     fn daily_job_this_and_last_month() {
         let mut a = args(&BASE);
         a.extend(args(&[
@@ -633,6 +1134,166 @@ mod tests {
         assert!(out.contains("-- file: 売上明細表_202612.xlsx"));
         assert!(!out.contains("-- file: 売上明細表_202611.xlsx"));
         assert!(out.contains(r#"WHERE "対象月" IN ('202612', '202701')"#));
+    }
+
+    const DAY_BASE: [&str; 6] = [
+        "--table",
+        "DB.S.売上明細",
+        "--date-column",
+        "売上日",
+        "--columns",
+        "売上日,金額",
+    ];
+
+    #[test]
+    fn daily_files_replace_single_days() {
+        let mut a = args(&DAY_BASE);
+        a.extend(args(&[
+            "--period",
+            "today,yesterday",
+            "--today",
+            "20270101",
+            "売上_20261230.csv",
+            "売上_20261231.csv",
+            "売上_20270101.csv",
+        ]));
+        let out = run(&a).unwrap();
+        assert!(
+            out.contains("-- days: 20261231-20270101 (run date 20270101)"),
+            "{out}"
+        );
+        assert!(out.contains("-- file: 売上_20261231.csv (20261231)"));
+        assert!(!out.contains("-- file: 売上_20261230.csv"));
+        assert!(out.contains(
+            r#"DELETE FROM "DB"."S"."売上明細" WHERE "売上日" >= '2026-12-31' AND "売上日" < '2027-01-02'"#
+        ), "{out}");
+        assert!(out.contains("TO_CHAR(\"売上日\", 'YYYYMMDD')"), "{out}");
+    }
+
+    #[test]
+    fn missing_day_is_left_unchanged_by_default() {
+        let mut a = args(&DAY_BASE);
+        a.extend(args(&[
+            "--period",
+            "today,yesterday",
+            "--today",
+            "20261216",
+            "売上_20261215.csv",
+        ]));
+        // Today's file is not there yet: today's rows are not touched.
+        let out = run(&a).unwrap();
+        assert!(
+            out.contains("skipped day(s) with no file, left unchanged: 20261216"),
+            "{out}"
+        );
+        assert!(
+            out.contains(r#"WHERE "売上日" >= '2026-12-15' AND "売上日" < '2026-12-16'"#),
+            "{out}"
+        );
+        assert!(!out.contains("'2026-12-17'"), "{out}");
+        // No file at all: nothing is deleted.
+        let mut none = args(&DAY_BASE);
+        none.extend(args(&[
+            "--period",
+            "today",
+            "--today",
+            "20261216",
+            "売上_20261215.csv",
+        ]));
+        let out = run(&none).unwrap();
+        assert!(
+            out.contains("nothing to load: no file for any selected day"),
+            "{out}"
+        );
+        assert!(!out.contains("DELETE"), "{out}");
+        // --on-missing error stops.
+        let mut err = a.clone();
+        err.extend(args(&["--on-missing", "error"]));
+        assert!(
+            run(&err)
+                .unwrap_err()
+                .contains("no file for day(s) 20261216")
+        );
+    }
+
+    #[test]
+    fn day_file_names_that_cannot_be_read_stop() {
+        let mut a = args(&DAY_BASE);
+        // A monthly file name has no day: never treat it as a missing day.
+        a.extend(args(&[
+            "--period",
+            "today,yesterday",
+            "--today",
+            "20261216",
+            "売上_20261216.csv",
+            "売上_202612.csv",
+        ]));
+        let e = run(&a).unwrap_err();
+        assert!(
+            e.contains("cannot read a YYYYMMDD day from file name(s): 売上_202612.csv"),
+            "{e}"
+        );
+        let mut b = args(&DAY_BASE);
+        b.extend(args(&[
+            "--period",
+            "today",
+            "--today",
+            "20261216",
+            "売上_20261215_修正20261216.csv",
+        ]));
+        let e = run(&b).unwrap_err();
+        assert!(e.contains("more than one day"), "{e}");
+        assert!(e.contains("{YYYYMMDD}"), "{e}");
+    }
+
+    #[test]
+    fn day_periods_need_a_date_column_and_a_day() {
+        let mut a = args(&BASE);
+        a.extend(args(&[
+            "--period",
+            "yesterday",
+            "--today",
+            "20261216",
+            "売上_20261215.csv",
+        ]));
+        assert!(run(&a).unwrap_err().contains("needs --date-column"));
+        let mut b = args(&DAY_BASE);
+        b.extend(args(&[
+            "--period",
+            "yesterday",
+            "--today",
+            "202612",
+            "売上_20261215.csv",
+        ]));
+        assert!(run(&b).unwrap_err().contains("--today must be a day"));
+        let mut c = args(&DAY_BASE);
+        c.extend(args(&["--period", "today,this-month", "売上_20261215.csv"]));
+        assert!(run(&c).unwrap_err().contains("cannot be mixed"));
+        let mut d = args(&DAY_BASE);
+        d.extend(args(&[
+            "--period",
+            "today",
+            "--today",
+            "20261216",
+            "--period-from-name",
+            "pattern:売上_{YYYYMM}*.csv",
+            "売上_20261216.csv",
+        ]));
+        assert!(run(&d).unwrap_err().contains("{YYYYMMDD}"));
+        // A month run still accepts a full date for --today.
+        let mut m = args(&BASE);
+        m.extend(args(&[
+            "--period",
+            "this-month",
+            "--today",
+            "20261216",
+            "売上明細表_202612.xlsx",
+        ]));
+        assert!(
+            run(&m)
+                .unwrap()
+                .contains("-- months: 202612 (run month 202612)")
+        );
     }
 
     #[test]
@@ -808,11 +1469,143 @@ mod tests {
     }
 
     #[test]
-    fn offsets() {
-        assert_eq!(parse_offset("+09:00"), Ok(540));
-        assert_eq!(parse_offset("-05:30"), Ok(-330));
-        assert_eq!(parse_offset("9"), Ok(540));
-        assert!(parse_offset("+25:00").is_err());
+    fn added_columns_are_loaded_after_the_file_columns() {
+        let p = prepare(&args(&[
+            "--table",
+            "DB.S.売上",
+            "--month-column",
+            "年月",
+            "--columns",
+            "年月,amount=金額",
+            "--period",
+            "202611",
+            "--today",
+            "202612",
+            "--load-id",
+            "run-1",
+            "--add-column",
+            "LOADED_AT=now(北京时间)",
+            "--add-column",
+            "SRC=file",
+            "--add-column",
+            "RUN=load-id",
+            "売上_202611.csv",
+        ]))
+        .unwrap();
+        assert_eq!(p.columns, ["年月", "amount"]);
+        assert_eq!(p.sources, ["年月", "金額"]);
+        let t = &p.inputs.as_ref().unwrap().target;
+        assert_eq!(t.columns, ["年月", "amount", "LOADED_AT", "SRC", "RUN"]);
+        assert!(p.text.contains("-- column: amount <- 金額 (file column)"));
+        assert!(
+            p.text.contains("-- added column: LOADED_AT = 20"),
+            "{}",
+            p.text
+        );
+        assert!(p.text.contains("(now(北京时间))"), "{}", p.text);
+        assert!(p.text.contains("-- added column: RUN = run-1 (load-id)"));
+        assert!(p.text.contains("\"LOADED_AT\""), "{}", p.text);
+        // The definitions are part of the fingerprint, the time is not.
+        let meta = &p.inputs.as_ref().unwrap().meta;
+        assert!(
+            meta.read_options.ends_with(
+                "; columns amount=金額; add LOADED_AT=now(北京时间), SRC=file, RUN=load-id"
+            ),
+            "{}",
+            meta.read_options
+        );
+        assert_eq!(p.added.len(), 3);
+    }
+
+    #[test]
+    fn columns_by_position() {
+        let p = prepare(&args(&[
+            "--table",
+            "DB.S.売上",
+            "--month-column",
+            "YM",
+            "--columns",
+            "YM,sales_no=売上番号,AMOUNT",
+            "--match-columns",
+            "position",
+            "--sum-columns",
+            "AMOUNT",
+            "--period",
+            "202611",
+            "--today",
+            "202612",
+            "売上_202611.csv",
+        ]))
+        .unwrap();
+        assert_eq!(p.sources, ["#1", "売上番号", "#3"]);
+        assert!(
+            p.text.contains("-- column: YM <- #1 (file column)"),
+            "{}",
+            p.text
+        );
+        let e = prepare(&args(&["--match-columns", "order"])).err().unwrap();
+        assert!(e.contains("name or position"), "{e}");
+    }
+
+    #[test]
+    fn added_columns_are_checked() {
+        let base = [
+            "--table",
+            "DB.S.売上",
+            "--month-column",
+            "年月",
+            "--columns",
+            "年月,金額",
+            "--period",
+            "202611",
+            "--today",
+            "202612",
+        ];
+        for (add, want) in [
+            ("金額=now", "also in --columns"),
+            ("年月=text:202611", "also in --columns"),
+            ("X=now(CST)", "ambiguous"),
+            ("X", "NAME=VALUE"),
+        ] {
+            let mut a = args(&base);
+            a.extend(args(&["--add-column", add, "売上_202611.csv"]));
+            let e = prepare(&a).err().unwrap();
+            assert!(e.contains(want), "{add}: {e}");
+        }
+    }
+
+    #[test]
+    fn time_zone_names() {
+        for tz in ["Asia/Tokyo", "JST", "日本時間", "Asia/Shanghai", "+08:00"] {
+            let mut a = args(&BASE);
+            a.extend(args(&[
+                "--period",
+                "this-month",
+                "--tz",
+                tz,
+                "売上明細表_202611.xlsx",
+            ]));
+            assert!(run(&a).is_ok(), "{tz}");
+        }
+        let mut a = args(&BASE);
+        a.extend(args(&[
+            "--period",
+            "this-month",
+            "--tz-offset",
+            "CST",
+            "売上明細表_202611.xlsx",
+        ]));
+        let e = run(&a).unwrap_err();
+        assert!(e.contains("--tz") && e.contains("ambiguous"), "{e}");
+        let mut b = args(&BASE);
+        b.extend(args(&[
+            "--period",
+            "this-month",
+            "--tz",
+            "+25:00",
+            "売上明細表_202611.xlsx",
+        ]));
+        assert!(run(&b).is_err());
     }
 
     #[test]
@@ -934,5 +1727,28 @@ mod tests {
             )
         );
         assert!(took < std::time::Duration::from_secs(2), "{took:?}");
+    }
+
+    #[test]
+    fn stage_options() {
+        assert_eq!(stage_target(None, None), Ok(None));
+        let t = stage_target(Some("@DB.S.HOPPIN_STAGE/"), Some("s3://b/hoppin/")).unwrap();
+        assert_eq!(
+            t,
+            Some(StageTarget {
+                stage: "@DB.S.HOPPIN_STAGE".into(),
+                url: "s3://b/hoppin".into()
+            })
+        );
+        for (stage, url, want) in [
+            (Some("@S"), None, "go together"),
+            (None, Some("s3://b"), "go together"),
+            (Some("DB.S.STAGE"), Some("s3://b"), "with @"),
+            (Some("@S'; DROP"), Some("s3://b"), "no quotes"),
+            (Some("@S"), Some("gs://b/x"), "only Amazon S3"),
+        ] {
+            let e = stage_target(stage, url).unwrap_err();
+            assert!(e.contains(want), "{e}");
+        }
     }
 }

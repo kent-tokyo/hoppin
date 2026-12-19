@@ -1,6 +1,8 @@
 # 成功・失敗時の Webhook 通知
 
-ジョブ（取込など）の終了時に、結果を Webhook に JSON で POST する。取込以外のジョブでも共通で使う仕組み。
+[English](notifications.md) | 日本語
+
+ジョブの終了時に、結果を Webhook に JSON で POST する。`hoppin replace --execute`（Snowflake）と `hoppin db load`（PostgreSQL / MySQL / MariaDB / SQLite）で使える。[ワークフロー](workflows.ja.md) では、`notify` アクションで Webhook にメッセージを送る。
 
 ## 指定方法
 
@@ -39,7 +41,3 @@
 
 - タイムアウト 10 秒、最大 3 回まで再送（4xx は 429 以外は再送しない）。
 - 通知に失敗しても、ジョブ自体の結果（終了コード）は変えない。失敗は標準エラーに出す。
-
-## 未実装（今後）
-
-- ジョブ実行（Snowflake への実ロード）との接続。実行エンジンができた時点で、取込コマンドに上記オプションを付ける。

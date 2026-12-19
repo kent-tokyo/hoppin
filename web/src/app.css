@@ -5,23 +5,37 @@
  * Values follow unslop by Damir Sokolovsky (@heydamir), CC BY 4.0.
  */
 
+/*
+ * Component conventions follow shadcn/ui (https://ui.shadcn.com): neutral
+ * background / foreground pairs, one --radius scale, outline controls with a
+ * soft 3px focus ring, and buttons in primary / outline / secondary / ghost /
+ * destructive variants. The vermilion accent stays for Hoppin's own marks
+ * (the encoding seal, input and output steps, a running step).
+ */
+
 :root {
-  --bg: #fafafa;
+  /* shadcn neutral: background / foreground */
+  --bg: #ffffff;
   --card: #ffffff;
-  --raised: #f4f4f5;
-  --line: rgb(23 23 23 / 0.08);
-  --line-strong: rgb(23 23 23 / 0.14);
-  --text: #171717;
+  --raised: #f5f5f5; /* muted, accent */
+  --line: #e5e5e5; /* border */
+  --line-strong: #e5e5e5; /* input */
+  --text: #0a0a0a; /* foreground */
   --text-2: #525252;
-  --muted: #737373;
+  --muted: #737373; /* muted-foreground */
+  --primary: #171717;
+  --on-primary: #fafafa;
+  --ring: #a3a3a3;
+
   --accent: #b5412a; /* 朱: 5.6:1 on white */
   --accent-soft: rgb(181 65 42 / 0.08);
   --on-accent: #ffffff;
-  --negative: #b42318;
-  --negative-soft: rgb(180 35 24 / 0.07);
-  --caution: #8a5a00;
+  --negative: #dc2626; /* destructive */
+  --negative-soft: rgb(220 38 38 / 0.06);
+  --caution: #a16207;
   --positive: #15803d;
-  --shadow-sm: 0 1px 2px rgb(0 0 0 / 0.05);
+  --shadow-xs: 0 1px 2px 0 rgb(0 0 0 / 0.05);
+  --shadow-sm: 0 1px 3px 0 rgb(0 0 0 / 0.1), 0 1px 2px -1px rgb(0 0 0 / 0.1);
 
   --font-latin: 'IBM Plex Sans';
   --font-cjk: 'Hiragino Sans', 'Hiragino Kaku Gothic ProN', 'Yu Gothic UI', 'Yu Gothic', Meiryo, 'Noto Sans JP',
@@ -30,30 +44,37 @@
   --ease: cubic-bezier(0.22, 1, 0.36, 1);
   --fast: 150ms;
 
+  /* shadcn --radius: 0.625rem; md = radius - 2px, xl = radius + 4px */
+  --radius: 10px;
   --r-control: 8px;
-  --r-card: 12px;
-  --r-panel: 16px;
+  --r-card: 14px;
+  --r-panel: 14px;
 
   color-scheme: light;
 }
 
 @media (prefers-color-scheme: dark) {
   :root {
-    --bg: #141415;
-    --card: #19191b;
-    --raised: #232325;
-    --line: rgb(237 237 237 / 0.08);
-    --line-strong: rgb(237 237 237 / 0.14);
-    --text: #ededed;
-    --text-2: #a1a1a6;
-    --muted: #85858b;
+    --bg: #0a0a0a;
+    --card: #171717;
+    --raised: #262626;
+    --line: rgb(255 255 255 / 0.1);
+    --line-strong: rgb(255 255 255 / 0.15);
+    --text: #fafafa;
+    --text-2: #d4d4d4;
+    --muted: #a1a1a1;
+    --primary: #e5e5e5;
+    --on-primary: #171717;
+    --ring: #737373;
+
     --accent: #e07a5f;
     --accent-soft: rgb(224 122 95 / 0.1);
-    --on-accent: #141415;
-    --negative: #e5484d;
-    --negative-soft: rgb(229 72 77 / 0.1);
-    --caution: #d6a243;
-    --positive: #4cc38a;
+    --on-accent: #0a0a0a;
+    --negative: #f87171;
+    --negative-soft: rgb(248 113 113 / 0.1);
+    --caution: #fbbf24;
+    --positive: #4ade80;
+    --shadow-xs: none;
     --shadow-sm: none;
     color-scheme: dark;
   }
@@ -131,30 +152,35 @@ input {
 }
 
 :focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 2px;
+  outline: 3px solid color-mix(in srgb, var(--ring) 50%, transparent);
+  outline-offset: 0;
 }
 
 .tabular {
   font-variant-numeric: tabular-nums;
 }
 
+/* Buttons: outline by default, as shadcn's toolbar buttons. */
 .btn {
   display: inline-flex;
   align-items: center;
+  justify-content: center;
   gap: 8px;
   height: 36px;
   padding: 0 16px;
   border-radius: var(--r-control);
-  border: 1px solid var(--line-strong);
+  border: 1px solid var(--line);
   background: var(--card);
   color: var(--text);
+  font-size: 14px;
   font-weight: 500;
+  white-space: nowrap;
   cursor: pointer;
-  box-shadow: var(--shadow-sm);
+  box-shadow: var(--shadow-xs);
   transition:
     background-color var(--fast) var(--ease),
     border-color var(--fast) var(--ease),
+    color var(--fast) var(--ease),
     transform var(--fast) var(--ease);
 }
 .btn:hover {
@@ -163,31 +189,103 @@ input {
 .btn:active {
   transform: scale(0.98);
 }
+.btn:disabled,
+.btn[disabled] {
+  opacity: 0.5;
+  pointer-events: none;
+}
 .btn.primary {
-  height: 44px;
-  padding: 0 20px;
-  background: var(--accent);
+  background: var(--primary);
   border-color: transparent;
-  color: var(--on-accent);
+  color: var(--on-primary);
 }
 .btn.primary:hover {
-  background: color-mix(in srgb, var(--accent) 88%, black);
+  background: color-mix(in srgb, var(--primary) 90%, var(--bg));
+}
+.btn.secondary {
+  background: var(--raised);
+  border-color: transparent;
+  box-shadow: none;
+}
+.btn.secondary:hover {
+  background: color-mix(in srgb, var(--raised) 80%, var(--line));
+}
+.btn.ghost {
+  background: transparent;
+  border-color: transparent;
+  box-shadow: none;
+}
+.btn.ghost:hover {
+  background: var(--raised);
+}
+.btn.destructive {
+  background: var(--negative);
+  border-color: transparent;
+  color: #ffffff;
+}
+.btn.sm {
+  height: 32px;
+  padding: 0 12px;
+  gap: 6px;
+  font-size: 13px;
+}
+.btn.lg {
+  height: 40px;
+  padding: 0 24px;
 }
 
+/* Inputs and selects: h-9, rounded-md, border-input, shadow-xs. */
+.input,
 .select {
   height: 36px;
-  padding: 0 32px 0 12px;
   border-radius: var(--r-control);
   border: 1px solid var(--line-strong);
+  background: var(--card);
+  color: var(--text);
+  font-size: 14px;
+  box-shadow: var(--shadow-xs);
+  transition:
+    border-color var(--fast) var(--ease),
+    box-shadow var(--fast) var(--ease);
+}
+.input {
+  padding: 0 12px;
+}
+.input::placeholder {
+  color: var(--muted);
+}
+.input:focus-visible,
+.select:focus-visible {
+  border-color: var(--ring);
+  outline: 3px solid color-mix(in srgb, var(--ring) 50%, transparent);
+}
+.select {
+  padding: 0 32px 0 12px;
   background: var(--card)
     url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' fill='none' stroke='%23737373' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m4 6 4 4 4-4'/%3E%3C/svg%3E")
     no-repeat right 10px center;
   appearance: none;
   cursor: pointer;
-  transition: border-color var(--fast) var(--ease);
 }
-.select:hover {
-  border-color: var(--muted);
+
+/* Badge: small rounded label for types and states. */
+.badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 20px;
+  padding: 0 8px;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  background: var(--card);
+  color: var(--text-2);
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+.badge.secondary {
+  border-color: transparent;
+  background: var(--raised);
 }
 
 .visually-hidden {

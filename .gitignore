@@ -6,3 +6,15 @@ __pycache__/
 lcov.info
 benchmarks/results/
 /crates/hoppin-server/ui-dist
+# Local state written by `hoppin serve` (run history, schedules, saved
+# connections) and browser test results: never commit them.
+.hoppin/
+test-results/
+playwright-report/
+
+# Python package builds
+.venv/
+__pycache__/
+.pytest_cache/
+crates/hoppin-python/python/hoppin/_hoppin*.so
+crates/hoppin-python/python/hoppin/_hoppin*.pyd

@@ -214,6 +214,18 @@ impl Executor for SnowflakeSession {
             .map(|r| r.0)
             .ok_or_else(|| ExecError(format!("no row returned by: {sql}")))
     }
+
+    async fn query_strings(&mut self, sql: &str) -> Result<Option<Vec<String>>, ExecError> {
+        let rows: Vec<(String,)> = self
+            .session
+            .query_as::<(String,), _>(sql.to_string())
+            .await
+            .map_err(driver_error)?
+            .collect()
+            .await
+            .map_err(driver_error)?;
+        Ok(Some(rows.into_iter().map(|r| r.0).collect()))
+    }
 }
 
 #[cfg(test)]

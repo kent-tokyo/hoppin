@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<pipeline>
+  <info>
+    <name>XML読込</name>
+  </info>
+  <order>
+    <hop><from>注文XML</from><to>出力</to><enabled>Y</enabled></hop>
+  </order>
+  <transform>
+    <name>注文XML</name>
+    <type>getXMLData</type>
+    <IsAFile>N</IsAFile>
+    <IsInFields>N</IsInFields>
+    <readurl>N</readurl>
+    <encoding>UTF-8</encoding>
+    <file>
+      <name>${Internal.Entry.Current.Folder}/注文.xml</name>
+      <filemask/>
+    </file>
+    <loopxpath>/注文一覧/注文</loopxpath>
+    <limit>0</limit>
+    <fields>
+      <field><name>番号</name><xPath>番号</xPath><element_type>attribute</element_type><type>Integer</type><length>-1</length><precision>-1</precision><trim_type>none</trim_type><repeat>N</repeat></field>
+      <field><name>状態</name><xPath>@状態</xPath><element_type>node</element_type><type>String</type><length>-1</length><precision>-1</precision><trim_type>none</trim_type><repeat>N</repeat></field>
+      <field><name>顧客</name><xPath>顧客</xPath><element_type>node</element_type><type>String</type><length>-1</length><precision>-1</precision><trim_type>none</trim_type><repeat>N</repeat></field>
+      <field><name>都市</name><xPath>住所/都市</xPath><element_type>node</element_type><type>String</type><length>-1</length><precision>-1</precision><trim_type>none</trim_type><repeat>N</repeat></field>
+      <field><name>金額</name><xPath>金額</xPath><element_type>node</element_type><type>Integer</type><length>-1</length><precision>-1</precision><trim_type>none</trim_type><repeat>N</repeat></field>
+    </fields>
+  </transform>
+  <transform>
+    <name>出力</name>
+    <type>TextFileOutput</type>
+    <separator>,</separator>
+    <enclosure>"</enclosure>
+    <header>Y</header>
+    <encoding>UTF-8</encoding>
+    <file><name>${Internal.Entry.Current.Folder}/out/注文</name><extention>csv</extention></file>
+    <fields/>
+  </transform>
+</pipeline>

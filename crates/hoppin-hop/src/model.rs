@@ -1,0 +1,424 @@
+//! Apache Hop pipelines (`.hpl`) and workflows (`.hwf`), as far as Hoppin
+//! needs them to analyse and later import them.
+
+use std::collections::BTreeSet;
+use std::path::Path;
+
+use serde::Serialize;
+
+use crate::xml::{self, Element};
+
+/// A pipeline or workflow parameter.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Param {
+    pub name: String,
+    pub default: Option<String>,
+}
+
+/// One transform of a pipeline, or one action of a workflow.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Step {
+    pub name: String,
+    /// Hop plugin id, such as `CSVInput` or `PIPELINE`.
+    pub type_id: String,
+    /// Database connection name (`<connection>`), if any.
+    pub connection: Option<String>,
+    /// Pipelines and workflows this step runs (`<filename>` ending in
+    /// `.hpl` or `.hwf`), as written, variables unresolved.
+    pub runs: Vec<String>,
+    /// Variables the step's settings use (`${NAME}` or `%%NAME%%`).
+    pub variables: BTreeSet<String>,
+    /// Variables the step sets (Set Variables), so they count as defined.
+    pub sets_variables: BTreeSet<String>,
+    /// The settings, for later import.
+    #[serde(skip)]
+    pub element: Element,
+}
+
+/// A link between two steps.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Hop {
+    pub from: String,
+    pub to: String,
+    pub enabled: bool,
+    /// Workflows only: when the link is followed.
+    pub condition: Condition,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Condition {
+    /// Pipelines: rows always flow.
+    Always,
+    Success,
+    Failure,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Kind {
+    Pipeline,
+    Workflow,
+}
+
+/// A parsed `.hpl` or `.hwf` file.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct HopFile {
+    pub kind: Kind,
+    pub name: String,
+    pub parameters: Vec<Param>,
+    pub steps: Vec<Step>,
+    pub hops: Vec<Hop>,
+    /// Pipelines: transforms that send bad rows to another transform
+    /// (source, target).
+    pub error_routes: Vec<(String, String)>,
+    /// Pipelines: the field names Hop adds to error rows, by source
+    /// transform.
+    pub error_fields: Vec<ErrorFields>,
+}
+
+/// Names of the fields Hop adds to the rows a transform sends to its error
+/// target (each optional).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct ErrorFields {
+    pub source: String,
+    /// Number of errors.
+    pub count: Option<String>,
+    /// Error descriptions.
+    pub descriptions: Option<String>,
+    /// Fields in error.
+    pub fields: Option<String>,
+    /// Error codes.
+    pub codes: Option<String>,
+}
+
+impl HopFile {
+    /// Reads and parses a file; the kind comes from the root element.
+    pub fn read(path: &Path) -> Result<HopFile, String> {
+        let bytes = std::fs::read(path).map_err(|e| format!("cannot read the file: {e}"))?;
+        HopFile::parse(&bytes)
+    }
+
+    pub fn parse(bytes: &[u8]) -> Result<HopFile, String> {
+        let root = xml::parse(bytes)?;
+        match root.name.as_str() {
+            "pipeline" => Ok(pipeline(&root)),
+            "workflow" => Ok(workflow(&root)),
+            other => Err(format!(
+                "<{other}> is not a Hop pipeline (<pipeline>) or workflow (<workflow>)"
+            )),
+        }
+    }
+
+    pub fn step(&self, name: &str) -> Option<&Step> {
+        self.steps.iter().find(|s| s.name == name)
+    }
+
+    /// Enabled hops only.
+    pub fn enabled_hops(&self) -> impl Iterator<Item = &Hop> {
+        self.hops.iter().filter(|h| h.enabled)
+    }
+}
+
+fn yes(e: &Element, name: &str, default: bool) -> bool {
+    match e.text_of(name) {
+        Some(v) => matches!(v, "Y" | "y" | "T" | "true"),
+        None => default,
+    }
+}
+
+fn params(e: Option<&Element>) -> Vec<Param> {
+    e.map(|p| {
+        p.children_named("parameter")
+            .filter_map(|p| {
+                Some(Param {
+                    name: p.text_of("name")?.to_string(),
+                    default: p.text_of("default_value").map(str::to_string),
+                })
+            })
+            .collect()
+    })
+    .unwrap_or_default()
+}
+
+fn pipeline(root: &Element) -> HopFile {
+    let info = root.child("info");
+    let name = info.and_then(|i| i.text_of("name")).unwrap_or_default();
+    let steps = root.children_named("transform").filter_map(step).collect();
+    let hops = root
+        .child("order")
+        .map(|o| {
+            o.children_named("hop")
+                .filter_map(|h| {
+                    Some(Hop {
+                        from: h.text_of("from")?.to_string(),
+                        to: h.text_of("to")?.to_string(),
+                        enabled: yes(h, "enabled", true),
+                        condition: Condition::Always,
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let error_routes = root
+        .child("transform_error_handling")
+        .map(|eh| {
+            eh.children_named("error")
+                .filter(|e| yes(e, "is_enabled", true))
+                .filter_map(|e| {
+                    Some((
+                        e.text_of("source_transform")?.to_string(),
+                        e.text_of("target_transform")?.to_string(),
+                    ))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let error_fields = root
+        .child("transform_error_handling")
+        .map(|eh| {
+            eh.children_named("error")
+                .filter(|e| yes(e, "is_enabled", true))
+                .filter_map(|e| {
+                    let name = |k: &str| {
+                        e.text_of(k)
+                            .map(str::trim)
+                            .filter(|t| !t.is_empty())
+                            .map(String::from)
+                    };
+                    Some(ErrorFields {
+                        source: e.text_of("source_transform")?.to_string(),
+                        count: name("nr_valuename"),
+                        descriptions: name("descriptions_valuename"),
+                        fields: name("fields_valuename"),
+                        codes: name("codes_valuename"),
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    HopFile {
+        kind: Kind::Pipeline,
+        name: name.to_string(),
+        parameters: params(info.and_then(|i| i.child("parameters"))),
+        steps,
+        hops,
+        error_routes,
+        error_fields,
+    }
+}
+
+fn workflow(root: &Element) -> HopFile {
+    let steps = root
+        .child("actions")
+        .map(|a| a.children_named("action").filter_map(step).collect())
+        .unwrap_or_default();
+    let hops = root
+        .child("hops")
+        .map(|o| {
+            o.children_named("hop")
+                .filter_map(|h| {
+                    let condition = if yes(h, "unconditional", false) {
+                        Condition::Always
+                    } else if yes(h, "evaluation", true) {
+                        Condition::Success
+                    } else {
+                        Condition::Failure
+                    };
+                    Some(Hop {
+                        from: h.text_of("from")?.to_string(),
+                        to: h.text_of("to")?.to_string(),
+                        enabled: yes(h, "enabled", true),
+                        condition,
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    HopFile {
+        kind: Kind::Workflow,
+        name: root.text_of("name").unwrap_or_default().to_string(),
+        parameters: params(root.child("parameters")),
+        steps,
+        hops,
+        error_routes: Vec::new(),
+        error_fields: Vec::new(),
+    }
+}
+
+fn step(e: &Element) -> Option<Step> {
+    let name = e.text_of("name")?.to_string();
+    let type_id = e.text_of("type").unwrap_or_default().to_string();
+    let mut variables = BTreeSet::new();
+    e.each_text(&mut |t| variables_in(t, &mut variables));
+    let mut runs = Vec::new();
+    if RUNNERS.contains(&type_id.as_str()) {
+        collect_runs(e, &mut runs);
+    }
+    let mut sets_variables = BTreeSet::new();
+    collect_set_variables(e, &mut sets_variables);
+    Some(Step {
+        name,
+        type_id,
+        connection: e.text_of("connection").map(str::to_string),
+        runs,
+        variables,
+        sets_variables,
+        element: e.clone(),
+    })
+}
+
+/// Transforms and actions that run another pipeline or workflow.
+const RUNNERS: &[&str] = &[
+    "PIPELINE",
+    "WORKFLOW",
+    "PipelineExecutor",
+    "WorkflowExecutor",
+    "SimpleMapping",
+    "MetaInject",
+    "TransExecutor",
+    "MultiMapping",
+];
+
+/// `<filename>` (and `<file_name>`) values that name a pipeline or workflow.
+fn collect_runs(e: &Element, out: &mut Vec<String>) {
+    for c in &e.children {
+        if matches!(
+            c.name.as_str(),
+            "filename" | "file_name" | "pipeline_filename" | "workflow_filename"
+        ) {
+            let v = c.text.trim();
+            let lower = v.to_ascii_lowercase();
+            if (lower.ends_with(".hpl") || lower.ends_with(".hwf")) && !out.iter().any(|o| o == v) {
+                out.push(v.to_string());
+            }
+        }
+        collect_runs(c, out);
+    }
+}
+
+/// `<variable_name>` / `<variable>` values under Set Variable(s) fields.
+fn collect_set_variables(e: &Element, out: &mut BTreeSet<String>) {
+    for c in &e.children {
+        if matches!(c.name.as_str(), "variable_name" | "variable") {
+            let v = c.text.trim();
+            if !v.is_empty() && !v.contains("${") {
+                out.insert(v.to_string());
+            }
+        }
+        collect_set_variables(c, out);
+    }
+}
+
+/// Adds the names of `${NAME}` and `%%NAME%%` references in `text`.
+pub fn variables_in(text: &str, out: &mut BTreeSet<String>) {
+    let mut rest = text;
+    while let Some(i) = rest.find("${") {
+        rest = &rest[i + 2..];
+        if let Some(j) = rest.find('}') {
+            let name = rest[..j].trim();
+            if !name.is_empty() && !name.contains("${") {
+                out.insert(name.to_string());
+            }
+            rest = &rest[j + 1..];
+        }
+    }
+    let mut rest = text;
+    while let Some(i) = rest.find("%%") {
+        rest = &rest[i + 2..];
+        if let Some(j) = rest.find("%%") {
+            let name = &rest[..j];
+            if !name.is_empty()
+                && name
+                    .chars()
+                    .all(|c| c.is_alphanumeric() || matches!(c, '_' | '.' | '-'))
+            {
+                out.insert(name.to_string());
+                rest = &rest[j + 2..];
+            }
+        } else {
+            break;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const HPL: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+<pipeline>
+  <info>
+    <name>売上</name>
+    <parameters>
+      <parameter><name>INPUT_DIR</name><default_value>/data</default_value><description/></parameter>
+    </parameters>
+  </info>
+  <order>
+    <hop><from>読込</from><to>選択</to><enabled>Y</enabled></hop>
+    <hop><from>選択</from><to>出力</to><enabled>N</enabled></hop>
+  </order>
+  <transform>
+    <name>読込</name><type>CSVInput</type>
+    <filename>${INPUT_DIR}/売上_%%YM%%.csv</filename>
+  </transform>
+  <transform><name>選択</name><type>SelectValues</type></transform>
+  <transform><name>出力</name><type>TableOutput</type><connection>dwh</connection></transform>
+  <transform_error_handling>
+    <error><source_transform>選択</source_transform><target_transform>出力</target_transform><is_enabled>Y</is_enabled></error>
+  </transform_error_handling>
+</pipeline>"#;
+
+    #[test]
+    fn pipeline_file() {
+        let p = HopFile::parse(HPL.as_bytes()).unwrap();
+        assert_eq!(p.kind, Kind::Pipeline);
+        assert_eq!(p.name, "売上");
+        assert_eq!(p.parameters[0].default.as_deref(), Some("/data"));
+        assert_eq!(p.steps.len(), 3);
+        let read = p.step("読込").unwrap();
+        assert_eq!(read.type_id, "CSVInput");
+        assert_eq!(
+            read.variables.iter().collect::<Vec<_>>(),
+            ["INPUT_DIR", "YM"]
+        );
+        assert_eq!(p.step("出力").unwrap().connection.as_deref(), Some("dwh"));
+        assert_eq!(p.enabled_hops().count(), 1);
+        assert_eq!(p.error_routes, [("選択".into(), "出力".into())]);
+    }
+
+    #[test]
+    fn workflow_file() {
+        let w = HopFile::parse(
+            br#"<workflow><name>main</name><parameters/>
+            <actions>
+              <action><name>Start</name><type>SPECIAL</type></action>
+              <action><name>load</name><type>PIPELINE</type><filename>${PROJECT_HOME}/load.hpl</filename></action>
+              <action><name>vars</name><type>SET_VARIABLES</type><fields><field><variable_name>YM</variable_name></field></fields></action>
+            </actions>
+            <hops>
+              <hop><from>Start</from><to>load</to><enabled>Y</enabled><evaluation>Y</evaluation><unconditional>Y</unconditional></hop>
+              <hop><from>load</from><to>vars</to><enabled>Y</enabled><evaluation>N</evaluation><unconditional>N</unconditional></hop>
+            </hops></workflow>"#,
+        )
+        .unwrap();
+        assert_eq!(w.kind, Kind::Workflow);
+        assert_eq!(w.step("load").unwrap().runs, ["${PROJECT_HOME}/load.hpl"]);
+        assert!(w.step("vars").unwrap().sets_variables.contains("YM"));
+        assert_eq!(w.hops[0].condition, Condition::Always);
+        assert_eq!(w.hops[1].condition, Condition::Failure);
+    }
+
+    #[test]
+    fn not_a_hop_file() {
+        let e = HopFile::parse(b"<html></html>").unwrap_err();
+        assert!(e.contains("<html>"), "{e}");
+    }
+
+    #[test]
+    fn variable_references() {
+        let mut v = BTreeSet::new();
+        variables_in("${A}/x/${ B }%%C%% 100% and 50%% ${unclosed", &mut v);
+        assert_eq!(v.into_iter().collect::<Vec<_>>(), ["A", "B", "C"]);
+    }
+}

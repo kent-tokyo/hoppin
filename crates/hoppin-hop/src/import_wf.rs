@@ -1,0 +1,1219 @@
+//! `hoppin hop import` for workflows: converts a Hop workflow (`.hwf`) to
+//! a Hoppin workflow definition ([`WorkflowDef`]).
+//!
+//! Pipelines and workflows that it runs are referred to by the name the
+//! importer gives them (`<name>.hoppin.toml` next to the Hop file); the
+//! CLI imports them too. Settings that Hoppin does not carry over are
+//! listed as notes, never dropped silently.
+
+use std::path::{Path, PathBuf};
+
+use hoppin_engine::workflow::{
+    ActionDef, ActionKind, Compare, IfExists, When, WorkflowDef, WorkflowHop,
+};
+
+use crate::import::{DbCtx, environment_values, parameters, project_values};
+use crate::model::{Condition, HopFile, Kind, Step};
+use crate::project::Project;
+use crate::xml::Element;
+
+/// The result of a workflow import.
+#[derive(Debug, Clone)]
+pub struct ImportedWorkflow {
+    pub definition: WorkflowDef,
+    /// Settings that were not carried over or that behave differently.
+    pub notes: Vec<String>,
+    /// The `.hpl` and `.hwf` files the workflow runs, with the parameter
+    /// defaults filled in (relative to the workflow's folder unless
+    /// absolute). Files whose names still hold a variable are left out
+    /// and named in the notes.
+    pub runs: Vec<PathBuf>,
+}
+
+/// The name an imported file gets: `sales.hpl` → `sales.hoppin.toml`.
+pub fn imported_name(file: &str) -> String {
+    for ext in [".hpl", ".hwf"] {
+        if let Some(stem) = file.strip_suffix(ext) {
+            return format!("{stem}.hoppin.toml");
+        }
+    }
+    file.to_string()
+}
+
+/// Imports the workflow at `path`.
+pub fn import_workflow(path: &Path, env_files: &[PathBuf]) -> Result<ImportedWorkflow, String> {
+    let file = HopFile::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let mut project = Project::find(path);
+    let mut env_vars = Vec::new();
+    for f in env_files {
+        env_vars.extend(environment_values(f)?);
+        project.add_environment_file(f)?;
+    }
+    let folder = hoppin_core::paths::canonicalize(path)
+        .ok()
+        .and_then(|p| p.parent().map(Path::to_path_buf))
+        .unwrap_or_default();
+    convert(&file, &project, &folder, &env_vars)
+}
+
+/// Converts a parsed workflow. `folder`: the `.hwf` file's folder.
+pub fn convert(
+    file: &HopFile,
+    project: &Project,
+    folder: &Path,
+    env_values: &[(String, String)],
+) -> Result<ImportedWorkflow, String> {
+    if file.kind != Kind::Workflow {
+        return Err("not a workflow; import pipelines with the same command".into());
+    }
+    let mut notes = Vec::new();
+    let mut problems = Vec::new();
+    let mut db = DbCtx {
+        project,
+        folder,
+        urls: Vec::new(),
+        fed: Default::default(),
+        incoming: Default::default(),
+        integer_fields: Default::default(),
+        mapping_paths: Vec::new(),
+    };
+    let starts: Vec<&str> = file
+        .steps
+        .iter()
+        .filter(|s| s.type_id == "SPECIAL")
+        .map(|s| s.name.as_str())
+        .collect();
+    let mut actions = Vec::new();
+    // Hop actions that became several (one per source folder).
+    let mut split: Vec<(String, Vec<String>)> = Vec::new();
+    for s in &file.steps {
+        if s.type_id == "SPECIAL" {
+            if yes(&s.element, "repeat") {
+                notes.push(format!(
+                    "{}: the repeat schedule is not carried over; schedule `hoppin run` with cron or the Task Scheduler",
+                    s.name
+                ));
+            }
+            continue;
+        }
+        match action(s, &mut notes, &mut db) {
+            Ok(kinds) => {
+                let n = kinds.len();
+                let mut names = Vec::new();
+                for (i, kind) in kinds.into_iter().enumerate() {
+                    let name = if i == 0 {
+                        s.name.clone()
+                    } else {
+                        format!("{} ({})", s.name, i + 1)
+                    };
+                    names.push(name.clone());
+                    actions.push(ActionDef {
+                        name,
+                        kind,
+                        note: None,
+                        retries: 0,
+                        retry_wait: 0,
+                        parallel: i + 1 == n && yes(&s.element, "parallel"),
+                    });
+                }
+                if n > 1 {
+                    notes.push(format!(
+                        "{}: one action per source ({}), run one after the other",
+                        s.name,
+                        names.join(", ")
+                    ));
+                    split.push((s.name.clone(), names));
+                }
+            }
+            Err(e) => problems.push(format!("{} ({}): {e}", s.name, s.type_id)),
+        }
+    }
+    if !problems.is_empty() {
+        return Err(format!(
+            "cannot import yet:\n  {}\nRun `hoppin hop analyze` on the file for what each part needs.",
+            problems.join("\n  ")
+        ));
+    }
+    let mut hops = Vec::new();
+    for h in file.enabled_hops() {
+        if starts.contains(&h.from.as_str()) {
+            continue;
+        }
+        if !actions.iter().any(|a| a.name == h.from) || !actions.iter().any(|a| a.name == h.to) {
+            continue;
+        }
+        hops.push(WorkflowHop {
+            from: h.from.clone(),
+            to: h.to.clone(),
+            when: match h.condition {
+                Condition::Always => When::Always,
+                Condition::Success => When::Success,
+                Condition::Failure => When::Failure,
+            },
+        });
+    }
+    // A split action: the parts run in turn; its success hops leave from
+    // the last part, its failure hops from every part.
+    for (orig, parts) in &split {
+        let last = parts.last().expect("parts").clone();
+        let mut out = Vec::new();
+        for h in hops.drain(..) {
+            if &h.from != orig {
+                out.push(h);
+                continue;
+            }
+            match h.when {
+                When::Success => out.push(WorkflowHop {
+                    from: last.clone(),
+                    ..h
+                }),
+                When::Failure | When::Always => {
+                    for (i, p) in parts.iter().enumerate() {
+                        let when = if i + 1 == parts.len() {
+                            h.when
+                        } else {
+                            When::Failure
+                        };
+                        out.push(WorkflowHop {
+                            from: p.clone(),
+                            to: h.to.clone(),
+                            when,
+                        });
+                    }
+                }
+            }
+        }
+        for w in parts.windows(2) {
+            out.push(WorkflowHop {
+                from: w[0].clone(),
+                to: w[1].clone(),
+                when: When::Success,
+            });
+        }
+        hops = out;
+    }
+    // Actions that only the start action led to run first; others that
+    // nothing leads to (left unconnected in Hop) would run too.
+    let started: Vec<&str> = file
+        .enabled_hops()
+        .filter(|h| starts.contains(&h.from.as_str()))
+        .map(|h| h.to.as_str())
+        .collect();
+    let reached: Vec<&str> = hops.iter().map(|h| h.to.as_str()).collect();
+    actions.retain(|a| {
+        let keep = started.contains(&a.name.as_str()) || reached.contains(&a.name.as_str());
+        if !keep {
+            notes.push(format!(
+                "{}: not reached from the start action; left out",
+                a.name
+            ));
+        }
+        keep
+    });
+    hops.retain(|h| actions.iter().any(|a| a.name == h.from));
+    if actions.is_empty() {
+        return Err("no action is reached from the start action".into());
+    }
+    // Starts first, in the order Hop's start action lists them.
+    actions.sort_by_key(|a| {
+        started
+            .iter()
+            .position(|s| *s == a.name)
+            .unwrap_or(usize::MAX)
+    });
+
+    let config = project_values(project);
+    let parameters = parameters(
+        file, project, folder, &config, env_values, &db.urls, &mut notes,
+    );
+    let here = |s: &str| {
+        let mut s = s.to_string();
+        for v in [
+            "${Internal.Entry.Current.Folder}",
+            "${Internal.Workflow.Filename.Directory}",
+        ] {
+            s = s.replace(&format!("{v}/"), "").replace(v, ".");
+        }
+        // Java's temporary folder: the system's, as `${HOPPIN_TEMP}`.
+        s.replace("${java.io.tmpdir}", "${HOPPIN_TEMP}")
+    };
+    let mut runs = Vec::new();
+    for a in &mut actions {
+        each_text(&mut a.kind, &here);
+        let f = match &mut a.kind {
+            ActionKind::Pipeline { file: f, .. } | ActionKind::Workflow { file: f, .. } => Some(f),
+            ActionKind::Repeat(r) => Some(&mut r.file),
+            _ => None,
+        };
+        if let Some(f) = f {
+            match resolve(f, &parameters, folder) {
+                Some(p) => {
+                    let p = if Path::new(&p).is_absolute() {
+                        PathBuf::from(p)
+                    } else {
+                        folder.join(p)
+                    };
+                    if !runs.contains(&p) {
+                        runs.push(p);
+                    }
+                }
+                None => notes.push(format!(
+                    "{}: {f} names a variable without a default; import it with `hoppin hop import` yourself",
+                    a.name
+                )),
+            }
+            *f = imported_name(f);
+        }
+        if let ActionKind::RunTests { files } = &mut a.kind {
+            for f in files.iter_mut() {
+                let json = project
+                    .metadata_folder
+                    .join("unit-test")
+                    .join(format!("{f}.json"));
+                *f = crate::import_test::relative(
+                    folder,
+                    &crate::import_test::test_file_name(&json),
+                )
+                .to_string_lossy()
+                .replace('\\', "/");
+                if !runs.contains(&json) {
+                    runs.push(json);
+                }
+            }
+        }
+    }
+    let _ = folder;
+    Ok(ImportedWorkflow {
+        definition: WorkflowDef {
+            name: file.name.clone(),
+            parameters,
+            actions,
+            hops,
+            layout: Vec::new(),
+        },
+        notes,
+        runs,
+    })
+}
+
+fn yes(e: &Element, name: &str) -> bool {
+    // Some actions write `T` / `F`.
+    matches!(e.text_of(name), Some("Y" | "y" | "T" | "true"))
+}
+
+fn text(e: &Element, name: &str) -> String {
+    e.text_of(name).unwrap_or_default().to_string()
+}
+
+fn required(e: &Element, name: &str) -> Result<String, String> {
+    e.text_of(name)
+        .map(str::to_string)
+        .ok_or_else(|| format!("<{name}> is empty"))
+}
+
+fn action(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<ActionKind>, String> {
+    let e = &s.element;
+    let name = &s.name;
+    Ok(vec![match s.type_id.as_str() {
+        "PIPELINE" | "WORKFLOW" => {
+            let file = required(e, "filename")?;
+            if yes(e, "exec_per_row") || yes(e, "params_from_previous") {
+                return Err("runs once per result row; not supported yet".into());
+            }
+            if let Some(rc) = e.text_of("run_configuration")
+                && !rc.eq_ignore_ascii_case("local")
+            {
+                notes.push(format!(
+                    "{name}: run configuration `{rc}` is not carried over; Hoppin runs locally"
+                ));
+            }
+            let mut params = Vec::new();
+            if let Some(p) = e.child("parameters") {
+                if p.text_of("pass_all_parameters") == Some("N") {
+                    notes.push(format!(
+                        "{name}: Hop passes only the listed parameters; Hoppin also passes the parameters the child declares"
+                    ));
+                }
+                for x in p.children_named("parameter") {
+                    let Some(n) = x.text_of("name") else { continue };
+                    if let Some(field) = x.text_of("stream_name") {
+                        return Err(format!(
+                            "parameter {n} comes from the result field {field}; not supported yet"
+                        ));
+                    }
+                    params.push((n.to_string(), text(x, "value")));
+                }
+            }
+            if s.type_id == "PIPELINE" {
+                ActionKind::Pipeline { file, params }
+            } else {
+                ActionKind::Workflow { file, params }
+            }
+        }
+        "SQL" => {
+            let conn = s
+                .connection
+                .as_deref()
+                .ok_or("the action has no database connection")?;
+            if e.text_of("useVariableSubstitution") == Some("F")
+                || e.text_of("useVariableSubstitution") == Some("N")
+            {
+                notes.push(format!(
+                    "{name}: Hoppin replaces ${{...}} in the SQL (Hop did not for this action)"
+                ));
+            }
+            if yes(e, "sqlfromfile") {
+                ActionKind::Sql {
+                    url: db.url(conn, notes)?,
+                    sql: String::new(),
+                    file: Some(required(e, "sqlfilename")?),
+                }
+            } else {
+                ActionKind::Sql {
+                    url: db.url(conn, notes)?,
+                    sql: required(e, "sql")?,
+                    file: None,
+                }
+            }
+        }
+        "FILE_EXISTS" => ActionKind::FileExists {
+            file: required(e, "filename")?,
+        },
+        "COPY_FILES" | "MOVE_FILES" => {
+            let fields: Vec<&Element> = e
+                .child("fields")
+                .map(|f| f.children_named("field").collect())
+                .unwrap_or_default();
+            if fields.is_empty() {
+                return Err("no source folder or file".into());
+            }
+            if yes(e, "arg_from_previous") {
+                return Err("takes the files from the previous result; not supported yet".into());
+            }
+            let moving = s.type_id == "MOVE_FILES" || yes(e, "remove_source_files");
+            let if_exists = if s.type_id == "MOVE_FILES" {
+                match e.text_of("if_file_exists").unwrap_or("do_nothing") {
+                    "overwrite_file" => IfExists::Overwrite,
+                    "unique_name" => IfExists::Rename,
+                    "fail" => IfExists::Fail,
+                    "do_nothing" => IfExists::Skip,
+                    other => {
+                        let what = match other {
+                            "delete_file" => "deletes the source file".to_string(),
+                            "move_file" => format!(
+                                "moves the source file to {}",
+                                e.text_of("destinationFolder").unwrap_or("another folder")
+                            ),
+                            o => format!("does `{o}`"),
+                        };
+                        notes.push(format!(
+                            "{name}: when the target file exists Hop {what}; Hoppin leaves it where it is (if-exists = \"skip\")"
+                        ));
+                        IfExists::Skip
+                    }
+                }
+            } else if yes(e, "overwrite_files") {
+                IfExists::Overwrite
+            } else {
+                IfExists::Skip
+            };
+            let subfolders = yes(e, "include_subfolders");
+            let to_file = yes(e, "destination_is_a_file");
+            if subfolders && to_file {
+                return Err("copies subfolders into one destination file; not supported".into());
+            }
+            let mut out = Vec::new();
+            for field in fields {
+                let src = required(field, "source_filefolder")?;
+                let to = required(field, "destination_filefolder")?;
+                let files = with_wildcard(&src, field.text_of("wildcard"))?;
+                out.push(if moving {
+                    ActionKind::MoveFiles {
+                        files,
+                        to,
+                        if_exists,
+                        subfolders,
+                        to_file,
+                    }
+                } else {
+                    ActionKind::CopyFiles {
+                        files,
+                        to,
+                        if_exists,
+                        subfolders,
+                        to_file,
+                    }
+                });
+            }
+            return Ok(out);
+        }
+        "DELETE_FILE" => {
+            if yes(e, "fail_if_file_not_exists") {
+                notes.push(format!("{name}: a missing file is not an error in Hoppin"));
+            }
+            ActionKind::DeleteFiles {
+                files: required(e, "filename")?,
+                subfolders: false,
+            }
+        }
+        "DELETE_FILES" => {
+            if yes(e, "arg_from_previous") {
+                return Err("takes the files from the previous result; not supported yet".into());
+            }
+            let fields: Vec<&Element> = e
+                .child("fields")
+                .map(|f| f.children_named("field").collect())
+                .unwrap_or_default();
+            if fields.is_empty() {
+                return Err("no file or folder to delete".into());
+            }
+            let subfolders = yes(e, "include_subfolders");
+            let mut out = Vec::new();
+            for field in fields {
+                out.push(ActionKind::DeleteFiles {
+                    files: with_wildcard(&required(field, "name")?, field.text_of("filemask"))?,
+                    subfolders,
+                });
+            }
+            return Ok(out);
+        }
+        "CREATE_FOLDER" => {
+            if yes(e, "fail_of_folder_exists") {
+                notes.push(format!(
+                    "{name}: an existing folder is not an error in Hoppin"
+                ));
+            }
+            ActionKind::CreateFolder {
+                folder: required(e, "foldername")?,
+            }
+        }
+        "WRITE_TO_LOG" => {
+            let subject = text(e, "logsubject");
+            let message = text(e, "logmessage");
+            ActionKind::Log {
+                text: if subject.is_empty() {
+                    message
+                } else {
+                    format!("{subject}: {message}")
+                },
+            }
+        }
+        "DUMMY" => ActionKind::Log {
+            text: String::new(),
+        },
+        "DELAY" => {
+            let n: u64 = text(e, "maximumTimeout")
+                .parse()
+                .map_err(|_| "the wait time is not a number".to_string())?;
+            let scale = match e.text_of("scaletime").unwrap_or("0") {
+                "1" => 60,
+                "2" => 3600,
+                _ => 1,
+            };
+            ActionKind::Wait { seconds: n * scale }
+        }
+        "SUCCESS" => ActionKind::Success,
+        "JOIN" => ActionKind::Join,
+        "DELETE_FOLDERS" => {
+            if yes(e, "arg_from_previous") {
+                return Err("takes the folders from the previous result; not supported yet".into());
+            }
+            if e.text_of("success_condition")
+                .is_some_and(|c| c != "success_if_no_errors")
+            {
+                notes.push(format!(
+                    "{name}: succeeds only when every folder is deleted (Hop's success condition is not carried over)"
+                ));
+            }
+            let out = fields(e)
+                .into_iter()
+                .map(|f| {
+                    Ok(ActionKind::DeleteFolder {
+                        folder: required(f, "name")?,
+                    })
+                })
+                .collect::<Result<Vec<_>, String>>()?;
+            if out.is_empty() {
+                return Err("no folder to delete".into());
+            }
+            return Ok(out);
+        }
+        "FILES_EXIST" => {
+            let mut out: Vec<ActionKind> = fields(e)
+                .into_iter()
+                .map(|f| {
+                    Ok(ActionKind::FileExists {
+                        file: required(f, "name")?,
+                    })
+                })
+                .collect::<Result<_, String>>()?;
+            if let Some(f) = e.text_of("filename").filter(|f| !f.trim().is_empty()) {
+                out.push(ActionKind::FileExists {
+                    file: f.to_string(),
+                });
+            }
+            if out.is_empty() {
+                return Err("no file to check".into());
+            }
+            return Ok(out);
+        }
+        "FILE_COMPARE" => ActionKind::CompareFiles {
+            file: required(e, "filename1")?,
+            other: required(e, "filename2")?,
+        },
+        "CREATE_FILE" => ActionKind::CreateFile {
+            file: required(e, "filename")?,
+            fail_if_exists: yes(e, "fail_if_file_exists"),
+        },
+        "Repeat" => {
+            let file = required(e, "filename")?;
+            if let Some(rc) = e.text_of("run_configuration")
+                && !rc.eq_ignore_ascii_case("local")
+            {
+                notes.push(format!(
+                    "{name}: run configuration `{rc}` is not carried over; Hoppin runs locally"
+                ));
+            }
+            if yes(e, "keep_values") {
+                notes.push(format!(
+                    "{name}: values set by one run are not kept for the next"
+                ));
+            }
+            if yes(e, "logfile_enabled") {
+                notes.push(format!("{name}: the log file is not written"));
+            }
+            if e.text_of("pass_all_parameters") == Some("N") {
+                notes.push(format!(
+                    "{name}: Hop passes only the listed parameters; Hoppin also passes the parameters the child declares"
+                ));
+            }
+            let mut params = Vec::new();
+            if let Some(p) = e.child("parameters") {
+                for x in p.children_named("parameter") {
+                    let Some(n) = x.text_of("name") else { continue };
+                    params.push((n.to_string(), text(x, "value")));
+                }
+            }
+            let t = |k: &str| e.text_of(k).map(str::trim).filter(|x| !x.is_empty());
+            let wait = match t("delay") {
+                None => 0,
+                Some(d) => d
+                    .parse::<u64>()
+                    .map_err(|_| format!("the delay `{d}` is not a whole number of seconds"))?,
+            };
+            ActionKind::Repeat(Box::new(hoppin_engine::workflow::Repeat {
+                file,
+                params,
+                until: t("variable_name").map(str::to_string),
+                until_value: t("variable_name")
+                    .and(t("variable_value"))
+                    .map(str::to_string),
+                wait,
+                max: None,
+            }))
+        }
+        "EndRepeat" => ActionKind::EndRepeat,
+        "HTTP" => {
+            let t = |k: &str| e.text_of(k).map(str::trim).filter(|x| !x.is_empty());
+            if yes(e, "run_every_row") {
+                return Err("runs once per result row; not supported yet".into());
+            }
+            if t("uploadfilename").is_some() || t("upload_fieldname").is_some() {
+                return Err("uploads a file; not supported yet".into());
+            }
+            if t("connection_name").is_some() {
+                return Err(
+                    "uses a REST connection; not supported yet (write the full URL)".into(),
+                );
+            }
+            if yes(e, "date_time_added") || t("targetfilename_extension").is_some() {
+                notes.push(format!(
+                    "{name}: the date and time are not added to the file name"
+                ));
+            }
+            if t("username").is_some() {
+                notes.push(format!(
+                    "{name}: the login is not carried over; add an Authorization header"
+                ));
+            }
+            let mut headers = Vec::new();
+            if let Some(h) = e.child("headers") {
+                for x in h.children_named("header") {
+                    if let Some(n) = x
+                        .text_of("header_name")
+                        .map(str::trim)
+                        .filter(|n| !n.is_empty())
+                    {
+                        headers.push((n.to_string(), text(x, "header_value")));
+                    }
+                }
+            }
+            // A login written as ${VARIABLES} goes into the proxy URL; a
+            // password written out is never copied.
+            let login = match (t("proxy_username"), t("proxy_password")) {
+                (Some(u), Some(p)) if p.starts_with("${") && p.ends_with('}') => {
+                    format!("{u}:{p}@")
+                }
+                (Some(_), _) => {
+                    notes.push(format!(
+                        "{name}: the proxy login is not carried over; write it into `proxy` (http://user:${{PASSWORD}}@host:port)"
+                    ));
+                    String::new()
+                }
+                _ => String::new(),
+            };
+            let proxy = t("proxy_host").map(|h| match t("proxy_port") {
+                Some(p) => format!("http://{login}{h}:{p}"),
+                None => format!("http://{login}{h}"),
+            });
+            ActionKind::Download(Box::new(hoppin_engine::workflow::Download {
+                url: required(e, "url")?,
+                file: required(e, "targetfilename")?,
+                headers,
+                append: yes(e, "file_appended"),
+                proxy,
+                insecure: yes(e, "ignore_ssl"),
+            }))
+        }
+        "WRITE_TO_FILE" => {
+            if let Some(enc) = e.text_of("encoding")
+                && !enc.trim().is_empty()
+                && !enc.eq_ignore_ascii_case("UTF-8")
+            {
+                notes.push(format!("{name}: written as UTF-8, not {enc}"));
+            }
+            ActionKind::WriteFile {
+                file: required(e, "filename")?,
+                text: text(e, "content"),
+                append: yes(e, "appendFile"),
+            }
+        }
+        "SET_VARIABLES" => {
+            if e.text_of("filename").is_some_and(|f| !f.trim().is_empty()) {
+                return Err("reads variables from a properties file; not supported yet (write them in the action)".into());
+            }
+            if e.text_of("replacevars") == Some("N") {
+                notes.push(format!(
+                    "{name}: Hoppin replaces ${{...}} in the values (Hop did not for this action)"
+                ));
+            }
+            let mut values = Vec::new();
+            for f in fields(e) {
+                let n = required(f, "variable_name")?;
+                if f.text_of("variable_type")
+                    .is_some_and(|t| t != "CURRENT_WORKFLOW")
+                {
+                    notes.push(format!(
+                        "{name}: {n} is set for this workflow and what it runs, not for the workflows that run it"
+                    ));
+                }
+                values.push((n, text(f, "variable_value")));
+            }
+            if values.is_empty() {
+                return Err("no variable to set".into());
+            }
+            ActionKind::SetVariables { values }
+        }
+        "SIMPLE_EVAL" => return simple_eval(e),
+        "EVAL_TABLE_CONTENT" => {
+            let conn = s
+                .connection
+                .as_deref()
+                .ok_or("the action has no database connection")?;
+            if yes(e, "add_rows_result") {
+                notes.push(format!(
+                    "{name}: the rows are not passed on as a result; only the count is checked"
+                ));
+            }
+            let (table, query) = if yes(e, "is_custom_sql") {
+                (None, Some(required(e, "custom_sql")?))
+            } else {
+                let t = required(e, "tablename")?;
+                (
+                    Some(match e.text_of("schemaname").map(str::trim) {
+                        Some(sc) if !sc.is_empty() => format!("{sc}.{t}"),
+                        _ => t,
+                    }),
+                    None,
+                )
+            };
+            let is = match e
+                .text_of("success_condition")
+                .unwrap_or("rows_count_greater")
+            {
+                "rows_count_equal" => Compare::Equal,
+                "rows_count_different" => Compare::NotEqual,
+                "rows_count_smaller" => Compare::Less,
+                "rows_count_smaller_equal" => Compare::LessOrEqual,
+                "rows_count_greater" => Compare::Greater,
+                "rows_count_greater_equal" => Compare::GreaterOrEqual,
+                other => return Err(format!("success condition {other} is not supported")),
+            };
+            let limit = text(e, "limit");
+            ActionKind::RowCount {
+                url: db.url(conn, notes)?,
+                table,
+                query,
+                is,
+                to: if limit.trim().is_empty() {
+                    0
+                } else {
+                    limit.trim().parse().map_err(|_| {
+                        format!("the row limit `{limit}` is not a whole number (variables are not supported here yet)")
+                    })?
+                },
+            }
+        }
+        "CHECK_DB_CONNECTIONS" => {
+            let names: Vec<String> = e
+                .child("connections")
+                .map(|c| {
+                    c.children_named("connection")
+                        .filter_map(|c| c.text_of("name").map(str::to_string))
+                        .collect()
+                })
+                .unwrap_or_default();
+            if names.is_empty() {
+                return Err("no connection to check".into());
+            }
+            let mut urls = Vec::new();
+            for n in &names {
+                urls.push(db.url(n, notes)?);
+            }
+            ActionKind::CheckDb { urls }
+        }
+        "RunPipelineTests" => {
+            let names: Vec<String> = e
+                .child("test_names")
+                .map(|t| {
+                    t.children_named("test_name")
+                        .filter_map(|n| n.text_of("name").map(|s| s.trim().to_string()))
+                        .collect()
+                })
+                .unwrap_or_default();
+            if names.is_empty() {
+                return Err("no test is selected".into());
+            }
+            if yes(e, "parallel") {
+                notes.push("the tests run one after another, not in parallel".into());
+            }
+            // Test names for now; the import turns them into file names.
+            ActionKind::RunTests { files: names }
+        }
+        "SHELL" => {
+            if yes(e, "arg_from_previous") || yes(e, "exec_per_row") {
+                return Err("runs once per result row; not supported yet".into());
+            }
+            if yes(e, "set_logfile") {
+                notes.push(format!(
+                    "{name}: the log file is not written; the output goes to the run's log"
+                ));
+            }
+            let command = if yes(e, "insertScript") {
+                required(e, "script")?
+            } else {
+                let file = required(e, "filename")?;
+                let args: Vec<String> = e
+                    .child("arguments")
+                    .map(|a| {
+                        a.children_named("argument")
+                            .map(|x| x.text.trim().to_string())
+                            .filter(|x| !x.is_empty())
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let quote = |s: &str| format!("\"{}\"", s.replace('"', "\\\""));
+                std::iter::once(quote(&file))
+                    .chain(args.iter().map(|a| quote(a)))
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            };
+            notes.push(format!(
+                "{name}: the command runs with `sh -c` (`cmd /C` on Windows); check it before running"
+            ));
+            ActionKind::Shell {
+                command,
+                folder: e
+                    .text_of("work_directory")
+                    .map(str::trim)
+                    .filter(|d| !d.is_empty())
+                    .map(str::to_string),
+            }
+        }
+        "ABORT" => ActionKind::Fail {
+            message: e.text_of("message").map(str::to_string),
+        },
+        other => {
+            return Err(match crate::catalog::action(other) {
+                crate::catalog::Support::Planned { phase } => {
+                    format!("not supported yet (roadmap Phase {phase})")
+                }
+                s => s.label(),
+            });
+        }
+    }])
+}
+
+fn fields(e: &Element) -> Vec<&Element> {
+    e.child("fields")
+        .map(|f| f.children_named("field").collect())
+        .unwrap_or_default()
+}
+
+/// Simple evaluation of a variable as `check` actions.
+fn simple_eval(e: &Element) -> Result<Vec<ActionKind>, String> {
+    if e.text_of("valuetype") == Some("field") {
+        return Err("evaluates a field of the previous result; not supported yet".into());
+    }
+    let var = required(e, "variablename")?;
+    let var = var.trim();
+    let value = if var.contains("${") {
+        var.to_string()
+    } else {
+        format!("${{{var}}}")
+    };
+    if yes(e, "successwhenvarset") {
+        let name = value.trim_start_matches("${").trim_end_matches('}');
+        return Ok(vec![ActionKind::Check {
+            value: format!("${{{name}:-}}"),
+            is: Compare::NotEmpty,
+            to: None,
+            numbers: false,
+        }]);
+    }
+    let to = Some(text(e, "comparevalue"));
+    let check = |is: Compare, to: Option<String>, numbers: bool| ActionKind::Check {
+        value: value.clone(),
+        is,
+        to,
+        numbers,
+    };
+    let field_type = e.text_of("fieldtype").unwrap_or("string");
+    if field_type == "boolean" {
+        let truthy = "Y,y,yes,Yes,YES,true,True,TRUE,1".to_string();
+        let is = if e.text_of("successbooleancondition") == Some("true") {
+            Compare::In
+        } else {
+            Compare::NotIn
+        };
+        return Ok(vec![check(is, Some(truthy), false)]);
+    }
+    let numbers = field_type == "number";
+    if field_type == "string" {
+        let is = match e.text_of("successcondition").unwrap_or("equal") {
+            "equal" => Compare::Equal,
+            "different" => Compare::NotEqual,
+            "contains" => Compare::Contains,
+            "notcontains" => Compare::NotContains,
+            "startswith" => Compare::StartsWith,
+            "endswith" => Compare::EndsWith,
+            "inlist" => Compare::In,
+            "notinlist" => Compare::NotIn,
+            other => return Err(format!("the condition {other} is not supported yet")),
+        };
+        return Ok(vec![check(is, to, false)]);
+    }
+    // Numbers and dates (ISO dates compare as text).
+    let is = match e.text_of("successnumbercondition").unwrap_or("equal") {
+        "equal" => Compare::Equal,
+        "different" => Compare::NotEqual,
+        "smaller" => Compare::Less,
+        "smallequal" => Compare::LessOrEqual,
+        "greater" => Compare::Greater,
+        "greaterequal" => Compare::GreaterOrEqual,
+        "inlist" => Compare::In,
+        "notinlist" => Compare::NotIn,
+        "between" => {
+            return Ok(vec![
+                check(Compare::GreaterOrEqual, Some(text(e, "minvalue")), numbers),
+                check(Compare::LessOrEqual, Some(text(e, "maxvalue")), numbers),
+            ]);
+        }
+        other => return Err(format!("the condition {other} is not supported yet")),
+    };
+    Ok(vec![check(is, to, numbers)])
+}
+
+/// `folder` + Hop's wildcard (a regular expression) as a Hoppin file
+/// pattern (`*` and `?`).
+fn with_wildcard(folder: &str, wildcard: Option<&str>) -> Result<String, String> {
+    let Some(w) = wildcard else {
+        return Ok(folder.to_string());
+    };
+    let glob = regex_to_glob(w).ok_or_else(|| {
+        format!(
+            "the wildcard `{w}` is a regular expression Hoppin cannot turn into `*` and `?`; write the pattern with `*` and `?`"
+        )
+    })?;
+    Ok(format!("{}/{glob}", folder.trim_end_matches(['/', '\\'])))
+}
+
+/// A simple regular expression (`.*`, `.`, `\.`, `^`, `$`) as a wildcard.
+pub fn regex_to_glob(r: &str) -> Option<String> {
+    let r = r.strip_prefix('^').unwrap_or(r);
+    let r = r.strip_suffix('$').unwrap_or(r);
+    let mut out = String::new();
+    let mut it = r.chars().peekable();
+    while let Some(c) = it.next() {
+        match c {
+            '.' => match it.peek() {
+                Some('*') => {
+                    it.next();
+                    out.push('*');
+                }
+                Some('+') => {
+                    it.next();
+                    out.push_str("?*");
+                }
+                _ => out.push('?'),
+            },
+            '\\' => match it.next()? {
+                c @ ('.' | '-' | '_' | '$' | '(' | ')' | '[' | ']' | '+') => out.push(c),
+                _ => return None,
+            },
+            '*' | '+' | '?' | '[' | ']' | '(' | ')' | '{' | '}' | '|' | '^' | '$' => {
+                return None;
+            }
+            c => out.push(c),
+        }
+    }
+    Some(out)
+}
+
+/// `file` with `${NAME}` replaced from the parameter defaults, if every
+/// variable has a non-empty one.
+/// A file name with its variables filled in; `${HOPPIN_DIR}` is the
+/// workflow's own folder.
+fn resolve(file: &str, params: &[(String, String)], folder: &Path) -> Option<String> {
+    let mut s = file.to_string();
+    for _ in 0..8 {
+        if !s.contains("${") {
+            return Some(s);
+        }
+        s = hoppin_engine::definition::substitute(&s, &|n| {
+            params
+                .iter()
+                .find(|(k, v)| k == n && !v.is_empty())
+                .map(|(_, v)| v.clone())
+                .or_else(|| (n == "HOPPIN_DIR").then(|| folder.to_string_lossy().into_owned()))
+        })
+        .ok()?;
+    }
+    None
+}
+
+fn each_text(k: &mut ActionKind, f: &dyn Fn(&str) -> String) {
+    let g = |s: &mut String| *s = f(s);
+    match k {
+        ActionKind::Pipeline { file, params } | ActionKind::Workflow { file, params } => {
+            g(file);
+            for (_, v) in params {
+                g(v);
+            }
+        }
+        ActionKind::Sql { sql, file, .. } => {
+            g(sql);
+            if let Some(f) = file {
+                g(f);
+            }
+        }
+        ActionKind::FileExists { file } => g(file),
+        ActionKind::CopyFiles { files, to, .. } | ActionKind::MoveFiles { files, to, .. } => {
+            g(files);
+            g(to);
+        }
+        ActionKind::DeleteFiles { files, .. } => g(files),
+        ActionKind::CreateFolder { folder } => g(folder),
+        ActionKind::Log { text } => g(text),
+        ActionKind::Notify { url, text } => {
+            g(url);
+            g(text);
+        }
+        ActionKind::Fail { message: Some(m) } => g(m),
+        ActionKind::DeleteFolder { folder } => g(folder),
+        ActionKind::CompareFiles { file, other } => {
+            g(file);
+            g(other);
+        }
+        ActionKind::CreateFile { file, .. } => g(file),
+        ActionKind::WriteFile { file, text, .. } => {
+            g(file);
+            g(text);
+        }
+        ActionKind::Repeat(r) => {
+            g(&mut r.file);
+            for (_, v) in &mut r.params {
+                g(v);
+            }
+            if let Some(v) = &mut r.until_value {
+                g(v);
+            }
+        }
+        ActionKind::Download(d) => {
+            g(&mut d.url);
+            g(&mut d.file);
+            for (_, v) in &mut d.headers {
+                g(v);
+            }
+            if let Some(p) = &mut d.proxy {
+                g(p);
+            }
+        }
+        ActionKind::SetVariables { values } => {
+            for (_, v) in values {
+                g(v);
+            }
+        }
+        ActionKind::Check { value, to, .. } => {
+            g(value);
+            if let Some(t) = to {
+                g(t);
+            }
+        }
+        ActionKind::RowCount { table, query, .. } => {
+            for t in [table, query].into_iter().flatten() {
+                g(t);
+            }
+        }
+        ActionKind::Shell { command, folder } => {
+            g(command);
+            if let Some(f) = folder {
+                g(f);
+            }
+        }
+        ActionKind::CheckDb { .. } | ActionKind::RunTests { .. } => {}
+        ActionKind::Wait { .. }
+        | ActionKind::Success
+        | ActionKind::Join
+        | ActionKind::EndRepeat
+        | ActionKind::Fail { message: None } => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wildcards_from_regexes() {
+        assert_eq!(regex_to_glob(".*\\.csv").as_deref(), Some("*.csv"));
+        assert_eq!(
+            regex_to_glob("^売上_.*\\.xlsx$").as_deref(),
+            Some("売上_*.xlsx")
+        );
+        assert_eq!(regex_to_glob("a.b").as_deref(), Some("a?b"));
+        assert_eq!(regex_to_glob("(a|b)\\.csv"), None);
+        assert_eq!(
+            imported_name("${PROJECT_HOME}/x.hpl"),
+            "${PROJECT_HOME}/x.hoppin.toml"
+        );
+    }
+}
+
+#[cfg(test)]
+mod import_tests {
+    use super::*;
+
+    const HWF: &str = r#"<workflow><name>w</name>
+<actions>
+<action><name>Start</name><type>SPECIAL</type></action>
+<action><name>copy</name><type>COPY_FILES</type>
+<overwrite_files>N</overwrite_files><include_subfolders>Y</include_subfolders>
+<fields>
+<field><source_filefolder>in/a</source_filefolder><destination_filefolder>out/a</destination_filefolder><wildcard>.*\.csv</wildcard></field>
+<field><source_filefolder>in/b</source_filefolder><destination_filefolder>out/b</destination_filefolder></field>
+</fields></action>
+<action><name>move</name><type>MOVE_FILES</type><if_file_exists>unique_name</if_file_exists>
+<fields><field><source_filefolder>out/a/x.csv</source_filefolder><destination_filefolder>done/x.csv</destination_filefolder></field></fields>
+<destination_is_a_file>Y</destination_is_a_file></action>
+<action><name>ng</name><type>ABORT</type></action>
+</actions>
+<hops>
+<hop><from>Start</from><to>copy</to><enabled>Y</enabled><unconditional>Y</unconditional></hop>
+<hop><from>copy</from><to>move</to><enabled>Y</enabled><evaluation>Y</evaluation></hop>
+<hop><from>copy</from><to>ng</to><enabled>Y</enabled><evaluation>N</evaluation></hop>
+</hops></workflow>"#;
+
+    #[test]
+    fn file_actions() {
+        let dir = std::env::temp_dir().join(format!("hoppin-wfimp-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = HopFile::parse(HWF.as_bytes()).unwrap();
+        let project = Project::find(&dir.join("w.hwf"));
+        let r = convert(&file, &project, &dir, &[]).unwrap();
+        let d = &r.definition;
+        let names: Vec<&str> = d.actions.iter().map(|a| a.name.as_str()).collect();
+        assert_eq!(names, ["copy", "copy (2)", "move", "ng"]);
+        assert!(matches!(
+            &d.actions[0].kind,
+            ActionKind::CopyFiles { files, if_exists: IfExists::Skip, subfolders: true, .. } if files == "in/a/*.csv"
+        ));
+        assert!(matches!(
+            &d.actions[2].kind,
+            ActionKind::MoveFiles {
+                if_exists: IfExists::Rename,
+                to_file: true,
+                ..
+            }
+        ));
+        let hops: Vec<(&str, &str, When)> = d
+            .hops
+            .iter()
+            .map(|h| (h.from.as_str(), h.to.as_str(), h.when))
+            .collect();
+        for want in [
+            ("copy (2)", "move", When::Success),
+            ("copy", "ng", When::Failure),
+            ("copy (2)", "ng", When::Failure),
+            ("copy", "copy (2)", When::Success),
+        ] {
+            assert!(hops.contains(&want), "{want:?} in {hops:?}");
+        }
+        assert!(!hops.contains(&("copy", "move", When::Success)));
+    }
+
+    #[test]
+    fn checks_variables_and_shell() {
+        const W: &str = r#"<workflow><name>w</name>
+<actions>
+<action><name>Start</name><type>SPECIAL</type></action>
+<action><name>vars</name><type>SET_VARIABLES</type><replacevars>Y</replacevars>
+<fields><field><variable_name>N</variable_name><variable_value>5</variable_value><variable_type>ROOT_WORKFLOW</variable_type></field></fields></action>
+<action><name>range</name><type>SIMPLE_EVAL</type><valuetype>variable</valuetype><variablename>N</variablename>
+<fieldtype>number</fieldtype><minvalue>1</minvalue><maxvalue>9</maxvalue><successnumbercondition>between</successnumbercondition></action>
+<action><name>dirs</name><type>DELETE_FOLDERS</type><arg_from_previous>N</arg_from_previous>
+<fields><field><name>tmp/a</name></field><field><name>tmp/b</name></field></fields><success_condition>success_if_no_errors</success_condition></action>
+<action><name>sh</name><type>SHELL</type><insertScript>Y</insertScript><script>echo ${N} $HOME</script><work_directory/></action>
+</actions>
+<hops>
+<hop><from>Start</from><to>vars</to><enabled>Y</enabled><unconditional>Y</unconditional></hop>
+<hop><from>vars</from><to>range</to><enabled>Y</enabled><evaluation>Y</evaluation></hop>
+<hop><from>range</from><to>dirs</to><enabled>Y</enabled><evaluation>Y</evaluation></hop>
+<hop><from>dirs</from><to>sh</to><enabled>Y</enabled><evaluation>Y</evaluation></hop>
+</hops></workflow>"#;
+        let dir = std::env::temp_dir().join(format!("hoppin-wfimp2-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = HopFile::parse(W.as_bytes()).unwrap();
+        let project = Project::find(&dir.join("w.hwf"));
+        let r = convert(&file, &project, &dir, &[]).unwrap();
+        let toml = r.definition.to_toml();
+        for want in [
+            "type = \"set-variables\"\nvalues = { N = \"5\" }",
+            "value = \"${N}\"\nis = \"greater-or-equal\"\nto = \"1\"\nas = \"number\"",
+            "is = \"less-or-equal\"\nto = \"9\"",
+            "folder = \"tmp/a\"",
+            "folder = \"tmp/b\"",
+            "command = \"echo ${N} $HOME\"",
+        ] {
+            assert!(toml.contains(want), "{want} missing in\n{toml}");
+        }
+        assert!(
+            r.notes
+                .iter()
+                .any(|n| n.contains("not for the workflows that run it")),
+            "{:?}",
+            r.notes
+        );
+        hoppin_engine::workflow::parse(&toml).unwrap();
+    }
+}

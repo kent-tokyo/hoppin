@@ -104,6 +104,8 @@ pub struct CsvSink<W: Write> {
     bom: &'static [u8],
     header: bool,
     name: String,
+    /// The text of each value, reused from row to row.
+    fields: Vec<String>,
 }
 
 impl<W: Write> CsvSink<W> {
@@ -114,6 +116,7 @@ impl<W: Write> CsvSink<W> {
             bom: options.encoding.bom(),
             header: true,
             name: name.into(),
+            fields: Vec::new(),
         }
     }
 
@@ -135,10 +138,16 @@ impl<W: Write> CsvSink<W> {
 impl<W: Write> RecordSink for CsvSink<W> {
     fn begin(&mut self, schema: &Schema) -> Result<(), DataError> {
         self.out.write_all(self.bom).map_err(|e| self.io(e))?;
-        if self.header {
+        // No columns (an empty input file): an empty file, not a line
+        // holding one empty field (`""`).
+        if self.header && !schema.fields.is_empty() {
             let names: Vec<&str> = schema.names().collect();
-            match self.encoder.encode(&names).map_err(|e| self.io(e))? {
-                Ok(bytes) => self.out.write_all(&bytes).map_err(|e| self.io(e))?,
+            match self
+                .encoder
+                .write_line(&names, &mut self.out)
+                .map_err(|e| self.io(e))?
+            {
+                Ok(()) => {}
                 Err(reason) => {
                     return Err(DataError::new(
                         Location::file(&self.name).with_row(1),
@@ -151,12 +160,23 @@ impl<W: Write> RecordSink for CsvSink<W> {
     }
 
     fn write(&mut self, row: &DataRow) -> Result<Option<String>, DataError> {
-        let fields: Vec<String> = row.values.iter().map(ToString::to_string).collect();
-        match self.encoder.encode(&fields).map_err(|e| self.io(e))? {
-            Ok(bytes) => {
-                self.out.write_all(&bytes).map_err(|e| self.io(e))?;
-                Ok(None)
+        use std::fmt::Write as _;
+        self.fields.resize_with(row.values.len(), String::new);
+        for (f, v) in self.fields.iter_mut().zip(&row.values) {
+            f.clear();
+            match v {
+                Value::Text(t) => f.push_str(t),
+                v => {
+                    let _ = write!(f, "{v}");
+                }
             }
+        }
+        match self
+            .encoder
+            .write_line(&self.fields[..row.values.len()], &mut self.out)
+            .map_err(|e| self.io(e))?
+        {
+            Ok(()) => Ok(None),
             Err(reason) => Ok(Some(reason)),
         }
     }

@@ -1,0 +1,559 @@
+//! Turns simple Hop JavaScript (Modified JavaScript value) into Hoppin
+//! expressions: scripts that only assign values (`var c = a + " " + b;`)
+//! become `calc` columns. Anything else (if, loops, functions, Java calls,
+//! variables set from the script) is reported with its line so that it can
+//! be rewritten by hand.
+
+/// One script statement, translated: the variable and its expression.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Assignment {
+    pub name: String,
+    pub expr: String,
+}
+
+/// The assignments of `script`, in order, with earlier variables inlined;
+/// notes for translations to check. An error names the line it cannot
+/// translate.
+pub fn translate(script: &str) -> Result<(Vec<Assignment>, Vec<String>), String> {
+    let tokens = lex(script)?;
+    let mut p = Parser {
+        t: tokens,
+        i: 0,
+        vars: Vec::new(),
+        notes: Vec::new(),
+    };
+    let mut out: Vec<Assignment> = Vec::new();
+    loop {
+        p.skip_separators();
+        if p.peek().is_none() {
+            break;
+        }
+        let line = p.line();
+        let declared = p.eat_word("var") || p.eat_word("let") || p.eat_word("const");
+        let name = match p.next() {
+            Some(Tok::Word(w)) if is_name(&w) => w,
+            _ => return Err(unsupported(line, script)),
+        };
+        if declared && p.at_separator() {
+            // `var x;` alone: declared, assigned later (or never).
+            continue;
+        }
+        if !p.eat(&Tok::Op("=".into())) {
+            return Err(unsupported(line, script));
+        }
+        let e = p.expr().map_err(|_| unsupported(line, script))?;
+        if !p.at_separator() && p.peek().is_some() {
+            return Err(unsupported(line, script));
+        }
+        let (text, _) = p.emit(&e).map_err(|m| format!("line {line}: {m}"))?;
+        p.vars.retain(|(n, _)| *n != name);
+        p.vars.push((name.clone(), text.clone()));
+        out.retain(|a| a.name != name);
+        out.push(Assignment { name, expr: text });
+    }
+    Ok((out, p.notes))
+}
+
+fn unsupported(line: usize, script: &str) -> String {
+    let text = script.lines().nth(line - 1).unwrap_or("").trim();
+    format!(
+        "line {line} (`{text}`) is not a plain assignment Hoppin can turn into an expression; rewrite the script as `calc` expressions (if / loops / functions / Java calls / setVariable are not translated)"
+    )
+}
+
+fn is_name(w: &str) -> bool {
+    w.chars()
+        .next()
+        .is_some_and(|c| c.is_alphabetic() || c == '_' || c == '$')
+        && !matches!(
+            w,
+            "if" | "else"
+                | "for"
+                | "while"
+                | "function"
+                | "return"
+                | "throw"
+                | "new"
+                | "var"
+                | "let"
+                | "const"
+                | "true"
+                | "false"
+                | "null"
+                | "undefined"
+                | "try"
+                | "catch"
+        )
+}
+
+#[derive(Debug, Clone, PartialEq)]
+enum Tok {
+    Word(String),
+    Num(String),
+    Str(String),
+    Op(String),
+    /// `;` or a line break.
+    Sep,
+}
+
+fn lex(s: &str) -> Result<Vec<(Tok, usize)>, String> {
+    let c: Vec<char> = s.chars().collect();
+    let mut out = Vec::new();
+    let (mut i, mut line) = (0, 1);
+    // A line break ends a statement only when the statement looks done.
+    while i < c.len() {
+        let ch = c[i];
+        if ch == '\n' {
+            out.push((Tok::Sep, line));
+            line += 1;
+            i += 1;
+        } else if ch.is_whitespace() {
+            i += 1;
+        } else if ch == '/' && c.get(i + 1) == Some(&'/') {
+            while i < c.len() && c[i] != '\n' {
+                i += 1;
+            }
+        } else if ch == '/' && c.get(i + 1) == Some(&'*') {
+            i += 2;
+            while i < c.len() && !(c[i] == '*' && c.get(i + 1) == Some(&'/')) {
+                if c[i] == '\n' {
+                    line += 1;
+                }
+                i += 1;
+            }
+            i += 2;
+        } else if ch == '"' || ch == '\'' {
+            let mut v = String::new();
+            i += 1;
+            while i < c.len() && c[i] != ch {
+                if c[i] == '\\' && i + 1 < c.len() {
+                    i += 1;
+                    v.push(match c[i] {
+                        'n' => '\n',
+                        't' => '\t',
+                        o => o,
+                    });
+                } else if c[i] == '\n' {
+                    return Err(format!("line {line}: a text value is not closed"));
+                } else {
+                    v.push(c[i]);
+                }
+                i += 1;
+            }
+            i += 1;
+            out.push((Tok::Str(v), line));
+        } else if ch.is_ascii_digit()
+            || (ch == '.' && c.get(i + 1).is_some_and(char::is_ascii_digit))
+        {
+            let start = i;
+            while i < c.len() && (c[i].is_ascii_digit() || c[i] == '.') {
+                i += 1;
+            }
+            out.push((Tok::Num(c[start..i].iter().collect()), line));
+        } else if ch.is_alphabetic() || ch == '_' || ch == '$' {
+            let start = i;
+            while i < c.len() && (c[i].is_alphanumeric() || c[i] == '_' || c[i] == '$') {
+                i += 1;
+            }
+            out.push((Tok::Word(c[start..i].iter().collect()), line));
+        } else if ch == ';' {
+            out.push((Tok::Sep, line));
+            i += 1;
+        } else {
+            let three: String = c[i..(i + 3).min(c.len())].iter().collect();
+            let two: String = c[i..(i + 2).min(c.len())].iter().collect();
+            let op = if ["===", "!=="].contains(&three.as_str()) {
+                three
+            } else if ["==", "!=", "<=", ">=", "&&", "||"].contains(&two.as_str()) {
+                two
+            } else {
+                ch.to_string()
+            };
+            i += op.chars().count();
+            out.push((Tok::Op(op), line));
+        }
+    }
+    // Join lines that continue an expression (a line ending or starting
+    // with an operator).
+    let mut joined: Vec<(Tok, usize)> = Vec::new();
+    for (k, (t, l)) in out.iter().enumerate() {
+        if *t == Tok::Sep {
+            let prev_op = matches!(joined.last(), Some((Tok::Op(o), _)) if o != ")" && o != "]");
+            let next_op = out[k + 1..]
+                .iter()
+                .find(|(t, _)| *t != Tok::Sep)
+                .is_some_and(|(t, _)| matches!(t, Tok::Op(o) if o != "(" && o != "!" && o != "["));
+            if prev_op || next_op {
+                continue;
+            }
+        }
+        joined.push((t.clone(), *l));
+    }
+    Ok(joined)
+}
+
+#[derive(Debug, Clone)]
+enum E {
+    Num(String),
+    Str(String),
+    Word(String),
+    Lit(&'static str),
+    Call(String, Vec<E>),
+    Method(Box<E>, String, Vec<E>),
+    Prop(Box<E>, String),
+    Not(Box<E>),
+    Neg(Box<E>),
+    Bin(String, Box<E>, Box<E>),
+    Cond(Box<E>, Box<E>, Box<E>),
+}
+
+struct Parser {
+    t: Vec<(Tok, usize)>,
+    i: usize,
+    /// Variables assigned so far, with their expressions.
+    vars: Vec<(String, String)>,
+    notes: Vec<String>,
+}
+
+impl Parser {
+    fn peek(&self) -> Option<&Tok> {
+        self.t.get(self.i).map(|(t, _)| t)
+    }
+    fn line(&self) -> usize {
+        self.t.get(self.i).map_or(0, |(_, l)| *l)
+    }
+    fn next(&mut self) -> Option<Tok> {
+        let t = self.peek().cloned();
+        self.i += 1;
+        t
+    }
+    fn eat(&mut self, t: &Tok) -> bool {
+        if self.peek() == Some(t) {
+            self.i += 1;
+            true
+        } else {
+            false
+        }
+    }
+    fn eat_op(&mut self, o: &str) -> bool {
+        self.eat(&Tok::Op(o.into()))
+    }
+    fn eat_word(&mut self, w: &str) -> bool {
+        self.eat(&Tok::Word(w.into()))
+    }
+    fn at_separator(&self) -> bool {
+        matches!(self.peek(), Some(Tok::Sep) | None)
+    }
+    fn skip_separators(&mut self) {
+        while self.eat(&Tok::Sep) {}
+    }
+
+    fn expr(&mut self) -> Result<E, ()> {
+        let c = self.binary(0)?;
+        if self.eat_op("?") {
+            let a = self.expr()?;
+            if !self.eat_op(":") {
+                return Err(());
+            }
+            let b = self.expr()?;
+            return Ok(E::Cond(Box::new(c), Box::new(a), Box::new(b)));
+        }
+        Ok(c)
+    }
+
+    fn binary(&mut self, min: u8) -> Result<E, ()> {
+        let mut left = self.unary()?;
+        while let Some(Tok::Op(o)) = self.peek().cloned() {
+            let prec = match o.as_str() {
+                "||" => 1,
+                "&&" => 2,
+                "==" | "!=" | "===" | "!==" => 3,
+                "<" | ">" | "<=" | ">=" => 4,
+                "+" | "-" => 5,
+                "*" | "/" | "%" => 6,
+                _ => break,
+            };
+            if prec < min {
+                break;
+            }
+            self.i += 1;
+            let right = self.binary(prec + 1)?;
+            left = E::Bin(o, Box::new(left), Box::new(right));
+        }
+        Ok(left)
+    }
+
+    fn unary(&mut self) -> Result<E, ()> {
+        if self.eat_op("!") {
+            return Ok(E::Not(Box::new(self.unary()?)));
+        }
+        if self.eat_op("-") {
+            return Ok(E::Neg(Box::new(self.unary()?)));
+        }
+        let mut e = self.primary()?;
+        while self.eat_op(".") {
+            let Some(Tok::Word(m)) = self.next() else {
+                return Err(());
+            };
+            if self.eat_op("(") {
+                e = E::Method(Box::new(e), m, self.args()?);
+            } else {
+                e = E::Prop(Box::new(e), m);
+            }
+        }
+        Ok(e)
+    }
+
+    fn args(&mut self) -> Result<Vec<E>, ()> {
+        let mut v = Vec::new();
+        if self.eat_op(")") {
+            return Ok(v);
+        }
+        loop {
+            v.push(self.expr()?);
+            if self.eat_op(")") {
+                return Ok(v);
+            }
+            if !self.eat_op(",") {
+                return Err(());
+            }
+        }
+    }
+
+    fn primary(&mut self) -> Result<E, ()> {
+        match self.next() {
+            Some(Tok::Num(n)) => Ok(E::Num(n)),
+            Some(Tok::Str(s)) => Ok(E::Str(s)),
+            Some(Tok::Op(o)) if o == "(" => {
+                let e = self.expr()?;
+                if self.eat_op(")") { Ok(e) } else { Err(()) }
+            }
+            Some(Tok::Word(w)) => match w.as_str() {
+                "true" => Ok(E::Lit("true")),
+                "false" => Ok(E::Lit("false")),
+                "null" | "undefined" => Ok(E::Lit("null")),
+                "new" | "function" => Err(()),
+                _ if self.eat_op("(") => Ok(E::Call(w, self.args()?)),
+                _ => Ok(E::Word(w)),
+            },
+            _ => Err(()),
+        }
+    }
+
+    /// Hoppin text for `e`, and whether it is text (for `+`).
+    fn emit(&mut self, e: &E) -> Result<(String, bool), String> {
+        Ok(match e {
+            E::Num(n) => (n.clone(), false),
+            E::Str(s) => (quote(s)?, true),
+            E::Lit(l) => (l.to_string(), false),
+            E::Word(w) => match self.vars.iter().find(|(n, _)| n == w) {
+                Some((_, x)) => (format!("({x})"), false),
+                None => (column(w), false),
+            },
+            E::Not(x) => (format!("not ({})", self.emit(x)?.0), false),
+            E::Neg(x) => (format!("-({})", self.emit(x)?.0), false),
+            E::Cond(c, a, b) => {
+                let (a, at) = self.emit(a)?;
+                let (b, bt) = self.emit(b)?;
+                (
+                    format!("case when {} then {a} else {b} end", self.emit(c)?.0),
+                    at || bt,
+                )
+            }
+            E::Bin(o, a, b) => {
+                let (x, xt) = self.emit(a)?;
+                let (y, yt) = self.emit(b)?;
+                let op = match o.as_str() {
+                    "+" if xt || yt => "||",
+                    "+" => {
+                        if !matches!(**a, E::Num(_)) && !matches!(**b, E::Num(_)) {
+                            self.notes.push(format!(
+                                "`{x} + {y}` adds numbers; if they are text, join them with ||"
+                            ));
+                        }
+                        "+"
+                    }
+                    "==" | "===" => "=",
+                    "!=" | "!==" => "<>",
+                    "&&" => "and",
+                    "||" => "or",
+                    other => other,
+                };
+                (format!("{x} {op} {y}"), op == "||")
+            }
+            E::Prop(x, p) if p == "length" => (format!("length({})", self.emit(x)?.0), false),
+            E::Method(x, m, args) => {
+                let (s, _) = self.emit(x)?;
+                let a = args
+                    .iter()
+                    .map(|a| self.emit(a).map(|r| r.0))
+                    .collect::<Result<Vec<_>, _>>()?;
+                match (m.as_str(), a.as_slice()) {
+                    ("toUpperCase", []) => (format!("upper({s})"), true),
+                    ("toLowerCase", []) => (format!("lower({s})"), true),
+                    ("trim", []) => (format!("trim({s})"), true),
+                    ("toString", []) => (format!("to_text({s})"), true),
+                    ("replace", [from, to]) if matches!(args[0], E::Str(_)) => {
+                        self.notes.push(format!(
+                            "{s}.replace(...) replaces the first match in JavaScript; Hoppin's replace replaces every match"
+                        ));
+                        (format!("replace({s}, {from}, {to})"), true)
+                    }
+                    ("substring", [from]) => (format!("substr({s}, ({from}) + 1)"), true),
+                    ("substring", [from, to]) => (
+                        format!("substr({s}, ({from}) + 1, ({to}) - ({from}))"),
+                        true,
+                    ),
+                    ("indexOf", _) | ("charAt", _) | ("split", _) => {
+                        return Err(format!("`.{m}()` is not translated; rewrite it"));
+                    }
+                    _ => {
+                        if let E::Word(obj) = &**x
+                            && obj == "Math"
+                        {
+                            return self.math(m, &a);
+                        }
+                        return Err(format!("`.{m}()` is not translated; rewrite it"));
+                    }
+                }
+            }
+            E::Call(f, args) => {
+                let a = args
+                    .iter()
+                    .map(|a| self.emit(a).map(|r| r.0))
+                    .collect::<Result<Vec<_>, _>>()?;
+                let one = |name: &str| -> Result<String, String> {
+                    match a.as_slice() {
+                        [x] => Ok(format!("{name}({x})")),
+                        _ => Err(format!(
+                            "{f}() with {} arguments is not translated",
+                            a.len()
+                        )),
+                    }
+                };
+                match f.as_str() {
+                    "upper" => (one("upper")?, true),
+                    "lower" => (one("lower")?, true),
+                    "trim" => (one("trim")?, true),
+                    "ltrim" | "rtrim" => (one(f)?, true),
+                    "num2str" | "String" => match a.as_slice() {
+                        [x] => (format!("to_text({x})"), true),
+                        _ => return Err(
+                            "num2str with a format is not translated; use to_text or format_date"
+                                .into(),
+                        ),
+                    },
+                    "str2num" | "Number" | "parseFloat" | "parseInt" => (one("to_number")?, false),
+                    "isNull" => match a.as_slice() {
+                        [x] => (format!("{x} is null"), false),
+                        _ => return Err("isNull takes one value".into()),
+                    },
+                    "replace" if a.len() == 3 => {
+                        (format!("replace({}, {}, {})", a[0], a[1], a[2]), true)
+                    }
+                    "getVariable" => match args.as_slice() {
+                        [E::Str(n)] => (quote(&format!("${{{n}}}"))?, true),
+                        [E::Str(n), E::Str(d)] => (quote(&format!("${{{n}:-{d}}}"))?, true),
+                        _ => return Err("getVariable needs a fixed name".into()),
+                    },
+                    _ => return Err(format!("the function {f}() is not translated; rewrite it")),
+                }
+            }
+            E::Prop(_, p) => return Err(format!("`.{p}` is not translated; rewrite it")),
+        })
+    }
+
+    fn math(&mut self, m: &str, a: &[String]) -> Result<(String, bool), String> {
+        let f = match m {
+            "round" => {
+                self.notes.push(
+                    "Math.round rounds .5 up (toward +∞); Hoppin's round rounds away from zero, which differs for negative values".into(),
+                );
+                "round"
+            }
+            "floor" => "floor",
+            "ceil" => "ceil",
+            "abs" => "abs",
+            _ => return Err(format!("Math.{m}() is not translated; rewrite it")),
+        };
+        match a {
+            [x] => Ok((format!("{f}({x})"), false)),
+            _ => Err(format!("Math.{m}() takes one value")),
+        }
+    }
+}
+
+fn quote(s: &str) -> Result<String, String> {
+    if !s.contains('\'') {
+        Ok(format!("'{s}'"))
+    } else if !s.contains('"') {
+        Ok(format!("\"{s}\""))
+    } else {
+        Err("a text value with both ' and \" is not translated".into())
+    }
+}
+
+/// A column name; with backquotes when it is not a plain name.
+fn column(w: &str) -> String {
+    if w.chars().all(|c| c.is_alphanumeric() || c == '_') {
+        w.to_string()
+    } else {
+        format!("`{w}`")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn one(s: &str) -> String {
+        let (a, _) = translate(s).unwrap();
+        a.last().unwrap().expr.clone()
+    }
+
+    #[test]
+    fn assignments() {
+        assert_eq!(one("var c = a+\" \"+b\n"), "a || ' ' || b");
+        assert_eq!(one("var doubled = id * 2;"), "id * 2");
+        assert_eq!(
+            one("var x;\nx = \"//O[@n='\" + n \n+\"']/L\";"),
+            "\"//O[@n='\" || n || \"']/L\""
+        );
+        assert_eq!(
+            one("var a = 金額 * 1.1;\nvar b = Math.round(a);"),
+            "round((金額 * 1.1))"
+        );
+        assert_eq!(
+            one("var k = x > 0 ? 'plus' : 'minus';"),
+            "case when x > 0 then 'plus' else 'minus' end"
+        );
+        assert_eq!(
+            one("var t = name.toUpperCase().trim();"),
+            "trim(upper(name))"
+        );
+        assert_eq!(one("var v = getVariable('YM', '');"), "'${YM:-}'");
+        assert_eq!(
+            one("var s = s.substring(0, 3);"),
+            "substr(s, (0) + 1, (3) - (0))"
+        );
+        assert_eq!(
+            one("// note\nvar f = a == 1 && !(b != 2);"),
+            "a = 1 and not (b <> 2)"
+        );
+    }
+
+    #[test]
+    fn what_is_not_translated() {
+        for (s, line) in [
+            ("var a = 1;\nif (a > 0) { b = 2; }", 2),
+            ("var p = java.lang.System.getProperty('x');", 1),
+            ("setVariable('X', 'y', 'r');", 1),
+            ("var o = new java.io.FileWriter(p);", 1),
+        ] {
+            let e = translate(s).unwrap_err();
+            assert!(e.contains(&format!("line {line}")), "{s}: {e}");
+        }
+        let (_, notes) = translate("var c = a + b;").unwrap();
+        assert!(notes[0].contains("||"), "{notes:?}");
+    }
+}

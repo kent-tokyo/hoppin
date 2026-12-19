@@ -16,6 +16,7 @@ workspace = true
 
 [dependencies]
 hoppin-core.workspace = true
+flate2.workspace = true
 snowflake-connector-rs = "1.2"
 
 [dev-dependencies]

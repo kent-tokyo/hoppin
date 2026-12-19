@@ -1,14 +1,21 @@
 [package]
 name = "hoppin-hop"
-description = "Hoppin: Apache Hop (.hpl/.hwf) compatibility"
+description = "Hoppin: Apache Hop (.hpl / .hwf) compatibility: read Hop pipelines, workflows and projects, migration reports"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 authors.workspace = true
-publish = false
 
 [lints]
 workspace = true
 
+
+[dependencies]
+hoppin-core.workspace = true
+hoppin-engine.workspace = true
+quick-xml.workspace = true
+regex = "1"
+serde.workspace = true
+serde_json.workspace = true

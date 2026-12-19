@@ -1,10 +1,10 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { FileUp, Info } from '@lucide/svelte';
+  import { FileUp } from '@lucide/svelte';
   import { i18n } from './i18n.svelte';
   import { listenForDrops } from './drop';
 
-  let { onchoose, notice = '' }: { onchoose: (f: File) => void; notice?: string } = $props();
+  let { onchoose }: { onchoose: (f: File) => void } = $props();
 
   const t = i18n.t;
   let over = $state(false);
@@ -28,20 +28,17 @@
     <h1 id="drop-title">{t('drop.title')}</h1>
     <p class="body">{t('drop.body')}</p>
     <div class="actions">
-      <button class="btn primary" onclick={() => input.click()}>
+      <button class="btn primary lg" onclick={() => input.click()}>
         <FileUp size={18} strokeWidth={1.5} />
         {t('drop.choose')}
       </button>
-      <span class="hint mono">.csv .tsv .txt .gz</span>
+      <span class="hint mono">.csv .tsv .txt .gz .xlsx .xls .xlsb .ods</span>
     </div>
-    {#if notice}
-      <p class="notice" role="status"><Info size={16} strokeWidth={1.5} />{notice}</p>
-    {/if}
     <input
       bind:this={input}
       class="visually-hidden"
       type="file"
-      accept=".csv,.tsv,.txt,.gz,.xlsx,.xls,text/csv,text/tab-separated-values,text/plain"
+      accept=".csv,.tsv,.txt,.gz,.xlsx,.xlsm,.xlsb,.xls,.ods,text/csv,text/tab-separated-values,text/plain"
       onchange={(e) => {
         const f = (e.currentTarget as HTMLInputElement).files?.[0];
         if (f) onchoose(f);
@@ -112,18 +109,6 @@
   .hint {
     color: var(--muted);
     font-size: 12px;
-  }
-
-  .notice {
-    margin-top: 24px;
-    display: flex;
-    gap: 8px;
-    align-items: flex-start;
-    color: var(--caution);
-  }
-  .notice :global(svg) {
-    flex: none;
-    margin-top: 4px;
   }
 
   /* A ruled form, like the business sheets these files come from. */

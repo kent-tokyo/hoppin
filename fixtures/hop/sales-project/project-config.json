@@ -1,0 +1,13 @@
+{
+  "metadataBaseFolder" : "${PROJECT_HOME}/metadata",
+  "unitTestsBasePath" : "${PROJECT_HOME}",
+  "dataSetsCsvFolder" : "${PROJECT_HOME}/datasets",
+  "enforcingExecutionInHome" : true,
+  "config" : {
+    "variables" : [ {
+      "name" : "DATA_DIR",
+      "value" : "${PROJECT_HOME}/data",
+      "description" : "Monthly sales files"
+    } ]
+  }
+}

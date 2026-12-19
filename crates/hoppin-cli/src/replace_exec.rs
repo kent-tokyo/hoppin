@@ -1,6 +1,8 @@
 //! `hoppin replace`: build the period replace plan and, with `--execute`, run
 //! it on Snowflake, then send the webhook notification.
 
+use hoppin_core::rowfilter::{RowFilter, Rule};
+use hoppin_core::unpivot::{Bound, Unpivot};
 use std::path::Path;
 use std::time::Instant;
 
@@ -9,7 +11,10 @@ use std::io::{BufRead, BufReader, Read};
 
 use hoppin_core::fingerprint::Sha256Hasher;
 use hoppin_csv::{CsvOptions, CsvReader, Row};
-use hoppin_snowflake::{RowSource, RunOptions, SnowflakeConfig, connect, is_unchanged, run_plan};
+use hoppin_excel::{Cell, ExcelOptions, ExcelReader};
+use hoppin_snowflake::{
+    RowSource, RunOptions, SnowflakeConfig, StageFiles, connect, is_unchanged, run_plan_staged,
+};
 
 use crate::replace_plan::{Prepared, prepare};
 
@@ -87,14 +92,29 @@ fn execute(p: &Prepared) -> Result<Outcome, String> {
         return Err("--skip-unchanged needs source files to compare".into());
     }
     for f in &p.files {
-        if !is_csv(f) {
+        if !is_loadable(f) {
             return Err(format!(
-                "{f}: only CSV / TSV / TXT files (plain or .gz) can be loaded yet (Excel support is coming in 0.2.0)"
+                "{f}: not a file type replace can load (CSV / TSV / TXT, plain or .gz, or a spreadsheet)"
             ));
         }
     }
+    if !p.csv.format.is_default() {
+        // Snowflake would read 1.234 as one point two three four: numbers
+        // need the target's column types, which this path does not read yet.
+        return Err(format!(
+            "--decimal / --date-order / --locale ({}) are not supported for Snowflake yet; \
+             convert the files first, or load them with `hoppin db load`",
+            p.csv.format
+        ));
+    }
     let config = SnowflakeConfig::from_env().map_err(|e| e.to_string())?;
-    let mut source = CsvFiles::new(p.files.clone(), p.columns.clone());
+    let mut source = CsvFiles::new(p.files.clone(), p.columns.clone())
+        .with_source_names(p.sources.clone())
+        .with_added(p.added.clone())
+        .with_excel_options(p.excel.clone())
+        .with_csv_options(p.csv.clone())
+        .with_row_filter(p.row_filter.clone())
+        .with_unpivot(p.unpivot.clone());
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -113,18 +133,89 @@ fn execute(p: &Prepared) -> Result<Outcome, String> {
                 unchanged: true,
             });
         }
-        run_plan(&mut session, plan, &mut source, RunOptions::default())
-            .await
-            .map(|r| Outcome {
+        hoppin_snowflake::check_target_columns(&mut session, &p.table, source.columns()).await?;
+        let mut stage = p.stage.as_ref().map(S3Stage::new);
+        let files = stage.as_mut().map(|s| s as &mut dyn StageFiles);
+        run_plan_staged(
+            &mut session,
+            plan,
+            &mut source,
+            RunOptions::default(),
+            files,
+        )
+        .await
+        .map(|r| {
+            if let Some(s) = source.row_filter().summary() {
+                println!("{s}");
+            }
+            if let Some(s) = source.unpivot_summary() {
+                println!("{s}");
+            }
+            crate::db_load::print_comparisons(&r.comparisons);
+            Outcome {
                 rows: r.rows,
                 unchanged: false,
-            })
-            .map_err(|e| e.to_string())
+            }
+        })
+        .map_err(|e| e.to_string())
     })
 }
 
+/// The S3 folder behind a Snowflake external stage (`--stage`,
+/// `--stage-url`). Each load writes into a folder of its own, so two loads
+/// never see each other's files and Snowflake never skips a file it loaded
+/// before under the same name.
+struct S3Stage {
+    location: String,
+    url: String,
+}
+
+impl S3Stage {
+    fn new(t: &crate::replace_plan::StageTarget) -> S3Stage {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let folder = format!("hoppin-{}-{nanos:x}", std::process::id());
+        S3Stage {
+            location: format!("{}/{folder}/", t.stage),
+            url: format!("{}/{folder}", t.url),
+        }
+    }
+
+    fn remote(&self, name: &str) -> Result<hoppin_engine::remote::Remote, String> {
+        hoppin_engine::remote::Remote::parse(&format!("{}/{name}", self.url))
+            .unwrap_or_else(|| Err(format!("{} is not an S3 folder", self.url)))
+    }
+}
+
+/// Runs `f` on its own thread: the S3 client starts its own runtime, which
+/// cannot start inside the one running the Snowflake session.
+fn off_runtime<T: Send>(f: impl FnOnce() -> T + Send) -> T {
+    std::thread::scope(|s| s.spawn(f).join().expect("the S3 thread does not panic"))
+}
+
+impl StageFiles for S3Stage {
+    fn location(&self) -> &str {
+        &self.location
+    }
+
+    fn upload(&mut self, name: &str, path: &Path) -> Result<(), String> {
+        let remote = self.remote(name)?;
+        off_runtime(|| remote.upload(path))
+    }
+
+    fn remove(&mut self, names: &[String]) -> Result<(), String> {
+        let remotes = names
+            .iter()
+            .map(|n| self.remote(n))
+            .collect::<Result<Vec<_>, _>>()?;
+        off_runtime(|| remotes.iter().try_for_each(|r| r.delete()))
+    }
+}
+
 /// CSV / TSV / TXT, plain or gzip (`.csv.gz`).
-fn is_csv(path: &str) -> bool {
+pub fn is_csv(path: &str) -> bool {
     let lower = path.to_lowercase();
     let name = lower.strip_suffix(".gz").unwrap_or(&lower);
     let ext = Path::new(name)
@@ -140,10 +231,53 @@ fn is_csv(path: &str) -> bool {
 /// Any row that can't be read cleanly stops the load.
 pub struct CsvFiles {
     files: std::vec::IntoIter<String>,
+    /// File columns (header names) to read.
+    read: Vec<String>,
+    /// Target names of the `read` columns.
+    targets: Vec<String>,
+    /// `targets`, then the added columns: what each row holds.
     columns: Vec<String>,
-    current: Option<(String, CsvReader, Vec<usize>, SharedHasher)>,
+    /// Columns added to every row (`--add-column`).
+    added: Vec<crate::load_columns::Resolved>,
+    current: Option<Current>,
     /// SHA-256 of each finished file, in order.
     hashes: Vec<String>,
+    excel: ExcelOptions,
+    csv: CsvOptions,
+    /// File and row (CSV line, sheet row) of the last row returned.
+    last: Option<(String, u64)>,
+    /// Rows to leave out (`--skip-rows`, `--skip-total-rows`).
+    filter: RowFilter,
+    /// Column of each filter rule in the current file.
+    filter_pos: Vec<Option<usize>>,
+    /// Month columns turned into rows (`--unpivot`).
+    unpivot: Option<Unpivot>,
+    /// `unpivot` matched to the current file's header.
+    bound: Option<Bound>,
+    /// Rows from an unpivoted record not returned yet.
+    pending: std::collections::VecDeque<Vec<Option<String>>>,
+    /// Empty values left out by the unpivot.
+    unpivot_empty: u64,
+    /// Columns of other periods left out by the unpivot, per file.
+    unpivot_left_out: Vec<String>,
+}
+
+/// The file being read.
+enum Current {
+    Csv {
+        path: String,
+        reader: Box<CsvReader>,
+        index: Vec<usize>,
+        hasher: SharedHasher,
+    },
+    /// Spreadsheets are read by `hoppin-excel` (which opens the file
+    /// itself), so their hash is computed separately.
+    Excel {
+        path: String,
+        reader: Box<ExcelReader>,
+        index: Vec<usize>,
+        hash: String,
+    },
 }
 
 /// How replace reads its source files. Changing this changes the load
@@ -155,13 +289,34 @@ pub fn read_options() -> CsvOptions {
     }
 }
 
-/// [`read_options`] as text, for the load fingerprint.
-pub fn read_options_label() -> String {
-    format!("csv {:?}", read_options())
+/// How the files are read, as text, for the load fingerprint: the CSV
+/// settings and the Excel settings (sheet, header rows, ...; a password is
+/// never included).
+pub fn read_options_label(
+    csv: &CsvOptions,
+    excel: &ExcelOptions,
+    skip: &[Rule],
+    unpivot: Option<&Unpivot>,
+) -> String {
+    let mut s = format!("csv {csv:?}; excel {excel:?}");
+    if !skip.is_empty() {
+        s.push_str(&format!("; skip {skip:?}"));
+    }
+    if let Some(u) = unpivot {
+        s.push_str(&format!("; unpivot {u:?}"));
+    }
+    s
+}
+
+/// Files `replace` can load: CSV / TSV / TXT (plain or gzip) and
+/// spreadsheets (.xlsx, .xlsm, .xlsb, .xls, .ods, ...).
+pub fn is_loadable(path: &str) -> bool {
+    is_csv(path) || crate::excel_cmd::is_excel_name(path)
 }
 
 /// Hash of the bytes read so far, and how many there were.
-type SharedHasher = std::rc::Rc<std::cell::RefCell<Option<(Sha256Hasher, u64)>>>;
+/// Shared with the reader's decoding thread.
+type SharedHasher = std::sync::Arc<std::sync::Mutex<Option<(Sha256Hasher, u64)>>>;
 
 /// Passes bytes through and hashes them (the raw file, before gzip).
 struct HashingReader<R> {
@@ -172,7 +327,12 @@ struct HashingReader<R> {
 impl<R: Read> Read for HashingReader<R> {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
         let n = self.inner.read(buf)?;
-        if let Some((h, len)) = self.hasher.borrow_mut().as_mut() {
+        if let Some((h, len)) = self
+            .hasher
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_mut()
+        {
             h.update(&buf[..n]);
             *len += n as u64;
         }
@@ -182,9 +342,9 @@ impl<R: Read> Read for HashingReader<R> {
 
 /// Open a CSV / TSV file, plain or gzip (by content, like `inspect`),
 /// hashing the file's bytes as they are read.
-fn open_hashed(path: &str) -> std::io::Result<(CsvReader, SharedHasher)> {
+fn open_hashed(path: &str, options: &CsvOptions) -> std::io::Result<(CsvReader, SharedHasher)> {
     let hasher: SharedHasher =
-        std::rc::Rc::new(std::cell::RefCell::new(Some((Sha256Hasher::new(), 0))));
+        std::sync::Arc::new(std::sync::Mutex::new(Some((Sha256Hasher::new(), 0))));
     let raw = HashingReader {
         inner: std::fs::File::open(path)?,
         hasher: hasher.clone(),
@@ -192,12 +352,12 @@ fn open_hashed(path: &str) -> std::io::Result<(CsvReader, SharedHasher)> {
     let mut buffered = BufReader::new(raw);
     let gzip = buffered.fill_buf()?.starts_with(&[0x1F, 0x8B]);
     let reader = if gzip {
-        CsvReader::from_reader(
+        CsvReader::from_reader_threaded(
             flate2::bufread::MultiGzDecoder::new(buffered),
-            read_options(),
+            options.clone(),
         )?
     } else {
-        CsvReader::from_reader(buffered, read_options())?
+        CsvReader::from_reader_threaded(buffered, options.clone())?
     };
     Ok((reader, hasher))
 }
@@ -206,33 +366,198 @@ impl CsvFiles {
     pub fn new(files: Vec<String>, columns: Vec<String>) -> CsvFiles {
         CsvFiles {
             files: files.into_iter(),
+            read: columns.clone(),
+            targets: columns.clone(),
             columns,
+            added: Vec::new(),
             current: None,
             hashes: Vec::new(),
+            excel: crate::excel_cmd::default_options(),
+            csv: read_options(),
+            last: None,
+            filter: RowFilter::default(),
+            filter_pos: Vec::new(),
+            unpivot: None,
+            bound: None,
+            pending: std::collections::VecDeque::new(),
+            unpivot_empty: 0,
+            unpivot_left_out: Vec::new(),
         }
+    }
+
+    /// Turn columns into rows while reading (`--unpivot`).
+    pub fn with_unpivot(mut self, unpivot: Option<Unpivot>) -> CsvFiles {
+        self.unpivot = unpivot;
+        self
+    }
+
+    /// What the unpivot left out (empty values, columns of other periods).
+    pub fn unpivot_summary(&self) -> Option<String> {
+        let mut parts = Vec::new();
+        if self.unpivot_empty > 0 {
+            parts.push(format!(
+                "{} empty value{} not loaded (--unpivot-keep-empty loads them as NULL)",
+                self.unpivot_empty,
+                if self.unpivot_empty == 1 { "" } else { "s" }
+            ));
+        }
+        if !self.unpivot_left_out.is_empty() {
+            parts.push(format!(
+                "columns of periods not being loaded left out: {}",
+                self.unpivot_left_out.join("; ")
+            ));
+        }
+        (!parts.is_empty()).then(|| format!("unpivot: {}", parts.join("; ")))
+    }
+
+    /// The header used to find the columns to load: the file's, or the
+    /// one after unpivoting.
+    fn bind_header(&mut self, path: &str, headers: &[String]) -> Result<Vec<usize>, String> {
+        self.filter_pos = self.filter.bind(path, headers)?;
+        self.bound = match &self.unpivot {
+            Some(u) => Some(u.bind(path, headers)?),
+            None => None,
+        };
+        if let Some(b) = &self.bound
+            && !b.left_out.is_empty()
+        {
+            self.unpivot_left_out
+                .push(format!("{path} ({})", b.left_out.join(", ")));
+        }
+        let header = self.bound.as_ref().map_or(headers, |b| b.header.as_slice());
+        crate::load_columns::column_index(path, header, &self.read)
+    }
+
+    /// Unpivot a whole record into `pending`, keeping the loaded columns.
+    fn push_unpivoted(
+        &mut self,
+        full: &[Option<String>],
+        index: &[usize],
+        extra: &[Option<String>],
+    ) {
+        let (Some(u), Some(b)) = (&self.unpivot, &self.bound) else {
+            return;
+        };
+        let (rows, empty) = u.expand(b, full);
+        self.unpivot_empty += empty;
+        for r in rows {
+            self.pending.push_back(
+                index
+                    .iter()
+                    .map(|&i| r[i].clone())
+                    .chain(extra.iter().cloned())
+                    .collect(),
+            );
+        }
+    }
+
+    /// Rows to leave out while reading.
+    pub fn with_row_filter(mut self, filter: RowFilter) -> CsvFiles {
+        self.filter = filter;
+        self
+    }
+
+    /// The row filter, with the rows it skipped so far.
+    pub fn row_filter(&self) -> &RowFilter {
+        &self.filter
+    }
+
+    /// Read the columns from file columns with other names
+    /// (`--columns sales_no=売上番号`): one header name per column given to
+    /// `new`, in the same order.
+    pub fn with_source_names(mut self, sources: Vec<String>) -> CsvFiles {
+        assert_eq!(sources.len(), self.targets.len(), "one source per column");
+        self.read = sources;
+        self
+    }
+
+    /// Columns added after the file's columns to every row (`--add-column`).
+    pub fn with_added(mut self, added: Vec<crate::load_columns::Resolved>) -> CsvFiles {
+        self.columns = self
+            .targets
+            .iter()
+            .cloned()
+            .chain(added.iter().map(|a| a.name.clone()))
+            .collect();
+        self.added = added;
+        self
+    }
+
+    /// How to read CSV / TSV files (`--encoding`, `--null`).
+    /// Whether the current row comes from a spreadsheet (whose numbers and
+    /// dates are already plain), not from a CSV / TSV file.
+    pub fn reading_spreadsheet(&self) -> bool {
+        matches!(self.current, Some(Current::Excel { .. }))
+    }
+
+    pub fn with_csv_options(mut self, csv: CsvOptions) -> CsvFiles {
+        self.csv = csv;
+        self
+    }
+
+    /// File and row of the last row returned by `next_row`.
+    pub fn position(&self) -> Option<(&str, u64)> {
+        self.last.as_ref().map(|(f, r)| (f.as_str(), *r))
+    }
+
+    /// How to read spreadsheet files (`--sheet`, `--header-row`, ...).
+    pub fn with_excel_options(mut self, excel: ExcelOptions) -> CsvFiles {
+        self.excel = excel;
+        self
     }
 
     fn open_next(&mut self) -> Result<bool, String> {
         let Some(path) = self.files.next() else {
             return Ok(false);
         };
-        let (reader, hasher) = open_hashed(&path).map_err(|e| format!("{path}: {e}"))?;
-        let headers = reader.headers();
-        let mut index = Vec::with_capacity(self.columns.len());
-        for c in &self.columns {
-            match headers.iter().position(|h| h.trim() == c) {
-                Some(i) => index.push(i),
-                None => {
-                    return Err(format!(
-                        "{path}: column {c:?} not found in the header ({})",
-                        headers.join(", ")
-                    ));
-                }
-            }
+        if crate::excel_cmd::is_excel_name(&path) {
+            let hash = crate::replace_plan::sha256_file(Path::new(&path))
+                .map_err(|e| format!("{path}: {e}"))?;
+            let reader =
+                ExcelReader::open(&path, self.excel.clone()).map_err(|e| format!("{path}: {e}"))?;
+            let index = self.bind_header(&path, reader.headers())?;
+            self.current = Some(Current::Excel {
+                path,
+                reader: Box::new(reader),
+                index,
+                hash,
+            });
+        } else {
+            let (reader, hasher) =
+                open_hashed(&path, &self.csv).map_err(|e| format!("{path}: {e}"))?;
+            let index = self.bind_header(&path, reader.headers())?;
+            self.current = Some(Current::Csv {
+                path,
+                reader: Box::new(reader),
+                index,
+                hasher,
+            });
         }
-        self.current = Some((path, reader, index, hasher));
         Ok(true)
     }
+}
+
+/// A spreadsheet cell as loaded: `None` for empty, an error cell stops the
+/// load with its row and column.
+fn excel_value(
+    path: &str,
+    row: u32,
+    header: &str,
+    cell: Option<&Cell>,
+) -> Result<Option<String>, String> {
+    Ok(match cell {
+        None => None,
+        Some(Cell::Error(e)) => {
+            return Err(format!(
+                "{path} row {row} column {header}: the cell holds the Excel error {e}"
+            ));
+        }
+        Some(c) if c.is_null() => None,
+        // A date cell (midnight) as `YYYY-MM-DD`, which a DATE column and a
+        // TIMESTAMP column both accept.
+        Some(Cell::Timestamp(t)) if hoppin_excel::cell::is_midnight(t) => Some(t.date.to_string()),
+        Some(c) => Some(c.to_text()),
+    })
 }
 
 /// The hash of the whole file. The reader normally consumes every byte; if
@@ -257,33 +582,131 @@ impl RowSource for CsvFiles {
 
     fn next_row(&mut self) -> Result<Option<Vec<Option<String>>>, String> {
         loop {
+            if let Some(r) = self.pending.pop_front() {
+                return Ok(Some(r));
+            }
             if self.current.is_none() && !self.open_next()? {
                 return Ok(None);
             }
-            let (path, reader, index, hasher) = self.current.as_mut().expect("opened above");
-            match reader.next() {
-                None => {
-                    let hasher = hasher.clone();
-                    let (path, ..) = self.current.take().expect("opened above");
-                    let (h, len) = hasher.borrow_mut().take().expect("hashed once");
-                    let hash = finish_hash(&path, h, len).map_err(|e| format!("{path}: {e}"))?;
-                    self.hashes.push(hash);
-                }
-                Some(Err(e)) => return Err(format!("{path}: {e}")),
-                Some(Ok(Row::Bad(bad))) => {
-                    return Err(format!("{path} line {}: {}", bad.line, bad.reason));
-                }
-                Some(Ok(Row::Good(rec))) => {
-                    let options = reader.options();
-                    let row = index
-                        .iter()
-                        .map(|&i| {
-                            let v = rec.fields.get(i).map(String::as_str).unwrap_or("");
-                            (!options.is_null(v)).then(|| v.to_string())
-                        })
-                        .collect();
-                    return Ok(Some(row));
-                }
+            match self.current.as_mut().expect("opened above") {
+                Current::Csv {
+                    path,
+                    reader,
+                    index,
+                    hasher,
+                } => match reader.next() {
+                    None => {
+                        let hasher = hasher.clone();
+                        let path = path.clone();
+                        self.current = None;
+                        // The reader is at the end, so its decoding thread
+                        // has read (and hashed) the whole file.
+                        let (h, len) = hasher
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner)
+                            .take()
+                            .expect("hashed once");
+                        let hash =
+                            finish_hash(&path, h, len).map_err(|e| format!("{path}: {e}"))?;
+                        self.hashes.push(hash);
+                    }
+                    Some(Err(e)) => return Err(format!("{path}: {e}")),
+                    Some(Ok(Row::Bad(bad))) => {
+                        return Err(format!("{path} line {}: {}", bad.line, bad.reason));
+                    }
+                    Some(Ok(Row::Good(rec))) => {
+                        let options = reader.options();
+                        if !self.filter.is_empty() {
+                            let all: Vec<Option<&str>> = rec
+                                .fields
+                                .iter()
+                                .map(|v| (!options.is_null(v)).then_some(v.as_str()))
+                                .collect();
+                            if self.filter.check(&self.filter_pos, &all, path, rec.line) {
+                                continue;
+                            }
+                        }
+                        self.last = Some((path.clone(), rec.line));
+                        if self.unpivot.is_some() {
+                            let full: Vec<Option<String>> = rec
+                                .fields
+                                .iter()
+                                .map(|v| (!options.is_null(v)).then(|| v.to_string()))
+                                .collect();
+                            let index = index.clone();
+                            let extra: Vec<Option<String>> = self
+                                .added
+                                .iter()
+                                .map(|a| a.value.for_file(path, None))
+                                .collect();
+                            self.push_unpivoted(&full, &index, &extra);
+                            continue;
+                        }
+                        let mut row: Vec<Option<String>> = index
+                            .iter()
+                            .map(|&i| {
+                                let v = rec.fields.get(i).map(String::as_str).unwrap_or("");
+                                (!options.is_null(v)).then(|| v.to_string())
+                            })
+                            .collect();
+                        row.extend(self.added.iter().map(|a| a.value.for_file(path, None)));
+                        return Ok(Some(row));
+                    }
+                },
+                Current::Excel {
+                    path,
+                    reader,
+                    index,
+                    hash,
+                } => match reader.next_row().map_err(|e| format!("{path}: {e}"))? {
+                    None => {
+                        self.hashes.push(std::mem::take(hash));
+                        self.current = None;
+                    }
+                    Some(row) => {
+                        if !self.filter.is_empty() {
+                            let texts: Vec<Option<String>> = row
+                                .cells
+                                .iter()
+                                .map(|c| match c {
+                                    Cell::Error(_) => None,
+                                    c if c.is_null() => None,
+                                    c => Some(c.to_text()),
+                                })
+                                .collect();
+                            let all: Vec<Option<&str>> =
+                                texts.iter().map(Option::as_deref).collect();
+                            if self
+                                .filter
+                                .check(&self.filter_pos, &all, path, row.row as u64)
+                            {
+                                continue;
+                            }
+                        }
+                        let headers = reader.headers();
+                        let sheet = reader.info().sheet.as_str();
+                        let extra: Vec<Option<String>> = self
+                            .added
+                            .iter()
+                            .map(|a| a.value.for_file(path, Some(sheet)))
+                            .collect();
+                        self.last = Some((path.clone(), row.row as u64));
+                        if self.unpivot.is_some() {
+                            let full = (0..headers.len())
+                                .map(|i| excel_value(path, row.row, &headers[i], row.cells.get(i)))
+                                .collect::<Result<Vec<_>, _>>()?;
+                            let index = index.clone();
+                            self.push_unpivoted(&full, &index, &extra);
+                            continue;
+                        }
+                        let mut values = index
+                            .iter()
+                            .map(|&i| excel_value(path, row.row, &headers[i], row.cells.get(i)))
+                            .collect::<Result<Vec<_>, _>>()?;
+                        values.extend(extra);
+                        return Ok(Some(values));
+                    }
+                },
             }
         }
     }
@@ -424,12 +847,234 @@ mod tests {
         assert_eq!(src.source_hashes(), Some(expected));
     }
 
+    fn excel_fixture(dir: &Path, fixture: &str, name: &str) -> String {
+        let src = format!(
+            "{}/../../fixtures/excel/{fixture}",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        let dst = dir.join(name);
+        std::fs::copy(src, &dst).unwrap();
+        dst.to_string_lossy().into_owned()
+    }
+
     #[test]
-    fn excel_is_not_loaded_yet() {
+    fn reads_excel_and_csv_files_together() {
+        let d = tempdir("excel");
+        let x = excel_fixture(&d, "ja_basic.xlsx", "売上明細表_202611.xlsx");
+        let c = write(
+            &d,
+            "売上明細表_202612.csv",
+            "日付,金額,得意先\n2026-12-01,10,株式会社CSV\n".as_bytes(),
+        );
+        let mut src = CsvFiles::new(
+            vec![x.clone(), c],
+            vec!["日付".into(), "得意先".into(), "金額".into()],
+        );
+        let mut rows = Vec::new();
+        while let Some(r) = src.next_row().unwrap() {
+            rows.push(r);
+        }
+        assert_eq!(rows.len(), 6, "{rows:?}");
+        assert_eq!(
+            rows[0],
+            vec![
+                Some("2026-11-01".into()),
+                Some("株式会社テスト1".into()),
+                Some("1000.5".into())
+            ]
+        );
+        assert_eq!(rows[5][1].as_deref(), Some("株式会社CSV"));
+        let hashes = src.source_hashes().unwrap();
+        assert_eq!(
+            hashes[0],
+            crate::replace_plan::sha256_file(Path::new(&x)).unwrap()
+        );
+    }
+
+    #[test]
+    fn added_columns_follow_the_file_columns() {
+        let d = tempdir("added");
+        let x = excel_fixture(&d, "ja_basic.xlsx", "売上明細表_202611.xlsx");
+        let c = write(
+            &d,
+            "売上明細表_202612.csv",
+            "日付,金額\n2026-12-01,10\n".as_bytes(),
+        );
+        let added = vec![
+            crate::load_columns::parse("LOADED_AT=text:2026-12-17 07:30:05").unwrap(),
+            crate::load_columns::parse("SRC=file").unwrap(),
+            crate::load_columns::parse("SHEET=sheet").unwrap(),
+        ];
+        let added = crate::load_columns::resolve(&added, chrono::Utc::now(), None, "id");
+        let mut src =
+            CsvFiles::new(vec![x, c], vec!["日付".into(), "金額".into()]).with_added(added);
+        assert_eq!(src.columns(), ["日付", "金額", "LOADED_AT", "SRC", "SHEET"]);
+        let mut rows = Vec::new();
+        while let Some(r) = src.next_row().unwrap() {
+            rows.push(r);
+        }
+        assert_eq!(rows.len(), 6, "{rows:?}");
+        let first = &rows[0];
+        assert_eq!(first[2].as_deref(), Some("2026-12-17 07:30:05"));
+        assert_eq!(first[3].as_deref(), Some("売上明細表_202611.xlsx"));
+        assert!(first[4].is_some(), "sheet name: {first:?}");
+        let last = &rows[5];
+        assert_eq!(
+            last,
+            &vec![
+                Some("2026-12-01".into()),
+                Some("10".into()),
+                Some("2026-12-17 07:30:05".into()),
+                Some("売上明細表_202612.csv".into()),
+                None,
+            ]
+        );
+    }
+
+    #[test]
+    fn excel_options_pick_the_header_row() {
+        let d = tempdir("excel-layout");
+        let x = excel_fixture(&d, "report_layout.xlsx", "売上明細表_202611.xlsx");
+        let cols = vec!["伝票番号".to_string(), "金額（税込）".to_string()];
+        let mut opts = crate::excel_cmd::default_options();
+        opts.header = "4".parse().unwrap();
+        let mut src = CsvFiles::new(vec![x.clone()], cols.clone()).with_excel_options(opts);
+        let first = src.next_row().unwrap().unwrap();
+        assert!(first.iter().all(Option::is_some), "{first:?}");
+        // The same columns are not found when the header row is wrong.
+        let mut opts = crate::excel_cmd::default_options();
+        opts.header = "1".parse().unwrap();
+        let mut wrong = CsvFiles::new(vec![x], cols).with_excel_options(opts);
+        assert!(
+            wrong
+                .next_row()
+                .unwrap_err()
+                .contains("not found in the header")
+        );
+    }
+
+    #[test]
+    fn excel_options_are_parsed_and_part_of_the_fingerprint() {
+        let base: Vec<String> = [
+            "--table",
+            "DB.S.売上",
+            "--date-column",
+            "日付",
+            "--columns",
+            "日付,金額",
+            "--period",
+            "202611",
+            "売上明細表_202611.xlsx",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        let p = prepare(&base).unwrap();
+        let mut with_sheet = base.clone();
+        with_sheet.extend(["--sheet", "売上明細", "--header-row", "1"].map(String::from));
+        let q = prepare(&with_sheet).unwrap();
+        assert_eq!(
+            q.excel.sheet,
+            Some(hoppin_excel::SheetRef::Name("売上明細".into()))
+        );
+        let ro = |p: &Prepared| p.inputs.as_ref().unwrap().meta.read_options.clone();
+        assert_ne!(ro(&p), ro(&q));
+        let mut bad = base.clone();
+        bad.extend(["--header-row", "0"].map(String::from));
+        assert!(prepare(&bad).is_err());
+    }
+
+    #[test]
+    fn loadable_files() {
+        assert!(is_loadable("a/売上_202611.xlsx"));
+        assert!(is_loadable("a/売上_202611.XLSB"));
+        assert!(is_loadable("a/売上_202611.xls"));
+        assert!(is_loadable("a/売上_202611.csv.gz"));
+        assert!(!is_loadable("a/売上_202611.pdf"));
+    }
+
+    #[test]
+    fn csv_names() {
         assert!(is_csv("a/売上_202611.CSV"));
         assert!(is_csv("a/売上_202611.csv.gz"));
         assert!(is_csv("a/売上_202611.TSV.GZ"));
         assert!(!is_csv("売上_202611.gz"));
         assert!(!is_csv("売上_202611.xlsx"));
+    }
+
+    #[test]
+    fn skip_rows_leave_out_total_lines_in_csv_and_excel() {
+        let d = tempdir("skip-rows");
+        let c = write(
+            &d,
+            "売上_202611.csv",
+            "売上番号,年月,店舗,金額\n1,202611,本店,100\n,202611,【小計】,100\n\
+             2,202611,返品センター,-5\n,,合計,95\n"
+                .as_bytes(),
+        );
+        let filter = RowFilter::new(vec![
+            Rule::Totals,
+            Rule::parse("店舗=返品センター").unwrap(),
+        ]);
+        let mut src =
+            CsvFiles::new(vec![c], vec!["年月".into(), "金額".into()]).with_row_filter(filter);
+        let mut rows = Vec::new();
+        while let Some(r) = src.next_row().unwrap() {
+            rows.push(r);
+        }
+        assert_eq!(rows, vec![vec![Some("202611".into()), Some("100".into())]]);
+        let summary = src.row_filter().summary().unwrap();
+        assert!(summary.starts_with("skipped 3 rows: "), "{summary}");
+        assert!(
+            summary.contains("row 3 (total row (【小計】))"),
+            "{summary}"
+        );
+        assert!(summary.contains("row 4 (店舗=返品センター)"), "{summary}");
+
+        // The report layout fixture ends with a 合計 line under the data.
+        let x = excel_fixture(&d, "report_layout.xlsx", "売上明細表_202611.xlsx");
+        let mut opts = crate::excel_cmd::default_options();
+        opts.header = "4".parse().unwrap();
+        let cols = vec!["伝票番号".to_string(), "金額（税込）".to_string()];
+        let mut src = CsvFiles::new(vec![x], cols)
+            .with_excel_options(opts)
+            .with_row_filter(RowFilter::new(vec![Rule::Totals]));
+        let mut ids = Vec::new();
+        while let Some(r) = src.next_row().unwrap() {
+            ids.push(r[0].clone());
+        }
+        assert!(!ids.contains(&Some("合計".into())), "{ids:?}");
+        assert!(ids.contains(&Some("0003".into())), "{ids:?}");
+        assert_eq!(src.row_filter().skipped, 1);
+    }
+
+    #[test]
+    fn unpivot_month_columns_after_skipping_totals() {
+        let d = tempdir("unpivot");
+        let c = write(
+            &d,
+            "推移_202611.csv",
+            "店舗,2026年10月,2026年11月\n本店,110,120\n新宿,,220\n合計,110,340\n".as_bytes(),
+        );
+        let mut u = Unpivot::parse("2026年10月..2026年11月", Some("対象月,金額")).unwrap();
+        u.labels = hoppin_core::unpivot::LabelFormat::YearMonth;
+        let mut src = CsvFiles::new(vec![c], vec!["対象月".into(), "店舗".into(), "金額".into()])
+            .with_row_filter(RowFilter::new(vec![Rule::Totals]))
+            .with_unpivot(Some(u));
+        let mut rows = Vec::new();
+        while let Some(r) = src.next_row().unwrap() {
+            rows.push(r);
+        }
+        let s = |v: &[&str]| v.iter().map(|x| Some(x.to_string())).collect::<Vec<_>>();
+        assert_eq!(
+            rows,
+            vec![
+                s(&["202610", "本店", "110"]),
+                s(&["202611", "本店", "120"]),
+                s(&["202611", "新宿", "220"]),
+            ]
+        );
+        assert_eq!(src.row_filter().skipped, 1);
+        assert!(src.unpivot_summary().unwrap().contains("1 empty value"));
     }
 }

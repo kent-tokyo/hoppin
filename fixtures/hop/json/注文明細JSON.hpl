@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<pipeline>
+  <info>
+    <name>注文明細JSON</name>
+  </info>
+  <order>
+    <hop><from>明細読込</from><to>明細CSV</to><enabled>Y</enabled></hop>
+  </order>
+  <transform>
+    <name>明細読込</name>
+    <type>JsonInput</type>
+    <include>N</include>
+    <readurl>N</readurl>
+    <IsInFields>N</IsInFields>
+    <IsAFile>N</IsAFile>
+    <file>
+      <name>${Internal.Entry.Current.Folder}/注文明細.json</name>
+      <filemask/>
+      <exclude_filemask/>
+      <file_required>N</file_required>
+      <include_subfolders>N</include_subfolders>
+    </file>
+    <fields>
+      <field><name>注文番号</name><path>$.data.orders[*].id</path><type>Integer</type></field>
+      <field><name>顧客</name><path>$.data.orders[*].customer.name</path><type>String</type></field>
+      <field><name>商品</name><path>$.data.orders[*].lines[*].sku</path><type>String</type></field>
+      <field><name>数量</name><path>$.data.orders[*].lines[*].qty</path><type>Integer</type></field>
+    </fields>
+    <limit>0</limit>
+  </transform>
+  <transform>
+    <name>明細CSV</name>
+    <type>TextFileOutput</type>
+    <file>
+      <name>${Internal.Entry.Current.Folder}/out/注文明細</name>
+      <extention>csv</extention>
+    </file>
+    <separator>,</separator>
+    <enclosure>"</enclosure>
+    <header>Y</header>
+    <encoding>UTF-8</encoding>
+  </transform>
+</pipeline>

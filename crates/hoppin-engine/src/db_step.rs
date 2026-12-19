@@ -1,0 +1,613 @@
+//! `db-input` and `db-output` steps: the database driver is async, the
+//! pipeline is not, so the database side runs on its own thread and rows
+//! cross a bounded channel (memory stays bounded either way).
+
+use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
+use std::thread::{self, JoinHandle};
+
+use hoppin_core::data::{
+    DataError, Item, Location, RecordSink, RecordSource, Rejected, Row, Schema, Value,
+};
+use hoppin_core::sql::{
+    ColumnType, Dialect, LoadMeta, MergeMode, RunOptions, Step, Target, check_columns, coerce,
+    plan_append, plan_append_direct, plan_merge, run_plan,
+};
+use hoppin_db::{Db, redact_url};
+
+/// Batches in flight between the threads.
+const QUEUE: usize = 4;
+/// Rows sent together: one hand-over per row made each row wake the other
+/// thread.
+const BATCH: usize = 256;
+
+enum Msg {
+    Begin(Schema),
+    Rows(Vec<Row>),
+    End,
+    Error(String),
+}
+
+pub(crate) fn runtime() -> Result<tokio::runtime::Runtime, String> {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|e| format!("cannot start the database runtime: {e}"))
+}
+
+pub(crate) async fn connect(url: &str) -> Result<Db, String> {
+    Db::connect(url)
+        .await
+        .map_err(|e| format!("cannot connect to {}: {e}", redact_url(url)))
+}
+
+/// `keys` left out: the target's primary key, named as the loaded columns
+/// name it (Oracle stores unquoted names in upper case).
+async fn primary_key(
+    db: &mut Db,
+    table: &str,
+    columns: &[String],
+    mode: MergeMode,
+) -> Result<Vec<String>, String> {
+    let pk = db
+        .primary_key(table)
+        .await
+        .map_err(|e| format!("cannot read the primary key of {table}: {e}"))?;
+    if pk.is_empty() {
+        return Err(format!(
+            "mode = \"{}\" without `keys` uses the primary key of {table}, but it has none; \
+             list the columns that identify a row, for example keys = [\"伝票番号\"]",
+            mode.name()
+        ));
+    }
+    pk.iter()
+        .map(|k| {
+            columns
+                .iter()
+                .find(|c| *c == k)
+                .or_else(|| columns.iter().find(|c| c.eq_ignore_ascii_case(k)))
+                .cloned()
+                .ok_or_else(|| {
+                    format!(
+                        "mode = \"{}\" matches rows by the primary key of {table} ({}), \
+                         but column {k:?} is not loaded; add it to the rows or set `keys`",
+                        mode.name(),
+                        pk.join(", ")
+                    )
+                })
+        })
+        .collect()
+}
+
+/// Sends what a pipeline (or a query) produces to the other thread.
+struct SendSink {
+    tx: SyncSender<Msg>,
+    rows: Vec<Row>,
+}
+
+impl SendSink {
+    fn new(tx: SyncSender<Msg>) -> SendSink {
+        SendSink {
+            tx,
+            rows: Vec::with_capacity(BATCH),
+        }
+    }
+}
+
+fn gone() -> DataError {
+    DataError::new(Location::default(), "the database side stopped".to_string())
+}
+
+impl RecordSink for SendSink {
+    fn begin(&mut self, schema: &Schema) -> Result<(), DataError> {
+        self.tx.send(Msg::Begin(schema.clone())).map_err(|_| gone())
+    }
+
+    fn write(&mut self, row: &Row) -> Result<Option<String>, DataError> {
+        self.rows.push(row.clone());
+        if self.rows.len() == BATCH {
+            let rows = std::mem::replace(&mut self.rows, Vec::with_capacity(BATCH));
+            self.tx.send(Msg::Rows(rows)).map_err(|_| gone())?;
+        }
+        Ok(None)
+    }
+
+    fn finish(&mut self) -> Result<(), DataError> {
+        if !self.rows.is_empty() {
+            let rows = std::mem::take(&mut self.rows);
+            self.tx.send(Msg::Rows(rows)).map_err(|_| gone())?;
+        }
+        self.tx.send(Msg::End).map_err(|_| gone())
+    }
+}
+
+/// Reads what the other thread sends. A sender that goes away without
+/// `End` is an error, so a failed pipeline never commits a partial load.
+struct RecvSource {
+    rx: Receiver<Msg>,
+    /// The rest of the batch being read.
+    rows: std::vec::IntoIter<Row>,
+    schema: Schema,
+    name: String,
+    /// `db-output`: convert text to the target's column types.
+    types: Vec<ColumnType>,
+    done: bool,
+}
+
+impl RecvSource {
+    fn open(rx: Receiver<Msg>, name: String) -> Result<RecvSource, String> {
+        match rx.recv() {
+            Ok(Msg::Begin(schema)) => Ok(RecvSource {
+                rx,
+                rows: Vec::new().into_iter(),
+                schema,
+                name,
+                types: Vec::new(),
+                done: false,
+            }),
+            Ok(Msg::Error(e)) => Err(e),
+            _ => Err("the pipeline stopped before sending rows".into()),
+        }
+    }
+}
+
+impl RecordSource for RecvSource {
+    fn schema(&self) -> &Schema {
+        &self.schema
+    }
+
+    fn next_item(&mut self) -> Result<Option<Item>, DataError> {
+        if self.done {
+            return Ok(None);
+        }
+        let err = |m: String| DataError::new(Location::file(&self.name), m);
+        let mut next = self.rows.next();
+        while next.is_none() {
+            match self.rx.recv() {
+                Ok(Msg::Rows(rows)) => {
+                    self.rows = rows.into_iter();
+                    next = self.rows.next();
+                }
+                Ok(Msg::End) => {
+                    self.done = true;
+                    return Ok(None);
+                }
+                Ok(Msg::Error(e)) => return Err(err(e)),
+                Ok(Msg::Begin(_)) => return Err(err("unexpected second header".into())),
+                Err(_) => return Err(err("the pipeline stopped; nothing was loaded".into())),
+            }
+        }
+        match next {
+            Some(mut row) => {
+                for (i, ty) in self.types.iter().enumerate() {
+                    if let Some(Value::Text(t)) = row.values.get(i) {
+                        match coerce(*ty, t) {
+                            Ok(v) => row.values[i] = v,
+                            Err(reason) => {
+                                let mut location = Location::file(&self.name).with_row(row.row);
+                                location.column = Some(self.schema.fields[i].name.clone());
+                                return Ok(Some(Item::Rejected(Rejected {
+                                    location,
+                                    reason,
+                                    raw: row.values.iter().map(ToString::to_string).collect(),
+                                })));
+                            }
+                        }
+                    }
+                }
+                Ok(Some(Item::Row(row)))
+            }
+            None => unreachable!("the loop above stops at a row"),
+        }
+    }
+
+    fn name(&self) -> String {
+        self.name.clone()
+    }
+}
+
+/// `db-input`: streams `query` (or the whole `table`) from the database.
+pub fn open_source(
+    url: &str,
+    query: Option<&str>,
+    table: Option<&str>,
+    point: Option<crate::checkpoint::Point>,
+) -> Result<Box<dyn RecordSource>, String> {
+    let (tx, rx) = sync_channel(QUEUE);
+    let url = url.to_string();
+    let query = query.map(str::to_string);
+    let table = table.map(str::to_string);
+    let name = table.clone().unwrap_or_else(|| "query".into());
+    let point_db = point.clone();
+    thread::spawn(move || {
+        let result = runtime().and_then(|rt| {
+            rt.block_on(async {
+                let mut db = connect(&url).await?;
+                let sql = match (&query, &table) {
+                    (Some(q), _) => q.clone(),
+                    (None, Some(t)) => db.select_all(t),
+                    (None, None) => unreachable!("checked when parsing"),
+                };
+                // Only the rows after the last checkpoint.
+                let sql = match &point_db {
+                    Some(p) => {
+                        // Rows with the same value are told apart by the
+                        // table's primary key when no key was given.
+                        if p.key().is_empty()
+                            && p.settings.lookback.is_none()
+                            && let Some(t) = &table
+                        {
+                            // Not fatal: without one, `>` on the column alone.
+                            p.default_key(db.primary_key(t).await.unwrap_or_default());
+                        }
+                        if let Some(w) = p.no_key_warning(table.as_deref()) {
+                            eprintln!("warning: {w}");
+                        }
+                        let d = db.dialect();
+                        let lit = |v: &str, kind: crate::checkpoint::Kind| {
+                            use crate::checkpoint::Kind;
+                            // Oracle does not read ISO text as a date.
+                            match (d, kind) {
+                                (Dialect::Oracle, Kind::Date) => format!("DATE {}", d.quote_str(v)),
+                                (Dialect::Oracle, Kind::Timestamp) => {
+                                    format!("TIMESTAMP {}", d.quote_str(v))
+                                }
+                                _ => d.quote_str(v),
+                            }
+                        };
+                        if d.text_order_utf16() {
+                            p.utf16_text();
+                        }
+                        match p.condition(|c| d.quote_ident(c), lit, |e| d.binary_text(e))? {
+                            Some(cond) => {
+                                format!("SELECT * FROM ({sql}) hoppin_since WHERE {cond}")
+                            }
+                            None => sql,
+                        }
+                    }
+                    None => sql,
+                };
+                db.copy_query(&sql, &mut SendSink::new(tx.clone()))
+                    .await
+                    .map_err(|e| e.to_string())
+            })
+        });
+        if let Err(e) = result {
+            let _ = tx.send(Msg::Error(e));
+        }
+    });
+    let source = RecvSource::open(rx, name)?;
+    let Some(point) = point else {
+        return Ok(Box::new(source));
+    };
+    let names: Vec<&str> = source.schema.names().collect();
+    let find = |what: &str, col: &str| -> Result<usize, String> {
+        if let Some(i) = source.schema.index_of(col) {
+            return Ok(i);
+        }
+        // Oracle names unquoted columns in upper case.
+        if let Some(i) = names.iter().position(|n| n.eq_ignore_ascii_case(col)) {
+            return Ok(i);
+        }
+        let hint = crate::suggest::closest(col, names.iter().copied())
+            .map(|c| format!(" (did you mean `{c}`?)"))
+            .unwrap_or_default();
+        Err(format!(
+            "{what} `{col}` is not in the result{hint}; columns: {}",
+            names.join(", ")
+        ))
+    };
+    let column = find("incremental column", point.column())?;
+    let key = point
+        .key()
+        .iter()
+        .map(|k| find("incremental-key column", k))
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(Box::new(Watch {
+        inner: source,
+        column,
+        key,
+        point,
+    }))
+}
+
+/// Notes the last row (by the incremental column, then the key) while rows
+/// pass.
+struct Watch {
+    inner: RecvSource,
+    column: usize,
+    key: Vec<usize>,
+    point: crate::checkpoint::Point,
+}
+
+impl RecordSource for Watch {
+    fn schema(&self) -> &Schema {
+        self.inner.schema()
+    }
+
+    fn next_item(&mut self) -> Result<Option<Item>, DataError> {
+        let item = self.inner.next_item()?;
+        if let Some(Item::Row(r)) = &item
+            && let Some(v) = r.values.get(self.column)
+        {
+            let key = self
+                .key
+                .iter()
+                .map(|&i| r.values.get(i).cloned().unwrap_or(Value::Null))
+                .collect();
+            self.point.see(v, key);
+        }
+        Ok(item)
+    }
+
+    fn name(&self) -> String {
+        self.inner.name()
+    }
+}
+
+fn load_id() -> String {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default();
+    format!(
+        "hoppin-run-{}-{:08x}",
+        now.as_secs(),
+        now.subsec_nanos() ^ std::process::id()
+    )
+}
+
+fn history_table(table: &str) -> String {
+    match table.rsplit_once('.') {
+        Some((prefix, _)) => format!("{prefix}.hoppin_load_history"),
+        None => "hoppin_load_history".into(),
+    }
+}
+
+/// `db-output`: adds the rows it is given to `table`, in one transaction
+/// that commits only on [`DbWriter::commit`] (with `truncate`, the old rows
+/// are deleted in the same transaction). Values are converted to the column
+/// types (`12,000`, `▲300`, `令和8年11月4日`); a value that does not fit stops
+/// the load and rolls it back, so the table keeps its rows. Dropping the
+/// writer without committing rolls back.
+/// How `db-output` writes: add rows (optionally after deleting all), or
+/// upsert / update / delete by key.
+#[derive(Debug, Clone, Default)]
+pub struct Write {
+    pub truncate: bool,
+    pub mode: Option<MergeMode>,
+    pub keys: Vec<String>,
+    pub update: Vec<String>,
+}
+
+pub struct DbWriter {
+    tx: Option<SyncSender<Msg>>,
+    /// Rows not sent yet.
+    rows: Vec<Row>,
+    handle: JoinHandle<Result<u64, String>>,
+    /// The database side has loaded everything and waits to commit.
+    ready: Receiver<()>,
+    /// Tells the database side to commit (dropped: roll back).
+    go: Option<SyncSender<()>>,
+    prepared: bool,
+    url: String,
+}
+
+impl DbWriter {
+    pub fn start(url: &str, table: &str, how: Write, source_name: &str) -> DbWriter {
+        let (tx, rx) = sync_channel(QUEUE);
+        let (ready_tx, ready) = sync_channel(1);
+        let (go, go_rx) = sync_channel(1);
+        let (url_, table, source_name) =
+            (url.to_string(), table.to_string(), source_name.to_string());
+        let handle = thread::spawn(move || {
+            let rt = runtime()?;
+            let gate = Gate {
+                ready: ready_tx,
+                go: go_rx,
+            };
+            rt.block_on(load(url_, table, how, source_name, rx, gate))
+        });
+        DbWriter {
+            tx: Some(tx),
+            rows: Vec::with_capacity(BATCH),
+            handle,
+            ready,
+            go: Some(go),
+            prepared: false,
+            url: url.to_string(),
+        }
+    }
+
+    /// A SQLite file allows one writer at a time: a second output into the
+    /// same file cannot prepare while this one waits to commit.
+    pub fn shares_writer_with(&self, other: &DbWriter) -> bool {
+        let file = |u: &str| {
+            u.strip_prefix("sqlite:").map(|f| {
+                f.trim_start_matches("//")
+                    .split('?')
+                    .next()
+                    .unwrap_or("")
+                    .to_string()
+            })
+        };
+        matches!((file(&self.url), file(&other.url)), (Some(a), Some(b)) if a == b)
+    }
+
+    fn send(&mut self, m: Msg) -> Result<(), String> {
+        let tx = self.tx.as_ref().ok_or("the load is finished")?;
+        if tx.send(m).is_ok() {
+            return Ok(());
+        }
+        // The database side stopped: its reason is the one to report.
+        self.tx = None;
+        Err("the database side stopped".into())
+    }
+
+    pub fn begin(&mut self, schema: &Schema) -> Result<(), String> {
+        self.send(Msg::Begin(schema.clone()))
+    }
+
+    pub fn write(&mut self, row: Row) -> Result<(), String> {
+        self.rows.push(row);
+        if self.rows.len() == BATCH {
+            let rows = std::mem::replace(&mut self.rows, Vec::with_capacity(BATCH));
+            self.send(Msg::Rows(rows))?;
+        }
+        Ok(())
+    }
+
+    /// The reason the database side stopped, after a failed `write`.
+    pub fn failure(self) -> String {
+        drop(self.tx);
+        match self.handle.join() {
+            Ok(Err(e)) => e,
+            Ok(Ok(_)) => "the database side stopped".into(),
+            Err(_) => "the database side crashed".into(),
+        }
+    }
+
+    /// Ends the rows and waits until the database side has done everything
+    /// but the COMMIT (loading, checks, merging), so that a run with
+    /// several outputs finds a missing table or a duplicate key before any
+    /// output commits.
+    pub fn prepare(&mut self) -> Result<(), String> {
+        if self.prepared {
+            return Ok(());
+        }
+        let rows = std::mem::take(&mut self.rows);
+        if (rows.is_empty() || self.send(Msg::Rows(rows)).is_ok()) && self.send(Msg::End).is_ok() {
+            drop(self.tx.take());
+            if self.ready.recv().is_ok() {
+                self.prepared = true;
+                return Ok(());
+            }
+        }
+        // The database side stopped: its reason is the one to report.
+        self.tx = None;
+        self.go = None;
+        Err(String::new())
+    }
+
+    /// Ends the rows and commits; returns the rows loaded.
+    pub fn commit(mut self) -> Result<u64, String> {
+        if self.prepare().is_err() {
+            return Err(self.failure());
+        }
+        if let Some(go) = self.go.take() {
+            let _ = go.send(());
+        }
+        self.handle
+            .join()
+            .map_err(|_| "the database side crashed".to_string())?
+    }
+
+    /// Rolls back (nothing is loaded).
+    pub fn abort(mut self) {
+        drop(self.tx.take());
+        drop(self.go.take());
+        let _ = self.handle.join();
+    }
+}
+
+/// The database side's half of [`DbWriter::prepare`].
+struct Gate {
+    ready: SyncSender<()>,
+    go: Receiver<()>,
+}
+
+async fn load(
+    url: String,
+    table: String,
+    how: Write,
+    source_name: String,
+    rx: Receiver<Msg>,
+    gate: Gate,
+) -> Result<u64, String> {
+    let mut db = connect(&url).await?;
+    let types = db
+        .column_types(&table)
+        .await
+        .map_err(|e| format!("cannot read the columns of {table}: {e}"))?;
+    if types.is_empty() {
+        return Err(format!(
+            "table {table} not found; create it first (db-output adds rows to an existing table)"
+        ));
+    }
+    let mut source = RecvSource::open(rx, source_name.clone())?;
+    let columns: Vec<String> = source
+        .schema
+        .fields
+        .iter()
+        .map(|f| f.name.clone())
+        .collect();
+    let names: Vec<String> = types.iter().map(|(n, _)| n.clone()).collect();
+    let d = db.dialect();
+    check_columns(&table, &columns, &names, d == Dialect::Postgres)?;
+    source.types = columns
+        .iter()
+        .map(|c| {
+            types
+                .iter()
+                .find(|(n, _)| n == c)
+                .or_else(|| types.iter().find(|(n, _)| n.eq_ignore_ascii_case(c)))
+                .map_or(ColumnType::Other, |(_, t)| *t)
+        })
+        .collect();
+    let target = Target {
+        table: table.clone(),
+        columns,
+        history_table: history_table(&table),
+        sum_columns: Vec::new(),
+        max_change: None,
+    };
+    let mut meta = LoadMeta::new(load_id());
+    meta.source_files = vec![source_name];
+    // Adding rows: straight into the table inside the transaction (about
+    // twice as fast as staging them first). Replacing every row: stage first,
+    // so the old rows are deleted and the new ones copied in one short step
+    // (inserting next to a million just-deleted keys is slow in InnoDB).
+    let plan = if let Some(mode) = how.mode {
+        let keys = if how.keys.is_empty() {
+            primary_key(&mut db, &table, &target.columns, mode).await?
+        } else {
+            how.keys.clone()
+        };
+        plan_merge(d, &target, &meta, mode, &keys, &how.update).map_err(|e| e.to_string())?
+    } else if how.truncate {
+        let mut plan = plan_append(d, &target, &meta).map_err(|e| e.to_string())?;
+        let at = plan
+            .steps
+            .iter()
+            .position(|s| matches!(s, Step::Begin(_)))
+            .expect("an append plan opens a transaction");
+        plan.steps.insert(
+            at + 1,
+            Step::Sql(format!("DELETE FROM {}", d.quote_name(&table))),
+        );
+        plan
+    } else {
+        plan_append_direct(d, &target, &meta, false).map_err(|e| e.to_string())?
+    };
+    // Everything up to the COMMIT, then wait for the other outputs.
+    let mut head = plan.clone();
+    let tail = match head.steps.iter().position(|s| matches!(s, Step::Commit)) {
+        Some(at) => head.steps.split_off(at),
+        None => Vec::new(),
+    };
+    let rows = run_plan(&mut db, &head, &mut source, RunOptions::default())
+        .await
+        .map(|r| r.rows)
+        .map_err(|e| e.to_string())?;
+    let go = gate.ready.send(()).is_ok() && gate.go.recv().is_ok();
+    if !go {
+        let _ = db.execute(d.rollback()).await;
+        return Err("another output failed; nothing was loaded".into());
+    }
+    let tail = hoppin_core::sql::Plan {
+        steps: tail,
+        ..plan
+    };
+    run_plan(&mut db, &tail, &mut source, RunOptions::default())
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(rows)
+}

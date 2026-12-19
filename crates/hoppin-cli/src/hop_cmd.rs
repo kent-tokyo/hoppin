@@ -1,0 +1,536 @@
+//! `hoppin hop`: Apache Hop projects.
+
+use std::path::PathBuf;
+
+pub const HELP: &str = "\
+hoppin hop: Apache Hop projects (.hpl pipelines, .hwf workflows)
+
+Usage:
+  hoppin hop analyze [--env FILE]... [--json] <project folder | file.hpl | file.hwf>
+  hoppin hop import  [--env FILE]... [-o FILE] [--force] <file.hpl | file.hwf | unit-test.json>
+  hoppin hop compare [--env FILE]... [--param NAME=VALUE]... [--ignore-order]
+                     (--hop HOP_FOLDER | --hop-output FILE) <file.hpl> [-- HOP_ARGS...]
+
+analyze   reads every pipeline and workflow (and project-config.json,
+          metadata/rdbms connections) and reports what it takes to move
+          them to Hoppin: transform and action types with Hoppin's support,
+          how many files each roadmap phase covers, and settings to check
+          (undefined variables, connections that are not defined, pipelines
+          that are run but do not exist). Nothing is changed or run.
+
+import    converts a pipeline to a Hoppin pipeline definition (run it with
+          `hoppin run`). Written next to the .hpl as <name>.hoppin.toml
+          unless -o says otherwise; an existing file is kept unless --force.
+          Settings Hoppin does not carry over are listed. Imports CSV /
+          text / Excel input, Select Values, Filter Rows (with true / false
+          targets), Add Constants, Dummy, text / Excel output and table
+          input / output, with branches, merges and error routes;
+          `analyze` says what other pipelines need. A workflow becomes a
+          Hoppin workflow, and each pipeline and workflow it runs is
+          imported next to its Hop file (existing files are kept unless
+          --force), with the unit tests it runs. A pipeline unit test
+          (metadata/unit-test/<name>.json) becomes <name>.test.toml next to
+          it, for `hoppin test`, and its pipeline is imported too.
+
+compare   runs a pipeline with Apache Hop and with Hoppin and compares the
+          two outputs row by row. --hop names the Hop folder (or set
+          HOP_HOME): Hoppin runs hop-run with --file, --runconfig local,
+          the --param values and anything after `--` (for example
+          -- -j my-project -e dev). --hop-output compares with a file Hop
+          already wrote instead. Hoppin writes its output to a temporary
+          folder, so Hop's file is kept. Numbers that are equal count as
+          equal (12000 / 12,000 / 12000.00). Exit status: 0 same,
+          2 different, 1 error.
+
+Options:
+  --env FILE   a Hop environment file (JSON with \"variables\"); its
+               variables count as defined. Can be given more than once.
+  --json       the report as JSON
+  --param NAME=VALUE  a pipeline parameter, for both runs
+  --ignore-order      sort both outputs before comparing (Hop may change the
+                      order when a transform runs in several copies)
+";
+
+pub fn run(args: &[String]) -> Result<u8, String> {
+    match args.first().map(String::as_str) {
+        None | Some("-h" | "--help" | "help") => {
+            print!("{HELP}");
+            Ok(0)
+        }
+        Some("analyze") => analyze(&args[1..]),
+        Some("import") => import(&args[1..]),
+        Some("compare") => compare(&args[1..]),
+        Some(other) => Err(format!(
+            "unknown command `hoppin hop {other}` ({})",
+            hoppin_engine::suggest::closest(other, ["analyze", "import", "compare"])
+                .map(|c| format!("did you mean `{c}`?"))
+                .unwrap_or_else(|| "commands: analyze, import, compare".into())
+        )),
+    }
+}
+
+fn analyze(args: &[String]) -> Result<u8, String> {
+    let mut env = Vec::new();
+    let mut json = false;
+    let mut path: Option<PathBuf> = None;
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "-h" | "--help" => {
+                print!("{HELP}");
+                return Ok(0);
+            }
+            "--json" => json = true,
+            "--env" => env.push(PathBuf::from(
+                it.next()
+                    .ok_or("--env needs a file (a Hop environment JSON file)")?,
+            )),
+            s if s.starts_with('-') => {
+                return Err(format!("unknown option {s} (see `hoppin hop --help`)"));
+            }
+            s => {
+                if let Some(p) = &path {
+                    return Err(format!(
+                        "give one project folder or file (got {} and {s})",
+                        p.display()
+                    ));
+                }
+                path = Some(PathBuf::from(s));
+            }
+        }
+    }
+    let path = path.ok_or(
+        "give a Hop project folder or a .hpl / .hwf file, for example: hoppin hop analyze ./hop-project",
+    )?;
+    let report = hoppin_hop::analyze(&path, &env)?;
+    if json {
+        let s = serde_json::to_string_pretty(&report).map_err(|e| e.to_string())?;
+        println!("{s}");
+    } else {
+        print!("{}", report.to_text());
+    }
+    Ok(0)
+}
+
+fn import(args: &[String]) -> Result<u8, String> {
+    let mut env = Vec::new();
+    let mut out: Option<PathBuf> = None;
+    let mut force = false;
+    let mut path: Option<PathBuf> = None;
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "-h" | "--help" => {
+                print!("{HELP}");
+                return Ok(0);
+            }
+            "--force" => force = true,
+            "-o" | "--output" => {
+                out = Some(PathBuf::from(it.next().ok_or("-o needs a file name")?))
+            }
+            "--env" => env.push(PathBuf::from(
+                it.next()
+                    .ok_or("--env needs a file (a Hop environment JSON file)")?,
+            )),
+            s if s.starts_with('-') => {
+                return Err(format!("unknown option {s} (see `hoppin hop --help`)"));
+            }
+            s => {
+                if path.is_some() {
+                    return Err("give one .hpl or .hwf file".into());
+                }
+                path = Some(PathBuf::from(s));
+            }
+        }
+    }
+    let path = path.ok_or("give a .hpl or .hwf file, for example: hoppin hop import sales.hpl")?;
+    let is_test = hoppin_hop::import_test::is_unit_test(&path);
+    let kind = if is_test {
+        hoppin_hop::model::Kind::Workflow
+    } else {
+        hoppin_hop::model::HopFile::read(&path)
+            .map_err(|e| format!("{}: {e}", path.display()))?
+            .kind
+    };
+    let out = out.unwrap_or_else(|| default_output(&path));
+    if out.exists() && !force {
+        return Err(format!(
+            "{} already exists; use --force to replace it or -o for another name",
+            out.display()
+        ));
+    }
+    if !is_test && kind == hoppin_hop::model::Kind::Pipeline {
+        let imported = hoppin_hop::import::import(&path, &env)?;
+        write_imported(
+            &path,
+            &out,
+            imported.definition.to_toml(),
+            &imported.notes,
+            &format!("{} steps", imported.definition.steps.len()),
+        )?;
+        println!("Run it with: hoppin run {}", out.display());
+        return Ok(0);
+    }
+    // A workflow, then every pipeline and workflow it runs.
+    let mut failed = 0;
+    let mut done: Vec<PathBuf> = Vec::new();
+    let mut queue = vec![(path.clone(), out.clone())];
+    while let Some((src, dst)) = queue.pop() {
+        let key = src.canonicalize().unwrap_or(src.clone());
+        if done.contains(&key) {
+            continue;
+        }
+        done.push(key);
+        let top = src == path;
+        if !top {
+            if !src.exists() {
+                eprintln!(
+                    "  warning: {} does not exist; it is run by the workflow",
+                    src.display()
+                );
+                failed += 1;
+                continue;
+            }
+            if dst.exists() && !force {
+                println!(
+                    "{} -> {} kept (it exists; --force replaces it)",
+                    src.display(),
+                    dst.display()
+                );
+                continue;
+            }
+        }
+        let result = if src.extension().is_some_and(|e| e == "json") {
+            hoppin_hop::import_test::import_test(&src).map(|i| {
+                let n = format!("{} expected data sets", i.test.expect.len());
+                (
+                    hoppin_engine::unit_test::to_toml(&i.test),
+                    i.notes,
+                    n,
+                    i.runs,
+                )
+            })
+        } else {
+            match hoppin_hop::model::HopFile::read(&src).map(|f| f.kind) {
+                Ok(hoppin_hop::model::Kind::Pipeline) => hoppin_hop::import::import(&src, &env)
+                    .map(|i| {
+                        let n = format!("{} steps", i.definition.steps.len());
+                        (i.definition.to_toml(), i.notes, n, Vec::new())
+                    }),
+                Ok(hoppin_hop::model::Kind::Workflow) => {
+                    hoppin_hop::import_wf::import_workflow(&src, &env).map(|i| {
+                        let n = format!("{} actions", i.definition.actions.len());
+                        (i.definition.to_toml(), i.notes, n, i.runs)
+                    })
+                }
+                Err(e) => Err(e),
+            }
+        };
+        match result {
+            Ok((text, notes, count, runs)) => {
+                write_imported(&src, &dst, text, &notes, &count)?;
+                for r in runs.into_iter().rev() {
+                    let d = default_output(&r);
+                    queue.push((r, d));
+                }
+            }
+            Err(e) if top => return Err(e),
+            Err(e) => {
+                eprintln!("  warning: {} was not imported: {e}", src.display());
+                failed += 1;
+            }
+        }
+    }
+    if failed > 0 {
+        eprintln!(
+            "{failed} file(s) the workflow runs were not imported; the workflow fails at those actions until they are"
+        );
+    }
+    if is_test {
+        println!("Run it with: hoppin test {}", out.display());
+    } else {
+        println!("Run it with: hoppin run {}", out.display());
+    }
+    Ok(0)
+}
+
+/// `sales.hpl` -> `sales.hoppin.toml` in the same folder (a unit test
+/// `x.json` -> `x.test.toml`).
+pub(crate) fn default_output(path: &std::path::Path) -> PathBuf {
+    if path.extension().is_some_and(|e| e == "json") {
+        return hoppin_hop::import_test::test_file_name(path);
+    }
+    let stem = path
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    path.with_file_name(format!("{stem}.hoppin.toml"))
+}
+
+/// Writes an imported definition with its notes as a comment on top.
+fn write_imported(
+    path: &std::path::Path,
+    out: &std::path::Path,
+    mut text: String,
+    notes: &[String],
+    count: &str,
+) -> Result<(), String> {
+    let same_folder =
+        out.parent().map(|p| p.canonicalize().ok()) == path.parent().map(|p| p.canonicalize().ok());
+    if !notes.is_empty() {
+        let mut head = String::from("# Imported from ");
+        head.push_str(
+            &path
+                .file_name()
+                .map(|s| s.to_string_lossy().into_owned())
+                .unwrap_or_default(),
+        );
+        head.push_str(". Not carried over:\n");
+        for n in notes {
+            head.push_str("#   ");
+            head.push_str(n);
+            head.push('\n');
+        }
+        text = head + &text;
+    }
+    std::fs::write(out, text).map_err(|e| format!("{}: {e}", out.display()))?;
+    println!("{} -> {} ({count})", path.display(), out.display());
+    for n in notes {
+        println!("  note: {n}");
+    }
+    if !same_folder {
+        println!(
+            "  note: relative paths in the definition are relative to its own folder ({})",
+            out.parent()
+                .map(|p| p.display().to_string())
+                .unwrap_or_default()
+        );
+    }
+    Ok(())
+}
+
+fn compare(args: &[String]) -> Result<u8, String> {
+    use hoppin_engine::compare::{CompareOptions, compare};
+    use hoppin_engine::runner::{self, Endpoint, RunOptions};
+
+    let mut env = Vec::new();
+    let mut params = Vec::new();
+    let mut hop: Option<PathBuf> = None;
+    let mut hop_output: Option<PathBuf> = None;
+    let mut ignore_order = false;
+    let mut path: Option<PathBuf> = None;
+    let mut hop_args: Vec<String> = Vec::new();
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "-h" | "--help" => {
+                print!("{HELP}");
+                return Ok(0);
+            }
+            "--" => {
+                hop_args = it.by_ref().cloned().collect();
+            }
+            "--ignore-order" => ignore_order = true,
+            "--env" => env.push(PathBuf::from(
+                it.next()
+                    .ok_or("--env needs a file (a Hop environment JSON file)")?,
+            )),
+            "--hop" => {
+                hop = Some(PathBuf::from(
+                    it.next().ok_or("--hop needs the Hop folder")?,
+                ))
+            }
+            "--hop-output" => {
+                hop_output = Some(PathBuf::from(
+                    it.next().ok_or("--hop-output needs the file Hop wrote")?,
+                ))
+            }
+            "--param" | "-p" => {
+                let v = it.next().ok_or("--param needs NAME=VALUE")?;
+                let (k, v) = v
+                    .split_once('=')
+                    .ok_or_else(|| format!("--param {v}: write NAME=VALUE"))?;
+                params.push((k.trim().to_string(), v.to_string()));
+            }
+            s if s.starts_with('-') => {
+                return Err(format!("unknown option {s} (see `hoppin hop --help`)"));
+            }
+            s => {
+                if path.is_some() {
+                    return Err("give one .hpl or .hwf file".into());
+                }
+                path = Some(PathBuf::from(s));
+            }
+        }
+    }
+    let path =
+        path.ok_or("give a .hpl file, for example: hoppin hop compare --hop ~/hop sales.hpl")?;
+    let imported = hoppin_hop::import::import(&path, &env)?;
+    let def = imported.definition;
+    let base_dir = hoppin_core::paths::canonicalize(&path)
+        .ok()
+        .and_then(|p| p.parent().map(PathBuf::from))
+        .unwrap_or_default();
+    let opts = RunOptions {
+        base_dir,
+        params: params.clone(),
+        use_env: true,
+        env_file: Vec::new(),
+        // A comparison reads everything and leaves the saved checkpoints alone.
+        state_file: Some(
+            std::env::temp_dir().join(format!("hoppin-compare-{}.state.json", std::process::id())),
+        ),
+        full: true,
+        progress: None,
+        cancel: None,
+        reject_file: None,
+        resume_from: None,
+        result_rows: None,
+        capture: None,
+    };
+    let plan = runner::plan(&def, &opts)?;
+    let [(out_name, out_end)] = &plan.outputs[..] else {
+        return Err(format!(
+            "the pipeline has {} outputs; compare works with one output now",
+            plan.outputs.len()
+        ));
+    };
+    let Endpoint::File(hop_file) = out_end.clone() else {
+        return Err(
+            "compare works with file outputs (text / Excel) now; comparing tables comes later"
+                .into(),
+        );
+    };
+    let out_step = plan
+        .steps
+        .iter()
+        .find(|s| s.name == *out_name)
+        .expect("listed")
+        .clone();
+
+    // Hop's side.
+    let hop_file = match (hop_output, hop) {
+        (Some(f), _) => f,
+        (None, hop) => {
+            let dir = hop
+                .or_else(|| std::env::var_os("HOP_HOME").map(PathBuf::from))
+                .ok_or(
+                    "give --hop <Hop folder> (or set HOP_HOME) to run the pipeline with Hop, \
+                     or --hop-output <file> with what Hop already wrote",
+                )?;
+            run_hop(&dir, &path, &params, &hop_args, &hop_file)?;
+            hop_file
+        }
+    };
+    if !hop_file.is_file() {
+        return Err(format!("{}: the file does not exist", hop_file.display()));
+    }
+
+    // Hoppin's side, into a temporary folder.
+    let tmp = std::env::temp_dir().join(format!("hoppin-compare-{}", std::process::id()));
+    std::fs::create_dir_all(&tmp).map_err(|e| format!("{}: {e}", tmp.display()))?;
+    let name = hop_file
+        .file_name()
+        .map(|n| n.to_os_string())
+        .unwrap_or_else(|| "output".into());
+    let ours = tmp.join(name);
+    let ran = runner::run(&runner::with_output_file(&def, &ours)?, &opts)?;
+    let r = &ran.report;
+    println!(
+        "Hoppin: {} rows read, {} written, {} left out by filters, {} rejected -> {}",
+        r.read,
+        r.written,
+        r.skipped,
+        r.rejected,
+        ours.display()
+    );
+
+    let mut left = runner::read_output(&out_step, &hop_file)?;
+    let mut right = runner::read_output(&out_step, &ours)?;
+    let c = compare(
+        left.as_mut(),
+        right.as_mut(),
+        CompareOptions {
+            ignore_order,
+            ..CompareOptions::default()
+        },
+    )
+    .map_err(|e| e.to_string())?;
+    println!(
+        "Hop:    {} rows in {}\nHoppin: {} rows",
+        c.left_rows,
+        hop_file.display(),
+        c.right_rows
+    );
+    for n in &c.column_notes {
+        println!("  {n}");
+    }
+    if c.is_same() {
+        println!("same: every row matches");
+        return Ok(0);
+    }
+    println!(
+        "different: {} row(s) differ (first = Hop, second = Hoppin)",
+        c.different_rows
+    );
+    for d in &c.differences {
+        println!("  {d}");
+    }
+    if c.different_rows as usize > c.differences.len() {
+        println!("  ...");
+    }
+    if !ignore_order && c.left_rows == c.right_rows && c.different_rows > 0 {
+        println!("If only the row order differs, try --ignore-order.");
+    }
+    Ok(2)
+}
+
+/// Runs `hop-run` from the Hop folder `dir` and checks that it wrote `out`.
+fn run_hop(
+    dir: &std::path::Path,
+    hpl: &std::path::Path,
+    params: &[(String, String)],
+    extra: &[String],
+    out: &std::path::Path,
+) -> Result<(), String> {
+    let script = dir.join(if cfg!(windows) {
+        "hop-run.bat"
+    } else {
+        "hop-run.sh"
+    });
+    if !script.is_file() {
+        return Err(format!(
+            "{} not found; --hop (or HOP_HOME) must be the Apache Hop folder",
+            script.display()
+        ));
+    }
+    let hpl =
+        hoppin_core::paths::canonicalize(hpl).map_err(|e| format!("{}: {e}", hpl.display()))?;
+    let before = std::fs::metadata(out).and_then(|m| m.modified()).ok();
+    let mut cmd = std::process::Command::new(&script);
+    cmd.current_dir(dir)
+        .arg(format!("--file={}", hpl.display()))
+        .arg("--runconfig=local");
+    if !params.is_empty() {
+        let list: Vec<String> = params.iter().map(|(k, v)| format!("{k}={v}")).collect();
+        cmd.arg(format!("--parameters={}", list.join(",")));
+    }
+    cmd.args(extra);
+    println!("Hop: running {} ...", script.display());
+    let status = cmd
+        .status()
+        .map_err(|e| format!("cannot run {}: {e}", script.display()))?;
+    if !status.success() {
+        return Err(format!(
+            "Hop failed ({status}); see its log above. Nothing was compared"
+        ));
+    }
+    let after = std::fs::metadata(out).and_then(|m| m.modified()).ok();
+    if after.is_none() || after == before {
+        return Err(format!(
+            "Hop finished but did not write {}; if Hop writes elsewhere (other variables or environment), use --hop-output",
+            out.display()
+        ));
+    }
+    Ok(())
+}

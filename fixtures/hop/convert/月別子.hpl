@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<pipeline>
+  <info>
+    <name>月別子</name>
+    <parameters>
+      <parameter><name>YM</name><default_value>000000</default_value></parameter>
+    </parameters>
+  </info>
+  <order>
+    <hop><from>変数</from><to>出力</to><enabled>Y</enabled></hop>
+  </order>
+  <transform>
+    <name>変数</name>
+    <type>GetVariable</type>
+    <fields>
+      <field><name>年月</name><variable>${YM}</variable><type>String</type><length>-1</length><precision>-1</precision></field>
+      <field><name>部門</name><variable>${部門}</variable><type>String</type><length>-1</length><precision>-1</precision></field>
+    </fields>
+  </transform>
+  <transform>
+    <name>出力</name>
+    <type>TextFileOutput</type>
+    <separator>,</separator>
+    <enclosure>"</enclosure>
+    <header>Y</header>
+    <encoding>UTF-8</encoding>
+    <file><name>${Internal.Entry.Current.Folder}/out/月別_${YM}</name><extention>csv</extention></file>
+    <fields/>
+  </transform>
+</pipeline>

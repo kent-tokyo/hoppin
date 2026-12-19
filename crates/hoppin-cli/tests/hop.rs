@@ -1,0 +1,1151 @@
+//! `hoppin hop analyze` on the sample Hop project in `fixtures/hop`.
+
+use std::path::PathBuf;
+use std::process::Command;
+
+fn fixture() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/hop/sales-project")
+}
+
+fn hoppin(args: &[&str]) -> (bool, String, String) {
+    let out = Command::new(env!("CARGO_BIN_EXE_hoppin"))
+        .args(args)
+        .output()
+        .unwrap();
+    (
+        out.status.success(),
+        String::from_utf8(out.stdout).unwrap(),
+        String::from_utf8(out.stderr).unwrap(),
+    )
+}
+
+#[test]
+fn analyze_text() {
+    let dir = fixture();
+    let (ok, out, err) = hoppin(&["hop", "analyze", dir.to_str().unwrap()]);
+    assert!(ok, "{err}");
+    assert!(out.contains("Pipelines            2"), "{out}");
+    assert!(
+        out.contains("with a Hoppin equivalent  10 (100.0%)"),
+        "{out}"
+    );
+    assert!(
+        out.contains("pipelines/01-load-sales.hpl  [Ready]"),
+        "{out}"
+    );
+    assert!(
+        out.contains("02-monthly-summary.hpl  [Partial]")
+            && out.contains("main.hwf  [Unsupported]")
+            && out.contains("roadmap Phases 1-7 released")
+            && !out.contains("Phases 1 and 2 are released"),
+        "{out}"
+    );
+    assert!(!out.contains("Phase 3:"), "{out}");
+    assert!(
+        out.contains("connection `legacy` is GOOGLEBIGQUERY"),
+        "{out}"
+    );
+    assert!(
+        out.contains("03-inventory.hpl, which does not exist"),
+        "{out}"
+    );
+    assert!(out.contains("${OUTPUT_DIR}"), "{out}");
+}
+
+#[test]
+fn analyze_json_and_env_file() {
+    let dir = fixture();
+    let env = std::env::temp_dir().join(format!("hoppin-hop-env-{}.json", std::process::id()));
+    std::fs::write(
+        &env,
+        r#"{"variables":[{"name":"OUTPUT_DIR","value":"/out"}]}"#,
+    )
+    .unwrap();
+    let (ok, out, err) = hoppin(&[
+        "hop",
+        "analyze",
+        "--json",
+        "--env",
+        env.to_str().unwrap(),
+        dir.join("pipelines/02-monthly-summary.hpl")
+            .to_str()
+            .unwrap(),
+    ]);
+    let _ = std::fs::remove_file(&env);
+    assert!(ok, "{err}");
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(v["summary"]["pipelines"], 1);
+    assert_eq!(v["files"][0]["ready_after"], 5);
+    assert_eq!(
+        v["files"][0]["warnings"].as_array().unwrap().len(),
+        0,
+        "{out}"
+    );
+    assert_eq!(v["project"]["has_config"], true);
+}
+
+#[test]
+fn friendly_errors() {
+    let (ok, _, err) = hoppin(&["hop", "analyze"]);
+    assert!(
+        !ok && err.contains("hoppin hop analyze ./hop-project"),
+        "{err}"
+    );
+    let (ok, _, err) = hoppin(&["hop", "analyze", "/no/such/folder"]);
+    assert!(!ok && err.contains("does not exist"), "{err}");
+    let (ok, _, err) = hoppin(&["hop", "compair", "x.hpl"]);
+    assert!(!ok && err.contains("did you mean `compare`?"), "{err}");
+    let (ok, out, _) = hoppin(&["hop", "--help"]);
+    assert!(ok && out.contains("hoppin hop analyze"));
+}
+
+fn temp_copy(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("hoppin-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let src = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/hop/convert");
+    for e in std::fs::read_dir(src).unwrap() {
+        let e = e.unwrap();
+        std::fs::copy(e.path(), dir.join(e.file_name())).unwrap();
+    }
+    dir
+}
+
+#[test]
+fn import_then_run() {
+    let dir = temp_copy("import");
+    let hpl = dir.join("売上変換.hpl");
+    let (ok, out, err) = hoppin(&["hop", "import", hpl.to_str().unwrap()]);
+    assert!(ok, "{err}");
+    assert!(out.contains("(6 steps)"), "{out}");
+    let toml = dir.join("売上変換.hoppin.toml");
+    let text = std::fs::read_to_string(&toml).unwrap();
+    assert!(
+        text.contains(r#"condition = '(金額 >= 0) and (区分 in ("通常", "返品"))'"#),
+        "{text}"
+    );
+    assert!(text.contains(r#"file = "out/売上_${YM}.csv""#), "{text}");
+
+    // A second import keeps the file unless --force.
+    let (ok, _, err) = hoppin(&["hop", "import", hpl.to_str().unwrap()]);
+    assert!(!ok && err.contains("--force"), "{err}");
+
+    let (ok, out, err) = hoppin(&["run", "--check", toml.to_str().unwrap()]);
+    assert!(ok, "{err}");
+    assert!(
+        out.contains(
+            "取込区分 (constant): SALES_NO string, AMOUNT string, 区分 string, 取込区分 string"
+        ),
+        "{out}"
+    );
+    assert!(!dir.join("out").exists());
+
+    let out_csv = dir.join("out/売上_202611.csv");
+    let res = Command::new(env!("CARGO_BIN_EXE_hoppin"))
+        .args(["run", toml.to_str().unwrap()])
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8(res.stdout).unwrap();
+    let stderr = String::from_utf8(res.stderr).unwrap();
+    assert_eq!(res.status.code(), Some(2), "{stdout}{stderr}");
+    assert!(
+        stdout.contains("6 rows read, 2 written, 3 left out by filters, 1 rejected"),
+        "{stdout}"
+    );
+    assert!(
+        stderr.contains("金額チェック, row 6, column 金額: column `金額` is `abc`, not a number"),
+        "{stderr}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&out_csv).unwrap(),
+        "SALES_NO,AMOUNT,区分,取込区分\nS-0001,\"12,000\",通常,月次\nS-0006,1980,通常,月次\n"
+    );
+
+    let (ok, _, err) = hoppin(&["run", "--param", "YM=202612", toml.to_str().unwrap()]);
+    assert!(
+        !ok && err.contains("売上_202612.csv: the file does not exist"),
+        "{err}"
+    );
+    let (ok, _, err) = hoppin(&["run", "--param", "ym=1", toml.to_str().unwrap()]);
+    assert!(
+        !ok && err.contains("unknown parameter ym (did you mean YM?)"),
+        "{err}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn import_explains_what_is_missing() {
+    let dir = fixture();
+    let (ok, _, err) = hoppin(&[
+        "hop",
+        "import",
+        dir.join("pipelines/02-monthly-summary.hpl")
+            .to_str()
+            .unwrap(),
+    ]);
+    assert!(!ok, "{err}");
+    assert!(
+        err.contains("商品マスター (TableInput): connection `legacy` is GOOGLEBIGQUERY")
+            && !err.contains("MergeJoin"),
+        "{err}"
+    );
+    let (ok, _, err) = hoppin(&["hop", "import", dir.join("main.hwf").to_str().unwrap()]);
+    assert!(
+        !ok && err.contains("失敗通知 (EVAL): needs a rewrite (JavaScript)"),
+        "{err}"
+    );
+}
+
+/// TableOutput / TableInput through a SQLite connection of the project.
+#[test]
+fn import_database_steps() {
+    let src = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/hop/db-project");
+    let dir = std::env::temp_dir().join(format!("hoppin-hop-db-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    copy_dir(&src, &dir);
+    let url = format!("sqlite://{}?mode=rwc", dir.join("sales.db").display());
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(async {
+            let mut db = hoppin_db::Db::connect(&url).await.unwrap();
+            db.execute("CREATE TABLE sales (sales_no TEXT, amount INTEGER)")
+                .await
+                .unwrap();
+            db.execute("INSERT INTO sales VALUES ('OLD', 1)")
+                .await
+                .unwrap();
+            db.execute(
+                "CREATE TABLE dim_kind (kind_tk INTEGER, version INTEGER, date_from TEXT, date_to TEXT, kind TEXT)",
+            )
+            .await
+            .unwrap();
+        });
+    let p = |n: &str| dir.join(n).to_str().unwrap().to_string();
+
+    let (ok, _, err) = hoppin(&["hop", "import", &p("売上登録.hpl")]);
+    assert!(ok, "{err}");
+    let text = std::fs::read_to_string(dir.join("売上登録.hoppin.toml")).unwrap();
+    assert!(
+        text.contains(r#"LOCAL_URL = "sqlite://${DB_FILE}""#),
+        "{text}"
+    );
+    assert!(
+        text.contains(r#"DB_FILE = "${PROJECT_HOME}/sales.db""#),
+        "{text}"
+    );
+    // The project folder is the definition's own folder, not a fixed path.
+    assert!(text.contains(r#"PROJECT_HOME = "${HOPPIN_DIR}""#), "{text}");
+    assert!(text.contains("truncate = true"), "{text}");
+    let (ok, out, err) = hoppin(&["run", &p("売上登録.hoppin.toml")]);
+    assert!(ok, "{out}{err}");
+    assert!(out.contains("3 rows read, 3 written"), "{out}");
+
+    // A MySQL bulk loader becomes db-output (adds the rows: 3 + 3).
+    let (ok, out, err) = hoppin(&["hop", "import", &p("売上一括登録.hpl")]);
+    assert!(ok && out.contains("bulk loads use db-output"), "{out}{err}");
+    let text = std::fs::read_to_string(dir.join("売上一括登録.hoppin.toml")).unwrap();
+    assert!(text.contains("type = \"db-output\""), "{text}");
+    assert!(!text.contains("truncate = true"), "{text}");
+    let (ok, out, err) = hoppin(&["run", &p("売上一括登録.hoppin.toml")]);
+    assert!(ok && out.contains("3 rows read, 3 written"), "{out}{err}");
+    let (ok, out, err) = hoppin(&["run", &p("売上登録.hoppin.toml")]);
+    assert!(ok, "{out}{err}");
+
+    // Insert / update by key: running it twice changes nothing more.
+    let (ok, out, err) = hoppin(&["hop", "import", &p("売上更新.hpl")]);
+    assert!(ok && out.contains("upsert by key"), "{out}{err}");
+    let text = std::fs::read_to_string(dir.join("売上更新.hoppin.toml")).unwrap();
+    assert!(
+        text.contains("mode = \"upsert\"\nkeys = [\"sales_no\"]\nupdate = [\"amount\"]"),
+        "{text}"
+    );
+    for _ in 0..2 {
+        let (ok, out, err) = hoppin(&["run", &p("売上更新.hoppin.toml")]);
+        assert!(ok && out.contains("3 rows read, 3 written"), "{out}{err}");
+    }
+
+    let (ok, _, err) = hoppin(&["hop", "import", &p("売上抽出.hpl")]);
+    assert!(ok, "{err}");
+    let (ok, out, err) = hoppin(&["run", "--param", "MIN=1", &p("売上抽出.hoppin.toml")]);
+    assert!(ok, "{out}{err}");
+    // OLD was removed by the truncate; ▲300 was loaded as -300.
+    assert_eq!(
+        std::fs::read_to_string(dir.join("out/抽出.csv")).unwrap(),
+        "sales_no,amount\nS-0001,12000\nS-0003,1980\n"
+    );
+
+    // A database lookup reads the table once; the default fits the column
+    // type, so `未登録` stops the run before it starts.
+    let (ok, _, err) = hoppin(&["hop", "import", &p("売上照会.hpl")]);
+    assert!(ok, "{err}");
+    let text = std::fs::read_to_string(dir.join("売上照会.hoppin.toml")).unwrap();
+    assert!(text.contains("type = \"db-lookup\""), "{text}");
+    let (ok, out, err) = hoppin(&["run", &p("売上照会.hoppin.toml")]);
+    assert!(
+        !ok && err.contains("登録金額") && err.contains("default"),
+        "{out}{err}"
+    );
+    std::fs::write(
+        dir.join("売上照会.hoppin.toml"),
+        text.replace("未登録", "0"),
+    )
+    .unwrap();
+    let (ok, out, err) = hoppin(&["run", &p("売上照会.hoppin.toml")]);
+    assert!(ok, "{out}{err}");
+    assert_eq!(
+        std::fs::read_to_string(dir.join("out/照会.csv")).unwrap(),
+        "伝票番号,区分,金額,登録金額\nS-0001,通常,\"12,000\",12000\nS-0002,返品,▲300,-300\nS-0003,通常,1980,1980\n"
+    );
+
+    // A dimension gets one version per new key; the run writes them.
+    let (ok, _, err) = hoppin(&["hop", "import", &p("区分ディメンション.hpl")]);
+    assert!(ok, "{err}");
+    let text = std::fs::read_to_string(dir.join("区分ディメンション.hoppin.toml")).unwrap();
+    assert!(text.contains("type = \"dimension\""), "{text}");
+    for _ in 0..2 {
+        let (ok, out, err) = hoppin(&["run", &p("区分ディメンション.hoppin.toml")]);
+        assert!(ok, "{out}{err}");
+        assert_eq!(
+            std::fs::read_to_string(dir.join("out/区分.csv")).unwrap(),
+            "伝票番号,区分,金額,区分キー\nS-0001,通常,\"12,000\",1\nS-0002,返品,▲300,2\nS-0003,通常,1980,1\n"
+        );
+    }
+
+    // An encrypted password stays out of the file.
+    let (ok, out, err) = hoppin(&["hop", "import", &p("本番抽出.hpl")]);
+    assert!(ok, "{err}");
+    assert!(out.contains("set DWH_URL with the password"), "{out}");
+    let text = std::fs::read_to_string(dir.join("本番抽出.hoppin.toml")).unwrap();
+    assert!(
+        text.contains(r#"DWH_URL = "postgres://etl@db.example.internal:5432/dwh""#),
+        "{text}"
+    );
+    assert!(!text.contains("Encrypted"), "{text}");
+
+    // Delete by key empties the table; the extract then finds nothing.
+    let (ok, out, err) = hoppin(&["hop", "import", &p("売上削除.hpl")]);
+    assert!(ok, "{out}{err}");
+    let (ok, out, err) = hoppin(&["run", &p("売上削除.hoppin.toml")]);
+    assert!(ok, "{out}{err}");
+    let (ok, out, err) = hoppin(&["run", "--param", "MIN=1", &p("売上抽出.hoppin.toml")]);
+    assert!(ok, "{out}{err}");
+    assert_eq!(
+        std::fs::read_to_string(dir.join("out/抽出.csv")).unwrap(),
+        "sales_no,amount\n"
+    );
+
+    let (ok, _, err) = hoppin(&["hop", "import", &p("旧システム.hpl")]);
+    assert!(
+        !ok && err.contains("connection `legacy` is GOOGLEBIGQUERY"),
+        "{err}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+fn copy_dir(from: &std::path::Path, to: &std::path::Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for e in std::fs::read_dir(from).unwrap() {
+        let e = e.unwrap();
+        if e.file_type().unwrap().is_dir() {
+            copy_dir(&e.path(), &to.join(e.file_name()));
+        } else {
+            std::fs::copy(e.path(), to.join(e.file_name())).unwrap();
+        }
+    }
+}
+
+#[test]
+fn compare_with_hop_output() {
+    let dir = temp_copy("compare");
+    let hpl = dir.join("売上変換.hpl");
+    let hop_out = dir.join("hop.csv");
+    // What Hop wrote: plain numbers where Hoppin keeps `12,000`.
+    std::fs::write(
+        &hop_out,
+        "SALES_NO,AMOUNT,区分,取込区分\nS-0001,12000,通常,月次\nS-0006,1980,通常,月次\n",
+    )
+    .unwrap();
+    let args = |extra: &[&str]| {
+        let mut a = vec!["hop", "compare", "--hop-output", hop_out.to_str().unwrap()];
+        a.extend_from_slice(extra);
+        a.push(hpl.to_str().unwrap());
+        a.iter().map(|s| s.to_string()).collect::<Vec<_>>()
+    };
+    let run = |a: Vec<String>| {
+        let o = Command::new(env!("CARGO_BIN_EXE_hoppin"))
+            .args(a)
+            .output()
+            .unwrap();
+        (
+            o.status.code(),
+            String::from_utf8(o.stdout).unwrap() + &String::from_utf8(o.stderr).unwrap(),
+        )
+    };
+    let (code, out) = run(args(&[]));
+    assert_eq!(code, Some(0), "{out}");
+    assert!(out.contains("same: every row matches"), "{out}");
+    // Hop's own output file is not touched; Hoppin wrote elsewhere.
+    assert!(!dir.join("out").exists());
+
+    std::fs::write(
+        &hop_out,
+        "SALES_NO,AMOUNT,区分,取込区分\nS-0006,1980,通常,月次\nS-0001,12001,通常,月次\n",
+    )
+    .unwrap();
+    let (code, out) = run(args(&[]));
+    assert_eq!(code, Some(2), "{out}");
+    assert!(out.contains("2 row(s) differ"), "{out}");
+    assert!(out.contains("try --ignore-order"), "{out}");
+    let (code, out) = run(args(&["--ignore-order"]));
+    assert_eq!(code, Some(2), "{out}");
+    assert!(
+        out.contains(r#"row 1, column `AMOUNT`: "12001" vs "12,000""#),
+        "{out}"
+    );
+
+    let (ok, _, err) = hoppin(&["hop", "compare", hpl.to_str().unwrap()]);
+    assert!(!ok && err.contains("--hop-output"), "{err}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// `--hop`: runs hop-run.sh (here a stand-in script) with the parameters.
+#[cfg(unix)]
+#[test]
+fn compare_runs_hop() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = temp_copy("compare-run");
+    let hop = dir.join("hop");
+    std::fs::create_dir_all(&hop).unwrap();
+    let script = hop.join("hop-run.sh");
+    std::fs::write(
+        &script,
+        format!(
+            "#!/bin/sh\necho \"$@\" > '{args}'\nmkdir -p '{out}'\nprintf 'SALES_NO,AMOUNT,区分,取込区分\\nS-0001,12000,通常,月次\\nS-0006,1980,通常,月次\\n' > '{out}/売上_202611.csv'\n",
+            args = dir.join("args.txt").display(),
+            out = dir.join("out").display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let hpl = dir.join("売上変換.hpl");
+    let o = Command::new(env!("CARGO_BIN_EXE_hoppin"))
+        .args([
+            "hop",
+            "compare",
+            "--hop",
+            hop.to_str().unwrap(),
+            "--param",
+            "YM=202611",
+            hpl.to_str().unwrap(),
+            "--",
+            "-j",
+            "sales",
+        ])
+        .output()
+        .unwrap();
+    let out = String::from_utf8(o.stdout).unwrap() + &String::from_utf8(o.stderr).unwrap();
+    assert_eq!(o.status.code(), Some(0), "{out}");
+    let args = std::fs::read_to_string(dir.join("args.txt")).unwrap();
+    assert!(
+        args.contains("--runconfig=local --parameters=YM=202611 -j sales"),
+        "{args}"
+    );
+    assert!(args.contains("売上変換.hpl"), "{args}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Filter routes (true / false), an error route and a copy branch.
+#[test]
+fn import_branches_and_routes() {
+    let dir = temp_copy("branches");
+    let hpl = dir.join("売上振分.hpl");
+    let (ok, _, err) = hoppin(&["hop", "import", hpl.to_str().unwrap()]);
+    assert!(ok, "{err}");
+    let text = std::fs::read_to_string(dir.join("売上振分.hoppin.toml")).unwrap();
+    assert!(text.contains("when = \"false\""), "{text}");
+    assert!(text.contains("when = \"error\""), "{text}");
+    assert!(!text.contains("send = "), "{text}");
+    let (ok, out, err) = hoppin(&["run", dir.join("売上振分.hoppin.toml").to_str().unwrap()]);
+    assert!(ok, "{out}{err}");
+    assert!(
+        out.contains("金額チェック (filter): 6 in, 3 out, 2 to false route, 1 to error route"),
+        "{out}"
+    );
+    let read = |f: &str| std::fs::read_to_string(dir.join("out").join(f)).unwrap();
+    assert_eq!(read("通常.csv").lines().count(), 4);
+    assert_eq!(read("マイナス.csv").lines().count(), 3);
+    assert_eq!(read("控え.csv").lines().count(), 7);
+    // Hop's error field names.
+    let errors = read("エラー.csv");
+    assert!(
+        errors.starts_with("伝票番号,区分,金額,備考,errors,error_text,error_field\n"),
+        "{errors}"
+    );
+    assert!(
+        errors.contains("S-0005,返品,abc,金額が数字でない,1,\"column `金額` is `abc`"),
+        "{errors}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn import_value_transforms() {
+    let dir = temp_copy("calc");
+    let hpl = dir.join("売上計算.hpl");
+    let (ok, _, err) = hoppin(&["hop", "import", hpl.to_str().unwrap()]);
+    assert!(ok, "{err}");
+    let toml = dir.join("売上計算.hoppin.toml");
+    let text = std::fs::read_to_string(&toml).unwrap();
+    assert!(text.contains(r#""税込" = "round(税込計算)""#), "{text}");
+    assert!(text.contains(r#"columns = ["税率", "税込計算"]"#), "{text}");
+    let (ok, out, err) = hoppin(&["run", toml.to_str().unwrap()]);
+    assert!(ok, "{out}{err}");
+    assert_eq!(
+        std::fs::read_to_string(dir.join("out/計算_202611.csv")).unwrap(),
+        "伝票番号,区分,数量,単価,売上日,備考,金額,税込,月末,区分CD,番号\n\
+         S-0001,通常,3,\"1,200\",2026/11/04,なし,3600,3960,2026-11-30,01,1\n\
+         S-0002,返品,1,-500,2026/11/15,至急,-500,-550,2026-11-30,02,2\n\
+         S-0003,サンプル,2,0,2026/11/30,なし,0,0,2026-11-30,99,3\n"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn import_join_and_lookup() {
+    let dir = temp_copy("join");
+    let hpl = dir.join("売上照合.hpl");
+    let (ok, _, err) = hoppin(&["hop", "import", hpl.to_str().unwrap()]);
+    assert!(ok, "{err}");
+    let toml = dir.join("売上照合.hoppin.toml");
+    let text = std::fs::read_to_string(&toml).unwrap();
+    assert!(
+        text.contains("type = \"join\"") && text.contains("how = \"left\""),
+        "{text}"
+    );
+    assert!(
+        text.contains("defaults = { 部署名 = \"未設定\" }")
+            || text.contains("\"部署名\" = \"未設定\""),
+        "{text}"
+    );
+    let (ok, out, err) = hoppin(&["run", toml.to_str().unwrap()]);
+    assert!(ok, "{out}{err}");
+    assert_eq!(
+        std::fs::read_to_string(dir.join("out/照合_202611.csv")).unwrap(),
+        "伝票番号,区分,数量,単価,売上日,備考,伝票番号_1,担当,部署名\n\
+         S-0001, 通常 ,3,\"1,200\",2026/11/04,,S-0001,佐藤,営業1課\n\
+         S-0002,返品,1,-500,2026/11/15,至急,,,未設定\n\
+         S-0003,サンプル,2,0,2026/11/30,,S-0003,鈴木,未設定\n"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn import_switch_and_append() {
+    let dir = temp_copy("switch");
+    let hpl = dir.join("売上区分振分.hpl");
+    let (ok, _, err) = hoppin(&["hop", "import", hpl.to_str().unwrap()]);
+    assert!(ok, "{err}");
+    let toml = dir.join("売上区分振分.hoppin.toml");
+    let text = std::fs::read_to_string(&toml).unwrap();
+    assert!(
+        text.contains("type = \"switch\"") && !text.contains("distribute"),
+        "{text}"
+    );
+    let (ok, out, err) = hoppin(&["run", toml.to_str().unwrap()]);
+    assert!(ok, "{out}{err}");
+    assert_eq!(
+        std::fs::read_to_string(dir.join("out/売上返品_202611.csv")).unwrap(),
+        "伝票番号,区分,数量,単価,売上日,備考\n\
+         S-0002,返品,1,-500,2026/11/15,至急\n\
+         S-0001,通常,3,\"1,200\",2026/11/04,\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(dir.join("out/その他_202611.csv")).unwrap(),
+        "伝票番号,区分,数量,単価,売上日,備考\nS-0003,サンプル,2,0,2026/11/30,\n"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn import_validator() {
+    let dir = temp_copy("validate");
+    let hpl = dir.join("売上検証.hpl");
+    let (ok, _, err) = hoppin(&["hop", "import", hpl.to_str().unwrap()]);
+    assert!(ok, "{err}");
+    let toml = dir.join("売上検証.hoppin.toml");
+    let (ok, out, err) = hoppin(&["run", toml.to_str().unwrap()]);
+    assert!(ok, "{out}{err}");
+    assert_eq!(
+        std::fs::read_to_string(dir.join("out/検証済_202611.csv")).unwrap(),
+        "伝票番号,区分,数量,単価,売上日,備考\n\
+         S-0002,返品,1,-500,2026/11/15,至急\n\
+         S-0003,サンプル,2,0,2026/11/30,\n"
+    );
+    let errors = std::fs::read_to_string(dir.join("out/検証エラー_202611.csv")).unwrap();
+    assert!(
+        errors.contains("S-0001, 通常 ,3,\"1,200\",2026/11/04,,1,数量は 1〜2,数量,QTY_RANGE"),
+        "{errors}"
+    );
+    // Hop's error field names replace ours; a validation without a code
+    // gives an empty one.
+    assert!(
+        errors.starts_with(
+            "伝票番号,区分,数量,単価,売上日,備考,errors,error_text,error_field,error_code\n"
+        ),
+        "{errors}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn import_split_and_sequence() {
+    let dir = temp_copy("split");
+    let hpl = dir.join("顧客分割.hpl");
+    let (ok, _, err) = hoppin(&["hop", "import", hpl.to_str().unwrap()]);
+    assert!(ok, "{err}");
+    let toml = dir.join("顧客分割.hoppin.toml");
+    let (ok, out, err) = hoppin(&["run", toml.to_str().unwrap()]);
+    assert!(ok, "{out}{err}");
+    assert_eq!(
+        std::fs::read_to_string(dir.join("out/顧客分割.csv")).unwrap(),
+        "顧客,都道府県,市区町村,タグ名,タグ番号,行番号,顧客内\n\
+         C1,東京都,千代田区,法人,1,1,1\n\
+         C1,東京都,千代田区,優良,2,2,2\n\
+         C2,大阪府,大阪市,個人,1,3,1\n"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn import_pivot_and_unpivot() {
+    let dir = temp_copy("pivot");
+    let hpl = dir.join("月別売上横持ち.hpl");
+    let (ok, _, err) = hoppin(&["hop", "import", hpl.to_str().unwrap()]);
+    assert!(ok, "{err}");
+    let toml = dir.join("月別売上横持ち.hoppin.toml");
+    let (ok, out, err) = hoppin(&["run", toml.to_str().unwrap()]);
+    assert!(ok, "{out}{err}");
+    assert_eq!(
+        std::fs::read_to_string(dir.join("out/月別売上横持ち.csv")).unwrap(),
+        "顧客,支店,4月,5月\nA,新宿,150,70\nB,大阪,30,\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(dir.join("out/月別売上縦持ち.csv")).unwrap(),
+        "顧客,支店,月,金額\nA,新宿,4月,150\nA,新宿,5月,70\nB,大阪,4月,30\nB,大阪,5月,\n"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn import_lag_and_lead() {
+    let dir = temp_copy("window");
+    let hpl = dir.join("売上推移.hpl");
+    let (ok, _, err) = hoppin(&["hop", "import", hpl.to_str().unwrap()]);
+    assert!(ok, "{err}");
+    let toml = dir.join("売上推移.hoppin.toml");
+    let (ok, out, err) = hoppin(&["run", toml.to_str().unwrap()]);
+    assert!(ok, "{out}{err}");
+    assert_eq!(
+        std::fs::read_to_string(dir.join("out/売上推移.csv")).unwrap(),
+        "顧客,支店,月,金額,前回金額,次の月\n\
+         A,東京,4月,100,,4月\n\
+         A,東京,4月,50,100,5月\n\
+         A,新宿,5月,70,50,\n\
+         B,大阪,4月,30,,\n"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn import_merge_rows_diff() {
+    let dir = temp_copy("diff");
+    let hpl = dir.join("商品差分.hpl");
+    let (ok, _, err) = hoppin(&["hop", "import", hpl.to_str().unwrap()]);
+    assert!(ok, "{err}");
+    let toml = dir.join("商品差分.hoppin.toml");
+    let (ok, out, err) = hoppin(&["run", toml.to_str().unwrap()]);
+    assert!(ok, "{out}{err}");
+    assert_eq!(
+        std::fs::read_to_string(dir.join("out/商品差分.csv")).unwrap(),
+        "コード,商品名,単価,区分\n\
+         P1,りんご,100,identical\n\
+         P2,みかん,80,deleted\n\
+         P3,ぶどう,320,changed\n\
+         P4,もも,250,new\n"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A workflow and the pipeline it runs, imported together and run.
+#[test]
+fn import_workflow_then_run() {
+    let dir = temp_copy("import-wf");
+    let hwf = dir.join("月次処理.hwf");
+    let (ok, out, err) = hoppin(&["hop", "import", hwf.to_str().unwrap()]);
+    assert!(ok, "{err}");
+    assert!(
+        out.contains("(6 actions)") && out.contains("(6 steps)"),
+        "{out}"
+    );
+    let toml = dir.join("月次処理.hoppin.toml");
+    let text = std::fs::read_to_string(&toml).unwrap();
+    for want in [
+        r#"file = "売上変換.hoppin.toml""#,
+        r#"files = "売上_*.csv""#,
+        r#"to = "done""#,
+        r#"text = "月次処理: 売上_${YM}.csv がありません""#,
+        r#"when = "failure""#,
+    ] {
+        assert!(text.contains(want), "{want}\n{text}");
+    }
+    assert!(dir.join("売上変換.hoppin.toml").exists());
+
+    let (ok, out, err) = hoppin(&["run", toml.to_str().unwrap()]);
+    assert!(ok, "{out}\n{err}");
+    assert!(dir.join("out/売上_202611.csv").exists());
+    assert!(dir.join("done/売上_202611.csv").exists());
+
+    let (ok, _, err) = hoppin(&["run", toml.to_str().unwrap(), "--param", "YM=209901"]);
+    assert!(
+        !ok && err.contains("売上_209901.csv がないため中止"),
+        "{err}"
+    );
+
+    // A second import keeps the pipeline it already wrote.
+    let (ok, out, err) = hoppin(&["hop", "import", "--force", hwf.to_str().unwrap()]);
+    assert!(ok, "{err}");
+    assert!(out.contains("(6 actions)"), "{out}");
+}
+
+/// MySQL bulk loader REPLACE / IGNORE: upsert / insert-new on the table's
+/// primary key (SQLite stands in for MySQL).
+#[test]
+fn import_bulk_loader_replace_and_ignore() {
+    let src = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/hop/db-project");
+    let dir = std::env::temp_dir().join(format!("hoppin-hop-bulk-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    copy_dir(&src, &dir);
+    let url = format!("sqlite://{}?mode=rwc", dir.join("sales.db").display());
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let sql = |statement: &str| -> Vec<Vec<Option<String>>> {
+        rt.block_on(async {
+            let mut db = hoppin_db::Db::connect(&url).await.unwrap();
+            db.query_text(statement).await.unwrap()
+        })
+    };
+    let p = |n: &str| dir.join(n).to_str().unwrap().to_string();
+    let original = std::fs::read_to_string(dir.join("売上一括登録.hpl")).unwrap();
+    for (flag, mode, s0001) in [
+        ("replace", "upsert", "12000"),
+        ("ignore", "insert-new", "1"),
+    ] {
+        sql("DROP TABLE IF EXISTS sales");
+        sql("CREATE TABLE sales (sales_no TEXT PRIMARY KEY, amount INTEGER)");
+        sql("INSERT INTO sales VALUES ('S-0001', 1)");
+        let name = format!("bulk_{flag}.hpl");
+        std::fs::write(
+            dir.join(&name),
+            original.replace(
+                &format!("<{flag}>N</{flag}>"),
+                &format!("<{flag}>Y</{flag}>"),
+            ),
+        )
+        .unwrap();
+        let (ok, out, err) = hoppin(&["hop", "import", &p(&name)]);
+        assert!(
+            ok && out.contains(&format!("mode = \"{mode}\"")),
+            "{out}{err}"
+        );
+        let toml = p(&name.replace(".hpl", ".hoppin.toml"));
+        let text = std::fs::read_to_string(&toml).unwrap();
+        assert!(text.contains(&format!("mode = \"{mode}\"\n")), "{text}");
+        assert!(!text.contains("keys ="), "{text}");
+        // Twice: the second run finds every key already there.
+        for _ in 0..2 {
+            let (ok, out, err) = hoppin(&["run", &toml]);
+            assert!(ok, "{out}{err}");
+        }
+        let rows =
+            sql("SELECT COUNT(*), MAX(CASE WHEN sales_no = 'S-0001' THEN amount END) FROM sales");
+        assert_eq!(
+            rows[0],
+            vec![Some("3".to_string()), Some(s0001.to_string())],
+            "{flag}"
+        );
+    }
+    // No primary key: says how to fix it.
+    sql("DROP TABLE sales");
+    sql("CREATE TABLE sales (sales_no TEXT, amount INTEGER)");
+    let (ok, out, err) = hoppin(&["run", &p("bulk_ignore.hoppin.toml")]);
+    assert!(
+        !ok && err.contains("primary key of sales, but it has none"),
+        "{out}{err}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Data grid, Generate rows, Abort, Write to log and Detect empty stream.
+#[test]
+fn import_test_data_and_abort() {
+    let dir = temp_copy("grid");
+    let hpl = dir.join("テストデータ.hpl");
+    let (ok, out, err) = hoppin(&["hop", "import", hpl.to_str().unwrap()]);
+    assert!(ok, "{out}{err}");
+    let toml = dir.join("テストデータ.hoppin.toml");
+    let text = std::fs::read_to_string(&toml).unwrap();
+    assert!(
+        text.contains("type = \"data-grid\"") && text.contains("repeat = 3"),
+        "{text}"
+    );
+    let (ok, out, err) = hoppin(&["run", toml.to_str().unwrap()]);
+    assert!(ok, "{out}{err}");
+    // An empty amount is NULL: not below 0, so it is kept.
+    assert_eq!(
+        std::fs::read_to_string(dir.join("out/店舗.csv")).unwrap(),
+        "店舗,金額\n東京,1200\n大阪,800\n🧪名古屋,\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(dir.join("out/生成.csv")).unwrap(),
+        "区分,件数\nテスト,5\nテスト,5\nテスト,5\n"
+    );
+    assert!(
+        err.contains("ログ: 店舗の行")
+            && err.contains("ログ: 店舗=大阪")
+            && !err.contains("名古屋"),
+        "{err}"
+    );
+    // A negative amount reaches the Abort: nothing is written.
+    std::fs::remove_dir_all(dir.join("out")).unwrap();
+    std::fs::write(&toml, text.replace("\"800\"", "\"-800\"")).unwrap();
+    let (ok, out, err) = hoppin(&["run", toml.to_str().unwrap()]);
+    assert!(!ok, "{out}");
+    assert!(
+        err.contains("step `マイナスは中止` stopped the run: 金額がマイナスの行があります"),
+        "{err}"
+    );
+    assert!(!dir.join("out/店舗.csv").exists());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn import_file_names_and_variables() {
+    let dir = temp_copy("files");
+    let hpl = dir.join("ファイル一覧.hpl");
+    let (ok, out, err) = hoppin(&["hop", "import", hpl.to_str().unwrap()]);
+    assert!(ok, "{out}{err}");
+    let toml = dir.join("ファイル一覧.hoppin.toml");
+    let text = std::fs::read_to_string(&toml).unwrap();
+    assert!(
+        text.contains("type = \"file-list\"") && text.contains("pattern = \"商品_*.csv\""),
+        "{text}"
+    );
+    let (ok, out, err) = hoppin(&["run", toml.to_str().unwrap(), "--param", "区分=臨時"]);
+    assert!(ok, "{out}{err}");
+    assert_eq!(
+        std::fs::read_to_string(dir.join("out/一覧.csv")).unwrap(),
+        "ファイル,区分\n商品_新.csv,臨時\n商品_旧.csv,臨時\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(dir.join("out/変数.csv")).unwrap(),
+        "区分,件数\n臨時,3\n"
+    );
+    // No match and fail-if-none: a clear error.
+    std::fs::write(&toml, text.replace("商品_*.csv", "無い_*.csv")).unwrap();
+    let (ok, out, err) = hoppin(&["run", toml.to_str().unwrap()]);
+    assert!(!ok, "{out}");
+    assert!(
+        err.contains("CSV一覧") && err.contains("無い_*.csv"),
+        "{err}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn import_simple_javascript() {
+    let dir = temp_copy("js");
+    let hpl = dir.join("スクリプト.hpl");
+    let (ok, out, err) = hoppin(&["hop", "import", hpl.to_str().unwrap()]);
+    assert!(ok, "{out}{err}");
+    assert!(out.contains("translated into calc expressions"), "{out}");
+    let toml = dir.join("スクリプト.hoppin.toml");
+    let (ok, out, err) = hoppin(&["run", toml.to_str().unwrap()]);
+    assert!(ok, "{out}{err}");
+    assert_eq!(
+        std::fs::read_to_string(dir.join("out/スクリプト.csv")).unwrap(),
+        "姓,名,数量,単価,氏名,金額,区分\n山田,太郎,3,500,山田 太郎,1500,大口\n李,小龍,1,800,李 小龍,800,通常\n"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn import_xml_data() {
+    let dir = temp_copy("xml");
+    let hpl = dir.join("XML読込.hpl");
+    let (ok, out, err) = hoppin(&["hop", "import", hpl.to_str().unwrap()]);
+    assert!(ok, "{out}{err}");
+    let toml = dir.join("XML読込.hoppin.toml");
+    let text = std::fs::read_to_string(&toml).unwrap();
+    assert!(
+        text.contains("type = \"xml-input\"") && text.contains(r#""番号" = "@番号""#),
+        "{text}"
+    );
+    let (ok, out, err) = hoppin(&["run", toml.to_str().unwrap()]);
+    assert!(ok, "{out}{err}");
+    assert_eq!(
+        std::fs::read_to_string(dir.join("out/注文.csv")).unwrap(),
+        "番号,状態,顧客,都市,金額\n1001,出荷済,山田 & 李,東京,1500\n1002,受付,<株式会社>,,800\n"
+    );
+    // A path the step cannot follow: the message says what is supported.
+    std::fs::write(&toml, text.replace("\"住所/都市\"", "\"../都市\"")).unwrap();
+    let (ok, out, err) = hoppin(&["run", toml.to_str().unwrap()]);
+    assert!(!ok, "{out}");
+    assert!(err.contains("`..`"), "{err}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn import_pipeline_executor() {
+    let dir = temp_copy("executor");
+    for f in ["月別実行.hpl", "月別子.hpl"] {
+        let (ok, out, err) = hoppin(&["hop", "import", dir.join(f).to_str().unwrap()]);
+        assert!(ok, "{out}{err}");
+        if f == "月別実行.hpl" {
+            assert!(out.contains("import 月別子.hpl too"), "{out}");
+        }
+    }
+    let toml = dir.join("月別実行.hoppin.toml");
+    let (ok, out, err) = hoppin(&["run", toml.to_str().unwrap()]);
+    assert!(ok, "{out}{err}");
+    for ym in ["202611", "202612"] {
+        assert_eq!(
+            std::fs::read_to_string(dir.join(format!("out/月別_{ym}.csv"))).unwrap(),
+            format!("年月,部門\n{ym},営業\n")
+        );
+    }
+    assert_eq!(
+        std::fs::read_to_string(dir.join("out/結果.csv")).unwrap(),
+        "月,ExecutionResult,ExecutionNrErrors\n202611,true,0\n202612,true,0\n"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A Hop project with a pipeline unit test (golden data set) run by a
+/// workflow: the import brings the workflow, the test and the pipeline.
+#[test]
+fn import_and_run_unit_tests() {
+    let dir = std::env::temp_dir().join(format!("hoppin-unit-test-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    copy_dir(
+        &PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/hop/unit-test"),
+        &dir,
+    );
+    let (ok, out, err) = hoppin(&[
+        "hop",
+        "import",
+        dir.join("月次テスト.hwf").to_str().unwrap(),
+    ]);
+    assert!(ok, "{out}{err}");
+    let test = dir.join("metadata/unit-test/売上集計 UNIT.test.toml");
+    let text = std::fs::read_to_string(&test)
+        .unwrap_or_else(|e| panic!("{}: {e}\n{out}{err}", test.display()));
+    assert!(
+        text.contains(r#"pipeline = "../../売上集計.hoppin.toml""#)
+            && text.contains(r#"columns = { "金額" = "売上金額" }"#),
+        "{text}"
+    );
+    assert!(dir.join("売上集計.hoppin.toml").exists(), "{out}");
+    let wf = dir.join("月次テスト.hoppin.toml");
+    let (ok, out, err) = hoppin(&["run", wf.to_str().unwrap()]);
+    assert!(ok, "{out}{err}");
+    assert!(out.contains("1 test(s) passed"), "{out}");
+    // A wrong expected value: `hoppin test` names the row and column, and
+    // the workflow fails.
+    let golden = dir.join("datasets/golden-売上.csv");
+    let csv = std::fs::read_to_string(&golden).unwrap();
+    std::fs::write(&golden, csv.replace("東京,1500.0", "東京,1600")).unwrap();
+    let (ok, out, _) = hoppin(&["test", dir.join("metadata").to_str().unwrap()]);
+    assert!(!ok);
+    assert!(
+        out.contains("FAIL 売上集計 UNIT")
+            && out.contains(r#"row 2, column 金額: got 1500, expected "1600""#),
+        "{out}"
+    );
+    let (ok, out, err) = hoppin(&["run", wf.to_str().unwrap()]);
+    assert!(!ok, "{out}{err}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Fixes found with Hop's own unit tests: a CSV without a header row gets
+/// Hop's field names (a BOM in the name dropped), a field selected twice
+/// under two names is copied, two replacements in one field both apply,
+/// and dates with a format mask are read with it.
+#[test]
+fn import_details_from_hop_tests() {
+    let dir = temp_copy("details");
+    let hpl = dir.join("取込補正.hpl");
+    let (ok, out, err) = hoppin(&["hop", "import", hpl.to_str().unwrap()]);
+    assert!(ok, "{out}{err}");
+    let toml = dir.join("取込補正.hoppin.toml");
+    let (ok, out, err) = hoppin(&["run", toml.to_str().unwrap()]);
+    assert!(ok, "{out}{err}");
+    assert_eq!(
+        std::fs::read_to_string(dir.join("out/補正.csv")).unwrap(),
+        "コード,日付1,日付2\nB-1,2026/11/04,2026/11/04\nB-2,2026/11/05,2026/11/05\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(dir.join("out/日付.csv")).unwrap(),
+        "日,日時\n2021-05-13,2021-05-10 17:38:07\n"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A text file input that reads a folder with a file mask: every matching
+/// file, in name order.
+#[test]
+fn import_file_mask() {
+    let dir = temp_copy("mask");
+    std::fs::write(
+        dir.join("売上_202612.csv"),
+        "伝票番号,区分,金額,備考\nS-0101,通常,800,\n",
+    )
+    .unwrap();
+    let hpl = dir.join("まとめ読込.hpl");
+    let (ok, out, err) = hoppin(&["hop", "import", hpl.to_str().unwrap()]);
+    assert!(ok, "{out}{err}");
+    let toml = std::fs::read_to_string(dir.join("まとめ読込.hoppin.toml")).unwrap();
+    assert!(toml.contains("file = \"売上_2026*.csv\""), "{toml}");
+    let (ok, out, err) = hoppin(&["run", dir.join("まとめ読込.hoppin.toml").to_str().unwrap()]);
+    assert!(ok, "{out}{err}");
+    let got = std::fs::read_to_string(dir.join("out/まとめ.csv")).unwrap();
+    let first = std::fs::read_to_string(dir.join("売上_202611.csv")).unwrap();
+    assert_eq!(got.lines().count(), first.lines().count() + 1, "{got}");
+    assert!(got.ends_with("S-0101,通常,800,\n"), "{got}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// JSON input that reads a field: one value per path for each row.
+#[test]
+fn import_json_in_field() {
+    let dir = temp_copy("jsonfield");
+    let hpl = dir.join("JSON項目.hpl");
+    let (ok, out, err) = hoppin(&["hop", "import", hpl.to_str().unwrap()]);
+    assert!(ok, "{out}{err}");
+    let toml = dir.join("JSON項目.hoppin.toml");
+    assert!(
+        std::fs::read_to_string(&toml)
+            .unwrap()
+            .contains("json_value(応答, '$.data.name')"),
+        "{}",
+        std::fs::read_to_string(&toml).unwrap()
+    );
+    let (ok, out, err) = hoppin(&["run", toml.to_str().unwrap()]);
+    assert!(ok, "{out}{err}");
+    let got = std::fs::read_to_string(dir.join("out/JSON項目.csv")).unwrap();
+    assert_eq!(got, "番号,状態,店舗,最終売上\n1,ok,東京店,800\n2,error,,\n");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A workflow SQL action that reads its statements from a file.
+#[test]
+fn import_sql_from_file() {
+    let src = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/hop/db-project");
+    let dir = std::env::temp_dir().join(format!("hoppin-hop-sqlfile-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    copy_dir(&src, &dir);
+    let url = format!("sqlite://{}?mode=rwc", dir.join("sales.db").display());
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    // The database file exists (Hop's SQLite connection does not create it).
+    rt.block_on(hoppin_db::Db::connect(&url)).unwrap();
+    let hwf = dir.join("初期化.hwf");
+    let (ok, out, err) = hoppin(&["hop", "import", hwf.to_str().unwrap()]);
+    assert!(ok, "{out}{err}");
+    let text = std::fs::read_to_string(dir.join("初期化.hoppin.toml")).unwrap();
+    assert!(
+        text.contains("file = \"${PROJECT_HOME}/sql/初期化.sql\""),
+        "{text}"
+    );
+    let (ok, out, err) = hoppin(&["run", dir.join("初期化.hoppin.toml").to_str().unwrap()]);
+    assert!(ok, "{out}{err}");
+    let n = rt.block_on(async {
+        let mut db = hoppin_db::Db::connect(&url).await.unwrap();
+        hoppin_core::sql::Session::query_i64(
+            &mut db,
+            "SELECT COUNT(*) FROM 区分 WHERE コード IN ('A', 'R')",
+        )
+        .await
+        .unwrap()
+    });
+    assert_eq!(n, 2);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Hop's Data set input reads the data set's CSV file by position, with the
+/// data set's names and types; a pipeline in a subfolder finds it through
+/// `PROJECT_HOME = "${HOPPIN_DIR}/.."`, so the project can move.
+#[test]
+fn data_set_input_and_portable_project_home() {
+    let dir = std::env::temp_dir().join(format!("hoppin-data-set-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    copy_dir(
+        &PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/hop/unit-test"),
+        &dir,
+    );
+    // Header names that differ from the field names: Hop goes by position.
+    std::fs::write(
+        dir.join("datasets/golden-売上.csv"),
+        "a,b,c,d\n大阪,800.5,N,通常\n東京,1500.0,Y,通常\n",
+    )
+    .unwrap();
+    std::fs::create_dir_all(dir.join("sub")).unwrap();
+    std::fs::write(
+        dir.join("sub/読込.hpl"),
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<pipeline>
+  <info><name>読込</name></info>
+  <order>
+    <hop><from>データ</from><to>出力</to><enabled>Y</enabled></hop>
+  </order>
+  <transform>
+    <name>データ</name>
+    <type>DataSetInput</type>
+    <dataSetName>golden-売上</dataSetName>
+  </transform>
+  <transform>
+    <name>出力</name>
+    <type>TextFileOutput</type>
+    <file><name>${PROJECT_HOME}/out/結果</name><extention>csv</extention></file>
+    <separator>,</separator>
+    <header>Y</header>
+  </transform>
+</pipeline>
+"#,
+    )
+    .unwrap();
+    let (ok, out, err) = hoppin(&["hop", "import", dir.join("sub/読込.hpl").to_str().unwrap()]);
+    assert!(ok, "{out}{err}");
+    let def = dir.join("sub/読込.hoppin.toml");
+    let text = std::fs::read_to_string(&def).unwrap();
+    assert!(
+        text.contains(r#"PROJECT_HOME = "${HOPPIN_DIR}/..""#),
+        "{text}"
+    );
+    // The project moves: the definition still finds its files.
+    let moved = dir.with_extension("moved");
+    let _ = std::fs::remove_dir_all(&moved);
+    std::fs::rename(&dir, &moved).unwrap();
+    let (ok, out, err) = hoppin(&["run", moved.join("sub/読込.hoppin.toml").to_str().unwrap()]);
+    assert!(ok, "{out}{err}");
+    let csv = std::fs::read_to_string(moved.join("out/結果.csv")).unwrap();
+    assert!(csv.starts_with("店舗,売上金額,会員,区分\n"), "{csv}");
+    assert!(csv.contains("800.5"), "{csv}");
+    let _ = std::fs::remove_dir_all(&moved);
+}

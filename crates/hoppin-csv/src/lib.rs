@@ -18,7 +18,10 @@ use std::fmt;
 use std::fs::File;
 use std::io::{self, Cursor, Read};
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, mpsc};
 
+use hoppin_core::locale::ValueFormat;
 use hoppin_encoding::detect::{SAMPLE_SIZE, detect_reader};
 use hoppin_encoding::normalize::normalize_width;
 use hoppin_encoding::{
@@ -56,6 +59,9 @@ pub struct CsvOptions {
     /// Convert full-width ASCII to half-width and half-width katakana to
     /// full-width in every value (off by default).
     pub normalize_width: bool,
+    /// How numbers and dates are written (`--decimal`, `--date-order`,
+    /// `--locale`), for type inference and loads.
+    pub format: ValueFormat,
 }
 
 impl Default for CsvOptions {
@@ -68,12 +74,14 @@ impl Default for CsvOptions {
             quote: b'"',
             null_values: vec![String::new(), "NULL".into(), "null".into(), "\\N".into()],
             normalize_width: false,
+            format: ValueFormat::default(),
         }
     }
 }
 
 impl CsvOptions {
     pub fn is_null(&self, value: &str) -> bool {
+        // Keep in step with `ColumnInference::add_at`.
         let v = value.trim();
         self.null_values.iter().any(|n| n == v)
     }
@@ -134,6 +142,11 @@ pub enum Row {
 
 /// Streaming CSV reader. Iterate it to get [`Row`]s; an `Err` is an I/O error
 /// that ends the iteration.
+///
+/// Readers made with [`CsvReader::open`] or [`CsvReader::from_reader_threaded`]
+/// decode and parse on a background thread, a few hundred rows ahead of the
+/// caller, so that reading overlaps with whatever the caller does with the
+/// rows. The rows, their order and every error are the same either way.
 pub struct CsvReader {
     detection: Detection,
     delimiter: u8,
@@ -141,106 +154,91 @@ pub struct CsvReader {
     headers: Vec<String>,
     renamed: Vec<(String, String)>,
     options: CsvOptions,
-    inner: csv::Reader<DecodeReader<Box<dyn Read>>>,
-    record: csv::StringRecord,
+    rows: RowStream,
     done: bool,
 }
 
+/// The input of [`CsvReader::from_reader`] after the sample was taken.
+type Input<R> = io::Chain<Cursor<Vec<u8>>, R>;
+
+/// Everything [`CsvReader`] needs, before the rows are read.
+struct Prepared<S: TextSource> {
+    detection: Detection,
+    delimiter: u8,
+    has_header: bool,
+    headers: Vec<String>,
+    renamed: Vec<(String, String)>,
+    parser: Parser<S>,
+}
+
 impl CsvReader {
+    /// Opens a file (plain or gzip) and reads it on a background thread.
     pub fn open(path: impl AsRef<Path>, options: CsvOptions) -> io::Result<CsvReader> {
-        let mut file = io::BufReader::new(File::open(path)?);
+        let mut file = io::BufReader::with_capacity(READ_BUF, File::open(path)?);
         // gzip input (`.csv.gz`), recognized by its magic bytes.
         if io::BufRead::fill_buf(&mut file)?.starts_with(&[0x1F, 0x8B]) {
-            return CsvReader::from_reader(flate2::bufread::MultiGzDecoder::new(file), options);
+            return CsvReader::from_reader_threaded(
+                flate2::bufread::MultiGzDecoder::new(file),
+                options,
+            );
         }
-        CsvReader::from_reader(file, options)
+        CsvReader::from_reader_threaded(file, options)
     }
 
-    pub fn from_reader<R: Read + 'static>(
-        mut input: R,
+    /// Reads `input` on the calling thread.
+    pub fn from_reader<R: Read + 'static>(input: R, options: CsvOptions) -> io::Result<CsvReader> {
+        let p = prepare(input, &options, Ok)?;
+        Ok(CsvReader::assemble(
+            p.detection,
+            p.delimiter,
+            p.has_header,
+            p.headers,
+            p.renamed,
+            options,
+            RowStream::inline(p.parser),
+        ))
+    }
+
+    /// Like [`CsvReader::from_reader`], but decodes and parses on a
+    /// background thread. Detection, the layout sniffing and the header row
+    /// are still read before this returns.
+    pub fn from_reader_threaded<R: Read + Send + 'static>(
+        input: R,
         options: CsvOptions,
     ) -> io::Result<CsvReader> {
-        let (detection, sample) = match options.encoding {
-            Some(e) => {
-                let mut sample = Vec::with_capacity(SAMPLE_SIZE);
-                (&mut input)
-                    .take(SAMPLE_SIZE as u64)
-                    .read_to_end(&mut sample)?;
-                let d = Detection {
-                    encoding: e,
-                    reason: DetectionReason::Specified,
-                    alternatives: Vec::new(),
-                    errors_in_sample: 0,
-                };
-                (d, sample)
-            }
-            None => detect_reader(&mut input, options.lang)?,
-        };
-        let complete = sample.len() < SAMPLE_SIZE;
-        let encoding = detection.encoding;
+        // Three threads: decoding, parsing, and the caller's.
+        let p = prepare(input, &options, DecodedChunks::spawn)?;
+        let stream = RowStream::spawn(p.parser)?;
+        Ok(CsvReader::assemble(
+            p.detection,
+            p.delimiter,
+            p.has_header,
+            p.headers,
+            p.renamed,
+            options,
+            stream,
+        ))
+    }
 
-        // Decode the sample (lossy) to sniff the layout.
-        let mut text = String::new();
-        DecodeReader::new(&sample[..], encoding, ErrorMode::Replace).read_to_string(&mut text)?;
-        if !complete {
-            // Drop the last, possibly cut, line.
-            if let Some(i) = text.rfind('\n') {
-                text.truncate(i + 1);
-            }
-        }
-        let delimiter = options
-            .delimiter
-            .unwrap_or_else(|| sniff::delimiter(&text, options.quote));
-        let sample_rows = sniff::parse(&text, delimiter, options.quote, 200);
-        let has_header = match options.header {
-            HeaderMode::Yes => true,
-            HeaderMode::No => false,
-            HeaderMode::Auto => sniff::has_header(&sample_rows, &options),
-        };
-
-        let stream: Box<dyn Read> = Box::new(Cursor::new(sample).chain(input));
-        let decoder = DecodeReader::new(stream, encoding, ErrorMode::Replace);
-        let mut inner = csv::ReaderBuilder::new()
-            .delimiter(delimiter)
-            .quote(options.quote)
-            .has_headers(false)
-            .flexible(true)
-            .from_reader(decoder);
-        let mut record = csv::StringRecord::new();
-
-        let width = sample_rows.first().map_or(0, Vec::len);
-        let (headers, renamed) = if has_header {
-            if inner.read_record(&mut record).map_err(csv_err)? {
-                let raw: Vec<String> = record.iter().map(str::to_string).collect();
-                let names = unique_names(raw.clone());
-                let renamed = raw
-                    .into_iter()
-                    .zip(&names)
-                    .filter(|(r, n)| r.trim() != n.as_str())
-                    .map(|(r, n)| (r, n.clone()))
-                    .collect();
-                (names, renamed)
-            } else {
-                (Vec::new(), Vec::new())
-            }
-        } else {
-            (
-                (1..=width).map(|i| format!("column_{i}")).collect(),
-                Vec::new(),
-            )
-        };
-
-        Ok(CsvReader {
+    fn assemble(
+        detection: Detection,
+        delimiter: u8,
+        has_header: bool,
+        headers: Vec<String>,
+        renamed: Vec<(String, String)>,
+        options: CsvOptions,
+        rows: RowStream,
+    ) -> CsvReader {
+        CsvReader {
             detection,
             delimiter,
             has_header,
             headers,
             renamed,
             options,
-            inner,
-            record,
+            rows,
             done: false,
-        })
+        }
     }
 
     pub fn detection(&self) -> &Detection {
@@ -275,9 +273,686 @@ impl CsvReader {
         &self.options
     }
 
-    /// Input bytes read so far (after gzip decompression).
+    /// Input bytes read so far (after gzip decompression). Once the rows are
+    /// all read, this is the size of the input.
     pub fn bytes_read(&self) -> u64 {
+        self.rows.bytes_read()
+    }
+}
+
+/// Detects the encoding and layout and reads the header row. The decoded
+/// text comes from `source(decoder)`: the decoder itself, or a thread that
+/// runs it.
+fn prepare<R: Read, S: TextSource>(
+    mut input: R,
+    options: &CsvOptions,
+    source: impl FnOnce(DecodeReader<Input<R>>) -> io::Result<S>,
+) -> io::Result<Prepared<S>> {
+    let (detection, sample) = match options.encoding {
+        Some(e) => {
+            let mut sample = Vec::with_capacity(SAMPLE_SIZE);
+            (&mut input)
+                .take(SAMPLE_SIZE as u64)
+                .read_to_end(&mut sample)?;
+            let d = Detection {
+                encoding: e,
+                reason: DetectionReason::Specified,
+                alternatives: Vec::new(),
+                errors_in_sample: 0,
+            };
+            (d, sample)
+        }
+        None => detect_reader(&mut input, options.lang)?,
+    };
+    let complete = sample.len() < SAMPLE_SIZE;
+    let encoding = detection.encoding;
+
+    // Decode the sample (lossy) to sniff the layout.
+    let mut text = String::new();
+    DecodeReader::new(&sample[..], encoding, ErrorMode::Replace).read_to_string(&mut text)?;
+    if !complete {
+        // Drop the last, possibly cut, line.
+        if let Some(i) = text.rfind('\n') {
+            text.truncate(i + 1);
+        }
+    }
+    let delimiter = options
+        .delimiter
+        .unwrap_or_else(|| sniff::delimiter(&text, options.quote));
+    let sample_rows = sniff::parse(&text, delimiter, options.quote, 200);
+    let has_header = match options.header {
+        HeaderMode::Yes => true,
+        HeaderMode::No => false,
+        HeaderMode::Auto => sniff::has_header(&sample_rows, options),
+    };
+    let stream = Cursor::new(sample).chain(input);
+    let decoder = DecodeReader::new(stream, encoding, ErrorMode::Replace);
+    let mut inner = csv::ReaderBuilder::new()
+        .delimiter(delimiter)
+        .quote(options.quote)
+        .has_headers(false)
+        .flexible(true)
+        .buffer_capacity(READ_BUF)
+        .from_reader(source(decoder)?);
+    let mut record = csv::StringRecord::new();
+
+    let width = sample_rows.first().map_or(0, Vec::len);
+    let (headers, renamed) = if has_header {
+        if inner.read_record(&mut record).map_err(csv_err)? {
+            let raw: Vec<String> = record.iter().map(str::to_string).collect();
+            let names = unique_names(raw.clone());
+            let renamed = raw
+                .into_iter()
+                .zip(&names)
+                .filter(|(r, n)| r.trim() != n.as_str())
+                .map(|(r, n)| (r, n.clone()))
+                .collect();
+            (names, renamed)
+        } else {
+            (Vec::new(), Vec::new())
+        }
+    } else {
+        (
+            (1..=width).map(|i| format!("column_{i}")).collect(),
+            Vec::new(),
+        )
+    };
+    let parser = Parser {
+        inner,
+        record: csv::ByteRecord::new(),
+        expected: (!headers.is_empty()).then_some(headers.len()),
+        encoding,
+        normalize_width: options.normalize_width,
+    };
+    Ok(Prepared {
+        detection,
+        delimiter,
+        has_header,
+        headers,
+        renamed,
+        parser,
+    })
+}
+
+/// Size of the read and parse buffers.
+const READ_BUF: usize = 64 * 1024;
+/// Rows handed from the reader thread to the caller at a time...
+const BATCH_ROWS: usize = 256;
+/// ...or fewer, once they hold this many bytes of text (wide rows).
+const BATCH_BYTES: usize = 128 * 1024;
+/// Batches the reader thread may be ahead of the caller. Together with the
+/// batch size this bounds the memory used, whatever the file size.
+const BATCHES_AHEAD: usize = 4;
+
+/// Turns the decoded text into rows.
+struct Parser<S: TextSource> {
+    inner: csv::Reader<S>,
+    record: csv::ByteRecord,
+    /// Fields per row: from the header, or from the first row of a
+    /// headerless file whose sample was empty.
+    expected: Option<usize>,
+    encoding: TextEncoding,
+    normalize_width: bool,
+}
+
+/// What kind of row a [`RawRow`] is.
+#[derive(Clone, Copy)]
+enum RowKind {
+    Good,
+    InvalidBytes { column: usize },
+    FieldCount { expected: usize },
+}
+
+#[derive(Clone, Copy)]
+struct RawRow {
+    line: u64,
+    kind: RowKind,
+    /// Its fields are `ends[first_field..first_field + fields]`.
+    first_field: usize,
+    fields: usize,
+}
+
+/// Rows in one flat buffer: the text of every field, back to back, and
+/// where each field ends. Only the caller's thread allocates the
+/// `String`s of a [`Row`] (allocating on one thread and freeing on another
+/// is slow with some allocators), and the buffers are reused.
+struct RawBatch {
+    /// UTF-8 (the decoder's output), checked by whoever reads it as text.
+    text: Vec<u8>,
+    ends: Vec<usize>,
+    rows: Vec<RawRow>,
+    /// The error that ended the input, after the rows.
+    error: Option<io::Error>,
+    /// Next row to hand out.
+    next: usize,
+    /// The input's encoding, for [`BadReason::InvalidBytes`].
+    rows_encoding: TextEncoding,
+}
+
+impl Default for RawBatch {
+    fn default() -> Self {
+        RawBatch {
+            text: Vec::with_capacity(BATCH_BYTES + 4096),
+            ends: Vec::new(),
+            rows: Vec::with_capacity(BATCH_ROWS),
+            error: None,
+            next: 0,
+            rows_encoding: TextEncoding::Utf8,
+        }
+    }
+}
+
+impl RawBatch {
+    fn clear(&mut self) {
+        self.text.clear();
+        self.ends.clear();
+        self.rows.clear();
+        self.error = None;
+        self.next = 0;
+    }
+
+    fn has_more(&self) -> bool {
+        self.next < self.rows.len() || self.error.is_some()
+    }
+
+    fn is_full(&self) -> bool {
+        self.rows.len() >= BATCH_ROWS || self.text.len() >= BATCH_BYTES
+    }
+
+    /// The next row, then the error if there is one; `None` when used up.
+    fn pop(&mut self) -> Option<io::Result<Row>> {
+        let Some(raw) = self.rows.get(self.next).copied() else {
+            return self.error.take().map(Err);
+        };
+        self.next += 1;
+        let mut fields = Vec::with_capacity(raw.fields);
+        let mut start = if raw.first_field == 0 {
+            0
+        } else {
+            self.ends[raw.first_field - 1]
+        };
+        for &end in &self.ends[raw.first_field..raw.first_field + raw.fields] {
+            match utf8(&self.text[start..end]) {
+                Ok(f) => fields.push(f.to_string()),
+                Err(e) => return Some(Err(e)),
+            }
+            start = end;
+        }
+        let line = raw.line;
+        Some(Ok(match raw.kind {
+            RowKind::Good => Row::Good(Record { line, fields }),
+            RowKind::InvalidBytes { column } => Row::Bad(BadRow {
+                line,
+                reason: BadReason::InvalidBytes {
+                    encoding: self.rows_encoding,
+                    column,
+                },
+                fields,
+            }),
+            RowKind::FieldCount { expected } => Row::Bad(BadRow {
+                line,
+                reason: BadReason::FieldCount {
+                    expected,
+                    found: raw.fields,
+                },
+                fields,
+            }),
+        }))
+    }
+}
+
+impl<S: TextSource> Parser<S> {
+    /// Appends rows to `batch` until it is full. Returns `false` at the end
+    /// of the input (or after an error, which is stored in the batch).
+    fn fill(&mut self, batch: &mut RawBatch) -> bool {
+        batch.rows_encoding = self.encoding;
+        while !batch.is_full() {
+            // Bytes, not `StringRecord`: the decoder's output is UTF-8
+            // already, and the reader checks it once per batch (SIMD).
+            match self.inner.read_byte_record(&mut self.record) {
+                Ok(false) => return false,
+                Err(e) => {
+                    batch.error = Some(csv_err(e));
+                    return false;
+                }
+                Ok(true) => {}
+            }
+            let line = self.record.position().map_or(0, |p| p.line());
+            let first_field = batch.ends.len();
+            let row_start = batch.text.len();
+            for f in self.record.iter() {
+                if self.normalize_width {
+                    match utf8(f) {
+                        Ok(f) => batch.text.extend_from_slice(normalize_width(f).as_bytes()),
+                        Err(e) => {
+                            batch.error = Some(e);
+                            return false;
+                        }
+                    }
+                } else {
+                    batch.text.extend_from_slice(f);
+                }
+                batch.ends.push(batch.text.len());
+            }
+            // Search the row once; only a row with U+FFFD is searched field
+            // by field. (`str::contains(char)` is slow on CJK text: the last
+            // byte of U+FFFD, 0xBD, is a common continuation byte.)
+            let column = memchr::memmem::find(&batch.text[row_start..], REPLACEMENT)
+                .and_then(|_| {
+                    let mut start = row_start;
+                    batch.ends[first_field..].iter().position(|&end| {
+                        let found =
+                            memchr::memmem::find(&batch.text[start..end], REPLACEMENT).is_some();
+                        start = end;
+                        found
+                    })
+                })
+                .map(|i| i + 1);
+            let fields = batch.ends.len() - first_field;
+            let expected = *self.expected.get_or_insert(fields);
+            let kind = if let Some(column) = column {
+                RowKind::InvalidBytes { column }
+            } else if fields != expected {
+                RowKind::FieldCount { expected }
+            } else {
+                RowKind::Good
+            };
+            batch.rows.push(RawRow {
+                line,
+                kind,
+                first_field,
+                fields,
+            });
+        }
+        true
+    }
+
+    fn bytes_read(&self) -> u64 {
         self.inner.get_ref().bytes_read()
+    }
+}
+
+/// Decoded (UTF-8) text and how much input it came from.
+trait TextSource: Read {
+    fn bytes_read(&self) -> u64;
+}
+
+impl<R: Read> TextSource for DecodeReader<R> {
+    fn bytes_read(&self) -> u64 {
+        DecodeReader::bytes_read(self)
+    }
+}
+
+/// Decoded text in chunks of this size...
+const CHUNK: usize = 64 * 1024;
+/// ...at most this many ahead of the parser.
+const CHUNKS_AHEAD: usize = 4;
+
+/// A [`DecodeReader`] running on its own thread, read in chunks.
+struct DecodedChunks {
+    chunks: mpsc::Receiver<io::Result<Vec<u8>>>,
+    recycle: mpsc::Sender<Vec<u8>>,
+    current: Vec<u8>,
+    pos: usize,
+    bytes_read: Arc<AtomicU64>,
+    thread: Option<std::thread::JoinHandle<()>>,
+    done: bool,
+}
+
+impl DecodedChunks {
+    fn spawn<R: Read + Send + 'static>(mut decoder: DecodeReader<R>) -> io::Result<DecodedChunks> {
+        let (tx, rx) = mpsc::sync_channel(CHUNKS_AHEAD);
+        let (recycle, reuse) = mpsc::channel::<Vec<u8>>();
+        let bytes_read = Arc::new(AtomicU64::new(decoder.bytes_read()));
+        let progress = Arc::clone(&bytes_read);
+        let thread = std::thread::Builder::new()
+            .name("hoppin-decode".into())
+            .spawn(move || {
+                loop {
+                    let mut chunk = reuse.try_recv().unwrap_or_default();
+                    chunk.resize(CHUNK, 0);
+                    let mut filled = 0;
+                    let result = loop {
+                        match decoder.read(&mut chunk[filled..]) {
+                            Ok(0) => break Ok(()),
+                            Ok(n) => {
+                                filled += n;
+                                if filled == CHUNK {
+                                    break Ok(());
+                                }
+                            }
+                            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                            Err(e) => break Err(e),
+                        }
+                    };
+                    chunk.truncate(filled);
+                    // Published before the chunk is sent, so the reader sees
+                    // the final count at the end of the text.
+                    progress.store(decoder.bytes_read(), Ordering::Release);
+                    let end = filled == 0;
+                    let sent = match result {
+                        Ok(()) if end => true,
+                        Ok(()) => tx.send(Ok(chunk)).is_ok(),
+                        Err(e) => {
+                            // The text before the error first.
+                            if filled > 0 && tx.send(Ok(chunk)).is_err() {
+                                break;
+                            }
+                            let _ = tx.send(Err(e));
+                            false
+                        }
+                    };
+                    // A send error means the reader was dropped: stop.
+                    if end || !sent {
+                        break;
+                    }
+                }
+            })?;
+        Ok(DecodedChunks {
+            chunks: rx,
+            recycle,
+            current: Vec::new(),
+            pos: 0,
+            bytes_read,
+            thread: Some(thread),
+            done: false,
+        })
+    }
+}
+
+impl Read for DecodedChunks {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        while self.pos == self.current.len() {
+            if self.done {
+                return Ok(0);
+            }
+            match self.chunks.recv() {
+                Ok(Ok(chunk)) => {
+                    let used = std::mem::replace(&mut self.current, chunk);
+                    self.pos = 0;
+                    let _ = self.recycle.send(used);
+                }
+                Ok(Err(e)) => {
+                    self.done = true;
+                    return Err(e);
+                }
+                // The thread is done. A panic must not look like the end of
+                // the text.
+                Err(_) => {
+                    self.done = true;
+                    if self.thread.take().is_some_and(|t| t.join().is_err()) {
+                        return Err(io::Error::other("the decoding thread failed"));
+                    }
+                }
+            }
+        }
+        let n = buf.len().min(self.current.len() - self.pos);
+        buf[..n].copy_from_slice(&self.current[self.pos..self.pos + n]);
+        self.pos += n;
+        Ok(n)
+    }
+}
+
+impl TextSource for DecodedChunks {
+    fn bytes_read(&self) -> u64 {
+        self.bytes_read.load(Ordering::Acquire)
+    }
+}
+
+enum RowStream {
+    Inline {
+        parser: Box<dyn FillBatch>,
+        batch: RawBatch,
+        more: bool,
+    },
+    Threaded {
+        batches: mpsc::Receiver<RawBatch>,
+        recycle: mpsc::Sender<RawBatch>,
+        current: RawBatch,
+        bytes_read: Arc<AtomicU64>,
+        thread: Option<std::thread::JoinHandle<()>>,
+    },
+}
+
+/// [`Parser`] without its input type.
+trait FillBatch {
+    fn fill(&mut self, batch: &mut RawBatch) -> bool;
+    fn bytes_read(&self) -> u64;
+}
+
+impl<S: TextSource> FillBatch for Parser<S> {
+    fn fill(&mut self, batch: &mut RawBatch) -> bool {
+        Parser::fill(self, batch)
+    }
+
+    fn bytes_read(&self) -> u64 {
+        Parser::bytes_read(self)
+    }
+}
+
+impl RowStream {
+    fn inline<S: TextSource + 'static>(parser: Parser<S>) -> RowStream {
+        RowStream::Inline {
+            parser: Box::new(parser),
+            batch: RawBatch::default(),
+            more: true,
+        }
+    }
+
+    fn spawn<S: TextSource + Send + 'static>(mut parser: Parser<S>) -> io::Result<RowStream> {
+        let (tx, rx) = mpsc::sync_channel::<RawBatch>(BATCHES_AHEAD);
+        let (recycle, reuse) = mpsc::channel::<RawBatch>();
+        let bytes_read = Arc::new(AtomicU64::new(parser.bytes_read()));
+        let progress = Arc::clone(&bytes_read);
+        let thread = std::thread::Builder::new()
+            .name("hoppin-csv-reader".into())
+            .spawn(move || {
+                loop {
+                    let mut batch = reuse.try_recv().unwrap_or_default();
+                    batch.clear();
+                    let more = parser.fill(&mut batch);
+                    // Published before the batch is sent, so the caller sees
+                    // the final count once it has the last batch.
+                    progress.store(parser.bytes_read(), Ordering::Release);
+                    // A send error means the reader was dropped: stop.
+                    if tx.send(batch).is_err() || !more {
+                        break;
+                    }
+                }
+            })?;
+        Ok(RowStream::Threaded {
+            batches: rx,
+            recycle,
+            current: RawBatch::default(),
+            bytes_read,
+            thread: Some(thread),
+        })
+    }
+
+    /// Makes sure the current batch has a row or an error left. `Ok(false)`
+    /// at the end of the input.
+    fn ensure(&mut self) -> io::Result<bool> {
+        match self {
+            RowStream::Inline {
+                parser,
+                batch,
+                more,
+            } => loop {
+                if batch.has_more() {
+                    return Ok(true);
+                }
+                if !*more {
+                    return Ok(false);
+                }
+                batch.clear();
+                *more = parser.fill(batch);
+            },
+            RowStream::Threaded {
+                batches,
+                recycle,
+                current,
+                thread,
+                ..
+            } => loop {
+                if current.has_more() {
+                    return Ok(true);
+                }
+                match batches.recv() {
+                    Ok(batch) => {
+                        let used = std::mem::replace(current, batch);
+                        // The thread may already be gone at the end.
+                        let _ = recycle.send(used);
+                    }
+                    // The thread is done. A panic must not look like the end
+                    // of the file.
+                    Err(_) => {
+                        if thread.take().is_some_and(|t| t.join().is_err()) {
+                            return Err(io::Error::other("the CSV reader thread failed"));
+                        }
+                        return Ok(false);
+                    }
+                }
+            },
+        }
+    }
+
+    fn current(&mut self) -> &mut RawBatch {
+        match self {
+            RowStream::Inline { batch, .. } => batch,
+            RowStream::Threaded { current, .. } => current,
+        }
+    }
+
+    fn next_row(&mut self) -> Option<io::Result<Row>> {
+        match self.ensure() {
+            Ok(true) => self.current().pop(),
+            Ok(false) => None,
+            Err(e) => Some(Err(e)),
+        }
+    }
+
+    fn bytes_read(&self) -> u64 {
+        match self {
+            RowStream::Inline { parser, .. } => parser.bytes_read(),
+            RowStream::Threaded { bytes_read, .. } => bytes_read.load(Ordering::Acquire),
+        }
+    }
+}
+
+/// A row borrowed from the reader's buffer; see
+/// [`CsvReader::for_each_borrowed`].
+#[derive(Debug)]
+pub struct BorrowedRow<'a> {
+    /// 1-based line in the file where the row starts.
+    pub line: u64,
+    /// `None` for a good row.
+    pub bad: Option<BadReason>,
+    pub fields: &'a [&'a str],
+}
+
+impl BorrowedRow<'_> {
+    /// The row as [`CsvReader`]'s iterator returns it.
+    pub fn to_row(&self) -> Row {
+        let fields = self.fields.iter().map(|f| f.to_string()).collect();
+        match &self.bad {
+            None => Row::Good(Record {
+                line: self.line,
+                fields,
+            }),
+            Some(reason) => Row::Bad(BadRow {
+                line: self.line,
+                reason: reason.clone(),
+                fields,
+            }),
+        }
+    }
+}
+
+impl CsvReader {
+    /// Calls `f` with every remaining row, without allocating the fields:
+    /// the same rows, in the same order, as iterating the reader. An error
+    /// from `f` or from the input ends the reading and is returned.
+    pub fn for_each_borrowed(
+        &mut self,
+        mut f: impl FnMut(&BorrowedRow<'_>) -> io::Result<()>,
+    ) -> io::Result<()> {
+        let CsvReader {
+            rows,
+            headers,
+            done,
+            ..
+        } = self;
+        while !*done {
+            match rows.ensure() {
+                Ok(true) => {}
+                Ok(false) => {
+                    *done = true;
+                    break;
+                }
+                Err(e) => {
+                    *done = true;
+                    return Err(e);
+                }
+            }
+            let RawBatch {
+                text,
+                ends,
+                rows: raw_rows,
+                error,
+                next,
+                rows_encoding,
+            } = rows.current();
+            let text = match utf8(text) {
+                Ok(t) => t,
+                Err(e) => {
+                    *done = true;
+                    return Err(e);
+                }
+            };
+            let mut fields: Vec<&str> = Vec::new();
+            while let Some(raw) = raw_rows.get(*next).copied() {
+                *next += 1;
+                fields.clear();
+                let mut start = if raw.first_field == 0 {
+                    0
+                } else {
+                    ends[raw.first_field - 1]
+                };
+                for &end in &ends[raw.first_field..raw.first_field + raw.fields] {
+                    fields.push(&text[start..end]);
+                    start = end;
+                }
+                if headers.is_empty() {
+                    // Headerless file whose sample was empty.
+                    *headers = (1..=fields.len()).map(|i| format!("column_{i}")).collect();
+                }
+                let bad = match raw.kind {
+                    RowKind::Good => None,
+                    RowKind::InvalidBytes { column } => Some(BadReason::InvalidBytes {
+                        encoding: *rows_encoding,
+                        column,
+                    }),
+                    RowKind::FieldCount { expected } => Some(BadReason::FieldCount {
+                        expected,
+                        found: raw.fields,
+                    }),
+                };
+                let row = BorrowedRow {
+                    line: raw.line,
+                    bad,
+                    fields: &fields,
+                };
+                if let Err(e) = f(&row) {
+                    *done = true;
+                    return Err(e);
+                }
+            }
+            if let Some(e) = error.take() {
+                *done = true;
+                return Err(e);
+            }
+        }
+        Ok(())
     }
 }
 
@@ -288,56 +963,39 @@ impl Iterator for CsvReader {
         if self.done {
             return None;
         }
-        match self.inner.read_record(&mut self.record) {
-            Ok(false) => {
+        match self.rows.next_row() {
+            None => {
                 self.done = true;
                 None
             }
-            Err(e) => {
+            Some(Err(e)) => {
                 self.done = true;
-                Some(Err(csv_err(e)))
+                Some(Err(e))
             }
-            Ok(true) => {
-                let line = self.record.position().map_or(0, |p| p.line());
-                let fields: Vec<String> = if self.options.normalize_width {
-                    self.record
-                        .iter()
-                        .map(|f| normalize_width(f).into_owned())
-                        .collect()
-                } else {
-                    self.record.iter().map(str::to_string).collect()
-                };
+            Some(Ok(row)) => {
                 if self.headers.is_empty() {
                     // Headerless file whose sample was empty.
-                    self.headers = (1..=fields.len()).map(|i| format!("column_{i}")).collect();
+                    let n = match &row {
+                        Row::Good(r) => r.fields.len(),
+                        Row::Bad(b) => b.fields.len(),
+                    };
+                    self.headers = (1..=n).map(|i| format!("column_{i}")).collect();
                 }
-                let expected = self.headers.len();
-                let row = if let Some(i) = fields.iter().position(|f| f.contains('\u{FFFD}')) {
-                    Row::Bad(BadRow {
-                        line,
-                        reason: BadReason::InvalidBytes {
-                            encoding: self.detection.encoding,
-                            column: i + 1,
-                        },
-                        fields,
-                    })
-                } else if fields.len() != expected {
-                    Row::Bad(BadRow {
-                        line,
-                        reason: BadReason::FieldCount {
-                            expected,
-                            found: fields.len(),
-                        },
-                        fields,
-                    })
-                } else {
-                    Row::Good(Record { line, fields })
-                };
                 Some(Ok(row))
             }
         }
     }
 }
+
+/// `bytes` as text. The decoder only writes UTF-8 and CSV fields are split
+/// at ASCII bytes, so this fails only on a bug.
+fn utf8(bytes: &[u8]) -> io::Result<&str> {
+    simdutf8::basic::from_utf8(bytes)
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "decoded text is not UTF-8"))
+}
+
+/// U+FFFD in UTF-8.
+const REPLACEMENT: &[u8] = "\u{FFFD}".as_bytes();
 
 fn csv_err(e: csv::Error) -> io::Error {
     match e.into_kind() {
@@ -497,5 +1155,82 @@ mod tests {
             unreachable!()
         };
         assert_eq!(last.fields, ["東京店49999", "49999"]);
+    }
+
+    /// Rows with every kind of problem, long enough for many batches.
+    fn mixed_input() -> Vec<u8> {
+        let mut bytes = "店舗,金額,備考\n".as_bytes().to_vec();
+        for i in 0..5_000 {
+            match i % 7 {
+                0 => bytes.extend_from_slice(format!("東京店{i},{i}\n").as_bytes()),
+                1 => bytes.extend_from_slice(b"\xFF\xFE,1,x\n"),
+                2 => bytes.extend_from_slice("\"改行\nあり\",\"1,234\",ｶﾞｲﾄﾞ\n".as_bytes()),
+                3 => bytes.extend_from_slice("a,b,c,d\n".as_bytes()),
+                4 => bytes.extend_from_slice("\u{FFFD},2,\n".as_bytes()),
+                _ => {
+                    bytes.extend_from_slice(format!("大阪店,{},\"\"\"q\"\"\"\n", i * 3).as_bytes())
+                }
+            }
+        }
+        bytes
+    }
+
+    #[test]
+    fn threaded_and_inline_read_the_same_rows() {
+        for normalize_width in [false, true] {
+            let options = CsvOptions {
+                encoding: Some(TextEncoding::Utf8),
+                normalize_width,
+                ..Default::default()
+            };
+            let bytes = mixed_input();
+            let (inline, rows) = read(&bytes, options.clone());
+            let mut threaded =
+                CsvReader::from_reader_threaded(Cursor::new(bytes.clone()), options).unwrap();
+            let threaded_rows: Vec<Row> = threaded.by_ref().map(Result::unwrap).collect();
+            assert_eq!(rows, threaded_rows);
+            assert_eq!(inline.headers(), threaded.headers());
+            assert_eq!(threaded.bytes_read(), bytes.len() as u64);
+            assert!(rows.iter().any(|r| matches!(r, Row::Bad(_))));
+        }
+    }
+
+    #[test]
+    fn borrowed_rows_match_the_iterator() {
+        let bytes = mixed_input();
+        let options = CsvOptions::default();
+        let (_, rows) = read(&bytes, options.clone());
+        // Start with the iterator, then switch to borrowed rows mid-batch.
+        let mut r = CsvReader::from_reader_threaded(Cursor::new(bytes), options).unwrap();
+        let mut got: Vec<Row> = r.by_ref().take(10).map(Result::unwrap).collect();
+        r.for_each_borrowed(|row| {
+            got.push(row.to_row());
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(rows, got);
+        assert!(r.next().is_none());
+    }
+
+    #[test]
+    fn threaded_headerless_names_and_short_rows() {
+        let options = CsvOptions {
+            header: HeaderMode::No,
+            ..Default::default()
+        };
+        let mut r = CsvReader::from_reader_threaded(Cursor::new(b"1,2,3\n4,5\n".to_vec()), options)
+            .unwrap();
+        let rows: Vec<Row> = r.by_ref().map(Result::unwrap).collect();
+        assert_eq!(r.headers(), ["column_1", "column_2", "column_3"]);
+        assert!(matches!(rows[1], Row::Bad(_)));
+    }
+
+    #[test]
+    fn dropping_a_threaded_reader_early_stops_it() {
+        let bytes = mixed_input().repeat(20);
+        let mut r =
+            CsvReader::from_reader_threaded(Cursor::new(bytes), CsvOptions::default()).unwrap();
+        assert!(r.next().is_some());
+        drop(r);
     }
 }

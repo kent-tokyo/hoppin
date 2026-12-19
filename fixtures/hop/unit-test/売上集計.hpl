@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<pipeline>
+  <info>
+    <name>売上集計</name>
+  </info>
+  <order>
+    <hop><from>売上</from><to>区分追加</to><enabled>Y</enabled></hop>
+    <hop><from>区分追加</from><to>検証</to><enabled>Y</enabled></hop>
+  </order>
+  <transform>
+    <name>売上</name>
+    <type>DataGrid</type>
+    <data>
+      <line><item>東京</item><item>1500</item><item>Y</item></line>
+      <line><item>大阪</item><item>800</item><item>N</item></line>
+    </data>
+    <fields>
+      <field><name>店舗</name><type>String</type><length>-1</length><precision>-1</precision></field>
+      <field><name>金額</name><type>Integer</type><length>-1</length><precision>-1</precision></field>
+      <field><name>会員</name><type>Boolean</type><length>-1</length><precision>-1</precision></field>
+    </fields>
+  </transform>
+  <transform>
+    <name>区分追加</name>
+    <type>Constant</type>
+    <fields>
+      <field><name>区分</name><type>String</type><nullif>通常</nullif><length>-1</length><precision>-1</precision></field>
+    </fields>
+  </transform>
+  <transform>
+    <name>検証</name>
+    <type>Dummy</type>
+  </transform>
+</pipeline>

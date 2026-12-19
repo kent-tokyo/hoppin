@@ -1,11 +1,35 @@
 //! `hoppin` command line interface.
 
+// Pipeline steps run on their own threads and pass rows to each other: the
+// system allocator then spends its time on locks when one thread frees what
+// another allocated. mimalloc frees such memory without them. It is built
+// without transparent huge pages (`no_thp`, Linux only): where the kernel
+// enables them for every process, they tripled peak memory (about 28 MB
+// instead of 12 MB for a 10M-row CSV) with no gain in speed.
+#[global_allocator]
+static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 mod csv_cmd;
+mod db_cmd;
+mod db_copy;
+mod db_load;
 mod doctor;
+mod excel_cmd;
+mod excel_convert;
+mod format_opts;
+mod hop_cmd;
+mod load_columns;
+mod mcp;
+mod mcp_refs;
 mod notify;
 mod replace_exec;
 mod replace_plan;
+mod run_cmd;
 mod serve;
+mod service_cmd;
+mod test_cmd;
+mod tz;
+mod vars_cmd;
 
 use std::process::ExitCode;
 
@@ -18,7 +42,14 @@ Usage:
   hoppin replace [options] <files...>        (see `hoppin replace-plan --help`)
   hoppin replace-plan [options] <files...>   (see `hoppin replace-plan --help`)
   hoppin notify-test [options]               (see `hoppin notify-test --help`)
-  hoppin serve [--port N] [--open]           web UI in a browser (see `hoppin serve --help`)";
+  hoppin serve [--port N] [--open]           web UI in a browser (see `hoppin serve --help`)
+  hoppin service install|uninstall|status    start hoppin serve with the computer (see `hoppin service --help`)
+  hoppin mcp [--root DIR] [--allow-execute]  MCP server for AI clients (see `hoppin mcp --help`)
+  hoppin db check|export|load [options]      PostgreSQL / MySQL / MariaDB / SQLite (see `hoppin db --help`)
+  hoppin hop analyze|import ...              Apache Hop projects: migration report, import (see `hoppin hop --help`)
+  hoppin run [--param K=V] <file.toml>       run a pipeline or workflow definition (see `hoppin run --help`)
+  hoppin vars [--param K=V] <file.toml>      values a definition would run with (see `hoppin vars --help`)
+  hoppin test <file.test.toml | folder>      run pipeline tests (see `hoppin test --help`)";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -43,8 +74,17 @@ fn main() -> ExitCode {
             ExitCode::SUCCESS
         }
         Some(cmd @ ("inspect" | "convert")) => {
-            let result = if cmd == "inspect" {
+            let result = if cmd == "inspect" && excel_cmd::wants(&args[1..]) {
+                excel_cmd::run_inspect(&args[1..])
+            } else if cmd == "inspect" {
                 csv_cmd::run_inspect(&args[1..])
+            } else if excel_cmd::wants_convert(&args[1..]) {
+                if args[1..].iter().any(|a| a == "--help" || a == "-h") {
+                    print!("{}", excel_convert::HELP);
+                    Ok(0)
+                } else {
+                    excel_convert::run_convert(&args[1..])
+                }
             } else {
                 csv_cmd::run_convert(&args[1..])
             };
@@ -57,6 +97,55 @@ fn main() -> ExitCode {
             }
         }
         Some("serve") => match serve::run(&args[1..]) {
+            Ok(code) => ExitCode::from(code),
+            Err(e) => {
+                eprintln!("error: {e}");
+                ExitCode::FAILURE
+            }
+        },
+        Some("service") => match service_cmd::run(&args[1..]) {
+            Ok(code) => ExitCode::from(code),
+            Err(e) => {
+                eprintln!("error: {e}");
+                ExitCode::FAILURE
+            }
+        },
+        Some("mcp") => match mcp::run(&args[1..]) {
+            Ok(code) => ExitCode::from(code),
+            Err(e) => {
+                eprintln!("error: {e}");
+                ExitCode::FAILURE
+            }
+        },
+        Some("db") => match db_cmd::run(&args[1..]) {
+            Ok(code) => ExitCode::from(code),
+            Err(e) => {
+                eprintln!("error: {e}");
+                ExitCode::FAILURE
+            }
+        },
+        Some("run") => match run_cmd::run(&args[1..]) {
+            Ok(code) => ExitCode::from(code),
+            Err(e) => {
+                eprintln!("error: {e}");
+                ExitCode::FAILURE
+            }
+        },
+        Some("test") => match test_cmd::run(&args[1..]) {
+            Ok(code) => ExitCode::from(code),
+            Err(e) => {
+                eprintln!("error: {e}");
+                ExitCode::FAILURE
+            }
+        },
+        Some("vars") => match vars_cmd::run(&args[1..]) {
+            Ok(code) => ExitCode::from(code),
+            Err(e) => {
+                eprintln!("error: {e}");
+                ExitCode::FAILURE
+            }
+        },
+        Some("hop") => match hop_cmd::run(&args[1..]) {
             Ok(code) => ExitCode::from(code),
             Err(e) => {
                 eprintln!("error: {e}");
