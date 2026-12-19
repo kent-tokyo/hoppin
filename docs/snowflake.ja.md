@@ -118,3 +118,33 @@ GitHub Actions のワークフロー「Snowflake (real account)」は、手動�
 
 - 入力は CSV / TSV / TXT（gzip 圧縮の `.csv.gz` なども可）と Excel（`.xlsx` / `.xlsm` / `.xlsb` / `.xls` / `.ods`）
 - ステージは一時テーブルへのバッチ `INSERT`。1 回の `INSERT` はバインド値 16,000 個まで（8 列なら 2,000 行、50 列なら 320 行）、行数は Snowflake の上限 16,384 行まで。大きなファイルには `--stage` を使う（Amazon S3 の外部ステージ。`PUT` を使う内部ステージには対応していない）
+
+## パイプラインからの一括ロード
+
+`db-output` は通常、一時テーブルに行をまとめて INSERT する。大量データでは、
+S3 外部ステージを指定すると、圧縮ファイルをアップロードして COPY で取り込む。
+
+```toml
+[[steps]]
+name = "Load Snowflake"
+type = "db-output"
+url = "snowflake://"
+table = "SALES.PUBLIC.ORDERS"
+stage = "@SALES.PUBLIC.HOPPIN_STAGE/pipeline"
+stage-url = "s3://my-bucket/hoppin/pipeline"
+```
+
+`stage-url` には外部ステージの URL とステージ内のフォルダーを合わせた S3 の
+保存先を指定する。Snowflake ロールにはステージの参照・利用権限、AWS 認証情報には
+そのフォルダーへのアップロード・削除権限が必要。Hoppin はアップロード前に両者の
+参照先を照合し、実行ごとに専用フォルダーを作って COPY 成功後にファイルを削除する。
+COPY が失敗した場合は調査用にファイルを残し、場所を表示する。一時テーブルへの
+ロードが終わるまで更新先は変更しない。`stage` と `stage-url` は一緒に指定し、
+変数も使用できる。現在は引用符なしのステージ名と S3 に対応し、フォルダー名には
+英数字、`_`、`-`、`.` を使用できる。
+
+パイプライン出力は、更新先の列情報に従って JSON テキストを VARIANT・OBJECT・
+ARRAY に、16 進テキストを BINARY に変換する。JSON の構文や配列・オブジェクトの
+型が不正なら更新先を変更せずに中止するため、Snowflake ロールから更新先の列情報を
+参照できる必要がある。現在のドライバーは配列の `undefined` を JSON の `null` に
+変換し、JSON 内の無限大・NaN は拒否するため、これらは元のまま往復できない。

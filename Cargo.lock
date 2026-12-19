@@ -2045,6 +2045,7 @@ version = "0.8.3"
 dependencies = [
  "flate2",
  "hoppin-core",
+ "serde_json",
  "snowflake-connector-rs",
  "tokio",
 ]

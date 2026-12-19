@@ -481,6 +481,8 @@ pub struct Write {
     pub mode: Option<MergeMode>,
     pub keys: Vec<String>,
     pub update: Vec<String>,
+    pub stage: Option<String>,
+    pub stage_url: Option<String>,
 }
 
 pub struct DbWriter {
@@ -629,6 +631,9 @@ async fn load(
 ) -> Result<u64, String> {
     if url == "snowflake://" {
         return load_snowflake(table, how, source_name, rx, gate).await;
+    }
+    if how.stage.is_some() || how.stage_url.is_some() {
+        return Err("`stage` and `stage-url` are only supported for snowflake:// outputs".into());
     }
     let mut db = connect(&url).await?;
     let types = db
@@ -815,18 +820,47 @@ fn validate_snowflake_complex_row(
             continue;
         }
         let text = row.values[i].to_string();
-        let json: serde_json::Value = serde_json::from_str(&text)
-            .map_err(|e| format!("row {}, column {}: invalid JSON: {e}", row.row, columns[i]))?;
-        if (ty == "OBJECT" && !json.is_object()) || (ty == "ARRAY" && !json.is_array()) {
-            return Err(format!(
-                "row {}, column {}: expected JSON {}",
-                row.row,
-                columns[i],
-                ty.to_ascii_lowercase()
-            ));
-        }
+        hoppin_snowflake::exec::validate_json_value(ty, &text)
+            .map_err(|e| format!("row {}, column {}: {e}", row.row, columns[i]))?;
     }
     Ok(())
+}
+
+/// Adapts pipeline rows to the staged loader.
+struct SnowflakeRows<'a> {
+    source: &'a mut RecvSource,
+    columns: Vec<String>,
+}
+
+impl hoppin_snowflake::RowSource for SnowflakeRows<'_> {
+    fn columns(&self) -> &[String] {
+        &self.columns
+    }
+    fn next_row(&mut self) -> Result<Option<Vec<Option<String>>>, String> {
+        match self.source.next_item().map_err(|e| e.to_string())? {
+            Some(Item::Row(row)) => {
+                if row.values.len() != self.columns.len() {
+                    return Err(format!(
+                        "row {} has {} values, expected {}",
+                        row.row,
+                        row.values.len(),
+                        self.columns.len()
+                    ));
+                }
+                Ok(Some(
+                    row.values
+                        .into_iter()
+                        .map(|v| match v {
+                            Value::Null => None,
+                            other => Some(other.to_string()),
+                        })
+                        .collect(),
+                ))
+            }
+            Some(Item::Rejected(row)) => Err(row.reason),
+            None => Ok(None),
+        }
+    }
 }
 
 /// Load into a session-local staging table before preparing the transaction.
@@ -849,11 +883,22 @@ async fn load_snowflake(
     if columns.is_empty() || columns.len() > 16000 {
         return Err("Snowflake output needs between 1 and 16000 columns".into());
     }
+    let staged = match (&how.stage, &how.stage_url) {
+        (Some(stage), Some(url)) => Some(crate::snowflake_stage::StageLocation::parse(stage, url)?),
+        (None, None) => None,
+        _ => return Err("`stage` and `stage-url` must be specified together".into()),
+    };
     let config = hoppin_snowflake::SnowflakeConfig::from_env().map_err(|e| e.to_string())?;
     let mut session = hoppin_snowflake::connect(&config)
         .await
         .map_err(|e| e.to_string())?;
     let target_types = snowflake_output_types(&mut session, &table, &columns).await?;
+    let check_json = target_types
+        .iter()
+        .any(|t| matches!(t.as_str(), "VARIANT" | "OBJECT" | "ARRAY"));
+    if let Some(stage) = &staged {
+        stage.check(&mut session).await?;
+    }
     let target = quote_name(&table);
     let keys = if how.mode.is_some() && how.keys.is_empty() {
         let sql = format!(
@@ -892,53 +937,73 @@ async fn load_snowflake(
         .map(|c| quote_ident(c))
         .collect::<Vec<_>>()
         .join(", ");
-    let width = columns.len();
-    let batch_size = (16000 / width).min(500);
-    let placeholders = format!("({})", vec!["?"; width].join(", "));
-    let mut batch = Vec::new();
-    let mut batch_rows = 0usize;
-    let mut count = 0u64;
-    loop {
-        let item = source.next_item().map_err(|e| e.to_string())?;
-        let done = item.is_none();
-        match item {
-            Some(Item::Row(row)) => {
-                if row.values.len() != width {
-                    return Err(format!(
-                        "row {} has {} values, expected {width}",
-                        row.row,
-                        row.values.len()
-                    ));
+    let count = if let Some(target) = staged {
+        let mut files = crate::snowflake_stage::S3Stage::new(&target.location, &target.url);
+        let mut rows = SnowflakeRows {
+            source: &mut source,
+            columns: columns.clone(),
+        };
+        hoppin_snowflake::exec::load_rows_staged(
+            &mut session,
+            &stage,
+            &mut rows,
+            &target_types,
+            &mut files,
+        )
+        .await
+        .map_err(|e| e.to_string())?
+    } else {
+        let width = columns.len();
+        let batch_size = (16000 / width).min(500);
+        let placeholders = format!("({})", vec!["?"; width].join(", "));
+        let mut batch = Vec::new();
+        let mut batch_rows = 0usize;
+        let mut count = 0u64;
+        loop {
+            let item = source.next_item().map_err(|e| e.to_string())?;
+            let done = item.is_none();
+            match item {
+                Some(Item::Row(row)) => {
+                    if row.values.len() != width {
+                        return Err(format!(
+                            "row {} has {} values, expected {width}",
+                            row.row,
+                            row.values.len()
+                        ));
+                    }
+                    if check_json {
+                        validate_snowflake_complex_row(&row, &columns, &target_types)?;
+                    }
+                    batch.extend(row.values.into_iter().map(|v| match v {
+                        Value::Null => None,
+                        other => Some(other.to_string()),
+                    }));
+                    batch_rows += 1;
                 }
-                validate_snowflake_complex_row(&row, &columns, &target_types)?;
-                batch.extend(row.values.into_iter().map(|v| match v {
-                    Value::Null => None,
-                    other => Some(other.to_string()),
-                }));
-                batch_rows += 1;
+                Some(Item::Rejected(row)) => return Err(row.reason),
+                None => {}
             }
-            Some(Item::Rejected(row)) => return Err(row.reason),
-            None => {}
+            if batch_rows > 0 && (batch_rows == batch_size || done) {
+                let sql = snowflake_insert_sql(
+                    &stage,
+                    &names,
+                    &placeholders,
+                    batch_rows,
+                    Some(&target_types),
+                );
+                session
+                    .execute_bound(&sql, std::mem::take(&mut batch))
+                    .await
+                    .map_err(|e| e.to_string())?;
+                count += batch_rows as u64;
+                batch_rows = 0;
+            }
+            if done {
+                break;
+            }
         }
-        if batch_rows > 0 && (batch_rows == batch_size || done) {
-            let sql = snowflake_insert_sql(
-                &stage,
-                &names,
-                &placeholders,
-                batch_rows,
-                Some(&target_types),
-            );
-            session
-                .execute_bound(&sql, std::mem::take(&mut batch))
-                .await
-                .map_err(|e| e.to_string())?;
-            count += batch_rows as u64;
-            batch_rows = 0;
-        }
-        if done {
-            break;
-        }
-    }
+        count
+    };
     let merge = match how.mode {
         Some(mode) => Some(snowflake_merge_sql(
             &target,
@@ -1132,6 +1197,142 @@ mod snowflake_input_tests {
                 MergeMode::Upsert
             )
             .is_err()
+        );
+    }
+
+    #[test]
+    fn live_snowflake_staged_pipeline_output() {
+        use hoppin_core::data::{DataType, Field};
+        use hoppin_snowflake::Executor;
+        if std::env::var("HOPPIN_TEST_SNOWFLAKE_STAGE").is_err() {
+            return;
+        }
+        let stage = std::env::var("HOPPIN_TEST_SNOWFLAKE_STAGE").unwrap();
+        let stage_url = std::env::var("HOPPIN_TEST_SNOWFLAKE_STAGE_URL").unwrap();
+        let config = hoppin_snowflake::SnowflakeConfig::from_env().unwrap();
+        let table = format!("HOPPIN_BULK_TEST_{:016X}", fastrand::u64(..));
+        struct Cleanup {
+            config: hoppin_snowflake::SnowflakeConfig,
+            table: String,
+        }
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                if let Ok(rt) = runtime() {
+                    rt.block_on(async {
+                        if let Ok(mut s) = hoppin_snowflake::connect(&self.config).await {
+                            let _ = s
+                                .execute(&format!("DROP TABLE IF EXISTS {}", self.table))
+                                .await;
+                        }
+                    });
+                }
+            }
+        }
+        let _cleanup = Cleanup {
+            config: config.clone(),
+            table: table.clone(),
+        };
+        let rt = runtime().unwrap();
+        let mut session = rt.block_on(hoppin_snowflake::connect(&config)).unwrap();
+        rt.block_on(session.execute(&format!(
+            "CREATE TABLE {table} (ID NUMBER(38,0), TXT VARCHAR, AMOUNT NUMBER(38,2))"
+        )))
+        .unwrap();
+        let schema = Schema::new(
+            ["ID", "TXT", "AMOUNT"]
+                .into_iter()
+                .map(|c| Field::new(c, DataType::String))
+                .collect(),
+        );
+        let row = |id: &str, text: Option<&str>, amount: &str| Row {
+            row: 1,
+            values: vec![
+                Value::Text(id.into()),
+                text.map_or(Value::Null, |v| Value::Text(v.into())),
+                Value::Text(amount.into()),
+            ],
+        };
+        let writer = |mode: Option<MergeMode>, url: String| {
+            DbWriter::start(
+                "snowflake://",
+                &table,
+                Write {
+                    mode,
+                    keys: if mode.is_some() {
+                        vec!["ID".into()]
+                    } else {
+                        vec![]
+                    },
+                    stage: Some(stage.clone()),
+                    stage_url: Some(url),
+                    ..Write::default()
+                },
+                "test",
+            )
+        };
+        let mut append = writer(None, stage_url.clone());
+        append.begin(&schema).unwrap();
+        append
+            .write(row(
+                "1",
+                Some("日本語,\"quoted\"\nline"),
+                "123456789012345678901234567890123456.78",
+            ))
+            .unwrap();
+        append.write(row("2", Some(""), "0.00")).unwrap();
+        append.write(row("3", None, "-1.25")).unwrap();
+        assert_eq!(append.commit().unwrap(), 3);
+        assert_eq!(rt.block_on(session.query_i64(&format!("SELECT COUNT(*) FROM {table} WHERE (ID=1 AND TXT='日本語,\"quoted\"\nline' AND AMOUNT=123456789012345678901234567890123456.78) OR (ID=2 AND TXT='' AND AMOUNT=0) OR (ID=3 AND TXT IS NULL AND AMOUNT=-1.25)"))).unwrap(), 3);
+        let mut upsert = writer(Some(MergeMode::Upsert), stage_url.clone());
+        upsert.begin(&schema).unwrap();
+        upsert.write(row("1", Some("updated"), "42.00")).unwrap();
+        upsert.write(row("4", Some("new"), "7.00")).unwrap();
+        assert_eq!(upsert.commit().unwrap(), 2);
+        assert_eq!(rt.block_on(session.query_i64(&format!("SELECT COUNT(*) FROM {table} WHERE (ID=1 AND TXT='updated' AND AMOUNT=42) OR (ID=4 AND TXT='new' AND AMOUNT=7)"))).unwrap(), 2);
+        let mut aborted = writer(None, stage_url.clone());
+        aborted.begin(&schema).unwrap();
+        aborted.write(row("5", Some("abort"), "1")).unwrap();
+        aborted.prepare().unwrap();
+        aborted.abort();
+        assert_eq!(
+            rt.block_on(session.query_i64(&format!("SELECT COUNT(*) FROM {table} WHERE ID=5")))
+                .unwrap(),
+            0
+        );
+        let pipeline = format!(
+            r#"
+format = 1
+[[steps]]
+name = "input"
+type = "data-grid"
+columns = ["ID", "TXT", "AMOUNT"]
+rows = [["7", "pipeline", "9.25"]]
+[[steps]]
+name = "output"
+type = "db-output"
+url = "snowflake://"
+table = "{table}"
+stage = "{stage}"
+stage-url = "{stage_url}"
+"#
+        );
+        let definition = crate::definition::parse(&pipeline).unwrap();
+        crate::runner::run(&definition, &crate::runner::RunOptions::default()).unwrap();
+        assert_eq!(
+            rt.block_on(session.query_i64(&format!(
+                "SELECT COUNT(*) FROM {table} WHERE ID=7 AND TXT='pipeline' AND AMOUNT=9.25"
+            )))
+            .unwrap(),
+            1
+        );
+        let mut wrong_url = writer(None, format!("{stage_url}-wrong"));
+        wrong_url.begin(&schema).unwrap();
+        wrong_url.write(row("6", Some("wrong"), "1")).unwrap();
+        assert!(wrong_url.commit().unwrap_err().contains("does not match"));
+        assert_eq!(
+            rt.block_on(session.query_i64(&format!("SELECT COUNT(*) FROM {table}")))
+                .unwrap(),
+            5
         );
     }
 
@@ -1533,6 +1734,66 @@ file = {:?}
     }
 
     #[test]
+    fn snowflake_column_metadata_is_ordered_and_required() {
+        struct Metadata(Option<Vec<String>>);
+        impl hoppin_snowflake::Executor for Metadata {
+            async fn execute(&mut self, _: &str) -> Result<(), hoppin_snowflake::exec::ExecError> {
+                unreachable!()
+            }
+            async fn execute_bound(
+                &mut self,
+                _: &str,
+                _: Vec<Option<String>>,
+            ) -> Result<(), hoppin_snowflake::exec::ExecError> {
+                unreachable!()
+            }
+            async fn query_i64(
+                &mut self,
+                _: &str,
+            ) -> Result<i64, hoppin_snowflake::exec::ExecError> {
+                unreachable!()
+            }
+            async fn query_strings(
+                &mut self,
+                _: &str,
+            ) -> Result<Option<Vec<String>>, hoppin_snowflake::exec::ExecError> {
+                Ok(self.0.clone())
+            }
+        }
+        let rt = runtime().unwrap();
+        let names = vec!["JSON".into(), "名\"前".into()];
+        let mut metadata = Metadata(Some(vec![
+            r#"["名\"前","BINARY"]"#.into(),
+            r#"["JSON","VARIANT"]"#.into(),
+        ]));
+        assert_eq!(
+            rt.block_on(snowflake_output_types(&mut metadata, "T", &names))
+                .unwrap(),
+            ["VARIANT", "BINARY"]
+        );
+        assert!(
+            rt.block_on(snowflake_output_types(&mut Metadata(None), "T", &names))
+                .is_err()
+        );
+        assert!(
+            rt.block_on(snowflake_output_types(
+                &mut Metadata(Some(vec![])),
+                "T",
+                &names
+            ))
+            .is_err()
+        );
+        assert!(
+            rt.block_on(snowflake_output_types(
+                &mut Metadata(Some(vec!["bad".into()])),
+                "T",
+                &names
+            ))
+            .is_err()
+        );
+    }
+
+    #[test]
     fn snowflake_insert_parses_complex_types_and_preserves_nulls() {
         let types = vec![
             "TEXT".into(),
@@ -1595,27 +1856,40 @@ file = {:?}
             OBJECT_CONSTRUCT('k', '中文') O, PARSE_JSON('["한글",7,null]')::ARRAY A,
             '日本語中文한글' TXT, '' EMPTY_TEXT, NULL::VARCHAR MISSING"#;
         let mut source = open_source("snowflake://", Some(query), None, None).unwrap();
-        let mut output =
-            DbWriter::start("snowflake://", &table, Write::default(), "round-trip test");
-        output.begin(source.schema()).unwrap();
         let row = match source.next_item().unwrap() {
             Some(Item::Row(row)) => row,
             other => panic!("expected one row, got {other:?}"),
         };
-        output.write(row.clone()).unwrap();
         assert!(source.next_item().unwrap().is_none());
-        output.commit().unwrap();
-        for (index, value) in [(9, "not json"), (10, "[1]"), (11, "{}"), (8, "not hex")] {
-            let mut bad = row.clone();
-            bad.values[index] = Value::Text(value.into());
+        let mut modes = vec![Write::default()];
+        if let (Ok(stage), Ok(stage_url)) = (
+            std::env::var("HOPPIN_TEST_SNOWFLAKE_STAGE"),
+            std::env::var("HOPPIN_TEST_SNOWFLAKE_STAGE_URL"),
+        ) {
+            modes.push(Write {
+                stage: Some(stage),
+                stage_url: Some(stage_url),
+                ..Write::default()
+            });
+        }
+        for mode in &modes {
             let mut output =
-                DbWriter::start("snowflake://", &table, Write::default(), "bad type test");
+                DbWriter::start("snowflake://", &table, mode.clone(), "round-trip test");
             output.begin(source.schema()).unwrap();
-            output.write(bad).unwrap();
-            assert!(
-                output.commit().is_err(),
-                "invalid value accepted for column {index}"
-            );
+            output.write(row.clone()).unwrap();
+            output.commit().unwrap();
+            for (index, value) in [(9, "not json"), (10, "[1]"), (11, "{}"), (8, "not hex")] {
+                let mut bad = row.clone();
+                bad.values[index] = Value::Text(value.into());
+                let mut output =
+                    DbWriter::start("snowflake://", &table, mode.clone(), "bad type test");
+                output.begin(source.schema()).unwrap();
+                output.write(bad).unwrap();
+                assert!(
+                    output.commit().is_err(),
+                    "invalid value accepted for column {index}"
+                );
+            }
         }
         let verify = format!(
             r#"SELECT COUNT(*) FROM {table} WHERE
@@ -1629,7 +1903,15 @@ file = {:?}
             AND O:k::STRING='中文' AND A[0]::STRING='한글' AND A[1]::NUMBER=7
             AND IS_NULL_VALUE(A[2]) AND TXT='日本語中文한글' AND EMPTY_TEXT='' AND MISSING IS NULL"#
         );
-        assert_eq!(rt.block_on(session.query_i64(&verify)).unwrap(), 1);
+        assert_eq!(
+            rt.block_on(session.query_i64(&verify)).unwrap(),
+            modes.len() as i64
+        );
+        assert_eq!(
+            rt.block_on(session.query_i64(&format!("SELECT COUNT(*) FROM {table}")))
+                .unwrap(),
+            modes.len() as i64
+        );
     }
 
     #[test]

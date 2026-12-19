@@ -3,6 +3,7 @@
 
 use hoppin_core::rowfilter::{RowFilter, Rule};
 use hoppin_core::unpivot::{Bound, Unpivot};
+use hoppin_engine::snowflake_stage::S3Stage;
 use std::path::Path;
 use std::time::Instant;
 
@@ -137,7 +138,7 @@ fn execute(p: &Prepared) -> Result<Outcome, String> {
             });
         }
         hoppin_snowflake::check_target_columns(&mut session, &p.table, source.columns()).await?;
-        let mut stage = p.stage.as_ref().map(S3Stage::new);
+        let mut stage = p.stage.as_ref().map(|s| S3Stage::new(&s.stage, &s.url));
         let files = stage.as_mut().map(|s| s as &mut dyn StageFiles);
         let preflight = std::mem::take(&mut session.timings);
         let plan_started = Instant::now();
@@ -218,110 +219,6 @@ impl<S: RowSource> RowSource for TimedRowSource<'_, S> {
         let result = self.inner.next_row();
         self.read_ns += started.elapsed().as_nanos();
         result
-    }
-}
-
-/// The S3 folder behind a Snowflake external stage (`--stage`,
-/// `--stage-url`). Each load writes into a folder of its own, so two loads
-/// never see each other's files and Snowflake never skips a file it loaded
-/// before under the same name.
-struct S3Stage {
-    location: String,
-    url: String,
-    uploads: std::collections::VecDeque<std::thread::JoinHandle<(Result<(), String>, u128)>>,
-    wait_ns: u128,
-    upload_ns: u128,
-    compression_ns: u128,
-    bytes: u64,
-    files: u64,
-}
-
-impl S3Stage {
-    fn new(t: &crate::replace_plan::StageTarget) -> S3Stage {
-        let nanos = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_nanos())
-            .unwrap_or(0);
-        let folder = format!("hoppin-{}-{nanos:x}", std::process::id());
-        S3Stage {
-            location: format!("{}/{folder}/", t.stage),
-            url: format!("{}/{folder}", t.url),
-            uploads: std::collections::VecDeque::new(),
-            wait_ns: 0,
-            upload_ns: 0,
-            compression_ns: 0,
-            bytes: 0,
-            files: 0,
-        }
-    }
-
-    fn wait_for_upload(&mut self) -> Result<(), String> {
-        let started = Instant::now();
-        let (result, upload_ns) = self
-            .uploads
-            .pop_front()
-            .expect("an upload is pending")
-            .join()
-            .map_err(|_| "the S3 upload thread panicked".to_string())?;
-        self.wait_ns += started.elapsed().as_nanos();
-        self.upload_ns += upload_ns;
-        result
-    }
-
-    fn remote(&self, name: &str) -> Result<hoppin_engine::remote::Remote, String> {
-        hoppin_engine::remote::Remote::parse(&format!("{}/{name}", self.url))
-            .unwrap_or_else(|| Err(format!("{} is not an S3 folder", self.url)))
-    }
-}
-
-/// Runs `f` on its own thread: the S3 client starts its own runtime, which
-/// cannot start inside the one running the Snowflake session.
-fn off_runtime<T: Send>(f: impl FnOnce() -> T + Send) -> T {
-    std::thread::scope(|s| s.spawn(f).join().expect("the S3 thread does not panic"))
-}
-
-impl StageFiles for S3Stage {
-    fn location(&self) -> &str {
-        &self.location
-    }
-
-    fn upload(&mut self, name: &str, path: &Path) -> Result<(), String> {
-        const MAX_UPLOADS: usize = 4;
-        if self.uploads.len() >= MAX_UPLOADS {
-            self.wait_for_upload()?;
-        }
-        let remote = self.remote(name)?;
-        self.bytes += std::fs::metadata(path).map_err(|e| e.to_string())?.len();
-        self.files += 1;
-        let path = path.to_owned();
-        self.uploads.push_back(std::thread::spawn(move || {
-            let started = Instant::now();
-            let result = remote.upload(&path);
-            (result, started.elapsed().as_nanos())
-        }));
-        Ok(())
-    }
-
-    fn finish_uploads(&mut self) -> Result<(), String> {
-        let mut error = None;
-        while !self.uploads.is_empty() {
-            if let Err(e) = self.wait_for_upload() {
-                error.get_or_insert(e);
-            }
-        }
-        error.map_or(Ok(()), Err)
-    }
-
-    fn record_compression_ns(&mut self, ns: u128) {
-        self.compression_ns += ns;
-    }
-
-    fn remove(&mut self, names: &[String]) -> Result<(), String> {
-        let remotes = names
-            .iter()
-            .map(|n| self.remote(n))
-            .collect::<Result<Vec<_>, _>>()?;
-        off_runtime(|| remotes.iter().try_for_each(|r| r.delete()))
     }
 }
 
@@ -845,33 +742,6 @@ mod tests {
         );
         assert_eq!(source.next_row().unwrap(), None);
         assert_eq!(source.source_hashes(), None);
-    }
-
-    #[test]
-    fn upload_errors_wait_for_all_workers() {
-        let completed = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let signal = completed.clone();
-        let mut stage = S3Stage {
-            location: "@stage/".into(),
-            url: "s3://bucket/path".into(),
-            wait_ns: 0,
-            upload_ns: 0,
-            compression_ns: 0,
-            bytes: 0,
-            files: 0,
-            uploads: std::collections::VecDeque::from([
-                std::thread::spawn(|| (Err("upload failed".into()), 17)),
-                std::thread::spawn(move || {
-                    signal.store(true, std::sync::atomic::Ordering::SeqCst);
-                    (Ok(()), 23)
-                }),
-            ]),
-        };
-
-        assert_eq!(stage.finish_uploads().unwrap_err(), "upload failed");
-        assert!(completed.load(std::sync::atomic::Ordering::SeqCst));
-        assert!(stage.uploads.is_empty());
-        assert_eq!(stage.upload_ns, 40);
     }
 
     fn write(dir: &Path, name: &str, body: &[u8]) -> String {

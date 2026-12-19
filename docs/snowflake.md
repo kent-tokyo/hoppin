@@ -182,8 +182,38 @@ names. The default appends rows. Set `truncate = true` to replace every row
 in the table. The replacement uses a transaction and rolls back when another
 output cannot prepare or this load fails.
 
-Rows are first inserted in batches into a temporary Snowflake table. This
-pipeline output does not yet use the S3 bulk-load path. Key-based modes
+By default rows are inserted in batches into a temporary Snowflake table. For
+large pipelines, use an external S3 stage to load compressed files with COPY:
+
+```toml
+[[steps]]
+name = "Load Snowflake"
+type = "db-output"
+url = "snowflake://"
+table = "SALES.PUBLIC.ORDERS"
+stage = "@SALES.PUBLIC.HOPPIN_STAGE/pipeline"
+stage-url = "s3://my-bucket/hoppin/pipeline"
+```
+
+The S3 folder must be the external stage's URL plus the same stage folder.
+The Snowflake role needs permission to describe and use the stage; AWS
+credentials need permission to upload and delete objects in the folder.
+Hoppin verifies the stage URL before uploading, creates an isolated temporary
+prefix and deletes its files after a successful COPY. If COPY fails, the files
+are retained for diagnosis and their location is reported. The target is changed
+only after the temporary table is fully loaded; an aborted output leaves it
+unchanged. `stage` and `stage-url` support variable substitution and must be
+specified together. Currently this path supports unquoted stage names and S3,
+with ASCII letters, digits, `_`, `-` and `.` in folder names.
+
+Both output paths use the target's column metadata to parse JSON text for
+VARIANT, OBJECT and ARRAY and decode BINARY text as hexadecimal. Invalid JSON
+or a value of the wrong JSON container type stops the load before the target
+changes. Column metadata must be visible to the Snowflake role. Snowflake's
+`undefined` array element is normalized to JSON `null` by the current driver;
+non-finite numbers in JSON are rejected, so neither can be losslessly round-tripped.
+
+Key-based modes
 `"upsert"`, `"update"`, `"delete"` and `"insert-new"` are supported. Set `keys = ["ID"]` for one or more matching columns, or
 omit `keys` to use the table primary key. The source must not contain
 duplicate keys. A matching key duplicated in the target also stops the load.

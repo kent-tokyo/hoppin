@@ -145,6 +145,17 @@ pub fn convert(
                     .iter()
                     .find(|d| d.name == s.name)
                     .map_or(last.clone(), |d| d.name.clone());
+                if let Some(description) = s
+                    .element
+                    .raw_text_of("description")
+                    .filter(|text| !text.trim().is_empty())
+                    && let Some(step) = v.iter_mut().find(|step| step.name == main)
+                {
+                    step.note = Some(match step.note.take() {
+                        Some(note) if note != description => format!("{description}\n\n{note}"),
+                        _ => description.to_string(),
+                    });
+                }
                 for w in v.windows(2) {
                     hops.push(HopDef {
                         from: w[0].name.clone(),
@@ -1193,8 +1204,7 @@ fn fold_file_names(file: &HopFile, notes: &mut Vec<String>) -> HopFile {
             .collect()
     };
     let outgoing = |f: &HopFile, n: &str| f.enabled_hops().filter(|h| h.from == n).count();
-    for i in 0..file.steps.len() {
-        let s = &file.steps[i];
+    for s in &file.steps {
         let e = &s.element;
         let field = match s.type_id.as_str() {
             "ParquetFileInput" => e.text_of("filename_field"),
@@ -1262,7 +1272,55 @@ fn fold_file_names(file: &HopFile, notes: &mut Vec<String>) -> HopFile {
             }
         };
         let Some(glob) = source else { continue };
-        let target = &mut out.steps[i].element;
+        let descriptions: Vec<(String, String)> = chain
+            .iter()
+            .filter_map(|name| {
+                let step = out.step(name)?;
+                let text = step
+                    .element
+                    .raw_text_of("description")
+                    .filter(|text| !text.trim().is_empty())?;
+                Some((name.clone(), text.to_string()))
+            })
+            .collect();
+        let Some(target) = out
+            .steps
+            .iter_mut()
+            .find(|step| step.name == s.name)
+            .map(|step| &mut step.element)
+        else {
+            continue;
+        };
+        if !descriptions.is_empty() {
+            let mut description = target
+                .raw_text_of("description")
+                .unwrap_or_default()
+                .to_string();
+            for (name, text) in &descriptions {
+                if !description.is_empty() {
+                    description.push_str("\n\n");
+                }
+                description.push_str(&format!("{name}:\n{text}"));
+            }
+            if let Some(existing) = target
+                .children
+                .iter_mut()
+                .find(|child| child.name == "description")
+            {
+                existing.text = description;
+                existing.children.clear();
+            } else {
+                target.children.push(Element {
+                    name: "description".into(),
+                    text: description,
+                    ..Element::default()
+                });
+            }
+            notes.push(format!(
+                "{}: descriptions from folded transforms were added to this step",
+                s.name
+            ));
+        }
         target.children.retain(|c| {
             !matches!(
                 c.name.as_str(),
@@ -2632,6 +2690,8 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
             out.push(StepDef {
                 name: s.name.clone(),
                 kind: StepKind::DbOutput {
+                    stage: None,
+                    stage_url: None,
                     url: db.url(conn, notes)?,
                     table,
                     truncate: yes(e, "truncate") == Some(true),
@@ -2743,6 +2803,8 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
             out.push(StepDef {
                 name: s.name.clone(),
                 kind: StepKind::DbOutput {
+                    stage: None,
+                    stage_url: None,
                     url: db.url(conn, notes)?,
                     table,
                     truncate,
@@ -2932,6 +2994,8 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
             out.push(StepDef {
                 name: s.name.clone(),
                 kind: StepKind::DbOutput {
+                    stage: None,
+                    stage_url: None,
                     url: db.url(conn, notes)?,
                     table,
                     truncate: false,
@@ -5071,6 +5135,24 @@ mod tests {
     }
 
     #[test]
+    fn hop_step_description_survives_conversion() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/hop/convert/売上変換.hpl");
+        let xml = std::fs::read_to_string(&path).unwrap().replacen("<description/>", "<description>全体</description>", 1)
+            .replace("<name>売上CSV</name>\n    <type>CSVInput</type>\n    <description/>", "<name>売上CSV</name>\n    <type>CSVInput</type>\n    <description>説明\n二行目 &amp; 注意 </description>");
+        let file = HopFile::parse(xml.as_bytes()).unwrap();
+        let imported = convert(&file, &Project::find(&path), path.parent().unwrap(), &[]).unwrap();
+        let result = hoppin_engine::definition::parse(&imported.definition.to_toml()).unwrap();
+        let note = &result
+            .steps
+            .iter()
+            .find(|step| step.name == "売上CSV")
+            .unwrap()
+            .note;
+        assert_eq!(note.as_deref(), Some("説明\n二行目 & 注意 "));
+    }
+
+    #[test]
     fn hop_canvas_positions_become_the_layout() {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../fixtures/hop/convert/売上変換.hpl");
@@ -5185,11 +5267,11 @@ mod tests {
 <order><hop><from>list</from><to>only name</to><enabled>Y</enabled></hop>
 <hop><from>only name</from><to>read</to><enabled>Y</enabled></hop>
 <hop><from>read</from><to>out</to><enabled>Y</enabled></hop></order>
-<transform><name>list</name><type>GetFileNames</type>
+<transform><name>list</name><type>GetFileNames</type><description>一覧の説明</description>
   <file><name>data</name><filemask>.*\.csv</filemask></file></transform>
-<transform><name>only name</name><type>SelectValues</type>
+<transform><name>only name</name><type>SelectValues</type><description>選択の説明</description>
   <fields><field><name>filename</name></field></fields></transform>
-<transform><name>read</name><type>TextFileInput2</type>
+<transform><name>read</name><type>TextFileInput2</type><description>読込の説明</description>
   <accept_filenames>Y</accept_filenames><accept_field>filename</accept_field>
   <file_type>CSV</file_type><separator>;</separator><header>Y</header>
   <fields><field><name>a</name><type>String</type></field></fields></transform>
@@ -5198,6 +5280,17 @@ mod tests {
         )
         .unwrap();
         let d = import(&hpl, &[]).unwrap().definition;
+        let note = d
+            .steps
+            .iter()
+            .find(|s| s.name == "read")
+            .unwrap()
+            .note
+            .as_deref()
+            .unwrap();
+        assert!(note.contains("読込の説明"));
+        assert!(note.contains("一覧の説明"));
+        assert!(note.contains("選択の説明"));
         let toml = d.to_toml();
         assert!(toml.contains(r#"file = "data/*.csv""#), "{toml}");
         assert!(

@@ -35,6 +35,7 @@ pub mod rest;
 pub mod run_each;
 pub mod runner;
 pub mod sftp;
+pub mod snowflake_stage;
 pub mod spill;
 pub mod suggest;
 pub mod transform;

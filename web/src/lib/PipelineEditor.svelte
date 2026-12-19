@@ -2381,8 +2381,13 @@
           {@const plain = plainString(v)}
           {@const bad = problem?.step === s.name && (problem.key === k || problem.message.includes(`\`${k}\``))}
           <label class="field" class:bad>
-            <span class="mono">{k}</span>
-            {#if k === 'url' && DB_STEPS.has(s.type)}
+            <span class:mono={k !== 'note'}>{k === 'note' ? t('pe.description') : k}</span>
+            {#if k === 'note' && (plain !== null || !v.trim())}
+              <textarea class="input" rows="3" value={plain ?? ''} onchange={(e) => {
+                const text = e.currentTarget.value;
+                setField(s.name, k, text ? tomlString(text) : '');
+              }}></textarea>
+            {:else if k === 'url' && DB_STEPS.has(s.type)}
               {@const isRef = conns.some((c) => connectionRef(c.name) === v.trim())}
               <select
                 class="select"
