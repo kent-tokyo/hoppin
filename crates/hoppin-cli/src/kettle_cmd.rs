@@ -51,6 +51,82 @@ fn inventory(root: &Element) -> Result<(&'static str, Vec<String>), String> {
     Ok((kind, types))
 }
 
+/// Identifies file-based child jobs and transformations without disclosing
+/// repository credentials or attempting to run the referenced assets.
+fn dependencies(root: &Element, file: &Path) -> Vec<serde_json::Value> {
+    let nodes: Vec<&Element> = match root.name.as_str() {
+        "transformation" => root.children_named("step").collect(),
+        "job" => root
+            .child("entries")
+            .map(|entries| entries.children_named("entry").collect())
+            .unwrap_or_default(),
+        _ => Vec::new(),
+    };
+    let folder = file
+        .canonicalize()
+        .ok()
+        .and_then(|p| p.parent().map(Path::to_path_buf));
+    let mut result = Vec::new();
+    for node in nodes {
+        let kind = node.text_of("type").unwrap_or("");
+        if !matches!(
+            kind,
+            "TRANS" | "JOB" | "TransExecutor" | "JobExecutor" | "Mapping" | "SimpleMapping"
+        ) {
+            continue;
+        }
+        let name = node.text_of("name").unwrap_or("");
+        if node
+            .text_of("specification_method")
+            .is_some_and(|method| !method.eq_ignore_ascii_case("filename"))
+        {
+            result.push(serde_json::json!({"step": name, "type": kind, "status": "repository"}));
+            continue;
+        }
+        let Some(filename) = node.text_of("filename") else {
+            result.push(serde_json::json!({"step": name, "type": kind, "status": "repository_or_unspecified"}));
+            continue;
+        };
+        if filename.contains("://") {
+            result.push(serde_json::json!({"step": name, "type": kind, "status": "remote"}));
+            continue;
+        }
+        let Some(folder) = &folder else {
+            result.push(serde_json::json!({"step": name, "type": kind, "status": "unresolved"}));
+            continue;
+        };
+        let mut target = filename.to_string();
+        for variable in [
+            "${Internal.Job.Filename.Directory}",
+            "${Internal.Transformation.Filename.Directory}",
+        ] {
+            target = target.replace(variable, &folder.to_string_lossy());
+        }
+        if target.contains("${") || target.contains("%%") {
+            result.push(serde_json::json!({"step": name, "type": kind, "status": "variable", "filename": filename}));
+            continue;
+        }
+        if !cfg!(windows) {
+            target = target.replace('\\', "/");
+        }
+        let target = PathBuf::from(target);
+        let target = if target.is_absolute() {
+            target
+        } else {
+            folder.join(target)
+        };
+        let status = if target.is_file() {
+            "available"
+        } else {
+            "missing"
+        };
+        result.push(
+            serde_json::json!({"step": name, "type": kind, "status": status, "filename": filename}),
+        );
+    }
+    result
+}
+
 pub fn run(args: &[String]) -> Result<u8, String> {
     if args.is_empty() || args == ["--help"] || args == ["analyze", "--help"] {
         println!("Usage: hoppin kettle analyze [--json] <file.ktr | file.kjb | directory>");
@@ -87,7 +163,8 @@ pub fn run(args: &[String]) -> Result<u8, String> {
             for ty in &steps {
                 *types.entry(ty.clone()).or_default() += 1;
             }
-            Ok::<_, String>((kind, steps.len()))
+            let dependencies = dependencies(&root, &path);
+            Ok::<_, String>((kind, steps.len(), dependencies))
         })();
         let label = if input.is_file() {
             path.file_name().unwrap_or_default().to_string_lossy()
@@ -95,8 +172,8 @@ pub fn run(args: &[String]) -> Result<u8, String> {
             path.strip_prefix(&input).unwrap_or(&path).to_string_lossy()
         };
         match record {
-            Ok((kind, steps)) => {
-                records.push(serde_json::json!({"path": label, "kind": kind, "steps": steps}))
+            Ok((kind, steps, dependencies)) => {
+                records.push(serde_json::json!({"path": label, "kind": kind, "steps": steps, "dependencies": dependencies}))
             }
             Err(error) => records.push(serde_json::json!({"path": label, "error": error})),
         }
@@ -124,6 +201,15 @@ pub fn run(args: &[String]) -> Result<u8, String> {
                     file["kind"].as_str().unwrap_or(""),
                     file["steps"]
                 );
+            }
+            if let Some(dependencies) = file["dependencies"].as_array() {
+                for dep in dependencies {
+                    println!(
+                        "    {}: {}",
+                        dep["step"].as_str().unwrap_or(""),
+                        dep["status"].as_str().unwrap_or("")
+                    );
+                }
             }
         }
         println!("This inventory does not yet assess importability.");
