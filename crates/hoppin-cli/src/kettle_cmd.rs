@@ -163,6 +163,7 @@ pub fn run(args: &[String]) -> Result<u8, String> {
         return Err(format!("no .ktr or .kjb files in {}", input.display()));
     }
     let mut types = BTreeMap::<String, usize>::new();
+    let mut statuses = BTreeMap::<String, usize>::new();
     let mut records = Vec::new();
     for path in paths {
         let record = (|| {
@@ -173,7 +174,7 @@ pub fn run(args: &[String]) -> Result<u8, String> {
                 *types.entry(ty.clone()).or_default() += 1;
             }
             let dependencies = dependencies(&root, &path);
-            Ok::<_, String>((kind, steps.len(), dependencies))
+            Ok::<_, String>((kind, steps, dependencies))
         })();
         let label = if input.is_file() {
             path.file_name().unwrap_or_default().to_string_lossy()
@@ -182,13 +183,63 @@ pub fn run(args: &[String]) -> Result<u8, String> {
         };
         match record {
             Ok((kind, steps, dependencies)) => {
-                records.push(serde_json::json!({"path": label, "kind": kind, "steps": steps, "dependencies": dependencies}))
+                // The same planner used by import checks every child without
+                // creating files. Do not emit raw conversion errors or notes:
+                // arbitrary source values can contain passwords or URL secrets.
+                let mut planned = Vec::new();
+                let assessment = plan_import(
+                    &path,
+                    &crate::hop_cmd::default_output(&path),
+                    &mut Vec::new(),
+                    &mut planned,
+                );
+                let (status, reason, notes) = match assessment {
+                    Ok(()) => {
+                        let notes = planned
+                            .iter()
+                            .map(|(_, text)| {
+                                text.lines()
+                                    .take_while(|line| line.starts_with("# "))
+                                    .count()
+                            })
+                            .sum::<usize>();
+                        (
+                            if notes == 0 {
+                                "importable"
+                            } else {
+                                "importable_with_notes"
+                            },
+                            None,
+                            notes,
+                        )
+                    }
+                    Err(error) => {
+                        let reason = if error.contains("cyclic Pentaho job dependency") {
+                            "cyclic dependency"
+                        } else if error.contains("multiple imports target") {
+                            "child output name collision"
+                        } else if error.contains("not supported")
+                            || error.contains("cannot import yet")
+                        {
+                            "unsupported type or setting"
+                        } else {
+                            "conversion or dependency could not be resolved"
+                        };
+                        ("not_importable", Some(reason), 0)
+                    }
+                };
+                *statuses.entry(status.to_string()).or_default() += 1;
+                records.push(serde_json::json!({"path": label, "kind": kind, "steps": steps.len(), "step_types": steps, "status": status, "reason": reason, "note_lines": notes, "dependencies": dependencies}))
             }
-            Err(error) => records.push(serde_json::json!({"path": label, "error": error})),
+            Err(error) => {
+                *statuses.entry("unreadable".to_string()).or_default() += 1;
+                records.push(
+                    serde_json::json!({"path": label, "status": "unreadable", "error": error}),
+                );
+            }
         }
     }
-    let report =
-        serde_json::json!({"assessment": "not_assessed", "files": records, "types": types});
+    let report = serde_json::json!({"assessment": "trial_conversion", "files": records, "types": types, "summary": statuses});
     if json {
         println!(
             "{}",
@@ -205,10 +256,15 @@ pub fn run(args: &[String]) -> Result<u8, String> {
                 );
             } else {
                 println!(
-                    "  {}: {} ({} steps)",
+                    "  {}: {} ({} steps): {}{}",
                     file["path"].as_str().unwrap_or(""),
                     file["kind"].as_str().unwrap_or(""),
-                    file["steps"]
+                    file["steps"],
+                    file["status"].as_str().unwrap_or(""),
+                    file["reason"]
+                        .as_str()
+                        .map(|s| format!(" ({s})"))
+                        .unwrap_or_default()
                 );
             }
             if let Some(dependencies) = file["dependencies"].as_array() {
@@ -221,7 +277,15 @@ pub fn run(args: &[String]) -> Result<u8, String> {
                 }
             }
         }
-        println!("This inventory does not yet assess importability.");
+        if let Some(summary) = report["summary"].as_object() {
+            let counts = summary
+                .iter()
+                .map(|(status, count)| format!("{status}: {count}"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            println!("Summary: {counts}");
+        }
+        println!("Trial conversion only; verify behavior against Pentaho before use.");
     }
     Ok(0)
 }

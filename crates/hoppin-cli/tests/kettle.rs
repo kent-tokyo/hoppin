@@ -33,7 +33,7 @@ fn analyzes_pentaho_files_without_exposing_credentials() {
     assert!(!text.contains("secret-value"));
     assert!(!text.contains("user:secret"));
     let report: serde_json::Value = serde_json::from_str(&text).unwrap();
-    assert_eq!(report["assessment"], "not_assessed");
+    assert_eq!(report["assessment"], "trial_conversion");
     assert_eq!(report["files"].as_array().unwrap().len(), 3);
     assert_eq!(report["types"]["Dummy"], 1);
     assert_eq!(report["types"]["SPECIAL"], 1);
@@ -43,6 +43,15 @@ fn analyzes_pentaho_files_without_exposing_credentials() {
         .iter()
         .find(|f| f["path"] == "job.kjb")
         .unwrap();
+    assert_eq!(job["status"], "not_importable");
+    assert!(
+        job["step_types"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|v| v == "TRANS")
+    );
+    assert!(report["summary"]["not_importable"].as_u64().unwrap() >= 1);
     let statuses: Vec<&str> = job["dependencies"]
         .as_array()
         .unwrap()
@@ -84,6 +93,18 @@ fn imports_and_runs_a_pentaho_transformation() {
 <step><name>out</name><type>TextFileOutput</type><file><name>result</name><extention>csv</extention></file><separator>,</separator><header>Y</header></step>
 </transformation>"#).unwrap();
     let binary = env!("CARGO_BIN_EXE_hoppin").to_string();
+    let analysis = Command::new(&binary)
+        .args(["kettle", "analyze", "--json"])
+        .arg(&source)
+        .output()
+        .unwrap();
+    assert!(analysis.status.success());
+    let report: serde_json::Value = serde_json::from_slice(&analysis.stdout).unwrap();
+    assert!(matches!(
+        report["files"][0]["status"].as_str(),
+        Some("importable" | "importable_with_notes")
+    ));
+    assert!(!dir.join("source.hoppin.toml").exists());
     let imported = Command::new(&binary)
         .args(["kettle", "import"])
         .arg(&source)
@@ -156,6 +177,16 @@ fn imports_job_and_its_child_or_leaves_no_files_on_failure() {
     )
     .unwrap();
     let binary = env!("CARGO_BIN_EXE_hoppin");
+    let analysis = Command::new(binary)
+        .args(["kettle", "analyze", "--json"])
+        .arg(&job)
+        .output()
+        .unwrap();
+    assert!(analysis.status.success());
+    let report: serde_json::Value = serde_json::from_slice(&analysis.stdout).unwrap();
+    assert_eq!(report["files"][0]["status"], "not_importable");
+    assert_eq!(report["files"][0]["dependencies"][0]["status"], "missing");
+    assert!(!dir.join("main.hoppin.toml").exists());
     let failed = Command::new(binary)
         .args(["kettle", "import"])
         .arg(&job)
