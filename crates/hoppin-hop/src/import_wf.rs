@@ -654,6 +654,36 @@ fn action(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<Actio
         "FILE_EXISTS" => ActionKind::FileExists {
             file: required(e, "filename")?,
         },
+        "FOLDER_IS_EMPTY" => {
+            let folder = required(e, "foldername")?;
+            if folder.contains("://") {
+                return Err("folder-empty supports local folders only".into());
+            }
+            let regex = if yes(e, "specify_wildcard") {
+                e.text_of("wildcard")
+                    .filter(|v| !v.is_empty())
+                    .map(str::to_string)
+            } else {
+                None
+            };
+            if let Some(pattern) = &regex
+                && !pattern.contains("${")
+            {
+                regex::Regex::new(&format!(r"\A(?:{pattern})\z"))
+                    .map_err(|err| format!("unsupported folder wildcard `{pattern}`: {err}"))?;
+            }
+            notes.push(format!(
+                "{name}: folder-empty supports local folders only; symbolic links are not supported and Hop result folder counts are not propagated"
+            ));
+            if regex.is_some() {
+                notes.push(format!("{name}: Java and Rust regex matching can differ for Unicode; verify the wildcard"));
+            }
+            ActionKind::FolderEmpty {
+                folder,
+                regex,
+                subfolders: yes(e, "include_subfolders"),
+            }
+        }
         "COPY_FILES" | "MOVE_FILES" => {
             let fields: Vec<&Element> = e
                 .child("fields")
@@ -1316,6 +1346,12 @@ fn each_text(k: &mut ActionKind, f: &dyn Fn(&str) -> String) {
             }
         }
         ActionKind::FileExists { file } => g(file),
+        ActionKind::FolderEmpty { folder, regex, .. } => {
+            g(folder);
+            if let Some(pattern) = regex {
+                g(pattern);
+            }
+        }
         ActionKind::CopyFiles { files, to, .. } | ActionKind::MoveFiles { files, to, .. } => {
             g(files);
             g(to);
@@ -1591,6 +1627,38 @@ mod import_tests {
                 .unwrap()
                 .contains("fontitalic")
         );
+    }
+
+    #[test]
+    fn imports_and_runs_folder_empty_with_regex() {
+        let dir =
+            std::env::temp_dir().join(format!("hoppin-hop-folder-empty-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("data/sub")).unwrap();
+        std::fs::write(dir.join("data/sub/ab.csv"), "x").unwrap();
+        let xml = r#"<workflow><name>w</name><actions><action><name>Start</name><type>SPECIAL</type></action><action><name>check</name><type>FOLDER_IS_EMPTY</type>
+        <foldername>data</foldername><include_subfolders>Y</include_subfolders><specify_wildcard>Y</specify_wildcard>
+        <wildcard>a|ab.csv</wildcard></action></actions><hops><hop><from>Start</from><to>check</to><enabled>Y</enabled><unconditional>Y</unconditional></hop></hops></workflow>"#;
+        let file = HopFile::parse(xml.as_bytes()).unwrap();
+        let imported = convert(&file, &Project::find(&dir.join("w.hwf")), &dir, &[]).unwrap();
+        let toml = imported.definition.to_toml();
+        assert!(toml.contains("folder-empty"), "{toml}");
+        assert!(imported.notes.iter().any(|n| n.contains("symbolic links")));
+        let def = hoppin_engine::workflow::parse(&toml).unwrap();
+        let options = hoppin_engine::runner::RunOptions {
+            base_dir: dir.clone(),
+            ..Default::default()
+        };
+        assert!(!hoppin_engine::workflow::run(&def, &options).unwrap().ok);
+        std::fs::remove_file(dir.join("data/sub/ab.csv")).unwrap();
+        assert!(hoppin_engine::workflow::run(&def, &options).unwrap().ok);
+        let remote = xml.replace(
+            "<foldername>data</foldername>",
+            "<foldername>azure://bucket/</foldername>",
+        );
+        let remote = HopFile::parse(remote.as_bytes()).unwrap();
+        assert!(convert(&remote, &Project::find(&dir.join("w.hwf")), &dir, &[]).is_err());
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
