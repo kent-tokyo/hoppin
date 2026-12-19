@@ -14,6 +14,10 @@ use hoppin_core::sql::{
 };
 use hoppin_db::{Db, redact_url};
 
+#[cfg(test)]
+#[path = "snowflake_incremental_tests.rs"]
+mod snowflake_incremental_tests;
+
 /// Batches in flight between the threads.
 const QUEUE: usize = 4;
 /// Rows sent together: one hand-over per row made each row wake the other
@@ -213,9 +217,6 @@ pub fn open_source(
     point: Option<crate::checkpoint::Point>,
 ) -> Result<Box<dyn RecordSource>, String> {
     if url == "snowflake://" {
-        if point.is_some() {
-            return Err("incremental Snowflake input is not supported yet".into());
-        }
         let sql = match (query, table) {
             (Some(query), _) => query.to_string(),
             (None, Some(table)) => format!(
@@ -225,27 +226,47 @@ pub fn open_source(
             (None, None) => return Err("Snowflake input needs a query or table".into()),
         };
         let name = table.unwrap_or("Snowflake query").to_string();
+        let table = table.map(str::to_string);
+        let point_db = point.clone();
         let (tx, rx) = sync_channel(QUEUE);
         thread::spawn(move || {
-            let result = runtime().and_then(|rt| {
-                rt.block_on(async {
-                    let config =
-                        hoppin_snowflake::SnowflakeConfig::from_env().map_err(|e| e.to_string())?;
-                    let mut session = hoppin_snowflake::connect(&config)
-                        .await
-                        .map_err(|e| e.to_string())?;
-                    session
-                        .copy_query(&sql, &mut SendSink::new(tx.clone()))
-                        .await
-                        .map_err(|e| e.to_string())?;
-                    Ok(())
-                })
-            });
+            let result = runtime().and_then(|rt| rt.block_on(async {
+                use hoppin_snowflake::Executor;
+                use hoppin_snowflake::replace::{quote_ident, quote_name, quote_str};
+                let config = hoppin_snowflake::SnowflakeConfig::from_env().map_err(|e| e.to_string())?;
+                let mut session = hoppin_snowflake::connect(&config).await.map_err(|e| e.to_string())?;
+                let mut checkpoint_columns = Vec::new();
+                let sql = if let Some(point) = &point_db {
+                    if point.key().is_empty() && point.settings.lookback.is_none()
+                        && let Some(table) = &table {
+                        let sql = format!("SHOW PRIMARY KEYS IN TABLE {} ->> SELECT \"column_name\" FROM $1 ORDER BY \"key_sequence\"", quote_name(table));
+                        let keys = session.query_strings(&sql).await
+                            .map_err(|e| format!("cannot read Snowflake primary key: {e}"))?
+                            .ok_or("Snowflake did not return primary key metadata")?;
+                        point.default_key(keys);
+                    }
+                    if let Some(warning) = point.no_key_warning(table.as_deref()) { eprintln!("warning: {warning}"); }
+                    validate_snowflake_checkpoint(point)?;
+                    checkpoint_columns.push(point.column().to_string());
+                    checkpoint_columns.extend(point.key());
+                    let condition = point.condition(quote_ident, |value, kind| {
+                        use crate::checkpoint::Kind;
+                        match kind {
+                            Kind::Date => format!("TO_DATE({})", quote_str(value)),
+                            Kind::Timestamp => format!("TO_TIMESTAMP_NTZ({})", quote_str(value)),
+                            _ => quote_str(value),
+                        }
+                    }, |expression| format!("COLLATE({expression}, 'utf8')"))?;
+                    match condition { Some(condition) => format!("SELECT * FROM ({sql}) hoppin_since WHERE {condition}"), None => sql }
+                } else { sql };
+                session.copy_query_incremental(&sql, &mut SendSink::new(tx.clone()), &checkpoint_columns).await.map_err(|e| e.to_string())?;
+                Ok(())
+            }));
             if let Err(error) = result {
                 let _ = tx.send(Msg::Error(error));
             }
         });
-        return Ok(Box::new(RecvSource::open(rx, name)?));
+        return watch_source(RecvSource::open(rx, name)?, point, true);
     }
     let (tx, rx) = sync_channel(QUEUE);
     let url = url.to_string();
@@ -310,7 +331,48 @@ pub fn open_source(
             let _ = tx.send(Msg::Error(e));
         }
     });
-    let source = RecvSource::open(rx, name)?;
+    watch_source(RecvSource::open(rx, name)?, point, false)
+}
+
+fn validate_snowflake_checkpoint(point: &crate::checkpoint::Point) -> Result<(), String> {
+    use crate::checkpoint::Kind;
+    let Some(mark) = &point.since else {
+        return Ok(());
+    };
+    let number_is_safe =
+        |kind: Kind, value: &str| kind != Kind::Number || Value::decimal(value).is_some();
+    if !number_is_safe(mark.kind, &mark.value)
+        || mark.key.iter().any(|key| {
+            key.value
+                .as_deref()
+                .is_some_and(|v| !number_is_safe(key.kind, v))
+        })
+    {
+        return Err("invalid numeric value in the Snowflake checkpoint".into());
+    }
+    let keys = point.key();
+    if point.settings.lookback.is_none()
+        && !keys.is_empty()
+        && (mark.key.len() != keys.len()
+            || mark
+                .key
+                .iter()
+                .zip(&keys)
+                .any(|(saved, expected)| saved.column != *expected || saved.value.is_none()))
+    {
+        return Err(
+            "the Snowflake checkpoint has missing or changed keys; run with --full to rebuild it"
+                .into(),
+        );
+    }
+    Ok(())
+}
+
+fn watch_source(
+    source: RecvSource,
+    point: Option<crate::checkpoint::Point>,
+    require_key_non_null: bool,
+) -> Result<Box<dyn RecordSource>, String> {
     let Some(point) = point else {
         return Ok(Box::new(source));
     };
@@ -342,6 +404,7 @@ pub fn open_source(
         column,
         key,
         point,
+        require_key_non_null,
     }))
 }
 
@@ -352,6 +415,7 @@ struct Watch {
     column: usize,
     key: Vec<usize>,
     point: crate::checkpoint::Point,
+    require_key_non_null: bool,
 }
 
 impl RecordSource for Watch {
@@ -364,11 +428,17 @@ impl RecordSource for Watch {
         if let Some(Item::Row(r)) = &item
             && let Some(v) = r.values.get(self.column)
         {
-            let key = self
+            let key: Vec<Value> = self
                 .key
                 .iter()
                 .map(|&i| r.values.get(i).cloned().unwrap_or(Value::Null))
                 .collect();
+            if self.require_key_non_null && !v.is_null() && key.iter().any(Value::is_null) {
+                return Err(DataError::new(
+                    Location::file(&self.inner.name).with_row(r.row),
+                    "a Snowflake incremental key is NULL; use non-NULL keys to avoid missing rows",
+                ));
+            }
             self.point.see(v, key);
         }
         Ok(item)
@@ -660,9 +730,6 @@ async fn load_snowflake(
 ) -> Result<u64, String> {
     use hoppin_snowflake::Executor;
     use hoppin_snowflake::replace::{quote_ident, quote_name};
-    if how.mode.is_some() {
-        return Err("Snowflake key-based output modes are not supported yet".into());
-    }
     let mut source = RecvSource::open(rx, source_name)?;
     let columns: Vec<String> = source
         .schema
@@ -679,6 +746,29 @@ async fn load_snowflake(
         .map_err(|e| e.to_string())?;
     hoppin_snowflake::check_target_columns(&mut session, &table, &columns).await?;
     let target = quote_name(&table);
+    let keys = if how.mode.is_some() && how.keys.is_empty() {
+        let sql = format!(
+            "SHOW PRIMARY KEYS IN TABLE {target} ->> SELECT \"column_name\" FROM $1 ORDER BY \"key_sequence\""
+        );
+        let pk = session
+            .query_strings(&sql)
+            .await
+            .map_err(|e| format!("cannot read the primary key of {table}: {e}"))?
+            .unwrap_or_default();
+        if pk.is_empty() {
+            return Err(format!("table {table} has no primary key; specify `keys`"));
+        }
+        pk
+    } else {
+        how.keys.clone()
+    };
+    if how.mode.is_some() {
+        for name in keys.iter().chain(&how.update) {
+            if !columns.contains(name) {
+                return Err(format!("key or update column {name:?} is not in the input"));
+            }
+        }
+    }
     let stage_name = format!("HOPPIN_STAGE_{:016X}", fastrand::u64(..));
     if table.rsplit('.').next() == Some(stage_name.as_str()) {
         return Err("staging table matches output table".into());
@@ -736,6 +826,17 @@ async fn load_snowflake(
             break;
         }
     }
+    let merge = match how.mode {
+        Some(mode) => Some(snowflake_merge_sql(
+            &target,
+            &stage,
+            &columns,
+            &keys,
+            &how.update,
+            mode,
+        )?),
+        None => None,
+    };
     session
         .execute("BEGIN TRANSACTION")
         .await
@@ -747,12 +848,39 @@ async fn load_snowflake(
                 .await
                 .map_err(|e| e.to_string())?;
         }
-        session
-            .execute(&format!(
-                "INSERT INTO {target} ({names}) SELECT {names} FROM {stage}"
-            ))
-            .await
-            .map_err(|e| e.to_string())?;
+        if let Some((duplicate_check, target_duplicate_check, missing_check, statement)) = &merge {
+            if session
+                .query_i64(duplicate_check)
+                .await
+                .map_err(|e| e.to_string())?
+                > 0
+            {
+                return Err("the source has duplicate keys; no rows were changed".into());
+            }
+            if session
+                .query_i64(target_duplicate_check)
+                .await
+                .map_err(|e| e.to_string())?
+                > 0
+            {
+                return Err("the target has duplicate matching keys; no rows were changed".into());
+            }
+            if let Some(sql) = missing_check
+                && session.query_i64(sql).await.map_err(|e| e.to_string())? > 0
+            {
+                return Err("source rows have no matching key; use upsert to add them".into());
+            }
+            if let Some(sql) = statement {
+                session.execute(sql).await.map_err(|e| e.to_string())?;
+            }
+        } else {
+            session
+                .execute(&format!(
+                    "INSERT INTO {target} ({names}) SELECT {names} FROM {stage}"
+                ))
+                .await
+                .map_err(|e| e.to_string())?;
+        }
         if gate.ready.send(()).is_err() || gate.go.recv().is_err() {
             return Err("another output failed; nothing was loaded".into());
         }
@@ -766,9 +894,365 @@ async fn load_snowflake(
     result
 }
 
+/// Validate and build the duplicate check, missing-key check and MERGE.
+fn snowflake_merge_sql(
+    target: &str,
+    stage: &str,
+    columns: &[String],
+    keys: &[String],
+    update: &[String],
+    mode: MergeMode,
+) -> Result<(String, String, Option<String>, Option<String>), String> {
+    use hoppin_snowflake::replace::quote_ident;
+    if keys.is_empty() {
+        return Err("key-based output needs at least one key".into());
+    }
+    for column in keys.iter().chain(update) {
+        if !columns.contains(column) {
+            return Err(format!(
+                "key or update column {column:?} is not in the input"
+            ));
+        }
+    }
+    let key_names = keys
+        .iter()
+        .map(|k| quote_ident(k))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let on = keys
+        .iter()
+        .map(|k| format!("t.{0} = s.{0}", quote_ident(k)))
+        .collect::<Vec<_>>()
+        .join(" AND ");
+    let duplicate = format!(
+        "SELECT COUNT(*) FROM (SELECT {key_names} FROM {stage} GROUP BY {key_names} HAVING COUNT(*) > 1)"
+    );
+    let target_keys = keys
+        .iter()
+        .map(|k| format!("t.{}", quote_ident(k)))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let target_duplicate = format!(
+        "SELECT COUNT(*) FROM (SELECT {target_keys} FROM {target} t WHERE EXISTS (SELECT 1 FROM {stage} s WHERE {on}) GROUP BY {target_keys} HAVING COUNT(*) > 1)"
+    );
+    let missing = (mode == MergeMode::Update).then(|| {
+        format!(
+            "SELECT COUNT(*) FROM {stage} s WHERE NOT EXISTS (SELECT 1 FROM {target} t WHERE {on})"
+        )
+    });
+    let updates: Vec<&String> = if update.is_empty() {
+        columns.iter().filter(|c| !keys.contains(c)).collect()
+    } else {
+        update.iter().collect()
+    };
+    let mut clauses = Vec::new();
+    if matches!(mode, MergeMode::Upsert | MergeMode::Update) && !updates.is_empty() {
+        let set = updates
+            .iter()
+            .map(|c| format!("{0} = s.{0}", quote_ident(c)))
+            .collect::<Vec<_>>()
+            .join(", ");
+        clauses.push(format!("WHEN MATCHED THEN UPDATE SET {set}"));
+    }
+    if mode == MergeMode::Delete {
+        clauses.push("WHEN MATCHED THEN DELETE".to_string());
+    }
+    if matches!(mode, MergeMode::Upsert | MergeMode::InsertNew) {
+        let names = columns
+            .iter()
+            .map(|c| quote_ident(c))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let values = columns
+            .iter()
+            .map(|c| format!("s.{}", quote_ident(c)))
+            .collect::<Vec<_>>()
+            .join(", ");
+        clauses.push(format!(
+            "WHEN NOT MATCHED THEN INSERT ({names}) VALUES ({values})"
+        ));
+    }
+    let statement = (!clauses.is_empty()).then(|| {
+        format!(
+            "MERGE INTO {target} t USING {stage} s ON {on} {}",
+            clauses.join(" ")
+        )
+    });
+    Ok((duplicate, target_duplicate, missing, statement))
+}
+
 #[cfg(test)]
 mod snowflake_input_tests {
     use super::*;
+
+    #[test]
+    fn snowflake_merge_quotes_identifiers_and_checks_modes() {
+        let columns = vec!["ID".to_string(), "会社\"名".to_string()];
+        let keys = vec!["ID".to_string()];
+        let (duplicate, target_duplicate, missing, sql) =
+            snowflake_merge_sql("target", "stage", &columns, &keys, &[], MergeMode::Upsert)
+                .unwrap();
+        assert!(duplicate.contains("GROUP BY \"ID\" HAVING COUNT(*) > 1"));
+        assert!(
+            target_duplicate
+                .contains("WHERE EXISTS (SELECT 1 FROM stage s WHERE t.\"ID\" = s.\"ID\")")
+        );
+        assert!(target_duplicate.contains("GROUP BY t.\"ID\" HAVING COUNT(*) > 1"));
+        assert!(missing.is_none());
+        let sql = sql.unwrap();
+        assert!(sql.contains("\"会社\"\"名\" = s.\"会社\"\"名\""));
+        assert!(sql.contains("WHEN NOT MATCHED THEN INSERT"));
+        let (_, _, missing, _) =
+            snowflake_merge_sql("target", "stage", &columns, &keys, &[], MergeMode::Update)
+                .unwrap();
+        assert!(missing.unwrap().contains("NOT EXISTS"));
+        assert!(
+            snowflake_merge_sql("target", "stage", &columns, &[], &[], MergeMode::Upsert).is_err()
+        );
+        assert!(
+            snowflake_merge_sql(
+                "target",
+                "stage",
+                &columns,
+                &["missing".into()],
+                &[],
+                MergeMode::Upsert
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn live_snowflake_key_modes_check_and_commit() {
+        use hoppin_core::data::{DataType, Field};
+        use hoppin_snowflake::Executor;
+        if std::env::var("HOPPIN_TEST_SNOWFLAKE").as_deref() != Ok("1") {
+            return;
+        }
+        let config = hoppin_snowflake::SnowflakeConfig::from_env().unwrap();
+        let table = format!("HOPPIN_MERGE_TEST_{:016X}", fastrand::u64(..));
+        struct Cleanup {
+            config: hoppin_snowflake::SnowflakeConfig,
+            table: String,
+        }
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                if let Ok(rt) = runtime() {
+                    rt.block_on(async {
+                        if let Ok(mut session) = hoppin_snowflake::connect(&self.config).await {
+                            let _ = session
+                                .execute(&format!("DROP TABLE IF EXISTS {}", self.table))
+                                .await;
+                        }
+                    });
+                }
+            }
+        }
+        let _cleanup = Cleanup {
+            config: config.clone(),
+            table: table.clone(),
+        };
+        let rt = runtime().unwrap();
+        let mut session = rt.block_on(hoppin_snowflake::connect(&config)).unwrap();
+        rt.block_on(session.execute(&format!(
+            "CREATE TABLE {table} (ID NUMBER, PART VARCHAR, V VARCHAR, PRIMARY KEY (ID, PART))"
+        )))
+        .unwrap();
+        rt.block_on(session.execute(&format!(
+            "INSERT INTO {table} VALUES (1, 'a', 'old'), (2, 'b', 'stay')"
+        )))
+        .unwrap();
+        let schema = Schema::new(
+            ["ID", "PART", "V"]
+                .into_iter()
+                .map(|c| Field::new(c, DataType::String))
+                .collect(),
+        );
+        let row = |id: &str, part: &str, v: &str| Row {
+            row: 1,
+            values: vec![
+                Value::Text(id.into()),
+                Value::Text(part.into()),
+                Value::Text(v.into()),
+            ],
+        };
+        let writer = |mode, keys: Vec<String>| {
+            DbWriter::start(
+                "snowflake://",
+                &table,
+                Write {
+                    mode: Some(mode),
+                    keys,
+                    ..Write::default()
+                },
+                "test",
+            )
+        };
+        let mut upsert = writer(MergeMode::Upsert, Vec::new());
+        upsert.begin(&schema).unwrap();
+        upsert.write(row("1", "a", "更新")).unwrap();
+        upsert.write(row("3", "c", "new")).unwrap();
+        assert_eq!(upsert.commit().unwrap(), 2);
+        assert_eq!(
+            rt.block_on(session.query_i64(&format!(
+                "SELECT COUNT(*) FROM {table} WHERE (ID=1 AND V='更新') OR (ID=3 AND V='new')"
+            )))
+            .unwrap(),
+            2
+        );
+        let keys = vec!["ID".into(), "PART".into()];
+        let mut duplicate = writer(MergeMode::Upsert, keys.clone());
+        duplicate.begin(&schema).unwrap();
+        duplicate.write(row("4", "d", "first")).unwrap();
+        duplicate.write(row("4", "d", "second")).unwrap();
+        assert!(duplicate.commit().unwrap_err().contains("duplicate keys"));
+        assert_eq!(
+            rt.block_on(session.query_i64(&format!("SELECT COUNT(*) FROM {table} WHERE ID=4")))
+                .unwrap(),
+            0
+        );
+        rt.block_on(session.execute(&format!(
+            "INSERT INTO {table} VALUES (1, 'a', 'duplicate target')"
+        )))
+        .unwrap();
+        for mode in [
+            MergeMode::Upsert,
+            MergeMode::Update,
+            MergeMode::Delete,
+            MergeMode::InsertNew,
+        ] {
+            let mut output = writer(mode, keys.clone());
+            output.begin(&schema).unwrap();
+            output.write(row("1", "a", "must not change")).unwrap();
+            assert!(
+                output
+                    .commit()
+                    .unwrap_err()
+                    .contains("target has duplicate matching keys")
+            );
+        }
+        assert_eq!(rt.block_on(session.query_i64(&format!(
+            "SELECT COUNT(*) FROM {table} WHERE ID=1 AND PART='a' AND V IN ('更新', 'duplicate target')"
+        ))).unwrap(), 2);
+        rt.block_on(session.execute(&format!(
+            "DELETE FROM {table} WHERE ID=1 AND PART='a' AND V='duplicate target'"
+        )))
+        .unwrap();
+        let mut missing = writer(MergeMode::Update, keys.clone());
+        missing.begin(&schema).unwrap();
+        missing.write(row("1", "a", "bad")).unwrap();
+        missing.write(row("9", "z", "missing")).unwrap();
+        assert!(missing.commit().unwrap_err().contains("no matching key"));
+        assert_eq!(
+            rt.block_on(session.query_i64(&format!(
+                "SELECT COUNT(*) FROM {table} WHERE ID=1 AND V='更新'"
+            )))
+            .unwrap(),
+            1
+        );
+        let mut insert = writer(MergeMode::InsertNew, keys.clone());
+        insert.begin(&schema).unwrap();
+        insert.write(row("1", "a", "not updated")).unwrap();
+        insert.write(row("4", "d", "added")).unwrap();
+        insert.commit().unwrap();
+        assert_eq!(
+            rt.block_on(session.query_i64(&format!(
+                "SELECT COUNT(*) FROM {table} WHERE (ID=1 AND V='更新') OR (ID=4 AND V='added')"
+            )))
+            .unwrap(),
+            2
+        );
+        let mut aborted = writer(MergeMode::Upsert, keys.clone());
+        aborted.begin(&schema).unwrap();
+        aborted.write(row("1", "a", "cancelled")).unwrap();
+        aborted.prepare().unwrap();
+        aborted.abort();
+        assert_eq!(
+            rt.block_on(session.query_i64(&format!(
+                "SELECT COUNT(*) FROM {table} WHERE ID=1 AND V='更新'"
+            )))
+            .unwrap(),
+            1
+        );
+        let pipeline = format!(
+            r#"
+format = 1
+[[steps]]
+name = "input"
+type = "data-grid"
+columns = ["ID", "PART", "V"]
+rows = [["1", "a", "pipeline"], ["5", "e", "新規"]]
+[[steps]]
+name = "output"
+type = "db-output"
+url = "snowflake://"
+table = "{table}"
+mode = "upsert"
+keys = ["ID", "PART"]
+"#
+        );
+        let definition = crate::definition::parse(&pipeline).unwrap();
+        crate::runner::run(&definition, &crate::runner::RunOptions::default()).unwrap();
+        assert_eq!(
+            rt.block_on(session.query_i64(&format!(
+                "SELECT COUNT(*) FROM {table} WHERE (ID=1 AND V='pipeline') OR (ID=5 AND V='新規')"
+            )))
+            .unwrap(),
+            2
+        );
+        let mut delete = writer(MergeMode::Delete, keys);
+        delete.begin(&schema).unwrap();
+        delete.write(row("2", "b", "ignored")).unwrap();
+        delete.commit().unwrap();
+        assert_eq!(
+            rt.block_on(session.query_i64(&format!("SELECT COUNT(*) FROM {table} WHERE ID=2")))
+                .unwrap(),
+            0
+        );
+        // NULL key components use SQL equality and therefore do not match.
+        let null_table = format!("{table}_NULLS");
+        let _null_cleanup = Cleanup {
+            config: config.clone(),
+            table: null_table.clone(),
+        };
+        rt.block_on(session.execute(&format!(
+            "CREATE TABLE {null_table} (ID NUMBER, PART VARCHAR, V VARCHAR)"
+        )))
+        .unwrap();
+        rt.block_on(session.execute(&format!(
+            "INSERT INTO {null_table} VALUES (NULL, 'a', 'before')"
+        )))
+        .unwrap();
+        let mut null_upsert = DbWriter::start(
+            "snowflake://",
+            &null_table,
+            Write {
+                mode: Some(MergeMode::Upsert),
+                keys: vec!["ID".into(), "PART".into()],
+                ..Write::default()
+            },
+            "test",
+        );
+        null_upsert.begin(&schema).unwrap();
+        null_upsert
+            .write(Row {
+                row: 1,
+                values: vec![
+                    Value::Null,
+                    Value::Text("a".into()),
+                    Value::Text("after".into()),
+                ],
+            })
+            .unwrap();
+        null_upsert.commit().unwrap();
+        assert_eq!(
+            rt.block_on(session.query_i64(&format!(
+                "SELECT COUNT(*) FROM {null_table} WHERE ID IS NULL"
+            )))
+            .unwrap(),
+            2
+        );
+    }
 
     #[test]
     fn live_snowflake_output_commits_and_rolls_back() {

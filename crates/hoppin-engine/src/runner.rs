@@ -1710,6 +1710,13 @@ fn map_text(k: &StepKind, f: &mut impl FnMut(&str) -> String) -> StepKind {
             keep_empty: *keep_empty,
             keep: *keep,
         },
+        StepKind::YamlFields { column, fields } => StepKind::YamlFields {
+            column: f(column),
+            fields: fields
+                .iter()
+                .map(|(name, path)| (name.clone(), f(path)))
+                .collect(),
+        },
         StepKind::DetectLastRow { column } => StepKind::DetectLastRow {
             column: o(column, f),
         },
@@ -2328,6 +2335,10 @@ pub(crate) fn transform(step: &StepDef) -> Result<Option<Box<dyn Transform + Sen
                 *keep,
             )
             .map_err(|e| format!("step `{}`: {e}", step.name))?,
+        )),
+        StepKind::YamlFields { column, fields } => Some(Box::new(
+            crate::json::YamlFields::new(column.clone(), fields.clone())
+                .map_err(|e| format!("step `{}`: {e}", step.name))?,
         )),
         StepKind::CsvFields { columns, header } => Some(Box::new(
             crate::transform::CsvFields::new(columns.clone(), *header),

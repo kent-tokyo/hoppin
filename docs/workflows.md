@@ -87,6 +87,7 @@ Every action has a `name`, a `type` and an optional `note`. Any action can also 
 | `pipeline` | `file`, `params` | Runs a pipeline definition. Fails if the pipeline fails. Rows its `to-result` steps hand on go to the next pipeline's `from-result` steps. |
 | `workflow` | `file`, `params` | Runs a child workflow. |
 | `sql` | `url`; `sql` or `file` (a `.sql` file read when the action runs; `${...}` is replaced in it too) | Runs SQL on a database. |
+| `snowflake-warehouse` | `warehouse`, `operation`; `size` for resize | Shows status or manages a Snowflake warehouse. |
 | `file-exists` | `file` | Succeeds if the file exists (`*` and `?` allowed in the file name). |
 | `copy-files` | `files`, `to`, `if-exists`, `subfolders`, `to-file` | Copies the matching files into the folder `to`. When a file of the same name is there: `if-exists = "fail"` (default), `"overwrite"`, `"skip"` or `"rename"` (`name_1.csv`, ...); `overwrite = true` is short for `"overwrite"`. `subfolders = true` also copies matching files in folders below, into the same folders below `to`. `to-file = true`: `to` is the target file name (one file must match). |
 | `move-files` | the same | Moves the matching files, with the same settings. |
@@ -132,3 +133,35 @@ The web UI's editor (Pipeline page, **New** → **Workflow**) keeps where it dra
 The web editor can open an Apache Hop `.hwf` file directly or find one in the server folder. Opening a workflow does not import its child pipelines, workflows or tests; import and save those separately before running it.
 
 An action’s optional `note` is saved as a value and can be edited as multiline text in the editor. Hop action descriptions are imported into the corresponding action.
+
+## Snowflake warehouse actions
+
+A `snowflake-warehouse` action uses the `HOPPIN_SNOWFLAKE_*` connection settings.
+Warehouse names are case-sensitive and can be parameters. Use `status` to
+report its type, state and size in the action result. Standard warehouses support
+`resume`, `suspend` and `resize`; Snowflake Adaptive warehouses use `enable`
+and `disable` instead. Snowflake checks the role's privileges and whether an
+operation applies to the warehouse type. Resizing or resuming may consume credits.
+
+```toml
+[parameters]
+WAREHOUSE = "MY_STANDARD_WH"
+
+[[actions]]
+name = "status"
+type = "snowflake-warehouse"
+warehouse = "${WAREHOUSE}"
+operation = "status"
+
+[[actions]]
+name = "resize"
+type = "snowflake-warehouse"
+warehouse = "${WAREHOUSE}"
+operation = "resize"
+size = "X-Small"
+```
+
+`resize` accepts Snowflake's named sizes from X-Small through X6-Large. A
+status response may omit size, for example for an Adaptive warehouse. `resume`
+uses Snowflake's `IF SUSPENDED` option. Stop and resize actions require the
+corresponding warehouse privileges.

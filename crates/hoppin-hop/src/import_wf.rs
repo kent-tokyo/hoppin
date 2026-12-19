@@ -1303,6 +1303,14 @@ fn each_text(k: &mut ActionKind, f: &dyn Fn(&str) -> String) {
                 g(password);
             }
         }
+        ActionKind::SnowflakeWarehouse {
+            warehouse, size, ..
+        } => {
+            g(warehouse);
+            if let Some(size) = size {
+                g(size);
+            }
+        }
         ActionKind::FileExists { file } => g(file),
         ActionKind::CopyFiles { files, to, .. } | ActionKind::MoveFiles { files, to, .. } => {
             g(files);
