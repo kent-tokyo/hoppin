@@ -168,6 +168,7 @@ fn execute(p: &Prepared) -> Result<Outcome, String> {
 struct S3Stage {
     location: String,
     url: String,
+    uploads: std::collections::VecDeque<std::thread::JoinHandle<Result<(), String>>>,
 }
 
 impl S3Stage {
@@ -180,7 +181,16 @@ impl S3Stage {
         S3Stage {
             location: format!("{}/{folder}/", t.stage),
             url: format!("{}/{folder}", t.url),
+            uploads: std::collections::VecDeque::new(),
         }
+    }
+
+    fn wait_for_upload(&mut self) -> Result<(), String> {
+        self.uploads
+            .pop_front()
+            .expect("an upload is pending")
+            .join()
+            .map_err(|_| "the S3 upload thread panicked".to_string())?
     }
 
     fn remote(&self, name: &str) -> Result<hoppin_engine::remote::Remote, String> {
@@ -201,8 +211,25 @@ impl StageFiles for S3Stage {
     }
 
     fn upload(&mut self, name: &str, path: &Path) -> Result<(), String> {
+        const MAX_UPLOADS: usize = 4;
+        if self.uploads.len() >= MAX_UPLOADS {
+            self.wait_for_upload()?;
+        }
         let remote = self.remote(name)?;
-        off_runtime(|| remote.upload(path))
+        let path = path.to_owned();
+        self.uploads
+            .push_back(std::thread::spawn(move || remote.upload(&path)));
+        Ok(())
+    }
+
+    fn finish_uploads(&mut self) -> Result<(), String> {
+        let mut error = None;
+        while !self.uploads.is_empty() {
+            if let Err(e) = self.wait_for_upload() {
+                error.get_or_insert(e);
+            }
+        }
+        error.map_or(Ok(()), Err)
     }
 
     fn remove(&mut self, names: &[String]) -> Result<(), String> {
@@ -715,6 +742,27 @@ impl RowSource for CsvFiles {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn upload_errors_wait_for_all_workers() {
+        let completed = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let signal = completed.clone();
+        let mut stage = S3Stage {
+            location: "@stage/".into(),
+            url: "s3://bucket/path".into(),
+            uploads: std::collections::VecDeque::from([
+                std::thread::spawn(|| Err("upload failed".into())),
+                std::thread::spawn(move || {
+                    signal.store(true, std::sync::atomic::Ordering::SeqCst);
+                    Ok(())
+                }),
+            ]),
+        };
+
+        assert_eq!(stage.finish_uploads().unwrap_err(), "upload failed");
+        assert!(completed.load(std::sync::atomic::Ordering::SeqCst));
+        assert!(stage.uploads.is_empty());
+    }
 
     fn write(dir: &Path, name: &str, body: &[u8]) -> String {
         let p = dir.join(name);

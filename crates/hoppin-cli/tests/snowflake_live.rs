@@ -178,11 +178,11 @@ fn files(t: &Table) -> Vec<String> {
     vec![
         t.file(
             "売上_202611.csv",
-            "SALE_DATE,CUSTOMER,AMOUNT\n2026-11-04,東京商事,1200.50\n2026-11-05,大阪物産,-300\n",
+            "TARGET_MONTH,SALE_DATE,CUSTOMER,AMOUNT\n202611,2026-11-04,東京商事,1200.50\n202611,2026-11-05,大阪物産,-300\n",
         ),
         t.file(
             "売上_202612.csv",
-            "SALE_DATE,CUSTOMER,AMOUNT\n2026-12-01,株式会社𠮷野,500\n",
+            "TARGET_MONTH,SALE_DATE,CUSTOMER,AMOUNT\n202612,2026-12-01,株式会社𠮷野,500\n",
         ),
     ]
 }
@@ -226,7 +226,7 @@ fn period_replace_round_trip() {
     // A file the checks reject: nothing changes.
     let bad = t.file(
         "売上_202611.csv",
-        "SALE_DATE,CUSTOMER,AMOUNT\n2026-11-04,東京商事,abc\n",
+        "TARGET_MONTH,SALE_DATE,CUSTOMER,AMOUNT\n202611,2026-11-04,東京商事,abc\n",
     );
     let (code, out, err) = t.replace(&[], &[&bad, f[1]]);
     assert_ne!(code, Some(0), "{out}{err}");
