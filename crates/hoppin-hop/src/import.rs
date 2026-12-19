@@ -660,9 +660,6 @@ type DataSetFile = (std::path::PathBuf, Vec<(String, i64, String)>);
 fn enhanced_json(s: &Step) -> Result<hoppin_engine::json_group::JsonGroupConfig, String> {
     use hoppin_engine::json_group::{JsonField, JsonGroupConfig};
     let e = &s.element;
-    if e.text_of("operation_type") != Some("outputvalue") {
-        return Err("Enhanced JSON Output supports output value only for now; file output is not supported yet".into());
-    }
     if yes(e, "json_prittified") == Some(true) {
         return Err("pretty-printed Enhanced JSON Output is not supported yet".into());
     }
@@ -1104,6 +1101,7 @@ fn replace_text(k: &mut StepKind, f: &dyn Fn(&str) -> String) {
         | StepKind::ExcelOutput { file }
         | StepKind::JsonInput { file, .. }
         | StepKind::JsonOutput { file, .. }
+        | StepKind::JsonGroupFile { file, .. }
         | StepKind::XmlOutput { file, .. }
         | StepKind::PropertiesInput { file, .. }
         | StepKind::ParquetInput { file, .. }
@@ -1496,7 +1494,33 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
         return simple_mapping(s, notes, db);
     }
     if s.type_id == "EnhancedJsonOutput" {
-        return one(StepKind::JsonGroup(Box::new(enhanced_json(s)?)));
+        let config = enhanced_json(s)?;
+        return match e.text_of("operation_type") {
+            Some("outputvalue") => one(StepKind::JsonGroup(Box::new(config))),
+            Some("writetofile") => {
+                if yes(e, "addtoresult") == Some(true) { return Err("adding the JSON file to the result is not supported yet".into()); }
+                if e.text_of("encoding").is_some_and(|enc| !enc.eq_ignore_ascii_case("UTF-8") && !enc.eq_ignore_ascii_case("UTF8")) {
+                    return Err("JSON file output supports UTF-8 only".into());
+                }
+                if yes(e, "newline_delimited") == Some(true) && !e.text_of("encoding").is_some_and(|enc| enc.eq_ignore_ascii_case("UTF-8")) {
+                    return Err("newline-delimited JSON in Hop requires explicit UTF-8 encoding".into());
+                }
+                let file = e.child("file").ok_or("no JSON file settings")?;
+                for flag in ["append", "split", "haspartno", "add_date", "add_time"] {
+                    if yes(file, flag) == Some(true) { return Err(format!("JSON file option {flag} is not supported yet")); }
+                }
+                if file.text_of("split_output_after").is_some_and(|n| n.trim() != "0") { return Err("splitting JSON files is not supported yet".into()); }
+                let path = file_name(e).ok_or("no JSON file name")?;
+                if yes(file, "create_parent_folder") != Some(true) {
+                    notes.push(format!("{}: Hoppin creates the output folder if it is missing", s.name));
+                }
+                let key_elements = e.child("key_fields").map(|keys| keys.children_named("key_field").map(|k| {
+                    k.text_of("key_field_element").or_else(|| k.text_of("key_field_name")).unwrap_or("").to_string()
+                }).collect()).unwrap_or_default();
+                one(StepKind::JsonGroupFile { file: path, config: Box::new(config), key_elements, newline: yes(e, "newline_delimited") == Some(true), create_empty: yes(file, "doNotOpenNewFileInit") != Some(true) })
+            }
+            _ => Err("Enhanced JSON Output supports output value or file output; combined output is not supported yet".into()),
+        };
     }
     if s.type_id == "MaskFields" {
         return one(StepKind::Mask(Box::new(mask_fields(s, db)?)));
@@ -5193,14 +5217,14 @@ mod tests {
             &path,
             xml.replace(
                 "<operation_type>outputvalue</operation_type>",
-                "<operation_type>writetofile</operation_type>",
+                "<operation_type>both</operation_type>",
             ),
         )
         .unwrap();
         assert!(
             import(&path, &[])
                 .unwrap_err()
-                .contains("file output is not supported")
+                .contains("combined output is not supported")
         );
         std::fs::remove_dir_all(dir).unwrap();
     }
@@ -5244,6 +5268,116 @@ mod tests {
         let csv = std::fs::read_to_string(dir.join("out.csv")).unwrap();
         assert!(csv.contains("Osaka,6,2"), "{csv}");
         assert!(csv.contains("Tokyo,3,1"), "{csv}");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    #[ignore = "requires HOPPIN_HOP_JSON pointing to the pinned Hop JSON integration project"]
+    fn enhanced_json_official_grouped_file_examples() {
+        use hoppin_core::data::{DataType, Field, Row, Schema, Value};
+        let project = std::path::PathBuf::from(
+            std::env::var_os("HOPPIN_HOP_JSON").expect("set HOPPIN_HOP_JSON"),
+        );
+        let source = crate::model::HopFile::read(
+            &project.join("0019-enhanced-json-output-grouped-file.hpl"),
+        )
+        .unwrap();
+        let dir =
+            std::env::temp_dir().join(format!("hoppin-json-file-golden-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let expected = r#"[{"group":"a","rows":[{"id":1,"name":"x1"},{"id":2,"name":"x2"}]},{"group":"b","rows":[{"id":3,"name":"x3"},{"id":4}]},{"group":"c","rows":{"id":5,"name":"x5"}}]"#;
+        for (step, wrapped) in [
+            ("write to file", false),
+            ("write to file with a JSON block", true),
+        ] {
+            let config = enhanced_json(source.step(step).unwrap()).unwrap();
+            let target = dir.join(if wrapped { "block.json" } else { "plain.json" });
+            let mut writer = hoppin_engine::json_group::JsonFile::new(
+                target.clone(),
+                config,
+                vec!["group".into()],
+                false,
+                true,
+            )
+            .unwrap();
+            writer
+                .begin(&Schema::new(vec![
+                    Field::new("grp", DataType::String),
+                    Field::new("id", DataType::Integer),
+                    Field::new("name", DataType::String),
+                ]))
+                .unwrap();
+            for (i, (group, name)) in [
+                ("a", Some("x1")),
+                ("a", Some("x2")),
+                ("b", Some("x3")),
+                ("b", None),
+                ("c", Some("x5")),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                writer
+                    .write(&Row {
+                        row: i as u64 + 1,
+                        values: vec![
+                            Value::Text(group.into()),
+                            Value::Int(i as i64 + 1),
+                            name.map(|s| Value::Text(s.into())).unwrap_or(Value::Null),
+                        ],
+                    })
+                    .unwrap();
+            }
+            writer.finish().unwrap();
+            writer.into_file().unwrap().commit().unwrap();
+            let result = std::fs::read_to_string(target).unwrap();
+            assert_eq!(
+                result,
+                if wrapped {
+                    format!(r#"{{"data":{expected}}}"#)
+                } else {
+                    expected.into()
+                }
+            );
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn enhanced_json_file_import_writes_groups_and_forwards_rows() {
+        let dir =
+            std::env::temp_dir().join(format!("hoppin-json-file-import-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("json.hpl");
+        std::fs::write(&path, r#"<pipeline><info><name>json</name></info>
+<order><hop><from>source</from><to>json</to><enabled>Y</enabled></hop><hop><from>json</from><to>out</to><enabled>Y</enabled></hop></order>
+<transform><name>source</name><type>DataGrid</type><fields><field><name>group</name><type>String</type></field><field><name>value</name><type>Integer</type></field></fields>
+<data><line><item>a</item><item>1</item></line><line><item>a</item><item>2</item></line><line><item>b</item><item>3</item></line></data></transform>
+<transform><name>json</name><type>EnhancedJsonOutput</type><outputValue>rows</outputValue><jsonBloc>data</jsonBloc><operation_type>writetofile</operation_type><encoding>UTF-8</encoding>
+<file><name>grouped</name><extention>json</extention><split_output_after>0</split_output_after><create_parent_folder>Y</create_parent_folder></file>
+<key_fields><key_field><key_field_name>group</key_field_name><key_field_element>category</key_field_element></key_field></key_fields>
+<fields><field><name>value</name><element>value</element></field></fields></transform>
+<transform><name>out</name><type>TextFileOutput</type><file><name>rows</name><extention>csv</extention></file><separator>,</separator><header>Y</header></transform></pipeline>"#).unwrap();
+        let imported = import(&path, &[]).unwrap();
+        let toml = imported.definition.to_toml();
+        let definition =
+            hoppin_engine::definition::parse(&toml).unwrap_or_else(|e| panic!("{e}\n{toml}"));
+        let options = hoppin_engine::runner::RunOptions {
+            base_dir: dir.clone(),
+            ..Default::default()
+        };
+        let result = hoppin_engine::runner::run(&definition, &options).unwrap();
+        assert_eq!(result.report.rejected, 0);
+        let actual: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(dir.join("grouped.json")).unwrap())
+                .unwrap();
+        let expected = serde_json::json!({"data":[{"category":"a","rows":[{"value":1},{"value":2}]},{"category":"b","rows":{"value":3}}]});
+        assert_eq!(actual, expected);
+        let csv = std::fs::read_to_string(dir.join("rows.csv")).unwrap();
+        assert!(
+            csv.contains("a,1") && csv.contains("a,2") && csv.contains("b,3"),
+            "{csv}"
+        );
         std::fs::remove_dir_all(dir).unwrap();
     }
 
