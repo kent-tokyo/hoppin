@@ -1,0 +1,140 @@
+//! COPY existing files from a Snowflake stage into a table.
+
+use crate::replace::{quote_name, quote_str};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FileFormat {
+    Csv,
+    Json,
+    Parquet,
+    Avro,
+    Orc,
+    Xml,
+}
+
+impl FileFormat {
+    pub fn parse(name: &str) -> Option<Self> {
+        match name.to_ascii_lowercase().as_str() {
+            "csv" => Some(Self::Csv),
+            "json" => Some(Self::Json),
+            "parquet" => Some(Self::Parquet),
+            "avro" => Some(Self::Avro),
+            "orc" => Some(Self::Orc),
+            "xml" => Some(Self::Xml),
+            _ => None,
+        }
+    }
+    fn sql(self) -> &'static str {
+        match self {
+            Self::Csv => "CSV",
+            Self::Json => "JSON",
+            Self::Parquet => "PARQUET",
+            Self::Avro => "AVRO",
+            Self::Orc => "ORC",
+            Self::Xml => "XML",
+        }
+    }
+}
+
+/// Create a COPY statement for a named stage, user stage, or table stage.
+/// Names are quoted as Snowflake identifiers; files are SQL string literals.
+pub fn copy_sql(
+    table: &str,
+    stage: &str,
+    files: &[String],
+    format: FileFormat,
+) -> Result<String, String> {
+    let valid_name = |name: &str| {
+        !name.is_empty()
+            && name.split('.').count() <= 3
+            && name
+                .split('.')
+                .all(|p| !p.is_empty() && !p.chars().any(char::is_control))
+    };
+    if !valid_name(table) {
+        return Err("invalid target table name".into());
+    }
+    let stage = stage.strip_prefix('@').ok_or("stage must start with @")?;
+    let (name, path) = stage.split_once('/').unwrap_or((stage, ""));
+    if !path
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || "-._/".contains(c))
+    {
+        return Err("stage path may contain only letters, digits, -, ., _ and /".into());
+    }
+    let location = if name == "~" {
+        "@~".to_string()
+    } else if let Some(table) = name.strip_prefix('%') {
+        if !valid_name(table) {
+            return Err("invalid table stage".into());
+        }
+        format!("@%{}", quote_name(table))
+    } else {
+        if !valid_name(name) {
+            return Err("invalid stage name".into());
+        }
+        format!("@{}", quote_name(name))
+    };
+    if files.len() > 1000 {
+        return Err("at most 1000 files can be specified".into());
+    }
+    if files
+        .iter()
+        .any(|f| f.is_empty() || f.chars().any(char::is_control))
+    {
+        return Err("file names must not be empty or contain control characters".into());
+    }
+    let path = if path.is_empty() {
+        String::new()
+    } else {
+        format!("/{path}")
+    };
+    let file_clause = if files.is_empty() {
+        String::new()
+    } else {
+        format!(
+            " FILES = ({})",
+            files
+                .iter()
+                .map(|f| quote_str(f))
+                .collect::<Vec<_>>()
+                .join(", ")
+        )
+    };
+    Ok(format!(
+        "COPY INTO {} FROM {location}{path}{file_clause} FILE_FORMAT = (TYPE = {}) ON_ERROR = ABORT_STATEMENT",
+        quote_name(table),
+        format.sql()
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn quotes_names_and_files_and_rejects_invalid_paths() {
+        let sql = copy_sql(
+            "DB.PUBLIC.売上",
+            "@DB.PUBLIC.STAGE/sub-dir/",
+            &["a'b.csv".into()],
+            FileFormat::Csv,
+        )
+        .unwrap();
+        assert!(sql.contains(
+            "COPY INTO \"DB\".\"PUBLIC\".\"売上\" FROM @\"DB\".\"PUBLIC\".\"STAGE\"/sub-dir/"
+        ));
+        assert!(sql.contains("FILES = ('a''b.csv')"));
+        assert!(copy_sql("T", "@STAGE/a;DROP", &[], FileFormat::Json).is_err());
+        assert!(copy_sql("T", "stage", &[], FileFormat::Json).is_err());
+        assert!(
+            copy_sql("T", "@~", &[], FileFormat::Parquet)
+                .unwrap()
+                .contains("FROM @~")
+        );
+        assert!(
+            copy_sql("T", "@%S.T", &[], FileFormat::Avro)
+                .unwrap()
+                .contains("@%\"S\".\"T\"")
+        );
+    }
+}
