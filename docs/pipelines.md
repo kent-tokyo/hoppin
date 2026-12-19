@@ -41,6 +41,8 @@ file = "out/売上_${YM}.csv"
 
 Without `[[hops]]`, steps run in the order written: an input first, transforms, an output last. With `[[hops]]` a pipeline is a graph (see [Graphs](#graphs)). Relative paths are relative to the definition file.
 
+For a step with incoming rows, **Cache input rows** runs the preceding steps separately for each incoming route and keeps a typed snapshot in server memory. Change the selected step and choose **Preview cached rows** to run that step again without rereading its inputs; this does not run downstream steps or write the pipeline's output files. The cache is replaced by the next cache, removed when the server stops, and can be cleared explicitly. It supports up to four distinct incoming sources, each with at most 20,000 rows and approximately 2 MiB of row data. Upstream definition, parameter or environment changes require a new cache; changes to external files are intentionally not reread. Repeated routes from the same source are not supported. Cached previews refuse steps that change external data.
+
 ## Steps
 
 | Type | Settings |
