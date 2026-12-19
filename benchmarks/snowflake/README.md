@@ -42,7 +42,9 @@ setup. The plan wall time includes loading, compression, transfer, checks and
 other plan steps. The report does not capture peak memory or CPU time. `source_read_calls`
 accumulates row retrieval time including decoding, parsing, hashing and source
 transformations. `upload_wait` records time blocked joining upload workers,
-not total transfer time. `compression_worker_calls` sums worker time spent in
+not total transfer time. `upload_worker_calls` sums the elapsed time inside
+upload workers, including client setup, file reads and network transfer.
+Workers can overlap. `compression_worker_calls` sums worker time spent in
 gzip writes, finalization and file synchronization, excluding waiting for input.
 Compressed byte and file counts are also reported.
 Work may overlap, so these values cannot be added to obtain wall time. Per-row

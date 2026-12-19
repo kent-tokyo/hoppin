@@ -164,6 +164,7 @@ fn execute(p: &Prepared) -> Result<Outcome, String> {
                 "query_calls": timings.query_ns, "other_sql_calls": timings.statement_ns,
                 "sql_call_count": timings.calls, "source_read_calls": read_ns,
                 "upload_wait": stage.as_ref().map(|s| s.wait_ns),
+                "upload_worker_calls": stage.as_ref().map(|s| s.upload_ns),
                 "compression_worker_calls": stage.as_ref().map(|s| s.compression_ns),
                 "uploaded_compressed_bytes": stage.as_ref().map(|s| s.bytes),
                 "upload_files": stage.as_ref().map(|s| s.files),
@@ -227,8 +228,9 @@ impl<S: RowSource> RowSource for TimedRowSource<'_, S> {
 struct S3Stage {
     location: String,
     url: String,
-    uploads: std::collections::VecDeque<std::thread::JoinHandle<Result<(), String>>>,
+    uploads: std::collections::VecDeque<std::thread::JoinHandle<(Result<(), String>, u128)>>,
     wait_ns: u128,
+    upload_ns: u128,
     compression_ns: u128,
     bytes: u64,
     files: u64,
@@ -246,6 +248,7 @@ impl S3Stage {
             url: format!("{}/{folder}", t.url),
             uploads: std::collections::VecDeque::new(),
             wait_ns: 0,
+            upload_ns: 0,
             compression_ns: 0,
             bytes: 0,
             files: 0,
@@ -254,13 +257,14 @@ impl S3Stage {
 
     fn wait_for_upload(&mut self) -> Result<(), String> {
         let started = Instant::now();
-        let result = self
+        let (result, upload_ns) = self
             .uploads
             .pop_front()
             .expect("an upload is pending")
             .join()
             .map_err(|_| "the S3 upload thread panicked".to_string())?;
         self.wait_ns += started.elapsed().as_nanos();
+        self.upload_ns += upload_ns;
         result
     }
 
@@ -290,8 +294,11 @@ impl StageFiles for S3Stage {
         self.bytes += std::fs::metadata(path).map_err(|e| e.to_string())?.len();
         self.files += 1;
         let path = path.to_owned();
-        self.uploads
-            .push_back(std::thread::spawn(move || remote.upload(&path)));
+        self.uploads.push_back(std::thread::spawn(move || {
+            let started = Instant::now();
+            let result = remote.upload(&path);
+            (result, started.elapsed().as_nanos())
+        }));
         Ok(())
     }
 
@@ -848,14 +855,15 @@ mod tests {
             location: "@stage/".into(),
             url: "s3://bucket/path".into(),
             wait_ns: 0,
+            upload_ns: 0,
             compression_ns: 0,
             bytes: 0,
             files: 0,
             uploads: std::collections::VecDeque::from([
-                std::thread::spawn(|| Err("upload failed".into())),
+                std::thread::spawn(|| (Err("upload failed".into()), 17)),
                 std::thread::spawn(move || {
                     signal.store(true, std::sync::atomic::Ordering::SeqCst);
-                    Ok(())
+                    (Ok(()), 23)
                 }),
             ]),
         };
@@ -863,6 +871,7 @@ mod tests {
         assert_eq!(stage.finish_uploads().unwrap_err(), "upload failed");
         assert!(completed.load(std::sync::atomic::Ordering::SeqCst));
         assert!(stage.uploads.is_empty());
+        assert_eq!(stage.upload_ns, 40);
     }
 
     fn write(dir: &Path, name: &str, body: &[u8]) -> String {
