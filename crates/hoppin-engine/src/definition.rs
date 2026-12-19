@@ -59,6 +59,8 @@ pub struct PipelineDef {
     pub canvas_notes: Vec<CanvasNote>,
     /// Descriptions of individual settings; not used when running.
     pub setting_notes: Vec<SettingNote>,
+    /// Comments from an imported XML source; not used when running.
+    pub source_comments: Vec<SourceComment>,
 }
 
 /// A canvas annotation. The original Hop element is retained as JSON so
@@ -147,6 +149,38 @@ pub fn write_setting_notes(out: &mut String, notes: &[SettingNote]) {
             q(&note.step),
             q(&note.key),
             q(&note.text)
+        );
+    }
+}
+
+/// An XML source comment and its approximate position in the original tree.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SourceComment {
+    pub parent: String,
+    pub before_child: usize,
+    pub text_offset: usize,
+    pub text: String,
+}
+
+pub fn parse_source_comments(value: &Value) -> Result<Vec<SourceComment>, String> {
+    value
+        .clone()
+        .try_into()
+        .map_err(|e| format!("source_comments: {e}"))
+}
+
+pub fn write_source_comments(out: &mut String, comments: &[SourceComment]) {
+    for comment in comments {
+        let _ = writeln!(
+            out,
+            "\n[[source_comments]]\nparent = {}\nbefore_child = {}\ntext_offset = {}\ntext = {}",
+            q(&comment.parent),
+            comment.before_child,
+            comment.text_offset,
+            serde_json::to_string(&comment.text)
+                .expect("strings are JSON serializable")
+                .replace('\u{7f}', "\\u007f")
         );
     }
 }
@@ -1099,6 +1133,7 @@ pub fn parse(src: &str) -> Result<PipelineDef, String> {
         "layout",
         "canvas_notes",
         "setting_notes",
+        "source_comments",
     ];
     for k in root.keys() {
         if !TOP.contains(&k.as_str()) {
@@ -1239,6 +1274,11 @@ pub fn parse(src: &str) -> Result<PipelineDef, String> {
         setting_notes: root
             .get("setting_notes")
             .map(parse_setting_notes)
+            .transpose()?
+            .unwrap_or_default(),
+        source_comments: root
+            .get("source_comments")
+            .map(parse_source_comments)
             .transpose()?
             .unwrap_or_default(),
     })
@@ -4075,6 +4115,7 @@ impl PipelineDef {
         }
         write_canvas_notes(&mut o, &self.canvas_notes);
         write_setting_notes(&mut o, &self.setting_notes);
+        write_source_comments(&mut o, &self.source_comments);
         let placed: Vec<_> = self
             .layout
             .iter()

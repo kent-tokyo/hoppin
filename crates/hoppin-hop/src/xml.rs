@@ -75,10 +75,19 @@ fn attrs(e: &quick_xml::events::BytesStart) -> Vec<(String, String)> {
 
 /// Parses a document and returns its root element.
 pub fn parse(bytes: &[u8]) -> Result<Element, String> {
+    parse_with_comments(bytes).map(|(root, _)| root)
+}
+
+/// Comments retain source order, their parent path, and their position among
+/// child elements and parent text. This is not a lossless XML representation.
+pub fn parse_with_comments(
+    bytes: &[u8],
+) -> Result<(Element, Vec<hoppin_engine::definition::SourceComment>), String> {
     let bytes = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes);
     let mut reader = Reader::from_reader(bytes);
     let mut stack: Vec<Element> = Vec::new();
     let mut root: Option<Element> = None;
+    let mut comments = Vec::new();
     let mut buf = Vec::new();
     loop {
         let pos = reader.buffer_position();
@@ -139,6 +148,28 @@ pub fn parse(bytes: &[u8]) -> Result<Element, String> {
                     }
                 }
             }
+            Event::Comment(comment) => {
+                let mut parent = String::new();
+                for (index, element) in stack.iter().enumerate() {
+                    let number = if index == 0 {
+                        1
+                    } else {
+                        stack[index - 1].children.len() + 1
+                    };
+                    parent.push_str(&format!("/{}[{number}]", element.name));
+                }
+                if parent.is_empty() {
+                    parent.push('/');
+                }
+                comments.push(hoppin_engine::definition::SourceComment {
+                    parent,
+                    before_child: stack.last().map_or(usize::from(root.is_some()), |element| {
+                        element.children.len()
+                    }),
+                    text_offset: stack.last().map_or(0, |element| element.text.len()),
+                    text: comment.as_ref().to_string(),
+                });
+            }
             Event::Eof => break,
             _ => {}
         }
@@ -150,7 +181,8 @@ pub fn parse(bytes: &[u8]) -> Result<Element, String> {
             stack[stack.len() - 1].name
         ));
     }
-    root.ok_or_else(|| "the file has no XML element".to_string())
+    root.map(|root| (root, comments))
+        .ok_or_else(|| "the file has no XML element".to_string())
 }
 
 #[cfg(test)]
@@ -164,6 +196,38 @@ mod tests {
         let bs: Vec<_> = doc.children_named("b").map(|b| b.text.as_str()).collect();
         assert_eq!(bs, ["x & y あ", "<z>"]);
         assert_eq!(doc.text_of("c"), None);
+    }
+
+    #[test]
+    fn preserves_comments_and_their_source_positions() {
+        let source = "<!-- 前\r\n後 --><pipeline>abc<!-- inside --><transform><![CDATA[<!-- text, not a comment -->]]><!-- 子 --></transform><!-- end --></pipeline><!-- after -->";
+        let (_, comments) = parse_with_comments(source.as_bytes()).unwrap();
+        assert_eq!(comments.len(), 5);
+        assert_eq!(comments[0].text, " 前\r\n後 ");
+        assert_eq!(
+            (&comments[0].parent[..], comments[0].before_child),
+            ("/", 0)
+        );
+        assert_eq!(
+            (
+                &comments[1].parent[..],
+                comments[1].before_child,
+                comments[1].text_offset
+            ),
+            ("/pipeline[1]", 0, 3)
+        );
+        assert_eq!(
+            (&comments[2].parent[..], comments[2].before_child),
+            ("/pipeline[1]/transform[1]", 0)
+        );
+        assert_eq!(
+            (&comments[3].parent[..], comments[3].before_child),
+            ("/pipeline[1]", 1)
+        );
+        assert_eq!(
+            (&comments[4].parent[..], comments[4].before_child),
+            ("/", 1)
+        );
     }
 
     #[test]

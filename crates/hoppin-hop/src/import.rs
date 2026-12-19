@@ -438,6 +438,7 @@ pub fn convert(
             layout,
             canvas_notes: crate::model::import_canvas_notes(file, &mut notes),
             setting_notes: Vec::new(),
+            source_comments: crate::model::import_source_comments(file, &mut notes),
         },
         notes,
     })

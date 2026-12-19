@@ -476,6 +476,7 @@ pub struct WorkflowDef {
     pub layout: definition::Layout,
     pub canvas_notes: Vec<definition::CanvasNote>,
     pub setting_notes: Vec<definition::SettingNote>,
+    pub source_comments: Vec<definition::SourceComment>,
 }
 
 /// Whether definition text is a workflow (it has `[[actions]]`).
@@ -524,6 +525,7 @@ pub fn parse(src: &str) -> Result<WorkflowDef, String> {
         "layout",
         "canvas_notes",
         "setting_notes",
+        "source_comments",
     ];
     for k in root.keys() {
         if !TOP.contains(&k.as_str()) {
@@ -604,6 +606,9 @@ pub fn parse(src: &str) -> Result<WorkflowDef, String> {
                 when,
             });
         }
+    }
+    if let Some(comments) = root.get("source_comments") {
+        def.source_comments = definition::parse_source_comments(comments)?;
     }
     if let Some(notes) = root.get("setting_notes") {
         def.setting_notes = definition::parse_setting_notes(notes)?;
@@ -1450,6 +1455,7 @@ impl WorkflowDef {
         }
         definition::write_canvas_notes(&mut o, &self.canvas_notes);
         definition::write_setting_notes(&mut o, &self.setting_notes);
+        definition::write_source_comments(&mut o, &self.source_comments);
         let placed: Vec<_> = self
             .layout
             .iter()
