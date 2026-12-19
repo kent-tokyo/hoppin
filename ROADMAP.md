@@ -22,6 +22,18 @@ Current version: 0.8.3 ([releases](https://github.com/kent-tokyo/hoppin/releases
 
 Next: 0.9.0 Apache Hop compatibility (Phase 9) → 0.9.1 Pentaho `.ktr` / `.kjb` import (Phase 10) → 0.9.2 visual column mapping (Phase 11) → 0.9.3 step debugging and partial runs in the GUI (Phase 12) → 1.0.0 stability and production operations (Phase 13). 0.8.x patch releases keep improving accuracy, speed and memory use. The web GUI (Phase 6) keeps shipping in every release. The main tools Hoppin is compared with are Apache Hop, Pentaho Data Integration (Kettle), Talend Studio and KNIME.
 
+## Priorities after v0.8.4
+
+Prioritize Apache Hop migration and Snowflake integration. These milestones are proposed and supersede the version assignments and priorities of the earlier phase plan below. The [detailed plan](docs/hop-snowflake-plan.ja.md) records the test corpus, comparison method and acceptance criteria in Japanese.
+
+- [ ] 0.8.5: Report Hop migration rates for all files and parsed files, classify warnings by impact, and establish fixed tests and dependency analysis. Prepare live Snowflake tests and Talend comparison jobs.
+- [ ] 0.8.x: Import at least 1,135 of 2,521 parsed Hop files while retaining the existing 1,068. Test recovery and reruns for Snowflake period replacement and MERGE.
+- [ ] 0.9.0: Import at least 1,261 files and reach 883 warning-free files out of all targets. Match at least 82 of the fixed 86 cases and retain all 73 selected cases. Add Snowflake filter and expression pushdown and execution plans.
+- [ ] 0.9.1–0.9.2: Target 60% Hop imports. Investigate internal stage constraints, expand JOIN and incremental processing, and compare five workflows with Talend under the same conditions.
+- [ ] 0.9.3–1.0: Complete regression tests, migration guidance, auditing, recovery and long-running tests. Verify correctness in all five workflows and reproduce at least 15% improvement over Talend in three or more on another day.
+
+The Hop 2.20.0-rc1 figures are provisional user-provided results. The full set includes one unreadable file, for 2,522 total. Pin the file list and reconcile it with the existing 2,982-file corpus. Talend comparisons remain unmeasured until the environment is available. Continue regression testing existing Pentaho and GUI features.
+
 ## Plan
 
 | Phase | Work | Release | Estimate |
