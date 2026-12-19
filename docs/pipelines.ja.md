@@ -285,6 +285,8 @@ regex_replace(電話, '[^0-9]', '')
 | 日付 | `today()`、`now()`（式を評価した時点、ローカル時刻）、`make_date(年, 月, 日)`、`year`、`month`、`day`、`quarter`、`day_of_week`（月曜 = 1 … 日曜 = 7）、`day_of_year`、`week_of_year`（ISO 週番号）、`hour`、`minute`、`second`、`add_days(d, n)`、`add_months(d, n)`（31 日は月末日に合わせる）、`add_hours`、`add_minutes`、`add_seconds`、`days_between(開始, 終了)`、`workdays_between(開始, 終了)`（月〜金の日数。両端を含み、終了が前なら負）、`first_day`、`last_day` |
 | 変換 | `to_date(s[, パターン])`、`to_timestamp(s[, パターン])`（パターン省略時は入力ファイルと同じ日付表記を読む: `2026/11/4`、`20261104`、`令和8年11月4日` など）、`format_date(d, パターン)`、`to_text(x[, 小数桁数])`（桁数を指定すると数値をちょうどその桁数で書く: `to_text(60, 1)` は `60.0`）、`to_number`（業務表記と、`1.5E+05` のような指数表記を読む）、`to_integer`（小数はリジェクト）、`to_boolean`（true/false、Y/N、1/0）、`to_float`（浮動小数点数） |
 
+Hop から取り込んだ String Cut は `hop_string_cut(s, 開始, 終了)` を使う。位置は Hop と同じく 0 始まりの UTF-16 単位で、負の位置も扱う。サロゲートペアの途中で切る場合は、片方だけのサロゲートを Hoppin の文字列で表せないため、その行をリジェクトする。
+
 日付パターン: `yyyy`、`yy`、`MM`、`M`、`dd`、`d`、`HH`、`mm`、`ss`、`SSS`。それ以外の文字（`/`、`-`、`年`）はそのまま。英字はシングルクォートで囲む（`'T'`）。正規表現と日付パターンは引用符で囲んだ文字列で書き、実行前に検査する。
 
 `calc` の列の型は式から決まる。整数の列で `数量 * 2` なら整数、`数量 * 単価` は小数、`format_date(...)` は文字列、`coalesce(数量, '0')` は整数（`'0'` を数値として読む）。

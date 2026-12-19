@@ -26,6 +26,7 @@ enum F {
     Left,
     Right,
     Substr,
+    HopStringCut,
     Replace,
     RegexReplace,
     RegexMatch,
@@ -113,6 +114,7 @@ const FUNCS: &[(&str, &[&str], F, usize, usize)] = &[
     ("left", &[], F::Left, 2, 2),
     ("right", &[], F::Right, 2, 2),
     ("substr", &["substring", "mid"], F::Substr, 2, 3),
+    ("hop_string_cut", &[], F::HopStringCut, 3, 3),
     ("replace", &[], F::Replace, 3, 3),
     ("regex_replace", &["regexp_replace"], F::RegexReplace, 3, 4),
     (
@@ -325,6 +327,7 @@ impl Func {
             | F::Left
             | F::Right
             | F::Substr
+            | F::HopStringCut
             | F::Replace
             | F::RegexReplace
             | F::RegexExtract
@@ -529,6 +532,12 @@ impl Func {
                     },
                     None => it.collect(),
                 })
+            }
+            F::HopStringCut => {
+                let (Some(t), Some(from), Some(to)) = (text(0)?, int(1)?, int(2)?) else {
+                    return Ok(Value::Null);
+                };
+                hop_string_cut(&t, from, to)?
             }
             F::Replace => {
                 let (Some(t), Some(from)) = (text(0)?, text(1)?) else {
@@ -1224,6 +1233,55 @@ fn round(n: Num, places: i64, strategy: RoundingStrategy) -> Result<Value, Strin
     })
 }
 
+/// Apache Hop String Cut indexes Java UTF-16 code units, with an exclusive
+/// end. Rust strings cannot hold a lone surrogate, so reject such a cut.
+fn hop_string_cut(text: &str, from: i64, mut to: i64) -> Result<Value, String> {
+    if text.is_empty() {
+        return Ok(Value::Text(String::new()));
+    }
+    if i32::try_from(from).is_err() || i32::try_from(to).is_err() {
+        return Err("hop_string_cut(): positions must fit a 32-bit integer".into());
+    }
+    let units: Vec<u16> = text.encode_utf16().collect();
+    let len = i64::try_from(units.len()).map_err(|_| "hop_string_cut(): input too long")?;
+    if (from >= 0 && to >= 0 && (from > len || to < from))
+        || (from < 0 && to < 0 && (from < -len || from < to))
+    {
+        return Ok(Value::Null);
+    }
+    // Hop's Java negation of Integer.MIN_VALUE overflows and leads to an
+    // invalid substring range instead of clamping to the start.
+    if from <= 0 && to == i32::MIN as i64 {
+        return Err("hop_string_cut(): invalid UTF-16 range".into());
+    }
+    if to > len {
+        to = len;
+    }
+    if to < 0 && from <= 0 && to < -len {
+        to = -len;
+    }
+    let range = if from >= 0 && to > 0 {
+        Some((from, to))
+    } else if from < 0 && to < 0 {
+        Some((len + to, len + from))
+    } else if from == 0 && to < 0 {
+        Some((len + to, len))
+    } else {
+        None
+    };
+    match range {
+        None => Ok(Value::Text(text.to_owned())),
+        Some((start, end)) => {
+            let slice = units
+                .get(start as usize..end as usize)
+                .ok_or("hop_string_cut(): invalid UTF-16 range")?;
+            String::from_utf16(slice)
+                .map(Value::Text)
+                .map_err(|_| "hop_string_cut(): cut splits a UTF-16 surrogate pair".into())
+        }
+    }
+}
+
 /// Midnight on `d`.
 pub(crate) fn midnight(d: Date) -> Timestamp {
     Timestamp {
@@ -1729,6 +1787,47 @@ mod tests {
             t("ABC123アイウ")
         );
         assert_eq!(calc("trim(空)"), Value::Null);
+    }
+
+    #[test]
+    fn hop_string_cut_uses_java_positions_and_boundaries() {
+        let cases = [
+            (2, 5, Some("大阪京")),
+            (0, 0, Some("東京大阪京都")),
+            (2, 0, None),
+            (10, 12, None),
+            (4, 2, None),
+            (0, -3, Some("阪京都")),
+            (-1, -3, Some("阪京")),
+            (-3, -1, None),
+            (-99, -100, None),
+            (-1, -99, Some("東京大阪京")),
+            (1, -2, Some("東京大阪京都")),
+            (-1, 2, Some("東京大阪京都")),
+        ];
+        for (from, to, expected) in cases {
+            let value = hop_string_cut("東京大阪京都", from, to).unwrap();
+            assert_eq!(
+                value,
+                expected.map_or(Value::Null, |v| Value::Text(v.into())),
+                "{from}, {to}"
+            );
+        }
+        assert_eq!(
+            hop_string_cut("𠮷野", 0, 2).unwrap(),
+            Value::Text("𠮷".into())
+        );
+        assert!(
+            hop_string_cut("𠮷野", 0, 1)
+                .unwrap_err()
+                .contains("surrogate")
+        );
+        assert!(hop_string_cut("abc", 0, i32::MIN as i64).is_err());
+        assert_eq!(calc("hop_string_cut(空, 0, -1)"), Value::Null);
+        assert_eq!(
+            calc("hop_string_cut('', 0, -1)"),
+            Value::Text(String::new())
+        );
     }
 
     #[test]
