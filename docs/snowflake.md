@@ -118,3 +118,27 @@ The workflow "Snowflake (real account)" runs these tests on GitHub Actions when 
 
 - Inputs: CSV / TSV / TXT (also gzip-compressed, such as `.csv.gz`) and Excel (`.xlsx` / `.xlsm` / `.xlsb` / `.xls` / `.ods`)
 - The stage is filled by batched `INSERT` into a temporary table. One `INSERT` holds at most 16,000 bound values (2,000 rows of 8 columns, 320 rows of 50 columns) and at most Snowflake's limit of 16,384 rows. For large files use `--stage` (external stage on Amazon S3; internal stages with `PUT` are not supported)
+
+## Reading Snowflake in a pipeline
+
+Use `db-input` with `url = "snowflake://"` and either `query` or `table`.
+Connection settings come from the `HOPPIN_SNOWFLAKE_*` environment variables
+above. Result partitions are fetched as the pipeline consumes them. Exact
+numbers remain decimal values, and SQL NULL remains distinct from an empty
+string. Dates, times, timestamps, binary data and JSON are returned as text.
+Binary values use uppercase hexadecimal; timestamps with a time zone include
+an offset. VECTOR values are not supported. Incremental input is not yet
+supported for this connection.
+
+```toml
+[[steps]]
+name = "sales"
+type = "db-input"
+url = "snowflake://"
+query = "SELECT MONTH, AMOUNT FROM SALES.PUBLIC.MONTHLY_SALES"
+
+[[steps]]
+name = "export"
+type = "csv-output"
+file = "sales.csv"
+```
