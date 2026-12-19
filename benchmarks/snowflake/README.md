@@ -94,9 +94,19 @@ Work may overlap, so these values cannot be added to obtain wall time. Per-row
 timing has overhead and is enabled only with profiling. Profiling output is
 best-effort and a write failure does not change the load outcome.
 
-A separate `hop-s3-prototype.hpl` demonstrates Hop's Text File Output writing
-gzip CSV files through S3 VFS, split at 500,000 rows. A one-million-row test
-produced two files in the dedicated S3 bucket. Both were copied from the same
-external Snowflake stage used by Hoppin, with row count and amount sum checked.
-The prototype does not yet automate COPY, record history, or match Hoppin's NULL and error behavior. It is not
-used in the recorded Hop benchmark. The generated S3 test objects were removed.
+`bash benchmarks/snowflake/run-hop.sh run-s3` uses Hop's S3 VFS output,
+splits gzip CSV at 500,000 rows, copies from a Snowflake external stage,
+validates, and performs transactional replacement with benchmark history.
+Compile `HopS3Copy.java` into `BENCH_JAVA_CLASSES` along with `HopReplace.java`.
+Set `BENCH_S3_BUCKET` and `BENCH_S3_STAGE` to the matching dedicated S3 bucket
+and Snowflake external stage. The AWS CLI and credentials must be available.
+The script creates a unique run prefix and attempts to remove that prefix on
+exit. A hard kill or a failed cleanup can leave objects behind. The staging
+table is truncated before COPY and must be dedicated to this benchmark.
+
+A one-million-row test completed the S3 output, COPY, history and replacement
+path and passed `verify-full`. A deliberately invalid stage caused COPY to fail
+and the run prefix was removed. The same S3 backend is now available to both
+paths, but Hop's CSV NULL, escaping and failure behavior, as well as history
+schema and fingerprint, still require equivalence checks. The results above
+were collected with Hop's user stage and do not measure this new path.
