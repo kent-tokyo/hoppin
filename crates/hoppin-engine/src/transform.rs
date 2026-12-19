@@ -1027,6 +1027,110 @@ impl Transform for Split {
     }
 }
 
+/// Emits the input row followed by the requested number of copies.
+pub struct CloneRows {
+    count: i64,
+    count_column: Option<String>,
+    index: Option<usize>,
+    flag: Option<String>,
+    number: Option<String>,
+}
+
+impl CloneRows {
+    pub fn new(
+        count: i64,
+        count_column: Option<String>,
+        flag: Option<String>,
+        number: Option<String>,
+    ) -> Self {
+        Self {
+            count,
+            count_column,
+            index: None,
+            flag,
+            number,
+        }
+    }
+}
+
+impl Transform for CloneRows {
+    fn output_schema(&mut self, input: &Schema) -> Result<Schema, DataError> {
+        self.index = self
+            .count_column
+            .as_ref()
+            .map(|name| input.index_of(name).ok_or_else(|| missing(name, input)))
+            .transpose()?;
+        let mut fields = input.fields.clone();
+        if let Some(name) = &self.flag {
+            fields.push(Field::new(name.clone(), DataType::Boolean));
+        }
+        if let Some(name) = &self.number {
+            fields.push(Field::new(name.clone(), DataType::Integer));
+        }
+        let mut seen = std::collections::HashSet::new();
+        if let Some(duplicate) = fields
+            .iter()
+            .find(|field| !seen.insert(field.name.as_str()))
+        {
+            return Err(DataError::new(
+                Location::default(),
+                format!("the rows already have a column `{}`", duplicate.name),
+            ));
+        }
+        Ok(Schema::new(fields))
+    }
+
+    fn apply(&mut self, row: Row) -> Result<Outcome, DataError> {
+        let count = if let Some(index) = self.index {
+            let value = &row.values[index];
+            let parsed = match value {
+                Value::Int(n) => Some(*n),
+                Value::Text(s) => s.trim().parse::<i64>().ok(),
+                Value::Decimal(s) => s
+                    .trim()
+                    .split('.')
+                    .next()
+                    .and_then(|v| v.parse::<i64>().ok()),
+                Value::Float(n) => Some((n + 0.5).floor() as i64),
+                Value::Bool(b) => Some(i64::from(*b)),
+                _ => None,
+            };
+            let Some(count) = parsed else {
+                return Ok(Outcome::Reject {
+                    row,
+                    reason: "clone count must be a non-null integer".into(),
+                    column: self.count_column.clone(),
+                });
+            };
+            count
+        } else {
+            self.count
+        };
+        let count = count.max(0);
+        let capacity = usize::try_from(count)
+            .ok()
+            .and_then(|n| n.checked_add(1))
+            .ok_or_else(|| DataError::new(Location::default(), "clone count is too large"))?;
+        let mut rows = Vec::new();
+        rows.try_reserve(capacity)
+            .map_err(|_| DataError::new(Location::default(), "cannot allocate clone rows"))?;
+        for i in 0..=count {
+            let mut values = row.values.clone();
+            if self.flag.is_some() {
+                values.push(Value::Bool(i > 0));
+            }
+            if self.number.is_some() {
+                values.push(Value::Int(i));
+            }
+            rows.push(Row {
+                row: row.row,
+                values,
+            });
+        }
+        Ok(Outcome::Many(rows))
+    }
+}
+
 /// One row per part of a column (`A;B;C` → three rows). The part goes to
 /// `to` (a new column at the end) or replaces the column; `number` adds the
 /// part's position (1, 2, ...). An empty value gives one row with an empty
@@ -1277,6 +1381,50 @@ mod tests {
                 values: vec![t("A-001ガ")]
             })
         );
+    }
+
+    #[test]
+    fn clone_rows_handles_counts_and_invalid_input() {
+        let schema = Schema::new(vec![Field::new("count", DataType::Integer)]);
+        let mut step = CloneRows::new(
+            0,
+            Some("count".into()),
+            Some("copy".into()),
+            Some("index".into()),
+        );
+        let out = step.output_schema(&schema).unwrap();
+        assert_eq!(out.names().collect::<Vec<_>>(), ["count", "copy", "index"]);
+        let row = |value| Row {
+            row: 1,
+            values: vec![value],
+        };
+        for (value, expected) in [
+            (Value::Int(2), 3),
+            (Value::Int(0), 1),
+            (Value::Int(-2), 1),
+            (Value::Float(1.5), 3),
+            (Value::Decimal("2.9".into()), 3),
+            (Value::Bool(true), 2),
+        ] {
+            let Outcome::Many(rows) = step.apply(row(value)).unwrap() else {
+                panic!("expected rows")
+            };
+            assert_eq!(rows.len(), expected);
+            assert_eq!(&rows[0].values[1..], &[Value::Bool(false), Value::Int(0)]);
+            if expected > 1 {
+                assert_eq!(&rows[1].values[1..], &[Value::Bool(true), Value::Int(1)]);
+            }
+        }
+        assert!(matches!(
+            step.apply(row(Value::Null)).unwrap(),
+            Outcome::Reject { .. }
+        ));
+        assert!(matches!(
+            step.apply(row(Value::Text("bad".into()))).unwrap(),
+            Outcome::Reject { .. }
+        ));
+        let mut duplicate = CloneRows::new(1, None, Some("count".into()), None);
+        assert!(duplicate.output_schema(&schema).is_err());
     }
 
     #[test]

@@ -739,3 +739,39 @@ file = "out.csv"
          2.5,15.625,90949470.17729282379150390625,81,2\n"
     );
 }
+
+#[test]
+fn clone_rows_preserves_original_and_marks_copies() {
+    let d = dir("clone-rows");
+    std::fs::write(d.join("in.csv"), "name,copies\n東京,2\n大阪,0\n").unwrap();
+    let def = parse(
+        r#"
+[[steps]]
+name = "read"
+type = "csv-input"
+file = "in.csv"
+
+[[steps]]
+name = "clone"
+type = "clone-rows"
+count-column = "copies"
+flag = "is_clone"
+number = "clone_number"
+
+[[steps]]
+name = "write"
+type = "csv-output"
+file = "out.csv"
+"#,
+    )
+    .unwrap();
+    let reparsed = parse(&def.to_toml()).unwrap();
+    assert_eq!(def.to_toml(), reparsed.to_toml());
+    let result = run(&reparsed, &opts(&d)).unwrap();
+    assert_eq!(result.report.rejected, 0);
+    assert_eq!(
+        std::fs::read_to_string(d.join("out.csv")).unwrap(),
+        "name,copies,is_clone,clone_number\n東京,2,false,0\n東京,2,true,1\n東京,2,true,2\n大阪,0,false,0\n"
+    );
+    std::fs::remove_dir_all(d).unwrap();
+}

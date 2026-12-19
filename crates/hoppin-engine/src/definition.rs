@@ -425,6 +425,13 @@ pub enum StepKind {
         /// doubled one is one character.
         enclosure: Option<String>,
     },
+    /// The input row and a configured number of copies.
+    CloneRows {
+        count: i64,
+        count_column: Option<String>,
+        flag: Option<String>,
+        number: Option<String>,
+    },
     /// One row per element of a JSON array held as text in a column (see
     /// [`crate::json::JsonExplode`]).
     JsonExplode {
@@ -622,6 +629,7 @@ pub const STEP_TYPES: &[&str] = &[
     "mask",
     "split",
     "split-rows",
+    "clone-rows",
     "json-explode",
     "pivot",
     "unpivot",
@@ -707,6 +715,7 @@ impl StepKind {
             StepKind::Mask(_) => "mask",
             StepKind::Split { .. } => "split",
             StepKind::SplitRows { .. } => "split-rows",
+            StepKind::CloneRows { .. } => "clone-rows",
             StepKind::JsonExplode { .. } => "json-explode",
             StepKind::Pivot { .. } => "pivot",
             StepKind::Unpivot { .. } => "unpivot",
@@ -1288,6 +1297,7 @@ pub fn step_keys(ty: &str) -> Option<&'static [&'static str]> {
             "number",
             "enclosure",
         ],
+        "clone-rows" => &["count", "count-column", "flag", "number"],
         "json-explode" => &["column", "path", "fields", "number", "keep-empty", "keep"],
         "pivot" => &["key", "value", "aggregate", "columns", "group", "memory"],
         "unpivot" => &["key", "value", "columns"],
@@ -2086,6 +2096,23 @@ fn parse_step(t: &Table, n: usize) -> Result<StepDef, String> {
                     number: opt("number")?,
                     enclosure,
                 }
+            }
+        }
+        "clone-rows" => {
+            let count_column = opt("count-column")?;
+            let count = match get("count") {
+                Some(Value::Integer(n)) => *n,
+                None if count_column.is_some() => 0,
+                _ => return Err(format!("{what}: specify an integer count or count-column")),
+            };
+            if count_column.is_some() && get("count").is_some() {
+                return Err(format!("{what}: specify count or count-column, not both"));
+            }
+            StepKind::CloneRows {
+                count,
+                count_column,
+                flag: opt("flag")?,
+                number: opt("number")?,
             }
         }
         "json-explode" => {
@@ -3288,6 +3315,19 @@ impl PipelineDef {
                     opt(&mut o, "to", to);
                     opt(&mut o, "number", number);
                     opt(&mut o, "enclosure", enclosure);
+                }
+                StepKind::CloneRows {
+                    count,
+                    count_column,
+                    flag,
+                    number,
+                } => {
+                    if count_column.is_none() {
+                        let _ = writeln!(o, "count = {count}");
+                    }
+                    opt(&mut o, "count-column", count_column);
+                    opt(&mut o, "flag", flag);
+                    opt(&mut o, "number", number);
                 }
                 StepKind::JsonExplode {
                     column,

@@ -4964,6 +4964,38 @@ mod tests {
     }
 
     #[test]
+    fn clone_row_import_runs_with_flags_and_count() {
+        let dir = std::env::temp_dir().join(format!("hoppin-clone-import-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let hpl = dir.join("clone.hpl");
+        std::fs::write(&hpl, r#"<pipeline><info><name>clone</name></info>
+<order><hop><from>source</from><to>clone</to><enabled>Y</enabled></hop>
+<hop><from>clone</from><to>output</to><enabled>Y</enabled></hop></order>
+<transform><name>source</name><type>DataGrid</type>
+<fields><field><name>name</name><type>String</type></field></fields>
+<data><line><item>東京</item></line></data></transform>
+<transform><name>clone</name><type>CloneRow</type><nrcloneinfield>N</nrcloneinfield>
+<nrclones>2</nrclones><addcloneflag>Y</addcloneflag><cloneflagfield>is_clone</cloneflagfield>
+<addclonenum>Y</addclonenum><clonenumfield>copy_no</clonenumfield></transform>
+<transform><name>output</name><type>TextFileOutput</type>
+<file><name>out</name><extention>csv</extention></file><separator>,</separator><header>Y</header></transform>
+</pipeline>"#).unwrap();
+        let imported = import(&hpl, &[]).unwrap();
+        let definition = hoppin_engine::definition::parse(&imported.definition.to_toml()).unwrap();
+        let options = hoppin_engine::runner::RunOptions {
+            base_dir: dir.clone(),
+            ..Default::default()
+        };
+        let result = hoppin_engine::runner::run(&definition, &options).unwrap();
+        assert_eq!(result.report.rejected, 0);
+        let csv = std::fs::read_to_string(dir.join("out.csv")).unwrap();
+        assert!(csv.contains("東京,false,0"), "{csv}");
+        assert!(csv.contains("東京,true,1"), "{csv}");
+        assert!(csv.contains("東京,true,2"), "{csv}");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn simple_mapping_recursive_files_return_error() {
         let dir = std::env::temp_dir().join(format!("hoppin-mapping-cycle-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
