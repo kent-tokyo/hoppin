@@ -255,6 +255,8 @@ pub enum AggFn {
     StdDev,
     /// Sample standard deviation (n − 1).
     StdDevSample,
+    /// Hop sample deviation returns NaN for one non-null value.
+    StdDevSampleHop,
     /// The first / last value, empty values included.
     FirstValue,
     LastValue,
@@ -276,6 +278,7 @@ const AGGS: &[(&str, AggFn)] = &[
     ("percentile_nearest", AggFn::NearestRank(0)),
     ("stddev", AggFn::StdDev),
     ("stddev_sample", AggFn::StdDevSample),
+    ("stddev_sample_hop", AggFn::StdDevSampleHop),
     ("first_value", AggFn::FirstValue),
     ("last_value", AggFn::LastValue),
 ];
@@ -501,7 +504,9 @@ impl State {
             AggFn::Median | AggFn::Percentile(_) | AggFn::NearestRank(_) => {
                 State::Values(Vec::new())
             }
-            AggFn::StdDev | AggFn::StdDevSample => State::StdDev(Variance::default()),
+            AggFn::StdDev | AggFn::StdDevSample | AggFn::StdDevSampleHop => {
+                State::StdDev(Variance::default())
+            }
         }
     }
 
@@ -670,7 +675,13 @@ impl State {
                 },
             },
             State::Min(v) | State::Max(v) => v,
-            State::StdDev(state) => state.result(f == AggFn::StdDevSample),
+            State::StdDev(state) => {
+                if f == AggFn::StdDevSampleHop && state.count == 1 {
+                    Value::Float(f64::NAN)
+                } else {
+                    state.result(matches!(f, AggFn::StdDevSample | AggFn::StdDevSampleHop))
+                }
+            }
             State::Values(mut list) => {
                 if list.is_empty() {
                     return Value::Null;
@@ -804,7 +815,7 @@ impl State {
                 let n = int(next());
                 State::Values((0..n).filter_map(|_| value_num(&next())).collect())
             }
-            AggFn::StdDev | AggFn::StdDevSample => {
+            AggFn::StdDev | AggFn::StdDevSample | AggFn::StdDevSampleHop => {
                 let count = int(next());
                 let mean = value_num(&next()).map_or(0.0, num_as_float);
                 let squared_deviations = value_num(&next()).map_or(0.0, num_as_float);
@@ -964,7 +975,10 @@ impl Transform for GroupBy {
                 | AggFn::FirstValue
                 | AggFn::LastValue
                 | AggFn::NearestRank(_) => ty,
-                AggFn::Percentile(_) | AggFn::StdDev | AggFn::StdDevSample => DataType::Float,
+                AggFn::Percentile(_)
+                | AggFn::StdDev
+                | AggFn::StdDevSample
+                | AggFn::StdDevSampleHop => DataType::Float,
                 AggFn::Concat => DataType::String,
             };
             if fields.iter().any(|f: &Field| f.name == *name) {
@@ -999,7 +1013,8 @@ impl Transform for GroupBy {
                     | AggFn::Percentile(_)
                     | AggFn::NearestRank(_)
                     | AggFn::StdDev
-                    | AggFn::StdDevSample,
+                    | AggFn::StdDevSample
+                    | AggFn::StdDevSampleHop,
                     Some(i),
                 ) => {
                     let e = Expr::Idx(*i, a.column.clone().unwrap_or_default(), DataType::String);
@@ -1347,6 +1362,23 @@ mod tests {
         extremes.add(f64::MAX);
         extremes.add(-f64::MAX);
         assert_eq!(extremes.result(false), Value::Float(f64::INFINITY));
+    }
+
+    #[test]
+    fn hop_sample_standard_deviation_keeps_singleton_nan_distinct_from_null() {
+        let empty = State::new(AggFn::StdDevSampleHop);
+        assert_eq!(empty.result(AggFn::StdDevSampleHop, ""), Value::Null);
+        let mut single = State::new(AggFn::StdDevSampleHop);
+        single
+            .update(AggFn::StdDevSampleHop, &Value::Int(7), Some(Num::Int(7)), 0)
+            .unwrap();
+        let mut encoded = Vec::new();
+        single.encode(&mut encoded);
+        let restored = State::decode(AggFn::StdDevSampleHop, &mut encoded.into_iter());
+        assert!(
+            matches!(restored.result(AggFn::StdDevSampleHop, ""), Value::Float(v) if v.is_nan())
+        );
+        assert_eq!(single.result(AggFn::StdDevSample, ""), Value::Null);
     }
 
     #[test]

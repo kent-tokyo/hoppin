@@ -28,6 +28,8 @@ const SAMPLE: usize = 1000;
 pub enum JsonFormat {
     /// One object per line.
     Lines,
+    /// Internal test capture: preserve non-finite floats as strings.
+    TestLines,
     /// One array of objects.
     Array,
     /// YAML (input only): a list, one mapping, or several documents
@@ -43,6 +45,7 @@ impl JsonFormat {
         Ok(match s.map(|s| s.trim().to_ascii_lowercase()).as_deref() {
             None | Some("" | "auto") => None,
             Some("lines" | "jsonl" | "ndjson" | "json-lines") => Some(JsonFormat::Lines),
+            Some("__test_lines") => Some(JsonFormat::TestLines),
             Some("array" | "json") => Some(JsonFormat::Array),
             Some("yaml" | "yml") => Some(JsonFormat::Yaml),
             Some("hop-yaml") => Some(JsonFormat::HopYaml),
@@ -580,7 +583,7 @@ impl JsonSource {
             }
         };
         let records = match format {
-            JsonFormat::Lines => {
+            JsonFormat::Lines | JsonFormat::TestLines => {
                 if at.is_some() {
                     return Err(
                         "`path` finds an array inside one document; it does not apply to JSON Lines (format = \"lines\")"
@@ -949,10 +952,10 @@ impl JsonWriter {
             }
             s.push_str(k);
             s.push(':');
-            json_value(v, &mut s);
+            json_value(v, &mut s, self.format == JsonFormat::TestLines);
         }
         s.push('}');
-        if self.format == JsonFormat::Lines {
+        if matches!(self.format, JsonFormat::Lines | JsonFormat::TestLines) {
             s.push('\n');
         }
         self.rows += 1;
@@ -972,13 +975,16 @@ impl JsonWriter {
     }
 }
 
-fn json_value(v: &Value, s: &mut String) {
+fn json_value(v: &Value, s: &mut String, test_capture: bool) {
     match v {
         Value::Null => s.push_str("null"),
         Value::Bool(b) => s.push_str(if *b { "true" } else { "false" }),
         Value::Int(i) => s.push_str(&i.to_string()),
         Value::Decimal(d) => s.push_str(d),
         Value::Float(f) if f.is_finite() => s.push_str(&f.to_string()),
+        Value::Float(f) if test_capture => {
+            s.push_str(&serde_json::to_string(&f.to_string()).expect("a string"))
+        }
         Value::Float(_) => s.push_str("null"),
         Value::Text(t) => s.push_str(&serde_json::to_string(t).expect("a string")),
         Value::Date(_) | Value::Timestamp(_) => {
@@ -1276,6 +1282,19 @@ impl crate::transform::Transform for YamlFields {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn nonfinite_test_capture_preserves_value_without_changing_json_output() {
+        let mut standard = String::new();
+        json_value(&Value::Float(f64::NAN), &mut standard, false);
+        assert_eq!(standard, "null");
+        let mut captured = String::new();
+        json_value(&Value::Float(f64::NAN), &mut captured, true);
+        assert_eq!(captured, "\"NaN\"");
+        let mut empty = String::new();
+        json_value(&Value::Null, &mut empty, true);
+        assert_eq!(empty, "null");
+    }
 
     fn read(text: &str, format: Option<JsonFormat>, at: Option<&str>) -> (Schema, Vec<Item>) {
         let dir = std::env::temp_dir().join(format!("hoppin-json-{}", std::process::id()));

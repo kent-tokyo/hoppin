@@ -1026,6 +1026,11 @@ impl Func {
                         "to_text(): the number of decimals must be 0 to 28, not {places}"
                     ));
                 }
+                if let Num::Float(f) = n
+                    && f.is_nan()
+                {
+                    return Ok(Value::Text("NaN".into()));
+                }
                 let d = match n {
                     Num::Int(i) => Decimal::from(i),
                     Num::Dec(d) => d,
@@ -1215,6 +1220,7 @@ fn round(n: Num, places: i64, strategy: RoundingStrategy) -> Result<Value, Strin
             let d = shift(Decimal::from(i), places).ok_or("round(): too many places")?;
             Value::Int(d.to_string().parse().map_err(|_| "round(): out of range")?)
         }
+        Num::Float(f) if f.is_nan() => Value::Float(f),
         Num::Float(f) => {
             let d = Decimal::try_from(f).map_err(|_| "round(): the number is out of range")?;
             let r = shift(d, places).ok_or("round(): too many places")?;
@@ -1767,6 +1773,21 @@ mod tests {
         assert_eq!(calc("coalesce(空, '0') "), t("0"));
         assert_eq!(calc("null_if(数, -7)"), Value::Null);
         assert_eq!(calc("if(数 < 0, '返品', '売上')"), t("返品"));
+    }
+
+    #[test]
+    fn nan_survives_rounding_and_numeric_text_format() {
+        let schema = Schema::new(vec![Field::new("x", DataType::Float)]);
+        let row = [Value::Float(f64::NAN)];
+        let mut rounded = parse("round(x, 2)").unwrap();
+        rounded.resolve(&schema).unwrap();
+        assert!(matches!(rounded.value(&row).unwrap().as_ref(), Value::Float(v) if v.is_nan()));
+        let mut formatted = parse("to_text(round(x, 2), 2)").unwrap();
+        formatted.resolve(&schema).unwrap();
+        assert_eq!(
+            formatted.value(&row).unwrap().as_ref(),
+            &Value::Text("NaN".into())
+        );
     }
 
     #[test]

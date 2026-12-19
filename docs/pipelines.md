@@ -305,6 +305,8 @@ memory = "512MB"
 
 Aggregates: `sum(column)`, `avg(column)`, `min`, `max`, `count(column)` (rows where the column is not empty), `count()` (all rows), `count_distinct(column)`, `first(column)`, `last(column)` (the first / last non-empty value), `first_value(column)`, `last_value(column)` (empty values included), `concat(column[, separator])` (`, ` if left out), `median(column)`, `percentile(column, 90)` (interpolated between neighbours, as Apache Hop), `percentile_nearest(column, 90)` (nearest rank: a value of the group), `stddev(column)` (population) and `stddev_sample(column)` (n − 1; empty for a group of one row). `sum` and `avg` are exact decimals; a value that is not a number (business formats such as `1,234` count) rejects the row. `min` and `max` compare numbers by value, dates in order, text by code point.
 
+Hop `STD_DEV_SAMPLE` imports as `stddev_sample_hop(column)`. For one non-null value it produces floating-point `NaN`, while an empty group produces NULL. The regular `stddev_sample` retains its NULL result for a single value. `round` preserves NaN and `to_text(value, places)` formats it as `NaN`. JSON output still writes non-finite numbers as `null`.
+
 `sort` and `group-by` keep rows in memory up to `memory` (default `256MB`; `KB`, `MB`, `GB`). Beyond that they write sorted parts to temporary files and merge them, so input larger than memory works, at the cost of disk I/O. Temporary files go to the system temporary folder (`TMPDIR` / `TEMP`) and are deleted at the end of the run, also when it fails.
 
 ## Joins and lookups
