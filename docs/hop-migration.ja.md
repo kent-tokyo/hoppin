@@ -88,6 +88,10 @@ Calculator の `BASE64_DECODE` は、指定された String・Boolean・Integer�
 
 Hop の File exists は `file-exists` になる。ローカルの相対パスは Hoppin 定義ファイルのフォルダーから解決し、存在と任意の種類の列を引き継ぐ。リモート VFS URL、文字列以外のパス、未解決の変数は行をリジェクトする。Hop の結果ファイルにファイル名を追加する設定は取り込みを停止する。元の作業フォルダーとの差を確認する。
 
+### Calculator の週番号
+
+Hop Calculator の `WEEK_OF_YEAR` は、Hop ファイルに保存されない Java 実行環境のロケール設定に依存する。取り込み後は既定で日曜始まり・第 1 週の最少日数 1 日とする。元の環境に合わせて、`HOPPIN_HOP_WEEK_FIRST_DAY`（月曜 1〜日曜 7）と `HOPPIN_HOP_WEEK_MIN_DAYS`（1〜7）を `--param`、環境ファイルまたは環境変数で指定する。ISO の規則なら `1` と `4`。計算は Hoppin の日付・時刻と先発グレゴリオ暦を使うため、Java の歴史的な改暦やタイムゾーン変換とは異なる場合がある。`WEEK_OF_YEAR_ISO8601` はこの設定の影響を受けない。
+
 ## `hoppin hop compare`
 
 ```sh
