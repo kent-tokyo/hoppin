@@ -36,6 +36,13 @@ class CompareTest(unittest.TestCase):
         self.assertEqual(sum(item['warmup'] for item in report['execution_order']), 2)
         self.assertEqual(len(report['variants']['hop']['seconds']), 2)
 
+    def test_does_not_overwrite_a_previous_report(self):
+        output = self.path / 'result.json'
+        output.write_text('old report')
+        result = self.run_compare()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(output.read_text(), 'old report')
+
     def test_failed_verification_aborts(self):
         self.config['variants'][0]['verify'] = [sys.executable, '-c', 'raise SystemExit(1)']
         result = self.run_compare()

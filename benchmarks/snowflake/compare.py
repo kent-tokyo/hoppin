@@ -38,6 +38,8 @@ def main():
     args = parser.parse_args()
     if args.runs < 1 or args.warmup < 0:
         parser.error('runs must be positive and warmup must be non-negative')
+    if args.output.exists():
+        parser.error('output already exists; choose a new path')
     config = json.loads(args.config.read_text())
     variants = config['variants']
     if len(variants) < 2 or len({v['name'] for v in variants}) != len(variants):
@@ -70,7 +72,9 @@ def main():
               'variants': {name: {'seconds': values, 'median_seconds': statistics.median(values),
                                   'min_seconds': min(values), 'max_seconds': max(values)}
                            for name, values in samples.items()}}
-    args.output.write_text(json.dumps(report, indent=2) + '\n')
+    with args.output.open('x') as output:
+        json.dump(report, output, indent=2)
+        output.write('\n')
 
 
 if __name__ == '__main__':
