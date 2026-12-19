@@ -867,6 +867,7 @@ fn prepare(
             | StepKind::ExcelOutput { file }
             | StepKind::JsonInput { file, .. }
             | StepKind::JsonOutput { file, .. }
+            | StepKind::JsonGroupFile { file, .. }
             | StepKind::XmlOutput { file, .. }
             | StepKind::ParquetInput { file, .. }
             | StepKind::XmlInput { file, .. }
@@ -1232,6 +1233,22 @@ fn run_cached_inner(
     // Every output has committed: copy the staged files to their places.
     for (name, e) in &r.outputs {
         if let Endpoint::Remote { remote, local, .. } = e {
+            // Hop can intentionally leave no file for empty input. No staged
+            // file means there is nothing to upload in this one output mode.
+            if !local.exists()
+                && def.steps.iter().any(|step| {
+                    step.name == *name
+                        && matches!(
+                            step.kind,
+                            StepKind::JsonGroupFile {
+                                create_empty: false,
+                                ..
+                            }
+                        )
+                })
+            {
+                continue;
+            }
             remote.upload(local).map_err(|e| {
                 if let Some(p) = &opts.progress {
                     p.set_output(name, OutputState::NotUploaded);
@@ -1395,6 +1412,34 @@ fn map_text(k: &StepKind, f: &mut impl FnMut(&str) -> String) -> StepKind {
         StepKind::JsonOutput { file, format } => StepKind::JsonOutput {
             file: f(file),
             format: o(format, f),
+        },
+        StepKind::JsonGroupFile {
+            file,
+            config,
+            key_elements,
+            newline,
+            create_empty,
+        } => StepKind::JsonGroupFile {
+            file: f(file),
+            config: Box::new(crate::json_group::JsonGroupConfig {
+                output: f(&config.output),
+                keys: config.keys.iter().map(|key| f(key)).collect(),
+                fields: config
+                    .fields
+                    .iter()
+                    .map(|field| crate::json_group::JsonField {
+                        column: f(&field.column),
+                        element: f(&field.element),
+                        ..field.clone()
+                    })
+                    .collect(),
+                block: f(&config.block),
+                size: config.size.as_deref().map(&mut *f),
+                ..config.as_ref().clone()
+            }),
+            key_elements: key_elements.iter().map(|key| f(key)).collect(),
+            newline: *newline,
+            create_empty: *create_empty,
         },
         StepKind::XmlOutput {
             file,
@@ -2515,6 +2560,7 @@ pub fn with_output_file(def: &PipelineDef, path: &Path) -> Result<PipelineDef, S
         StepKind::CsvOutput { file, .. }
         | StepKind::ExcelOutput { file }
         | StepKind::JsonOutput { file, .. }
+        | StepKind::JsonGroupFile { file, .. }
         | StepKind::XmlOutput { file, .. }
         | StepKind::ParquetOutput { file, .. } => {
             *file = path.to_string_lossy().into_owned();

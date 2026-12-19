@@ -653,6 +653,22 @@ impl Segment {
                 let file = OutputFile::create(&path).map_err(|e| werr(e.to_string()))?;
                 Box::new(JsonOut(crate::json::JsonWriter::new(file, format)))
             }
+            StepKind::JsonGroupFile {
+                config,
+                key_elements,
+                newline,
+                create_empty,
+                ..
+            } => Box::new(JsonGroupFileOut(
+                crate::json_group::JsonFile::new(
+                    path.clone(),
+                    config.as_ref().clone(),
+                    key_elements.clone(),
+                    *newline,
+                    *create_empty,
+                )
+                .map_err(real)?,
+            )),
             StepKind::XmlOutput {
                 template,
                 compact,
@@ -860,6 +876,22 @@ impl FileOut for JsonOut {
         self.0
             .finish()
             .map_err(|e| DataError::new(Location::default(), e.to_string()))
+    }
+    fn pending(&mut self) -> Option<Pending> {
+        self.0.into_file().map(Pending::File)
+    }
+}
+
+struct JsonGroupFileOut(crate::json_group::JsonFile);
+impl FileOut for JsonGroupFileOut {
+    fn begin(&mut self, schema: &Schema) -> Result<(), DataError> {
+        self.0.begin(schema)
+    }
+    fn write(&mut self, row: &Row) -> Result<Option<String>, DataError> {
+        self.0.write(row).map(|_| None)
+    }
+    fn finish(&mut self) -> Result<(), DataError> {
+        self.0.finish()
     }
     fn pending(&mut self) -> Option<Pending> {
         self.0.into_file().map(Pending::File)
