@@ -48,6 +48,8 @@ jobs:
             echo "$bad"
             exit 1
           fi
+      - name: Benchmark script tests
+        run: python3 -m unittest discover -s benchmarks/tests -v
       - name: Detect changes
         id: changes
         shell: bash

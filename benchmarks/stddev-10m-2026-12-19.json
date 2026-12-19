@@ -1,0 +1,43 @@
+{
+  "hoppin_revision": "a26b7789fede70b5a8e7452adb0542de43262ba2",
+  "hoppin_version": "hoppin 0.8.4",
+  "binary_sha256": "5abbb41fd322d7dd8b168c971aa67c631f52302391bf8fc1239ecf5a3eda419a",
+  "platform": "macOS-27.2.1-arm64-arm-64bit-Mach-O",
+  "machine": "arm64",
+  "python": "3.13.6",
+  "rows": 10000000,
+  "input_sha256": "a9e441b2477a8db2b50e0791ac6cfd20d6c4a68b7a564953c5b5c411c70cdf75",
+  "warmups": 1,
+  "runs": [
+    {
+      "seconds": 1.6147313749970635,
+      "peak_rss_bytes": 13631488,
+      "population": 2886751.3459481085,
+      "sample": 2886751.4902856867,
+      "population_abs_error": 6.05359673500061e-09,
+      "sample_abs_error": 6.05359673500061e-09
+    },
+    {
+      "seconds": 1.621082416997524,
+      "peak_rss_bytes": 13615104,
+      "population": 2886751.3459481085,
+      "sample": 2886751.4902856867,
+      "population_abs_error": 6.05359673500061e-09,
+      "sample_abs_error": 6.05359673500061e-09
+    },
+    {
+      "seconds": 1.608846999995876,
+      "peak_rss_bytes": 13615104,
+      "population": 2886751.3459481085,
+      "sample": 2886751.4902856867,
+      "population_abs_error": 6.05359673500061e-09,
+      "sample_abs_error": 6.05359673500061e-09
+    }
+  ],
+  "expected_population": 2886751.3459481145,
+  "expected_sample": 2886751.4902856927,
+  "median_seconds": 1.6147313749970635,
+  "median_peak_rss_bytes": 13615104,
+  "relative_tolerance": 1e-08,
+  "absolute_tolerance": 1e-10
+}
