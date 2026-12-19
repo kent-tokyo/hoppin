@@ -16,7 +16,7 @@ use hoppin_encoding::TextEncoding;
 use hoppin_excel::{ExcelOptions, ExcelSource, HeaderRow, SheetRef};
 
 use crate::RunReport;
-use crate::blocking::{Aggregate, GroupBy, Sort, Unique, UniqueConsecutive, sort_key};
+use crate::blocking::{Aggregate, GroupBy, GroupByAll, Sort, Unique, UniqueConsecutive, sort_key};
 use crate::definition::{HopDef, PipelineDef, Route, StepDef, StepKind, resolve_path, substitute};
 use crate::graph;
 use crate::join::{Append, Join, JoinType, Lookup};
@@ -1631,6 +1631,17 @@ fn map_text(k: &StepKind, f: &mut impl FnMut(&str) -> String) -> StepKind {
             aggregates: aggregates.iter().map(|(a, b)| (f(a), f(b))).collect(),
             memory: o(memory, f),
         },
+        StepKind::GroupByAll {
+            group,
+            aggregates,
+            memory,
+            line_number,
+        } => StepKind::GroupByAll {
+            group: group.iter().map(|c| f(c)).collect(),
+            aggregates: aggregates.iter().map(|(a, b)| (f(a), f(b))).collect(),
+            memory: o(memory, f),
+            line_number: o(line_number, f),
+        },
         StepKind::Unique { columns } => StepKind::Unique {
             columns: columns.iter().map(|c| f(c)).collect(),
         },
@@ -2286,6 +2297,24 @@ pub(crate) fn transform(step: &StepDef) -> Result<Option<Box<dyn Transform + Sen
                 })
                 .collect::<Result<_, _>>()?,
             mem(memory)?,
+        ))),
+        StepKind::GroupByAll {
+            group,
+            aggregates,
+            memory,
+            line_number,
+        } => Some(Box::new(GroupByAll::new(
+            group.clone(),
+            aggregates
+                .iter()
+                .map(|(c, a)| {
+                    Aggregate::parse(a)
+                        .map(|a| (c.clone(), a))
+                        .map_err(|e| format!("step `{}`: aggregates.{c}: {e}", step.name))
+                })
+                .collect::<Result<_, _>>()?,
+            mem(memory)?,
+            line_number.clone(),
         ))),
         StepKind::Unique { columns } => Some(Box::new(Unique::new(columns.clone()))),
         StepKind::UniqueConsecutive { columns, count } => Some(Box::new(UniqueConsecutive::new(

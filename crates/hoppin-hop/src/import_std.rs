@@ -1361,10 +1361,11 @@ pub(crate) fn group_by(
     ints: &std::collections::BTreeSet<String>,
 ) -> Result<Vec<StepDef>, String> {
     let e = &s.element;
-    if flag(e, "all_rows") {
-        return Err("“include all rows” is not supported yet".into());
+    let all_rows = flag(e, "all_rows");
+    if all_rows && flag(e, "ignore_aggregate") {
+        return Err("“include all rows” with ignored aggregates is not supported yet".into());
     }
-    if flag(e, "add_linenr") {
+    if !all_rows && flag(e, "add_linenr") {
         return Err("adding a line number per group is not supported yet".into());
     }
     let group = e
@@ -1448,10 +1449,23 @@ pub(crate) fn group_by(
     }
     out.push(StepDef {
         name: s.name.clone(),
-        kind: StepKind::GroupBy {
-            group,
-            aggregates,
-            memory: None,
+        kind: if all_rows {
+            StepKind::GroupByAll {
+                group,
+                aggregates,
+                memory: None,
+                line_number: if flag(e, "add_linenr") {
+                    txt(e, "linenr_fieldname").map(str::to_string)
+                } else {
+                    None
+                },
+            }
+        } else {
+            StepKind::GroupBy {
+                group,
+                aggregates,
+                memory: None,
+            }
         },
         note: None,
     });

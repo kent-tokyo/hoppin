@@ -25,3 +25,6 @@ pub use project::Project;
 mod field_splitter_tests;
 #[cfg(test)]
 mod string_cut_tests;
+
+#[cfg(test)]
+mod group_by_all_tests;

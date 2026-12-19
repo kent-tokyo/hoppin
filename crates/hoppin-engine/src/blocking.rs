@@ -2,6 +2,9 @@
 //! duplicate removal. Sorts and aggregates that outgrow their memory write
 //! sorted runs to temporary files and merge them at the end.
 
+mod group_by_all;
+pub use group_by_all::GroupByAll;
+
 use std::cmp::Ordering;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;

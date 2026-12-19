@@ -471,6 +471,13 @@ pub enum StepKind {
         aggregates: Vec<(String, String)>,
         memory: Option<String>,
     },
+    /// Attach aggregates to every row of each consecutive group.
+    GroupByAll {
+        group: Vec<String>,
+        aggregates: Vec<(String, String)>,
+        memory: Option<String>,
+        line_number: Option<String>,
+    },
     /// Keep the first row of each combination of `columns` (all columns
     /// when empty).
     Unique {
@@ -794,6 +801,7 @@ pub const STEP_TYPES: &[&str] = &[
     "if-null",
     "sort",
     "group-by",
+    "group-by-all",
     "unique",
     "unique-consecutive",
     "join",
@@ -887,6 +895,7 @@ impl StepKind {
             StepKind::IfNull { .. } => "if-null",
             StepKind::Sort { .. } => "sort",
             StepKind::GroupBy { .. } => "group-by",
+            StepKind::GroupByAll { .. } => "group-by-all",
             StepKind::Unique { .. } => "unique",
             StepKind::UniqueConsecutive { .. } => "unique-consecutive",
             StepKind::Join { .. } => "join",
@@ -1499,6 +1508,7 @@ pub fn step_keys(ty: &str) -> Option<&'static [&'static str]> {
         "if-null" => &["columns", "all"],
         "sort" => &["columns", "memory"],
         "group-by" => &["group", "aggregates", "memory"],
+        "group-by-all" => &["group", "aggregates", "memory", "line-number"],
         "unique" => &["columns"],
         "unique-consecutive" => &["columns", "count"],
         "join" => &["left", "right", "keys", "right-keys", "how", "memory"],
@@ -2137,7 +2147,7 @@ fn parse_step(t: &Table, n: usize) -> Result<StepDef, String> {
             columns: columns_list()?,
             memory: memory(opt("memory")?)?,
         },
-        "group-by" => {
+        "group-by" | "group-by-all" => {
             let group = match get("group") {
                 Some(v) => list(v, "group").map_err(|e| format!("{what}: {e}"))?,
                 None => Vec::new(),
@@ -2155,10 +2165,20 @@ fn parse_step(t: &Table, n: usize) -> Result<StepDef, String> {
                 crate::blocking::Aggregate::parse(a)
                     .map_err(|e| format!("{what}: aggregates.{c}: {e}"))?;
             }
-            StepKind::GroupBy {
-                group,
-                aggregates,
-                memory: memory(opt("memory")?)?,
+            let memory = memory(opt("memory")?)?;
+            if ty == "group-by-all" {
+                StepKind::GroupByAll {
+                    group,
+                    aggregates,
+                    memory,
+                    line_number: opt("line-number")?,
+                }
+            } else {
+                StepKind::GroupBy {
+                    group,
+                    aggregates,
+                    memory,
+                }
             }
         }
         "unique" => StepKind::Unique {
@@ -3539,6 +3559,26 @@ impl PipelineDef {
                         let _ = writeln!(o, "aggregates = {{ {} }}", items.join(", "));
                     }
                     opt(&mut o, "memory", memory);
+                }
+                StepKind::GroupByAll {
+                    group,
+                    aggregates,
+                    memory,
+                    line_number,
+                } => {
+                    if !group.is_empty() {
+                        let items: Vec<String> = group.iter().map(|a| q(a)).collect();
+                        let _ = writeln!(o, "group = [{}]", items.join(", "));
+                    }
+                    if !aggregates.is_empty() {
+                        let items: Vec<String> = aggregates
+                            .iter()
+                            .map(|(a, b)| format!("{} = {}", key(a), q(b)))
+                            .collect();
+                        let _ = writeln!(o, "aggregates = {{ {} }}", items.join(", "));
+                    }
+                    opt(&mut o, "memory", memory);
+                    opt(&mut o, "line-number", line_number);
                 }
                 StepKind::Unique { columns } => {
                     if !columns.is_empty() {
