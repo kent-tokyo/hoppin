@@ -778,7 +778,7 @@ async fn load_snowflake(
                 .await
                 .map_err(|e| e.to_string())?;
         }
-        if let Some((duplicate_check, missing_check, statement)) = &merge {
+        if let Some((duplicate_check, target_duplicate_check, missing_check, statement)) = &merge {
             if session
                 .query_i64(duplicate_check)
                 .await
@@ -786,6 +786,14 @@ async fn load_snowflake(
                 > 0
             {
                 return Err("the source has duplicate keys; no rows were changed".into());
+            }
+            if session
+                .query_i64(target_duplicate_check)
+                .await
+                .map_err(|e| e.to_string())?
+                > 0
+            {
+                return Err("the target has duplicate matching keys; no rows were changed".into());
             }
             if let Some(sql) = missing_check
                 && session.query_i64(sql).await.map_err(|e| e.to_string())? > 0
@@ -824,7 +832,7 @@ fn snowflake_merge_sql(
     keys: &[String],
     update: &[String],
     mode: MergeMode,
-) -> Result<(String, Option<String>, Option<String>), String> {
+) -> Result<(String, String, Option<String>, Option<String>), String> {
     use hoppin_snowflake::replace::quote_ident;
     if keys.is_empty() {
         return Err("key-based output needs at least one key".into());
@@ -848,6 +856,14 @@ fn snowflake_merge_sql(
         .join(" AND ");
     let duplicate = format!(
         "SELECT COUNT(*) FROM (SELECT {key_names} FROM {stage} GROUP BY {key_names} HAVING COUNT(*) > 1)"
+    );
+    let target_keys = keys
+        .iter()
+        .map(|k| format!("t.{}", quote_ident(k)))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let target_duplicate = format!(
+        "SELECT COUNT(*) FROM (SELECT {target_keys} FROM {target} t WHERE EXISTS (SELECT 1 FROM {stage} s WHERE {on}) GROUP BY {target_keys} HAVING COUNT(*) > 1)"
     );
     let missing = (mode == MergeMode::Update).then(|| {
         format!(
@@ -892,7 +908,7 @@ fn snowflake_merge_sql(
             clauses.join(" ")
         )
     });
-    Ok((duplicate, missing, statement))
+    Ok((duplicate, target_duplicate, missing, statement))
 }
 
 #[cfg(test)]
@@ -903,15 +919,20 @@ mod snowflake_input_tests {
     fn snowflake_merge_quotes_identifiers_and_checks_modes() {
         let columns = vec!["ID".to_string(), "会社\"名".to_string()];
         let keys = vec!["ID".to_string()];
-        let (duplicate, missing, sql) =
+        let (duplicate, target_duplicate, missing, sql) =
             snowflake_merge_sql("target", "stage", &columns, &keys, &[], MergeMode::Upsert)
                 .unwrap();
         assert!(duplicate.contains("GROUP BY \"ID\" HAVING COUNT(*) > 1"));
+        assert!(
+            target_duplicate
+                .contains("WHERE EXISTS (SELECT 1 FROM stage s WHERE t.\"ID\" = s.\"ID\")")
+        );
+        assert!(target_duplicate.contains("GROUP BY t.\"ID\" HAVING COUNT(*) > 1"));
         assert!(missing.is_none());
         let sql = sql.unwrap();
         assert!(sql.contains("\"会社\"\"名\" = s.\"会社\"\"名\""));
         assert!(sql.contains("WHEN NOT MATCHED THEN INSERT"));
-        let (_, missing, _) =
+        let (_, _, missing, _) =
             snowflake_merge_sql("target", "stage", &columns, &keys, &[], MergeMode::Update)
                 .unwrap();
         assert!(missing.unwrap().contains("NOT EXISTS"));
@@ -1020,6 +1041,33 @@ mod snowflake_input_tests {
                 .unwrap(),
             0
         );
+        rt.block_on(session.execute(&format!(
+            "INSERT INTO {table} VALUES (1, 'a', 'duplicate target')"
+        )))
+        .unwrap();
+        for mode in [
+            MergeMode::Upsert,
+            MergeMode::Update,
+            MergeMode::Delete,
+            MergeMode::InsertNew,
+        ] {
+            let mut output = writer(mode, keys.clone());
+            output.begin(&schema).unwrap();
+            output.write(row("1", "a", "must not change")).unwrap();
+            assert!(
+                output
+                    .commit()
+                    .unwrap_err()
+                    .contains("target has duplicate matching keys")
+            );
+        }
+        assert_eq!(rt.block_on(session.query_i64(&format!(
+            "SELECT COUNT(*) FROM {table} WHERE ID=1 AND PART='a' AND V IN ('更新', 'duplicate target')"
+        ))).unwrap(), 2);
+        rt.block_on(session.execute(&format!(
+            "DELETE FROM {table} WHERE ID=1 AND PART='a' AND V='duplicate target'"
+        )))
+        .unwrap();
         let mut missing = writer(MergeMode::Update, keys.clone());
         missing.begin(&schema).unwrap();
         missing.write(row("1", "a", "bad")).unwrap();
