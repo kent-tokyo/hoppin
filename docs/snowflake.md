@@ -186,7 +186,9 @@ Rows are first inserted in batches into a temporary Snowflake table. This
 pipeline output does not yet use the S3 bulk-load path. Key-based modes
 `"upsert"`, `"update"`, `"delete"` and `"insert-new"` are supported. Set `keys = ["ID"]` for one or more matching columns, or
 omit `keys` to use the table primary key. The source must not contain
-duplicate keys. Update stops when a key is absent from the target. Key
+duplicate keys. A matching key duplicated in the target also stops the load.
+These checks do not prevent another writer from changing the same keys concurrently;
+coordinate writers or enforce uniqueness outside this operation. Update stops when a key is absent from the target. Key
 comparisons use SQL equality, so NULL does not match NULL. Set `update` to
 choose columns to change. Period replacement is not yet supported here.
 
