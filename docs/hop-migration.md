@@ -87,6 +87,9 @@ Hop's SFTP get and put actions, including named `sftp-connection` metadata, beco
 
 CSV input assigns declared fields by matching header names first and then assigning remaining columns in order, as Hop does. With no header it assigns by position. Plain integer, number and boolean fields are converted; fields with explicit formats or unsupported types remain text and are named in the import notes. Hoppin's NULL markers, duplicate header normalization, malformed rows and locale-specific conversions can differ, so verify the imported results on the source data.
 
+
+Hop File exists becomes `file-exists`: local paths are resolved relative to the Hoppin definition, and the existence and optional type columns are retained. Remote VFS URLs, non-text paths and unresolved variables reject rows; adding filenames to Hop result files stops import. Verify relative paths against the original working directory.
+
 ## `hoppin hop compare`
 
 ```sh

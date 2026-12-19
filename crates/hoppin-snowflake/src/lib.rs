@@ -3,6 +3,7 @@
 pub mod connect;
 pub mod exec;
 pub mod replace;
+pub mod schema;
 pub mod staged_copy;
 
 pub use connect::{SnowflakeConfig, SnowflakeSession, connect};

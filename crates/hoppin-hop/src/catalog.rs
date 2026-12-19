@@ -125,6 +125,7 @@ pub fn transform(type_id: &str) -> Support {
         // Phase 3: standard transforms.
         "DetectLastRow" => eq("detect-last-row"),
         "CloneRow" => eq("clone-rows"),
+        "FileExists" => eq("file-exists"),
         "ConcatFields" => eq("calc"),
         "Coalesce" => eq("calc"),
         "RowsToResult" => eq("to-result"),
@@ -141,7 +142,7 @@ pub fn transform(type_id: &str) -> Support {
         | "NumberRange" | "Flattener" | "SampleRows" | "ReservoirSampling" => phase(3),
 
         // Phase 4: workflows, variables, sub-pipelines.
-        "FilesFromResult" | "FilesToResult" | "FileExists" | "ProcessFiles" | "GetSubFolders"
+        "FilesFromResult" | "FilesToResult" | "ProcessFiles" | "GetSubFolders"
         | "GetFilesRowsCount" => phase(4),
 
         // Phase 5: connectors and load strategies.
