@@ -32,6 +32,7 @@
   import { History as Changes } from './history';
   import ColumnMap from './ColumnMap.svelte';
   import ExpressionMap from './ExpressionMap.svelte';
+  import JoinLookupMap from './JoinLookupMap.svelte';
   import SortButton from './SortButton.svelte';
   import FilterRow from './FilterRow.svelte';
   import { ariaSort, filterRows, nextSort, sortRows, type SortState } from './table';
@@ -398,6 +399,15 @@
         return { ...s, fields };
       }),
     });
+  }
+
+  function setFields(step: string, values: Record<string, string>) {
+    update({ ...p, steps: p.steps.map((s) => {
+      if (s.name !== step) return s;
+      const fields = s.fields.filter((f) => !(f.key in values));
+      for (const [key, value] of Object.entries(values)) if (value.trim()) fields.push({ key, value });
+      return { ...s, fields };
+    }) });
   }
 
   function fieldValue(step: string, key: string): string {
@@ -2188,6 +2198,14 @@
         </label>
         <h2>{t('pe.settings')} <span class="mono muted small">{s.type}</span></h2>
         {#if s.type === 'calc'}
+          {@const upstream = p.steps.find((step) => step.name === inputOf(p, s.name))}
+          {#if upstream && (upstream.type === 'join' || upstream.type === 'lookup')}
+            {#key upstream.name}
+              <JoinLookupMap type={upstream.type} name={upstream.name}
+                fields={Object.fromEntries(upstream.fields.map((f) => [f.key, f.value]))}
+                onchange={(fields) => setFields(upstream.name, fields)} />
+            {/key}
+          {/if}
           <ExpressionMap
             value={fieldValue(s.name, 'columns')}
             from={inputOf(p, s.name)}
@@ -2201,6 +2219,12 @@
             onchange={(v) => setField(s.name, 'columns', v)}
             onpreview={() => showPreview(s.name)}
           />
+        {:else if s.type === 'join' || s.type === 'lookup'}
+          {#key s.name}
+            <JoinLookupMap type={s.type} name={s.name}
+              fields={Object.fromEntries(s.fields.map((f) => [f.key, f.value]))}
+              onchange={(fields) => setFields(s.name, fields)} />
+          {/key}
         {:else if COLUMN_STEPS[s.type]}
           <ColumnMap
             type={s.type}

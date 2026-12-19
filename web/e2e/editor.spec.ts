@@ -712,3 +712,59 @@ test('builds NULL and conditional expressions and previews their results', async
   await nullRow.getByRole('button', { name: 'Remove: missing' }).click();
   await expect(branchRow.getByLabel('region: Alternative expression')).toHaveValue("'no'");
 });
+
+test('edits join keys beside downstream expressions and previews joined rows', async ({ page }) => {
+  writeFileSync(join(WORK, 'regions.csv'), '店,地域\n東京,関東\n大阪,関西\n札幌,北海道\n');
+  const p = {
+    kind: 'pipeline', name: 'join mapping', description: null, parameters: [],
+    steps: [
+      { name: 'sales', type: 'csv-input', fields: [field('file', '"売上.csv"')] },
+      { name: 'regions', type: 'csv-input', fields: [field('file', '"regions.csv"')] },
+      { name: 'join', type: 'join', fields: [field('left', '"sales"'), field('right', '"regions"'), field('keys', '["店舗"]'), field('right-keys', '["店"]'), field('how', '"left"')] },
+      { name: 'calc', type: 'calc', fields: [field('columns', `{ "mapped" = "地域" }`)] },
+      { name: 'out', type: 'csv-output', fields: [field('file', '"out.csv"')] },
+    ],
+    hops: [{from:'sales',to:'join',when:'rows'}, {from:'regions',to:'join',when:'rows'}, {from:'join',to:'calc',when:'rows'}, {from:'calc',to:'out',when:'rows'}],
+    layout: { sales:[40,40], regions:[40,160], join:[280,40], calc:[520,40], out:[760,40] },
+  };
+  await openWith(page, p);
+  await page.locator('.node[data-name="calc"]').click();
+  const joinEditor = page.locator('section[aria-label="Join and lookup: join"]');
+  await joinEditor.getByRole('button', { name: 'Remove: 店舗' }).click();
+  await joinEditor.getByLabel('Main / left column').fill('店舗');
+  await joinEditor.getByLabel('Reference / right column').fill('店');
+  await joinEditor.getByRole('button', { name: 'Add', exact: true }).click();
+  const editor = page.locator('section[aria-label="Expressions"]');
+  await editor.getByLabel('Update preview after changes').check();
+  await expect(editor.locator('.preview-table')).toContainText('関東');
+  await expect(editor.locator('.preview-table')).toContainText('関西');
+  await expect(editor.locator('.preview-table')).toContainText('北海道');
+  await expect.poll(() => toml(page)).toContain('right-keys = ["店"]');
+});
+
+test('edits lookup keys and selected values beside expressions', async ({ page }) => {
+  writeFileSync(join(WORK, 'regions.csv'), '店,地域\n東京,関東\n大阪,関西\n札幌,北海道\n');
+  const p = {
+    kind: 'pipeline', name: 'lookup mapping', description: null, parameters: [],
+    steps: [
+      { name: 'sales', type: 'csv-input', fields: [field('file', '"売上.csv"')] },
+      { name: 'regions', type: 'csv-input', fields: [field('file', '"regions.csv"')] },
+      { name: 'lookup', type: 'lookup', fields: [field('from', '"regions"'), field('keys', '{ "店舗" = "店" }'), field('values', '{ "地域" = "参照地域" }')] },
+      { name: 'calc', type: 'calc', fields: [field('columns', `{ "mapped" = "参照地域" }`)] },
+      { name: 'out', type: 'csv-output', fields: [field('file', '"out.csv"')] },
+    ],
+    hops: [{from:'sales',to:'lookup',when:'rows'}, {from:'regions',to:'lookup',when:'rows'}, {from:'lookup',to:'calc',when:'rows'}, {from:'calc',to:'out',when:'rows'}],
+    layout: { sales:[40,40], regions:[40,160], lookup:[280,40], calc:[520,40], out:[760,40] },
+  };
+  await openWith(page, p);
+  await page.locator('.node[data-name="calc"]').click();
+  const lookup = page.locator('section[aria-label="Join and lookup: lookup"]');
+  await lookup.getByRole('button', { name: 'Remove: 地域' }).click();
+  await lookup.getByLabel('Reference value').fill('地域');
+  await lookup.getByLabel('Output name').fill('参照地域');
+  await lookup.getByRole('button', { name: 'Add', exact: true }).last().click();
+  const editor = page.locator('section[aria-label="Expressions"]');
+  await editor.getByLabel('Update preview after changes').check();
+  await expect(editor.locator('.preview-table')).toContainText('関東');
+  await expect(editor.locator('.preview-table')).toContainText('関西');
+});
