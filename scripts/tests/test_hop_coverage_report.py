@@ -34,3 +34,75 @@ def test_report_and_transition(tmp_path):
     transitions = json.loads((output / 'transitions.json').read_text())
     assert transitions == [{'path': 'bad.hwf', 'before': 'not_in_corpus', 'after': 'unreadable'},
                            {'path': 'ok.hpl', 'before': 'partial', 'after': 'ready'}]
+
+
+def test_regressions_fail_only_after_writing_reports_and_keep_missing_separate(tmp_path):
+    corpus = tmp_path / 'corpus'
+    corpus.mkdir()
+    for name in ('bad.hpl', 'warn.hpl', 'unreadable.hwf'):
+        (corpus / name).write_text('fixture')
+    report = {'files': [
+        {'path': 'bad.hpl', 'status': 'partial'},
+        {'path': 'warn.hpl', 'status': 'ready_with_warnings'},
+    ], 'unreadable': [{'path': 'unreadable.hwf', 'error': 'invalid XML'}],
+        'coverage': {'parsed': 2, 'total': 3, 'ready': 1, 'ready_without_warnings': 0}}
+    fake = tmp_path / 'hoppin'
+    fake.write_text('#!/usr/bin/env python3\nimport sys\n'
+                    + 'print("test version" if sys.argv[1] == "--version" else '
+                    + repr(json.dumps(report)) + ')\n')
+    fake.chmod(0o755)
+    baseline = tmp_path / 'baseline.json'
+    baseline.write_text(json.dumps({'bad.hpl': 'ready_with_warnings', 'warn.hpl': 'ready',
+                                    'unreadable.hwf': 'ready', 'missing.hpl': 'ready'}))
+    output = tmp_path / 'out'
+    run = subprocess.run([sys.executable, str(SCRIPT), '--hoppin', str(fake), '--corpus',
+                          str(corpus), '--output', str(output), '--baseline', str(baseline),
+                          '--fail-on-regression'], capture_output=True, text=True)
+    assert run.returncode != 0
+    assert '2 previously importable files regressed' in run.stderr
+    regressions = json.loads((output / 'regressions.json').read_text())
+    assert [item['path'] for item in regressions] == ['bad.hpl', 'unreadable.hwf']
+    summary = (output / 'report.md').read_text()
+    assert 'Importable among all files: 1 / 3 (33.33%)' in summary
+    assert 'Importable among parsed files: 1 / 2 (50.00%)' in summary
+    assert 'Paths missing from current corpus: 1' in summary
+    assert (output / 'report.json').exists()
+    assert (output / 'manifest.json').exists()
+
+
+def test_empty_corpus_reports_unavailable_rates(tmp_path):
+    corpus = tmp_path / 'corpus'
+    corpus.mkdir()
+    report = {'files': [], 'unreadable': [],
+              'coverage': {'parsed': 0, 'total': 0, 'ready': 0, 'ready_without_warnings': 0}}
+    fake = tmp_path / 'hoppin'
+    fake.write_text('#!/usr/bin/env python3\nimport sys\n'
+                    + 'print("test version" if sys.argv[1] == "--version" else '
+                    + repr(json.dumps(report)) + ')\n')
+    fake.chmod(0o755)
+    output = tmp_path / 'out'
+    subprocess.run([sys.executable, str(SCRIPT), '--hoppin', str(fake), '--corpus',
+                    str(corpus), '--output', str(output)], check=True)
+    assert 'Importable among parsed files: 0 / 0 (n/a)' in (output / 'report.md').read_text()
+
+
+def test_missing_baseline_paths_fail_comparison_without_claiming_regression(tmp_path):
+    corpus = tmp_path / 'corpus'
+    corpus.mkdir()
+    report = {'files': [], 'unreadable': [],
+              'coverage': {'parsed': 0, 'total': 0, 'ready': 0, 'ready_without_warnings': 0}}
+    fake = tmp_path / 'hoppin'
+    fake.write_text('#!/usr/bin/env python3\nimport sys\n'
+                    + 'print("test version" if sys.argv[1] == "--version" else '
+                    + repr(json.dumps(report)) + ')\n')
+    fake.chmod(0o755)
+    baseline = tmp_path / 'baseline.json'
+    baseline.write_text(json.dumps({'missing.hpl': 'ready'}))
+    output = tmp_path / 'out'
+    run = subprocess.run([sys.executable, str(SCRIPT), '--hoppin', str(fake), '--corpus',
+                          str(corpus), '--output', str(output), '--baseline', str(baseline),
+                          '--fail-on-regression'], capture_output=True, text=True)
+    assert run.returncode != 0
+    assert 'comparison is incomplete' in run.stderr
+    assert json.loads((output / 'regressions.json').read_text()) == []
+    assert 'Paths missing from current corpus: 1' in (output / 'report.md').read_text()

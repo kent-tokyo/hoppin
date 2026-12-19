@@ -25,19 +25,27 @@ jobs:
           curl -fsSL https://codeload.github.com/apache/hop/tar.gz/f7b464dbf123de6832f79dc0e53a0673066c9d51 -o "$RUNNER_TEMP/hop.tar.gz"
           mkdir -p "$RUNNER_TEMP/hop"
           tar -xzf "$RUNNER_TEMP/hop.tar.gz" -C "$RUNNER_TEMP/hop" --strip-components=1 hop-f7b464dbf123de6832f79dc0e53a0673066c9d51/integration-tests
-      - name: Analyze and compare fixed baselines
-        run: |
-          python3 scripts/hop_coverage_report.py --hoppin target/debug/hoppin --hoppin-revision "$(git rev-parse HEAD)" --corpus "$RUNNER_TEMP/hop/integration-tests" --corpus-revision f7b464dbf123de6832f79dc0e53a0673066c9d51 --baseline fixtures/hop/coverage/0.8.3-status.json --output hop-coverage/from-0.8.3
-          python3 scripts/hop_coverage_report.py --hoppin target/debug/hoppin --hoppin-revision "$(git rev-parse HEAD)" --corpus "$RUNNER_TEMP/hop/integration-tests" --corpus-revision f7b464dbf123de6832f79dc0e53a0673066c9d51 --baseline fixtures/hop/coverage/0.8.4-status.json --output hop-coverage/from-0.8.4
+      - name: Prepare report directory
+        if: ${{ !cancelled() }}
+        run: mkdir -p hop-coverage
+      - name: Analyze against 0.8.3 baseline
+        if: ${{ !cancelled() }}
+        run: python3 scripts/hop_coverage_report.py --hoppin target/debug/hoppin --hoppin-revision "$(git rev-parse HEAD)" --corpus "$RUNNER_TEMP/hop/integration-tests" --corpus-revision f7b464dbf123de6832f79dc0e53a0673066c9d51 --baseline fixtures/hop/coverage/0.8.3-status.json --output hop-coverage/from-0.8.3 --fail-on-regression
+      - name: Analyze against 0.8.4 baseline
+        if: ${{ !cancelled() }}
+        run: python3 scripts/hop_coverage_report.py --hoppin target/debug/hoppin --hoppin-revision "$(git rev-parse HEAD)" --corpus "$RUNNER_TEMP/hop/integration-tests" --corpus-revision f7b464dbf123de6832f79dc0e53a0673066c9d51 --baseline fixtures/hop/coverage/0.8.4-status.json --output hop-coverage/from-0.8.4 --fail-on-regression
       - name: Run curated Hop golden tests
+        if: ${{ !cancelled() }}
         env:
           HOPPIN_HOP_TRANSFORMS: ${{ runner.temp }}/hop/integration-tests/transforms
         run: |
           set -o pipefail
           cargo test --locked -p hoppin --test hop official_golden_tests -- --ignored 2>&1 | tee hop-coverage/golden-tests.log
       - name: Compare fixed unit-test import inventory
+        if: ${{ !cancelled() }}
         run: python3 scripts/hop_golden_inventory.py --hoppin target/debug/hoppin --transforms "$RUNNER_TEMP/hop/integration-tests/transforms" --baseline fixtures/hop/coverage/0.8.3-golden-inventory.json --output hop-coverage/golden-inventory.json
       - name: Compare output for the fixed import cohort
+        if: ${{ !cancelled() }}
         env:
           HOPPIN_HOP_TRANSFORMS: ${{ runner.temp }}/hop/integration-tests/transforms
           HOPPIN_FIXED_RESULTS: ${{ github.workspace }}/hop-coverage/fixed-output-results.json
@@ -47,6 +55,9 @@ jobs:
         run: |
           if test -f hop-coverage/fixed-output-results.json; then
             python3 scripts/hop_output_summary.py --results hop-coverage/fixed-output-results.json --inventory fixtures/hop/coverage/0.8.3-golden-inventory.json --output hop-coverage/fixed-output-summary.md
+          else
+            mkdir -p hop-coverage
+            printf '# Fixed Hop output comparison\n\nUnavailable: no results were produced; inspect the output-comparison step.\n' > hop-coverage/fixed-output-summary.md
           fi
       - uses: actions/upload-artifact@v4
         if: always()
