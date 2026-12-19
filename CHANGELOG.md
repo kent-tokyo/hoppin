@@ -15,6 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Hop Calculator import supports ISO week-year and JD Edwards Julian date conversion for their default result types. Date range, fractional input and time-zone differences are reported on import.
 - Web UI: review a monthly Snowflake period replacement, inspect selected files, and copy the dry-run and load commands before execution. ([#29])
 
 ### Fixed
