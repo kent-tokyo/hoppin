@@ -325,7 +325,7 @@ fn yaml_documents_lists_and_hop_import() {
         assert_eq!(code, Some(0), "{out}{err}");
         let def = dir.join(format!("{file}.hoppin.toml"));
         let toml = std::fs::read_to_string(&def).unwrap();
-        assert!(toml.contains("format = \"yaml\""), "{toml}");
+        assert!(toml.contains("format = \"hop-yaml\""), "{toml}");
         let (code, out, err) = hoppin(&["run", def.to_str().unwrap()]);
         assert_eq!(code, Some(0), "{out}{err}");
         assert_eq!(
