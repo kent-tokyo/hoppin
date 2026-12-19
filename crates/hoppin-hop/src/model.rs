@@ -165,6 +165,7 @@ impl HopFile {
                     | "RowsToResult"
                     | "SelectValues"
                     | "FilterRows"
+                    | "GroupBy"
             ) {
                 return Err(format!("Pentaho step type {ty} is not supported yet"));
             }
@@ -199,6 +200,9 @@ impl HopFile {
                         );
                     }
                 }
+            }
+            if ty == "GroupBy" && yes(child, "ignore_aggregate", false) {
+                return Err("Pentaho GroupBy ignore aggregate is not supported yet".into());
             }
             if ty == "SelectValues"
                 && child
