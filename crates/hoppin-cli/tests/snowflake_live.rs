@@ -335,6 +335,38 @@ fn copy_existing_stage_files() {
             String::from_utf8_lossy(&output.stderr)
         );
     }
+
+    let (code, out, err) = hoppin(&[
+        "snowflake-copy",
+        "--table",
+        &t.plain,
+        "--stage",
+        &source,
+        "--format",
+        "csv",
+        "--file",
+        "valid.csv",
+        "--validate",
+        "--execute",
+    ]);
+    assert_eq!(code, Some(0), "clean validation must succeed: {out}{err}");
+    assert_eq!(t.rows("202611"), 0);
+    let (code, out, err) = hoppin(&[
+        "snowflake-copy",
+        "--table",
+        &t.plain,
+        "--stage",
+        &source,
+        "--format",
+        "csv",
+        "--file",
+        "invalid.csv",
+        "--validate",
+        "--execute",
+    ]);
+    assert_eq!(code, Some(1), "{out}{err}");
+    assert!(out.to_lowercase().contains("date"), "{out}");
+    assert_eq!(t.rows("202611"), 0, "validation must not load rows");
     let (code, out, err) = hoppin(&[
         "snowflake-copy",
         "--table",
@@ -356,6 +388,93 @@ fn copy_existing_stage_files() {
         "a failed COPY must not load the valid file"
     );
     assert_eq!(t.rows("202612"), 1);
+    let mixed = t.file(
+        "mixed.csv",
+        "202611,2026-11-02,神戸,5.00\n202611,invalid-date,京都,3.00\n",
+    );
+    let mixed_object = format!("{}/{prefix}/mixed.csv", stage_url.trim_end_matches('/'));
+    let _mixed_cleanup = Cleanup(mixed_object.clone());
+    let upload = Command::new("aws")
+        .args(["s3", "cp", &mixed, &mixed_object])
+        .output()
+        .unwrap();
+    assert!(
+        upload.status.success(),
+        "{}",
+        String::from_utf8_lossy(&upload.stderr)
+    );
+    let (code, out, err) = hoppin(&[
+        "snowflake-copy",
+        "--table",
+        &t.plain,
+        "--stage",
+        &source,
+        "--format",
+        "csv",
+        "--file",
+        "mixed.csv",
+        "--on-error",
+        "continue",
+        "--execute",
+    ]);
+    assert_eq!(code, Some(1), "partial loads must be signalled: {out}{err}");
+    assert!(out.contains("PARTIALLY_LOADED"), "{out}");
+    assert_eq!(t.rows("202611"), 1);
+    let (code, out, err) = hoppin(&[
+        "snowflake-copy",
+        "--table",
+        &t.plain,
+        "--stage",
+        &source,
+        "--format",
+        "csv",
+        "--file",
+        "mixed.csv",
+        "--validate",
+        "--execute",
+    ]);
+    assert_eq!(
+        code,
+        Some(1),
+        "validation after a partial load must report errors: {out}{err}"
+    );
+    assert!(out.to_lowercase().contains("date"), "{out}");
+    assert_eq!(t.rows("202611"), 1);
+    let skipped = t.file(
+        "skip.csv",
+        "202611,2026-11-03,神戸,8.00\n202611,invalid-date,京都,3.00\n",
+    );
+    let skipped_object = format!("{}/{prefix}/skip.csv", stage_url.trim_end_matches('/'));
+    let _skipped_cleanup = Cleanup(skipped_object.clone());
+    let upload = Command::new("aws")
+        .args(["s3", "cp", &skipped, &skipped_object])
+        .output()
+        .unwrap();
+    assert!(
+        upload.status.success(),
+        "{}",
+        String::from_utf8_lossy(&upload.stderr)
+    );
+    let (code, out, err) = hoppin(&[
+        "snowflake-copy",
+        "--table",
+        &t.plain,
+        "--stage",
+        &source,
+        "--format",
+        "csv",
+        "--file",
+        "skip.csv",
+        "--on-error",
+        "skip-file",
+        "--execute",
+    ]);
+    assert_eq!(code, Some(1), "skipped files must be signalled: {out}{err}");
+    assert_eq!(
+        t.rows("202611"),
+        1,
+        "skip-file must leave the entire file unloaded"
+    );
 }
 
 #[test]

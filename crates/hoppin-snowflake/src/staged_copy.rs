@@ -36,6 +36,56 @@ impl FileFormat {
     }
 }
 
+/// How COPY handles errors while loading.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum OnError {
+    #[default]
+    Abort,
+    Continue,
+    SkipFile,
+    SkipCount(u32),
+    SkipPercent(u8),
+}
+
+impl OnError {
+    pub fn parse(value: &str) -> Result<Self, String> {
+        match value {
+            "abort" => Ok(Self::Abort),
+            "continue" => Ok(Self::Continue),
+            "skip-file" => Ok(Self::SkipFile),
+            _ => {
+                let part = value.strip_prefix("skip-file-").ok_or(
+                    "on-error must be abort, continue, skip-file, skip-file-N or skip-file-N%",
+                )?;
+                if let Some(percent) = part.strip_suffix('%') {
+                    let value = percent
+                        .parse::<u8>()
+                        .map_err(|_| "invalid skip-file percentage")?;
+                    if value > 100 {
+                        return Err("skip-file percentage must be 0 to 100".into());
+                    }
+                    Ok(Self::SkipPercent(value))
+                } else {
+                    let value = part.parse::<u32>().map_err(|_| "invalid skip-file count")?;
+                    if value == 0 {
+                        return Err("skip-file count must be positive".into());
+                    }
+                    Ok(Self::SkipCount(value))
+                }
+            }
+        }
+    }
+    fn sql(self) -> String {
+        match self {
+            Self::Abort => "ABORT_STATEMENT".into(),
+            Self::Continue => "CONTINUE".into(),
+            Self::SkipFile => "SKIP_FILE".into(),
+            Self::SkipCount(n) => format!("SKIP_FILE_{n}"),
+            Self::SkipPercent(n) => format!("'SKIP_FILE_{n}%'"),
+        }
+    }
+}
+
 /// Create a COPY statement for a named stage, user stage, or table stage.
 /// Names are quoted as Snowflake identifiers; files are SQL string literals.
 pub fn copy_sql(
@@ -44,6 +94,27 @@ pub fn copy_sql(
     files: &[String],
     format: FileFormat,
 ) -> Result<String, String> {
+    copy_sql_with_options(table, stage, files, format, OnError::Abort, false)
+}
+
+/// Build a COPY statement, optionally validating files without loading them.
+pub fn copy_sql_with_options(
+    table: &str,
+    stage: &str,
+    files: &[String],
+    format: FileFormat,
+    on_error: OnError,
+    validate: bool,
+) -> Result<String, String> {
+    if validate && on_error != OnError::Abort {
+        return Err("validation cannot use a non-default on-error option".into());
+    }
+    if matches!(
+        on_error,
+        OnError::SkipCount(0) | OnError::SkipPercent(101..=u8::MAX)
+    ) {
+        return Err("invalid skip-file error threshold".into());
+    }
     let valid_name = |name: &str| {
         !name.is_empty()
             && name.split('.').count() <= 3
@@ -123,8 +194,13 @@ pub fn copy_sql(
                 .join(", ")
         )
     };
+    let options = if validate {
+        "VALIDATION_MODE = RETURN_ALL_ERRORS".to_string()
+    } else {
+        format!("ON_ERROR = {} PURGE = FALSE FORCE = FALSE", on_error.sql())
+    };
     Ok(format!(
-        "COPY INTO {} FROM {location}{path}{file_clause} FILE_FORMAT = (TYPE = {}) ON_ERROR = ABORT_STATEMENT PURGE = FALSE FORCE = FALSE",
+        "COPY INTO {} FROM {location}{path}{file_clause} FILE_FORMAT = (TYPE = {}) {options}",
         quote_name(table),
         format.sql()
     ))
@@ -133,6 +209,35 @@ pub fn copy_sql(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn copy_error_options_are_checked() {
+        assert_eq!(
+            OnError::parse("skip-file-15%").unwrap(),
+            OnError::SkipPercent(15)
+        );
+        assert_eq!(
+            OnError::parse("skip-file-12").unwrap(),
+            OnError::SkipCount(12)
+        );
+        assert!(OnError::parse("skip-file-101%").is_err());
+        assert!(OnError::parse("skip-file-0").is_err());
+        assert!(OnError::parse("skip-file-1;DROP").is_err());
+        let sql = copy_sql_with_options(
+            "T",
+            "@S",
+            &[],
+            FileFormat::Csv,
+            OnError::SkipPercent(15),
+            false,
+        )
+        .unwrap();
+        assert!(sql.contains("ON_ERROR = 'SKIP_FILE_15%' PURGE = FALSE FORCE = FALSE"));
+        let sql =
+            copy_sql_with_options("T", "@S", &[], FileFormat::Csv, OnError::Abort, true).unwrap();
+        assert!(sql.contains("VALIDATION_MODE = RETURN_ALL_ERRORS"));
+        assert!(!sql.contains("ON_ERROR"));
+    }
+
     #[test]
     fn quotes_names_and_files_and_rejects_invalid_paths() {
         let sql = copy_sql(

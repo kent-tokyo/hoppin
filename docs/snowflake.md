@@ -190,6 +190,22 @@ on the stage path when selecting files inside a folder, since Snowflake does
 not insert a separator automatically. Omitting all `--file`
 options loads every eligible file under the specified path. Snowflake's normal
 load history determines whether previously loaded files are skipped. Files are
-not removed, and `ON_ERROR = ABORT_STATEMENT` stops the load on errors. COPY
-returns its per-file results as CSV on standard output. Specify a path using
+not removed, and the default `ON_ERROR = ABORT_STATEMENT` stops the load on
+errors. COPY returns its per-file results as CSV on standard output. Specify a path using
 letters, digits, hyphen, underscore, dot and slash.
+
+### Check files and handle errors
+
+Add `--validate --execute` to check staged files without loading them.
+Snowflake returns parsing and conversion errors as CSV on standard output.
+The command exits with status 1 when validation reports errors. Validation does
+not evaluate target-table CHECK constraints.
+
+For a load, `--on-error` accepts `abort` (default), `continue`, `skip-file`,
+`skip-file-N` or `skip-file-N%`. `continue` loads valid rows and skips invalid
+rows. `skip-file` skips an entire file when it contains an error. The numeric
+and percentage forms use Snowflake's per-file error thresholds. When Snowflake
+reports errors or a partial load, the command exits with status 1 even when
+some rows were loaded. Inspect its per-file CSV report before retrying. COPY
+reports at most one error message per file with `continue`; use validation for
+more detail. The original stage files remain available for investigation.
