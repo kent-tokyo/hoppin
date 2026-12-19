@@ -639,10 +639,17 @@ pub(crate) fn import_canvas_notes(
                     .child("note")
                     .map(|e| e.text.clone())
                     .unwrap_or_default(),
-                x: number("xloc"),
-                y: number("yloc"),
-                width: number("width"),
-                height: number("height").or_else(|| number("heigth")),
+                // Steps use the same expansion for Hoppin's larger cards.
+                // The original values remain in hop_source.
+                x: number("xloc").and_then(|n: i64| n.checked_mul(2)),
+                y: number("yloc")
+                    .and_then(|n: i64| n.checked_mul(3))
+                    .map(|n| n / 2),
+                width: number("width").and_then(|n: i64| n.checked_mul(2)),
+                height: number("height")
+                    .or_else(|| number("heigth"))
+                    .and_then(|n: i64| n.checked_mul(3))
+                    .map(|n| n / 2),
                 hop_source: Some(
                     serde_json::to_string(note).expect("XML elements are serializable"),
                 ),
@@ -868,11 +875,12 @@ mod tests {
             assert_eq!(notes[0].text, "日本語\n 二行目 & 続き ");
             assert_eq!(
                 (notes[0].x, notes[0].y, notes[0].width, notes[0].height),
-                (Some(12), Some(34), Some(120), Some(45))
+                (Some(24), Some(51), Some(240), Some(67))
             );
-            assert_eq!(notes[1].height, Some(20));
+            assert_eq!(notes[1].height, Some(30));
             let original = notes[0].hop_source.as_ref().unwrap();
             assert!(original.contains("日本語フォント"));
+            assert!(original.contains("\"text\":\"12\""));
             assert!(original.contains("nested"));
             assert!(warnings.iter().any(|w| w.contains("preserved")));
         }

@@ -107,3 +107,5 @@ Web UI のエディター（「パイプライン」画面の「新規」→「�
 
 `hoppin hop import monthly.hwf` は `monthly.hoppin.toml` を書き、実行するパイプラインとワークフローもそれぞれの Hop ファイルの隣に取り込みます（`load.hpl` → `load.hoppin.toml`）。[Apache Hop からの移行](hop-migration.ja.md#hoppin-hop-import)を参照してください。
 
+
+Web エディターでは Apache Hop の `.hwf` ファイルを直接開くか、サーバーのフォルダー内から検索できます。ワークフローを開いても、子パイプライン・子ワークフロー・テストは自動では取り込まれません。実行前にそれぞれを取り込み、保存してください。

@@ -474,12 +474,30 @@ pub fn compose(p: &Pipeline) -> Answer {
     }
 }
 
-/// Imports an Apache Hop pipeline (`.hpl`) saved at `path`.
+/// Imports an Apache Hop pipeline or workflow saved at `path`.
 pub fn import_hop(path: &Path) -> Answer {
-    match hoppin_hop::import::import(path, &[]) {
-        Ok(imported) => {
-            let mut a = parse_text(&imported.definition.to_toml());
-            a.notes = imported.notes;
+    let imported = (|| -> Result<(String, Vec<String>), String> {
+        let file = hoppin_hop::model::HopFile::read(path)?;
+        match file.kind {
+            hoppin_hop::model::Kind::Pipeline => {
+                let imported = hoppin_hop::import::import(path, &[])?;
+                Ok((imported.definition.to_toml(), imported.notes))
+            }
+            hoppin_hop::model::Kind::Workflow => {
+                let imported = hoppin_hop::import_wf::import_workflow(path, &[])?;
+                let mut notes = imported.notes;
+                if !imported.runs.is_empty() || file.steps.iter().any(|step| !step.runs.is_empty())
+                {
+                    notes.push("Referenced child pipelines, workflows or tests are not imported here; import and save them separately before running".into());
+                }
+                Ok((imported.definition.to_toml(), notes))
+            }
+        }
+    })();
+    match imported {
+        Ok((toml, notes)) => {
+            let mut a = parse_text(&toml);
+            a.notes = notes;
             a
         }
         Err(e) => Answer {

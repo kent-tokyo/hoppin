@@ -18,7 +18,7 @@
 //! - `POST /api/pipeline/parse` (definition file text),
 //!   `POST /api/pipeline/compose` (the editor's model as JSON) and
 //!   `POST /api/pipeline/import-hop?name=<file name>` (an Apache Hop
-//!   `.hpl` file): the pipeline editor (see [`pipeline`])
+//!   `.hpl` or `.hwf` file): the pipeline editor (see [`pipeline`])
 //! - `GET /api/pipeline/files?q=WORDS`: pipelines and workflows in the
 //!   folder `hoppin serve` was started in, searched; `GET
 //!   /api/pipeline/file?path=REL`: one of them, opened (see [`files`])
@@ -838,7 +838,10 @@ struct NameQuery {
 
 async fn pipeline_import_hop(Query(q): Query<NameQuery>, body: Body) -> Response {
     let mut name = safe_file_name(q.name.as_deref());
-    if !name.to_ascii_lowercase().ends_with(".hpl") {
+    if ![".hpl", ".hwf"]
+        .iter()
+        .any(|ext| name.to_ascii_lowercase().ends_with(ext))
+    {
         name.push_str(".hpl");
     }
     let dir = match tempfile::tempdir() {
@@ -1254,6 +1257,33 @@ mod tests {
         let (status, c) = call(req).await;
         assert_eq!(status, StatusCode::OK, "{c}");
         assert!(c["toml"].as_str().unwrap().contains("name = \"out\""));
+    }
+
+    #[tokio::test]
+    async fn hop_workflow_upload_preserves_kind_and_warns_about_children() {
+        let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/hop/convert/月次処理.hwf");
+        let body = std::fs::read(file).unwrap();
+        let (status, result) = call(
+            Request::post("/api/pipeline/import-hop?name=monthly.HWF")
+                .body(Body::from(body))
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(result["problem"], serde_json::Value::Null, "{result}");
+        assert_eq!(result["pipeline"]["kind"], "workflow");
+        assert_eq!(
+            result["pipeline"]["layout"]["売上変換"],
+            serde_json::json!([500, 75])
+        );
+        assert!(
+            result["notes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|n| n.as_str().is_some_and(|s| s.contains("child pipelines")))
+        );
     }
 
     #[tokio::test]
