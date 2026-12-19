@@ -57,3 +57,8 @@ stage. The Hop helper checks period, count and sum and performs transactional
 replacement, but does not reproduce Hoppin's load history, fingerprint or
 all data checks. Treat measured differences as descriptive until those semantic
 and storage differences are addressed.
+
+For a repeatable input with distinct descriptions and signed decimal amounts,
+run `python3 benchmarks/snowflake/generate.py data_202612.csv --rows 1000000`.
+The generator prints the exact expected total in cents. Convert that integer to
+a decimal amount when setting `BENCH_SUM`. It refuses to overwrite a file.
