@@ -143,6 +143,18 @@ export const compose = (p: Pipeline) =>
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify(p),
   });
+export interface ColumnLineageKey { step: string; column: string }
+export interface ColumnLineageNode extends ColumnLineageKey {
+  status: 'pass' | 'computed' | 'source' | 'unverified' | 'missing' | 'unknown' | 'lookup';
+  dependencies: ColumnLineageKey[];
+}
+export interface ColumnLineageAnswer { nodes: ColumnLineageNode[]; error: string | null; truncated: boolean }
+export const columnLineage = (pipeline: Pipeline, step: string, column: string) =>
+  call<ColumnLineageAnswer>('/api/pipeline/column-lineage', {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ pipeline, step, column }),
+  });
+
 export const importHop = (f: File) =>
   call<Answer>(`/api/pipeline/import-hop?${new URLSearchParams({ name: f.name })}`, { method: 'POST', body: f });
 
