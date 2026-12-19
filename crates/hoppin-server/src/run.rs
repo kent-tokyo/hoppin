@@ -26,7 +26,7 @@ use crate::pipeline::{Field, Hop, Pipeline, Problem, Step, compose};
 mod debug_cache;
 mod debug_session;
 pub use debug_cache::{
-    CacheAnswer, CacheRequest, ReplayRequest, cache_inputs, clear_cache, replay_cached,
+    CacheAnswer, CacheRequest, ReplayRequest, cache_inputs, clear_cache, replay_cached, replay_to,
 };
 pub use debug_session::{
     DebugRequest, DebugStarted, DebugStatus, cancel_debug, debug_status, resume_debug, start_debug,

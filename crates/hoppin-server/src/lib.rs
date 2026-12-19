@@ -488,9 +488,10 @@ async fn pipeline_cache(Json(req): Json<run::CacheRequest>) -> Response {
 async fn pipeline_preview_cached(Json(req): Json<run::ReplayRequest>) -> Response {
     match tokio::task::spawn_blocking(move || {
         let secrets = secret::fill(&req.pipeline, &req.secrets);
-        run::replay_cached(
+        run::replay_to(
             &req.pipeline,
             &req.step,
+            req.target.as_deref().unwrap_or(&req.step),
             req.cache_id,
             &secrets,
             &base_dir(),

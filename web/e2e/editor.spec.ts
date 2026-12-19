@@ -468,7 +468,7 @@ test('the step list can be searched with full-width letters', async ({ page }) =
   await page.reload();
   const palette = page.locator('nav.palette');
   await palette.getByRole('searchbox').fill('ＣＳＶ');
-  await expect(palette.locator('li button')).toHaveText(['CSV 入力', 'CSV 出力']);
+  await expect(palette.locator('li button')).toHaveText(['CSV 入力', 'CSV フィールド対応', 'CSV 出力']);
   await palette.getByRole('searchbox').fill('');
   await expect(palette.locator('li button').first()).toHaveText('CSV 入力');
 });
