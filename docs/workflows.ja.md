@@ -66,6 +66,7 @@ hoppin run monthly.toml --check   # ワークフローと実行するパイプ�
 | `pipeline` | `file`, `params` | パイプライン定義を実行します。パイプラインが失敗すると失敗します。`to-result` ステップが渡す行は、次のパイプラインの `from-result` ステップに届きます。 |
 | `workflow` | `file`, `params` | 子ワークフローを実行します。 |
 | `sql` | `url`。`sql` または `file`（実行時に読む `.sql` ファイル。中の `${...}` も置き換える） | データベースで SQL を実行します。 |
+| `snowflake-warehouse` | `warehouse`、`operation`。サイズ変更時は `size` | Snowflake ウェアハウスの状態確認・操作を行います。 |
 | `file-exists` | `file` | ファイルがあれば成功します（ファイル名に `*` と `?` を使えます）。 |
 | `copy-files` | `files`, `to`, `if-exists`, `subfolders`, `to-file` | 一致したファイルをフォルダー `to` にコピーします。同名のファイルがあるときは `if-exists = "fail"`（既定、失敗）、`"overwrite"`（上書き）、`"skip"`（残して次へ）、`"rename"`（`name_1.csv` などの別名）。`overwrite = true` は `"overwrite"` と同じです。`subfolders = true` で下のフォルダーのファイルも、`to` の下の同じフォルダーへコピーします。`to-file = true` では `to` がコピー先のファイル名です（一致するファイルは 1 つ）。 |
 | `move-files` | 同上 | 一致したファイルを同じ設定で移動します。 |
@@ -107,3 +108,14 @@ Web UI のエディター（「パイプライン」画面の「新規」→「�
 
 `hoppin hop import monthly.hwf` は `monthly.hoppin.toml` を書き、実行するパイプラインとワークフローもそれぞれの Hop ファイルの隣に取り込みます（`load.hpl` → `load.hoppin.toml`）。[Apache Hop からの移行](hop-migration.ja.md#hoppin-hop-import)を参照してください。
 
+
+
+## Snowflake ウェアハウス
+
+`type = "snowflake-warehouse"` の `operation` に `status`、`resume`、
+`suspend`、`resize` を指定できます。`resize` では `size = "X-Small"`
+のようにサイズを指定します。Adaptive ウェアハウスでは `enable` と
+`disable` を使います。接続設定は `HOPPIN_SNOWFLAKE_*` 環境変数から
+読みます。操作には Snowflake 側の権限が必要で、起動やサイズ変更により
+クレジットが消費される場合があります。`status` は種類・状態・サイズを
+アクション結果に表示します。サイズが返らない種類もあります。

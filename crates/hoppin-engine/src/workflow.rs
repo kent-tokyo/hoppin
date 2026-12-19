@@ -21,6 +21,7 @@ pub const ACTION_TYPES: &[&str] = &[
     "pipeline",
     "workflow",
     "sql",
+    "snowflake-warehouse",
     "file-exists",
     "copy-files",
     "sftp-get",
@@ -272,6 +273,12 @@ pub enum ActionKind {
         /// A file holding the statements, read when the action runs.
         file: Option<String>,
     },
+    /// Inspect or change the state and size of a Snowflake warehouse.
+    SnowflakeWarehouse {
+        warehouse: String,
+        operation: String,
+        size: Option<String>,
+    },
     /// Succeeds when the file or folder exists.
     FileExists {
         file: String,
@@ -402,6 +409,7 @@ impl ActionKind {
             ActionKind::Pipeline { .. } => "pipeline",
             ActionKind::Workflow { .. } => "workflow",
             ActionKind::Sql { .. } => "sql",
+            ActionKind::SnowflakeWarehouse { .. } => "snowflake-warehouse",
             ActionKind::FileExists { .. } => "file-exists",
             ActionKind::SftpGet(_) => "sftp-get",
             ActionKind::SftpPut(_) => "sftp-put",
@@ -595,6 +603,7 @@ pub fn action_keys(ty: &str) -> Option<&'static [&'static str]> {
     Some(match ty {
         "pipeline" | "workflow" => &["file", "params"],
         "sql" => &["url", "sql", "file"],
+        "snowflake-warehouse" => &["warehouse", "operation", "size"],
         "file-exists" => &["file"],
         "sftp-get" | "sftp-put" => &[
             "host",
@@ -741,6 +750,27 @@ fn action(t: &Table, i: usize) -> Result<ActionDef, String> {
                 url: req("url")?,
                 sql,
                 file,
+            }
+        }
+        "snowflake-warehouse" => {
+            let operation = req("operation")?;
+            let warehouse = req("warehouse")?;
+            let size = opt("size")?;
+            if !matches!(
+                operation.as_str(),
+                "status" | "resume" | "suspend" | "resize" | "enable" | "disable"
+            ) {
+                return Err(format!(
+                    "{what}: operation must be status, resume, suspend, resize, enable or disable"
+                ));
+            }
+            if (operation == "resize") != size.is_some() {
+                return Err(format!("{what}: `size` is required only for resize"));
+            }
+            ActionKind::SnowflakeWarehouse {
+                warehouse,
+                operation,
+                size,
             }
         }
         "file-exists" => ActionKind::FileExists { file: req("file")? },
@@ -1169,6 +1199,21 @@ impl WorkflowDef {
                         }
                     }
                 }
+                ActionKind::SnowflakeWarehouse {
+                    warehouse,
+                    operation,
+                    size,
+                } => {
+                    let _ = writeln!(
+                        o,
+                        "warehouse = {}\noperation = {}",
+                        q(warehouse),
+                        q(operation)
+                    );
+                    if let Some(size) = size {
+                        let _ = writeln!(o, "size = {}", q(size));
+                    }
+                }
                 ActionKind::FileExists { file } => {
                     let _ = writeln!(o, "file = {}", q(file));
                 }
@@ -1455,6 +1500,61 @@ struct Ctx<'a> {
     end_repeat: bool,
     /// What the last child workflow ended with (for `repeat`).
     child: Option<(bool, Vec<(String, String)>)>,
+}
+
+/// Build SQL from validated operations, with identifier and literal quoting.
+fn snowflake_warehouse_sql(
+    warehouse: &str,
+    operation: &str,
+    size: Option<&str>,
+) -> Result<(String, bool), String> {
+    use hoppin_snowflake::replace::{quote_ident, quote_str};
+    if warehouse.is_empty() || warehouse.chars().any(char::is_control) {
+        return Err("warehouse name must not be empty or contain control characters".into());
+    }
+    let name = quote_ident(warehouse);
+    match operation {
+        "status" if size.is_none() => Ok((
+            format!(
+                "SHOW WAREHOUSES LIKE {} ->> SELECT COALESCE(\"type\", 'UNKNOWN') || ' / ' || COALESCE(\"state\", 'UNKNOWN') || ' / ' || COALESCE(\"size\", 'not reported') FROM $1 WHERE \"name\" = {}",
+                quote_str(warehouse),
+                quote_str(warehouse)
+            ),
+            true,
+        )),
+        "resume" if size.is_none() => {
+            Ok((format!("ALTER WAREHOUSE {name} RESUME IF SUSPENDED"), false))
+        }
+        "suspend" if size.is_none() => Ok((format!("ALTER WAREHOUSE {name} SUSPEND"), false)),
+        "enable" if size.is_none() => Ok((format!("ALTER WAREHOUSE {name} ENABLE"), false)),
+        "disable" if size.is_none() => Ok((format!("ALTER WAREHOUSE {name} DISABLE"), false)),
+        "resize" => {
+            let size = size
+                .ok_or("resize requires size")?
+                .to_ascii_uppercase()
+                .replace('-', "");
+            if !matches!(
+                size.as_str(),
+                "XSMALL"
+                    | "SMALL"
+                    | "MEDIUM"
+                    | "LARGE"
+                    | "XLARGE"
+                    | "XXLARGE"
+                    | "XXXLARGE"
+                    | "X4LARGE"
+                    | "X5LARGE"
+                    | "X6LARGE"
+            ) {
+                return Err("invalid Snowflake warehouse size".into());
+            }
+            Ok((
+                format!("ALTER WAREHOUSE {name} SET WAREHOUSE_SIZE = {size}"),
+                false,
+            ))
+        }
+        _ => Err("invalid Snowflake warehouse operation or size".into()),
+    }
 }
 
 /// Runs a workflow. Parameters: `opts.params`, then the environment (with
@@ -1842,6 +1942,44 @@ impl Ctx<'_> {
                 .join()
                 .map_err(|_| "the database side crashed".to_string())??;
                 Ok(String::new())
+            }
+            ActionKind::SnowflakeWarehouse {
+                warehouse,
+                operation,
+                size,
+            } => {
+                let warehouse = self.sub(warehouse)?;
+                let size = size.as_deref().map(|s| self.sub(s)).transpose()?;
+                let (sql, status) =
+                    snowflake_warehouse_sql(&warehouse, operation, size.as_deref())?;
+                let operation = operation.clone();
+                std::thread::spawn(move || -> Result<String, String> {
+                    use hoppin_snowflake::Executor;
+                    crate::db_step::runtime()?.block_on(async move {
+                        let config = hoppin_snowflake::SnowflakeConfig::from_env()
+                            .map_err(|e| e.to_string())?;
+                        let mut session = hoppin_snowflake::connect(&config)
+                            .await
+                            .map_err(|e| e.to_string())?;
+                        if status {
+                            let values = session
+                                .query_strings(&sql)
+                                .await
+                                .map_err(|e| e.to_string())?
+                                .ok_or("Snowflake did not return warehouse status")?;
+                            values.into_iter().next().ok_or_else(|| {
+                                format!(
+                                    "warehouse {warehouse:?} not found or not visible to this role"
+                                )
+                            })
+                        } else {
+                            session.execute(&sql).await.map_err(|e| e.to_string())?;
+                            Ok(format!("{operation} {warehouse}"))
+                        }
+                    })
+                })
+                .join()
+                .map_err(|_| "the Snowflake side crashed".to_string())?
             }
             ActionKind::FileExists { file } => {
                 let p = self.path(file)?;
@@ -2581,6 +2719,100 @@ fn notify(url: &str, text: &str, workflow: &str) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn warehouse_action_validates_and_round_trips() {
+        let def = parse(
+            r#"
+[parameters]
+WH = "test warehouse"
+SIZE = "X-Small"
+[[actions]]
+name = "size"
+type = "snowflake-warehouse"
+warehouse = "${WH}"
+operation = "resize"
+size = "${SIZE}"
+"#,
+        )
+        .unwrap();
+        assert_eq!(parse(&def.to_toml()).unwrap(), def);
+        let (sql, status) = snowflake_warehouse_sql("WH\"X", "resize", Some("X-Small")).unwrap();
+        assert!(!status);
+        assert_eq!(
+            sql,
+            "ALTER WAREHOUSE \"WH\"\"X\" SET WAREHOUSE_SIZE = XSMALL"
+        );
+        assert!(snowflake_warehouse_sql("WH", "resize", Some("small; DROP TABLE X")).is_err());
+        assert!(parse("[[actions]]\nname='x'\ntype='snowflake-warehouse'\nwarehouse='WH'\noperation='resize'").is_err());
+        assert!(parse("[[actions]]\nname='x'\ntype='snowflake-warehouse'\nwarehouse='WH'\noperation='status'\nsize='small'").is_err());
+        for (op, expected) in [
+            ("resume", "RESUME IF SUSPENDED"),
+            ("suspend", "SUSPEND"),
+            ("enable", "ENABLE"),
+            ("disable", "DISABLE"),
+        ] {
+            let (sql, status) = snowflake_warehouse_sql("WH", op, None).unwrap();
+            assert!(!status && sql.ends_with(expected), "{sql}");
+        }
+        let (sql, status) = snowflake_warehouse_sql("O'Reilly", "status", None).unwrap();
+        assert!(status && sql.contains("'O''Reilly'"));
+    }
+
+    #[test]
+    fn live_snowflake_warehouse_status_and_missing() {
+        if std::env::var("HOPPIN_TEST_SNOWFLAKE").as_deref() != Ok("1") {
+            return;
+        }
+        let warehouse = std::env::var("HOPPIN_SNOWFLAKE_WAREHOUSE").unwrap();
+        let definition = |warehouse: &str| {
+            format!(
+                r#"
+[[actions]]
+name = "status"
+type = "snowflake-warehouse"
+warehouse = {:?}
+operation = "status"
+"#,
+                warehouse
+            )
+        };
+        let def = parse(&definition(&warehouse)).unwrap();
+        let result = run(&def, &RunOptions::default()).unwrap();
+        assert!(result.ok, "{:?}", result.actions);
+        assert!(
+            result.actions[0].message.contains(" / "),
+            "{:?}",
+            result.actions
+        );
+        if let Ok(name) = std::env::var("HOPPIN_TEST_STANDARD_WAREHOUSE") {
+            let standard =
+                run(&parse(&definition(&name)).unwrap(), &RunOptions::default()).unwrap();
+            assert!(standard.ok, "{:?}", standard.actions);
+            assert!(
+                standard.actions[0].message.contains("STANDARD"),
+                "{:?}",
+                standard.actions
+            );
+        }
+        let missing = parse(
+            r#"
+[[actions]]
+name = "missing"
+type = "snowflake-warehouse"
+warehouse = "HOPPIN_NONEXISTENT_TEST_WH"
+operation = "status"
+"#,
+        )
+        .unwrap();
+        let result = run(&missing, &RunOptions::default()).unwrap();
+        assert!(!result.ok);
+        assert!(
+            result.actions[0].message.contains("not found"),
+            "{:?}",
+            result.actions
+        );
+    }
 
     #[test]
     fn wildcards() {
