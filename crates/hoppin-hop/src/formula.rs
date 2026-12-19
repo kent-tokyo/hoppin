@@ -378,11 +378,11 @@ fn call(
         "POWER" => simple("power", 2..=2),
         "ISEVEN" => {
             want(1..=1)?;
-            Ok(format!("mod(floor({}), 2) = 0", a[0]))
+            Ok(format!("mod(round_down({}, 0), 2) = 0", a[0]))
         }
         "ISODD" => {
             want(1..=1)?;
-            Ok(format!("mod(floor({}), 2) <> 0", a[0]))
+            Ok(format!("mod(round_down({}, 0), 2) <> 0", a[0]))
         }
         // Hop gives a NULL for #N/A.
         "NA" => want(0..=0).map(|_| "null".into()),
@@ -497,7 +497,7 @@ mod tests {
             t("IF(1=2, DATE(2000,1,1), [d])"),
             "if(1 = 2, make_date(2000, 1, 1), d)"
         );
-        assert_eq!(t("ISEVEN([n])"), "mod(floor(n), 2) = 0");
+        assert_eq!(t("ISEVEN([n])"), "mod(round_down(n, 0), 2) = 0");
         assert_eq!(t("MONTH(TODAY())"), "month(today())");
         assert_eq!(t("[売上 金額]*2"), "`売上 金額` * 2");
         assert_eq!(t("IF(ISNA([p]); \"N\"; [p])"), "if(p is null, 'N', p)");
@@ -510,6 +510,31 @@ mod tests {
                 .contains("IFERROR")
         );
         assert!(translate("${FORMULA}").unwrap_err().contains("variable"));
+    }
+
+    #[test]
+    fn even_and_odd_truncate_negative_fractions_toward_zero() {
+        use hoppin_core::data::{DataType, Field, Schema, Value};
+        let schema = Schema::new(vec![Field::new("n", DataType::Float)]);
+        for (n, even) in [
+            (-3.9, false),
+            (-2.9, true),
+            (-0.9, true),
+            (0.9, true),
+            (2.9, true),
+            (3.9, false),
+        ] {
+            for (function, expected) in [("ISEVEN", even), ("ISODD", !even)] {
+                let translated = translate(&format!("{function}([n])")).unwrap();
+                let mut expr = hoppin_engine::expr::parse(&translated).unwrap();
+                expr.resolve(&schema).unwrap();
+                assert_eq!(
+                    expr.value(&[Value::Float(n)]).unwrap().into_owned(),
+                    Value::Bool(expected),
+                    "{function}({n})"
+                );
+            }
+        }
     }
 
     #[test]
