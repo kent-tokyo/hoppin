@@ -126,7 +126,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { os: ubuntu-latest, artifact: wheel-ubuntu-latest-x86_64, python: "3.9", arrow: "pyarrow==14.0.2", numpy: "numpy<2" }
+          # setup-python has no CPython 3.9 build for Ubuntu 26.04.
+          - { os: ubuntu-24.04, artifact: wheel-ubuntu-latest-x86_64, python: "3.9", arrow: "pyarrow==14.0.2", numpy: "numpy<2" }
           - { os: ubuntu-24.04-arm, artifact: wheel-ubuntu-24.04-arm-aarch64, python: "3.12", arrow: "pyarrow>=14" }
           - { os: macos-latest, artifact: wheel-macos-latest-aarch64, python: "3.13", arrow: "pyarrow==24.0.0" }
           - { os: macos-latest, artifact: wheel-macos-latest-aarch64, python: "3.14", arrow: "pyarrow>=14" }
