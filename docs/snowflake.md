@@ -127,8 +127,7 @@ above. Result partitions are fetched as the pipeline consumes them. Exact
 numbers remain decimal values, and SQL NULL remains distinct from an empty
 string. Dates, times, timestamps, binary data and JSON are returned as text.
 Binary values use uppercase hexadecimal; timestamps with a time zone include
-an offset. VECTOR values are not supported. Incremental input is not yet
-supported for this connection.
+an offset. VECTOR values are not supported.
 
 ```toml
 [[steps]]
@@ -142,6 +141,24 @@ name = "export"
 type = "csv-output"
 file = "sales.csv"
 ```
+
+
+## Incremental Snowflake input
+
+Add `incremental = "UPDATED_AT"` to `db-input` to save a checkpoint after
+the pipeline outputs commit. `incremental-key = ["ID"]` identifies rows
+sharing a value. A table input uses its declared primary key by default. Without
+a key, rows arriving later with the same checkpoint value may be missed.
+Checkpoints and keys support Snowflake NUMBER, VARCHAR, DATE and TIMESTAMP_NTZ.
+A NULL key with a non-NULL checkpoint value stops the run. Timestamp-with-zone,
+FLOAT and other checkpoint types are not yet supported. Column names must match
+the Snowflake result's case exactly.
+
+For checkpoint and key columns, DATE and TIMESTAMP_NTZ values enter the pipeline
+as typed dates and timestamps. Text comparisons use UTF-8 ordering even when
+the column specifies another collation. `lookback = "10m"` rereads a time
+window. Use an upsert output when rereading rows into a database. Numeric
+lookback currently requires values within the range of Rust's `Decimal`.
 
 ## Writing a pipeline to Snowflake
 
