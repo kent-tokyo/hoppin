@@ -93,3 +93,10 @@ Compressed byte and file counts are also reported.
 Work may overlap, so these values cannot be added to obtain wall time. Per-row
 timing has overhead and is enabled only with profiling. Profiling output is
 best-effort and a write failure does not change the load outcome.
+
+A separate `hop-s3-prototype.hpl` demonstrates Hop's Text File Output writing
+one gzip CSV through S3 VFS. A 100,000-row test was written to the dedicated
+S3 bucket and copied from the same external Snowflake stage used by Hoppin,
+with row count and amount sum checked. The prototype does not yet split files,
+run COPY, record history, or match Hoppin's NULL and error behavior. It is not
+used in the recorded Hop benchmark. The generated S3 test objects were removed.
