@@ -941,6 +941,7 @@ class HopAnalysis:
                 "notes": list(f["status_notes"]),
                 "needs": list(f["needs"]),
                 "warnings": list(f["warnings"]),
+                "dependencies": list(f.get("dependencies", [])),
             }
             for f in report["files"]
         ]
@@ -987,6 +988,41 @@ class HopAnalysis:
                 found.setdefault(c, []).append(f["path"])
         out = sorted(((c, len(p), p) for c, p in found.items()), key=lambda x: (-x[1], x[0]))
         return out[:top] if top else out
+
+    def dependency_blockers(self, path: str) -> list:
+        """Find local causes behind an analyzed file's blocked dependencies.
+
+        Each result contains the blocked ``path``, its ``status``, local
+        ``reasons``, and the shortest dependency ``chain`` from ``path``.
+        Only resolved files inside this analysis are followed; missing and
+        variable-dependent references remain in each file's warnings.
+        Cycles are visited once. Raises KeyError for an unknown path.
+        """
+        from collections import deque
+
+        files = {f["path"]: f for f in self.files}
+        if path not in files:
+            raise KeyError(path)
+        queue = deque([(path, [path])])
+        visited = {path}
+        found = []
+        while queue:
+            current, chain = queue.popleft()
+            file = files[current]
+            if file["status"] in _READY:
+                continue
+            reasons = [n for n in file["notes"] + file["needs"]
+                       if not n.startswith("runs ") and not n.endswith(":")
+                       and not n.startswith("[[") and not n.startswith("from =")]
+            if reasons:
+                found.append({"path": current, "status": file["status"],
+                              "reasons": list(dict.fromkeys(reasons)), "chain": chain})
+            for dependency in file["dependencies"]:
+                child = dependency["path"]
+                if child in files and child not in visited:
+                    visited.add(child)
+                    queue.append((child, chain + [child]))
+        return found
 
     def unsupported_types(self, top: Optional[int] = 20) -> list:
         """Transform and action types without an equivalent, by file count.

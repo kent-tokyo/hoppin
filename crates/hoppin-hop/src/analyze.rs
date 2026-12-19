@@ -97,6 +97,16 @@ pub struct FileReport {
     pub needs: Vec<String>,
     /// Settings to check (undefined variables, missing connections or files).
     pub warnings: Vec<String>,
+    /// Resolved direct workflow dependencies within the analyzed project.
+    pub dependencies: Vec<FileDependency>,
+}
+
+/// A workflow action and the analyzed file it runs.
+#[derive(Debug, Clone, Serialize)]
+pub struct FileDependency {
+    pub action: String,
+    pub path: PathBuf,
+    pub status: Status,
 }
 
 /// How often a plugin is used, and Hoppin's support for it.
@@ -505,6 +515,7 @@ fn build(
             status_notes,
             needs,
             warnings,
+            dependencies: Vec::new(),
         });
     }
     // A workflow is only as ready as the files it runs, and those may be
@@ -562,6 +573,20 @@ fn build(
         if !changed {
             break;
         }
+    }
+    // Capture all resolved edges, including dependencies of workflows that
+    // were already partial for another reason. Populate statuses only after
+    // propagation has reached its fixed point.
+    for (i, children) in &runs {
+        let dependencies = children
+            .iter()
+            .map(|(child, action)| FileDependency {
+                action: action.clone(),
+                path: files[*child].path.clone(),
+                status: files[*child].status,
+            })
+            .collect();
+        files[*i].dependencies = dependencies;
     }
     summary.pipelines_by_status = vec![0; Status::ALL.len()];
     summary.workflows_by_status = vec![0; Status::ALL.len()];
@@ -1022,6 +1047,13 @@ mod tests {
             &workflow(&[("WORKFLOW", "p.hwf"), ("PIPELINE", "c.hpl")]),
         );
 
+        // An independently unsupported workflow still reports its child edge.
+        write(
+            &dir,
+            "d.hwf",
+            &workflow(&[("PIPELINE", "c.hpl"), ("EVAL", "unused")]),
+        );
+
         let r = analyze(&dir, &[]).unwrap();
         let file = |name: &str| r.files.iter().find(|f| f.path == Path::new(name)).unwrap();
         assert!(
@@ -1030,6 +1062,11 @@ mod tests {
             file("z.hpl")
         );
         assert_eq!(file("c.hpl").status, Status::Unsupported);
+        let d = file("d.hwf");
+        assert!(d.status > Status::ReadyWithWarnings);
+        assert_eq!(d.dependencies.len(), 1);
+        assert_eq!(d.dependencies[0].path, Path::new("c.hpl"));
+        assert_eq!(d.dependencies[0].status, Status::Unsupported);
         let b = file("b.hwf");
         assert_eq!(b.status, Status::Partial, "{b:?}");
         assert!(
@@ -1038,7 +1075,11 @@ mod tests {
                 .any(|n| n.contains("c.hpl") && n.contains("unsupported")),
             "{b:?}"
         );
+        assert_eq!(b.dependencies[0].path, Path::new("c.hpl"));
+        assert_eq!(b.dependencies[0].status, Status::Unsupported);
         let a = file("a.hwf");
+        assert_eq!(a.dependencies[0].path, Path::new("b.hwf"));
+        assert_eq!(a.dependencies[0].status, Status::Partial);
         assert_eq!(a.status, Status::Partial, "{a:?}");
         assert!(
             a.status_notes
