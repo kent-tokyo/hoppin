@@ -1,6 +1,7 @@
 <script lang="ts">
   // A visual editor for the existing calc step's ordered expression table.
   import { i18n } from './i18n.svelte';
+  import ExpressionHelpers from './ExpressionHelpers.svelte';
   import { columnExpression, stringTable, tableToml, type PreviewAnswer } from './pipeline';
 
   interface Props {
@@ -103,14 +104,16 @@
     <div class="scroll"><table>
       <thead><tr><th>{t('pe.expr.output')}</th><th>{t('pe.expr.expression')}</th><th>{t('pe.expr.type')}</th><th></th></tr></thead>
       <tbody>
-        {#each pairs as [key, expr], index (index)}
+        {#each pairs as [key, expr], index (key)}
           <tr>
             <td><input class="input" aria-label="{t('pe.expr.output')}: {key}" value={key}
               onchange={(e) => { if (!change(index, e.currentTarget.value, expr)) e.currentTarget.value = key; }} /></td>
             <td><input class="input mono" aria-label="{t('pe.expr.expression')}: {key}" value={expr}
               onchange={(e) => change(index, key, e.currentTarget.value)}
               ondragover={(e) => e.preventDefault()}
-              ondrop={(e) => { const next = dropped(e, expr); if (next !== null) change(index, key, next); }} /></td>
+              ondrop={(e) => { const next = dropped(e, expr); if (next !== null) change(index, key, next); }} />
+              <ExpressionHelpers name={key} expression={expr} onchange={(next) => change(index, key, next)} />
+            </td>
             <td>
               <span class="note">{!stale ? (route?.columns.find((c) => c.name === key)?.type ?? '—') : '—'}</span>
               <select class="input" aria-label="{t('pe.expr.convert')}: {key}" value=""
