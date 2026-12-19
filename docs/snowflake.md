@@ -199,8 +199,25 @@ branches, other transforms, unsupported types, capture, cancellation and live
 progress use the regular executor. When metadata cannot be read or the shape is
 not eligible, it also falls back without writing anything. An eligible run logs
 `Snowflake pushdown` on standard error; a failure after staging begins is
-reported rather than retried automatically. This is a projection-only first
-step: filter, joins and aggregates are not pushed down yet.
+reported rather than retried automatically. Filters and joins are not pushed
+down yet.
+
+### Aggregate pushdown
+
+An eligible pipeline may end its projection with `group-by`. To enable the
+additional aggregate path, set both `HOPPIN_SNOWFLAKE_PUSHDOWN=1` and
+`HOPPIN_SNOWFLAKE_AGGREGATE_PUSHDOWN=1`. Enable it only after verifying that
+policies cannot filter or mask the source, intermediate results, or staging
+tables; aggregation materializes and reads an additional temporary table.
+Coordinate concurrent schema changes as described above.
+
+Grouping keys are limited to NUMBER and BOOLEAN. Supported aggregates are
+`count()`, `count(column)`, `count_distinct(column)` for NUMBER or BOOLEAN,
+and `sum(column)` for NUMBER with precision at most 18 and matching output
+scale. Sum is pushed down only when the input has at most one billion rows;
+larger inputs use the regular executor. The optimizer also falls back for
+other shapes and aggregates. It obtains the input and group counts from the
+same materialized snapshot used for output.
 
 
 ## Writing a pipeline to Snowflake
