@@ -526,11 +526,34 @@ impl FileListSource {
         types: ListTypes,
         fail_if_none: bool,
     ) -> Result<FileListSource, String> {
+        Self::open_excluding(
+            folder,
+            pattern,
+            regex,
+            None,
+            subfolders,
+            types,
+            fail_if_none,
+        )
+    }
+
+    /// Like `open`, but omit entries whose names match the supplied exclusion.
+    pub fn open_excluding(
+        folder: &std::path::Path,
+        pattern: &str,
+        regex: Option<&regex::Regex>,
+        exclude: Option<&regex::Regex>,
+        subfolders: bool,
+        types: ListTypes,
+        fail_if_none: bool,
+    ) -> Result<FileListSource, String> {
         if !folder.is_dir() {
             return Err(format!("folder {} does not exist", folder.display()));
         }
         let mut found = Vec::new();
-        walk(folder, pattern, regex, subfolders, types, &mut found)?;
+        walk(
+            folder, pattern, regex, exclude, subfolders, types, &mut found,
+        )?;
         found.sort();
         if found.is_empty() && fail_if_none {
             return Err(format!(
@@ -615,6 +638,7 @@ fn walk(
     dir: &std::path::Path,
     pattern: &str,
     regex: Option<&regex::Regex>,
+    exclude: Option<&regex::Regex>,
     subfolders: bool,
     types: ListTypes,
     out: &mut Vec<std::path::PathBuf>,
@@ -636,11 +660,11 @@ fn walk(
                 .is_some_and(|m| m.start() == 0 && m.end() == name.len()),
             None => crate::workflow::wildcard(pattern, &name),
         };
-        if wanted && matches {
+        if wanted && matches && !exclude.is_some_and(|re| re.is_match(&name)) {
             out.push(path.clone());
         }
         if is_dir && subfolders {
-            walk(&path, pattern, regex, subfolders, types, out)?;
+            walk(&path, pattern, regex, exclude, subfolders, types, out)?;
         }
     }
     Ok(())
@@ -899,6 +923,19 @@ mod file_list_tests {
             .err()
             .unwrap();
         assert!(e.contains("match `*.xlsx`"), "{e}");
+        let exclude_all = regex::Regex::new(r"\A(?:.*)\z").unwrap();
+        let e = FileListSource::open_excluding(
+            &dir,
+            "*",
+            None,
+            Some(&exclude_all),
+            true,
+            ListTypes::Files,
+            true,
+        )
+        .err()
+        .unwrap();
+        assert!(e.contains("no files"), "{e}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

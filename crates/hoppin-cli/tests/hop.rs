@@ -1846,3 +1846,48 @@ fn hop_fixed_083_output_comparison() {
         "previously matching cases regressed: {regressions:?}"
     );
 }
+
+#[test]
+#[ignore = "requires HOPPIN_HOP_TRANSFORMS pointing to the pinned Hop transforms project"]
+fn hop_get_file_names_exclusion_official_pipeline() {
+    let source = PathBuf::from(
+        std::env::var_os("HOPPIN_HOP_TRANSFORMS").expect("set HOPPIN_HOP_TRANSFORMS"),
+    );
+    let pipeline_name = "0038-getfilenames-excludemask.hpl";
+    let hop = hoppin_hop::model::HopFile::read(&source.join(pipeline_name)).unwrap();
+    let allowed = ["GetFileNames", "FilterRows", "Abort", "GroupBy", "Dummy"];
+    assert!(
+        hop.steps
+            .iter()
+            .all(|s| allowed.contains(&s.type_id.as_str()) && s.runs.is_empty())
+    );
+    let listing = hop
+        .steps
+        .iter()
+        .find(|s| s.type_id == "GetFileNames")
+        .unwrap();
+    let files: Vec<_> = listing.element.children_named("file").collect();
+    assert_eq!(files.len(), 1);
+    assert_eq!(
+        files[0].text_of("name"),
+        Some("${PROJECT_HOME}/files/getfilenames-tree")
+    );
+    assert_eq!(files[0].text_of("exclude_filemask"), Some(r".*\.csv"));
+    let dir =
+        std::env::temp_dir().join(format!("hoppin-hop-file-exclusion-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("files")).unwrap();
+    std::fs::copy(source.join(pipeline_name), dir.join(pipeline_name)).unwrap();
+    copy_dir(
+        &source.join("files/getfilenames-tree"),
+        &dir.join("files/getfilenames-tree"),
+    );
+    let (ok, out, err) = hoppin(&["hop", "import", dir.join(pipeline_name).to_str().unwrap()]);
+    assert!(ok, "{out}{err}");
+    let imported = dir.join("0038-getfilenames-excludemask.hoppin.toml");
+    let project_param = format!("PROJECT_HOME={}", dir.display());
+    let (ok, out, err) = hoppin(&["run", "--param", &project_param, imported.to_str().unwrap()]);
+    assert!(ok, "{out}{err}");
+    assert!(out.contains("2 rows read"), "{out}");
+    std::fs::remove_dir_all(dir).unwrap();
+}
