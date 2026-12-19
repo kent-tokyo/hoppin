@@ -242,11 +242,24 @@ pub(crate) fn standard(s: &Step, notes: &mut Vec<String>) -> Option<Result<Vec<S
             .map(replace_string)
             .collect::<Result<Vec<_>, _>>()
             .and_then(calc),
-        "StringCut" => fields(e)
-            .into_iter()
-            .map(string_cut)
-            .collect::<Result<Vec<_>, _>>()
-            .and_then(calc),
+        "StringCut" => {
+            let fields = fields(e);
+            let result = fields
+                .iter()
+                .map(|f| string_cut(f))
+                .collect::<Result<Vec<_>, _>>()
+                .and_then(calc);
+            if result.is_ok()
+                && fields.iter().any(|f| {
+                    ["cut_from", "cut_to"]
+                        .iter()
+                        .any(|k| txt(f, k).and_then(|v| v.parse::<i64>().ok()).unwrap_or(0) != 0)
+                })
+            {
+                notes.push(format!("{}: String Cut rejects a cut that splits a UTF-16 surrogate pair; Hop can produce an unpaired surrogate", s.name));
+            }
+            result
+        }
         "SetValueConstant" => fields(e)
             .into_iter()
             .map(|f| {
@@ -1030,22 +1043,13 @@ fn string_cut(f: &Element) -> Result<(String, String), String> {
             .transpose()
     };
     let from = num("cut_from")?.unwrap_or(0);
-    let expr = match num("cut_to")? {
-        _ if from < 0 => {
-            return Err(format!(
-                "`{input}`: cutting from the end is not supported yet"
-            ));
-        }
-        None => format!("substr({}, {})", column(input), from + 1),
-        Some(to) if to >= from => {
-            format!("substr({}, {}, {})", column(input), from + 1, to - from)
-        }
-        Some(_) => {
-            return Err(format!(
-                "`{input}`: cutting from the end is not supported yet"
-            ));
-        }
-    };
+    let to = num("cut_to")?.unwrap_or(0);
+    if i32::try_from(from).is_err() || i32::try_from(to).is_err() {
+        return Err(format!(
+            "`{input}`: cut positions must fit a 32-bit integer"
+        ));
+    }
+    let expr = format!("hop_string_cut({}, {from}, {to})", column(input));
     let output = txt(f, "out_stream_name").unwrap_or(input);
     Ok((output.to_string(), expr))
 }
@@ -2191,6 +2195,15 @@ mod tests {
         let f = el(
             "<field><in_stream_name>コード</in_stream_name><cut_from>2</cut_from><cut_to>5</cut_to></field>",
         );
-        assert_eq!(super::string_cut(&f).unwrap().1, "substr(コード, 3, 3)");
+        assert_eq!(
+            super::string_cut(&f).unwrap().1,
+            "hop_string_cut(コード, 2, 5)"
+        );
+        let f = el("<field><in_stream_name>x</in_stream_name><cut_from>-1</cut_from></field>");
+        assert_eq!(super::string_cut(&f).unwrap().1, "hop_string_cut(x, -1, 0)");
+        let f = el("<field><in_stream_name>x</in_stream_name></field>");
+        assert_eq!(super::string_cut(&f).unwrap().1, "hop_string_cut(x, 0, 0)");
+        let f = el("<field><in_stream_name>x</in_stream_name><cut_to>2147483648</cut_to></field>");
+        assert!(super::string_cut(&f).unwrap_err().contains("32-bit"));
     }
 }

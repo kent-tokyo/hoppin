@@ -20,3 +20,6 @@ pub mod xml;
 pub use analyze::{Report, analyze};
 pub use model::HopFile;
 pub use project::Project;
+
+#[cfg(test)]
+mod string_cut_tests;

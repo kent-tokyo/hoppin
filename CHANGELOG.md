@@ -11,6 +11,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Web UI: review a monthly Snowflake period replacement, inspect selected files, and copy the dry-run and load commands before execution. ([#29])
 
+### Fixed
+
+- Hop String Cut import now uses Hop's UTF-16 positions, negative offsets and boundary rules. Cuts that split a surrogate pair are reported as errors because Hoppin cannot represent the resulting unpaired surrogate.
+
 ## [0.8.4] - 2026-12-19
 
 ### Added
