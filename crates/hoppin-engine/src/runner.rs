@@ -673,6 +673,8 @@ fn expand(def: &PipelineDef) -> std::borrow::Cow<'_, PipelineDef> {
                         table: table.clone(),
                         truncate: false,
                         mode: Some(mode),
+                        stage: None,
+                        stage_url: None,
                         keys: keys.clone(),
                         update: if mode == crate::definition::MergeMode::Update {
                             update.clone()
@@ -1559,6 +1561,8 @@ fn map_text(k: &StepKind, f: &mut impl FnMut(&str) -> String) -> StepKind {
             mode,
             keys,
             update,
+            stage,
+            stage_url,
         } => StepKind::DbOutput {
             url: f(url),
             table: f(table),
@@ -1566,6 +1570,8 @@ fn map_text(k: &StepKind, f: &mut impl FnMut(&str) -> String) -> StepKind {
             mode: *mode,
             keys: keys.iter().map(|c| f(c)).collect(),
             update: update.iter().map(|c| f(c)).collect(),
+            stage: stage.as_ref().map(|s| f(s)),
+            stage_url: stage_url.as_ref().map(|s| f(s)),
         },
         StepKind::Select { columns } => StepKind::Select {
             columns: columns.iter().map(|c| f(c)).collect(),

@@ -695,6 +695,25 @@ impl Drop for StageWriter {
 /// Loads the stage table with `COPY INTO` from gzip CSV files uploaded to
 /// `files`, checks that every row arrived, and deletes the files (kept when
 /// something failed, to see what Snowflake was given).
+/// Load rows into an empty temporary table through an external stage.
+/// The source is fully read and uploaded before COPY; files are cleaned up
+/// on success or failures before COPY. A failed COPY retains files for diagnosis.
+pub async fn load_rows_staged<E: Executor, S: RowSource>(
+    exec: &mut E,
+    table: &str,
+    source: &mut S,
+    files: &mut dyn StageFiles,
+) -> Result<u64, RunError> {
+    load_stage_copy(exec, table, source, RunOptions::default(), &mut [], files)
+        .await
+        .map_err(|kind| RunError {
+            kind,
+            step: 0,
+            rolled_back: false,
+            rollback_error: None,
+        })
+}
+
 async fn load_stage_copy<E: Executor, S: RowSource>(
     exec: &mut E,
     stage_table: &str,
