@@ -1,0 +1,118 @@
+{
+  "rows": 1000000,
+  "warmup": 1,
+  "runs": 7,
+  "warehouse": "HOPPIN_TEST_WH",
+  "binary_sha256": "0e45cfbf086fd84f23c88f888f915f2206c959e6a2de938839cb7555b948afb6",
+  "results": [
+    {
+      "round": 0,
+      "warmup": true,
+      "variant": "pushdown",
+      "seconds": 5.494407207996119
+    },
+    {
+      "round": 0,
+      "warmup": true,
+      "variant": "baseline",
+      "seconds": 3.2797246249974705
+    },
+    {
+      "round": 1,
+      "warmup": false,
+      "variant": "baseline",
+      "seconds": 2.8292807920079213
+    },
+    {
+      "round": 1,
+      "warmup": false,
+      "variant": "pushdown",
+      "seconds": 5.4648536250024335
+    },
+    {
+      "round": 2,
+      "warmup": false,
+      "variant": "pushdown",
+      "seconds": 5.574664500003564
+    },
+    {
+      "round": 2,
+      "warmup": false,
+      "variant": "baseline",
+      "seconds": 2.768236625008285
+    },
+    {
+      "round": 3,
+      "warmup": false,
+      "variant": "baseline",
+      "seconds": 2.7790047919988865
+    },
+    {
+      "round": 3,
+      "warmup": false,
+      "variant": "pushdown",
+      "seconds": 5.368118540995056
+    },
+    {
+      "round": 4,
+      "warmup": false,
+      "variant": "pushdown",
+      "seconds": 5.078749791005976
+    },
+    {
+      "round": 4,
+      "warmup": false,
+      "variant": "baseline",
+      "seconds": 3.4409389999927953
+    },
+    {
+      "round": 5,
+      "warmup": false,
+      "variant": "baseline",
+      "seconds": 2.633873874990968
+    },
+    {
+      "round": 5,
+      "warmup": false,
+      "variant": "pushdown",
+      "seconds": 5.749021208001068
+    },
+    {
+      "round": 6,
+      "warmup": false,
+      "variant": "pushdown",
+      "seconds": 5.6383822500065435
+    },
+    {
+      "round": 6,
+      "warmup": false,
+      "variant": "baseline",
+      "seconds": 2.646254207997117
+    },
+    {
+      "round": 7,
+      "warmup": false,
+      "variant": "baseline",
+      "seconds": 2.629812208004296
+    },
+    {
+      "round": 7,
+      "warmup": false,
+      "variant": "pushdown",
+      "seconds": 5.440687374997651
+    }
+  ],
+  "complete": true,
+  "generator": "INSERT INTO <source> SELECT MOD(N,100)::NUMBER(10,0), IFF(MOD(N,17)=0,NULL,MOD(N,10000)/100)::NUMBER(18,2), IFF(MOD(N,13)=0,NULL,'商品-' || MOD(N,100)::VARCHAR) FROM (SELECT SEQ4() AS N FROM TABLE(GENERATOR(ROWCOUNT=>1000000)))",
+  "pushdown": {
+    "median_seconds": 5.4648536250024335,
+    "min_seconds": 5.078749791005976,
+    "max_seconds": 5.749021208001068
+  },
+  "baseline": {
+    "median_seconds": 2.768236625008285,
+    "min_seconds": 2.629812208004296,
+    "max_seconds": 3.4409389999927953
+  },
+  "cleanup_errors": []
+}

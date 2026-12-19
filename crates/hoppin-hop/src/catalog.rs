@@ -111,6 +111,7 @@ pub fn transform(type_id: &str) -> Support {
         "WriteToLog" => eq("log"),
         "DetectEmptyStream" => eq("detect-empty"),
         "GetVariable" => eq("data-grid / constant"),
+        "SystemInfo" => eq("data-grid / calc"),
         "GetFileNames" => eq("file-list"),
         "Rest" | "Http" | "HttpPost" => eq("http"),
         "SetVariable" => eq("set-variables"),
@@ -141,7 +142,7 @@ pub fn transform(type_id: &str) -> Support {
         | "NumberRange" | "Flattener" | "SampleRows" | "ReservoirSampling" => phase(3),
 
         // Phase 4: workflows, variables, sub-pipelines.
-        "FilesFromResult" | "FilesToResult" | "SystemInfo" | "ProcessFiles" | "GetSubFolders"
+        "FilesFromResult" | "FilesToResult" | "ProcessFiles" | "GetSubFolders"
         | "GetFilesRowsCount" => phase(4),
 
         // Phase 5: connectors and load strategies.

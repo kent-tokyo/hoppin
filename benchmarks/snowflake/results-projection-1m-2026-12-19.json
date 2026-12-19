@@ -1,0 +1,135 @@
+{
+  "rows": 1000000,
+  "warmup": 1,
+  "runs": 7,
+  "comparison": "Snowflake projection pushdown vs Snowflake input + S3 staged output",
+  "warehouse": "HOPPIN_TEST_WH",
+  "binary_sha256": "7bbc2c408cb9d2d2b7618eeab2acce734af5b08c23c3a85edade8e80988227d1",
+  "results": [
+    {
+      "round": 0,
+      "warmup": true,
+      "variant": "pushdown",
+      "seconds": 6.496125083009247,
+      "verification": "1000000\t499999500000\t4936794308204118712"
+    },
+    {
+      "round": 0,
+      "warmup": true,
+      "variant": "staged",
+      "seconds": 11.416443291993346,
+      "verification": "1000000\t499999500000\t4936794308204118712"
+    },
+    {
+      "round": 1,
+      "warmup": false,
+      "variant": "staged",
+      "seconds": 6.539778916994692,
+      "verification": "1000000\t499999500000\t4936794308204118712"
+    },
+    {
+      "round": 1,
+      "warmup": false,
+      "variant": "pushdown",
+      "seconds": 7.029416208999464,
+      "verification": "1000000\t499999500000\t4936794308204118712"
+    },
+    {
+      "round": 2,
+      "warmup": false,
+      "variant": "pushdown",
+      "seconds": 5.532268124996335,
+      "verification": "1000000\t499999500000\t4936794308204118712"
+    },
+    {
+      "round": 2,
+      "warmup": false,
+      "variant": "staged",
+      "seconds": 10.421934084006352,
+      "verification": "1000000\t499999500000\t4936794308204118712"
+    },
+    {
+      "round": 3,
+      "warmup": false,
+      "variant": "staged",
+      "seconds": 7.109727417002432,
+      "verification": "1000000\t499999500000\t4936794308204118712"
+    },
+    {
+      "round": 3,
+      "warmup": false,
+      "variant": "pushdown",
+      "seconds": 5.15612608299125,
+      "verification": "1000000\t499999500000\t4936794308204118712"
+    },
+    {
+      "round": 4,
+      "warmup": false,
+      "variant": "pushdown",
+      "seconds": 4.94658587500453,
+      "verification": "1000000\t499999500000\t4936794308204118712"
+    },
+    {
+      "round": 4,
+      "warmup": false,
+      "variant": "staged",
+      "seconds": 6.5496095410053385,
+      "verification": "1000000\t499999500000\t4936794308204118712"
+    },
+    {
+      "round": 5,
+      "warmup": false,
+      "variant": "staged",
+      "seconds": 7.051708416998736,
+      "verification": "1000000\t499999500000\t4936794308204118712"
+    },
+    {
+      "round": 5,
+      "warmup": false,
+      "variant": "pushdown",
+      "seconds": 5.081161041001906,
+      "verification": "1000000\t499999500000\t4936794308204118712"
+    },
+    {
+      "round": 6,
+      "warmup": false,
+      "variant": "pushdown",
+      "seconds": 5.653862374994787,
+      "verification": "1000000\t499999500000\t4936794308204118712"
+    },
+    {
+      "round": 6,
+      "warmup": false,
+      "variant": "staged",
+      "seconds": 7.755126791002112,
+      "verification": "1000000\t499999500000\t4936794308204118712"
+    },
+    {
+      "round": 7,
+      "warmup": false,
+      "variant": "staged",
+      "seconds": 6.3426233749923995,
+      "verification": "1000000\t499999500000\t4936794308204118712"
+    },
+    {
+      "round": 7,
+      "warmup": false,
+      "variant": "pushdown",
+      "seconds": 5.3016535000060685,
+      "verification": "1000000\t499999500000\t4936794308204118712"
+    }
+  ],
+  "complete": true,
+  "generator": "INSERT INTO <source> SELECT SEQ4()::NUMBER(38,0), IFF(MOD(SEQ4(),13)=0,NULL,'商品-' || LPAD(SEQ4()::VARCHAR,6,'0'))::VARCHAR(200), MOD(SEQ4(),2)=0 FROM TABLE(GENERATOR(ROWCOUNT=>1000000))",
+  "pushdown": {
+    "median_seconds": 5.3016535000060685,
+    "min_seconds": 4.94658587500453,
+    "max_seconds": 7.029416208999464
+  },
+  "staged": {
+    "median_seconds": 7.051708416998736,
+    "min_seconds": 6.3426233749923995,
+    "max_seconds": 10.421934084006352
+  },
+  "cleanup_errors": []
+}

@@ -190,11 +190,36 @@ impl P {
         while let Some(o @ ("+" | "-")) = self.op() {
             self.i += 1;
             let right = self.term()?;
-            left = format!(
-                "{} {o} {}",
-                self.numeric_operand(left),
-                self.numeric_operand(right)
-            );
+            use hoppin_core::data::{DataType, Value};
+            use hoppin_engine::expr::{Expr, parse};
+            let a = parse(&left).ok();
+            let b = parse(&right).ok();
+            let date = |expr: &Option<Expr>| {
+                expr.as_ref()
+                    .is_some_and(|e| matches!(e.data_type(), DataType::Date | DataType::Timestamp))
+            };
+            let whole = |expr: &Option<Expr>| match expr {
+                Some(Expr::Lit(Value::Int(n))) => Some(*n),
+                _ => None,
+            };
+            left = if date(&a) || date(&b) {
+                match (a.as_ref().map(Expr::data_type), b.as_ref().map(Expr::data_type), o) {
+                    (Some(DataType::Date), Some(DataType::Date), "-") => format!("days_between({right}, {left})"),
+                    (Some(DataType::Date), _, "+" | "-") if whole(&b).is_some() => {
+                        let days = whole(&b).expect("checked");
+                        let days = if o == "-" { days.checked_neg().ok_or("date offset is out of range")? } else { days };
+                        format!("add_days({left}, {days})")
+                    }
+                    (_, Some(DataType::Date), "+") if whole(&a).is_some() => format!("add_days({right}, {})", whole(&a).expect("checked")),
+                    _ => return Err("date arithmetic supports only whole-day literals and differences between dates".into()),
+                }
+            } else {
+                format!(
+                    "{} {o} {}",
+                    self.numeric_operand(left),
+                    self.numeric_operand(right)
+                )
+            };
         }
         Ok(left)
     }
@@ -535,6 +560,39 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn date_arithmetic_uses_calendar_days() {
+        use hoppin_core::data::{DataType, Schema, Value};
+        let evaluate = |source: &str| {
+            let translated = translate(source).unwrap();
+            let mut expression = hoppin_engine::expr::parse(&translated).unwrap();
+            expression.resolve(&Schema::new(vec![])).unwrap();
+            (
+                expression.data_type(),
+                expression.value(&[]).unwrap().into_owned(),
+            )
+        };
+        assert_eq!(
+            evaluate("DATE(2024,2,28)+1"),
+            (
+                DataType::Date,
+                Value::Date(hoppin_core::date::Date::new(2024, 2, 29).unwrap())
+            )
+        );
+        assert_eq!(
+            evaluate("1+DATE(2024,2,28)").1,
+            Value::Date(hoppin_core::date::Date::new(2024, 2, 29).unwrap())
+        );
+        assert_eq!(evaluate("DATE(2024,3,1)-DATE(2024,2,28)").1, Value::Int(2));
+        assert!(translate("TODAY()+1.5").unwrap_err().contains("whole-day"));
+        assert!(
+            translate("NOW()-TODAY()")
+                .unwrap_err()
+                .contains("whole-day")
+        );
+        assert!(translate("TODAY()+[n]").unwrap_err().contains("whole-day"));
     }
 
     #[test]

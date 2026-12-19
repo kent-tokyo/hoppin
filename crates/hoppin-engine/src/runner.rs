@@ -1226,6 +1226,13 @@ fn run_cached_inner(
             return Err("breakpoints require a single-input transform".into());
         }
     }
+    if cached.is_empty()
+        && capture.is_none()
+        && breakpoint.is_none()
+        && let Some(result) = crate::snowflake_pushdown::try_run(&plan, opts)?
+    {
+        return Ok(result);
+    }
     let built = graph::build_cached(plan, cached)?;
     if let Some(bp) = &breakpoint {
         bp.arm(
