@@ -4773,6 +4773,7 @@ fn load_file_input(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>, St
             folder,
             pattern,
             regex,
+            exclude_regex: None,
             subfolders: file
                 .text_of("include_subfolders")
                 .is_some_and(|v| v.trim() == "Y"),
@@ -4852,12 +4853,18 @@ fn get_file_names(s: &Step, note: &mut dyn FnMut(String)) -> Result<Vec<StepDef>
         .to_string();
     let mask = file.text_of("filemask").map(str::trim).unwrap_or("");
     let (pattern, regex) = name_match(mask)?;
-    if file
+    let exclude_regex = file
         .text_of("exclude_filemask")
-        .is_some_and(|m| !m.trim().is_empty())
-    {
-        return Err("an exclude mask is set; Hoppin's file-list has no exclude pattern yet".into());
-    }
+        .filter(|m| !m.is_empty())
+        .map(|m| {
+            if !m.contains("${") {
+                regex::Regex::new(&format!(r"\A(?:{m})\z")).map_err(|e| {
+                    format!("the exclude mask `{m}` is not a regular expression Hoppin reads: {e}")
+                })?;
+            }
+            Ok::<String, String>(m.to_string())
+        })
+        .transpose()?;
     let types = match e
         .child("filter")
         .and_then(|f| f.text_of("filterfiletype"))
@@ -4886,6 +4893,7 @@ fn get_file_names(s: &Step, note: &mut dyn FnMut(String)) -> Result<Vec<StepDef>
             folder,
             pattern,
             regex,
+            exclude_regex,
             subfolders: yes(file, "include_subfolders"),
             types,
             fail_if_none: yes(e, "raiseAnExceptionIfNoFile") || yes(file, "file_required"),
@@ -6782,3 +6790,7 @@ mod tests {
         assert!(condition(&bad).unwrap_err().contains("REGEXP"));
     }
 }
+
+#[cfg(test)]
+#[path = "get_file_names_tests.rs"]
+mod get_file_names_tests;

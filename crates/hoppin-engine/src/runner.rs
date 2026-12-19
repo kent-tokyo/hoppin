@@ -1986,6 +1986,7 @@ fn map_text(k: &StepKind, f: &mut impl FnMut(&str) -> String) -> StepKind {
             folder,
             pattern,
             regex,
+            exclude_regex,
             subfolders,
             types,
             fail_if_none,
@@ -1994,6 +1995,7 @@ fn map_text(k: &StepKind, f: &mut impl FnMut(&str) -> String) -> StepKind {
             folder: f(folder),
             pattern: f(pattern),
             regex: o(regex, f),
+            exclude_regex: o(exclude_regex, f),
             subfolders: *subfolders,
             types: *types,
             fail_if_none: *fail_if_none,
@@ -2090,6 +2092,7 @@ pub(crate) fn open_source(
     if let StepKind::FileList {
         pattern,
         regex,
+        exclude_regex,
         subfolders,
         types,
         fail_if_none,
@@ -2103,10 +2106,16 @@ pub(crate) fn open_source(
             Some(r) => Some(regex::Regex::new(r).map_err(|e| err(format!("`regex`: {e}")))?),
             None => None,
         };
-        let mut source = crate::flow::FileListSource::open(
+        let exclude = exclude_regex
+            .as_ref()
+            .map(|r| regex::Regex::new(&format!(r"\A(?:{r})\z")))
+            .transpose()
+            .map_err(|e| err(format!("`exclude-regex`: {e}")))?;
+        let mut source = crate::flow::FileListSource::open_excluding(
             folder,
             pattern,
             re.as_ref(),
+            exclude.as_ref(),
             *subfolders,
             *types,
             *fail_if_none,

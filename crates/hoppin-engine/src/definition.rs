@@ -737,6 +737,8 @@ pub enum StepKind {
         pattern: String,
         /// A regular expression for the whole name, instead of `pattern`.
         regex: Option<String>,
+        /// Exclude names matching this whole-name regular expression.
+        exclude_regex: Option<String>,
         subfolders: bool,
         types: crate::flow::ListTypes,
         /// Stop when nothing matches (default: no rows).
@@ -1600,6 +1602,7 @@ pub fn step_keys(ty: &str) -> Option<&'static [&'static str]> {
             "fail-if-none",
             "content",
             "regex",
+            "exclude-regex",
         ],
         "run-each" => &[
             "file",
@@ -3084,6 +3087,19 @@ fn parse_step(t: &Table, n: usize) -> Result<StepDef, String> {
                     }
                 },
                 pattern: opt("pattern")?.unwrap_or_else(|| "*".into()),
+                exclude_regex: match opt("exclude-regex")? {
+                    None => None,
+                    Some(r) => {
+                        if !r.contains("${") {
+                            regex::Regex::new(&format!(r"\A(?:{r})\z")).map_err(|e| {
+                                format!(
+                                    "{what}: `exclude-regex` is not a valid regular expression: {e}"
+                                )
+                            })?;
+                        }
+                        Some(r)
+                    }
+                },
                 subfolders: flag("subfolders")?,
                 types: match opt("types")? {
                     None => crate::flow::ListTypes::Files,
@@ -4119,6 +4135,7 @@ impl PipelineDef {
                     folder,
                     pattern,
                     regex,
+                    exclude_regex,
                     subfolders,
                     types,
                     fail_if_none,
@@ -4130,6 +4147,9 @@ impl PipelineDef {
                     }
                     if let Some(r) = regex {
                         let _ = writeln!(o, "regex = {}", q(r));
+                    }
+                    if let Some(r) = exclude_regex {
+                        let _ = writeln!(o, "exclude-regex = {}", q(r));
                     }
                     if *subfolders {
                         let _ = writeln!(o, "subfolders = true");
