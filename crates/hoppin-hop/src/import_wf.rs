@@ -75,6 +75,7 @@ pub fn convert(
         fed: Default::default(),
         incoming: Default::default(),
         integer_fields: Default::default(),
+        mapping_paths: Vec::new(),
     };
     let starts: Vec<&str> = file
         .steps

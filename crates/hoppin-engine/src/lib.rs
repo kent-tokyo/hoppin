@@ -210,6 +210,17 @@ impl Out<'_, '_> {
                     }
                     return Ok(());
                 }
+                Outcome::Clones {
+                    row,
+                    count,
+                    flag,
+                    number,
+                } => {
+                    for r in transform::clone_rows(row, count, flag, number) {
+                        self.through(&mut transforms[k + 1..], r)?;
+                    }
+                    return Ok(());
+                }
                 Outcome::Skip => {
                     self.report.skipped += 1;
                     return Ok(());

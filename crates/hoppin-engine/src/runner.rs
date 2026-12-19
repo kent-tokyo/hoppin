@@ -1369,6 +1369,20 @@ fn map_text(k: &StepKind, f: &mut impl FnMut(&str) -> String) -> StepKind {
             keep_empty: *keep_empty,
             keep: *keep,
         },
+        StepKind::DetectLastRow { column } => StepKind::DetectLastRow {
+            column: o(column, f),
+        },
+        StepKind::CloneRows {
+            count,
+            count_column,
+            flag,
+            number,
+        } => StepKind::CloneRows {
+            count: *count,
+            count_column: o(count_column, f),
+            flag: o(flag, f),
+            number: o(number, f),
+        },
         StepKind::SplitRows {
             column,
             separator,
@@ -1903,6 +1917,20 @@ pub(crate) fn transform(step: &StepDef) -> Result<Option<Box<dyn Transform + Sen
             separator_of(step, separator, *regex)?,
             into.clone(),
             *keep,
+        ))),
+        StepKind::DetectLastRow { column } => Some(Box::new(crate::transform::DetectLastRow::new(
+            column.clone(),
+        ))),
+        StepKind::CloneRows {
+            count,
+            count_column,
+            flag,
+            number,
+        } => Some(Box::new(crate::transform::CloneRows::new(
+            *count,
+            count_column.clone(),
+            flag.clone(),
+            number.clone(),
         ))),
         StepKind::SplitRows {
             column,

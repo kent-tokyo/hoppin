@@ -387,6 +387,67 @@ enum State {
     Last(Option<(i64, Value)>),
     Concat(Vec<(i64, String)>),
     Values(Vec<Num>),
+    StdDev(Variance),
+}
+
+/// Welford's running mean and sum of squared deviations. Spill runs keep
+/// these three values so they can be merged without holding the input rows.
+#[derive(Debug, Clone, Default)]
+struct Variance {
+    count: i64,
+    mean: f64,
+    squared_deviations: f64,
+}
+
+impl Variance {
+    fn add(&mut self, value: f64) {
+        self.count += 1;
+        let delta = value - self.mean;
+        self.mean = Self::weighted_mean(self.mean, value, delta, 1.0 / self.count as f64);
+        self.squared_deviations += delta * (value - self.mean);
+    }
+
+    fn merge(&mut self, other: Self) {
+        if other.count == 0 {
+            return;
+        }
+        if self.count == 0 {
+            *self = other;
+            return;
+        }
+        let count = self.count + other.count;
+        let delta = other.mean - self.mean;
+        let weight = other.count as f64 / count as f64;
+        self.mean = Self::weighted_mean(self.mean, other.mean, delta, weight);
+        self.squared_deviations +=
+            other.squared_deviations + delta * (delta * weight) * self.count as f64;
+        self.count = count;
+    }
+
+    fn weighted_mean(left: f64, right: f64, delta: f64, weight: f64) -> f64 {
+        if delta.is_infinite() && left.is_finite() && right.is_finite() {
+            // Opposite, finite values can overflow their difference.
+            left * (1.0 - weight) + right * weight
+        } else {
+            left + delta * weight
+        }
+    }
+
+    fn result(self, sample: bool) -> Value {
+        let denominator = self.count - i64::from(sample);
+        if denominator <= 0 {
+            return Value::Null;
+        }
+        Value::Float((self.squared_deviations / denominator as f64).sqrt())
+    }
+}
+
+fn num_as_float(n: Num) -> f64 {
+    match n {
+        Num::Float(f) => f,
+        Num::Int(i) => i as f64,
+        Num::Dec(d) => d.to_string().parse().unwrap_or(f64::NAN),
+    }
 }
 
 fn add(a: Option<Num>, b: Num) -> Result<Option<Num>, String> {
@@ -437,11 +498,10 @@ impl State {
             AggFn::First | AggFn::FirstValue => State::First(None),
             AggFn::Last | AggFn::LastValue => State::Last(None),
             AggFn::Concat => State::Concat(Vec::new()),
-            AggFn::Median
-            | AggFn::Percentile(_)
-            | AggFn::NearestRank(_)
-            | AggFn::StdDev
-            | AggFn::StdDevSample => State::Values(Vec::new()),
+            AggFn::Median | AggFn::Percentile(_) | AggFn::NearestRank(_) => {
+                State::Values(Vec::new())
+            }
+            AggFn::StdDev | AggFn::StdDevSample => State::StdDev(Variance::default()),
         }
     }
 
@@ -532,6 +592,11 @@ impl State {
                     return Ok(32);
                 }
             }
+            State::StdDev(state) => {
+                if let Some(n) = n {
+                    state.add(num_as_float(n));
+                }
+            }
         }
         Ok(0)
     }
@@ -578,6 +643,7 @@ impl State {
             }
             (State::Concat(a), State::Concat(b)) => a.extend(b),
             (State::Values(a), State::Values(b)) => a.extend(b),
+            (State::StdDev(a), State::StdDev(b)) => a.merge(b),
             _ => unreachable!("same aggregate"),
         }
         Ok(())
@@ -604,24 +670,10 @@ impl State {
                 },
             },
             State::Min(v) | State::Max(v) => v,
+            State::StdDev(state) => state.result(f == AggFn::StdDevSample),
             State::Values(mut list) => {
                 if list.is_empty() {
                     return Value::Null;
-                }
-                let float = |n: Num| match n {
-                    Num::Float(f) => f,
-                    Num::Int(i) => i as f64,
-                    Num::Dec(d) => d.to_string().parse().unwrap_or(f64::NAN),
-                };
-                if let AggFn::StdDev | AggFn::StdDevSample = f {
-                    let n = list.len() as f64;
-                    let d = if f == AggFn::StdDev { n } else { n - 1.0 };
-                    if d <= 0.0 {
-                        return Value::Null;
-                    }
-                    let mean = list.iter().map(|x| float(*x)).sum::<f64>() / n;
-                    let ss: f64 = list.iter().map(|x| (float(*x) - mean).powi(2)).sum();
-                    return Value::Float((ss / d).sqrt());
                 }
                 list.sort_by(|a, b| cmp_values(&a.value(), &b.value()));
                 let len = list.len();
@@ -632,13 +684,16 @@ impl State {
                 if let AggFn::Percentile(h) = f {
                     let pos = h as f64 / 10000.0 * (len as f64 + 1.0);
                     if pos < 1.0 {
-                        return Value::Float(float(list[0]));
+                        return Value::Float(num_as_float(list[0]));
                     }
                     if pos >= len as f64 {
-                        return Value::Float(float(list[len - 1]));
+                        return Value::Float(num_as_float(list[len - 1]));
                     }
                     let lo = pos.floor();
-                    let (a, b) = (float(list[lo as usize - 1]), float(list[lo as usize]));
+                    let (a, b) = (
+                        num_as_float(list[lo as usize - 1]),
+                        num_as_float(list[lo as usize]),
+                    );
                     return Value::Float(a + (pos - lo) * (b - a));
                 }
                 let mid = list.len() / 2;
@@ -648,12 +703,7 @@ impl State {
                 let (a, b) = (list[mid - 1], list[mid]);
                 match (a, b) {
                     (Num::Float(_), _) | (_, Num::Float(_)) => {
-                        let f = |n: Num| match n {
-                            Num::Float(f) => f,
-                            Num::Int(i) => i as f64,
-                            Num::Dec(d) => d.to_string().parse().unwrap_or(f64::NAN),
-                        };
-                        Value::Float((f(a) + f(b)) / 2.0)
+                        Value::Float((num_as_float(a) + num_as_float(b)) / 2.0)
                     }
                     _ => match a.dec().zip(b.dec()) {
                         Some((x, y)) => dec_value(((x + y) / Decimal::from(2)).normalize()),
@@ -713,6 +763,11 @@ impl State {
                 out.push(Value::Int(list.len() as i64));
                 out.extend(list.iter().map(|n| n.value()));
             }
+            State::StdDev(state) => out.extend([
+                Value::Int(state.count),
+                Value::Float(state.mean),
+                Value::Float(state.squared_deviations),
+            ]),
         }
     }
 
@@ -745,13 +800,19 @@ impl State {
                 let n = int(next());
                 State::Concat((0..n).map(|_| (int(next()), next().to_string())).collect())
             }
-            AggFn::Median
-            | AggFn::Percentile(_)
-            | AggFn::NearestRank(_)
-            | AggFn::StdDev
-            | AggFn::StdDevSample => {
+            AggFn::Median | AggFn::Percentile(_) | AggFn::NearestRank(_) => {
                 let n = int(next());
                 State::Values((0..n).filter_map(|_| value_num(&next())).collect())
+            }
+            AggFn::StdDev | AggFn::StdDevSample => {
+                let count = int(next());
+                let mean = value_num(&next()).map_or(0.0, num_as_float);
+                let squared_deviations = value_num(&next()).map_or(0.0, num_as_float);
+                State::StdDev(Variance {
+                    count,
+                    mean,
+                    squared_deviations,
+                })
             }
         }
     }
@@ -1243,6 +1304,49 @@ mod tests {
         }
         assert!(Aggregate::parse("percentile(金額)").is_err());
         assert!(Aggregate::parse("percentile(金額, 101)").is_err());
+    }
+
+    #[test]
+    fn standard_deviation_keeps_fixed_size_state() {
+        let mut whole = State::new(AggFn::StdDev);
+        let mut right = State::new(AggFn::StdDev);
+        let mut left = State::new(AggFn::StdDev);
+        let count = 4_096_i64;
+        let offset = 1_000_000_000_000_i64;
+        for i in 0..count {
+            let n = Num::Int(offset + i);
+            let value = n.value();
+            whole.update(AggFn::StdDev, &value, Some(n), i).unwrap();
+            let part = if i < count / 4 { &mut left } else { &mut right };
+            part.update(AggFn::StdDev, &value, Some(n), i).unwrap();
+        }
+        let mut encoded = Vec::new();
+        right.encode(&mut encoded);
+        assert_eq!(encoded.len(), 3);
+        let restored = State::decode(AggFn::StdDev, &mut encoded.into_iter());
+        left.merge(restored).unwrap();
+
+        // Population variance of the consecutive integers 0..count.
+        let population = ((count * count - 1) as f64 / 12.0).sqrt();
+        let sample = population * (count as f64 / (count - 1) as f64).sqrt();
+        for (state, f, expected) in [
+            (whole, AggFn::StdDev, population),
+            (left, AggFn::StdDevSample, sample),
+        ] {
+            let Value::Float(actual) = state.result(f, "") else {
+                panic!("expected a float");
+            };
+            assert!((actual - expected).abs() < 1e-9, "{actual} != {expected}");
+        }
+
+        let mut empty = State::new(AggFn::StdDev);
+        empty.update(AggFn::StdDev, &Value::Null, None, 0).unwrap();
+        assert_eq!(empty.result(AggFn::StdDev, ""), Value::Null);
+
+        let mut extremes = Variance::default();
+        extremes.add(f64::MAX);
+        extremes.add(-f64::MAX);
+        assert_eq!(extremes.result(false), Value::Float(f64::INFINITY));
     }
 
     #[test]

@@ -122,6 +122,8 @@ pub fn transform(type_id: &str) -> Support {
         }
 
         // Phase 3: standard transforms.
+        "DetectLastRow" => eq("detect-last-row"),
+        "CloneRow" => eq("clone-rows"),
         "ConcatFields" => eq("calc"),
         "Coalesce" => eq("calc"),
         "RowsToResult" => eq("to-result"),
@@ -134,8 +136,7 @@ pub fn transform(type_id: &str) -> Support {
         "AdvancedXMLOutput" => eq("xml-output"),
         "MaskFields" => eq("mask"),
         "RegexEval" | "MultiwayMergeJoin" | "CombinationLookup" | "SetValueField"
-        | "NumberRange" | "CloneRow" | "Flattener" | "SampleRows" | "ReservoirSampling"
-        | "DetectLastRow" => phase(3),
+        | "NumberRange" | "Flattener" | "SampleRows" | "ReservoirSampling" => phase(3),
 
         // Phase 4: workflows, variables, sub-pipelines.
         "FilesFromResult" | "FilesToResult" | "FileExists" | "SystemInfo" | "ProcessFiles"

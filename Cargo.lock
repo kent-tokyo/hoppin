@@ -1318,9 +1318,9 @@ dependencies = [
 
 [[package]]
 name = "elixcee"
-version = "1.2.0"
+version = "1.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "08173add7c228a69d3a5c5f1a6fd236dba16991ebd802f20cce39ff601e42606"
+checksum = "bacdcf53b0b6f607475eac7e706d44de692e199191925a5a3e17b29025f2b1ee"
 dependencies = [
  "crc32fast",
  "elixcee-types",
@@ -1855,7 +1855,7 @@ dependencies = [
 
 [[package]]
 name = "hoppin"
-version = "0.8.2"
+version = "0.8.3"
 dependencies = [
  "chrono",
  "chrono-tz",
@@ -1881,7 +1881,7 @@ dependencies = [
 
 [[package]]
 name = "hoppin-core"
-version = "0.8.2"
+version = "0.8.3"
 dependencies = [
  "serde",
  "serde_json",
@@ -1890,7 +1890,7 @@ dependencies = [
 
 [[package]]
 name = "hoppin-csv"
-version = "0.8.2"
+version = "0.8.3"
 dependencies = [
  "csv",
  "flate2",
@@ -1904,7 +1904,7 @@ dependencies = [
 
 [[package]]
 name = "hoppin-db"
-version = "0.8.2"
+version = "0.8.3"
 dependencies = [
  "chrono",
  "futures-util",
@@ -1920,7 +1920,7 @@ dependencies = [
 
 [[package]]
 name = "hoppin-encoding"
-version = "0.8.2"
+version = "0.8.3"
 dependencies = [
  "chardetng",
  "encoding_rs",
@@ -1929,7 +1929,7 @@ dependencies = [
 
 [[package]]
 name = "hoppin-engine"
-version = "0.8.2"
+version = "0.8.3"
 dependencies = [
  "arrow-array",
  "arrow-cast",
@@ -1962,7 +1962,7 @@ dependencies = [
 
 [[package]]
 name = "hoppin-excel"
-version = "0.8.2"
+version = "0.8.3"
 dependencies = [
  "calamine",
  "cfb",
@@ -1984,7 +1984,7 @@ dependencies = [
 
 [[package]]
 name = "hoppin-hop"
-version = "0.8.2"
+version = "0.8.3"
 dependencies = [
  "hoppin-core",
  "hoppin-engine",
@@ -1996,7 +1996,7 @@ dependencies = [
 
 [[package]]
 name = "hoppin-python"
-version = "0.8.2"
+version = "0.8.3"
 dependencies = [
  "arrow-array",
  "arrow-schema",
@@ -2005,11 +2005,12 @@ dependencies = [
  "hoppin-hop",
  "mimalloc",
  "pyo3",
+ "serde_json",
 ]
 
 [[package]]
 name = "hoppin-server"
-version = "0.8.2"
+version = "0.8.3"
 dependencies = [
  "axum",
  "chrono",
@@ -2036,7 +2037,7 @@ dependencies = [
 
 [[package]]
 name = "hoppin-snowflake"
-version = "0.8.2"
+version = "0.8.3"
 dependencies = [
  "flate2",
  "hoppin-core",

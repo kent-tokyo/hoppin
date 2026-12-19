@@ -9,9 +9,9 @@ mod py;
 #[cfg(feature = "python")]
 mod stream;
 
-// Rows are built on the pipeline's threads and freed on Python's; glibc's
-// malloc is slow at freeing memory another thread allocated (see the CLI's
-// main.rs). mimalloc is not.
+// Rows can be allocated and freed on different threads. On macOS use
+// mimalloc v2 without malloc overrides: it uses thread-local storage
+// instead of the fixed slot used by other mimalloc copies in Python.
 #[cfg(feature = "python")]
 #[global_allocator]
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;

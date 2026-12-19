@@ -120,6 +120,7 @@ pub fn convert(
             m
         },
         integer_fields: integer_fields(file),
+        mapping_paths: Vec::new(),
     };
     let mut hops: Vec<HopDef> = Vec::new();
     let mut layout = Vec::new();
@@ -889,6 +890,8 @@ pub(crate) struct DbCtx<'a> {
     /// Fields an input of the pipeline declares as Integer (Hop's group
     /// by averages them as integers).
     pub(crate) integer_fields: std::collections::BTreeSet<String>,
+    /// Canonical paths of mappings currently being expanded.
+    pub(crate) mapping_paths: Vec<std::path::PathBuf>,
 }
 
 impl DbCtx<'_> {
@@ -3509,6 +3512,14 @@ fn simple_mapping(
         .project
         .resolve_path(file, db.folder)
         .ok_or_else(|| format!("the sub-pipeline {file} uses a variable without a value"))?;
+    let canonical = hoppin_core::paths::canonicalize(&path)
+        .map_err(|err| format!("sub-pipeline {}: {err}", path.display()))?;
+    if db.mapping_paths.contains(&canonical) {
+        return Err(format!(
+            "sub-pipeline {}: recursive Simple mapping",
+            path.display()
+        ));
+    }
     let child =
         HopFile::read(&path).map_err(|err| format!("sub-pipeline {}: {err}", path.display()))?;
     let maps = e.child("mappings");
@@ -3583,6 +3594,11 @@ fn simple_mapping(
         fed: hops.iter().map(|h| h.to.clone()).collect(),
         incoming: Default::default(),
         integer_fields: db.integer_fields.clone(),
+        mapping_paths: {
+            let mut paths = db.mapping_paths.clone();
+            paths.push(canonical);
+            paths
+        },
     };
     let mut out = Vec::new();
     let into = pairs(inputs.first());
@@ -4948,6 +4964,94 @@ mod tests {
     }
 
     #[test]
+    fn detect_last_row_import_runs() {
+        let dir =
+            std::env::temp_dir().join(format!("hoppin-last-row-import-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let hpl = dir.join("last.hpl");
+        std::fs::write(&hpl, r#"<pipeline><info><name>last</name></info>
+<order><hop><from>source</from><to>last</to><enabled>Y</enabled></hop>
+<hop><from>last</from><to>output</to><enabled>Y</enabled></hop></order>
+<transform><name>source</name><type>DataGrid</type>
+<fields><field><name>name</name><type>String</type></field></fields>
+<data><line><item>東京</item></line><line><item>大阪</item></line></data></transform>
+<transform><name>last</name><type>DetectLastRow</type><resultfieldname>last</resultfieldname></transform>
+<transform><name>output</name><type>TextFileOutput</type>
+<file><name>out</name><extention>csv</extention></file><separator>,</separator><header>Y</header></transform>
+</pipeline>"#).unwrap();
+        let imported = import(&hpl, &[]).unwrap();
+        let definition = hoppin_engine::definition::parse(&imported.definition.to_toml()).unwrap();
+        let options = hoppin_engine::runner::RunOptions {
+            base_dir: dir.clone(),
+            ..Default::default()
+        };
+        let result = hoppin_engine::runner::run(&definition, &options).unwrap();
+        assert_eq!(result.report.rejected, 0);
+        let csv = std::fs::read_to_string(dir.join("out.csv")).unwrap();
+        assert!(csv.contains("東京,false"), "{csv}");
+        assert!(csv.contains("大阪,true"), "{csv}");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn clone_row_import_runs_with_flags_and_count() {
+        let dir = std::env::temp_dir().join(format!("hoppin-clone-import-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let hpl = dir.join("clone.hpl");
+        std::fs::write(&hpl, r#"<pipeline><info><name>clone</name></info>
+<order><hop><from>source</from><to>clone</to><enabled>Y</enabled></hop>
+<hop><from>clone</from><to>output</to><enabled>Y</enabled></hop></order>
+<transform><name>source</name><type>DataGrid</type>
+<fields><field><name>name</name><type>String</type></field></fields>
+<data><line><item>東京</item></line></data></transform>
+<transform><name>clone</name><type>CloneRow</type><nrcloneinfield>N</nrcloneinfield>
+<nrclones>2</nrclones><addcloneflag>Y</addcloneflag><cloneflagfield>is_clone</cloneflagfield>
+<addclonenum>Y</addclonenum><clonenumfield>copy_no</clonenumfield></transform>
+<transform><name>output</name><type>TextFileOutput</type>
+<file><name>out</name><extention>csv</extention></file><separator>,</separator><header>Y</header></transform>
+</pipeline>"#).unwrap();
+        let imported = import(&hpl, &[]).unwrap();
+        let definition = hoppin_engine::definition::parse(&imported.definition.to_toml()).unwrap();
+        let options = hoppin_engine::runner::RunOptions {
+            base_dir: dir.clone(),
+            ..Default::default()
+        };
+        let result = hoppin_engine::runner::run(&definition, &options).unwrap();
+        assert_eq!(result.report.rejected, 0);
+        let csv = std::fs::read_to_string(dir.join("out.csv")).unwrap();
+        assert!(csv.contains("東京,false,0"), "{csv}");
+        assert!(csv.contains("東京,true,1"), "{csv}");
+        assert!(csv.contains("東京,true,2"), "{csv}");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn simple_mapping_recursive_files_return_error() {
+        let dir = std::env::temp_dir().join(format!("hoppin-mapping-cycle-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mapping = |child: &str| {
+            format!(
+                r#"<pipeline><info><name>mapping</name></info>
+<order><hop><from>in</from><to>nested</to><enabled>Y</enabled></hop>
+<hop><from>nested</from><to>out</to><enabled>Y</enabled></hop></order>
+<transform><name>in</name><type>MappingInput</type></transform>
+<transform><name>nested</name><type>SimpleMapping</type><filename>{child}</filename></transform>
+<transform><name>out</name><type>MappingOutput</type></transform></pipeline>"#
+            )
+        };
+        let a = dir.join("a.hpl");
+        let b = dir.join("b.hpl");
+        std::fs::write(&a, mapping("a.hpl")).unwrap();
+        let error = import(&a, &[]).unwrap_err();
+        assert!(error.contains("recursive Simple mapping"), "{error}");
+        std::fs::write(&a, mapping("b.hpl")).unwrap();
+        std::fs::write(&b, mapping("a.hpl")).unwrap();
+        let error = import(&a, &[]).unwrap_err();
+        assert!(error.contains("recursive Simple mapping"), "{error}");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
     fn properties_and_load_file_inputs() {
         let dir = std::env::temp_dir().join(format!("hoppin-props-imp-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -5195,6 +5299,7 @@ mod tests {
             fed: Default::default(),
             incoming: Default::default(),
             integer_fields: Default::default(),
+            mapping_paths: Vec::new(),
         };
         let mut notes = vec![];
         assert_eq!(ctx.url("erp", &mut notes).unwrap(), "${ERP_URL}");
