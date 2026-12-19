@@ -2,6 +2,9 @@
 
 Performance comparison between Hoppin and Apache Hop. Baseline machine: Mac M4 / 16 GB.
 
+[Standard deviation on 10 million rows](stddev-10m-2026-12-19.md) records
+runtime, peak RSS and aggregate accuracy for the 0.8.5 development code.
+
 ## CSV (0.1.0)
 
 ```sh
