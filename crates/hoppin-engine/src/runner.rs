@@ -1369,6 +1369,9 @@ fn map_text(k: &StepKind, f: &mut impl FnMut(&str) -> String) -> StepKind {
             keep_empty: *keep_empty,
             keep: *keep,
         },
+        StepKind::DetectLastRow { column } => StepKind::DetectLastRow {
+            column: o(column, f),
+        },
         StepKind::CloneRows {
             count,
             count_column,
@@ -1914,6 +1917,9 @@ pub(crate) fn transform(step: &StepDef) -> Result<Option<Box<dyn Transform + Sen
             separator_of(step, separator, *regex)?,
             into.clone(),
             *keep,
+        ))),
+        StepKind::DetectLastRow { column } => Some(Box::new(crate::transform::DetectLastRow::new(
+            column.clone(),
         ))),
         StepKind::CloneRows {
             count,

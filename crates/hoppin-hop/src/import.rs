@@ -4964,6 +4964,36 @@ mod tests {
     }
 
     #[test]
+    fn detect_last_row_import_runs() {
+        let dir =
+            std::env::temp_dir().join(format!("hoppin-last-row-import-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let hpl = dir.join("last.hpl");
+        std::fs::write(&hpl, r#"<pipeline><info><name>last</name></info>
+<order><hop><from>source</from><to>last</to><enabled>Y</enabled></hop>
+<hop><from>last</from><to>output</to><enabled>Y</enabled></hop></order>
+<transform><name>source</name><type>DataGrid</type>
+<fields><field><name>name</name><type>String</type></field></fields>
+<data><line><item>東京</item></line><line><item>大阪</item></line></data></transform>
+<transform><name>last</name><type>DetectLastRow</type><resultfieldname>last</resultfieldname></transform>
+<transform><name>output</name><type>TextFileOutput</type>
+<file><name>out</name><extention>csv</extention></file><separator>,</separator><header>Y</header></transform>
+</pipeline>"#).unwrap();
+        let imported = import(&hpl, &[]).unwrap();
+        let definition = hoppin_engine::definition::parse(&imported.definition.to_toml()).unwrap();
+        let options = hoppin_engine::runner::RunOptions {
+            base_dir: dir.clone(),
+            ..Default::default()
+        };
+        let result = hoppin_engine::runner::run(&definition, &options).unwrap();
+        assert_eq!(result.report.rejected, 0);
+        let csv = std::fs::read_to_string(dir.join("out.csv")).unwrap();
+        assert!(csv.contains("東京,false"), "{csv}");
+        assert!(csv.contains("大阪,true"), "{csv}");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn clone_row_import_runs_with_flags_and_count() {
         let dir = std::env::temp_dir().join(format!("hoppin-clone-import-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();

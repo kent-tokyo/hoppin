@@ -327,6 +327,9 @@ pub(crate) fn standard(s: &Step, notes: &mut Vec<String>) -> Option<Result<Vec<S
         "MergeRows" => merge_rows(s),
         "DataGrid" | "RowGenerator" => grid(s, notes),
         "RandomValue" => random_value(s, notes),
+        "DetectLastRow" => Ok(vec![step(StepKind::DetectLastRow {
+            column: txt(e, "resultfieldname").map(str::to_string),
+        })]),
         "CloneRow" => (|| {
             let count_column = if flag(e, "nrcloneinfield") {
                 Some(

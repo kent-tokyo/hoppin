@@ -775,3 +775,44 @@ file = "out.csv"
     );
     std::fs::remove_dir_all(d).unwrap();
 }
+
+#[test]
+fn detect_last_row_handles_empty_single_and_multiple_rows() {
+    for (name, input, expected) in [
+        ("empty", "name\n", "name,last\n"),
+        ("single", "name\n東京\n", "name,last\n東京,true\n"),
+        (
+            "multiple",
+            "name\n東京\n大阪\n",
+            "name,last\n東京,false\n大阪,true\n",
+        ),
+    ] {
+        let d = dir(name);
+        std::fs::write(d.join("in.csv"), input).unwrap();
+        let def = parse(
+            r#"
+[[steps]]
+name = "read"
+type = "csv-input"
+file = "in.csv"
+[[steps]]
+name = "last"
+type = "detect-last-row"
+column = "last"
+[[steps]]
+name = "write"
+type = "csv-output"
+file = "out.csv"
+"#,
+        )
+        .unwrap();
+        let def = parse(&def.to_toml()).unwrap();
+        let result = run(&def, &opts(&d)).unwrap();
+        assert_eq!(result.report.rejected, 0);
+        assert_eq!(
+            std::fs::read_to_string(d.join("out.csv")).unwrap(),
+            expected
+        );
+        std::fs::remove_dir_all(d).unwrap();
+    }
+}

@@ -425,6 +425,10 @@ pub enum StepKind {
         /// doubled one is one character.
         enclosure: Option<String>,
     },
+    /// Marks the last row of an input stream.
+    DetectLastRow {
+        column: Option<String>,
+    },
     /// The input row and a configured number of copies.
     CloneRows {
         count: i64,
@@ -630,6 +634,7 @@ pub const STEP_TYPES: &[&str] = &[
     "split",
     "split-rows",
     "clone-rows",
+    "detect-last-row",
     "json-explode",
     "pivot",
     "unpivot",
@@ -715,6 +720,7 @@ impl StepKind {
             StepKind::Mask(_) => "mask",
             StepKind::Split { .. } => "split",
             StepKind::SplitRows { .. } => "split-rows",
+            StepKind::DetectLastRow { .. } => "detect-last-row",
             StepKind::CloneRows { .. } => "clone-rows",
             StepKind::JsonExplode { .. } => "json-explode",
             StepKind::Pivot { .. } => "pivot",
@@ -1297,6 +1303,7 @@ pub fn step_keys(ty: &str) -> Option<&'static [&'static str]> {
             "number",
             "enclosure",
         ],
+        "detect-last-row" => &["column"],
         "clone-rows" => &["count", "count-column", "flag", "number"],
         "json-explode" => &["column", "path", "fields", "number", "keep-empty", "keep"],
         "pivot" => &["key", "value", "aggregate", "columns", "group", "memory"],
@@ -2098,6 +2105,9 @@ fn parse_step(t: &Table, n: usize) -> Result<StepDef, String> {
                 }
             }
         }
+        "detect-last-row" => StepKind::DetectLastRow {
+            column: opt("column")?,
+        },
         "clone-rows" => {
             let count_column = opt("count-column")?;
             let count = match get("count") {
@@ -3316,6 +3326,7 @@ impl PipelineDef {
                     opt(&mut o, "number", number);
                     opt(&mut o, "enclosure", enclosure);
                 }
+                StepKind::DetectLastRow { column } => opt(&mut o, "column", column),
                 StepKind::CloneRows {
                     count,
                     count_column,

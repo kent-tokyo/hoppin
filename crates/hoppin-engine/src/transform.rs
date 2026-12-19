@@ -1056,6 +1056,56 @@ impl Transform for Split {
     }
 }
 
+/// Adds a marker to the last input row, keeping at most one row in memory.
+pub struct DetectLastRow {
+    column: Option<String>,
+    pending: Option<Row>,
+}
+
+impl DetectLastRow {
+    pub fn new(column: Option<String>) -> Self {
+        Self {
+            column,
+            pending: None,
+        }
+    }
+
+    fn mark(&self, mut row: Row, last: bool) -> Row {
+        if self.column.is_some() {
+            row.values.push(Value::Bool(last));
+        }
+        row
+    }
+}
+
+impl Transform for DetectLastRow {
+    fn output_schema(&mut self, input: &Schema) -> Result<Schema, DataError> {
+        let mut fields = input.fields.clone();
+        if let Some(name) = &self.column {
+            if input.index_of(name).is_some() {
+                return Err(DataError::new(
+                    Location::default(),
+                    format!("the rows already have a column `{name}`"),
+                ));
+            }
+            fields.push(Field::new(name.clone(), DataType::Boolean));
+        }
+        Ok(Schema::new(fields))
+    }
+
+    fn apply(&mut self, row: Row) -> Result<Outcome, DataError> {
+        Ok(match self.pending.replace(row) {
+            Some(previous) => Outcome::Keep(self.mark(previous, false)),
+            None => Outcome::Hold,
+        })
+    }
+
+    fn finish(&mut self) -> Result<Rows<'_>, DataError> {
+        let row = self.pending.take().map(|row| self.mark(row, true));
+        Ok(Box::new(row.into_iter().map(Ok)))
+    }
+}
+
 /// Emits the input row followed by the requested number of copies.
 pub struct CloneRows {
     count: i64,
