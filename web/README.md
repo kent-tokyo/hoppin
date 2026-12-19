@@ -4,6 +4,10 @@ Hoppin web UI: Svelte 5 + TypeScript + Vite. `npm run build` writes to
 `crates/hoppin-server/ui-dist/`, which `hoppin-server` embeds in the binary
 (`rust-embed`), so `hoppin serve` is a single file.
 
+## Mapping joins and lookups
+
+The inspector for a `join` or `lookup` edits key pairs; a lookup also edits the reference columns and their output names. Connect both input steps on the canvas and set their source names in the step settings. When a `calc` step immediately follows a join or lookup, the same controls appear alongside its expression mapping and live preview. Hand-written settings that cannot be represented as string lists or tables remain in the raw settings; cross joins do not take keys.
+
 ## Develop
 
 ```sh
