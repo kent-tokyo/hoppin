@@ -171,3 +171,25 @@ output cannot prepare or this load fails.
 Rows are first inserted in batches into a temporary Snowflake table. This
 pipeline output does not yet use the S3 bulk-load path. Key-based output modes
 and period replacement are not yet supported here.
+
+## Load existing stage files
+
+`hoppin snowflake-copy` loads files already present in a named Snowflake stage,
+user stage (`@~`) or table stage (`@%TABLE`). It prints the COPY statement
+unless `--execute` is supplied. For example:
+
+```sh
+hoppin snowflake-copy --table SALES.PUBLIC.ORDERS \
+  --stage @SALES.PUBLIC.MY_STAGE/incoming/ --format parquet \
+  --file part-0001.parquet --execute
+```
+
+CSV, JSON, Parquet, Avro, ORC and XML use Snowflake's default format options.
+Each `--file` names a file relative to the stage path. Include a trailing `/`
+on the stage path when selecting files inside a folder, since Snowflake does
+not insert a separator automatically. Omitting all `--file`
+options loads every eligible file under the specified path. Snowflake's normal
+load history determines whether previously loaded files are skipped. Files are
+not removed, and `ON_ERROR = ABORT_STATEMENT` stops the load on errors. COPY
+returns its per-file results as CSV on standard output. Specify a path using
+letters, digits, hyphen, underscore, dot and slash.
