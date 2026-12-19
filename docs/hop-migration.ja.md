@@ -12,6 +12,8 @@ hoppin hop analyze ./hop-project/pipelines/sales.hpl
 hoppin hop analyze --env ./environments/dev.json --json ./hop-project > report.json
 ```
 
+画面の **Hop 移行** では、この JSON をブラウザー内で開き、全ファイル・解析済み別の取り込み率、警告なし率、警告の影響、ファイル別の診断を確認できる。Hop カバレッジ成果物の `fixed-output-results.json` も開けるが、その一致率と実行率は解析ファイルとは別の固定テストケースとして表示する。同時に開いただけでは同じ実行の結果とは限らないため、比較前にリビジョンと対象群を確認する。この画面自体はプロジェクトの解析やテストの実行を行わない。
+
 フォルダー以下のすべての `.hpl`（パイプライン）と `.hwf`（ワークフロー）、およびプロジェクト設定を読み込み、次を表示する。
 
 - **件数**: パイプライン、ワークフロー、Transform（うち現在 Hoppin に同等機能があるもの）、ワークフローのアクション。
