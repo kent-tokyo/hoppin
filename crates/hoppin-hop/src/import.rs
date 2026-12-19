@@ -3171,7 +3171,7 @@ fn select_values(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>, Stri
                 {
                     let timed = t == "Timestamp" || mask.contains(['H', 'm', 's']);
                     if t == "Timestamp" {
-                        notes.push(format!("{}: JDBC timestamps in standard fixed-width format are accepted before the mask; Java overflow normalization, variable-width fields and time-zone behavior may differ", s.name));
+                        notes.push(format!("{}: JDBC timestamps with ordinary one- or two-digit fields are accepted before the mask; Java overflow normalization, unusual numeric fields and time-zone behavior may differ", s.name));
                     }
                     dates.push((
                         name.to_string(),

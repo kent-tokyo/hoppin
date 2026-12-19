@@ -1251,31 +1251,47 @@ pub(crate) fn midnight(d: Date) -> Timestamp {
     }
 }
 
-/// The strictly valid, fixed-width JDBC timestamp subset that Hop tries
-/// before the declared mask. Java also normalizes overflow and depends on
-/// the JVM time zone; importers warn that those cases can differ.
+/// The valid, non-overflowing JDBC timestamp subset that Hop tries before
+/// the declared mask. Java also normalizes overflow and depends on the JVM
+/// time zone; importers warn that those cases can differ.
 fn hop_jdbc_timestamp(value: &str) -> Option<Timestamp> {
-    let text = value.trim();
-    let b = text.as_bytes();
-    if b.len() < 19
-        || b[4] != b'-'
-        || b[7] != b'-'
-        || b[10] != b' '
-        || b[13] != b':'
-        || b[16] != b':'
-        || ![0, 1, 2, 3, 5, 6, 8, 9, 11, 12, 14, 15, 17, 18]
-            .into_iter()
-            .all(|i| b[i].is_ascii_digit())
-        || (b.len() > 19
-            && (b[19] != b'.'
-                || b.len() == 20
-                || b.len() > 29
-                || !b[20..].iter().all(u8::is_ascii_digit)))
-    {
+    fn digits(s: &str, min: usize, max: usize) -> Option<u32> {
+        if (min..=max).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_digit()) {
+            s.parse().ok()
+        } else {
+            None
+        }
+    }
+    let (date, time) = value.trim().split_once(' ')?;
+    let mut date = date.split('-');
+    let year = digits(date.next()?, 4, 4)?;
+    let month = digits(date.next()?, 1, 2)?;
+    let day = digits(date.next()?, 1, 2)?;
+    if date.next().is_some() {
         return None;
     }
-    let result = parse_timestamp(text)?;
-    (result.second < 60).then_some(result)
+    let (whole, fraction) = match time.split_once('.') {
+        Some((hms, fraction)) => (hms, Some(fraction)),
+        None => (time, None),
+    };
+    let mut time = whole.split(':');
+    let hour = digits(time.next()?, 1, 2)?;
+    let minute = digits(time.next()?, 1, 2)?;
+    let second = digits(time.next()?, 1, 2)?;
+    if time.next().is_some() || hour > 23 || minute > 59 || second > 59 {
+        return None;
+    }
+    let nanos = match fraction {
+        Some(f) => digits(f, 1, 9)? * 10u32.pow(9 - f.len() as u32),
+        None => 0,
+    };
+    Some(Timestamp {
+        date: Date::new(year as u16, month as u8, day as u8)?,
+        hour: hour as u8,
+        minute: minute as u8,
+        second: second as u8,
+        nanos,
+    })
 }
 
 /// A date or timestamp from a value; text is read like input files
@@ -1833,6 +1849,10 @@ mod tests {
         let masked = calc("hop_to_timestamp('01-02-2026 03:04:05', 'MM-dd-yyyy HH:mm:ss')");
         assert_eq!(jdbc.to_string(), "2026-01-02 03:04:05.123");
         assert_eq!(masked.to_string(), "2026-01-02 03:04:05");
+        assert_eq!(
+            calc("hop_to_timestamp('2026-1-2 1:2:3.004', 'MM-dd-yyyy HH:mm:ss')").to_string(),
+            "2026-01-02 01:02:03.004"
+        );
         let mut ordinary =
             parse("to_timestamp('2026-01-02 03:04:05', 'MM-dd-yyyy HH:mm:ss')").unwrap();
         ordinary.resolve(&schema()).unwrap();
@@ -1840,6 +1860,9 @@ mod tests {
         assert!(hop_jdbc_timestamp("2026-02-30 03:04:05").is_none());
         assert!(hop_jdbc_timestamp("2026-01-02T03:04:05").is_none());
         assert!(hop_jdbc_timestamp("2026-01-02 03:04:60").is_none());
+        assert!(hop_jdbc_timestamp("2026-001-02 03:04:05").is_none());
+        assert!(hop_jdbc_timestamp("2026-01-02 03:04").is_none());
+        assert!(hop_jdbc_timestamp("2026-01-02 03:04:05.").is_none());
         assert!(hop_jdbc_timestamp("2026-01-02 03:04:05.1234567890").is_none());
         let mut invalid = parse("hop_to_timestamp('bad', 'MM-dd-yyyy HH:mm:ss')").unwrap();
         invalid.resolve(&Schema::new(vec![])).unwrap();
