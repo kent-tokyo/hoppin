@@ -447,8 +447,8 @@ export const DB_STEPS = new Set(['db-input', 'db-output', 'db-lookup', 'dimensio
 
 export type FieldKind = 'text' | 'bool' | 'int' | 'raw';
 
-const BOOL_KEYS = new Set(['header', 'truncate', 'all', 'contains', 'reset', 'parallel', 'subfolders', 'to-file', 'overwrite', 'fail-if-none', 'fail-if-exists', 'append', 'keep-empty', 'compact', 'empty-elements']);
-const INT_KEYS = new Set(['header-row', 'start', 'increment', 'max', 'retries', 'retry-wait', 'seconds', 'page-start', 'max-pages', 'repeat', 'threshold', 'limit']);
+const BOOL_KEYS = new Set(['header', 'truncate', 'all', 'contains', 'reset', 'parallel', 'subfolders', 'to-file', 'overwrite', 'fail-if-none', 'fail-if-exists', 'append', 'keep-empty', 'compact', 'empty-elements', 'outer', 'execute', 'keep-input', 'insecure']);
+const INT_KEYS = new Set(['header-row', 'start', 'increment', 'max', 'retries', 'retry-wait', 'seconds', 'page-start', 'max-pages', 'repeat', 'threshold', 'limit', 'idle-ms', 'max-ms', 'max-rows', 'group-size']);
 
 /** How a setting is edited: text, a yes / no choice, a whole number or TOML. */
 export function fieldKind(type: string, key: string): FieldKind {
