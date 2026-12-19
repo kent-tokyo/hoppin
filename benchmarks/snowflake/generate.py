@@ -13,8 +13,10 @@ def main():
     parser.add_argument('--seed', type=int, default=20261219)
     parser.add_argument('--period', default='202612')
     args = parser.parse_args()
-    if args.rows < 0 or len(args.period) != 6 or not args.period.isascii() or not args.period.isdigit():
-        parser.error('rows must be nonnegative and period must be six ASCII digits')
+    if (args.rows < 0 or len(args.period) != 6 or not args.period.isascii()
+            or not args.period.isdigit() or args.period[:4] == '0000'
+            or not 1 <= int(args.period[4:]) <= 12):
+        parser.error('rows must be nonnegative and period must be a valid YYYYMM')
     random_source = random.Random(args.seed)
     total_cents = 0
     with args.output.open('x', encoding='utf-8', newline='') as output:
