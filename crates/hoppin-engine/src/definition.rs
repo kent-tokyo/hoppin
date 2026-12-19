@@ -646,6 +646,10 @@ pub enum StepKind {
     },
     /// A query or statement run once per row (`?` from columns).
     DbQuery(Box<crate::db_query::DbQueryOptions>),
+    /// Replace null values according to each field's type.
+    IfNullType {
+        values: Vec<(String, String)>,
+    },
     /// Carries values down to the next rows (fill down).
     Repeat {
         group: Vec<String>,
@@ -817,6 +821,7 @@ pub const STEP_TYPES: &[&str] = &[
     "unpivot",
     "window",
     "repeat",
+    "if-null-type",
     "db-query",
     "diff",
     "dimension",
@@ -910,6 +915,7 @@ impl StepKind {
             StepKind::Unpivot { .. } => "unpivot",
             StepKind::Window { .. } => "window",
             StepKind::Repeat { .. } => "repeat",
+            StepKind::IfNullType { .. } => "if-null-type",
             StepKind::DbQuery(_) => "db-query",
             StepKind::Diff { .. } => "diff",
             StepKind::Dimension(_) => "dimension",
@@ -1527,6 +1533,7 @@ pub fn step_keys(ty: &str) -> Option<&'static [&'static str]> {
         "unpivot" => &["key", "value", "columns"],
         "window" => &["group", "columns"],
         "repeat" => &["group", "columns"],
+        "if-null-type" => &["values"],
         "db-query" => &[
             "url",
             "query",
@@ -2694,6 +2701,28 @@ fn parse_step(t: &Table, n: usize) -> Result<StepDef, String> {
                     Some(_) => return Err(format!("{what}: `keep-input` must be true or false")),
                 },
             }))
+        }
+        "if-null-type" => {
+            let values = pairs(req("values")?, "values").map_err(|e| format!("{what}: {e}"))?;
+            if values.is_empty() {
+                return Err(format!("{what}: at least one type is required"));
+            }
+            for (kind, _) in &values {
+                if ![
+                    "String",
+                    "Integer",
+                    "Number",
+                    "BigNumber",
+                    "Boolean",
+                    "Date",
+                    "Timestamp",
+                ]
+                .contains(&kind.as_str())
+                {
+                    return Err(format!("{what}: unsupported value type `{kind}`"));
+                }
+            }
+            StepKind::IfNullType { values }
         }
         "repeat" => {
             let example = r#"columns = [{ to = "店舗", from = "店舗", when = "not-null" }]"#;
@@ -3958,6 +3987,13 @@ impl PipelineDef {
                             let _ = writeln!(o, "{k} = {}", q(c));
                         }
                     }
+                }
+                StepKind::IfNullType { values } => {
+                    let items: Vec<String> = values
+                        .iter()
+                        .map(|(a, b)| format!("{} = {}", key(a), q(b)))
+                        .collect();
+                    let _ = writeln!(o, "values = {{ {} }}", items.join(", "));
                 }
                 StepKind::Repeat { group, columns } => {
                     if !group.is_empty() {
