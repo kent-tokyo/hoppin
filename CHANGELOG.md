@@ -13,6 +13,7 @@ The macOS Python wheel can exchange Arrow batches with PyArrow 24 without termin
 
 ### Added
 
+- Web editor: labels for the `db-query`, `kafka-input`, `kafka-output` and `mask` steps and the workflow actions `download`, `repeat` and `end-repeat`; `idle-ms`, `max-ms`, `max-rows` and `group-size` are whole numbers; `outer`, `execute`, `keep-input` and `insecure` are yes / no choices. ([#170])
 - Python: `hoppin.analyze_hop(folder)` analyses a whole Apache Hop project like `hoppin hop analyze`: each file's status, `counts()`, `rate`, `blockers()` (what stops the most files first), `to_pandas()`, `import_all(save=True)` for every ready file, and a summary table in Jupyter ([#192]).
 - Expression functions `workdays_between(from, to)` (Monday to Friday, both days counted), `base64_encode(s)` and `base64_decode(s)`; Hop's Calculator DATE_WORKING_DIFF, BASE64_ENCODE(_PADDED), BASE64_DECODE and Formula NETWORKDAYS import into them ([#191]).
 - `mask` step: replaces personal data with a prefix, a running number (or a UUID) and a suffix, the same value always the same masked value with `remember`, also across columns that share a `pattern`; or blanks it (`value = "null"` / `"empty"`). Hop's Mask fields imports into it, with its masking patterns kept in memory or not at all (patterns kept in a database table are not supported yet). Hop transforms unit tests: 80 of 86 pass (from 78) ([#190]).
@@ -789,6 +790,7 @@ First published release (`hoppin` (CLI, `cargo install hoppin`), `hoppin-core`, 
 [0.1.0]: https://github.com/kent-tokyo/hoppin/releases/tag/v0.1.0
 [0.0.3]: https://github.com/kent-tokyo/hoppin/releases/tag/v0.0.3
 [0.0.2]: https://github.com/kent-tokyo/hoppin/releases/tag/v0.0.2
+[#170]: https://github.com/kent-tokyo/hoppin/pull/170
 [#150]: https://github.com/kent-tokyo/hoppin/pull/150
 [#1]: https://github.com/kent-tokyo/hoppin/pull/1
 [#2]: https://github.com/kent-tokyo/hoppin/pull/2
