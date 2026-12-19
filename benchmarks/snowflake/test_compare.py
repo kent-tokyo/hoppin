@@ -2,6 +2,7 @@ import csv
 import decimal
 import hashlib
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -130,6 +131,37 @@ class S3FixtureTest(unittest.TestCase):
         inputs = [t for t in excel.findall('transform') if t.findtext('type') == 'ExcelInput']
         self.assertEqual(len(inputs), 1)
         self.assertEqual(inputs[0].findtext('file/name'), '${BENCH_INPUT}')
+
+
+class HopSafetyTest(unittest.TestCase):
+    def test_rejects_overlapping_tables_before_running_hop(self):
+        script = Path(__file__).with_name('run-hop.sh')
+        env = os.environ.copy()
+        env.update({
+            'HOP_HOME': '/nonexistent', 'HOP_JAVA_HOME': '/nonexistent',
+            'HOP_PROJECT': '/nonexistent', 'HOP_JDBC_DIR': '/nonexistent',
+            'HOPPIN_SNOWFLAKE_DATABASE': 'testdb', 'HOPPIN_SNOWFLAKE_SCHEMA': 'public',
+            'BENCH_INPUT': '/nonexistent', 'BENCH_SCHEMA': 'public',
+            'BENCH_STAGE_TABLE': 'stage', 'BENCH_TARGET_TABLE': 'testdb.public.stage',
+            'BENCH_HISTORY_TABLE': 'testdb.public.history', 'BENCH_ROWS': '1', 'BENCH_SUM': '1',
+            'BENCH_JAVA_CLASSES': '/nonexistent', 'BENCH_JDBC_JAR': '/nonexistent',
+            'BENCH_S3_BUCKET': 'dedicated-test-bucket', 'BENCH_S3_STAGE': '@testdb.public.stage',
+        })
+        for mode in ('run', 'run-s3', 'run-s3-excel'):
+            for target in ('stage', 'PUBLIC.stage', 'TESTDB.PUBLIC.STAGE'):
+                with self.subTest(mode=mode, target=target):
+                    env['BENCH_TARGET_TABLE'] = target
+                    result = subprocess.run(['bash', str(script), mode], env=env,
+                                            capture_output=True, text=True)
+                    self.assertEqual(result.returncode, 2)
+                    self.assertIn('tables must be distinct', result.stderr)
+                    self.assertNotIn('No such file', result.stderr)
+        env['BENCH_TARGET_TABLE'] = 'another'
+        env['BENCH_HISTORY_TABLE'] = 'PUBLIC.STAGE'
+        result = subprocess.run(['bash', str(script), 'run-s3'], env=env,
+                                capture_output=True, text=True)
+        self.assertEqual(result.returncode, 2)
+        self.assertIn('tables must be distinct', result.stderr)
 
 
 if __name__ == '__main__':

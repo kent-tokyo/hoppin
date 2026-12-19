@@ -5,6 +5,33 @@ set -euo pipefail
 : "${BENCH_ROWS:?}" "${BENCH_SUM:?}" "${BENCH_HISTORY_TABLE:?}" "${BENCH_JAVA_CLASSES:?}" "${BENCH_JDBC_JAR:?}"
 script_dir=$(cd "$(dirname "$0")" && pwd)
 stage_table="${BENCH_SCHEMA}.${BENCH_STAGE_TABLE}"
+# The staging table is truncated before the Java helper runs. Resolve each
+# unquoted name against the session defaults and reject any overlap first.
+: "${HOPPIN_SNOWFLAKE_DATABASE:?}" "${HOPPIN_SNOWFLAKE_SCHEMA:?}"
+identifier='^[A-Za-z_][A-Za-z0-9_]*$'
+qualified_identifier='^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*){0,2}$'
+for part in "$HOPPIN_SNOWFLAKE_DATABASE" "$HOPPIN_SNOWFLAKE_SCHEMA" "$BENCH_SCHEMA" "$BENCH_STAGE_TABLE"; do
+  [[ "$part" =~ $identifier ]] || { echo 'invalid session or staging identifier' >&2; exit 2; }
+done
+canonical_table() {
+  local input="$1" first second third
+  [[ "$input" =~ $qualified_identifier ]] || { echo 'invalid table identifier' >&2; return 2; }
+  IFS=. read -r first second third <<< "$input"
+  if [[ -n "$third" ]]; then
+    printf '%s.%s.%s' "$first" "$second" "$third"
+  elif [[ -n "$second" ]]; then
+    printf '%s.%s.%s' "$HOPPIN_SNOWFLAKE_DATABASE" "$first" "$second"
+  else
+    printf '%s.%s.%s' "$HOPPIN_SNOWFLAKE_DATABASE" "$HOPPIN_SNOWFLAKE_SCHEMA" "$first"
+  fi | tr '[:lower:]' '[:upper:]'
+}
+stage_identity=$(canonical_table "$stage_table")
+target_identity=$(canonical_table "$BENCH_TARGET_TABLE")
+history_identity=$(canonical_table "$BENCH_HISTORY_TABLE")
+if [[ "$stage_identity" == "$target_identity" || "$stage_identity" == "$history_identity" || "$target_identity" == "$history_identity" ]]; then
+  echo 'staging, target, and history tables must be distinct' >&2
+  exit 2
+fi
 java_args=(--add-opens=java.base/java.nio=ALL-UNNAMED -cp "${BENCH_JAVA_CLASSES}:${BENCH_JDBC_JAR}" HopReplace)
 case "${1:-}" in
   run)

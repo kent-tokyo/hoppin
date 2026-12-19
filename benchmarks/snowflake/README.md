@@ -47,8 +47,11 @@ Set `BENCH_INPUT`, `BENCH_SCHEMA`, `BENCH_STAGE_TABLE`, `BENCH_TARGET_TABLE`,
 `BENCH_PERIOD`, `BENCH_ROWS`, `BENCH_SUM`, and `BENCH_HISTORY_TABLE`. The source must contain the
 three CSV columns PERIOD, DESCRIPTION and AMOUNT for one period. The staging
 and target tables must already exist and have compatible columns. Stage and
-target must be distinct. The staging table is truncated on each run. Use only
-dedicated benchmark tables. Run `bash benchmarks/snowflake/run-hop.sh run` and
+target and history tables must be distinct, including when names are qualified
+differently. Only simple unquoted identifiers are supported. The staging table
+is truncated on each run. Use only dedicated benchmark tables. The Hop connection
+must use the same database and schema as `HOPPIN_SNOWFLAKE_DATABASE` and
+`HOPPIN_SNOWFLAKE_SCHEMA`, which are used to resolve table names for safety checks. Run `bash benchmarks/snowflake/run-hop.sh run` and
 use the same script with `verify` as the comparison runner's verification
 command. Use `verify-full` to compare all stage and target rows, including
 duplicates and NULLs, after the benchmark. The stage must still contain the
