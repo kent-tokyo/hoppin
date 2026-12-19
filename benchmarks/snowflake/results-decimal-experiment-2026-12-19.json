@@ -1,0 +1,124 @@
+{
+  "input_sha256": "0614f1fc49dce63d9c2b6b662ababf119c953d92f8cd9114de1da0751e4a5f35",
+  "input_bytes": 280000027,
+  "warmup": 1,
+  "runs": 5,
+  "seed": 20261219,
+  "execution_order": [
+    {
+      "round": 1,
+      "variant": "baseline",
+      "warmup": true,
+      "seconds": 16.561201667
+    },
+    {
+      "round": 1,
+      "variant": "decimal-fast-path",
+      "warmup": true,
+      "seconds": 16.702185667
+    },
+    {
+      "round": 2,
+      "variant": "decimal-fast-path",
+      "warmup": false,
+      "seconds": 16.193859292
+    },
+    {
+      "round": 2,
+      "variant": "baseline",
+      "warmup": false,
+      "seconds": 16.534811666
+    },
+    {
+      "round": 3,
+      "variant": "baseline",
+      "warmup": false,
+      "seconds": 16.227512458
+    },
+    {
+      "round": 3,
+      "variant": "decimal-fast-path",
+      "warmup": false,
+      "seconds": 16.834600875
+    },
+    {
+      "round": 4,
+      "variant": "decimal-fast-path",
+      "warmup": false,
+      "seconds": 16.553766583
+    },
+    {
+      "round": 4,
+      "variant": "baseline",
+      "warmup": false,
+      "seconds": 16.128335458
+    },
+    {
+      "round": 5,
+      "variant": "baseline",
+      "warmup": false,
+      "seconds": 20.957892333
+    },
+    {
+      "round": 5,
+      "variant": "decimal-fast-path",
+      "warmup": false,
+      "seconds": 17.198688375
+    },
+    {
+      "round": 6,
+      "variant": "decimal-fast-path",
+      "warmup": false,
+      "seconds": 16.058741541
+    },
+    {
+      "round": 6,
+      "variant": "baseline",
+      "warmup": false,
+      "seconds": 17.757370959
+    }
+  ],
+  "sample_memory": true,
+  "peak_rss_bytes": {
+    "baseline": [
+      68386816,
+      72384512,
+      63815680,
+      67239936,
+      66371584
+    ],
+    "decimal-fast-path": [
+      66879488,
+      72318976,
+      66617344,
+      69697536,
+      66977792
+    ]
+  },
+  "variants": {
+    "baseline": {
+      "seconds": [
+        16.534811666,
+        16.227512458,
+        16.128335458,
+        20.957892333,
+        17.757370959
+      ],
+      "median_seconds": 16.534811666,
+      "min_seconds": 16.128335458,
+      "max_seconds": 20.957892333
+    },
+    "decimal-fast-path": {
+      "seconds": [
+        16.193859292,
+        16.834600875,
+        16.553766583,
+        17.198688375,
+        16.058741541
+      ],
+      "median_seconds": 16.553766583,
+      "min_seconds": 16.058741541,
+      "max_seconds": 17.198688375
+    }
+  }
+}
