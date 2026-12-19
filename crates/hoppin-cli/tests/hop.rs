@@ -1226,6 +1226,7 @@ fn hop_yaml_official_golden_tests() {
         "0088-yaml-input-list-validate UNIT",
         "0088-yaml-input-multi-level UNIT",
         "0088-yaml-input-multidoc-validate UNIT",
+        "0088-yaml-input-field-validate UNIT",
     ] {
         let input = tests.join(format!("{name}.json"));
         let (ok, out, err) = hoppin(&["hop", "import", input.to_str().unwrap()]);
@@ -1234,5 +1235,51 @@ fn hop_yaml_official_golden_tests() {
         let (ok, out, err) = hoppin(&["test", imported.to_str().unwrap()]);
         assert!(ok, "{name}: {out}{err}");
     }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn import_yaml_field_with_array_path_and_preserve_input() {
+    let dir = std::env::temp_dir().join(format!(
+        "hoppin-hop-yaml-field-wildcard-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("yaml-field.hpl");
+    let xml = r#"<pipeline><info><name>YAML field</name></info>
+<order><hop><from>grid</from><to>yaml</to><enabled>Y</enabled></hop><hop><from>yaml</from><to>out</to><enabled>Y</enabled></hop></order>
+<transform><name>grid</name><type>DataGrid</type><fields>
+<field><name>id</name><type>Integer</type></field><field><name>doc</name><type>String</type></field></fields>
+<data><line><item>7</item><item>items: [{name: Tokyo}, {name: Osaka}]</item></line></data></transform>
+<transform><name>yaml</name><type>YamlInput</type><IsInFields>Y</IsInFields><IsAFile>N</IsAFile><YamlField>doc</YamlField><fields>
+<field><name>city</name><path>$.items[*].name</path><type>String</type></field></fields></transform>
+<transform><name>out</name><type>TextFileOutput</type><file><name>result</name><extention>csv</extention></file><separator>,</separator><header>Y</header></transform>
+</pipeline>"#;
+    std::fs::write(&path, xml).unwrap();
+    let (ok, stdout, stderr) = hoppin(&["hop", "import", path.to_str().unwrap()]);
+    assert!(ok, "{stdout}{stderr}");
+    let definition = dir.join("yaml-field.hoppin.toml");
+    let (ok, stdout, stderr) = hoppin(&["run", definition.to_str().unwrap()]);
+    assert!(ok, "{stdout}{stderr}");
+    let output = std::fs::read_to_string(dir.join("result.csv")).unwrap();
+    let mut csv = csv::Reader::from_reader(output.as_bytes());
+    assert_eq!(
+        csv.headers().unwrap().iter().collect::<Vec<_>>(),
+        ["id", "doc", "city"]
+    );
+    let rows: Vec<_> = csv.records().map(Result::unwrap).collect();
+    assert_eq!(rows.len(), 2);
+    assert_eq!((rows[0].get(0), rows[0].get(2)), (Some("7"), Some("Tokyo")));
+    assert_eq!((rows[1].get(0), rows[1].get(2)), (Some("7"), Some("Osaka")));
+    let invalid = dir.join("invalid.hpl");
+    std::fs::write(
+        &invalid,
+        xml.replace("$.items[*].name", "$.items[?(@.name)].name"),
+    )
+    .unwrap();
+    let (ok, _, _) = hoppin(&["hop", "import", invalid.to_str().unwrap()]);
+    assert!(!ok);
+    assert!(!dir.join("invalid.hoppin.toml").exists());
     std::fs::remove_dir_all(dir).unwrap();
 }

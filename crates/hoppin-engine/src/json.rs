@@ -294,7 +294,7 @@ fn last_text(v: &mut J) -> Option<&mut String> {
 /// of the one document's list (or the list at `at`). A plain value in a
 /// list becomes a row with it in the only column asked for (`value` when
 /// none or several are).
-fn yaml_items(text: &str, at: Option<&str>, columns: &[String]) -> Result<Vec<J>, String> {
+fn yaml_documents(text: &str) -> Result<Vec<J>, String> {
     let mut docs: Vec<J> =
         serde_saphyr::from_multiple(text).map_err(|e| format!("not valid YAML: {e}"))?;
     docs.retain(|d| !d.is_null());
@@ -313,6 +313,11 @@ fn yaml_items(text: &str, at: Option<&str>, columns: &[String]) -> Result<Vec<J>
             last.pop();
         }
     }
+    Ok(docs)
+}
+
+fn yaml_items(text: &str, at: Option<&str>, columns: &[String]) -> Result<Vec<J>, String> {
+    let mut docs = yaml_documents(text)?;
     let doc = match docs.len() {
         0 => return Ok(Vec::new()),
         1 => docs.pop().expect("one"),
@@ -367,43 +372,132 @@ fn contains_nested_array(v: &J) -> bool {
     }
 }
 
+/// Dotted keys and array wildcards; filters and recursive descent are refused.
+fn hop_yaml_path(path: &str) -> Result<Vec<Vec<crate::funcs::JsonStep>>, String> {
+    let p = path.trim().strip_prefix('$').unwrap_or(path.trim());
+    if p.is_empty() {
+        return Err("a YAML field path is required".into());
+    }
+    let mut parts = Vec::new();
+    for part in p.split("[*]") {
+        if part.contains(['[', ']', '*', '?', '(', ')', '@', '$'])
+            || part.contains("..")
+            || part.ends_with('.')
+        {
+            return Err("only dotted keys and [*] array wildcards are supported".into());
+        }
+        parts.push(crate::funcs::json_path(part)?);
+    }
+    if parts.iter().all(Vec::is_empty) {
+        return Err("a YAML field path is required".into());
+    }
+    Ok(parts)
+}
+
+fn hop_yaml_values<'a>(doc: &'a J, path: &str, list_element: bool) -> Vec<&'a J> {
+    let path = if list_element {
+        path.strip_prefix("$[*]").unwrap_or(path)
+    } else {
+        path
+    };
+    let Ok(parts) = hop_yaml_path(path) else {
+        return Vec::new();
+    };
+    let mut current = vec![doc];
+    for (i, part) in parts.iter().enumerate() {
+        if i > 0 {
+            current = current
+                .into_iter()
+                .flat_map(|v| match v {
+                    J::Array(a) => a.iter().collect::<Vec<_>>(),
+                    J::Object(m) => m.values().collect(),
+                    _ => Vec::new(),
+                })
+                .collect();
+        }
+        current = current
+            .into_iter()
+            .map(|v| crate::funcs::json_follow(v, part).unwrap_or(&J::Null))
+            .collect();
+    }
+    current
+        .into_iter()
+        .flat_map(|v| match v {
+            J::Array(a) => a.iter().collect::<Vec<_>>(),
+            _ => vec![v],
+        })
+        .collect()
+}
+
 /// Hop reads each selected field as a list, zips the lists to the longest,
 /// broadcasts singleton values, and fills missing positions with nulls.
 fn hop_yaml_items(text: &str, at: Option<&str>, columns: &[String]) -> Result<Vec<J>, String> {
     if columns.is_empty() {
         return Err("hop-yaml requires explicit columns".into());
     }
-    let docs = yaml_items(text, at, columns)?;
+    for path in columns {
+        hop_yaml_path(path)?;
+    }
+    let docs = yaml_documents(text)?;
     let mut rows = Vec::new();
-    for doc in docs {
-        let fields: Vec<Vec<J>> = columns
-            .iter()
-            .map(|path| match value_at(&doc, path) {
-                Some(J::Array(a)) if !a.is_empty() => a.clone(),
-                Some(J::Array(_)) | None | Some(J::Null) => vec![J::Null],
-                Some(v) => vec![v.clone()],
-            })
-            .collect();
-        let count = fields.iter().map(Vec::len).max().unwrap_or(1);
-        for index in 0..count {
-            let mut row = Map::new();
-            for (name, values) in columns.iter().zip(&fields) {
-                let v = if values.len() == 1 {
-                    &values[0]
-                } else {
-                    values.get(index).unwrap_or(&J::Null)
-                };
-                if contains_nested_array(v) {
-                    return Err("hop-yaml nested list values are not supported yet".into());
-                }
-                let v = if v.is_object() {
-                    J::String(hop_yaml_text(v))
-                } else {
-                    v.clone()
-                };
-                row.insert(name.clone(), v);
+    for document in docs {
+        let list_document = at.is_none() && document.is_array();
+        let items = if at.is_some() {
+            items_at(document, at)?
+        } else {
+            match document {
+                J::Array(a) => a,
+                other => vec![other],
             }
-            rows.push(J::Object(row));
+        };
+        for doc in items {
+            let doc = match doc {
+                J::Object(_) => doc,
+                other => {
+                    let mut map = Map::new();
+                    map.insert(
+                        if columns.len() == 1 {
+                            columns[0].clone()
+                        } else {
+                            "value".into()
+                        },
+                        other,
+                    );
+                    J::Object(map)
+                }
+            };
+            let fields: Vec<Vec<J>> = columns
+                .iter()
+                .map(|path| {
+                    let values = hop_yaml_values(&doc, path, list_document);
+                    if values.is_empty() {
+                        vec![J::Null]
+                    } else {
+                        values.into_iter().cloned().collect()
+                    }
+                })
+                .collect();
+            let count = fields.iter().map(Vec::len).max().unwrap_or(1);
+            for index in 0..count {
+                let mut row = Map::new();
+                for (name, values) in columns.iter().zip(&fields) {
+                    let v = if values.len() == 1 {
+                        &values[0]
+                    } else {
+                        values.get(index).unwrap_or(&J::Null)
+                    };
+                    if contains_nested_array(v) {
+                        return Err("hop-yaml nested list values are not supported yet".into());
+                    }
+                    let v = if v.is_object() {
+                        J::String(hop_yaml_text(v))
+                    } else {
+                        v.clone()
+                    };
+                    row.insert(name.clone(), v);
+                }
+                rows.push(J::Object(row));
+            }
         }
     }
     Ok(rows)
@@ -1086,6 +1180,99 @@ impl crate::transform::Transform for JsonExplode {
     }
 }
 
+/// Parse YAML in an input column and append the selected fields. Input rows
+/// are retained for every output row, matching Hop's field-input mode.
+pub struct YamlFields {
+    column: String,
+    fields: Vec<(String, String)>,
+    index: usize,
+}
+
+impl YamlFields {
+    pub fn new(column: String, fields: Vec<(String, String)>) -> Result<Self, String> {
+        if column.trim().is_empty() || fields.is_empty() {
+            return Err("yaml-fields needs a column and at least one field".into());
+        }
+        let mut names = std::collections::HashSet::new();
+        let mut normalized = Vec::new();
+        for (name, path) in fields {
+            if name.trim().is_empty() || !names.insert(name.clone()) {
+                return Err("yaml-fields output names must be nonempty and unique".into());
+            }
+            let path = path.trim().strip_prefix("$.").unwrap_or(path.trim());
+            hop_yaml_path(path).map_err(|e| format!("yaml-fields path for `{name}`: {e}"))?;
+            normalized.push((name, path.to_string()));
+        }
+        Ok(Self {
+            column,
+            fields: normalized,
+            index: 0,
+        })
+    }
+}
+
+impl crate::transform::Transform for YamlFields {
+    fn output_schema(&mut self, input: &Schema) -> Result<Schema, DataError> {
+        self.index = input.index_of(&self.column).ok_or_else(|| {
+            DataError::new(
+                Location::default(),
+                crate::suggest::unknown_column(&self.column, input),
+            )
+        })?;
+        let mut fields = input.fields.clone();
+        for (name, _) in &self.fields {
+            if fields.iter().any(|f| &f.name == name) {
+                return Err(DataError::new(
+                    Location::default(),
+                    format!("the rows already have a column `{name}`"),
+                ));
+            }
+            fields.push(Field::new(name.clone(), DataType::String));
+        }
+        Ok(Schema::new(fields))
+    }
+
+    fn apply(&mut self, row: Row) -> Result<crate::transform::Outcome, DataError> {
+        use crate::transform::Outcome;
+        let text = match &row.values[self.index] {
+            Value::Text(s) if !s.trim().is_empty() => s,
+            Value::Null | Value::Text(_) => return Ok(Outcome::Skip),
+            _ => {
+                return Ok(Outcome::Reject {
+                    row,
+                    reason: "the YAML field is not text".into(),
+                    column: Some(self.column.clone()),
+                });
+            }
+        };
+        let columns: Vec<String> = self.fields.iter().map(|(_, path)| path.clone()).collect();
+        let parsed = match hop_yaml_items(text, None, &columns) {
+            Ok(parsed) => parsed,
+            Err(error) => {
+                return Ok(Outcome::Reject {
+                    row,
+                    reason: error,
+                    column: Some(self.column.clone()),
+                });
+            }
+        };
+        let rows = parsed
+            .into_iter()
+            .map(|item| {
+                let mut values = row.values.clone();
+                for (_, path) in &self.fields {
+                    values.push(text_value(item.get(path)));
+                }
+                Row {
+                    row: row.row,
+                    values,
+                }
+            })
+            .collect();
+        Ok(Outcome::Many(rows))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1339,6 +1526,107 @@ mod tests {
             .err()
             .unwrap();
         assert!(e.contains("path = \"data.items\""), "{e}");
+    }
+
+    #[test]
+    fn hop_yaml_wildcards_and_multiple_list_documents() {
+        let input = "title: fixed\ntables:\n  - {name: alpha, id: 1}\n  - {name: beta, id: 2}\n";
+        let paths = ["title", "$.tables[*].name", "$.tables[*].id"].map(str::to_string);
+        let rows = hop_yaml_items(input, None, &paths).unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0]["title"], "fixed");
+        assert_eq!(rows[1]["$.tables[*].name"], "beta");
+        assert_eq!(rows[1]["$.tables[*].id"], 2);
+        let missing = "tables: [{id: 1}, {id: 2, name: beta}]";
+        let rows = hop_yaml_items(missing, None, &paths[1..]).unwrap();
+        assert!(rows[0]["$.tables[*].name"].is_null());
+        assert_eq!(rows[1]["$.tables[*].name"], "beta");
+        let input = "- {name: Anna}\n- {name: Ben}\n---\n- {name: Chris}\n- {name: Dana}\n";
+        let rows = hop_yaml_items(input, None, &["$[*].name".into()]).unwrap();
+        assert_eq!(
+            rows.iter()
+                .map(|r| r["$[*].name"].as_str().unwrap())
+                .collect::<Vec<_>>(),
+            ["Anna", "Ben", "Chris", "Dana"]
+        );
+        assert!(hop_yaml_path("$.tables[?(@.name)].name").is_err());
+        assert!(hop_yaml_path("$.tables..name").is_err());
+        assert!(hop_yaml_path("$.tables.").is_err());
+    }
+
+    #[test]
+    fn yaml_fields_preserves_input_and_aligns_lists() {
+        use crate::transform::{Outcome, Transform};
+        let mut parser = YamlFields::new(
+            "yaml".into(),
+            vec![
+                ("name".into(), "$.name".into()),
+                ("tag".into(), "tag".into()),
+            ],
+        )
+        .unwrap();
+        let input = Schema::new(vec![
+            Field::new("id", DataType::Integer),
+            Field::new("yaml", DataType::String),
+            Field::new("tail", DataType::String),
+        ]);
+        let output = parser.output_schema(&input).unwrap();
+        assert_eq!(
+            output.names().collect::<Vec<_>>(),
+            ["id", "yaml", "tail", "name", "tag"]
+        );
+        let original = Row {
+            row: 9,
+            values: vec![
+                Value::Int(1),
+                Value::Text("name: Tokyo\ntag: [one, two]".into()),
+                Value::Text("kept".into()),
+            ],
+        };
+        let Outcome::Many(rows) = parser.apply(original.clone()).unwrap() else {
+            panic!("expected rows")
+        };
+        assert_eq!(rows.len(), 2);
+        assert_eq!(&rows[0].values[..3], &original.values);
+        assert_eq!(
+            rows[0].values[3..],
+            [Value::Text("Tokyo".into()), Value::Text("one".into())]
+        );
+        assert_eq!(
+            rows[1].values[3..],
+            [Value::Text("Tokyo".into()), Value::Text("two".into())]
+        );
+        let bad = Row {
+            row: 10,
+            values: vec![Value::Int(2), Value::Text("x: [".into()), Value::Null],
+        };
+        assert!(matches!(parser.apply(bad).unwrap(), Outcome::Reject { .. }));
+        assert!(
+            YamlFields::new(
+                "yaml".into(),
+                vec![("x".into(), "$.items[?(@.x)].x".into())]
+            )
+            .is_err()
+        );
+        let mut wildcard =
+            YamlFields::new("yaml".into(), vec![("n".into(), "$.items[*].name".into())]).unwrap();
+        wildcard.output_schema(&input).unwrap();
+        let row = Row {
+            row: 12,
+            values: vec![
+                Value::Int(3),
+                Value::Text("items: [{name: A}, {name: B}]".into()),
+                Value::Text("keep".into()),
+            ],
+        };
+        let Outcome::Many(rows) = wildcard.apply(row).unwrap() else {
+            panic!("expected rows")
+        };
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[1].values[3], Value::Text("B".into()));
+        let mut duplicate =
+            YamlFields::new("yaml".into(), vec![("id".into(), "id".into())]).unwrap();
+        assert!(duplicate.output_schema(&input).is_err());
     }
 
     #[test]

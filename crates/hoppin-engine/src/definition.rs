@@ -511,6 +511,11 @@ pub enum StepKind {
         /// Keep the JSON column (with `fields`).
         keep: bool,
     },
+    /// Extract fields from YAML text, appending one or more rows.
+    YamlFields {
+        column: String,
+        fields: Vec<(String, String)>,
+    },
     /// Map CSV columns as declared by Apache Hop.
     CsvFields {
         columns: Vec<String>,
@@ -703,6 +708,7 @@ pub const STEP_TYPES: &[&str] = &[
     "clone-rows",
     "detect-last-row",
     "json-explode",
+    "yaml-fields",
     "csv-fields",
     "json-group",
     "pivot",
@@ -793,6 +799,7 @@ impl StepKind {
             StepKind::DetectLastRow { .. } => "detect-last-row",
             StepKind::CloneRows { .. } => "clone-rows",
             StepKind::JsonExplode { .. } => "json-explode",
+            StepKind::YamlFields { .. } => "yaml-fields",
             StepKind::CsvFields { .. } => "csv-fields",
             StepKind::JsonGroup(_) => "json-group",
             StepKind::Pivot { .. } => "pivot",
@@ -1387,6 +1394,7 @@ pub fn step_keys(ty: &str) -> Option<&'static [&'static str]> {
         "detect-last-row" => &["column"],
         "clone-rows" => &["count", "count-column", "flag", "number"],
         "json-explode" => &["column", "path", "fields", "number", "keep-empty", "keep"],
+        "yaml-fields" => &["column", "fields"],
         "json-group" => &["config"],
         "pivot" => &["key", "value", "aggregate", "columns", "group", "memory"],
         "unpivot" => &["key", "value", "columns"],
@@ -2282,6 +2290,13 @@ fn parse_step(t: &Table, n: usize) -> Result<StepDef, String> {
                 keep_empty,
                 keep,
             }
+        }
+        "yaml-fields" => {
+            let column = text(req("column")?, "column").map_err(|e| format!("{what}: {e}"))?;
+            let fields = pairs(req("fields")?, "fields").map_err(|e| format!("{what}: {e}"))?;
+            crate::json::YamlFields::new(column.clone(), fields.clone())
+                .map_err(|e| format!("{what}: {e}"))?;
+            StepKind::YamlFields { column, fields }
         }
         "csv-fields" => {
             let columns = list(req("columns")?, "columns").map_err(|e| format!("{what}: {e}"))?;
@@ -3522,6 +3537,14 @@ impl PipelineDef {
                     if *keep {
                         let _ = writeln!(o, "keep = true");
                     }
+                }
+                StepKind::YamlFields { column, fields } => {
+                    let _ = writeln!(o, "column = {}", q(column));
+                    let items: Vec<String> = fields
+                        .iter()
+                        .map(|(a, b)| format!("{} = {}", key(a), q(b)))
+                        .collect();
+                    let _ = writeln!(o, "fields = {{ {} }}", items.join(", "));
                 }
                 StepKind::CsvFields { columns, header } => {
                     arr(&mut o, columns);
