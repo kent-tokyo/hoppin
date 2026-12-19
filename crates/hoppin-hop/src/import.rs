@@ -1710,12 +1710,17 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
                         .into(),
                 );
             }
+            let yaml_format = if yaml && explode.is_none() {
+                "hop-yaml"
+            } else {
+                "yaml"
+            };
             let mut out = vec![StepDef {
                 name: s.name.clone(),
                 kind: StepKind::JsonInput {
                     headers: Vec::new(),
                     file: file.clone(),
-                    format: yaml.then(|| "yaml".to_string()),
+                    format: yaml.then(|| yaml_format.to_string()),
                     path: root.filter(|r| !r.is_empty()),
                     columns: keep,
                     explode: hoppin_engine::json::Explode {

@@ -1577,10 +1577,11 @@ fn parse_step(t: &Table, n: usize) -> Result<StepDef, String> {
         }
         "json-output" => {
             let format = opt("format")?;
-            if crate::json::JsonFormat::parse(format.as_deref())
-                .map_err(|e| format!("{what}: {e}"))?
-                == Some(crate::json::JsonFormat::Yaml)
-            {
+            if matches!(
+                crate::json::JsonFormat::parse(format.as_deref())
+                    .map_err(|e| format!("{what}: {e}"))?,
+                Some(crate::json::JsonFormat::Yaml | crate::json::JsonFormat::HopYaml)
+            ) {
                 return Err(format!(
                     "{what}: json-output writes JSON; format is \"lines\" or \"array\""
                 ));

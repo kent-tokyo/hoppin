@@ -1149,3 +1149,29 @@ fn data_set_input_and_portable_project_home() {
     assert!(csv.contains("800.5"), "{csv}");
     let _ = std::fs::remove_dir_all(&moved);
 }
+
+#[test]
+#[ignore = "requires HOPPIN_HOP_TRANSFORMS pointing to the pinned Hop transforms project"]
+fn hop_yaml_official_golden_tests() {
+    let source = PathBuf::from(
+        std::env::var_os("HOPPIN_HOP_TRANSFORMS").expect("set HOPPIN_HOP_TRANSFORMS"),
+    );
+    let dir = std::env::temp_dir().join(format!("hoppin-hop-yaml-golden-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    copy_dir(&source, &dir);
+    let tests = dir.join("metadata/unit-test");
+    for name in [
+        "0088-yaml-input-validate UNIT",
+        "0088-yaml-input-list-validate UNIT",
+        "0088-yaml-input-multi-level UNIT",
+        "0088-yaml-input-multidoc-validate UNIT",
+    ] {
+        let input = tests.join(format!("{name}.json"));
+        let (ok, out, err) = hoppin(&["hop", "import", input.to_str().unwrap()]);
+        assert!(ok, "{name}: {out}{err}");
+        let imported = tests.join(format!("{name}.test.toml"));
+        let (ok, out, err) = hoppin(&["test", imported.to_str().unwrap()]);
+        assert!(ok, "{name}: {out}{err}");
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
