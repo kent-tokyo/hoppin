@@ -1398,9 +1398,7 @@ fn value_mapper(s: &Step) -> Result<Vec<StepDef>, String> {
 fn if_null(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>, String> {
     let e = &s.element;
     if flag(e, "selectValuesType") {
-        return Err(
-            "replaces NULL by value type; not supported yet (list the columns instead)".into(),
-        );
+        return value_type_null::import(s, notes);
     }
     let mut columns = Vec::new();
     let mut all = None;
@@ -1437,6 +1435,12 @@ fn if_null(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>, String> {
         note: None,
     }])
 }
+
+#[path = "hop_ifnull_types.rs"]
+mod value_type_null;
+#[cfg(test)]
+#[path = "hop_ifnull_types_tests.rs"]
+mod value_type_null_tests;
 
 fn sort_rows(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>, String> {
     let e = &s.element;

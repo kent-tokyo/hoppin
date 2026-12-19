@@ -1928,6 +1928,9 @@ fn map_text(k: &StepKind, f: &mut impl FnMut(&str) -> String) -> StepKind {
             query: f(&d.query),
             ..(**d).clone()
         })),
+        StepKind::IfNullType { values } => StepKind::IfNullType {
+            values: values.iter().map(|(k, v)| (k.clone(), f(v))).collect(),
+        },
         StepKind::Repeat { group, columns } => StepKind::Repeat {
             group: group.iter().map(|c| f(c)).collect(),
             columns: columns
@@ -2497,6 +2500,9 @@ pub(crate) fn transform(step: &StepDef) -> Result<Option<Box<dyn Transform + Sen
         StepKind::DbQuery(d) => Some(Box::new(crate::db_query::DbQuery::new(
             &step.name,
             (**d).clone(),
+        ))),
+        StepKind::IfNullType { values } => Some(Box::new(crate::if_null_type::IfNullType::new(
+            values.clone(),
         ))),
         StepKind::Repeat { group, columns } => Some(Box::new(
             crate::repeat::Repeat::new(group.clone(), columns.clone())
