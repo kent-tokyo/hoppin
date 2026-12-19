@@ -427,3 +427,410 @@ mod tests {
         }
     }
 }
+
+/// Direction of a directory transfer in a workflow.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TransferDirection {
+    Get,
+    Put,
+}
+
+/// Transfer matching regular files in one folder. Credentials are kept in
+/// `server` and must not be included in status messages.
+#[derive(Clone)]
+pub struct Transfer {
+    pub server: SftpFile,
+    pub local: PathBuf,
+    pub pattern: String,
+    pub direction: TransferDirection,
+    pub preserve_time: bool,
+    pub create_target: bool,
+    pub fail_if_empty: bool,
+}
+
+impl Transfer {
+    /// Copy matching files; return their count. Downloaded files are staged
+    /// and renamed only after their content and optional timestamp are ready.
+    pub fn run(&self) -> Result<usize, String> {
+        let pattern = regex::Regex::new(&format!(r"\A(?:{})\z", self.pattern))
+            .map_err(|e| format!("invalid SFTP filename pattern: {e}"))?;
+        rt()?.block_on(async {
+            let session = self.server.connect().await?;
+            match self.direction {
+                TransferDirection::Get => self.get(&session, &pattern).await,
+                TransferDirection::Put => self.put(&session, &pattern).await,
+            }
+        })
+    }
+    async fn get(&self, session: &SftpSession, pattern: &regex::Regex) -> Result<usize, String> {
+        let list = session
+            .read_dir(self.server.path.as_str())
+            .await
+            .map_err(|e| self.server.err(e))?;
+        let mut files = Vec::new();
+        for entry in list {
+            if !entry.metadata().is_regular() {
+                continue;
+            }
+            let name = entry.file_name();
+            if !safe_filename(&name) {
+                return Err("remote folder contains an unsafe filename".into());
+            }
+            if pattern.is_match(&name) {
+                files.push((name, entry.metadata().mtime));
+            }
+        }
+        files.sort_by(|a, b| a.0.cmp(&b.0));
+        if files.is_empty() && self.fail_if_empty {
+            return Err("no SFTP files matched".into());
+        }
+        if self.create_target {
+            std::fs::create_dir_all(&self.local)
+                .map_err(|e| format!("{}: {e}", self.local.display()))?;
+        }
+        if !files.is_empty() && !self.local.is_dir() {
+            return Err(format!("{} is not a folder", self.local.display()));
+        }
+        for (name, modified) in &files {
+            let path = remote_child(&self.server.path, name);
+            let mut source = session
+                .open(path.as_str())
+                .await
+                .map_err(|e| self.server.err(e))?;
+            let target = self.local.join(name);
+            let mut output = hoppin_core::output::OutputFile::create(&target)
+                .map_err(|e| format!("{}: {e}", target.display()))?;
+            let mut buffer = vec![0; 256 * 1024];
+            loop {
+                let count = source
+                    .read(&mut buffer)
+                    .await
+                    .map_err(|e| self.server.err(e))?;
+                if count == 0 {
+                    break;
+                }
+                std::io::Write::write_all(&mut output, &buffer[..count])
+                    .map_err(|e| format!("{}: {e}", target.display()))?;
+            }
+            if self.preserve_time {
+                let modified = modified
+                    .ok_or_else(|| format!("{name}: server did not provide a modification time"))?;
+                output
+                    .set_modified(
+                        std::time::UNIX_EPOCH + std::time::Duration::from_secs(modified as u64),
+                    )
+                    .map_err(|e| format!("{}: {e}", target.display()))?;
+            }
+            output
+                .commit()
+                .map_err(|e| format!("{}: {e}", target.display()))?;
+        }
+        Ok(files.len())
+    }
+    async fn put(&self, session: &SftpSession, pattern: &regex::Regex) -> Result<usize, String> {
+        let mut files = Vec::new();
+        for item in
+            std::fs::read_dir(&self.local).map_err(|e| format!("{}: {e}", self.local.display()))?
+        {
+            let item = item.map_err(|e| e.to_string())?;
+            if !item.file_type().map_err(|e| e.to_string())?.is_file() {
+                continue;
+            }
+            let name = item
+                .file_name()
+                .into_string()
+                .map_err(|_| "local filename is not UTF-8".to_string())?;
+            if !safe_filename(&name) {
+                return Err("local folder contains an unsafe filename".into());
+            }
+            if pattern.is_match(&name) {
+                files.push((name, item.path()));
+            }
+        }
+        files.sort_by(|a, b| a.0.cmp(&b.0));
+        if files.is_empty() && self.fail_if_empty {
+            return Err("no local files matched".into());
+        }
+        if !files.is_empty() {
+            if self.create_target {
+                create_remote_dir(session, &self.server.path)
+                    .await
+                    .map_err(|e| self.server.err(e))?;
+            } else if !session
+                .metadata(self.server.path.as_str())
+                .await
+                .map_err(|e| self.server.err(e))?
+                .is_dir()
+            {
+                return Err(format!("{} is not a remote folder", self.server));
+            }
+        }
+        for (name, path) in &files {
+            let dest = remote_child(&self.server.path, name);
+            let temp = format!(
+                "{dest}.hoppin-{}-{:016x}.tmp",
+                std::process::id(),
+                fastrand::u64(..)
+            );
+            let result = async {
+                let mut source =
+                    std::fs::File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
+                let mut target = session
+                    .create(temp.as_str())
+                    .await
+                    .map_err(|e| self.server.err(e))?;
+                let mut buffer = vec![0; 256 * 1024];
+                loop {
+                    let count = source
+                        .read(&mut buffer)
+                        .map_err(|e| format!("{}: {e}", path.display()))?;
+                    if count == 0 {
+                        break;
+                    }
+                    target
+                        .write_all(&buffer[..count])
+                        .await
+                        .map_err(|e| self.server.err(e))?;
+                }
+                target.shutdown().await.map_err(|e| self.server.err(e))?;
+                if self.preserve_time {
+                    let metadata = source
+                        .metadata()
+                        .map_err(|e| format!("{}: {e}", path.display()))?;
+                    let seconds = |t: std::time::SystemTime| -> Result<u32, String> {
+                        u32::try_from(
+                            t.duration_since(std::time::UNIX_EPOCH)
+                                .map_err(|_| "file timestamp precedes 1970")?
+                                .as_secs(),
+                        )
+                        .map_err(|_| "file timestamp is outside SFTP's supported range".into())
+                    };
+                    let mtime = seconds(metadata.modified().map_err(|e| e.to_string())?)?;
+                    let atime = metadata
+                        .accessed()
+                        .ok()
+                        .and_then(|v| seconds(v).ok())
+                        .unwrap_or(mtime);
+                    let attrs = russh_sftp::protocol::FileAttributes {
+                        mtime: Some(mtime),
+                        atime: Some(atime),
+                        ..Default::default()
+                    };
+                    session
+                        .set_metadata(temp.as_str(), attrs)
+                        .await
+                        .map_err(|e| self.server.err(e))?;
+                }
+                // Prefer the server's atomic replace extension. If it is not
+                // supported, never remove an existing target to force a rename.
+                if !session
+                    .posix_rename(temp.as_str(), dest.as_str())
+                    .await
+                    .map_err(|e| self.server.err(e))?
+                {
+                    session
+                        .rename(temp.as_str(), dest.as_str())
+                        .await
+                        .map_err(|e| self.server.err(e))?;
+                }
+                Ok::<(), String>(())
+            }
+            .await;
+            if let Err(e) = result {
+                let _ = session.remove_file(temp.as_str()).await;
+                return Err(e);
+            }
+        }
+        Ok(files.len())
+    }
+}
+
+fn safe_filename(name: &str) -> bool {
+    !name.is_empty() && name != "." && name != ".." && !name.contains(['/', '\\', '\0'])
+}
+fn remote_child(dir: &str, name: &str) -> String {
+    if dir == "/" {
+        format!("/{name}")
+    } else {
+        format!("{}/{name}", dir.trim_end_matches('/'))
+    }
+}
+async fn create_remote_dir(
+    session: &SftpSession,
+    dir: &str,
+) -> Result<(), russh_sftp::client::error::Error> {
+    let mut at = String::new();
+    for part in dir.split('/').filter(|p| !p.is_empty()) {
+        if !at.is_empty() || dir.starts_with('/') {
+            at.push('/');
+        }
+        at.push_str(part);
+        if session.metadata(at.as_str()).await.is_err() {
+            session.create_dir(at.as_str()).await?;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod transfer_tests {
+    use super::*;
+
+    #[test]
+    fn validates_remote_names_and_patterns() {
+        assert!(safe_filename("売上.csv"));
+        for name in ["", ".", "..", "a/b", "a\\b", "a\0b"] {
+            assert!(!safe_filename(name));
+        }
+        assert_eq!(remote_child("/", "a.csv"), "/a.csv");
+        assert_eq!(remote_child("/data/", "a.csv"), "/data/a.csv");
+        let regex = regex::Regex::new(&format!(r"\A(?:{})\z", ".*\\.csv")).unwrap();
+        assert!(regex.is_match("売上.csv"));
+        assert!(!regex.is_match("売上.csv.tmp"));
+    }
+
+    #[test]
+    #[ignore = "requires isolated local SFTP server configured through HOPPIN_SFTP_TEST_* variables"]
+    fn real_sftp_directory_roundtrip() {
+        let root = PathBuf::from(std::env::var_os("HOPPIN_SFTP_TEST_DIR").unwrap());
+        let port: u16 = std::env::var("HOPPIN_SFTP_TEST_PORT")
+            .unwrap()
+            .parse()
+            .unwrap();
+        let user = std::env::var("HOPPIN_SFTP_TEST_USER").unwrap();
+        let local = root.join("upload");
+        let download = root.join("download");
+        let remote = root.join("remote");
+        std::fs::create_dir_all(&local).unwrap();
+        std::fs::write(local.join("売上.csv"), "東京,12\n").unwrap();
+        std::fs::write(local.join("skip.txt"), "not copied").unwrap();
+        let fixed = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_600_000_000);
+        std::fs::File::options()
+            .write(true)
+            .open(local.join("売上.csv"))
+            .unwrap()
+            .set_times(std::fs::FileTimes::new().set_modified(fixed))
+            .unwrap();
+        let server = SftpFile {
+            user,
+            password: None,
+            host: "127.0.0.1".into(),
+            port,
+            path: remote.to_string_lossy().into_owned(),
+        };
+        let mut transfer = Transfer {
+            server,
+            local,
+            pattern: ".*\\.csv".into(),
+            direction: TransferDirection::Put,
+            preserve_time: true,
+            create_target: true,
+            fail_if_empty: true,
+        };
+        assert_eq!(transfer.run().unwrap(), 1);
+        assert_eq!(
+            std::fs::read_to_string(remote.join("売上.csv")).unwrap(),
+            "東京,12\n"
+        );
+        assert!(!remote.join("skip.txt").exists());
+        transfer.direction = TransferDirection::Get;
+        transfer.local = download.clone();
+        assert_eq!(transfer.run().unwrap(), 1);
+        assert_eq!(
+            std::fs::read_to_string(download.join("売上.csv")).unwrap(),
+            "東京,12\n"
+        );
+        assert_eq!(
+            std::fs::metadata(download.join("売上.csv"))
+                .unwrap()
+                .modified()
+                .unwrap()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_secs(),
+            1_600_000_000
+        );
+        transfer.pattern = ".*\\.missing".into();
+        assert!(
+            transfer
+                .run()
+                .unwrap_err()
+                .contains("no SFTP files matched")
+        );
+        // A failed replacement must not delete the existing remote target or
+        // leave our staged file behind.
+        let blocked = remote.join("blocked.csv");
+        std::fs::create_dir_all(&blocked).unwrap();
+        std::fs::write(blocked.join("keep"), "original").unwrap();
+        std::fs::write(root.join("upload/blocked.csv"), "new").unwrap();
+        transfer.direction = TransferDirection::Put;
+        transfer.local = root.join("upload");
+        transfer.pattern = "blocked[.]csv".into();
+        assert!(transfer.run().is_err());
+        assert_eq!(
+            std::fs::read_to_string(blocked.join("keep")).unwrap(),
+            "original"
+        );
+        assert!(!std::fs::read_dir(&remote).unwrap().any(|entry| {
+            entry
+                .unwrap()
+                .file_name()
+                .to_string_lossy()
+                .contains(".hoppin-")
+        }));
+    }
+    #[test]
+    #[ignore = "requires isolated local SFTP server configured through HOPPIN_SFTP_TEST_* variables"]
+    fn workflow_sftp_actions_roundtrip() {
+        let root = PathBuf::from(std::env::var_os("HOPPIN_SFTP_TEST_DIR").unwrap());
+        let user = std::env::var("HOPPIN_SFTP_TEST_USER").unwrap();
+        let port = std::env::var("HOPPIN_SFTP_TEST_PORT").unwrap();
+        let upload = root.join("workflow-upload");
+        let download = root.join("workflow-download");
+        let remote = root.join("workflow-remote");
+        std::fs::create_dir_all(&upload).unwrap();
+        std::fs::write(upload.join("a.csv"), "value\n42\n").unwrap();
+        let q = |s: &str| toml::Value::String(s.into()).to_string();
+        let action = |name: &str, kind: &str, local: &std::path::Path| {
+            format!(
+                "[[actions]]\nname = {}\ntype = {}\nhost = \"127.0.0.1\"\nport = {}\nuser = {}\nremote = {}\nlocal = {}\npattern = {}\ncreate-target = true\nfail-if-empty = true\n",
+                q(name),
+                q(kind),
+                q(&port),
+                q(&user),
+                q(&remote.to_string_lossy()),
+                q(&local.to_string_lossy()),
+                q(".*\\.csv")
+            )
+        };
+        let text = format!(
+            "format = 1\n{}{}[[hops]]\nfrom = \"send\"\nto = \"receive\"\n",
+            action("send", "sftp-put", &upload),
+            action("receive", "sftp-get", &download)
+        );
+        let workflow = crate::workflow::parse(&text).unwrap();
+        assert_eq!(
+            crate::workflow::parse(&workflow.to_toml()).unwrap(),
+            workflow
+        );
+        let result = crate::workflow::run(
+            &workflow,
+            &crate::runner::RunOptions {
+                base_dir: root,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(result.ok, "{:?}", result.actions);
+        assert_eq!(
+            std::fs::read_to_string(download.join("a.csv")).unwrap(),
+            "value\n42\n"
+        );
+        let invalid = text.replace(
+            "create-target = true",
+            "password = \"plaintext\"\ncreate-target = true",
+        );
+        let error = crate::workflow::parse(&invalid).unwrap_err();
+        assert!(!error.contains("plaintext"));
+    }
+}

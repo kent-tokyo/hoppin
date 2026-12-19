@@ -642,7 +642,7 @@ pub(crate) fn project_values(project: &Project) -> Vec<(String, String)> {
         .unwrap_or_default()
 }
 
-fn is_secret(name: &str) -> bool {
+pub(crate) fn is_secret(name: &str) -> bool {
     let n = name.to_ascii_uppercase();
     ["PASS", "PWD", "SECRET", "TOKEN", "KEY", "CREDENTIAL"]
         .iter()
