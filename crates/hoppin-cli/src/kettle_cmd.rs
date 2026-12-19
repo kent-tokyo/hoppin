@@ -106,7 +106,11 @@ fn dependencies(root: &Element, file: &Path) -> Vec<serde_json::Value> {
             result.push(serde_json::json!({"step": name, "type": kind, "status": "variable", "filename": filename}));
             continue;
         }
-        if !cfg!(windows) {
+        // Canonical Windows paths may have a verbatim `\\?\` prefix,
+        // which does not accept forward slashes in the remaining path.
+        if cfg!(windows) {
+            target = target.replace('/', "\\");
+        } else {
             target = target.replace('\\', "/");
         }
         let target = PathBuf::from(target);
@@ -627,15 +631,42 @@ mod tests {
     }
 
     #[test]
+    fn job_dependencies_resolve_local_paths_with_either_separator() {
+        let dir = std::env::temp_dir().join(format!("hoppin-kettle-deps-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("nested")).unwrap();
+        let job = dir.join("job.kjb");
+        std::fs::write(&job, "<job/>").unwrap();
+        std::fs::write(dir.join("nested/child.ktr"), "<transformation/>").unwrap();
+        let xml = r#"<job><entries>
+<entry><name>slash</name><type>TRANS</type><filename>${Internal.Job.Filename.Directory}/nested/child.ktr</filename></entry>
+<entry><name>backslash</name><type>TRANS</type><filename>${Internal.Job.Filename.Directory}\nested\child.ktr</filename></entry>
+</entries></job>"#;
+        let root = xml::parse(xml.as_bytes()).unwrap();
+        let values = dependencies(&root, &job);
+        assert_eq!(
+            values
+                .iter()
+                .map(|v| v["status"].as_str().unwrap())
+                .collect::<Vec<_>>(),
+            ["available", "available"]
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn shared_sqlite_defaults_exclude_ambiguous_or_sensitive_settings() {
         let parse = |inner: &str| {
             xml::parse(format!("<connection>{inner}</connection>").as_bytes()).unwrap()
         };
         let valid = "<type>SQLITE</type><access>Native</access><database>/tmp/source.db</database>";
-        assert_eq!(
-            sqlite_default(&parse(valid)).as_deref(),
-            Some("sqlite:///tmp/source.db")
-        );
+        if cfg!(unix) {
+            assert_eq!(
+                sqlite_default(&parse(valid)).as_deref(),
+                Some("sqlite:///tmp/source.db")
+            );
+        } else {
+            assert!(sqlite_default(&parse(valid)).is_none());
+        }
         for extra in [
             "<password>secret</password>",
             "<username>user</username>",

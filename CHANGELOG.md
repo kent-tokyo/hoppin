@@ -30,6 +30,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Preserve declared Calculator decoded value types and correct Formula rounding and blank handling. ([#231], [#233], [#248])
 - Reject duplicate Snowflake merge keys and validate staged file loads; restore workspace test compilation after merging changes. ([#232], [#237], [#252])
+- Resolve local Pentaho job dependency paths correctly on Windows, and keep shared SQLite connection URLs explicit on platforms where they cannot be inferred safely.
 
 ## [0.8.3] - 2026-12-19
 
