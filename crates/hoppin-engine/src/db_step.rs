@@ -557,6 +557,9 @@ async fn load(
     rx: Receiver<Msg>,
     gate: Gate,
 ) -> Result<u64, String> {
+    if url == "snowflake://" {
+        return load_snowflake(table, how, source_name, rx, gate).await;
+    }
     let mut db = connect(&url).await?;
     let types = db
         .column_types(&table)
@@ -647,9 +650,261 @@ async fn load(
     Ok(rows)
 }
 
+/// Load into a session-local staging table before preparing the transaction.
+async fn load_snowflake(
+    table: String,
+    how: Write,
+    source_name: String,
+    rx: Receiver<Msg>,
+    gate: Gate,
+) -> Result<u64, String> {
+    use hoppin_snowflake::Executor;
+    use hoppin_snowflake::replace::{quote_ident, quote_name};
+    if how.mode.is_some() {
+        return Err("Snowflake key-based output modes are not supported yet".into());
+    }
+    let mut source = RecvSource::open(rx, source_name)?;
+    let columns: Vec<String> = source
+        .schema
+        .fields
+        .iter()
+        .map(|f| f.name.clone())
+        .collect();
+    if columns.is_empty() || columns.len() > 16000 {
+        return Err("Snowflake output needs between 1 and 16000 columns".into());
+    }
+    let config = hoppin_snowflake::SnowflakeConfig::from_env().map_err(|e| e.to_string())?;
+    let mut session = hoppin_snowflake::connect(&config)
+        .await
+        .map_err(|e| e.to_string())?;
+    hoppin_snowflake::check_target_columns(&mut session, &table, &columns).await?;
+    let target = quote_name(&table);
+    let stage_name = format!("HOPPIN_STAGE_{:016X}", fastrand::u64(..));
+    if table.rsplit('.').next() == Some(stage_name.as_str()) {
+        return Err("staging table matches output table".into());
+    }
+    let stage = quote_ident(&stage_name);
+    session
+        .execute(&format!("CREATE TEMPORARY TABLE {stage} LIKE {target}"))
+        .await
+        .map_err(|e| e.to_string())?;
+    let names = columns
+        .iter()
+        .map(|c| quote_ident(c))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let width = columns.len();
+    let batch_size = (16000 / width).min(500);
+    let placeholders = format!("({})", vec!["?"; width].join(", "));
+    let mut batch = Vec::new();
+    let mut batch_rows = 0usize;
+    let mut count = 0u64;
+    loop {
+        let item = source.next_item().map_err(|e| e.to_string())?;
+        let done = item.is_none();
+        match item {
+            Some(Item::Row(row)) => {
+                if row.values.len() != width {
+                    return Err(format!(
+                        "row {} has {} values, expected {width}",
+                        row.row,
+                        row.values.len()
+                    ));
+                }
+                batch.extend(row.values.into_iter().map(|v| match v {
+                    Value::Null => None,
+                    other => Some(other.to_string()),
+                }));
+                batch_rows += 1;
+            }
+            Some(Item::Rejected(row)) => return Err(row.reason),
+            None => {}
+        }
+        if batch_rows > 0 && (batch_rows == batch_size || done) {
+            let sql = format!(
+                "INSERT INTO {stage} ({names}) VALUES {}",
+                vec![placeholders.as_str(); batch_rows].join(", ")
+            );
+            session
+                .execute_bound(&sql, std::mem::take(&mut batch))
+                .await
+                .map_err(|e| e.to_string())?;
+            count += batch_rows as u64;
+            batch_rows = 0;
+        }
+        if done {
+            break;
+        }
+    }
+    session
+        .execute("BEGIN TRANSACTION")
+        .await
+        .map_err(|e| e.to_string())?;
+    let result = async {
+        if how.truncate {
+            session
+                .execute(&format!("DELETE FROM {target}"))
+                .await
+                .map_err(|e| e.to_string())?;
+        }
+        session
+            .execute(&format!(
+                "INSERT INTO {target} ({names}) SELECT {names} FROM {stage}"
+            ))
+            .await
+            .map_err(|e| e.to_string())?;
+        if gate.ready.send(()).is_err() || gate.go.recv().is_err() {
+            return Err("another output failed; nothing was loaded".into());
+        }
+        session.execute("COMMIT").await.map_err(|e| e.to_string())?;
+        Ok(count)
+    }
+    .await;
+    if result.is_err() {
+        let _ = session.execute("ROLLBACK").await;
+    }
+    result
+}
+
 #[cfg(test)]
 mod snowflake_input_tests {
     use super::*;
+
+    #[test]
+    fn live_snowflake_output_commits_and_rolls_back() {
+        use hoppin_core::data::{DataType, Field};
+        use hoppin_snowflake::Executor;
+        if std::env::var("HOPPIN_TEST_SNOWFLAKE").as_deref() != Ok("1") {
+            return;
+        }
+        let config = hoppin_snowflake::SnowflakeConfig::from_env().unwrap();
+        let table = format!("HOPPIN_OUTPUT_TEST_{:016X}", fastrand::u64(..));
+        struct Cleanup {
+            config: hoppin_snowflake::SnowflakeConfig,
+            table: String,
+        }
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let rt = runtime().unwrap();
+                rt.block_on(async {
+                    if let Ok(mut s) = hoppin_snowflake::connect(&self.config).await {
+                        let _ = s
+                            .execute(&format!("DROP TABLE IF EXISTS {}", self.table))
+                            .await;
+                    }
+                });
+            }
+        }
+        let _cleanup = Cleanup {
+            config: config.clone(),
+            table: table.clone(),
+        };
+        let rt = runtime().unwrap();
+        let mut session = rt.block_on(hoppin_snowflake::connect(&config)).unwrap();
+        rt.block_on(session.execute(&format!(
+            "CREATE TABLE {table} (\"NAME\" VARCHAR, \"AMOUNT\" NUMBER(10,2))"
+        )))
+        .unwrap();
+        let schema = Schema::new(vec![
+            Field::new("NAME", DataType::String),
+            Field::new("AMOUNT", DataType::String),
+        ]);
+        let row = |name: &str, amount: &str| Row {
+            row: 1,
+            values: vec![Value::Text(name.into()), Value::Text(amount.into())],
+        };
+        let mut writer = DbWriter::start("snowflake://", &table, Write::default(), "test");
+        writer.begin(&schema).unwrap();
+        writer.write(row("東京", "12.30")).unwrap();
+        assert_eq!(writer.commit().unwrap(), 1);
+        assert_eq!(
+            rt.block_on(session.query_i64(&format!("SELECT COUNT(*) FROM {table}")))
+                .unwrap(),
+            1
+        );
+        let mut aborted = DbWriter::start(
+            "snowflake://",
+            &table,
+            Write {
+                truncate: true,
+                ..Write::default()
+            },
+            "test",
+        );
+        aborted.begin(&schema).unwrap();
+        aborted.write(row("大阪", "7.50")).unwrap();
+        aborted.prepare().unwrap();
+        aborted.abort();
+        assert_eq!(
+            rt.block_on(
+                session.query_i64(&format!("SELECT COUNT(*) FROM {table} WHERE NAME = '東京'"))
+            )
+            .unwrap(),
+            1
+        );
+        let mut invalid = DbWriter::start(
+            "snowflake://",
+            &table,
+            Write {
+                truncate: true,
+                ..Write::default()
+            },
+            "test",
+        );
+        invalid.begin(&schema).unwrap();
+        invalid.write(row("invalid", "not a number")).unwrap();
+        assert!(invalid.commit().is_err());
+        assert_eq!(
+            rt.block_on(
+                session.query_i64(&format!("SELECT COUNT(*) FROM {table} WHERE NAME = '東京'"))
+            )
+            .unwrap(),
+            1
+        );
+        let pipeline = format!(
+            r#"
+format = 1
+[[steps]]
+name = "input"
+type = "data-grid"
+columns = ["NAME", "AMOUNT"]
+rows = [["名古屋", "8.20"]]
+[[steps]]
+name = "output"
+type = "db-output"
+url = "snowflake://"
+table = "{table}"
+"#
+        );
+        let definition = crate::definition::parse(&pipeline).unwrap();
+        crate::runner::run(&definition, &crate::runner::RunOptions::default()).unwrap();
+        assert_eq!(
+            rt.block_on(session.query_i64(&format!(
+                "SELECT COUNT(*) FROM {table} WHERE NAME = '名古屋' AND AMOUNT = 8.20"
+            )))
+            .unwrap(),
+            1
+        );
+        let mut replaced = DbWriter::start(
+            "snowflake://",
+            &table,
+            Write {
+                truncate: true,
+                ..Write::default()
+            },
+            "test",
+        );
+        replaced.begin(&schema).unwrap();
+        replaced.write(row("大阪", "7.50")).unwrap();
+        assert_eq!(replaced.commit().unwrap(), 1);
+        assert_eq!(
+            rt.block_on(session.query_i64(&format!(
+                "SELECT COUNT(*) FROM {table} WHERE NAME = '大阪' AND AMOUNT = 7.50"
+            )))
+            .unwrap(),
+            1
+        );
+    }
 
     #[test]
     fn live_snowflake_pipeline_writes_csv() {

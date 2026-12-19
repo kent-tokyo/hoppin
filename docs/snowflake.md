@@ -142,3 +142,15 @@ name = "export"
 type = "csv-output"
 file = "sales.csv"
 ```
+
+## Writing a pipeline to Snowflake
+
+Use `db-output` with `url = "snowflake://"` and an existing `table`. The
+column names in the pipeline must match the target's quoted Snowflake column
+names. The default appends rows. Set `truncate = true` to replace every row
+in the table. The replacement uses a transaction and rolls back when another
+output cannot prepare or this load fails.
+
+Rows are first inserted in batches into a temporary Snowflake table. This
+pipeline output does not yet use the S3 bulk-load path. Key-based output modes
+and period replacement are not yet supported here.
