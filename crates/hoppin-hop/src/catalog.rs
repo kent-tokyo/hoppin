@@ -53,6 +53,9 @@ const fn phase(phase: u8) -> Support {
 
 /// Pipeline transforms, by Hop plugin id.
 pub fn transform(type_id: &str) -> Support {
+    if type_id == "NumberRange" {
+        return eq("calc (hop_number_range)");
+    }
     match type_id {
         "CSVInput" | "CsvInput" | "TextFileInput" | "TextFileInput2" => eq("CSV / text reader"),
         "ExcelInput" => eq("Excel reader"),

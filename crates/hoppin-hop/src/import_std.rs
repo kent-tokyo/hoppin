@@ -300,6 +300,7 @@ pub(crate) fn standard(s: &Step, notes: &mut Vec<String>) -> Option<Result<Vec<S
             }
             result
         }
+        "NumberRange" => crate::number_range::import(s, notes),
         "ValueMapper" => value_mapper(s),
         "RowsToResult" => Ok(vec![StepDef {
             name: s.name.clone(),
