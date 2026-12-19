@@ -11,6 +11,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Web UI: review a monthly Snowflake period replacement, inspect selected files, and copy the dry-run and load commands before execution. ([#29])
 
+## [0.8.4] - 2026-12-19
+
+### Added
+
+- Snowflake pipeline input and output, staged S3 loading, key-based merge, incremental reads, SQL and warehouse workflow actions, and schema inspection and extension. Eligible projections and aggregates can be pushed down with guarded checks. ([#220], [#221], [#223], [#225], [#228], [#230], [#235], [#240], [#245], [#249], [#250])
+- Web editor: visual expression, join and lookup mapping; cached previews and conditional breakpoints; optional step timing; workflow editing; and definition-level column lineage. Column tracing reports unknown dependencies when input schemas or transforms cannot be resolved. ([#199], [#200], [#204], [#209], [#217], [#224], [#239], [#251])
+- Pentaho transformation and job import for supported steps, including grouped data and shared SQLite connections. Unsupported settings stop import or are reported; this is not complete Pentaho compatibility. ([#197], [#206], [#218], [#219])
+- Hop migration: canvas notes and styles, descriptions, setting notes and XML comments are retained where supported. Added local File exists, SystemInfo date fields, additional Formula date arithmetic, YAML fields and grouped JSON output. ([#211], [#212], [#226], [#227], [#234], [#238], [#241], [#242], [#244], [#246], [#247])
+
+### Changed
+
+- Excel input uses elixcee 1.2.1 for its streaming reader, with Calamine fallback for supported cases. ([#196])
+- Standard deviation uses bounded per-group state. Checkpoint comparisons retain exact wide decimals. ([#194], [#229])
+- The isolated Hop golden suite covers 73 selected cases from four projects. Two additional examined cases still differ in sample standard deviation and timestamp error details; this selected set does not represent an overall compatibility rate. ([#252])
+
+### Fixed
+
+- Preserve declared Calculator decoded value types and correct Formula rounding and blank handling. ([#231], [#233], [#248])
+- Reject duplicate Snowflake merge keys and validate staged file loads; restore workspace test compilation after merging changes. ([#232], [#237], [#252])
+
 ## [0.8.3] - 2026-12-19
 
 The macOS Python wheel can exchange Arrow batches with PyArrow 24 without terminating the process. The release workflow tests the installed wheels before publishing to PyPI, including macOS ARM64 with Python 3.13 and PyArrow 24.
@@ -770,6 +790,7 @@ First published release (`hoppin` (CLI, `cargo install hoppin`), `hoppin-core`, 
 - `--on-missing delete`: months with no file are now deleted without being required in the stage checks, so the run no longer aborts; a run where every month is cleared skips the stage entirely. Cleared months are recorded in the new `cleared_periods` history column ([#7])
 
 [Unreleased]: https://github.com/kent-tokyo/hoppin/compare/v0.8.3...HEAD
+[0.8.4]: https://github.com/kent-tokyo/hoppin/compare/v0.8.3...v0.8.4
 [0.8.3]: https://github.com/kent-tokyo/hoppin/compare/v0.8.2...v0.8.3
 [0.8.2]: https://github.com/kent-tokyo/hoppin/compare/v0.8.1...v0.8.2
 [0.8.1]: https://github.com/kent-tokyo/hoppin/compare/v0.8.0...v0.8.1
@@ -794,6 +815,49 @@ First published release (`hoppin` (CLI, `cargo install hoppin`), `hoppin-core`, 
 [0.1.0]: https://github.com/kent-tokyo/hoppin/releases/tag/v0.1.0
 [0.0.3]: https://github.com/kent-tokyo/hoppin/releases/tag/v0.0.3
 [0.0.2]: https://github.com/kent-tokyo/hoppin/releases/tag/v0.0.2
+[#252]: https://github.com/kent-tokyo/hoppin/pull/252
+[#251]: https://github.com/kent-tokyo/hoppin/pull/251
+[#250]: https://github.com/kent-tokyo/hoppin/pull/250
+[#249]: https://github.com/kent-tokyo/hoppin/pull/249
+[#248]: https://github.com/kent-tokyo/hoppin/pull/248
+[#247]: https://github.com/kent-tokyo/hoppin/pull/247
+[#246]: https://github.com/kent-tokyo/hoppin/pull/246
+[#245]: https://github.com/kent-tokyo/hoppin/pull/245
+[#244]: https://github.com/kent-tokyo/hoppin/pull/244
+[#242]: https://github.com/kent-tokyo/hoppin/pull/242
+[#241]: https://github.com/kent-tokyo/hoppin/pull/241
+[#240]: https://github.com/kent-tokyo/hoppin/pull/240
+[#239]: https://github.com/kent-tokyo/hoppin/pull/239
+[#238]: https://github.com/kent-tokyo/hoppin/pull/238
+[#237]: https://github.com/kent-tokyo/hoppin/pull/237
+[#235]: https://github.com/kent-tokyo/hoppin/pull/235
+[#234]: https://github.com/kent-tokyo/hoppin/pull/234
+[#233]: https://github.com/kent-tokyo/hoppin/pull/233
+[#232]: https://github.com/kent-tokyo/hoppin/pull/232
+[#231]: https://github.com/kent-tokyo/hoppin/pull/231
+[#230]: https://github.com/kent-tokyo/hoppin/pull/230
+[#229]: https://github.com/kent-tokyo/hoppin/pull/229
+[#228]: https://github.com/kent-tokyo/hoppin/pull/228
+[#227]: https://github.com/kent-tokyo/hoppin/pull/227
+[#226]: https://github.com/kent-tokyo/hoppin/pull/226
+[#225]: https://github.com/kent-tokyo/hoppin/pull/225
+[#224]: https://github.com/kent-tokyo/hoppin/pull/224
+[#223]: https://github.com/kent-tokyo/hoppin/pull/223
+[#221]: https://github.com/kent-tokyo/hoppin/pull/221
+[#220]: https://github.com/kent-tokyo/hoppin/pull/220
+[#219]: https://github.com/kent-tokyo/hoppin/pull/219
+[#218]: https://github.com/kent-tokyo/hoppin/pull/218
+[#217]: https://github.com/kent-tokyo/hoppin/pull/217
+[#212]: https://github.com/kent-tokyo/hoppin/pull/212
+[#211]: https://github.com/kent-tokyo/hoppin/pull/211
+[#209]: https://github.com/kent-tokyo/hoppin/pull/209
+[#206]: https://github.com/kent-tokyo/hoppin/pull/206
+[#204]: https://github.com/kent-tokyo/hoppin/pull/204
+[#200]: https://github.com/kent-tokyo/hoppin/pull/200
+[#199]: https://github.com/kent-tokyo/hoppin/pull/199
+[#197]: https://github.com/kent-tokyo/hoppin/pull/197
+[#196]: https://github.com/kent-tokyo/hoppin/pull/196
+[#194]: https://github.com/kent-tokyo/hoppin/pull/194
 [#170]: https://github.com/kent-tokyo/hoppin/pull/170
 [#150]: https://github.com/kent-tokyo/hoppin/pull/150
 [#1]: https://github.com/kent-tokyo/hoppin/pull/1
