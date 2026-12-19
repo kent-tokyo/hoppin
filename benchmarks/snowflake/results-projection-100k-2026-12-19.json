@@ -1,0 +1,134 @@
+{
+  "rows": 100000,
+  "warmup": 1,
+  "runs": 7,
+  "warehouse": "HOPPIN_TEST_WH (Adaptive)",
+  "comparison": "Snowflake projection pushdown vs Snowflake input + S3 staged output; same source, output schema and transforms",
+  "binary_sha256": "7bbc2c408cb9d2d2b7618eeab2acce734af5b08c23c3a85edade8e80988227d1",
+  "binary_profile": "release, thin LTO",
+  "source_file_sha256": "960a23b19e8d0e772db69a3b4ea4628bdd4c234b4fc96d7ea830fe3cb0076c41",
+  "results": [
+    {
+      "round": 0,
+      "warmup": true,
+      "variant": "pushdown",
+      "seconds": 6.518778458004817,
+      "verified": "100000\t4999950000\t8230837467161384863"
+    },
+    {
+      "round": 0,
+      "warmup": true,
+      "variant": "staged",
+      "seconds": 6.300584708005772,
+      "verified": "100000\t4999950000\t8230837467161384863"
+    },
+    {
+      "round": 1,
+      "warmup": false,
+      "variant": "staged",
+      "seconds": 6.3872580830066,
+      "verified": "100000\t4999950000\t8230837467161384863"
+    },
+    {
+      "round": 1,
+      "warmup": false,
+      "variant": "pushdown",
+      "seconds": 5.160894541011658,
+      "verified": "100000\t4999950000\t8230837467161384863"
+    },
+    {
+      "round": 2,
+      "warmup": false,
+      "variant": "pushdown",
+      "seconds": 4.752124791993992,
+      "verified": "100000\t4999950000\t8230837467161384863"
+    },
+    {
+      "round": 2,
+      "warmup": false,
+      "variant": "staged",
+      "seconds": 4.747185874992283,
+      "verified": "100000\t4999950000\t8230837467161384863"
+    },
+    {
+      "round": 3,
+      "warmup": false,
+      "variant": "staged",
+      "seconds": 4.620149709007819,
+      "verified": "100000\t4999950000\t8230837467161384863"
+    },
+    {
+      "round": 3,
+      "warmup": false,
+      "variant": "pushdown",
+      "seconds": 4.435114915992017,
+      "verified": "100000\t4999950000\t8230837467161384863"
+    },
+    {
+      "round": 4,
+      "warmup": false,
+      "variant": "pushdown",
+      "seconds": 4.6664176670019515,
+      "verified": "100000\t4999950000\t8230837467161384863"
+    },
+    {
+      "round": 4,
+      "warmup": false,
+      "variant": "staged",
+      "seconds": 4.502956541997264,
+      "verified": "100000\t4999950000\t8230837467161384863"
+    },
+    {
+      "round": 5,
+      "warmup": false,
+      "variant": "staged",
+      "seconds": 4.411981375000323,
+      "verified": "100000\t4999950000\t8230837467161384863"
+    },
+    {
+      "round": 5,
+      "warmup": false,
+      "variant": "pushdown",
+      "seconds": 4.372943499998655,
+      "verified": "100000\t4999950000\t8230837467161384863"
+    },
+    {
+      "round": 6,
+      "warmup": false,
+      "variant": "pushdown",
+      "seconds": 4.4573257910087705,
+      "verified": "100000\t4999950000\t8230837467161384863"
+    },
+    {
+      "round": 6,
+      "warmup": false,
+      "variant": "staged",
+      "seconds": 4.486530167007004,
+      "verified": "100000\t4999950000\t8230837467161384863"
+    },
+    {
+      "round": 7,
+      "warmup": false,
+      "variant": "staged",
+      "seconds": 5.016922750000958,
+      "verified": "100000\t4999950000\t8230837467161384863"
+    },
+    {
+      "round": 7,
+      "warmup": false,
+      "variant": "pushdown",
+      "seconds": 4.5185252079973,
+      "verified": "100000\t4999950000\t8230837467161384863"
+    }
+  ],
+  "pushdown": {
+    "median_seconds": 4.5185252079973,
+    "min_seconds": 4.372943499998655,
+    "max_seconds": 5.160894541011658
+  },
+  "staged": {
+    "median_seconds": 4.620149709007819,
+    "min_seconds": 4.411981375000323,
+    "max_seconds": 6.3872580830066
+  }
+}
