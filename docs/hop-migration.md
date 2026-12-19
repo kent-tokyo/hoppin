@@ -55,6 +55,8 @@ The parser and the catalogue of transform and action types were checked against 
 
 ## `hoppin hop import`
 
+For a Select Values step containing only one unrenamed Timestamp conversion with a year in its mask and no trimming, the error route reproduces Hop's JDBC-format description for invalid text made of ASCII letters and spaces. Other conversion errors retain Hoppin's description. The generated description uses the line endings of the machine where the import ran; compare error text again if moving the definition to another operating system.
+
 ```sh
 hoppin hop import sales.hpl                 # writes sales.hoppin.toml next to it
 hoppin hop import -o jobs/sales.toml --env ./environments/prod.json sales.hpl
