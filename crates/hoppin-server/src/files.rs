@@ -2,7 +2,7 @@
 //! started in, to search them and open them in the editor.
 //!
 //! Hoppin definitions (`*.toml` with `[[steps]]` or `[[actions]]`) and
-//! Apache Hop pipelines (`*.hpl`) are listed, up to [`MAX_FILES`], skipping
+//! Apache Hop pipelines and workflows (`*.hpl`, `*.hwf`) are listed, up to [`MAX_FILES`], skipping
 //! hidden folders and build folders. Only files under the folder can be
 //! opened.
 
@@ -68,11 +68,19 @@ fn candidates(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
             }
         } else if ft.is_file() {
             let lower = name.to_ascii_lowercase();
-            if (lower.ends_with(".toml") && lower != "cargo.toml") || lower.ends_with(".hpl") {
+            if (lower.ends_with(".toml") && lower != "cargo.toml")
+                || lower.ends_with(".hpl")
+                || lower.ends_with(".hwf")
+            {
                 out.push(e.path());
             }
         }
     }
+}
+
+fn is_hop(path: &str) -> bool {
+    let lower = path.to_ascii_lowercase();
+    lower.ends_with(".hpl") || lower.ends_with(".hwf")
 }
 
 fn describe(base: &Path, path: &Path) -> Option<Found> {
@@ -87,7 +95,7 @@ fn describe(base: &Path, path: &Path) -> Option<Found> {
         .ok()
         .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
         .map_or(0, |d| d.as_millis() as u64);
-    let hop = rel.to_ascii_lowercase().ends_with(".hpl");
+    let hop = is_hop(&rel);
     let answer = if hop {
         import_hop(path)
     } else {
@@ -107,9 +115,11 @@ fn describe(base: &Path, path: &Path) -> Option<Found> {
         .strip_suffix(".hoppin.toml")
         .or_else(|| stem.strip_suffix(".toml"))
         .or_else(|| stem.strip_suffix(".hpl"))
+        .or_else(|| stem.strip_suffix(".hwf"))
         .unwrap_or(&stem)
         .to_string();
     let p = answer.pipeline.unwrap_or_default();
+    let workflow_file = rel.to_ascii_lowercase().ends_with(".hwf");
     Some(Found {
         path: rel,
         name: if p.name.is_empty() {
@@ -118,7 +128,7 @@ fn describe(base: &Path, path: &Path) -> Option<Found> {
             p.name.clone()
         },
         description: p.description.clone().unwrap_or_default(),
-        kind: if p.is_workflow() {
+        kind: if p.is_workflow() || (p.kind.is_empty() && workflow_file) {
             "workflow"
         } else {
             "pipeline"
@@ -197,7 +207,7 @@ pub fn open(base: &Path, rel: &str) -> Result<Answer, String> {
     if !path.is_file() {
         return Err(format!("{rel}: no such file"));
     }
-    if rel.to_ascii_lowercase().ends_with(".hpl") {
+    if is_hop(rel) {
         Ok(import_hop(&path))
     } else {
         let text = std::fs::read_to_string(&path).map_err(|e| format!("{rel}: {e}"))?;
@@ -223,6 +233,48 @@ name = "出力"
 type = "csv-output"
 file = "out.csv"
 "#;
+
+    #[test]
+    fn hop_workflows_are_found_and_opened() {
+        let dir = tempfile::tempdir().unwrap();
+        let fixture =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/hop/convert/月次処理.hwf");
+        std::fs::copy(fixture, dir.path().join("月次.HWF")).unwrap();
+        std::fs::write(dir.path().join("broken.hwf"), "<broken/>").unwrap();
+        let listing = find(dir.path(), "");
+        let workflow = listing.files.iter().find(|f| f.path == "月次.HWF").unwrap();
+        assert_eq!(workflow.kind, "workflow");
+        assert_eq!(workflow.format, "hop");
+        assert!(workflow.problem.is_none(), "{:?}", workflow.problem);
+        assert!(workflow.steps.iter().any(|name| name == "売上変換"));
+        let broken = listing
+            .files
+            .iter()
+            .find(|f| f.path == "broken.hwf")
+            .unwrap();
+        assert_eq!(broken.kind, "workflow");
+        assert!(broken.problem.is_some());
+        let opened = open(dir.path(), "月次.HWF").unwrap();
+        assert!(
+            opened
+                .notes
+                .iter()
+                .any(|note| note.contains("child pipelines"))
+        );
+        let pipeline = opened.pipeline.unwrap();
+        assert!(pipeline.is_workflow());
+        assert_eq!(pipeline.layout.get("売上変換"), Some(&[500, 75]));
+        assert!(
+            pipeline
+                .steps
+                .iter()
+                .find(|s| s.name == "売上変換")
+                .unwrap()
+                .fields
+                .iter()
+                .any(|f| f.value.contains("売上変換.hoppin.toml"))
+        );
+    }
 
     #[test]
     fn pipelines_are_found_and_searched() {

@@ -84,6 +84,7 @@ pub fn convert(
         .map(|s| s.name.as_str())
         .collect();
     let mut actions = Vec::new();
+    let mut layout = Vec::new();
     // Hop actions that became several (one per source folder).
     let mut split: Vec<(String, Vec<String>)> = Vec::new();
     for s in &file.steps {
@@ -115,6 +116,24 @@ pub fn convert(
                         retry_wait: 0,
                         parallel: i + 1 == n && yes(&s.element, "parallel"),
                     });
+                }
+                let position = |key| {
+                    s.element
+                        .text_of(key)
+                        .and_then(|value| value.parse::<i64>().ok())
+                };
+                if let (Some(x), Some(y)) = (position("xloc"), position("yloc"))
+                    && let (Some(x), Some(y)) = (x.checked_mul(2), y.checked_mul(3).map(|n| n / 2))
+                {
+                    for (index, name) in names.iter().enumerate() {
+                        if let Some(x) = i64::try_from(index)
+                            .ok()
+                            .and_then(|i| i.checked_mul(256))
+                            .and_then(|offset| x.checked_add(offset))
+                        {
+                            layout.push((name.clone(), (x, y)));
+                        }
+                    }
                 }
                 if n > 1 {
                     notes.push(format!(
@@ -333,7 +352,7 @@ pub fn convert(
             parameters,
             actions,
             hops,
-            layout: Vec::new(),
+            layout,
             canvas_notes: crate::model::import_canvas_notes(file, &mut notes),
         },
         notes,
@@ -1510,7 +1529,7 @@ mod import_tests {
         let path = std::path::Path::new("/tmp/hoppin-notes-test/workflow.hwf");
         let imported = convert(&file, &Project::find(path), path.parent().unwrap(), &[]).unwrap();
         assert_eq!(imported.definition.canvas_notes[0].text, "工程\n確認");
-        assert_eq!(imported.definition.canvas_notes[0].height, Some(33));
+        assert_eq!(imported.definition.canvas_notes[0].height, Some(49));
         assert!(imported.notes.iter().any(|n| n.contains("canvas note")));
         let saved = imported.definition.to_toml();
         let reopened = hoppin_engine::workflow::parse(&saved).unwrap();

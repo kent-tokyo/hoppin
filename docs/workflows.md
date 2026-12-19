@@ -130,6 +130,7 @@ The web UI's editor (Pipeline page, **New** → **Workflow**) keeps where it dra
 `hoppin hop import monthly.hwf` writes `monthly.hoppin.toml` and imports each pipeline and workflow it runs next to its Hop file (`load.hpl` → `load.hoppin.toml`); see [Moving from Apache Hop](hop-migration.md#hoppin-hop-import).
 
 
+The web editor can open an Apache Hop `.hwf` file directly or find one in the server folder. Opening a workflow does not import its child pipelines, workflows or tests; import and save those separately before running it.
 
 ## Snowflake warehouse actions
 

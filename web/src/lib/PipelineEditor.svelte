@@ -573,7 +573,7 @@
   async function open(f: File) {
     loadError = '';
     try {
-      const a = /\.hpl$/i.test(f.name) ? await importHop(f) : await parseToml(await f.text());
+      const a = /\.(hpl|hwf)$/i.test(f.name) ? await importHop(f) : await parseToml(await f.text());
       if (!a.pipeline) {
         loadError = a.problem?.message ?? 'error';
         return;
@@ -1448,7 +1448,7 @@
         bind:this={fileInput}
         class="visually-hidden"
         type="file"
-        accept=".toml,.hpl"
+        accept=".toml,.hpl,.hwf"
         onchange={(e) => {
           const f = (e.currentTarget as HTMLInputElement).files?.[0];
           if (f) open(f);
