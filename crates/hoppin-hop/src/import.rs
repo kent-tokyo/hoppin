@@ -5348,6 +5348,39 @@ mod tests {
         assert_eq!(timestamps[3].date.month, timestamps[4].date.month);
         assert_eq!((timestamps[4].hour, timestamps[4].nanos), (23, 999_000_000));
         assert_eq!(timestamps[5].nanos % 1_000_000, 0);
+        let month_fields = [
+            "last month start",
+            "last month end",
+            "this month start",
+            "this month end",
+            "next month start",
+            "next month end",
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(i, kind)| format!("<field><name>m{i}</name><type>{kind}</type></field>"))
+        .collect::<String>();
+        let (_, month_rows) = run("", "", &month_fields);
+        let months: Vec<_> = month_rows[0]
+            .iter()
+            .map(|value| match value {
+                Value::Timestamp(t) => *t,
+                other => panic!("expected timestamp, got {other:?}"),
+            })
+            .collect();
+        for pair in months.chunks_exact(2) {
+            assert_eq!(pair[0].date.day, 1);
+            assert_eq!(
+                (pair[0].date.year, pair[0].date.month),
+                (pair[1].date.year, pair[1].date.month)
+            );
+            assert!(pair[0] < pair[1]);
+            assert_eq!(
+                (pair[1].hour, pair[1].minute, pair[1].second, pair[1].nanos),
+                (23, 59, 59, 999_000_000)
+            );
+        }
+        assert!(months[0] < months[2] && months[2] < months[4]);
         let input = r#"<transform><name>grid</name><type>DataGrid</type><fields><field><name>item</name><type>String</type></field></fields><data><line><item>A</item></line><line><item>B</item></line></data></transform>"#;
         let hop = "<hop><from>grid</from><to>info</to><enabled>Y</enabled></hop>";
         let (_, rows) = run(
