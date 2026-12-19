@@ -1,4 +1,4 @@
-//! Explicit, bounded input snapshots for rerunning one preview step.
+//! Explicit, bounded input snapshots for rerunning preview steps.
 //! Snapshots are kept in memory only and replaced by the next snapshot.
 use super::*;
 use hoppin_engine::runner::{BoundedCapture, CachedRows};
@@ -25,6 +25,9 @@ pub struct ReplayRequest {
     pub pipeline: Pipeline,
     pub step: String,
     pub cache_id: u64,
+    /// The downstream step to preview; absent means the cached step itself.
+    #[serde(default)]
+    pub target: Option<String>,
     #[serde(default)]
     pub secrets: Vec<(String, String)>,
 }
@@ -229,6 +232,45 @@ pub fn clear_cache() {
     }
 }
 
+/// Collect every dependency of `target`, stopping at the cached step. A
+/// second branch that enters later is not cached and must never be rerun.
+fn replay_steps(p: &Pipeline, start: &str, target: &str) -> Result<BTreeSet<String>, String> {
+    let hops = links(p);
+    let mut reachable = BTreeSet::from([start.to_string()]);
+    let mut todo = vec![start.to_string()];
+    while let Some(name) = todo.pop() {
+        for h in hops.iter().filter(|h| h.from == name) {
+            if reachable.insert(h.to.clone()) {
+                todo.push(h.to.clone());
+            }
+        }
+    }
+    if !reachable.contains(target) || !p.steps.iter().any(|s| s.name == target) {
+        return Err("the preview target is not downstream of the cached step".into());
+    }
+    let mut needed = BTreeSet::new();
+    let mut todo = vec![target.to_string()];
+    while let Some(name) = todo.pop() {
+        if !needed.insert(name.clone()) || name == start {
+            continue;
+        }
+        let incoming: Vec<_> = hops.iter().filter(|h| h.to == name).collect();
+        if incoming.is_empty() {
+            return Err("a downstream step needs input outside the cache".into());
+        }
+        for h in incoming {
+            if !reachable.contains(&h.from) {
+                return Err("a downstream step needs input outside the cache".into());
+            }
+            todo.push(h.from.clone());
+        }
+    }
+    if !needed.contains(start) {
+        return Err("the preview target is not downstream of the cached step".into());
+    }
+    Ok(needed)
+}
+
 /// Rebuild a preview with typed placeholders for the direct upstream routes.
 pub fn replay_cached(
     p: &Pipeline,
@@ -237,7 +279,19 @@ pub fn replay_cached(
     secrets: &[(String, String)],
     base: &Path,
 ) -> Result<PreviewAnswer, String> {
-    replay_inner(p, step, id, secrets, base, None)
+    replay_to(p, step, step, id, secrets, base)
+}
+
+/// Preview a downstream step using the captured inputs of `step`.
+pub fn replay_to(
+    p: &Pipeline,
+    step: &str,
+    target: &str,
+    id: u64,
+    secrets: &[(String, String)],
+    base: &Path,
+) -> Result<PreviewAnswer, String> {
+    replay_inner(p, step, target, id, secrets, base, None)
 }
 
 pub(super) fn replay_debug(
@@ -249,12 +303,13 @@ pub(super) fn replay_debug(
     breakpoint: Arc<hoppin_engine::debug::Breakpoint>,
     cancel: Arc<AtomicBool>,
 ) -> Result<PreviewAnswer, String> {
-    replay_inner(p, step, id, secrets, base, Some((breakpoint, cancel)))
+    replay_inner(p, step, step, id, secrets, base, Some((breakpoint, cancel)))
 }
 
 fn replay_inner(
     p: &Pipeline,
     step: &str,
+    target: &str,
     id: u64,
     secrets: &[(String, String)],
     base: &Path,
@@ -277,8 +332,8 @@ fn replay_inner(
         );
     }
     let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
-    let original = cut(&p, step, dir.path())?;
-    let tap_names: BTreeSet<&str> = original.taps.iter().map(|(n, _, _)| n.as_str()).collect();
+    let needed = replay_steps(&p, step, target)?;
+    let original = cut(&p, target, dir.path())?;
     let mut out = Pipeline {
         name: p.name.clone(),
         parameters: p.parameters.clone(),
@@ -312,7 +367,15 @@ fn replay_inner(
             .pipeline
             .steps
             .iter()
-            .filter(|s| s.name == step || tap_names.contains(s.name.as_str()))
+            .filter(|s| {
+                needed.contains(&s.name)
+                    || (!original.keep.contains(&s.name)
+                        && original
+                            .pipeline
+                            .hops
+                            .iter()
+                            .any(|h| needed.contains(&h.from) && h.to == s.name))
+            })
             .cloned(),
     );
     out.hops.extend(
@@ -320,7 +383,7 @@ fn replay_inner(
             .pipeline
             .hops
             .iter()
-            .filter(|h| h.from == step)
+            .filter(|h| needed.contains(&h.from))
             .cloned(),
     );
     let def = safe_definition(&out, dir.path())?;
@@ -334,14 +397,14 @@ fn replay_inner(
         None => runner::run_cached(&def, &opts, &cached, None)?,
     };
     let mut answer = PreviewAnswer {
-        step: step.into(),
+        step: target.into(),
         base_dir: base.display().to_string(),
         ..PreviewAnswer::default()
     };
     answer.counts = result
         .steps
         .iter()
-        .filter(|r| r.name == step)
+        .filter(|r| needed.contains(&r.name))
         .map(Count::from)
         .collect();
     for (name, to, when) in &original.taps {
@@ -445,6 +508,70 @@ file = "result.csv"
         assert_eq!(a.routes[0].rows[0], ["item0", "0", "0"]);
         assert_eq!(a.routes[0].rows[99], ["item99", "99", "297"]);
         assert!(!dir.path().join("result.csv").exists());
+        // Re-run the changed step and a later filter from the same snapshot.
+        let downstream = parsed(
+            r#"format = 1
+[[steps]]
+name = "source"
+type = "csv-input"
+file = "source.csv"
+[[steps]]
+name = "calc"
+type = "calc"
+columns = { "result" = "to_integer(n) * 3" }
+[[steps]]
+name = "filter"
+type = "filter"
+condition = "result >= 300"
+[[steps]]
+name = "output"
+type = "csv-output"
+file = "result.csv"
+"#,
+        );
+        let later = replay_to(
+            &downstream,
+            "calc",
+            "output",
+            snapshot.cache_id,
+            &[],
+            dir.path(),
+        )
+        .unwrap();
+        assert_eq!(later.step, "output");
+        assert_eq!(later.routes[0].total, 60);
+        assert_eq!(later.routes[0].rows[0], ["item100", "100", "300"]);
+        assert!(later.counts.iter().any(|c| c.step == "calc"));
+        assert!(later.counts.iter().any(|c| c.step == "filter"));
+        assert!(!dir.path().join("result.csv").exists());
+        let mut extra = downstream.clone();
+        extra.steps.push(Step {
+            name: "foreign".into(),
+            ty: "csv-input".into(),
+            fields: vec![Field {
+                key: "file".into(),
+                value: "\"must-not-read.csv\"".into(),
+            }],
+        });
+        extra.hops.push(Hop {
+            from: "foreign".into(),
+            to: "filter".into(),
+            when: "rows".into(),
+        });
+        let error =
+            replay_to(&extra, "calc", "output", snapshot.cache_id, &[], dir.path()).unwrap_err();
+        assert!(error.contains("outside the cache"), "{error}");
+        assert!(
+            replay_to(
+                &downstream,
+                "calc",
+                "source",
+                snapshot.cache_id,
+                &[],
+                dir.path()
+            )
+            .is_err()
+        );
         // Stop on matching input rows, resume for the next hit, then cancel.
         let debug = super::super::start_debug(
             p.clone(),

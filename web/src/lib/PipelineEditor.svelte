@@ -155,6 +155,7 @@
   // Rows through each step, from the last preview or run.
   let counts = $state<Record<string, Count>>({});
   let preview = $state<PreviewAnswer | null>(null);
+  let previewFromCache = $state(false);
   let previewTab = $state(0);
   // Sorting and filtering of the preview rows; another step or tab starts over
   // (refreshing the same step keeps them).
@@ -732,6 +733,7 @@
       if (request !== previewRequest || original !== JSON.stringify($state.snapshot(p))) return;
       if (preview?.step !== step) previewTab = 0;
       preview = a;
+      previewFromCache = false;
       previewStale = false;
       previewTab = Math.min(previewTab, Math.max(0, a.routes.length - 1));
       if (!a.problem) counts = { ...counts, ...Object.fromEntries(a.counts.map((c) => [c.step, c])) };
@@ -743,6 +745,7 @@
   }
 
   let cachedInputs = $state<(CachedInputs & { step: string }) | null>(null);
+  let cachedTarget = $state('');
   let caching = $state(false);
   let cachedPreviewing = $state(false);
   let debugCondition = $state('');
@@ -774,6 +777,7 @@
           if (status.answer) {
             if (preview?.step !== debugStep) previewTab = 0;
             preview = status.answer;
+            previewFromCache = true;
             previewStale = original !== JSON.stringify($state.snapshot(p));
             previewTab = Math.min(previewTab, Math.max(0, status.answer.routes.length - 1));
             counts = Object.fromEntries(status.answer.counts.map((c) => [c.step, c]));
@@ -841,6 +845,7 @@
         return;
       }
       cachedInputs = { ...cache, step };
+      cachedTarget = step;
     } catch (e) {
       loadError = failure(e);
     } finally {
@@ -848,18 +853,20 @@
     }
   }
 
-  async function showCachedPreview(step: string) {
+  async function showCachedPreview(step: string, requestedTarget?: string) {
     if (!cachedInputs || cachedInputs.step !== step) return;
     const snapshot = $state.snapshot(p);
     const original = JSON.stringify(snapshot);
-    previewing = step;
+    const target = requestedTarget ?? (cachedTarget || step);
+    previewing = target;
     cachedPreviewing = true;
     loadError = '';
     try {
-      const a = await previewCached(snapshot, step, cachedInputs.cache_id, secretList());
+      const a = await previewCached(snapshot, step, cachedInputs.cache_id, secretList(), target);
       if (original !== JSON.stringify($state.snapshot(p))) return;
-      if (preview?.step !== step) previewTab = 0;
+      if (preview?.step !== target) previewTab = 0;
       preview = a;
+      previewFromCache = true;
       previewStale = false;
       previewTab = Math.min(previewTab, Math.max(0, a.routes.length - 1));
       counts = Object.fromEntries(a.counts.map((c) => [c.step, c]));
@@ -2120,6 +2127,7 @@
         <section class="preview" aria-label={t('pe.preview.title', { name: pv.step })}>
           <header>
             <h2>{t('pe.preview.title', { name: pv.step })}</h2>
+            {#if previewFromCache}<span class="muted small">{t('pe.cache.using')}</span>{/if}
             {#if previewStale}<span class="stale">{t('pe.preview.stale')}</span>{/if}
             <span class="spacer"></span>
             {#if pvFiltered}
@@ -2140,8 +2148,8 @@
               class="icon"
               title={t('pe.preview.refresh')}
               aria-label={t('pe.preview.refresh')}
-              disabled={!!previewing}
-              onclick={() => showPreview(pv.step)}
+              disabled={!!previewing || (previewFromCache && !cachedInputs)}
+              onclick={() => previewFromCache && cachedInputs ? showCachedPreview(cachedInputs.step, pv.step) : showPreview(pv.step)}
             >
               <RefreshCw size={16} strokeWidth={1.5} />
             </button>
@@ -2263,6 +2271,16 @@
               </button>
               {#if cachedInputs?.step === s.name}
                 <p class="muted small">{cachedInputs.inputs.map((input) => `${input.from}: ${input.rows}`).join(', ')}</p>
+                <label class="field">
+                  <span>{t('pe.cache.target')}</span>
+                  <select class="input" bind:value={cachedTarget} disabled={caching || !!previewing || debugActive || debugBusy || running}>
+                    <option value={s.name}>{s.name}</option>
+                    {#each p.steps.filter((candidate) => candidate.name !== s.name && lineage(p, s.name).downstream.some((hop) => hop.to === candidate.name)) as candidate}
+                      <option value={candidate.name}>{candidate.name}</option>
+                    {/each}
+                  </select>
+                </label>
+                <p class="muted small">{t('pe.cache.targetHint')}</p>
                 <button class="btn" onclick={() => showCachedPreview(s.name)} disabled={caching || !!previewing || debugActive || debugBusy || running}>
                   {t('pe.cache.replay')}
                 </button>

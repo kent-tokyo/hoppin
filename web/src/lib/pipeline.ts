@@ -215,8 +215,8 @@ export interface CachedInputs {
 }
 export const cacheInputs = (pipeline: Pipeline, step: string, secrets: Secrets) =>
   call<CachedInputs>('/api/pipeline/cache', json({ pipeline, step, secrets }));
-export const previewCached = (pipeline: Pipeline, step: string, cache_id: number, secrets: Secrets) =>
-  call<PreviewAnswer>('/api/pipeline/preview-cached', json({ pipeline, step, cache_id, secrets }));
+export const previewCached = (pipeline: Pipeline, step: string, cache_id: number, secrets: Secrets, target = step) =>
+  call<PreviewAnswer>('/api/pipeline/preview-cached', json({ pipeline, step, target, cache_id, secrets }));
 export const clearCachedInputs = () => call<void>('/api/pipeline/cache', { method: 'DELETE' });
 export interface DebugStatus {
   id: number;
