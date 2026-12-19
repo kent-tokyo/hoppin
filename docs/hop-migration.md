@@ -12,6 +12,8 @@ hoppin hop analyze ./hop-project/pipelines/sales.hpl
 hoppin hop analyze --env ./environments/dev.json --json ./hop-project > report.json
 ```
 
+The **Hop migration** screen can open this JSON locally in the browser. It shows importable shares for all files and parsed files, the warning-free share, warning impacts and per-file diagnostics. You can also open `fixed-output-results.json` from the Hop coverage artifact: its fixed test cases and execution coverage are shown separately from analyzed files. Check that the revisions and test cohort are appropriate before comparing the reports; opening them together does not establish that they describe the same run. The screen reads saved reports and does not itself analyze a project or run tests.
+
 It reads every `.hpl` (pipeline) and `.hwf` (workflow) below the folder, and the project settings, and prints:
 
 - **Counts**: pipelines, workflows, transforms (and how many have a Hoppin equivalent today), workflow actions.
