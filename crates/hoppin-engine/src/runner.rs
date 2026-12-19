@@ -538,6 +538,7 @@ pub struct StepReport {
 #[derive(Debug, Clone)]
 pub struct Plan {
     pub steps: Vec<StepDef>,
+    pub base_dir: PathBuf,
     pub links: Vec<HopDef>,
     /// Steps that deal rows out in turn instead of copying.
     pub distribute: Vec<String>,
@@ -1022,6 +1023,7 @@ fn prepare(
     distribute.retain(|d| steps.iter().any(|s| s.name == *d));
     Ok(Plan {
         steps,
+        base_dir: opts.base_dir.clone(),
         links: def.links(),
         distribute,
         inputs,
@@ -1725,6 +1727,15 @@ fn map_text(k: &StepKind, f: &mut impl FnMut(&str) -> String) -> StepKind {
         },
         StepKind::DetectLastRow { column } => StepKind::DetectLastRow {
             column: o(column, f),
+        },
+        StepKind::FileExists {
+            column,
+            result,
+            file_type,
+        } => StepKind::FileExists {
+            column: f(column),
+            result: f(result),
+            file_type: o(file_type, f),
         },
         StepKind::CloneRows {
             count,

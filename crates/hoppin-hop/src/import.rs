@@ -5884,6 +5884,47 @@ mod tests {
     }
 
     #[test]
+    fn file_exists_import_runs_and_retains_relative_paths_and_types() {
+        let dir = std::env::temp_dir().join(format!("hoppin-file-exists-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("folder")).unwrap();
+        std::fs::write(dir.join("日本語.txt"), "ok").unwrap();
+        let hpl = dir.join("check.hpl");
+        std::fs::write(&hpl, r#"<pipeline><info><name>check</name></info>
+<order><hop><from>source</from><to>check</to><enabled>Y</enabled></hop><hop><from>check</from><to>output</to><enabled>Y</enabled></hop></order>
+<transform><name>source</name><type>DataGrid</type><fields><field><name>path</name><type>String</type></field></fields>
+<data><line><item>日本語.txt</item></line><line><item>folder</item></line><line><item>missing</item></line><line><item></item></line></data></transform>
+<transform><name>check</name><type>FileExists</type><filenamefield>path</filenamefield><resultfieldname>exists</resultfieldname><includefiletype>Y</includefiletype><filetypefieldname>kind</filetypefieldname><addresultfilenames>N</addresultfilenames></transform>
+<transform><name>output</name><type>TextFileOutput</type><file><name>out</name><extention>csv</extention></file><separator>,</separator><header>Y</header></transform></pipeline>"#).unwrap();
+        let imported = import(&hpl, &[]).unwrap();
+        assert!(
+            imported
+                .notes
+                .iter()
+                .any(|note| note.contains("only local"))
+        );
+        let toml = imported.definition.to_toml();
+        let definition = hoppin_engine::definition::parse(&toml).unwrap();
+        assert_eq!(definition.to_toml(), toml);
+        let options = hoppin_engine::runner::RunOptions {
+            base_dir: dir.clone(),
+            ..Default::default()
+        };
+        let result = hoppin_engine::runner::run(&definition, &options).unwrap();
+        assert_eq!(result.report.rejected, 0);
+        let csv = std::fs::read_to_string(dir.join("out.csv")).unwrap();
+        assert!(csv.contains("日本語.txt,true,file"), "{csv}");
+        assert!(csv.contains("folder,true,folder"), "{csv}");
+        assert!(csv.contains("missing,false,"), "{csv}");
+        assert!(csv.contains(",false,"), "{csv}");
+        let unsupported = std::fs::read_to_string(&hpl)
+            .unwrap()
+            .replace("<addresultfilenames>N", "<addresultfilenames>Y");
+        std::fs::write(&hpl, unsupported).unwrap();
+        assert!(import(&hpl, &[]).unwrap_err().contains("result filenames"));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn simple_mapping_recursive_files_return_error() {
         let dir = std::env::temp_dir().join(format!("hoppin-mapping-cycle-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();

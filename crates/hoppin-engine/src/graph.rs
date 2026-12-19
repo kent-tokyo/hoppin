@@ -1324,6 +1324,17 @@ pub(crate) fn build_cached(
         let (_, input) = input.expect("checked: every step but the inputs gets rows");
         built.inputs[i] = input.clone();
         let mut t = match &step.kind {
+            StepKind::FileExists {
+                column,
+                result,
+                file_type,
+            } => Some(Box::new(crate::transform::FileExists::new(
+                column.clone(),
+                result.clone(),
+                file_type.clone(),
+                plan.base_dir.clone(),
+            ))
+                as Box<dyn crate::transform::Transform + Send>),
             StepKind::SetVariables { columns, defaults } => {
                 Some(Box::new(crate::flow::SetVariables::new(
                     &step.name,
