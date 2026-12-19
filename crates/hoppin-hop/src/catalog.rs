@@ -81,7 +81,7 @@ pub fn transform(type_id: &str) -> Support {
         "RandomValue" => eq("calc (random(), uuid(), ...)"),
         "RepeatFields" => eq("repeat"),
         "Calculator" | "StringOperations" | "ReplaceString" | "StringCut" | "SetValueConstant"
-        | "NullIf" => eq("calc (expressions)"),
+        | "NullIf" | "RegexEval" => eq("calc (expressions)"),
         "ValueMapper" => eq("map"),
         "IfNull" => eq("if-null"),
         "SortRows" => eq("sort"),
@@ -138,8 +138,8 @@ pub fn transform(type_id: &str) -> Support {
         "AdvancedXMLOutput" => eq("xml-output"),
         "MaskFields" => eq("mask"),
         "EnhancedJsonOutput" => eq("json-group"),
-        "RegexEval" | "MultiwayMergeJoin" | "CombinationLookup" | "SetValueField"
-        | "NumberRange" | "Flattener" | "SampleRows" | "ReservoirSampling" => phase(3),
+        "MultiwayMergeJoin" | "CombinationLookup" | "SetValueField" | "NumberRange"
+        | "Flattener" | "SampleRows" | "ReservoirSampling" => phase(3),
 
         // Phase 4: workflows, variables, sub-pipelines.
         "FilesFromResult" | "FilesToResult" | "ProcessFiles" | "GetSubFolders"

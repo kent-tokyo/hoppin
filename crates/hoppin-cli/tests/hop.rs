@@ -1255,6 +1255,7 @@ fn checked_official_import(project: &std::path::Path, name: &str) -> PathBuf {
         "StreamLookup",
         "IfNull",
         "ReplaceString",
+        "RegexEval",
         "StringOperations",
         "ValueMapper",
         "MaskFields",
@@ -1935,5 +1936,18 @@ fn hop_get_file_names_exclusion_official_pipeline() {
     let (ok, out, err) = hoppin(&["run", "--param", &project_param, imported.to_str().unwrap()]);
     assert!(ok, "{out}{err}");
     assert!(out.contains("2 rows read"), "{out}");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+#[ignore = "requires HOPPIN_HOP_TRANSFORMS pointing to the pinned Hop transforms project"]
+fn hop_regex_eval_official_golden_tests() {
+    let source = PathBuf::from(
+        std::env::var_os("HOPPIN_HOP_TRANSFORMS").expect("set HOPPIN_HOP_TRANSFORMS"),
+    );
+    let dir = std::env::temp_dir().join(format!("hoppin-hop-regex-golden-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    copy_dir(&source, &dir);
+    run_checked_official(&dir, "0089-regex-eval UNIT");
     std::fs::remove_dir_all(dir).unwrap();
 }

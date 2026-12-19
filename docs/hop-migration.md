@@ -57,6 +57,8 @@ The parser and the catalogue of transform and action types were checked against 
 
 ## `hoppin hop import`
 
+Regex Evaluation imports full-string matching and new string capture fields as `calc` expressions. The default Hop setting treats empty strings as null. Java and Rust regex semantics can differ, especially for Unicode; compare outputs before migration. Capture-field replacement, non-string or formatted capture fields, canonical-equivalence/comment/Unix-line modes, and patterns using Hop variables are not imported. Output field names must be new when Hop does not replace fields.
+
 For a Select Values step containing only one unrenamed Timestamp conversion with a year in its mask and no trimming, the error route reproduces Hop's JDBC-format description for invalid text made of ASCII letters and spaces. Other conversion errors retain Hoppin's description. The generated description uses the line endings of the machine where the import ran; compare error text again if moving the definition to another operating system.
 
 ```sh

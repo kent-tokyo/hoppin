@@ -86,6 +86,8 @@ Web エディター（`hoppin serve`）の「テスト」では、`hoppin serve`
 
 Hop 2.20.0-rc1 の単体テストから、Transform 52 件、ローカル入力を使う 17 件、JSON・XML・partitioning の 4 件を選んでいる。データベース、シェル、ネットワーク、ファイル出力は実行せず、コピー内の入力と期待値を使う。選定した 73 件だけの結果であり、Hop プロジェクト全体の出力一致率を示すものではない。取り込み前後に変換の種類とパスを検証する。
 
+`official_golden_tests` の実行では Regex Evaluation も別のケースとして検証する。従来の固定 73 件とは合算しない。
+
 ```sh
 HOPPIN_HOP_TRANSFORMS=/path/to/apache-hop/integration-tests/transforms \
   cargo test -p hoppin --test hop official_golden_tests -- --ignored
