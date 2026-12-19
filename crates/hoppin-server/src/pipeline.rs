@@ -40,6 +40,8 @@ pub struct Pipeline {
     pub canvas_notes: Vec<definition::CanvasNote>,
     #[serde(default)]
     pub setting_notes: Vec<definition::SettingNote>,
+    #[serde(default)]
+    pub source_comments: Vec<definition::SourceComment>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -261,6 +263,9 @@ fn model(root: &Table) -> Pipeline {
             })
             .collect();
     }
+    if let Some(comments) = root.get("source_comments") {
+        p.source_comments = definition::parse_source_comments(comments).unwrap_or_default();
+    }
     if let Some(notes) = root.get("setting_notes") {
         p.setting_notes = definition::parse_setting_notes(notes).unwrap_or_default();
     }
@@ -301,6 +306,16 @@ pub fn parse_text(src: &str) -> Answer {
             };
         }
     };
+    if let Some(value) = root.get("source_comments")
+        && let Err(message) = definition::parse_source_comments(value)
+    {
+        return Answer {
+            pipeline: None,
+            toml: src.to_string(),
+            problem: Some(Problem::from_engine(message, None)),
+            notes: Vec::new(),
+        };
+    }
     if let Some(value) = root.get("setting_notes")
         && let Err(message) = definition::parse_setting_notes(value)
     {
@@ -450,6 +465,7 @@ pub fn compose(p: &Pipeline) -> Answer {
     }
     definition::write_canvas_notes(&mut o, &p.canvas_notes);
     definition::write_setting_notes(&mut o, &p.setting_notes);
+    definition::write_source_comments(&mut o, &p.source_comments);
     let placed: Vec<_> = p
         .steps
         .iter()
@@ -604,6 +620,35 @@ file = "out.csv"
                 .unwrap()
                 .contains("日本語")
         );
+    }
+
+    #[test]
+    fn source_comments_round_trip_without_changing_line_endings() {
+        for src in [
+            "[[steps]]\nname='input'\ntype='csv-input'\nfile='in.csv'\n",
+            "[[actions]]\nname='done'\ntype='success'\n",
+        ] {
+            let mut pipeline = parse_text(src).pipeline.unwrap();
+            pipeline.source_comments.push(definition::SourceComment {
+                parent: "/pipeline[1]/transform[2]".into(),
+                before_child: 2,
+                text_offset: 5,
+                text: "日本語\r\n2行目 & <説明>".into(),
+                generated_header: true,
+            });
+            let saved = compose(&pipeline);
+            assert!(saved.problem.is_none(), "{:?}", saved.problem);
+            let again = parse_text(&saved.toml);
+            assert!(again.problem.is_none(), "{:?}", again.problem);
+            assert_eq!(
+                again.pipeline.unwrap().source_comments,
+                pipeline.source_comments
+            );
+            let invalid = format!(
+                "{src}\n[[source_comments]]\nparent='/'\nbefore_child=-1\ntext_offset=0\ntext='x'\n"
+            );
+            assert!(parse_text(&invalid).pipeline.is_none());
+        }
     }
 
     #[test]

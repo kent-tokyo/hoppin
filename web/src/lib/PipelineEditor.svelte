@@ -285,7 +285,7 @@
     canUndo = changes.canUndo;
     canRedo = changes.canRedo;
     // Counts and rows no longer match once a step or hop changes (moving a step does not count).
-    const next = JSON.stringify({ ...p, layout: {}, canvas_notes: [], setting_notes: [] });
+    const next = JSON.stringify({ ...p, layout: {}, canvas_notes: [], setting_notes: [], source_comments: [] });
     if (next !== shape) {
       if (shape) {
         counts = {};
@@ -735,6 +735,7 @@
 
   function download() {
     if (!answer) return;
+    if ((p.source_comments ?? []).some(comment => !comment.generated_header) && !confirm(t('pe.xmlCommentSave'))) return;
     const blob = new Blob([answer.toml], { type: 'application/toml' });
     const a = document.createElement('a');
     a.href = URL.createObjectURL(blob);
@@ -955,7 +956,7 @@
   async function again(e: RunEntry) {
     try {
       const old = await pipelineOfRun(e.id);
-      const same = JSON.stringify({ ...old, layout: {}, canvas_notes: [], setting_notes: [] }) === JSON.stringify({ ...$state.snapshot(p), layout: {}, canvas_notes: [], setting_notes: [] });
+      const same = JSON.stringify({ ...old, layout: {}, canvas_notes: [], setting_notes: [], source_comments: [] }) === JSON.stringify({ ...$state.snapshot(p), layout: {}, canvas_notes: [], setting_notes: [], source_comments: [] });
       if (!same && !confirm(t('pe.history.replace', { name: e.name || t('pe.untitled') }))) return;
       if (!same) {
         p = old;
@@ -1645,6 +1646,14 @@
               {/if}
             {/each}
           </ul>
+        {/if}
+        {#if (p.source_comments ?? []).length}
+          <details class="source-comments">
+            <summary>{t('pe.xmlComments', { n: i18n.number((p.source_comments ?? []).length) })}</summary>
+            {#each p.source_comments ?? [] as comment, i (i)}
+              <div><span class="mono">{comment.parent}</span><pre>{comment.text}</pre></div>
+            {/each}
+          </details>
         {/if}
       </section>
     </nav>
@@ -2963,6 +2972,9 @@
   .note-delete { padding: 3px 6px; }
   .canvas-note textarea { flex: 1; width: 100%; min-height: 0; resize: none; padding: 6px 8px; border: 0; background: transparent; color: inherit; font: inherit; }
   .note-resize { position: absolute; bottom: 0; right: 0; cursor: nwse-resize; touch-action: none; }
+  .source-comments { margin-top: 8px; font-size: 12px; color: var(--text-2); }
+  .source-comments summary { cursor: pointer; }
+  .source-comments pre { white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; }
   .setting-note { margin: -4px 0 10px; font-size: 12px; color: var(--text-2); }
   .setting-note summary { cursor: pointer; }
   .setting-note textarea { width: 100%; margin-top: 4px; }

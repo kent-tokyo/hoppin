@@ -432,7 +432,7 @@ DWH_URL postgres://etl:********@db/dwh  (default)
 
 `hoppin run` prints rows read, written, left out by filters and rejected, and the first rejected rows with file, row and reason. Exit status: 0, 2 when rows were rejected, 1 on an error. With `--json` the result is printed as JSON (rows per step, rejected rows, inputs and outputs; `{"ok": false, "error": ...}` on an error). A CSV output is written under a temporary name and moved into place at the end.
 
-Canvas annotations imported from Hop are stored as `[[canvas_notes]]` with `text`, optional `x`, `y`, `width`, and `height`. They do not affect execution. Imported note geometry is expanded along with step positions for the editor; the original Hop geometry remains in `hop_source`. `hop_source` retains a JSON snapshot of the Hop note element, including display settings. The editor approximates font, text, background and border colors; fonts and other display settings may differ. After an edit, the explicit text and geometry are authoritative. The importer reports the display limitation. Hand-written XML comments are not included in this snapshot.
+Canvas annotations imported from Hop are stored as `[[canvas_notes]]` with `text`, optional `x`, `y`, `width`, and `height`. They do not affect execution. Imported note geometry is expanded along with step positions for the editor; the original Hop geometry remains in `hop_source`. `hop_source` retains a JSON snapshot of the Hop note element, including display settings. The editor approximates font, text, background and border colors; fonts and other display settings may differ. After an edit, the explicit text and geometry are authoritative. The importer reports the display limitation. Hand-written XML comments are stored separately as described below.
 
 The optional `note` on a step is its description. The editor provides a multiline field for it. Hop transform descriptions are imported into the corresponding step; when file-listing transforms are folded into an input, their descriptions are appended to that input’s note.
 
@@ -446,3 +446,9 @@ text = "The monthly sales file"
 ```
 
 The editor can edit these descriptions and find them alongside canvas and step notes. They do not affect execution. Renaming a step moves its descriptions with it; deleting the step removes them.
+
+### XML source comments
+
+Hop and Pentaho XML comments are kept in `[[source_comments]]` metadata, in source order. Each entry records the comment text, its parent path (element positions are 1-based among all children), the number of preceding child elements, and the UTF-8 byte offset in the parent’s decoded, line-normalized text. The document itself has parent `/`; `before_child` is 0 before the root and 1 after it. The comment text itself keeps its original line endings.
+
+This metadata does not affect execution and is retained when the editor saves TOML. It is not a complete XML representation, and Hoppin does not export Hop XML. The editor warns before downloading such a file; keep the original XML if its exact form is needed.
