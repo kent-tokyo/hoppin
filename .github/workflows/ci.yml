@@ -73,6 +73,8 @@ jobs:
             echo "e2e=false" >> "$GITHUB_OUTPUT"
             echo "No web/ change: skipping web UI checks."
           fi
+      - name: Snowflake comparison fixture tests
+        run: python3 -m unittest discover -s benchmarks/snowflake -p test_merge_fixture.py -v
       - if: steps.changes.outputs.web == 'true'
         uses: actions/setup-node@v4
         with:
