@@ -19,6 +19,8 @@
 //!   `POST /api/pipeline/compose` (the editor's model as JSON) and
 //!   `POST /api/pipeline/import-hop?name=<file name>` (an Apache Hop
 //!   `.hpl` or `.hwf` file): the pipeline editor (see [`pipeline`])
+//! - `POST /api/pipeline/column-lineage` (`{pipeline, step, column}`):
+//!   conservative definition-level value dependencies, without reading data
 //! - `GET /api/pipeline/files?q=WORDS`: pipelines and workflows in the
 //!   folder `hoppin serve` was started in, searched; `GET
 //!   /api/pipeline/file?path=REL`: one of them, opened (see [`files`])
@@ -56,6 +58,7 @@
 //! another name that points here), and bodies with JSON need the JSON
 //! content type, so other web sites cannot use the API.
 
+mod column_lineage;
 pub mod connections;
 pub mod db;
 pub mod excel;
@@ -115,6 +118,10 @@ pub fn router_with(options: Options) -> Router {
         .route("/api/pipeline/steps", get(pipeline_steps))
         .route("/api/pipeline/parse", post(pipeline_parse))
         .route("/api/pipeline/compose", post(pipeline_compose))
+        .route(
+            "/api/pipeline/column-lineage",
+            post(pipeline_column_lineage),
+        )
         .route("/api/pipeline/import-hop", post(pipeline_import_hop))
         .route("/api/pipeline/preview", post(pipeline_preview))
         .route(
@@ -445,6 +452,12 @@ async fn pipeline_steps() -> Json<Vec<pipeline::StepType>> {
 
 async fn pipeline_parse(body: String) -> Json<pipeline::Answer> {
     Json(pipeline::parse_text(&body))
+}
+
+async fn pipeline_column_lineage(
+    Json(request): Json<column_lineage::Request>,
+) -> Json<column_lineage::Answer> {
+    Json(column_lineage::analyze(request))
 }
 
 async fn pipeline_compose(Json(p): Json<pipeline::Pipeline>) -> Json<pipeline::Answer> {

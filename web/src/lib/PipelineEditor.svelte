@@ -50,6 +50,8 @@
     NODE_W,
     ROUTES,
     compose,
+    columnLineage,
+    type ColumnLineageAnswer,
     connectionRef,
     connectionUrl,
     connections,
@@ -888,6 +890,22 @@
     } finally {
       caching = false;
     }
+  }
+
+  let traceColumnName = $state('');
+  let tracingColumn = $state(false);
+  let columnTrace = $state<{ step: string; column: string; signature: string; answer: ColumnLineageAnswer } | null>(null);
+
+  async function traceColumn(step: string) {
+    const snapshot = $state.snapshot(p);
+    const signature = JSON.stringify(snapshot);
+    const column = traceColumnName;
+    tracingColumn = true;
+    try {
+      const answer = await columnLineage(snapshot, step, column);
+      columnTrace = { step, column, signature, answer };
+    } catch (e) { loadError = failure(e); }
+    finally { tracingColumn = false; }
   }
 
   // Columns coming into a step, for the column table (read with a preview of the step before it).
@@ -2255,6 +2273,32 @@
                 <p class="muted small">{t('pe.lineage.empty')}</p>
               {/if}
             {/each}
+            <h3>{t('pe.columnLineage.title')}</h3>
+            <p class="muted small">{t('pe.columnLineage.hint')}</p>
+            <div class="column-trace-controls">
+              <input aria-label={t('pe.columnLineage.column')} placeholder={t('pe.columnLineage.column')} bind:value={traceColumnName} />
+              <button class="btn" onclick={() => traceColumn(s.name)} disabled={!traceColumnName || tracingColumn}>{t('pe.columnLineage.trace')}</button>
+            </div>
+            {#if columnTrace?.step === s.name && columnTrace.column === traceColumnName}
+              {#if columnTrace.signature !== JSON.stringify(p)}
+                <p class="muted small">{t('pe.columnLineage.stale')}</p>
+              {:else if columnTrace.answer.error}
+                <p class="muted small">{columnTrace.answer.error}</p>
+              {:else}
+                {#if columnTrace.answer.truncated}<p class="muted small">{t('pe.columnLineage.truncated')}</p>{/if}
+                <ul class="column-trace-results">
+                  {#each columnTrace.answer.nodes as node (JSON.stringify([node.step, node.column]))}
+                    <li>
+                      <button onclick={() => sel = { kind: 'step', name: node.step }}>{node.step}</button> · <strong>{node.column}</strong>
+                      <span class="muted">— {t(`pe.columnLineage.${node.status}`)}</span>
+                      {#if node.dependencies.length}
+                        <div class="muted small">{t('pe.columnLineage.depends')}: {node.dependencies.map((d) => `${d.step} · ${d.column}`).join(', ')}</div>
+                      {/if}
+                    </li>
+                  {/each}
+                </ul>
+              {/if}
+            {/if}
           </details>
           <button class="btn preview-btn" onclick={() => showPreview(s.name)} disabled={!!previewing || caching || debugActive || debugBusy || running}>
             <TableProperties size={16} strokeWidth={1.5} />{previewing === s.name
@@ -3561,6 +3605,9 @@
   .lineage summary { cursor: pointer; font-weight: 600; }
   .lineage h3 { margin: 10px 0 4px; font-size: .8125rem; }
   .lineage ul { padding-left: 20px; margin: 4px 0; font-size: .8125rem; }
+  .column-trace-controls { display: flex; gap: 8px; align-items: center; }
+  .column-trace-controls input { min-width: 0; width: 100%; }
+  .column-trace-results li { margin-bottom: 8px; }
   .lineage button { color: var(--accent); background: none; border: 0; padding: 2px; text-align: left; cursor: pointer; text-decoration: underline; }
   .cache-controls { display: flex; flex-direction: column; gap: 8px; border: 1px solid var(--line); border-radius: var(--r-control); padding: 10px; }
   .cache-controls h3 { margin: 0; font-size: .8125rem; }
