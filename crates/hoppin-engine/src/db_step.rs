@@ -212,6 +212,41 @@ pub fn open_source(
     table: Option<&str>,
     point: Option<crate::checkpoint::Point>,
 ) -> Result<Box<dyn RecordSource>, String> {
+    if url == "snowflake://" {
+        if point.is_some() {
+            return Err("incremental Snowflake input is not supported yet".into());
+        }
+        let sql = match (query, table) {
+            (Some(query), _) => query.to_string(),
+            (None, Some(table)) => format!(
+                "SELECT * FROM {}",
+                hoppin_snowflake::replace::quote_name(table)
+            ),
+            (None, None) => return Err("Snowflake input needs a query or table".into()),
+        };
+        let name = table.unwrap_or("Snowflake query").to_string();
+        let (tx, rx) = sync_channel(QUEUE);
+        thread::spawn(move || {
+            let result = runtime().and_then(|rt| {
+                rt.block_on(async {
+                    let config =
+                        hoppin_snowflake::SnowflakeConfig::from_env().map_err(|e| e.to_string())?;
+                    let mut session = hoppin_snowflake::connect(&config)
+                        .await
+                        .map_err(|e| e.to_string())?;
+                    session
+                        .copy_query(&sql, &mut SendSink::new(tx.clone()))
+                        .await
+                        .map_err(|e| e.to_string())?;
+                    Ok(())
+                })
+            });
+            if let Err(error) = result {
+                let _ = tx.send(Msg::Error(error));
+            }
+        });
+        return Ok(Box::new(RecvSource::open(rx, name)?));
+    }
     let (tx, rx) = sync_channel(QUEUE);
     let url = url.to_string();
     let query = query.map(str::to_string);
@@ -610,4 +645,79 @@ async fn load(
         .await
         .map_err(|e| e.to_string())?;
     Ok(rows)
+}
+
+#[cfg(test)]
+mod snowflake_input_tests {
+    use super::*;
+
+    #[test]
+    fn live_snowflake_pipeline_writes_csv() {
+        if std::env::var("HOPPIN_TEST_SNOWFLAKE").as_deref() != Ok("1") {
+            return;
+        }
+        let path =
+            std::env::temp_dir().join(format!("hoppin-snowflake-query-{}.csv", std::process::id()));
+        let input = format!(
+            r#"
+format = 1
+[[steps]]
+name = "source"
+type = "db-input"
+url = "snowflake://"
+query = "SELECT '東京' AS CITY, 12.30::NUMBER(10,2) AS AMOUNT"
+[[steps]]
+name = "output"
+type = "csv-output"
+file = {:?}
+"#,
+            path.to_string_lossy()
+        );
+        let pipeline = crate::definition::parse(&input).unwrap();
+        crate::runner::run(&pipeline, &crate::runner::RunOptions::default()).unwrap();
+        let csv = std::fs::read_to_string(&path).unwrap();
+        assert!(csv.contains("東京,12.30"), "{csv:?}");
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn live_snowflake_query_preserves_values_and_empty_results() {
+        if std::env::var("HOPPIN_TEST_SNOWFLAKE").as_deref() != Ok("1") {
+            return;
+        }
+        let query = "SELECT 123456789012345678901234567890::NUMBER(30,0) AS N, \
+            12.30::NUMBER(10,2) AS D, '日本語'::VARCHAR AS T, \
+            ''::VARCHAR AS EMPTY_TEXT, NULL::VARCHAR AS MISSING, \
+            TRUE AS FLAG, TO_DATE('2026-12-19') AS DAY";
+        let mut source = open_source("snowflake://", Some(query), None, None).unwrap();
+        assert_eq!(
+            source.schema().names().collect::<Vec<_>>(),
+            ["N", "D", "T", "EMPTY_TEXT", "MISSING", "FLAG", "DAY"]
+        );
+        let Some(Item::Row(row)) = source.next_item().unwrap() else {
+            panic!("missing row")
+        };
+        assert_eq!(
+            row.values,
+            vec![
+                Value::Decimal("123456789012345678901234567890".into()),
+                Value::Decimal("12.30".into()),
+                Value::Text("日本語".into()),
+                Value::Text("".into()),
+                Value::Null,
+                Value::Bool(true),
+                Value::Text("2026-12-19".into()),
+            ]
+        );
+        assert!(source.next_item().unwrap().is_none());
+        let mut empty = open_source(
+            "snowflake://",
+            Some("SELECT 1 AS N WHERE FALSE"),
+            None,
+            None,
+        )
+        .unwrap();
+        assert_eq!(empty.schema().names().collect::<Vec<_>>(), ["N"]);
+        assert!(empty.next_item().unwrap().is_none());
+    }
 }
