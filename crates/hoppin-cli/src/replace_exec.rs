@@ -164,6 +164,7 @@ fn execute(p: &Prepared) -> Result<Outcome, String> {
                 "query_calls": timings.query_ns, "other_sql_calls": timings.statement_ns,
                 "sql_call_count": timings.calls, "source_read_calls": read_ns,
                 "upload_wait": stage.as_ref().map(|s| s.wait_ns),
+                "compression_worker_calls": stage.as_ref().map(|s| s.compression_ns),
                 "uploaded_compressed_bytes": stage.as_ref().map(|s| s.bytes),
                 "upload_files": stage.as_ref().map(|s| s.files),
                 "success": result.is_ok()});
@@ -228,6 +229,7 @@ struct S3Stage {
     url: String,
     uploads: std::collections::VecDeque<std::thread::JoinHandle<Result<(), String>>>,
     wait_ns: u128,
+    compression_ns: u128,
     bytes: u64,
     files: u64,
 }
@@ -244,6 +246,7 @@ impl S3Stage {
             url: format!("{}/{folder}", t.url),
             uploads: std::collections::VecDeque::new(),
             wait_ns: 0,
+            compression_ns: 0,
             bytes: 0,
             files: 0,
         }
@@ -300,6 +303,10 @@ impl StageFiles for S3Stage {
             }
         }
         error.map_or(Ok(()), Err)
+    }
+
+    fn record_compression_ns(&mut self, ns: u128) {
+        self.compression_ns += ns;
     }
 
     fn remove(&mut self, names: &[String]) -> Result<(), String> {
@@ -841,6 +848,7 @@ mod tests {
             location: "@stage/".into(),
             url: "s3://bucket/path".into(),
             wait_ns: 0,
+            compression_ns: 0,
             bytes: 0,
             files: 0,
             uploads: std::collections::VecDeque::from([

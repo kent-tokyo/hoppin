@@ -39,11 +39,12 @@ client-observed connection time, preflight SQL time, plan wall time, cumulative 
 query calls, other SQL calls, and the call count. Durations are nanoseconds.
 SQL timings include network and server wait, and do not include connection
 setup. The plan wall time includes loading, compression, transfer, checks and
-other plan steps. These fields are not a breakdown of compression or transfer,
-and no per-stage CPU time or peak memory is captured. `source_read_calls`
+other plan steps. The report does not capture peak memory or CPU time. `source_read_calls`
 accumulates row retrieval time including decoding, parsing, hashing and source
 transformations. `upload_wait` records time blocked joining upload workers,
-not total transfer time. Compressed byte and file counts are also reported.
+not total transfer time. `compression_worker_calls` sums worker time spent in
+gzip writes, finalization and file synchronization, excluding waiting for input.
+Compressed byte and file counts are also reported.
 Work may overlap, so these values cannot be added to obtain wall time. Per-row
 timing has overhead and is enabled only with profiling. Profiling output is
 best-effort and a write failure does not change the load outcome.

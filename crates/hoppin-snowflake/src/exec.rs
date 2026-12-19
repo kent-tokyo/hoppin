@@ -217,6 +217,8 @@ pub trait StageFiles {
     fn finish_uploads(&mut self) -> Result<(), String> {
         Ok(())
     }
+    /// Record cumulative gzip worker time, excluding waiting for input.
+    fn record_compression_ns(&mut self, _ns: u128) {}
     /// Delete the uploaded files (after the copy, or after a failure).
     fn remove(&mut self, names: &[String]) -> Result<(), String>;
 }
@@ -565,7 +567,7 @@ struct StageWriter {
     copied: bool,
     current: Option<std::sync::mpsc::SyncSender<Vec<u8>>>,
     buffer: Vec<u8>,
-    pending: std::collections::VecDeque<(String, std::thread::JoinHandle<Result<(), String>>)>,
+    pending: std::collections::VecDeque<(String, std::thread::JoinHandle<Result<u128, String>>)>,
 }
 
 impl StageWriter {
@@ -604,16 +606,22 @@ impl StageWriter {
                     std::io::BufWriter::new(file),
                     flate2::Compression::fast(),
                 );
+                let mut compression_ns = 0;
                 for chunk in receiver {
+                    let started = std::time::Instant::now();
                     writer
                         .write_all(&chunk)
                         .map_err(|e| format!("writing a stage file: {e}"))?;
+                    compression_ns += started.elapsed().as_nanos();
                 }
+                let started = std::time::Instant::now();
                 writer
                     .finish()
                     .and_then(|b| b.into_inner().map_err(|e| e.into_error()))
                     .and_then(|f| f.sync_all())
-                    .map_err(|e| format!("writing a stage file: {e}"))
+                    .map_err(|e| format!("writing a stage file: {e}"))?;
+                compression_ns += started.elapsed().as_nanos();
+                Ok(compression_ns)
             });
             self.current = Some(sender);
             self.names.push(name.clone());
@@ -645,9 +653,10 @@ impl StageWriter {
 
     fn collect_one(&mut self, files: &mut dyn StageFiles) -> Result<(), String> {
         let (name, thread) = self.pending.pop_front().expect("pending compression");
-        thread
+        let compression_ns = thread
             .join()
             .map_err(|_| "stage compression thread panicked".to_string())??;
+        files.record_compression_ns(compression_ns);
         files.upload(&name, &self.dir.join(&name))?;
         self.uploaded.push(name);
         Ok(())
@@ -1356,11 +1365,15 @@ mod tests {
         fail_remove: bool,
         fail_finish: bool,
         finish_calls: usize,
+        compression_files: usize,
     }
 
     impl StageFiles for FakeStage {
         fn location(&self) -> &str {
             "@DB.S.HOPPIN_STAGE/load-1/"
+        }
+        fn record_compression_ns(&mut self, _ns: u128) {
+            self.compression_files += 1;
         }
         fn upload(&mut self, name: &str, path: &Path) -> Result<(), String> {
             if self.fail_upload || self.fail_upload_after == Some(self.uploaded.len()) {
@@ -1468,6 +1481,7 @@ mod tests {
         writer.finish_file(&mut stage).unwrap();
         writer.finish_compression(&mut stage).unwrap();
         assert_eq!(stage.uploaded[0].1, row);
+        assert_eq!(stage.compression_files, 1);
     }
 
     #[test]
