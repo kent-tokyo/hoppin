@@ -228,6 +228,87 @@ impl Transform for Unique {
     }
 }
 
+/// Hop Unique Rows keeps the first row in each consecutive run. It must
+/// wait for the end of the run when a count column is requested.
+pub struct UniqueConsecutive {
+    names: Vec<String>,
+    indices: Vec<usize>,
+    count_column: Option<String>,
+    previous: Option<Row>,
+    count: i64,
+}
+
+impl UniqueConsecutive {
+    pub fn new(names: Vec<String>, count_column: Option<String>) -> Self {
+        Self {
+            names,
+            indices: Vec::new(),
+            count_column,
+            previous: None,
+            count: 0,
+        }
+    }
+
+    fn output(&self, mut row: Row) -> Row {
+        if self.count_column.is_some() {
+            row.values.push(Value::Int(self.count));
+        }
+        row
+    }
+}
+
+impl Transform for UniqueConsecutive {
+    fn output_schema(&mut self, input: &Schema) -> Result<Schema, DataError> {
+        self.indices = if self.names.is_empty() {
+            (0..input.len()).collect()
+        } else {
+            self.names
+                .iter()
+                .map(|n| input.index_of(n).ok_or_else(|| missing(n, input)))
+                .collect::<Result<_, _>>()?
+        };
+        let mut schema = input.clone();
+        if let Some(name) = &self.count_column {
+            if name.is_empty() || schema.index_of(name).is_some() {
+                return Err(DataError::new(
+                    Location::default(),
+                    format!("unique-consecutive: count field `{name}` is empty or already exists"),
+                ));
+            }
+            schema.fields.push(Field::new(name, DataType::Integer));
+        }
+        Ok(schema)
+    }
+
+    fn apply(&mut self, row: Row) -> Result<Outcome, DataError> {
+        if let Some(previous) = &self.previous {
+            if self
+                .indices
+                .iter()
+                .all(|&i| cmp_values(&previous.values[i], &row.values[i]) == Ordering::Equal)
+            {
+                self.count = self.count.checked_add(1).ok_or_else(|| {
+                    DataError::new(Location::default(), "unique-consecutive: count overflow")
+                })?;
+                return Ok(Outcome::Hold);
+            }
+            let previous = self.previous.replace(row).expect("previous row exists");
+            let output = self.output(previous);
+            self.count = 1;
+            Ok(Outcome::Keep(output))
+        } else {
+            self.previous = Some(row);
+            self.count = 1;
+            Ok(Outcome::Hold)
+        }
+    }
+
+    fn finish(&mut self) -> Result<Rows<'_>, DataError> {
+        let last = self.previous.take().map(|row| self.output(row));
+        Ok(Box::new(last.into_iter().map(Ok)))
+    }
+}
+
 /// An aggregate function.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AggFn {
@@ -1417,6 +1498,86 @@ mod tests {
             key_text(&[&Value::Decimal("1.00".into())])
         );
         assert_ne!(key_text(&[&t("1")]), key_text(&[&Value::Int(1)]));
+    }
+
+    #[test]
+    fn unique_consecutive_keeps_separate_runs_and_counts() {
+        let schema = Schema::new(vec![
+            Field::new("key", DataType::String),
+            Field::new("value", DataType::String),
+        ]);
+        let mut step = UniqueConsecutive::new(vec!["key".into()], Some("n".into()));
+        let output = step.output_schema(&schema).unwrap();
+        assert_eq!(output.fields[2].ty, DataType::Integer);
+        let mut results = Vec::new();
+        for (i, (key, value)) in [
+            ("a", "first"),
+            ("a", "second"),
+            ("b", "third"),
+            ("a", "last"),
+        ]
+        .iter()
+        .enumerate()
+        {
+            let row = Row {
+                row: i as u64,
+                values: vec![t(key), t(value)],
+            };
+            if let Outcome::Keep(row) = step.apply(row).unwrap() {
+                results.push(row);
+            }
+        }
+        results.extend(step.finish().unwrap().map(Result::unwrap));
+        assert_eq!(
+            results.iter().map(|r| &r.values).collect::<Vec<_>>(),
+            vec![
+                &vec![t("a"), t("first"), Value::Int(2)],
+                &vec![t("b"), t("third"), Value::Int(1)],
+                &vec![t("a"), t("last"), Value::Int(1)],
+            ]
+        );
+        assert!(step.finish().unwrap().next().is_none());
+        assert!(
+            UniqueConsecutive::new(vec!["missing".into()], None)
+                .output_schema(&schema)
+                .is_err()
+        );
+        assert!(
+            UniqueConsecutive::new(vec![], Some("key".into()))
+                .output_schema(&schema)
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn unique_consecutive_compares_all_columns_by_default() {
+        let schema = Schema::new(vec![
+            Field::new("a", DataType::String),
+            Field::new("b", DataType::String),
+        ]);
+        let mut step = UniqueConsecutive::new(vec![], None);
+        assert_eq!(step.output_schema(&schema).unwrap(), schema);
+        let rows = [
+            vec![Value::Null, t("x")],
+            vec![Value::Null, t("x")],
+            vec![Value::Null, t("y")],
+            vec![Value::Null, t("x")],
+        ];
+        let mut output = Vec::new();
+        for values in rows {
+            if let Outcome::Keep(row) = step.apply(Row { row: 1, values }).unwrap() {
+                output.push(row.values);
+            }
+        }
+        output.extend(step.finish().unwrap().map(|row| row.unwrap().values));
+        assert_eq!(
+            output,
+            vec![
+                vec![Value::Null, t("x")],
+                vec![Value::Null, t("y")],
+                vec![Value::Null, t("x")]
+            ]
+        );
     }
 
     #[test]

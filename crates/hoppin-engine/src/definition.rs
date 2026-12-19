@@ -476,6 +476,11 @@ pub enum StepKind {
     Unique {
         columns: Vec<String>,
     },
+    /// Keep one row per consecutive group, optionally adding its size.
+    UniqueConsecutive {
+        columns: Vec<String>,
+        count: Option<String>,
+    },
     /// Joins the rows of two steps on key columns.
     Join {
         /// The step whose rows come first in each output row.
@@ -786,6 +791,7 @@ pub const STEP_TYPES: &[&str] = &[
     "sort",
     "group-by",
     "unique",
+    "unique-consecutive",
     "join",
     "lookup",
     "switch",
@@ -878,6 +884,7 @@ impl StepKind {
             StepKind::Sort { .. } => "sort",
             StepKind::GroupBy { .. } => "group-by",
             StepKind::Unique { .. } => "unique",
+            StepKind::UniqueConsecutive { .. } => "unique-consecutive",
             StepKind::Join { .. } => "join",
             StepKind::Lookup { .. } => "lookup",
             StepKind::Switch { .. } => "switch",
@@ -1489,6 +1496,7 @@ pub fn step_keys(ty: &str) -> Option<&'static [&'static str]> {
         "sort" => &["columns", "memory"],
         "group-by" => &["group", "aggregates", "memory"],
         "unique" => &["columns"],
+        "unique-consecutive" => &["columns", "count"],
         "join" => &["left", "right", "keys", "right-keys", "how", "memory"],
         "lookup" => &["from", "keys", "values", "defaults", "keep", "memory"],
         "switch" => &["column", "cases", "default", "contains"],
@@ -2153,6 +2161,13 @@ fn parse_step(t: &Table, n: usize) -> Result<StepDef, String> {
                 Some(v) => list(v, "columns").map_err(|e| format!("{what}: {e}"))?,
                 None => Vec::new(),
             },
+        },
+        "unique-consecutive" => StepKind::UniqueConsecutive {
+            columns: match get("columns") {
+                Some(v) => list(v, "columns").map_err(|e| format!("{what}: {e}"))?,
+                None => Vec::new(),
+            },
+            count: opt("count")?,
         },
         "join" => {
             let names = |k: &str| -> Result<Vec<String>, String> {
@@ -3502,6 +3517,12 @@ impl PipelineDef {
                     if !columns.is_empty() {
                         arr(&mut o, columns);
                     }
+                }
+                StepKind::UniqueConsecutive { columns, count } => {
+                    if !columns.is_empty() {
+                        arr(&mut o, columns);
+                    }
+                    opt(&mut o, "count", count);
                 }
                 StepKind::Join {
                     left,
