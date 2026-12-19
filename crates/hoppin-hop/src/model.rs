@@ -626,7 +626,7 @@ pub(crate) fn import_canvas_notes(
 ) -> Vec<hoppin_engine::definition::CanvasNote> {
     if !file.canvas_notes.is_empty() {
         warnings.push(
-            "Hop canvas note display settings are preserved but not yet displayed in the editor"
+            "Hop canvas note styles are approximated; other display settings are preserved but not displayed"
                 .into(),
         );
     }
