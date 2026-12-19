@@ -688,3 +688,27 @@ test('expression mapping remains usable at a narrow viewport', async ({ page }) 
   const width = await editor.evaluate((node) => ({ width: node.getBoundingClientRect().width, screen: window.innerWidth }));
   expect(width.width).toBeLessThanOrEqual(width.screen);
 });
+
+test('builds NULL and conditional expressions and previews their results', async ({ page }) => {
+  const pipeline = structuredClone(FILTER);
+  pipeline.steps[1] = { name: '東京', type: 'calc', fields: [field('columns', `{ "missing" = "null", "region" = "'yes'" }`)] };
+  await openWith(page, pipeline);
+  await page.locator('.node[data-name="東京"]').click();
+  const editor = page.locator('section[aria-label="Expressions"]');
+  const nullRow = editor.locator('tr', { has: page.getByLabel('Expression: missing', { exact: true }) });
+  await nullRow.getByText('NULL and conditions').click();
+  await nullRow.getByLabel('missing: Alternative expression').fill("'fallback'");
+  await nullRow.getByRole('button', { name: 'Fill NULL with alternative' }).click();
+  await expect(editor.getByLabel('Expression: missing')).toHaveValue("coalesce((null), ('fallback'))");
+  const branchRow = editor.locator('tr', { has: page.getByLabel('Expression: region', { exact: true }) });
+  await branchRow.getByText('NULL and conditions').click();
+  await branchRow.getByLabel('region: Alternative expression').fill("'no'");
+  await branchRow.getByLabel('region: Condition expression').fill("`店舗` = '東京'");
+  await branchRow.getByRole('button', { name: 'Use current expression when true' }).click();
+  await editor.getByLabel('Update preview after changes').check();
+  await expect(editor.locator('.preview-table')).toContainText('fallback');
+  await expect(editor.locator('.preview-table')).toContainText('yes');
+  await expect(editor.locator('.preview-table')).toContainText('no');
+  await nullRow.getByRole('button', { name: 'Remove: missing' }).click();
+  await expect(branchRow.getByLabel('region: Alternative expression')).toHaveValue("'no'");
+});
