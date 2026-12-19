@@ -1,7 +1,7 @@
 # Snowflake comparison runner
 
-`compare.py` runs each configured command in a seeded, shuffled order in each
-round. It verifies the destination after every invocation, including warmups,
+`compare.py` runs each configured command in a seeded initial order that rotates between
+rounds. It verifies the destination after every invocation, including warmups,
 and stops on the first failure. It records the input SHA-256, individual
 wall-clock times and their median in JSON. Run with Python 3.
 

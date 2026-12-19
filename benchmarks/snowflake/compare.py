@@ -55,10 +55,12 @@ def main():
     rng = random.Random(args.seed)
     samples = {v['name']: [] for v in variants}
     execution_order = []
+    order = list(variants)
+    rng.shuffle(order)
     for round_number in range(args.warmup + args.runs):
-        order = list(variants)
-        rng.shuffle(order)
-        for variant in order:
+        shift = round_number % len(order)
+        round_order = order[shift:] + order[:shift]
+        for variant in round_order:
             elapsed = run(variant['command'])
             run(variant['verify'])
             execution_order.append({'round': round_number + 1, 'variant': variant['name'],

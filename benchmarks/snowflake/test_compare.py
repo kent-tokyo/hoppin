@@ -33,6 +33,8 @@ class CompareTest(unittest.TestCase):
         report = json.loads((self.path / 'result.json').read_text())
         self.assertEqual(report['input_sha256'], hashlib.sha256(b'input').hexdigest())
         self.assertEqual(len(report['execution_order']), 6)
+        order = [item['variant'] for item in report['execution_order']]
+        self.assertEqual(order[:2], list(reversed(order[2:4])))
         self.assertEqual(sum(item['warmup'] for item in report['execution_order']), 2)
         self.assertEqual(len(report['variants']['hop']['seconds']), 2)
 
