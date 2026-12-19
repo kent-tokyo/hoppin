@@ -1255,6 +1255,7 @@ fn checked_official_import(project: &std::path::Path, name: &str) -> PathBuf {
         "StreamLookup",
         "IfNull",
         "ReplaceString",
+        "StringOperations",
         "ValueMapper",
         "MaskFields",
         "getXMLData",
@@ -1599,6 +1600,22 @@ fn hop_calculator_base64_official_golden_test() {
     let imported = dir.join("metadata/unit-test/0011-calculator-base64 UNIT.test.toml");
     let (ok, out, err) = hoppin(&["test", imported.to_str().unwrap()]);
     assert!(ok, "{out}{err}");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+#[ignore = "requires HOPPIN_HOP_TRANSFORMS pointing to the pinned Hop transforms project"]
+fn hop_string_operations_official_golden_test() {
+    let source = PathBuf::from(
+        std::env::var_os("HOPPIN_HOP_TRANSFORMS").expect("set HOPPIN_HOP_TRANSFORMS"),
+    );
+    let dir = std::env::temp_dir().join(format!(
+        "hoppin-hop-string-operations-golden-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    copy_dir(&source, &dir);
+    run_checked_official(&dir, "0086-string-operations UNIT");
     std::fs::remove_dir_all(dir).unwrap();
 }
 

@@ -279,6 +279,8 @@ add_months(first_day(売上日), 1)
 regex_replace(電話, '[^0-9]', '')
 ```
 
+Imported Hop String Operations use `hop_escape_xml10(s)` for XML 1.0 escaping and `hop_xml_cdata(s)` for CDATA wrapping. Like Hop, CDATA wrapping leaves an embedded `]]>` unchanged, and empty values stay empty. Other escaping modes are not yet imported.
+
 Operators: `+`, `-`, `*`, `/`, `%`, `||` (joins text; an empty value joins as nothing), comparisons and `and` / `or` / `not` as in [conditions](#conditions), `case when ... then ... else ... end`. Put spaces around operators between names: `数量/箱` is one column name, `数量 / 箱` divides. Arithmetic is exact (decimals, not floating point); `/` keeps 10 decimal places; text columns with business formats (`1,234`, `▲500`) count as numbers. Arithmetic with an empty value gives an empty value. A row where a value cannot be used (text where a number or date is needed, division by zero) is rejected and reported with the column, not changed silently.
 
 | Group | Functions |
