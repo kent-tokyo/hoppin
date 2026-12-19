@@ -6,6 +6,20 @@ How much of a real Hop code base Hoppin can take over today, measured on the pip
 
 Measured on 2026-12-18 for 0.7.3 (up to PR #175).
 
+## v0.8.3 baseline for Phase 9
+
+Measured with the published PyPI package `hoppin==0.8.3` and Apache Hop's `2.20.0-rc1` tag at commit `f7b464dbf123de6832f79dc0e53a0673066c9d51`. The source release should be compared separately before treating this checkout as the same corpus.
+
+| Status | Pipelines | Workflows | Total |
+| --- | ---: | ---: | ---: |
+| Ready | 296 | 283 | 579 |
+| Ready with warnings | 338 | 137 | 475 |
+| Partial | 186 | 377 | 563 |
+| Planned | 0 | 0 | 0 |
+| Unsupported | 750 | 154 | 904 |
+
+Of 2,521 parsed files, 1,054 (41.8%) import with or without warnings and 579 (23.0%) import without warnings. One intentionally broken file, `lint/run-linter/findings/broken.hpl`, could not be parsed and is excluded from the denominator. The analysis reports 4,958 equivalent transform uses out of 6,144 (80.7%). The Python blocker report counts 340 files with a non-importable child, including cases that also have other blockers. These figures describe import analysis. The output comparison figures below remain from the earlier measurement.
+
 ## Summary
 
 | | Hop 2.20 integration tests | Without plugins Hoppin does not plan to support |
