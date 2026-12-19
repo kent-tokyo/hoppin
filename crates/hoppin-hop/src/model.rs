@@ -69,6 +69,9 @@ pub struct HopFile {
     pub parameters: Vec<Param>,
     pub steps: Vec<Step>,
     pub hops: Vec<Hop>,
+    /// Original Hop note elements, including display settings.
+    #[serde(skip)]
+    pub canvas_notes: Vec<Element>,
     /// Pipelines: transforms that send bad rows to another transform
     /// (source, target).
     pub error_routes: Vec<(String, String)>,
@@ -451,6 +454,7 @@ fn pipeline(root: &Element) -> HopFile {
         hops,
         error_routes,
         error_fields,
+        canvas_notes: canvas_notes(root),
     }
 }
 
@@ -610,6 +614,43 @@ fn kettle_job(mut root: Element) -> Result<HopFile, String> {
     Ok(workflow(&root))
 }
 
+fn canvas_notes(root: &Element) -> Vec<Element> {
+    root.child("notepads")
+        .map(|notes| notes.children_named("notepad").cloned().collect())
+        .unwrap_or_default()
+}
+
+pub(crate) fn import_canvas_notes(
+    file: &HopFile,
+    warnings: &mut Vec<String>,
+) -> Vec<hoppin_engine::definition::CanvasNote> {
+    if !file.canvas_notes.is_empty() {
+        warnings.push(
+            "Hop canvas note display settings are preserved but not yet displayed in the editor"
+                .into(),
+        );
+    }
+    file.canvas_notes
+        .iter()
+        .map(|note| {
+            let number = |key| note.text_of(key).and_then(|s| s.parse().ok());
+            hoppin_engine::definition::CanvasNote {
+                text: note
+                    .child("note")
+                    .map(|e| e.text.clone())
+                    .unwrap_or_default(),
+                x: number("xloc"),
+                y: number("yloc"),
+                width: number("width"),
+                height: number("height").or_else(|| number("heigth")),
+                hop_source: Some(
+                    serde_json::to_string(note).expect("XML elements are serializable"),
+                ),
+            }
+        })
+        .collect()
+}
+
 fn workflow(root: &Element) -> HopFile {
     let steps = root
         .child("actions")
@@ -645,6 +686,7 @@ fn workflow(root: &Element) -> HopFile {
         hops,
         error_routes: Vec::new(),
         error_fields: Vec::new(),
+        canvas_notes: canvas_notes(root),
     }
 }
 
@@ -809,6 +851,31 @@ mod tests {
         assert!(w.step("vars").unwrap().sets_variables.contains("YM"));
         assert_eq!(w.hops[0].condition, Condition::Always);
         assert_eq!(w.hops[1].condition, Condition::Failure);
+    }
+
+    #[test]
+    fn canvas_notes_preserve_text_coordinates_and_hop_settings() {
+        let notepads = r#"<notepads><notepad><note>日本語
+ 二行目 &amp; 続き </note><xloc>12</xloc><yloc>34</yloc><width>120</width><heigth>45</heigth><fontname>日本語フォント</fontname><fontbold>Y</fontbold><unknown attr="v"><nested>kept</nested></unknown></notepad><notepad><note>二つ目</note><height>20</height></notepad></notepads>"#;
+        for doc in [
+            format!("<pipeline><info><name>p</name></info>{notepads}</pipeline>"),
+            format!("<workflow><name>w</name>{notepads}</workflow>"),
+        ] {
+            let file = HopFile::parse(doc.as_bytes()).unwrap();
+            let mut warnings = Vec::new();
+            let notes = import_canvas_notes(&file, &mut warnings);
+            assert_eq!(notes.len(), 2);
+            assert_eq!(notes[0].text, "日本語\n 二行目 & 続き ");
+            assert_eq!(
+                (notes[0].x, notes[0].y, notes[0].width, notes[0].height),
+                (Some(12), Some(34), Some(120), Some(45))
+            );
+            assert_eq!(notes[1].height, Some(20));
+            let original = notes[0].hop_source.as_ref().unwrap();
+            assert!(original.contains("日本語フォント"));
+            assert!(original.contains("nested"));
+            assert!(warnings.iter().any(|w| w.contains("preserved")));
+        }
     }
 
     #[test]

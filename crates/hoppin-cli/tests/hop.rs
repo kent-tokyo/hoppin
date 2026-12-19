@@ -1151,6 +1151,67 @@ fn data_set_input_and_portable_project_home() {
 }
 
 #[test]
+fn hop_formula_integer_rounding_and_blank_inputs() {
+    let dir = std::env::temp_dir().join(format!("hoppin-hop-formula-round-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("formula.hpl");
+    let xml = r#"<pipeline><info><name>formula</name></info><order>
+<hop><from>grid</from><to>formula</to><enabled>Y</enabled></hop>
+<hop><from>formula</from><to>out</to><enabled>Y</enabled></hop></order>
+<transform><name>grid</name><type>DataGrid</type><fields><field><name>n</name><type>Integer</type></field></fields>
+<data><line><item>-5</item></line><line><item>-3</item></line><line><item>3</item></line><line><item>5</item></line><line><item/></line></data></transform>
+<transform><name>formula</name><type>Formula</type><formulas>
+<formula><field_name>result</field_name><formula>[n] / 2</formula><set_na>N</set_na><value_type>5</value_type></formula>
+<formula><field_name>missing</field_name><formula>ISNA([n])</formula><set_na>N</set_na><value_type>4</value_type></formula>
+<formula><field_name>missing_na</field_name><formula>ISNA([n])</formula><set_na>Y</set_na><value_type>4</value_type></formula>
+</formulas></transform>
+<transform><name>out</name><type>TextFileOutput</type><file><name>out</name><extention>csv</extention></file><separator>,</separator><header>Y</header></transform></pipeline>"#;
+    std::fs::write(&path, xml).unwrap();
+    let (ok, out, err) = hoppin(&["hop", "import", path.to_str().unwrap()]);
+    assert!(ok, "{out}{err}");
+    let definition = dir.join("formula.hoppin.toml");
+    let (ok, out, err) = hoppin(&["run", definition.to_str().unwrap()]);
+    assert!(ok, "{out}{err}");
+    let output = std::fs::read_to_string(dir.join("out.csv")).unwrap();
+    let mut csv = csv::Reader::from_reader(output.as_bytes());
+    let rows: Vec<_> = csv.records().map(Result::unwrap).collect();
+    let numbers: Vec<_> = rows.iter().map(|r| r.get(1).unwrap()).collect();
+    assert_eq!(numbers, ["-2", "-1", "2", "3", "0"]);
+    assert_eq!(rows[4].get(2), Some("false"));
+    assert_eq!(rows[4].get(3), Some("true"));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+#[ignore = "requires HOPPIN_HOP_TRANSFORMS pointing to the pinned Hop transforms project"]
+fn hop_formula_official_golden_tests() {
+    let source = PathBuf::from(
+        std::env::var_os("HOPPIN_HOP_TRANSFORMS").expect("set HOPPIN_HOP_TRANSFORMS"),
+    );
+    let dir =
+        std::env::temp_dir().join(format!("hoppin-hop-formula-golden-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    copy_dir(&source, &dir);
+    let tests = dir.join("metadata/unit-test");
+    for name in [
+        "0042-formula-basic-computations UNIT",
+        "0042-formula-logical UNIT",
+        "0042-formula-logical-error UNIT",
+        "0042-formula-nested-replace UNIT",
+        "0042-formula-use-fields-created-in-previous-formula UNIT",
+    ] {
+        let input = tests.join(format!("{name}.json"));
+        let (ok, out, err) = hoppin(&["hop", "import", input.to_str().unwrap()]);
+        assert!(ok, "{name}: {out}{err}");
+        let imported = tests.join(format!("{name}.test.toml"));
+        let (ok, out, err) = hoppin(&["test", imported.to_str().unwrap()]);
+        assert!(ok, "{name}: {out}{err}");
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 #[ignore = "requires HOPPIN_HOP_TRANSFORMS pointing to the pinned Hop transforms project"]
 fn hop_yaml_official_golden_tests() {
     let source = PathBuf::from(

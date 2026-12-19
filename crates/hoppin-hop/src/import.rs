@@ -425,6 +425,7 @@ pub fn convert(
             hops,
             distribute,
             layout,
+            canvas_notes: crate::model::import_canvas_notes(file, &mut notes),
         },
         notes,
     })
@@ -5047,6 +5048,27 @@ fn error_codes(s: &Step) -> Vec<(String, String)> {
 mod tests {
     use super::*;
     use crate::xml;
+
+    #[test]
+    fn pipeline_import_retains_canvas_notes() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/hop/convert/売上変換.hpl");
+        let xml = std::fs::read_to_string(&path).unwrap().replace("<notepads>", "<notepads><notepad><note>確認\n明細</note><xloc>48</xloc><yloc>64</yloc><width>220</width><height>60</height><fontbold>Y</fontbold></notepad>");
+        let file = HopFile::parse(xml.as_bytes()).unwrap();
+        let imported = convert(&file, &Project::find(&path), path.parent().unwrap(), &[]).unwrap();
+        assert_eq!(imported.definition.canvas_notes[0].text, "確認\n明細");
+        assert!(imported.notes.iter().any(|n| n.contains("canvas note")));
+        let saved = imported.definition.to_toml();
+        let reopened = hoppin_engine::definition::parse(&saved).unwrap();
+        assert_eq!(reopened.canvas_notes, imported.definition.canvas_notes);
+        assert!(
+            reopened.canvas_notes[0]
+                .hop_source
+                .as_ref()
+                .unwrap()
+                .contains("fontbold")
+        );
+    }
 
     #[test]
     fn hop_canvas_positions_become_the_layout() {

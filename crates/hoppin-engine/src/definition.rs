@@ -55,6 +55,57 @@ pub struct PipelineDef {
     /// Where each step is drawn in the web UI's editor (`[layout]`,
     /// `step name = [x, y]`). Not used when running.
     pub layout: Layout,
+    /// Annotations on the editor canvas; they do not affect execution.
+    pub canvas_notes: Vec<CanvasNote>,
+}
+
+/// A canvas annotation. The original Hop element is retained as JSON so
+/// display settings Hoppin does not yet render are not discarded.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CanvasNote {
+    pub text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub x: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub y: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub width: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub height: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// Snapshot of the imported Hop element. `text` and geometry above are
+    /// authoritative after editing; this retains otherwise unsupported settings.
+    pub hop_source: Option<String>,
+}
+
+/// Parse notes strictly so malformed annotations cannot be silently lost.
+pub fn parse_canvas_notes(value: &Value) -> Result<Vec<CanvasNote>, String> {
+    value
+        .clone()
+        .try_into()
+        .map_err(|e| format!("canvas_notes: {e}"))
+}
+
+/// Write notes outside the preceding TOML table.
+pub fn write_canvas_notes(out: &mut String, notes: &[CanvasNote]) {
+    for note in notes {
+        let _ = writeln!(out, "\n[[canvas_notes]]");
+        let _ = writeln!(out, "text = {}", q(&note.text));
+        for (key, value) in [
+            ("x", note.x),
+            ("y", note.y),
+            ("width", note.width),
+            ("height", note.height),
+        ] {
+            if let Some(value) = value {
+                let _ = writeln!(out, "{key} = {value}");
+            }
+        }
+        if let Some(source) = &note.hop_source {
+            let _ = writeln!(out, "hop_source = {}", q(source));
+        }
+    }
 }
 
 /// Step name and `(x, y)` on the editor's canvas, in file order.
@@ -1000,6 +1051,7 @@ pub fn parse(src: &str) -> Result<PipelineDef, String> {
         "steps",
         "hops",
         "layout",
+        "canvas_notes",
     ];
     for k in root.keys() {
         if !TOP.contains(&k.as_str()) {
@@ -1132,6 +1184,11 @@ pub fn parse(src: &str) -> Result<PipelineDef, String> {
         hops,
         distribute,
         layout,
+        canvas_notes: root
+            .get("canvas_notes")
+            .map(parse_canvas_notes)
+            .transpose()?
+            .unwrap_or_default(),
     })
 }
 
@@ -3942,6 +3999,7 @@ impl PipelineDef {
                 let _ = writeln!(o, "when = {}", q(h.when.name()));
             }
         }
+        write_canvas_notes(&mut o, &self.canvas_notes);
         let placed: Vec<_> = self
             .layout
             .iter()
