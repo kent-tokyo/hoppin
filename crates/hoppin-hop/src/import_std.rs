@@ -2121,6 +2121,10 @@ fn merge_rows(s: &Step) -> Result<Vec<StepDef>, String> {
     }])
 }
 
+#[cfg(test)]
+#[path = "split_global_number_tests.rs"]
+mod split_global_number_tests;
+
 fn split_to_rows(s: &Step) -> Result<Vec<StepDef>, String> {
     let e = &s.element;
     let column = txt(e, "splitfield").ok_or("no field to split")?;
@@ -2133,11 +2137,6 @@ fn split_to_rows(s: &Step) -> Result<Vec<StepDef>, String> {
     }
     let to = txt(e, "newfield").ok_or("no new field name")?;
     let number = if flag(e, "rownum") {
-        if !flag(e, "resetrownumber") {
-            return Err(
-                "a row number that does not start over for each row is not supported yet".into(),
-            );
-        }
         Some(
             txt(e, "rownum_field")
                 .ok_or("no row number field")?
@@ -2146,6 +2145,7 @@ fn split_to_rows(s: &Step) -> Result<Vec<StepDef>, String> {
     } else {
         None
     };
+    let global_number = number.is_some() && !flag(e, "resetrownumber");
     let mut out = vec![StepDef {
         name: s.name.clone(),
         kind: StepKind::SplitRows {
@@ -2153,18 +2153,44 @@ fn split_to_rows(s: &Step) -> Result<Vec<StepDef>, String> {
             separator,
             regex: flag(e, "delimiter_is_regex"),
             to: Some(to.to_string()),
-            number,
+            number: if global_number { None } else { number.clone() },
             enclosure: txt(e, "enclosure")
                 .filter(|q| !q.is_empty() && !flag(e, "delimiter_is_regex"))
                 .map(str::to_string),
         },
         note: None,
     }];
+    if global_number {
+        // Hop treats a NULL input as an empty string before splitting.
+        out.push(StepDef {
+            name: named(&s.name, "empty split"),
+            kind: StepKind::Calc {
+                columns: vec![(
+                    to.to_string(),
+                    format!("coalesce({}, '')", crate::import::column(to)),
+                )],
+            },
+            note: None,
+        });
+    }
     if flag(e, "exclude_split_field") {
         out.push(StepDef {
             name: named(&s.name, "remove"),
             kind: StepKind::Remove {
                 columns: vec![column.to_string()],
+            },
+            note: None,
+        });
+    }
+    if let Some(number) = number.filter(|_| global_number) {
+        out.push(StepDef {
+            name: named(&s.name, "row number"),
+            kind: StepKind::Sequence {
+                column: number,
+                start: 1,
+                increment: 1,
+                max: None,
+                reset: Vec::new(),
             },
             note: None,
         });
