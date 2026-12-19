@@ -186,6 +186,17 @@ pub fn step_types() -> Vec<StepType> {
         .collect()
 }
 
+// Keep strings in a single-line TOML basic-string representation. The web
+// editor can then edit newlines as text instead of exposing TOML delimiters.
+fn inline_value(value: &Value) -> String {
+    match value {
+        Value::String(text) => serde_json::to_string(text)
+            .expect("strings are JSON serializable")
+            .replace('\u{7f}', "\\u007f"),
+        other => other.to_string(),
+    }
+}
+
 fn text_of(v: &Value) -> String {
     match v {
         Value::String(s) => s.clone(),
@@ -220,7 +231,7 @@ fn model(root: &Table) -> Pipeline {
                     .filter(|(k, _)| !matches!(k.as_str(), "name" | "type"))
                     .map(|(k, v)| Field {
                         key: k.clone(),
-                        value: v.to_string(),
+                        value: inline_value(v),
                     })
                     .collect(),
             });
@@ -616,6 +627,24 @@ file = "out.csv"
         let answer = parse_text(&invalid);
         assert!(answer.pipeline.is_none());
         assert!(answer.problem.unwrap().message.contains("canvas_notes"));
+    }
+
+    #[test]
+    fn multiline_action_description_is_editable_and_round_trips() {
+        let src = "[[actions]]\nname='取込'\ntype='success'\nnote=\"行1\\n行2\\t注意\"\n";
+        let first = parse_text(src);
+        assert!(first.problem.is_none());
+        let model = first.pipeline.unwrap();
+        let note = model.steps[0]
+            .fields
+            .iter()
+            .find(|f| f.key == "note")
+            .unwrap();
+        assert_eq!(note.value, "\"行1\\n行2\\t注意\"");
+        let saved = compose(&model);
+        assert!(saved.problem.is_none(), "{:?}", saved.problem);
+        let again = parse_text(&saved.toml).pipeline.unwrap();
+        assert_eq!(again.steps[0].fields, model.steps[0].fields);
     }
 
     #[test]
