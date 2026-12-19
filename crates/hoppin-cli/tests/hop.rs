@@ -1453,6 +1453,22 @@ fn official_golden_guard_rejects_pipeline_executor_before_import() {
 
 #[test]
 #[ignore = "requires HOPPIN_HOP_TRANSFORMS pointing to the pinned Hop transforms project"]
+fn hop_timestamp_error_official_golden_tests() {
+    let source = PathBuf::from(
+        std::env::var_os("HOPPIN_HOP_TRANSFORMS").expect("set HOPPIN_HOP_TRANSFORMS"),
+    );
+    let dir = std::env::temp_dir().join(format!(
+        "hoppin-hop-timestamp-errors-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    copy_dir(&source, &dir);
+    run_checked_official(&dir, "0084-string-to-timestamp-6306 UNIT");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+#[ignore = "requires HOPPIN_HOP_TRANSFORMS pointing to the pinned Hop transforms project"]
 fn hop_official_system_info_datetime_pipeline() {
     let source = PathBuf::from(
         std::env::var_os("HOPPIN_HOP_TRANSFORMS").expect("set HOPPIN_HOP_TRANSFORMS"),
