@@ -32,7 +32,7 @@ pub struct ImportedWorkflow {
 
 /// The name an imported file gets: `sales.hpl` → `sales.hoppin.toml`.
 pub fn imported_name(file: &str) -> String {
-    for ext in [".hpl", ".hwf"] {
+    for ext in [".hpl", ".hwf", ".ktr", ".kjb"] {
         if let Some(stem) = file.strip_suffix(ext) {
             return format!("{stem}.hoppin.toml");
         }

@@ -131,3 +131,95 @@ fn imports_and_runs_a_pentaho_transformation() {
     assert!(!missing.exists());
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn imports_job_and_its_child_or_leaves_no_files_on_failure() {
+    let dir = std::env::temp_dir().join(format!("hoppin-kettle-job-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let job = dir.join("main.kjb");
+    let child = dir.join("child.ktr");
+    std::fs::write(&child, r#"<transformation><info><name>child</name></info>
+<step><name>source</name><type>DataGrid</type><fields><field><name>name</name><type>String</type></field></fields><data><line><item>Tokyo</item></line></data></step>
+<step><name>out</name><type>TextFileOutput</type><file><name>job-result</name><extention>csv</extention></file><separator>,</separator><header>Y</header></step>
+<order><hop><from>source</from><to>out</to><enabled>Y</enabled></hop></order></transformation>"#).unwrap();
+    let make_job = |filename: &str| {
+        format!(
+            r#"<job><name>main</name><entries>
+<entry><name>Start</name><type>SPECIAL</type><repeat>N</repeat></entry>
+<entry><name>Run child</name><type>TRANS</type><specification_method>filename</specification_method><filename>{filename}</filename><arg_from_previous>N</arg_from_previous></entry>
+</entries><hops><hop><from>Start</from><to>Run child</to><enabled>Y</enabled><unconditional>Y</unconditional></hop></hops></job>"#
+        )
+    };
+    std::fs::write(
+        &job,
+        make_job("${Internal.Job.Filename.Directory}/missing.ktr"),
+    )
+    .unwrap();
+    let binary = env!("CARGO_BIN_EXE_hoppin");
+    let failed = Command::new(binary)
+        .args(["kettle", "import"])
+        .arg(&job)
+        .output()
+        .unwrap();
+    assert!(!failed.status.success());
+    assert!(!dir.join("main.hoppin.toml").exists());
+    std::fs::write(
+        &job,
+        make_job("${Internal.Job.Filename.Directory}/child.ktr"),
+    )
+    .unwrap();
+    let imported = Command::new(binary)
+        .args(["kettle", "import"])
+        .arg(&job)
+        .output()
+        .unwrap();
+    assert!(
+        imported.status.success(),
+        "{}",
+        String::from_utf8_lossy(&imported.stderr)
+    );
+    assert!(dir.join("child.hoppin.toml").exists());
+    let run = Command::new(binary)
+        .arg("run")
+        .arg(dir.join("main.hoppin.toml"))
+        .output()
+        .unwrap();
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert_eq!(
+        std::fs::read_to_string(dir.join("job-result.csv")).unwrap(),
+        "name\nTokyo\n"
+    );
+    // Never overwrite an existing child definition; roll back the parent.
+    std::fs::remove_file(dir.join("main.hoppin.toml")).unwrap();
+    std::fs::write(dir.join("child.hoppin.toml"), "preserve me").unwrap();
+    let collision = Command::new(binary)
+        .args(["kettle", "import"])
+        .arg(&job)
+        .output()
+        .unwrap();
+    assert!(!collision.status.success());
+    assert!(!dir.join("main.hoppin.toml").exists());
+    assert_eq!(
+        std::fs::read_to_string(dir.join("child.hoppin.toml")).unwrap(),
+        "preserve me"
+    );
+    // Recursive JOB entries are rejected before creating output.
+    std::fs::write(
+        &job,
+        make_job("main.kjb").replace("<type>TRANS</type>", "<type>JOB</type>"),
+    )
+    .unwrap();
+    let cycle = Command::new(binary)
+        .args(["kettle", "import"])
+        .arg(&job)
+        .output()
+        .unwrap();
+    assert!(!cycle.status.success());
+    assert!(String::from_utf8_lossy(&cycle.stderr).contains("cyclic"));
+    assert!(!dir.join("main.hoppin.toml").exists());
+    std::fs::remove_dir_all(dir).unwrap();
+}

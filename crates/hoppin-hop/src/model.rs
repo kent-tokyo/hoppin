@@ -115,8 +115,11 @@ impl HopFile {
     /// and error routes stop conversion before any output is written.
     pub fn parse_kettle(bytes: &[u8]) -> Result<HopFile, String> {
         let mut root = xml::parse(bytes)?;
+        if root.name == "job" {
+            return kettle_job(root);
+        }
         if root.name != "transformation" {
-            return Err("expected a Pentaho transformation; jobs are not supported yet".into());
+            return Err("expected a Pentaho transformation or job".into());
         }
         if root
             .child("info")
@@ -262,6 +265,141 @@ fn pipeline(root: &Element) -> HopFile {
         error_routes,
         error_fields,
     }
+}
+
+// Restrict job conversion to local, synchronous child executions whose
+// behavior can be represented by the workflow importer.
+fn kettle_job(mut root: Element) -> Result<HopFile, String> {
+    let entries = root
+        .children
+        .iter_mut()
+        .find(|e| e.name == "entries")
+        .ok_or("Pentaho job has no entries")?;
+    entries.name = "actions".into();
+    let mut starts = 0;
+    for entry in &mut entries.children {
+        if entry.name != "entry" {
+            continue;
+        }
+        let ty = entry.text_of("type").unwrap_or_default().to_string();
+        match ty.as_str() {
+            "SPECIAL" => {
+                if entry
+                    .text_of("start")
+                    .is_some_and(|v| v.eq_ignore_ascii_case("N"))
+                    || entry
+                        .text_of("dummy")
+                        .is_some_and(|v| v.eq_ignore_ascii_case("Y"))
+                    || entry
+                        .text_of("parallel")
+                        .is_some_and(|v| v.eq_ignore_ascii_case("Y"))
+                {
+                    return Err("only a sequential Pentaho start entry is supported".into());
+                }
+                starts += 1;
+                if entry
+                    .text_of("repeat")
+                    .is_some_and(|v| v.eq_ignore_ascii_case("Y"))
+                {
+                    return Err("repeating Pentaho jobs are not supported".into());
+                }
+            }
+            "TRANS" | "JOB" => {
+                if entry
+                    .text_of("specification_method")
+                    .is_some_and(|v| !v.eq_ignore_ascii_case("filename"))
+                {
+                    return Err("only filename-based Pentaho child jobs are supported".into());
+                }
+                for flag in [
+                    "arg_from_previous",
+                    "params_from_previous",
+                    "exec_per_row",
+                    "clear_rows",
+                    "clear_files",
+                    "set_logfile",
+                    "cluster",
+                    "parallel",
+                    "logging_remote_work",
+                ] {
+                    if entry
+                        .text_of(flag)
+                        .is_some_and(|v| v.eq_ignore_ascii_case("Y"))
+                    {
+                        return Err(format!("Pentaho job option {flag} is not supported"));
+                    }
+                }
+                for field in [
+                    "slave_server_name",
+                    "transname",
+                    "jobname",
+                    "trans_object_id",
+                    "job_object_id",
+                ] {
+                    if entry.text_of(field).is_some() {
+                        return Err(format!("Pentaho job option {field} is not supported"));
+                    }
+                }
+                if entry
+                    .text_of("wait_until_finished")
+                    .is_some_and(|v| v.eq_ignore_ascii_case("N"))
+                {
+                    return Err("asynchronous Pentaho child jobs are not supported".into());
+                }
+                if entry
+                    .child("arguments")
+                    .is_some_and(|a| !a.children.is_empty())
+                {
+                    return Err("Pentaho child arguments are not supported".into());
+                }
+                if entry.child("parameters").is_some_and(|p| {
+                    p.children_named("parameter").next().is_some()
+                        || p.text_of("pass_all_parameters") == Some("N")
+                }) {
+                    return Err("Pentaho child parameter overrides are not supported".into());
+                }
+                let filename = entry
+                    .children
+                    .iter_mut()
+                    .find(|e| e.name == "filename")
+                    .ok_or("Pentaho child has no filename")?;
+                filename.text = filename.text.replace(
+                    "${Internal.Job.Filename.Directory}",
+                    "${Internal.Entry.Current.Folder}",
+                );
+                let path = filename.text.trim();
+                if path.is_empty()
+                    || path
+                        .replace("${Internal.Entry.Current.Folder}", "")
+                        .contains("${")
+                    || path.contains("://")
+                {
+                    return Err("Pentaho child filename must be a local, static path".into());
+                }
+                let suffix = if ty == "TRANS" { ".ktr" } else { ".kjb" };
+                if !path.ends_with(suffix) {
+                    return Err(format!("Pentaho {ty} filename must end in {suffix}"));
+                }
+                entry
+                    .children
+                    .iter_mut()
+                    .find(|e| e.name == "type")
+                    .unwrap()
+                    .text = if ty == "TRANS" {
+                    "PIPELINE"
+                } else {
+                    "WORKFLOW"
+                }
+                .into();
+            }
+            _ => return Err(format!("Pentaho job entry type {ty} is not supported yet")),
+        }
+        entry.name = "action".into();
+    }
+    if starts != 1 {
+        return Err("Pentaho job must have exactly one start entry".into());
+    }
+    Ok(workflow(&root))
 }
 
 fn workflow(root: &Element) -> HopFile {

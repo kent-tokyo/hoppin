@@ -134,7 +134,7 @@ pub fn run(args: &[String]) -> Result<u8, String> {
         || args == ["import", "--help"]
     {
         println!(
-            "Usage: hoppin kettle analyze [--json] <file.ktr | file.kjb | directory>\n       hoppin kettle import [-o FILE] <file.ktr>"
+            "Usage: hoppin kettle analyze [--json] <file.ktr | file.kjb | directory>\n       hoppin kettle import [-o FILE] <file.ktr | file.kjb>"
         );
         return Ok(0);
     }
@@ -237,40 +237,109 @@ fn import(args: &[String]) -> Result<u8, String> {
             "-o" => output = Some(PathBuf::from(iter.next().ok_or("-o needs a file")?)),
             value if value.starts_with('-') => return Err(format!("unknown option {value}")),
             value if input.is_none() => input = Some(PathBuf::from(value)),
-            _ => return Err("give one .ktr file".into()),
+            _ => return Err("give one .ktr or .kjb file".into()),
         }
     }
-    let input = input.ok_or("give a .ktr file")?;
+    let input = input.ok_or("give a .ktr or .kjb file")?;
     let output = output.unwrap_or_else(|| crate::hop_cmd::default_output(&input));
-    let bytes = std::fs::read(&input).map_err(|e| format!("{}: {e}", input.display()))?;
-    let file = hoppin_hop::HopFile::parse_kettle(&bytes)?;
-    let project = hoppin_hop::Project::find(&input);
+    let mut planned = Vec::new();
+    let mut active = Vec::new();
+    plan_import(&input, &output, &mut active, &mut planned)?;
+    // Create all destinations exclusively. Roll back only files created by this
+    // invocation if any destination exists or a write fails.
+    let mut created = Vec::new();
+    for (path, text) in &planned {
+        let result = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(path);
+        let mut destination = match result {
+            Ok(file) => file,
+            Err(error) => {
+                for created_path in &created {
+                    let _ = std::fs::remove_file(created_path);
+                }
+                return Err(format!("{}: {error}", path.display()));
+            }
+        };
+        created.push(path.clone());
+        if let Err(error) = destination.write_all(text.as_bytes()) {
+            drop(destination);
+            for created_path in &created {
+                let _ = std::fs::remove_file(created_path);
+            }
+            return Err(format!("{}: {error}", path.display()));
+        }
+    }
+    for (path, _) in &planned {
+        println!("created {}", path.display());
+    }
+
+    Ok(0)
+}
+
+fn plan_import(
+    input: &Path,
+    output: &Path,
+    active: &mut Vec<PathBuf>,
+    planned: &mut Vec<(PathBuf, String)>,
+) -> Result<(), String> {
     let absolute = input
         .canonicalize()
         .map_err(|e| format!("{}: {e}", input.display()))?;
+    if active.contains(&absolute) {
+        return Err(format!(
+            "cyclic Pentaho job dependency: {}",
+            input.display()
+        ));
+    }
     let folder = absolute.parent().ok_or("input has no parent folder")?;
-    let imported = hoppin_hop::import::convert(&file, &project, folder, &[])?;
+    let output_parent = output
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let output_folder = output_parent
+        .canonicalize()
+        .map_err(|e| format!("{}: {e}", output_parent.display()))?;
+    if folder != output_folder {
+        return Err(
+            "the output must be in the input folder so relative paths retain their meaning".into(),
+        );
+    }
+    let output = output_folder.join(output.file_name().ok_or("output has no filename")?);
+    if planned.iter().any(|(path, _)| *path == output) {
+        return Err(format!("multiple imports target {}", output.display()));
+    }
+    let bytes = std::fs::read(&absolute).map_err(|e| format!("{}: {e}", input.display()))?;
+    let file = hoppin_hop::HopFile::parse_kettle(&bytes)?;
+    let project = hoppin_hop::Project::find(&absolute);
+    active.push(absolute.clone());
+    let (definition, notes, children) = match file.kind {
+        hoppin_hop::model::Kind::Pipeline => {
+            let imported = hoppin_hop::import::convert(&file, &project, folder, &[])?;
+            (imported.definition.to_toml(), imported.notes, Vec::new())
+        }
+        hoppin_hop::model::Kind::Workflow => {
+            let imported = hoppin_hop::import_wf::convert(&file, &project, folder, &[])?;
+            (imported.definition.to_toml(), imported.notes, imported.runs)
+        }
+    };
     let mut text = String::new();
-    for note in &imported.notes {
+    for note in notes {
         for line in note.lines() {
             text.push_str("# ");
             text.push_str(line);
             text.push('\n');
         }
     }
-    text.push_str(&imported.definition.to_toml());
-    let mut destination = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&output)
-        .map_err(|e| format!("{}: {e}", output.display()))?;
-    if let Err(error) = destination.write_all(text.as_bytes()) {
-        drop(destination);
-        let _ = std::fs::remove_file(&output);
-        return Err(format!("{}: {error}", output.display()));
+    text.push_str(&definition);
+    planned.push((output, text));
+    for child in children {
+        let child_output = crate::hop_cmd::default_output(&child);
+        plan_import(&child, &child_output, active, planned)?;
     }
-    println!("{} -> {}", input.display(), output.display());
-    Ok(0)
+    active.pop();
+    Ok(())
 }
 
 #[cfg(test)]
