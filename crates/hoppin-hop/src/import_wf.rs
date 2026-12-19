@@ -89,6 +89,16 @@ pub fn convert(
     let mut split: Vec<(String, Vec<String>)> = Vec::new();
     for s in &file.steps {
         if s.type_id == "SPECIAL" {
+            if let Some(description) = s
+                .element
+                .raw_text_of("description")
+                .filter(|text| !text.trim().is_empty())
+            {
+                notes.push(format!(
+                    "{}: the Hop start action description is not carried over: {description}",
+                    s.name
+                ));
+            }
             if yes(&s.element, "repeat") {
                 notes.push(format!(
                     "{}: the repeat schedule is not carried over; schedule `hoppin run` with cron or the Task Scheduler",
@@ -111,7 +121,14 @@ pub fn convert(
                     actions.push(ActionDef {
                         name,
                         kind,
-                        note: None,
+                        note: if i == 0 {
+                            s.element
+                                .raw_text_of("description")
+                                .filter(|text| !text.trim().is_empty())
+                                .map(str::to_string)
+                        } else {
+                            None
+                        },
                         retries: 0,
                         retry_wait: 0,
                         parallel: i + 1 == n && yes(&s.element, "parallel"),
@@ -1512,6 +1529,35 @@ mod import_tests {
                 .any(|n| n.contains("password is not copied"))
         );
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn hop_action_description_survives_split_and_roundtrip() {
+        let source = HWF.replace("<action><name>copy</name><type>COPY_FILES</type>", "<action><name>copy</name><type>COPY_FILES</type><description>移動前\n確認 &amp; 記録 </description>");
+        let file = HopFile::parse(source.as_bytes()).unwrap();
+        let path = Path::new("/tmp/hoppin-description-test/workflow.hwf");
+        let imported = convert(&file, &Project::find(path), path.parent().unwrap(), &[]).unwrap();
+        let saved = imported.definition.to_toml();
+        let reopened = hoppin_engine::workflow::parse(&saved).unwrap();
+        assert_eq!(
+            reopened
+                .actions
+                .iter()
+                .find(|a| a.name == "copy")
+                .unwrap()
+                .note
+                .as_deref(),
+            Some("移動前\n確認 & 記録 ")
+        );
+        assert!(
+            reopened
+                .actions
+                .iter()
+                .find(|a| a.name == "copy (2)")
+                .unwrap()
+                .note
+                .is_none()
+        );
     }
 
     #[test]

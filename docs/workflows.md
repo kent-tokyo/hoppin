@@ -130,3 +130,5 @@ The web UI's editor (Pipeline page, **New** → **Workflow**) keeps where it dra
 
 
 The web editor can open an Apache Hop `.hwf` file directly or find one in the server folder. Opening a workflow does not import its child pipelines, workflows or tests; import and save those separately before running it.
+
+An action’s optional `note` is saved as a value and can be edited as multiline text in the editor. Hop action descriptions are imported into the corresponding action.

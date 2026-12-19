@@ -1148,13 +1148,11 @@ impl WorkflowDef {
         }
         for a in &self.actions {
             let _ = writeln!(o, "\n[[actions]]");
-            if let Some(n) = &a.note {
-                for line in n.lines() {
-                    let _ = writeln!(o, "# {line}");
-                }
-            }
             let _ = writeln!(o, "name = {}", q(&a.name));
             let _ = writeln!(o, "type = {}", q(a.kind.type_name()));
+            if let Some(note) = &a.note {
+                let _ = writeln!(o, "note = {}", q(note));
+            }
             let params = |o: &mut String, p: &[(String, String)]| {
                 if !p.is_empty() {
                     let items: Vec<String> = p
@@ -2601,6 +2599,21 @@ mod tests {
         assert!(!wildcard("売上_*.csv", "売上_202611.xlsx"));
         assert!(wildcard("a?c", "abc"));
         assert!(wildcard("*", ""));
+    }
+
+    #[test]
+    fn action_description_round_trips() {
+        let src = "[[actions]]\nname='取込'\ntype='success'\nnote=\"一行目\\n二行目\\t注意\"\n";
+        let workflow = parse(src).unwrap();
+        assert_eq!(
+            workflow.actions[0].note.as_deref(),
+            Some("一行目\n二行目\t注意")
+        );
+        let saved = workflow.to_toml();
+        assert_eq!(
+            parse(&saved).unwrap().actions[0].note,
+            workflow.actions[0].note
+        );
     }
 
     #[test]
