@@ -14,9 +14,12 @@ def main():
     parser.add_argument('--corpus', required=True, type=pathlib.Path)
     parser.add_argument('--output', required=True, type=pathlib.Path)
     parser.add_argument('--baseline', type=pathlib.Path, help='Previous report.json or path-to-status JSON')
+    parser.add_argument('--fail-on-regression', action='store_true', help='Fail after writing artifacts if a previously importable file becomes non-importable')
     parser.add_argument('--hoppin-revision', help='Source revision used to build the executable')
     parser.add_argument('--corpus-revision', help='Revision from which the corpus was obtained')
     args = parser.parse_args()
+    if args.fail_on_regression and not args.baseline:
+        parser.error('--fail-on-regression requires --baseline')
     root = args.corpus.resolve(strict=True)
     if not root.is_dir():
         parser.error('corpus must be a directory')
@@ -46,7 +49,19 @@ def main():
                   'files': manifest}
     (args.output / 'manifest.json').write_text(json.dumps(provenance, ensure_ascii=False, indent=2) + '\n')
     coverage = report['coverage']
-    summary = [f'# Hop migration coverage — {version}', '', f"Parsed: {coverage['parsed']} / {coverage['total']}", f"Importable: {coverage['ready']} / {coverage['total']}", f"Warning-free: {coverage['ready_without_warnings']} / {coverage['total']}", '', 'Importability does not establish matching execution results.']
+    def rate(numerator, denominator):
+        return f'{numerator / denominator:.2%}' if denominator else 'n/a'
+
+    total, parsed = coverage['total'], coverage['parsed']
+    ready, warning_free = coverage['ready'], coverage['ready_without_warnings']
+    summary = [f'# Hop migration coverage — {version}', '',
+               f'Parsed: {parsed} / {total} ({rate(parsed, total)})',
+               f'Importable among all files: {ready} / {total} ({rate(ready, total)})',
+               f'Importable among parsed files: {ready} / {parsed} ({rate(ready, parsed)})',
+               f'Warning-free among all files: {warning_free} / {total} ({rate(warning_free, total)})',
+               '', 'Importability does not establish matching execution results.']
+    regressions = []
+    missing = []
     if args.baseline:
         baseline = json.loads(args.baseline.read_text())
         def statuses(data):
@@ -61,9 +76,22 @@ def main():
                         'after': new.get(path, 'not_in_corpus')}
                        for path in sorted(old.keys() | new.keys()) if old.get(path) != new.get(path)]
         (args.output / 'transitions.json').write_text(json.dumps(transitions, ensure_ascii=False, indent=2) + '\n')
+        # A missing corpus path is a comparability problem, not evidence that
+        # importing that file has regressed. Keep it visible in transitions.
+        regressions = [change for change in transitions
+                       if change['before'] in ('ready', 'ready_with_warnings')
+                       and change['after'] in ('partial', 'planned', 'unsupported', 'unreadable')]
+        missing = [change for change in transitions if change['after'] == 'not_in_corpus']
+        (args.output / 'regressions.json').write_text(json.dumps(regressions, ensure_ascii=False, indent=2) + '\n')
         summary.extend(['', f'Status changes: {len(transitions)}',
-                        'See transitions.json for changes and paths missing from either corpus.'])
+                        f'Previously importable files now non-importable: {len(regressions)}',
+                        f'Paths missing from current corpus: {len(missing)}',
+                        'See transitions.json and regressions.json for individual paths.'])
     (args.output / 'report.md').write_text('\n'.join(summary) + '\n')
+    if args.fail_on_regression and regressions:
+        raise SystemExit(f'{len(regressions)} previously importable files regressed; see {args.output / "regressions.json"}')
+    if args.fail_on_regression and missing:
+        raise SystemExit(f'{len(missing)} baseline paths missing from the current corpus; comparison is incomplete')
 
 
 if __name__ == '__main__':
