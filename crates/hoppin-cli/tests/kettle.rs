@@ -648,13 +648,32 @@ fn pentaho_shared_sqlite_connection_defaults_are_explicit_and_safe() {
     );
     let def = dir.join("shared.hoppin.toml");
     let text = std::fs::read_to_string(&def).unwrap();
-    assert!(
-        text.contains(&format!("sqlite://{}", db_path.display())),
-        "{text}"
-    );
+    if cfg!(unix) {
+        assert!(
+            text.contains(&format!("sqlite://{}", db_path.display())),
+            "{text}"
+        );
+        assert!(!text.contains("requires a database URL; set SHARED_URL"));
+    } else {
+        assert!(
+            text.contains("requires a database URL; set SHARED_URL"),
+            "{text}"
+        );
+        assert!(
+            !text.contains(&format!("sqlite://{}", db_path.display())),
+            "{text}"
+        );
+    }
     assert!(!text.contains("shared-secret"));
-    assert!(!text.contains("requires a database URL; set SHARED_URL"));
-    let output = invoke(&["run", def.to_str().unwrap()]);
+    let execute = |path: &str| {
+        let mut command = Command::new(bin);
+        command.args(["run", path]);
+        if !cfg!(unix) {
+            command.env("SHARED_URL", &db_url);
+        }
+        command.output().unwrap()
+    };
+    let output = execute(def.to_str().unwrap());
     assert!(
         output.status.success(),
         "{}",
@@ -709,8 +728,13 @@ fn pentaho_shared_sqlite_connection_defaults_are_explicit_and_safe() {
         String::from_utf8_lossy(&result.stderr)
     );
     let child = std::fs::read_to_string(dir.join("nested.hoppin.toml")).unwrap();
-    assert!(child.contains(&format!("sqlite://{}", db_path.display())));
-    let result = invoke(&["run", dir.join("nested-job.hoppin.toml").to_str().unwrap()]);
+    if cfg!(unix) {
+        assert!(child.contains(&format!("sqlite://{}", db_path.display())));
+    } else {
+        assert!(!child.contains(&format!("sqlite://{}", db_path.display())));
+        assert!(child.contains("${SHARED_URL}"));
+    }
+    let result = execute(dir.join("nested-job.hoppin.toml").to_str().unwrap());
     assert!(
         result.status.success(),
         "{}",
