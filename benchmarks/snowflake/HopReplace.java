@@ -56,7 +56,6 @@ public final class HopReplace {
         try (Connection connection = DriverManager.getConnection(
                 "jdbc:snowflake://" + account + ".snowflakecomputing.com/", properties);
              Statement statement = connection.createStatement()) {
-            verify(statement, stage, period, expectedRows, expectedSum);
             if (verifyOnly) {
                 try (ResultSet result = statement.executeQuery("SELECT COUNT(*), COALESCE(SUM(AMOUNT),0) FROM "
                         + target + " WHERE PERIOD = '" + period + "'")) {
@@ -66,6 +65,7 @@ public final class HopReplace {
                 }
                 return;
             }
+            verify(statement, stage, period, expectedRows, expectedSum);
             connection.setAutoCommit(false);
             try {
                 statement.executeUpdate("DELETE FROM " + target + " WHERE PERIOD = '" + period + "'");

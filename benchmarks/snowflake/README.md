@@ -33,3 +33,27 @@ an equivalent comparison. Record product versions, warehouse settings and
 pipeline configuration alongside results. The runner cannot itself establish
 that commands have equivalent semantics or measure peak memory, phase timings,
 network isolation or credit usage.
+
+## Apache Hop staging and replacement
+
+Compile `HopReplace.java` with Java 21 and supply the directory as
+`BENCH_JAVA_CLASSES`. Set `BENCH_JDBC_JAR` to Snowflake JDBC 4.4.2 and
+`HOP_JAVA_HOME` to the Java installation. Configure `HOP_HOME`, `HOP_PROJECT`
+and `HOP_JDBC_DIR` for Hop 2.20. The project must provide a connection called
+`snowflake` and a local run configuration. Provide credentials through the
+`HOPPIN_SNOWFLAKE_*` environment variables and Hop connection configuration.
+
+Set `BENCH_INPUT`, `BENCH_SCHEMA`, `BENCH_STAGE_TABLE`, `BENCH_TARGET_TABLE`,
+`BENCH_PERIOD`, `BENCH_ROWS`, and `BENCH_SUM`. The source must contain the
+three CSV columns PERIOD, DESCRIPTION and AMOUNT for one period. The staging
+and target tables must already exist and have compatible columns. Stage and
+target must be distinct. The staging table is truncated on each run. Use only
+dedicated benchmark tables. Run `bash benchmarks/snowflake/run-hop.sh run` and
+use the same script with `verify` as the comparison runner's verification
+command. Input and table parameter values must not contain commas.
+
+Hop uses a Snowflake user stage. Hoppin's tested path uses an S3 external
+stage. The Hop helper checks period, count and sum and performs transactional
+replacement, but does not reproduce Hoppin's load history, fingerprint or
+all data checks. Treat measured differences as descriptive until those semantic
+and storage differences are addressed.
