@@ -73,6 +73,7 @@ struct Shared {
     /// The output whose rows are kept in memory (`RunOptions::capture`).
     capture: Option<Arc<crate::runner::Capture>>,
     bounded_capture: Option<Arc<crate::runner::BoundedCapture>>,
+    breakpoint: Option<Arc<crate::debug::Breakpoint>>,
 }
 
 /// What a run is watched and steered with from outside.
@@ -83,6 +84,7 @@ pub(crate) struct Watch {
     pub reject_file: Option<std::path::PathBuf>,
     pub capture: Option<Arc<crate::runner::Capture>>,
     pub bounded_capture: Option<Arc<crate::runner::BoundedCapture>>,
+    pub breakpoint: Option<Arc<crate::debug::Breakpoint>>,
 }
 
 use crate::runner::CANCELLED;
@@ -392,6 +394,13 @@ pub(crate) struct Built {
 }
 
 impl Built {
+    pub(crate) fn input_schema(&self, name: &str) -> Option<&Schema> {
+        self.plan
+            .steps
+            .iter()
+            .position(|s| s.name == name)
+            .map(|i| &self.inputs[i])
+    }
     pub(crate) fn into_plan(mut self) -> Plan {
         self.stop_inputs();
         self.plan.clone()
@@ -727,6 +736,13 @@ fn push_through(
     for k in 0..n {
         let (head, rest) = units.split_at_mut(k + 1);
         let u = &mut head[k];
+        if let Some(breakpoint) = &shared.breakpoint
+            && breakpoint.step() == u.step.name
+        {
+            breakpoint
+                .observe(&row, shared.cancel.as_deref(), &shared.stop)
+                .map_err(Fail::Real)?;
+        }
         u.rep.rows_in += 1;
         let Some(t) = u.t.as_mut() else {
             u.rep.rows_out += 1;
@@ -1156,6 +1172,7 @@ pub(crate) fn build_cached(
         result: Arc::new(Mutex::new(None)),
         capture: None,
         bounded_capture: None,
+        breakpoint: None,
     };
     let n = plan.steps.len();
     let mut built = Built {
@@ -1319,6 +1336,7 @@ pub(crate) fn execute(mut built: Built, pipeline: &str, watch: Watch) -> Result<
     built.shared.cancel = watch.cancel;
     built.shared.capture = watch.capture;
     built.shared.bounded_capture = watch.bounded_capture;
+    built.shared.breakpoint = watch.breakpoint;
     built.shared.reject_log = watch.reject_file.map(|path| {
         Arc::new(Mutex::new(RejectLog {
             path,

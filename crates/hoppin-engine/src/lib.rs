@@ -11,6 +11,7 @@ pub mod checkpoint;
 pub mod compare;
 pub mod db_query;
 mod db_step;
+pub mod debug;
 pub mod definition;
 pub mod dimension;
 pub mod download;

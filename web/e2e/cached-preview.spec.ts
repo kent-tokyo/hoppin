@@ -59,3 +59,28 @@ test('replays cached input rows and rejects changed upstream steps', async ({ pa
     writeFileSync(file, original);
   }
 });
+
+test('pauses on matching cached rows, continues and cancels', async ({ page }) => {
+  const pipeline = structuredClone(FILTER);
+  pipeline.steps[2].fields = [field('file', '"breakpoint-unused.csv"')];
+  await openWith(page, pipeline);
+  await page.locator('.node[data-name="東京"]').click();
+  const box = page.locator('section[aria-label="Cached input rows"]');
+  await box.getByRole('button', { name: 'Cache input rows' }).click();
+  await expect(box).toContainText('売上: 4');
+  await box.getByLabel('Break when').fill("店舗 = '東京'");
+  await box.getByRole('button', { name: 'Start debugging' }).click();
+  await expect(box).toContainText('Paused at match 1');
+  await expect(box.locator('.debug-row')).toContainText('りんご');
+  await expect(page.locator('.inspector label.field', { hasText: 'condition' }).locator('input, textarea').first()).toBeDisabled();
+  await box.getByRole('button', { name: 'Continue', exact: true }).click();
+  await expect(box).toContainText('Paused at match 2');
+  await expect(box.locator('.debug-row')).toContainText('ぶどう');
+  await page.locator('.node[data-name="売上"]').click();
+  await expect(page.getByRole('button', { name: 'Cancel debugging' })).toBeVisible();
+  await page.getByRole('button', { name: 'Show step' }).click();
+  await box.getByRole('button', { name: 'Cancel debugging' }).click();
+  await expect(box.getByRole('button', { name: 'Start debugging' })).toBeVisible();
+  await expect(page.locator('.inspector label.field', { hasText: 'condition' }).locator('input, textarea').first()).toBeEnabled();
+  expect(existsSync(join(WORK, 'breakpoint-unused.csv'))).toBe(false);
+});
