@@ -255,7 +255,7 @@ def test_import_hop_pipeline_validate_and_run(tmp_path):
     v = p.validate()
     assert v["ok"], v["problems"]
     assert v["columns"]["取込区分"] == {
-        "SALES_NO": "string", "AMOUNT": "string", "区分": "string", "取込区分": "string"}
+        "SALES_NO": "string", "AMOUNT": "integer", "区分": "string", "取込区分": "string"}
 
     r = p.run(params={"YM": "202611"})
     assert r["ok"] and r["rows_written"] > 0
