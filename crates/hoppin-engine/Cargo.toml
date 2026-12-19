@@ -29,6 +29,7 @@ sha2.workspace = true
 crc32fast.workspace = true
 quick-xml.workspace = true
 ureq.workspace = true
+serde.workspace = true
 serde_json = { workspace = true, features = ["preserve_order", "arbitrary_precision"] }
 serde-saphyr = { workspace = true }
 parquet = { version = "60", default-features = false, features = ["arrow", "snap", "zstd"] }

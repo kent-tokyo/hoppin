@@ -279,6 +279,7 @@ pub const CANCELLED: &str = "the run was cancelled; nothing was written";
 /// thread.
 #[derive(Debug, Default)]
 pub struct Progress {
+    profile_steps: bool,
     steps: std::sync::Mutex<Vec<StepReport>>,
     /// Outputs as the run ended: written, rolled back or not uploaded.
     outputs: std::sync::Mutex<Vec<(String, OutputState)>>,
@@ -301,6 +302,14 @@ pub enum OutputState {
 impl Progress {
     pub fn new() -> Progress {
         Progress::default()
+    }
+
+    /// Enable per-step row processing timing; this adds overhead per row.
+    pub fn profiled() -> Progress {
+        Progress {
+            profile_steps: true,
+            ..Progress::default()
+        }
     }
 
     /// The counts so far, in the order steps first reported.
@@ -507,6 +516,9 @@ pub struct RunResult {
 pub struct StepReport {
     pub name: String,
     pub kind: &'static str,
+    /// Time inside row processing calls, excluding setup, commit and queue waits.
+    /// `None` means profiling was disabled.
+    pub processing_ns: Option<u64>,
     /// Rows received (for an input: rows read).
     pub rows_in: u64,
     /// Rows sent on (for an output: rows written).
@@ -867,6 +879,7 @@ fn prepare(
             | StepKind::ExcelOutput { file }
             | StepKind::JsonInput { file, .. }
             | StepKind::JsonOutput { file, .. }
+            | StepKind::JsonGroupFile { file, .. }
             | StepKind::XmlOutput { file, .. }
             | StepKind::ParquetInput { file, .. }
             | StepKind::XmlInput { file, .. }
@@ -1221,6 +1234,7 @@ fn run_cached_inner(
         built,
         &def.name,
         graph::Watch {
+            profile_steps: opts.progress.as_ref().is_some_and(|p| p.profile_steps),
             progress: opts.progress.clone(),
             cancel: opts.cancel.clone(),
             reject_file: opts.reject_file.clone(),
@@ -1232,6 +1246,22 @@ fn run_cached_inner(
     // Every output has committed: copy the staged files to their places.
     for (name, e) in &r.outputs {
         if let Endpoint::Remote { remote, local, .. } = e {
+            // Hop can intentionally leave no file for empty input. No staged
+            // file means there is nothing to upload in this one output mode.
+            if !local.exists()
+                && def.steps.iter().any(|step| {
+                    step.name == *name
+                        && matches!(
+                            step.kind,
+                            StepKind::JsonGroupFile {
+                                create_empty: false,
+                                ..
+                            }
+                        )
+                })
+            {
+                continue;
+            }
             remote.upload(local).map_err(|e| {
                 if let Some(p) = &opts.progress {
                     p.set_output(name, OutputState::NotUploaded);
@@ -1395,6 +1425,34 @@ fn map_text(k: &StepKind, f: &mut impl FnMut(&str) -> String) -> StepKind {
         StepKind::JsonOutput { file, format } => StepKind::JsonOutput {
             file: f(file),
             format: o(format, f),
+        },
+        StepKind::JsonGroupFile {
+            file,
+            config,
+            key_elements,
+            newline,
+            create_empty,
+        } => StepKind::JsonGroupFile {
+            file: f(file),
+            config: Box::new(crate::json_group::JsonGroupConfig {
+                output: f(&config.output),
+                keys: config.keys.iter().map(|key| f(key)).collect(),
+                fields: config
+                    .fields
+                    .iter()
+                    .map(|field| crate::json_group::JsonField {
+                        column: f(&field.column),
+                        element: f(&field.element),
+                        ..field.clone()
+                    })
+                    .collect(),
+                block: f(&config.block),
+                size: config.size.as_deref().map(&mut *f),
+                ..config.as_ref().clone()
+            }),
+            key_elements: key_elements.iter().map(|key| f(key)).collect(),
+            newline: *newline,
+            create_empty: *create_empty,
         },
         StepKind::XmlOutput {
             file,
@@ -1681,6 +1739,28 @@ fn map_text(k: &StepKind, f: &mut impl FnMut(&str) -> String) -> StepKind {
             number: o(number, f),
             enclosure: enclosure.clone(),
         },
+        StepKind::CsvFields { columns, header } => StepKind::CsvFields {
+            columns: columns.iter().map(|v| f(v)).collect(),
+            header: *header,
+        },
+        StepKind::JsonGroup(config) => {
+            StepKind::JsonGroup(Box::new(crate::json_group::JsonGroupConfig {
+                output: f(&config.output),
+                keys: config.keys.iter().map(|key| f(key)).collect(),
+                fields: config
+                    .fields
+                    .iter()
+                    .map(|field| crate::json_group::JsonField {
+                        column: f(&field.column),
+                        element: f(&field.element),
+                        ..field.clone()
+                    })
+                    .collect(),
+                block: f(&config.block),
+                size: config.size.as_deref().map(&mut *f),
+                ..config.as_ref().clone()
+            }))
+        }
         StepKind::Mask(columns) => StepKind::Mask(Box::new(
             columns
                 .iter()
@@ -2249,6 +2329,12 @@ pub(crate) fn transform(step: &StepDef) -> Result<Option<Box<dyn Transform + Sen
             )
             .map_err(|e| format!("step `{}`: {e}", step.name))?,
         )),
+        StepKind::CsvFields { columns, header } => Some(Box::new(
+            crate::transform::CsvFields::new(columns.clone(), *header),
+        )),
+        StepKind::JsonGroup(config) => Some(Box::new(crate::json_group::JsonGroup::new(
+            config.as_ref().clone(),
+        ))),
         StepKind::Mask(columns) => Some(Box::new(crate::mask::Mask::new(columns.to_vec()))),
         StepKind::Sequence {
             column,
@@ -2494,6 +2580,7 @@ pub fn with_output_file(def: &PipelineDef, path: &Path) -> Result<PipelineDef, S
         StepKind::CsvOutput { file, .. }
         | StepKind::ExcelOutput { file }
         | StepKind::JsonOutput { file, .. }
+        | StepKind::JsonGroupFile { file, .. }
         | StepKind::XmlOutput { file, .. }
         | StepKind::ParquetOutput { file, .. } => {
             *file = path.to_string_lossy().into_owned();

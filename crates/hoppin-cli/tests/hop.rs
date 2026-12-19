@@ -117,7 +117,7 @@ fn import_then_run() {
     let hpl = dir.join("売上変換.hpl");
     let (ok, out, err) = hoppin(&["hop", "import", hpl.to_str().unwrap()]);
     assert!(ok, "{err}");
-    assert!(out.contains("(6 steps)"), "{out}");
+    assert!(out.contains("(8 steps)"), "{out}");
     let toml = dir.join("売上変換.hoppin.toml");
     let text = std::fs::read_to_string(&toml).unwrap();
     assert!(
@@ -134,7 +134,7 @@ fn import_then_run() {
     assert!(ok, "{err}");
     assert!(
         out.contains(
-            "取込区分 (constant): SALES_NO string, AMOUNT string, 区分 string, 取込区分 string"
+            "取込区分 (constant): SALES_NO string, AMOUNT integer, 区分 string, 取込区分 string"
         ),
         "{out}"
     );
@@ -153,12 +153,12 @@ fn import_then_run() {
         "{stdout}"
     );
     assert!(
-        stderr.contains("金額チェック, row 6, column 金額: column `金額` is `abc`, not a number"),
+        stderr.contains("売上CSV (types), row 6, column 金額: `abc` is not a valid integer"),
         "{stderr}"
     );
     assert_eq!(
         std::fs::read_to_string(&out_csv).unwrap(),
-        "SALES_NO,AMOUNT,区分,取込区分\nS-0001,\"12,000\",通常,月次\nS-0006,1980,通常,月次\n"
+        "SALES_NO,AMOUNT,区分,取込区分\nS-0001,12000,通常,月次\nS-0006,1980,通常,月次\n"
     );
 
     let (ok, _, err) = hoppin(&["run", "--param", "YM=202612", toml.to_str().unwrap()]);
@@ -362,7 +362,7 @@ fn compare_with_hop_output() {
     let dir = temp_copy("compare");
     let hpl = dir.join("売上変換.hpl");
     let hop_out = dir.join("hop.csv");
-    // What Hop wrote: plain numbers where Hoppin keeps `12,000`.
+    // Both Hop and Hoppin emit numeric fields as plain numbers.
     std::fs::write(
         &hop_out,
         "SALES_NO,AMOUNT,区分,取込区分\nS-0001,12000,通常,月次\nS-0006,1980,通常,月次\n",
@@ -402,7 +402,7 @@ fn compare_with_hop_output() {
     let (code, out) = run(args(&["--ignore-order"]));
     assert_eq!(code, Some(2), "{out}");
     assert!(
-        out.contains(r#"row 1, column `AMOUNT`: "12001" vs "12,000""#),
+        out.contains(r#"row 1, column `AMOUNT`: "12001" vs "12000""#),
         "{out}"
     );
 
@@ -687,7 +687,7 @@ fn import_workflow_then_run() {
     let (ok, out, err) = hoppin(&["hop", "import", hwf.to_str().unwrap()]);
     assert!(ok, "{err}");
     assert!(
-        out.contains("(6 actions)") && out.contains("(6 steps)"),
+        out.contains("(6 actions)") && out.contains("(8 steps)"),
         "{out}"
     );
     let toml = dir.join("月次処理.hoppin.toml");

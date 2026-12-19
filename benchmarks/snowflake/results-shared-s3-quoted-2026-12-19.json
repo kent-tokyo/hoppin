@@ -1,0 +1,124 @@
+{
+  "input_sha256": "10e3bb3f49173436c64907c925321b8604900c54908c1320545d1364263cc309",
+  "input_bytes": 48390439,
+  "warmup": 1,
+  "runs": 5,
+  "seed": 20261219,
+  "execution_order": [
+    {
+      "round": 1,
+      "variant": "hop",
+      "warmup": true,
+      "seconds": 14.094807333
+    },
+    {
+      "round": 1,
+      "variant": "hoppin",
+      "warmup": true,
+      "seconds": 7.996189541
+    },
+    {
+      "round": 2,
+      "variant": "hoppin",
+      "warmup": false,
+      "seconds": 7.350738459
+    },
+    {
+      "round": 2,
+      "variant": "hop",
+      "warmup": false,
+      "seconds": 13.956939833
+    },
+    {
+      "round": 3,
+      "variant": "hop",
+      "warmup": false,
+      "seconds": 14.803942375
+    },
+    {
+      "round": 3,
+      "variant": "hoppin",
+      "warmup": false,
+      "seconds": 7.560473292
+    },
+    {
+      "round": 4,
+      "variant": "hoppin",
+      "warmup": false,
+      "seconds": 7.943179375
+    },
+    {
+      "round": 4,
+      "variant": "hop",
+      "warmup": false,
+      "seconds": 15.182338
+    },
+    {
+      "round": 5,
+      "variant": "hop",
+      "warmup": false,
+      "seconds": 14.233070042
+    },
+    {
+      "round": 5,
+      "variant": "hoppin",
+      "warmup": false,
+      "seconds": 7.829844708
+    },
+    {
+      "round": 6,
+      "variant": "hoppin",
+      "warmup": false,
+      "seconds": 8.919808
+    },
+    {
+      "round": 6,
+      "variant": "hop",
+      "warmup": false,
+      "seconds": 14.045131459
+    }
+  ],
+  "sample_memory": true,
+  "peak_rss_bytes": {
+    "hop": [
+      521781248,
+      491290624,
+      463093760,
+      513982464,
+      519995392
+    ],
+    "hoppin": [
+      56983552,
+      57032704,
+      56918016,
+      57032704,
+      57065472
+    ]
+  },
+  "variants": {
+    "hop": {
+      "seconds": [
+        13.956939833,
+        14.803942375,
+        15.182338,
+        14.233070042,
+        14.045131459
+      ],
+      "median_seconds": 14.233070042,
+      "min_seconds": 13.956939833,
+      "max_seconds": 15.182338
+    },
+    "hoppin": {
+      "seconds": [
+        7.350738459,
+        7.560473292,
+        7.943179375,
+        7.829844708,
+        8.919808
+      ],
+      "median_seconds": 7.829844708,
+      "min_seconds": 7.350738459,
+      "max_seconds": 8.919808
+    }
+  }
+}

@@ -23,6 +23,10 @@ It reads every `.hpl` (pipeline) and `.hwf` (workflow) below the folder, and the
 
 Nothing is changed or run, and no database is contacted.
 
+### Enhanced JSON Output
+
+Enhanced JSON Output in `outputvalue` mode becomes a `json-group` step. It groups consecutive input rows by the configured keys and emits the key columns plus the JSON text column, optionally with its character count. Field aliases, JSON fragments, single-item groups and forced arrays are carried over. A group is held in memory until its JSON is complete. `writetofile` mode also supports UTF-8 JSON and NDJSON with group-key aliases, a document wrapper and the empty-file setting. Split files, append, combined value-and-file output, pretty printing, and unwrapped fragments combined with single-item grouping stop the import; they must be converted separately. Check imported results against Hop, especially when earlier steps read typed values as text.
+
 ### What makes a pipeline need a later phase
 
 | Reason | Phase |
@@ -74,6 +78,10 @@ Database connections (`metadata/rdbms`) become `${NAME_URL}` parameters, such as
 ### SFTP workflow actions
 
 Hop's SFTP get and put actions, including named `sftp-connection` metadata, become `sftp-get` and `sftp-put`. Host verification is required; file names are not added to workflow results. Per-action key files, proxies, source deletion or moving and previous-result inputs stop the import. Patterns are interpreted as Rust regular expressions, so patterns using unsupported Java-only syntax must be rewritten. See [SFTP folders](workflows.md#sftp-folders).
+
+### CSV input fields
+
+CSV input assigns declared fields by matching header names first and then assigning remaining columns in order, as Hop does. With no header it assigns by position. Plain integer, number and boolean fields are converted; fields with explicit formats or unsupported types remain text and are named in the import notes. Hoppin's NULL markers, duplicate header normalization, malformed rows and locale-specific conversions can differ, so verify the imported results on the source data.
 
 ## `hoppin hop compare`
 
