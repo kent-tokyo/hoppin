@@ -334,6 +334,7 @@ pub fn convert(
             actions,
             hops,
             layout: Vec::new(),
+            canvas_notes: crate::model::import_canvas_notes(file, &mut notes),
         },
         notes,
         runs,
@@ -1492,6 +1493,27 @@ mod import_tests {
                 .any(|n| n.contains("password is not copied"))
         );
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn workflow_import_retains_canvas_notes() {
+        let source = HWF.replace("</workflow>", "<notepads><notepad><note>工程\n確認</note><xloc>7</xloc><heigth>33</heigth><fontitalic>Y</fontitalic></notepad></notepads></workflow>");
+        let file = HopFile::parse(source.as_bytes()).unwrap();
+        let path = std::path::Path::new("/tmp/hoppin-notes-test/workflow.hwf");
+        let imported = convert(&file, &Project::find(path), path.parent().unwrap(), &[]).unwrap();
+        assert_eq!(imported.definition.canvas_notes[0].text, "工程\n確認");
+        assert_eq!(imported.definition.canvas_notes[0].height, Some(33));
+        assert!(imported.notes.iter().any(|n| n.contains("canvas note")));
+        let saved = imported.definition.to_toml();
+        let reopened = hoppin_engine::workflow::parse(&saved).unwrap();
+        assert_eq!(reopened.canvas_notes, imported.definition.canvas_notes);
+        assert!(
+            reopened.canvas_notes[0]
+                .hop_source
+                .as_ref()
+                .unwrap()
+                .contains("fontitalic")
+        );
     }
 
     #[test]

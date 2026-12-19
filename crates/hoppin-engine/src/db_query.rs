@@ -172,6 +172,7 @@ pub struct DbQuery {
     o: DbQueryOptions,
     rt: Option<tokio::runtime::Runtime>,
     db: Option<Db>,
+    snowflake: Option<hoppin_snowflake::SnowflakeSession>,
     pi: Vec<usize>,
     types: Vec<DataType>,
     qi: Option<usize>,
@@ -184,6 +185,7 @@ impl DbQuery {
             o,
             rt: None,
             db: None,
+            snowflake: None,
             pi: Vec::new(),
             types: Vec::new(),
             qi: None,
@@ -261,10 +263,28 @@ impl Transform for DbQuery {
             })
             .collect::<Result<_, _>>()?;
         let rt = crate::db_step::runtime().map_err(|e| self.err(None, e))?;
-        let db = rt
-            .block_on(crate::db_step::connect(&self.o.url))
-            .map_err(|e| self.err(None, e))?;
-        self.db = Some(db);
+        if self.o.url == "snowflake://" {
+            if !self.o.execute {
+                return Err(self.err(None, "Snowflake db-query currently supports execute = true; use db-input for a query".into()));
+            }
+            if !self.o.counts().is_empty() {
+                return Err(self.err(
+                    None,
+                    "Snowflake db-query does not yet support row count columns".into(),
+                ));
+            }
+            let config = hoppin_snowflake::SnowflakeConfig::from_env()
+                .map_err(|e| self.err(None, e.to_string()))?;
+            self.snowflake = Some(
+                rt.block_on(hoppin_snowflake::connect(&config))
+                    .map_err(|e| self.err(None, e.to_string()))?,
+            );
+        } else {
+            let db = rt
+                .block_on(crate::db_step::connect(&self.o.url))
+                .map_err(|e| self.err(None, e))?;
+            self.db = Some(db);
+        }
         self.rt = Some(rt);
         if let Some(c) = &self.o.query_column {
             self.qi = Some(input.index_of(c).ok_or_else(|| {
@@ -332,6 +352,57 @@ impl Transform for DbQuery {
 
     fn apply(&mut self, row: Row) -> Result<Outcome, DataError> {
         let values: Vec<Value> = self.pi.iter().map(|&i| row.values[i].clone()).collect();
+        if self.o.execute && self.snowflake.is_some() {
+            use hoppin_snowflake::Executor;
+            let script = match self.qi {
+                Some(i) => match &row.values[i] {
+                    Value::Null => String::new(),
+                    value => value.to_string(),
+                },
+                None => self.o.query.clone(),
+            };
+            if script.contains("$$") {
+                return Err(self.err(
+                    Some(row.row),
+                    "Snowflake dollar-quoted SQL is not supported in db-query scripts".into(),
+                ));
+            }
+            for sql in statements(&script) {
+                let count = code_chars(sql)
+                    .into_iter()
+                    .filter(|(_, c, code)| *code && *c == '?')
+                    .count();
+                if count > values.len() {
+                    return Err(self.err(
+                        Some(row.row),
+                        format!("the query has more `?` than `params` ({})", values.len()),
+                    ));
+                }
+                let binds = values
+                    .iter()
+                    .take(count)
+                    .map(|v| match v {
+                        Value::Null => None,
+                        value => Some(value.to_string()),
+                    })
+                    .collect();
+                let (Some(rt), Some(session)) = (&self.rt, &mut self.snowflake) else {
+                    return Err(self.err(Some(row.row), "not connected".into()));
+                };
+                rt.block_on(session.execute_bound(sql, binds))
+                    .map_err(|e| {
+                        DataError::new(
+                            Location::default().with_row(row.row),
+                            format!("step `{}` (db-query): {e}", self.step),
+                        )
+                    })?;
+            }
+            let mut result = row;
+            if self.o.drop_input {
+                result.values.clear();
+            }
+            return Ok(Outcome::Keep(result));
+        }
         if self.o.execute {
             let mut sqls = Vec::new();
             let from_row;
@@ -445,6 +516,97 @@ fn statements(sql: &str) -> Vec<&str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn live_snowflake_bound_execute_preserves_input() {
+        use hoppin_snowflake::Executor;
+        if std::env::var("HOPPIN_TEST_SNOWFLAKE").as_deref() != Ok("1") {
+            return;
+        }
+        let config = hoppin_snowflake::SnowflakeConfig::from_env().unwrap();
+        let table = format!("HOPPIN_SQL_TEST_{:016X}", fastrand::u64(..));
+        struct Cleanup {
+            config: hoppin_snowflake::SnowflakeConfig,
+            table: String,
+        }
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let rt = crate::db_step::runtime().unwrap();
+                rt.block_on(async {
+                    if let Ok(mut session) = hoppin_snowflake::connect(&self.config).await {
+                        let _ = session
+                            .execute(&format!("DROP TABLE IF EXISTS {}", self.table))
+                            .await;
+                    }
+                });
+            }
+        }
+        let _cleanup = Cleanup {
+            config: config.clone(),
+            table: table.clone(),
+        };
+        let rt = crate::db_step::runtime().unwrap();
+        let mut session = rt.block_on(hoppin_snowflake::connect(&config)).unwrap();
+        rt.block_on(session.execute(&format!("CREATE TABLE {table} (V VARCHAR)")))
+            .unwrap();
+        let mut query = DbQuery::new(
+            "insert",
+            DbQueryOptions {
+                url: "snowflake://".into(),
+                query: format!("INSERT INTO {table}(V) VALUES (?)"),
+                params: vec!["value".into()],
+                execute: true,
+                ..DbQueryOptions::default()
+            },
+        );
+        query
+            .output_schema(&Schema::new(vec![Field::new("value", DataType::String)]))
+            .unwrap();
+        let value = "日本語 ' ); DROP TABLE t; -- ?";
+        query
+            .apply(Row {
+                row: 1,
+                values: vec![Value::Text(value.into())],
+            })
+            .unwrap();
+        let rows = rt
+            .block_on(session.query_strings(&format!("SELECT V FROM {table}")))
+            .unwrap()
+            .unwrap();
+        assert_eq!(rows, vec![value]);
+        let pipeline = format!(
+            r#"
+format = 1
+[[steps]]
+name = "input"
+type = "data-grid"
+columns = ["value"]
+rows = [["京都"]]
+[[steps]]
+name = "sql"
+type = "db-query"
+url = "snowflake://"
+query = "INSERT INTO {table} (V) VALUES (?)"
+params = ["value"]
+execute = true
+"#
+        );
+        let def = crate::definition::parse(&pipeline).unwrap();
+        crate::runner::run(&def, &crate::runner::RunOptions::default()).unwrap();
+        let count = rt
+            .block_on(session.query_i64(&format!("SELECT COUNT(*) FROM {table} WHERE V = '京都'")))
+            .unwrap();
+        assert_eq!(count, 1);
+        query.o.query = "SELECT $$semi;colon$$".into();
+        assert!(
+            query
+                .apply(Row {
+                    row: 2,
+                    values: vec![Value::Null]
+                })
+                .is_err()
+        );
+    }
 
     #[test]
     fn fills_question_marks_outside_quotes() {

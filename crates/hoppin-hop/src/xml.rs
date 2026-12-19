@@ -5,7 +5,7 @@ use quick_xml::events::Event;
 
 /// One element: its name, its own text and its child elements.
 /// Attributes are not kept (Hop files do not use them).
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize)]
 pub struct Element {
     pub name: String,
     pub text: String,
