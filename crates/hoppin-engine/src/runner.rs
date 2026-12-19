@@ -1681,6 +1681,10 @@ fn map_text(k: &StepKind, f: &mut impl FnMut(&str) -> String) -> StepKind {
             number: o(number, f),
             enclosure: enclosure.clone(),
         },
+        StepKind::CsvFields { columns, header } => StepKind::CsvFields {
+            columns: columns.iter().map(|v| f(v)).collect(),
+            header: *header,
+        },
         StepKind::Mask(columns) => StepKind::Mask(Box::new(
             columns
                 .iter()
@@ -2248,6 +2252,9 @@ pub(crate) fn transform(step: &StepDef) -> Result<Option<Box<dyn Transform + Sen
                 *keep,
             )
             .map_err(|e| format!("step `{}`: {e}", step.name))?,
+        )),
+        StepKind::CsvFields { columns, header } => Some(Box::new(
+            crate::transform::CsvFields::new(columns.clone(), *header),
         )),
         StepKind::Mask(columns) => Some(Box::new(crate::mask::Mask::new(columns.to_vec()))),
         StepKind::Sequence {

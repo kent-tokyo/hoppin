@@ -149,6 +149,77 @@ impl Transform for Select {
     }
 }
 
+/// Apache Hop CSV field names, matching headers first and remaining fields
+/// by position. Missing declared fields are NULL; extra input fields drop.
+pub struct CsvFields {
+    names: Vec<String>,
+    header: bool,
+    sources: Vec<Option<usize>>,
+}
+
+impl CsvFields {
+    pub fn new(names: Vec<String>, header: bool) -> Self {
+        Self {
+            names,
+            header,
+            sources: Vec::new(),
+        }
+    }
+}
+
+impl Transform for CsvFields {
+    fn output_schema(&mut self, input: &Schema) -> Result<Schema, DataError> {
+        self.sources = vec![None; self.names.len()];
+        if self.header {
+            let mut unmatched = Vec::new();
+            for (source, field) in input.fields.iter().enumerate() {
+                if let Some(target) = self
+                    .names
+                    .iter()
+                    .enumerate()
+                    .position(|(i, name)| name == &field.name && self.sources[i].is_none())
+                {
+                    self.sources[target] = Some(source);
+                } else {
+                    unmatched.push(source);
+                }
+            }
+            let mut rest = unmatched.into_iter();
+            for slot in &mut self.sources {
+                if slot.is_none() {
+                    *slot = rest.next();
+                }
+            }
+        } else {
+            for (i, slot) in self.sources.iter_mut().enumerate() {
+                if i < input.len() {
+                    *slot = Some(i);
+                }
+            }
+        }
+        Ok(Schema::new(
+            self.names
+                .iter()
+                .map(|name| Field::new(name, DataType::String))
+                .collect(),
+        ))
+    }
+    fn apply(&mut self, row: Row) -> Result<Outcome, DataError> {
+        Ok(Outcome::Keep(Row {
+            row: row.row,
+            values: self
+                .sources
+                .iter()
+                .map(|i| {
+                    i.and_then(|i| row.values.get(i))
+                        .cloned()
+                        .unwrap_or(Value::Null)
+                })
+                .collect(),
+        }))
+    }
+}
+
 /// Renames columns: `(old, new)` pairs.
 pub struct Rename {
     pairs: Vec<(String, String)>,
@@ -1285,6 +1356,63 @@ impl Transform for SplitRows {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn csv_fields_match_headers_then_remaining_positions() {
+        let schema = Schema::new(
+            ["other", "code", "extra", "city"]
+                .into_iter()
+                .map(|n| Field::new(n, DataType::String))
+                .collect(),
+        );
+        let mut t = CsvFields::new(
+            vec![
+                "city".into(),
+                "code".into(),
+                "fallback".into(),
+                "missing".into(),
+            ],
+            true,
+        );
+        let output = t.output_schema(&schema).unwrap();
+        assert_eq!(
+            output.names().collect::<Vec<_>>(),
+            ["city", "code", "fallback", "missing"]
+        );
+        let row = Row {
+            row: 1,
+            values: ["x", "12", "y", "Tokyo"]
+                .into_iter()
+                .map(|v| Value::Text(v.into()))
+                .collect(),
+        };
+        assert_eq!(
+            t.apply(row).unwrap(),
+            Outcome::Keep(Row {
+                row: 1,
+                values: ["Tokyo", "12", "x", "y"]
+                    .into_iter()
+                    .map(|v| Value::Text(v.into()))
+                    .collect()
+            })
+        );
+        let mut positional = CsvFields::new(vec!["a".into(), "b".into(), "c".into()], false);
+        positional
+            .output_schema(&Schema::new(vec![Field::new("x", DataType::String)]))
+            .unwrap();
+        assert_eq!(
+            positional
+                .apply(Row {
+                    row: 1,
+                    values: vec![Value::Text("v".into())]
+                })
+                .unwrap(),
+            Outcome::Keep(Row {
+                row: 1,
+                values: vec![Value::Text("v".into()), Value::Null, Value::Null]
+            })
+        );
+    }
 
     #[test]
     fn split_with_enclosure() {

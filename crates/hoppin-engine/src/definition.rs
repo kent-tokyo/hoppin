@@ -452,6 +452,11 @@ pub enum StepKind {
         /// Keep the JSON column (with `fields`).
         keep: bool,
     },
+    /// Map CSV columns as declared by Apache Hop.
+    CsvFields {
+        columns: Vec<String>,
+        header: bool,
+    },
     /// Rows to columns: one row per group, a column per key value.
     Pivot {
         /// The column whose value picks the new column.
@@ -636,6 +641,7 @@ pub const STEP_TYPES: &[&str] = &[
     "clone-rows",
     "detect-last-row",
     "json-explode",
+    "csv-fields",
     "pivot",
     "unpivot",
     "window",
@@ -723,6 +729,7 @@ impl StepKind {
             StepKind::DetectLastRow { .. } => "detect-last-row",
             StepKind::CloneRows { .. } => "clone-rows",
             StepKind::JsonExplode { .. } => "json-explode",
+            StepKind::CsvFields { .. } => "csv-fields",
             StepKind::Pivot { .. } => "pivot",
             StepKind::Unpivot { .. } => "unpivot",
             StepKind::Window { .. } => "window",
@@ -1280,6 +1287,7 @@ pub fn step_keys(ty: &str) -> Option<&'static [&'static str]> {
             "delete-when",
         ],
         "select" | "remove" | "rename" | "constant" | "cast" => &["columns"],
+        "csv-fields" => &["columns", "header"],
         "filter" => &["condition"],
         "calc" => &["columns"],
         "map" => &["column", "to", "values", "default"],
@@ -2169,6 +2177,19 @@ fn parse_step(t: &Table, n: usize) -> Result<StepDef, String> {
                 keep_empty,
                 keep,
             }
+        }
+        "csv-fields" => {
+            let columns = list(req("columns")?, "columns").map_err(|e| format!("{what}: {e}"))?;
+            if columns.is_empty() || columns.iter().collect::<BTreeSet<_>>().len() != columns.len()
+            {
+                return Err(format!("{what}: columns must be nonempty and unique"));
+            }
+            let header = match get("header") {
+                None => true,
+                Some(Value::Boolean(v)) => *v,
+                _ => return Err(format!("{what}: header must be true or false")),
+            };
+            StepKind::CsvFields { columns, header }
         }
         "mask" => StepKind::Mask(Box::new(crate::mask::parse(req("columns")?, &what)?)),
         "sequence" => {
@@ -3364,6 +3385,10 @@ impl PipelineDef {
                     if *keep {
                         let _ = writeln!(o, "keep = true");
                     }
+                }
+                StepKind::CsvFields { columns, header } => {
+                    arr(&mut o, columns);
+                    let _ = writeln!(o, "header = {header}");
                 }
                 StepKind::Mask(columns) => {
                     o.push_str(&crate::mask::to_toml(columns, q));
