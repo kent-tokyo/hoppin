@@ -264,12 +264,12 @@ fn collect_toml(
     let rows = std::mem::take(&mut *capture.rows.lock().expect("capture"));
     let conv = Converter::new(py)?;
     let out = PyList::empty(py);
-    for row in &rows {
-        let vals = row
-            .iter()
-            .map(|v| conv.value(py, v))
-            .collect::<PyResult<Vec<_>>>()?;
-        out.append(PyTuple::new(py, vals)?)?;
+    let mut values = Vec::with_capacity(names.len());
+    for row in rows {
+        for value in &row {
+            values.push(conv.value(py, value)?);
+        }
+        out.append(PyTuple::new(py, values.drain(..))?)?;
     }
     Ok((names, types, out, report)
         .into_pyobject(py)?
