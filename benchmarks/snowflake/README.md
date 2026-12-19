@@ -110,3 +110,9 @@ and the run prefix was removed. The same S3 backend is now available to both
 paths, but Hop's CSV NULL, escaping and failure behavior, as well as history
 schema and fingerprint, still require equivalence checks. The results above
 were collected with Hop's user stage and do not measure this new path.
+
+The `edge_202612.csv` fixture covers commas, quotes, embedded newlines,
+Japanese text, empty fields, and the default NULL tokens `NULL`, `null`, and
+`\N`. Both paths loaded its eight rows through the shared S3 stage and the
+results passed `verify-full` on the dedicated Snowflake account. This is a
+fixed set of cases and does not establish general CSV or failure equivalence.

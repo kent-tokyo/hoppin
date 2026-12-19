@@ -6,6 +6,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import xml.etree.ElementTree as ET
 from pathlib import Path
 
 RUNNER = Path(__file__).with_name('compare.py')
@@ -92,6 +93,21 @@ class GenerateTest(unittest.TestCase):
             invalid = subprocess.run([sys.executable, str(generator), str(Path(temp) / 'bad'),
                                       '--rows', '1', '--period', '202613'], capture_output=True)
             self.assertNotEqual(invalid.returncode, 0)
+
+
+class S3FixtureTest(unittest.TestCase):
+    def test_edge_fixture_and_csv_settings(self):
+        directory = Path(__file__).parent
+        with (directory / 'edge_202612.csv').open(encoding='utf-8', newline='') as source:
+            rows = list(csv.DictReader(source))
+        self.assertEqual(len(rows), 8)
+        self.assertEqual(sum(decimal.Decimal(row['AMOUNT']) for row in rows), decimal.Decimal(36))
+        self.assertIn('\n', rows[2]['DESCRIPTION'])
+        self.assertEqual([row['DESCRIPTION'] for row in rows[4:]], ['', 'NULL', 'null', r'\N'])
+        root = ET.parse(directory / 'hop-s3-prototype.hpl').getroot()
+        transforms = {t.findtext('type'): t for t in root.findall('transform')}
+        self.assertEqual(transforms['CSVInput'].findtext('newline_possible'), 'Y')
+        self.assertEqual(transforms['TextFileOutput'].findtext('enclosure_forced'), 'Y')
 
 
 if __name__ == '__main__':

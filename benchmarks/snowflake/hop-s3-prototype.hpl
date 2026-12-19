@@ -81,7 +81,7 @@
     <lazy_conversion>N</lazy_conversion>
     <add_filename_result>Y</add_filename_result>
     <parallel>N</parallel>
-    <newline_possible>N</newline_possible>
+    <newline_possible>Y</newline_possible>
     <encoding>UTF-8</encoding>
     <fields>
       <field>
@@ -137,7 +137,7 @@
     </partitioning>
     <separator>,</separator>
     <enclosure>"</enclosure>
-    <enclosure_forced>N</enclosure_forced>
+    <enclosure_forced>Y</enclosure_forced>
     <enclosure_fix_disabled>N</enclosure_fix_disabled>
     <header>N</header>
     <footer>N</footer>

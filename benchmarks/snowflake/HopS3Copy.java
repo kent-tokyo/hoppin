@@ -33,7 +33,7 @@ public final class HopS3Copy {
             statement.execute("COPY INTO " + args[0] + " FROM " + stage + "/hop-benchmark-" + prefix + "/ "
                     + "PATTERN='.*[.]csv[.]gz' "
                     + "FILE_FORMAT=(TYPE=CSV FIELD_OPTIONALLY_ENCLOSED_BY='\"' "
-                    + "ESCAPE=NONE ESCAPE_UNENCLOSED_FIELD=NONE EMPTY_FIELD_AS_NULL=TRUE NULL_IF=() "
+                    + "ESCAPE=NONE ESCAPE_UNENCLOSED_FIELD=NONE EMPTY_FIELD_AS_NULL=TRUE NULL_IF=('NULL','null','\\\\N') "
                     + "TRIM_SPACE=FALSE ERROR_ON_COLUMN_COUNT_MISMATCH=TRUE COMPRESSION=GZIP ENCODING='UTF8') "
                     + "ON_ERROR=ABORT_STATEMENT");
         }

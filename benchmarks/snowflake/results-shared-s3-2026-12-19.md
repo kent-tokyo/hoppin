@@ -28,3 +28,7 @@ The result compares these specific workflows using the same stage, not fully
 identical implementations. RSS is sampled every 50 ms over the process tree,
 can miss peaks, and may count shared pages more than once. Machine load was
 not physically isolated and Snowflake credit consumption was not measured.
+
+The Hop measurements above were taken before enabling embedded-newline input
+and forced quoting in the S3 pipeline. Re-measure the current configuration
+before using these numbers to describe it.
