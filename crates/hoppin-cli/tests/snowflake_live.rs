@@ -357,3 +357,84 @@ fn copy_existing_stage_files() {
     );
     assert_eq!(t.rows("202612"), 1);
 }
+
+#[test]
+fn copy_existing_json_and_parquet_files() {
+    let Some(config) = enabled() else { return };
+    if std::env::var("HOPPIN_TEST_PYARROW").as_deref() != Ok("1") {
+        return;
+    }
+    let (Ok(stage), Ok(stage_url)) = (
+        std::env::var("HOPPIN_TEST_SNOWFLAKE_STAGE"),
+        std::env::var("HOPPIN_TEST_SNOWFLAKE_STAGE_URL"),
+    ) else {
+        return;
+    };
+    let t = Table::create(config, "stage-formats");
+    t.sql(&[&format!(
+        "ALTER TABLE {} ADD COLUMN \"PAYLOAD\" VARIANT",
+        t.quoted
+    )]);
+    for column in ["TARGET_MONTH", "SALE_DATE", "CUSTOMER", "AMOUNT"] {
+        t.sql(&[&format!(
+            "ALTER TABLE {} DROP COLUMN \"{column}\"",
+            t.quoted
+        )]);
+    }
+    let name = t.plain.rsplit('.').next().unwrap().to_ascii_lowercase();
+    let prefix = format!("formats-copy-{name}");
+    let json = t.file("record.json", "{\"city\":\"東京\",\"amount\":42}\n");
+    let parquet = t.dir.join("record.parquet");
+    let generated = Command::new("python3").args(["-c", "import pyarrow as pa, pyarrow.parquet as pq, sys; pq.write_table(pa.table({'city':['大阪'], 'amount':[57]}), sys.argv[1])", parquet.to_str().unwrap()]).output().unwrap();
+    assert!(
+        generated.status.success(),
+        "{}",
+        String::from_utf8_lossy(&generated.stderr)
+    );
+    struct Cleanup(String);
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            let _ = Command::new("aws").args(["s3", "rm", &self.0]).output();
+        }
+    }
+    let source = format!("{}/{prefix}/", stage.trim_end_matches('/'));
+    for (file, kind) in [(&json, "json"), (&parquet.display().to_string(), "parquet")] {
+        let base = std::path::Path::new(file)
+            .file_name()
+            .unwrap()
+            .to_str()
+            .unwrap();
+        let object = format!("{}/{prefix}/{base}", stage_url.trim_end_matches('/'));
+        let _cleanup = Cleanup(object.clone());
+        let upload = Command::new("aws")
+            .args(["s3", "cp", file, &object])
+            .output()
+            .unwrap();
+        assert!(
+            upload.status.success(),
+            "{}",
+            String::from_utf8_lossy(&upload.stderr)
+        );
+        let (code, out, err) = hoppin(&[
+            "snowflake-copy",
+            "--table",
+            &t.plain,
+            "--stage",
+            &source,
+            "--format",
+            kind,
+            "--file",
+            base,
+            "--execute",
+        ]);
+        assert_eq!(code, Some(0), "{out}{err}");
+        assert!(out.contains("LOADED"), "{out}");
+    }
+    assert_eq!(
+        t.number(&format!(
+            "SELECT COUNT(*) FROM {} WHERE \"PAYLOAD\":city::STRING IN ('東京', '大阪')",
+            t.quoted
+        )),
+        2
+    );
+}
