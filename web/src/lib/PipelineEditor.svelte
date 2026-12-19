@@ -31,6 +31,7 @@
   import { listenForDrops } from './drop';
   import { History as Changes } from './history';
   import ColumnMap from './ColumnMap.svelte';
+  import { hopNoteStyle } from './canvasNotes';
   import { lineage } from './lineage';
   import ExpressionMap from './ExpressionMap.svelte';
   import JoinLookupMap from './JoinLookupMap.svelte';
@@ -1655,13 +1656,14 @@
             {/if}
           {/each}
           {#each p.canvas_notes ?? [] as note, i (i)}
-            <div class="canvas-note" data-note-index={i} style:left="{Math.max(0, note.x ?? 40)}px" style:top="{Math.max(0, note.y ?? 40)}px" style:width="{Math.max(120, note.width ?? 220)}px" style:height="{Math.max(80, note.height ?? 120)}px">
+            {@const noteStyle = hopNoteStyle(note)}
+            <div class="canvas-note" data-note-index={i} style:left="{Math.max(0, note.x ?? 40)}px" style:top="{Math.max(0, note.y ?? 40)}px" style:width="{Math.max(120, note.width ?? 220)}px" style:height="{Math.max(80, note.height ?? 120)}px" style:background-color={noteStyle.background} style:border-color={noteStyle.border}>
               <div class="canvas-note-head">
                 <button type="button" class="note-move" aria-label={t('pe.moveNote')} title={t('pe.moveNote')} onpointerdown={(e) => noteDown(e, i, false)} onkeydown={(e) => noteKey(e, i, false)}>⋮⋮</button>
                 <span>{t('pe.canvasNote')}</span>
                 <button type="button" class="note-delete" aria-label={t('pe.deleteNote')} title={t('pe.deleteNote')} onclick={() => deleteNote(i)}><X size={14} /></button>
               </div>
-              <textarea aria-label={t('pe.noteText')} value={note.text} oninput={(e) => setNote(i, { text: e.currentTarget.value })}></textarea>
+              <textarea aria-label={t('pe.noteText')} value={note.text} style:color={noteStyle.foreground} style:font-family={noteStyle.fontFamily} style:font-size={noteStyle.fontSize} style:font-weight={noteStyle.fontWeight} style:font-style={noteStyle.fontStyle} oninput={(e) => setNote(i, { text: e.currentTarget.value })}></textarea>
               <button type="button" class="note-resize" aria-label={t('pe.resizeNote')} title={t('pe.resizeNote')} onpointerdown={(e) => noteDown(e, i, true)} onkeydown={(e) => noteKey(e, i, true)}>◢</button>
             </div>
           {/each}
