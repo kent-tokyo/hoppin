@@ -672,6 +672,7 @@
   let debugInfo = $state<DebugStatus | null>(null);
   let debugActive = $state(false);
   let debugBusy = $state(false);
+  let debugControlVersion = 0;
   let disposed = false;
   onDestroy(() => {
     disposed = true;
@@ -681,8 +682,11 @@
   async function pollDebug(id: number, original: string) {
     try {
       while (!disposed && debugId === id) {
+        if (debugBusy) { await new Promise((resolve) => setTimeout(resolve, 50)); continue; }
+        const version = debugControlVersion;
         const status = await getDebug(id);
         if (disposed || debugId !== id) return;
+        if (debugBusy || version !== debugControlVersion) continue;
         debugInfo = status;
         if (status.state === 'finished' || status.state === 'failed' || status.state === 'cancelled') {
           debugActive = false;
@@ -726,6 +730,7 @@
   }
   async function continueDebug() {
     if (debugId === null) return;
+    debugControlVersion++;
     debugBusy = true;
     const previousHits = debugInfo?.hits;
     try {
@@ -736,6 +741,7 @@
   }
   async function stopDebug() {
     if (debugId === null) return;
+    debugControlVersion++;
     debugBusy = true;
     try { await cancelDebug(debugId); } catch (e) { loadError = failure(e); }
     finally { debugBusy = false; }

@@ -268,25 +268,46 @@ test('a long run shows rows per second for each step', async ({ page }) => {
     hops: [{ from: '読込', to: '出力', when: 'rows' }],
     layout: {},
   });
+  // A fast machine may finish before the first 250 ms poll. Preserve the
+  // real run and its final answer, but expose two progress samples so the
+  // transient rate display can be tested independently of machine speed.
+  let samples = 0;
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => (release = resolve));
+  await page.route(/\/api\/pipeline\/run\/\d+$/, async (route) => {
+    const response = await route.fetch();
+    if (samples < 2) {
+      const status = await response.json();
+      samples++;
+      await route.fulfill({ response, json: { ...status, done: false, answer: null, millis: samples * 250 } });
+    } else {
+      await gate;
+      await route.fulfill({ response });
+    }
+  });
   page.on('dialog', (d) => d.accept());
   await page.locator('.toolbar button', { hasText: /^\s*Run\s*$/ }).click();
-  await expect(page.locator('.node[data-name="出力"] .rate')).toContainText(/rows\/s/, { timeout: 15_000 });
+  try {
+    await expect(page.locator('.node[data-name="出力"] .rate')).toContainText(/rows\/s/, { timeout: 15_000 });
+  } finally {
+    release();
+  }
   await expect(page.locator('.banner.ok')).toContainText('wrote 1,500,000', { timeout: 30_000 });
   await expect(page.locator('.rate')).toHaveCount(0);
 });
 
 test('a run can be stopped and writes nothing', async ({ page }) => {
-  const lines = ['番号,店舗,金額'];
-  for (let i = 0; i < 3_000_000; i++) lines.push(`${i},大阪,${i % 1000}`);
-  writeFileSync(join(WORK, '中断.csv'), lines.join('\n') + '\n');
+  // A generated input with a per-row calculation stays active long enough
+  // to exercise real cancellation without writing a huge fixture file.
   await openWith(page, {
     ...FILTER,
     name: '中断',
     steps: [
-      { name: '読込', type: 'csv-input', fields: [field('file', '"中断.csv"')] },
+      { name: '読込', type: 'data-grid', fields: [field('columns', '["店舗", "金額"]'), field('rows', '[["大阪", "1"]]'), field('repeat', '100000000')] },
+      { name: '計算', type: 'calc', fields: [field('columns', '{ "計算" = "to_integer(金額) * 2" }')] },
       { name: '出力', type: 'csv-output', fields: [field('file', '"中断_out.csv"')] },
     ],
-    hops: [{ from: '読込', to: '出力', when: 'rows' }],
+    hops: [{ from: '読込', to: '計算', when: 'rows' }, { from: '計算', to: '出力', when: 'rows' }],
     layout: {},
   });
   page.on('dialog', (d) => d.accept());
