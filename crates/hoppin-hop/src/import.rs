@@ -1532,22 +1532,70 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
             if e.text_of("filename_field").is_some() {
                 return Err("reads file names from a field; not supported yet".into());
             }
-            if e.child("fields").is_some_and(|f| {
-                f.children_named("field")
-                    .any(|x| x.text_of("type").is_some_and(|t| t != "String"))
-            }) {
-                note("field types are not applied: Hoppin reads text; add a cast step where types matter".into());
-            }
-            with_field_names(
+            let header = yes(e, "header").unwrap_or(true);
+            let mut steps = with_field_names(
                 s,
                 StepKind::CsvInput {
                     headers: Vec::new(),
                     file,
                     encoding: e.text_of("encoding").map(str::to_string),
                     delimiter: e.text_of("separator").map(str::to_string),
-                    header: yes(e, "header"),
+                    header: Some(header),
                 },
-            )
+                true,
+            )?;
+            let mut casts = Vec::new();
+            let mut unsupported = Vec::new();
+            if e.child("fields")
+                .is_none_or(|fields| fields.children_named("field").next().is_none())
+            {
+                note("no CSV fields were declared; Hoppin keeps the input columns".into());
+            }
+            if let Some(fields) = e.child("fields") {
+                for field in fields.children_named("field") {
+                    let Some(name) = field.text_of("name") else {
+                        continue;
+                    };
+                    let name = name.trim().trim_start_matches('\u{feff}');
+                    let ty = field.text_of("type").unwrap_or("String");
+                    if ty == "String" {
+                        continue;
+                    }
+                    let formatted = ["format", "currency", "decimal", "group"]
+                        .iter()
+                        .any(|key| field.text_of(key).is_some());
+                    let native = if formatted {
+                        None
+                    } else {
+                        match ty {
+                            "Integer" => Some("integer"),
+                            "Number" => Some("float"),
+                            "Boolean" => Some("boolean"),
+                            _ => None,
+                        }
+                    };
+                    match native {
+                        Some(ty) => casts
+                            .push((name.to_string(), hoppin_engine::definition::parse_type(ty)?)),
+                        None => unsupported.push(name.to_string()),
+                    }
+                }
+            }
+            if !casts.is_empty() {
+                steps.push(StepDef {
+                    name: named(&s.name, "types"),
+                    kind: StepKind::Cast { columns: casts },
+                    note: None,
+                });
+            }
+            if !unsupported.is_empty() {
+                note(format!(
+                    "field types or formats for {} are not applied; verify them and add conversions",
+                    unsupported.join(", ")
+                ));
+            }
+            note("CSV NULL markers, duplicate headers, invalid rows and locale-specific conversions may differ from Hop; verify the input".into());
+            Ok(steps)
         }
         "TextFileInput" | "TextFileInput2" => {
             let file = input_file(e)?;
@@ -1564,6 +1612,7 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
                     delimiter: e.text_of("separator").map(str::to_string),
                     header: yes(e, "header"),
                 },
+                false,
             )
         }
         "JsonInput" | "YamlInput" => {
@@ -3332,7 +3381,7 @@ fn hoppin_core_decimal(s: &str) -> bool {
 
 /// A CSV / text input; without a header row, Hop names the columns after
 /// its fields, so a `rename` follows (`column_1` → the first field).
-fn with_field_names(s: &Step, kind: StepKind) -> Result<Vec<StepDef>, String> {
+fn with_field_names(s: &Step, kind: StepKind, csv_fields: bool) -> Result<Vec<StepDef>, String> {
     let no_header = matches!(
         kind,
         StepKind::CsvInput {
@@ -3345,7 +3394,37 @@ fn with_field_names(s: &Step, kind: StepKind) -> Result<Vec<StepDef>, String> {
         kind,
         note: None,
     }];
-    if no_header {
+    if csv_fields {
+        let names: Vec<String> = s
+            .element
+            .child("fields")
+            .map(|f| {
+                f.children_named("field")
+                    .map(|field| {
+                        field
+                            .text_of("name")
+                            .map(|name| name.trim().trim_start_matches('\u{feff}').to_string())
+                            .ok_or("a CSV field has no name")
+                    })
+                    .collect::<Result<Vec<_>, _>>()
+            })
+            .transpose()?
+            .unwrap_or_default();
+        let unique: std::collections::BTreeSet<_> = names.iter().collect();
+        if unique.len() != names.len() {
+            return Err("duplicate CSV field names are not supported yet".into());
+        }
+        if !names.is_empty() {
+            out.push(StepDef {
+                name: named(&s.name, "fields"),
+                kind: StepKind::CsvFields {
+                    columns: names,
+                    header: !no_header,
+                },
+                note: None,
+            });
+        }
+    } else if no_header {
         let columns: Vec<(String, String)> = s
             .element
             .child("fields")
@@ -5268,6 +5347,89 @@ mod tests {
         let csv = std::fs::read_to_string(dir.join("out.csv")).unwrap();
         assert!(csv.contains("Osaka,6,2"), "{csv}");
         assert!(csv.contains("Tokyo,3,1"), "{csv}");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn hop_csv_maps_headers_and_casts_plain_types() {
+        let dir = std::env::temp_dir().join(format!("hoppin-hop-csv-types-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("input.csv"),
+            "other,code,extra,city\nx,12,y,Tokyo\n",
+        )
+        .unwrap();
+        let path = dir.join("csv.hpl");
+        std::fs::write(&path, r#"<pipeline><info><name>csv</name></info>
+<order><hop><from>in</from><to>out</to><enabled>Y</enabled></hop></order>
+<transform><name>in</name><type>CSVInput</type><filename>input.csv</filename><separator>,</separator><header>Y</header>
+<fields><field><name>city</name><type>String</type></field><field><name>code</name><type>Integer</type></field><field><name>fallback</name><type>String</type></field></fields></transform>
+<transform><name>out</name><type>TextFileOutput</type><file><name>out</name><extention>csv</extention></file><separator>,</separator><header>Y</header></transform></pipeline>"#).unwrap();
+        let imported = import(&path, &[]).unwrap();
+        assert!(imported.notes.iter().any(|n| n.contains("NULL markers")));
+        let toml = imported.definition.to_toml();
+        let mut definition = hoppin_engine::definition::parse(&toml).unwrap();
+        definition
+            .steps
+            .iter_mut()
+            .find(|s| s.name == "out")
+            .unwrap()
+            .kind = StepKind::JsonOutput {
+            file: "out.json".into(),
+            format: Some("lines".into()),
+        };
+        let opts = hoppin_engine::runner::RunOptions {
+            base_dir: dir.clone(),
+            ..Default::default()
+        };
+        let result = hoppin_engine::runner::run(&definition, &opts).unwrap();
+        assert_eq!(result.report.rejected, 0);
+        let output = std::fs::read_to_string(dir.join("out.json")).unwrap();
+        let row: serde_json::Value = serde_json::from_str(output.trim()).unwrap();
+        assert_eq!(
+            row,
+            serde_json::json!({"city":"Tokyo","code":12,"fallback":"x"})
+        );
+        let original = std::fs::read_to_string(&path).unwrap();
+        std::fs::write(
+            &path,
+            original.replace("<header>Y</header>", "<header>N</header>"),
+        )
+        .unwrap();
+        std::fs::write(dir.join("input.csv"), "Tokyo,12,x\n").unwrap();
+        let no_header = import(&path, &[]).unwrap();
+        let mut no_header =
+            hoppin_engine::definition::parse(&no_header.definition.to_toml()).unwrap();
+        no_header
+            .steps
+            .iter_mut()
+            .find(|s| s.name == "out")
+            .unwrap()
+            .kind = StepKind::JsonOutput {
+            file: "out.json".into(),
+            format: Some("lines".into()),
+        };
+        let result = hoppin_engine::runner::run(&no_header, &opts).unwrap();
+        assert_eq!(result.report.rejected, 0);
+        let output = std::fs::read_to_string(dir.join("out.json")).unwrap();
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(output.trim()).unwrap(),
+            serde_json::json!({"city":"Tokyo","code":12,"fallback":"x"})
+        );
+        std::fs::write(&path, original).unwrap();
+        let source = std::fs::read_to_string(&path).unwrap().replace(
+            "<type>Integer</type>",
+            "<type>Integer</type><format>0000</format>",
+        );
+        std::fs::write(&path, source).unwrap();
+        let formatted = import(&path, &[]).unwrap();
+        assert!(
+            formatted
+                .notes
+                .iter()
+                .any(|note| note.contains("code") && note.contains("not applied"))
+        );
+        assert!(!formatted.definition.steps.iter().any(|step| matches!(&step.kind, StepKind::Cast { columns } if columns.iter().any(|(name, _)| name == "code"))));
         std::fs::remove_dir_all(dir).unwrap();
     }
 

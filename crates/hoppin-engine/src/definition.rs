@@ -460,6 +460,11 @@ pub enum StepKind {
         /// Keep the JSON column (with `fields`).
         keep: bool,
     },
+    /// Map CSV columns as declared by Apache Hop.
+    CsvFields {
+        columns: Vec<String>,
+        header: bool,
+    },
     /// Generate a JSON value per group of consecutive rows.
     JsonGroup(Box<crate::json_group::JsonGroupConfig>),
     /// Rows to columns: one row per group, a column per key value.
@@ -647,6 +652,7 @@ pub const STEP_TYPES: &[&str] = &[
     "clone-rows",
     "detect-last-row",
     "json-explode",
+    "csv-fields",
     "json-group",
     "pivot",
     "unpivot",
@@ -736,6 +742,7 @@ impl StepKind {
             StepKind::DetectLastRow { .. } => "detect-last-row",
             StepKind::CloneRows { .. } => "clone-rows",
             StepKind::JsonExplode { .. } => "json-explode",
+            StepKind::CsvFields { .. } => "csv-fields",
             StepKind::JsonGroup(_) => "json-group",
             StepKind::Pivot { .. } => "pivot",
             StepKind::Unpivot { .. } => "unpivot",
@@ -1296,6 +1303,7 @@ pub fn step_keys(ty: &str) -> Option<&'static [&'static str]> {
             "delete-when",
         ],
         "select" | "remove" | "rename" | "constant" | "cast" => &["columns"],
+        "csv-fields" => &["columns", "header"],
         "filter" => &["condition"],
         "calc" => &["columns"],
         "map" => &["column", "to", "values", "default"],
@@ -2216,6 +2224,19 @@ fn parse_step(t: &Table, n: usize) -> Result<StepDef, String> {
                 keep_empty,
                 keep,
             }
+        }
+        "csv-fields" => {
+            let columns = list(req("columns")?, "columns").map_err(|e| format!("{what}: {e}"))?;
+            if columns.is_empty() || columns.iter().collect::<BTreeSet<_>>().len() != columns.len()
+            {
+                return Err(format!("{what}: columns must be nonempty and unique"));
+            }
+            let header = match get("header") {
+                None => true,
+                Some(Value::Boolean(v)) => *v,
+                _ => return Err(format!("{what}: header must be true or false")),
+            };
+            StepKind::CsvFields { columns, header }
         }
         "json-group" => {
             let config: crate::json_group::JsonGroupConfig = req("config")?
@@ -3443,6 +3464,10 @@ impl PipelineDef {
                     if *keep {
                         let _ = writeln!(o, "keep = true");
                     }
+                }
+                StepKind::CsvFields { columns, header } => {
+                    arr(&mut o, columns);
+                    let _ = writeln!(o, "header = {header}");
                 }
                 StepKind::JsonGroup(config) => {
                     let config = toml::Value::try_from(config.as_ref())
