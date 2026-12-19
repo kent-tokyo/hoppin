@@ -586,3 +586,140 @@ fn pentaho_database_steps_require_urls_and_run_against_sqlite() {
     }
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn pentaho_shared_sqlite_connection_defaults_are_explicit_and_safe() {
+    let dir = std::env::temp_dir().join(format!("hoppin-kettle-shared-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let db_path = dir.join("source.db");
+    let db_url = format!("sqlite://{}?mode=rwc", db_path.display());
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    rt.block_on(async {
+        let mut db = hoppin_db::Db::connect(&db_url).await.unwrap();
+        db.execute("CREATE TABLE source (city TEXT)").await.unwrap();
+        db.execute("INSERT INTO source VALUES ('東京')")
+            .await
+            .unwrap();
+    });
+    let shared = dir.join("shared.xml");
+    let xml = format!(
+        r#"<sharedobjects><connection><name>Shared</name><type>SQLITE</type><access>Native</access><database>{}</database></connection><connection><name>Private</name><type>MYSQL</type><password>shared-secret</password></connection></sharedobjects>"#,
+        db_path.display()
+    );
+    std::fs::write(&shared, &xml).unwrap();
+    let source = dir.join("shared.ktr");
+    let transformation = r#"<transformation><info><name>shared</name></info><order><hop><from>read</from><to>out</to><enabled>Y</enabled></hop></order>
+<step><name>read</name><type>TableInput</type><connection>Shared</connection><sql>SELECT city FROM source</sql><limit>0</limit></step>
+<step><name>out</name><type>TextFileOutput</type><file><name>out</name><extention>csv</extention></file><separator>,</separator><header>Y</header></step></transformation>"#;
+    std::fs::write(&source, transformation).unwrap();
+    let bin = env!("CARGO_BIN_EXE_hoppin");
+    let invoke = |args: &[&str]| Command::new(bin).args(args).output().unwrap();
+    let shared_name = shared.to_str().unwrap();
+    let source_name = source.to_str().unwrap();
+    let output = invoke(&[
+        "kettle",
+        "analyze",
+        "--json",
+        "--shared-objects",
+        shared_name,
+        source_name,
+    ]);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(!String::from_utf8_lossy(&output.stdout).contains("shared-secret"));
+    let output = invoke(&[
+        "kettle",
+        "import",
+        "--shared-objects",
+        shared_name,
+        source_name,
+    ]);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let def = dir.join("shared.hoppin.toml");
+    let text = std::fs::read_to_string(&def).unwrap();
+    assert!(
+        text.contains(&format!("sqlite://{}", db_path.display())),
+        "{text}"
+    );
+    assert!(!text.contains("shared-secret"));
+    assert!(!text.contains("requires a database URL; set SHARED_URL"));
+    let output = invoke(&["run", def.to_str().unwrap()]);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        std::fs::read_to_string(dir.join("out.csv")).unwrap(),
+        "city\n東京\n"
+    );
+
+    // No implicit access to shared.xml, and ambiguous or credential-bearing
+    // definitions must not get an inferred URL.
+    for (name, content, use_shared) in [
+        ("implicit", transformation.to_string(), false),
+        ("ambiguous", transformation.replace("<order>", &format!("<connection><name>Shared</name><type>SQLITE</type><database>{}</database></connection><order>", db_path.display())), true),
+        ("credentials", transformation.replace("<connection>Shared</connection>", "<connection>Private</connection>"), true),
+    ] {
+        let path = dir.join(format!("{name}.ktr"));
+        std::fs::write(&path, content).unwrap();
+        let args = if use_shared { vec!["kettle", "import", "--shared-objects", shared_name, path.to_str().unwrap()] } else { vec!["kettle", "import", path.to_str().unwrap()] };
+        let output = invoke(&args);
+        assert!(output.status.success(), "{name}: {}", String::from_utf8_lossy(&output.stderr));
+        let text = std::fs::read_to_string(dir.join(format!("{name}.hoppin.toml"))).unwrap();
+        assert!(!text.contains(&format!("sqlite://{}", db_path.display())), "{name}: {text}");
+        assert!(!text.contains("shared-secret"));
+    }
+    // The explicit shared file also applies to child transformations of a job.
+    let nested = dir.join("nested.ktr");
+    std::fs::write(
+        &nested,
+        transformation.replace(
+            "<name>out</name><extention>",
+            "<name>nested-result</name><extention>",
+        ),
+    )
+    .unwrap();
+    let job = dir.join("nested-job.kjb");
+    std::fs::write(&job, r#"<job><name>job</name><entries>
+<entry><name>Start</name><type>SPECIAL</type><repeat>N</repeat></entry>
+<entry><name>Run</name><type>TRANS</type><specification_method>filename</specification_method><filename>${Internal.Job.Filename.Directory}/nested.ktr</filename></entry>
+</entries><hops><hop><from>Start</from><to>Run</to><enabled>Y</enabled><unconditional>Y</unconditional></hop></hops></job>"#).unwrap();
+    let result = invoke(&[
+        "kettle",
+        "import",
+        "--shared-objects",
+        shared_name,
+        job.to_str().unwrap(),
+    ]);
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let child = std::fs::read_to_string(dir.join("nested.hoppin.toml")).unwrap();
+    assert!(child.contains(&format!("sqlite://{}", db_path.display())));
+    let result = invoke(&["run", dir.join("nested-job.hoppin.toml").to_str().unwrap()]);
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    assert_eq!(
+        std::fs::read_to_string(dir.join("nested-result.csv")).unwrap(),
+        "city\n東京\n"
+    );
+
+    std::fs::remove_dir_all(dir).unwrap();
+}
