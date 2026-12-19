@@ -127,6 +127,48 @@ fn dependencies(root: &Element, file: &Path) -> Vec<serde_json::Value> {
     result
 }
 
+/// Load only the explicitly supplied shared-objects file; never inspect a user's
+/// default Pentaho home. Keep credentials in memory only and never report them.
+fn read_shared(path: Option<&Path>) -> Result<Option<Element>, String> {
+    let Some(path) = path else { return Ok(None) };
+    let bytes = std::fs::read(path).map_err(|e| format!("cannot read shared objects: {e}"))?;
+    let root = xml::parse(&bytes).map_err(|_| "invalid shared objects XML")?;
+    if root.name != "sharedobjects" {
+        return Err("expected a <sharedobjects> file".into());
+    }
+    Ok(Some(root))
+}
+
+/// Only a plain, absolute SQLite path is safe to turn into a URL without
+/// changing path resolution, interpreting URL escapes or copying credentials.
+fn sqlite_default(connection: &Element) -> Option<String> {
+    if !cfg!(unix)
+        || !connection.text_of("type")?.eq_ignore_ascii_case("SQLITE")
+        || connection
+            .text_of("access")
+            .is_some_and(|v| !v.eq_ignore_ascii_case("native"))
+        || connection.text_of("username").is_some()
+        || connection.text_of("password").is_some()
+        || connection
+            .text_of("read_only")
+            .is_some_and(|v| !matches!(v.to_ascii_lowercase().as_str(), "n" | "false" | "0"))
+        || connection
+            .child("attributes")
+            .is_some_and(|a| !a.children.is_empty())
+    {
+        return None;
+    }
+    let path = connection.text_of("database")?;
+    if !path.starts_with('/')
+        || !path
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"/._-".contains(&b))
+    {
+        return None;
+    }
+    Some(format!("sqlite://{path}"))
+}
+
 pub fn run(args: &[String]) -> Result<u8, String> {
     if args.is_empty()
         || args == ["--help"]
@@ -134,7 +176,7 @@ pub fn run(args: &[String]) -> Result<u8, String> {
         || args == ["import", "--help"]
     {
         println!(
-            "Usage: hoppin kettle analyze [--json] <file.ktr | file.kjb | directory>\n       hoppin kettle import [-o FILE] <file.ktr | file.kjb>"
+            "Usage: hoppin kettle analyze [--json] [--shared-objects FILE] <file.ktr | file.kjb | directory>\n       hoppin kettle import [--shared-objects FILE] [-o FILE] <file.ktr | file.kjb>"
         );
         return Ok(0);
     }
@@ -146,15 +188,27 @@ pub fn run(args: &[String]) -> Result<u8, String> {
     }
     let mut json = false;
     let mut input = None;
-    for arg in &args[1..] {
-        if arg == "--json" {
-            json = true;
-        } else if arg.starts_with('-') {
-            return Err(format!("unknown option {arg}"));
-        } else if input.replace(PathBuf::from(arg)).is_some() {
-            return Err("give one file or directory".into());
+    let mut shared_path = None;
+    let mut args = args[1..].iter();
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--json" => json = true,
+            "--shared-objects" => {
+                if shared_path
+                    .replace(PathBuf::from(
+                        args.next().ok_or("--shared-objects needs a file")?,
+                    ))
+                    .is_some()
+                {
+                    return Err("give one shared objects file".into());
+                }
+            }
+            arg if arg.starts_with('-') => return Err(format!("unknown option {arg}")),
+            arg if input.is_none() => input = Some(PathBuf::from(arg)),
+            _ => return Err("give one file or directory".into()),
         }
     }
+    let shared = read_shared(shared_path.as_deref())?;
     let input = input.ok_or("give a .ktr, .kjb or directory")?;
     let mut paths = Vec::new();
     files(&input, &mut paths)?;
@@ -192,6 +246,7 @@ pub fn run(args: &[String]) -> Result<u8, String> {
                     &crate::hop_cmd::default_output(&path),
                     &mut Vec::new(),
                     &mut planned,
+                    shared.as_ref(),
                 );
                 let (status, reason, notes) = match assessment {
                     Ok(()) => {
@@ -295,10 +350,21 @@ fn import(args: &[String]) -> Result<u8, String> {
 
     let mut input = None;
     let mut output = None;
+    let mut shared_path = None;
     let mut iter = args.iter();
     while let Some(arg) = iter.next() {
         match arg.as_str() {
             "-o" => output = Some(PathBuf::from(iter.next().ok_or("-o needs a file")?)),
+            "--shared-objects" => {
+                if shared_path
+                    .replace(PathBuf::from(
+                        iter.next().ok_or("--shared-objects needs a file")?,
+                    ))
+                    .is_some()
+                {
+                    return Err("give one shared objects file".into());
+                }
+            }
             value if value.starts_with('-') => return Err(format!("unknown option {value}")),
             value if input.is_none() => input = Some(PathBuf::from(value)),
             _ => return Err("give one .ktr or .kjb file".into()),
@@ -306,9 +372,10 @@ fn import(args: &[String]) -> Result<u8, String> {
     }
     let input = input.ok_or("give a .ktr or .kjb file")?;
     let output = output.unwrap_or_else(|| crate::hop_cmd::default_output(&input));
+    let shared = read_shared(shared_path.as_deref())?;
     let mut planned = Vec::new();
     let mut active = Vec::new();
-    plan_import(&input, &output, &mut active, &mut planned)?;
+    plan_import(&input, &output, &mut active, &mut planned, shared.as_ref())?;
     // Create all destinations exclusively. Roll back only files created by this
     // invocation if any destination exists or a write fails.
     let mut created = Vec::new();
@@ -347,6 +414,7 @@ fn plan_import(
     output: &Path,
     active: &mut Vec<PathBuf>,
     planned: &mut Vec<(PathBuf, String)>,
+    shared: Option<&Element>,
 ) -> Result<(), String> {
     let absolute = input
         .canonicalize()
@@ -375,6 +443,7 @@ fn plan_import(
         return Err(format!("multiple imports target {}", output.display()));
     }
     let bytes = std::fs::read(&absolute).map_err(|e| format!("{}: {e}", input.display()))?;
+    let root = xml::parse(&bytes)?;
     let mut file = hoppin_hop::HopFile::parse_kettle(&bytes)?;
     let mut cleared_secrets = Vec::new();
     for parameter in &mut file.parameters {
@@ -429,7 +498,41 @@ fn plan_import(
     let (definition, notes, children) = match file.kind {
         hoppin_hop::model::Kind::Pipeline => {
             let imported = hoppin_hop::import::convert(&file, &project, folder, &[])?;
+            let mut definition = imported.definition;
             let mut notes = imported.notes;
+            for (param, name) in &db_params {
+                let matches: Vec<_> = root
+                    .children_named("connection")
+                    .chain(
+                        shared
+                            .into_iter()
+                            .flat_map(|s| s.children_named("connection")),
+                    )
+                    .filter(|c| {
+                        c.text_of("name")
+                            .is_some_and(|n| n.eq_ignore_ascii_case(name))
+                    })
+                    .collect();
+                if matches.len() == 1 {
+                    if let Some(url) = sqlite_default(matches[0]) {
+                        if let Some((_, value)) =
+                            definition.parameters.iter_mut().find(|(p, _)| p == param)
+                        {
+                            *value = url;
+                            let prefix =
+                                format!("connection `{name}` was not found under metadata/rdbms;");
+                            notes.retain(|note| !note.starts_with(&prefix));
+                            notes.push(format!(
+                                "connection `{name}`: verify the imported SQLite path and settings"
+                            ));
+                        }
+                    } else {
+                        notes.push(format!("connection `{name}`: shared or inline settings require manual URL configuration; credentials are not copied"));
+                    }
+                } else if matches.len() > 1 {
+                    notes.push(format!("connection `{name}`: multiple inline/shared definitions found; set {param} explicitly"));
+                }
+            }
             for note in &mut notes {
                 *note = note.replace(
                     "was not found under metadata/rdbms; set",
@@ -437,10 +540,10 @@ fn plan_import(
                 );
             }
             for step in file.steps.iter().filter(|s| s.type_id == "TableInput") {
-                notes.push(format!("{}: set the connection URL explicitly; verify SQL dialect, data types and NULL handling against Pentaho", step.name));
+                notes.push(format!("{}: verify the connection URL, SQL dialect, data types and NULL handling against Pentaho", step.name));
             }
             for step in file.steps.iter().filter(|s| s.type_id == "TableOutput") {
-                notes.push(format!("{}: set the connection URL explicitly; verify column types and transaction behavior. Hoppin commits at the end rather than using Pentaho's commit size", step.name));
+                notes.push(format!("{}: verify the connection URL, column types and transaction behavior. Hoppin commits at the end rather than using Pentaho's commit size", step.name));
             }
             for step in file.steps.iter().filter(|s| s.type_id == "FilterRows") {
                 notes.push(format!("{}: verify conditions against Pentaho, especially NULL comparisons and typed constants", step.name));
@@ -463,7 +566,7 @@ fn plan_import(
                 notes.push(format!("{}: verify empty-input behavior: Pentaho's give_back_row setting and Hoppin's global aggregate may produce a different number of rows", step.name));
                 notes.push(format!("{}: verify aggregate types, NULL values, rounding and standard deviation against Pentaho", step.name));
             }
-            (imported.definition.to_toml(), notes, Vec::new())
+            (definition.to_toml(), notes, Vec::new())
         }
         hoppin_hop::model::Kind::Workflow => {
             let imported = hoppin_hop::import_wf::convert(&file, &project, folder, &[])?;
@@ -488,7 +591,7 @@ fn plan_import(
     planned.push((output, text));
     for child in children {
         let child_output = crate::hop_cmd::default_output(&child);
-        plan_import(&child, &child_output, active, planned)?;
+        plan_import(&child, &child_output, active, planned, shared)?;
     }
     active.pop();
     Ok(())
@@ -515,11 +618,52 @@ mod tests {
             &dir.join("group.hoppin.toml"),
             &mut Vec::new(),
             &mut planned,
+            None,
         )
         .unwrap();
         assert!(planned[0].1.contains("Pentaho groups consecutive rows"));
         assert!(planned[0].1.contains("verify empty-input behavior"));
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn shared_sqlite_defaults_exclude_ambiguous_or_sensitive_settings() {
+        let parse = |inner: &str| {
+            xml::parse(format!("<connection>{inner}</connection>").as_bytes()).unwrap()
+        };
+        let valid = "<type>SQLITE</type><access>Native</access><database>/tmp/source.db</database>";
+        assert_eq!(
+            sqlite_default(&parse(valid)).as_deref(),
+            Some("sqlite:///tmp/source.db")
+        );
+        for extra in [
+            "<password>secret</password>",
+            "<username>user</username>",
+            "<read_only>true</read_only>",
+            "<attributes><attribute/></attributes>",
+        ] {
+            assert!(sqlite_default(&parse(&format!("{valid}{extra}"))).is_none());
+        }
+        for database in [
+            "relative.db",
+            "/tmp/file?mode=rwc",
+            "/tmp/日本語.db",
+            ":memory:",
+            "/tmp/${DB}",
+        ] {
+            assert!(
+                sqlite_default(&parse(&format!(
+                    "<type>SQLITE</type><database>{database}</database>"
+                )))
+                .is_none()
+            );
+        }
+        assert!(
+            sqlite_default(&parse(
+                "<type>SQLITE</type><access>JNDI</access><database>/tmp/x.db</database>"
+            ))
+            .is_none()
+        );
     }
 
     #[test]
