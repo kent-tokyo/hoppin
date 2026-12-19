@@ -272,7 +272,13 @@ pub(crate) fn standard(s: &Step, notes: &mut Vec<String>) -> Option<Result<Vec<S
             })
             .collect::<Result<Vec<_>, String>>()
             .and_then(calc),
-        "Formula" => formula(s),
+        "Formula" => {
+            let result = formula(s);
+            if result.is_ok() {
+                notes.push(format!("{}: verify Formula blank, #N/A, type conversion, rounding and numeric precision against Hop", s.name));
+            }
+            result
+        }
         "ValueMapper" => value_mapper(s),
         "RowsToResult" => Ok(vec![StepDef {
             name: s.name.clone(),
@@ -1033,8 +1039,14 @@ fn formula(s: &Step) -> Result<Vec<StepDef>, String> {
             aliases.push((name.to_string(), target.to_string()));
         }
         let src = src.as_str();
-        let expr = crate::formula::translate(src)
+        let set_na = txt(f, "set_na").is_some_and(|v| v.eq_ignore_ascii_case("Y"));
+        let mut expr = crate::formula::translate_with_na(src, set_na)
             .map_err(|e| format!("formula of `{target}` ({src}): {e}"))?;
+        // Hop converts numeric formula results to Integer with Java's
+        // Math.round (ties toward positive infinity), rather than truncation.
+        if txt(f, "value_type") == Some("5") {
+            expr = format!("to_integer(floor(({expr}) + 0.5))");
+        }
         columns.push((target.to_string(), expr));
     }
     if columns.is_empty() {

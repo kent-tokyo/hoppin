@@ -462,6 +462,7 @@ pub struct WorkflowDef {
     /// Where each action is drawn in the web UI's editor (`[layout]`,
     /// `action name = [x, y]`), as in pipelines. Not used when running.
     pub layout: definition::Layout,
+    pub canvas_notes: Vec<definition::CanvasNote>,
 }
 
 /// Whether definition text is a workflow (it has `[[actions]]`).
@@ -501,7 +502,15 @@ pub fn parse(src: &str) -> Result<WorkflowDef, String> {
     let root: Table = src.parse().map_err(|e: toml::de::Error| {
         format!("not a valid workflow file: {}", e.to_string().trim())
     })?;
-    const TOP: &[&str] = &["format", "name", "parameters", "actions", "hops", "layout"];
+    const TOP: &[&str] = &[
+        "format",
+        "name",
+        "parameters",
+        "actions",
+        "hops",
+        "layout",
+        "canvas_notes",
+    ];
     for k in root.keys() {
         if !TOP.contains(&k.as_str()) {
             return Err(unknown_key(k, TOP, "the workflow"));
@@ -581,6 +590,9 @@ pub fn parse(src: &str) -> Result<WorkflowDef, String> {
                 when,
             });
         }
+    }
+    if let Some(notes) = root.get("canvas_notes") {
+        def.canvas_notes = definition::parse_canvas_notes(notes)?;
     }
     if let Some(l) = root.get("layout") {
         def.layout = definition::parse_layout(l)?;
@@ -1384,6 +1396,7 @@ impl WorkflowDef {
                 let _ = writeln!(o, "when = {}", q(h.when.name()));
             }
         }
+        definition::write_canvas_notes(&mut o, &self.canvas_notes);
         let placed: Vec<_> = self
             .layout
             .iter()
@@ -1835,8 +1848,18 @@ impl Ctx<'_> {
                 let url = self.sub(url)?;
                 std::thread::spawn(move || -> Result<(), String> {
                     crate::db_step::runtime()?.block_on(async move {
-                        let mut db = crate::db_step::connect(&url).await?;
-                        db.execute(&sql).await.map_err(|e| e.to_string())
+                        if url == "snowflake://" {
+                            use hoppin_snowflake::Executor;
+                            let config = hoppin_snowflake::SnowflakeConfig::from_env()
+                                .map_err(|e| e.to_string())?;
+                            let mut session = hoppin_snowflake::connect(&config)
+                                .await
+                                .map_err(|e| e.to_string())?;
+                            session.execute(&sql).await.map_err(|e| e.to_string())
+                        } else {
+                            let mut db = crate::db_step::connect(&url).await?;
+                            db.execute(&sql).await.map_err(|e| e.to_string())
+                        }
                     })
                 })
                 .join()
@@ -2581,6 +2604,37 @@ fn notify(url: &str, text: &str, workflow: &str) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn live_snowflake_sql_action_reports_success_and_failure() {
+        if std::env::var("HOPPIN_TEST_SNOWFLAKE").as_deref() != Ok("1") {
+            return;
+        }
+        let definition = parse(
+            r#"
+[[actions]]
+name = "query"
+type = "sql"
+url = "snowflake://"
+sql = "SELECT 1"
+"#,
+        )
+        .unwrap();
+        let result = run(&definition, &RunOptions::default()).unwrap();
+        assert!(result.ok, "{:?}", result.actions);
+        let invalid = parse(
+            r#"
+[[actions]]
+name = "query"
+type = "sql"
+url = "snowflake://"
+sql = "SELECT * FROM HOPPIN_NONEXISTENT_TEST_TABLE"
+"#,
+        )
+        .unwrap();
+        let result = run(&invalid, &RunOptions::default()).unwrap();
+        assert!(!result.ok);
+    }
 
     #[test]
     fn wildcards() {

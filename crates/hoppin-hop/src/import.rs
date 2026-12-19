@@ -425,6 +425,7 @@ pub fn convert(
             hops,
             distribute,
             layout,
+            canvas_notes: crate::model::import_canvas_notes(file, &mut notes),
         },
         notes,
     })
@@ -1621,7 +1622,7 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
         "JsonInput" | "YamlInput" => {
             let yaml = s.type_id == "YamlInput";
             if yaml && yes(e, "IsInFields") == Some(true) {
-                return Err("reads YAML from a field; only files for now".into());
+                return yaml_in_field(s, &mut note);
             }
             if yes(e, "IsInFields") == Some(true)
                 && yes(e, "IsAFile") != Some(true)
@@ -1710,12 +1711,17 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
                         .into(),
                 );
             }
+            let yaml_format = if yaml && explode.is_none() {
+                "hop-yaml"
+            } else {
+                "yaml"
+            };
             let mut out = vec![StepDef {
                 name: s.name.clone(),
                 kind: StepKind::JsonInput {
                     headers: Vec::new(),
                     file: file.clone(),
-                    format: yaml.then(|| "yaml".to_string()),
+                    format: yaml.then(|| yaml_format.to_string()),
                     path: root.filter(|r| !r.is_empty()),
                     columns: keep,
                     explode: hoppin_engine::json::Explode {
@@ -3482,6 +3488,64 @@ fn with_field_names(s: &Step, kind: StepKind, csv_fields: bool) -> Result<Vec<St
     Ok(out)
 }
 
+/// YAML input from a field preserves the input row and appends extracted fields.
+fn yaml_in_field(s: &Step, note: &mut impl FnMut(String)) -> Result<Vec<StepDef>, String> {
+    let e = &s.element;
+    if yes(e, "IsAFile") == Some(true)
+        || yes(e, "include") == Some(true)
+        || yes(e, "rownum") == Some(true)
+    {
+        return Err("YAML file paths and filename or row-number columns in field mode are not supported yet".into());
+    }
+    if e.text_of("limit").is_some_and(|l| l != "0") {
+        return Err("YAML field mode with a row limit is not supported yet".into());
+    }
+    let column = e
+        .text_of("YamlField")
+        .ok_or("YAML field is not set")?
+        .to_string();
+    let mut fields = Vec::new();
+    let mut casts = Vec::new();
+    for f in e
+        .child("fields")
+        .map(|f| f.children_named("field").collect::<Vec<_>>())
+        .unwrap_or_default()
+    {
+        let name = f
+            .text_of("name")
+            .ok_or("a YAML field has no name")?
+            .to_string();
+        let path = f
+            .text_of("path")
+            .ok_or("a YAML field has no path")?
+            .to_string();
+        if let Some(t) = f
+            .text_of("type")
+            .filter(|t| !matches!(*t, "String" | "None"))
+        {
+            let ty = hop_type(t, f.text_of("length"), f.text_of("precision"))
+                .ok_or_else(|| format!("field `{name}`: type {t} is not supported"))?;
+            casts.push((name.clone(), parse_type(&ty)?));
+        }
+        fields.push((name, path));
+    }
+    hoppin_engine::json::YamlFields::new(column.clone(), fields.clone())?;
+    note("YAML field input: verify type conversions and malformed, NULL or empty documents against Hop".into());
+    let mut out = vec![StepDef {
+        name: s.name.clone(),
+        kind: StepKind::YamlFields { column, fields },
+        note: None,
+    }];
+    if !casts.is_empty() {
+        out.push(StepDef {
+            name: named(&s.name, "types"),
+            kind: StepKind::Cast { columns: casts },
+            note: None,
+        });
+    }
+    Ok(out)
+}
+
 /// JSON input reading a field: one value per path for each row (a `calc`
 /// with `json_value`), then a `cast` for typed fields. Paths that give
 /// several values (`[*]`, `..`, functions) make more rows in Hop and are
@@ -4984,6 +5048,27 @@ fn error_codes(s: &Step) -> Vec<(String, String)> {
 mod tests {
     use super::*;
     use crate::xml;
+
+    #[test]
+    fn pipeline_import_retains_canvas_notes() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/hop/convert/売上変換.hpl");
+        let xml = std::fs::read_to_string(&path).unwrap().replace("<notepads>", "<notepads><notepad><note>確認\n明細</note><xloc>48</xloc><yloc>64</yloc><width>220</width><height>60</height><fontbold>Y</fontbold></notepad>");
+        let file = HopFile::parse(xml.as_bytes()).unwrap();
+        let imported = convert(&file, &Project::find(&path), path.parent().unwrap(), &[]).unwrap();
+        assert_eq!(imported.definition.canvas_notes[0].text, "確認\n明細");
+        assert!(imported.notes.iter().any(|n| n.contains("canvas note")));
+        let saved = imported.definition.to_toml();
+        let reopened = hoppin_engine::definition::parse(&saved).unwrap();
+        assert_eq!(reopened.canvas_notes, imported.definition.canvas_notes);
+        assert!(
+            reopened.canvas_notes[0]
+                .hop_source
+                .as_ref()
+                .unwrap()
+                .contains("fontbold")
+        );
+    }
 
     #[test]
     fn hop_canvas_positions_become_the_layout() {

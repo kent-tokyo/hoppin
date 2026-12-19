@@ -172,6 +172,165 @@ pub async fn connect(config: &SnowflakeConfig) -> Result<SnowflakeSession, ExecE
     })
 }
 
+/// Stream query partitions into a Hoppin sink without collecting the full result.
+impl SnowflakeSession {
+    pub async fn copy_query(
+        &mut self,
+        sql: &str,
+        sink: &mut dyn hoppin_core::data::RecordSink,
+    ) -> Result<u64, ExecError> {
+        self.copy_query_incremental(sql, sink, &[]).await
+    }
+
+    /// Fetch rows while preserving types needed for checkpoint comparison.
+    pub async fn copy_query_incremental(
+        &mut self,
+        sql: &str,
+        sink: &mut dyn hoppin_core::data::RecordSink,
+        checkpoint_columns: &[String],
+    ) -> Result<u64, ExecError> {
+        use hoppin_core::data::{DataType, Field, Row, Schema};
+        use snowflake_connector_rs::ColumnType;
+
+        let mut cursor = self
+            .session
+            .query(sql.to_string())
+            .await
+            .map_err(driver_error)?;
+        let metadata = cursor.schema().columns();
+        for name in checkpoint_columns {
+            let column = metadata.iter().find(|c| c.name() == name)
+                .ok_or_else(|| ExecError(format!("checkpoint column {name:?} not in result; Snowflake column names are case-sensitive")))?;
+            if !matches!(
+                column.ty(),
+                ColumnType::Fixed { .. }
+                    | ColumnType::Text { .. }
+                    | ColumnType::Date
+                    | ColumnType::TimestampNtz { .. }
+            ) {
+                return Err(ExecError(format!(
+                    "checkpoint column {name:?} has unsupported Snowflake type {}; use NUMBER, VARCHAR, DATE or TIMESTAMP_NTZ",
+                    column.ty()
+                )));
+            }
+        }
+        let selected: Vec<bool> = metadata
+            .iter()
+            .map(|c| checkpoint_columns.iter().any(|name| name == c.name()))
+            .collect();
+        let fields = cursor
+            .schema()
+            .columns()
+            .iter()
+            .map(|column| {
+                let ty = match column.ty() {
+                    ColumnType::Boolean => DataType::Boolean,
+                    ColumnType::Real => DataType::Float,
+                    ColumnType::Date if checkpoint_columns.iter().any(|n| n == column.name()) => {
+                        DataType::Date
+                    }
+                    ColumnType::TimestampNtz { .. }
+                        if checkpoint_columns.iter().any(|n| n == column.name()) =>
+                    {
+                        DataType::Timestamp
+                    }
+                    ColumnType::Fixed {
+                        precision, scale, ..
+                    } => DataType::Decimal {
+                        precision: precision.unwrap_or(38),
+                        scale: scale.unwrap_or(0),
+                    },
+                    _ => DataType::String,
+                };
+                Field {
+                    name: column.name().to_string(),
+                    ty,
+                    nullable: column.is_nullable(),
+                }
+            })
+            .collect();
+        sink.begin(&Schema::new(fields))
+            .map_err(|e| ExecError(e.to_string()))?;
+        let mut count = 0u64;
+        while let Some(table) = cursor.next_table().await.map_err(driver_error)? {
+            for row in table.dynamic_rows().map_err(driver_error)? {
+                let row = row.map_err(driver_error)?;
+                let values = row
+                    .into_parts()
+                    .1
+                    .into_vec()
+                    .into_iter()
+                    .zip(&selected)
+                    .map(|(value, selected)| {
+                        if *selected {
+                            checkpoint_value(value)
+                        } else {
+                            query_value(value)
+                        }
+                    })
+                    .collect::<Result<Vec<_>, _>>()?;
+                count += 1;
+                if let Some(reason) = sink
+                    .write(&Row { row: count, values })
+                    .map_err(|e| ExecError(e.to_string()))?
+                {
+                    return Err(ExecError(format!("query row {count} rejected: {reason}")));
+                }
+            }
+        }
+        sink.finish().map_err(|e| ExecError(e.to_string()))?;
+        Ok(count)
+    }
+}
+
+fn checkpoint_value(
+    value: snowflake_connector_rs::CellValue,
+) -> Result<hoppin_core::data::Value, ExecError> {
+    use hoppin_core::data::Value;
+    use snowflake_connector_rs::CellValue;
+    match value {
+        CellValue::Date(date) => {
+            let text = date.format("%Y-%m-%d").to_string();
+            hoppin_core::date::parse_date(&text)
+                .map(Value::Date)
+                .ok_or_else(|| ExecError(format!("checkpoint date {text:?} is out of range")))
+        }
+        CellValue::TimestampNtz(timestamp) => {
+            let text = timestamp.format("%Y-%m-%d %H:%M:%S%.f").to_string();
+            hoppin_core::date::parse_timestamp(&text)
+                .map(Value::Timestamp)
+                .ok_or_else(|| ExecError(format!("checkpoint timestamp {text:?} is out of range")))
+        }
+        value => query_value(value),
+    }
+}
+
+fn query_value(
+    value: snowflake_connector_rs::CellValue,
+) -> Result<hoppin_core::data::Value, ExecError> {
+    use hoppin_core::data::Value;
+    use snowflake_connector_rs::CellValue;
+    Ok(match value {
+        CellValue::Null => Value::Null,
+        CellValue::Boolean(v) => Value::Bool(v),
+        CellValue::Integer(v) => Value::Decimal(v.to_string()),
+        CellValue::Decimal(v) => Value::Decimal(v.raw().to_string()),
+        CellValue::Float(v) => Value::Float(v),
+        CellValue::String(v) => Value::Text(v),
+        CellValue::Date(v) => Value::Text(v.format("%Y-%m-%d").to_string()),
+        CellValue::Time(v) => Value::Text(v.format("%H:%M:%S%.f").to_string()),
+        CellValue::TimestampNtz(v) => Value::Text(v.format("%Y-%m-%d %H:%M:%S%.f").to_string()),
+        CellValue::TimestampLtz(v) => Value::Text(v.to_rfc3339()),
+        CellValue::TimestampTz(v) => Value::Text(v.to_rfc3339()),
+        CellValue::Json(v) => Value::Text(v.to_string()),
+        CellValue::Binary(v) => {
+            Value::Text(v.as_bytes().iter().map(|b| format!("{b:02X}")).collect())
+        }
+        CellValue::Vector(_) => return Err(ExecError("Snowflake VECTOR is not supported".into())),
+        _ => return Err(ExecError("unsupported Snowflake value".into())),
+    })
+}
+
 fn driver_error(e: snowflake_connector_rs::Error) -> ExecError {
     ExecError(e.to_string())
 }

@@ -498,6 +498,54 @@ fn number(v: &Value) -> Option<Decimal> {
     }
 }
 
+/// Compare plain decimal values exactly, including numbers beyond rust_decimal's range.
+fn exact_decimal_order(a: &Value, b: &Value) -> Option<Ordering> {
+    fn text(value: &Value) -> Option<String> {
+        match value {
+            Value::Int(n) => Some(n.to_string()),
+            Value::Decimal(s) if Value::decimal(s).is_some() => Some(s.clone()),
+            _ => None,
+        }
+    }
+    fn parts(s: &str) -> (bool, &str, &str) {
+        let negative = s.starts_with('-');
+        let digits = s.strip_prefix(['-', '+']).unwrap_or(s);
+        let (whole, fraction) = digits.split_once('.').unwrap_or((digits, ""));
+        let whole = whole.trim_start_matches('0');
+        let fraction = fraction.trim_end_matches('0');
+        (
+            negative && (!whole.is_empty() || !fraction.is_empty()),
+            whole,
+            fraction,
+        )
+    }
+    let a = text(a)?;
+    let b = text(b)?;
+    let (a_negative, a_whole, a_fraction) = parts(&a);
+    let (b_negative, b_whole, b_fraction) = parts(&b);
+    if a_negative != b_negative {
+        return Some(if a_negative {
+            Ordering::Less
+        } else {
+            Ordering::Greater
+        });
+    }
+    let order = a_whole
+        .len()
+        .cmp(&b_whole.len())
+        .then_with(|| a_whole.cmp(b_whole))
+        .then_with(|| {
+            a_fraction
+                .bytes()
+                .chain(std::iter::repeat(b'0'))
+                .zip(b_fraction.bytes().chain(std::iter::repeat(b'0')))
+                .take(a_fraction.len().max(b_fraction.len()))
+                .find_map(|(a, b)| (a != b).then(|| a.cmp(&b)))
+                .unwrap_or(Ordering::Equal)
+        });
+    Some(if a_negative { order.reverse() } else { order })
+}
+
 /// Order of two values of one column: numbers by value, everything else by
 /// text (ISO dates and timestamps sort as text).
 pub fn compare(a: &Value, b: &Value) -> Ordering {
@@ -507,6 +555,9 @@ pub fn compare(a: &Value, b: &Value) -> Ordering {
 /// [`compare`], with text by UTF-16 code units when `utf16` (code points
 /// otherwise, the binary order of UTF-8).
 fn compare_in(a: &Value, b: &Value, utf16: bool) -> Ordering {
+    if let Some(order) = exact_decimal_order(a, b) {
+        return order;
+    }
     match (number(a), number(b)) {
         (Some(x), Some(y)) => x.cmp(&y),
         _ if utf16 => a
@@ -626,6 +677,59 @@ pub fn save(path: &Path, marks: &[(String, Mark)]) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn exact_wide_decimals_compare_by_value() {
+        let decimal = |s: &str| Value::decimal(s).unwrap();
+        assert_eq!(
+            compare(
+                &decimal("99999999999999999999999999999"),
+                &decimal("100000000000000000000000000000")
+            ),
+            Ordering::Less
+        );
+        assert_eq!(
+            compare(
+                &decimal("-99999999999999999999999999999"),
+                &decimal("-100000000000000000000000000000")
+            ),
+            Ordering::Greater
+        );
+        assert_eq!(
+            compare(
+                &decimal("0.0000000000000000000000000000000000001"),
+                &decimal("0")
+            ),
+            Ordering::Greater
+        );
+        assert_eq!(compare(&decimal("-0.000"), &Value::Int(0)), Ordering::Equal);
+        assert_eq!(
+            compare(&decimal("001.20"), &decimal("1.2")),
+            Ordering::Equal
+        );
+    }
+
+    #[test]
+    fn checkpoint_selects_largest_wide_value_and_key() {
+        let point = Point::new("orders", settings("version", &["id"]), None);
+        let value = |s: &str| Value::decimal(s).unwrap();
+        point.see(&value("99999999999999999999999999999"), vec![value("8")]);
+        point.see(&value("100000000000000000000000000000"), vec![value("1")]);
+        point.see(
+            &value("100000000000000000000000000000"),
+            vec![value("99999999999999999999999999999")],
+        );
+        point.see(
+            &value("100000000000000000000000000000"),
+            vec![value("100000000000000000000000000000")],
+        );
+        let mark = point.next().unwrap();
+        assert_eq!(mark.value, "100000000000000000000000000000");
+        assert_eq!(
+            mark.key[0].value.as_deref(),
+            Some("100000000000000000000000000000")
+        );
+    }
 
     fn settings(column: &str, key: &[&str]) -> Settings {
         Settings {

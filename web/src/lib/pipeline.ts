@@ -32,6 +32,16 @@ export interface Hop {
   when: When;
 }
 
+/** An annotation; the imported Hop snapshot keeps settings we do not render. */
+export interface CanvasNote {
+  text: string;
+  x?: number | null;
+  y?: number | null;
+  width?: number | null;
+  height?: number | null;
+  hop_source?: string | null;
+}
+
 export interface Pipeline {
   /** A workflow's steps are its actions. */
   kind?: Kind;
@@ -41,6 +51,7 @@ export interface Pipeline {
   steps: Step[];
   hops: Hop[];
   layout: Record<string, [number, number]>;
+  canvas_notes?: CanvasNote[];
 }
 
 export interface Problem {

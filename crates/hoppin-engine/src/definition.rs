@@ -55,6 +55,57 @@ pub struct PipelineDef {
     /// Where each step is drawn in the web UI's editor (`[layout]`,
     /// `step name = [x, y]`). Not used when running.
     pub layout: Layout,
+    /// Annotations on the editor canvas; they do not affect execution.
+    pub canvas_notes: Vec<CanvasNote>,
+}
+
+/// A canvas annotation. The original Hop element is retained as JSON so
+/// display settings Hoppin does not yet render are not discarded.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CanvasNote {
+    pub text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub x: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub y: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub width: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub height: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// Snapshot of the imported Hop element. `text` and geometry above are
+    /// authoritative after editing; this retains otherwise unsupported settings.
+    pub hop_source: Option<String>,
+}
+
+/// Parse notes strictly so malformed annotations cannot be silently lost.
+pub fn parse_canvas_notes(value: &Value) -> Result<Vec<CanvasNote>, String> {
+    value
+        .clone()
+        .try_into()
+        .map_err(|e| format!("canvas_notes: {e}"))
+}
+
+/// Write notes outside the preceding TOML table.
+pub fn write_canvas_notes(out: &mut String, notes: &[CanvasNote]) {
+    for note in notes {
+        let _ = writeln!(out, "\n[[canvas_notes]]");
+        let _ = writeln!(out, "text = {}", q(&note.text));
+        for (key, value) in [
+            ("x", note.x),
+            ("y", note.y),
+            ("width", note.width),
+            ("height", note.height),
+        ] {
+            if let Some(value) = value {
+                let _ = writeln!(out, "{key} = {value}");
+            }
+        }
+        if let Some(source) = &note.hop_source {
+            let _ = writeln!(out, "hop_source = {}", q(source));
+        }
+    }
 }
 
 /// Step name and `(x, y)` on the editor's canvas, in file order.
@@ -460,6 +511,11 @@ pub enum StepKind {
         /// Keep the JSON column (with `fields`).
         keep: bool,
     },
+    /// Extract fields from YAML text, appending one or more rows.
+    YamlFields {
+        column: String,
+        fields: Vec<(String, String)>,
+    },
     /// Map CSV columns as declared by Apache Hop.
     CsvFields {
         columns: Vec<String>,
@@ -652,6 +708,7 @@ pub const STEP_TYPES: &[&str] = &[
     "clone-rows",
     "detect-last-row",
     "json-explode",
+    "yaml-fields",
     "csv-fields",
     "json-group",
     "pivot",
@@ -742,6 +799,7 @@ impl StepKind {
             StepKind::DetectLastRow { .. } => "detect-last-row",
             StepKind::CloneRows { .. } => "clone-rows",
             StepKind::JsonExplode { .. } => "json-explode",
+            StepKind::YamlFields { .. } => "yaml-fields",
             StepKind::CsvFields { .. } => "csv-fields",
             StepKind::JsonGroup(_) => "json-group",
             StepKind::Pivot { .. } => "pivot",
@@ -993,6 +1051,7 @@ pub fn parse(src: &str) -> Result<PipelineDef, String> {
         "steps",
         "hops",
         "layout",
+        "canvas_notes",
     ];
     for k in root.keys() {
         if !TOP.contains(&k.as_str()) {
@@ -1125,6 +1184,11 @@ pub fn parse(src: &str) -> Result<PipelineDef, String> {
         hops,
         distribute,
         layout,
+        canvas_notes: root
+            .get("canvas_notes")
+            .map(parse_canvas_notes)
+            .transpose()?
+            .unwrap_or_default(),
     })
 }
 
@@ -1330,6 +1394,7 @@ pub fn step_keys(ty: &str) -> Option<&'static [&'static str]> {
         "detect-last-row" => &["column"],
         "clone-rows" => &["count", "count-column", "flag", "number"],
         "json-explode" => &["column", "path", "fields", "number", "keep-empty", "keep"],
+        "yaml-fields" => &["column", "fields"],
         "json-group" => &["config"],
         "pivot" => &["key", "value", "aggregate", "columns", "group", "memory"],
         "unpivot" => &["key", "value", "columns"],
@@ -1577,10 +1642,11 @@ fn parse_step(t: &Table, n: usize) -> Result<StepDef, String> {
         }
         "json-output" => {
             let format = opt("format")?;
-            if crate::json::JsonFormat::parse(format.as_deref())
-                .map_err(|e| format!("{what}: {e}"))?
-                == Some(crate::json::JsonFormat::Yaml)
-            {
+            if matches!(
+                crate::json::JsonFormat::parse(format.as_deref())
+                    .map_err(|e| format!("{what}: {e}"))?,
+                Some(crate::json::JsonFormat::Yaml | crate::json::JsonFormat::HopYaml)
+            ) {
                 return Err(format!(
                     "{what}: json-output writes JSON; format is \"lines\" or \"array\""
                 ));
@@ -2224,6 +2290,13 @@ fn parse_step(t: &Table, n: usize) -> Result<StepDef, String> {
                 keep_empty,
                 keep,
             }
+        }
+        "yaml-fields" => {
+            let column = text(req("column")?, "column").map_err(|e| format!("{what}: {e}"))?;
+            let fields = pairs(req("fields")?, "fields").map_err(|e| format!("{what}: {e}"))?;
+            crate::json::YamlFields::new(column.clone(), fields.clone())
+                .map_err(|e| format!("{what}: {e}"))?;
+            StepKind::YamlFields { column, fields }
         }
         "csv-fields" => {
             let columns = list(req("columns")?, "columns").map_err(|e| format!("{what}: {e}"))?;
@@ -3465,6 +3538,14 @@ impl PipelineDef {
                         let _ = writeln!(o, "keep = true");
                     }
                 }
+                StepKind::YamlFields { column, fields } => {
+                    let _ = writeln!(o, "column = {}", q(column));
+                    let items: Vec<String> = fields
+                        .iter()
+                        .map(|(a, b)| format!("{} = {}", key(a), q(b)))
+                        .collect();
+                    let _ = writeln!(o, "fields = {{ {} }}", items.join(", "));
+                }
                 StepKind::CsvFields { columns, header } => {
                     arr(&mut o, columns);
                     let _ = writeln!(o, "header = {header}");
@@ -3918,6 +3999,7 @@ impl PipelineDef {
                 let _ = writeln!(o, "when = {}", q(h.when.name()));
             }
         }
+        write_canvas_notes(&mut o, &self.canvas_notes);
         let placed: Vec<_> = self
             .layout
             .iter()

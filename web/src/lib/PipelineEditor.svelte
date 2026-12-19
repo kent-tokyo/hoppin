@@ -122,6 +122,7 @@
     type CatchUp,
     type RunList,
     type Pipeline,
+    type CanvasNote,
     type Role,
     type StepType,
     type When,
@@ -146,6 +147,7 @@
   let answer = $state<Answer | null>(null);
   let checking = $state(false);
   let notes = $state<string[]>([]);
+  let noteQuery = $state('');
   let showToml = $state(false);
   let loadError = $state('');
   let nameError = $state('');
@@ -233,12 +235,16 @@
   const problem = $derived(answer?.problem ?? null);
   /** The step a run or a preview stopped at. */
   const stoppedAt = $derived(runResult?.problem?.step ?? preview?.problem?.step ?? null);
-  const size = $derived(
-    Object.values(layout).reduce(
+  const size = $derived.by(() => {
+    const base = Object.values(layout).reduce(
       ([w, h], [x, y]) => [Math.max(w, x + NODE_W + 160), Math.max(h, y + NODE_H + 160)],
       [960, 560],
-    ),
-  );
+    );
+    return (p.canvas_notes ?? []).reduce<[number, number]>(
+      ([w, h], note) => [Math.max(w, (note.x ?? 0) + (note.width ?? 220) + 160), Math.max(h, (note.y ?? 0) + (note.height ?? 120) + 160)],
+      base,
+    );
+  });
 
   onMount(() => {
     loadLibrary();
@@ -274,11 +280,11 @@
   let shape = '';
   $effect(() => {
     const snapshot = JSON.stringify(p);
-    changes.record(snapshot, moving ? `move ${drags}` : undefined);
+    changes.record(snapshot, moving || movingNote ? `move ${drags}` : undefined);
     canUndo = changes.canUndo;
     canRedo = changes.canRedo;
     // Counts and rows no longer match once a step or hop changes (moving a step does not count).
-    const next = JSON.stringify({ ...p, layout: {} });
+    const next = JSON.stringify({ ...p, layout: {}, canvas_notes: [] });
     if (next !== shape) {
       if (shape) {
         counts = {};
@@ -419,6 +425,67 @@
 
   function setRoute(index: number, when: When) {
     update({ ...p, hops: p.hops.map((h, i) => (i === index ? { ...h, when } : h)) });
+  }
+
+  function setNote(index: number, values: Partial<CanvasNote>) {
+    update({ ...p, canvas_notes: (p.canvas_notes ?? []).map((note, i) => i === index ? { ...note, ...values } : note) });
+  }
+
+  function addNote() {
+    const note: CanvasNote = { text: '', x: canvas.scrollLeft + 40, y: canvas.scrollTop + 40, width: 240, height: 140 };
+    const index = (p.canvas_notes ?? []).length;
+    update({ ...p, canvas_notes: [...(p.canvas_notes ?? []), note] });
+    requestAnimationFrame(() => focusNote(index));
+  }
+
+  function focusNote(index: number) {
+    const target = canvas.querySelector<HTMLTextAreaElement>(`[data-note-index="${index}"] textarea`);
+    target?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    target?.focus();
+  }
+
+  function deleteNote(index: number) {
+    update({ ...p, canvas_notes: (p.canvas_notes ?? []).filter((_, i) => i !== index) });
+  }
+
+  let movingNote: { index: number; x: number; y: number; width: number; height: number; startX: number; startY: number; resize: boolean } | null = null;
+
+  function noteDown(e: PointerEvent, index: number, resize: boolean) {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const note = p.canvas_notes?.[index];
+    if (!note) return;
+    movingNote = { index, x: note.x ?? 40, y: note.y ?? 40, width: note.width ?? 220, height: note.height ?? 120, startX: e.clientX, startY: e.clientY, resize };
+    drags++;
+    window.addEventListener('pointermove', moveNote);
+    window.addEventListener('pointerup', stopNote);
+    window.addEventListener('pointercancel', stopNote);
+  }
+
+  function moveNote(e: PointerEvent) {
+    if (!movingNote) return;
+    const { index, x, y, width, height, startX, startY, resize } = movingNote;
+    const dx = Math.round(e.clientX - startX), dy = Math.round(e.clientY - startY);
+    setNote(index, resize ? { width: Math.max(120, width + dx), height: Math.max(80, height + dy) } : { x: Math.max(0, x + dx), y: Math.max(0, y + dy) });
+  }
+
+  function stopNote() {
+    window.removeEventListener('pointermove', moveNote);
+    window.removeEventListener('pointerup', stopNote);
+    window.removeEventListener('pointercancel', stopNote);
+    movingNote = null;
+  }
+
+  function noteKey(e: KeyboardEvent, index: number, resize: boolean) {
+    const note = p.canvas_notes?.[index];
+    if (!note || !['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(e.key)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const amount = e.shiftKey ? 1 : 8;
+    const dx = e.key === 'ArrowLeft' ? -amount : e.key === 'ArrowRight' ? amount : 0;
+    const dy = e.key === 'ArrowUp' ? -amount : e.key === 'ArrowDown' ? amount : 0;
+    setNote(index, resize ? { width: Math.max(120, (note.width ?? 220) + dx), height: Math.max(80, (note.height ?? 120) + dy) } : { x: Math.max(0, (note.x ?? 40) + dx), y: Math.max(0, (note.y ?? 40) + dy) });
   }
 
   // --- Dragging -----------------------------------------------------------
@@ -690,6 +757,7 @@
   let debugControlVersion = 0;
   let disposed = false;
   onDestroy(() => {
+    stopNote();
     disposed = true;
     if (debugActive && debugId !== null) void cancelDebug(debugId).catch(() => {});
   });
@@ -855,7 +923,7 @@
   async function again(e: RunEntry) {
     try {
       const old = await pipelineOfRun(e.id);
-      const same = JSON.stringify({ ...old, layout: {} }) === JSON.stringify({ ...$state.snapshot(p), layout: {} });
+      const same = JSON.stringify({ ...old, layout: {}, canvas_notes: [] }) === JSON.stringify({ ...$state.snapshot(p), layout: {}, canvas_notes: [] });
       if (!same && !confirm(t('pe.history.replace', { name: e.name || t('pe.untitled') }))) return;
       if (!same) {
         p = old;
@@ -1522,6 +1590,20 @@
           {/each}
         </ul>
       {/each}
+      <section class="canvas-note-list" aria-label={t('pe.canvasNotes')}>
+        <h2>{t('pe.canvasNotes')}</h2>
+        <button type="button" class="note-add" onclick={addNote}><Plus size={14} /> {t('pe.addNote')}</button>
+        {#if (p.canvas_notes ?? []).length}
+          <input class="input palette-q" type="search" bind:value={noteQuery} placeholder={t('pe.searchNotes')} aria-label={t('pe.searchNotes')} />
+          <ul>
+            {#each p.canvas_notes ?? [] as note, i (i)}
+              {#if matchesAll(noteQuery, note.text)}
+                <li><button type="button" class="note-link" onclick={() => focusNote(i)}>{note.text.trim().split('\n')[0] || t('pe.emptyNote')}</button></li>
+              {/if}
+            {/each}
+          </ul>
+        {/if}
+      </section>
     </nav>
 
     <div class="stage">
@@ -1579,6 +1661,17 @@
               </button>
             {/if}
           {/each}
+          {#each p.canvas_notes ?? [] as note, i (i)}
+            <div class="canvas-note" data-note-index={i} style:left="{Math.max(0, note.x ?? 40)}px" style:top="{Math.max(0, note.y ?? 40)}px" style:width="{Math.max(120, note.width ?? 220)}px" style:height="{Math.max(80, note.height ?? 120)}px">
+              <div class="canvas-note-head">
+                <button type="button" class="note-move" aria-label={t('pe.moveNote')} title={t('pe.moveNote')} onpointerdown={(e) => noteDown(e, i, false)} onkeydown={(e) => noteKey(e, i, false)}>⋮⋮</button>
+                <span>{t('pe.canvasNote')}</span>
+                <button type="button" class="note-delete" aria-label={t('pe.deleteNote')} title={t('pe.deleteNote')} onclick={() => deleteNote(i)}><X size={14} /></button>
+              </div>
+              <textarea aria-label={t('pe.noteText')} value={note.text} oninput={(e) => setNote(i, { text: e.currentTarget.value })}></textarea>
+              <button type="button" class="note-resize" aria-label={t('pe.resizeNote')} title={t('pe.resizeNote')} onpointerdown={(e) => noteDown(e, i, true)} onkeydown={(e) => noteKey(e, i, true)}>◢</button>
+            </div>
+          {/each}
           {#each p.steps as s (s.name)}
             {@const role = roleOf(s.type)}
             {@const at = layout[s.name]}
@@ -1632,7 +1725,7 @@
             </div>
           {/each}
         </div>
-        {#if !p.steps.length}
+        {#if !p.steps.length && !(p.canvas_notes ?? []).length}
           <div class="empty">
             <h2>{isWf ? t('pe.empty.wfTitle') : t('pe.empty.title')}</h2>
             <p>{isWf ? t('pe.empty.wfBody') : t('pe.empty.body')}</p>
@@ -2796,6 +2889,28 @@
   .plane {
     position: relative;
   }
+
+  .canvas-note {
+    position: absolute;
+    display: flex;
+    flex-direction: column;
+    background: #fff8d9;
+    color: #362d18;
+    border: 1px solid #b8a66c;
+    border-radius: 4px;
+    box-shadow: var(--shadow-sm);
+    overflow: hidden;
+  }
+  .canvas-note-head { display: flex; align-items: center; gap: 4px; min-height: 26px; font-size: 12px; background: #f5e9b6; }
+  .canvas-note-head span { flex: 1; }
+  .canvas-note-head button, .note-resize { border: 0; background: transparent; color: inherit; cursor: pointer; }
+  .note-move { cursor: move !important; touch-action: none; padding: 3px 8px; }
+  .note-delete { padding: 3px 6px; }
+  .canvas-note textarea { flex: 1; width: 100%; min-height: 0; resize: none; padding: 6px 8px; border: 0; background: transparent; color: inherit; font: inherit; }
+  .note-resize { position: absolute; bottom: 0; right: 0; cursor: nwse-resize; touch-action: none; }
+  .canvas-note-list { border-top: 1px solid var(--line); margin-top: 16px; padding-top: 4px; }
+  .canvas-note-list .note-add { display: flex; align-items: center; gap: 4px; }
+  .canvas-note-list .note-link { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
   .edges {
     position: absolute;

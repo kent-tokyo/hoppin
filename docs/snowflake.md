@@ -118,3 +118,114 @@ The workflow "Snowflake (real account)" runs these tests on GitHub Actions when 
 
 - Inputs: CSV / TSV / TXT (also gzip-compressed, such as `.csv.gz`) and Excel (`.xlsx` / `.xlsm` / `.xlsb` / `.xls` / `.ods`)
 - The stage is filled by batched `INSERT` into a temporary table. One `INSERT` holds at most 16,000 bound values (2,000 rows of 8 columns, 320 rows of 50 columns) and at most Snowflake's limit of 16,384 rows. For large files use `--stage` (external stage on Amazon S3; internal stages with `PUT` are not supported)
+
+## SQL in pipelines and workflows
+
+A workflow `sql` action accepts `url = "snowflake://"` and runs its SQL
+using the same environment settings. A pipeline `db-query` also accepts this
+URL with `execute = true`. Its `params` values are bound to `?` placeholders,
+including SQL NULL, rather than interpolated into the statement. Multiple
+statements are executed in order and each uses the parameters from the start.
+Like other `db-query` executions, statements take effect during the pipeline
+run, independently of later output commits.
+
+Snowflake `db-query` currently does not return query rows or row counts and
+rejects dollar-quoted scripts. Use `db-input` for a query that produces rows.
+
+
+## Reading Snowflake in a pipeline
+
+Use `db-input` with `url = "snowflake://"` and either `query` or `table`.
+Connection settings come from the `HOPPIN_SNOWFLAKE_*` environment variables
+above. Result partitions are fetched as the pipeline consumes them. Exact
+numbers remain decimal values, and SQL NULL remains distinct from an empty
+string. Dates, times, timestamps, binary data and JSON are returned as text.
+Binary values use uppercase hexadecimal; timestamps with a time zone include
+an offset. VECTOR values are not supported.
+
+```toml
+[[steps]]
+name = "sales"
+type = "db-input"
+url = "snowflake://"
+query = "SELECT MONTH, AMOUNT FROM SALES.PUBLIC.MONTHLY_SALES"
+
+[[steps]]
+name = "export"
+type = "csv-output"
+file = "sales.csv"
+```
+
+
+## Incremental Snowflake input
+
+Add `incremental = "UPDATED_AT"` to `db-input` to save a checkpoint after
+the pipeline outputs commit. `incremental-key = ["ID"]` identifies rows
+sharing a value. A table input uses its declared primary key by default. Without
+a key, rows arriving later with the same checkpoint value may be missed.
+Checkpoints and keys support Snowflake NUMBER, VARCHAR, DATE and TIMESTAMP_NTZ.
+A NULL key with a non-NULL checkpoint value stops the run. Timestamp-with-zone,
+FLOAT and other checkpoint types are not yet supported. Column names must match
+the Snowflake result's case exactly.
+
+For checkpoint and key columns, DATE and TIMESTAMP_NTZ values enter the pipeline
+as typed dates and timestamps. Text comparisons use UTF-8 ordering even when
+the column specifies another collation. `lookback = "10m"` rereads a time
+window. Use an upsert output when rereading rows into a database. Numeric
+lookback currently requires values within the range of Rust's `Decimal`.
+
+## Writing a pipeline to Snowflake
+
+Use `db-output` with `url = "snowflake://"` and an existing `table`. The
+column names in the pipeline must match the target's quoted Snowflake column
+names. The default appends rows. Set `truncate = true` to replace every row
+in the table. The replacement uses a transaction and rolls back when another
+output cannot prepare or this load fails.
+
+Rows are first inserted in batches into a temporary Snowflake table. This
+pipeline output does not yet use the S3 bulk-load path. Key-based modes
+`"upsert"`, `"update"`, `"delete"` and `"insert-new"` are supported. Set `keys = ["ID"]` for one or more matching columns, or
+omit `keys` to use the table primary key. The source must not contain
+duplicate keys. A matching key duplicated in the target also stops the load.
+These checks do not prevent another writer from changing the same keys concurrently;
+coordinate writers or enforce uniqueness outside this operation. Update stops when a key is absent from the target. Key
+comparisons use SQL equality, so NULL does not match NULL. Set `update` to
+choose columns to change. Period replacement is not yet supported here.
+
+## Load existing stage files
+
+`hoppin snowflake-copy` loads files already present in a named Snowflake stage,
+user stage (`@~`) or table stage (`@%TABLE`). It prints the COPY statement
+unless `--execute` is supplied. For example:
+
+```sh
+hoppin snowflake-copy --table SALES.PUBLIC.ORDERS \
+  --stage @SALES.PUBLIC.MY_STAGE/incoming/ --format parquet \
+  --file part-0001.parquet --execute
+```
+
+CSV, JSON, Parquet, Avro, ORC and XML use Snowflake's default format options.
+Each `--file` names a file relative to the stage path. Include a trailing `/`
+on the stage path when selecting files inside a folder, since Snowflake does
+not insert a separator automatically. Omitting all `--file`
+options loads every eligible file under the specified path. Snowflake's normal
+load history determines whether previously loaded files are skipped. Files are
+not removed, and the default `ON_ERROR = ABORT_STATEMENT` stops the load on
+errors. COPY returns its per-file results as CSV on standard output. Specify a path using
+letters, digits, hyphen, underscore, dot and slash.
+
+### Check files and handle errors
+
+Add `--validate --execute` to check staged files without loading them.
+Snowflake returns parsing and conversion errors as CSV on standard output.
+The command exits with status 1 when validation reports errors. Validation does
+not evaluate target-table CHECK constraints.
+
+For a load, `--on-error` accepts `abort` (default), `continue`, `skip-file`,
+`skip-file-N` or `skip-file-N%`. `continue` loads valid rows and skips invalid
+rows. `skip-file` skips an entire file when it contains an error. The numeric
+and percentage forms use Snowflake's per-file error thresholds. When Snowflake
+reports errors or a partial load, the command exits with status 1 even when
+some rows were loaded. Inspect its per-file CSV report before retrying. COPY
+reports at most one error message per file with `continue`; use validation for
+more detail. The original stage files remain available for investigation.

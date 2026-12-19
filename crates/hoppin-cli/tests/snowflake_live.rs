@@ -263,3 +263,297 @@ fn staged_copy() {
     assert_eq!((t.rows("202611"), t.rows("202612")), (2, 1));
     assert_eq!(t.cents(), 120050 - 30000 + 50000);
 }
+
+#[test]
+fn copy_existing_stage_files() {
+    let Some(config) = enabled() else { return };
+    let (Ok(stage), Ok(stage_url)) = (
+        std::env::var("HOPPIN_TEST_SNOWFLAKE_STAGE"),
+        std::env::var("HOPPIN_TEST_SNOWFLAKE_STAGE_URL"),
+    ) else {
+        return;
+    };
+    let t = Table::create(config, "existing-stage");
+    let name = t.plain.rsplit('.').next().unwrap().to_ascii_lowercase();
+    let prefix = format!("existing-copy-{name}");
+    let file = t.file("existing.csv", "202612,2026-12-01,東京,12.30\n");
+    let object = format!("{}/{prefix}/existing.csv", stage_url.trim_end_matches('/'));
+    struct Cleanup(String);
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            let _ = Command::new("aws").args(["s3", "rm", &self.0]).output();
+        }
+    }
+    let _cleanup = Cleanup(object.clone());
+    let upload = Command::new("aws")
+        .args(["s3", "cp", &file, &object])
+        .output()
+        .unwrap();
+    assert!(
+        upload.status.success(),
+        "{}",
+        String::from_utf8_lossy(&upload.stderr)
+    );
+    let source = format!("{}/{prefix}/", stage.trim_end_matches('/'));
+    let (code, out, err) = hoppin(&[
+        "snowflake-copy",
+        "--table",
+        &t.plain,
+        "--stage",
+        &source,
+        "--format",
+        "csv",
+        "--file",
+        "existing.csv",
+        "--execute",
+    ]);
+    assert_eq!(code, Some(0), "{out}{err}");
+    assert!(out.contains("LOADED"), "{out}");
+    assert_eq!(t.rows("202612"), 1);
+    assert_eq!(t.cents(), 1230);
+    assert_eq!(
+        t.number(&format!(
+            "SELECT COUNT(*) FROM {} WHERE \"CUSTOMER\" = '東京'",
+            t.quoted
+        )),
+        1
+    );
+    let second = t.file("valid.csv", "202611,2026-11-01,大阪,4.00\n");
+    let invalid = t.file("invalid.csv", "202611,not-a-date,京都,3.00\n");
+    let valid_object = format!("{}/{prefix}/valid.csv", stage_url.trim_end_matches('/'));
+    let invalid_object = format!("{}/{prefix}/invalid.csv", stage_url.trim_end_matches('/'));
+    let _valid_cleanup = Cleanup(valid_object.clone());
+    let _invalid_cleanup = Cleanup(invalid_object.clone());
+    for (local, remote) in [(&second, &valid_object), (&invalid, &invalid_object)] {
+        let output = Command::new("aws")
+            .args(["s3", "cp", local, remote])
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    let (code, out, err) = hoppin(&[
+        "snowflake-copy",
+        "--table",
+        &t.plain,
+        "--stage",
+        &source,
+        "--format",
+        "csv",
+        "--file",
+        "valid.csv",
+        "--validate",
+        "--execute",
+    ]);
+    assert_eq!(code, Some(0), "clean validation must succeed: {out}{err}");
+    assert_eq!(t.rows("202611"), 0);
+    let (code, out, err) = hoppin(&[
+        "snowflake-copy",
+        "--table",
+        &t.plain,
+        "--stage",
+        &source,
+        "--format",
+        "csv",
+        "--file",
+        "invalid.csv",
+        "--validate",
+        "--execute",
+    ]);
+    assert_eq!(code, Some(1), "{out}{err}");
+    assert!(out.to_lowercase().contains("date"), "{out}");
+    assert_eq!(t.rows("202611"), 0, "validation must not load rows");
+    let (code, out, err) = hoppin(&[
+        "snowflake-copy",
+        "--table",
+        &t.plain,
+        "--stage",
+        &source,
+        "--format",
+        "csv",
+        "--file",
+        "valid.csv",
+        "--file",
+        "invalid.csv",
+        "--execute",
+    ]);
+    assert_ne!(code, Some(0), "{out}{err}");
+    assert_eq!(
+        t.rows("202611"),
+        0,
+        "a failed COPY must not load the valid file"
+    );
+    assert_eq!(t.rows("202612"), 1);
+    let mixed = t.file(
+        "mixed.csv",
+        "202611,2026-11-02,神戸,5.00\n202611,invalid-date,京都,3.00\n",
+    );
+    let mixed_object = format!("{}/{prefix}/mixed.csv", stage_url.trim_end_matches('/'));
+    let _mixed_cleanup = Cleanup(mixed_object.clone());
+    let upload = Command::new("aws")
+        .args(["s3", "cp", &mixed, &mixed_object])
+        .output()
+        .unwrap();
+    assert!(
+        upload.status.success(),
+        "{}",
+        String::from_utf8_lossy(&upload.stderr)
+    );
+    let (code, out, err) = hoppin(&[
+        "snowflake-copy",
+        "--table",
+        &t.plain,
+        "--stage",
+        &source,
+        "--format",
+        "csv",
+        "--file",
+        "mixed.csv",
+        "--on-error",
+        "continue",
+        "--execute",
+    ]);
+    assert_eq!(code, Some(1), "partial loads must be signalled: {out}{err}");
+    assert!(out.contains("PARTIALLY_LOADED"), "{out}");
+    assert_eq!(t.rows("202611"), 1);
+    let (code, out, err) = hoppin(&[
+        "snowflake-copy",
+        "--table",
+        &t.plain,
+        "--stage",
+        &source,
+        "--format",
+        "csv",
+        "--file",
+        "mixed.csv",
+        "--validate",
+        "--execute",
+    ]);
+    assert_eq!(
+        code,
+        Some(1),
+        "validation after a partial load must report errors: {out}{err}"
+    );
+    assert!(out.to_lowercase().contains("date"), "{out}");
+    assert_eq!(t.rows("202611"), 1);
+    let skipped = t.file(
+        "skip.csv",
+        "202611,2026-11-03,神戸,8.00\n202611,invalid-date,京都,3.00\n",
+    );
+    let skipped_object = format!("{}/{prefix}/skip.csv", stage_url.trim_end_matches('/'));
+    let _skipped_cleanup = Cleanup(skipped_object.clone());
+    let upload = Command::new("aws")
+        .args(["s3", "cp", &skipped, &skipped_object])
+        .output()
+        .unwrap();
+    assert!(
+        upload.status.success(),
+        "{}",
+        String::from_utf8_lossy(&upload.stderr)
+    );
+    let (code, out, err) = hoppin(&[
+        "snowflake-copy",
+        "--table",
+        &t.plain,
+        "--stage",
+        &source,
+        "--format",
+        "csv",
+        "--file",
+        "skip.csv",
+        "--on-error",
+        "skip-file",
+        "--execute",
+    ]);
+    assert_eq!(code, Some(1), "skipped files must be signalled: {out}{err}");
+    assert_eq!(
+        t.rows("202611"),
+        1,
+        "skip-file must leave the entire file unloaded"
+    );
+}
+
+#[test]
+fn copy_existing_json_and_parquet_files() {
+    let Some(config) = enabled() else { return };
+    if std::env::var("HOPPIN_TEST_PYARROW").as_deref() != Ok("1") {
+        return;
+    }
+    let (Ok(stage), Ok(stage_url)) = (
+        std::env::var("HOPPIN_TEST_SNOWFLAKE_STAGE"),
+        std::env::var("HOPPIN_TEST_SNOWFLAKE_STAGE_URL"),
+    ) else {
+        return;
+    };
+    let t = Table::create(config, "stage-formats");
+    t.sql(&[&format!(
+        "ALTER TABLE {} ADD COLUMN \"PAYLOAD\" VARIANT",
+        t.quoted
+    )]);
+    for column in ["TARGET_MONTH", "SALE_DATE", "CUSTOMER", "AMOUNT"] {
+        t.sql(&[&format!(
+            "ALTER TABLE {} DROP COLUMN \"{column}\"",
+            t.quoted
+        )]);
+    }
+    let name = t.plain.rsplit('.').next().unwrap().to_ascii_lowercase();
+    let prefix = format!("formats-copy-{name}");
+    let json = t.file("record.json", "{\"city\":\"東京\",\"amount\":42}\n");
+    let parquet = t.dir.join("record.parquet");
+    let generated = Command::new("python3").args(["-c", "import pyarrow as pa, pyarrow.parquet as pq, sys; pq.write_table(pa.table({'city':['大阪'], 'amount':[57]}), sys.argv[1])", parquet.to_str().unwrap()]).output().unwrap();
+    assert!(
+        generated.status.success(),
+        "{}",
+        String::from_utf8_lossy(&generated.stderr)
+    );
+    struct Cleanup(String);
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            let _ = Command::new("aws").args(["s3", "rm", &self.0]).output();
+        }
+    }
+    let source = format!("{}/{prefix}/", stage.trim_end_matches('/'));
+    for (file, kind) in [(&json, "json"), (&parquet.display().to_string(), "parquet")] {
+        let base = std::path::Path::new(file)
+            .file_name()
+            .unwrap()
+            .to_str()
+            .unwrap();
+        let object = format!("{}/{prefix}/{base}", stage_url.trim_end_matches('/'));
+        let _cleanup = Cleanup(object.clone());
+        let upload = Command::new("aws")
+            .args(["s3", "cp", file, &object])
+            .output()
+            .unwrap();
+        assert!(
+            upload.status.success(),
+            "{}",
+            String::from_utf8_lossy(&upload.stderr)
+        );
+        let (code, out, err) = hoppin(&[
+            "snowflake-copy",
+            "--table",
+            &t.plain,
+            "--stage",
+            &source,
+            "--format",
+            kind,
+            "--file",
+            base,
+            "--execute",
+        ]);
+        assert_eq!(code, Some(0), "{out}{err}");
+        assert!(out.contains("LOADED"), "{out}");
+    }
+    assert_eq!(
+        t.number(&format!(
+            "SELECT COUNT(*) FROM {} WHERE \"PAYLOAD\":city::STRING IN ('東京', '大阪')",
+            t.quoted
+        )),
+        2
+    );
+}

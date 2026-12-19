@@ -1942,6 +1942,7 @@ dependencies = [
  "hoppin-db",
  "hoppin-encoding",
  "hoppin-excel",
+ "hoppin-snowflake",
  "md-5 0.10.6",
  "object_store",
  "parquet",
