@@ -10,11 +10,15 @@ pub(super) struct Rule {
 }
 
 pub(super) fn compile(args: &[Expr]) -> Result<Vec<Rule>, String> {
-    if (args.len() - 2) % 3 != 0 {
+    let args = args
+        .get(2..)
+        .ok_or("hop_number_range(): expected a value and fallback")?;
+    let (chunks, remainder) = args.as_chunks::<3>();
+    if !remainder.is_empty() {
         return Err("hop_number_range(): rules require lower, upper and value".into());
     }
     let mut rules = Vec::new();
-    for r in args[2..].chunks_exact(3) {
+    for r in chunks {
         let bound = |expr: &Expr, default: f64| -> Result<f64, String> {
             match expr {
                 Expr::Lit(Value::Text(s)) if s.is_empty() => Ok(default),
