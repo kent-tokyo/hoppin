@@ -424,6 +424,11 @@ pub enum StepKind {
     Remove {
         columns: Vec<String>,
     },
+    /// Copy one existing field to another, keeping the schema.
+    CopyField {
+        from: String,
+        to: String,
+    },
     /// Rename columns (old → new).
     Rename {
         columns: Vec<(String, String)>,
@@ -785,6 +790,7 @@ pub const STEP_TYPES: &[&str] = &[
     "db-sync",
     "select",
     "remove",
+    "copy-field",
     "rename",
     "constant",
     "cast",
@@ -878,6 +884,7 @@ impl StepKind {
             StepKind::DbSync { .. } => "db-sync",
             StepKind::Select { .. } => "select",
             StepKind::Remove { .. } => "remove",
+            StepKind::CopyField { .. } => "copy-field",
             StepKind::Rename { .. } => "rename",
             StepKind::Constant { .. } => "constant",
             StepKind::Cast { .. } => "cast",
@@ -1492,6 +1499,7 @@ pub fn step_keys(ty: &str) -> Option<&'static [&'static str]> {
             "delete-when",
         ],
         "select" | "remove" | "rename" | "constant" | "cast" => &["columns"],
+        "copy-field" => &["from", "to"],
         "csv-fields" => &["columns", "header"],
         "filter" => &["condition"],
         "calc" => &["columns"],
@@ -2078,6 +2086,10 @@ fn parse_step(t: &Table, n: usize) -> Result<StepDef, String> {
         },
         "remove" => StepKind::Remove {
             columns: columns_list()?,
+        },
+        "copy-field" => StepKind::CopyField {
+            from: text(req("from")?, "from").map_err(|e| format!("{what}: {e}"))?,
+            to: text(req("to")?, "to").map_err(|e| format!("{what}: {e}"))?,
         },
         "rename" => StepKind::Rename {
             columns: columns_pairs()?,
@@ -3482,6 +3494,10 @@ impl PipelineDef {
                             .collect();
                         let _ = writeln!(o, "defaults = {{ {} }}", items.join(", "));
                     }
+                }
+                StepKind::CopyField { from, to } => {
+                    let _ = writeln!(o, "from = {}", q(from));
+                    let _ = writeln!(o, "to = {}", q(to));
                 }
                 StepKind::Rename { columns } | StepKind::Constant { columns } => {
                     table(&mut o, columns)

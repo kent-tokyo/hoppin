@@ -1588,6 +1588,10 @@ fn map_text(k: &StepKind, f: &mut impl FnMut(&str) -> String) -> StepKind {
         StepKind::Remove { columns } => StepKind::Remove {
             columns: columns.iter().map(|c| f(c)).collect(),
         },
+        StepKind::CopyField { from, to } => StepKind::CopyField {
+            from: f(from),
+            to: f(to),
+        },
         StepKind::Rename { columns } => StepKind::Rename {
             columns: columns.iter().map(|(a, b)| (f(a), f(b))).collect(),
         },
@@ -2243,6 +2247,10 @@ pub(crate) fn transform(step: &StepDef) -> Result<Option<Box<dyn Transform + Sen
     Ok(match &step.kind {
         StepKind::Select { columns } => Some(Box::new(Select::new(columns.clone()))),
         StepKind::Remove { columns } => Some(Box::new(Remove::new(columns.clone()))),
+        StepKind::CopyField { from, to } => Some(Box::new(crate::copy_field::CopyField::new(
+            from.clone(),
+            to.clone(),
+        ))),
         StepKind::Rename { columns } => Some(Box::new(Rename::new(columns.clone()))),
         StepKind::Cast { columns } => Some(Box::new(Cast::new(columns.clone()))),
         StepKind::Filter { condition } => {
