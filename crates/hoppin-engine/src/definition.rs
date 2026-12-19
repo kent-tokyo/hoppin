@@ -160,6 +160,14 @@ pub enum StepKind {
         /// `lines` (default) or `array`.
         format: Option<String>,
     },
+    /// Hop Enhanced JSON file output.
+    JsonGroupFile {
+        file: String,
+        config: Box<crate::json_group::JsonGroupConfig>,
+        key_elements: Vec<String>,
+        newline: bool,
+        create_empty: bool,
+    },
     /// An XML document shaped by a template (see [`crate::xml_out`]).
     XmlOutput {
         file: String,
@@ -457,6 +465,8 @@ pub enum StepKind {
         columns: Vec<String>,
         header: bool,
     },
+    /// Generate a JSON value per group of consecutive rows.
+    JsonGroup(Box<crate::json_group::JsonGroupConfig>),
     /// Rows to columns: one row per group, a column per key value.
     Pivot {
         /// The column whose value picks the new column.
@@ -608,6 +618,7 @@ pub const STEP_TYPES: &[&str] = &[
     "excel-output",
     "json-input",
     "json-output",
+    "json-group-output",
     "xml-output",
     "xml-input",
     "parquet-input",
@@ -642,6 +653,7 @@ pub const STEP_TYPES: &[&str] = &[
     "detect-last-row",
     "json-explode",
     "csv-fields",
+    "json-group",
     "pivot",
     "unpivot",
     "window",
@@ -697,6 +709,7 @@ impl StepKind {
             StepKind::JsonInput { .. } => "json-input",
             StepKind::RestInput { .. } => "rest-input",
             StepKind::JsonOutput { .. } => "json-output",
+            StepKind::JsonGroupFile { .. } => "json-group-output",
             StepKind::XmlOutput { .. } => "xml-output",
             StepKind::XmlInput { .. } => "xml-input",
             StepKind::ParquetInput { .. } => "parquet-input",
@@ -730,6 +743,7 @@ impl StepKind {
             StepKind::CloneRows { .. } => "clone-rows",
             StepKind::JsonExplode { .. } => "json-explode",
             StepKind::CsvFields { .. } => "csv-fields",
+            StepKind::JsonGroup(_) => "json-group",
             StepKind::Pivot { .. } => "pivot",
             StepKind::Unpivot { .. } => "unpivot",
             StepKind::Window { .. } => "window",
@@ -852,6 +866,7 @@ impl StepKind {
             StepKind::CsvOutput { .. }
                 | StepKind::ExcelOutput { .. }
                 | StepKind::JsonOutput { .. }
+                | StepKind::JsonGroupFile { .. }
                 | StepKind::XmlOutput { .. }
                 | StepKind::ParquetOutput { .. }
                 | StepKind::DbOutput { .. }
@@ -1246,6 +1261,7 @@ pub fn step_keys(ty: &str) -> Option<&'static [&'static str]> {
             "headers",
         ],
         "json-output" => &["file", "format"],
+        "json-group-output" => &["file", "config", "key-elements", "newline", "create-empty"],
         "xml-output" => &["file", "template", "compact", "empty-elements"],
         "xml-input" => &["file", "loop", "fields", "headers"],
         "parquet-input" => &["file", "columns", "headers"],
@@ -1314,6 +1330,7 @@ pub fn step_keys(ty: &str) -> Option<&'static [&'static str]> {
         "detect-last-row" => &["column"],
         "clone-rows" => &["count", "count-column", "flag", "number"],
         "json-explode" => &["column", "path", "fields", "number", "keep-empty", "keep"],
+        "json-group" => &["config"],
         "pivot" => &["key", "value", "aggregate", "columns", "group", "memory"],
         "unpivot" => &["key", "value", "columns"],
         "window" => &["group", "columns"],
@@ -1571,6 +1588,36 @@ fn parse_step(t: &Table, n: usize) -> Result<StepDef, String> {
             StepKind::JsonOutput {
                 file: file()?,
                 format,
+            }
+        }
+        "json-group-output" => {
+            let config: crate::json_group::JsonGroupConfig = req("config")?
+                .clone()
+                .try_into()
+                .map_err(|e| format!("{what}: invalid JSON group config: {e}"))?;
+            let key_elements = match get("key-elements") {
+                Some(v) => list(v, "key-elements").map_err(|e| format!("{what}: {e}"))?,
+                None => config.keys.clone(),
+            };
+            let newline = match get("newline") {
+                None => false,
+                Some(Value::Boolean(v)) => *v,
+                _ => return Err(format!("{what}: newline must be true or false")),
+            };
+            let create_empty = match get("create-empty") {
+                None => false,
+                Some(Value::Boolean(v)) => *v,
+                _ => return Err(format!("{what}: create-empty must be true or false")),
+            };
+            if key_elements.len() != config.keys.len() {
+                return Err(format!("{what}: key-elements must match the group keys"));
+            }
+            StepKind::JsonGroupFile {
+                file: file()?,
+                config: Box::new(config),
+                key_elements,
+                newline,
+                create_empty,
             }
         }
         "xml-output" => {
@@ -2190,6 +2237,16 @@ fn parse_step(t: &Table, n: usize) -> Result<StepDef, String> {
                 _ => return Err(format!("{what}: header must be true or false")),
             };
             StepKind::CsvFields { columns, header }
+        }
+        "json-group" => {
+            let config: crate::json_group::JsonGroupConfig = req("config")?
+                .clone()
+                .try_into()
+                .map_err(|e| format!("{what}: invalid JSON group config: {e}"))?;
+            if config.output.trim().is_empty() {
+                return Err(format!("{what}: JSON output column is empty"));
+            }
+            StepKind::JsonGroup(Box::new(config))
         }
         "mask" => StepKind::Mask(Box::new(crate::mask::parse(req("columns")?, &what)?)),
         "sequence" => {
@@ -2979,6 +3036,28 @@ impl PipelineDef {
                     let _ = writeln!(o, "file = {}", q(file));
                     opt(&mut o, "format", format);
                 }
+                StepKind::JsonGroupFile {
+                    file,
+                    config,
+                    key_elements,
+                    newline,
+                    create_empty,
+                } => {
+                    let _ = writeln!(o, "file = {}", q(file));
+                    let config = toml::Value::try_from(config.as_ref())
+                        .expect("JSON group config serializes");
+                    let _ = writeln!(o, "config = {config}");
+                    if !key_elements.is_empty() {
+                        let items: Vec<String> = key_elements.iter().map(|v| q(v)).collect();
+                        let _ = writeln!(o, "key-elements = [{}]", items.join(", "));
+                    }
+                    if *newline {
+                        let _ = writeln!(o, "newline = true");
+                    }
+                    if *create_empty {
+                        let _ = writeln!(o, "create-empty = true");
+                    }
+                }
                 StepKind::XmlOutput {
                     file,
                     template,
@@ -3389,6 +3468,11 @@ impl PipelineDef {
                 StepKind::CsvFields { columns, header } => {
                     arr(&mut o, columns);
                     let _ = writeln!(o, "header = {header}");
+                }
+                StepKind::JsonGroup(config) => {
+                    let config = toml::Value::try_from(config.as_ref())
+                        .expect("JSON group config serializes");
+                    let _ = writeln!(o, "config = {config}");
                 }
                 StepKind::Mask(columns) => {
                     o.push_str(&crate::mask::to_toml(columns, q));

@@ -31,6 +31,7 @@
   import { listenForDrops } from './drop';
   import { History as Changes } from './history';
   import ColumnMap from './ColumnMap.svelte';
+  import { lineage } from './lineage';
   import ExpressionMap from './ExpressionMap.svelte';
   import JoinLookupMap from './JoinLookupMap.svelte';
   import SortButton from './SortButton.svelte';
@@ -2128,6 +2129,23 @@
           </button>
         </div>
         {#if !isWf}
+          {@const flow = lineage(p, s.name)}
+          <details class="lineage">
+            <summary>{t('pe.lineage.title')}</summary>
+            <p class="muted small">{t('pe.lineage.hint')}</p>
+            {#each [{ title: t('pe.lineage.upstream'), hops: flow.upstream }, { title: t('pe.lineage.downstream'), hops: flow.downstream }] as group}
+              <h3>{group.title}</h3>
+              {#if group.hops.length}
+                <ul>
+                  {#each group.hops as hop, i (i)}
+                    <li><button onclick={() => sel = { kind: 'step', name: hop.from }}>{hop.from}</button> → <button onclick={() => sel = { kind: 'step', name: hop.to }}>{hop.to}</button> <span class="muted">({t(`pe.route.${hop.when}`)})</span></li>
+                  {/each}
+                </ul>
+              {:else}
+                <p class="muted small">{t('pe.lineage.empty')}</p>
+              {/if}
+            {/each}
+          </details>
           <button class="btn preview-btn" onclick={() => showPreview(s.name)} disabled={!!previewing || caching || debugActive || debugBusy || running}>
             <TableProperties size={16} strokeWidth={1.5} />{previewing === s.name
               ? t('pe.preview.loading')
@@ -3391,6 +3409,11 @@
     gap: 12px;
   }
   .step-settings { display: flex; flex-direction: column; gap: 12px; min-width: 0; margin: 0; padding: 0; border: 0; }
+  .lineage { border: 1px solid var(--line); border-radius: var(--r-control); padding: 10px; overflow-wrap: anywhere; }
+  .lineage summary { cursor: pointer; font-weight: 600; }
+  .lineage h3 { margin: 10px 0 4px; font-size: .8125rem; }
+  .lineage ul { padding-left: 20px; margin: 4px 0; font-size: .8125rem; }
+  .lineage button { color: var(--accent); background: none; border: 0; padding: 2px; text-align: left; cursor: pointer; text-decoration: underline; }
   .cache-controls { display: flex; flex-direction: column; gap: 8px; border: 1px solid var(--line); border-radius: var(--r-control); padding: 10px; }
   .cache-controls h3 { margin: 0; font-size: .8125rem; }
   .debug-row { overflow-x: auto; }

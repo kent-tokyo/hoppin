@@ -23,6 +23,10 @@ It reads every `.hpl` (pipeline) and `.hwf` (workflow) below the folder, and the
 
 Nothing is changed or run, and no database is contacted.
 
+### Enhanced JSON Output
+
+Enhanced JSON Output in `outputvalue` mode becomes a `json-group` step. It groups consecutive input rows by the configured keys and emits the key columns plus the JSON text column, optionally with its character count. Field aliases, JSON fragments, single-item groups and forced arrays are carried over. A group is held in memory until its JSON is complete. `writetofile` mode also supports UTF-8 JSON and NDJSON with group-key aliases, a document wrapper and the empty-file setting. Split files, append, combined value-and-file output, pretty printing, and unwrapped fragments combined with single-item grouping stop the import; they must be converted separately. Check imported results against Hop, especially when earlier steps read typed values as text.
+
 ### What makes a pipeline need a later phase
 
 | Reason | Phase |
