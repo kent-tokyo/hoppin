@@ -1318,9 +1318,9 @@ dependencies = [
 
 [[package]]
 name = "elixcee"
-version = "1.2.0"
+version = "1.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "08173add7c228a69d3a5c5f1a6fd236dba16991ebd802f20cce39ff601e42606"
+checksum = "bacdcf53b0b6f607475eac7e706d44de692e199191925a5a3e17b29025f2b1ee"
 dependencies = [
  "crc32fast",
  "elixcee-types",
