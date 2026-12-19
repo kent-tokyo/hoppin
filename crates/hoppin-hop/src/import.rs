@@ -1447,6 +1447,7 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
                     let Some(name) = field.text_of("name") else {
                         continue;
                     };
+                    let name = name.trim().trim_start_matches('\u{feff}');
                     let ty = field.text_of("type").unwrap_or("String");
                     if ty == "String" {
                         continue;
@@ -3293,7 +3294,7 @@ fn with_field_names(s: &Step, kind: StepKind, csv_fields: bool) -> Result<Vec<St
                     .map(|field| {
                         field
                             .text_of("name")
-                            .map(str::to_string)
+                            .map(|name| name.trim().trim_start_matches('\u{feff}').to_string())
                             .ok_or("a CSV field has no name")
                     })
                     .collect::<Result<Vec<_>, _>>()
