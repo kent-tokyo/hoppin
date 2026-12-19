@@ -2,8 +2,8 @@
 //! into Hoppin expressions: `[a] & " " & [b]` → `a || ' ' || b`,
 //! `IF([x] > 0; "plus"; "minus")` → `if(x > 0, 'plus', 'minus')`.
 //!
-//! The common functions are converted; others (NA, IFERROR, REPT, ...)
-//! stop the import with their name, so nothing changes meaning silently.
+//! Common functions are converted; unsupported functions and cases whose
+//! blank / #N/A behavior cannot be represented stop the import with a reason.
 
 use crate::import::column;
 
@@ -125,6 +125,8 @@ fn tokens(src: &str) -> Result<Vec<Tok>, String> {
 struct P {
     t: Vec<Tok>,
     i: usize,
+    set_na: bool,
+    fields: std::collections::HashSet<String>,
 }
 
 impl P {
@@ -142,6 +144,20 @@ impl P {
         match self.peek() {
             Some(Tok::Op(o)) => Some(o),
             _ => None,
+        }
+    }
+
+    /// A blank input field behaves as zero in Hop arithmetic unless the
+    /// formula's #N/A option is enabled. NA() remains an error/NULL.
+    fn numeric_operand(&self, value: String) -> String {
+        let mut inner = value.as_str();
+        while let Some(unwrapped) = inner.strip_prefix('(').and_then(|v| v.strip_suffix(')')) {
+            inner = unwrapped.trim();
+        }
+        if !self.set_na && self.fields.contains(inner) {
+            format!("coalesce({value}, 0)")
+        } else {
+            value
         }
     }
 
@@ -174,7 +190,11 @@ impl P {
         while let Some(o @ ("+" | "-")) = self.op() {
             self.i += 1;
             let right = self.term()?;
-            left = format!("{left} {o} {right}");
+            left = format!(
+                "{} {o} {}",
+                self.numeric_operand(left),
+                self.numeric_operand(right)
+            );
         }
         Ok(left)
     }
@@ -184,7 +204,11 @@ impl P {
         while let Some(o @ ("*" | "/")) = self.op() {
             self.i += 1;
             let right = self.power()?;
-            left = format!("{left} {o} {right}");
+            left = format!(
+                "{} {o} {}",
+                self.numeric_operand(left),
+                self.numeric_operand(right)
+            );
         }
         Ok(left)
     }
@@ -194,7 +218,11 @@ impl P {
         while self.op() == Some("^") {
             self.i += 1;
             let right = self.unary()?;
-            left = format!("power({left}, {right})");
+            left = format!(
+                "power({}, {})",
+                self.numeric_operand(left),
+                self.numeric_operand(right)
+            );
         }
         Ok(left)
     }
@@ -204,7 +232,8 @@ impl P {
             Some("-") => {
                 self.i += 1;
                 // In parentheses: `2 * -3` must stay 2 * (0 - 3).
-                Ok(format!("(0 - {})", self.unary()?))
+                let value = self.unary()?;
+                Ok(format!("(0 - {})", self.numeric_operand(value)))
             }
             Some("+") => {
                 self.i += 1;
@@ -219,7 +248,7 @@ impl P {
         while self.op() == Some("%") {
             self.i += 1;
             // In parentheses: `10 / 5%` must stay 10 / (5 / 100).
-            v = format!("({v} / 100)");
+            v = format!("({} / 100)", self.numeric_operand(v));
         }
         Ok(v)
     }
@@ -263,7 +292,7 @@ impl P {
                         }
                     }
                 }
-                call(&n, args)
+                call(&n, args, self.set_na, &self.fields)
             }
             Some(t) => Err(format!("unexpected {t:?}")),
             None => Err("the formula ends too early".into()),
@@ -271,7 +300,12 @@ impl P {
     }
 }
 
-fn call(name: &str, a: Vec<String>) -> Result<String, String> {
+fn call(
+    name: &str,
+    a: Vec<String>,
+    set_na: bool,
+    fields: &std::collections::HashSet<String>,
+) -> Result<String, String> {
     let upper = name.to_ascii_uppercase();
     let n = a.len();
     let want = |k: std::ops::RangeInclusive<usize>| -> Result<(), String> {
@@ -285,6 +319,8 @@ fn call(name: &str, a: Vec<String>) -> Result<String, String> {
         want(k)?;
         Ok(format!("{f}({})", a.join(", ")))
     };
+    let literal =
+        |s: &str| s.starts_with('\'') || matches!(s, "true" | "false") || s.parse::<f64>().is_ok();
     match upper.as_str() {
         "IF" => {
             want(2..=3)?;
@@ -306,7 +342,17 @@ fn call(name: &str, a: Vec<String>) -> Result<String, String> {
         // An empty (NA) argument makes the sum empty, as in Hop.
         "SUM" => {
             want(1..=64)?;
-            Ok(format!("({})", a.join(" + ")))
+            let values: Vec<String> = a
+                .iter()
+                .map(|value| {
+                    if !set_na && fields.contains(value) {
+                        format!("coalesce({value}, 0)")
+                    } else {
+                        value.clone()
+                    }
+                })
+                .collect();
+            Ok(format!("({})", values.join(" + ")))
         }
         "UPPER" => simple("upper", 1..=1),
         "LOWER" => simple("lower", 1..=1),
@@ -342,12 +388,51 @@ fn call(name: &str, a: Vec<String>) -> Result<String, String> {
         "NA" => want(0..=0).map(|_| "null".into()),
         "ISNA" => {
             want(1..=1)?;
-            Ok(format!("{} is null", a[0]))
+            if a[0] == "null" {
+                Ok("true".into())
+            } else if fields.contains(&a[0]) {
+                Ok(if set_na {
+                    format!("{} is null", a[0])
+                } else {
+                    format!("(false and ({} is null))", a[0])
+                })
+            } else if literal(&a[0]) {
+                Ok("false".into())
+            } else {
+                Err("ISNA of a computed value cannot distinguish blank from #N/A yet".into())
+            }
         }
-        "IFNA" => simple("coalesce", 2..=2),
+        "IFNA" => {
+            want(2..=2)?;
+            if a[0] == "null" {
+                Ok(a[1].clone())
+            } else if fields.contains(&a[0]) {
+                Ok(if set_na {
+                    format!("coalesce({}, {})", a[0], a[1])
+                } else {
+                    a[0].clone()
+                })
+            } else if literal(&a[0]) {
+                Ok(a[0].clone())
+            } else {
+                Err("IFNA of a computed value cannot distinguish blank from #N/A yet".into())
+            }
+        }
         "ISBLANK" => {
             want(1..=1)?;
-            Ok(format!("{} is null", a[0]))
+            if a[0] == "null" {
+                Ok("false".into())
+            } else if fields.contains(&a[0]) {
+                Ok(if set_na {
+                    format!("(false and ({} is null))", a[0])
+                } else {
+                    format!("{} is null", a[0])
+                })
+            } else if literal(&a[0]) {
+                Ok("false".into())
+            } else {
+                Err("ISBLANK of a computed value is not supported yet".into())
+            }
         }
         "YEAR" => simple("year", 1..=1),
         "MONTH" => simple("month", 1..=1),
@@ -365,9 +450,26 @@ fn call(name: &str, a: Vec<String>) -> Result<String, String> {
 }
 
 /// One Formula expression as a Hoppin expression.
-pub fn translate(src: &str) -> Result<String, String> {
+#[cfg(test)]
+fn translate(src: &str) -> Result<String, String> {
+    translate_with_na(src, true)
+}
+
+pub fn translate_with_na(src: &str, set_na: bool) -> Result<String, String> {
     let t = tokens(src)?;
-    let mut p = P { t, i: 0 };
+    let fields = t
+        .iter()
+        .filter_map(|t| match t {
+            Tok::Field(name) => Some(column(name)),
+            _ => None,
+        })
+        .collect();
+    let mut p = P {
+        t,
+        i: 0,
+        set_na,
+        fields,
+    };
     let e = p.compare()?;
     if p.i < p.t.len() {
         return Err(format!("unexpected {:?} after the formula", p.t[p.i]));
@@ -408,6 +510,35 @@ mod tests {
                 .contains("IFERROR")
         );
         assert!(translate("${FORMULA}").unwrap_err().contains("variable"));
+    }
+
+    #[test]
+    fn blank_fields_and_na_are_distinct_in_hop_formulas() {
+        use super::translate_with_na;
+        use hoppin_core::data::{DataType, Field, Schema, Value};
+        let schema = Schema::new(vec![Field::new("n", DataType::Integer)]);
+        let eval = |source: &str, set_na: bool| {
+            let translated = translate_with_na(source, set_na).unwrap();
+            let mut expr = hoppin_engine::expr::parse(&translated).unwrap();
+            expr.resolve(&schema).unwrap();
+            expr.value(&[Value::Null]).unwrap().into_owned()
+        };
+        assert_eq!(eval("([n]) / 2", false).to_string(), "0");
+        assert_eq!(eval("([n]) / 2", true), Value::Null);
+        assert_eq!(eval("ISNA([n])", false), Value::Bool(false));
+        assert_eq!(eval("ISNA([n])", true), Value::Bool(true));
+        assert_eq!(eval("ISNA(NA())", false), Value::Bool(true));
+        assert_eq!(eval("ISBLANK([n])", false), Value::Bool(true));
+        assert_eq!(eval("SUM([n], 2)", false).to_string(), "2");
+        assert_eq!(eval("ISNA(1)", false), Value::Bool(false));
+        let missing = translate_with_na("ISNA([missing])", false).unwrap();
+        assert!(
+            hoppin_engine::expr::parse(&missing)
+                .unwrap()
+                .resolve(&schema)
+                .is_err()
+        );
+        assert!(translate_with_na("ISNA(IF([n] > 1, NA(), [n]))", false).is_err());
     }
 
     /// Unary minus and `%` keep their precedence: each translation is
