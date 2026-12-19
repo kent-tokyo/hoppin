@@ -47,6 +47,22 @@ class CompareTest(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(output.read_text(), 'old report')
 
+    def test_samples_process_memory(self):
+        try:
+            import psutil
+        except ImportError:
+            self.skipTest('psutil is not installed')
+        for variant in self.config['variants']:
+            variant['command'] = [sys.executable, '-c', 'import time; x=bytearray(8000000); time.sleep(.15)']
+        config = self.path / 'config.json'
+        config.write_text(json.dumps(self.config))
+        result = subprocess.run([sys.executable, str(RUNNER), str(config), '--output',
+                                 str(self.path / 'result.json'), '--runs', '1', '--warmup', '0',
+                                 '--sample-memory'], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        report = json.loads((self.path / 'result.json').read_text())
+        self.assertGreater(report['peak_rss_bytes']['hop'][0], 8_000_000)
+
     def test_failed_verification_aborts(self):
         self.config['variants'][0]['verify'] = [sys.executable, '-c', 'raise SystemExit(1)']
         result = self.run_compare()

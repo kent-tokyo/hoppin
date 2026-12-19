@@ -62,3 +62,8 @@ For a repeatable input with distinct descriptions and signed decimal amounts,
 run `python3 benchmarks/snowflake/generate.py data_202612.csv --rows 1000000`.
 The generator prints the exact expected total in cents. Convert that integer to
 a decimal amount when setting `BENCH_SUM`. It refuses to overwrite a file.
+
+Pass `--sample-memory` to `compare.py` to sample the combined RSS of each
+command and its descendants every 50 ms. This option requires `psutil`. The
+report stores each run's maximum observed byte count. Short-lived peaks may be
+missed, shared pages may be counted more than once, and sampling adds overhead.
