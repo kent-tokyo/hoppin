@@ -1,0 +1,56 @@
+{
+  "input_sha256": "730bb9bddb48c7f3acb99d9c4b49f7941bd094f338b1b37d6af076972aebdfaa",
+  "input_bytes": 2800027,
+  "warmup": 0,
+  "runs": 1,
+  "seed": 20261219,
+  "execution_order": [
+    {
+      "round": 1,
+      "variant": "hop",
+      "warmup": false,
+      "seconds": 20.023014916
+    },
+    {
+      "round": 1,
+      "variant": "hoppin",
+      "warmup": false,
+      "seconds": 5.983078792
+    }
+  ],
+  "sample_memory": true,
+  "peak_rss_bytes": {
+    "hop": [
+      511459328
+    ],
+    "hoppin": [
+      26640384
+    ]
+  },
+  "sampled_cpu_seconds": {
+    "hop": [
+      9.366120085
+    ],
+    "hoppin": [
+      0.137426832
+    ]
+  },
+  "variants": {
+    "hop": {
+      "seconds": [
+        20.023014916
+      ],
+      "median_seconds": 20.023014916,
+      "min_seconds": 20.023014916,
+      "max_seconds": 20.023014916
+    },
+    "hoppin": {
+      "seconds": [
+        5.983078792
+      ],
+      "median_seconds": 5.983078792,
+      "min_seconds": 5.983078792,
+      "max_seconds": 5.983078792
+    }
+  }
+}
