@@ -273,6 +273,7 @@ pub(crate) fn standard(s: &Step, notes: &mut Vec<String>) -> Option<Result<Vec<S
             }
             result
         }
+        "SetValueField" => crate::set_value_field::import(s),
         "SetValueConstant" => fields(e)
             .into_iter()
             .map(|f| {

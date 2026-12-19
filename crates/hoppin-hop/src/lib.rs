@@ -15,6 +15,9 @@ mod import_xml;
 pub mod js;
 pub mod model;
 pub mod project;
+mod set_value_field;
+#[cfg(test)]
+mod set_value_field_tests;
 pub mod xml;
 
 pub use analyze::{Report, analyze};

@@ -106,6 +106,7 @@ pub fn transform(type_id: &str) -> Support {
         "DimensionLookup" => eq("dimension"),
         "Unique" | "UniqueRowsByHashSet" => eq("unique"),
 
+        id if crate::set_value_field::supports(id) => eq("copy-field"),
         "DataGrid" | "RowGenerator" => eq("data-grid"),
         "Abort" => eq("abort"),
         "WriteToLog" => eq("log"),
