@@ -47,8 +47,11 @@ Set `BENCH_INPUT`, `BENCH_SCHEMA`, `BENCH_STAGE_TABLE`, `BENCH_TARGET_TABLE`,
 `BENCH_PERIOD`, `BENCH_ROWS`, `BENCH_SUM`, and `BENCH_HISTORY_TABLE`. The source must contain the
 three CSV columns PERIOD, DESCRIPTION and AMOUNT for one period. The staging
 and target tables must already exist and have compatible columns. Stage and
-target must be distinct. The staging table is truncated on each run. Use only
-dedicated benchmark tables. Run `bash benchmarks/snowflake/run-hop.sh run` and
+target and history tables must be distinct, including when names are qualified
+differently. Only simple unquoted identifiers are supported. The staging table
+is truncated on each run. Use only dedicated benchmark tables. The Hop connection
+must use the same database and schema as `HOPPIN_SNOWFLAKE_DATABASE` and
+`HOPPIN_SNOWFLAKE_SCHEMA`, which are used to resolve table names for safety checks. Run `bash benchmarks/snowflake/run-hop.sh run` and
 use the same script with `verify` as the comparison runner's verification
 command. Use `verify-full` to compare all stage and target rows, including
 duplicates and NULLs, after the benchmark. The stage must still contain the
@@ -96,9 +99,44 @@ Work may overlap, so these values cannot be added to obtain wall time. Per-row
 timing has overhead and is enabled only with profiling. Profiling output is
 best-effort and a write failure does not change the load outcome.
 
-A separate `hop-s3-prototype.hpl` demonstrates Hop's Text File Output writing
-gzip CSV files through S3 VFS, split at 500,000 rows. A one-million-row test
-produced two files in the dedicated S3 bucket. Both were copied from the same
-external Snowflake stage used by Hoppin, with row count and amount sum checked.
-The prototype does not yet automate COPY, record history, or match Hoppin's NULL and error behavior. It is not
-used in the recorded Hop benchmark. The generated S3 test objects were removed.
+`bash benchmarks/snowflake/run-hop.sh run-s3` uses Hop's S3 VFS output,
+splits gzip CSV at 500,000 rows, copies from a Snowflake external stage,
+validates, and performs transactional replacement with benchmark history.
+Compile `HopS3Copy.java` into `BENCH_JAVA_CLASSES` along with `HopReplace.java`.
+Set `BENCH_S3_BUCKET` and `BENCH_S3_STAGE` to the matching dedicated S3 bucket
+and Snowflake external stage. The AWS CLI and credentials must be available.
+The script creates a unique run prefix and attempts to remove that prefix on
+exit. A hard kill or a failed cleanup can leave objects behind. The staging
+table is truncated before COPY and must be dedicated to this benchmark.
+
+A one-million-row test completed the S3 output, COPY, history and replacement
+path and passed `verify-full`. A deliberately invalid stage caused COPY to fail
+and the run prefix was removed. The same S3 backend is now available to both
+paths, but Hop's CSV NULL, escaping and failure behavior, as well as history
+schema and fingerprint, still require equivalence checks. The results above
+were collected with Hop's user stage and do not measure this new path.
+
+The `edge_202612.csv` fixture covers commas, quotes, embedded newlines,
+Japanese text, empty fields, and the default NULL tokens `NULL`, `null`, and
+`\N`. Both paths loaded its eight rows through the shared S3 stage and the
+results passed `verify-full` on the dedicated Snowflake account. This is a
+fixed set of cases and does not establish general CSV or failure equivalence.
+
+Use `run-s3-excel` in place of `run-s3` for the provided XLSX sample. The
+Excel pipeline reads the `Sales` sheet with a header and all three fields as
+strings. A 100,000-row string-cell workbook was checked against Hoppin with
+`verify-full` on the dedicated account. Other sheets, formulas, dates and
+number formatting require separate tests.
+
+`wrong_period_202612.csv` has two rows, one outside the target period. On the
+dedicated account, `run-s3` with `BENCH_ROWS=2` and `BENCH_SUM=3` failed its
+stage validation before replacement. The existing target retained its prior
+row count and amount sum, and the temporary S3 prefix was removed. The check
+was not a complete before/after comparison of all target rows.
+
+With `--sample-memory`, the runner also reports `sampled_cpu_seconds`, the sum
+of the last observed user and system CPU times for each observed process.
+Divide by wall time for an approximate average number of busy CPU cores. The
+sampling misses processes that start and finish between samples and work after
+a process's last sample, so it can underestimate CPU time. It excludes the
+separate verification command and is not a process-accounting total.

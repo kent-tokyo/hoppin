@@ -120,6 +120,7 @@ export const importHop = (f: File) =>
 
 export interface Count {
   step: string;
+  processing_ns?: number;
   rows_in: number;
   rows_out: number;
   skipped: number;
@@ -229,8 +230,8 @@ export interface RunStatus {
   answer: RunAnswer | null;
 }
 
-export const startRun = (pipeline: Pipeline, secrets: Secrets) =>
-  call<{ id: number }>('/api/pipeline/run', json({ pipeline, secrets }));
+export const startRun = (pipeline: Pipeline, secrets: Secrets, profileSteps = false) =>
+  call<{ id: number }>('/api/pipeline/run', json({ pipeline, secrets, profile_steps: profileSteps }));
 export interface RunEntry {
   id: number;
   name: string;

@@ -152,9 +152,12 @@ impl HopFile {
             if child.name != "step" {
                 continue;
             }
-            let ty = child.text_of("type").ok_or("a step has no type")?;
+            let ty = child
+                .text_of("type")
+                .ok_or("a step has no type")?
+                .to_string();
             if !matches!(
-                ty,
+                ty.as_str(),
                 "DataGrid"
                     | "Dummy"
                     | "TextFileOutput"
@@ -168,6 +171,7 @@ impl HopFile {
                     | "GroupBy"
                     | "TableInput"
                     | "TableOutput"
+                    | "CsvInput"
             ) {
                 return Err(format!("Pentaho step type {ty} is not supported yet"));
             }
@@ -235,6 +239,63 @@ impl HopFile {
                         }
                     }
                 }
+            }
+            if ty == "CsvInput" {
+                if child.text_of("enclosure") != Some("\"") {
+                    return Err("Pentaho CsvInput requires a double-quote enclosure for now".into());
+                }
+                for flag in ["include_filename", "parallel"] {
+                    if yes(child, flag, false) {
+                        return Err(format!(
+                            "Pentaho CsvInput option {flag} is not supported yet"
+                        ));
+                    }
+                }
+                for field in ["filename_field", "rownum_field"] {
+                    if child.text_of(field).is_some() {
+                        return Err(format!(
+                            "Pentaho CsvInput option {field} is not supported yet"
+                        ));
+                    }
+                }
+                if child
+                    .child("fields")
+                    .is_none_or(|fields| fields.children_named("field").next().is_none())
+                {
+                    return Err(
+                        "Pentaho CsvInput without declared fields is not supported yet".into(),
+                    );
+                }
+                // Pentaho's XML loader treats a missing header tag as false.
+                if child.child("header").is_none() {
+                    child.children.push(Element {
+                        name: "header".into(),
+                        text: "N".into(),
+                        ..Default::default()
+                    });
+                }
+            }
+            // This built-in denotes the transformation file's directory.
+            // Rewrite only file paths, never user data or expressions.
+            let path_element = if ty == "CsvInput" {
+                child
+                    .children
+                    .iter_mut()
+                    .find(|item| item.name == "filename")
+            } else if ty == "TextFileOutput" {
+                child
+                    .children
+                    .iter_mut()
+                    .find(|item| item.name == "file")
+                    .and_then(|file| file.children.iter_mut().find(|item| item.name == "name"))
+            } else {
+                None
+            };
+            if let Some(path) = path_element {
+                path.text = path.text.replace(
+                    "${Internal.Transformation.Filename.Directory}",
+                    "${HOPPIN_DIR}",
+                );
             }
             if ty == "FilterRows" {
                 let condition = child

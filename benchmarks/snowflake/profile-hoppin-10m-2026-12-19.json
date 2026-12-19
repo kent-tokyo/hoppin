@@ -1,0 +1,17 @@
+{
+  "unit": "nanoseconds",
+  "connect": 445009584,
+  "plan_wall": 16025481208,
+  "preflight_sql": 884109750,
+  "copy_calls": 5596648625,
+  "query_calls": 1059068043,
+  "other_sql_calls": 5430958875,
+  "sql_call_count": 16,
+  "source_read_calls": 1022201025,
+  "upload_wait": 472222877,
+  "upload_worker_calls": 4643624041,
+  "compression_worker_calls": 387139123,
+  "uploaded_compressed_bytes": 40986280,
+  "upload_files": 20,
+  "success": true
+}

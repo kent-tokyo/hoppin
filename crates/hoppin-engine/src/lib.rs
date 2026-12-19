@@ -22,6 +22,7 @@ mod graph;
 pub mod http;
 pub mod join;
 pub mod json;
+pub mod json_group;
 pub mod kafka;
 pub mod mask;
 pub mod memory;

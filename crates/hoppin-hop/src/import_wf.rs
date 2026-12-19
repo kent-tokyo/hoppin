@@ -9,7 +9,7 @@
 use std::path::{Path, PathBuf};
 
 use hoppin_engine::workflow::{
-    ActionDef, ActionKind, Compare, IfExists, When, WorkflowDef, WorkflowHop,
+    ActionDef, ActionKind, Compare, IfExists, SftpAction, When, WorkflowDef, WorkflowHop,
 };
 
 use crate::import::{DbCtx, environment_values, parameters, project_values};
@@ -223,9 +223,53 @@ pub fn convert(
     });
 
     let config = project_values(project);
-    let parameters = parameters(
-        file, project, folder, &config, env_values, &db.urls, &mut notes,
+    let mut parameter_file = file.clone();
+    let mut password_variables = std::collections::BTreeSet::new();
+    for action in &actions {
+        if let ActionKind::SftpGet(spec) | ActionKind::SftpPut(spec) = &action.kind
+            && let Some(step) = parameter_file.steps.first_mut()
+        {
+            for value in [
+                &spec.host,
+                &spec.port,
+                &spec.user,
+                &spec.remote,
+                &spec.local,
+                &spec.pattern,
+            ] {
+                crate::model::variables_in(value, &mut step.variables);
+            }
+            if let Some(password) = &spec.password {
+                crate::model::variables_in(password, &mut step.variables);
+                crate::model::variables_in(password, &mut password_variables);
+            }
+        }
+    }
+    let mut parameters = parameters(
+        &parameter_file,
+        project,
+        folder,
+        &config,
+        env_values,
+        &db.urls,
+        &mut notes,
     );
+    // Password variables and secret-looking parameter defaults must not be
+    // written, even when their names do not identify the SFTP connection.
+    if actions
+        .iter()
+        .any(|action| matches!(action.kind, ActionKind::SftpGet(_) | ActionKind::SftpPut(_)))
+    {
+        parameters.retain(|(key, _)| {
+            let secret = password_variables.contains(key) || crate::import::is_secret(key);
+            if secret {
+                notes.push(format!(
+                    "{key} is not written to the file; supply it through the environment"
+                ));
+            }
+            !secret
+        });
+    }
     let here = |s: &str| {
         let mut s = s.to_string();
         for v in [
@@ -311,6 +355,195 @@ fn required(e: &Element, name: &str) -> Result<String, String> {
         .ok_or_else(|| format!("<{name}> is empty"))
 }
 
+fn sftp_action(s: &Step, notes: &mut Vec<String>, db: &DbCtx) -> Result<ActionKind, String> {
+    let e = &s.element;
+    let put = s.type_id == "SFTPPUT";
+    if [
+        "copyprevious",
+        "copypreviousfiles",
+        "remove",
+        "usekeyfilename",
+    ]
+    .iter()
+    .any(|k| yes(e, k))
+    {
+        return Err(
+            "SFTP previous-result, source removal, or per-action key files are not supported yet"
+                .into(),
+        );
+    }
+    if put
+        && e.text_of("aftersftpput")
+            .is_some_and(|v| !v.eq_ignore_ascii_case("nothing"))
+    {
+        return Err("moving or deleting files after SFTP is not supported yet".into());
+    }
+    let metadata = if let Some(name) = e.text_of("connection") {
+        let name_path = std::path::Path::new(name);
+        if name_path.components().count() != 1
+            || name == "."
+            || name == ".."
+            || name.contains(['/', '\\'])
+        {
+            return Err("invalid SFTP connection name".into());
+        }
+        let path = db
+            .project
+            .metadata_folder
+            .join("sftp-connection")
+            .join(format!("{name}.json"));
+        let text = std::fs::read_to_string(&path)
+            .map_err(|_| format!("SFTP connection `{name}` was not found"))?;
+        Some(
+            serde_json::from_str::<serde_json::Value>(&text)
+                .map_err(|_| format!("SFTP connection `{name}` is not valid JSON"))?,
+        )
+    } else {
+        None
+    };
+    let get = |legacy: &str, key: &str| -> Option<String> {
+        match &metadata {
+            Some(m) => m
+                .get(key)
+                .and_then(|v| v.as_str())
+                .filter(|v| !v.is_empty())
+                .map(str::to_string),
+            None => e.text_of(legacy).map(str::to_string),
+        }
+    };
+    if metadata
+        .as_ref()
+        .is_some_and(|m| m.get("userDirIsRoot").and_then(|v| v.as_bool()) == Some(true))
+    {
+        return Err("SFTP connection userDirIsRoot is not supported yet".into());
+    }
+    if metadata.as_ref().is_some_and(|m| {
+        m.get("fileNameEncoding")
+            .and_then(|v| v.as_str())
+            .is_some_and(|v| !v.is_empty() && !v.eq_ignore_ascii_case("UTF-8"))
+    }) {
+        return Err("SFTP filename encodings other than UTF-8 are not supported yet".into());
+    }
+    if metadata.as_ref().is_some_and(|m| {
+        [
+            "connectionTimeout",
+            "sessionTimeout",
+            "preferredAuthentications",
+        ]
+        .iter()
+        .any(|key| {
+            m.get(key)
+                .and_then(|v| v.as_str())
+                .is_some_and(|v| !v.is_empty())
+        })
+    }) {
+        notes.push(format!(
+            "{}: connection-specific SFTP timeouts and authentication preferences are not applied",
+            s.name
+        ));
+    }
+    if metadata
+        .as_ref()
+        .is_some_and(|m| m.get("useKeyFile").and_then(|v| v.as_bool()) == Some(true))
+    {
+        return Err(
+            "SFTP per-connection key files are not supported yet; use HOPPIN_SFTP_KEY".into(),
+        );
+    }
+    for (legacy, key) in [
+        ("proxyHost", "proxyHost"),
+        ("proxyCommand", "proxyCommand"),
+        ("keyExchangeAlgorithm", "keyExchangeAlgorithm"),
+    ] {
+        if get(legacy, key).is_some() {
+            return Err(format!("SFTP setting {legacy} is not supported yet"));
+        }
+    }
+    if get("proxyType", "proxyType")
+        .is_some_and(|v| !matches!(v.to_ascii_lowercase().as_str(), "none" | "no" | "direct"))
+    {
+        return Err("SFTP proxy is not supported yet".into());
+    }
+    if get("compression", "compression").is_some_and(|v| !v.eq_ignore_ascii_case("none")) {
+        return Err("SFTP compression setting is not supported yet".into());
+    }
+    if metadata.as_ref().is_some_and(|m| {
+        m.get("knownHostsFile")
+            .and_then(|v| v.as_str())
+            .is_some_and(|v| !v.is_empty())
+    }) {
+        notes.push(format!(
+            "{}: set HOPPIN_SFTP_KNOWN_HOSTS to the connection's known-hosts file",
+            s.name
+        ));
+    }
+    notes.push(format!("{}: Hoppin requires a verified host key in known_hosts; configure HOPPIN_SFTP_KNOWN_HOSTS when needed", s.name));
+    notes.push(format!(
+        "{}: only regular files are transferred; symbolic links and subfolders are skipped",
+        s.name
+    ));
+    if yes(e, "isaddresult") || yes(e, "addFilenameResut") {
+        notes.push(format!(
+            "{}: transferred file names are not added to the workflow result",
+            s.name
+        ));
+    }
+    let password = match get("password", "password") {
+        None => None,
+        Some(p) if p == "Encrypted" || p.trim() == "Encrypted" => None,
+        Some(p)
+            if p.strip_prefix("${")
+                .and_then(|v| v.strip_suffix('}'))
+                .is_some_and(|v| {
+                    !v.is_empty() && v.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+                }) =>
+        {
+            Some(p)
+        }
+        Some(_) => {
+            notes.push(format!(
+                "{}: the SFTP password is not copied; set HOPPIN_SFTP_PASSWORD or use a key",
+                s.name
+            ));
+            None
+        }
+    };
+    let host = get("servername", "serverName").ok_or("SFTP server is missing")?;
+    let user = get("username", "username").ok_or("SFTP user is missing")?;
+    let port = get("serverport", "serverPort").unwrap_or_else(|| "22".into());
+    let spec = Box::new(SftpAction {
+        host,
+        port,
+        user,
+        password,
+        remote: required(e, "sftpdirectory")?,
+        local: required(
+            e,
+            if put {
+                "localdirectory"
+            } else {
+                "targetdirectory"
+            },
+        )?,
+        pattern: e.text_of("wildcard").unwrap_or(".*").to_string(),
+        preserve_time: yes(e, "preserveTargetFileTimestamp"),
+        create_target: yes(
+            e,
+            if put {
+                "createRemoteFolder"
+            } else {
+                "createtargetfolder"
+            },
+        ),
+        fail_if_empty: put && !yes(e, "successWhenNoFile"),
+    });
+    Ok(if put {
+        ActionKind::SftpPut(spec)
+    } else {
+        ActionKind::SftpGet(spec)
+    })
+}
+
 fn action(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<ActionKind>, String> {
     let e = &s.element;
     let name = &s.name;
@@ -376,6 +609,7 @@ fn action(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<Actio
                 }
             }
         }
+        "SFTP" | "SFTPPUT" => sftp_action(s, notes, db)?,
         "FILE_EXISTS" => ActionKind::FileExists {
             file: required(e, "filename")?,
         },
@@ -1017,6 +1251,21 @@ fn each_text(k: &mut ActionKind, f: &dyn Fn(&str) -> String) {
                 g(f);
             }
         }
+        ActionKind::SftpGet(spec) | ActionKind::SftpPut(spec) => {
+            for value in [
+                &mut spec.host,
+                &mut spec.port,
+                &mut spec.user,
+                &mut spec.remote,
+                &mut spec.local,
+                &mut spec.pattern,
+            ] {
+                g(value);
+            }
+            if let Some(password) = &mut spec.password {
+                g(password);
+            }
+        }
         ActionKind::FileExists { file } => g(file),
         ActionKind::CopyFiles { files, to, .. } | ActionKind::MoveFiles { files, to, .. } => {
             g(files);
@@ -1133,6 +1382,117 @@ mod import_tests {
 <hop><from>copy</from><to>move</to><enabled>Y</enabled><evaluation>Y</evaluation></hop>
 <hop><from>copy</from><to>ng</to><enabled>Y</enabled><evaluation>N</evaluation></hop>
 </hops></workflow>"#;
+
+    #[test]
+    #[ignore = "requires isolated local SFTP server configured through HOPPIN_SFTP_TEST_* variables"]
+    fn imported_sftp_workflow_roundtrip() {
+        let root = std::path::PathBuf::from(std::env::var_os("HOPPIN_SFTP_TEST_DIR").unwrap());
+        let port = std::env::var("HOPPIN_SFTP_TEST_PORT").unwrap();
+        let user = std::env::var("HOPPIN_SFTP_TEST_USER").unwrap();
+        let upload = root.join("hop-upload");
+        let download = root.join("hop-download");
+        let remote = root.join("hop-remote");
+        std::fs::create_dir_all(&upload).unwrap();
+        std::fs::write(upload.join("sales.csv"), "Tokyo,12\n").unwrap();
+        let path = root.join("sftp.hwf");
+        let xml = format!(
+            r#"<workflow><name>transfer</name><actions>
+<action><name>Start</name><type>SPECIAL</type></action>
+<action><name>send</name><type>SFTPPUT</type><servername>127.0.0.1</servername><serverport>{port}</serverport><username>{user}</username><sftpdirectory>{remote}</sftpdirectory><localdirectory>{upload}</localdirectory><wildcard>.*[.]csv</wildcard><createRemoteFolder>Y</createRemoteFolder><successWhenNoFile>N</successWhenNoFile><preserveTargetFileTimestamp>Y</preserveTargetFileTimestamp></action>
+<action><name>receive</name><type>SFTP</type><servername>127.0.0.1</servername><serverport>{port}</serverport><username>{user}</username><sftpdirectory>{remote}</sftpdirectory><targetdirectory>{download}</targetdirectory><wildcard>.*[.]csv</wildcard><createtargetfolder>Y</createtargetfolder><preserveTargetFileTimestamp>Y</preserveTargetFileTimestamp></action>
+</actions><hops><hop><from>Start</from><to>send</to><enabled>Y</enabled><unconditional>Y</unconditional></hop><hop><from>send</from><to>receive</to><enabled>Y</enabled><evaluation>Y</evaluation></hop></hops></workflow>"#,
+            remote = remote.display(),
+            upload = upload.display(),
+            download = download.display()
+        );
+        std::fs::write(&path, xml).unwrap();
+        let imported = import_workflow(&path, &[]).unwrap();
+        let workflow = hoppin_engine::workflow::parse(&imported.definition.to_toml()).unwrap();
+        let result = hoppin_engine::workflow::run(
+            &workflow,
+            &hoppin_engine::runner::RunOptions {
+                base_dir: root,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(result.ok, "{:?}", result.actions);
+        assert_eq!(
+            std::fs::read_to_string(download.join("sales.csv")).unwrap(),
+            "Tokyo,12\n"
+        );
+    }
+
+    #[test]
+    #[ignore = "requires HOPPIN_HOP_SFTP pointing to the pinned Hop SFTP project"]
+    fn imports_official_sftp_connection_actions() {
+        let project = std::path::PathBuf::from(std::env::var_os("HOPPIN_HOP_SFTP").unwrap());
+        let result = import_workflow(
+            &project.join("main-004-sftp-actions-with-connection.hwf"),
+            &[],
+        )
+        .unwrap();
+        assert!(
+            result
+                .definition
+                .actions
+                .iter()
+                .any(|a| matches!(a.kind, ActionKind::SftpPut(_)))
+        );
+        assert!(
+            result
+                .definition
+                .actions
+                .iter()
+                .any(|a| matches!(a.kind, ActionKind::SftpGet(_)))
+        );
+        assert_eq!(
+            hoppin_engine::workflow::parse(&result.definition.to_toml()).unwrap(),
+            result.definition
+        );
+    }
+
+    #[test]
+    fn imports_sftp_metadata_without_persisting_passwords() {
+        let dir = std::env::temp_dir().join(format!("hoppin-sftp-import-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("metadata/sftp-connection")).unwrap();
+        std::fs::write(dir.join("project-config.json"), r#"{"config":{"variables":[{"name":"AUTH","value":"do-not-write-this"},{"name":"SFTP_HOST","value":"127.0.0.1"}]}}"#).unwrap();
+        std::fs::write(dir.join("metadata/sftp-connection/example.json"), r#"{"serverName":"${SFTP_HOST}","serverPort":"22","username":"user","password":"${AUTH}","compression":"none","strictHostKeyChecking":"no"}"#).unwrap();
+        let path = dir.join("test.hwf");
+        let xml = r#"<workflow><name>sftp</name><parameters><parameter><name>SFTP_PASSWORD</name><default_value>parameter-secret</default_value></parameter></parameters><actions>
+<action><name>Start</name><type>SPECIAL</type></action>
+<action><name>send</name><type>SFTPPUT</type><connection>example</connection><sftpdirectory>/upload</sftpdirectory><localdirectory>in</localdirectory><wildcard>.*\.csv</wildcard><createRemoteFolder>Y</createRemoteFolder><preserveTargetFileTimestamp>Y</preserveTargetFileTimestamp><successWhenNoFile>N</successWhenNoFile></action>
+<action><name>receive</name><type>SFTP</type><connection>example</connection><sftpdirectory>/upload</sftpdirectory><targetdirectory>out</targetdirectory><wildcard>.*\.csv</wildcard><createtargetfolder>Y</createtargetfolder><isaddresult>Y</isaddresult></action>
+</actions><hops><hop><from>Start</from><to>send</to><enabled>Y</enabled><unconditional>Y</unconditional></hop><hop><from>send</from><to>receive</to><enabled>Y</enabled><evaluation>Y</evaluation></hop></hops></workflow>"#;
+        std::fs::write(&path, xml).unwrap();
+        let imported = import_workflow(&path, &[]).unwrap();
+        let toml = imported.definition.to_toml();
+        assert!(!toml.contains("do-not-write-this"));
+        assert!(!toml.contains("parameter-secret"));
+        assert!(toml.contains("${AUTH}"));
+        assert!(toml.contains("SFTP_HOST = \"127.0.0.1\""));
+        assert!(
+            imported
+                .notes
+                .iter()
+                .any(|n| n.contains("not added to the workflow result"))
+        );
+        assert_eq!(
+            hoppin_engine::workflow::parse(&toml).unwrap(),
+            imported.definition
+        );
+        let unsafe_xml = xml.replace("<connection>example</connection>", "<servername>host</servername><username>user</username><password>plain-secret</password>");
+        std::fs::write(&path, unsafe_xml).unwrap();
+        let imported = import_workflow(&path, &[]).unwrap();
+        assert!(!imported.definition.to_toml().contains("plain-secret"));
+        assert!(
+            imported
+                .notes
+                .iter()
+                .any(|n| n.contains("password is not copied"))
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn file_actions() {
