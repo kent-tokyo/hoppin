@@ -53,6 +53,8 @@ hoppin hop analyze --env ./environments/dev.json --json ./hop-project > report.j
 
 ## `hoppin hop import`
 
+Regex Evaluation は、文字列全体の一致判定と新しい文字列キャプチャ列を `calc` に変換する。空文字は Hop の既定設定と同じく NULL として扱う。Java と Rust の正規表現は特に Unicode の扱いが異なる場合があるため、移行前に出力を比較する。既存キャプチャ列の置換、文字列以外や書式付きのキャプチャ列、正規等価・コメント・Unix 改行モード、Hop 変数を含むパターンは取り込めない。Hop で列を置換しない場合、出力列名は新しい名前にする。
+
 Select Values が名前を変更せずトリムもしない Timestamp の年を含む書式付き変換を 1 件だけ行う場合、英字と空白だけの不正な文字列のエラー経路では、Hop の JDBC 形式の説明文を再現する。それ以外の変換エラーは Hoppin の説明文を残す。生成する説明文の改行は取り込みを行った OS の形式なので、別の OS に定義を移す場合はエラー文を再確認する。
 
 ```sh

@@ -240,6 +240,7 @@ pub(crate) fn standard(s: &Step, notes: &mut Vec<String>) -> Option<Result<Vec<S
     };
     Some(match s.type_id.as_str() {
         "Calculator" => calculator(s, notes),
+        "RegexEval" => regex_eval(s, notes),
         "StringOperations" => fields(e)
             .into_iter()
             .map(string_operation)
@@ -929,6 +930,117 @@ fn calculator(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>, String>
         });
     }
     Ok(out)
+}
+
+/// Hop Regex Evaluation in the subset that can be represented by calc.
+fn regex_eval(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>, String> {
+    let e = &s.element;
+    let input = txt(e, "matcher").ok_or("no field to match")?;
+    // Preserve whitespace: it is part of the regular expression.
+    let script = e.raw_text_of("script").ok_or("no regular expression")?;
+    if flag(e, "usevar") {
+        return Err("regular expressions with Hop variables are not supported yet".into());
+    }
+    for setting in ["canoneq", "comment", "unix"] {
+        if flag(e, setting) {
+            return Err(format!("regex option `{setting}` is not supported yet"));
+        }
+    }
+    let mut flags = String::new();
+    if flag(e, "caseinsensitive") {
+        flags.push('i');
+    }
+    if flag(e, "multiline") {
+        flags.push('m');
+    }
+    if flag(e, "dotall") {
+        flags.push('s');
+    }
+    let prefix = if flags.is_empty() {
+        String::new()
+    } else {
+        format!("(?{flags})")
+    };
+    let pattern = format!(r"{prefix}\A(?:{script})\z");
+    let compiled = regex::Regex::new(&pattern)
+        .map_err(|err| format!("regular expression is not supported: {err}"))?;
+    let groups = if flag(e, "allowcapturegroups") {
+        fields(e)
+    } else {
+        Vec::new()
+    };
+    if flag(e, "allowcapturegroups") && compiled.captures_len() - 1 != groups.len() {
+        return Err("the number of capture fields does not match the expression".into());
+    }
+    if !groups.is_empty() && flag(e, "replacefields") {
+        return Err("replacing existing capture fields is not supported yet".into());
+    }
+    let result = txt(e, "resultfieldname");
+    let mut names = Vec::new();
+    if let Some(name) = result {
+        names.push(name);
+    }
+    for f in &groups {
+        let name = txt(f, "name").ok_or("a capture field has no name")?;
+        if name == input || names.contains(&name) {
+            return Err(format!("capture field `{name}` overlaps another field"));
+        }
+        if txt(f, "type").is_some_and(|t| t != "String" && t != "None") {
+            return Err(format!("capture field `{name}` is not a string"));
+        }
+        if ["nullif", "ifnull", "format", "group", "decimal", "currency"]
+            .iter()
+            .any(|k| f.raw_text_of(k).is_some_and(|v| !v.is_empty()))
+            || txt(f, "trimtype").is_some_and(|t| t != "none")
+            || ["length", "precision"]
+                .iter()
+                .any(|k| txt(f, k).is_some_and(|v| v != "-1"))
+        {
+            return Err(format!(
+                "capture field `{name}` has unsupported conversion or metadata settings"
+            ));
+        }
+        names.push(name);
+    }
+    if !groups.is_empty() && result == Some(input) {
+        return Err("the match result replaces the input needed by capture fields".into());
+    }
+    // Hop's default treats empty strings as null for string evaluation.
+    let src = column(input);
+    let pattern = text(&pattern);
+    let mut columns = Vec::new();
+    if let Some(name) = result {
+        columns.push((
+            name.to_string(),
+            format!("if(length({src}) = 0, false, coalesce(regex_match({src}, {pattern}), false))"),
+        ));
+    }
+    for (i, field) in groups.iter().enumerate() {
+        let name = txt(field, "name").unwrap();
+        columns.push((
+            name.to_string(),
+            format!(
+                "if(length({src}) = 0, null, regex_extract({src}, {pattern}, {}))",
+                i + 1
+            ),
+        ));
+    }
+    notes.push(format!("{}: Java and Rust regex behavior can differ, especially for Unicode; empty strings follow Hop's default null setting; verify output matches Hop", s.name));
+    if !flag(e, "replacefields") {
+        notes.push(format!(
+            "{}: output field names must be new; Hoppin cannot retain duplicate column names",
+            s.name
+        ));
+    }
+    Ok(vec![StepDef {
+        name: s.name.clone(),
+        kind: if columns.is_empty() {
+            StepKind::Pass
+        } else {
+            StepKind::Calc { columns }
+        },
+        note: None,
+    }])
 }
 
 fn string_operation(f: &Element) -> Result<(String, String), String> {
@@ -2339,3 +2451,7 @@ mod tests {
         assert!(super::string_cut(&f).unwrap_err().contains("32-bit"));
     }
 }
+
+#[cfg(test)]
+#[path = "regex_eval_tests.rs"]
+mod regex_eval_tests;

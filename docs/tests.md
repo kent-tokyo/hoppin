@@ -91,6 +91,8 @@ HOPPIN_HOP_TRANSFORMS=/path/to/apache-hop/integration-tests/transforms \
   cargo test -p hoppin --test hop official_golden_tests -- --ignored
 ```
 
+The `official_golden_tests` filter additionally runs the Regex Evaluation fixture as a separate case; it does not change the identity of the original 73-case set.
+
 For the reference corpus, use Apache Hop commit `f7b464dbf123de6832f79dc0e53a0673066c9d51`. Other Hop versions may change the fixtures.
 
 Two other cases examined under the same conditions are excluded from the passing set: `0006-groupby-basics` differs because Hop returns NaN and Hoppin returns NULL for sample standard deviation of one row; `0084-string-to-timestamp-6306` differs in error descriptions and codes. Tests that require external services or files produced by other runs are outside this comparison.
