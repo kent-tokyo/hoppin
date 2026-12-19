@@ -184,3 +184,29 @@ the same.
 
 See the [2026-12-19 projection results](results-projection-2026-12-19.md) for
 100,000- and 1,000,000-row samples on the dedicated test account.
+
+## Aggregate pushdown versus the ordinary executor
+
+`compare_group.py` creates uniquely named source and destination tables and
+compares aggregate pushdown with the ordinary Hoppin executor. Both use the
+same group-by pipeline, including count, count of a nullable text column,
+distinct decimal count, and decimal sum. Each path is warmed once and the
+execution order alternates. A bidirectional `MINUS` checks all grouped output
+rows after each pair. The script verifies row counts and execution paths and
+records wall times in a new JSON file.
+
+Use the same dedicated Snowflake environment and JDBC helper described above;
+this comparison does not need S3. Verify that policies cannot filter or mask
+the source, intermediate and staging tables. Timings include process startup
+and execution, but not data generation, destination clearing, comparison or
+cleanup. The script removes only tables whose creation it confirmed. A hard
+kill, lost CREATE response or cleanup failure may leave test objects. This is
+not a comparison against Apache Hop or Pentaho, and does not measure memory,
+CPU or warehouse credits.
+
+```bash
+python3 benchmarks/snowflake/compare_group.py \
+  --binary target/release/hoppin --java "$JAVA_HOME/bin/java" \
+  --jdbc-classpath "/tmp/hoppin-projection-classes:/path/to/snowflake-jdbc.jar" \
+  --rows 1000000 --runs 7 --output /tmp/group-results.json
+```
