@@ -385,6 +385,11 @@ fn plan_import(
             for step in file.steps.iter().filter(|s| s.type_id == "FilterRows") {
                 notes.push(format!("{}: verify conditions against Pentaho, especially NULL comparisons and typed constants", step.name));
             }
+            for step in file.steps.iter().filter(|s| s.type_id == "GroupBy") {
+                notes.push(format!("{}: Pentaho groups consecutive rows; Hoppin groups all rows by key and sorts the output. Sort the input by the group fields before migrating and verify downstream row order", step.name));
+                notes.push(format!("{}: verify empty-input behavior: Pentaho's give_back_row setting and Hoppin's global aggregate may produce a different number of rows", step.name));
+                notes.push(format!("{}: verify aggregate types, NULL values, rounding and standard deviation against Pentaho", step.name));
+            }
             (imported.definition.to_toml(), notes, Vec::new())
         }
         hoppin_hop::model::Kind::Workflow => {
@@ -413,6 +418,30 @@ fn plan_import(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pentaho_group_by_reports_semantic_differences() {
+        let dir =
+            std::env::temp_dir().join(format!("hoppin-kettle-group-notes-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let input = dir.join("group.ktr");
+        std::fs::write(&input, r#"<transformation><info><name>groups</name></info>
+<order><hop><from>source</from><to>group</to><enabled>Y</enabled></hop></order>
+<step><name>source</name><type>DataGrid</type><fields><field><name>n</name><type>Integer</type></field></fields><data><line><item>1</item></line></data></step>
+<step><name>group</name><type>GroupBy</type><group/><fields><field><aggregate>total</aggregate><subject>n</subject><type>SUM</type></field></fields></step>
+</transformation>"#).unwrap();
+        let mut planned = Vec::new();
+        plan_import(
+            &input,
+            &dir.join("group.hoppin.toml"),
+            &mut Vec::new(),
+            &mut planned,
+        )
+        .unwrap();
+        assert!(planned[0].1.contains("Pentaho groups consecutive rows"));
+        assert!(planned[0].1.contains("verify empty-input behavior"));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn recognizes_pentaho_xml_roots() {
