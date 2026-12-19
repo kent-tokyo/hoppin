@@ -333,6 +333,21 @@ pub(crate) fn standard(s: &Step, notes: &mut Vec<String>) -> Option<Result<Vec<S
         "MergeRows" => merge_rows(s),
         "DataGrid" | "RowGenerator" => grid(s, notes),
         "RandomValue" => random_value(s, notes),
+        "FileExists" => (|| {
+            if flag(e, "addresultfilenames") {
+                return Err("adding existing files to result filenames is not supported".into());
+            }
+            notes.push(format!("{}: only local file paths are supported; remote URLs, non-text paths and unresolved variables are rejected; relative paths use the Hoppin definition folder", s.name));
+            Ok(vec![step(StepKind::FileExists {
+                column: txt(e, "filenamefield").ok_or("no filename field")?.into(),
+                result: txt(e, "resultfieldname").ok_or("no result field")?.into(),
+                file_type: if flag(e, "includefiletype") {
+                    txt(e, "filetypefieldname").map(str::to_string)
+                } else {
+                    None
+                },
+            })])
+        })(),
         "DetectLastRow" => Ok(vec![step(StepKind::DetectLastRow {
             column: txt(e, "resultfieldname").map(str::to_string),
         })]),

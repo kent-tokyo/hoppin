@@ -491,6 +491,12 @@ pub enum StepKind {
     DetectLastRow {
         column: Option<String>,
     },
+    /// Check a local path in each input row.
+    FileExists {
+        column: String,
+        result: String,
+        file_type: Option<String>,
+    },
     /// The input row and a configured number of copies.
     CloneRows {
         count: i64,
@@ -709,6 +715,7 @@ pub const STEP_TYPES: &[&str] = &[
     "split",
     "split-rows",
     "clone-rows",
+    "file-exists",
     "detect-last-row",
     "json-explode",
     "yaml-fields",
@@ -801,6 +808,7 @@ impl StepKind {
             StepKind::SplitRows { .. } => "split-rows",
             StepKind::DetectLastRow { .. } => "detect-last-row",
             StepKind::CloneRows { .. } => "clone-rows",
+            StepKind::FileExists { .. } => "file-exists",
             StepKind::JsonExplode { .. } => "json-explode",
             StepKind::YamlFields { .. } => "yaml-fields",
             StepKind::CsvFields { .. } => "csv-fields",
@@ -1405,6 +1413,7 @@ pub fn step_keys(ty: &str) -> Option<&'static [&'static str]> {
         ],
         "detect-last-row" => &["column"],
         "clone-rows" => &["count", "count-column", "flag", "number"],
+        "file-exists" => &["column", "result", "file-type"],
         "json-explode" => &["column", "path", "fields", "number", "keep-empty", "keep"],
         "yaml-fields" => &["column", "fields"],
         "json-group" => &["config"],
@@ -2249,6 +2258,11 @@ fn parse_step(t: &Table, n: usize) -> Result<StepDef, String> {
         }
         "detect-last-row" => StepKind::DetectLastRow {
             column: opt("column")?,
+        },
+        "file-exists" => StepKind::FileExists {
+            column: text(req("column")?, "column")?,
+            result: text(req("result")?, "result")?,
+            file_type: opt("file-type")?,
         },
         "clone-rows" => {
             let count_column = opt("count-column")?;
@@ -3525,6 +3539,14 @@ impl PipelineDef {
                     opt(&mut o, "enclosure", enclosure);
                 }
                 StepKind::DetectLastRow { column } => opt(&mut o, "column", column),
+                StepKind::FileExists {
+                    column,
+                    result,
+                    file_type,
+                } => {
+                    let _ = writeln!(o, "column = {}\nresult = {}", q(column), q(result));
+                    opt(&mut o, "file-type", file_type);
+                }
                 StepKind::CloneRows {
                     count,
                     count_column,
