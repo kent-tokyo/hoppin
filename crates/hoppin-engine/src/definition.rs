@@ -631,6 +631,14 @@ pub enum StepKind {
         column: String,
         fields: Vec<(String, String)>,
     },
+    /// Hop Field Splitter with an enclosure, retaining the enclosure.
+    HopFieldSplit {
+        column: String,
+        separator: String,
+        enclosure: String,
+        into: Vec<String>,
+        keep: bool,
+    },
     /// Map CSV columns as declared by Apache Hop.
     CsvFields {
         columns: Vec<String>,
@@ -836,6 +844,7 @@ pub const STEP_TYPES: &[&str] = &[
     "json-explode",
     "yaml-fields",
     "csv-fields",
+    "hop-field-split",
     "json-group",
     "pivot",
     "unpivot",
@@ -933,6 +942,7 @@ impl StepKind {
             StepKind::JsonExplode { .. } => "json-explode",
             StepKind::YamlFields { .. } => "yaml-fields",
             StepKind::CsvFields { .. } => "csv-fields",
+            StepKind::HopFieldSplit { .. } => "hop-field-split",
             StepKind::JsonGroup(_) => "json-group",
             StepKind::Pivot { .. } => "pivot",
             StepKind::Unpivot { .. } => "unpivot",
@@ -1523,6 +1533,7 @@ pub fn step_keys(ty: &str) -> Option<&'static [&'static str]> {
         "select" | "remove" | "rename" | "constant" | "cast" => &["columns"],
         "copy-field" => &["from", "to"],
         "csv-fields" => &["columns", "header"],
+        "hop-field-split" => &["column", "separator", "enclosure", "into", "keep"],
         "filter" => &["condition"],
         "calc" => &["columns"],
         "map" => &["column", "to", "values", "default"],
@@ -2510,6 +2521,29 @@ fn parse_step(t: &Table, n: usize) -> Result<StepDef, String> {
             crate::json::YamlFields::new(column.clone(), fields.clone())
                 .map_err(|e| format!("{what}: {e}"))?;
             StepKind::YamlFields { column, fields }
+        }
+        "hop-field-split" => {
+            let column = text(req("column")?, "column")?;
+            let separator = text(req("separator")?, "separator")?;
+            let enclosure = text(req("enclosure")?, "enclosure")?;
+            let into = list(req("into")?, "into")?;
+            let keep = match get("keep") {
+                None => false,
+                Some(Value::Boolean(v)) => *v,
+                _ => return Err(format!("{what}: keep must be true or false")),
+            };
+            if separator.is_empty() || enclosure.is_empty() || into.is_empty() {
+                return Err(format!(
+                    "{what}: separator, enclosure and output fields must not be empty"
+                ));
+            }
+            StepKind::HopFieldSplit {
+                column,
+                separator,
+                enclosure,
+                into,
+                keep,
+            }
         }
         "csv-fields" => {
             let columns = list(req("columns")?, "columns").map_err(|e| format!("{what}: {e}"))?;
@@ -3844,6 +3878,26 @@ impl PipelineDef {
                         .map(|(a, b)| format!("{} = {}", key(a), q(b)))
                         .collect();
                     let _ = writeln!(o, "fields = {{ {} }}", items.join(", "));
+                }
+                StepKind::HopFieldSplit {
+                    column,
+                    separator,
+                    enclosure,
+                    into,
+                    keep,
+                } => {
+                    let _ = writeln!(
+                        o,
+                        "column = {}\nseparator = {}\nenclosure = {}",
+                        q(column),
+                        q(separator),
+                        q(enclosure)
+                    );
+                    let items: Vec<String> = into.iter().map(|v| q(v)).collect();
+                    let _ = writeln!(o, "into = [{}]", items.join(", "));
+                    if *keep {
+                        let _ = writeln!(o, "keep = true");
+                    }
                 }
                 StepKind::CsvFields { columns, header } => {
                     arr(&mut o, columns);

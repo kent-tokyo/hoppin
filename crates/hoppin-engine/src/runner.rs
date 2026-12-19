@@ -1795,6 +1795,19 @@ fn map_text(k: &StepKind, f: &mut impl FnMut(&str) -> String) -> StepKind {
             number: o(number, f),
             enclosure: enclosure.clone(),
         },
+        StepKind::HopFieldSplit {
+            column,
+            separator,
+            enclosure,
+            into,
+            keep,
+        } => StepKind::HopFieldSplit {
+            column: f(column),
+            separator: f(separator),
+            enclosure: f(enclosure),
+            into: into.iter().map(|v| f(v)).collect(),
+            keep: *keep,
+        },
         StepKind::CsvFields { columns, header } => StepKind::CsvFields {
             columns: columns.iter().map(|v| f(v)).collect(),
             header: *header,
@@ -2435,6 +2448,19 @@ pub(crate) fn transform(step: &StepDef) -> Result<Option<Box<dyn Transform + Sen
             crate::json::YamlFields::new(column.clone(), fields.clone())
                 .map_err(|e| format!("step `{}`: {e}", step.name))?,
         )),
+        StepKind::HopFieldSplit {
+            column,
+            separator,
+            enclosure,
+            into,
+            keep,
+        } => Some(Box::new(crate::hop_field_split::HopFieldSplit::new(
+            column.clone(),
+            separator.clone(),
+            enclosure.clone(),
+            into.clone(),
+            *keep,
+        ))),
         StepKind::CsvFields { columns, header } => Some(Box::new(
             crate::transform::CsvFields::new(columns.clone(), *header),
         )),
