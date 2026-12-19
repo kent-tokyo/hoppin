@@ -142,6 +142,199 @@ fn calc_inputs(
     Ok(())
 }
 
+// Schema inference is intentionally limited to definitions whose column
+// names and order can be established without opening external inputs.
+fn known_schema(
+    def: &PipelineDef,
+    name: &str,
+    active: &mut HashSet<String>,
+    budget: &mut usize,
+) -> Option<Vec<String>> {
+    *budget += 1;
+    if *budget > 1024 || active.len() >= 256 || !active.insert(name.to_string()) {
+        return None;
+    }
+    let result = (|| {
+        let step = def.steps.iter().find(|s| s.name == name)?;
+        let dynamic = |s: &str| s.contains("${");
+        if let StepKind::DataGrid { columns, .. } = &step.kind {
+            return (columns.len() <= 1024 && !columns.iter().any(|n| dynamic(n)))
+                .then(|| columns.clone());
+        }
+        let links = def.links();
+        let incoming: Vec<_> = links.iter().filter(|h| h.to == name).collect();
+        if incoming.is_empty()
+            || incoming
+                .iter()
+                .any(|h| !matches!(h.when, Route::Rows | Route::True))
+        {
+            return None;
+        }
+        let from = |n: &str, active: &mut HashSet<String>, budget: &mut usize| {
+            (incoming.iter().filter(|h| h.from == n).count() == 1)
+                .then(|| known_schema(def, n, active, budget))
+                .flatten()
+        };
+        if let StepKind::Join { left, right, .. } = &step.kind {
+            if dynamic(left) || dynamic(right) || incoming.len() != 2 || left == right {
+                return None;
+            }
+            let a = from(left, active, budget)?;
+            let b = from(right, active, budget)?;
+            if a.len() + b.len() > 1024 {
+                return None;
+            }
+            return Some(
+                join_layout(left, &a, right, &b)
+                    .into_iter()
+                    .map(|(name, _)| name)
+                    .collect(),
+            );
+        }
+        let second = step.kind.second_input();
+        let main: Vec<_> = incoming
+            .iter()
+            .filter(|h| Some(h.from.as_str()) != second)
+            .collect();
+        let mut inputs = main.iter();
+        let first = inputs.next()?;
+        let mut schema = known_schema(def, &first.from, active, budget)?;
+        for hop in inputs {
+            if known_schema(def, &hop.from, active, budget)? != schema {
+                return None;
+            }
+        }
+        if let StepKind::Lookup {
+            from: lookup,
+            values,
+            ..
+        } = &step.kind
+        {
+            if dynamic(lookup) || values.iter().any(|(a, b)| dynamic(a) || dynamic(b)) {
+                return None;
+            }
+            let other = from(lookup, active, budget)?;
+            for (source, target) in values {
+                if !other.contains(source) || schema.contains(target) {
+                    return None;
+                }
+                schema.push(target.clone());
+            }
+            return Some(schema);
+        }
+        if step.kind.is_output() {
+            return Some(schema);
+        }
+        match &step.kind {
+            StepKind::Select { columns } => {
+                if columns.iter().any(|n| dynamic(n) || !schema.contains(n)) {
+                    None
+                } else {
+                    Some(columns.clone())
+                }
+            }
+            StepKind::Remove { columns } => {
+                if columns.iter().any(|n| dynamic(n) || !schema.contains(n)) {
+                    return None;
+                }
+                let removed: HashSet<_> = columns
+                    .iter()
+                    .filter_map(|name| schema.iter().position(|n| n == name))
+                    .collect();
+                Some(
+                    schema
+                        .into_iter()
+                        .enumerate()
+                        .filter_map(|(i, name)| (!removed.contains(&i)).then_some(name))
+                        .collect(),
+                )
+            }
+            StepKind::Rename { columns } => {
+                if columns.iter().any(|(a, b)| dynamic(a) || dynamic(b)) {
+                    return None;
+                }
+                let original = schema.clone();
+                for (old, new) in columns {
+                    let index = original.iter().position(|n| n == old)?;
+                    schema[index] = new.clone();
+                }
+                Some(schema)
+            }
+            StepKind::Constant { columns } => {
+                for (n, _) in columns {
+                    if dynamic(n) || schema.contains(n) {
+                        return None;
+                    }
+                    schema.push(n.clone());
+                }
+                Some(schema)
+            }
+            StepKind::Calc { columns } => {
+                for (n, expr) in columns {
+                    if dynamic(n) || dynamic(expr) {
+                        return None;
+                    }
+                    if !schema.contains(n) {
+                        schema.push(n.clone());
+                    }
+                }
+                Some(schema)
+            }
+            StepKind::Cast { columns } => {
+                if columns
+                    .iter()
+                    .any(|(n, _)| dynamic(n) || !schema.contains(n))
+                {
+                    None
+                } else {
+                    Some(schema)
+                }
+            }
+            StepKind::Filter { .. } | StepKind::Sort { .. } | StepKind::Pass => Some(schema),
+            _ => None,
+        }
+    })()
+    .filter(|schema| schema.len() <= 1024);
+    active.remove(name);
+    result
+}
+
+// The engine keeps all left names, then assigns right names with a
+// case-insensitive collision check and _1, _2, ... suffixes.
+fn join_layout(left: &str, a: &[String], right: &str, b: &[String]) -> Vec<(String, Key)> {
+    let mut result: Vec<_> = a
+        .iter()
+        .map(|column| {
+            (
+                column.clone(),
+                Key {
+                    step: left.into(),
+                    column: column.clone(),
+                },
+            )
+        })
+        .collect();
+    for column in b {
+        let mut output = column.clone();
+        let mut suffix = 1;
+        while result
+            .iter()
+            .any(|(name, _)| name.eq_ignore_ascii_case(&output))
+        {
+            output = format!("{column}_{suffix}");
+            suffix += 1;
+        }
+        result.push((
+            output,
+            Key {
+                step: right.into(),
+                column: column.clone(),
+            },
+        ));
+    }
+    result
+}
+
 fn visit(
     definition: &PipelineDef,
     key: Key,
@@ -159,6 +352,7 @@ fn visit(
     seen.insert(key.clone());
     let mut status = "unknown";
     let mut input_columns: Vec<String> = Vec::new();
+    let mut explicit_dependencies: Option<Vec<Key>> = None;
     let step = definition.steps.iter().find(|step| step.name == key.step);
     if let Some(step) = step {
         let column = &key.column;
@@ -180,6 +374,104 @@ fn visit(
             input_columns.push(column.clone());
         } else {
             match &step.kind {
+                StepKind::Join { left, right, .. } => {
+                    let links = definition.links();
+                    let incoming: Vec<_> = links.iter().filter(|h| h.to == key.step).collect();
+                    if !dynamic(left)
+                        && !dynamic(right)
+                        && left != right
+                        && incoming.len() == 2
+                        && incoming
+                            .iter()
+                            .all(|h| matches!(h.when, Route::Rows | Route::True))
+                        && incoming.iter().any(|h| &h.from == left)
+                        && incoming.iter().any(|h| &h.from == right)
+                        && let (Some(a), Some(b)) = (
+                            known_schema(definition, left, &mut HashSet::new(), &mut 0),
+                            known_schema(definition, right, &mut HashSet::new(), &mut 0),
+                        )
+                    {
+                        if a.len() + b.len() > 1024 {
+                            status = "unknown";
+                        } else if let Some((_, origin)) = join_layout(left, &a, right, &b)
+                            .into_iter()
+                            .find(|(name, _)| name == column)
+                        {
+                            status = "pass";
+                            explicit_dependencies = Some(vec![origin]);
+                        } else {
+                            status = "missing";
+                        }
+                    }
+                }
+                StepKind::Lookup {
+                    from, keys, values, ..
+                } => {
+                    let links = definition.links();
+                    let incoming: Vec<_> = links.iter().filter(|h| h.to == key.step).collect();
+                    if !dynamic(from)
+                        && !values
+                            .iter()
+                            .chain(keys)
+                            .any(|(a, b)| dynamic(a) || dynamic(b))
+                        && incoming
+                            .iter()
+                            .all(|h| matches!(h.when, Route::Rows | Route::True))
+                        && incoming.iter().filter(|h| &h.from == from).count() == 1
+                        && incoming.iter().any(|h| &h.from != from)
+                    {
+                        if let Some((source, _)) =
+                            values.iter().find(|(_, target)| target == column)
+                        {
+                            status = "lookup";
+                            let mut deps = vec![Key {
+                                step: from.clone(),
+                                column: source.clone(),
+                            }];
+                            'keys: for (main_key, lookup_key) in keys {
+                                if deps.len() >= 256 {
+                                    *truncated = true;
+                                    break;
+                                }
+                                let lookup = Key {
+                                    step: from.clone(),
+                                    column: lookup_key.clone(),
+                                };
+                                if !deps.contains(&lookup) {
+                                    deps.push(lookup);
+                                }
+                                for hop in incoming.iter().filter(|h| &h.from != from) {
+                                    let main = Key {
+                                        step: hop.from.clone(),
+                                        column: main_key.clone(),
+                                    };
+                                    if !deps.contains(&main) {
+                                        if deps.len() >= 256 {
+                                            *truncated = true;
+                                            break 'keys;
+                                        }
+                                        deps.push(main);
+                                    }
+                                }
+                            }
+                            explicit_dependencies = Some(deps);
+                        } else {
+                            let main: Vec<_> = incoming
+                                .iter()
+                                .filter(|h| &h.from != from)
+                                .take(257)
+                                .map(|h| Key {
+                                    step: h.from.clone(),
+                                    column: column.clone(),
+                                })
+                                .collect();
+                            if !main.is_empty() {
+                                status = "pass";
+                                explicit_dependencies = Some(main);
+                            }
+                        }
+                    }
+                }
                 StepKind::Select { columns } => {
                     if columns.iter().any(|s| dynamic(s)) {
                         status = "unknown";
@@ -267,7 +559,7 @@ fn visit(
             }
         }
     }
-    let mut dependencies = Vec::new();
+    let mut dependencies = explicit_dependencies.unwrap_or_default();
     if !input_columns.is_empty() {
         let links = definition.links();
         let incoming: Vec<_> = links.iter().filter(|h| h.to == key.step).collect();
@@ -294,6 +586,10 @@ fn visit(
                 }
             }
         }
+    }
+    if dependencies.len() > 256 {
+        dependencies.truncate(256);
+        *truncated = true;
     }
     nodes.push(Node {
         step: key.step,
@@ -447,6 +743,210 @@ to='merge'
                 .iter()
                 .any(|n| n.step == "b" && n.status == "source")
         );
+    }
+
+    const JOIN: &str = r#"
+[[steps]]
+name='left'
+type='data-grid'
+columns=['id', 'Name', 'Name_1']
+rows=[]
+[[steps]]
+name='right'
+type='data-grid'
+columns=['id', 'name', 'name_1', 'other']
+rows=[]
+[[steps]]
+name='join'
+type='join'
+left='left'
+right='right'
+how='cross'
+[[hops]]
+from='left'
+to='join'
+[[hops]]
+from='right'
+to='join'
+"#;
+    #[test]
+    fn join_traces_collisions_using_engine_naming_rules() {
+        for (output, input, column) in [
+            ("Name", "left", "Name"),
+            ("id_1", "right", "id"),
+            ("name_2", "right", "name"),
+            ("name_1_1", "right", "name_1"),
+            ("other", "right", "other"),
+        ] {
+            let answer = run(JOIN, "join", output);
+            assert!(answer.error.is_none(), "{:?}", answer.error);
+            assert_eq!(answer.nodes[0].status, "pass", "{output}");
+            assert_eq!(
+                answer.nodes[0].dependencies,
+                [Key {
+                    step: input.into(),
+                    column: column.into()
+                }]
+            );
+            assert!(
+                answer
+                    .nodes
+                    .iter()
+                    .any(|n| n.step == input && n.column == column && n.status == "source")
+            );
+        }
+        let executable = format!(
+            "{JOIN}\n[[steps]]\nname='out'\ntype='csv-output'\nfile='unused.csv'\n[[hops]]\nfrom='join'\nto='out'\n"
+        );
+        let definition = hoppin_engine::definition::parse(&executable).unwrap();
+        let plan = hoppin_engine::runner::plan(&definition, &Default::default()).unwrap();
+        let index = plan
+            .steps
+            .iter()
+            .position(|step| step.name == "join")
+            .unwrap();
+        let actual: Vec<String> = plan.schemas[index].names().map(str::to_owned).collect();
+        let inferred = known_schema(&definition, "join", &mut HashSet::new(), &mut 0).unwrap();
+        assert_eq!(inferred, actual);
+        assert_eq!(
+            run(JOIN, "join", "does-not-exist").nodes[0].status,
+            "missing"
+        );
+        let external = JOIN.replace(
+            "type='data-grid'\ncolumns=['id', 'Name', 'Name_1']\nrows=[]",
+            "type='csv-input'\nfile='never-read.csv'",
+        );
+        assert_eq!(run(&external, "join", "name_2").nodes[0].status, "unknown");
+    }
+
+    #[test]
+    fn inferred_join_schema_agrees_with_engine_after_transforms() {
+        let src = r#"
+[[steps]]
+name='source'
+type='data-grid'
+columns=['a','b']
+rows=[]
+[[steps]]
+name='rename'
+type='rename'
+columns={a='item'}
+[[steps]]
+name='calc'
+type='calc'
+columns={total='item'}
+[[steps]]
+name='drop'
+type='remove'
+columns=['b']
+[[steps]]
+name='other'
+type='data-grid'
+columns=['item']
+rows=[]
+[[steps]]
+name='join'
+type='join'
+left='drop'
+right='other'
+how='cross'
+[[steps]]
+name='out'
+type='csv-output'
+file='unused.csv'
+[[hops]]
+from='source'
+to='rename'
+[[hops]]
+from='rename'
+to='calc'
+[[hops]]
+from='calc'
+to='drop'
+[[hops]]
+from='drop'
+to='join'
+[[hops]]
+from='other'
+to='join'
+[[hops]]
+from='join'
+to='out'
+"#;
+        let def = hoppin_engine::definition::parse(src).unwrap();
+        let plan = hoppin_engine::runner::plan(&def, &Default::default()).unwrap();
+        let index = plan.steps.iter().position(|s| s.name == "join").unwrap();
+        let actual: Vec<String> = plan.schemas[index].names().map(str::to_owned).collect();
+        assert_eq!(
+            known_schema(&def, "join", &mut HashSet::new(), &mut 0).unwrap(),
+            actual
+        );
+        assert_eq!(actual, ["item", "total", "item_1"]);
+        let answer = run(src, "out", "total");
+        assert!(
+            answer
+                .nodes
+                .iter()
+                .any(|n| n.step == "source" && n.column == "a" && n.status == "source")
+        );
+    }
+
+    #[test]
+    fn lookup_traces_mapped_values_and_main_input_separately() {
+        let src = r#"
+[[steps]]
+name='main'
+type='data-grid'
+columns=['id','amount']
+rows=[]
+[[steps]]
+name='table'
+type='data-grid'
+columns=['id','description']
+rows=[]
+[[steps]]
+name='lookup'
+type='lookup'
+from='table'
+keys=['id']
+values={description='label'}
+defaults={label='unknown'}
+[[hops]]
+from='main'
+to='lookup'
+[[hops]]
+from='table'
+to='lookup'
+"#;
+        let label = run(src, "lookup", "label");
+        assert!(label.error.is_none(), "{:?}", label.error);
+        assert_eq!(label.nodes[0].status, "lookup");
+        assert_eq!(
+            label.nodes[0].dependencies,
+            [
+                Key {
+                    step: "table".into(),
+                    column: "description".into()
+                },
+                Key {
+                    step: "table".into(),
+                    column: "id".into()
+                },
+                Key {
+                    step: "main".into(),
+                    column: "id".into()
+                }
+            ]
+        );
+        let amount = run(src, "lookup", "amount");
+        assert_eq!(
+            amount.nodes[0].dependencies,
+            [Key {
+                step: "main".into(),
+                column: "amount".into()
+            }]
+        );
+        assert!(amount.nodes.iter().all(|n| n.step != "table"));
     }
 
     #[test]

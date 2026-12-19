@@ -128,7 +128,7 @@ export const compose = (p: Pipeline) =>
   });
 export interface ColumnLineageKey { step: string; column: string }
 export interface ColumnLineageNode extends ColumnLineageKey {
-  status: 'pass' | 'computed' | 'source' | 'unverified' | 'missing' | 'unknown';
+  status: 'pass' | 'computed' | 'source' | 'unverified' | 'missing' | 'unknown' | 'lookup';
   dependencies: ColumnLineageKey[];
 }
 export interface ColumnLineageAnswer { nodes: ColumnLineageNode[]; error: string | null; truncated: boolean }
