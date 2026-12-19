@@ -87,6 +87,8 @@ jobs:
           npm run check
           npm test
           npm run build
+      - name: CSV benchmark script tests
+        run: python3 -m unittest discover -s benchmarks/tests -p test_csv_roundtrip_10m.py -v
       - if: steps.changes.outputs.rust == 'true' || steps.changes.outputs.e2e == 'true'
         uses: dtolnay/rust-toolchain@stable
         with:

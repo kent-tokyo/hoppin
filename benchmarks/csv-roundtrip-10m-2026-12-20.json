@@ -1,0 +1,41 @@
+{
+  "version": "hoppin 0.8.4",
+  "revision": "a26b7789fede70b5a8e7452adb0542de43262ba2",
+  "binary_sha256": "5abbb41fd322d7dd8b168c971aa67c631f52302391bf8fc1239ecf5a3eda419a",
+  "platform": "macOS-27.2.1-arm64-arm-64bit-Mach-O",
+  "machine": "arm64",
+  "rows": 10000000,
+  "input_bytes": 291418552,
+  "input_sha256": "a027ec3716fcac8317eb23a0d5ef601dfe4446b58f550c9ad3743157626e012d",
+  "warmup": 1,
+  "runs": 3,
+  "samples": [
+    {
+      "warmup": true,
+      "seconds": 2.6155342079873662,
+      "peak_rss_bytes": 13565952,
+      "output_sha256": "a027ec3716fcac8317eb23a0d5ef601dfe4446b58f550c9ad3743157626e012d"
+    },
+    {
+      "warmup": false,
+      "seconds": 2.6237895419908455,
+      "peak_rss_bytes": 13582336,
+      "output_sha256": "a027ec3716fcac8317eb23a0d5ef601dfe4446b58f550c9ad3743157626e012d"
+    },
+    {
+      "warmup": false,
+      "seconds": 2.6594239999976708,
+      "peak_rss_bytes": 13565952,
+      "output_sha256": "a027ec3716fcac8317eb23a0d5ef601dfe4446b58f550c9ad3743157626e012d"
+    },
+    {
+      "warmup": false,
+      "seconds": 2.6866567909892183,
+      "peak_rss_bytes": 13631488,
+      "output_sha256": "a027ec3716fcac8317eb23a0d5ef601dfe4446b58f550c9ad3743157626e012d"
+    }
+  ],
+  "median_seconds": 2.6594239999976708,
+  "median_peak_rss_bytes": 13582336,
+  "scope": "End-to-end CSV read, two integer casts and CSV write; bytewise hash verified on every run."
+}
