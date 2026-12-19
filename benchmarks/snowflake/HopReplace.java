@@ -1,4 +1,11 @@
 import java.math.BigDecimal;
+import java.io.InputStream;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.security.MessageDigest;
+import java.sql.PreparedStatement;
+import java.util.HexFormat;
+import java.util.UUID;
 import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.ResultSet;
@@ -17,6 +24,16 @@ public final class HopReplace {
         if (!value.matches("[A-Za-z_][A-Za-z0-9_]*(\\.[A-Za-z_][A-Za-z0-9_]*){0,2}"))
             throw new IllegalArgumentException("Invalid table identifier");
         return value;
+    }
+
+    private static String hashFile(String path) throws Exception {
+        MessageDigest digest = MessageDigest.getInstance("SHA-256");
+        try (InputStream input = Files.newInputStream(Path.of(path))) {
+            byte[] buffer = new byte[1024 * 1024];
+            int count;
+            while ((count = input.read(buffer)) != -1) digest.update(buffer, 0, count);
+        }
+        return "sha256:" + HexFormat.of().formatHex(digest.digest());
     }
 
     private static void verify(Statement statement, String table, String period,
@@ -65,6 +82,14 @@ public final class HopReplace {
                 }
                 return;
             }
+            String history = table(required("BENCH_HISTORY_TABLE"));
+            if (history.equalsIgnoreCase(stage) || history.equalsIgnoreCase(target))
+                throw new IllegalArgumentException("History table must be separate");
+            String inputPath = required("BENCH_INPUT");
+            String inputHash = hashFile(inputPath);
+            statement.execute("CREATE TABLE IF NOT EXISTS " + history
+                    + " (LOAD_ID VARCHAR, TARGET_TABLE VARCHAR, PERIOD VARCHAR, SOURCE_FILE VARCHAR, "
+                    + "SOURCE_HASH VARCHAR, ROW_COUNT NUMBER, LOADED_AT TIMESTAMP_TZ DEFAULT CURRENT_TIMESTAMP())");
             verify(statement, stage, period, expectedRows, expectedSum);
             connection.setAutoCommit(false);
             try {
@@ -76,6 +101,16 @@ public final class HopReplace {
                     if (!result.next() || result.getLong(1) != expectedRows
                             || result.getBigDecimal(2).compareTo(expectedSum) != 0)
                         throw new IllegalStateException("Target data failed validation");
+                }
+                try (PreparedStatement record = connection.prepareStatement("INSERT INTO " + history
+                        + " (LOAD_ID, TARGET_TABLE, PERIOD, SOURCE_FILE, SOURCE_HASH, ROW_COUNT) VALUES (?, ?, ?, ?, ?, ?)")) {
+                    record.setString(1, UUID.randomUUID().toString());
+                    record.setString(2, target);
+                    record.setString(3, period);
+                    record.setString(4, inputPath);
+                    record.setString(5, inputHash);
+                    record.setLong(6, expectedRows);
+                    record.executeUpdate();
                 }
                 connection.commit();
             } catch (Exception error) {

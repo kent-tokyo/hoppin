@@ -2,7 +2,7 @@
 set -euo pipefail
 : "${HOP_HOME:?}" "${HOP_JAVA_HOME:?}" "${HOP_PROJECT:?}" "${HOP_JDBC_DIR:?}"
 : "${BENCH_INPUT:?}" "${BENCH_SCHEMA:?}" "${BENCH_STAGE_TABLE:?}" "${BENCH_TARGET_TABLE:?}"
-: "${BENCH_ROWS:?}" "${BENCH_SUM:?}" "${BENCH_JAVA_CLASSES:?}" "${BENCH_JDBC_JAR:?}"
+: "${BENCH_ROWS:?}" "${BENCH_SUM:?}" "${BENCH_HISTORY_TABLE:?}" "${BENCH_JAVA_CLASSES:?}" "${BENCH_JDBC_JAR:?}"
 script_dir=$(cd "$(dirname "$0")" && pwd)
 stage_table="${BENCH_SCHEMA}.${BENCH_STAGE_TABLE}"
 java_args=(--add-opens=java.base/java.nio=ALL-UNNAMED -cp "${BENCH_JAVA_CLASSES}:${BENCH_JDBC_JAR}" HopReplace)

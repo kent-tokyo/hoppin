@@ -44,7 +44,7 @@ and `HOP_JDBC_DIR` for Hop 2.20. The project must provide a connection called
 `HOPPIN_SNOWFLAKE_*` environment variables and Hop connection configuration.
 
 Set `BENCH_INPUT`, `BENCH_SCHEMA`, `BENCH_STAGE_TABLE`, `BENCH_TARGET_TABLE`,
-`BENCH_PERIOD`, `BENCH_ROWS`, and `BENCH_SUM`. The source must contain the
+`BENCH_PERIOD`, `BENCH_ROWS`, `BENCH_SUM`, and `BENCH_HISTORY_TABLE`. The source must contain the
 three CSV columns PERIOD, DESCRIPTION and AMOUNT for one period. The staging
 and target tables must already exist and have compatible columns. Stage and
 target must be distinct. The staging table is truncated on each run. Use only
@@ -53,9 +53,10 @@ use the same script with `verify` as the comparison runner's verification
 command. Input and table parameter values must not contain commas.
 
 Hop uses a Snowflake user stage. Hoppin's tested path uses an S3 external
-stage. The Hop helper checks period, count and sum and performs transactional
-replacement, but does not reproduce Hoppin's load history, fingerprint or
-all data checks. Treat measured differences as descriptive until those semantic
+stage. The Hop helper checks period, count and sum, computes a source hash, and
+records it in a separate benchmark history table within the replacement
+transaction. Its history schema and checks differ from Hoppin and it does not
+compute Hoppin's load fingerprint. Treat measured differences as descriptive until those semantic
 and storage differences are addressed.
 
 For a repeatable input with distinct descriptions and signed decimal amounts,
