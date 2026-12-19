@@ -2865,6 +2865,7 @@ fn select_values(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>, Stri
     let mut out = Vec::new();
     let fields_el = e.child("fields");
     let mut select = Vec::new();
+    let mut selected_fields = Vec::new();
     let mut rename = Vec::new();
     let mut remove = Vec::new();
     let mut casts = Vec::new();
@@ -2877,9 +2878,14 @@ fn select_values(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>, Stri
                 .text_of("name")
                 .ok_or("a field without a name")?
                 .to_string();
-            if let Some(r) = f.text_of("rename").filter(|r| *r != name) {
-                rename.push((name.clone(), r.to_string()));
+            let target = f
+                .text_of("rename")
+                .filter(|r| *r != name)
+                .map(str::to_string);
+            if let Some(r) = &target {
+                rename.push((name.clone(), r.clone()));
             }
+            selected_fields.push((name.clone(), target));
             if f.text_of("length").is_some_and(|l| l != "-2" && l != "-1") {
                 notes.push(format!("{}: field lengths are not applied", s.name));
             }
@@ -2981,22 +2987,44 @@ fn select_values(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>, Stri
             .enumerate()
             .any(|(i, n)| select[..i].contains(n));
     if copies {
+        // A copy writes its target before the final select. Refuse collisions
+        // that would overwrite another selected source or duplicate a name.
+        let mut output_names = std::collections::BTreeSet::new();
+        for (name, target) in &selected_fields {
+            let output = target.as_ref().unwrap_or(name);
+            if !output_names.insert(output) {
+                return Err(format!(
+                    "selecting multiple fields as `{output}` is not supported"
+                ));
+            }
+            if target
+                .as_ref()
+                .is_some_and(|target| select.contains(target))
+            {
+                return Err(format!(
+                    "copy target `{output}` would overwrite a selected source field"
+                ));
+            }
+        }
         // A field selected more than once (each time under another name):
         // copy it with `calc`, then select the new names.
         let mut targets = Vec::new();
         let mut calc = Vec::new();
-        let mut pending = rename.clone();
-        for n in &select {
-            match pending.iter().position(|(f, _)| f == n) {
-                Some(k) => {
-                    let (_, t) = pending.remove(k);
-                    calc.push((t.clone(), column(n)));
-                    targets.push(t);
+        for (name, target) in &selected_fields {
+            if let Some(target) = target {
+                calc.push((target.clone(), column(name)));
+                targets.push(target.clone());
+                // Field renames are handled by the copy; keep metadata renames.
+                if let Some(i) = rename
+                    .iter()
+                    .position(|(from, to)| from == name && to == target)
+                {
+                    rename.remove(i);
                 }
-                None => targets.push(n.clone()),
+            } else {
+                targets.push(name.clone());
             }
         }
-        rename.clear();
         push("copies", StepKind::Calc { columns: calc });
         push("select", StepKind::Select { columns: targets });
     } else if !select.is_empty() && !unspecified {
