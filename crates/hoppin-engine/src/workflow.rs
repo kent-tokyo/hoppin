@@ -27,6 +27,7 @@ pub const ACTION_TYPES: &[&str] = &[
     "sql",
     "snowflake-warehouse",
     "file-exists",
+    "folder-empty",
     "copy-files",
     "sftp-get",
     "sftp-put",
@@ -287,6 +288,12 @@ pub enum ActionKind {
     FileExists {
         file: String,
     },
+    /// Succeeds if the folder contains no matching regular files.
+    FolderEmpty {
+        folder: String,
+        regex: Option<String>,
+        subfolders: bool,
+    },
     /// Send or receive matching files over SFTP.
     SftpGet(Box<SftpAction>),
     SftpPut(Box<SftpAction>),
@@ -415,6 +422,7 @@ impl ActionKind {
             ActionKind::Sql { .. } => "sql",
             ActionKind::SnowflakeWarehouse { .. } => "snowflake-warehouse",
             ActionKind::FileExists { .. } => "file-exists",
+            ActionKind::FolderEmpty { .. } => "folder-empty",
             ActionKind::SftpGet(_) => "sftp-get",
             ActionKind::SftpPut(_) => "sftp-put",
             ActionKind::CopyFiles { .. } => "copy-files",
@@ -631,6 +639,7 @@ pub fn action_keys(ty: &str) -> Option<&'static [&'static str]> {
         "sql" => &["url", "sql", "file"],
         "snowflake-warehouse" => &["warehouse", "operation", "size"],
         "file-exists" => &["file"],
+        "folder-empty" => &["folder", "regex", "subfolders"],
         "sftp-get" | "sftp-put" => &[
             "host",
             "port",
@@ -800,6 +809,20 @@ fn action(t: &Table, i: usize) -> Result<ActionDef, String> {
             }
         }
         "file-exists" => ActionKind::FileExists { file: req("file")? },
+        "folder-empty" => {
+            let regex = opt("regex")?;
+            if let Some(pattern) = &regex
+                && !pattern.contains("${")
+            {
+                regex::Regex::new(&format!(r"\A(?:{pattern})\z"))
+                    .map_err(|e| format!("{what}: invalid `regex`: {e}"))?;
+            }
+            ActionKind::FolderEmpty {
+                folder: req("folder")?,
+                regex,
+                subfolders: flag("subfolders")?,
+            }
+        }
         "sftp-get" | "sftp-put" => {
             let password = opt("password")?;
             if let Some(p) = &password {
@@ -1240,6 +1263,19 @@ impl WorkflowDef {
                 }
                 ActionKind::FileExists { file } => {
                     let _ = writeln!(o, "file = {}", q(file));
+                }
+                ActionKind::FolderEmpty {
+                    folder,
+                    regex,
+                    subfolders,
+                } => {
+                    let _ = writeln!(o, "folder = {}", q(folder));
+                    if let Some(pattern) = regex {
+                        let _ = writeln!(o, "regex = {}", q(pattern));
+                    }
+                    if *subfolders {
+                        let _ = writeln!(o, "subfolders = true");
+                    }
                 }
                 ActionKind::SftpGet(s) | ActionKind::SftpPut(s) => {
                     let _ = writeln!(
@@ -2026,6 +2062,28 @@ impl Ctx<'_> {
                     Err(format!("{} does not exist", p.display()))
                 }
             }
+            ActionKind::FolderEmpty {
+                folder,
+                regex,
+                subfolders,
+            } => {
+                let resolved = self.sub(folder)?;
+                if resolved.contains("://") {
+                    return Err("folder-empty supports local folders only".into());
+                }
+                let path = definition::resolve_path(&resolved, self.base);
+                let pattern = regex.as_ref().map(|r| self.sub(r)).transpose()?;
+                let pattern = pattern
+                    .as_ref()
+                    .map(|r| regex::Regex::new(&format!(r"\A(?:{r})\z")))
+                    .transpose()
+                    .map_err(|e| format!("invalid folder-empty regex: {e}"))?;
+                if folder_has_matching_file(&path, pattern.as_ref(), *subfolders)? {
+                    Err(format!("{} contains a matching file", path.display()))
+                } else {
+                    Ok(format!("{} has no matching files", path.display()))
+                }
+            }
             ActionKind::SftpGet(spec) | ActionKind::SftpPut(spec) => {
                 let port: u16 = self
                     .sub(&spec.port)?
@@ -2634,6 +2692,44 @@ pub(crate) fn wildcard(p: &str, s: &str) -> bool {
     i == p.len()
 }
 
+/// Hop's empty-folder check ignores directories and optionally searches below them.
+fn folder_has_matching_file(
+    folder: &Path,
+    regex: Option<&regex::Regex>,
+    subfolders: bool,
+) -> Result<bool, String> {
+    let meta =
+        std::fs::symlink_metadata(folder).map_err(|e| format!("{}: {e}", folder.display()))?;
+    if !meta.is_dir() {
+        return Err(format!("{} is not a local folder", folder.display()));
+    }
+    let mut pending = vec![folder.to_path_buf()];
+    while let Some(dir) = pending.pop() {
+        for entry in std::fs::read_dir(&dir).map_err(|e| format!("{}: {e}", dir.display()))? {
+            let entry = entry.map_err(|e| format!("{}: {e}", dir.display()))?;
+            let kind = entry
+                .file_type()
+                .map_err(|e| format!("{}: {e}", entry.path().display()))?;
+            if kind.is_symlink() {
+                return Err(format!(
+                    "{}: symbolic links are not supported",
+                    entry.path().display()
+                ));
+            }
+            if kind.is_dir() && subfolders {
+                pending.push(entry.path());
+            }
+            if kind.is_file() {
+                let name = entry.file_name().to_string_lossy().into_owned();
+                if regex.is_none_or(|r| r.is_match(&name)) {
+                    return Ok(true);
+                }
+            }
+        }
+    }
+    Ok(false)
+}
+
 /// Posts `{"text": ..., "workflow": ...}` to a webhook. The URL is left out
 /// of errors (it often holds a token).
 /// A `repeat` action's settings.
@@ -2905,6 +3001,34 @@ mod file_tests {
             ..RunOptions::default()
         };
         run(&def, &opts).unwrap()
+    }
+
+    #[test]
+    fn empty_folder_checks_files_not_directories_and_matches_whole_names() {
+        let dir = std::env::temp_dir().join(format!("hoppin-wf-empty-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("data/sub")).unwrap();
+        let workflow = |extra: &str| {
+            format!("[[actions]]\nname='check'\ntype='folder-empty'\nfolder='data'\n{extra}")
+        };
+        assert!(run_toml(&dir, &workflow("")).ok);
+        std::fs::write(dir.join("data/sub/ab"), "x").unwrap();
+        assert!(run_toml(&dir, &workflow("")).ok);
+        assert!(!run_toml(&dir, &workflow("subfolders=true")).ok);
+        std::fs::write(dir.join("data/abc"), "x").unwrap();
+        assert!(run_toml(&dir, &workflow("regex='a|ab'")).ok);
+        assert!(!run_toml(&dir, &workflow("regex='a|ab'\nsubfolders=true")).ok);
+        let def = parse(&workflow("regex='a|ab'\nsubfolders=true")).unwrap();
+        assert_eq!(parse(&def.to_toml()).unwrap(), def);
+        assert!(parse(&workflow("regex='(?<=x)y'")).is_err());
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink("sub", dir.join("data/link")).unwrap();
+            let result = run_toml(&dir, &workflow("regex='never'"));
+            assert!(!result.ok && result.actions[0].message.contains("symbolic links"));
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(!run_toml(&dir, &workflow("")).ok);
     }
 
     #[test]

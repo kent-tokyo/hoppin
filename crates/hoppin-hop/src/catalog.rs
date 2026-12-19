@@ -206,6 +206,7 @@ pub fn action(type_id: &str) -> Support {
         "WRITE_TO_FILE" => eq("write-file"),
         "SET_VARIABLES" => eq("set-variables"),
         "SIMPLE_EVAL" => eq("check"),
+        "FOLDER_IS_EMPTY" => eq("folder-empty"),
         "EVAL_TABLE_CONTENT" => eq("row-count"),
         "CHECK_DB_CONNECTIONS" => eq("check-db"),
         "FILE_COMPARE" => eq("compare-files"),
@@ -213,8 +214,8 @@ pub fn action(type_id: &str) -> Support {
         "HTTP" => eq("download"),
         "Repeat" => eq("repeat"),
         "EndRepeat" => eq("end-repeat"),
-        "TABLE_EXISTS" | "COLUMNS_EXIST" | "WAIT_FOR_FILE" | "WAIT_FOR_SQL" | "FOLDER_IS_EMPTY"
-        | "ZIP_FILE" | "UNZIP" | "MAIL" | "TRUNCATE_TABLES" | "EVAL_FILES_METRICS" => phase(4),
+        "TABLE_EXISTS" | "COLUMNS_EXIST" | "WAIT_FOR_FILE" | "WAIT_FOR_SQL" | "ZIP_FILE"
+        | "UNZIP" | "MAIL" | "TRUNCATE_TABLES" | "EVAL_FILES_METRICS" => phase(4),
         "SFTP" => eq("sftp-get"),
         "SFTPPUT" => eq("sftp-put"),
         "FTP" | "FTP_PUT" | "FTP_DELETE" | "MYSQL_BULK_LOAD" | "MYSQL_BULK_FILE"
