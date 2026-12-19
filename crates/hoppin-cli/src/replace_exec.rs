@@ -159,10 +159,10 @@ fn execute(p: &Prepared) -> Result<Outcome, String> {
                 "sql_call_count": timings.calls, "success": result.is_ok()});
             let text = serde_json::to_string_pretty(&profile).map_err(|e| e.to_string())?;
             eprintln!("{text}");
-            if let Some(path) = &p.profile_output {
-                if let Err(error) = std::fs::write(path, format!("{text}\n")) {
-                    eprintln!("warning: cannot write profile {path}: {error}");
-                }
+            if let Some(path) = &p.profile_output
+                && let Err(error) = std::fs::write(path, format!("{text}\n"))
+            {
+                eprintln!("warning: cannot write profile {path}: {error}");
             }
         }
         result
