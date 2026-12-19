@@ -69,6 +69,7 @@ hoppin run monthly.toml --check   # ワークフローと実行するパイプ�
 | `snowflake-warehouse` | `warehouse`、`operation`。サイズ変更時は `size` | Snowflake ウェアハウスの状態確認・操作を行います。 |
 | `file-exists` | `file` | ファイルがあれば成功します（ファイル名に `*` と `?` を使えます）。 |
 | `folder-empty` | `folder`、`regex`（省略可）、`subfolders`（既定 `false`） | 名前全体が正規表現に一致するファイルがなければ成功します。空のサブフォルダーはファイルとして数えません。シンボリックリンクとリモートフォルダーは未対応です。 |
+| `file-metrics` | `source`、`metric`（`count` または `size`）、`is`、`value`、省略可能な `regex`、`subfolders`、`scale`（`bytes`、`kbytes`、`mbytes`、`gbytes`） | 一致するローカルファイルの件数または合計サイズを比較します。ファイルを直接指定すると `regex` は使われません。存在しないファイルとシンボリックリンクは失敗します。 |
 | `copy-files` | `files`, `to`, `if-exists`, `subfolders`, `to-file` | 一致したファイルをフォルダー `to` にコピーします。同名のファイルがあるときは `if-exists = "fail"`（既定、失敗）、`"overwrite"`（上書き）、`"skip"`（残して次へ）、`"rename"`（`name_1.csv` などの別名）。`overwrite = true` は `"overwrite"` と同じです。`subfolders = true` で下のフォルダーのファイルも、`to` の下の同じフォルダーへコピーします。`to-file = true` では `to` がコピー先のファイル名です（一致するファイルは 1 つ）。 |
 | `move-files` | 同上 | 一致したファイルを同じ設定で移動します。 |
 | `delete-files` | `files`、`subfolders` | 一致したファイルを削除します。`subfolders = true` なら下のフォルダーも対象にします。 |

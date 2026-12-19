@@ -654,6 +654,74 @@ fn action(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<Actio
         "FILE_EXISTS" => ActionKind::FileExists {
             file: required(e, "filename")?,
         },
+        "EVAL_FILES_METRICS" => {
+            if e.text_of("source_files").is_some_and(|v| v != "files") {
+                return Err(
+                    "file metrics from result rows or result filenames are not supported yet"
+                        .into(),
+                );
+            }
+            let sources = fields(e);
+            let [source] = sources.as_slice() else {
+                return Err("file metrics need exactly one explicit file or folder".into());
+            };
+            let source_path = required(source, "source_filefolder")?;
+            if source_path.contains("://") {
+                return Err("file metrics support local files only".into());
+            }
+            let regex = source
+                .text_of("wildcard")
+                .filter(|v| !v.is_empty())
+                .map(str::to_string);
+            if let Some(pattern) = &regex
+                && !pattern.contains("${")
+            {
+                regex::Regex::new(&format!(r"\A(?:{pattern})\z"))
+                    .map_err(|err| format!("unsupported file wildcard `{pattern}`: {err}"))?;
+            }
+            let size = match e.text_of("evaluation_type").unwrap_or("size") {
+                "size" => true,
+                "count" => false,
+                other => return Err(format!("file metric `{other}` is not supported")),
+            };
+            let scale = if size {
+                match e.text_of("scale").unwrap_or("bytes") {
+                    "bytes" => 1,
+                    "kbytes" => 1024,
+                    "mbytes" => 1024 * 1024,
+                    "gbytes" => 1024 * 1024 * 1024,
+                    other => return Err(format!("file metric scale `{other}` is not supported")),
+                }
+            } else {
+                1
+            };
+            let is = match e.text_of("successnumbercondition").unwrap_or("equal") {
+                "equal" => Compare::Equal,
+                "different" => Compare::NotEqual,
+                "smaller" => Compare::Less,
+                "smallequal" => Compare::LessOrEqual,
+                "greater" => Compare::Greater,
+                "greaterequal" => Compare::GreaterOrEqual,
+                other => {
+                    return Err(format!(
+                        "file metric condition `{other}` is not supported yet"
+                    ));
+                }
+            };
+            notes.push(format!("{name}: file metrics support one local source only; symbolic links are unsupported, missing files fail, and comparison precision is limited"));
+            if regex.is_some() {
+                notes.push(format!("{name}: Java and Rust regex matching can differ for Unicode; verify the wildcard"));
+            }
+            ActionKind::FileMetrics {
+                source: source_path,
+                regex,
+                subfolders: yes(source, "include_subFolders"),
+                size,
+                scale,
+                is,
+                value: required(e, "comparevalue")?,
+            }
+        }
         "FOLDER_IS_EMPTY" => {
             let folder = required(e, "foldername")?;
             if folder.contains("://") {
@@ -1346,6 +1414,18 @@ fn each_text(k: &mut ActionKind, f: &dyn Fn(&str) -> String) {
             }
         }
         ActionKind::FileExists { file } => g(file),
+        ActionKind::FileMetrics {
+            source,
+            regex,
+            value,
+            ..
+        } => {
+            g(source);
+            if let Some(pattern) = regex {
+                g(pattern);
+            }
+            g(value);
+        }
         ActionKind::FolderEmpty { folder, regex, .. } => {
             g(folder);
             if let Some(pattern) = regex {
@@ -1658,6 +1738,115 @@ mod import_tests {
         );
         let remote = HopFile::parse(remote.as_bytes()).unwrap();
         assert!(convert(&remote, &Project::find(&dir.join("w.hwf")), &dir, &[]).is_err());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    #[ignore = "requires HOPPIN_HOP_ACTIONS pointing to the pinned Hop actions project"]
+    fn official_file_metric_action_counts_matching_files() {
+        let source = std::path::PathBuf::from(
+            std::env::var_os("HOPPIN_HOP_ACTIONS").expect("set HOPPIN_HOP_ACTIONS"),
+        );
+        let mut file = HopFile::read(&source.join("main-0013-evaluate-files-metrics.hwf")).unwrap();
+        file.steps
+            .retain(|s| s.name == "Start" || s.name == "2 files");
+        assert_eq!(file.steps.len(), 2);
+        let action = file.steps.iter_mut().find(|s| s.name == "2 files").unwrap();
+        assert_eq!(action.type_id, "EVAL_FILES_METRICS");
+        let field = action
+            .element
+            .children
+            .iter_mut()
+            .find(|e| e.name == "fields")
+            .unwrap()
+            .children
+            .iter_mut()
+            .find(|e| e.name == "field")
+            .unwrap();
+        let path = field
+            .children
+            .iter_mut()
+            .find(|e| e.name == "source_filefolder")
+            .unwrap();
+        assert_eq!(path.text, "${PROJECT_HOME}/files-0013/");
+        path.text = "data".into();
+        action.variables.clear();
+        file.hops = vec![crate::model::Hop {
+            from: "Start".into(),
+            to: "2 files".into(),
+            enabled: true,
+            condition: crate::model::Condition::Always,
+        }];
+        let dir = std::env::temp_dir().join(format!(
+            "hoppin-official-file-metric-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("data")).unwrap();
+        for name in ["empty.txt", "10-bytes.txt"] {
+            std::fs::copy(
+                source.join("files-0013").join(name),
+                dir.join("data").join(name),
+            )
+            .unwrap();
+        }
+        let imported = convert(&file, &Project::find(&dir.join("w.hwf")), &dir, &[]).unwrap();
+        let def = hoppin_engine::workflow::parse(&imported.definition.to_toml()).unwrap();
+        let options = hoppin_engine::runner::RunOptions {
+            base_dir: dir.clone(),
+            ..Default::default()
+        };
+        assert!(hoppin_engine::workflow::run(&def, &options).unwrap().ok);
+        std::fs::remove_file(dir.join("data/empty.txt")).unwrap();
+        assert!(!hoppin_engine::workflow::run(&def, &options).unwrap().ok);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn imports_and_runs_explicit_file_metrics() {
+        let dir =
+            std::env::temp_dir().join(format!("hoppin-hop-file-metrics-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("data")).unwrap();
+        std::fs::write(dir.join("data/one.txt"), b"abc").unwrap();
+        let xml = r#"<workflow><name>w</name><actions><action><name>Start</name><type>SPECIAL</type></action>
+        <action><name>check</name><type>EVAL_FILES_METRICS</type><fields><field><source_filefolder>data</source_filefolder>
+        <wildcard>.*[.]txt</wildcard><include_subFolders>N</include_subFolders></field></fields>
+        <source_files>files</source_files><evaluation_type>size</evaluation_type><scale>bytes</scale>
+        <successnumbercondition>equal</successnumbercondition><comparevalue>3</comparevalue></action></actions>
+        <hops><hop><from>Start</from><to>check</to><enabled>Y</enabled><unconditional>Y</unconditional></hop></hops></workflow>"#;
+        let file = HopFile::parse(xml.as_bytes()).unwrap();
+        let imported = convert(&file, &Project::find(&dir.join("w.hwf")), &dir, &[]).unwrap();
+        assert!(imported.notes.iter().any(|n| n.contains("symbolic links")));
+        let text = imported.definition.to_toml();
+        let def = hoppin_engine::workflow::parse(&text).unwrap();
+        assert_eq!(def.to_toml(), text);
+        let options = hoppin_engine::runner::RunOptions {
+            base_dir: dir.clone(),
+            ..Default::default()
+        };
+        assert!(hoppin_engine::workflow::run(&def, &options).unwrap().ok);
+        std::fs::write(dir.join("data/two.txt"), b"x").unwrap();
+        assert!(!hoppin_engine::workflow::run(&def, &options).unwrap().ok);
+        let unsupported = xml.replace(
+            "<source_files>files</source_files>",
+            "<source_files>filenamesresult</source_files>",
+        );
+        let unsupported = HopFile::parse(unsupported.as_bytes()).unwrap();
+        assert!(convert(&unsupported, &Project::find(&dir.join("w.hwf")), &dir, &[]).is_err());
+        for modified in [
+            xml.replace(
+                "</field></fields>",
+                "</field><field><source_filefolder>data</source_filefolder></field></fields>",
+            ),
+            xml.replace(
+                "<successnumbercondition>equal</successnumbercondition>",
+                "<successnumbercondition>between</successnumbercondition>",
+            ),
+        ] {
+            let unsupported = HopFile::parse(modified.as_bytes()).unwrap();
+            assert!(convert(&unsupported, &Project::find(&dir.join("w.hwf")), &dir, &[]).is_err());
+        }
         std::fs::remove_dir_all(dir).unwrap();
     }
 
