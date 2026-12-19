@@ -127,7 +127,16 @@ pub fn convert(
     for s in order {
         match step(s, &mut notes, &mut db).map(split_repeated) {
             Ok(mut v) => {
-                if adds_columns(&s.type_id) && fed_only_by_empty_rows(file, &s.name) {
+                let replaces_empty_row = s.type_id == "SystemInfo"
+                    && s.element.child("fields").is_some_and(|fields| {
+                        fields
+                            .children_named("field")
+                            .any(|field| field.text_of("name") == Some("row"))
+                    });
+                if adds_columns(&s.type_id)
+                    && fed_only_by_empty_rows(file, &s.name)
+                    && !replaces_empty_row
+                {
                     // Hop's empty rows have no `row` column: drop the one
                     // Hoppin added once this step has columns of its own.
                     v.push(StepDef {
@@ -2184,6 +2193,7 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
         }
         "Dummy" => one(StepKind::Pass),
         "GetVariable" => get_variable(s, db.fed.contains(&s.name)),
+        "SystemInfo" => system_info(s, db.fed.contains(&s.name), &mut note),
         "GetFileNames" => get_file_names(s, &mut note),
         "Rest" => rest(s, &mut note),
         "Http" | "HttpPost" => http_client(s, s.type_id == "HttpPost", &mut note),
@@ -3788,6 +3798,104 @@ fn json_in_field_rows(
     Ok(Some(out))
 }
 
+/// Hop SystemInfo date values are local civil timestamps. Unimplemented
+/// values are rejected rather than approximating pipeline start or JVM state.
+fn system_info(s: &Step, fed: bool, note: &mut dyn FnMut(String)) -> Result<Vec<StepDef>, String> {
+    let mut columns = Vec::new();
+    let fields = s
+        .element
+        .child("fields")
+        .ok_or("no system information fields")?;
+    for field in fields.children_named("field") {
+        let name = field
+            .text_of("name")
+            .ok_or("a system information field has no name")?
+            .to_string();
+        if columns.iter().any(|(existing, _)| existing == &name) {
+            return Err(format!("duplicate system information field `{name}`"));
+        }
+        let kind = field
+            .text_of("type")
+            .ok_or_else(|| format!("field `{name}` has no system information type"))?;
+        let date = match kind {
+            "yesterday start" | "yesterday end" => Some("add_days(today(), -1)"),
+            "today start" | "today end" => Some("today()"),
+            "tomorrow start" | "tomorrow end" => Some("add_days(today(), 1)"),
+            "last month start" | "last month end" => Some("add_months(today(), -1)"),
+            "this month start" | "this month end" => Some("today()"),
+            "next month start" | "next month end" => Some("add_months(today(), 1)"),
+            "system date (variable)" => None,
+            other => {
+                return Err(format!(
+                    "system information type `{other}` is not supported yet"
+                ));
+            }
+        };
+        let pattern = "yyyy-MM-dd HH:mm:ss.SSS";
+        let expression = if let Some(date) = date {
+            let day = if kind.contains("month start") {
+                format!("first_day({date})")
+            } else if kind.contains("month end") {
+                format!("last_day({date})")
+            } else {
+                date.to_string()
+            };
+            if kind.ends_with(" end") {
+                format!(
+                    "to_timestamp(concat(format_date({day}, 'yyyy-MM-dd'), ' 23:59:59.999'), '{pattern}')"
+                )
+            } else {
+                format!("to_timestamp({day})")
+            }
+        } else {
+            format!("to_timestamp(format_date(now(), '{pattern}'), '{pattern}')")
+        };
+        columns.push((name, expression));
+    }
+    if columns.is_empty() {
+        return Err("no system information fields".into());
+    }
+    note("SystemInfo uses Hoppin local time; verify the Hop JVM time zone and daylight-saving boundaries".into());
+    if fed {
+        note("SystemInfo fields replace input columns with the same name in Hoppin; check for duplicate names".into());
+        return Ok(vec![StepDef {
+            name: s.name.clone(),
+            kind: StepKind::Calc { columns },
+            note: None,
+        }]);
+    }
+    let mut seed = "__hoppin_system_seed".to_string();
+    while columns
+        .iter()
+        .any(|(name, _)| name.eq_ignore_ascii_case(&seed))
+    {
+        seed.push('_');
+    }
+    Ok(vec![
+        StepDef {
+            name: named(&s.name, "seed"),
+            kind: StepKind::DataGrid {
+                columns: vec![seed.clone()],
+                rows: vec![vec!["1".into()]],
+                repeat: 1,
+            },
+            note: None,
+        },
+        StepDef {
+            name: s.name.clone(),
+            kind: StepKind::Calc { columns },
+            note: None,
+        },
+        StepDef {
+            name: named(&s.name, "remove seed"),
+            kind: StepKind::Remove {
+                columns: vec![seed],
+            },
+            note: None,
+        },
+    ])
+}
+
 /// Get variables: one row of `${...}` values when nothing feeds it (a
 /// `data-grid`), the values added to each row otherwise (a `constant`);
 /// then a `cast` for typed fields.
@@ -5154,6 +5262,156 @@ mod tests {
             .unwrap()
             .note;
         assert_eq!(note.as_deref(), Some("説明\n二行目 & 注意 "));
+    }
+
+    #[test]
+    fn system_info_import_runs_as_source_and_per_input_row() {
+        use hoppin_core::data::Value;
+        use std::sync::Arc;
+        let dir = std::env::temp_dir().join(format!("hoppin-system-info-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("system.hpl");
+        let fields = [
+            ("day_start", "today start"),
+            ("day_end", "today end"),
+            ("tomorrow", "tomorrow start"),
+            ("month_start", "this month start"),
+            ("month_end", "this month end"),
+            ("now", "system date (variable)"),
+        ]
+        .into_iter()
+        .map(|(name, kind)| format!("<field><name>{name}</name><type>{kind}</type></field>"))
+        .collect::<String>();
+        let run = |input: &str, input_hop: &str, fields: &str| {
+            let xml = format!(
+                r#"<pipeline><info><name>system</name></info><order>{input_hop}
+<hop><from>info</from><to>out</to><enabled>Y</enabled></hop></order>{input}
+<transform><name>info</name><type>SystemInfo</type><fields>{fields}</fields></transform>
+<transform><name>out</name><type>TextFileOutput</type><separator>,</separator><header>Y</header><file><name>out</name><extention>csv</extention></file></transform></pipeline>"#
+            );
+            let file = HopFile::parse(xml.as_bytes()).unwrap();
+            let imported = convert(&file, &Project::find(&path), &dir, &[]).unwrap();
+            let definition =
+                hoppin_engine::definition::parse(&imported.definition.to_toml()).unwrap();
+            let capture = Arc::new(hoppin_engine::runner::Capture::new("out"));
+            let options = hoppin_engine::runner::RunOptions {
+                base_dir: dir.clone(),
+                capture: Some(capture.clone()),
+                ..Default::default()
+            };
+            hoppin_engine::runner::run(&definition, &options).unwrap();
+            let schema = capture.schema.lock().unwrap().clone().unwrap();
+            let rows = capture.rows.lock().unwrap().clone();
+            (schema, rows)
+        };
+        let (schema, rows) = run("", "", &fields);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(
+            schema
+                .fields
+                .iter()
+                .map(|f| f.name.as_str())
+                .collect::<Vec<_>>(),
+            [
+                "day_start",
+                "day_end",
+                "tomorrow",
+                "month_start",
+                "month_end",
+                "now"
+            ]
+        );
+        let timestamps: Vec<_> = rows[0]
+            .iter()
+            .map(|value| match value {
+                Value::Timestamp(t) => *t,
+                other => panic!("expected timestamp, got {other:?}"),
+            })
+            .collect();
+        assert_eq!(
+            (
+                timestamps[0].hour,
+                timestamps[0].minute,
+                timestamps[0].second,
+                timestamps[0].nanos
+            ),
+            (0, 0, 0, 0)
+        );
+        assert_eq!(timestamps[0].date, timestamps[1].date);
+        assert_eq!(
+            (
+                timestamps[1].hour,
+                timestamps[1].minute,
+                timestamps[1].second,
+                timestamps[1].nanos
+            ),
+            (23, 59, 59, 999_000_000)
+        );
+        assert!(timestamps[2].date > timestamps[0].date);
+        assert_eq!(timestamps[3].date.day, 1);
+        assert_eq!(timestamps[3].date.month, timestamps[4].date.month);
+        assert_eq!((timestamps[4].hour, timestamps[4].nanos), (23, 999_000_000));
+        assert_eq!(timestamps[5].nanos % 1_000_000, 0);
+        let month_fields = [
+            "last month start",
+            "last month end",
+            "this month start",
+            "this month end",
+            "next month start",
+            "next month end",
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(i, kind)| format!("<field><name>m{i}</name><type>{kind}</type></field>"))
+        .collect::<String>();
+        let (_, month_rows) = run("", "", &month_fields);
+        let months: Vec<_> = month_rows[0]
+            .iter()
+            .map(|value| match value {
+                Value::Timestamp(t) => *t,
+                other => panic!("expected timestamp, got {other:?}"),
+            })
+            .collect();
+        for pair in months.as_chunks::<2>().0 {
+            assert_eq!(pair[0].date.day, 1);
+            assert_eq!(
+                (pair[0].date.year, pair[0].date.month),
+                (pair[1].date.year, pair[1].date.month)
+            );
+            assert!(pair[0] < pair[1]);
+            assert_eq!(
+                (pair[1].hour, pair[1].minute, pair[1].second, pair[1].nanos),
+                (23, 59, 59, 999_000_000)
+            );
+        }
+        assert!(months[0] < months[2] && months[2] < months[4]);
+        let input = r#"<transform><name>grid</name><type>DataGrid</type><fields><field><name>item</name><type>String</type></field></fields><data><line><item>A</item></line><line><item>B</item></line></data></transform>"#;
+        let hop = "<hop><from>grid</from><to>info</to><enabled>Y</enabled></hop>";
+        let (_, rows) = run(
+            input,
+            hop,
+            "<field><name>date</name><type>today start</type></field>",
+        );
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0][0], Value::Text("A".into()));
+        assert_eq!(rows[1][0], Value::Text("B".into()));
+        let empty =
+            r#"<transform><name>grid</name><type>RowGenerator</type><limit>1</limit></transform>"#;
+        let (schema, rows) = run(
+            empty,
+            hop,
+            "<field><name>row</name><type>today start</type></field>",
+        );
+        assert_eq!(schema.fields.len(), 1);
+        assert_eq!(schema.fields[0].name, "row");
+        assert!(matches!(rows[0][0], Value::Timestamp(_)));
+        let unsupported = HopFile::parse(b"<pipeline><info><name>x</name></info><transform><name>info</name><type>SystemInfo</type><fields><field><name>t</name><type>system date (fixed)</type></field></fields></transform></pipeline>").unwrap();
+        assert!(
+            convert(&unsupported, &Project::find(&path), &dir, &[])
+                .unwrap_err()
+                .contains("system date (fixed)")
+        );
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
