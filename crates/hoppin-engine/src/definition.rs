@@ -57,6 +57,10 @@ pub struct PipelineDef {
     pub layout: Layout,
     /// Annotations on the editor canvas; they do not affect execution.
     pub canvas_notes: Vec<CanvasNote>,
+    /// Descriptions of individual settings; not used when running.
+    pub setting_notes: Vec<SettingNote>,
+    /// Comments from an imported XML source; not used when running.
+    pub source_comments: Vec<SourceComment>,
 }
 
 /// A canvas annotation. The original Hop element is retained as JSON so
@@ -104,6 +108,84 @@ pub fn write_canvas_notes(out: &mut String, notes: &[CanvasNote]) {
         }
         if let Some(source) = &note.hop_source {
             let _ = writeln!(out, "hop_source = {}", q(source));
+        }
+    }
+}
+
+/// A description attached to a step or action setting.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SettingNote {
+    pub step: String,
+    pub key: String,
+    pub text: String,
+}
+
+pub fn parse_setting_notes(value: &Value) -> Result<Vec<SettingNote>, String> {
+    let notes: Vec<SettingNote> = value
+        .clone()
+        .try_into()
+        .map_err(|e| format!("setting_notes: {e}"))?;
+    let mut seen = BTreeSet::new();
+    for note in &notes {
+        if note.step.is_empty() || note.key.is_empty() {
+            return Err("setting_notes: step and key must not be empty".into());
+        }
+        if !seen.insert((&note.step, &note.key)) {
+            return Err(format!(
+                "setting_notes: duplicate description for `{}` / `{}`",
+                note.step, note.key
+            ));
+        }
+    }
+    Ok(notes)
+}
+
+pub fn write_setting_notes(out: &mut String, notes: &[SettingNote]) {
+    for note in notes {
+        let _ = writeln!(
+            out,
+            "\n[[setting_notes]]\nstep = {}\nkey = {}\ntext = {}",
+            q(&note.step),
+            q(&note.key),
+            q(&note.text)
+        );
+    }
+}
+
+/// An XML source comment and its approximate position in the original tree.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SourceComment {
+    pub parent: String,
+    pub before_child: usize,
+    pub text_offset: usize,
+    pub text: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub generated_header: bool,
+}
+
+pub fn parse_source_comments(value: &Value) -> Result<Vec<SourceComment>, String> {
+    value
+        .clone()
+        .try_into()
+        .map_err(|e| format!("source_comments: {e}"))
+}
+
+pub fn write_source_comments(out: &mut String, comments: &[SourceComment]) {
+    for comment in comments {
+        let _ = writeln!(
+            out,
+            "\n[[source_comments]]\nparent = {}\nbefore_child = {}\ntext_offset = {}\ntext = {}",
+            q(&comment.parent),
+            comment.before_child,
+            comment.text_offset,
+            serde_json::to_string(&comment.text)
+                .expect("strings are JSON serializable")
+                .replace('\u{7f}', "\\u007f")
+        );
+        if comment.generated_header {
+            out.push_str("generated_header = true\n");
         }
     }
 }
@@ -491,6 +573,12 @@ pub enum StepKind {
     DetectLastRow {
         column: Option<String>,
     },
+    /// Check a local path in each input row.
+    FileExists {
+        column: String,
+        result: String,
+        file_type: Option<String>,
+    },
     /// The input row and a configured number of copies.
     CloneRows {
         count: i64,
@@ -709,6 +797,7 @@ pub const STEP_TYPES: &[&str] = &[
     "split",
     "split-rows",
     "clone-rows",
+    "file-exists",
     "detect-last-row",
     "json-explode",
     "yaml-fields",
@@ -801,6 +890,7 @@ impl StepKind {
             StepKind::SplitRows { .. } => "split-rows",
             StepKind::DetectLastRow { .. } => "detect-last-row",
             StepKind::CloneRows { .. } => "clone-rows",
+            StepKind::FileExists { .. } => "file-exists",
             StepKind::JsonExplode { .. } => "json-explode",
             StepKind::YamlFields { .. } => "yaml-fields",
             StepKind::CsvFields { .. } => "csv-fields",
@@ -1055,6 +1145,8 @@ pub fn parse(src: &str) -> Result<PipelineDef, String> {
         "hops",
         "layout",
         "canvas_notes",
+        "setting_notes",
+        "source_comments",
     ];
     for k in root.keys() {
         if !TOP.contains(&k.as_str()) {
@@ -1190,6 +1282,16 @@ pub fn parse(src: &str) -> Result<PipelineDef, String> {
         canvas_notes: root
             .get("canvas_notes")
             .map(parse_canvas_notes)
+            .transpose()?
+            .unwrap_or_default(),
+        setting_notes: root
+            .get("setting_notes")
+            .map(parse_setting_notes)
+            .transpose()?
+            .unwrap_or_default(),
+        source_comments: root
+            .get("source_comments")
+            .map(parse_source_comments)
             .transpose()?
             .unwrap_or_default(),
     })
@@ -1405,6 +1507,7 @@ pub fn step_keys(ty: &str) -> Option<&'static [&'static str]> {
         ],
         "detect-last-row" => &["column"],
         "clone-rows" => &["count", "count-column", "flag", "number"],
+        "file-exists" => &["column", "result", "file-type"],
         "json-explode" => &["column", "path", "fields", "number", "keep-empty", "keep"],
         "yaml-fields" => &["column", "fields"],
         "json-group" => &["config"],
@@ -2249,6 +2352,11 @@ fn parse_step(t: &Table, n: usize) -> Result<StepDef, String> {
         }
         "detect-last-row" => StepKind::DetectLastRow {
             column: opt("column")?,
+        },
+        "file-exists" => StepKind::FileExists {
+            column: text(req("column")?, "column")?,
+            result: text(req("result")?, "result")?,
+            file_type: opt("file-type")?,
         },
         "clone-rows" => {
             let count_column = opt("count-column")?;
@@ -3525,6 +3633,14 @@ impl PipelineDef {
                     opt(&mut o, "enclosure", enclosure);
                 }
                 StepKind::DetectLastRow { column } => opt(&mut o, "column", column),
+                StepKind::FileExists {
+                    column,
+                    result,
+                    file_type,
+                } => {
+                    let _ = writeln!(o, "column = {}\nresult = {}", q(column), q(result));
+                    opt(&mut o, "file-type", file_type);
+                }
                 StepKind::CloneRows {
                     count,
                     count_column,
@@ -4025,6 +4141,8 @@ impl PipelineDef {
             }
         }
         write_canvas_notes(&mut o, &self.canvas_notes);
+        write_setting_notes(&mut o, &self.setting_notes);
+        write_source_comments(&mut o, &self.source_comments);
         let placed: Vec<_> = self
             .layout
             .iter()

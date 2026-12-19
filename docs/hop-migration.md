@@ -90,6 +90,8 @@ CSV input assigns declared fields by matching header names first and then assign
 
 Calculator `BASE64_DECODE` retains declared String, Boolean, Integer and Number output types, including for subsequent calculations in the same transform. Other decoded types stop import. Hoppin uses its own text-to-type conversions; check locale-specific formats and invalid input handling against Hop.
 
+Hop File exists becomes `file-exists`: local paths are resolved relative to the Hoppin definition, and the existence and optional type columns are retained. Remote VFS URLs, non-text paths and unresolved variables reject rows; adding filenames to Hop result files stops import. Verify relative paths against the original working directory.
+
 ## `hoppin hop compare`
 
 ```sh

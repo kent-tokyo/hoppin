@@ -1177,6 +1177,124 @@ impl Transform for DetectLastRow {
     }
 }
 
+/// Checks local filesystem paths supplied in an input column.
+pub struct FileExists {
+    column: String,
+    result: String,
+    file_type: Option<String>,
+    base_dir: std::path::PathBuf,
+    index: Option<usize>,
+}
+
+impl FileExists {
+    pub fn new(
+        column: String,
+        result: String,
+        file_type: Option<String>,
+        base_dir: std::path::PathBuf,
+    ) -> Self {
+        Self {
+            column,
+            result,
+            file_type,
+            base_dir,
+            index: None,
+        }
+    }
+}
+
+impl Transform for FileExists {
+    fn output_schema(&mut self, input: &Schema) -> Result<Schema, DataError> {
+        self.index = Some(
+            input
+                .index_of(&self.column)
+                .ok_or_else(|| missing(&self.column, input))?,
+        );
+        let mut fields = input.fields.clone();
+        fields.push(Field::new(self.result.clone(), DataType::Boolean));
+        if let Some(name) = &self.file_type {
+            fields.push(Field::new(name.clone(), DataType::String));
+        }
+        let mut seen = std::collections::HashSet::new();
+        if let Some(field) = fields
+            .iter()
+            .find(|field| !seen.insert(field.name.as_str()))
+        {
+            return Err(DataError::new(
+                Location::default(),
+                format!("the rows already have a column `{}`", field.name),
+            ));
+        }
+        Ok(Schema::new(fields))
+    }
+
+    fn apply(&mut self, mut row: Row) -> Result<Outcome, DataError> {
+        let value = &row.values[self.index.expect("schema initialized")];
+        let filename = match value {
+            Value::Null => String::new(),
+            Value::Text(text) => text.clone(),
+            _ => {
+                return Ok(Outcome::Reject {
+                    row,
+                    reason: "file-exists requires a text path".into(),
+                    column: Some(self.column.clone()),
+                });
+            }
+        };
+        let scheme = filename.split_once(':').is_some_and(|(prefix, _)| {
+            !prefix.is_empty()
+                && prefix.as_bytes()[0].is_ascii_alphabetic()
+                && prefix
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.'))
+                && !(cfg!(windows) && prefix.len() == 1)
+        });
+        if scheme || filename.contains("${") {
+            return Ok(Outcome::Reject {
+                row,
+                reason: "file-exists supports local paths without unresolved variables".into(),
+                column: Some(self.column.clone()),
+            });
+        }
+        let metadata = if filename.is_empty() {
+            None
+        } else {
+            let path = crate::definition::resolve_path(&filename, &self.base_dir);
+            match std::fs::metadata(path) {
+                Ok(metadata) => Some(metadata),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+                Err(e) => {
+                    return Ok(Outcome::Reject {
+                        row,
+                        reason: format!("cannot check path: {e}"),
+                        column: Some(self.column.clone()),
+                    });
+                }
+            }
+        };
+        if self.file_type.is_some()
+            && metadata
+                .as_ref()
+                .is_some_and(|m| !m.is_file() && !m.is_dir())
+        {
+            return Ok(Outcome::Reject {
+                row,
+                reason: "file-exists cannot identify this filesystem object type".into(),
+                column: Some(self.column.clone()),
+            });
+        }
+        row.values.push(Value::Bool(metadata.is_some()));
+        if self.file_type.is_some() {
+            row.values.push(match metadata {
+                Some(m) if m.is_file() => Value::Text("file".into()),
+                Some(m) if m.is_dir() => Value::Text("folder".into()),
+                _ => Value::Null,
+            });
+        }
+        Ok(Outcome::Keep(row))
+    }
+}
+
 /// Emits the input row followed by the requested number of copies.
 pub struct CloneRows {
     count: i64,
@@ -1356,6 +1474,54 @@ impl Transform for SplitRows {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn file_exists_rejects_nonlocal_and_unresolved_paths() {
+        let schema = Schema::new(vec![Field::new("path", DataType::String)]);
+        let mut step = FileExists::new(
+            "path".into(),
+            "exists".into(),
+            Some("kind".into()),
+            std::env::temp_dir(),
+        );
+        let output = step.output_schema(&schema).unwrap();
+        assert_eq!(
+            output.names().collect::<Vec<_>>(),
+            ["path", "exists", "kind"]
+        );
+        for value in ["sftp://host/file", "zip:file.zip!/item", "${UNKNOWN}/file"] {
+            let row = Row {
+                row: 1,
+                values: vec![Value::Text(value.into())],
+            };
+            assert!(
+                matches!(step.apply(row).unwrap(), Outcome::Reject { .. }),
+                "{value}"
+            );
+        }
+        assert!(matches!(
+            step.apply(Row {
+                row: 1,
+                values: vec![Value::Int(12)]
+            })
+            .unwrap(),
+            Outcome::Reject { .. }
+        ));
+        let null = Row {
+            row: 2,
+            values: vec![Value::Null],
+        };
+        assert_eq!(
+            step.apply(null).unwrap(),
+            Outcome::Keep(Row {
+                row: 2,
+                values: vec![Value::Null, Value::Bool(false), Value::Null]
+            })
+        );
+        let mut duplicate =
+            FileExists::new("path".into(), "path".into(), None, std::env::temp_dir());
+        assert!(duplicate.output_schema(&schema).is_err());
+    }
 
     #[test]
     fn csv_fields_match_headers_then_remaining_positions() {

@@ -119,6 +119,31 @@ GitHub Actions のワークフロー「Snowflake (real account)」は、手動�
 - 入力は CSV / TSV / TXT（gzip 圧縮の `.csv.gz` なども可）と Excel（`.xlsx` / `.xlsm` / `.xlsb` / `.xls` / `.ods`）
 - ステージは一時テーブルへのバッチ `INSERT`。1 回の `INSERT` はバインド値 16,000 個まで（8 列なら 2,000 行、50 列なら 320 行）、行数は Snowflake の上限 16,384 行まで。大きなファイルには `--stage` を使う（Amazon S3 の外部ステージ。`PUT` を使う内部ステージには対応していない）
 
+## テーブル定義の確認と列追加
+
+`snowflake-schema` は指定した列と Snowflake の既存テーブルを照合する。
+テーブルがなければ `CREATE TABLE`、列が足りなければ `ALTER TABLE ... ADD COLUMN`
+を表示する。既定は確認のみで、`--execute` を付けると表示した変更を実行する。
+
+```bash
+hoppin snowflake-schema --table SALES.PUBLIC.ORDERS \
+  --column 'ID=NUMBER(38,0)' --column '商品名=VARCHAR(200)' \
+  --column 'ORDERED_AT=TIMESTAMP_TZ(9)'
+```
+
+名前は引用符付きで扱うため、大文字と小文字を区別する。Snowflake の接続設定と、
+データベース・スキーマを参照できるロールが必要。実行時は CREATE TABLE または
+ALTER TABLE の権限も必要になる。NUMBER、VARCHAR、BINARY、FLOAT、BOOLEAN、DATE、
+TIME、３種類の TIMESTAMP、VARIANT、OBJECT、ARRAY に対応する。型・桁数・長さは
+厳密に比較し、不一致があればすべての変更を止めて手動確認を促す。指定しなかった
+既存列は残る。追加列は NULL を許可し、制約・デフォルト値、型変更、列削除、ビュー、
+一時テーブルは対象外。
+
+Snowflake の DDL は文ごとに確定するため、複数列の追加中に失敗した場合、先に成功
+した列は残る。エラーには成功済みの件数を表示する。他の処理とスキーマ変更を調整し、
+実行前にプレビューを再確認する。
+
+
 ## パイプラインからの一括ロード
 
 `db-output` は通常、一時テーブルに行をまとめて INSERT する。大量データでは、
@@ -142,3 +167,9 @@ COPY が失敗した場合は調査用にファイルを残し、場所を表示
 ロードが終わるまで更新先は変更しない。`stage` と `stage-url` は一緒に指定し、
 変数も使用できる。現在は引用符なしのステージ名と S3 に対応し、フォルダー名には
 英数字、`_`、`-`、`.` を使用できる。
+
+パイプライン出力は、更新先の列情報に従って JSON テキストを VARIANT・OBJECT・
+ARRAY に、16 進テキストを BINARY に変換する。JSON の構文や配列・オブジェクトの
+型が不正なら更新先を変更せずに中止するため、Snowflake ロールから更新先の列情報を
+参照できる必要がある。現在のドライバーは配列の `undefined` を JSON の `null` に
+変換し、JSON 内の無限大・NaN は拒否するため、これらは元のまま往復できない。

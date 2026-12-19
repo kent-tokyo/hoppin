@@ -78,6 +78,7 @@ For a step with incoming rows, **Cache input rows** runs the preceding steps sep
 | `mask` | `columns = [{ column = "name", prefix = "fn", start = 1000, remember = true }]`: replaces each value with the prefix, a running number and `suffix` (personal data out of test and analysis copies). `remember = true`: the same value always gets the same masked value in a run, also across columns that name the same `pattern`; `trim` and `ignore-case` for how values compare; `token = "uuid"` for a random UUID instead of the number (text columns); `value = "null"` / `"empty"` to blank the column. NULL and empty values stay as they are. Number columns get the number without prefix (Hop's Mask fields) |
 | `split` | `column`, `separator = ","` or `pattern` (a regular expression), `into = ["都道府県", "市区町村"]`: the parts go to these text columns, in place of the column (`keep = true` keeps it); missing parts are empty, extra parts are left out |
 | `split-rows` | `column`, `separator` or `pattern`: one row per part; `to` (a new column for the part, instead of replacing the column), `number` (a new column with the part's position, 1, 2, ...), `enclosure` (with `separator`: a part may be enclosed, `enclosure = '"'`, so `a,"b, c"` gives `a` and `b, c`; a doubled enclosure inside is one character) |
+| `file-exists` | `column`: local path column; `result`: boolean output column; optional `file-type`: text output column (`file`, `folder` or NULL). Relative paths use the definition folder. Remote URLs, non-text paths, unresolved variables, inaccessible paths and unrecognized file types are rejected. |
 | `clone-rows` | `count` or `count-column`: emit the original row followed by that many copies. `flag` adds a boolean identifying copies, and `number` adds their number starting at 1 (0 for the original). An invalid or NULL count-column value rejects the row. |
 | `detect-last-row` | `column` adds a boolean which is true only for the last input row. With no column it passes rows unchanged. |
 | `json-explode` | `column` holding JSON text: one row per element of its array; `path` (where the array is inside the JSON, `items` or `$.data.items`; default: the JSON itself), `fields` (new text columns from each element, `{ sku = "sku", "品名" = "product.name" }`, in place of the JSON column; without `fields` the element replaces the column), `number` (a new column with the element's position), `keep-empty` (default `true`: a row whose array is empty or missing stays as one row with empty values; `false` leaves it out), `keep = true` (keep the JSON column, with `fields`). See [Arrays into rows](#arrays-into-rows) |
@@ -432,6 +433,23 @@ DWH_URL postgres://etl:********@db/dwh  (default)
 
 `hoppin run` prints rows read, written, left out by filters and rejected, and the first rejected rows with file, row and reason. Exit status: 0, 2 when rows were rejected, 1 on an error. With `--json` the result is printed as JSON (rows per step, rejected rows, inputs and outputs; `{"ok": false, "error": ...}` on an error). A CSV output is written under a temporary name and moved into place at the end.
 
-Canvas annotations imported from Hop are stored as `[[canvas_notes]]` with `text`, optional `x`, `y`, `width`, and `height`. They do not affect execution. Imported note geometry is expanded along with step positions for the editor; the original Hop geometry remains in `hop_source`. `hop_source` retains a JSON snapshot of the Hop note element, including display settings. The editor approximates font, text, background and border colors; fonts and other display settings may differ. After an edit, the explicit text and geometry are authoritative. The importer reports the display limitation. Hand-written XML comments are not included in this snapshot.
+Canvas annotations imported from Hop are stored as `[[canvas_notes]]` with `text`, optional `x`, `y`, `width`, and `height`. They do not affect execution. Imported note geometry is expanded along with step positions for the editor; the original Hop geometry remains in `hop_source`. `hop_source` retains a JSON snapshot of the Hop note element, including display settings. The editor approximates font, text, background and border colors; fonts and other display settings may differ. After an edit, the explicit text and geometry are authoritative. The importer reports the display limitation. Hand-written XML comments are stored separately as described below.
 
 The optional `note` on a step is its description. The editor provides a multiline field for it. Hop transform descriptions are imported into the corresponding step; when file-listing transforms are folded into an input, their descriptions are appended to that input’s note.
+
+A description of an individual step setting is stored separately from its value:
+
+```toml
+[[setting_notes]]
+step = "Input"
+key = "file"
+text = "The monthly sales file"
+```
+
+The editor can edit these descriptions and find them alongside canvas and step notes. They do not affect execution. Renaming a step moves its descriptions with it; deleting the step removes them.
+
+### XML source comments
+
+Hop and Pentaho XML comments are kept in `[[source_comments]]` metadata, in source order. Each entry records the comment text, its parent path (element positions are 1-based among all children), the number of preceding child elements, and the UTF-8 byte offset in the parent’s decoded, line-normalized text. The document itself has parent `/`; `before_child` is 0 before the root and 1 after it. The comment text itself keeps its original line endings.
+
+This metadata does not affect execution and is retained when the editor saves TOML. It is not a complete XML representation, and Hoppin does not export Hop XML. The editor warns before downloading such a file; keep the original XML if its exact form is needed.

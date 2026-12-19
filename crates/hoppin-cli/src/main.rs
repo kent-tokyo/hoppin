@@ -29,6 +29,7 @@ mod run_cmd;
 mod serve;
 mod service_cmd;
 mod snowflake_copy;
+mod snowflake_schema;
 mod test_cmd;
 mod tz;
 mod vars_cmd;
@@ -43,6 +44,7 @@ Usage:
   hoppin convert [options] <input> <output>  (see `hoppin convert --help`)
   hoppin replace [options] <files...>        (see `hoppin replace-plan --help`)
   hoppin snowflake-copy [options]             load staged files (see --help)
+  hoppin snowflake-schema [options]           inspect or update a table schema (see --help)
   hoppin replace-plan [options] <files...>   (see `hoppin replace-plan --help`)
   hoppin notify-test [options]               (see `hoppin notify-test --help`)
   hoppin serve [--port N] [--open]           web UI in a browser (see `hoppin serve --help`)
@@ -73,6 +75,13 @@ fn main() -> ExitCode {
             }
         },
         Some("replace") => ExitCode::from(replace_exec::run(&args[1..])),
+        Some("snowflake-schema") => match snowflake_schema::run(&args[1..]) {
+            Ok(code) => ExitCode::from(code),
+            Err(e) => {
+                eprintln!("error: {e}");
+                ExitCode::FAILURE
+            }
+        },
         Some("snowflake-copy") => match snowflake_copy::run(&args[1..]) {
             Ok(code) => ExitCode::from(code),
             Err(e) => {

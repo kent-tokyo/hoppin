@@ -72,6 +72,7 @@ pub struct HopFile {
     /// Original Hop note elements, including display settings.
     #[serde(skip)]
     pub canvas_notes: Vec<Element>,
+    pub source_comments: Vec<hoppin_engine::definition::SourceComment>,
     /// Pipelines: transforms that send bad rows to another transform
     /// (source, target).
     pub error_routes: Vec<(String, String)>,
@@ -103,23 +104,29 @@ impl HopFile {
     }
 
     pub fn parse(bytes: &[u8]) -> Result<HopFile, String> {
-        let root = xml::parse(bytes)?;
-        match root.name.as_str() {
-            "pipeline" => Ok(pipeline(&root)),
-            "workflow" => Ok(workflow(&root)),
-            other => Err(format!(
-                "<{other}> is not a Hop pipeline (<pipeline>) or workflow (<workflow>)"
-            )),
-        }
+        let (root, comments) = xml::parse_with_comments(bytes)?;
+        let mut file = match root.name.as_str() {
+            "pipeline" => pipeline(&root),
+            "workflow" => workflow(&root),
+            other => {
+                return Err(format!(
+                    "<{other}> is not a Hop pipeline (<pipeline>) or workflow (<workflow>)"
+                ));
+            }
+        };
+        file.source_comments = comments;
+        Ok(file)
     }
 
     /// Parses a Pentaho transformation using the shared pipeline model.
     /// Only explicitly reviewed step types are accepted; unsupported steps
     /// and error routes stop conversion before any output is written.
     pub fn parse_kettle(bytes: &[u8]) -> Result<HopFile, String> {
-        let mut root = xml::parse(bytes)?;
+        let (mut root, comments) = xml::parse_with_comments(bytes)?;
         if root.name == "job" {
-            return kettle_job(root);
+            let mut file = kettle_job(root)?;
+            file.source_comments = comments;
+            return Ok(file);
         }
         if root.name != "transformation" {
             return Err("expected a Pentaho transformation or job".into());
@@ -356,7 +363,9 @@ impl HopFile {
             }
             child.name = "transform".to_string();
         }
-        Ok(pipeline(&root))
+        let mut file = pipeline(&root);
+        file.source_comments = comments;
+        Ok(file)
     }
 
     pub fn step(&self, name: &str) -> Option<&Step> {
@@ -455,6 +464,7 @@ fn pipeline(root: &Element) -> HopFile {
         error_routes,
         error_fields,
         canvas_notes: canvas_notes(root),
+        source_comments: Vec::new(),
     }
 }
 
@@ -620,6 +630,37 @@ fn canvas_notes(root: &Element) -> Vec<Element> {
         .unwrap_or_default()
 }
 
+pub(crate) fn import_source_comments(
+    file: &HopFile,
+    project: &crate::project::Project,
+    folder: &std::path::Path,
+    warnings: &mut Vec<String>,
+) -> Vec<hoppin_engine::definition::SourceComment> {
+    // Only a configured, readable header is evidence of automatic insertion.
+    // Keep the original comment regardless of whether it matches.
+    let header = crate::import::project_values(project)
+        .into_iter()
+        .find(|(name, _)| name == "HOP_LICENSE_HEADER_FILE")
+        .and_then(|(_, value)| project.resolve_path(&value, folder))
+        .filter(|path| std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.len() <= 1024 * 1024))
+        .and_then(|path| std::fs::read_to_string(path).ok())
+        .filter(|text| !text.trim().is_empty())
+        .map(|text| text.replace("\r\n", "\n"));
+    let mut comments = file.source_comments.clone();
+    for (index, comment) in comments.iter_mut().enumerate() {
+        comment.generated_header = index == 0
+            && comment.parent == "/"
+            && comment.before_child == 0
+            && header
+                .as_ref()
+                .is_some_and(|header| comment.text.replace("\r\n", "\n").trim() == header.trim());
+    }
+    if comments.iter().any(|comment| !comment.generated_header) {
+        warnings.push("XML comments are saved as metadata; exact XML layout cannot be restored. Keep the original file".into());
+    }
+    comments
+}
+
 pub(crate) fn import_canvas_notes(
     file: &HopFile,
     warnings: &mut Vec<String>,
@@ -694,6 +735,7 @@ fn workflow(root: &Element) -> HopFile {
         error_routes: Vec::new(),
         error_fields: Vec::new(),
         canvas_notes: canvas_notes(root),
+        source_comments: Vec::new(),
     }
 }
 
@@ -884,6 +926,81 @@ mod tests {
             assert!(original.contains("nested"));
             assert!(warnings.iter().any(|w| w.contains("preserved")));
         }
+    }
+
+    #[test]
+    fn configured_generated_header_preserves_text_and_warns_for_other_comments() {
+        let root = std::env::temp_dir().join(format!("hoppin-header-test-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("header.txt"), "License 日本語\nsecond line\n").unwrap();
+        std::fs::write(root.join("project-config.json"), r#"{"config":{"variables":[{"name":"HOP_LICENSE_HEADER_FILE","value":"${PROJECT_HOME}/header.txt"}]}}"#).unwrap();
+        let project = crate::project::Project::load(&root);
+        let check = |xml: &str, expected: &[bool], warning: bool| {
+            let file = HopFile::parse(xml.as_bytes()).unwrap();
+            let mut warnings = Vec::new();
+            let comments = import_source_comments(&file, &project, &root, &mut warnings);
+            assert_eq!(
+                comments
+                    .iter()
+                    .map(|c| c.generated_header)
+                    .collect::<Vec<_>>(),
+                expected
+            );
+            assert_eq!(!warnings.is_empty(), warning);
+            assert_eq!(
+                comments.iter().map(|c| &c.text).collect::<Vec<_>>(),
+                file.source_comments
+                    .iter()
+                    .map(|c| &c.text)
+                    .collect::<Vec<_>>()
+            );
+            let mut encoded = String::new();
+            hoppin_engine::definition::write_source_comments(&mut encoded, &comments);
+        };
+        check(
+            "<!--\r\nLicense 日本語\r\nsecond line\r\n--><pipeline/>",
+            &[true],
+            false,
+        );
+        check(
+            "<!--License 日本語\nsecond line + manual--><pipeline/>",
+            &[false],
+            true,
+        );
+        check(
+            "<pipeline><!--License 日本語\nsecond line--></pipeline>",
+            &[false],
+            true,
+        );
+        check(
+            "<!--License 日本語\nsecond line--><!--human--><pipeline/>",
+            &[true, false],
+            true,
+        );
+        check(
+            "<!--License 日本語\nsecond line--><!--License 日本語\nsecond line--><pipeline/>",
+            &[true, false],
+            true,
+        );
+        std::fs::remove_file(root.join("header.txt")).unwrap();
+        check(
+            "<!--License 日本語\nsecond line--><pipeline/>",
+            &[false],
+            true,
+        );
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn kettle_sources_keep_comments_before_conversion() {
+        let transform = HopFile::parse_kettle(
+            b"<!-- transform note --><transformation><info><name>x</name></info></transformation>",
+        )
+        .unwrap();
+        assert_eq!(transform.source_comments[0].text, " transform note ");
+        let job = HopFile::parse_kettle(b"<job><name>x</name><!-- job note --><entries><entry><name>Start</name><type>SPECIAL</type></entry></entries></job>").unwrap();
+        assert_eq!(job.source_comments[0].text, " job note ");
+        assert_eq!(job.source_comments[0].parent, "/job[1]");
     }
 
     #[test]

@@ -103,6 +103,23 @@ describe('renameStep', () => {
   });
 });
 
+describe('setting descriptions', () => {
+  it('follows a renamed step and is removed only with that step', () => {
+    const p = sales();
+    p.setting_notes = [
+      { step: '区分', key: 'condition', text: '条件の説明' },
+      { step: '登録', key: 'table', text: '出力先' },
+    ];
+    const renamed = renameStep(p, '区分', '分類');
+    expect(renamed.setting_notes).toEqual([
+      { step: '分類', key: 'condition', text: '条件の説明' },
+      { step: '登録', key: 'table', text: '出力先' },
+    ]);
+    expect(removeStep(renamed, '分類').setting_notes).toEqual([{ step: '登録', key: 'table', text: '出力先' }]);
+    expect(p.setting_notes[0].step).toBe('区分');
+  });
+});
+
 describe('renameCaseTargets', () => {
   it('handles escapes and leaves other text as written', () => {
     expect(renameCaseTargets('{"a\\"b"="x",  "c" = "x" }', 'x', 'y')).toBe('{"a\\"b"="y",  "c" = "y" }');
