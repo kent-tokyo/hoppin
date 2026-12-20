@@ -68,6 +68,7 @@ fn official_enclosure_example_configuration() {
         enclosure,
         into,
         keep,
+        ..
     } = &steps[0].kind
     else {
         panic!("expected enclosed split")

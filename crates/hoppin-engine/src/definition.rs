@@ -636,6 +636,7 @@ pub enum StepKind {
         column: String,
         separator: String,
         enclosure: String,
+        escape: Option<String>,
         into: Vec<String>,
         keep: bool,
     },
@@ -1533,7 +1534,7 @@ pub fn step_keys(ty: &str) -> Option<&'static [&'static str]> {
         "select" | "remove" | "rename" | "constant" | "cast" => &["columns"],
         "copy-field" => &["from", "to"],
         "csv-fields" => &["columns", "header"],
-        "hop-field-split" => &["column", "separator", "enclosure", "into", "keep"],
+        "hop-field-split" => &["column", "separator", "enclosure", "escape", "into", "keep"],
         "filter" => &["condition"],
         "calc" => &["columns"],
         "map" => &["column", "to", "values", "default"],
@@ -2525,22 +2526,28 @@ fn parse_step(t: &Table, n: usize) -> Result<StepDef, String> {
         "hop-field-split" => {
             let column = text(req("column")?, "column")?;
             let separator = text(req("separator")?, "separator")?;
-            let enclosure = text(req("enclosure")?, "enclosure")?;
+            let enclosure = opt("enclosure")?.unwrap_or_default();
+            let escape = opt("escape")?.filter(|v| !v.is_empty());
             let into = list(req("into")?, "into")?;
             let keep = match get("keep") {
                 None => false,
                 Some(Value::Boolean(v)) => *v,
                 _ => return Err(format!("{what}: keep must be true or false")),
             };
-            if separator.is_empty() || enclosure.is_empty() || into.is_empty() {
+            if separator.is_empty()
+                || into.is_empty()
+                || (enclosure.is_empty() && escape.is_none())
+                || (!enclosure.is_empty() && escape.is_some())
+            {
                 return Err(format!(
-                    "{what}: separator, enclosure and output fields must not be empty"
+                    "{what}: separator and output fields are required, and exactly one of enclosure or escape"
                 ));
             }
             StepKind::HopFieldSplit {
                 column,
                 separator,
                 enclosure,
+                escape,
                 into,
                 keep,
             }
@@ -3883,6 +3890,7 @@ impl PipelineDef {
                     column,
                     separator,
                     enclosure,
+                    escape,
                     into,
                     keep,
                 } => {
@@ -3893,6 +3901,7 @@ impl PipelineDef {
                         q(separator),
                         q(enclosure)
                     );
+                    opt(&mut o, "escape", escape);
                     let items: Vec<String> = into.iter().map(|v| q(v)).collect();
                     let _ = writeln!(o, "into = [{}]", items.join(", "));
                     if *keep {
