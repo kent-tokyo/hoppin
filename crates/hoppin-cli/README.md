@@ -15,7 +15,7 @@ cargo install hoppin --locked
 hoppin --version
 ```
 
-A prebuilt Windows ZIP is available on the [GitHub releases page](https://github.com/kent-tokyo/hoppin/releases).
+For the Web UI on Windows x64, download and extract the ZIP, then double-click `start-hoppin.bat` next to `hoppin.exe`. The default browser opens at `http://localhost:4580/`. Close the console window to stop Hoppin. [Latest Windows ZIP](https://github.com/kent-tokyo/hoppin/releases/latest).
 See `hoppin --help` for the command list and `hoppin convert --help` for conversion options.
 
 ## Inspect a CSV and convert it from CP932 to UTF-8

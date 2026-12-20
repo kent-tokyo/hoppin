@@ -287,6 +287,8 @@ Talend の tMap のようなマッピング編集画面を Web GUI に作る。
 
 - Prometheus 向けの実行メトリクスは `GET /metrics` で取得できる（[監視](docs/monitoring.ja.md)）。監査ログとスケジュール実行の失敗通知は今後対応する。
 
+[Docker イメージを手元でビルド](packaging/container/README.ja.md)できます。CI では非 root での起動、組み込み Web UI、修正済みの重大な脆弱性を検査します。公式レジストリへの公開は今後の項目です。
+
 - [ ] 公式 Docker イメージ（最小、非 root、CI で脆弱性スキャン。Hop の不満点）
 - [ ] `hoppin serve` の Windows サービス・systemd・launchd 設定
 - [ ] 監査ログ、Prometheus メトリクス、スケジュール実行の失敗通知

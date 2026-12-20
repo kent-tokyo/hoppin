@@ -30,6 +30,14 @@
 - **日本年号日期**：`令和8年11月4日`、`令和元年5月1日`、`R8.11.4` 可被识别为日期（0.1.0）。
 - **界面支持日文、英文、简体中文、繁体中文和韩文**（Web 界面预览版）。
 
+## 在 Windows 上启动 Web 界面
+
+1. 从[最新版本](https://github.com/kent-tokyo/hoppin/releases/latest)下载 `hoppin-<version>-windows-x64.zip`。
+2. 解压 ZIP，双击与 `hoppin.exe` 同目录的 `start-hoppin.bat`。默认浏览器会打开 `http://localhost:4580/`。ZIP 包含可执行文件和 Web 界面。
+3. 关闭控制台窗口即可停止 Hoppin。如需使用 4581 端口，请在终端运行 `start-hoppin.bat 4581`。
+
+使用 Docker 请参阅[容器指南（英语）](packaging/container/README.md)。恢复数据库导入或重放被拒绝的行，请参阅[运行恢复指南（英语）](docs/recoverable-runs.md)。
+
 ## 快速上手：CSV 文件（0.1.0）
 
 ```sh
@@ -177,8 +185,6 @@ hoppin serve --open        # http://localhost:4580/
 拖入 CSV / TSV 文件，即可查看 Hoppin 的读取结果：检测到的编码及其可信度、分隔符、列类型、被剔除的行、疑似乱码以及前 200 行。编码和分隔符可以在页面上修改。Excel 文件（`.xlsx`、`.xlsm`、`.xlsb`、`.xls`、`.ods`）会带行号和列标显示工作表本身：用标签切换工作表，点击行号选择标题行，拖动选择单元格则只读取该区域（`B3:F200`），旁边同时显示 Hoppin 的读取结果。
 
 “管道”页面是可视化编辑器：从列表添加步骤，拖动摆放并连接（每条连线可选择发送的行：所有行、符合条件的行、不符合条件的行、出错的行），再填写每个步骤的设置。可以打开 Hoppin 管道文件和 Apache Hop 的 `.hpl`（按 Hop 中的位置绘制），每次修改都用 Hoppin 自身的解析器检查，并可下载供 `hoppin run` 运行的 `.hoppin.toml`。步骤的“预览行”只运行该步骤及其之前的步骤，并按每条连线显示前几行（不写入任何内容）；“运行”会运行整个管道，并在运行过程中于画布上实时显示通过每个步骤的行数；过去的运行列在“历史”中，可打开、再次运行或导出为 CSV 或 JSON；历史保存在启动 `hoppin serve` 的文件夹中的 `.hoppin/history.sqlite`，保留 90 天，不保存密码（可用 `--history FILE`、`--keep-days N`、`--no-history` 更改）。失败的运行会说明是已回滚还是部分写入（哪些输出已有数据，以及如何通过再次运行恢复）。“停止”请求中断运行；已提交的输出和外部操作请查看运行历史。失败的工作流可从失败的动作继续，被拒绝的行可全部下载为 CSV。“定时运行”可在 `hoppin serve` 运行期间，每隔几分钟、每天、指定星期或每月运行当前打开的管道或工作流（停止期间错过的运行可在恢复后补运行一次或跳过，按各定时设置选择，并显示错过的次数）；定时运行不保存密码，请通过 `hoppin serve` 的环境变量提供，或保存在凭据存储中。数据库连接可保存以供其他管道使用，密码可保存在本机的凭据存储中（macOS 钥匙串、Windows 凭据管理器、Linux Secret Service；`--no-keychain` 可关闭）。通过“新建”→“工作流”，可在同一画布上编辑和运行工作流；“新建”中还可选择模板，“查找”可搜索并打开文件夹中的管道；“测试”列出并运行文件夹中的管道测试（`*.test.toml`），显示不同的行和列。选择列、删除列、重命名列和类型转换步骤会列出输入的列，可在表格中选择、重命名或指定类型；运行失败时会突出显示停止的步骤；修改可以撤销和重做（Ctrl+Z / Ctrl+Shift+Z），也可以自动排列步骤。数据库连接（PostgreSQL、MySQL、MariaDB、SQLite）也可在界面中设置并测试连接，密码只保留在页面中，不会写入文件。相对路径从启动 `hoppin serve` 的文件夹读取。数据中的文字会按其语言的字形显示（日文、简体中文、繁体中文、韩文），界面支持 ja / en / zh-Hans / zh-Hant / ko。服务器默认监听 `127.0.0.1`，可通过 `--host` 更改。管道步骤可能按配置访问外部服务。
-
-在 Windows 上，从 [GitHub Release](https://github.com/kent-tokyo/hoppin/releases) 下载并解压 `hoppin-<version>-windows-x64.zip`，双击 `start-hoppin.bat` 即可。它会打开浏览器，关闭控制台窗口即停止 Hoppin。`start-hoppin.bat 4581` 可使用其他端口。
 
 若要在无人启动时也运行定时任务，`hoppin service install --folder DIR` 会让 `hoppin serve` 随计算机以你的账户启动：Linux 为 systemd 用户单元，macOS 为 launchd 代理，Windows 为开机时的任务计划程序任务（`--dry-run` 显示将要设置的内容，`hoppin service uninstall` 删除）。`hoppin serve --folder DIR` 在 DIR 而不是当前文件夹中工作。
 
