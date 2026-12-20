@@ -16,6 +16,9 @@ readme = "README.md"
 [lints]
 workspace = true
 
+[features]
+fault-injection = ["hoppin-engine/fault-injection"]
+
 [dependencies]
 mimalloc = { version = "0.1", default-features = false, features = ["no_thp"] }
 percent-encoding = "2"

@@ -38,6 +38,10 @@ Options:
                       only the rows after the saved checkpoint (the new
                       checkpoint is still saved, in NAME.state.json next to
                       the definition)
+  --recoverable DIR   save local CSV/Excel pipeline outputs in a new directory
+                      before appending to SQLite or PostgreSQL
+  --resume DIR        apply a previously saved run; give each output connection
+                      as --connection STEP=URL
 
 Relative paths in the file are relative to the file's folder. Outputs are
 all-or-nothing: files are written under temporary names and database rows
@@ -70,6 +74,9 @@ fn execute(args: &[String], json: bool) -> Result<u8, String> {
     let mut env_file = Vec::new();
     let mut check = false;
     let mut full = false;
+    let mut recoverable = None;
+    let mut resume = None;
+    let mut connections = std::collections::HashMap::new();
     let mut file: Option<PathBuf> = None;
     let mut it = args.iter();
     while let Some(a) = it.next() {
@@ -80,6 +87,22 @@ fn execute(args: &[String], json: bool) -> Result<u8, String> {
             }
             "--check" => check = true,
             "--full" => full = true,
+            "--recoverable" => {
+                recoverable = Some(PathBuf::from(
+                    it.next().ok_or("--recoverable needs a new directory")?,
+                ))
+            }
+            "--resume" => {
+                resume = Some(PathBuf::from(
+                    it.next().ok_or("--resume needs a run directory")?,
+                ))
+            }
+            "--connection" => {
+                let (name, value) = split_param(it.next().ok_or("--connection needs STEP=URL")?)?;
+                if connections.insert(name, value).is_some() {
+                    return Err("duplicate --connection step".into());
+                }
+            }
             "--json" => {}
             "--env-file" => {
                 let f = it
@@ -105,6 +128,43 @@ fn execute(args: &[String], json: bool) -> Result<u8, String> {
             }
         }
     }
+    if let Some(dir) = resume {
+        if file.is_some()
+            || recoverable.is_some()
+            || check
+            || full
+            || !params.is_empty()
+            || !env_file.is_empty()
+        {
+            return Err("--resume accepts only --connection and --json".into());
+        }
+        let counts = hoppin_engine::recovery::apply_captured_run(&dir, &connections)?;
+        let remaining = hoppin_engine::recovery::remaining_rejections(&dir, &connections)?;
+        let prepared: hoppin_engine::recovery::PreparedRun = serde_json::from_slice(
+            &std::fs::read(dir.join("ready.json")).map_err(|e| e.to_string())?,
+        )
+        .map_err(|e| e.to_string())?;
+        if json {
+            println!(
+                "{}",
+                serde_json::json!({"ok": true, "outputs": counts, "rejected": prepared.rejected, "unresolved": remaining})
+            );
+        } else {
+            println!(
+                "resumed {} outputs; {} rows rejected, {} unresolved",
+                counts.len(),
+                prepared.rejected,
+                remaining
+            );
+        }
+        return Ok(if remaining > 0 { 2 } else { 0 });
+    }
+    if !connections.is_empty() {
+        return Err("--connection requires --resume".into());
+    }
+    if recoverable.is_some() && (check || full) {
+        return Err("--recoverable cannot be used with --check or --full".into());
+    }
     let file = file.ok_or("give a pipeline definition file, for example: hoppin run sales.toml")?;
     let src = std::fs::read_to_string(&file)
         .map_err(|e| format!("cannot read {}: {e}", file.display()))?;
@@ -114,6 +174,9 @@ fn execute(args: &[String], json: bool) -> Result<u8, String> {
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("."));
     if workflow::is_workflow(&src) {
+        if recoverable.is_some() {
+            return Err("--recoverable requires a pipeline".into());
+        }
         let def = workflow::parse(&src).map_err(|e| format!("{}: {e}", file.display()))?;
         let opts = RunOptions {
             base_dir,
@@ -150,6 +213,33 @@ fn execute(args: &[String], json: bool) -> Result<u8, String> {
         result_rows: None,
         capture: None,
     };
+    if let Some(dir) = recoverable {
+        let plan = runner::plan(&def, &opts)?;
+        let connections: std::collections::HashMap<String, String> = plan
+            .outputs
+            .iter()
+            .filter_map(|(name, endpoint)| match endpoint {
+                runner::Endpoint::Db { url, .. } => Some((name.clone(), url.clone())),
+                _ => None,
+            })
+            .collect();
+        let prepared = hoppin_engine::recovery::prepare_captured_run(&def, &opts, &dir)?;
+        let counts = hoppin_engine::recovery::apply_captured_run(&dir, &connections)?;
+        if json {
+            println!(
+                "{}",
+                serde_json::json!({"ok": true, "outputs": counts, "rejected": prepared.rejected, "run_dir": dir})
+            );
+        } else {
+            println!(
+                "completed {} outputs; {} rows rejected; run saved in {}",
+                counts.len(),
+                prepared.rejected,
+                dir.display()
+            );
+        }
+        return Ok(if prepared.rejected > 0 { 2 } else { 0 });
+    }
     let label = if def.name.is_empty() {
         file.display().to_string()
     } else {

@@ -17,6 +17,10 @@ on:
       - "crates/hoppin-engine/src/sftp.rs"
       - "crates/hoppin-engine/src/checkpoint.rs"
       - "crates/hoppin-engine/src/db_step.rs"
+      - "crates/hoppin-engine/src/recovery.rs"
+      - "crates/hoppin-engine/src/spill.rs"
+      - "crates/hoppin-engine/src/graph.rs"
+      - "crates/hoppin-engine/tests/db_steps.rs"
       - "crates/hoppin-cli/tests/incremental.rs"
       - "crates/hoppin-python/**"
       - "Cargo.lock"
@@ -31,6 +35,10 @@ on:
       - "crates/hoppin-engine/src/sftp.rs"
       - "crates/hoppin-engine/src/checkpoint.rs"
       - "crates/hoppin-engine/src/db_step.rs"
+      - "crates/hoppin-engine/src/recovery.rs"
+      - "crates/hoppin-engine/src/spill.rs"
+      - "crates/hoppin-engine/src/graph.rs"
+      - "crates/hoppin-engine/tests/db_steps.rs"
       - "crates/hoppin-cli/tests/incremental.rs"
       - "crates/hoppin-python/**"
       - "Cargo.lock"
@@ -123,7 +131,8 @@ jobs:
           docker exec ${{ job.services.sqlserver.id }} /opt/mssql-tools18/bin/sqlcmd
           -C -S localhost -U sa -P Hoppin_pw1 -Q "CREATE DATABASE hoppin"
       - run: cargo test -p hoppin-db --locked
-      - run: cargo test -p hoppin --test incremental --locked
+      - run: cargo test -p hoppin-engine --test db_steps --locked
+      - run: cargo test -p hoppin --test incremental --features fault-injection --locked
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"

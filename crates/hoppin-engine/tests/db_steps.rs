@@ -20,6 +20,600 @@ fn query(url: &str, sql: &str) -> Vec<Vec<Option<String>>> {
 }
 
 #[test]
+fn prepare_captured_run_does_not_write_database_outputs() {
+    let dir = std::env::temp_dir().join(format!(
+        "hoppin-prepare-{}-{}",
+        std::process::id(),
+        fastrand::u64(..)
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let url = format!("sqlite://{}?mode=rwc", dir.join("data.db").display());
+    block(async {
+        let mut db = Db::connect(&url).await.unwrap();
+        db.execute("CREATE TABLE a (id INTEGER)").await.unwrap();
+        db.execute("CREATE TABLE b (id INTEGER)").await.unwrap();
+    });
+    std::fs::write(dir.join("input.csv"), "id\n1\n2\n").unwrap();
+    let def = parse(
+        r#"
+name = "prepare"
+[parameters]
+DB = ""
+[[steps]]
+name = "input"
+type = "csv-input"
+file = "input.csv"
+[[steps]]
+name = "a"
+type = "db-output"
+url = "${DB}"
+table = "a"
+[[steps]]
+name = "b"
+type = "db-output"
+url = "${DB}"
+table = "b"
+[[hops]]
+from = "input"
+to = "a"
+[[hops]]
+from = "input"
+to = "b"
+"#,
+    )
+    .unwrap();
+    let opts = RunOptions {
+        base_dir: dir.clone(),
+        params: vec![("DB".into(), url.clone())],
+        ..RunOptions::default()
+    };
+    let prepared =
+        hoppin_engine::recovery::prepare_captured_run(&def, &opts, &dir.join("run")).unwrap();
+    assert_eq!(prepared.outputs.len(), 2);
+    assert!(prepared.outputs.iter().all(|output| output.rows == 2));
+    assert!(dir.join("run/ready.json").exists());
+    assert_eq!(
+        query(
+            &url,
+            "SELECT (SELECT COUNT(*) FROM a), (SELECT COUNT(*) FROM b)"
+        )[0],
+        vec![Some("0".into()), Some("0".into())]
+    );
+    std::fs::remove_file(dir.join("input.csv")).unwrap();
+    let connections = std::collections::HashMap::from([
+        ("a".to_string(), url.clone()),
+        ("b".to_string(), url.clone()),
+    ]);
+    assert_eq!(
+        hoppin_engine::recovery::apply_captured_run(&dir.join("run"), &connections).unwrap(),
+        vec![2, 2]
+    );
+    assert_eq!(
+        hoppin_engine::recovery::apply_captured_run(&dir.join("run"), &connections).unwrap(),
+        vec![2, 2]
+    );
+    assert_eq!(
+        query(
+            &url,
+            "SELECT (SELECT COUNT(*) FROM a), (SELECT COUNT(*) FROM b)"
+        )[0],
+        vec![Some("2".into()), Some("2".into())]
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn corrupt_reject_journal_prevents_database_output() {
+    let dir = std::env::temp_dir().join(format!(
+        "hoppin-corrupt-reject-{}-{}",
+        std::process::id(),
+        fastrand::u64(..)
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let url = format!("sqlite://{}?mode=rwc", dir.join("data.db").display());
+    block(async {
+        Db::connect(&url)
+            .await
+            .unwrap()
+            .execute("CREATE TABLE result (id INTEGER)")
+            .await
+            .unwrap();
+    });
+    std::fs::write(dir.join("input.csv"), "id\n1\nbad\n").unwrap();
+    let def = parse(
+        r#"
+name = "recovery"
+[parameters]
+DB = ""
+[[steps]]
+name = "input"
+type = "csv-input"
+file = "input.csv"
+[[steps]]
+name = "cast"
+type = "cast"
+columns = { id = "integer" }
+[[steps]]
+name = "output"
+type = "db-output"
+url = "${DB}"
+table = "result"
+"#,
+    )
+    .unwrap();
+    let options = RunOptions {
+        base_dir: dir.clone(),
+        params: vec![("DB".into(), url.clone())],
+        ..RunOptions::default()
+    };
+    let run_dir = dir.join("run");
+    let prepared = hoppin_engine::recovery::prepare_captured_run(&def, &options, &run_dir).unwrap();
+    assert_eq!(prepared.rejected, 1);
+    std::fs::write(run_dir.join("rejects.jsonl"), "").unwrap();
+    let connections = std::collections::HashMap::from([("output".to_string(), url.clone())]);
+    assert!(hoppin_engine::recovery::apply_captured_run(&run_dir, &connections).is_err());
+    assert_eq!(
+        query(&url, "SELECT COUNT(*) FROM result")[0][0].as_deref(),
+        Some("0")
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn captured_rows_replay_once_into_sqlite() {
+    use hoppin_core::data::{DataType, Field, Row, Schema, Value};
+    let dir = std::env::temp_dir().join(format!(
+        "hoppin-replay-{}-{}",
+        std::process::id(),
+        fastrand::u64(..)
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let url = format!("sqlite://{}?mode=rwc", dir.join("data.db").display());
+    block(async {
+        Db::connect(&url)
+            .await
+            .unwrap()
+            .execute("CREATE TABLE result (id INTEGER, name TEXT)")
+            .await
+            .unwrap();
+    });
+    let path = dir.join("rows");
+    let schema = Schema::new(vec![
+        Field::new("id", DataType::Integer),
+        Field::new("name", DataType::String),
+    ]);
+    let mut capture = hoppin_engine::spill::DurableRowsWriter::create(&path, &schema).unwrap();
+    for (id, name) in [(1, "東京"), (2, "大阪")] {
+        capture
+            .write_row(&Row {
+                row: id,
+                values: vec![Value::Int(id as i64), Value::Text(name.into())],
+            })
+            .unwrap();
+    }
+    capture.finish().unwrap();
+    assert_eq!(
+        hoppin_engine::recovery::append_captured_rows(&path, &url, "result", "run-1/output")
+            .unwrap(),
+        2
+    );
+    assert_eq!(
+        hoppin_engine::recovery::append_captured_rows(&path, &url, "result", "run-1/output")
+            .unwrap(),
+        2
+    );
+    assert_eq!(
+        query(&url, "SELECT id, name FROM result ORDER BY id"),
+        vec![
+            vec![Some("1".into()), Some("東京".into())],
+            vec![Some("2".into()), Some("大阪".into())]
+        ]
+    );
+    let changed_path = dir.join("changed");
+    let mut changed =
+        hoppin_engine::spill::DurableRowsWriter::create(&changed_path, &schema).unwrap();
+    changed
+        .write_row(&Row {
+            row: 1,
+            values: vec![Value::Int(7), Value::Text("変更".into())],
+        })
+        .unwrap();
+    changed.finish().unwrap();
+    let error = hoppin_engine::recovery::append_captured_rows(
+        &changed_path,
+        &url,
+        "result",
+        "run-1/output",
+    )
+    .unwrap_err();
+    assert!(error.contains("different output"), "{error}");
+    let bytes = std::fs::read(&path).unwrap();
+    std::fs::write(&path, &bytes[..bytes.len() - 1]).unwrap();
+    assert!(
+        hoppin_engine::recovery::append_captured_rows(&path, &url, "result", "run-2/output")
+            .is_err()
+    );
+    assert_eq!(
+        query(&url, "SELECT COUNT(*) FROM result")[0][0].as_deref(),
+        Some("2")
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn captured_many_rows_can_be_resumed_without_duplicates() {
+    use hoppin_core::data::{DataType, Field, Row, Schema, Value};
+    let dir = std::env::temp_dir().join(format!(
+        "hoppin-large-replay-{}-{}",
+        std::process::id(),
+        fastrand::u64(..)
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let url = format!("sqlite://{}?mode=rwc", dir.join("data.db").display());
+    block(async {
+        Db::connect(&url)
+            .await
+            .unwrap()
+            .execute("CREATE TABLE result (id INTEGER)")
+            .await
+            .unwrap();
+    });
+    let path = dir.join("rows");
+    let schema = Schema::new(vec![Field::new("id", DataType::Integer)]);
+    let mut capture = hoppin_engine::spill::DurableRowsWriter::create(&path, &schema).unwrap();
+    for id in 0..2000 {
+        capture
+            .write_row(&Row {
+                row: id,
+                values: vec![Value::Int(id as i64)],
+            })
+            .unwrap();
+    }
+    capture.finish().unwrap();
+    for _ in 0..2 {
+        assert_eq!(
+            hoppin_engine::recovery::append_captured_rows(&path, &url, "result", "large-run")
+                .unwrap(),
+            2000
+        );
+    }
+    assert_eq!(
+        query(&url, "SELECT COUNT(*), COUNT(DISTINCT id) FROM result")[0],
+        vec![Some("2000".into()), Some("2000".into())]
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn simultaneous_replays_do_not_duplicate_rows() {
+    use hoppin_core::data::{DataType, Field, Row, Schema, Value};
+    let dir = std::env::temp_dir().join(format!(
+        "hoppin-concurrent-{}-{}",
+        std::process::id(),
+        fastrand::u64(..)
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let url = format!("sqlite://{}?mode=rwc", dir.join("data.db").display());
+    block(async {
+        Db::connect(&url)
+            .await
+            .unwrap()
+            .execute("CREATE TABLE result (id INTEGER)")
+            .await
+            .unwrap();
+    });
+    let path = dir.join("rows");
+    let schema = Schema::new(vec![Field::new("id", DataType::Integer)]);
+    let mut capture = hoppin_engine::spill::DurableRowsWriter::create(&path, &schema).unwrap();
+    for id in 0..2000 {
+        capture
+            .write_row(&Row {
+                row: id,
+                values: vec![Value::Int(id as i64)],
+            })
+            .unwrap();
+    }
+    capture.finish().unwrap();
+    let barrier = std::sync::Arc::new(std::sync::Barrier::new(3));
+    let handles: Vec<_> = (0..2)
+        .map(|_| {
+            let barrier = barrier.clone();
+            let path = path.clone();
+            let url = url.clone();
+            std::thread::spawn(move || {
+                barrier.wait();
+                hoppin_engine::recovery::append_captured_rows(&path, &url, "result", "same-run")
+            })
+        })
+        .collect();
+    barrier.wait();
+    let results: Vec<_> = handles
+        .into_iter()
+        .map(|thread| thread.join().unwrap())
+        .collect();
+    assert!(results.iter().any(Result::is_ok), "{results:?}");
+    assert_eq!(
+        hoppin_engine::recovery::append_captured_rows(&path, &url, "result", "same-run").unwrap(),
+        2000
+    );
+    assert_eq!(
+        query(&url, "SELECT COUNT(*), COUNT(DISTINCT id) FROM result")[0],
+        vec![Some("2000".into()), Some("2000".into())]
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn simultaneous_postgres_replays_do_not_duplicate_rows() {
+    use hoppin_core::data::{DataType, Field, Row, Schema, Value};
+    let Ok(url) = std::env::var("HOPPIN_TEST_POSTGRES_URL") else {
+        return;
+    };
+    let suffix = fastrand::u64(..);
+    let dir = std::env::temp_dir().join(format!("hoppin-pg-concurrent-{suffix}"));
+    std::fs::create_dir_all(&dir).unwrap();
+    let table = format!("hoppin_concurrent_{suffix}");
+    let marker = format!("concurrent-{suffix}");
+    block(async {
+        Db::connect(&url)
+            .await
+            .unwrap()
+            .execute(&format!("CREATE TABLE {table} (id INTEGER)"))
+            .await
+            .unwrap();
+    });
+    let path = dir.join("rows");
+    let schema = Schema::new(vec![Field::new("id", DataType::Integer)]);
+    let mut capture = hoppin_engine::spill::DurableRowsWriter::create(&path, &schema).unwrap();
+    for id in 0..2000 {
+        capture
+            .write_row(&Row {
+                row: id,
+                values: vec![Value::Int(id as i64)],
+            })
+            .unwrap();
+    }
+    capture.finish().unwrap();
+    let barrier = std::sync::Arc::new(std::sync::Barrier::new(3));
+    let handles: Vec<_> = (0..2)
+        .map(|_| {
+            let (barrier, path, url, table, marker) = (
+                barrier.clone(),
+                path.clone(),
+                url.clone(),
+                table.clone(),
+                marker.clone(),
+            );
+            std::thread::spawn(move || {
+                barrier.wait();
+                hoppin_engine::recovery::append_captured_rows(&path, &url, &table, &marker)
+            })
+        })
+        .collect();
+    barrier.wait();
+    let results: Vec<_> = handles
+        .into_iter()
+        .map(|thread| thread.join().unwrap())
+        .collect();
+    assert!(results.iter().any(Result::is_ok), "{results:?}");
+    assert_eq!(
+        hoppin_engine::recovery::append_captured_rows(&path, &url, &table, &marker).unwrap(),
+        2000
+    );
+    assert_eq!(
+        query(
+            &url,
+            &format!("SELECT COUNT(*), COUNT(DISTINCT id) FROM {table}")
+        )[0],
+        vec![Some("2000".into()), Some("2000".into())]
+    );
+    block(async {
+        let mut db = Db::connect(&url).await.unwrap();
+        db.execute(&format!(
+            "DELETE FROM hoppin_recovery_commits WHERE marker = '{}'",
+            marker
+        ))
+        .await
+        .unwrap();
+        db.execute(&format!("DROP TABLE {table}")).await.unwrap();
+    });
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn captured_rows_replay_once_into_postgres() {
+    use hoppin_core::data::{DataType, Field, Row, Schema, Value};
+    let Ok(url) = std::env::var("HOPPIN_TEST_POSTGRES_URL") else {
+        return;
+    };
+    let suffix = fastrand::u64(..);
+    let dir = std::env::temp_dir().join(format!("hoppin-pg-replay-{suffix}"));
+    std::fs::create_dir_all(&dir).unwrap();
+    let table = format!("hoppin_replay_test_{suffix}");
+    let marker = format!("run-{suffix}/output");
+    block(async {
+        Db::connect(&url)
+            .await
+            .unwrap()
+            .execute(&format!("CREATE TABLE {table} (id INTEGER, name TEXT)"))
+            .await
+            .unwrap();
+    });
+    let path = dir.join("rows");
+    let schema = Schema::new(vec![
+        Field::new("id", DataType::Integer),
+        Field::new("name", DataType::String),
+    ]);
+    let mut capture = hoppin_engine::spill::DurableRowsWriter::create(&path, &schema).unwrap();
+    for (id, name) in [(1, "東京"), (2, "大阪")] {
+        capture
+            .write_row(&Row {
+                row: id,
+                values: vec![Value::Int(id as i64), Value::Text(name.into())],
+            })
+            .unwrap();
+    }
+    capture.finish().unwrap();
+    assert_eq!(
+        hoppin_engine::recovery::append_captured_rows(&path, &url, &table, &marker).unwrap(),
+        2
+    );
+    assert_eq!(
+        hoppin_engine::recovery::append_captured_rows(&path, &url, &table, &marker).unwrap(),
+        2
+    );
+    assert_eq!(
+        query(&url, &format!("SELECT id, name FROM {table} ORDER BY id")),
+        vec![
+            vec![Some("1".into()), Some("東京".into())],
+            vec![Some("2".into()), Some("大阪".into())]
+        ]
+    );
+    let bytes = std::fs::read(&path).unwrap();
+    std::fs::write(&path, &bytes[..bytes.len() - 1]).unwrap();
+    assert!(
+        hoppin_engine::recovery::append_captured_rows(
+            &path,
+            &url,
+            &table,
+            &format!("{marker}-other")
+        )
+        .is_err()
+    );
+    assert_eq!(
+        query(&url, &format!("SELECT COUNT(*) FROM {table}"))[0][0].as_deref(),
+        Some("2")
+    );
+    block(async {
+        let mut db = Db::connect(&url).await.unwrap();
+        db.execute(&format!(
+            "DELETE FROM hoppin_recovery_commits WHERE marker = '{}'",
+            marker
+        ))
+        .await
+        .unwrap();
+        db.execute(&format!("DROP TABLE {table}")).await.unwrap();
+    });
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn failed_reject_log_rolls_back_sqlite_output() {
+    let dir = std::env::temp_dir().join(format!("hoppin-reject-db-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let url = format!("sqlite://{}?mode=rwc", dir.join("data.db").display());
+    block(async {
+        let mut db = Db::connect(&url).await.unwrap();
+        db.execute("CREATE TABLE IF NOT EXISTS result (id INTEGER, quantity INTEGER)")
+            .await
+            .unwrap();
+        db.execute("DELETE FROM result").await.unwrap();
+        db.execute("INSERT INTO result VALUES (99, 99)")
+            .await
+            .unwrap();
+    });
+    std::fs::write(dir.join("input.csv"), "id,quantity\n1,12\n2,bad\n").unwrap();
+    let def = parse(
+        r#"
+name = "reject failure"
+[parameters]
+DB = ""
+[[steps]]
+name = "input"
+type = "csv-input"
+file = "input.csv"
+[[steps]]
+name = "cast"
+type = "cast"
+columns = { id = "integer", quantity = "integer" }
+[[steps]]
+name = "output"
+type = "db-output"
+url = "${DB}"
+table = "result"
+"#,
+    )
+    .unwrap();
+    let opts = RunOptions {
+        base_dir: dir.clone(),
+        params: vec![("DB".into(), url.clone())],
+        reject_file: Some(dir.clone()),
+        ..RunOptions::default()
+    };
+    let error = run(&def, &opts).unwrap_err();
+    assert!(error.contains("cannot write rejected rows"), "{error}");
+    assert_eq!(
+        query(&url, "SELECT id, quantity FROM result"),
+        vec![vec![Some("99".into()), Some("99".into())]]
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn failed_reject_log_rolls_back_postgres_output() {
+    let Ok(url) = std::env::var("HOPPIN_TEST_POSTGRES_URL") else {
+        return;
+    };
+    let dir = std::env::temp_dir().join(format!("hoppin-reject-pg-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let table = format!("hoppin_reject_test_{}", std::process::id());
+    block(async {
+        let mut db = Db::connect(&url).await.unwrap();
+        db.execute(&format!(
+            "CREATE TABLE {table} (id INTEGER, quantity INTEGER)"
+        ))
+        .await
+        .unwrap();
+        db.execute(&format!("INSERT INTO {table} VALUES (99, 99)"))
+            .await
+            .unwrap();
+    });
+    std::fs::write(dir.join("input.csv"), "id,quantity\n1,12\n2,bad\n").unwrap();
+    let def = parse(&format!(
+        r#"
+name = "reject failure"
+[parameters]
+DB = ""
+[[steps]]
+name = "input"
+type = "csv-input"
+file = "input.csv"
+[[steps]]
+name = "cast"
+type = "cast"
+columns = {{ id = "integer", quantity = "integer" }}
+[[steps]]
+name = "output"
+type = "db-output"
+url = "${{DB}}"
+table = "{table}"
+"#
+    ))
+    .unwrap();
+    let opts = RunOptions {
+        base_dir: dir.clone(),
+        params: vec![("DB".into(), url.clone())],
+        reject_file: Some(dir.clone()),
+        ..RunOptions::default()
+    };
+    let error = run(&def, &opts).unwrap_err();
+    assert!(error.contains("cannot write rejected rows"), "{error}");
+    assert_eq!(
+        query(&url, &format!("SELECT id, quantity FROM {table}")),
+        vec![vec![Some("99".into()), Some("99".into())]]
+    );
+    block(async {
+        Db::connect(&url)
+            .await
+            .unwrap()
+            .execute(&format!("DROP TABLE {table}"))
+            .await
+            .unwrap();
+    });
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn file_to_table_and_back() {
     let dir = std::env::temp_dir().join(format!("hoppin-db-steps-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();

@@ -181,6 +181,10 @@ pub struct Capture {
     pub rows: std::sync::Mutex<Vec<Vec<Value>>>,
     /// Where chunks go instead of `rows`, and their size in rows.
     pub stream: Option<(std::sync::mpsc::SyncSender<Captured>, usize)>,
+    /// Store typed output rows in a new durable file.
+    pub durable_path: Option<PathBuf>,
+    /// Output step names and their durable files for a multi-output run.
+    pub durable_outputs: std::collections::HashMap<String, PathBuf>,
 }
 
 /// What a streaming [`Capture`] sends: the columns once, then rows.
@@ -194,6 +198,23 @@ impl Capture {
     pub fn new(step: impl Into<String>) -> Capture {
         Capture {
             step: step.into(),
+            ..Capture::default()
+        }
+    }
+
+    /// Capture an output to disk without holding the rows in memory.
+    pub fn durable(step: impl Into<String>, path: PathBuf) -> Capture {
+        Capture {
+            step: step.into(),
+            durable_path: Some(path),
+            ..Capture::default()
+        }
+    }
+
+    /// Capture multiple output steps in one execution.
+    pub fn durable_outputs(outputs: std::collections::HashMap<String, PathBuf>) -> Capture {
+        Capture {
+            durable_outputs: outputs,
             ..Capture::default()
         }
     }
@@ -1235,6 +1256,51 @@ fn checkpoints(
 /// anything (`hoppin run --check`).
 pub fn plan(def: &PipelineDef, opts: &RunOptions) -> Result<Plan, String> {
     plan_cached(def, opts, &[])
+}
+
+/// Resolve step settings for a saved rejection without opening its inputs.
+pub fn resolve_replay_steps(def: &PipelineDef, opts: &RunOptions) -> Result<Vec<StepDef>, String> {
+    let expanded = expand(def);
+    let used = referenced(&expanded);
+    for (name, _) in &opts.params {
+        if !expanded.parameters.iter().any(|(key, _)| key == name) && !used.contains(name) {
+            return Err(format!("unknown parameter {name}"));
+        }
+    }
+    let values = Values {
+        def: &expanded,
+        opts,
+        missing: std::cell::RefCell::new(Vec::new()),
+    };
+    let mut missing = Vec::new();
+    let mut sub = |text: &str| {
+        substitute(text, &|name| values.get(name, 0)).unwrap_or_else(|names| {
+            for name in names {
+                if !missing.contains(&name) {
+                    missing.push(name);
+                }
+            }
+            text.to_string()
+        })
+    };
+    let steps = expanded
+        .order()?
+        .into_iter()
+        .map(|step| {
+            let mut step = step.clone();
+            step.kind = map_text(&step.kind, &mut sub);
+            step
+        })
+        .collect();
+    for name in values.missing.take() {
+        if !missing.contains(&name) {
+            missing.push(name);
+        }
+    }
+    if !missing.is_empty() {
+        return Err(format!("no value for {}", missing.join(", ")));
+    }
+    Ok(steps)
 }
 
 /// Checks a pipeline using typed snapshots for named empty data-grid placeholders.

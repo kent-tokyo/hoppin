@@ -13,6 +13,9 @@ categories = ["database"]
 documentation = "https://docs.rs/hoppin-engine"
 readme = "README.md"
 
+[features]
+fault-injection = []
+
 [dependencies]
 hoppin-core.workspace = true
 hoppin-encoding.workspace = true

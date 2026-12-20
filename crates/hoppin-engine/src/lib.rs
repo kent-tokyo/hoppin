@@ -33,6 +33,7 @@ pub mod memory;
 pub mod multi;
 pub mod parquet;
 pub mod pivot;
+pub mod recovery;
 pub mod remote;
 pub mod repeat;
 pub mod rest;

@@ -3,11 +3,11 @@
 
 use std::cmp::Ordering;
 use std::fs::File;
-use std::io::{BufReader, BufWriter, Read, Write};
+use std::io::{BufRead, BufReader, BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
 
-use hoppin_core::data::{DataError, Location, Row, Value};
+use hoppin_core::data::{DataError, Location, Row, Schema, Value};
 use hoppin_core::date::{Date, Timestamp};
 
 use crate::expr::decimal_cmp;
@@ -215,7 +215,172 @@ impl RunReader<'_> {
     }
 }
 
-fn encode(r: &Row, out: &mut Vec<u8>) {
+/// A durable stream of typed rows for a recoverable pipeline run.
+/// A stream without its final marker is incomplete and cannot be read.
+pub struct DurableRowsWriter {
+    file: BufWriter<File>,
+    digest: sha2::Sha256,
+    count: u64,
+    columns: usize,
+}
+
+impl DurableRowsWriter {
+    pub fn create(path: &std::path::Path, schema: &Schema) -> std::io::Result<Self> {
+        use sha2::Digest;
+        let file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(path)?;
+        let mut file = BufWriter::new(file);
+        file.write_all(b"HOPROWS2")?;
+        let columns = schema.fields.len();
+        let schema = serde_json::to_vec(schema).map_err(std::io::Error::other)?;
+        if schema.len() > 16 * 1024 * 1024 {
+            return Err(std::io::Error::other("schema too large"));
+        }
+        let length = (schema.len() as u32).to_le_bytes();
+        file.write_all(&length)?;
+        file.write_all(&schema)?;
+        let mut digest = sha2::Sha256::new();
+        digest.update(length);
+        digest.update(&schema);
+        Ok(Self {
+            file,
+            digest,
+            count: 0,
+            columns,
+        })
+    }
+
+    pub fn write_row(&mut self, row: &Row) -> std::io::Result<()> {
+        use sha2::Digest;
+        if row.values.len() != self.columns {
+            return Err(std::io::Error::other("row width does not match schema"));
+        }
+        let mut bytes = Vec::new();
+        encode(row, &mut bytes);
+        let size =
+            u32::try_from(bytes.len()).map_err(|_| std::io::Error::other("row too large"))?;
+        if size > 128 * 1024 * 1024 {
+            return Err(std::io::Error::other("row too large"));
+        }
+        let length = size.to_le_bytes();
+        self.file.write_all(&length)?;
+        self.file.write_all(&bytes)?;
+        self.digest.update(length);
+        self.digest.update(&bytes);
+        self.count = self
+            .count
+            .checked_add(1)
+            .ok_or_else(|| std::io::Error::other("too many rows"))?;
+        Ok(())
+    }
+
+    pub fn finish(mut self) -> std::io::Result<()> {
+        use sha2::Digest;
+        self.file.write_all(&u32::MAX.to_le_bytes())?;
+        self.file.write_all(&self.count.to_le_bytes())?;
+        self.file.write_all(&self.digest.finalize())?;
+        self.file.flush()?;
+        self.file.get_ref().sync_all()
+    }
+}
+
+/// Schema and identity of a completely validated row stream.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DurableRowsInfo {
+    pub schema: Schema,
+    pub rows: u64,
+    pub digest: [u8; 32],
+}
+
+/// Read and validate a durable stream before using its rows for output.
+/// The callback must write inside an uncommitted transaction and roll it back
+/// if this function returns an error, including a concurrent file modification.
+pub fn read_durable_rows(
+    path: &std::path::Path,
+    mut accept: impl FnMut(Row) -> std::io::Result<()>,
+) -> std::io::Result<DurableRowsInfo> {
+    let mut file = BufReader::new(File::open(path)?);
+    let before = file.get_ref().metadata()?;
+    let schema = read_durable_rows_impl(&mut file, |_| Ok(()))?;
+    file.seek(SeekFrom::Start(0))?;
+    let second_schema = read_durable_rows_impl(&mut file, &mut accept)?;
+    let after = file.get_ref().metadata()?;
+    if schema != second_schema
+        || before.len() != after.len()
+        || before.modified()? != after.modified()?
+    {
+        return Err(std::io::Error::other("row stream changed during reading"));
+    }
+    Ok(schema)
+}
+
+fn read_durable_rows_impl(
+    file: &mut BufReader<File>,
+    mut accept: impl FnMut(Row) -> std::io::Result<()>,
+) -> std::io::Result<DurableRowsInfo> {
+    use sha2::Digest;
+    let mut header = [0; 8];
+    file.read_exact(&mut header)?;
+    if &header != b"HOPROWS2" {
+        return Err(std::io::Error::other("invalid row stream header"));
+    }
+    let mut digest = sha2::Sha256::new();
+    let mut schema_len = [0; 4];
+    file.read_exact(&mut schema_len)?;
+    let len = u32::from_le_bytes(schema_len) as usize;
+    if len > 16 * 1024 * 1024 {
+        return Err(std::io::Error::other("schema too large"));
+    }
+    let mut schema_bytes = vec![0; len];
+    file.read_exact(&mut schema_bytes)?;
+    digest.update(schema_len);
+    digest.update(&schema_bytes);
+    let schema: Schema = serde_json::from_slice(&schema_bytes).map_err(std::io::Error::other)?;
+    let mut count = 0u64;
+    loop {
+        let mut length = [0; 4];
+        file.read_exact(&mut length)?;
+        let size = u32::from_le_bytes(length);
+        if size == u32::MAX {
+            let mut saved_count = [0; 8];
+            let mut saved_digest = [0; 32];
+            file.read_exact(&mut saved_count)?;
+            file.read_exact(&mut saved_digest)?;
+            if u64::from_le_bytes(saved_count) != count
+                || digest.finalize().as_slice() != saved_digest
+                || !file.fill_buf()?.is_empty()
+            {
+                return Err(std::io::Error::other(
+                    "row stream checksum or count mismatch",
+                ));
+            }
+            return Ok(DurableRowsInfo {
+                schema,
+                rows: count,
+                digest: saved_digest,
+            });
+        }
+        if size > 128 * 1024 * 1024 {
+            return Err(std::io::Error::other("row exceeds maximum size"));
+        }
+        let mut bytes = vec![0; size as usize];
+        file.read_exact(&mut bytes)?;
+        digest.update(length);
+        digest.update(&bytes);
+        let row = decode(&bytes).ok_or_else(|| std::io::Error::other("invalid row"))?;
+        if row.values.len() != schema.fields.len() {
+            return Err(std::io::Error::other("row width does not match schema"));
+        }
+        accept(row)?;
+        count = count
+            .checked_add(1)
+            .ok_or_else(|| std::io::Error::other("too many rows"))?;
+    }
+}
+
+pub(crate) fn encode(r: &Row, out: &mut Vec<u8>) {
     out.extend_from_slice(&r.row.to_le_bytes());
     out.extend_from_slice(&(r.values.len() as u32).to_le_bytes());
     for v in &r.values {
@@ -250,7 +415,7 @@ fn encode(r: &Row, out: &mut Vec<u8>) {
     }
 }
 
-fn decode(b: &[u8]) -> Option<Row> {
+pub(crate) fn decode(b: &[u8]) -> Option<Row> {
     let mut p = 0usize;
     let mut take = |n: usize| -> Option<&[u8]> {
         let s = b.get(p..p + n)?;
@@ -259,12 +424,19 @@ fn decode(b: &[u8]) -> Option<Row> {
     };
     let row = u64::from_le_bytes(take(8)?.try_into().ok()?);
     let n = u32::from_le_bytes(take(4)?.try_into().ok()?) as usize;
+    if n > b.len().saturating_sub(12) {
+        return None;
+    }
     let mut values = Vec::with_capacity(n);
     for _ in 0..n {
         let tag = take(1)?[0];
         values.push(match tag {
             0 => Value::Null,
-            1 => Value::Bool(take(1)?[0] != 0),
+            1 => match take(1)?[0] {
+                0 => Value::Bool(false),
+                1 => Value::Bool(true),
+                _ => return None,
+            },
             2 => Value::Int(i64::from_le_bytes(take(8)?.try_into().ok()?)),
             3 | 4 => {
                 let len = u32::from_le_bytes(take(4)?.try_into().ok()?) as usize;
@@ -297,6 +469,9 @@ fn decode(b: &[u8]) -> Option<Row> {
             }
             _ => return None,
         });
+    }
+    if p != b.len() {
+        return None;
     }
     Some(Row { row, values })
 }
@@ -378,6 +553,140 @@ mod tests {
         let mut b = Vec::new();
         encode(&r, &mut b);
         assert_eq!(decode(&b), Some(r));
+    }
+
+    #[test]
+    fn row_decoder_rejects_corruption() {
+        let mut bytes = Vec::new();
+        encode(
+            &Row {
+                row: 1,
+                values: vec![Value::Bool(true)],
+            },
+            &mut bytes,
+        );
+        for end in 0..bytes.len() {
+            assert!(decode(&bytes[..end]).is_none());
+        }
+        let mut trailing = bytes.clone();
+        trailing.push(0);
+        assert!(decode(&trailing).is_none());
+        *bytes.last_mut().unwrap() = 2;
+        assert!(decode(&bytes).is_none());
+        let mut oversized = vec![0; 12];
+        oversized[8..12].copy_from_slice(&u32::MAX.to_le_bytes());
+        assert!(decode(&oversized).is_none());
+    }
+
+    #[test]
+    fn durable_rows_detect_truncation_and_corruption() {
+        let dir = std::env::temp_dir().join(format!(
+            "hoppin-durable-{}-{}",
+            std::process::id(),
+            fastrand::u64(..)
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("rows");
+        let expected = Row {
+            row: 8,
+            values: vec![
+                Value::Null,
+                Value::Decimal("12.30".into()),
+                Value::Text("東京".into()),
+            ],
+        };
+        let schema = Schema::new(
+            (0..3)
+                .map(|i| {
+                    hoppin_core::data::Field::new(
+                        format!("c{i}"),
+                        hoppin_core::data::DataType::String,
+                    )
+                })
+                .collect(),
+        );
+        let mut writer = DurableRowsWriter::create(&path, &schema).unwrap();
+        writer.write_row(&expected).unwrap();
+        writer.finish().unwrap();
+        let mut actual = Vec::new();
+        let decoded_schema = read_durable_rows(&path, |row| {
+            actual.push(row);
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(decoded_schema.schema, schema);
+        assert_eq!(actual, vec![expected]);
+        let original = std::fs::read(&path).unwrap();
+        std::fs::write(&path, &original[..original.len() - 1]).unwrap();
+        assert!(read_durable_rows(&path, |_| panic!("invalid stream was delivered")).is_err());
+        let mut corrupt = original;
+        corrupt[15] ^= 1;
+        std::fs::write(&path, corrupt).unwrap();
+        assert!(read_durable_rows(&path, |_| panic!("corrupt stream was delivered")).is_err());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn durable_reader_detects_modification_during_delivery() {
+        let dir = std::env::temp_dir().join(format!(
+            "hoppin-durable-race-{}-{}",
+            std::process::id(),
+            fastrand::u64(..)
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("rows");
+        let schema = Schema::new(vec![hoppin_core::data::Field::new(
+            "id",
+            hoppin_core::data::DataType::Integer,
+        )]);
+        let mut writer = DurableRowsWriter::create(&path, &schema).unwrap();
+        writer
+            .write_row(&Row {
+                row: 1,
+                values: vec![Value::Int(1)],
+            })
+            .unwrap();
+        writer.finish().unwrap();
+        let result = read_durable_rows(&path, |_| {
+            std::fs::OpenOptions::new()
+                .write(true)
+                .open(&path)?
+                .set_len(0)?;
+            Ok(())
+        });
+        assert!(result.is_err());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn durable_identity_changes_when_values_change() {
+        let dir = std::env::temp_dir().join(format!(
+            "hoppin-identity-{}-{}",
+            std::process::id(),
+            fastrand::u64(..)
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let schema = Schema::new(vec![hoppin_core::data::Field::new(
+            "id",
+            hoppin_core::data::DataType::Integer,
+        )]);
+        let capture = |name: &str, value| {
+            let path = dir.join(name);
+            let mut writer = DurableRowsWriter::create(&path, &schema).unwrap();
+            writer
+                .write_row(&Row {
+                    row: 1,
+                    values: vec![Value::Int(value)],
+                })
+                .unwrap();
+            writer.finish().unwrap();
+            read_durable_rows(&path, |_| Ok(())).unwrap()
+        };
+        let first = capture("one", 1);
+        let second = capture("two", 2);
+        assert_eq!(first.schema, second.schema);
+        assert_ne!(first.digest, second.digest);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

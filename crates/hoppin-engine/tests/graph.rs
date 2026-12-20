@@ -418,6 +418,146 @@ file = "out.csv"
 }
 
 #[test]
+fn rejected_rows_must_be_saved_before_output_is_committed() {
+    let d = dir("reject-write-failure");
+    std::fs::write(d.join("in.csv"), "id,quantity\n1,12\n2,bad\n").unwrap();
+    std::fs::write(d.join("out.csv"), "previous output\n").unwrap();
+    let def = parse(
+        r#"
+format = 1
+name = "rejected rows"
+[[steps]]
+name = "input"
+type = "csv-input"
+file = "in.csv"
+[[steps]]
+name = "cast"
+type = "cast"
+columns = { quantity = "integer" }
+[[steps]]
+name = "output"
+type = "csv-output"
+file = "out.csv"
+"#,
+    )
+    .unwrap();
+    let options = RunOptions {
+        reject_file: Some(d.clone()),
+        ..opts(&d)
+    };
+    let error = run(&def, &options).unwrap_err();
+    assert!(error.contains("cannot write rejected rows"), "{error}");
+    assert_eq!(read(&d, "out.csv"), "previous output\n");
+}
+
+#[test]
+fn pipeline_output_can_be_captured_to_durable_rows() {
+    let d = dir("durable-capture");
+    std::fs::write(d.join("in.csv"), "id,name\n1,東京\n2,大阪\n").unwrap();
+    let def = parse(
+        r#"
+name = "durable capture"
+[[steps]]
+name = "input"
+type = "csv-input"
+file = "in.csv"
+[[steps]]
+name = "output"
+type = "csv-output"
+file = "out.csv"
+"#,
+    )
+    .unwrap();
+    let path = d.join("rows.bin");
+    let capture = std::sync::Arc::new(hoppin_engine::runner::Capture::durable(
+        "output",
+        path.clone(),
+    ));
+    let options = RunOptions {
+        capture: Some(capture.clone()),
+        ..opts(&d)
+    };
+    run(&def, &options).unwrap();
+    let mut rows = Vec::new();
+    hoppin_engine::spill::read_durable_rows(&path, |row| {
+        rows.push(row);
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0].values[1].to_string(), "東京");
+    assert_eq!(
+        capture
+            .schema
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .fields
+            .len(),
+        2
+    );
+    assert!(!d.join("out.csv").exists());
+}
+
+#[test]
+fn multiple_outputs_can_be_captured_in_one_run() {
+    let d = dir("durable-multiple");
+    std::fs::write(d.join("in.csv"), "id,name\n1,東京\n2,大阪\n").unwrap();
+    let def = parse(
+        r#"
+name = "multiple outputs"
+[[steps]]
+name = "input"
+type = "csv-input"
+file = "in.csv"
+[[steps]]
+name = "one"
+type = "csv-output"
+file = "one.csv"
+[[steps]]
+name = "two"
+type = "csv-output"
+file = "two.csv"
+[[hops]]
+from = "input"
+to = "one"
+[[hops]]
+from = "input"
+to = "two"
+"#,
+    )
+    .unwrap();
+    let files = std::collections::HashMap::from([
+        ("one".to_string(), d.join("one.rows")),
+        ("two".to_string(), d.join("two.rows")),
+    ]);
+    let capture = std::sync::Arc::new(hoppin_engine::runner::Capture::durable_outputs(
+        files.clone(),
+    ));
+    run(
+        &def,
+        &RunOptions {
+            capture: Some(capture),
+            ..opts(&d)
+        },
+    )
+    .unwrap();
+    for path in files.values() {
+        let mut rows = Vec::new();
+        let info = hoppin_engine::spill::read_durable_rows(path, |row| {
+            rows.push(row);
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(info.rows, 2);
+        assert_eq!(rows[0].values[1].to_string(), "東京");
+    }
+    assert!(!d.join("one.csv").exists());
+    assert!(!d.join("two.csv").exists());
+}
+
+#[test]
 fn cancelled_workflows_stop_before_the_next_action() {
     let d = dir("cancel-wf");
     let wf = hoppin_engine::workflow::parse(

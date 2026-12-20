@@ -26,6 +26,7 @@ mod mcp;
 mod mcp_load;
 mod mcp_refs;
 mod notify;
+mod rejects_cmd;
 mod replace_exec;
 mod replace_plan;
 mod run_cmd;
@@ -158,6 +159,13 @@ fn main() -> ExitCode {
             }
         },
         Some("run") => match run_cmd::run(&args[1..]) {
+            Ok(code) => ExitCode::from(code),
+            Err(e) => {
+                eprintln!("error: {e}");
+                ExitCode::FAILURE
+            }
+        },
+        Some("rejects") => match rejects_cmd::run(&args[1..]) {
             Ok(code) => ExitCode::from(code),
             Err(e) => {
                 eprintln!("error: {e}");
