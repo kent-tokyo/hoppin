@@ -348,6 +348,82 @@ table = "result"
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+#[test]
+fn rejected_cast_replay_keeps_values_before_partial_conversion() {
+    use hoppin_core::data::Value;
+    let dir =
+        std::env::temp_dir().join(format!("hoppin-reject-partial-cast-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let url = format!("sqlite://{}?mode=rwc", dir.join("data.db").display());
+    sql(
+        &url,
+        &["CREATE TABLE result (id INTEGER PRIMARY KEY, quantity INTEGER)"],
+    );
+    std::fs::write(dir.join("input.csv"), "id,quantity\n1,bad\n").unwrap();
+    let def = dir.join("pipeline.toml");
+    std::fs::write(
+        &def,
+        format!(
+            r#"
+name = "partial cast"
+[[steps]]
+name = "input"
+type = "csv-input"
+file = "input.csv"
+[[steps]]
+name = "cast"
+type = "cast"
+columns = {{ id = "integer", quantity = "integer" }}
+[[steps]]
+name = "output"
+type = "db-output"
+url = '{url}'
+table = 'result'
+"#
+        ),
+    )
+    .unwrap();
+    let run_dir = dir.join("run");
+    let (code, out, err) = hoppin(&[
+        "run",
+        "--recoverable",
+        run_dir.to_str().unwrap(),
+        def.to_str().unwrap(),
+    ]);
+    assert_eq!(code, Some(2), "{out}{err}");
+    let rejected = hoppin_engine::recovery::read_rejected_entry(&run_dir, 1).unwrap();
+    assert_eq!(
+        rejected.row.unwrap().values,
+        vec![Value::Text("1".into()), Value::Text("bad".into())]
+    );
+    let (code, out, err) = hoppin(&[
+        "rejects",
+        "replay",
+        "--run",
+        run_dir.to_str().unwrap(),
+        "--id",
+        "1",
+        "--pipeline",
+        def.to_str().unwrap(),
+        "--set",
+        "quantity=7",
+        "--execute",
+    ]);
+    assert_eq!(code, Some(0), "{out}{err}");
+    let (code, out, err) = hoppin(&[
+        "db",
+        "export",
+        "--url",
+        &url,
+        "--query",
+        "SELECT id, quantity FROM result",
+    ]);
+    assert_eq!(code, Some(0), "{out}{err}");
+    assert!(out.lines().any(|line| line == "1,7"), "{out}");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 #[cfg(feature = "fault-injection")]
 #[test]
 fn rejected_row_replay_survives_kill_after_commit() {
