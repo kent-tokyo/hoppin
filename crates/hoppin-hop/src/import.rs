@@ -1685,6 +1685,9 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
         }
         "TextFileInput" | "TextFileInput2" => {
             let file = input_file(e)?;
+            if file.contains("/**/") {
+                note("recursive input is local and sorted by path; symbolic links are skipped, no matches are an error, and Hop's ordering may differ".into());
+            }
             let ty = e.text_of("file_type").unwrap_or("CSV");
             if ty != "CSV" {
                 return Err(format!("file type {ty} (fixed width) is not supported yet"));
@@ -1716,6 +1719,9 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
                 return Err("reads JSON from a field or a URL; only files for now".into());
             }
             let file = input_file(e)?;
+            if file.contains("/**/") {
+                note("recursive input is local and sorted by path; symbolic links are skipped, no matches are an error, and Hop's ordering may differ".into());
+            }
             // `$.data.items[*].customer.name` → path `data.items`, column
             // `customer.name` (renamed to the Hop field name).
             let mut root: Option<String> = None;
@@ -1844,6 +1850,9 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
                 ));
             }
             let file = input_file(e)?;
+            if file.contains("/**/") {
+                note("recursive input is local and sorted by path; symbolic links are skipped, no matches are an error, and Hop's ordering may differ".into());
+            }
             let path = match t("recordPath") {
                 "$" => Some("$".to_string()),
                 "" | "$[*]" => None,
@@ -1914,6 +1923,9 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
         }
         "ExcelInput" => {
             let file = input_file(e)?;
+            if file.contains("/**/") {
+                note("recursive input is local and sorted by path; symbolic links are skipped, no matches are an error, and Hop's ordering may differ".into());
+            }
             let sheets: Vec<&Element> = e
                 .child("sheets")
                 .map(|s| s.children_named("sheet").collect())
@@ -3076,6 +3088,10 @@ fn json_path(path: &str) -> Option<(String, Option<String>, String)> {
 
 /// The file a Hop file input reads: one file, or one folder with a file
 /// mask (a regular expression, turned into `*` and `?`).
+#[cfg(test)]
+#[path = "recursive_input_tests.rs"]
+mod recursive_input_tests;
+
 fn input_file(e: &Element) -> Result<String, String> {
     // Older files list `<file><name>..</name><filemask>..</filemask></file>`
     // once; Hop 2 writes one `<file>` per entry inside `<files>`.
@@ -3091,23 +3107,40 @@ fn input_file(e: &Element) -> Result<String, String> {
     }
     let names: Vec<&str> = entries.iter().flat_map(|f| text(f, "name")).collect();
     let masks: Vec<&str> = entries.iter().flat_map(|f| text(f, "filemask")).collect();
-    if !masks.is_empty()
-        && entries.iter().any(|f| {
-            f.text_of("include_subfolders")
-                .is_some_and(|v| v.trim() == "Y")
-        })
+    let recursive = entries.iter().any(|f| {
+        f.text_of("include_subfolders")
+            .is_some_and(|v| v.eq_ignore_ascii_case("Y"))
+    });
+    if recursive && names.iter().any(|name| name.contains("://")) {
+        return Err("recursive inputs support local paths only".into());
+    }
+    if recursive
+        && entries
+            .iter()
+            .any(|f| f.text_of("exclude_filemask").is_some())
     {
-        return Err("reads files in subfolders too; not supported yet".into());
+        return Err("recursive inputs with an exclude file mask are not supported yet".into());
     }
     match (names.as_slice(), masks.as_slice()) {
-        ([name], []) => Ok(name.to_string()),
+        ([name], []) => {
+            if recursive {
+                Ok(format!("{}/**/*", name.trim_end_matches(['/', '\\'])))
+            } else {
+                Ok(name.to_string())
+            }
+        }
         ([folder], [mask]) => {
             let glob = crate::import_wf::regex_to_glob(mask).ok_or_else(|| {
                 format!(
                     "the file mask `{mask}` is a regular expression Hoppin cannot turn into `*` and `?`; write the pattern with `*` and `?`"
                 )
             })?;
-            Ok(format!("{}/{glob}", folder.trim_end_matches(['/', '\\'])))
+            let root = folder.trim_end_matches(['/', '\\']);
+            Ok(if recursive {
+                format!("{root}/**/{glob}")
+            } else {
+                format!("{root}/{glob}")
+            })
         }
         ([], _) => Err("no file".into()),
         _ => {
@@ -4460,6 +4493,9 @@ fn get_xml_data(s: &Step, note: &mut dyn FnMut(String)) -> Result<Vec<StepDef>, 
     }
     // One file, or a folder and a mask (read one after the other).
     let file = input_file(e)?;
+    if file.contains("/**/") {
+        note("recursive input is local and sorted by path; symbolic links are skipped, no matches are an error, and Hop's ordering may differ".into());
+    }
     let lp = e
         .text_of("loopxpath")
         .map(str::trim)
