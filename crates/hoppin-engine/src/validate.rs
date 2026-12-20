@@ -29,6 +29,9 @@ pub struct Rule {
     pub max_length: Option<usize>,
     /// Regular expression the whole value must match.
     pub pattern: Option<String>,
+    /// Reject values beginning or ending with these literal strings.
+    pub not_starts_with: Option<String>,
+    pub not_ends_with: Option<String>,
     /// The value must be one of these.
     pub allowed: Vec<String>,
     /// The reason given when the value breaks a rule, instead of one that
@@ -115,7 +118,10 @@ impl Checked {
         if r.only_null && !hop_null {
             why.push("must be null".to_string());
         }
-        let empty = if r.only_null {
+        let empty = if r.only_null
+            || r.not_starts_with.as_deref().is_some_and(|s| !s.is_empty())
+            || r.not_ends_with.as_deref().is_some_and(|s| !s.is_empty())
+        {
             hop_null
         } else {
             matches!(v, Value::Null) || matches!(v, Value::Text(t) if t.trim().is_empty())
@@ -162,6 +168,16 @@ impl Checked {
             && len > n
         {
             why.push(format!("`{text}` is longer than {n} characters"));
+        }
+        if let Some(prefix) = r.not_starts_with.as_deref().filter(|s| !s.is_empty())
+            && text.starts_with(prefix)
+        {
+            why.push(format!("`{text}` starts with forbidden prefix `{prefix}`"));
+        }
+        if let Some(suffix) = r.not_ends_with.as_deref().filter(|s| !s.is_empty())
+            && text.ends_with(suffix)
+        {
+            why.push(format!("`{text}` ends with forbidden suffix `{suffix}`"));
         }
         if let Some(p) = &self.pattern
             && !p.is_match(&text)
@@ -289,6 +305,56 @@ mod tests {
                 }
             })
             .collect()
+    }
+
+    #[test]
+    fn forbidden_boundaries_are_literal_and_preserve_whitespace() {
+        let rules = vec![Rule {
+            column: "区分".into(),
+            not_starts_with: Some("仮.".into()),
+            not_ends_with: Some("[x]".into()),
+            ..Rule::default()
+        }];
+        let result = run(
+            rules,
+            false,
+            &[
+                &["", "", "仮.費用", ""],
+                &["", "", "売上[x]", ""],
+                &["", "", "仮A費用", ""],
+                &["", "", "売上", ""],
+                &["", "", "", ""],
+            ],
+        );
+        assert!(result[0].is_some());
+        assert!(result[1].is_some());
+        assert!(result[2..].iter().all(Option::is_none));
+        let schema = Schema::new(vec![Field::new("key", DataType::String)]);
+        let mut step = Validate::new(
+            vec![Rule {
+                column: "key".into(),
+                not_starts_with: Some(" ".into()),
+                ..Rule::default()
+            }],
+            false,
+        );
+        step.output_schema(&schema).unwrap();
+        assert!(matches!(
+            step.apply(Row {
+                row: 1,
+                values: vec![Value::Text(" ".into())]
+            })
+            .unwrap(),
+            Outcome::Reject { .. }
+        ));
+        assert!(matches!(
+            step.apply(Row {
+                row: 2,
+                values: vec![Value::Null]
+            })
+            .unwrap(),
+            Outcome::Keep(_)
+        ));
     }
 
     #[test]

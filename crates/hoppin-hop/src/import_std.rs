@@ -1845,18 +1845,17 @@ fn escape_regex(s: &str) -> String {
     o
 }
 
+#[cfg(test)]
+#[path = "validator_forbidden_tests.rs"]
+mod validator_forbidden_tests;
+
 fn validator(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>, String> {
     let e = &s.element;
     let mut rules = Vec::new();
     for v in e.children_named("validator_field") {
         let column = txt(v, "name").ok_or("a validation without a field")?;
         let what = txt(v, "validation_name").unwrap_or(column);
-        for k in [
-            "is_sourcing_values",
-            "start_string_not_allowed",
-            "end_string_not_allowed",
-            "regular_expression_not_allowed",
-        ] {
+        for k in ["is_sourcing_values", "regular_expression_not_allowed"] {
             let set = if k.ends_with("allowed") && k != "only_null_allowed" {
                 txt(v, k).is_some()
             } else {
@@ -1922,6 +1921,10 @@ fn validator(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>, String> 
             min_length: length("min_length"),
             max_length: length("max_length"),
             pattern: patterns.pop(),
+            not_starts_with: v
+                .raw_text_of("start_string_not_allowed")
+                .map(str::to_string),
+            not_ends_with: v.raw_text_of("end_string_not_allowed").map(str::to_string),
             allowed,
             message: txt(v, "error_description").map(str::to_string),
         };

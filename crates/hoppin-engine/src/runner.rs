@@ -1998,6 +1998,8 @@ fn map_text(k: &StepKind, f: &mut impl FnMut(&str) -> String) -> StepKind {
                     min: o(&r.min, f),
                     max: o(&r.max, f),
                     pattern: o(&r.pattern, f),
+                    not_starts_with: o(&r.not_starts_with, f),
+                    not_ends_with: o(&r.not_ends_with, f),
                     message: o(&r.message, f),
                     allowed: r.allowed.iter().map(|a| f(a)).collect(),
                     ..r.clone()
