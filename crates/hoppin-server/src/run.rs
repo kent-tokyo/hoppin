@@ -478,7 +478,18 @@ pub async fn pipeline_of(id: u64) -> Option<Pipeline> {
 /// Runs the pipeline of run `id` again.
 pub async fn again(id: u64, secrets: Vec<(String, String)>, base_dir: PathBuf) -> Option<u64> {
     let p = pipeline_of(id).await?;
-    Some(start_job(p, secrets, base_dir, Some(id), None, None, false).await)
+    Some(
+        start_job(
+            p,
+            secrets,
+            base_dir,
+            Some(id),
+            None,
+            None,
+            RunSettings::default(),
+        )
+        .await,
+    )
 }
 
 /// Runs the workflow of run `id` again from the action that failed, so the
@@ -509,7 +520,16 @@ pub async fn resume(
         .find(|a| !a.ok && a.depth == 0)
         .map(|a| a.name.clone())
         .ok_or_else(|| format!("run {id} has no failed action to resume from"))?;
-    Ok(start_job(p, secrets, base_dir, Some(id), None, Some(failed), false).await)
+    Ok(start_job(
+        p,
+        secrets,
+        base_dir,
+        Some(id),
+        None,
+        Some(failed),
+        RunSettings::default(),
+    )
+    .await)
 }
 
 /// Answer of `GET /api/pipeline/run/{id}`.
@@ -543,18 +563,70 @@ pub async fn start_profiled(
     base_dir: PathBuf,
     profile_steps: bool,
 ) -> u64 {
-    start_job(p, secrets, base_dir, None, None, None, profile_steps).await
+    start_job(
+        p,
+        secrets,
+        base_dir,
+        None,
+        None,
+        None,
+        RunSettings {
+            profile_steps,
+            completion: None,
+        },
+    )
+    .await
 }
 
 /// Starts `p` for a schedule (no secrets: passwords come from environment
 /// variables); `trigger` names it in the history.
 pub async fn start_triggered(p: Pipeline, base_dir: PathBuf, trigger: String) -> u64 {
-    start_job(p, Vec::new(), base_dir, None, Some(trigger), None, false).await
+    start_job(
+        p,
+        Vec::new(),
+        base_dir,
+        None,
+        Some(trigger),
+        None,
+        RunSettings::default(),
+    )
+    .await
+}
+
+/// Start a scheduled run and return its completion independently of the
+/// bounded list of recently active jobs. A dropped sender means the worker
+/// ended without producing a result.
+pub(crate) async fn start_scheduled(
+    p: Pipeline,
+    base_dir: PathBuf,
+    trigger: String,
+) -> (u64, tokio::sync::oneshot::Receiver<RunAnswer>) {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let id = start_job(
+        p,
+        Vec::new(),
+        base_dir,
+        None,
+        Some(trigger),
+        None,
+        RunSettings {
+            profile_steps: false,
+            completion: Some(tx),
+        },
+    )
+    .await;
+    (id, rx)
 }
 
 /// Whether run `id` is still going.
 pub fn is_running(id: u64) -> bool {
     job(id).is_some_and(|j| j.answer.lock().expect("not poisoned").is_none())
+}
+
+#[derive(Default)]
+struct RunSettings {
+    profile_steps: bool,
+    completion: Option<tokio::sync::oneshot::Sender<RunAnswer>>,
 }
 
 async fn start_job(
@@ -564,8 +636,12 @@ async fn start_job(
     again_of: Option<u64>,
     trigger: Option<String>,
     resume_from: Option<String>,
-    profile_steps: bool,
+    settings: RunSettings,
 ) -> u64 {
+    let RunSettings {
+        profile_steps,
+        completion,
+    } = settings;
     let started_at = history::now_millis();
     let stored = match history::store() {
         Some(s) => s
@@ -625,6 +701,12 @@ async fn start_job(
         }
         metrics.finish(&a);
         *job.answer.lock().expect("not poisoned") = Some(a);
+        if let Some(completion) = completion {
+            let answer = job.answer.lock().expect("not poisoned").clone();
+            if let Some(answer) = answer {
+                let _ = completion.send(answer);
+            }
+        }
     });
     id
 }
