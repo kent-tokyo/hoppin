@@ -81,7 +81,7 @@ fn imports_and_executes_recursive_excel_input() {
     )
     .unwrap();
     let rows = capture.rows.lock().unwrap();
-    assert!(!rows.is_empty() && rows.len() % 2 == 0);
+    assert!(!rows.is_empty() && rows.len().is_multiple_of(2));
     let (first, second) = rows.split_at(rows.len() / 2);
     assert_eq!(first, second);
     std::fs::remove_dir_all(dir).unwrap();
