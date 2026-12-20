@@ -502,12 +502,14 @@ pub fn prepare_captured_run(
             connection_digest: connection_digest(url),
         });
     }
-    let mut builder = std::fs::DirBuilder::new();
+    let builder = std::fs::DirBuilder::new();
     #[cfg(unix)]
-    {
+    let builder = {
         use std::os::unix::fs::DirBuilderExt;
+        let mut builder = builder;
         builder.mode(0o700);
-    }
+        builder
+    };
     builder
         .create(dir)
         .map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
