@@ -3,6 +3,7 @@
   // columns that come into the step.
   import { RefreshCw } from '@lucide/svelte';
   import { i18n } from './i18n.svelte';
+  import { suggestColumnNames } from './columnSuggestions';
   import { CAST_TYPES, COLUMN_STEPS, listToml, stringList, stringTable, tableToml } from './pipeline';
 
   interface Props {
@@ -27,6 +28,14 @@
   /** The setting cannot be shown as a table (hand-written TOML of another shape). */
   const raw = $derived(list === null && table === null);
   const names = $derived(columns?.map((c) => c.name) ?? []);
+  let targets = $state('');
+  let suggestionMessage = $state('');
+  function suggest() {
+    if (!table || !columns) return;
+    const result = suggestColumnNames(names, targets, table);
+    if (result.added) onchange(tableToml(result.pairs));
+    suggestionMessage = result.added ? t('pe.suggest.added', { n: i18n.number(result.added) }) : t('pe.suggest.none');
+  }
   /** Columns named in the setting that do not come in. */
   const missing = $derived(
     (list ?? table?.map(([k]) => k) ?? []).filter((n) => columns && !names.includes(n)),
@@ -43,6 +52,7 @@
   }
 
   function set(name: string, to: string) {
+    suggestionMessage = '';
     const pairs = (table ?? []).filter(([k]) => k !== name);
     const v = to.trim();
     if (v && !(mode === 'name' && v === name)) {
@@ -59,7 +69,7 @@
   <div class="head">
     <h3>{t('pe.map.title')}</h3>
     {#if from}
-      <button class="link" onclick={onread} disabled={reading}>
+      <button class="link" onclick={() => { suggestionMessage = ''; onread(); }} disabled={reading}>
         <RefreshCw size={14} strokeWidth={1.5} />
         {reading ? t('pe.map.reading') : t('pe.map.read', { name: from })}
       </button>
@@ -118,6 +128,17 @@
         {/each}
       </tbody>
     </table>
+    {#if mode === 'name'}
+      <details class="suggest">
+        <summary>{t('pe.suggest.title')}</summary>
+        <p class="note">{t('pe.suggest.hint')}</p>
+        <label>{t('pe.suggest.targets')}
+          <textarea class="input mono" rows="4" bind:value={targets} oninput={() => (suggestionMessage = '')}></textarea>
+        </label>
+        <button class="link" onclick={suggest} disabled={!targets}>{t('pe.suggest.suggest')}</button>
+        {#if suggestionMessage}<p class="note" role="status">{suggestionMessage}</p>{/if}
+      </details>
+    {/if}
     <datalist id="cast-types">
       {#each CAST_TYPES as ty (ty)}<option value={ty}></option>{/each}
     </datalist>
@@ -136,6 +157,10 @@
     border-radius: var(--r-control);
     background: var(--raised);
   }
+  .suggest { border: 1px solid var(--line); border-radius: var(--r-control); padding: 8px; }
+  .suggest summary { cursor: pointer; font-size: .8125rem; font-weight: 600; }
+  .suggest label { display: grid; gap: 4px; font-size: .8125rem; }
+  .suggest textarea { width: 100%; min-height: 5em; }
   .head {
     display: flex;
     align-items: center;
