@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Web output comparison supports parsed CSV and TSV fields as well as line-by-line text comparison.
 - The editor palette searches step and action labels in every supported UI language.
 
 - Hop Select Values timestamp conversion accepts ordinary JDBC timestamps before the configured mask. Java overflow normalization and time-zone behavior are not yet reproduced and are reported on import.

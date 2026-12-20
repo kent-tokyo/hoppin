@@ -1,11 +1,15 @@
 <script lang="ts">
   import { i18n } from './i18n.svelte';
+  import { compareCsvFiles, type CsvComparison } from './csvOutputCompare';
   import { compareOutputFiles, MAX_LINE_DISPLAY, OutputCompareError, type Comparison } from './outputCompare';
 
   const t = i18n.t;
   let before = $state<File | null>(null);
   let after = $state<File | null>(null);
   let result = $state<Comparison | null>(null);
+  let csvResult = $state<CsvComparison | null>(null);
+  let mode = $state<'text' | 'csv'>('text');
+  let separator = $state<',' | '\t'>(',');
   let error = $state('');
   let running = $state(false);
   let request = 0;
@@ -15,6 +19,15 @@
     else after = file;
     request++;
     result = null;
+    csvResult = null;
+    error = '';
+    running = false;
+  }
+
+  function resetComparison() {
+    request++;
+    result = null;
+    csvResult = null;
     error = '';
     running = false;
   }
@@ -24,10 +37,16 @@
     const id = ++request;
     running = true;
     result = null;
+    csvResult = null;
     error = '';
     try {
-      const answer = await compareOutputFiles(before, after);
-      if (id === request) result = answer;
+      if (mode === 'csv') {
+        const answer = await compareCsvFiles(before, after, separator);
+        if (id === request) csvResult = answer;
+      } else {
+        const answer = await compareOutputFiles(before, after);
+        if (id === request) result = answer;
+      }
     } catch (e) {
       if (id === request) error = e instanceof OutputCompareError ? t(`outputDiff.${e.code}`) : t('outputDiff.readError');
     } finally {
@@ -35,18 +54,60 @@
     }
   }
 
-  const display = (value: string) => value.length > MAX_LINE_DISPLAY ? value.slice(0, MAX_LINE_DISPLAY) + '…' : value;
+  function display(value: string) {
+    let shown = '';
+    let count = 0;
+    for (const character of value) {
+      if (count++ === MAX_LINE_DISPLAY) return shown + '…';
+      shown += character;
+    }
+    return value;
+  }
 </script>
 
 <section class="output-compare" aria-labelledby="output-title">
   <h1 id="output-title">{t('outputDiff.title')}</h1>
-  <p>{t('outputDiff.hint')}</p>
+  <p>{t(mode === 'text' ? 'outputDiff.hint' : 'outputDiff.csvHint')}</p>
   <div class="files">
+    <label>{t('outputDiff.mode')}
+      <select bind:value={mode} onchange={resetComparison}>
+        <option value="text">{t('outputDiff.textMode')}</option>
+        <option value="csv">{t('outputDiff.csvMode')}</option>
+      </select>
+    </label>
+    {#if mode === 'csv'}
+      <label>{t('outputDiff.delimiter')}
+        <select bind:value={separator} onchange={resetComparison}>
+          <option value=",">{t('outputDiff.comma')}</option>
+          <option value={'\t'}>{t('outputDiff.tab')}</option>
+        </select>
+      </label>
+    {/if}
     <label>{t('outputDiff.before')} <input type="file" onchange={e => choose('before', e.currentTarget.files?.[0] ?? null)} /></label>
     <label>{t('outputDiff.after')} <input type="file" onchange={e => choose('after', e.currentTarget.files?.[0] ?? null)} /></label>
     <button class="compare" onclick={compare} disabled={!before || !after || running}>{t('outputDiff.compare')}</button>
   </div>
   {#if error}<p role="alert" class="error">{error}</p>{/if}
+  {#if csvResult}
+    {#if csvResult.differing === 0}
+      <p role="status">{t('outputDiff.same')}</p>
+    {:else}
+      <p role="status">{t('outputDiff.csvCount', { n: i18n.number(csvResult.differing), shown: i18n.number(csvResult.differences.length) })}</p>
+      {#if !csvResult.headersMatch}<p>{t('outputDiff.headersDiffer')}</p>{/if}
+      <p>{t('outputDiff.csvClipped')}</p>
+      <div class="table-wrap"><table>
+        <thead><tr><th scope="col">{t('outputDiff.record')}</th><th scope="col">{t('outputDiff.column')}</th><th scope="col">{t('outputDiff.before')}</th><th scope="col">{t('outputDiff.after')}</th></tr></thead>
+        <tbody>{#each csvResult.differences as d, index (index)}
+          <tr>
+            <th scope="row">{d.row === null ? t('outputDiff.header') : d.row}</th>
+            <td>{#if d.column !== null}{#if d.name !== null}<code>{display(d.name)}</code> {/if}(#{d.column}){/if}</td>
+            <td>{#if d.before === null}<i>{t('outputDiff.missing')}</i>{:else if d.kind === 'missing-after'}<i>{t('outputDiff.present')}</i>{:else}<code>{display(d.before)}</code>{/if}</td>
+            <td>{#if d.after === null}<i>{t('outputDiff.missing')}</i>{:else if d.kind === 'missing-before'}<i>{t('outputDiff.present')}</i>{:else}<code>{display(d.after)}</code>{/if}</td>
+          </tr>
+        {/each}</tbody>
+      </table></div>
+    {/if}
+  {/if}
   {#if result}
     {#if result.differingLines === 0}
       <p role="status">{t('outputDiff.same')}</p>
