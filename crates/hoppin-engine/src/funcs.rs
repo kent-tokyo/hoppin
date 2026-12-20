@@ -37,6 +37,8 @@ enum F {
     RegexExtract,
     PadLeft,
     PadRight,
+    HopPadLeft,
+    HopPadRight,
     Concat,
     Md5,
     Sha1,
@@ -145,6 +147,8 @@ const FUNCS: &[(&str, &[&str], F, usize, usize)] = &[
     ),
     ("pad_left", &["lpad"], F::PadLeft, 2, 3),
     ("pad_right", &["rpad"], F::PadRight, 2, 3),
+    ("hop_pad_left", &[], F::HopPadLeft, 3, 3),
+    ("hop_pad_right", &[], F::HopPadRight, 3, 3),
     ("concat", &[], F::Concat, 1, 64),
     ("hop_number_range", &[], F::HopNumberRange, 2, 3002),
     ("md5", &[], F::Md5, 1, 64),
@@ -356,6 +360,8 @@ impl Func {
             | F::RegexExtract
             | F::PadLeft
             | F::PadRight
+            | F::HopPadLeft
+            | F::HopPadRight
             | F::Concat
             | F::HopNumberRange
             | F::Md5
@@ -638,6 +644,41 @@ impl Func {
                 } else {
                     t + &pad
                 })
+            }
+            F::HopPadLeft | F::HopPadRight => {
+                let (Some(value), Some(size)) = (text(0)?, int(1)?) else {
+                    return Ok(Value::Null);
+                };
+                let filler = text(2)?.unwrap_or_default();
+                if value.is_empty() || filler.is_empty() || size <= 0 {
+                    return Ok(Value::Text(value));
+                }
+                let original: Vec<u16> = value.encode_utf16().collect();
+                let size = usize::try_from(size).map_err(|_| "Hop padding length is too large")?;
+                if original.len() >= size {
+                    return Ok(Value::Text(value));
+                }
+                if size > 1_000_000 {
+                    return Err("Hop padding length exceeds 1000000 UTF-16 units".into());
+                }
+                let needed = size - original.len();
+                let mut padding: Vec<u16> = filler.encode_utf16().collect();
+                while padding.len() < needed {
+                    padding.extend_from_within(..);
+                }
+                let units = if self.f == F::HopPadLeft {
+                    let mut units = padding[padding.len() - needed..].to_vec();
+                    units.extend(original);
+                    units
+                } else {
+                    let mut units = original;
+                    units.extend_from_slice(&padding[..needed]);
+                    units
+                };
+                Value::Text(
+                    String::from_utf16(&units)
+                        .map_err(|_| "Hop padding would split a UTF-16 surrogate pair")?,
+                )
             }
             F::HopNumberRange => hop_number_range::evaluate(
                 &arg(0)?,
@@ -2055,6 +2096,23 @@ mod tests {
             calc("hop_string_cut('', 0, -1)"),
             Value::Text(String::new())
         );
+    }
+
+    #[test]
+    fn hop_padding_repeats_full_filler_and_uses_utf16_units() {
+        assert_eq!(calc("hop_pad_left('12', 5, 'ab')"), t("bab12"));
+        assert_eq!(calc("hop_pad_right('12', 5, 'ab')"), t("12aba"));
+        assert_eq!(calc("hop_pad_left('12', 5, ' 0')"), t("0 012"));
+        assert_eq!(calc("hop_pad_right('', 5, '0')"), t(""));
+        assert_eq!(calc("hop_pad_left('12', 5, '')"), t("12"));
+        assert_eq!(calc("hop_pad_left('😀', 3, 'x')"), t("x😀"));
+        let err = |source: &str| {
+            let mut expr = parse(source).unwrap();
+            expr.resolve(&schema()).unwrap();
+            expr.value(&row()).unwrap_err()
+        };
+        assert!(err("hop_pad_left('1', 2, '😀')").contains("surrogate"));
+        assert!(err("hop_pad_right('1', 1000001, 'x')").contains("1000000"));
     }
 
     #[test]
