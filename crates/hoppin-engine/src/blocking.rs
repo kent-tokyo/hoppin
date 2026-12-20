@@ -237,6 +237,8 @@ pub struct UniqueConsecutive {
     names: Vec<String>,
     indices: Vec<usize>,
     count_column: Option<String>,
+    ignore_case: Vec<String>,
+    ignore_indices: Vec<usize>,
     previous: Option<Row>,
     count: i64,
 }
@@ -247,9 +249,16 @@ impl UniqueConsecutive {
             names,
             indices: Vec::new(),
             count_column,
+            ignore_case: Vec::new(),
+            ignore_indices: Vec::new(),
             previous: None,
             count: 0,
         }
+    }
+
+    pub fn with_ignore_case(mut self, names: Vec<String>) -> Self {
+        self.ignore_case = names;
+        self
     }
 
     fn output(&self, mut row: Row) -> Row {
@@ -270,6 +279,13 @@ impl Transform for UniqueConsecutive {
                 .map(|n| input.index_of(n).ok_or_else(|| missing(n, input)))
                 .collect::<Result<_, _>>()?
         };
+        self.ignore_indices = self.ignore_case.iter().map(|name| {
+            let index = input.index_of(name).ok_or_else(|| missing(name, input))?;
+            if !self.indices.contains(&index) {
+                return Err(DataError::new(Location::default(), format!("unique-consecutive: ignore-case field `{name}` is not a comparison field")));
+            }
+            Ok(index)
+        }).collect::<Result<_, _>>()?;
         let mut schema = input.clone();
         if let Some(name) = &self.count_column {
             if name.is_empty() || schema.index_of(name).is_some() {
@@ -284,11 +300,24 @@ impl Transform for UniqueConsecutive {
     }
 
     fn apply(&mut self, row: Row) -> Result<Outcome, DataError> {
+        for &index in &self.ignore_indices {
+            if matches!(&row.values[index], Value::Text(value) if !value.is_ascii()) {
+                return Err(DataError::new(
+                    Location::default(),
+                    "unique-consecutive: ignore-case currently supports ASCII text only",
+                ));
+            }
+        }
         if let Some(previous) = &self.previous {
             if self
                 .indices
                 .iter()
-                .all(|&i| cmp_values(&previous.values[i], &row.values[i]) == Ordering::Equal)
+                .all(|&i| match (&previous.values[i], &row.values[i]) {
+                    (Value::Text(a), Value::Text(b)) if self.ignore_indices.contains(&i) => {
+                        a.eq_ignore_ascii_case(b)
+                    }
+                    (a, b) => cmp_values(a, b) == Ordering::Equal,
+                })
             {
                 self.count = self.count.checked_add(1).ok_or_else(|| {
                     DataError::new(Location::default(), "unique-consecutive: count overflow")
@@ -1549,6 +1578,50 @@ mod tests {
             UniqueConsecutive::new(vec![], Some("key".into()))
                 .output_schema(&schema)
                 .is_err()
+        );
+    }
+
+    #[test]
+    fn unique_consecutive_ignore_case_checks_text_and_field_selection() {
+        let schema = Schema::new(vec![
+            Field::new("key", DataType::String),
+            Field::new("other", DataType::String),
+        ]);
+        let mut step =
+            UniqueConsecutive::new(vec!["key".into()], None).with_ignore_case(vec!["key".into()]);
+        step.output_schema(&schema).unwrap();
+        let row = |key: Value| Row {
+            row: 1,
+            values: vec![key, t("unchanged")],
+        };
+        assert!(matches!(step.apply(row(t("ABC"))).unwrap(), Outcome::Hold));
+        assert!(matches!(step.apply(row(t("abc"))).unwrap(), Outcome::Hold));
+        assert!(
+            step.apply(row(t("東京")))
+                .unwrap_err()
+                .to_string()
+                .contains("ASCII")
+        );
+        assert!(
+            UniqueConsecutive::new(vec!["key".into()], None)
+                .with_ignore_case(vec!["other".into()])
+                .output_schema(&schema)
+                .is_err()
+        );
+        let mut nulls = UniqueConsecutive::new(vec!["key".into()], Some("n".into()))
+            .with_ignore_case(vec!["key".into()]);
+        nulls.output_schema(&schema).unwrap();
+        assert!(matches!(
+            nulls.apply(row(Value::Null)).unwrap(),
+            Outcome::Hold
+        ));
+        assert!(matches!(
+            nulls.apply(row(Value::Null)).unwrap(),
+            Outcome::Hold
+        ));
+        assert_eq!(
+            nulls.finish().unwrap().next().unwrap().unwrap().values[2],
+            Value::Int(2)
         );
     }
 

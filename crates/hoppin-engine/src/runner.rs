@@ -1651,9 +1651,14 @@ fn map_text(k: &StepKind, f: &mut impl FnMut(&str) -> String) -> StepKind {
         StepKind::Unique { columns } => StepKind::Unique {
             columns: columns.iter().map(|c| f(c)).collect(),
         },
-        StepKind::UniqueConsecutive { columns, count } => StepKind::UniqueConsecutive {
+        StepKind::UniqueConsecutive {
+            columns,
+            count,
+            ignore_case,
+        } => StepKind::UniqueConsecutive {
             columns: columns.iter().map(|c| f(c)).collect(),
             count: o(count, f),
+            ignore_case: ignore_case.iter().map(|c| f(c)).collect(),
         },
         StepKind::Join {
             left,
@@ -2372,10 +2377,14 @@ pub(crate) fn transform(step: &StepDef) -> Result<Option<Box<dyn Transform + Sen
             .with_ignore_field(ignore_field.clone()),
         )),
         StepKind::Unique { columns } => Some(Box::new(Unique::new(columns.clone()))),
-        StepKind::UniqueConsecutive { columns, count } => Some(Box::new(UniqueConsecutive::new(
-            columns.clone(),
-            count.clone(),
-        ))),
+        StepKind::UniqueConsecutive {
+            columns,
+            count,
+            ignore_case,
+        } => Some(Box::new(
+            UniqueConsecutive::new(columns.clone(), count.clone())
+                .with_ignore_case(ignore_case.clone()),
+        )),
         StepKind::Join {
             keys,
             right_keys,

@@ -1662,16 +1662,25 @@ fn unique(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>, String> {
         return Err("sending duplicates to error handling is not supported yet".into());
     }
     let mut columns = Vec::new();
+    let mut ignore_case = Vec::new();
     for f in fields(e) {
         let name = txt(f, "name").ok_or("a field without a name")?;
         if flag(f, "case_insensitive") {
-            notes.push(format!("{}: `{name}` is compared case-sensitively", s.name));
+            if s.type_id == "Unique" {
+                ignore_case.push(name.to_string());
+            } else {
+                notes.push(format!("{}: `{name}` is compared case-sensitively", s.name));
+            }
         }
         columns.push(name.to_string());
+    }
+    if !ignore_case.is_empty() {
+        notes.push(format!("{}: case-insensitive comparison supports ASCII text only; non-ASCII values cause an error", s.name));
     }
     let kind = if s.type_id == "Unique" {
         StepKind::UniqueConsecutive {
             columns,
+            ignore_case,
             count: if flag(e, "count_rows") {
                 Some(
                     txt(e, "count_field")
