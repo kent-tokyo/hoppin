@@ -1391,6 +1391,8 @@ const RULE_KEYS: &[&str] = &[
     "min-length",
     "max-length",
     "pattern",
+    "not-starts-with",
+    "not-ends-with",
     "allowed",
     "message",
 ];
@@ -1452,6 +1454,8 @@ fn rule(v: &Value, what: &str) -> Result<crate::validate::Rule, String> {
         min_length: n("min-length")?,
         max_length: n("max-length")?,
         pattern: s("pattern")?,
+        not_starts_with: s("not-starts-with")?.filter(|x| !x.is_empty()),
+        not_ends_with: s("not-ends-with")?.filter(|x| !x.is_empty()),
         allowed: match get("allowed") {
             Some(v) => list(v, "allowed").map_err(|e| format!("{what}: {e}"))?,
             None => Vec::new(),
@@ -1464,7 +1468,7 @@ fn rule(v: &Value, what: &str) -> Result<crate::validate::Rule, String> {
         ..Default::default()
     }) {
         return Err(format!(
-            "{what}: no rule for `{}` (required, only-null, type, min, max, min-length, max-length, pattern, allowed)",
+            "{what}: no rule for `{}` (required, only-null, type, min, max, min-length, max-length, pattern, not-starts-with, not-ends-with, allowed)",
             r.column
         ));
     }
@@ -4258,6 +4262,8 @@ impl PipelineDef {
                             ("min", &r.min),
                             ("max", &r.max),
                             ("pattern", &r.pattern),
+                            ("not-starts-with", &r.not_starts_with),
+                            ("not-ends-with", &r.not_ends_with),
                             ("message", &r.message),
                         ] {
                             if let Some(v) = v {
