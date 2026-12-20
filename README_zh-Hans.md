@@ -152,6 +152,8 @@ df = hoppin.read_excel("销售.xlsx", sheet="明细").to_pandas()
 
 ## 从 Apache Hop 迁移
 
+查看 [Apache Hop 迁移教程](docs/hop-migration-tutorial.md)（英文），动手导入示例管道并比较 Hop 和 Hoppin 的 CSV 输出。
+
 ```sh
 hoppin hop analyze ./hop-project            # 也可以是单个 .hpl / .hwf 文件
 hoppin hop analyze --json --env dev-env.json ./hop-project

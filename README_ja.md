@@ -156,6 +156,8 @@ df = hoppin.read_excel("売上.xlsx", sheet="明細").to_pandas()
 
 ## Apache Hop からの移行
 
+[Apache Hop 移行チュートリアル](docs/hop-migration-tutorial.ja.md)では、サンプルの変換から Hop と Hoppin の出力比較までを試せます。
+
 ```sh
 hoppin hop analyze ./hop-project            # .hpl / .hwf 1 ファイルでも可
 hoppin hop analyze --json --env dev-env.json ./hop-project

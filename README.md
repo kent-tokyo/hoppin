@@ -156,6 +156,8 @@ The rows stay in Hoppin's engine until you ask for them; tables convert to panda
 
 ## Moving from Apache Hop
 
+Follow the [Apache Hop migration tutorial](docs/hop-migration-tutorial.md) to import a sample pipeline and compare its CSV output in Hop and Hoppin.
+
 ```sh
 hoppin hop analyze ./hop-project            # or a single .hpl / .hwf file
 hoppin hop analyze --json --env dev-env.json ./hop-project
