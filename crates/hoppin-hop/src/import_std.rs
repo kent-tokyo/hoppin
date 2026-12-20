@@ -263,11 +263,22 @@ pub(crate) fn standard(s: &Step, notes: &mut Vec<String>) -> Option<Result<Vec<S
     Some(match s.type_id.as_str() {
         "Calculator" => calculator(s, notes),
         "RegexEval" => regex_eval(s, notes),
-        "StringOperations" => fields(e)
-            .into_iter()
-            .map(string_operation)
-            .collect::<Result<Vec<_>, _>>()
-            .and_then(calc),
+        "StringOperations" => {
+            let fields = fields(e);
+            let result = fields
+                .iter()
+                .map(|f| string_operation(f))
+                .collect::<Result<Vec<_>, _>>()
+                .and_then(calc);
+            if result.is_ok()
+                && fields
+                    .iter()
+                    .any(|f| matches!(txt(f, "padding_type"), Some("left" | "right")))
+            {
+                notes.push(format!("{}: Hop padding uses UTF-16 units; Hoppin rejects split surrogate pairs and lengths over 1000000 units", s.name));
+            }
+            result
+        }
         "ReplaceString" => fields(e)
             .into_iter()
             .map(replace_string)
@@ -1120,6 +1131,10 @@ fn regex_eval(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>, String>
     }])
 }
 
+#[cfg(test)]
+#[path = "string_padding_tests.rs"]
+mod string_padding_tests;
+
 fn string_operation(f: &Element) -> Result<(String, String), String> {
     let input = txt(f, "in_stream_name").ok_or("a field without a name")?;
     let mut x = column(input);
@@ -1135,7 +1150,9 @@ fn string_operation(f: &Element) -> Result<(String, String), String> {
         _ => {}
     }
     let pad = |side: &str, x: &str| -> Result<String, String> {
-        let len = txt(f, "pad_len").ok_or(format!("`{input}`: padding needs a length"))?;
+        let len = f
+            .raw_text_of("pad_len")
+            .ok_or(format!("`{input}`: padding needs a length"))?;
         if len.contains("${") {
             return Err(format!(
                 "`{input}`: variable padding length is not supported yet"
@@ -1146,8 +1163,18 @@ fn string_operation(f: &Element) -> Result<(String, String), String> {
         if len <= 0 {
             return Ok(x.to_string());
         }
-        let c = txt(f, "pad_char").unwrap_or(" ");
-        Ok(format!("{side}({x}, {len}, {})", text(c)))
+        let c = f.raw_text_of("pad_char").unwrap_or("");
+        if c.contains("${") {
+            return Err(format!(
+                "`{input}`: variable padding text is not supported yet"
+            ));
+        }
+        let func = if side == "pad_left" {
+            "hop_pad_left"
+        } else {
+            "hop_pad_right"
+        };
+        Ok(format!("{func}({x}, {len}, {})", text(c)))
     };
     match txt(f, "padding_type").unwrap_or("none") {
         "left" => x = pad("pad_left", &x)?,
