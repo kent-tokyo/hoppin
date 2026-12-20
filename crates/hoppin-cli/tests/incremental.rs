@@ -551,6 +551,255 @@ table = '{table}'
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+#[cfg(feature = "fault-injection")]
+#[test]
+fn rejected_row_replay_survives_kill_before_commit() {
+    let dir = std::env::temp_dir().join(format!(
+        "hoppin-reject-prepared-kill-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let url = format!("sqlite://{}?mode=rwc", dir.join("data.db").display());
+    sql(&url, &["CREATE TABLE result (id INTEGER PRIMARY KEY)"]);
+    std::fs::write(dir.join("input.csv"), "id\n1\nbad\n").unwrap();
+    let def = dir.join("pipeline.toml");
+    std::fs::write(
+        &def,
+        format!(
+            r#"
+name = "reject kill"
+[[steps]]
+name = "input"
+type = "csv-input"
+file = "input.csv"
+[[steps]]
+name = "cast"
+type = "cast"
+columns = {{ id = "integer" }}
+[[steps]]
+name = "output"
+type = "db-output"
+url = '{url}'
+table = 'result'
+"#
+        ),
+    )
+    .unwrap();
+    let run_dir = dir.join("run");
+    let (code, out, err) = hoppin(&[
+        "run",
+        "--recoverable",
+        run_dir.to_str().unwrap(),
+        def.to_str().unwrap(),
+    ]);
+    assert_eq!(code, Some(2), "{out}{err}");
+    std::fs::remove_file(dir.join("input.csv")).unwrap();
+    let args = [
+        "rejects",
+        "replay",
+        "--run",
+        run_dir.to_str().unwrap(),
+        "--id",
+        "1",
+        "--pipeline",
+        def.to_str().unwrap(),
+        "--set",
+        "id=23",
+        "--execute",
+    ];
+    let barrier = dir.join("prepared");
+    let mut child = Command::new(env!("CARGO_BIN_EXE_hoppin"))
+        .args(args)
+        .env("HOPPIN_TEST_REJECT_PREPARED", &barrier)
+        .spawn()
+        .unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while !barrier.exists() {
+        assert!(
+            child.try_wait().unwrap().is_none(),
+            "replay exited before prepare barrier"
+        );
+        assert!(
+            std::time::Instant::now() < deadline,
+            "replay did not prepare"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    child.kill().unwrap();
+    child.wait().unwrap();
+    let (code, before, err) = hoppin(&[
+        "db",
+        "export",
+        "--url",
+        &url,
+        "--query",
+        "SELECT id FROM result ORDER BY id",
+    ]);
+    assert_eq!(code, Some(0), "{before}{err}");
+    assert_eq!(
+        before.lines().filter(|line| *line == "1").count(),
+        1,
+        "{before}"
+    );
+    assert_eq!(
+        before.lines().filter(|line| *line == "23").count(),
+        0,
+        "{before}"
+    );
+    let (code, out, err) = hoppin(&args);
+    assert_eq!(code, Some(0), "{out}{err}");
+    let (code, out, err) = hoppin(&[
+        "db",
+        "export",
+        "--url",
+        &url,
+        "--query",
+        "SELECT id FROM result ORDER BY id",
+    ]);
+    assert_eq!(code, Some(0), "{out}{err}");
+    assert_eq!(out.lines().filter(|line| *line == "1").count(), 1, "{out}");
+    assert_eq!(out.lines().filter(|line| *line == "23").count(), 1, "{out}");
+    let (code, out, err) = hoppin(&[
+        "run",
+        "--resume",
+        run_dir.to_str().unwrap(),
+        "--connection",
+        &format!("output={url}"),
+    ]);
+    assert_eq!(code, Some(0), "{out}{err}");
+    assert!(out.contains("0 unresolved"), "{out}");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[cfg(feature = "fault-injection")]
+#[test]
+fn postgres_rejected_row_replay_survives_kill_before_commit() {
+    let Ok(url) = std::env::var("HOPPIN_TEST_POSTGRES_URL") else {
+        return;
+    };
+    let dir = std::env::temp_dir().join(format!(
+        "hoppin-pg-reject-prepared-kill-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let table = format!("hoppin_pg_reject_prepared_{}", std::process::id());
+    sql(
+        &url,
+        &[&format!("CREATE TABLE {table} (id INTEGER PRIMARY KEY)")],
+    );
+    std::fs::write(dir.join("input.csv"), "id\n1\nbad\n").unwrap();
+    let def = dir.join("pipeline.toml");
+    std::fs::write(
+        &def,
+        format!(
+            r#"
+name = "reject kill"
+[[steps]]
+name = "input"
+type = "csv-input"
+file = "input.csv"
+[[steps]]
+name = "cast"
+type = "cast"
+columns = {{ id = "integer" }}
+[[steps]]
+name = "output"
+type = "db-output"
+url = '{url}'
+table = '{table}'
+"#
+        ),
+    )
+    .unwrap();
+    let run_dir = dir.join("run");
+    let (code, out, err) = hoppin(&[
+        "run",
+        "--recoverable",
+        run_dir.to_str().unwrap(),
+        def.to_str().unwrap(),
+    ]);
+    assert_eq!(code, Some(2), "{out}{err}");
+    std::fs::remove_file(dir.join("input.csv")).unwrap();
+    let args = [
+        "rejects",
+        "replay",
+        "--run",
+        run_dir.to_str().unwrap(),
+        "--id",
+        "1",
+        "--pipeline",
+        def.to_str().unwrap(),
+        "--set",
+        "id=23",
+        "--execute",
+    ];
+    let barrier = dir.join("prepared");
+    let mut child = Command::new(env!("CARGO_BIN_EXE_hoppin"))
+        .args(args)
+        .env("HOPPIN_TEST_REJECT_PREPARED", &barrier)
+        .spawn()
+        .unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while !barrier.exists() {
+        assert!(
+            child.try_wait().unwrap().is_none(),
+            "replay exited before prepare barrier"
+        );
+        assert!(
+            std::time::Instant::now() < deadline,
+            "replay did not prepare"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    child.kill().unwrap();
+    child.wait().unwrap();
+    let (code, before, err) = hoppin(&[
+        "db",
+        "export",
+        "--url",
+        &url,
+        "--query",
+        &format!("SELECT id FROM {table} ORDER BY id"),
+    ]);
+    assert_eq!(code, Some(0), "{before}{err}");
+    assert_eq!(
+        before.lines().filter(|line| *line == "1").count(),
+        1,
+        "{before}"
+    );
+    assert_eq!(
+        before.lines().filter(|line| *line == "23").count(),
+        0,
+        "{before}"
+    );
+    let (code, out, err) = hoppin(&args);
+    assert_eq!(code, Some(0), "{out}{err}");
+    let (code, out, err) = hoppin(&[
+        "db",
+        "export",
+        "--url",
+        &url,
+        "--query",
+        &format!("SELECT id FROM {table} ORDER BY id"),
+    ]);
+    assert_eq!(code, Some(0), "{out}{err}");
+    assert_eq!(out.lines().filter(|line| *line == "1").count(), 1, "{out}");
+    assert_eq!(out.lines().filter(|line| *line == "23").count(), 1, "{out}");
+    let (code, out, err) = hoppin(&[
+        "run",
+        "--resume",
+        run_dir.to_str().unwrap(),
+        "--connection",
+        &format!("output={url}"),
+    ]);
+    assert_eq!(code, Some(0), "{out}{err}");
+    assert!(out.contains("0 unresolved"), "{out}");
+    sql(&url, &[&format!("DROP TABLE {table}")]);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 #[test]
 fn postgres_rejected_row_can_be_corrected_and_replayed() {
     let Ok(url) = std::env::var("HOPPIN_TEST_POSTGRES_URL") else {

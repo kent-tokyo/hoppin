@@ -274,7 +274,9 @@ pub fn read_rejected_entry(dir: &Path, wanted: u64) -> Result<RejectedEntry, Str
                 }
                 let bytes = hex
                     .as_bytes()
-                    .chunks_exact(2)
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
                     .map(|pair| {
                         let text = std::str::from_utf8(pair)
                             .map_err(|_| "invalid rejected row encoding")?;
@@ -706,16 +708,29 @@ fn append_captured_rows_checked(
             std::io::Error::other(error)
         })
     });
+    #[cfg(feature = "fault-injection")]
+    if rows.as_ref().is_ok_and(|current| current == &info)
+        && marker.contains(":reject:")
+        && let Some(path) = std::env::var_os("HOPPIN_TEST_REJECT_PREPARED")
+    {
+        if writer.prepare().is_err() {
+            return Err(writer.failure());
+        }
+        std::fs::write(path, b"prepared").map_err(|error| error.to_string())?;
+        loop {
+            std::thread::park();
+        }
+    }
     match rows {
         Ok(current) if current == info => match writer.commit() {
             Ok(rows) => {
                 #[cfg(feature = "fault-injection")]
-                if marker.contains(":reject:") {
-                    if let Some(path) = std::env::var_os("HOPPIN_TEST_REJECT_COMMITTED") {
-                        std::fs::write(path, b"committed").map_err(|error| error.to_string())?;
-                        loop {
-                            std::thread::park();
-                        }
+                if marker.contains(":reject:")
+                    && let Some(path) = std::env::var_os("HOPPIN_TEST_REJECT_COMMITTED")
+                {
+                    std::fs::write(path, b"committed").map_err(|error| error.to_string())?;
+                    loop {
+                        std::thread::park();
                     }
                 }
                 Ok(rows)

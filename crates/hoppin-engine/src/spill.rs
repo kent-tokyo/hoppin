@@ -350,7 +350,7 @@ fn read_durable_rows_impl(
             file.read_exact(&mut saved_digest)?;
             if u64::from_le_bytes(saved_count) != count
                 || digest.finalize().as_slice() != saved_digest
-                || file.fill_buf()?.len() != 0
+                || !file.fill_buf()?.is_empty()
             {
                 return Err(std::io::Error::other(
                     "row stream checksum or count mismatch",

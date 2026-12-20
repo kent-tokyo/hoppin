@@ -181,15 +181,15 @@ impl RejectLog {
 
     fn finish(&mut self) -> Result<(), String> {
         use std::io::Write;
-        if let Some(w) = self.out.as_mut() {
-            if w.flush().and_then(|()| w.get_ref().sync_all()).is_err() {
-                self.failed = true;
-            }
+        if let Some(w) = self.out.as_mut()
+            && w.flush().and_then(|()| w.get_ref().sync_all()).is_err()
+        {
+            self.failed = true;
         }
-        if let Some(w) = self.journal.as_mut() {
-            if w.flush().and_then(|()| w.get_ref().sync_all()).is_err() {
-                self.failed = true;
-            }
+        if let Some(w) = self.journal.as_mut()
+            && w.flush().and_then(|()| w.get_ref().sync_all()).is_err()
+        {
+            self.failed = true;
         }
         if self.failed {
             return Err(format!(
@@ -1784,10 +1784,10 @@ pub(crate) fn execute(mut built: Built, pipeline: &str, watch: Watch) -> Result<
             }
         }
     }
-    if let Some(log) = &built.shared.reject_log {
-        if let Err(error) = log.lock().expect("not poisoned").finish() {
-            failure.get_or_insert(error);
-        }
+    if let Some(log) = &built.shared.reject_log
+        && let Err(error) = log.lock().expect("not poisoned").finish()
+    {
+        failure.get_or_insert(error);
     }
     // A cancel that came after the last batch still writes nothing.
     if failure.is_none()
