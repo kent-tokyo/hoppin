@@ -312,7 +312,7 @@ pub(crate) fn standard(s: &Step, notes: &mut Vec<String>) -> Option<Result<Vec<S
             .into_iter()
             .map(|f| {
                 let name = txt(f, "name").ok_or("a field without a name")?;
-                let value = txt(f, "value").unwrap_or("");
+                let value = f.raw_text_of("value").unwrap_or("");
                 Ok((
                     name.to_string(),
                     format!("null_if({}, {})", column(name), text(value)),
@@ -2293,6 +2293,10 @@ fn regex_escape(x: &str) -> String {
     }
     o
 }
+
+#[cfg(test)]
+#[path = "hop_nullif_spaces_tests.rs"]
+mod hop_nullif_spaces_tests;
 
 fn normaliser(s: &Step) -> Result<Vec<StepDef>, String> {
     let e = &s.element;
