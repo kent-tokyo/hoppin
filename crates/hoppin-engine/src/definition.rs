@@ -482,6 +482,7 @@ pub enum StepKind {
         aggregates: Vec<(String, String)>,
         memory: Option<String>,
         line_number: Option<String>,
+        ignore_field: Option<String>,
     },
     /// Keep the first row of each combination of `columns` (all columns
     /// when empty).
@@ -1550,7 +1551,13 @@ pub fn step_keys(ty: &str) -> Option<&'static [&'static str]> {
         "if-null" => &["columns", "all"],
         "sort" => &["columns", "memory"],
         "group-by" => &["group", "aggregates", "memory"],
-        "group-by-all" => &["group", "aggregates", "memory", "line-number"],
+        "group-by-all" => &[
+            "group",
+            "aggregates",
+            "memory",
+            "line-number",
+            "ignore-field",
+        ],
         "unique" => &["columns"],
         "unique-consecutive" => &["columns", "count"],
         "join" => &["left", "right", "keys", "right-keys", "how", "memory"],
@@ -2220,6 +2227,7 @@ fn parse_step(t: &Table, n: usize) -> Result<StepDef, String> {
                     aggregates,
                     memory,
                     line_number: opt("line-number")?,
+                    ignore_field: opt("ignore-field")?,
                 }
             } else {
                 StepKind::GroupBy {
@@ -3687,6 +3695,7 @@ impl PipelineDef {
                     aggregates,
                     memory,
                     line_number,
+                    ignore_field,
                 } => {
                     if !group.is_empty() {
                         let items: Vec<String> = group.iter().map(|a| q(a)).collect();
@@ -3701,6 +3710,7 @@ impl PipelineDef {
                     }
                     opt(&mut o, "memory", memory);
                     opt(&mut o, "line-number", line_number);
+                    opt(&mut o, "ignore-field", ignore_field);
                 }
                 StepKind::Unique { columns } => {
                     if !columns.is_empty() {

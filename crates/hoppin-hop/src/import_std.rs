@@ -1488,15 +1488,25 @@ fn sort_rows(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>, String> 
 
 /// `ints`: fields the pipeline's inputs declare as Integer; Hop averages
 /// them as integers (cut toward zero), so the import does too.
+#[cfg(test)]
+#[path = "group_ignore_all_tests.rs"]
+mod group_ignore_all_tests;
+
 pub(crate) fn group_by(
     s: &Step,
     ints: &std::collections::BTreeSet<String>,
 ) -> Result<Vec<StepDef>, String> {
     let e = &s.element;
     let all_rows = flag(e, "all_rows");
-    if all_rows && flag(e, "ignore_aggregate") {
-        return Err("“include all rows” with ignored aggregates is not supported yet".into());
-    }
+    let ignore_field = if all_rows && flag(e, "ignore_aggregate") {
+        Some(
+            txt(e, "field_ignore")
+                .ok_or("ignored aggregation needs a boolean field")?
+                .to_string(),
+        )
+    } else {
+        None
+    };
     if !all_rows && flag(e, "add_linenr") {
         return Err("adding a line number per group is not supported yet".into());
     }
@@ -1513,6 +1523,27 @@ pub(crate) fn group_by(
     for f in fields(e) {
         let name = txt(f, "aggregate").ok_or("an aggregate without a name")?;
         let ty = txt(f, "type").unwrap_or("");
+        if ignore_field.is_some()
+            && ![
+                "SUM",
+                "AVERAGE",
+                "MIN",
+                "MAX",
+                "COUNT_ALL",
+                "COUNT_ANY",
+                "FIRST",
+                "LAST",
+                "FIRST_INCL_NULL",
+                "LAST_INCL_NULL",
+                "STD_DEV",
+                "STD_DEV_SAMPLE",
+            ]
+            .contains(&ty)
+        {
+            return Err(format!(
+                "aggregate `{name}`: {ty} with ignored rows is not supported yet"
+            ));
+        }
         let subject = || {
             txt(f, "subject")
                 .map(column_arg)
@@ -1568,7 +1599,8 @@ pub(crate) fn group_by(
     }
     let mut out = Vec::new();
     // “Ignore aggregate”: rows whose ignore field is true are left out.
-    if flag(e, "ignore_aggregate")
+    if !all_rows
+        && flag(e, "ignore_aggregate")
         && let Some(f) = txt(e, "field_ignore")
     {
         out.push(StepDef {
@@ -1586,6 +1618,7 @@ pub(crate) fn group_by(
                 group,
                 aggregates,
                 memory: None,
+                ignore_field,
                 line_number: if flag(e, "add_linenr") {
                     txt(e, "linenr_fieldname").map(str::to_string)
                 } else {
