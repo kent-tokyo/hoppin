@@ -2250,11 +2250,13 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
             {
                 return Err("delay values from fields are not supported".into());
             }
-            let amount = e
-                .text_of("timeout")
-                .unwrap_or("0")
-                .parse::<u64>()
-                .map_err(|_| "delay timeout must be a non-negative integer")?;
+            let raw = e.text_of("timeout").unwrap_or("0").trim();
+            if raw.contains("${") {
+                return Err("delay timeout variables are not supported".into());
+            }
+            // Hop's static timeout parser falls back to zero and clamps
+            // negative values to zero.
+            let amount = raw.parse::<i64>().unwrap_or(0).max(0) as u64;
             let multiplier = match e
                 .text_of("scaletime")
                 .unwrap_or("seconds")
@@ -6954,6 +6956,22 @@ mod delay_import_tests {
             hoppin_engine::definition::parse(&definition.to_toml()).unwrap(),
             definition
         );
+        for value in ["-2", "invalid", ""] {
+            std::fs::write(
+                &file,
+                xml(&format!(
+                    "<timeout>{value}</timeout><scaletime>seconds</scaletime>"
+                )),
+            )
+            .unwrap();
+            let parsed = import(&file, &[]).unwrap().definition;
+            assert!(
+                parsed
+                    .steps
+                    .iter()
+                    .any(|s| matches!(s.kind, StepKind::Delay { millis: 0 }))
+            );
+        }
         std::fs::write(
             &file,
             xml("<timeout_field>counter</timeout_field><scaletime>seconds</scaletime>"),
