@@ -8,11 +8,12 @@ const HELP: &str = "\
 hoppin compare-csv: compare two UTF-8 CSV outputs by parsed field values
 
 Usage:
-  hoppin compare-csv [--delimiter CHAR|tab] [--json] BEFORE AFTER
+  hoppin compare-csv [--delimiter CHAR|tab] [--key COLUMN]... [--json] BEFORE AFTER
 
 Both files must have a header and the same header names in the same order.
 Rows and fields are compared as text in order, without type inference or
-sorting. CSV quoting and embedded newlines are parsed. Empty quoted and
+sorting. With --key, rows are matched by one or more named columns using a
+disk-backed index. Duplicate or empty keys are errors. CSV quoting and embedded newlines are parsed. Empty quoted and
 unquoted fields are equal. Output shows at most 20 differences; comparison
 continues through both files. Values in reports may contain sensitive data.
 Exit status: 0 equal, 2 different, 1 invalid input or I/O error.";
@@ -138,6 +139,125 @@ fn compare(before: &Path, after: &Path, delimiter: u8) -> Result<Report, String>
     Ok(report)
 }
 
+/// Index parsed records on disk so memory does not grow with input row count.
+fn compare_keyed(
+    before: &Path,
+    after: &Path,
+    delimiter: u8,
+    keys: &[String],
+) -> Result<Report, String> {
+    let mut a = reader(before, delimiter)?;
+    let mut b = reader(after, delimiter)?;
+    let headers = a
+        .headers()
+        .map_err(|e| format!("{}: {e}", before.display()))?
+        .clone();
+    let other = b
+        .headers()
+        .map_err(|e| format!("{}: {e}", after.display()))?
+        .clone();
+    if headers.is_empty() || other.is_empty() {
+        return Err("both CSV files need a header row".into());
+    }
+    if headers != other {
+        return compare(before, after, delimiter);
+    }
+    let mut indices = Vec::new();
+    for key in keys {
+        let matches: Vec<_> = headers
+            .iter()
+            .enumerate()
+            .filter(|(_, name)| *name == key)
+            .map(|(i, _)| i)
+            .collect();
+        if matches.len() != 1 {
+            return Err(format!(
+                "key column `{key}` must occur exactly once in the header"
+            ));
+        }
+        if indices.contains(&matches[0]) {
+            return Err(format!("key column `{key}` was specified more than once"));
+        }
+        indices.push(matches[0]);
+    }
+    let temp =
+        tempfile::tempdir().map_err(|e| format!("cannot create comparison directory: {e}"))?;
+    let mut db =
+        rusqlite::Connection::open(temp.path().join("rows.sqlite")).map_err(|e| e.to_string())?;
+    db.execute_batch("PRAGMA journal_mode=OFF; PRAGMA synchronous=OFF; PRAGMA temp_store=FILE; PRAGMA cache_size=-8192; CREATE TABLE before_rows (key TEXT PRIMARY KEY, row TEXT NOT NULL) WITHOUT ROWID; CREATE TABLE after_rows (key TEXT PRIMARY KEY, row TEXT NOT NULL) WITHOUT ROWID;").map_err(|e| format!("cannot create comparison index: {e}"))?;
+    for (source, file, table) in [
+        (&mut a, before, "before_rows"),
+        (&mut b, after, "after_rows"),
+    ] {
+        let tx = db.transaction().map_err(|e| e.to_string())?;
+        {
+            let sql = format!("INSERT INTO {table} (key, row) VALUES (?1, ?2)");
+            let mut insert = tx.prepare(&sql).map_err(|e| e.to_string())?;
+            let mut record = csv::StringRecord::new();
+            let mut number = 0u64;
+            while source
+                .read_record(&mut record)
+                .map_err(|e| format!("{}: {e}", file.display()))?
+            {
+                number += 1;
+                let key: Vec<_> = indices
+                    .iter()
+                    .map(|&i| record.get(i).unwrap_or(""))
+                    .collect();
+                if key.iter().any(|part| part.is_empty()) {
+                    return Err(format!(
+                        "{}: empty key on data row {number}",
+                        file.display()
+                    ));
+                }
+                let encoded = serde_json::to_string(&key).map_err(|e| e.to_string())?;
+                let values = serde_json::to_string(&record.iter().collect::<Vec<_>>())
+                    .map_err(|e| e.to_string())?;
+                insert.execute(rusqlite::params![encoded, values]).map_err(|e| {
+                    if matches!(&e, rusqlite::Error::SqliteFailure(error, _) if error.code == rusqlite::ErrorCode::ConstraintViolation) {
+                        format!("{}: duplicate key on data row {number}", file.display())
+                    } else { format!("{}: cannot index data row {number}: {e}", file.display()) }
+                })?;
+            }
+        }
+        tx.commit()
+            .map_err(|e| format!("cannot finish comparison index: {e}"))?;
+    }
+    let mut report = Report::new();
+    let mut stmt = db.prepare("SELECT a.row, b.row FROM before_rows a LEFT JOIN after_rows b ON a.key = b.key ORDER BY a.key").map_err(|e| e.to_string())?;
+    let mut cursor = stmt.query([]).map_err(|e| e.to_string())?;
+    while let Some(row) = cursor.next().map_err(|e| e.to_string())? {
+        let left: String = row.get(0).map_err(|e| e.to_string())?;
+        let right: Option<String> = row.get(1).map_err(|e| e.to_string())?;
+        let left: Vec<String> = serde_json::from_str(&left).map_err(|e| e.to_string())?;
+        let Some(right) = right else {
+            report.difference(|| serde_json::json!({"kind":"missing_after", "key":indices.iter().map(|&i| shown(&left[i]).0).collect::<Vec<_>>()}));
+            continue;
+        };
+        let right: Vec<String> = serde_json::from_str(&right).map_err(|e| e.to_string())?;
+        report.compared_rows += 1;
+        for (i, (x, y)) in left.iter().zip(right.iter()).enumerate() {
+            if x != y {
+                report.difference(|| {
+                let (column, ct) = shown(headers.get(i).unwrap_or(""));
+                let (before, bt) = shown(x); let (after, at) = shown(y);
+                serde_json::json!({"kind":"value", "key":indices.iter().map(|&j| shown(&left[j]).0).collect::<Vec<_>>(), "column":i+1,"column_name":column,"column_name_truncated":ct,"before":before,"after":after,"before_truncated":bt,"after_truncated":at})
+            });
+            }
+        }
+    }
+    drop(cursor);
+    drop(stmt);
+    let mut stmt = db.prepare("SELECT b.row FROM after_rows b LEFT JOIN before_rows a ON a.key = b.key WHERE a.key IS NULL ORDER BY b.key").map_err(|e| e.to_string())?;
+    let mut cursor = stmt.query([]).map_err(|e| e.to_string())?;
+    while let Some(row) = cursor.next().map_err(|e| e.to_string())? {
+        let right: String = row.get(0).map_err(|e| e.to_string())?;
+        let right: Vec<String> = serde_json::from_str(&right).map_err(|e| e.to_string())?;
+        report.difference(|| serde_json::json!({"kind":"missing_before", "key":indices.iter().map(|&i| shown(&right[i]).0).collect::<Vec<_>>() }));
+    }
+    Ok(report)
+}
+
 fn delimiter(value: &str) -> Result<u8, String> {
     if value == "tab" || value == "\\t" {
         return Ok(b'\t');
@@ -153,6 +273,7 @@ fn delimiter(value: &str) -> Result<u8, String> {
 pub fn run(args: &[String]) -> Result<u8, String> {
     let mut delim = b',';
     let mut json = false;
+    let mut keys = Vec::new();
     let mut files = Vec::<PathBuf>::new();
     let mut i = 0;
     while i < args.len() {
@@ -162,6 +283,14 @@ pub fn run(args: &[String]) -> Result<u8, String> {
                 return Ok(0);
             }
             "--json" => json = true,
+            "--key" => {
+                i += 1;
+                let key = args.get(i).ok_or("--key needs a column name")?;
+                if key.is_empty() {
+                    return Err("--key needs a nonempty column name".into());
+                }
+                keys.push(key.clone());
+            }
             "--delimiter" => {
                 i += 1;
                 delim = delimiter(args.get(i).ok_or("--delimiter needs a value")?)?;
@@ -178,7 +307,11 @@ pub fn run(args: &[String]) -> Result<u8, String> {
     if files.len() != 2 {
         return Err("give exactly two CSV files; see hoppin compare-csv --help".into());
     }
-    let report = compare(&files[0], &files[1], delim)?;
+    let report = if keys.is_empty() {
+        compare(&files[0], &files[1], delim)?
+    } else {
+        compare_keyed(&files[0], &files[1], delim, &keys)?
+    };
     if json {
         println!(
             "{}",
@@ -222,6 +355,63 @@ mod tests {
         std::fs::write(&a_path, a).unwrap();
         std::fs::write(&b_path, b).unwrap();
         (dir, a_path, b_path)
+    }
+
+    #[test]
+    fn keyed_comparison_handles_order_composite_keys_and_multiline() {
+        let (_dir, a, b) = temp_files(
+            "id,region,value\n1,東京,\"a,b\n二行\"\n1,大阪,x\n2,大阪,old\n".as_bytes(),
+            "id,region,value\n2,大阪,new\n1,大阪,x\n1,東京,\"a,b\n二行\"\n".as_bytes(),
+        );
+        let keys = vec!["id".into(), "region".into()];
+        let report = compare_keyed(&a, &b, b',', &keys).unwrap();
+        assert_eq!((report.compared_rows, report.differences), (3, 1));
+        assert_eq!(report.details[0]["kind"], "value");
+        assert_eq!(report.details[0]["key"], serde_json::json!(["2", "大阪"]));
+        assert_eq!(report.details[0]["before"], "old");
+        assert_eq!(report.details[0]["after"], "new");
+    }
+
+    #[test]
+    fn keyed_comparison_rejects_duplicate_empty_and_ambiguous_keys() {
+        let (_dir, a, b) = temp_files(b"id,v\n1,a\n1,b\n", b"id,v\n1,a\n");
+        assert!(
+            compare_keyed(&a, &b, b',', &["id".into()])
+                .unwrap_err()
+                .contains("duplicate key")
+        );
+        std::fs::write(&a, b"id,v\n,a\n").unwrap();
+        assert!(
+            compare_keyed(&a, &b, b',', &["id".into()])
+                .unwrap_err()
+                .contains("empty key")
+        );
+        std::fs::write(&a, b"id,id\n1,2\n").unwrap();
+        std::fs::write(&b, b"id,id\n1,2\n").unwrap();
+        assert!(
+            compare_keyed(&a, &b, b',', &["id".into()])
+                .unwrap_err()
+                .contains("exactly once")
+        );
+    }
+
+    #[test]
+    fn keyed_comparison_reports_missing_rows_in_both_directions() {
+        let (_dir, a, b) = temp_files(b"id,v\n1,a\n2,b\n", b"id,v\n2,b\n3,c\n");
+        let report = compare_keyed(&a, &b, b',', &["id".into()]).unwrap();
+        assert_eq!((report.compared_rows, report.differences), (1, 2));
+        assert_eq!(report.details[0]["kind"], "missing_after");
+        assert_eq!(report.details[1]["kind"], "missing_before");
+        assert_eq!(
+            run(&[
+                "--key".into(),
+                "id".into(),
+                a.display().to_string(),
+                b.display().to_string()
+            ])
+            .unwrap(),
+            2
+        );
     }
 
     #[test]

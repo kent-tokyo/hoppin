@@ -28,6 +28,7 @@ glob.workspace = true
 serde_json.workspace = true
 serde.workspace = true
 tempfile = "3"
+rusqlite = { version = "0.40", default-features = false }
 sha2.workspace = true
 flate2.workspace = true
 tokio = { version = "1", features = ["rt", "rt-multi-thread", "net", "time"] }
