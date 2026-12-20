@@ -2423,8 +2423,10 @@ fn mysql_atomic_incremental_survives_process_kill() {
     let dir = std::env::temp_dir().join(format!("hoppin-atomic-mysql-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
-    atomic_incremental_crash(&url, &dir, true);
-    atomic_incremental_crash(&url, &dir, false);
+    for sequence in 1..=2 {
+        atomic_incremental_crash(&url, &dir, true, sequence);
+        atomic_incremental_crash(&url, &dir, false, sequence);
+    }
     std::fs::remove_dir_all(dir).unwrap();
 }
 
