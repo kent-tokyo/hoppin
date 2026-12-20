@@ -247,6 +247,8 @@ pub enum StepKind {
         encoding: Option<String>,
         /// `None`: detect.
         delimiter: Option<String>,
+        /// `None`: double quote; empty: quoting disabled; otherwise one ASCII byte.
+        enclosure: Option<String>,
         /// `None`: detect.
         header: Option<bool>,
         /// Request headers when `file` is an https:// URL.
@@ -429,6 +431,12 @@ pub enum StepKind {
         from: String,
         to: String,
     },
+    /// Set an existing column from text, retaining its type.
+    SetConstant {
+        column: String,
+        value: Option<String>,
+        resolve: bool,
+    },
     /// Rename columns (old → new).
     Rename {
         columns: Vec<(String, String)>,
@@ -475,6 +483,7 @@ pub enum StepKind {
         group: Vec<String>,
         aggregates: Vec<(String, String)>,
         memory: Option<String>,
+        ignore_field: Option<String>,
     },
     /// Attach aggregates to every row of each consecutive group.
     GroupByAll {
@@ -825,6 +834,7 @@ pub const STEP_TYPES: &[&str] = &[
     "select",
     "remove",
     "copy-field",
+    "set-constant",
     "rename",
     "constant",
     "cast",
@@ -924,6 +934,7 @@ impl StepKind {
             StepKind::Select { .. } => "select",
             StepKind::Remove { .. } => "remove",
             StepKind::CopyField { .. } => "copy-field",
+            StepKind::SetConstant { .. } => "set-constant",
             StepKind::Rename { .. } => "rename",
             StepKind::Constant { .. } => "constant",
             StepKind::Cast { .. } => "cast",
@@ -1380,6 +1391,16 @@ pub(crate) fn parse_layout(v: &Value) -> Result<Layout, String> {
         .collect()
 }
 
+/// CSV quote byte; zero disables quoting. Input is decoded as UTF-8 first.
+pub fn csv_enclosure(value: Option<&str>) -> Result<u8, String> {
+    match value {
+        None => Ok(b'"'),
+        Some("") => Ok(0),
+        Some(s) if s.len() == 1 && s.is_ascii() && s.as_bytes()[0] != 0 => Ok(s.as_bytes()[0]),
+        Some(_) => Err("`enclosure` must be empty or one non-NUL ASCII character".into()),
+    }
+}
+
 /// Checks a `memory` setting (`512MB`); `${...}` is checked when it runs.
 const RULE_KEYS: &[&str] = &[
     "column",
@@ -1391,6 +1412,8 @@ const RULE_KEYS: &[&str] = &[
     "min-length",
     "max-length",
     "pattern",
+    "not-starts-with",
+    "not-ends-with",
     "allowed",
     "message",
 ];
@@ -1452,6 +1475,8 @@ fn rule(v: &Value, what: &str) -> Result<crate::validate::Rule, String> {
         min_length: n("min-length")?,
         max_length: n("max-length")?,
         pattern: s("pattern")?,
+        not_starts_with: s("not-starts-with")?.filter(|x| !x.is_empty()),
+        not_ends_with: s("not-ends-with")?.filter(|x| !x.is_empty()),
         allowed: match get("allowed") {
             Some(v) => list(v, "allowed").map_err(|e| format!("{what}: {e}"))?,
             None => Vec::new(),
@@ -1464,7 +1489,7 @@ fn rule(v: &Value, what: &str) -> Result<crate::validate::Rule, String> {
         ..Default::default()
     }) {
         return Err(format!(
-            "{what}: no rule for `{}` (required, only-null, type, min, max, min-length, max-length, pattern, allowed)",
+            "{what}: no rule for `{}` (required, only-null, type, min, max, min-length, max-length, pattern, not-starts-with, not-ends-with, allowed)",
             r.column
         ));
     }
@@ -1484,7 +1509,14 @@ fn memory(m: Option<String>) -> Result<Option<String>, String> {
 /// `send`; `None` for an unknown type.
 pub fn step_keys(ty: &str) -> Option<&'static [&'static str]> {
     Some(match ty {
-        "csv-input" => &["file", "encoding", "delimiter", "header", "headers"],
+        "csv-input" => &[
+            "file",
+            "encoding",
+            "delimiter",
+            "enclosure",
+            "header",
+            "headers",
+        ],
         "excel-input" => &["file", "sheet", "header-row", "range", "headers"],
         "csv-output" => &["file", "encoding", "delimiter"],
         "excel-output" => &["file"],
@@ -1551,6 +1583,7 @@ pub fn step_keys(ty: &str) -> Option<&'static [&'static str]> {
         ],
         "select" | "remove" | "rename" | "constant" | "cast" => &["columns"],
         "copy-field" => &["from", "to"],
+        "set-constant" => &["column", "value", "resolve"],
         "csv-fields" => &["columns", "header"],
         "hop-field-split" => &["column", "separator", "enclosure", "escape", "into", "keep"],
         "filter" => &["condition"],
@@ -1558,7 +1591,7 @@ pub fn step_keys(ty: &str) -> Option<&'static [&'static str]> {
         "map" => &["column", "to", "values", "default"],
         "if-null" => &["columns", "all"],
         "sort" => &["columns", "memory"],
-        "group-by" => &["group", "aggregates", "memory"],
+        "group-by" => &["group", "aggregates", "memory", "ignore-field"],
         "group-by-all" => &[
             "group",
             "aggregates",
@@ -1789,17 +1822,24 @@ fn parse_step(t: &Table, n: usize) -> Result<StepDef, String> {
         Ok(v)
     };
     let kind = match ty.as_str() {
-        "csv-input" => StepKind::CsvInput {
-            file: file()?,
-            encoding: opt("encoding")?,
-            delimiter: opt("delimiter")?,
-            header: match get("header") {
-                None => None,
-                Some(Value::Boolean(b)) => Some(*b),
-                Some(_) => return Err(format!("{what}: `header` must be true or false")),
-            },
-            headers: file_headers()?,
-        },
+        "csv-input" => {
+            let enclosure = opt("enclosure")?;
+            if !enclosure.as_deref().is_some_and(|s| s.contains("${")) {
+                csv_enclosure(enclosure.as_deref()).map_err(|e| format!("{what}: {e}"))?;
+            }
+            StepKind::CsvInput {
+                file: file()?,
+                encoding: opt("encoding")?,
+                delimiter: opt("delimiter")?,
+                enclosure,
+                header: match get("header") {
+                    None => None,
+                    Some(Value::Boolean(b)) => Some(*b),
+                    Some(_) => return Err(format!("{what}: `header` must be true or false")),
+                },
+                headers: file_headers()?,
+            }
+        }
         "excel-input" => StepKind::ExcelInput {
             file: file()?,
             sheet: opt("sheet")?,
@@ -2152,6 +2192,15 @@ fn parse_step(t: &Table, n: usize) -> Result<StepDef, String> {
             from: text(req("from")?, "from").map_err(|e| format!("{what}: {e}"))?,
             to: text(req("to")?, "to").map_err(|e| format!("{what}: {e}"))?,
         },
+        "set-constant" => StepKind::SetConstant {
+            column: text(req("column")?, "column").map_err(|e| format!("{what}: {e}"))?,
+            value: opt("value")?,
+            resolve: match get("resolve") {
+                None => false,
+                Some(Value::Boolean(b)) => *b,
+                Some(_) => return Err(format!("{what}: `resolve` must be true or false")),
+            },
+        },
         "rename" => StepKind::Rename {
             columns: columns_pairs()?,
         },
@@ -2242,6 +2291,7 @@ fn parse_step(t: &Table, n: usize) -> Result<StepDef, String> {
                     group,
                     aggregates,
                     memory,
+                    ignore_field: opt("ignore-field")?,
                 }
             }
         }
@@ -2563,13 +2613,10 @@ fn parse_step(t: &Table, n: usize) -> Result<StepDef, String> {
                 Some(Value::Boolean(v)) => *v,
                 _ => return Err(format!("{what}: keep must be true or false")),
             };
-            if separator.is_empty()
-                || into.is_empty()
-                || (enclosure.is_empty() && escape.is_none())
-                || (!enclosure.is_empty() && escape.is_some())
+            if separator.is_empty() || into.is_empty() || (enclosure.is_empty() && escape.is_none())
             {
                 return Err(format!(
-                    "{what}: separator and output fields are required, and exactly one of enclosure or escape"
+                    "{what}: separator and output fields are required, and at least one of enclosure or escape"
                 ));
             }
             StepKind::HopFieldSplit {
@@ -2864,19 +2911,36 @@ fn parse_step(t: &Table, n: usize) -> Result<StepDef, String> {
                     }
                 };
                 for k in t.keys() {
-                    if !matches!(k.as_str(), "to" | "from" | "when") {
+                    if !matches!(
+                        k.as_str(),
+                        "to" | "from" | "when" | "hop-indicator" | "hop-value"
+                    ) {
                         return Err(format!(
-                            "{what}: columns[{n}] has an unknown key `{k}` (keys: to, from, when)"
+                            "{what}: columns[{n}] has an unknown key `{k}` (keys: to, from, when, hop-indicator, hop-value)"
                         ));
                     }
                 }
                 let from = s("from")?.ok_or_else(|| {
                     format!("{what}: columns[{n}] needs `from` (the column to repeat)")
                 })?;
+                let indicator = s("hop-indicator")?;
+                let indicator_value = s("hop-value")?;
+                let when = s("when")?;
+                let take = match (indicator, indicator_value, when) {
+                    (Some(indicator), Some(value), None) if !indicator.is_empty() => {
+                        crate::repeat::Take::HopWhen { indicator, value }
+                    }
+                    (None, None, when) => crate::repeat::Take::parse(&when.unwrap_or_default()),
+                    _ => {
+                        return Err(format!(
+                            "{what}: columns[{n}] needs both `hop-indicator` and `hop-value`, without `when`"
+                        ));
+                    }
+                };
                 columns.push(crate::repeat::RepeatColumn {
                     to: s("to")?.unwrap_or_else(|| from.clone()),
                     from,
-                    take: crate::repeat::Take::parse(&s("when")?.unwrap_or_default()),
+                    take,
                 });
             }
             if columns.is_empty() {
@@ -3379,12 +3443,14 @@ impl PipelineDef {
                     file,
                     encoding,
                     delimiter,
+                    enclosure,
                     header,
                     headers,
                 } => {
                     let _ = writeln!(o, "file = {}", q(file));
                     opt(&mut o, "encoding", encoding);
                     opt(&mut o, "delimiter", delimiter);
+                    opt(&mut o, "enclosure", enclosure);
                     if let Some(h) = header {
                         let _ = writeln!(o, "header = {h}");
                     }
@@ -3645,6 +3711,17 @@ impl PipelineDef {
                     let _ = writeln!(o, "from = {}", q(from));
                     let _ = writeln!(o, "to = {}", q(to));
                 }
+                StepKind::SetConstant {
+                    column,
+                    value,
+                    resolve,
+                } => {
+                    let _ = writeln!(o, "column = {}", q(column));
+                    opt(&mut o, "value", value);
+                    if *resolve {
+                        let _ = writeln!(o, "resolve = true");
+                    }
+                }
                 StepKind::Rename { columns } | StepKind::Constant { columns } => {
                     table(&mut o, columns)
                 }
@@ -3688,6 +3765,7 @@ impl PipelineDef {
                     group,
                     aggregates,
                     memory,
+                    ignore_field,
                 } => {
                     if !group.is_empty() {
                         let items: Vec<String> = group.iter().map(|a| q(a)).collect();
@@ -3701,6 +3779,7 @@ impl PipelineDef {
                         let _ = writeln!(o, "aggregates = {{ {} }}", items.join(", "));
                     }
                     opt(&mut o, "memory", memory);
+                    opt(&mut o, "ignore-field", ignore_field);
                 }
                 StepKind::GroupByAll {
                     group,
@@ -4198,13 +4277,20 @@ impl PipelineDef {
                     }
                     let items: Vec<String> = columns
                         .iter()
-                        .map(|c| {
-                            format!(
+                        .map(|c| match &c.take {
+                            crate::repeat::Take::HopWhen { indicator, value } => format!(
+                                "  {{ to = {}, from = {}, hop-indicator = {}, hop-value = {} }},",
+                                q(&c.to),
+                                q(&c.from),
+                                q(indicator),
+                                q(value)
+                            ),
+                            _ => format!(
                                 "  {{ to = {}, from = {}, when = {} }},",
                                 q(&c.to),
                                 q(&c.from),
                                 q(&c.take.text())
-                            )
+                            ),
                         })
                         .collect();
                     let _ = writeln!(o, "columns = [\n{}\n]", items.join("\n"));
@@ -4258,6 +4344,8 @@ impl PipelineDef {
                             ("min", &r.min),
                             ("max", &r.max),
                             ("pattern", &r.pattern),
+                            ("not-starts-with", &r.not_starts_with),
+                            ("not-ends-with", &r.not_ends_with),
                             ("message", &r.message),
                         ] {
                             if let Some(v) = v {

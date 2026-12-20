@@ -478,7 +478,18 @@ pub async fn pipeline_of(id: u64) -> Option<Pipeline> {
 /// Runs the pipeline of run `id` again.
 pub async fn again(id: u64, secrets: Vec<(String, String)>, base_dir: PathBuf) -> Option<u64> {
     let p = pipeline_of(id).await?;
-    Some(start_job(p, secrets, base_dir, Some(id), None, None, false).await)
+    Some(
+        start_job(
+            p,
+            secrets,
+            base_dir,
+            Some(id),
+            None,
+            None,
+            RunSettings::default(),
+        )
+        .await,
+    )
 }
 
 /// Runs the workflow of run `id` again from the action that failed, so the
@@ -509,7 +520,16 @@ pub async fn resume(
         .find(|a| !a.ok && a.depth == 0)
         .map(|a| a.name.clone())
         .ok_or_else(|| format!("run {id} has no failed action to resume from"))?;
-    Ok(start_job(p, secrets, base_dir, Some(id), None, Some(failed), false).await)
+    Ok(start_job(
+        p,
+        secrets,
+        base_dir,
+        Some(id),
+        None,
+        Some(failed),
+        RunSettings::default(),
+    )
+    .await)
 }
 
 /// Answer of `GET /api/pipeline/run/{id}`.
@@ -543,18 +563,70 @@ pub async fn start_profiled(
     base_dir: PathBuf,
     profile_steps: bool,
 ) -> u64 {
-    start_job(p, secrets, base_dir, None, None, None, profile_steps).await
+    start_job(
+        p,
+        secrets,
+        base_dir,
+        None,
+        None,
+        None,
+        RunSettings {
+            profile_steps,
+            completion: None,
+        },
+    )
+    .await
 }
 
 /// Starts `p` for a schedule (no secrets: passwords come from environment
 /// variables); `trigger` names it in the history.
 pub async fn start_triggered(p: Pipeline, base_dir: PathBuf, trigger: String) -> u64 {
-    start_job(p, Vec::new(), base_dir, None, Some(trigger), None, false).await
+    start_job(
+        p,
+        Vec::new(),
+        base_dir,
+        None,
+        Some(trigger),
+        None,
+        RunSettings::default(),
+    )
+    .await
+}
+
+/// Start a scheduled run and return its completion independently of the
+/// bounded list of recently active jobs. A dropped sender means the worker
+/// ended without producing a result.
+pub(crate) async fn start_scheduled(
+    p: Pipeline,
+    base_dir: PathBuf,
+    trigger: String,
+) -> (u64, tokio::sync::oneshot::Receiver<RunAnswer>) {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let id = start_job(
+        p,
+        Vec::new(),
+        base_dir,
+        None,
+        Some(trigger),
+        None,
+        RunSettings {
+            profile_steps: false,
+            completion: Some(tx),
+        },
+    )
+    .await;
+    (id, rx)
 }
 
 /// Whether run `id` is still going.
 pub fn is_running(id: u64) -> bool {
     job(id).is_some_and(|j| j.answer.lock().expect("not poisoned").is_none())
+}
+
+#[derive(Default)]
+struct RunSettings {
+    profile_steps: bool,
+    completion: Option<tokio::sync::oneshot::Sender<RunAnswer>>,
 }
 
 async fn start_job(
@@ -564,8 +636,12 @@ async fn start_job(
     again_of: Option<u64>,
     trigger: Option<String>,
     resume_from: Option<String>,
-    profile_steps: bool,
+    settings: RunSettings,
 ) -> u64 {
+    let RunSettings {
+        profile_steps,
+        completion,
+    } = settings;
     let started_at = history::now_millis();
     let stored = match history::store() {
         Some(s) => s
@@ -596,6 +672,7 @@ async fn start_job(
     list.drain(..excess);
     drop(list);
     let handle = tokio::runtime::Handle::current();
+    let metrics = crate::metrics::start_run();
     std::thread::spawn(move || {
         // Passwords kept in the credential store for what was not typed.
         let secrets = crate::secret::fill(&p, &secrets);
@@ -622,7 +699,14 @@ async fn start_job(
             // Best effort: the answer stays in memory either way.
             let _ = handle.block_on(s.finish(id, &a));
         }
+        metrics.finish(&a);
         *job.answer.lock().expect("not poisoned") = Some(a);
+        if let Some(completion) = completion {
+            let answer = job.answer.lock().expect("not poisoned").clone();
+            if let Some(answer) = answer {
+                let _ = completion.send(answer);
+            }
+        }
     });
     id
 }
@@ -970,6 +1054,28 @@ pub fn preview(
     secrets: &[(String, String)],
     base_dir: &Path,
 ) -> PreviewAnswer {
+    preview_with(p, step, secrets, base_dir, None)
+}
+
+/// Preview a definition from an AI client using local inputs and temporary
+/// output sinks. Only explicit parameters and definition defaults are used.
+pub fn preview_local(
+    p: &Pipeline,
+    step: &str,
+    params: &[(String, String)],
+    base_dir: &Path,
+    roots: &[PathBuf],
+) -> PreviewAnswer {
+    preview_with(p, step, params, base_dir, Some(roots))
+}
+
+fn preview_with(
+    p: &Pipeline,
+    step: &str,
+    secrets: &[(String, String)],
+    base_dir: &Path,
+    roots: Option<&[PathBuf]>,
+) -> PreviewAnswer {
     let p = &declared(p, secrets);
     let started = Instant::now();
     let mut answer = PreviewAnswer {
@@ -1044,15 +1150,28 @@ pub fn preview(
         });
         return answer;
     }
-    let opts = options(base_dir, secrets);
-    let plan = match runner::plan(&def, &opts) {
+    let mut opts = options(base_dir, secrets);
+    opts.use_env = roots.is_none();
+    let local = roots.map(|roots| runner::LocalPreview {
+        roots,
+        scratch: dir.path(),
+    });
+    let plan = match &local {
+        Some(local) => local.plan(&def, &opts),
+        None => runner::plan(&def, &opts),
+    };
+    let plan = match plan {
         Ok(plan) => plan,
         Err(e) => {
             answer.problem = Some(fix(Problem::from_engine(e, Some(&cut.pipeline))));
             return answer;
         }
     };
-    let result = match runner::run(&def, &opts) {
+    let result = match &local {
+        Some(local) => local.run(&def, &opts),
+        None => runner::run(&def, &opts),
+    };
+    let result = match result {
         Ok(r) => r,
         Err(e) => {
             answer.problem = Some(fix(Problem::from_engine(e, Some(&cut.pipeline))));
@@ -1567,6 +1686,7 @@ when = "false"
 
     #[tokio::test(flavor = "multi_thread")]
     async fn started_runs_report_counts_then_the_answer() {
+        let previous_ok = crate::metrics::completed_ok();
         let (dir, p) = setup();
         let id = start(p, Vec::new(), dir.path().to_path_buf()).await;
         let mut st = status(id).await.unwrap();
@@ -1581,6 +1701,7 @@ when = "false"
         let a = st.answer.unwrap();
         assert_eq!(a.problem, None);
         assert_eq!(a.written, 3);
+        assert!(crate::metrics::completed_ok() > previous_ok);
         assert_eq!(st.counts.len(), 4);
         assert!(status(id + 1000).await.is_none());
 

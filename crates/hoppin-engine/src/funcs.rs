@@ -38,6 +38,8 @@ enum F {
     RegexExtract,
     PadLeft,
     PadRight,
+    HopPadLeft,
+    HopPadRight,
     Concat,
     Md5,
     Sha1,
@@ -90,6 +92,7 @@ enum F {
     AddMinutes,
     AddSeconds,
     DaysBetween,
+    HopDateDiff,
     FirstDay,
     LastDay,
     ToDate,
@@ -147,6 +150,8 @@ const FUNCS: &[(&str, &[&str], F, usize, usize)] = &[
     ),
     ("pad_left", &["lpad"], F::PadLeft, 2, 3),
     ("pad_right", &["rpad"], F::PadRight, 2, 3),
+    ("hop_pad_left", &[], F::HopPadLeft, 3, 3),
+    ("hop_pad_right", &[], F::HopPadRight, 3, 3),
     ("concat", &[], F::Concat, 1, 64),
     ("hop_number_range", &[], F::HopNumberRange, 2, 3002),
     ("md5", &[], F::Md5, 1, 64),
@@ -212,6 +217,7 @@ const FUNCS: &[(&str, &[&str], F, usize, usize)] = &[
         2,
         2,
     ),
+    ("hop_date_diff", &[], F::HopDateDiff, 3, 3),
     (
         "workdays_between",
         &["networkdays", "working_days"],
@@ -358,6 +364,8 @@ impl Func {
             | F::RegexExtract
             | F::PadLeft
             | F::PadRight
+            | F::HopPadLeft
+            | F::HopPadRight
             | F::Concat
             | F::HopNumberRange
             | F::Md5
@@ -394,6 +402,7 @@ impl Func {
             | F::Minute
             | F::Second
             | F::DaysBetween
+            | F::HopDateDiff
             | F::WorkdaysBetween
             | F::ToInteger => DataType::Integer,
             F::Round | F::RoundHalfEven | F::RoundUp | F::RoundDown => match numeric(a()) {
@@ -644,6 +653,41 @@ impl Func {
                 } else {
                     t + &pad
                 })
+            }
+            F::HopPadLeft | F::HopPadRight => {
+                let (Some(value), Some(size)) = (text(0)?, int(1)?) else {
+                    return Ok(Value::Null);
+                };
+                let filler = text(2)?.unwrap_or_default();
+                if value.is_empty() || filler.is_empty() || size <= 0 {
+                    return Ok(Value::Text(value));
+                }
+                let original: Vec<u16> = value.encode_utf16().collect();
+                let size = usize::try_from(size).map_err(|_| "Hop padding length is too large")?;
+                if original.len() >= size {
+                    return Ok(Value::Text(value));
+                }
+                if size > 1_000_000 {
+                    return Err("Hop padding length exceeds 1000000 UTF-16 units".into());
+                }
+                let needed = size - original.len();
+                let mut padding: Vec<u16> = filler.encode_utf16().collect();
+                while padding.len() < needed {
+                    padding.extend_from_within(..);
+                }
+                let units = if self.f == F::HopPadLeft {
+                    let mut units = padding[padding.len() - needed..].to_vec();
+                    units.extend(original);
+                    units
+                } else {
+                    let mut units = original;
+                    units.extend_from_slice(&padding[..needed]);
+                    units
+                };
+                Value::Text(
+                    String::from_utf16(&units)
+                        .map_err(|_| "Hop padding would split a UTF-16 surrogate pair")?,
+                )
             }
             F::HopNumberRange => hop_number_range::evaluate(
                 &arg(0)?,
@@ -1062,6 +1106,41 @@ impl Func {
                     second: (r % 60) as u8,
                     nanos: t.nanos,
                 })
+            }
+            F::HopDateDiff => {
+                let (value_a, value_b) = (arg(0)?, arg(1)?);
+                if value_a.is_null() || value_b.is_null() {
+                    return Ok(Value::Null);
+                }
+                let parse = |v: &Value| {
+                    to_ts(v).map_err(|_| format!("hop_date_diff(): `{v}` is not a date"))
+                };
+                let (Some(a), Some(b)) = (parse(&value_a)?, parse(&value_b)?) else {
+                    return Ok(Value::Null);
+                };
+                let cutover = Date::new(1582, 10, 15).expect("valid cutover");
+                if a.date < cutover || b.date < cutover {
+                    return Err("hop_date_diff(): dates before 1582-10-15 are not supported".into());
+                }
+                let millis = |t: Timestamp| {
+                    days(t.date) * 86_400_000
+                        + i64::from(t.hour) * 3_600_000
+                        + i64::from(t.minute) * 60_000
+                        + i64::from(t.second) * 1_000
+                        + i64::from(t.nanos / 1_000_000)
+                };
+                let divisor = match arg(2)? {
+                    Value::Text(unit) => match unit.as_str() {
+                        "d" => 86_400_000,
+                        "h" => 3_600_000,
+                        "mn" => 60_000,
+                        "s" => 1_000,
+                        "ms" => 1,
+                        _ => return Err(format!("hop_date_diff(): unsupported unit `{unit}`")),
+                    },
+                    _ => return Err("hop_date_diff(): unit must be d, h, mn, s or ms".into()),
+                };
+                Value::Int((millis(a) - millis(b)) / divisor)
             }
             F::DaysBetween => {
                 let (Some(a), Some(b)) = (date(0)?, date(1)?) else {
@@ -2076,6 +2155,23 @@ mod tests {
     }
 
     #[test]
+    fn hop_padding_repeats_full_filler_and_uses_utf16_units() {
+        assert_eq!(calc("hop_pad_left('12', 5, 'ab')"), t("bab12"));
+        assert_eq!(calc("hop_pad_right('12', 5, 'ab')"), t("12aba"));
+        assert_eq!(calc("hop_pad_left('12', 5, ' 0')"), t("0 012"));
+        assert_eq!(calc("hop_pad_right('', 5, '0')"), t(""));
+        assert_eq!(calc("hop_pad_left('12', 5, '')"), t("12"));
+        assert_eq!(calc("hop_pad_left('😀', 3, 'x')"), t("x😀"));
+        let err = |source: &str| {
+            let mut expr = parse(source).unwrap();
+            expr.resolve(&schema()).unwrap();
+            expr.value(&row()).unwrap_err()
+        };
+        assert!(err("hop_pad_left('1', 2, '😀')").contains("surrogate"));
+        assert!(err("hop_pad_right('1', 1000001, 'x')").contains("1000000"));
+    }
+
+    #[test]
     fn numbers() {
         let d = |s: &str| Value::Decimal(s.into());
         assert_eq!(calc("round(金額, 2)"), d("1234.57"));
@@ -2201,6 +2297,34 @@ mod tests {
             count += 1;
         }
         assert_eq!(count, 11760);
+    }
+
+    #[test]
+    fn hop_date_diff_uses_signed_milliseconds_and_truncates_toward_zero() {
+        let a = "'2026-01-02 00:00:00.900123'";
+        let b = "'2026-01-01 23:59:59.400999'";
+        for (unit, expected) in [("ms", 1500), ("s", 1), ("mn", 0), ("h", 0), ("d", 0)] {
+            assert_eq!(
+                calc(&format!("hop_date_diff({a}, {b}, '{unit}')")),
+                Value::Int(expected)
+            );
+            assert_eq!(
+                calc(&format!("hop_date_diff({b}, {a}, '{unit}')")),
+                Value::Int(-expected)
+            );
+        }
+        assert_eq!(
+            calc("hop_date_diff('2026-01-03 00:00:00', '2026-01-01 23:59:59', 'd')"),
+            Value::Int(1)
+        );
+        assert_eq!(
+            calc("hop_date_diff('1969-12-31 23:59:59.999', '1970-01-01 00:00:00', 'ms')"),
+            Value::Int(-1)
+        );
+        assert_eq!(calc("hop_date_diff('not-a-date', 空, 'ms')"), Value::Null);
+        let mut expr = parse("hop_date_diff('1500-01-01', '1600-01-01', 'd')").unwrap();
+        expr.resolve(&schema()).unwrap();
+        assert!(expr.value(&row()).unwrap_err().contains("1582"));
     }
 
     #[test]

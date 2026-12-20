@@ -72,3 +72,133 @@ fn inspect_over_stdio() {
     drop(stdin);
     assert!(child.wait().unwrap().success());
 }
+
+#[test]
+fn preview_over_stdio_leaves_destinations_untouched() {
+    let dir = std::env::temp_dir().join(format!("hoppin-mcp-preview-{}", std::process::id()));
+    let root = dir.join("project");
+    std::fs::create_dir_all(&root).unwrap();
+    let mut csv = String::from("品名,数量\n");
+    for _ in 0..102 {
+        csv.push_str("りんご,12\n");
+    }
+    csv.push_str("みかん,3\n");
+    std::fs::write(root.join("sales.csv"), &csv).unwrap();
+    std::fs::write(dir.join("outside.csv"), &csv).unwrap();
+    std::fs::write(root.join("large.csv"), "keep this file\n").unwrap();
+    std::fs::write(
+        root.join("sales.hoppin.toml"),
+        r#"
+format = 1
+
+[parameters]
+INPUT = "sales.csv"
+
+[[steps]]
+name = "明細"
+type = "csv-input"
+file = "${INPUT}"
+
+[[steps]]
+name = "分類"
+type = "filter"
+condition = "数量 >= 10"
+
+[[steps]]
+name = "大口"
+type = "csv-output"
+file = "large.csv"
+
+[[steps]]
+name = "小口"
+type = "csv-output"
+file = "small.csv"
+
+[[hops]]
+from = "明細"
+to = "分類"
+
+[[hops]]
+from = "分類"
+to = "大口"
+
+[[hops]]
+from = "分類"
+to = "小口"
+when = "false"
+"#,
+    )
+    .unwrap();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_hoppin"))
+        .arg("mcp")
+        .arg("--root")
+        .arg(&root)
+        .env("INPUT", "ambient.csv")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    let mut out = BufReader::new(child.stdout.take().unwrap());
+    let mut ask = |id, step, params| {
+        let request = json!({"jsonrpc":"2.0","id":id,"method":"tools/call",
+        "params":{"name":"pipeline_preview","arguments":{
+            "definition":"sales.hoppin.toml","step":step,"params":params
+        }}});
+        writeln!(stdin, "{request}").unwrap();
+        let mut line = String::new();
+        out.read_line(&mut line).unwrap();
+        let reply: Value = serde_json::from_str(&line).unwrap();
+        let result = &reply["result"];
+        let preview: Value =
+            serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap();
+        (result["isError"].as_bool().unwrap(), preview)
+    };
+
+    let (is_error, preview) = ask(1, "分類", Value::Null);
+    assert!(!is_error, "{preview}");
+    let routes = preview["routes"].as_array().unwrap();
+    assert_eq!(routes[0]["to"], "大口");
+    assert_eq!(routes[0]["columns"][1]["name"], "数量");
+    assert_ne!(routes[0]["columns"][1]["type"], Value::Null);
+    assert_eq!(routes[0]["total"], 102);
+    assert_eq!(routes[0]["rows"].as_array().unwrap().len(), 100);
+    assert_eq!(routes[0]["rows"][0], json!(["りんご", "12"]));
+    assert_eq!(routes[1]["when"], "false");
+    assert_eq!(routes[1]["rows"], json!([["みかん", "3"]]));
+
+    let (is_error, preview) = ask(2, "大口", Value::Null);
+    assert!(!is_error, "{preview}");
+    assert_eq!(preview["routes"][0]["total"], 102);
+    assert_eq!(
+        std::fs::read_to_string(root.join("large.csv")).unwrap(),
+        "keep this file\n"
+    );
+    assert!(!root.join("small.csv").exists());
+
+    let (is_error, preview) = ask(3, "分類", json!({"INPUT": "../outside.csv"}));
+    assert!(is_error, "{preview}");
+    assert_eq!(preview["problem"]["step"], "明細");
+    assert!(
+        preview["problem"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("outside the allowed folders")
+    );
+    let (is_error, preview) = ask(
+        4,
+        "分類",
+        json!({"INPUT": "https://example.invalid/sales.csv"}),
+    );
+    assert!(is_error, "{preview}");
+    assert!(
+        preview["problem"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("local input files")
+    );
+
+    drop(stdin);
+    assert!(child.wait().unwrap().success());
+    std::fs::remove_dir_all(dir).unwrap();
+}

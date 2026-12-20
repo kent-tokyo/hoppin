@@ -27,15 +27,17 @@
     FlaskConical,
     ListFilter,
   } from '@lucide/svelte';
-  import { i18n } from './i18n.svelte';
+  import { i18n, stepSearchLabels } from './i18n.svelte';
   import { listenForDrops } from './drop';
   import { History as Changes } from './history';
+  import { definitionDiff, type DiffLine } from './definitionDiff';
   import ColumnMap from './ColumnMap.svelte';
   import { hopNoteStyle } from './canvasNotes';
   import { lineage } from './lineage';
   import ExpressionMap from './ExpressionMap.svelte';
   import JoinLookupMap from './JoinLookupMap.svelte';
   import SortButton from './SortButton.svelte';
+  import { emptyProfiles, runtimeParameters, type Profile, type NamedProfile } from './runtimeProfiles';
   import FilterRow from './FilterRow.svelte';
   import { ariaSort, filterRows, nextSort, sortRows, type SortState } from './table';
   import { TEMPLATE_IDS, template, type TemplateId } from './templates';
@@ -152,6 +154,43 @@
   let notes = $state<string[]>([]);
   let noteQuery = $state('');
   let showToml = $state(false);
+  let showDiff = $state(false);
+  let diffBaseline = $state<string | null>(null);
+  let diffResult = $state<DiffLine[] | null>(null);
+  let diffSnapshot = $state('');
+  let diffBusy = $state(false);
+  let diffError = $state('');
+  const diffStale = $derived(diffResult !== null && JSON.stringify(p) !== diffSnapshot);
+
+  async function captureDefinition() {
+    if (diffBusy) return;
+    diffBusy = true;
+    diffError = '';
+    try {
+      const result = await compose($state.snapshot(p));
+      if (!result.toml) throw new Error(t('pe.diff.error'));
+      diffBaseline = result.toml;
+      diffResult = null;
+      diffSnapshot = '';
+    } catch (e) { diffError = failure(e); }
+    finally { diffBusy = false; }
+  }
+
+  async function compareDefinition() {
+    if (diffBusy || diffBaseline === null) return;
+    diffBusy = true;
+    diffError = '';
+    const snapshot = $state.snapshot(p);
+    try {
+      const result = await compose(snapshot);
+      if (!result.toml) throw new Error(t('pe.diff.error'));
+      const lines = definitionDiff(diffBaseline, result.toml);
+      if (lines === null) { diffResult = null; diffError = t('pe.diff.large'); return; }
+      diffResult = lines;
+      diffSnapshot = JSON.stringify(snapshot);
+    } catch (e) { diffError = failure(e); }
+    finally { diffBusy = false; }
+  }
   let loadError = $state('');
   let nameError = $state('');
   // Rows through each step, from the last preview or run.
@@ -203,6 +242,15 @@
   let runResult = $state<RunAnswer | null>(null);
   // Passwords typed for connections: kept in this page only, sent with previews and runs.
   let secrets = $state<Record<string, string>>({});
+  let profile = $state<Profile>('default');
+  let profileValues = $state(emptyProfiles());
+  const profileNames: Profile[] = ['default', 'development', 'test', 'production'];
+  function resetProfiles() { profile = 'default'; profileValues = emptyProfiles(); }
+  function setProfileValue(name: string, value: string) {
+    if (profile === 'default') return;
+    const selected = profile as NamedProfile;
+    profileValues = { ...profileValues, [selected]: { ...profileValues[selected], [name]: value } };
+  }
   let draft = $state<Connection | null>(null);
   let draftFrom = $state<string | null>(null);
   let draftPassword = $state('');
@@ -612,6 +660,7 @@
         return;
       }
       p = a.pipeline;
+      resetProfiles();
       notes = a.notes ?? [];
       answer = a;
       sel = null;
@@ -629,6 +678,7 @@
     newMenu = false;
     if (p.steps.length && !confirm(t('pe.newConfirm'))) return;
     p = template(id, t);
+      resetProfiles();
     preview = null;
     runResult = null;
     counts = {};
@@ -673,6 +723,7 @@
         return;
       }
       p = a.pipeline;
+      resetProfiles();
       notes = a.notes ?? [];
       answer = a;
       sel = null;
@@ -727,6 +778,7 @@
     newMenu = false;
     if (p.steps.length && !confirm(t('pe.newConfirm'))) return;
     p = emptyPipeline(kind);
+      resetProfiles();
     preview = null;
     runResult = null;
     counts = {};
@@ -761,7 +813,7 @@
     previewing = step;
     loadError = '';
     try {
-      const a = await previewStep(snapshot, step, secretList());
+      const a = await previewStep(snapshot, step, runtimeSecrets());
       // A slow request must never replace a newer preview, or present rows
       // from an older pipeline as current.
       if (request !== previewRequest || original !== JSON.stringify($state.snapshot(p))) return;
@@ -836,7 +888,7 @@
     debugBusy = true;
     loadError = '';
     try {
-      const started = await startDebug(snapshot, step, cachedInputs.cache_id, debugCondition, secretList());
+      const started = await startDebug(snapshot, step, cachedInputs.cache_id, debugCondition, runtimeSecrets());
       if (disposed) { void cancelDebug(started.id).catch(() => {}); return; }
       debugStep = step;
       debugOriginal = original;
@@ -872,7 +924,7 @@
     caching = true;
     loadError = '';
     try {
-      const cache = await cacheInputs(snapshot, step, secretList());
+      const cache = await cacheInputs(snapshot, step, runtimeSecrets());
       if (original !== JSON.stringify($state.snapshot(p))) {
         cachedInputs = null;
         loadError = t('pe.cache.changed');
@@ -896,7 +948,7 @@
     cachedPreviewing = true;
     loadError = '';
     try {
-      const a = await previewCached(snapshot, step, cachedInputs.cache_id, secretList(), target);
+      const a = await previewCached(snapshot, step, cachedInputs.cache_id, runtimeSecrets(), target);
       if (original !== JSON.stringify($state.snapshot(p))) return;
       if (preview?.step !== target) previewTab = 0;
       preview = a;
@@ -950,7 +1002,7 @@
     if (!from) return;
     readingColumns = step;
     try {
-      const a = await previewStep($state.snapshot(p), from, secretList());
+      const a = await previewStep($state.snapshot(p), from, runtimeSecrets());
       const r = a.routes.find((x) => x.to === step) ?? a.routes[0];
       if (a.problem || !r) incomingError = { ...incomingError, [step]: a.problem?.message ?? t('pe.preview.none') };
       else {
@@ -967,7 +1019,7 @@
 
   async function runNow() {
     if (!confirm(t('pe.runConfirm'))) return;
-    await follow(() => startRun($state.snapshot(p), secretList(), profileSteps));
+    await follow(() => startRun($state.snapshot(p), runtimeSecrets(), profileSteps));
   }
 
   /** Runs a past run's pipeline again, after opening it in the editor. */
@@ -978,6 +1030,7 @@
       if (!same && !confirm(t('pe.history.replace', { name: e.name || t('pe.untitled') }))) return;
       if (!same) {
         p = old;
+      resetProfiles();
         sel = null;
         preview = null;
       }
@@ -1004,6 +1057,7 @@
       const old = await pipelineOfRun(e.id);
       if (p.steps.length && !confirm(t('pe.history.replace', { name: e.name || t('pe.untitled') }))) return;
       p = old;
+      resetProfiles();
       sel = null;
       preview = null;
     } catch (err) {
@@ -1102,6 +1156,7 @@
       const old = await pipelineOfSchedule(x.id);
       if (p.steps.length && !confirm(t('pe.history.replace', { name: x.pipeline || t('pe.untitled') }))) return;
       p = old;
+      resetProfiles();
       sel = null;
       preview = null;
     } catch (e) {
@@ -1230,6 +1285,22 @@
 
   const conns = $derived(connections(p));
   const secretList = (): Secrets => Object.entries(secrets).filter(([, v]) => v !== '');
+  const runtimeSecrets = (): Secrets => runtimeParameters(secretList(), profile, profileValues, p.parameters);
+  let previousRuntime = '';
+  $effect(() => {
+    const current = JSON.stringify(runtimeSecrets());
+    if (previousRuntime && previousRuntime !== current) {
+      // Rows and cached inputs belong to the values used to obtain them.
+      previewRequest++;
+      previewing = null;
+      if (preview) previewStale = true;
+      counts = {};
+      cachedInputs = null;
+      incoming = {};
+      incomingError = {};
+    }
+    previousRuntime = current;
+  });
 
   async function loadLibrary() {
     try {
@@ -1443,6 +1514,9 @@
       >
         <FlaskConical size={16} strokeWidth={1.5} />{t('pe.tests.button')}
       </button>
+      <button class="btn" aria-pressed={showDiff} onclick={() => (showDiff = !showDiff)}>
+        {t('pe.diff.button')}
+      </button>
       <button class="btn" aria-pressed={showToml} onclick={() => (showToml = !showToml)} disabled={!answer}>
         <Code size={16} strokeWidth={1.5} />{t('pe.toml')}
       </button>
@@ -1507,6 +1581,31 @@
       />
     </div>
   </header>
+
+  <details class="runtime-environments">
+    <summary>{t('env.title')}: {t(`env.${profile}`)}</summary>
+    <p>{t('env.scope')}</p>
+    <p>{t('env.history')}</p>
+    <label class="env-select">{t('env.title')}
+      <select class="select" value={profile} disabled={running || !!previewing || debugActive || debugBusy || caching || cachedPreviewing} onchange={(e) => (profile = e.currentTarget.value as Profile)}>
+        {#each profileNames as name}<option value={name}>{t(`env.${name}`)}</option>{/each}
+      </select>
+    </label>
+    {#if profile !== 'default'}
+      <h2>{t('env.overrides')}</h2>
+      <p>{t('env.hint')}</p>
+      {#if !p.parameters.some(([name]) => !!name)}<p>{t('env.empty')}</p>{/if}
+      <div class="env-values">
+        {#each p.parameters.filter(([name]) => !!name) as [name], index (index)}
+          <label>{name}
+            <input type="password" class="input mono" autocomplete="off" aria-label={t('env.value', { name })}
+              value={profileValues[profile][name] ?? ''} disabled={running || !!previewing || debugActive || debugBusy || caching || cachedPreviewing}
+              oninput={(e) => setProfileValue(name, e.currentTarget.value)} />
+          </label>
+        {/each}
+      </div>
+    {/if}
+  </details>
 
   {#if loadError}
     <div class="banner bad" role="alert"><TriangleAlert size={16} strokeWidth={1.5} /><p class="mono">{loadError}</p></div>
@@ -1627,7 +1726,7 @@
       />
       {#each ROLES as role (role)}
         {@const shown = types.filter(
-          (x) => x.role === role && x.kind === kind && matchesAll(paletteQuery, label(x.type), x.type),
+          (x) => x.role === role && x.kind === kind && matchesAll(paletteQuery, x.type, ...stepSearchLabels(x.type, x.kind)),
         )}
         {#if shown.length}<h2>{t(`pe.role.${role}`)}</h2>{/if}
         <ul>
@@ -2288,6 +2387,27 @@
                   · {t('tbl.matched', { shown: i18n.number(shown.length), total: i18n.number(r.rows.length) })}{/if}
                 · {seconds(pv.millis)} s · <span title={t('pe.baseDirTitle')}>{t('pe.baseDir', { dir: pv.base_dir })}</span>
               </p>
+            {/if}
+          {/if}
+        </section>
+      {/if}
+      {#if showDiff}
+        <section class="definition-diff" aria-label={t('pe.diff.button')}>
+          <h2>{t('pe.diff.button')}</h2>
+          <p>{t('pe.diff.hint')}</p>
+          <div class="diff-actions">
+            <button class="btn" onclick={captureDefinition} disabled={diffBusy}>{t('pe.diff.capture')}</button>
+            <button class="btn" onclick={compareDefinition} disabled={diffBusy || diffBaseline === null}>{t('pe.diff.compare')}</button>
+          </div>
+          {#if diffBaseline !== null}<p role="status">{t('pe.diff.captured')}</p>{/if}
+          {#if diffError}<p role="alert">{diffError}</p>{/if}
+          {#if diffStale}<p role="status">{t('pe.diff.stale')}</p>{/if}
+          {#if diffResult !== null}
+            {#if diffResult.every(line => line.kind === 'same')}
+              <p>{t('pe.diff.same')}</p>
+            {:else}
+              <pre class="diff-lines mono" aria-label={t('pe.diff.button')}>{#each diffResult as line}<span class:added={line.kind === 'added'} class:removed={line.kind === 'removed'}>{line.kind === 'added' ? '+' : line.kind === 'removed' ? '−' : ' '} {line.text}
+</span>{/each}</pre>
             {/if}
           {/if}
         </section>
@@ -3645,6 +3765,14 @@
     color: var(--muted);
   }
 
+  .definition-diff { border: 1px solid var(--line); border-radius: var(--r-card); background: var(--card); padding: 12px; }
+  .definition-diff h2 { margin: 0; font-size: 1rem; }
+  .definition-diff p { margin: 8px 0; font-size: .8125rem; }
+  .diff-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+  .diff-lines { max-height: 280px; overflow: auto; white-space: pre; font-size: .75rem; line-height: 1.5; }
+  .diff-lines span { display: block; }
+  .diff-lines .added { background: #d6f5de; color: #164d26; }
+  .diff-lines .removed { background: #ffe1e1; color: #762323; }
   .toml {
     max-height: 40%;
     overflow: auto;
@@ -3662,6 +3790,12 @@
     flex-direction: column;
     gap: 12px;
   }
+  .runtime-environments { border: 1px solid var(--line); border-radius: var(--r-control); padding: 10px; }
+  .runtime-environments summary { cursor: pointer; font-weight: 600; }
+  .runtime-environments p { font-size: .8125rem; margin: 8px 0; }
+  .runtime-environments h2 { font-size: .9rem; margin: 12px 0 6px; }
+  .env-select, .env-values label { display: grid; gap: 4px; }
+  .env-values { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(220px, 100%), 1fr)); gap: 8px; }
   .profile-toggle { display: inline-flex; align-items: center; gap: 4px; font-size: .8125rem; }
   .step-settings { display: flex; flex-direction: column; gap: 12px; min-width: 0; margin: 0; padding: 0; border: 0; }
   .lineage { border: 1px solid var(--line); border-radius: var(--r-control); padding: 10px; overflow-wrap: anywhere; }

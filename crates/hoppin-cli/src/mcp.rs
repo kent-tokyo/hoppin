@@ -2,9 +2,9 @@
 //!
 //! AI clients (Claude Desktop, Claude Code, ...) start `hoppin mcp` and call
 //! its tools: inspect files, convert them, and show period replace plans
-//! (dry runs). Each tool call runs this same `hoppin` binary as a child
-//! process with checked arguments, so the tools behave exactly like the
-//! command line and nothing they print can reach the protocol stream.
+//! (dry runs). Most tools run this same `hoppin` binary as a child
+//! process with checked arguments, so they behave like the command line.
+//! Step previews share the Web editor's preview engine.
 //!
 //! Safety:
 //! - Tools that change a database (`replace --execute`, `db load --execute`)
@@ -32,7 +32,8 @@ Usage:
   hoppin mcp [--root DIR]... [--allow-execute]
 
 Tools: doctor, inspect, convert, replace_plan, db_check, db_load_plan,
-pipeline_check, hop_analyze, hop_import (dry runs, or new files only).
+pipeline_check, pipeline_preview, hop_analyze, hop_import (dry runs, previews,
+or new files only).
 With --allow-execute also replace_execute (Snowflake), db_load_execute,
 run_execute (pipelines and workflows) and test_execute, which change data.
 
@@ -177,7 +178,8 @@ impl Server {
              is read (encoding, header, column types, invalid rows). `replace_plan` and \
              `db_load_plan` are dry runs: they show the SQL and checks without changing data. \
              Pipelines and workflows (.hoppin.toml): `pipeline_check` checks one without \
-             running it. Apache Hop projects: `hop_analyze` reports what moves to Hoppin, \
+             running it. `pipeline_preview` shows sample rows from one step of a local pipeline \
+             without writing to its destinations. Apache Hop projects: `hop_analyze` reports what moves to Hoppin, \
              `hop_import` writes Hoppin definitions (new files only).",
         );
         if self.config.allow_execute {
@@ -224,6 +226,11 @@ impl Server {
             Some(a) if a.is_object() => a,
             Some(_) => return Err((-32602, "arguments must be an object".into())),
         };
+        if tool.name == "pipeline_preview" {
+            return Ok(self
+                .pipeline_preview(tool, args)
+                .unwrap_or_else(|e| tool_result(format!("error: {e}"), true)));
+        }
         Ok(match self.command_line(tool, args) {
             Ok(argv) => self.run_tool(&argv),
             Err(e) => tool_result(format!("error: {e}"), true),
@@ -232,12 +239,7 @@ impl Server {
 
     /// The `hoppin` arguments for a tool call, after every check.
     pub fn command_line(&self, tool: &Tool, args: &Value) -> Result<Vec<String>, String> {
-        let known: Vec<&str> = tool.params.iter().map(|p| p.name).collect();
-        for key in args.as_object().into_iter().flatten().map(|(k, _)| k) {
-            if !known.contains(&key.as_str()) {
-                return Err(format!("unknown argument `{key}`"));
-            }
-        }
+        tool.check_arguments(args)?;
         let mut argv: Vec<String> = tool.command.iter().map(|s| s.to_string()).collect();
         let mut positional = Vec::new();
         // For the deep check: --param values and --env-file files.
@@ -252,6 +254,7 @@ impl Server {
                 continue;
             };
             match p.kind {
+                Kind::Text => return Err("this tool does not run a CLI command".into()),
                 Kind::Files => {
                     let list = string_list(p.name, v)?;
                     if list.is_empty() {
@@ -336,6 +339,44 @@ impl Server {
         argv.extend(tool.fixed.iter().map(|s| s.to_string()));
         argv.extend(positional);
         Ok(argv)
+    }
+
+    fn pipeline_preview(&self, tool: &Tool, args: &Value) -> Result<Value, String> {
+        tool.check_arguments(args)?;
+        let path = self.path(&string("definition", &args["definition"])?, false)?;
+        let path = Path::new(&path);
+        let real = canonicalize(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        if !self.config.roots.is_empty()
+            && !self.config.roots.iter().any(|root| real.starts_with(root))
+        {
+            return Err("definition is outside the allowed folders (--root)".into());
+        }
+        if !real.is_file() {
+            return Err("definition must be a regular file".into());
+        }
+        let step = string("step", &args["step"])?;
+        let given = args
+            .get("params")
+            .filter(|v| !v.is_null())
+            .map(|v| params("params", v))
+            .transpose()?
+            .unwrap_or_default();
+        let source =
+            std::fs::read_to_string(real).map_err(|e| format!("{}: {e}", path.display()))?;
+        let parsed = hoppin_server::pipeline::parse_text(&source);
+        if let Some(problem) = parsed.problem {
+            return Err(problem.message);
+        }
+        let pipeline = parsed.pipeline.ok_or("expected a pipeline definition")?;
+        let base = path.parent().unwrap_or(&self.cwd);
+        let answer =
+            hoppin_server::run::preview_local(&pipeline, &step, &given, base, &self.config.roots);
+        let is_error = answer.problem.is_some() || answer.blocked.is_some();
+        let text = serde_json::to_string(&answer).map_err(|e| e.to_string())?;
+        if text.len() > MAX_OUTPUT {
+            return Err("preview exceeds the response size limit; select fewer columns or preview a smaller input".into());
+        }
+        Ok(tool_result(text, is_error))
     }
 
     /// The files the definitions read and write, and the definitions they
@@ -717,6 +758,7 @@ const fn o(flag: &'static str, value: Val) -> Opt {
 
 #[derive(Clone, Copy)]
 pub enum Kind {
+    Text,
     Files,
     InputFile,
     OutputFile,
@@ -1148,6 +1190,25 @@ pub const TOOLS: &[Tool] = &[
         deep: Deep::Definitions,
     },
     Tool {
+        name: "pipeline_preview",
+        title: "Preview a local pipeline step",
+        description: "Show up to 100 sample rows per route, column types and counts for a step \
+            in a pipeline using local files or inline rows. Runs only the needed steps and \
+            leaves pipeline destinations untouched. Uses explicit params and definition defaults.",
+        command: &[],
+        fixed: &[],
+        params: &[
+            DEFINITION,
+            p("step", Kind::Text, true, "Exact name of the pipeline step."),
+            RUN_PARAMS,
+        ],
+        options: &[],
+        one_of: None,
+        read_only: true,
+        execute: false,
+        deep: Deep::None,
+    },
+    Tool {
         name: "hop_analyze",
         title: "Analyze an Apache Hop project",
         description: "Runs `hoppin hop analyze --json` on an Apache Hop project folder or a \
@@ -1290,6 +1351,15 @@ pub const TOOLS: &[Tool] = &[
 ];
 
 impl Tool {
+    fn check_arguments(&self, args: &Value) -> Result<(), String> {
+        for key in args.as_object().into_iter().flatten().map(|(k, _)| k) {
+            if !self.params.iter().any(|p| p.name == key) {
+                return Err(format!("unknown argument `{key}`"));
+            }
+        }
+        Ok(())
+    }
+
     fn describe(&self) -> Value {
         let mut props = serde_json::Map::new();
         let mut required = Vec::new();
@@ -1407,6 +1477,7 @@ mod tests {
                 "db_check",
                 "db_load_plan",
                 "pipeline_check",
+                "pipeline_preview",
                 "hop_analyze",
                 "hop_import"
             ]

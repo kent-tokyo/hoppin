@@ -7,24 +7,40 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Git support
+
+- `hoppin git status` shows staged, unstaged and untracked definition candidates without modifying the worktree.
+
 ### Changed
 
+- The editor palette searches step and action labels in every supported UI language.
+
 - Hop Select Values timestamp conversion accepts ordinary JDBC timestamps before the configured mask. Java overflow normalization and time-zone behavior are not yet reproduced and are reported on import.
+- Web UI: compare two local UTF-8 output files by line, without uploading their contents.
 - Imported Hop Select Values error routes retain `SELECT001`, including when the code is the only configured error field. Error-description wording can still differ.
+- Web editor: switch between session-only development, test and production parameter overrides for current runs and previews.
 - Hop sample standard deviation returns NaN for a single non-null value, matching Hop. Rounding preserves NaN and numeric text formatting writes it as `NaN`; standard JSON output still writes non-finite numbers as null.
+- The editor can suggest conservative column renames from a user-provided target list.
 
 ### Added
 
+- Prometheus metrics at `GET /metrics` report server-started run counts, active runs, and outcomes, including scheduled runs. Counters reset when the server restarts.
 - Hop Calculator import supports ISO week-year and JD Edwards Julian date conversion for their default result types. Date range, fractional input and time-zone differences are reported on import.
+- Web editor: capture a definition and compare it with the current pipeline or workflow as a bounded line diff.
 - Web UI: review a monthly Snowflake period replacement, inspect selected files, and copy the dry-run and load commands before execution. ([#29])
 
-### CSV comparison
-
+- Scheduled run failures can send a best-effort webhook notification configured through `HOPPIN_SCHEDULE_FAILURE_WEBHOOK`.
 - `hoppin compare-csv` compares UTF-8 CSV outputs by parsed fields in row order.
 
 ### Fixed
 
+- The web server can emit opt-in, best-effort structured HTTP request logs without request data.
+
 - Hop String Cut import now uses Hop's UTF-16 positions, negative offsets and boundary rules. Cuts that split a surrogate pair are reported as errors because Hoppin cannot represent the resulting unpaired surrogate.
+
+### Server readiness
+
+- `GET /api/ready` reports whether configured history tables can be read, with a bounded timeout.
 
 ## [0.8.4] - 2026-12-19
 

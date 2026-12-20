@@ -8,6 +8,7 @@
 //! The API is a thin layer over the other crates:
 //!
 //! - `GET  /api/health`: version
+//! - `GET  /metrics`: process-local Prometheus run metrics
 //! - `POST /api/inspect?name=<file name>[&encoding=..][&lang=..][&delimiter=..]`
 //!   with the file as the request body: what `hoppin inspect` reports,
 //!   plus the column names and the first rows for a preview
@@ -48,6 +49,7 @@
 //!   `DELETE /api/connections/{name}`: connections saved for reuse, with
 //!   passwords in the operating system's credential store (see
 //!   [`connections`], [`secret`])
+//! - `GET  /api/ready`: readiness and local history availability
 //! - `GET /api/schedules`, `POST /api/schedules` (add or change),
 //!   `GET /api/schedules/{id}` (its pipeline), `DELETE /api/schedules/{id}`:
 //!   runs `hoppin serve` starts on a timetable (see [`schedule`])
@@ -64,11 +66,15 @@ pub mod db;
 pub mod excel;
 pub mod files;
 pub mod history;
+mod http_logging;
 pub mod messages;
+mod metrics;
 pub mod pipeline;
+mod readiness;
 pub mod replace;
 pub mod run;
 pub mod schedule;
+mod schedule_notify;
 pub mod secret;
 pub mod unit_tests;
 
@@ -108,11 +114,16 @@ pub fn router() -> Router {
 }
 
 pub fn router_with(options: Options) -> Router {
+    router_with_history(options, false)
+}
+
+fn router_with_history(options: Options, history_required: bool) -> Router {
     let any_host = options.any_host;
     Router::new()
         .route("/api/replace/files", post(replace_files))
         .route("/api/replace/plan", post(replace_plan))
         .route("/api/health", get(health))
+        .route("/metrics", get(metrics::scrape))
         .route("/api/inspect", post(inspect))
         .route("/api/excel", post(excel_preview))
         .route("/api/pipeline/steps", get(pipeline_steps))
@@ -172,11 +183,19 @@ pub fn router_with(options: Options) -> Router {
         )
         .route("/api/tests", get(tests_list))
         .route("/api/tests/run", post(tests_run))
+        .route(
+            "/api/ready",
+            get(move || readiness::response(history_required)),
+        )
         .fallback(static_file)
         .with_state(options)
         .layer(axum::middleware::from_fn_with_state(
             any_host,
             local_host_only,
+        ))
+        .layer(axum::middleware::from_fn_with_state(
+            http_logging::config(),
+            http_logging::middleware,
         ))
 }
 
@@ -245,8 +264,18 @@ pub async fn serve(listener: tokio::net::TcpListener) -> io::Result<()> {
 }
 
 pub async fn serve_with(listener: tokio::net::TcpListener, options: Options) -> io::Result<()> {
+    serve_with_history(listener, options, false).await
+}
+
+/// Serve with readiness requiring a successfully opened run-history store.
+/// If `history_required` is false, absence of a store is reported as disabled.
+pub async fn serve_with_history(
+    listener: tokio::net::TcpListener,
+    options: Options,
+    history_required: bool,
+) -> io::Result<()> {
     schedule::spawn(base_dir());
-    axum::serve(listener, router_with(options)).await
+    axum::serve(listener, router_with_history(options, history_required)).await
 }
 
 /// Whether the UI was built and embedded.
@@ -1095,6 +1124,40 @@ mod tests {
         let status = res.status();
         let bytes = res.into_body().collect().await.unwrap().to_bytes();
         (status, serde_json::from_slice(&bytes).unwrap_or_default())
+    }
+
+    #[tokio::test]
+    async fn prometheus_metrics_endpoint_is_text_and_obeys_host_policy() {
+        let response = router()
+            .oneshot(
+                Request::get("/metrics")
+                    .header(header::HOST, "localhost:8080")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            response.headers()[header::CONTENT_TYPE],
+            "text/plain; version=0.0.4; charset=utf-8"
+        );
+        let body = response.into_body().collect().await.unwrap().to_bytes();
+        assert!(
+            std::str::from_utf8(&body)
+                .unwrap()
+                .contains("# TYPE hoppin_runs_active gauge\n")
+        );
+        let forbidden = router()
+            .oneshot(
+                Request::get("/metrics")
+                    .header(header::HOST, "evil.example")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(forbidden.status(), StatusCode::FORBIDDEN);
     }
 
     #[tokio::test]

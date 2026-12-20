@@ -29,6 +29,9 @@ Options:
                     computer's credential store (Keychain, Credential
                     Manager, Secret Service)
 
+Set HOPPIN_HTTP_LOG=json for best-effort JSON request logs on stderr.
+The logs contain route templates and status, not URLs or request data.
+
 To start it with the computer, see `hoppin service --help`.
 
 Exit status 3: the port is already in use.";
@@ -152,7 +155,7 @@ pub fn run(args: &[String]) -> Result<u8, String> {
             planner: Some(std::sync::Arc::new(plan_view)),
             any_host: !a.host.is_loopback(),
         };
-        hoppin_server::serve_with(listener, options)
+        hoppin_server::serve_with_history(listener, options, !a.no_history)
             .await
             .map_err(|e| e.to_string())?;
         Ok(0)

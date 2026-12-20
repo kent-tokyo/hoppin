@@ -36,6 +36,10 @@ fn flag(e: &Element, name: &str) -> bool {
     )
 }
 
+#[cfg(test)]
+#[path = "hop_group_separator_tests.rs"]
+mod hop_group_separator_tests;
+
 fn fields(e: &Element) -> Vec<&Element> {
     e.child("fields")
         .map(|f| f.children_named("field").collect())
@@ -168,7 +172,15 @@ fn coalesce(s: &Step) -> Result<Vec<StepDef>, String> {
     Ok(out)
 }
 
+#[cfg(test)]
+#[path = "hop_concat_delimiter_spaces_tests.rs"]
+mod hop_concat_delimiter_spaces_tests;
+
 /// Concat fields: a `calc` column joining the fields like a CSV line.
+#[cfg(test)]
+#[path = "hop_concat_null_tests.rs"]
+mod hop_concat_null_tests;
+
 fn concat_fields(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>, String> {
     let e = &s.element;
     let cf = e.child("ConcatFields");
@@ -189,9 +201,20 @@ fn concat_fields(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>, Stri
             s.name
         ));
     }
+    let values: Vec<String> = list
+        .iter()
+        .filter_map(|f| {
+            let name = txt(f, "name")?;
+            let value = column(name);
+            Some(match f.raw_text_of("nullif") {
+                Some(default) => format!("coalesce(to_text({value}), {})", text(default)),
+                None => value,
+            })
+        })
+        .collect();
     // A separator or enclosure may be a space: not trimmed.
-    let sep = e.text_of("separator").unwrap_or_default();
-    let enc = e.text_of("enclosure").unwrap_or_default();
+    let sep = e.raw_text_of("separator").unwrap_or_default();
+    let enc = e.raw_text_of("enclosure").unwrap_or_default();
     let forced = flag(e, "enclosure_forced") || flag(e, "force_enclosure");
     let expr = if forced && !enc.is_empty() {
         let doubled = if flag(e, "enclosure_fix_disabled") {
@@ -199,13 +222,13 @@ fn concat_fields(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>, Stri
         } else {
             format!("{enc}{enc}")
         };
-        let parts: Vec<String> = names
+        let parts: Vec<String> = values
             .iter()
             .map(|n| {
                 format!(
                     "{}, replace(to_text({}), {}, {}), {}",
                     text(enc),
-                    column(n),
+                    n,
                     text(enc),
                     text(&doubled),
                     text(enc)
@@ -214,7 +237,7 @@ fn concat_fields(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>, Stri
             .collect();
         format!("concat({})", parts.join(&format!(", {}, ", text(sep))))
     } else {
-        let cols: Vec<String> = names.iter().map(|n| column(n)).collect();
+        let cols = &values;
         format!(
             "csv_line({}, {}, {})",
             text(sep),
@@ -263,11 +286,22 @@ pub(crate) fn standard(s: &Step, notes: &mut Vec<String>) -> Option<Result<Vec<S
     Some(match s.type_id.as_str() {
         "Calculator" => calculator(s, notes),
         "RegexEval" => regex_eval(s, notes),
-        "StringOperations" => fields(e)
-            .into_iter()
-            .map(string_operation)
-            .collect::<Result<Vec<_>, _>>()
-            .and_then(calc),
+        "StringOperations" => {
+            let fields = fields(e);
+            let result = fields
+                .iter()
+                .map(|f| string_operation(f))
+                .collect::<Result<Vec<_>, _>>()
+                .and_then(calc);
+            if result.is_ok()
+                && fields
+                    .iter()
+                    .any(|f| matches!(txt(f, "padding_type"), Some("left" | "right")))
+            {
+                notes.push(format!("{}: Hop padding uses UTF-16 units; Hoppin rejects split surrogate pairs and lengths over 1000000 units", s.name));
+            }
+            result
+        }
         "ReplaceString" => fields(e)
             .into_iter()
             .map(replace_string)
@@ -292,24 +326,12 @@ pub(crate) fn standard(s: &Step, notes: &mut Vec<String>) -> Option<Result<Vec<S
             result
         }
         "SetValueField" => crate::set_value_field::import(s),
-        "SetValueConstant" => fields(e)
-            .into_iter()
-            .map(|f| {
-                let name = txt(f, "name").ok_or("a field without a name")?;
-                let value = if flag(f, "set_empty_string") {
-                    ""
-                } else {
-                    txt(f, "value").unwrap_or("")
-                };
-                Ok((name.to_string(), text(value)))
-            })
-            .collect::<Result<Vec<_>, String>>()
-            .and_then(calc),
+        "SetValueConstant" => crate::set_value_constant::import(s, notes),
         "NullIf" => fields(e)
             .into_iter()
             .map(|f| {
                 let name = txt(f, "name").ok_or("a field without a name")?;
-                let value = txt(f, "value").unwrap_or("");
+                let value = f.raw_text_of("value").unwrap_or("");
                 Ok((
                     name.to_string(),
                     format!("null_if({}, {})", column(name), text(value)),
@@ -441,7 +463,7 @@ pub(crate) fn standard(s: &Step, notes: &mut Vec<String>) -> Option<Result<Vec<S
                 number,
             })])
         })(),
-        "RepeatFields" => repeat_fields(s),
+        "RepeatFields" => repeat_fields(s, notes),
         "Abort" => {
             match txt(e, "abort_option") {
                 Some("ABORT") | Some("SAFE_STOP") => notes.push(format!(
@@ -503,8 +525,12 @@ pub(crate) fn standard(s: &Step, notes: &mut Vec<String>) -> Option<Result<Vec<S
 
 /// Data grid (rows in the transform) and Generate rows (one row, `limit`
 /// times) as a `data-grid` step, then a `cast` for typed fields.
+#[cfg(test)]
+#[path = "repeat_indicator_tests.rs"]
+mod repeat_indicator_tests;
+
 /// Hop's Repeat fields as `repeat`.
-fn repeat_fields(s: &Step) -> Result<Vec<StepDef>, String> {
+fn repeat_fields(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>, String> {
     let e = &s.element;
     let group: Vec<String> = e
         .child("group_fields")
@@ -529,8 +555,11 @@ fn repeat_fields(s: &Step) -> Result<Vec<StepDef>, String> {
             "current_when_indicated" => {
                 let ind = txt(f, "indicator_field_name")
                     .ok_or_else(|| format!("`{to}`: no indicator field"))?;
-                let value = f.text_of("indicator_value").unwrap_or("");
-                hoppin_engine::repeat::Take::When(format!("{} = {}", column(ind), text(value)))
+                let value = f.raw_text_of("indicator_value").unwrap_or("");
+                hoppin_engine::repeat::Take::HopWhen {
+                    indicator: ind.to_string(),
+                    value: value.to_string(),
+                }
             }
             other => {
                 return Err(format!(
@@ -546,6 +575,12 @@ fn repeat_fields(s: &Step) -> Result<Vec<StepDef>, String> {
     }
     if columns.is_empty() {
         return Err("no fields to repeat".into());
+    }
+    if columns
+        .iter()
+        .any(|c| matches!(c.take, hoppin_engine::repeat::Take::HopWhen { .. }))
+    {
+        notes.push(format!("{}: indicated Repeat Fields requires a text indicator in Hoppin; verify indicator field types", s.name));
     }
     Ok(vec![StepDef {
         name: s.name.clone(),
@@ -778,12 +813,23 @@ fn grid(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>, String> {
     Ok(out)
 }
 
+#[cfg(test)]
+#[path = "calculator_date_diff_tests.rs"]
+mod calculator_date_diff_tests;
+
 /// One Calculator calculation as an expression.
 fn calculation(c: &Element) -> Result<Option<(String, String)>, String> {
     let name = txt(c, "field_name").ok_or("a calculation without a field name")?;
     let ty = txt(c, "calc_type").unwrap_or("NONE");
     let expected = match ty {
-        "WEEK_OF_YEAR" | "YEAR_OF_DATE_ISO8601" | "DATE_TO_JDE_JULIAN" => Some("Integer"),
+        "WEEK_OF_YEAR"
+        | "YEAR_OF_DATE_ISO8601"
+        | "DATE_TO_JDE_JULIAN"
+        | "DATE_DIFF"
+        | "DATE_DIFF_HR"
+        | "DATE_DIFF_MN"
+        | "DATE_DIFF_SEC"
+        | "DATE_DIFF_MSEC" => Some("Integer"),
         "JDE_JULIAN_TO_DATE" => Some("Date"),
         _ => None,
     };
@@ -861,8 +907,17 @@ fn calculation(c: &Element) -> Result<Option<(String, String)>, String> {
         "FIRST_DAY_OF_MONTH" => f1("first_day")?,
         "LAST_DAY_OF_MONTH" => f1("last_day")?,
         "REMOVE_TIME_FROM_DATE" => f1("to_date")?,
-        // Hop: A - B in days.
-        "DATE_DIFF" => format!("days_between({}, {})", b()?, a()?),
+        // Hop uses wall-clock millisecond differences and truncates towards zero.
+        "DATE_DIFF" | "DATE_DIFF_HR" | "DATE_DIFF_MN" | "DATE_DIFF_SEC" | "DATE_DIFF_MSEC" => {
+            let unit = match ty {
+                "DATE_DIFF" => "d",
+                "DATE_DIFF_HR" => "h",
+                "DATE_DIFF_MN" => "mn",
+                "DATE_DIFF_SEC" => "s",
+                _ => "ms",
+            };
+            format!("hop_date_diff({}, {}, '{unit}')", a()?, b()?)
+        }
         // Hop: Monday to Friday from B to A, both counted.
         "DATE_WORKING_DIFF" => format!("workdays_between({}, {})", b()?, a()?),
         "BASE64_ENCODE" => format!("regex_replace(base64_encode({}), '=+$', '')", a()?),
@@ -932,6 +987,16 @@ fn calculator(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>, String>
         )
     }) {
         notes.push(format!("{}: JDE dates use Hoppin's date range (1900–65535) and whole-number input; Hop accepts a wider range, may convert fractional inputs differently, and uses the local time zone", s.name));
+    }
+    if e.children_named("calculation").any(|c| {
+        matches!(
+            txt(c, "calc_type"),
+            Some(
+                "DATE_DIFF" | "DATE_DIFF_HR" | "DATE_DIFF_MN" | "DATE_DIFF_SEC" | "DATE_DIFF_MSEC"
+            )
+        )
+    }) {
+        notes.push(format!("{}: date differences use millisecond-precision local wall-clock values without a time zone; verify Hop's time zone and DST handling. Dates before 1582-10-15 are rejected", s.name));
     }
     if e.children_named("calculation")
         .any(|c| txt(c, "calc_type") == Some("WEEK_OF_YEAR"))
@@ -1077,6 +1142,10 @@ fn regex_eval(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>, String>
     }])
 }
 
+#[cfg(test)]
+#[path = "string_padding_tests.rs"]
+mod string_padding_tests;
+
 fn string_operation(f: &Element) -> Result<(String, String), String> {
     let input = txt(f, "in_stream_name").ok_or("a field without a name")?;
     let mut x = column(input);
@@ -1092,7 +1161,9 @@ fn string_operation(f: &Element) -> Result<(String, String), String> {
         _ => {}
     }
     let pad = |side: &str, x: &str| -> Result<String, String> {
-        let len = txt(f, "pad_len").ok_or(format!("`{input}`: padding needs a length"))?;
+        let len = f
+            .raw_text_of("pad_len")
+            .ok_or(format!("`{input}`: padding needs a length"))?;
         if len.contains("${") {
             return Err(format!(
                 "`{input}`: variable padding length is not supported yet"
@@ -1103,8 +1174,18 @@ fn string_operation(f: &Element) -> Result<(String, String), String> {
         if len <= 0 {
             return Ok(x.to_string());
         }
-        let c = txt(f, "pad_char").unwrap_or(" ");
-        Ok(format!("{side}({x}, {len}, {})", text(c)))
+        let c = f.raw_text_of("pad_char").unwrap_or("");
+        if c.contains("${") {
+            return Err(format!(
+                "`{input}`: variable padding text is not supported yet"
+            ));
+        }
+        let func = if side == "pad_left" {
+            "hop_pad_left"
+        } else {
+            "hop_pad_right"
+        };
+        Ok(format!("{func}({x}, {len}, {})", text(c)))
     };
     match txt(f, "padding_type").unwrap_or("none") {
         "left" => x = pad("pad_left", &x)?,
@@ -1156,9 +1237,14 @@ fn escape(s: &str) -> String {
     out
 }
 
+#[cfg(test)]
+#[path = "replace_whitespace_tests.rs"]
+mod replace_whitespace_tests;
+
 fn replace_string(f: &Element) -> Result<(String, String), String> {
     let input = txt(f, "in_stream_name").ok_or("a field without a name")?;
-    let search = f.text_of("replace_string").unwrap_or("");
+    // Search text is data, including leading, trailing and whitespace-only text.
+    let search = f.raw_text_of("replace_string").unwrap_or("");
     if search.is_empty() {
         return Err(format!("`{input}`: nothing to search for"));
     }
@@ -1351,6 +1437,10 @@ fn from_result(s: &Step) -> Result<Vec<StepDef>, String> {
     Ok(out)
 }
 
+#[cfg(test)]
+#[path = "value_mapper_whitespace_tests.rs"]
+mod value_mapper_whitespace_tests;
+
 fn value_mapper(s: &Step) -> Result<Vec<StepDef>, String> {
     let e = &s.element;
     let source = txt(e, "field_to_use").ok_or("no field to map")?.to_string();
@@ -1358,8 +1448,8 @@ fn value_mapper(s: &Step) -> Result<Vec<StepDef>, String> {
     let mut values = Vec::new();
     for f in fields(e) {
         values.push((
-            f.text_of("source_value").unwrap_or("").to_string(),
-            f.text_of("target_value").unwrap_or("").to_string(),
+            f.raw_text_of("source_value").unwrap_or("").to_string(),
+            f.raw_text_of("target_value").unwrap_or("").to_string(),
         ));
     }
     if values.is_empty() {
@@ -1369,7 +1459,7 @@ fn value_mapper(s: &Step) -> Result<Vec<StepDef>, String> {
     let default = if keep {
         None
     } else {
-        txt(e, "non_match_default").map(str::to_string)
+        e.raw_text_of("non_match_default").map(str::to_string)
     };
     let map = |column: String, to: Option<String>| StepDef {
         name: s.name.clone(),
@@ -1461,10 +1551,15 @@ mod value_type_null;
 #[path = "hop_ifnull_types_tests.rs"]
 mod value_type_null_tests;
 
+#[cfg(test)]
+#[path = "sort_unique_tests.rs"]
+mod sort_unique_tests;
+
 fn sort_rows(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>, String> {
     let e = &s.element;
     let mut columns = Vec::new();
     let mut names = Vec::new();
+    let mut ignore_case = Vec::new();
     for f in fields(e) {
         let name = txt(f, "name").ok_or("a sort field without a name")?;
         names.push(name.to_string());
@@ -1474,6 +1569,7 @@ fn sort_rows(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>, String> 
         }
         if txt(f, "case_sensitive").is_some_and(|c| c == "N") {
             column.push_str(" ignore-case");
+            ignore_case.push(name.to_string());
         }
         columns.push(column);
         if flag(f, "collator_enabled") {
@@ -1495,9 +1591,16 @@ fn sort_rows(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>, String> 
         note: None,
     }];
     if flag(e, "unique_rows") {
+        if !ignore_case.is_empty() {
+            notes.push(format!("{}: case-insensitive unique comparison supports ASCII text only; non-ASCII values cause an error", s.name));
+        }
         out.push(StepDef {
             name: named(&s.name, "unique"),
-            kind: StepKind::Unique { columns: names },
+            kind: StepKind::UniqueConsecutive {
+                columns: names,
+                count: None,
+                ignore_case,
+            },
             note: None,
         });
     }
@@ -1510,13 +1613,17 @@ fn sort_rows(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>, String> 
 #[path = "group_ignore_all_tests.rs"]
 mod group_ignore_all_tests;
 
+#[cfg(test)]
+#[path = "group_ignore_summary_tests.rs"]
+mod group_ignore_summary_tests;
+
 pub(crate) fn group_by(
     s: &Step,
     ints: &std::collections::BTreeSet<String>,
 ) -> Result<Vec<StepDef>, String> {
     let e = &s.element;
     let all_rows = flag(e, "all_rows");
-    let ignore_field = if all_rows && flag(e, "ignore_aggregate") {
+    let ignore_field = if flag(e, "ignore_aggregate") {
         Some(
             txt(e, "field_ignore")
                 .ok_or("ignored aggregation needs a boolean field")?
@@ -1607,7 +1714,7 @@ pub(crate) fn group_by(
             "CONCAT_STRING" => format!(
                 "concat({}, {})",
                 subject()?,
-                text(f.text_of("valuefield").unwrap_or(""))
+                text(f.raw_text_of("valuefield").unwrap_or(""))
             ),
             other => {
                 return Err(format!("aggregate `{name}`: {other} is not supported yet"));
@@ -1616,19 +1723,6 @@ pub(crate) fn group_by(
         aggregates.push((name.to_string(), a));
     }
     let mut out = Vec::new();
-    // “Ignore aggregate”: rows whose ignore field is true are left out.
-    if !all_rows
-        && flag(e, "ignore_aggregate")
-        && let Some(f) = txt(e, "field_ignore")
-    {
-        out.push(StepDef {
-            name: named(&s.name, "ignored rows"),
-            kind: StepKind::Filter {
-                condition: format!("coalesce({}, false) = false", column(f)),
-            },
-            note: None,
-        });
-    }
     out.push(StepDef {
         name: s.name.clone(),
         kind: if all_rows {
@@ -1648,6 +1742,7 @@ pub(crate) fn group_by(
                 group,
                 aggregates,
                 memory: None,
+                ignore_field,
             }
         },
         note: None,
@@ -1773,6 +1868,23 @@ fn merge_join(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>, String>
     }])
 }
 
+#[cfg(test)]
+mod stream_lookup_default_spaces_test {
+    use super::*;
+    #[test]
+    fn preserves_text_defaults() {
+        let xml = r#"<pipeline><info><name>test</name></info><transform><name>lookup</name><type>StreamLookup</type><from>reference</from><lookup><key><name>code</name><field>code</field></key><value><name>label</name><rename>result</rename><default> 未分類 </default><type>String</type></value></lookup></transform></pipeline>"#;
+        let file = crate::HopFile::parse(xml.as_bytes()).unwrap();
+        let steps = stream_lookup(&file.steps[0], &mut Vec::new()).unwrap();
+        match &steps[0].kind {
+            StepKind::Lookup { defaults, .. } => {
+                assert_eq!(defaults, &vec![("result".into(), " 未分類 ".into())])
+            }
+            other => panic!("unexpected step {other:?}"),
+        }
+    }
+}
+
 fn stream_lookup(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>, String> {
     let e = &s.element;
     let from = txt(e, "from").ok_or("no lookup transform (`from`)")?;
@@ -1789,7 +1901,7 @@ fn stream_lookup(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>, Stri
         let name = txt(v, "name").ok_or("a value without a field")?;
         let to = txt(v, "rename").unwrap_or(name);
         values.push((name.to_string(), to.to_string()));
-        if let Some(d) = txt(v, "default") {
+        if let Some(d) = v.raw_text_of("default") {
             defaults.push((to.to_string(), d.to_string()));
         }
         if txt(v, "type").is_some_and(|t| t != "String" && t != "None") {
@@ -1816,13 +1928,17 @@ fn stream_lookup(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>, Stri
     }])
 }
 
+#[cfg(test)]
+#[path = "hop_switch_spaces_tests.rs"]
+mod hop_switch_spaces_tests;
+
 fn switch_case(s: &Step) -> Result<Vec<StepDef>, String> {
     let e = &s.element;
     let column = txt(e, "fieldname").ok_or("no field to switch on")?;
     let mut cases: Vec<(String, String)> = Vec::new();
     if let Some(list) = e.child("cases") {
         for c in list.children_named("case") {
-            let value = c.text_of("value").map(str::trim).unwrap_or("").to_string();
+            let value = c.raw_text_of("value").unwrap_or("").to_string();
             let target = txt(c, "target_transform").ok_or("a case without a target")?;
             if let Some((_, other)) = cases.iter().find(|(v, _)| *v == value) {
                 return Err(format!(
@@ -1859,18 +1975,17 @@ fn escape_regex(s: &str) -> String {
     o
 }
 
+#[cfg(test)]
+#[path = "validator_forbidden_tests.rs"]
+mod validator_forbidden_tests;
+
 fn validator(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>, String> {
     let e = &s.element;
     let mut rules = Vec::new();
     for v in e.children_named("validator_field") {
         let column = txt(v, "name").ok_or("a validation without a field")?;
         let what = txt(v, "validation_name").unwrap_or(column);
-        for k in [
-            "is_sourcing_values",
-            "start_string_not_allowed",
-            "end_string_not_allowed",
-            "regular_expression_not_allowed",
-        ] {
+        for k in ["is_sourcing_values", "regular_expression_not_allowed"] {
             let set = if k.ends_with("allowed") && k != "only_null_allowed" {
                 txt(v, k).is_some()
             } else {
@@ -1936,6 +2051,10 @@ fn validator(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>, String> 
             min_length: length("min_length"),
             max_length: length("max_length"),
             pattern: patterns.pop(),
+            not_starts_with: v
+                .raw_text_of("start_string_not_allowed")
+                .map(str::to_string),
+            not_ends_with: v.raw_text_of("end_string_not_allowed").map(str::to_string),
             allowed,
             message: txt(v, "error_description").map(str::to_string),
         };
@@ -2033,6 +2152,10 @@ fn sequence(s: &Step) -> Result<Vec<StepDef>, String> {
 mod field_split_enclosure_tests;
 
 #[cfg(test)]
+#[path = "field_split_combined_tests.rs"]
+mod field_split_combined_tests;
+
+#[cfg(test)]
 #[path = "field_split_escape_tests.rs"]
 mod field_split_escape_tests;
 
@@ -2049,9 +2172,6 @@ fn field_splitter(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>, Str
     let enclosure = txt(e, "enclosure");
     let escape = e.raw_text_of("escape_string");
     if enclosure.is_some() || escape.is_some() {
-        if enclosure.is_some() && escape.is_some() {
-            return Err("Field Splitter with both enclosure and escape is not supported".into());
-        }
         if fields(e).iter().any(|f| txt(f, "id").is_some()) {
             return Err(
                 "Field Splitter with enclosure or escape and field IDs is not supported".into(),
@@ -2193,13 +2313,17 @@ fn regex_escape(x: &str) -> String {
     o
 }
 
+#[cfg(test)]
+#[path = "hop_nullif_spaces_tests.rs"]
+mod hop_nullif_spaces_tests;
+
 fn normaliser(s: &Step) -> Result<Vec<StepDef>, String> {
     let e = &s.element;
     let key = txt(e, "typefield").ok_or("no type field name")?;
     let mut columns = Vec::new();
     for f in fields(e) {
         let name = txt(f, "name").ok_or("a field without a name")?;
-        let label = txt(f, "value").unwrap_or(name);
+        let label = f.raw_text_of("value").unwrap_or(name);
         let norm = txt(f, "norm").ok_or_else(|| format!("field `{name}` has no new field"))?;
         columns.push((name.to_string(), label.to_string(), norm.to_string()));
     }
@@ -2219,6 +2343,10 @@ fn normaliser(s: &Step) -> Result<Vec<StepDef>, String> {
 #[cfg(test)]
 #[path = "hop_denormaliser_runs_tests.rs"]
 mod hop_denormaliser_runs_tests;
+
+#[cfg(test)]
+#[path = "hop_denormaliser_key_spaces_tests.rs"]
+mod hop_denormaliser_key_spaces_tests;
 
 fn denormaliser(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>, String> {
     let e = &s.element;
@@ -2254,7 +2382,7 @@ fn denormaliser(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>, Strin
         typed |= txt(f, "target_format").is_some() || txt(f, "target_type").is_some();
         columns.push(PivotColumn {
             name: name.to_string(),
-            key: f.text_of("key_value").unwrap_or("").to_string(),
+            key: f.raw_text_of("key_value").unwrap_or("").to_string(),
             value: value.to_string(),
             aggregate: aggregate.to_string(),
         });
@@ -2295,6 +2423,10 @@ fn denormaliser(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>, Strin
     }])
 }
 
+#[cfg(test)]
+#[path = "hop_analytic_column_tests.rs"]
+mod hop_analytic_column_tests;
+
 fn analytic_query(s: &Step) -> Result<Vec<StepDef>, String> {
     let e = &s.element;
     let group: Vec<String> = e
@@ -2320,6 +2452,11 @@ fn analytic_query(s: &Step) -> Result<Vec<StepDef>, String> {
                 "`{name}`: the offset `{n}` is not a whole number from 1"
             ));
         }
+        let subject = if subject.contains([',', '`']) || subject.trim() != subject {
+            format!("`{}`", subject.replace('`', "``"))
+        } else {
+            subject.to_string()
+        };
         let text = if n == "1" {
             format!("{func}({subject})")
         } else {
@@ -2607,7 +2744,7 @@ mod tests {
                 .unwrap()
                 .unwrap()
                 .1,
-            "days_between(b, a)"
+            "hop_date_diff(a, b, 'd')"
         );
         assert!(
             c("<field_name>x</field_name><calc_type>SOUNDEX</calc_type><field_a>a</field_a>")
@@ -2642,3 +2779,7 @@ mod tests {
 #[cfg(test)]
 #[path = "regex_eval_tests.rs"]
 mod regex_eval_tests;
+
+#[cfg(test)]
+#[path = "hop_normaliser_label_spaces_tests.rs"]
+mod hop_normaliser_label_spaces_tests;

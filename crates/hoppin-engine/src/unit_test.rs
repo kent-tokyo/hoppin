@@ -869,6 +869,7 @@ fn prepare(
             file: tmp.display().to_string(),
             encoding: Some("UTF-8".into()),
             delimiter: Some(",".into()),
+            enclosure: None,
             header: Some(true),
         };
         // An input step gets no rows.

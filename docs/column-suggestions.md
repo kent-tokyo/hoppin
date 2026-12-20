@@ -1,0 +1,5 @@
+# Suggesting column renames
+
+In the web editor, connect a `rename` step to an input, select it, and choose **Read columns**. Open **Suggest renames**, paste the intended target names one per line, and choose **Suggest matches**. The suggested renames are added to the ordinary `rename` step; inspect and adjust them in the table before running. Undo is available as for other editor changes.
+
+Matching compares Unicode NFKC-normalized, lowercased names; it does not infer synonyms or column meanings. Exact matches need no rename. A candidate is skipped when its normalized name is duplicated among sources or targets, its normalized target would collide with an output already produced by another source or existing mapping, or either name has leading or trailing whitespace. Existing mappings, including mappings for currently missing source columns, are preserved and never overwritten. Target names containing line breaks cannot be entered in this list. The user supplies the target list: this feature does not inspect a destination database schema or check type compatibility.

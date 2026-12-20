@@ -45,6 +45,8 @@ For a step with incoming rows, **Cache input rows** runs the preceding steps sep
 
 In the editor, select a step and open **Data flow → Column lineage** to trace a named output column through select, remove, rename, cast, constant, calc, filter, sort and pass steps. The trace uses the definition only: it shows possible value dependencies, not row selection or evidence of execution. Input columns from external files or databases are not verified, and name collisions can yield multiple candidates. Joins are traced only when their input schemas are known from the definition; lookups show their source column, matching keys and possible default or NULL. Unsupported steps and special routes stop the trace; a displayed limit means the result is incomplete.
 
+**Comparing definitions.** In the web editor, choose **Definition diff**, capture the current definition as the baseline, make changes or open another definition, and choose **Compare current**. Added and removed TOML lines include layout and metadata as well as execution settings. A warning appears if the editor changes after comparison; compare again to refresh it. The baseline is kept only in the current page and is lost on reload. Comparisons are limited to 2,000 lines and 500,000 characters per definition. This compares definitions, not output data.
+
 ## Steps
 
 | Type | Settings |
@@ -424,6 +426,8 @@ The web UI's pipeline editor keeps where it draws each step in a `[layout]` sect
 
 ## Parameters
 
+In the web editor, **Environment** provides session-only development, test, and production overrides for declared parameters. Choose a profile and enter its values; blank entries use normal resolution. The selected profile overrides editor-entered connection secrets for the same declared name. It applies to the current pipeline or workflow run, previews, and debug/cache operations, but not schedules, tests, connection tests, or retries of past runs. Values are not stored in the definition or browser storage; opening another definition or reloading clears them. Values used in output paths, data, or errors may appear in run results or history. Profiles do not provide persistent environment management.
+
 `${NAME}` works in every text setting. The value comes from, in this order:
 
 1. `--param NAME=VALUE`
@@ -465,3 +469,7 @@ The editor can edit these descriptions and find them alongside canvas and step n
 Hop and Pentaho XML comments are kept in `[[source_comments]]` metadata, in source order. Each entry records the comment text, its parent path (element positions are 1-based among all children), the number of preceding child elements, and the UTF-8 byte offset in the parent’s decoded, line-normalized text. The document itself has parent `/`; `before_child` is 0 before the root and 1 after it. The comment text itself keeps its original line endings.
 
 This metadata does not affect execution and is retained when the editor saves TOML. It is not a complete XML representation, and Hoppin does not export Hop XML. The editor warns before downloading such a file; keep the original XML if its exact form is needed.
+
+## Comparing outputs
+
+The web UI can also [compare two UTF-8 text outputs](output-comparison.md).

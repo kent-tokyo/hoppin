@@ -37,16 +37,40 @@ impl WindowFn {
         };
         let func = t[..open].trim().to_ascii_lowercase();
         let inner = &t[open + 1..t.len() - 1];
-        let (col, n) = match inner.rsplit_once(',') {
-            Some((c, n)) => {
-                let n: usize = n.trim().parse().ok().filter(|n| *n >= 1).ok_or_else(|| {
-                    format!("`{t}`: the offset is a whole number from 1, {example}")
-                })?;
-                (c, n)
+        let inner = inner.trim();
+        let (column, suffix) = if let Some(quoted) = inner.strip_prefix('`') {
+            let mut chars = quoted.char_indices().peekable();
+            let mut column = String::new();
+            let mut end = None;
+            while let Some((i, c)) = chars.next() {
+                if c == '`' {
+                    if chars.peek().is_some_and(|(_, next)| *next == '`') {
+                        chars.next();
+                        column.push('`');
+                    } else {
+                        end = Some(i + 1);
+                        break;
+                    }
+                } else {
+                    column.push(c);
+                }
             }
-            None => (inner, 1),
+            let end = end.ok_or_else(|| format!("`{t}`: unclosed column name"))?;
+            (column, quoted[end..].trim())
+        } else if let Some((column, _)) = inner.rsplit_once(',') {
+            (column.trim().to_string(), &inner[column.len()..])
+        } else {
+            (inner.to_string(), "")
         };
-        let column = col.trim().trim_matches('`').to_string();
+        let n = if suffix.is_empty() {
+            1
+        } else {
+            suffix
+                .strip_prefix(',')
+                .and_then(|n| n.trim().parse::<usize>().ok())
+                .filter(|n| *n >= 1)
+                .ok_or_else(|| format!("`{t}`: the offset is a whole number from 1, {example}"))?
+        };
         if column.is_empty() {
             return Err(format!("`{t}` needs a column, {example}"));
         }
@@ -75,10 +99,15 @@ impl WindowFn {
             Shift::Lag(n) => ("lag", n),
             Shift::Lead(n) => ("lead", n),
         };
-        if n == 1 {
-            format!("{f}({})", self.column)
+        let col = if self.column.contains([',', '`']) || self.column.trim() != self.column {
+            format!("`{}`", self.column.replace('`', "``"))
         } else {
-            format!("{f}({}, {n})", self.column)
+            self.column.clone()
+        };
+        if n == 1 {
+            format!("{f}({col})")
+        } else {
+            format!("{f}({col}, {n})")
         }
     }
 }
@@ -230,6 +259,22 @@ mod tests {
 
     fn t(s: &str) -> Value {
         Value::Text(s.into())
+    }
+
+    #[test]
+    fn quoted_column_names_round_trip() {
+        for (expr, column, shift) in [
+            ("lag(`売上, USD`)", "売上, USD", Shift::Lag(1)),
+            ("lead(`a``b, c`, 2)", "a`b, c", Shift::Lead(2)),
+            ("lag(`  gross  `, 3)", "  gross  ", Shift::Lag(3)),
+        ] {
+            let parsed = WindowFn::parse("x", expr).unwrap();
+            assert_eq!(parsed.column, column);
+            assert_eq!(parsed.shift, shift);
+            assert_eq!(WindowFn::parse("x", &parsed.text()).unwrap(), parsed);
+        }
+        assert!(WindowFn::parse("x", "lag(`unclosed)").is_err());
+        assert!(WindowFn::parse("x", "lag(`a`garbage)").is_err());
     }
 
     #[test]

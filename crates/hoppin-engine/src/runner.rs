@@ -66,6 +66,109 @@ pub struct RunOptions {
     pub capture: Option<std::sync::Arc<Capture>>,
 }
 
+/// Restrict an editor preview to local inputs and its temporary output sinks.
+pub struct LocalPreview<'a> {
+    pub roots: &'a [PathBuf],
+    pub scratch: &'a Path,
+}
+
+impl LocalPreview<'_> {
+    pub fn plan(&self, def: &PipelineDef, opts: &RunOptions) -> Result<Plan, String> {
+        let plan = prepare(def, opts, &[], Some(self))?;
+        Ok(graph::build_cached(plan, &[])?.into_plan())
+    }
+
+    pub fn run(&self, def: &PipelineDef, opts: &RunOptions) -> Result<RunResult, String> {
+        run_cached_inner(def, opts, &[], None, None, Some(self))
+    }
+
+    fn check(&self, step: &mut StepDef, base_dir: &Path) -> Result<(), String> {
+        let name = &step.name;
+        match &mut step.kind {
+            StepKind::CsvInput { file, .. }
+            | StepKind::ExcelInput { file, .. }
+            | StepKind::JsonInput { file, .. }
+            | StepKind::XmlInput { file, .. }
+            | StepKind::ParquetInput { file, .. }
+            | StepKind::PropertiesInput { file, .. } => {
+                if crate::remote::Remote::parse(file).is_some() {
+                    return Err(format!("step `{name}`: previews require local input files"));
+                }
+                let path = resolve_path(file, base_dir);
+                let real = hoppin_core::paths::canonicalize(&path)
+                    .map_err(|e| format!("step `{name}`: {}: {e}", path.display()))?;
+                if !self.roots.is_empty() && !self.roots.iter().any(|root| real.starts_with(root)) {
+                    return Err(format!(
+                        "step `{name}`: input is outside the allowed folders (--root)"
+                    ));
+                }
+                if !real.is_file() {
+                    return Err(format!(
+                        "step `{name}`: preview input must be a regular file"
+                    ));
+                }
+                *file = real
+                    .into_os_string()
+                    .into_string()
+                    .map_err(|_| format!("step `{name}`: preview input path is not UTF-8"))?;
+            }
+            // The preview builder uses CSV sinks in a private temporary
+            // directory to collect each route's rows and counts.
+            StepKind::CsvOutput { file, .. } if Path::new(file).parent() == Some(self.scratch) => {}
+            StepKind::DataGrid { .. }
+            | StepKind::Select { .. }
+            | StepKind::Remove { .. }
+            | StepKind::CopyField { .. }
+            | StepKind::Rename { .. }
+            | StepKind::Constant { .. }
+            | StepKind::Cast { .. }
+            | StepKind::Filter { .. }
+            | StepKind::Calc { .. }
+            | StepKind::Map { .. }
+            | StepKind::IfNull { .. }
+            | StepKind::Sort { .. }
+            | StepKind::GroupBy { .. }
+            | StepKind::GroupByAll { .. }
+            | StepKind::Unique { .. }
+            | StepKind::UniqueConsecutive { .. }
+            | StepKind::Join { .. }
+            | StepKind::Lookup { .. }
+            | StepKind::Switch { .. }
+            | StepKind::Append { .. }
+            | StepKind::Validate { .. }
+            | StepKind::Sequence { .. }
+            | StepKind::Mask(_)
+            | StepKind::Split { .. }
+            | StepKind::SplitRows { .. }
+            | StepKind::Flatten { .. }
+            | StepKind::DetectLastRow { .. }
+            | StepKind::CloneRows { .. }
+            | StepKind::JsonExplode { .. }
+            | StepKind::YamlFields { .. }
+            | StepKind::CsvFields { .. }
+            | StepKind::HopFieldSplit { .. }
+            | StepKind::JsonGroup(_)
+            | StepKind::Pivot { .. }
+            | StepKind::HopPivot { .. }
+            | StepKind::Unpivot { .. }
+            | StepKind::Window { .. }
+            | StepKind::Repeat { .. }
+            | StepKind::IfNullType { .. }
+            | StepKind::Diff { .. }
+            | StepKind::Pass
+            | StepKind::Abort { .. }
+            | StepKind::DetectEmpty => {}
+            kind => {
+                return Err(format!(
+                    "step `{name}`: {} is unavailable in local previews",
+                    kind.type_name()
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+
 /// Rows of one output step, kept in memory instead of written
 /// ([`RunOptions::capture`]): the step's columns and every row it got, or
 /// (with [`Capture::streaming`]) the columns and then the rows in chunks,
@@ -763,6 +866,7 @@ fn prepare(
     def: &PipelineDef,
     opts: &RunOptions,
     cached: &[(String, std::sync::Arc<CachedRows>)],
+    local_preview: Option<&LocalPreview<'_>>,
 ) -> Result<Plan, String> {
     let expanded = expand(def);
     let filled;
@@ -840,7 +944,7 @@ fn prepare(
             inherit.push((n.clone(), v));
         }
     }
-    let steps: Vec<StepDef> = order
+    let mut steps: Vec<StepDef> = order
         .into_iter()
         .map(|s| {
             let mut s = s.clone();
@@ -865,6 +969,11 @@ fn prepare(
             list.join(", "),
             missing[0]
         ));
+    }
+    if let Some(preview) = local_preview {
+        for step in &mut steps {
+            preview.check(step, &opts.base_dir)?;
+        }
     }
     if !steps.iter().any(|s| s.kind.is_input()) {
         return Err(
@@ -1135,7 +1244,7 @@ pub fn plan_cached(
     opts: &RunOptions,
     cached: &[(String, std::sync::Arc<CachedRows>)],
 ) -> Result<Plan, String> {
-    let plan = prepare(def, opts, cached)?;
+    let plan = prepare(def, opts, cached, None)?;
     let built = graph::build_cached(plan, cached)?;
     Ok(built.into_plan())
 }
@@ -1156,7 +1265,7 @@ pub fn run_cached(
     cached: &[(String, std::sync::Arc<CachedRows>)],
     capture: Option<std::sync::Arc<BoundedCapture>>,
 ) -> Result<RunResult, String> {
-    run_cached_inner(def, opts, cached, capture, None)
+    run_cached_inner(def, opts, cached, capture, None, None)
 }
 
 /// Runs a cached pipeline with a conditional breakpoint before one
@@ -1169,7 +1278,7 @@ pub fn run_cached_debug(
     breakpoint: std::sync::Arc<crate::debug::Breakpoint>,
 ) -> Result<RunResult, String> {
     breakpoint.claim()?;
-    let result = run_cached_inner(def, opts, cached, capture, Some(breakpoint.clone()));
+    let result = run_cached_inner(def, opts, cached, capture, Some(breakpoint.clone()), None);
     breakpoint.finish();
     result
 }
@@ -1180,6 +1289,7 @@ fn run_cached_inner(
     cached: &[(String, std::sync::Arc<CachedRows>)],
     capture: Option<std::sync::Arc<BoundedCapture>>,
     breakpoint: Option<std::sync::Arc<crate::debug::Breakpoint>>,
+    local_preview: Option<&LocalPreview<'_>>,
 ) -> Result<RunResult, String> {
     if let Some(capture) = &capture
         && capture
@@ -1188,7 +1298,7 @@ fn run_cached_inner(
     {
         return Err("a bounded capture can only be used for one run".into());
     }
-    let plan = prepare(def, opts, cached)?;
+    let plan = prepare(def, opts, cached, local_preview)?;
     if let Some(capture) = &capture {
         if !plan
             .steps
@@ -1386,12 +1496,14 @@ fn map_text(k: &StepKind, f: &mut impl FnMut(&str) -> String) -> StepKind {
             file,
             encoding,
             delimiter,
+            enclosure,
             header,
             headers,
         } => StepKind::CsvInput {
             file: f(file),
             encoding: o(encoding, f),
             delimiter: o(delimiter, f),
+            enclosure: o(enclosure, f),
             header: *header,
             headers: map_pairs(headers, f),
         },
@@ -1592,6 +1704,15 @@ fn map_text(k: &StepKind, f: &mut impl FnMut(&str) -> String) -> StepKind {
             from: f(from),
             to: f(to),
         },
+        StepKind::SetConstant {
+            column,
+            value,
+            resolve,
+        } => StepKind::SetConstant {
+            column: f(column),
+            value: if *resolve { o(value, f) } else { value.clone() },
+            resolve: *resolve,
+        },
         StepKind::Rename { columns } => StepKind::Rename {
             columns: columns.iter().map(|(a, b)| (f(a), f(b))).collect(),
         },
@@ -1630,10 +1751,12 @@ fn map_text(k: &StepKind, f: &mut impl FnMut(&str) -> String) -> StepKind {
             group,
             aggregates,
             memory,
+            ignore_field,
         } => StepKind::GroupBy {
             group: group.iter().map(|c| f(c)).collect(),
             aggregates: aggregates.iter().map(|(a, b)| (f(a), f(b))).collect(),
             memory: o(memory, f),
+            ignore_field: o(ignore_field, f),
         },
         StepKind::GroupByAll {
             group,
@@ -1981,6 +2104,12 @@ fn map_text(k: &StepKind, f: &mut impl FnMut(&str) -> String) -> StepKind {
                     from: f(&c.from),
                     take: match &c.take {
                         crate::repeat::Take::When(w) => crate::repeat::Take::When(f(w)),
+                        crate::repeat::Take::HopWhen { indicator, value } => {
+                            crate::repeat::Take::HopWhen {
+                                indicator: f(indicator),
+                                value: value.clone(),
+                            }
+                        }
                         t => t.clone(),
                     },
                 })
@@ -1998,6 +2127,8 @@ fn map_text(k: &StepKind, f: &mut impl FnMut(&str) -> String) -> StepKind {
                     min: o(&r.min, f),
                     max: o(&r.max, f),
                     pattern: o(&r.pattern, f),
+                    not_starts_with: o(&r.not_starts_with, f),
+                    not_ends_with: o(&r.not_ends_with, f),
                     message: o(&r.message, f),
                     allowed: r.allowed.iter().map(|a| f(a)).collect(),
                     ..r.clone()
@@ -2234,10 +2365,13 @@ fn open_file(step: &StepDef, path: &Path) -> Result<Box<dyn RecordSource>, Strin
         StepKind::CsvInput {
             encoding: enc,
             delimiter: del,
+            enclosure,
             header,
             ..
         } => {
+            let quote = crate::definition::csv_enclosure(enclosure.as_deref()).map_err(err)?;
             let options = CsvOptions {
+                quote,
                 encoding: encoding(enc, step)?,
                 delimiter: delimiter(del, step)?,
                 header: match header {
@@ -2310,6 +2444,9 @@ pub(crate) fn transform(step: &StepDef) -> Result<Option<Box<dyn Transform + Sen
             from.clone(),
             to.clone(),
         ))),
+        StepKind::SetConstant { column, value, .. } => Some(Box::new(
+            crate::set_constant::SetConstant::new(column.clone(), value.clone()),
+        )),
         StepKind::Rename { columns } => Some(Box::new(Rename::new(columns.clone()))),
         StepKind::Cast { columns } => Some(Box::new(Cast::new(columns.clone()))),
         StepKind::Filter { condition } => {
@@ -2342,18 +2479,22 @@ pub(crate) fn transform(step: &StepDef) -> Result<Option<Box<dyn Transform + Sen
             group,
             aggregates,
             memory,
-        } => Some(Box::new(GroupBy::new(
-            group.clone(),
-            aggregates
-                .iter()
-                .map(|(c, a)| {
-                    Aggregate::parse(a)
-                        .map(|a| (c.clone(), a))
-                        .map_err(|e| format!("step `{}`: aggregates.{c}: {e}", step.name))
-                })
-                .collect::<Result<_, _>>()?,
-            mem(memory)?,
-        ))),
+            ignore_field,
+        } => Some(Box::new(
+            GroupBy::new(
+                group.clone(),
+                aggregates
+                    .iter()
+                    .map(|(c, a)| {
+                        Aggregate::parse(a)
+                            .map(|a| (c.clone(), a))
+                            .map_err(|e| format!("step `{}`: aggregates.{c}: {e}", step.name))
+                    })
+                    .collect::<Result<_, _>>()?,
+                mem(memory)?,
+            )
+            .with_ignore_field(ignore_field.clone()),
+        )),
         StepKind::GroupByAll {
             group,
             aggregates,
@@ -2725,6 +2866,7 @@ pub fn read_output(step: &StepDef, path: &Path) -> Result<Box<dyn RecordSource>,
             file: String::new(),
             encoding: encoding.clone(),
             delimiter: delimiter.clone().or_else(|| Some(",".into())),
+            enclosure: None,
             header: Some(true),
         },
         StepKind::ExcelOutput { .. } => StepKind::ExcelInput {
