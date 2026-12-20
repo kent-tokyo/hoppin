@@ -10,6 +10,7 @@ pub fn parse(text: &str, delimiter: u8, quote: u8, max_rows: usize) -> Vec<Vec<S
     let mut reader = csv::ReaderBuilder::new()
         .delimiter(delimiter)
         .quote(quote)
+        .quoting(quote != 0)
         .has_headers(false)
         .flexible(true)
         .from_reader(text.as_bytes());
@@ -68,6 +69,15 @@ mod tests {
         // Commas inside quotes do not count.
         assert_eq!(delimiter("\"x,y\"\t\"z\"\n\"1,2\"\t3\n", b'"'), b'\t');
         assert_eq!(delimiter("single column\nvalue\n", b'"'), b',');
+    }
+
+    #[test]
+    fn disabled_quoting_applies_to_sample_detection() {
+        assert_eq!(
+            parse("\"a,b\",c\n", b',', 0, 10),
+            vec![vec!["\"a", "b\"", "c"]]
+        );
+        assert_eq!(parse("'a,b',c\n", b',', b'\'', 10), vec![vec!["a,b", "c"]]);
     }
 
     #[test]

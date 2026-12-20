@@ -247,6 +247,8 @@ pub enum StepKind {
         encoding: Option<String>,
         /// `None`: detect.
         delimiter: Option<String>,
+        /// `None`: double quote; empty: quoting disabled; otherwise one ASCII byte.
+        enclosure: Option<String>,
         /// `None`: detect.
         header: Option<bool>,
         /// Request headers when `file` is an https:// URL.
@@ -1380,6 +1382,16 @@ pub(crate) fn parse_layout(v: &Value) -> Result<Layout, String> {
         .collect()
 }
 
+/// CSV quote byte; zero disables quoting. Input is decoded as UTF-8 first.
+pub fn csv_enclosure(value: Option<&str>) -> Result<u8, String> {
+    match value {
+        None => Ok(b'"'),
+        Some("") => Ok(0),
+        Some(s) if s.len() == 1 && s.is_ascii() && s.as_bytes()[0] != 0 => Ok(s.as_bytes()[0]),
+        Some(_) => Err("`enclosure` must be empty or one non-NUL ASCII character".into()),
+    }
+}
+
 /// Checks a `memory` setting (`512MB`); `${...}` is checked when it runs.
 const RULE_KEYS: &[&str] = &[
     "column",
@@ -1484,7 +1496,14 @@ fn memory(m: Option<String>) -> Result<Option<String>, String> {
 /// `send`; `None` for an unknown type.
 pub fn step_keys(ty: &str) -> Option<&'static [&'static str]> {
     Some(match ty {
-        "csv-input" => &["file", "encoding", "delimiter", "header", "headers"],
+        "csv-input" => &[
+            "file",
+            "encoding",
+            "delimiter",
+            "enclosure",
+            "header",
+            "headers",
+        ],
         "excel-input" => &["file", "sheet", "header-row", "range", "headers"],
         "csv-output" => &["file", "encoding", "delimiter"],
         "excel-output" => &["file"],
@@ -1789,17 +1808,24 @@ fn parse_step(t: &Table, n: usize) -> Result<StepDef, String> {
         Ok(v)
     };
     let kind = match ty.as_str() {
-        "csv-input" => StepKind::CsvInput {
-            file: file()?,
-            encoding: opt("encoding")?,
-            delimiter: opt("delimiter")?,
-            header: match get("header") {
-                None => None,
-                Some(Value::Boolean(b)) => Some(*b),
-                Some(_) => return Err(format!("{what}: `header` must be true or false")),
-            },
-            headers: file_headers()?,
-        },
+        "csv-input" => {
+            let enclosure = opt("enclosure")?;
+            if !enclosure.as_deref().is_some_and(|s| s.contains("${")) {
+                csv_enclosure(enclosure.as_deref()).map_err(|e| format!("{what}: {e}"))?;
+            }
+            StepKind::CsvInput {
+                file: file()?,
+                encoding: opt("encoding")?,
+                delimiter: opt("delimiter")?,
+                enclosure,
+                header: match get("header") {
+                    None => None,
+                    Some(Value::Boolean(b)) => Some(*b),
+                    Some(_) => return Err(format!("{what}: `header` must be true or false")),
+                },
+                headers: file_headers()?,
+            }
+        }
         "excel-input" => StepKind::ExcelInput {
             file: file()?,
             sheet: opt("sheet")?,
@@ -3379,12 +3405,14 @@ impl PipelineDef {
                     file,
                     encoding,
                     delimiter,
+                    enclosure,
                     header,
                     headers,
                 } => {
                     let _ = writeln!(o, "file = {}", q(file));
                     opt(&mut o, "encoding", encoding);
                     opt(&mut o, "delimiter", delimiter);
+                    opt(&mut o, "enclosure", enclosure);
                     if let Some(h) = header {
                         let _ = writeln!(o, "header = {h}");
                     }

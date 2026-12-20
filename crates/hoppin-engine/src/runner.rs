@@ -1386,12 +1386,14 @@ fn map_text(k: &StepKind, f: &mut impl FnMut(&str) -> String) -> StepKind {
             file,
             encoding,
             delimiter,
+            enclosure,
             header,
             headers,
         } => StepKind::CsvInput {
             file: f(file),
             encoding: o(encoding, f),
             delimiter: o(delimiter, f),
+            enclosure: o(enclosure, f),
             header: *header,
             headers: map_pairs(headers, f),
         },
@@ -2234,10 +2236,13 @@ fn open_file(step: &StepDef, path: &Path) -> Result<Box<dyn RecordSource>, Strin
         StepKind::CsvInput {
             encoding: enc,
             delimiter: del,
+            enclosure,
             header,
             ..
         } => {
+            let quote = crate::definition::csv_enclosure(enclosure.as_deref()).map_err(err)?;
             let options = CsvOptions {
+                quote,
                 encoding: encoding(enc, step)?,
                 delimiter: delimiter(del, step)?,
                 header: match header {
@@ -2725,6 +2730,7 @@ pub fn read_output(step: &StepDef, path: &Path) -> Result<Box<dyn RecordSource>,
             file: String::new(),
             encoding: encoding.clone(),
             delimiter: delimiter.clone().or_else(|| Some(",".into())),
+            enclosure: None,
             header: Some(true),
         },
         StepKind::ExcelOutput { .. } => StepKind::ExcelInput {
