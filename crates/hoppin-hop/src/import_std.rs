@@ -1909,13 +1909,17 @@ fn stream_lookup(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>, Stri
     }])
 }
 
+#[cfg(test)]
+#[path = "hop_switch_spaces_tests.rs"]
+mod hop_switch_spaces_tests;
+
 fn switch_case(s: &Step) -> Result<Vec<StepDef>, String> {
     let e = &s.element;
     let column = txt(e, "fieldname").ok_or("no field to switch on")?;
     let mut cases: Vec<(String, String)> = Vec::new();
     if let Some(list) = e.child("cases") {
         for c in list.children_named("case") {
-            let value = c.text_of("value").map(str::trim).unwrap_or("").to_string();
+            let value = c.raw_text_of("value").unwrap_or("").to_string();
             let target = txt(c, "target_transform").ok_or("a case without a target")?;
             if let Some((_, other)) = cases.iter().find(|(v, _)| *v == value) {
                 return Err(format!(
