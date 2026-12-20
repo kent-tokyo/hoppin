@@ -1496,13 +1496,17 @@ fn sort_rows(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>, String> 
 #[path = "group_ignore_all_tests.rs"]
 mod group_ignore_all_tests;
 
+#[cfg(test)]
+#[path = "group_ignore_summary_tests.rs"]
+mod group_ignore_summary_tests;
+
 pub(crate) fn group_by(
     s: &Step,
     ints: &std::collections::BTreeSet<String>,
 ) -> Result<Vec<StepDef>, String> {
     let e = &s.element;
     let all_rows = flag(e, "all_rows");
-    let ignore_field = if all_rows && flag(e, "ignore_aggregate") {
+    let ignore_field = if flag(e, "ignore_aggregate") {
         Some(
             txt(e, "field_ignore")
                 .ok_or("ignored aggregation needs a boolean field")?
@@ -1602,19 +1606,6 @@ pub(crate) fn group_by(
         aggregates.push((name.to_string(), a));
     }
     let mut out = Vec::new();
-    // “Ignore aggregate”: rows whose ignore field is true are left out.
-    if !all_rows
-        && flag(e, "ignore_aggregate")
-        && let Some(f) = txt(e, "field_ignore")
-    {
-        out.push(StepDef {
-            name: named(&s.name, "ignored rows"),
-            kind: StepKind::Filter {
-                condition: format!("coalesce({}, false) = false", column(f)),
-            },
-            note: None,
-        });
-    }
     out.push(StepDef {
         name: s.name.clone(),
         kind: if all_rows {
@@ -1634,6 +1625,7 @@ pub(crate) fn group_by(
                 group,
                 aggregates,
                 memory: None,
+                ignore_field,
             }
         },
         note: None,

@@ -2,6 +2,10 @@
 //! duplicate removal. Sorts and aggregates that outgrow their memory write
 //! sorted runs to temporary files and merge them at the end.
 
+#[cfg(test)]
+#[path = "group_ignore_tests.rs"]
+mod group_ignore_tests;
+
 mod group_by_all;
 pub use group_by_all::GroupByAll;
 
@@ -948,6 +952,8 @@ impl State {
 pub struct GroupBy {
     group: Vec<String>,
     aggs: Vec<(String, Aggregate)>,
+    ignore_field: Option<String>,
+    ignore_index: Option<usize>,
     keys: Vec<usize>,
     cols: Vec<Option<usize>>,
     out_types: Vec<DataType>,
@@ -969,6 +975,8 @@ impl GroupBy {
         GroupBy {
             group,
             aggs,
+            ignore_field: None,
+            ignore_index: None,
             keys: Vec::new(),
             cols: Vec::new(),
             out_types: Vec::new(),
@@ -980,6 +988,11 @@ impl GroupBy {
             runs: Vec::new(),
             seq: 0,
         }
+    }
+
+    pub fn with_ignore_field(mut self, field: Option<String>) -> Self {
+        self.ignore_field = field;
+        self
     }
 
     fn key_order(&self) -> Vec<Key> {
@@ -1042,6 +1055,42 @@ impl GroupBy {
 
 impl Transform for GroupBy {
     fn output_schema(&mut self, input: &Schema) -> Result<Schema, DataError> {
+        self.ignore_index = match &self.ignore_field {
+            Some(name) => {
+                let i = input.index_of(name).ok_or_else(|| missing(name, input))?;
+                if input.fields[i].ty != DataType::Boolean {
+                    return Err(DataError::new(
+                        Location::default(),
+                        format!("ignored aggregation field `{name}` must be boolean"),
+                    ));
+                }
+                for (name, a) in &self.aggs {
+                    if !matches!(
+                        a.func,
+                        AggFn::Sum
+                            | AggFn::Avg
+                            | AggFn::Min
+                            | AggFn::Max
+                            | AggFn::Count
+                            | AggFn::CountRows
+                            | AggFn::First
+                            | AggFn::Last
+                            | AggFn::FirstValue
+                            | AggFn::LastValue
+                            | AggFn::StdDev
+                            | AggFn::StdDevSample
+                            | AggFn::StdDevSampleHop
+                    ) {
+                        return Err(DataError::new(
+                            Location::default(),
+                            format!("aggregate `{name}` is not supported with ignored rows"),
+                        ));
+                    }
+                }
+                Some(i)
+            }
+            None => None,
+        };
         let mut fields = Vec::new();
         self.keys.clear();
         for g in &self.group {
@@ -1114,6 +1163,28 @@ impl Transform for GroupBy {
     }
 
     fn apply(&mut self, row: Row) -> Result<Outcome, DataError> {
+        let ignored = self
+            .ignore_index
+            .is_some_and(|i| matches!(row.values[i], Value::Bool(true)));
+        // Excluded rows still create their group, but never validate or add
+        // aggregate values. This preserves groups whose every row is ignored.
+        if ignored {
+            let key_vals: Vec<&Value> = self.keys.iter().map(|&i| &row.values[i]).collect();
+            let key = key_text(&key_vals);
+            if !self.groups.contains_key(&key) {
+                let values: Vec<Value> = key_vals.into_iter().cloned().collect();
+                self.size += 64 + key.len() + values.iter().map(value_size).sum::<usize>();
+                self.states.push((
+                    values,
+                    self.aggs.iter().map(|(_, a)| State::new(a.func)).collect(),
+                ));
+                self.groups.insert(key, self.states.len() - 1);
+            }
+            if self.size > self.budget {
+                self.spill()?;
+            }
+            return Ok(Outcome::Hold);
+        }
         // Numbers first, so a bad value rejects the row before any group
         // changes.
         let mut nums = Vec::with_capacity(self.aggs.len());

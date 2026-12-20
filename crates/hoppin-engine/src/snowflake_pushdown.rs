@@ -250,11 +250,17 @@ fn group_plan(plan: &Plan, source: &[Column], target: &[Column]) -> Option<Group
     use crate::blocking::{AggFn, Aggregate};
     let group_index = plan.steps.len().checked_sub(2)?;
     let StepKind::GroupBy {
-        group, aggregates, ..
+        group,
+        aggregates,
+        ignore_field,
+        ..
     } = &plan.steps.get(group_index)?.kind
     else {
         return None;
     };
+    if ignore_field.is_some() {
+        return None;
+    }
     let input = projected_columns(&plan.steps[1..group_index], source)?;
     let find = |name: &str| input.iter().find(|f| f.name == name);
     let mut fields = Vec::new();
@@ -959,6 +965,13 @@ table = "{target}"
         assert!(g.has_sum);
         assert_eq!(g.group_by, ["\"K\""]);
         assert!(g.selects.iter().any(|s| s == "SUM(\"AMT\") AS \"TOTAL\""));
+        let mut ignored = p.clone();
+        if let StepKind::GroupBy { ignore_field, .. } = &mut ignored.steps[1].kind {
+            *ignore_field = Some("SKIP".into());
+        } else {
+            panic!("expected group-by");
+        }
+        assert!(group_plan(&ignored, &source(), &target()).is_none());
         let mut text_key = source();
         text_key[0] = col("K", "TEXT", None, None, Some(10));
         assert!(group_plan(&p, &text_key, &target()).is_none());
