@@ -20,6 +20,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The web server can emit opt-in, best-effort structured HTTP request logs without request data.
+
 - Hop String Cut import now uses Hop's UTF-16 positions, negative offsets and boundary rules. Cuts that split a surrogate pair are reported as errors because Hoppin cannot represent the resulting unpaired surrogate.
 
 ## [0.8.4] - 2026-12-19

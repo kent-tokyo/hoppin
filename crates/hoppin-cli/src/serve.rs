@@ -29,6 +29,9 @@ Options:
                     computer's credential store (Keychain, Credential
                     Manager, Secret Service)
 
+Set HOPPIN_HTTP_LOG=json for best-effort JSON request logs on stderr.
+The logs contain route templates and status, not URLs or request data.
+
 To start it with the computer, see `hoppin service --help`.
 
 Exit status 3: the port is already in use.";
