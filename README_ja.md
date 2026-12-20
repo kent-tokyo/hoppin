@@ -164,6 +164,8 @@ hoppin hop compare --hop ~/tools/hop sales.hpl  # Hop と Hoppin の出力を比
 
 ## Web UI（プレビュー版）
 
+ステップの一覧は、画面の表示言語を切り替えなくても、対応する各言語の名称で検索できます。
+
 ```sh
 hoppin serve --open        # http://localhost:4580/
 ```

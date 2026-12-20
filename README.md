@@ -167,6 +167,8 @@ For an initial Pentaho Data Integration migration, `hoppin kettle analyze --json
 
 ## Web UI (preview)
 
+The step palette can search names in any supported UI language, regardless of the display language.
+
 ```sh
 hoppin serve --open        # http://localhost:4580/
 ```

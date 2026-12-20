@@ -66,3 +66,7 @@ Every dictionary in `i18n.svelte.ts` has the same keys; a missing key fails
 `npm run check`. The page sets `<html lang>` to the UI language, and the
 preview table sets `lang` from the file's encoding (CP932 → `ja`, Big5 →
 `zh-Hant`, ...) so Han characters get the right glyph shapes.
+
+### Step and action search
+
+The editor palette searches names in all five supported UI languages and the internal type name, regardless of the current display language. Enter several space-separated words to require all of them; words can come from different supported languages. Matching ignores case and character width and treats hiragana and katakana equivalently. Workflow-specific action names are searched for workflows. Search uses the supplied translations; it does not transliterate or translate arbitrary terms.
