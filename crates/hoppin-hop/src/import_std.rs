@@ -2281,6 +2281,10 @@ fn denormaliser(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>, Strin
     }])
 }
 
+#[cfg(test)]
+#[path = "hop_analytic_column_tests.rs"]
+mod hop_analytic_column_tests;
+
 fn analytic_query(s: &Step) -> Result<Vec<StepDef>, String> {
     let e = &s.element;
     let group: Vec<String> = e
@@ -2306,6 +2310,11 @@ fn analytic_query(s: &Step) -> Result<Vec<StepDef>, String> {
                 "`{name}`: the offset `{n}` is not a whole number from 1"
             ));
         }
+        let subject = if subject.contains([',', '`']) || subject.trim() != subject {
+            format!("`{}`", subject.replace('`', "``"))
+        } else {
+            subject.to_string()
+        };
         let text = if n == "1" {
             format!("{func}({subject})")
         } else {
