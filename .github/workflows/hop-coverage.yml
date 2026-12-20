@@ -4,21 +4,56 @@ on:
   release:
     types: [published]
   workflow_dispatch:
+  workflow_run:
+    workflows: [Release]
+    types: [completed]
 
 permissions:
   contents: read
 
 jobs:
+  select-release:
+    if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    outputs:
+      run: ${{ steps.select.outputs.run }}
+      ref: ${{ steps.select.outputs.ref }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.workflow_run.head_sha || github.event.release.tag_name || github.sha }}
+      - id: select
+        env:
+          EVENT: ${{ github.event_name }}
+        run: |
+          echo "ref=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          if [ "$EVENT" != workflow_run ]; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          refs=$(git ls-remote --tags origin "refs/tags/v$version" "refs/tags/v$version^{}")
+          tagged=$(printf '%s\n' "$refs" | awk -v v="v$version" '$2 == "refs/tags/" v "^{}" {print $1}')
+          if [ -z "$tagged" ]; then
+            tagged=$(printf '%s\n' "$refs" | awk -v v="v$version" '$2 == "refs/tags/" v {print $1}')
+          fi
+          if [ "$tagged" = "$(git rev-parse HEAD)" ]; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "run=false" >> "$GITHUB_OUTPUT"
+            echo "No release tag at this commit; skipping coverage."
+          fi
   coverage:
+    needs: select-release
+    if: needs.select-release.outputs.run == 'true'
     env:
-      HOPPIN_HOP_TRANSFORMS: ${{ runner.temp }}/hop/integration-tests/transforms
       HOPPIN_HOP_ANALYSIS: ${{ github.workspace }}/hop-coverage/from-0.8.4/report.json
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ github.event.release.tag_name || github.sha }}
+          ref: ${{ needs.select-release.outputs.ref }}
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: Build Hoppin

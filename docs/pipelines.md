@@ -179,7 +179,7 @@ when = "error"          # rows the step rejects
 - **Switch.** A `switch` step sends each row to the one next step its `cases` name for the row's value (see [steps](#steps)). A merge takes rows in the order they come; an `append` step keeps one input before the other.
 - **Error routes.** `when = "error"` gets the rows a step rejects (a value that is not a number, ...) instead of reporting them, with three columns added: `error_step`, `error_column`, `error_reason`. Write them to a file or a table to look at later.
 - **Threads.** Steps run in parallel, passing rows in batches through bounded queues, so memory stays bounded and a slow output holds back the steps before it. A plain chain of steps runs on one thread.
-- **All or nothing.** Outputs are committed together at the end: files are written under temporary names, database rows stay in an open transaction. If any step fails, nothing is written. (Several databases commit one after the other; if one of those commits fails, the message names the outputs already written.)
+- **Output finalization.** File and database outputs are prepared before finalization, then committed in sequence. A failure during finalization can leave earlier outputs written; the result reports those known to have committed. Workflow actions and external requests may also have effects before a later failure. Inspect the run result and destination before retrying.
 
 `hoppin run` lists each step's rows in and out, rows sent to the false and error routes, and rows rejected, when the pipeline is more than one chain.
 
