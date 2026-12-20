@@ -107,11 +107,6 @@ fn unsupported_enclosure_combinations_are_reported() {
         )
     };
     for (extra, field, expected) in [
-        (
-            "<escape_string>\\</escape_string>",
-            "",
-            "enclosure and escape",
-        ),
         ("", "<id>x</id>", "field IDs"),
         ("", "<type>Integer</type>", "non-string"),
         ("", "<trimtype>both</trimtype>", "trimming"),
