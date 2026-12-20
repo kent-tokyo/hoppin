@@ -2866,6 +2866,19 @@ fn postgres_batch_replay_recovers_from_failure_and_kill() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+#[cfg(feature = "fault-injection")]
+#[test]
+fn mysql_batch_replay_recovers_from_failure_and_kill() {
+    let Ok(url) = std::env::var("HOPPIN_TEST_MYSQL_URL") else {
+        return;
+    };
+    let dir = std::env::temp_dir().join(format!("hoppin-batch-mysql-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    batch_replay_recovers_from_failure_and_kill(&url, &dir, "mysql");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 #[test]
 fn batch_replay_validates_many_rejections() {
     let dir = std::env::temp_dir().join(format!("hoppin-batch-many-{}", std::process::id()));
