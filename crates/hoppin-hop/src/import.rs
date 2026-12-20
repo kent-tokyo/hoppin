@@ -3377,6 +3377,7 @@ fn join_rows(s: &Step, db: &DbCtx) -> Result<Vec<StepDef>, String> {
     let condition = match e.child("compare").and_then(|c| c.child("condition")) {
         Some(c)
             if c.text_of("leftvalue").is_some()
+                || c.text_of("function") == Some("TRUE")
                 || c.child("conditions")
                     .is_some_and(|l| !l.children.is_empty()) =>
         {
@@ -3420,31 +3421,43 @@ fn join_rows(s: &Step, db: &DbCtx) -> Result<Vec<StepDef>, String> {
     Ok(out)
 }
 
+#[cfg(test)]
+#[path = "condition_order_tests.rs"]
+mod condition_order_tests;
+
 pub fn condition(c: &Element) -> Result<String, String> {
     let negated = yes(c, "negated").unwrap_or(false);
     let inner = if let Some(list) = c.child("conditions").filter(|l| !l.children.is_empty()) {
-        let mut text = String::new();
-        for (i, sub) in list.children_named("condition").enumerate() {
+        let mut text: Option<String> = None;
+        for sub in list.children_named("condition") {
             let part = condition(sub)?;
-            if i > 0 {
-                match sub.text_of("operator").unwrap_or("AND") {
-                    "AND" => text.push_str(" and "),
-                    "OR" => text.push_str(" or "),
-                    "AND NOT" => text.push_str(" and not "),
-                    "OR NOT" => text.push_str(" or not "),
-                    op => return Err(format!("condition operator {op} is not supported")),
+            text = Some(match text {
+                None => format!("({part})"),
+                Some(previous) => {
+                    let operator = match sub.text_of("operator").unwrap_or("AND") {
+                        "AND" => "and",
+                        "OR" => "or",
+                        "AND NOT" => "and not",
+                        "OR NOT" => "or not",
+                        op => return Err(format!("condition operator {op} is not supported")),
+                    };
+                    format!("({previous} {operator} ({part}))")
                 }
-            }
-            text.push('(');
-            text.push_str(&part);
-            text.push(')');
+            });
         }
-        text
+        text.ok_or("a condition group without conditions")?
     } else {
+        let func = c.text_of("function").unwrap_or("=");
+        if func == "TRUE" {
+            return Ok(if negated {
+                "false".into()
+            } else {
+                "true".into()
+            });
+        }
         let left = c
             .text_of("leftvalue")
             .ok_or("a condition without a field")?;
-        let func = c.text_of("function").unwrap_or("=");
         let right = match c.text_of("rightvalue") {
             Some(f) => column(f),
             None => {
@@ -3462,7 +3475,6 @@ pub fn condition(c: &Element) -> Result<String, String> {
             "CONTAINS" => format!("{l} contains {right}"),
             "STARTS WITH" => format!("{l} starts with {right}"),
             "ENDS WITH" => format!("{l} ends with {right}"),
-            "TRUE" => l,
             "IN LIST" => {
                 let text = c
                     .child("value")
@@ -6816,7 +6828,7 @@ mod tests {
         let text = condition(&c).unwrap();
         assert_eq!(
             text,
-            r#"(count <> 1) or (not (`status code` in ("200", "201"))) and (備考 is not null)"#
+            r#"(((count <> 1) or (not (`status code` in ("200", "201")))) and (備考 is not null))"#
         );
         hoppin_engine::expr::parse(&text).unwrap();
         let bad = xml::parse(
