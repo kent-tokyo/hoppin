@@ -2420,6 +2420,82 @@ fn mysql_atomic_incremental_survives_process_kill() {
 }
 
 #[test]
+fn atomic_incremental_between_mysql_and_sqlite() {
+    let Ok(mysql) = std::env::var("HOPPIN_TEST_MYSQL_URL") else {
+        return;
+    };
+    let dir = std::env::temp_dir().join(format!("hoppin-mysql-cross-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let sqlite = format!("sqlite://{}?mode=rwc", dir.join("cross.db").display());
+    for (label, input_url, output_url) in [
+        ("to_mysql", &sqlite, &mysql),
+        ("from_mysql", &mysql, &sqlite),
+    ] {
+        let input = format!("cross_input_{}_{}", label, std::process::id());
+        let output = format!("cross_output_{}_{}", label, std::process::id());
+        let job = format!("cross_job_{}_{}", label, std::process::id());
+        sql(
+            input_url,
+            &[
+                &format!(
+                    "CREATE TABLE {input} (id INTEGER PRIMARY KEY, stamp INTEGER NOT NULL, payload TEXT NOT NULL)"
+                ),
+                &format!("INSERT INTO {input} VALUES (1,10,'a'),(2,10,'b'),(3,20,'c')"),
+            ],
+        );
+        sql(
+            output_url,
+            &[&format!(
+                "CREATE TABLE {output} (id INTEGER, stamp INTEGER, payload TEXT)"
+            )],
+        );
+        let def = dir.join(format!("{label}.toml"));
+        std::fs::write(
+            &def,
+            format!(
+                r#"
+name = "cross database"
+[[steps]]
+name = "input"
+type = "db-input"
+url = '{input_url}'
+table = '{input}'
+incremental = 'stamp'
+[[steps]]
+name = "output"
+type = "db-output"
+url = '{output_url}'
+table = '{output}'
+"#
+            ),
+        )
+        .unwrap();
+        let args = [
+            "run",
+            "--atomic-incremental",
+            &job,
+            "--batch-size",
+            "2",
+            def.to_str().unwrap(),
+        ];
+        for _ in 0..2 {
+            let (code, out, err) = hoppin(&args);
+            assert_eq!(code, Some(0), "{out}{err}");
+        }
+        let query = format!("SELECT id, stamp, payload FROM {output} ORDER BY id");
+        let (code, out, err) = hoppin(&["db", "export", "--url", output_url, "--query", &query]);
+        assert_eq!(code, Some(0), "{out}{err}");
+        assert_eq!(
+            out.replace("\r\n", "\n"),
+            "id,stamp,payload\n1,10,a\n2,10,b\n3,20,c\n"
+        );
+        sql(input_url, &[&format!("DROP TABLE {input}")]);
+        sql(output_url, &[&format!("DROP TABLE {output}")]);
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn mysql_atomic_incremental_rejects_nontransactional_output() {
     let Ok(url) = std::env::var("HOPPIN_TEST_MYSQL_URL") else {
         return;

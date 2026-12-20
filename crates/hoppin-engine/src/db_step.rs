@@ -48,6 +48,28 @@ pub(crate) async fn recovery_ledger(db: &mut Db) -> Result<(), String> {
         if pk != ["marker"] {
             return Err("recovery ledger must have marker as its primary key".into());
         }
+        // A pre-existing table may have the right name and engine but a
+        // lossy marker or identity column. Reject it before writing rows.
+        let columns = db
+            .query_text(
+                "SELECT COLUMN_NAME FROM information_schema.COLUMNS \
+             WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'hoppin_recovery_commits' \
+             AND ((COLUMN_NAME = 'marker' AND DATA_TYPE = 'varchar' \
+                   AND CHARACTER_MAXIMUM_LENGTH = 191 AND CHARACTER_SET_NAME = 'ascii' \
+                   AND COLLATION_NAME = 'ascii_bin' AND IS_NULLABLE = 'NO') \
+                  OR (COLUMN_NAME = 'identity' AND DATA_TYPE = 'longtext' \
+                      AND IS_NULLABLE = 'NO')) ORDER BY COLUMN_NAME",
+            )
+            .await
+            .map_err(|e| e.to_string())?;
+        if columns
+            != vec![
+                vec![Some("identity".to_owned())],
+                vec![Some("marker".to_owned())],
+            ]
+        {
+            return Err("incompatible MySQL recovery ledger schema".into());
+        }
     }
     Ok(())
 }
