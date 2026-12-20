@@ -6,7 +6,7 @@ export const MAX_LINE_DISPLAY = 500;
 
 export type Difference = { line: number; before: string | null; after: string | null };
 export type Comparison = { beforeLines: number; afterLines: number; differingLines: number; differences: Difference[] };
-export type CompareError = 'size' | 'encoding' | 'binary' | 'lines';
+export type CompareError = 'size' | 'encoding' | 'binary' | 'lines' | 'csvSyntax' | 'csvWidth' | 'csvLimit' | 'csvHeader';
 export class OutputCompareError extends Error {
   constructor(public code: CompareError) { super(code); }
 }
@@ -30,14 +30,17 @@ export function compareOutputText(before: string, after: string): Comparison {
   return {beforeLines: a.length, afterLines: b.length, differingLines, differences};
 }
 
-export async function compareOutputFiles(before: File, after: File): Promise<Comparison> {
+export async function readOutputFiles(before: File, after: File): Promise<[string, string]> {
   if (before.size > MAX_OUTPUT_BYTES || after.size > MAX_OUTPUT_BYTES) throw new OutputCompareError('size');
   const buffers = await Promise.all([before.arrayBuffer(), after.arrayBuffer()]);
-  let text: string[];
   try {
-    text = buffers.map(bytes => new TextDecoder('utf-8', {fatal: true}).decode(bytes));
+    return [new TextDecoder('utf-8', {fatal: true}).decode(buffers[0]), new TextDecoder('utf-8', {fatal: true}).decode(buffers[1])];
   } catch {
     throw new OutputCompareError('encoding');
   }
-  return compareOutputText(text[0], text[1]);
+}
+
+export async function compareOutputFiles(before: File, after: File): Promise<Comparison> {
+  const [a, b] = await readOutputFiles(before, after);
+  return compareOutputText(a, b);
 }
