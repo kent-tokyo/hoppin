@@ -21,6 +21,9 @@ mod number_range;
 #[cfg(test)]
 mod number_range_tests;
 pub mod project;
+mod set_value_constant;
+#[cfg(test)]
+mod set_value_constant_tests;
 mod set_value_field;
 #[cfg(test)]
 mod set_value_field_tests;
