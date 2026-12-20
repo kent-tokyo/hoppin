@@ -53,3 +53,38 @@ theorem extend_range (a b c x : Nat) (tail : List (Nat × Nat))
   simp only [or_assoc]
 
 end Hoppin.Period
+
+namespace Hoppin.Period
+
+/-- A merge may occur anywhere in the ordered range list. -/
+inductive MergeStep : List (Nat × Nat) → List (Nat × Nat) → Prop where
+  | adjacent (front tail : List (Nat × Nat)) (a b c : Nat)
+      (adjacent : b + 1 = c) (ordered : a ≤ c) :
+      MergeStep (front ++ (a, b) :: (c, c) :: tail) (front ++ (a, c) :: tail)
+
+inductive Merges : List (Nat × Nat) → List (Nat × Nat) → Prop where
+  | refl (ranges) : Merges ranges ranges
+  | step {a b c} : MergeStep a b → Merges b c → Merges a c
+
+theorem front_congruence (front left right : List (Nat × Nat)) (x : Nat)
+    (h : covered left x ↔ covered right x) :
+    covered (front ++ left) x ↔ covered (front ++ right) x := by
+  induction front with
+  | nil => exact h
+  | cons r rs ih =>
+    cases r with
+    | mk a b => simp only [List.cons_append, covered]; exact or_congr Iff.rfl ih
+
+theorem merge_step_preserves (a b : List (Nat × Nat)) (x : Nat)
+    (h : MergeStep a b) : covered a x ↔ covered b x := by
+  cases h with
+  | adjacent front tail first last next adj ord =>
+    exact front_congruence front _ _ x (extend_range first last next x tail adj ord)
+
+theorem merges_preserve (a b : List (Nat × Nat)) (x : Nat)
+    (h : Merges a b) : covered a x ↔ covered b x := by
+  induction h with
+  | refl => rfl
+  | step first _ ih => exact (merge_step_preserves _ _ x first).trans ih
+
+end Hoppin.Period
