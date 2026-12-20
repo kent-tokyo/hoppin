@@ -465,3 +465,7 @@ The editor can edit these descriptions and find them alongside canvas and step n
 Hop and Pentaho XML comments are kept in `[[source_comments]]` metadata, in source order. Each entry records the comment text, its parent path (element positions are 1-based among all children), the number of preceding child elements, and the UTF-8 byte offset in the parent’s decoded, line-normalized text. The document itself has parent `/`; `before_child` is 0 before the root and 1 after it. The comment text itself keeps its original line endings.
 
 This metadata does not affect execution and is retained when the editor saves TOML. It is not a complete XML representation, and Hoppin does not export Hop XML. The editor warns before downloading such a file; keep the original XML if its exact form is needed.
+
+## Comparing outputs
+
+The web UI can also [compare two UTF-8 text outputs](output-comparison.md).
