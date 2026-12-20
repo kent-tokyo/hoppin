@@ -44,4 +44,19 @@ theorem selected_missing_deleted (hasMissing : Bool) :
     action .delete hasMissing true false = some .clear := by
   cases hasMissing <;> simp [action]
 
+/-- A successful decision cannot both load, clear and preserve a period. -/
+theorem actions_are_exclusive (policy : Policy) (hasMissing requested present : Bool) :
+    (action policy hasMissing requested present = some .load →
+      action policy hasMissing requested present ≠ some .clear ∧
+      action policy hasMissing requested present ≠ some .preserve) ∧
+    (action policy hasMissing requested present = some .clear →
+      action policy hasMissing requested present ≠ some .preserve) := by
+  constructor
+  · intro loaded
+    rw [loaded]
+    simp
+  · intro cleared
+    rw [cleared]
+    simp
+
 end Hoppin.Missing
