@@ -204,10 +204,13 @@ Claude Code: `claude mcp add hoppin -- hoppin mcp --root ~/data`
 | `db_check` | database settings that lose CJK text |
 | `db_load_plan` | database load, dry run |
 | `pipeline_check` | check a pipeline or workflow without running it (`hoppin run --check`) |
+| `pipeline_preview` | preview a pipeline step using local inputs, with column types, counts and up to 100 sample rows per route |
 | `hop_analyze` | what an Apache Hop project or file takes to move to Hoppin (JSON) |
 | `hop_import` | turn a Hop pipeline, workflow or unit test into Hoppin definitions (new files only) |
 | `replace_execute`, `db_load_execute` | run the load: only with `--allow-execute` |
 | `run_execute`, `test_execute` | run a pipeline or workflow, or pipeline tests: only with `--allow-execute` |
+
+For example, call `pipeline_preview` with `{"definition":"sales.hoppin.toml","step":"Monthly totals"}`. It is available without `--allow-execute` and leaves the pipeline's destinations untouched. The preview uses a temporary directory, reads only local inputs within the configured roots, and takes parameter values from `params` and the definition defaults.
 
 Safe by default: tools that change data are not offered unless the server is started with `--allow-execute`; every option is checked against a list per tool (a client cannot add `--execute`); `convert` and `hop_import` only write new files; `--root DIR` keeps every path inside the given folders, including the files a pipeline, workflow or test names and the definitions it runs (a path whose `${NAME}` is only known during the run is refused); workflows with `shell` actions are not run. Connection settings come only from the environment the client starts the server with (`HOPPIN_DB_URL`, `HOPPIN_SNOWFLAKE_*`, set in its `env`), so passwords stay out of the conversation.
 
