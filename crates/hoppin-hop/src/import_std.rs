@@ -154,6 +154,10 @@ fn coalesce(s: &Step) -> Result<Vec<StepDef>, String> {
     Ok(out)
 }
 
+#[cfg(test)]
+#[path = "hop_concat_delimiter_spaces_tests.rs"]
+mod hop_concat_delimiter_spaces_tests;
+
 /// Concat fields: a `calc` column joining the fields like a CSV line.
 fn concat_fields(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>, String> {
     let e = &s.element;
@@ -176,8 +180,8 @@ fn concat_fields(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>, Stri
         ));
     }
     // A separator or enclosure may be a space: not trimmed.
-    let sep = e.text_of("separator").unwrap_or_default();
-    let enc = e.text_of("enclosure").unwrap_or_default();
+    let sep = e.raw_text_of("separator").unwrap_or_default();
+    let enc = e.raw_text_of("enclosure").unwrap_or_default();
     let forced = flag(e, "enclosure_forced") || flag(e, "force_enclosure");
     let expr = if forced && !enc.is_empty() {
         let doubled = if flag(e, "enclosure_fix_disabled") {
