@@ -2287,7 +2287,7 @@ fn normaliser(s: &Step) -> Result<Vec<StepDef>, String> {
     let mut columns = Vec::new();
     for f in fields(e) {
         let name = txt(f, "name").ok_or("a field without a name")?;
-        let label = txt(f, "value").unwrap_or(name);
+        let label = f.raw_text_of("value").unwrap_or(name);
         let norm = txt(f, "norm").ok_or_else(|| format!("field `{name}` has no new field"))?;
         columns.push((name.to_string(), label.to_string(), norm.to_string()));
     }
@@ -2734,3 +2734,7 @@ mod tests {
 #[cfg(test)]
 #[path = "regex_eval_tests.rs"]
 mod regex_eval_tests;
+
+#[cfg(test)]
+#[path = "hop_normaliser_label_spaces_tests.rs"]
+mod hop_normaliser_label_spaces_tests;
