@@ -298,10 +298,10 @@ pub fn run(
             return Err(writer.failure());
         }
         #[cfg(feature = "fault-injection")]
-        pause("HOPPIN_TEST_INCREMENTAL_PREPARED")?;
+        pause("HOPPIN_TEST_INCREMENTAL_PREPARED", sequence)?;
         report.rows += writer.commit()?;
         #[cfg(feature = "fault-injection")]
-        pause("HOPPIN_TEST_INCREMENTAL_COMMITTED")?;
+        pause("HOPPIN_TEST_INCREMENTAL_COMMITTED", sequence)?;
         report.batches += 1;
         since = Some(mark);
     }
@@ -325,7 +325,16 @@ fn validate_mark(mark: &Mark) -> Result<(), String> {
 }
 
 #[cfg(feature = "fault-injection")]
-fn pause(variable: &str) -> Result<(), String> {
+fn pause(variable: &str, sequence: u64) -> Result<(), String> {
+    if let Some(target) = std::env::var_os("HOPPIN_TEST_INCREMENTAL_SEQUENCE") {
+        let target = target
+            .to_string_lossy()
+            .parse::<u64>()
+            .map_err(|_| "invalid fault injection sequence".to_string())?;
+        if target != sequence {
+            return Ok(());
+        }
+    }
     if let Some(path) = std::env::var_os(variable) {
         std::fs::write(path, b"ready").map_err(|error| error.to_string())?;
         loop {
