@@ -283,6 +283,8 @@ A mapping editor like Talend's tMap in the web GUI.
 
 ## Phase 13 — Stability and production operations (1.0.0)
 
+- Prometheus run metrics are available at `GET /metrics`; see [monitoring](docs/monitoring.md). Audit logs and schedule-failure notifications remain planned.
+
 - [ ] Official Docker image (minimal, non-root, scanned in CI; Hop pain point)
 - [ ] Windows service, systemd and launchd setups for `hoppin serve`
 - [ ] Audit log, Prometheus metrics, failure notifications for scheduled runs

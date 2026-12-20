@@ -596,6 +596,7 @@ async fn start_job(
     list.drain(..excess);
     drop(list);
     let handle = tokio::runtime::Handle::current();
+    let metrics = crate::metrics::start_run();
     std::thread::spawn(move || {
         // Passwords kept in the credential store for what was not typed.
         let secrets = crate::secret::fill(&p, &secrets);
@@ -622,6 +623,7 @@ async fn start_job(
             // Best effort: the answer stays in memory either way.
             let _ = handle.block_on(s.finish(id, &a));
         }
+        metrics.finish(&a);
         *job.answer.lock().expect("not poisoned") = Some(a);
     });
     id
@@ -1567,6 +1569,7 @@ when = "false"
 
     #[tokio::test(flavor = "multi_thread")]
     async fn started_runs_report_counts_then_the_answer() {
+        let previous_ok = crate::metrics::completed_ok();
         let (dir, p) = setup();
         let id = start(p, Vec::new(), dir.path().to_path_buf()).await;
         let mut st = status(id).await.unwrap();
@@ -1581,6 +1584,7 @@ when = "false"
         let a = st.answer.unwrap();
         assert_eq!(a.problem, None);
         assert_eq!(a.written, 3);
+        assert!(crate::metrics::completed_ok() > previous_ok);
         assert_eq!(st.counts.len(), 4);
         assert!(status(id + 1000).await.is_none());
 
