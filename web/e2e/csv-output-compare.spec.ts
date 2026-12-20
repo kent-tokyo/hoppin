@@ -62,3 +62,21 @@ test('matches CSV records by key and rejects duplicates', async ({page}) => {
   await page.getByLabel('Match records').selectOption('order');
   await expect(page.getByRole('alert')).toHaveCount(0);
 });
+
+test('compares large CSV files on the server and reports temporary storage', async ({page}) => {
+  await page.goto('/#/output-compare');
+  await page.evaluate(() => localStorage.setItem('hoppin.locale', 'en'));
+  await page.reload();
+  await page.getByLabel('Comparison mode').selectOption('csv');
+  await page.getByLabel('Match records').selectOption('key');
+  await page.getByLabel('Key column name').fill('id');
+  const padding = 'x'.repeat(2_100_000);
+  await page.getByLabel('Before', {exact:true}).setInputFiles({name:'before.csv', mimeType:'text/csv', buffer:Buffer.from(`id,value\n1,${padding}\n2,old\n`)});
+  await page.getByLabel('After', {exact:true}).setInputFiles({name:'after.csv', mimeType:'text/csv', buffer:Buffer.from(`id,value\n2,new\n1,${padding}\n`)});
+  await expect(page.getByText(/temporarily stored on the Hoppin server/)).toBeVisible();
+  await page.getByRole('button', {name:'Compare', exact:true}).click();
+  await expect(page.getByRole('status')).toHaveText('Different items: 1. Showing 1.');
+  const difference = page.getByRole('row').filter({hasText:'old'});
+  await expect(difference).toContainText('new');
+  await expect(difference).toContainText('2');
+});

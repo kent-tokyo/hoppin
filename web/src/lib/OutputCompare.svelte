@@ -1,7 +1,8 @@
 <script lang="ts">
   import { i18n } from './i18n.svelte';
   import { compareCsvFiles, type CsvComparison } from './csvOutputCompare';
-  import { compareOutputFiles, MAX_LINE_DISPLAY, OutputCompareError, type Comparison } from './outputCompare';
+  import { compareCsvOnServer } from './serverCsvCompare';
+  import { compareOutputFiles, MAX_LINE_DISPLAY, MAX_OUTPUT_BYTES, OutputCompareError, type Comparison } from './outputCompare';
 
   const t = i18n.t;
   let before = $state<File | null>(null);
@@ -14,12 +15,18 @@
   let keyColumn = $state('');
   let error = $state('');
   let running = $state(false);
+  let serverCompare = $state(false);
+  let serverUsed = $state(false);
+  let controller: AbortController | null = null;
   let request = 0;
 
   function choose(which: 'before' | 'after', file: File | null) {
     if (which === 'before') before = file;
     else after = file;
     request++;
+    controller?.abort();
+    controller = null;
+    serverUsed = false;
     result = null;
     csvResult = null;
     error = '';
@@ -28,6 +35,9 @@
 
   function resetComparison() {
     request++;
+    controller?.abort();
+    controller = null;
+    serverUsed = false;
     result = null;
     csvResult = null;
     error = '';
@@ -43,7 +53,12 @@
     error = '';
     try {
       if (mode === 'csv') {
-        const answer = await compareCsvFiles(before, after, separator, matching === 'key' ? keyColumn : undefined);
+        const useServer = serverCompare || before.size > MAX_OUTPUT_BYTES || after.size > MAX_OUTPUT_BYTES;
+        serverUsed = useServer;
+        controller = useServer ? new AbortController() : null;
+        const answer = useServer
+          ? await compareCsvOnServer(before, after, separator, matching === 'key' ? keyColumn : undefined, controller?.signal)
+          : await compareCsvFiles(before, after, separator, matching === 'key' ? keyColumn : undefined);
         if (id === request) csvResult = answer;
       } else {
         const answer = await compareOutputFiles(before, after);
@@ -90,9 +105,13 @@
           <option value="key">{t('outputDiff.matchKey')}</option>
         </select>
       </label>
+      <label><input type="checkbox" bind:checked={serverCompare} onchange={resetComparison} /> {t('outputDiff.csvServerOption')}</label>
       {#if matching === 'key'}
         <label>{t('outputDiff.keyColumn')} <input type="text" bind:value={keyColumn} oninput={resetComparison} /></label>
       {/if}
+    {/if}
+    {#if mode === 'csv' && (serverCompare || (before?.size ?? 0) > MAX_OUTPUT_BYTES || (after?.size ?? 0) > MAX_OUTPUT_BYTES)}
+      <p>{t('outputDiff.csvServerNotice')}</p>
     {/if}
     <label>{t('outputDiff.before')} <input type="file" onchange={e => choose('before', e.currentTarget.files?.[0] ?? null)} /></label>
     <label>{t('outputDiff.after')} <input type="file" onchange={e => choose('after', e.currentTarget.files?.[0] ?? null)} /></label>
@@ -105,13 +124,13 @@
     {:else}
       <p role="status">{t('outputDiff.csvCount', { n: i18n.number(csvResult.differing), shown: i18n.number(csvResult.differences.length) })}</p>
       {#if !csvResult.headersMatch}<p>{t('outputDiff.headersDiffer')}</p>{/if}
-      <p>{t('outputDiff.csvClipped')}</p>
-      {#if matching === 'key'}<p>{t('outputDiff.keyRows')}</p>{/if}
+      <p>{t(serverUsed ? 'outputDiff.csvServerClipped' : 'outputDiff.csvClipped')}</p>
+      {#if matching === 'key' && !serverUsed}<p>{t('outputDiff.keyRows')}</p>{/if}
       <div class="table-wrap"><table>
         <thead><tr><th scope="col">{t('outputDiff.record')}</th>{#if matching === 'key'}<th scope="col">{t('outputDiff.keyValue')}</th>{/if}<th scope="col">{t('outputDiff.column')}</th><th scope="col">{t('outputDiff.before')}</th><th scope="col">{t('outputDiff.after')}</th></tr></thead>
         <tbody>{#each csvResult.differences as d, index (index)}
           <tr>
-            <th scope="row">{d.row === null ? t('outputDiff.header') : d.row}</th>
+            <th scope="row">{d.kind === 'header' ? t('outputDiff.header') : d.row ?? '—'}</th>
             {#if matching === 'key'}<td>{#if d.key !== undefined}<code>{display(d.key)}</code>{/if}</td>{/if}
             <td>{#if d.column !== null}{#if d.name !== null}<code>{display(d.name)}</code> {/if}(#{d.column}){/if}</td>
             <td>{#if d.before === null}<i>{t('outputDiff.missing')}</i>{:else if d.kind === 'missing-after'}<i>{t('outputDiff.present')}</i>{:else}<code>{display(d.before)}</code>{/if}</td>
