@@ -40,6 +40,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Hop Set Value Constant without configured fields now imports as a step that fails on the first row, matching Hop; runtime metadata injection remains unsupported.
 - The web server can emit opt-in, best-effort structured HTTP request logs without request data.
 
 - Hop String Cut import now uses Hop's UTF-16 positions, negative offsets and boundary rules. Cuts that split a surrogate pair are reported as errors because Hoppin cannot represent the resulting unpaired surrogate.

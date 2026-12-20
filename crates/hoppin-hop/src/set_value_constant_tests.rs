@@ -70,3 +70,19 @@ fn rejects_masks_and_duplicate_fields() {
         assert!(err.contains(expected), "{err}");
     }
 }
+
+#[test]
+fn empty_constant_fields_fail_on_first_row_but_allow_an_empty_stream() {
+    let xml = r#"<pipeline><info><name>empty</name></info><transform><name>set</name><type>SetValueConstant</type><fields/></transform></pipeline>"#;
+    let file = HopFile::parse(xml.as_bytes()).unwrap();
+    let mut notes = Vec::new();
+    let steps = crate::set_value_constant::import(&file.steps[0], &mut notes).unwrap();
+    assert_eq!(steps.len(), 1);
+    assert!(matches!(
+        steps[0].kind,
+        hoppin_engine::definition::StepKind::Abort { threshold: 0, .. }
+    ));
+    assert!(notes.iter().any(|n| n.contains("metadata injection")));
+    // The engine's abort step is tested independently for its zero-row and
+    // first-row behavior; this checks that import chooses that behavior.
+}

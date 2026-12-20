@@ -9,7 +9,17 @@ pub(crate) fn import(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>, 
         .map(|e| e.children_named("field").collect::<Vec<_>>())
         .unwrap_or_default();
     if fields.is_empty() {
-        return Err("no fields selected".into());
+        // Hop initializes this transform on the first input row and fails
+        // when no fields are configured; an empty stream succeeds.
+        notes.push(format!("{}: no constant fields are configured; execution fails if a row arrives (metadata injection is not supported)", s.name));
+        return Ok(vec![StepDef {
+            name: s.name.clone(),
+            kind: StepKind::Abort {
+                threshold: 0,
+                message: Some("Set Value Constant has no fields selected".into()),
+            },
+            note: None,
+        }]);
     }
     let resolve = s
         .element
