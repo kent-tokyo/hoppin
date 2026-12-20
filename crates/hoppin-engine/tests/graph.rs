@@ -361,6 +361,61 @@ fn cancelled_runs_write_nothing() {
 }
 
 #[test]
+fn cancellation_interrupts_fixed_and_field_delays() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    };
+    for (case, setting) in [
+        ("fixed", "type = \"delay\"\nmillis = 5000"),
+        (
+            "field",
+            "type = \"delay-fields\"\namount = 0\nscale = 1\ntimeout-field = \"amount\"",
+        ),
+    ] {
+        let d = dir(&format!("delay-cancel-{case}"));
+        std::fs::write(d.join("in.csv"), "amount\n5000\n").unwrap();
+        let definition = parse(&format!(
+            r#"
+format = 1
+name = "delay cancel"
+[[steps]]
+name = "input"
+type = "csv-input"
+file = "in.csv"
+[[steps]]
+name = "delay"
+{setting}
+[[steps]]
+name = "output"
+type = "csv-output"
+file = "out.csv"
+"#
+        ))
+        .unwrap();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let options = RunOptions {
+            cancel: Some(cancel.clone()),
+            ..opts(&d)
+        };
+        let (send, recv) = mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            let _ = send.send(run(&definition, &options));
+        });
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        cancel.store(true, Ordering::Relaxed);
+        let result = recv
+            .recv_timeout(std::time::Duration::from_secs(2))
+            .expect("delay ignored cancellation");
+        assert_eq!(result.unwrap_err(), hoppin_engine::runner::CANCELLED);
+        worker.join().unwrap();
+        assert!(!d.join("out.csv").exists());
+        std::fs::remove_dir_all(d).unwrap();
+    }
+}
+
+#[test]
 fn every_rejected_row_goes_to_the_reject_file() {
     let d = dir("rejects");
     let mut csv = String::from("品名,数量\n");

@@ -2518,7 +2518,7 @@ pub(crate) fn transform(step: &StepDef) -> Result<Option<Box<dyn Transform + Sen
             .map_err(|e| format!("step `{}`: {e}", step.name))
     };
     Ok(match &step.kind {
-        StepKind::Delay { millis } => Some(Box::new(crate::transform::Delay(*millis))),
+        StepKind::Delay { millis } => Some(Box::new(crate::transform::Delay::new(*millis))),
         StepKind::DynamicDelay {
             amount,
             scale,

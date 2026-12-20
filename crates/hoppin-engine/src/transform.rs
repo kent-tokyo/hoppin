@@ -64,6 +64,14 @@ pub trait Transform {
 
     fn apply(&mut self, row: Row) -> Result<Outcome, DataError>;
 
+    /// Set once before execution for transforms that wait on external events.
+    fn set_control(
+        &mut self,
+        _stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+        _cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+    ) {
+    }
+
     /// Called once after the last row: the rows held back
     /// ([`Outcome::Hold`]), in order.
     fn finish(&mut self) -> Result<Rows<'_>, DataError> {
@@ -106,17 +114,62 @@ fn missing(name: &str, schema: &Schema) -> DataError {
     )
 }
 
-/// Keeps the named columns, in the given order.
-/// Delay each row before passing it downstream.
-pub struct Delay(pub u64);
+#[derive(Clone)]
+struct DelayControl {
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+}
 
+fn wait_delay(millis: u64, control: &Option<DelayControl>) -> bool {
+    use std::sync::atomic::Ordering;
+    let stopped = || {
+        control.as_ref().is_some_and(|c| {
+            c.stop.load(Ordering::Relaxed)
+                || c.cancel.as_ref().is_some_and(|v| v.load(Ordering::Relaxed))
+        })
+    };
+    let mut remaining = std::time::Duration::from_millis(millis);
+    while !remaining.is_zero() {
+        if stopped() {
+            return false;
+        }
+        let chunk = remaining.min(std::time::Duration::from_millis(50));
+        std::thread::sleep(chunk);
+        remaining = remaining.saturating_sub(chunk);
+    }
+    !stopped()
+}
+
+/// Delay each row before passing it downstream.
+pub struct Delay {
+    millis: u64,
+    control: Option<DelayControl>,
+}
+impl Delay {
+    pub fn new(millis: u64) -> Self {
+        Self {
+            millis,
+            control: None,
+        }
+    }
+}
 impl Transform for Delay {
+    fn set_control(
+        &mut self,
+        stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+        cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+    ) {
+        self.control = Some(DelayControl { stop, cancel });
+    }
     fn output_schema(&mut self, input: &Schema) -> Result<Schema, DataError> {
         Ok(input.clone())
     }
     fn apply(&mut self, row: Row) -> Result<Outcome, DataError> {
-        std::thread::sleep(std::time::Duration::from_millis(self.0));
-        Ok(Outcome::Keep(row))
+        Ok(if wait_delay(self.millis, &self.control) {
+            Outcome::Keep(row)
+        } else {
+            Outcome::Skip
+        })
     }
 }
 
@@ -128,6 +181,7 @@ pub struct DynamicDelay {
     scale_field: Option<String>,
     timeout_index: Option<usize>,
     scale_index: Option<usize>,
+    control: Option<DelayControl>,
 }
 
 impl DynamicDelay {
@@ -144,11 +198,19 @@ impl DynamicDelay {
             scale_field,
             timeout_index: None,
             scale_index: None,
+            control: None,
         }
     }
 }
 
 impl Transform for DynamicDelay {
+    fn set_control(
+        &mut self,
+        stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+        cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+    ) {
+        self.control = Some(DelayControl { stop, cancel });
+    }
     fn output_schema(&mut self, input: &Schema) -> Result<Schema, DataError> {
         let lookup = |name: &Option<String>| {
             name.as_ref()
@@ -221,8 +283,11 @@ impl Transform for DynamicDelay {
             .checked_mul(scale)
             .filter(|n| *n <= i64::MAX as u64)
             .ok_or_else(|| error("delay is too large"))?;
-        std::thread::sleep(std::time::Duration::from_millis(millis));
-        Ok(Outcome::Keep(row))
+        Ok(if wait_delay(millis, &self.control) {
+            Outcome::Keep(row)
+        } else {
+            Outcome::Skip
+        })
     }
 }
 
@@ -2205,7 +2270,7 @@ mod delay_tests {
 
     #[test]
     fn delay_waits_for_each_row_and_preserves_it() {
-        let mut delay = Delay(15);
+        let mut delay = Delay::new(15);
         let schema = Schema::new(vec![]);
         assert_eq!(delay.output_schema(&schema).unwrap(), schema);
         let row = Row {
