@@ -366,7 +366,7 @@ const en = {
   'pe.role.transform': 'Transforms',
   'pe.role.output': 'Outputs',
   'pe.paletteHint': 'Click to add. With a step selected, the new step is connected after it.',
-  'pe.paletteSearch': "Find a step",
+  'pe.paletteSearch': "Find a step in any supported language",
   'pe.empty.title': 'Build a pipeline',
   'pe.empty.body': 'Add an input from the list on the left, or open a Hoppin pipeline file (.toml) or an Apache Hop pipeline (.hpl) or workflow (.hwf).',
   'pe.empty.wfTitle': 'Build a workflow',
@@ -1059,7 +1059,7 @@ const ja: Dict = {
   'pe.role.transform': '変換',
   'pe.role.output': '出力',
   'pe.paletteHint': 'クリックで追加します。ステップを選択中なら、その後ろにつなぎます。',
-  'pe.paletteSearch': "ステップを探す",
+  'pe.paletteSearch': "ステップを各言語で探す",
   'pe.empty.title': 'パイプラインを作成',
   'pe.empty.body': '左の一覧から入力を追加するか、Hoppin のパイプライン（.toml）や Apache Hop のパイプライン（.hpl）・ワークフロー（.hwf）を開いてください。',
   'pe.empty.wfTitle': 'ワークフローを作る',
@@ -1749,7 +1749,7 @@ const zhHans: Dict = {
   'pe.role.transform': '转换',
   'pe.role.output': '输出',
   'pe.paletteHint': '点击即可添加。选中某个步骤时，新步骤会接在它后面。',
-  'pe.paletteSearch': "查找步骤",
+  'pe.paletteSearch': "使用任意支持的语言查找步骤",
   'pe.empty.title': '创建管道',
   'pe.empty.body': '从左侧列表添加输入，或打开 Hoppin 管道文件（.toml）或 Apache Hop 管道（.hpl）或工作流（.hwf）。',
   'pe.empty.wfTitle': '创建工作流',
@@ -2439,7 +2439,7 @@ const zhHant: Dict = {
   'pe.role.transform': '轉換',
   'pe.role.output': '輸出',
   'pe.paletteHint': '點選即可新增。選取某個步驟時，新步驟會接在它後面。',
-  'pe.paletteSearch': "搜尋步驟",
+  'pe.paletteSearch': "使用任一支援的語言搜尋步驟",
   'pe.empty.title': '建立管線',
   'pe.empty.body': '從左側清單新增輸入，或開啟 Hoppin 管線檔（.toml）或 Apache Hop 管線（.hpl）或工作流程（.hwf）。',
   'pe.empty.wfTitle': '建立工作流程',
@@ -3129,7 +3129,7 @@ const ko: Dict = {
   'pe.role.transform': '변환',
   'pe.role.output': '출력',
   'pe.paletteHint': '클릭하면 추가됩니다. 단계를 선택한 상태라면 그 뒤에 연결됩니다.',
-  'pe.paletteSearch': "단계 찾기",
+  'pe.paletteSearch': "지원되는 언어로 단계 찾기",
   'pe.empty.title': '파이프라인 만들기',
   'pe.empty.body': '왼쪽 목록에서 입력을 추가하거나, Hoppin 파이프라인 파일(.toml) 또는 Apache Hop 파이프라인(.hpl)이나 워크플로(.hwf)를 여세요.',
   'pe.empty.wfTitle': '워크플로 만들기',
@@ -3467,6 +3467,17 @@ const ko: Dict = {
 };
 
 const DICTS: Record<Locale, Dict> = { en, ja, 'zh-Hans': zhHans, 'zh-Hant': zhHant, ko };
+
+/** Search the actual labels in every supported locale without changing the UI language.
+ * Workflow-specific action labels take precedence over pipeline labels, just
+ * as they do when rendering the palette. Missing labels use the type name. */
+export function stepSearchLabels(type: string, kind: 'pipeline' | 'workflow'): string[] {
+  const action = `act.${type}`;
+  const key = kind === 'workflow' && action in en ? action : `st.${type}`;
+  const fallback = (en as Record<string, string>)[key] ?? type;
+  return LOCALES.map(locale => (DICTS[locale] as Record<string, string>)[key] ?? fallback);
+}
+
 
 const STORAGE_KEY = 'hoppin.locale';
 

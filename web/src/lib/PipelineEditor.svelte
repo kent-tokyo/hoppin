@@ -27,7 +27,7 @@
     FlaskConical,
     ListFilter,
   } from '@lucide/svelte';
-  import { i18n } from './i18n.svelte';
+  import { i18n, stepSearchLabels } from './i18n.svelte';
   import { listenForDrops } from './drop';
   import { History as Changes } from './history';
   import { definitionDiff, type DiffLine } from './definitionDiff';
@@ -1726,7 +1726,7 @@
       />
       {#each ROLES as role (role)}
         {@const shown = types.filter(
-          (x) => x.role === role && x.kind === kind && matchesAll(paletteQuery, label(x.type), x.type),
+          (x) => x.role === role && x.kind === kind && matchesAll(paletteQuery, x.type, ...stepSearchLabels(x.type, x.kind)),
         )}
         {#if shown.length}<h2>{t(`pe.role.${role}`)}</h2>{/if}
         <ul>
