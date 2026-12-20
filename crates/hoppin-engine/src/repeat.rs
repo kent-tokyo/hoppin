@@ -18,6 +18,8 @@ pub enum Take {
     First,
     /// When the condition holds (`source = 'A'`).
     When(String),
+    /// Hop: use the source for the first row or when an indicator matches.
+    HopWhen { indicator: String, value: String },
 }
 
 impl Take {
@@ -34,6 +36,9 @@ impl Take {
             Take::NotNull => "not-null".into(),
             Take::First => "first".into(),
             Take::When(c) => c.clone(),
+            Take::HopWhen { indicator, value } => {
+                format!("hop-indicator({indicator:?}, {value:?})")
+            }
         }
     }
 }
@@ -52,6 +57,7 @@ pub struct Repeat {
     gi: Vec<usize>,
     /// Per column: source position, target position, condition.
     at: Vec<(usize, usize, Option<crate::expr::Expr>)>,
+    indicators: Vec<Option<usize>>,
     key: Option<Vec<Value>>,
     last: Vec<Value>,
 }
@@ -63,6 +69,7 @@ impl Repeat {
             columns,
             gi: Vec::new(),
             at: Vec::new(),
+            indicators: Vec::new(),
             key: None,
             last: Vec::new(),
         })
@@ -84,6 +91,7 @@ impl Transform for Repeat {
             .collect::<Result<_, _>>()?;
         let mut out = input.clone();
         self.at.clear();
+        self.indicators.clear();
         for c in &self.columns {
             let from = find(&c.from, input)?;
             let to = match out.index_of(&c.to) {
@@ -104,6 +112,19 @@ impl Transform for Repeat {
                 }
                 _ => None,
             };
+            let indicator = match &c.take {
+                Take::HopWhen { indicator, .. } => {
+                    let i = find(indicator, input)?;
+                    if input.fields[i].ty != hoppin_core::data::DataType::String {
+                        return Err(err(format!(
+                            "repeat: Hop indicator `{indicator}` must be text"
+                        )));
+                    }
+                    Some(i)
+                }
+                _ => None,
+            };
+            self.indicators.push(indicator);
             self.at.push((from, to, cond));
         }
         self.last = vec![Value::Null; self.at.len()];
@@ -122,6 +143,11 @@ impl Transform for Repeat {
             .iter()
             .map(|(f, _, _)| row.values[*f].clone())
             .collect();
+        let indicators: Vec<Option<Value>> = self
+            .indicators
+            .iter()
+            .map(|index| index.map(|i| row.values[i].clone()))
+            .collect();
         for (k, (c, (_, to, cond))) in self.columns.iter().zip(&self.at).enumerate() {
             let take = match (&c.take, cond) {
                 (Take::NotNull, _) => !source[k].is_null(),
@@ -133,6 +159,24 @@ impl Transform for Repeat {
                     )
                 })?,
                 (Take::When(_), None) => false,
+                (Take::HopWhen { indicator, value }, _) => {
+                    let indicator_value = match indicators[k].as_ref() {
+                        Some(Value::Text(text)) if !text.is_empty() => text,
+                        Some(Value::Null) | Some(Value::Text(_)) => {
+                            return Err(DataError::new(
+                                Location::default().with_row(row.row),
+                                format!("repeat: no indicator value in `{indicator}`"),
+                            ));
+                        }
+                        _ => {
+                            return Err(DataError::new(
+                                Location::default().with_row(row.row),
+                                format!("repeat: Hop indicator `{indicator}` must be text"),
+                            ));
+                        }
+                    };
+                    first || indicator_value == value
+                }
             };
             if take {
                 self.last[k] = source[k].clone();
@@ -188,6 +232,84 @@ mod tests {
                 }
             })
             .collect()
+    }
+
+    #[test]
+    fn hop_indicator_definition_requires_both_fields() {
+        let base = "[[steps]]\nname = \"repeat\"\ntype = \"repeat\"\n";
+        for bad in [
+            "columns = [{ from = \"x\", hop-indicator = \"flag\" }]",
+            "columns = [{ from = \"x\", hop-value = \"A\" }]",
+            "columns = [{ from = \"x\", hop-indicator = \"flag\", hop-value = \"A\", when = \"first\" }]",
+        ] {
+            assert!(crate::definition::parse(&format!("{base}{bad}\n")).is_err());
+        }
+    }
+
+    #[test]
+    fn hop_indicator_initializes_every_group_and_rejects_missing_marker() {
+        let schema = Schema::new(vec![
+            Field::new("entity", DataType::String),
+            Field::new("value", DataType::String),
+            Field::new("marker", DataType::String),
+        ]);
+        let column = RepeatColumn {
+            to: "out".into(),
+            from: "value".into(),
+            take: Take::HopWhen {
+                indicator: "marker".into(),
+                value: "A".into(),
+            },
+        };
+        let mut repeat = Repeat::new(vec!["entity".into()], vec![column.clone()]).unwrap();
+        repeat.output_schema(&schema).unwrap();
+        for (entity, value, marker, expected) in [
+            ("JP", "first", "B", "first"),
+            ("JP", "ignored", "B", "first"),
+            ("JP", "changed", "A", "changed"),
+            ("US", "initial", "B", "initial"),
+        ] {
+            let row = Row {
+                row: 1,
+                values: vec![
+                    Value::Text(entity.into()),
+                    Value::Text(value.into()),
+                    Value::Text(marker.into()),
+                ],
+            };
+            let Outcome::Keep(out) = repeat.apply(row).unwrap() else {
+                panic!()
+            };
+            assert_eq!(out.values[3], Value::Text(expected.into()));
+        }
+        for marker in [Value::Null, Value::Text("".into())] {
+            let row = Row {
+                row: 1,
+                values: vec![
+                    Value::Text("new".into()),
+                    Value::Text("value".into()),
+                    marker,
+                ],
+            };
+            assert!(
+                repeat
+                    .apply(row)
+                    .unwrap_err()
+                    .to_string()
+                    .contains("indicator")
+            );
+        }
+        let invalid_schema = Schema::new(vec![
+            Field::new("entity", DataType::String),
+            Field::new("value", DataType::String),
+            Field::new("marker", DataType::Integer),
+        ]);
+        assert!(
+            Repeat::new(vec!["entity".into()], vec![column])
+                .unwrap()
+                .output_schema(&invalid_schema)
+                .is_err()
+        );
     }
 
     #[test]

@@ -2891,19 +2891,36 @@ fn parse_step(t: &Table, n: usize) -> Result<StepDef, String> {
                     }
                 };
                 for k in t.keys() {
-                    if !matches!(k.as_str(), "to" | "from" | "when") {
+                    if !matches!(
+                        k.as_str(),
+                        "to" | "from" | "when" | "hop-indicator" | "hop-value"
+                    ) {
                         return Err(format!(
-                            "{what}: columns[{n}] has an unknown key `{k}` (keys: to, from, when)"
+                            "{what}: columns[{n}] has an unknown key `{k}` (keys: to, from, when, hop-indicator, hop-value)"
                         ));
                     }
                 }
                 let from = s("from")?.ok_or_else(|| {
                     format!("{what}: columns[{n}] needs `from` (the column to repeat)")
                 })?;
+                let indicator = s("hop-indicator")?;
+                let indicator_value = s("hop-value")?;
+                let when = s("when")?;
+                let take = match (indicator, indicator_value, when) {
+                    (Some(indicator), Some(value), None) if !indicator.is_empty() => {
+                        crate::repeat::Take::HopWhen { indicator, value }
+                    }
+                    (None, None, when) => crate::repeat::Take::parse(&when.unwrap_or_default()),
+                    _ => {
+                        return Err(format!(
+                            "{what}: columns[{n}] needs both `hop-indicator` and `hop-value`, without `when`"
+                        ));
+                    }
+                };
                 columns.push(crate::repeat::RepeatColumn {
                     to: s("to")?.unwrap_or_else(|| from.clone()),
                     from,
-                    take: crate::repeat::Take::parse(&s("when")?.unwrap_or_default()),
+                    take,
                 });
             }
             if columns.is_empty() {
@@ -4227,13 +4244,20 @@ impl PipelineDef {
                     }
                     let items: Vec<String> = columns
                         .iter()
-                        .map(|c| {
-                            format!(
+                        .map(|c| match &c.take {
+                            crate::repeat::Take::HopWhen { indicator, value } => format!(
+                                "  {{ to = {}, from = {}, hop-indicator = {}, hop-value = {} }},",
+                                q(&c.to),
+                                q(&c.from),
+                                q(indicator),
+                                q(value)
+                            ),
+                            _ => format!(
                                 "  {{ to = {}, from = {}, when = {} }},",
                                 q(&c.to),
                                 q(&c.from),
                                 q(&c.take.text())
-                            )
+                            ),
                         })
                         .collect();
                     let _ = writeln!(o, "columns = [\n{}\n]", items.join("\n"));
