@@ -2438,15 +2438,17 @@ fn atomic_incremental_between_mysql_and_sqlite() {
             input_url,
             &[
                 &format!(
-                    "CREATE TABLE {input} (id INTEGER PRIMARY KEY, stamp INTEGER NOT NULL, payload TEXT NOT NULL)"
+                    "CREATE TABLE {input} (id BIGINT PRIMARY KEY, stamp INTEGER NOT NULL, payload TEXT NOT NULL)"
                 ),
-                &format!("INSERT INTO {input} VALUES (1,10,'a'),(2,10,'b'),(3,20,'c')"),
+                &format!(
+                    "INSERT INTO {input} VALUES (9007199254740992,10,'a'),(9007199254740993,10,'b'),(9007199254740994,10,'c')"
+                ),
             ],
         );
         sql(
             output_url,
             &[&format!(
-                "CREATE TABLE {output} (id INTEGER, stamp INTEGER, payload TEXT)"
+                "CREATE TABLE {output} (id BIGINT, stamp INTEGER, payload TEXT)"
             )],
         );
         let def = dir.join(format!("{label}.toml"));
@@ -2487,7 +2489,7 @@ table = '{output}'
         assert_eq!(code, Some(0), "{out}{err}");
         assert_eq!(
             out.replace("\r\n", "\n"),
-            "id,stamp,payload\n1,10,a\n2,10,b\n3,20,c\n"
+            "id,stamp,payload\n9007199254740992,10,a\n9007199254740993,10,b\n9007199254740994,10,c\n"
         );
         sql(input_url, &[&format!("DROP TABLE {input}")]);
         sql(output_url, &[&format!("DROP TABLE {output}")]);

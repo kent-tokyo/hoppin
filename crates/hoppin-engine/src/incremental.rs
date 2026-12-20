@@ -1,7 +1,7 @@
 //! Destination-backed checkpoints for ordered database batches.
 
 use hoppin_core::data::{Item, Value};
-use hoppin_core::sql::{Dialect, MergeMode};
+use hoppin_core::sql::{ColumnType, Dialect, MergeMode};
 
 use crate::checkpoint::{Kind, Mark, Point, Saved, Settings};
 use crate::db_step::{self, DbWriter, Write};
@@ -127,13 +127,21 @@ pub fn run(
         }
     }
     let runtime = db_step::runtime()?;
-    let (dialect, pk) = runtime.block_on(async {
+    let (dialect, pk, mysql_types) = runtime.block_on(async {
         let mut input = db_step::connect(input_url).await?;
         let pk = input
             .primary_key(input_table)
             .await
             .map_err(|e| e.to_string())?;
-        Ok::<_, String>((input.dialect(), pk))
+        let types = if input.dialect() == Dialect::MySql {
+            input
+                .column_types(input_table)
+                .await
+                .map_err(|e| e.to_string())?
+        } else {
+            Vec::new()
+        };
+        Ok::<_, String>((input.dialect(), pk, types))
     })?;
     let keys = if incremental_key.is_empty() {
         pk.clone()
@@ -183,7 +191,14 @@ pub fn run(
         )?;
         let sorting = std::iter::once(column)
             .chain(&settings.key)
-            .map(|name| format!("{} ASC NULLS FIRST", source_column(name)))
+            .map(|name| {
+                let column = source_column(name);
+                if dialect == Dialect::MySql {
+                    format!("{column} ASC")
+                } else {
+                    format!("{column} ASC NULLS FIRST")
+                }
+            })
             .collect::<Vec<_>>()
             .join(", ");
         let filter = condition.map_or(String::new(), |sql| format!(" WHERE {sql}"));
@@ -194,6 +209,7 @@ pub fn run(
                 let ident = source_column(name);
                 match dialect {
                     Dialect::Sqlite => format!("CAST({ident} AS TEXT), typeof({ident})"),
+                    Dialect::MySql => format!("CAST({ident} AS CHAR)"),
                     _ => format!("CAST({ident} AS TEXT)"),
                 }
             })
@@ -236,6 +252,12 @@ pub fn run(
                         Some(Value::Text(storage)) if storage == "text" => Kind::Text,
                         Some(Value::Text(storage)) if storage == "integer" => Kind::Number,
                         _ => return Err(format!("SQLite incremental cursor column `{column}` must contain an integer or text")),
+                    }
+                } else if dialect == Dialect::MySql {
+                    match mysql_types.iter().find(|(name, _)| name.eq_ignore_ascii_case(column)).map(|(_, ty)| ty) {
+                        Some(ColumnType::Integer) => Kind::Number,
+                        Some(ColumnType::Other | ColumnType::Date | ColumnType::Timestamp) => Kind::Text,
+                        _ => return Err(format!("MySQL incremental cursor column `{column}` must be integer, text, date or timestamp")),
                     }
                 } else {
                     Kind::Text
