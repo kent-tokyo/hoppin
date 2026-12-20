@@ -409,6 +409,31 @@ pub struct Aggregate {
     pub separator: Option<String>,
 }
 
+/// Decode an aggregate column while distinguishing a quoted `*` from count(*).
+fn aggregate_column(raw: &str) -> Result<(String, bool), String> {
+    let raw = raw.trim();
+    if let Some(body) = raw.strip_prefix('`') {
+        let body = body
+            .strip_suffix('`')
+            .ok_or("unclosed aggregate column name")?;
+        let mut chars = body.chars().peekable();
+        let mut column = String::new();
+        while let Some(c) = chars.next() {
+            if c == '`' {
+                if chars.next() != Some('`') {
+                    return Err("aggregate column backticks must be doubled".into());
+                }
+                column.push('`');
+            } else {
+                column.push(c);
+            }
+        }
+        Ok((column, true))
+    } else {
+        Ok((raw.to_string(), false))
+    }
+}
+
 impl Aggregate {
     /// Parses `sum(金額)`, `count()`, `count(*)`, `count(備考)`,
     /// `count_distinct(顧客)`, `avg(x)`, `min(x)`, `max(x)`, `first(x)`,
@@ -453,13 +478,13 @@ impl Aggregate {
                 AggFn::Percentile(_) => AggFn::Percentile(hundredths),
                 _ => AggFn::NearestRank(hundredths),
             };
-            let c = c.trim().trim_matches('`');
-            if c.is_empty() || c == "*" {
+            let (c, quoted) = aggregate_column(c)?;
+            if c.is_empty() || (!quoted && c == "*") {
                 return Err(format!("`{t}`: {name}() needs a column"));
             }
             return Ok(Aggregate {
                 func,
-                column: Some(c.to_string()),
+                column: Some(c),
                 separator: None,
             });
         }
@@ -473,17 +498,22 @@ impl Aggregate {
         } else {
             (inner, None)
         };
-        let col = col.trim_matches('`');
-        let column = match col {
-            "" | "*" if func == AggFn::Count => {
+        let (col, quoted) = aggregate_column(col)?;
+        let column = match col.as_str() {
+            "" if func == AggFn::Count && !quoted => {
                 func = AggFn::CountRows;
                 None
             }
-            "" | "*" => {
+            "*" if func == AggFn::Count && !quoted => {
+                func = AggFn::CountRows;
+                None
+            }
+            "" | "*" if !quoted => {
                 return Err(format!(
                     "`{t}`: {name}() needs a column, for example {name}(金額)"
                 ));
             }
+            "" => return Err(format!("`{t}`: {name}() needs a column")),
             c => Some(c.to_string()),
         };
         Ok(Aggregate {
@@ -1758,5 +1788,23 @@ mod tests {
             }
         );
         assert_eq!(Aggregate::parse("count(*)").unwrap().func, AggFn::CountRows);
+        let star = Aggregate::parse("count(`*`)").unwrap();
+        assert_eq!(star.func, AggFn::Count);
+        assert_eq!(star.column.as_deref(), Some("*"));
+        assert_eq!(
+            Aggregate::parse("sum(```sales```) ")
+                .unwrap()
+                .column
+                .as_deref(),
+            Some("`sales`")
+        );
+        assert_eq!(
+            Aggregate::parse("percentile(`a``b, c`, 50)")
+                .unwrap()
+                .column
+                .as_deref(),
+            Some("a`b, c")
+        );
+        assert!(Aggregate::parse("sum(`unclosed)").is_err());
     }
 }
