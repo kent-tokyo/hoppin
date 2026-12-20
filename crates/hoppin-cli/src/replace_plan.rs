@@ -1781,3 +1781,7 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "replace_plan_formal_test.rs"]
+mod formal_tests;
