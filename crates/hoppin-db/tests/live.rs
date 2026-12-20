@@ -1206,3 +1206,121 @@ async fn max_change_stops_a_truncated_month() {
         );
     }
 }
+
+#[tokio::test]
+async fn formal_replace_multiset_and_rerun() {
+    use std::fmt::Write as _;
+    let _guard = LOCK.lock().await;
+    let mut db = Db::connect("sqlite::memory:").await.unwrap();
+    let mut cases = String::new();
+    for mask in 0u8..8 {
+        reset(&mut db, "").await;
+        if mask & 4 != 0 {
+            db.execute("INSERT INTO \"売上明細\" VALUES ('202610', '2026-10-31', '本店', 100.00)")
+                .await
+                .unwrap();
+        }
+        let before = table_rows(&mut db).await;
+        let mut left = vec![("202611", (2026, 11, 3), "3", "10.00")];
+        if mask & 1 != 0 {
+            left.push(left[0]);
+        }
+        let mut right = vec![("202612", (2026, 12, 4), "4", "20.00")];
+        if mask & 2 != 0 {
+            right.push(right[0]);
+        }
+        let plan_left = plan_replace(
+            db.dialect(),
+            &target(),
+            &PeriodColumn::YearMonthText("対象月".into()),
+            &november(),
+            &meta("left"),
+        )
+        .unwrap();
+        let december = MonthSet::new([Period::month(2026, 12).unwrap()]);
+        let plan_right = plan_replace(
+            db.dialect(),
+            &target(),
+            &PeriodColumn::YearMonthText("対象月".into()),
+            &december,
+            &meta("right"),
+        )
+        .unwrap();
+        let record = |cases: &mut String, phase: &str, rows: &[Vec<Option<String>>]| {
+            write!(cases, "{mask} {phase}").unwrap();
+            for row in rows {
+                let value = match s(&row[2]) {
+                    "本店" => 0,
+                    "支店A" => 1,
+                    "支店B" => 2,
+                    "3" => 3,
+                    "4" => 4,
+                    x => panic!("unexpected shop {x}"),
+                };
+                write!(cases, " {}:{value}", s(&row[0])).unwrap();
+            }
+            writeln!(cases).unwrap();
+        };
+        record(&mut cases, "old", &before);
+        run_plan(
+            &mut db,
+            &plan_left,
+            &mut source(&left),
+            RunOptions::default(),
+        )
+        .await
+        .unwrap();
+        let first = table_rows(&mut db).await;
+        record(&mut cases, "left", &first);
+        run_plan(
+            &mut db,
+            &plan_left,
+            &mut source(&left),
+            RunOptions::default(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(table_rows(&mut db).await, first, "repeat mask={mask}");
+        run_plan(
+            &mut db,
+            &plan_right,
+            &mut source(&right),
+            RunOptions::default(),
+        )
+        .await
+        .unwrap();
+        let left_right = table_rows(&mut db).await;
+        record(&mut cases, "both", &left_right);
+        reset(&mut db, "").await;
+        if mask & 4 != 0 {
+            db.execute("INSERT INTO \"売上明細\" VALUES ('202610', '2026-10-31', '本店', 100.00)")
+                .await
+                .unwrap();
+        }
+        run_plan(
+            &mut db,
+            &plan_right,
+            &mut source(&right),
+            RunOptions::default(),
+        )
+        .await
+        .unwrap();
+        run_plan(
+            &mut db,
+            &plan_left,
+            &mut source(&left),
+            RunOptions::default(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(table_rows(&mut db).await, left_right, "order mask={mask}");
+        assert_eq!(
+            first.iter().filter(|r| s(&r[0]) == "202610").count(),
+            if mask & 4 != 0 { 2 } else { 1 }
+        );
+        assert_eq!(first.iter().filter(|r| s(&r[2]) == "3").count(), left.len());
+    }
+    if let Some(path) = std::env::var_os("HOPPIN_REPLACE_CASES") {
+        std::fs::write(path, cases).unwrap();
+    }
+}
