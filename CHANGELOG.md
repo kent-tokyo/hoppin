@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Git support
+
+- `hoppin git status` shows staged, unstaged and untracked definition candidates without modifying the worktree.
+
 ### Changed
 
 - Hop Select Values timestamp conversion accepts ordinary JDBC timestamps before the configured mask. Java overflow normalization and time-zone behavior are not yet reproduced and are reported on import.

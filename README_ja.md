@@ -133,6 +133,8 @@ hoppin vars --env-file prod.env 月次.toml   # 実行時に使う値と、そ�
 
 詳しくは [パイプライン定義](docs/pipelines.ja.md)、[ワークフロー](docs/workflows.ja.md)、[パイプラインのテスト](docs/tests.ja.md)（`hoppin test`: ステップの行を期待する CSV と照合）。
 
+定義ファイル候補の Git 上の変更は `hoppin git status` で確認できます（[詳細](docs/git-status.ja.md)）。
+
 ## Python
 
 ```python
