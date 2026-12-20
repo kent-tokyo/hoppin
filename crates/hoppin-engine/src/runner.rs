@@ -1799,12 +1799,14 @@ fn map_text(k: &StepKind, f: &mut impl FnMut(&str) -> String) -> StepKind {
             column,
             separator,
             enclosure,
+            escape,
             into,
             keep,
         } => StepKind::HopFieldSplit {
             column: f(column),
             separator: f(separator),
             enclosure: f(enclosure),
+            escape: o(escape, f),
             into: into.iter().map(|v| f(v)).collect(),
             keep: *keep,
         },
@@ -2471,15 +2473,19 @@ pub(crate) fn transform(step: &StepDef) -> Result<Option<Box<dyn Transform + Sen
             column,
             separator,
             enclosure,
+            escape,
             into,
             keep,
-        } => Some(Box::new(crate::hop_field_split::HopFieldSplit::new(
-            column.clone(),
-            separator.clone(),
-            enclosure.clone(),
-            into.clone(),
-            *keep,
-        ))),
+        } => Some(Box::new(
+            crate::hop_field_split::HopFieldSplit::new(
+                column.clone(),
+                separator.clone(),
+                enclosure.clone(),
+                into.clone(),
+                *keep,
+            )
+            .with_escape(escape.clone()),
+        )),
         StepKind::CsvFields { columns, header } => Some(Box::new(
             crate::transform::CsvFields::new(columns.clone(), *header),
         )),

@@ -40,10 +40,44 @@ fn split(text: &str, separator: &str, enclosure: &str) -> Vec<String> {
     output
 }
 
+/// Hop's escape-only path joins fragments after an escaped delimiter. Like
+/// Java String.split, trailing empty fragments are discarded before joining.
+fn split_escaped(text: &str, separator: &str, escape: &str) -> Vec<String> {
+    let mut chunks: Vec<&str> = text.split(separator).collect();
+    if !text.is_empty() {
+        while chunks.last() == Some(&"") {
+            chunks.pop();
+        }
+    }
+    let mut out: Vec<String> = Vec::new();
+    let mut join_next = false;
+    for chunk in chunks {
+        let join_previous = join_next;
+        join_next = false;
+        let mut current = if chunk == escape {
+            join_next = true;
+            separator.to_string()
+        } else if let Some(prefix) = chunk.strip_suffix(escape) {
+            join_next = true;
+            format!("{prefix}{separator}")
+        } else {
+            chunk.to_string()
+        };
+        if join_previous {
+            let mut previous = out.pop().unwrap_or_default();
+            previous.push_str(&current);
+            current = previous;
+        }
+        out.push(current);
+    }
+    out
+}
+
 pub struct HopFieldSplit {
     column: String,
     separator: String,
     enclosure: String,
+    escape: Option<String>,
     into: Vec<String>,
     keep: bool,
     index: usize,
@@ -60,18 +94,27 @@ impl HopFieldSplit {
             column,
             separator,
             enclosure,
+            escape: None,
             into,
             keep,
             index: 0,
         }
     }
+    pub fn with_escape(mut self, escape: Option<String>) -> Self {
+        self.escape = escape;
+        self
+    }
 }
 impl Transform for HopFieldSplit {
     fn output_schema(&mut self, input: &Schema) -> Result<Schema, DataError> {
-        if self.separator.is_empty() || self.enclosure.is_empty() || self.into.is_empty() {
+        if self.separator.is_empty()
+            || self.into.is_empty()
+            || (self.enclosure.is_empty() && self.escape.as_deref().is_none_or(str::is_empty))
+            || (!self.enclosure.is_empty() && self.escape.as_deref().is_some_and(|s| !s.is_empty()))
+        {
             return Err(DataError::new(
                 Location::default(),
-                "field split requires a separator, enclosure and output fields",
+                "field split requires a separator, output fields and exactly one of enclosure or escape",
             ));
         }
         self.index = input.index_of(&self.column).ok_or_else(|| {
@@ -101,17 +144,21 @@ impl Transform for HopFieldSplit {
     fn apply(&mut self, mut row: Row) -> Result<Outcome, DataError> {
         let values = match &row.values[self.index] {
             Value::Null => Vec::new(),
-            v => split(&v.to_string(), &self.separator, &self.enclosure)
-                .into_iter()
-                .take(self.into.len())
-                .map(|s| {
-                    if s.is_empty() {
-                        Value::Null
-                    } else {
-                        Value::Text(s)
-                    }
-                })
-                .collect::<Vec<_>>(),
+            v => if let Some(escape) = self.escape.as_deref().filter(|s| !s.is_empty()) {
+                split_escaped(&v.to_string(), &self.separator, escape)
+            } else {
+                split(&v.to_string(), &self.separator, &self.enclosure)
+            }
+            .into_iter()
+            .take(self.into.len())
+            .map(|s| {
+                if s.is_empty() {
+                    Value::Null
+                } else {
+                    Value::Text(s)
+                }
+            })
+            .collect::<Vec<_>>(),
         };
         let mut values = values;
         values.resize(self.into.len(), Value::Null);
@@ -141,6 +188,20 @@ mod tests {
         assert_eq!(split("a|<<x|y>>|b", "|", "<<"), ["a"]); // unmatched multi-character enclosure
         assert_eq!(split("a|##x|y##|b", "|", "##"), ["a", "##x|y##", "b"]);
     }
+    #[test]
+    fn escaped_delimiters_follow_hop_rules() {
+        assert_eq!(
+            split_escaped(r"corp\, ltd,USD", ",", r"\"),
+            ["corp, ltd", "USD"]
+        );
+        assert_eq!(split_escaped(r"a\,b\,c,d", ",", r"\"), ["a,b,c", "d"]);
+        assert_eq!(split_escaped(r"a,\,b", ",", r"\"), ["a", ",b"]);
+        assert_eq!(split_escaped(r"a\,", ",", r"\"), ["a,"]);
+        assert_eq!(split_escaped("a,,", ",", r"\"), ["a"]);
+        assert_eq!(split_escaped("", ",", r"\"), [""]);
+        assert_eq!(split_escaped(r"a##||b||c", "||", "##"), ["a||b", "c"]);
+    }
+
     #[test]
     fn schema_order_empty_values_and_collisions() {
         let schema = Schema::new(vec![
