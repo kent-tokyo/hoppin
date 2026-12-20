@@ -1640,11 +1640,13 @@ fn map_text(k: &StepKind, f: &mut impl FnMut(&str) -> String) -> StepKind {
             aggregates,
             memory,
             line_number,
+            ignore_field,
         } => StepKind::GroupByAll {
             group: group.iter().map(|c| f(c)).collect(),
             aggregates: aggregates.iter().map(|(a, b)| (f(a), f(b))).collect(),
             memory: o(memory, f),
             line_number: o(line_number, f),
+            ignore_field: o(ignore_field, f),
         },
         StepKind::Unique { columns } => StepKind::Unique {
             columns: columns.iter().map(|c| f(c)).collect(),
@@ -2331,19 +2333,23 @@ pub(crate) fn transform(step: &StepDef) -> Result<Option<Box<dyn Transform + Sen
             aggregates,
             memory,
             line_number,
-        } => Some(Box::new(GroupByAll::new(
-            group.clone(),
-            aggregates
-                .iter()
-                .map(|(c, a)| {
-                    Aggregate::parse(a)
-                        .map(|a| (c.clone(), a))
-                        .map_err(|e| format!("step `{}`: aggregates.{c}: {e}", step.name))
-                })
-                .collect::<Result<_, _>>()?,
-            mem(memory)?,
-            line_number.clone(),
-        ))),
+            ignore_field,
+        } => Some(Box::new(
+            GroupByAll::new(
+                group.clone(),
+                aggregates
+                    .iter()
+                    .map(|(c, a)| {
+                        Aggregate::parse(a)
+                            .map(|a| (c.clone(), a))
+                            .map_err(|e| format!("step `{}`: aggregates.{c}: {e}", step.name))
+                    })
+                    .collect::<Result<_, _>>()?,
+                mem(memory)?,
+                line_number.clone(),
+            )
+            .with_ignore_field(ignore_field.clone()),
+        )),
         StepKind::Unique { columns } => Some(Box::new(Unique::new(columns.clone()))),
         StepKind::UniqueConsecutive { columns, count } => Some(Box::new(UniqueConsecutive::new(
             columns.clone(),
