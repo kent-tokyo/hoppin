@@ -152,6 +152,34 @@ table = "result"
     assert_eq!(record["step"], "cast");
     assert_eq!(record["schema"]["fields"][0]["name"], "id");
     assert!(record["row"].as_str().is_some_and(|row| !row.is_empty()));
+    let (code, listed, err) = hoppin(&[
+        "rejects",
+        "list",
+        "--run",
+        run_dir.to_str().unwrap(),
+        "--step",
+        "cast",
+        "--status",
+        "unresolved",
+        "--connection",
+        &format!("output={url}"),
+    ]);
+    assert_eq!(code, Some(0), "{listed}{err}");
+    assert!(listed.contains("\"id\":1"), "{listed}");
+    let corrections = dir.join("corrections.json");
+    std::fs::write(&corrections, r#"[{"id":1,"set":{"id":"23"}}]"#).unwrap();
+    let (code, out, err) = hoppin(&[
+        "rejects",
+        "replay-batch",
+        "--run",
+        run_dir.to_str().unwrap(),
+        "--pipeline",
+        def.to_str().unwrap(),
+        "--corrections",
+        corrections.to_str().unwrap(),
+    ]);
+    assert_eq!(code, Some(0), "{out}{err}");
+    assert!(out.contains("passes validation"), "{out}");
     let rejected = hoppin_engine::recovery::read_rejected_entry(&run_dir, 1).unwrap();
     assert_eq!(rejected.step, "cast");
     let mut corrected = rejected.row.clone().unwrap();
@@ -295,6 +323,33 @@ table = "result"
         let (code, out, err) = hoppin(&args);
         assert_eq!(code, Some(0), "{out}{err}");
     }
+    let batch_args = [
+        "rejects",
+        "replay-batch",
+        "--run",
+        run_dir.to_str().unwrap(),
+        "--pipeline",
+        def.to_str().unwrap(),
+        "--corrections",
+        corrections.to_str().unwrap(),
+        "--execute",
+    ];
+    for _ in 0..2 {
+        let (code, out, err) = hoppin(&batch_args);
+        assert_eq!(code, Some(0), "{out}{err}");
+    }
+    let (code, listed, err) = hoppin(&[
+        "rejects",
+        "list",
+        "--run",
+        run_dir.to_str().unwrap(),
+        "--status",
+        "resolved",
+        "--connection",
+        &format!("output={url}"),
+    ]);
+    assert_eq!(code, Some(0), "{listed}{err}");
+    assert!(listed.contains("\"id\":1"), "{listed}");
     let (code, out, err) = hoppin(&[
         "run",
         "--resume",

@@ -245,11 +245,17 @@ struct StoredReject {
 }
 
 /// Load one entry from a complete rejected-row journal.
-pub fn read_rejected_entry(dir: &Path, wanted: u64) -> Result<RejectedEntry, String> {
+fn read_rejected_entries_selected(
+    dir: &Path,
+    wanted: Option<u64>,
+) -> Result<Vec<RejectedEntry>, String> {
     use std::io::BufRead;
     let manifest: PreparedRun =
         serde_json::from_slice(&std::fs::read(dir.join("ready.json")).map_err(|e| e.to_string())?)
             .map_err(|e| e.to_string())?;
+    if manifest.rejected == 0 {
+        return Ok(Vec::new());
+    }
     let expected = manifest
         .reject_digest
         .as_ref()
@@ -259,7 +265,7 @@ pub fn read_rejected_entry(dir: &Path, wanted: u64) -> Result<RejectedEntry, Str
     }
     let file = std::fs::File::open(dir.join("rejects.jsonl")).map_err(|e| e.to_string())?;
     let mut previous = 0;
-    let mut found = None;
+    let mut found = Vec::new();
     for line in std::io::BufReader::new(file).lines() {
         let line = line.map_err(|e| e.to_string())?;
         let record: StoredReject = serde_json::from_str(&line).map_err(|e| e.to_string())?;
@@ -292,8 +298,8 @@ pub fn read_rejected_entry(dir: &Path, wanted: u64) -> Result<RejectedEntry, Str
             (None, None) => {}
             _ => return Err("rejected row does not match its schema".into()),
         }
-        if record.id == wanted {
-            found = Some(RejectedEntry {
+        if wanted.is_none_or(|id| id == record.id) {
+            found.push(RejectedEntry {
                 id: record.id,
                 step: record.step,
                 rejected: record.rejected,
@@ -308,7 +314,18 @@ pub fn read_rejected_entry(dir: &Path, wanted: u64) -> Result<RejectedEntry, Str
     if file_digest(&dir.join("rejects.jsonl"))? != *expected {
         return Err("reject journal changed while reading".into());
     }
-    found.ok_or_else(|| format!("rejected row {wanted} not found"))
+    Ok(found)
+}
+
+pub fn read_rejected_entries(dir: &Path) -> Result<Vec<RejectedEntry>, String> {
+    read_rejected_entries_selected(dir, None)
+}
+
+pub fn read_rejected_entry(dir: &Path, wanted: u64) -> Result<RejectedEntry, String> {
+    read_rejected_entries_selected(dir, Some(wanted))?
+        .into_iter()
+        .find(|entry| entry.id == wanted)
+        .ok_or_else(|| format!("rejected row {wanted} not found"))
 }
 
 /// A prepared output. Connection settings are supplied again when resuming.
@@ -589,7 +606,7 @@ pub fn apply_captured_run(
     Ok(applied)
 }
 
-fn committed_identity(url: &str, marker: &str) -> Result<Option<String>, String> {
+pub fn committed_identity(url: &str, marker: &str) -> Result<Option<String>, String> {
     runtime()?.block_on(async {
         let mut db = connect(url).await?;
         if !matches!(
