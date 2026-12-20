@@ -2574,6 +2574,78 @@ table = 'destination'
 }
 
 #[test]
+fn mysql_atomic_incremental_rejects_binary_cursor_before_writing() {
+    let Ok(url) = std::env::var("HOPPIN_TEST_MYSQL_URL") else {
+        return;
+    };
+    let suffix = std::process::id();
+    let input = format!("binary_input_{suffix}");
+    let output = format!("binary_output_{suffix}");
+    sql(
+        &url,
+        &[
+            &format!(
+                "CREATE TABLE {input} (id INTEGER PRIMARY KEY, stamp VARBINARY(10) NOT NULL) ENGINE=InnoDB"
+            ),
+            &format!("CREATE TABLE {output} (id INTEGER, stamp VARBINARY(10)) ENGINE=InnoDB"),
+            &format!("INSERT INTO {input} VALUES (1, X'FF')"),
+        ],
+    );
+    let dir = std::env::temp_dir().join(format!("hoppin-binary-cursor-{suffix}"));
+    std::fs::create_dir_all(&dir).unwrap();
+    let def = dir.join("pipeline.toml");
+    std::fs::write(
+        &def,
+        format!(
+            r#"
+name = "binary cursor"
+[[steps]]
+name = "input"
+type = "db-input"
+url = '{url}'
+table = '{input}'
+incremental = 'stamp'
+[[steps]]
+name = "output"
+type = "db-output"
+url = '{url}'
+table = '{output}'
+"#
+        ),
+    )
+    .unwrap();
+    let (code, out, err) = hoppin(&[
+        "run",
+        "--atomic-incremental",
+        "binary-cursor",
+        def.to_str().unwrap(),
+    ]);
+    assert_ne!(code, Some(0), "{out}{err}");
+    assert!(
+        err.contains("unsupported MySQL incremental cursor column `stamp`"),
+        "{out}{err}"
+    );
+    let (code, out, err) = hoppin(&[
+        "db",
+        "export",
+        "--url",
+        &url,
+        "--query",
+        &format!("SELECT COUNT(*) AS n FROM {output}"),
+    ]);
+    assert_eq!(code, Some(0), "{out}{err}");
+    assert_eq!(out.replace("\r\n", "\n"), "n\n0\n");
+    sql(
+        &url,
+        &[
+            &format!("DROP TABLE {output}"),
+            &format!("DROP TABLE {input}"),
+        ],
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn mysql_atomic_incremental_rejects_nontransactional_output() {
     let Ok(url) = std::env::var("HOPPIN_TEST_MYSQL_URL") else {
         return;

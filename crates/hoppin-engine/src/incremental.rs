@@ -1,7 +1,7 @@
 //! Destination-backed checkpoints for ordered database batches.
 
 use hoppin_core::data::{Item, Value};
-use hoppin_core::sql::{ColumnType, Dialect, MergeMode};
+use hoppin_core::sql::{Dialect, MergeMode};
 
 use crate::checkpoint::{Kind, Mark, Point, Saved, Settings};
 use crate::db_step::{self, DbWriter, Write};
@@ -26,6 +26,17 @@ fn supported(url: &str) -> bool {
     ["sqlite:", "postgres:", "postgresql:", "mysql:"]
         .iter()
         .any(|prefix| url.starts_with(prefix))
+}
+
+fn mysql_cursor_kind(declared: &str) -> Option<Kind> {
+    let lower = declared.trim().to_ascii_lowercase();
+    let base = lower.split(['(', ' ']).next()?;
+    match base {
+        "tinyint" | "smallint" | "mediumint" | "int" | "integer" | "bigint" => Some(Kind::Number),
+        "char" | "varchar" | "tinytext" | "text" | "mediumtext" | "longtext" | "date"
+        | "datetime" | "timestamp" => Some(Kind::Text),
+        _ => None,
+    }
 }
 
 /// Read an ordered source table in bounded pages. The destination owns the
@@ -135,7 +146,7 @@ pub fn run(
             .map_err(|e| e.to_string())?;
         let types = if input.dialect() == Dialect::MySql {
             input
-                .column_types(input_table)
+                .column_defs(input_table)
                 .await
                 .map_err(|e| e.to_string())?
         } else {
@@ -150,6 +161,19 @@ pub fn run(
     };
     if pk.is_empty() || !pk.iter().all(|part| keys.contains(part)) {
         return Err("incremental-key must include the source table's full primary key".into());
+    }
+    if dialect == Dialect::MySql {
+        for cursor in std::iter::once(column).chain(&keys) {
+            let kind = mysql_types
+                .iter()
+                .find(|def| def.name.eq_ignore_ascii_case(cursor))
+                .and_then(|def| mysql_cursor_kind(&def.declared));
+            if kind.is_none() {
+                return Err(format!(
+                    "unsupported MySQL incremental cursor column `{cursor}`"
+                ));
+            }
+        }
     }
     let settings = Settings {
         column: column.clone(),
@@ -254,11 +278,10 @@ pub fn run(
                         _ => return Err(format!("SQLite incremental cursor column `{column}` must contain an integer or text")),
                     }
                 } else if dialect == Dialect::MySql {
-                    match mysql_types.iter().find(|(name, _)| name.eq_ignore_ascii_case(column)).map(|(_, ty)| ty) {
-                        Some(ColumnType::Integer) => Kind::Number,
-                        Some(ColumnType::Other | ColumnType::Date | ColumnType::Timestamp) => Kind::Text,
-                        _ => return Err(format!("MySQL incremental cursor column `{column}` must be integer, text, date or timestamp")),
-                    }
+                    mysql_types.iter()
+                        .find(|def| def.name.eq_ignore_ascii_case(column))
+                        .and_then(|def| mysql_cursor_kind(&def.declared))
+                        .ok_or_else(|| format!("unsupported MySQL incremental cursor column `{column}`"))?
                 } else {
                     Kind::Text
                 };
@@ -384,4 +407,30 @@ fn latest(url: &str, prefix: &str, definition: &str) -> Result<(u64, Option<Mark
         validate_mark(&batch.mark)?;
         Ok((sequence, Some(batch.mark)))
     })
+}
+
+#[cfg(test)]
+mod mysql_cursor_tests {
+    use super::{Kind, mysql_cursor_kind};
+
+    #[test]
+    fn only_losslessly_representable_cursor_types_are_allowed() {
+        for name in ["bigint unsigned", "int", "tinyint(1)"] {
+            assert_eq!(mysql_cursor_kind(name), Some(Kind::Number), "{name}");
+        }
+        for name in ["varchar(64)", "TEXT", "datetime(6)", "timestamp"] {
+            assert_eq!(mysql_cursor_kind(name), Some(Kind::Text), "{name}");
+        }
+        for name in [
+            "decimal(30,4)",
+            "double",
+            "varbinary(64)",
+            "blob",
+            "json",
+            "enum('a','b')",
+            "",
+        ] {
+            assert_eq!(mysql_cursor_kind(name), None, "{name}");
+        }
+    }
 }
