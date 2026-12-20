@@ -1,18 +1,20 @@
 [package]
 name = "hoppin-server"
-description = "Hoppin: local web UI and HTTP API (Axum)"
+description = "Local Axum HTTP API and web UI for inspecting data files, editing pipelines, and running Hoppin ETL jobs"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
+homepage.workspace = true
 authors.workspace = true
 keywords = ["etl", "csv", "cjk", "web-ui"]
 categories = ["web-programming::http-server"]
-readme = "../../README.md"
 # `ui-dist/` is built from `web/` (`npm run build`) and is not in git;
 # listing it here packages it when present.
 include = ["src/**", "ui-dist/**", "Cargo.toml"]
+documentation = "https://docs.rs/hoppin-server"
+readme = "README.md"
 
 [lints]
 workspace = true

@@ -1,12 +1,15 @@
 [package]
 name = "hoppin-hop"
-description = "Hoppin: Apache Hop (.hpl / .hwf) compatibility: read Hop pipelines, workflows and projects, migration reports"
+description = "Assess and import Apache Hop pipelines and workflows, with migration reports for unsupported steps and actions"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
+homepage.workspace = true
 authors.workspace = true
+documentation = "https://docs.rs/hoppin-hop"
+readme = "README.md"
 
 [lints]
 workspace = true

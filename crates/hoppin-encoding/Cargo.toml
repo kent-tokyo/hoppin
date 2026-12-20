@@ -1,15 +1,17 @@
 [package]
 name = "hoppin-encoding"
-description = "Hoppin: multilingual text and character encodings"
+description = "Detect and convert UTF-8, legacy CJK, and European text encodings with detailed errors for invalid input"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
+homepage.workspace = true
 authors.workspace = true
 keywords = ["encoding", "shift-jis", "gb18030", "big5", "cjk"]
 categories = ["encoding", "text-processing"]
-readme = "../../README.md"
+documentation = "https://docs.rs/hoppin-encoding"
+readme = "README.md"
 
 [lints]
 workspace = true
