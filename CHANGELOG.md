@@ -7,9 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.8.7]
+
+### Added
+
+- Resume recoverable PostgreSQL and SQLite append loads from materialized output. Inspect rejected rows, validate corrections and replay individual rows or batches. Batch replay commits each correction separately and reports failures per ID. [Recovery and replay guide](https://github.com/kent-tokyo/hoppin/blob/main/docs/recoverable-runs.md) ([#338](https://github.com/kent-tokyo/hoppin/pull/338), [#342](https://github.com/kent-tokyo/hoppin/pull/342)).
+- Run supported PostgreSQL and SQLite incremental pipelines in batches that commit output and the resume cursor in the same destination transaction. The source must expose new rows in increasing cursor order. [Atomic incremental runs](https://github.com/kent-tokyo/hoppin/blob/main/docs/recoverable-runs.md#atomic-database-incremental-runs) ([#339](https://github.com/kent-tokyo/hoppin/pull/339)).
+- Build a local non-root Docker image with the CLI and embedded Web UI. CI builds, exercises and scans the image. [Container guide](https://github.com/kent-tokyo/hoppin/blob/main/packaging/container/README.md) ([#343](https://github.com/kent-tokyo/hoppin/pull/343)).
+- Follow a hands-on Apache Hop migration tutorial in English or Japanese. [Migration tutorial](https://github.com/kent-tokyo/hoppin/blob/main/docs/hop-migration-tutorial.md) ([#336](https://github.com/kent-tokyo/hoppin/pull/336)).
+
 ### Changed
 
-- Web CSV and TSV output comparison can match records by a unique, non-empty key column, independently of row order.
+- Compare CSV and TSV output records in the browser by an exact, unique, non-empty key column regardless of row order ([#340](https://github.com/kent-tokyo/hoppin/pull/340)).
+- Search input columns in the visual editor and select or clear matching columns in bulk for select and remove steps. Existing selections outside the filter and the output order are preserved ([#341](https://github.com/kent-tokyo/hoppin/pull/341)).
+- Improve crate descriptions and READMEs on crates.io and add release and package version badges to the repository READMEs ([#337](https://github.com/kent-tokyo/hoppin/pull/337), [#344](https://github.com/kent-tokyo/hoppin/pull/344), [#345](https://github.com/kent-tokyo/hoppin/pull/345)).
 
 ## [0.8.6] - 2026-12-20
 
@@ -839,7 +850,8 @@ First published release (`hoppin` (CLI, `cargo install hoppin`), `hoppin-core`, 
 
 - `--on-missing delete`: months with no file are now deleted without being required in the stage checks, so the run no longer aborts; a run where every month is cleared skips the stage entirely. Cleared months are recorded in the new `cleared_periods` history column ([#7])
 
-[Unreleased]: https://github.com/kent-tokyo/hoppin/compare/v0.8.3...HEAD
+[Unreleased]: https://github.com/kent-tokyo/hoppin/compare/v0.8.6...HEAD
+[0.8.7]: https://github.com/kent-tokyo/hoppin/compare/v0.8.6...v0.8.7
 [0.8.4]: https://github.com/kent-tokyo/hoppin/compare/v0.8.3...v0.8.4
 [0.8.3]: https://github.com/kent-tokyo/hoppin/compare/v0.8.2...v0.8.3
 [0.8.2]: https://github.com/kent-tokyo/hoppin/compare/v0.8.1...v0.8.2

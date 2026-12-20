@@ -287,6 +287,8 @@ A mapping editor like Talend's tMap in the web GUI.
 
 - Prometheus run metrics are available at `GET /metrics`; see [monitoring](docs/monitoring.md). Audit logs and schedule-failure notifications remain planned.
 
+A [local Docker build](packaging/container/README.md) is available. CI runs the non-root image, checks the embedded Web UI and scans for fixed critical vulnerabilities. Publishing an official registry image remains open.
+
 - [ ] Official Docker image (minimal, non-root, scanned in CI; Hop pain point)
 - [ ] Windows service, systemd and launchd setups for `hoppin serve`
 - [ ] Audit log, Prometheus metrics, failure notifications for scheduled runs
