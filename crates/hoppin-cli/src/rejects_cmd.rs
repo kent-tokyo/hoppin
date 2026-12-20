@@ -4,6 +4,10 @@ use hoppin_engine::recovery::{self, PreparedRun};
 use std::path::PathBuf;
 
 pub fn run(args: &[String]) -> Result<u8, String> {
+    run_one(args, None)
+}
+
+fn run_one(args: &[String], batch: Option<&recovery::RejectedBatch>) -> Result<u8, String> {
     if args
         .first()
         .is_none_or(|arg| arg == "--help" || arg == "-h")
@@ -52,7 +56,15 @@ pub fn run(args: &[String]) -> Result<u8, String> {
         }
     }
     let dir = run.ok_or("--run is required")?;
-    let entry = recovery::read_rejected_entry(&dir, id.ok_or("--id is required")?)?;
+    let id = id.ok_or("--id is required")?;
+    let entry = if let Some(batch) = batch {
+        batch
+            .entry(id)
+            .cloned()
+            .ok_or_else(|| format!("rejected row {id} not found"))?
+    } else {
+        recovery::read_rejected_entry(&dir, id)?
+    };
     if action == "show" {
         if pipeline.is_some() || !sets.is_empty() || !params.is_empty() || execute {
             return Err("show accepts --run and --id".into());
@@ -153,15 +165,19 @@ pub fn run(args: &[String]) -> Result<u8, String> {
         })
         .ok_or("output connection missing")?;
     if execute {
-        recovery::replay_corrected_row(
-            &dir,
-            entry.id,
-            rejecting,
-            row,
-            &downstream,
-            &output.step,
-            url,
-        )?;
+        if let Some(batch) = batch {
+            batch.replay(entry.id, rejecting, row, &downstream, &output.step, url)?;
+        } else {
+            recovery::replay_corrected_row(
+                &dir,
+                entry.id,
+                rejecting,
+                row,
+                &downstream,
+                &output.step,
+                url,
+            )?;
+        }
         println!("replayed reject {}", entry.id);
     } else {
         println!(
@@ -289,6 +305,7 @@ fn replay_batch(args: &[String]) -> Result<u8, String> {
             "corrections must contain distinct positive IDs and nonempty set objects".into(),
         );
     }
+    let batch = recovery::RejectedBatch::open(std::path::Path::new(&dir))?;
     let mut failed = false;
     for item in items {
         let mut row_args = vec![
@@ -309,7 +326,7 @@ fn replay_batch(args: &[String]) -> Result<u8, String> {
         if execute {
             row_args.push("--execute".into());
         }
-        match run(&row_args) {
+        match run_one(&row_args, Some(&batch)) {
             Ok(0) => {}
             Ok(code) => {
                 failed = true;

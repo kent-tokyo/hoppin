@@ -2404,3 +2404,237 @@ fn postgres_atomic_incremental_survives_process_kill() {
     atomic_incremental_crash(&url, &dir, false);
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[cfg(feature = "fault-injection")]
+fn batch_replay_recovers_from_failure_and_kill(url: &str, dir: &std::path::Path, label: &str) {
+    let table = format!("hoppin_batch_{}_{}", label, std::process::id());
+    sql(
+        url,
+        &[&format!("CREATE TABLE {table} (id INTEGER PRIMARY KEY)")],
+    );
+    std::fs::write(dir.join("input.csv"), "id\n1\nbad\nworse\n").unwrap();
+    let pipeline = dir.join("pipeline.toml");
+    std::fs::write(
+        &pipeline,
+        format!(
+            r#"
+name = "batch failure"
+[[steps]]
+name = "input"
+type = "csv-input"
+file = "input.csv"
+[[steps]]
+name = "cast"
+type = "cast"
+columns = {{ id = "integer" }}
+[[steps]]
+name = "output"
+type = "db-output"
+url = '{url}'
+table = '{table}'
+"#
+        ),
+    )
+    .unwrap();
+    let run_dir = dir.join("run");
+    let (code, out, err) = hoppin(&[
+        "run",
+        "--recoverable",
+        run_dir.to_str().unwrap(),
+        pipeline.to_str().unwrap(),
+    ]);
+    assert_eq!(code, Some(2), "{out}{err}");
+    let correction = dir.join("corrections.json");
+    std::fs::write(
+        &correction,
+        r#"[{"id":1,"set":{"id":"1"}},{"id":2,"set":{"id":"3"}}]"#,
+    )
+    .unwrap();
+    let args = [
+        "rejects",
+        "replay-batch",
+        "--run",
+        run_dir.to_str().unwrap(),
+        "--pipeline",
+        pipeline.to_str().unwrap(),
+        "--corrections",
+        correction.to_str().unwrap(),
+        "--execute",
+    ];
+    let (code, out, err) = hoppin(&args);
+    assert_eq!(code, Some(2), "{out}{err}");
+    assert!(err.contains("reject 1"), "{err}");
+    assert!(out.contains("replayed reject 2"), "{out}");
+    std::fs::write(
+        &correction,
+        r#"[{"id":1,"set":{"id":"2"}},{"id":2,"set":{"id":"3"}}]"#,
+    )
+    .unwrap();
+    for variable in [
+        "HOPPIN_TEST_REJECT_PREPARED",
+        "HOPPIN_TEST_REJECT_COMMITTED",
+    ] {
+        let barrier = dir.join(variable);
+        let mut child = Command::new(env!("CARGO_BIN_EXE_hoppin"))
+            .args(args)
+            .env(variable, &barrier)
+            .spawn()
+            .unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while !barrier.exists() {
+            assert!(
+                child.try_wait().unwrap().is_none(),
+                "batch exited before commit"
+            );
+            if std::time::Instant::now() >= deadline {
+                child.kill().unwrap();
+                child.wait().unwrap();
+                panic!("batch did not reach commit");
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        child.kill().unwrap();
+        child.wait().unwrap();
+    }
+    for _ in 0..2 {
+        let (code, out, err) = hoppin(&args);
+        assert_eq!(code, Some(0), "{out}{err}");
+    }
+    let (code, out, err) = hoppin(&[
+        "db",
+        "export",
+        "--url",
+        url,
+        "--query",
+        &format!("SELECT id FROM {table} ORDER BY id"),
+    ]);
+    assert_eq!(code, Some(0), "{out}{err}");
+    let lines: Vec<_> = out.lines().collect();
+    assert_eq!(lines, ["id", "1", "2", "3"]);
+    let (code, out, err) = hoppin(&[
+        "run",
+        "--resume",
+        run_dir.to_str().unwrap(),
+        "--connection",
+        &format!("output={url}"),
+    ]);
+    assert_eq!(code, Some(0), "{out}{err}");
+    assert!(out.contains("0 unresolved"), "{out}");
+    sql(url, &[&format!("DROP TABLE {table}")]);
+}
+
+#[cfg(feature = "fault-injection")]
+#[test]
+fn sqlite_batch_replay_recovers_from_failure_and_kill() {
+    let dir = std::env::temp_dir().join(format!("hoppin-batch-sqlite-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let url = format!("sqlite://{}?mode=rwc", dir.join("db.sqlite").display());
+    batch_replay_recovers_from_failure_and_kill(&url, &dir, "sqlite");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[cfg(feature = "fault-injection")]
+#[test]
+fn postgres_batch_replay_recovers_from_failure_and_kill() {
+    let Ok(url) = std::env::var("HOPPIN_TEST_POSTGRES_URL") else {
+        return;
+    };
+    let dir = std::env::temp_dir().join(format!("hoppin-batch-postgres-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    batch_replay_recovers_from_failure_and_kill(&url, &dir, "postgres");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn batch_replay_validates_many_rejections() {
+    let dir = std::env::temp_dir().join(format!("hoppin-batch-many-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let url = format!("sqlite://{}?mode=rwc", dir.join("data.db").display());
+    sql(&url, &["CREATE TABLE result (id INTEGER PRIMARY KEY)"]);
+    std::fs::write(
+        dir.join("input.csv"),
+        format!("id\n{}", "bad\n".repeat(500)),
+    )
+    .unwrap();
+    let pipeline = dir.join("pipeline.toml");
+    std::fs::write(
+        &pipeline,
+        format!(
+            r#"
+name = "many rejections"
+[[steps]]
+name = "input"
+type = "csv-input"
+file = "input.csv"
+[[steps]]
+name = "cast"
+type = "cast"
+columns = {{ id = "integer" }}
+[[steps]]
+name = "output"
+type = "db-output"
+url = '{url}'
+table = 'result'
+"#
+        ),
+    )
+    .unwrap();
+    let run_dir = dir.join("run");
+    let (code, out, err) = hoppin(&[
+        "run",
+        "--recoverable",
+        run_dir.to_str().unwrap(),
+        pipeline.to_str().unwrap(),
+    ]);
+    assert_eq!(code, Some(2), "{out}{err}");
+    let corrections = dir.join("corrections.json");
+    let rows: Vec<_> = (1..=500)
+        .map(|id| serde_json::json!({"id":id,"set":{"id":id.to_string()}}))
+        .collect();
+    std::fs::write(&corrections, serde_json::to_vec(&rows).unwrap()).unwrap();
+    let (code, out, err) = hoppin(&[
+        "rejects",
+        "replay-batch",
+        "--run",
+        run_dir.to_str().unwrap(),
+        "--pipeline",
+        pipeline.to_str().unwrap(),
+        "--corrections",
+        corrections.to_str().unwrap(),
+    ]);
+    assert_eq!(code, Some(0), "{out}{err}");
+    assert_eq!(out.lines().count(), 500);
+    let execute_rows: Vec<_> = (1..=100)
+        .map(|id| serde_json::json!({"id":id,"set":{"id":id.to_string()}}))
+        .collect();
+    std::fs::write(&corrections, serde_json::to_vec(&execute_rows).unwrap()).unwrap();
+    for _ in 0..2 {
+        let (code, out, err) = hoppin(&[
+            "rejects",
+            "replay-batch",
+            "--run",
+            run_dir.to_str().unwrap(),
+            "--pipeline",
+            pipeline.to_str().unwrap(),
+            "--corrections",
+            corrections.to_str().unwrap(),
+            "--execute",
+        ]);
+        assert_eq!(code, Some(0), "{out}{err}");
+        assert_eq!(out.lines().count(), 100);
+    }
+    let (code, out, err) = hoppin(&[
+        "db",
+        "export",
+        "--url",
+        &url,
+        "--query",
+        "SELECT COUNT(*) AS n FROM result",
+    ]);
+    assert_eq!(code, Some(0), "{out}{err}");
+    assert!(out.lines().any(|line| line == "100"), "{out}");
+    std::fs::remove_dir_all(dir).unwrap();
+}

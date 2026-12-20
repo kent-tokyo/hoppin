@@ -154,6 +154,83 @@ pub fn replay_corrected_row(
     output_step: &str,
     url: &str,
 ) -> Result<u64, String> {
+    let entry = read_rejected_entry(dir, reject_id)?;
+    replay_verified_entry(
+        dir,
+        &entry,
+        rejecting_step,
+        corrected,
+        downstream,
+        output_step,
+        url,
+    )
+}
+
+/// An integrity-checked snapshot of a reject journal for a batch of repairs.
+pub struct RejectedBatch {
+    entries: std::collections::HashMap<u64, RejectedEntry>,
+    dir: std::path::PathBuf,
+    manifest_digest: String,
+}
+
+impl RejectedBatch {
+    pub fn open(dir: &Path) -> Result<Self, String> {
+        let manifest_digest = file_digest(&dir.join("ready.json"))?;
+        let entries = read_rejected_entries(dir)?
+            .into_iter()
+            .map(|entry| (entry.id, entry))
+            .collect();
+        if file_digest(&dir.join("ready.json"))? != manifest_digest {
+            return Err("prepared run changed while reading".into());
+        }
+        Ok(Self {
+            entries,
+            dir: dir.to_path_buf(),
+            manifest_digest,
+        })
+    }
+
+    pub fn entry(&self, id: u64) -> Option<&RejectedEntry> {
+        self.entries.get(&id)
+    }
+
+    pub fn replay(
+        &self,
+        id: u64,
+        rejecting_step: &crate::definition::StepDef,
+        corrected: hoppin_core::data::Row,
+        downstream: &[crate::definition::StepDef],
+        output_step: &str,
+        url: &str,
+    ) -> Result<u64, String> {
+        if file_digest(&self.dir.join("ready.json"))? != self.manifest_digest {
+            return Err("reject batch belongs to a different run".into());
+        }
+        let entry = self
+            .entry(id)
+            .ok_or_else(|| format!("rejected row {id} not found"))?;
+        replay_verified_entry(
+            &self.dir,
+            entry,
+            rejecting_step,
+            corrected,
+            downstream,
+            output_step,
+            url,
+        )
+    }
+}
+
+fn replay_verified_entry(
+    dir: &Path,
+    entry: &RejectedEntry,
+    rejecting_step: &crate::definition::StepDef,
+    corrected: hoppin_core::data::Row,
+    downstream: &[crate::definition::StepDef],
+    output_step: &str,
+    url: &str,
+) -> Result<u64, String> {
+    let reject_id = entry.id;
     let manifest: PreparedRun =
         serde_json::from_slice(&std::fs::read(dir.join("ready.json")).map_err(|e| e.to_string())?)
             .map_err(|e| e.to_string())?;
@@ -173,10 +250,9 @@ pub fn replay_corrected_row(
     if committed_identity(url, &original_marker)?.as_deref() != Some(&original_identity) {
         return Err("original output has not been committed".into());
     }
-    let entry = read_rejected_entry(dir, reject_id)?;
     let (schema, row) = transform_corrected_row(
         dir,
-        &entry,
+        entry,
         rejecting_step,
         corrected,
         downstream,
