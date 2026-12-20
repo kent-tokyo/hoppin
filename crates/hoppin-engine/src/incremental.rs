@@ -23,9 +23,20 @@ pub struct Report {
 }
 
 fn supported(url: &str) -> bool {
-    ["sqlite:", "postgres:", "postgresql:"]
+    ["sqlite:", "postgres:", "postgresql:", "mysql:"]
         .iter()
         .any(|prefix| url.starts_with(prefix))
+}
+
+fn mysql_cursor_kind(declared: &str) -> Option<Kind> {
+    let lower = declared.trim().to_ascii_lowercase();
+    let base = lower.split(['(', ' ']).next()?;
+    match base {
+        "tinyint" | "smallint" | "mediumint" | "int" | "integer" | "bigint" => Some(Kind::Number),
+        "char" | "varchar" | "tinytext" | "text" | "mediumtext" | "longtext" | "date"
+        | "datetime" | "timestamp" => Some(Kind::Text),
+        _ => None,
+    }
 }
 
 /// Read an ordered source table in bounded pages. The destination owns the
@@ -79,7 +90,9 @@ pub fn run(
         );
     };
     if !supported(input_url) || !supported(output_url) {
-        return Err("atomic incremental runs require PostgreSQL or SQLite at both ends".into());
+        return Err(
+            "atomic incremental runs require PostgreSQL, SQLite or MySQL at both ends".into(),
+        );
     }
     if input_url == output_url && input_table.eq_ignore_ascii_case(output_table) {
         return Err("atomic incremental runs require distinct source and output tables".into());
@@ -125,13 +138,21 @@ pub fn run(
         }
     }
     let runtime = db_step::runtime()?;
-    let (dialect, pk) = runtime.block_on(async {
+    let (dialect, pk, mysql_types) = runtime.block_on(async {
         let mut input = db_step::connect(input_url).await?;
         let pk = input
             .primary_key(input_table)
             .await
             .map_err(|e| e.to_string())?;
-        Ok::<_, String>((input.dialect(), pk))
+        let types = if input.dialect() == Dialect::MySql {
+            input
+                .column_defs(input_table)
+                .await
+                .map_err(|e| e.to_string())?
+        } else {
+            Vec::new()
+        };
+        Ok::<_, String>((input.dialect(), pk, types))
     })?;
     let keys = if incremental_key.is_empty() {
         pk.clone()
@@ -140,6 +161,19 @@ pub fn run(
     };
     if pk.is_empty() || !pk.iter().all(|part| keys.contains(part)) {
         return Err("incremental-key must include the source table's full primary key".into());
+    }
+    if dialect == Dialect::MySql {
+        for cursor in std::iter::once(column).chain(&keys) {
+            let kind = mysql_types
+                .iter()
+                .find(|def| def.name.eq_ignore_ascii_case(cursor))
+                .and_then(|def| mysql_cursor_kind(&def.declared));
+            if kind.is_none() {
+                return Err(format!(
+                    "unsupported MySQL incremental cursor column `{cursor}`"
+                ));
+            }
+        }
     }
     let settings = Settings {
         column: column.clone(),
@@ -181,7 +215,14 @@ pub fn run(
         )?;
         let sorting = std::iter::once(column)
             .chain(&settings.key)
-            .map(|name| format!("{} ASC NULLS FIRST", source_column(name)))
+            .map(|name| {
+                let column = source_column(name);
+                if dialect == Dialect::MySql {
+                    format!("{column} ASC")
+                } else {
+                    format!("{column} ASC NULLS FIRST")
+                }
+            })
             .collect::<Vec<_>>()
             .join(", ");
         let filter = condition.map_or(String::new(), |sql| format!(" WHERE {sql}"));
@@ -192,6 +233,7 @@ pub fn run(
                 let ident = source_column(name);
                 match dialect {
                     Dialect::Sqlite => format!("CAST({ident} AS TEXT), typeof({ident})"),
+                    Dialect::MySql => format!("CAST({ident} AS CHAR)"),
                     _ => format!("CAST({ident} AS TEXT)"),
                 }
             })
@@ -235,6 +277,11 @@ pub fn run(
                         Some(Value::Text(storage)) if storage == "integer" => Kind::Number,
                         _ => return Err(format!("SQLite incremental cursor column `{column}` must contain an integer or text")),
                     }
+                } else if dialect == Dialect::MySql {
+                    mysql_types.iter()
+                        .find(|def| def.name.eq_ignore_ascii_case(column))
+                        .and_then(|def| mysql_cursor_kind(&def.declared))
+                        .ok_or_else(|| format!("unsupported MySQL incremental cursor column `{column}`"))?
                 } else {
                     Kind::Text
                 };
@@ -348,10 +395,10 @@ fn latest(url: &str, prefix: &str, definition: &str) -> Result<(u64, Option<Mark
     db_step::runtime()?.block_on(async {
         let mut db = db_step::connect(url).await?;
         let dialect = db.dialect();
-        if !matches!(dialect, Dialect::Postgres | Dialect::Sqlite) {
+        if !matches!(dialect, Dialect::Postgres | Dialect::Sqlite | Dialect::MySql) {
             return Err("unsupported destination for atomic incremental state".into());
         }
-        db.execute(db_step::CREATE_RECOVERY_LEDGER).await.map_err(|e| e.to_string())?;
+        db_step::recovery_ledger(&mut db).await?;
         let pattern = dialect.quote_str(&format!("{prefix}%"));
         let rows = db.query_text(&format!("SELECT marker, identity FROM hoppin_recovery_commits WHERE marker LIKE {pattern} ORDER BY marker DESC LIMIT 1"))
             .await.map_err(|e| e.to_string())?;
@@ -369,4 +416,30 @@ fn latest(url: &str, prefix: &str, definition: &str) -> Result<(u64, Option<Mark
         validate_mark(&batch.mark)?;
         Ok((sequence, Some(batch.mark)))
     })
+}
+
+#[cfg(test)]
+mod mysql_cursor_tests {
+    use super::{Kind, mysql_cursor_kind};
+
+    #[test]
+    fn only_losslessly_representable_cursor_types_are_allowed() {
+        for name in ["bigint unsigned", "int", "tinyint(1)"] {
+            assert_eq!(mysql_cursor_kind(name), Some(Kind::Number), "{name}");
+        }
+        for name in ["varchar(64)", "TEXT", "datetime(6)", "timestamp"] {
+            assert_eq!(mysql_cursor_kind(name), Some(Kind::Text), "{name}");
+        }
+        for name in [
+            "decimal(30,4)",
+            "double",
+            "varbinary(64)",
+            "blob",
+            "json",
+            "enum('a','b')",
+            "",
+        ] {
+            assert_eq!(mysql_cursor_kind(name), None, "{name}");
+        }
+    }
 }

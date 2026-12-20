@@ -2415,6 +2415,316 @@ fn postgres_atomic_incremental_survives_process_kill() {
 }
 
 #[cfg(feature = "fault-injection")]
+#[test]
+fn mysql_atomic_incremental_survives_process_kill() {
+    let Ok(url) = std::env::var("HOPPIN_TEST_MYSQL_URL") else {
+        return;
+    };
+    let dir = std::env::temp_dir().join(format!("hoppin-atomic-mysql-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    for sequence in 1..=2 {
+        atomic_incremental_crash(&url, &dir, true, sequence);
+        atomic_incremental_crash(&url, &dir, false, sequence);
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn atomic_incremental_between_mysql_and_other_databases() {
+    let Ok(mysql) = std::env::var("HOPPIN_TEST_MYSQL_URL") else {
+        return;
+    };
+    let dir = std::env::temp_dir().join(format!("hoppin-mysql-cross-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let sqlite = format!("sqlite://{}?mode=rwc", dir.join("cross.db").display());
+    let postgres = std::env::var("HOPPIN_TEST_POSTGRES_URL").ok();
+    let mut pairs = vec![
+        ("sqlite_mysql", &sqlite, &mysql),
+        ("mysql_sqlite", &mysql, &sqlite),
+    ];
+    if let Some(ref pg) = postgres {
+        pairs.push(("postgres_mysql", pg, &mysql));
+        pairs.push(("mysql_postgres", &mysql, pg));
+    }
+    for (label, input_url, output_url) in pairs {
+        let input = format!("cross_input_{}_{}", label, std::process::id());
+        let output = format!("cross_output_{}_{}", label, std::process::id());
+        let job = format!("cross_job_{}_{}", label, std::process::id());
+        sql(
+            input_url,
+            &[
+                &format!(
+                    "CREATE TABLE {input} (id BIGINT PRIMARY KEY, stamp INTEGER NOT NULL, payload TEXT NOT NULL)"
+                ),
+                &format!(
+                    "INSERT INTO {input} VALUES (9007199254740992,10,'a'),(9007199254740993,10,'b'),(9007199254740994,10,'c')"
+                ),
+            ],
+        );
+        sql(
+            output_url,
+            &[&format!(
+                "CREATE TABLE {output} (id BIGINT, stamp INTEGER, payload TEXT)"
+            )],
+        );
+        let def = dir.join(format!("{label}.toml"));
+        std::fs::write(
+            &def,
+            format!(
+                r#"
+name = "cross database"
+[[steps]]
+name = "input"
+type = "db-input"
+url = '{input_url}'
+table = '{input}'
+incremental = 'stamp'
+[[steps]]
+name = "output"
+type = "db-output"
+url = '{output_url}'
+table = '{output}'
+"#
+            ),
+        )
+        .unwrap();
+        let args = [
+            "run",
+            "--atomic-incremental",
+            &job,
+            "--batch-size",
+            "2",
+            def.to_str().unwrap(),
+        ];
+        for _ in 0..2 {
+            let (code, out, err) = hoppin(&args);
+            assert_eq!(code, Some(0), "{out}{err}");
+        }
+        let query = format!("SELECT id, stamp, payload FROM {output} ORDER BY id");
+        let (code, out, err) = hoppin(&["db", "export", "--url", output_url, "--query", &query]);
+        assert_eq!(code, Some(0), "{out}{err}");
+        assert_eq!(
+            out.replace("\r\n", "\n"),
+            "id,stamp,payload\n9007199254740992,10,a\n9007199254740993,10,b\n9007199254740994,10,c\n"
+        );
+        sql(input_url, &[&format!("DROP TABLE {input}")]);
+        sql(output_url, &[&format!("DROP TABLE {output}")]);
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn mysql_atomic_incremental_rejects_incompatible_ledger() {
+    let Ok(url) = std::env::var("HOPPIN_TEST_MYSQL_URL") else {
+        return;
+    };
+    let database = format!("hoppin_bad_ledger_{}", std::process::id());
+    sql(&url, &[&format!("CREATE DATABASE {database}")]);
+    let (base, old_database) = url.rsplit_once('/').expect("MySQL URL with database");
+    let query = old_database
+        .find('?')
+        .map(|offset| &old_database[offset..])
+        .unwrap_or("");
+    let isolated = format!("{base}/{database}{query}");
+    sql(
+        &isolated,
+        &[
+            "CREATE TABLE source (id INTEGER PRIMARY KEY, stamp INTEGER NOT NULL) ENGINE=InnoDB",
+            "INSERT INTO source VALUES (1,1)",
+            "CREATE TABLE destination (id INTEGER, stamp INTEGER) ENGINE=InnoDB",
+            "CREATE TABLE hoppin_recovery_commits (marker VARCHAR(191) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin PRIMARY KEY, identity LONGTEXT NOT NULL) ENGINE=InnoDB",
+        ],
+    );
+    let dir = std::env::temp_dir().join(format!("hoppin-bad-ledger-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("pipeline.toml");
+    std::fs::write(
+        &path,
+        format!(
+            r#"
+name = "bad ledger"
+[[steps]]
+name = "source"
+type = "db-input"
+url = '{isolated}'
+table = 'source'
+incremental = 'stamp'
+[[steps]]
+name = "destination"
+type = "db-output"
+url = '{isolated}'
+table = 'destination'
+"#
+        ),
+    )
+    .unwrap();
+    let (code, out, err) = hoppin(&[
+        "run",
+        "--atomic-incremental",
+        "bad-ledger",
+        path.to_str().unwrap(),
+    ]);
+    assert_ne!(code, Some(0), "{out}{err}");
+    assert!(
+        err.contains("incompatible MySQL recovery ledger schema"),
+        "{out}{err}"
+    );
+    let (code, out, err) = hoppin(&[
+        "db",
+        "export",
+        "--url",
+        &isolated,
+        "--query",
+        "SELECT COUNT(*) AS n FROM destination",
+    ]);
+    assert_eq!(code, Some(0), "{out}{err}");
+    assert_eq!(out.replace("\r\n", "\n"), "n\n0\n");
+    sql(&url, &[&format!("DROP DATABASE {database}")]);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn mysql_atomic_incremental_rejects_binary_cursor_before_writing() {
+    let Ok(url) = std::env::var("HOPPIN_TEST_MYSQL_URL") else {
+        return;
+    };
+    let suffix = std::process::id();
+    let input = format!("binary_input_{suffix}");
+    let output = format!("binary_output_{suffix}");
+    sql(
+        &url,
+        &[
+            &format!(
+                "CREATE TABLE {input} (id INTEGER PRIMARY KEY, stamp VARBINARY(10) NOT NULL) ENGINE=InnoDB"
+            ),
+            &format!("CREATE TABLE {output} (id INTEGER, stamp VARBINARY(10)) ENGINE=InnoDB"),
+            &format!("INSERT INTO {input} VALUES (1, X'FF')"),
+        ],
+    );
+    let dir = std::env::temp_dir().join(format!("hoppin-binary-cursor-{suffix}"));
+    std::fs::create_dir_all(&dir).unwrap();
+    let def = dir.join("pipeline.toml");
+    std::fs::write(
+        &def,
+        format!(
+            r#"
+name = "binary cursor"
+[[steps]]
+name = "input"
+type = "db-input"
+url = '{url}'
+table = '{input}'
+incremental = 'stamp'
+[[steps]]
+name = "output"
+type = "db-output"
+url = '{url}'
+table = '{output}'
+"#
+        ),
+    )
+    .unwrap();
+    let (code, out, err) = hoppin(&[
+        "run",
+        "--atomic-incremental",
+        "binary-cursor",
+        def.to_str().unwrap(),
+    ]);
+    assert_ne!(code, Some(0), "{out}{err}");
+    assert!(
+        err.contains("unsupported MySQL incremental cursor column `stamp`"),
+        "{out}{err}"
+    );
+    let (code, out, err) = hoppin(&[
+        "db",
+        "export",
+        "--url",
+        &url,
+        "--query",
+        &format!("SELECT COUNT(*) AS n FROM {output}"),
+    ]);
+    assert_eq!(code, Some(0), "{out}{err}");
+    assert_eq!(out.replace("\r\n", "\n"), "n\n0\n");
+    sql(
+        &url,
+        &[
+            &format!("DROP TABLE {output}"),
+            &format!("DROP TABLE {input}"),
+        ],
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn mysql_atomic_incremental_rejects_nontransactional_output() {
+    let Ok(url) = std::env::var("HOPPIN_TEST_MYSQL_URL") else {
+        return;
+    };
+    let dir = std::env::temp_dir().join(format!("hoppin-mysql-myisam-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let input = format!("hoppin_myisam_input_{}", std::process::id());
+    let output = format!("hoppin_myisam_output_{}", std::process::id());
+    sql(
+        &url,
+        &[
+            &format!(
+                "CREATE TABLE {input} (id INTEGER PRIMARY KEY, stamp INTEGER NOT NULL) ENGINE=InnoDB"
+            ),
+            &format!("CREATE TABLE {output} (id INTEGER, stamp INTEGER) ENGINE=MyISAM"),
+            &format!("INSERT INTO {input} VALUES (1, 1)"),
+        ],
+    );
+    let def = dir.join("pipeline.toml");
+    std::fs::write(
+        &def,
+        format!(
+            r#"
+name = "reject nontransactional output"
+[[steps]]
+name = "input"
+type = "db-input"
+url = '{url}'
+table = '{input}'
+incremental = 'stamp'
+[[steps]]
+name = "output"
+type = "db-output"
+url = '{url}'
+table = '{output}'
+"#
+        ),
+    )
+    .unwrap();
+    let (code, out, err) = hoppin(&[
+        "run",
+        "--atomic-incremental",
+        "myisam-test",
+        def.to_str().unwrap(),
+    ]);
+    assert_ne!(code, Some(0), "{out}{err}");
+    assert!(err.contains("InnoDB"), "{out}{err}");
+    let (code, out, err) = hoppin(&[
+        "db",
+        "export",
+        "--url",
+        &url,
+        "--query",
+        &format!("SELECT COUNT(*) AS n FROM {output}"),
+    ]);
+    assert_eq!(code, Some(0), "{out}{err}");
+    assert_eq!(out.replace("\r\n", "\n"), "n\n0\n");
+    sql(
+        &url,
+        &[
+            &format!("DROP TABLE {output}"),
+            &format!("DROP TABLE {input}"),
+        ],
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[cfg(feature = "fault-injection")]
 fn batch_replay_recovers_from_failure_and_kill(url: &str, dir: &std::path::Path, label: &str) {
     let table = format!("hoppin_batch_{}_{}", label, std::process::id());
     sql(
@@ -2553,6 +2863,19 @@ fn postgres_batch_replay_recovers_from_failure_and_kill() {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     batch_replay_recovers_from_failure_and_kill(&url, &dir, "postgres");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[cfg(feature = "fault-injection")]
+#[test]
+fn mysql_batch_replay_recovers_from_failure_and_kill() {
+    let Ok(url) = std::env::var("HOPPIN_TEST_MYSQL_URL") else {
+        return;
+    };
+    let dir = std::env::temp_dir().join(format!("hoppin-batch-mysql-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    batch_replay_recovers_from_failure_and_kill(&url, &dir, "mysql");
     std::fs::remove_dir_all(dir).unwrap();
 }
 

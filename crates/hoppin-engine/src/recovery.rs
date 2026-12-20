@@ -488,8 +488,11 @@ pub fn prepare_captured_run(
         if !url.starts_with("sqlite:")
             && !url.starts_with("postgres:")
             && !url.starts_with("postgresql:")
+            && !url.starts_with("mysql:")
         {
-            return Err(format!("step `{name}` requires SQLite or PostgreSQL"));
+            return Err(format!(
+                "step `{name}` requires SQLite, PostgreSQL or MySQL"
+            ));
         }
         let file = format!("output-{index}.rows");
         files.insert(name.clone(), dir.join(&file));
@@ -687,15 +690,7 @@ pub fn apply_captured_run(
 fn committed_identity(url: &str, marker: &str) -> Result<Option<String>, String> {
     runtime()?.block_on(async {
         let mut db = connect(url).await?;
-        if !matches!(
-            db.dialect(),
-            hoppin_core::sql::Dialect::Sqlite | hoppin_core::sql::Dialect::Postgres
-        ) {
-            return Err("recoverable output requires SQLite or PostgreSQL".into());
-        }
-        db.execute(crate::db_step::CREATE_RECOVERY_LEDGER)
-            .await
-            .map_err(|error| error.to_string())?;
+        crate::db_step::recovery_ledger(&mut db).await?;
         let sql = format!(
             "SELECT identity FROM hoppin_recovery_commits WHERE marker = {}",
             db.dialect().quote_str(marker)
@@ -744,15 +739,7 @@ pub fn resolved_rejections(
     let prefix = format!("{}:reject:", run.run_id);
     runtime()?.block_on(async {
         let mut db = connect(url).await?;
-        if !matches!(
-            db.dialect(),
-            hoppin_core::sql::Dialect::Sqlite | hoppin_core::sql::Dialect::Postgres
-        ) {
-            return Err("recoverable output requires SQLite or PostgreSQL".into());
-        }
-        db.execute(crate::db_step::CREATE_RECOVERY_LEDGER)
-            .await
-            .map_err(|e| e.to_string())?;
+        crate::db_step::recovery_ledger(&mut db).await?;
         let sql = format!(
             "SELECT marker, identity FROM hoppin_recovery_commits WHERE marker LIKE {}",
             db.dialect().quote_str(&format!("{prefix}%"))

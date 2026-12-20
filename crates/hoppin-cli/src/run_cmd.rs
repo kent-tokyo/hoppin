@@ -42,7 +42,7 @@ Options:
                       commit each DB batch with its destination checkpoint
   --batch-size N      rows per atomic incremental batch (default 10000)
   --recoverable DIR   save local CSV/Excel pipeline outputs in a new directory
-                      before appending to SQLite or PostgreSQL
+                      before appending to SQLite, PostgreSQL or MySQL
   --resume DIR        apply a previously saved run; give each output connection
                       as --connection STEP=URL
 

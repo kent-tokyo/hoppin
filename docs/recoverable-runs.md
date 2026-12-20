@@ -24,7 +24,7 @@ may already be visible while others are not. Do not remove or modify the
 `hoppin_recovery_commits` table while a run may be resumed.
 
 The supported initial scope is local CSV and Excel inputs and append-only
-PostgreSQL or SQLite database outputs. Incremental inputs, other output modes
+PostgreSQL, SQLite or MySQL database outputs. Incremental inputs, other output modes
 and external side effects are rejected. Replay supports rows rejected by a cast
 or validate step. It requires a typed rejected row, a primary key, a single
 output and a single supported downstream path; input parse failures without a
@@ -59,7 +59,7 @@ from another machine with the same pipeline and connection settings.
 hoppin run --atomic-incremental orders --batch-size 10000 orders.toml
 ```
 
-Use a PostgreSQL or SQLite table as a `db-input` with `incremental` set.
+Use a PostgreSQL, SQLite or MySQL table as a `db-input` with `incremental` set.
 The source primary key breaks ties in the incremental column. If you set
 `incremental-key`, include the full source primary key. Cursor columns must
 be non-null. SQLite cursor values must be stored as integers or text.
@@ -69,7 +69,7 @@ Use distinct source and destination tables. A query input, lookback, and
 re-reading null cursor rows are outside this mode.
 
 The path can contain select, remove, rename, cast, validate, map, if-null
-and pass steps, then one PostgreSQL or SQLite database output. A rejected
+and pass steps, then one PostgreSQL, SQLite or MySQL database output. A rejected
 row stops its batch before it commits. Fix the source or resolve the error
 before retrying. Earlier batches and their positions remain committed.
 Use a fresh job and target for an initial load. An existing ordinary
@@ -81,3 +81,10 @@ only one can commit that batch number. Rerun the same command on a conflict.
 Changing the resolved pipeline settings for a committed job is rejected.
 Keep the recovery ledger with the destination data when backing up or
 restoring the database.
+
+MySQL destination tables and the recovery ledger must use InnoDB. Hoppin
+checks the ledger schema and table engines before writing. Existing incompatible
+ledgers are rejected. MySQL cursor columns must use text, date, timestamp or
+signed 64-bit integer values. Decimal and floating-point cursor columns are
+rejected. MariaDB is not included in this recovery mode. Database triggers and
+external effects must themselves be transactional to participate in recovery.
