@@ -2504,6 +2504,76 @@ table = '{output}'
 }
 
 #[test]
+fn mysql_atomic_incremental_rejects_incompatible_ledger() {
+    let Ok(url) = std::env::var("HOPPIN_TEST_MYSQL_URL") else {
+        return;
+    };
+    let database = format!("hoppin_bad_ledger_{}", std::process::id());
+    sql(&url, &[&format!("CREATE DATABASE {database}")]);
+    let (base, old_database) = url.rsplit_once('/').expect("MySQL URL with database");
+    let query = old_database
+        .find('?')
+        .map(|offset| &old_database[offset..])
+        .unwrap_or("");
+    let isolated = format!("{base}/{database}{query}");
+    sql(
+        &isolated,
+        &[
+            "CREATE TABLE source (id INTEGER PRIMARY KEY, stamp INTEGER NOT NULL) ENGINE=InnoDB",
+            "INSERT INTO source VALUES (1,1)",
+            "CREATE TABLE destination (id INTEGER, stamp INTEGER) ENGINE=InnoDB",
+            "CREATE TABLE hoppin_recovery_commits (marker VARCHAR(191) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin PRIMARY KEY, identity LONGTEXT NOT NULL) ENGINE=InnoDB",
+        ],
+    );
+    let dir = std::env::temp_dir().join(format!("hoppin-bad-ledger-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("pipeline.toml");
+    std::fs::write(
+        &path,
+        format!(
+            r#"
+name = "bad ledger"
+[[steps]]
+name = "source"
+type = "db-input"
+url = '{isolated}'
+table = 'source'
+incremental = 'stamp'
+[[steps]]
+name = "destination"
+type = "db-output"
+url = '{isolated}'
+table = 'destination'
+"#
+        ),
+    )
+    .unwrap();
+    let (code, out, err) = hoppin(&[
+        "run",
+        "--atomic-incremental",
+        "bad-ledger",
+        path.to_str().unwrap(),
+    ]);
+    assert_ne!(code, Some(0), "{out}{err}");
+    assert!(
+        err.contains("incompatible MySQL recovery ledger schema"),
+        "{out}{err}"
+    );
+    let (code, out, err) = hoppin(&[
+        "db",
+        "export",
+        "--url",
+        &isolated,
+        "--query",
+        "SELECT COUNT(*) AS n FROM destination",
+    ]);
+    assert_eq!(code, Some(0), "{out}{err}");
+    assert_eq!(out.replace("\r\n", "\n"), "n\n0\n");
+    sql(&url, &[&format!("DROP DATABASE {database}")]);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn mysql_atomic_incremental_rejects_nontransactional_output() {
     let Ok(url) = std::env::var("HOPPIN_TEST_MYSQL_URL") else {
         return;
