@@ -9,6 +9,7 @@
 #[global_allocator]
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
+mod compare_csv;
 mod csv_cmd;
 mod db_cmd;
 mod db_copy;
@@ -55,6 +56,7 @@ Usage:
   hoppin hop analyze|import ...              Apache Hop projects: migration report, import (see `hoppin hop --help`)
   hoppin run [--param K=V] <file.toml>       run a pipeline or workflow definition (see `hoppin run --help`)
   hoppin vars [--param K=V] <file.toml>      values a definition would run with (see `hoppin vars --help`)
+  hoppin compare-csv [options] BEFORE AFTER  compare CSV outputs by field
   hoppin test <file.test.toml | folder>      run pipeline tests (see `hoppin test --help`)";
 
 fn main() -> ExitCode {
@@ -145,6 +147,13 @@ fn main() -> ExitCode {
             }
         },
         Some("run") => match run_cmd::run(&args[1..]) {
+            Ok(code) => ExitCode::from(code),
+            Err(e) => {
+                eprintln!("error: {e}");
+                ExitCode::FAILURE
+            }
+        },
+        Some("compare-csv") => match compare_csv::run(&args[1..]) {
             Ok(code) => ExitCode::from(code),
             Err(e) => {
                 eprintln!("error: {e}");

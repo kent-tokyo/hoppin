@@ -18,6 +18,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Hop Calculator import supports ISO week-year and JD Edwards Julian date conversion for their default result types. Date range, fractional input and time-zone differences are reported on import.
 - Web UI: review a monthly Snowflake period replacement, inspect selected files, and copy the dry-run and load commands before execution. ([#29])
 
+### CSV comparison
+
+- `hoppin compare-csv` compares UTF-8 CSV outputs by parsed fields in row order.
+
 ### Fixed
 
 - Hop String Cut import now uses Hop's UTF-16 positions, negative offsets and boundary rules. Cuts that split a surrogate pair are reported as errors because Hoppin cannot represent the resulting unpaired surrogate.
