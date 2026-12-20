@@ -121,7 +121,7 @@ fn import_then_run() {
     let toml = dir.join("売上変換.hoppin.toml");
     let text = std::fs::read_to_string(&toml).unwrap();
     assert!(
-        text.contains(r#"condition = '(金額 >= 0) and (区分 in ("通常", "返品"))'"#),
+        text.contains(r#"condition = '((金額 >= 0) and (区分 in ("通常", "返品")))'"#),
         "{text}"
     );
     assert!(text.contains(r#"file = "out/売上_${YM}.csv""#), "{text}");
