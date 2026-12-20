@@ -1,15 +1,17 @@
 [package]
 name = "hoppin-snowflake"
-description = "Hoppin: Snowflake connector"
+description = "Snowflake connector for Hoppin ETL, with staged bulk loads, append operations, and period-based replacement"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
+homepage.workspace = true
 authors.workspace = true
 keywords = ["etl", "snowflake", "excel", "apache-hop", "data"]
 categories = ["command-line-utilities", "database"]
-readme = "../../README.md"
+documentation = "https://docs.rs/hoppin-snowflake"
+readme = "README.md"
 
 [lints]
 workspace = true

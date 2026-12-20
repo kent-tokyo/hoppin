@@ -1,15 +1,17 @@
 [package]
 name = "hoppin-db"
-description = "Hoppin: PostgreSQL / MySQL / MariaDB / SQL Server connector (source and destination)"
+description = "Stream database queries and load ETL rows into PostgreSQL, MySQL, MariaDB, SQLite, SQL Server, and Oracle"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
+homepage.workspace = true
 authors.workspace = true
 keywords = ["etl", "postgresql", "mysql", "sqlserver", "cjk"]
 categories = ["command-line-utilities", "database"]
-readme = "../../README.md"
+documentation = "https://docs.rs/hoppin-db"
+readme = "README.md"
 
 [lints]
 workspace = true

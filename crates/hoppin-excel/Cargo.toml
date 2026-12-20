@@ -1,12 +1,15 @@
 [package]
 name = "hoppin-excel"
-description = "Hoppin: Excel input (xlsx / xlsm / xlsb / xls / ods, and .xls files that are really HTML, SpreadsheetML 2003 or CSV)"
+description = "Read Excel and OpenDocument spreadsheets, including legacy workbooks and HTML, XML, or CSV files named .xls"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
+homepage.workspace = true
 authors.workspace = true
+documentation = "https://docs.rs/hoppin-excel"
+readme = "README.md"
 
 [lints]
 workspace = true

@@ -1,15 +1,17 @@
 [package]
 name = "hoppin-csv"
-description = "Hoppin: CSV / text file processing"
+description = "Streaming CSV and TSV reader and writer with legacy encoding detection, type inference, and row-level diagnostics"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
+homepage.workspace = true
 authors.workspace = true
 keywords = ["csv", "encoding", "shift-jis", "cjk", "etl"]
 categories = ["encoding", "parser-implementations"]
-readme = "../../README.md"
+documentation = "https://docs.rs/hoppin-csv"
+readme = "README.md"
 
 [dependencies]
 csv.workspace = true

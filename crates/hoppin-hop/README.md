@@ -1,0 +1,9 @@
+# hoppin-hop
+
+Evaluate and migrate Apache Hop projects to Hoppin.
+
+- Read Apache Hop pipeline (`.hpl`), workflow (`.hwf`), and project definitions.
+- Report which transforms and actions are supported and which need attention.
+- Import supported pipelines and workflows into the Hoppin execution model.
+
+[Rust API documentation](https://docs.rs/hoppin-hop) · [Apache Hop migration guide](https://github.com/kent-tokyo/hoppin/blob/main/docs/hop-migration.md) · [Hoppin CLI](https://crates.io/crates/hoppin)

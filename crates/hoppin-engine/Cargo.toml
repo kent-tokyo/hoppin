@@ -1,15 +1,17 @@
 [package]
 name = "hoppin-engine"
-description = "Hoppin: execution engine"
+description = "Execute Hoppin ETL pipelines and workflows with row transformations, rejected-row reporting, and run metrics"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
+homepage.workspace = true
 authors.workspace = true
 keywords = ["etl", "pipeline", "cjk", "data"]
 categories = ["database"]
-readme = "../../README.md"
+documentation = "https://docs.rs/hoppin-engine"
+readme = "README.md"
 
 [dependencies]
 hoppin-core.workspace = true
