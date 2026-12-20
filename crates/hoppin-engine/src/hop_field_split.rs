@@ -73,6 +73,66 @@ fn split_escaped(text: &str, separator: &str, escape: &str) -> Vec<String> {
     out
 }
 
+/// Hop processes escapes only in chunks containing an enclosure when both
+/// options are set. Preserve that ordering, including unfinished fragments.
+fn split_combined(
+    text: &str,
+    separator: &str,
+    enclosure: &str,
+    escape: &str,
+) -> Result<Vec<String>, String> {
+    let mut chunks: Vec<&str> = text.split(separator).collect();
+    if !text.is_empty() {
+        while chunks.last() == Some(&"") {
+            chunks.pop();
+        }
+    }
+    let mut out: Vec<String> = Vec::new();
+    let mut pending: Option<String> = None;
+    let mut join_next = false;
+    for chunk in chunks {
+        if !chunk.contains(enclosure) {
+            if let Some(value) = &mut pending {
+                value.push_str(separator);
+                value.push_str(chunk);
+            } else {
+                out.push(chunk.to_string());
+            }
+            continue;
+        }
+        let mut add = join_next;
+        join_next = false;
+        let mut current = if chunk == escape {
+            join_next = true;
+            separator.to_string()
+        } else if let Some(prefix) = chunk.strip_suffix(escape) {
+            join_next = true;
+            format!("{prefix}{separator}")
+        } else {
+            chunk.to_string()
+        };
+        if add {
+            let previous = out.pop().ok_or(
+                "Hop Field Splitter cannot join an escaped fragment without a preceding output",
+            )?;
+            current = previous + &current;
+        }
+        let odd = current.matches(enclosure).count() % 2 == 1;
+        if let Some(value) = &mut pending {
+            value.push_str(separator);
+            value.push_str(&current);
+            add = odd;
+        } else {
+            pending = Some(current);
+            add |= !odd;
+        }
+        if add {
+            out.push(pending.take().expect("pending split fragment"));
+        }
+    }
+    Ok(out)
+}
+
 pub struct HopFieldSplit {
     column: String,
     separator: String,
@@ -110,11 +170,10 @@ impl Transform for HopFieldSplit {
         if self.separator.is_empty()
             || self.into.is_empty()
             || (self.enclosure.is_empty() && self.escape.as_deref().is_none_or(str::is_empty))
-            || (!self.enclosure.is_empty() && self.escape.as_deref().is_some_and(|s| !s.is_empty()))
         {
             return Err(DataError::new(
                 Location::default(),
-                "field split requires a separator, output fields and exactly one of enclosure or escape",
+                "field split requires a separator, output fields and an enclosure or escape",
             ));
         }
         self.index = input.index_of(&self.column).ok_or_else(|| {
@@ -145,7 +204,12 @@ impl Transform for HopFieldSplit {
         let values = match &row.values[self.index] {
             Value::Null => Vec::new(),
             v => if let Some(escape) = self.escape.as_deref().filter(|s| !s.is_empty()) {
-                split_escaped(&v.to_string(), &self.separator, escape)
+                if self.enclosure.is_empty() {
+                    split_escaped(&v.to_string(), &self.separator, escape)
+                } else {
+                    split_combined(&v.to_string(), &self.separator, &self.enclosure, escape)
+                        .map_err(|reason| DataError::new(Location::default(), reason))?
+                }
             } else {
                 split(&v.to_string(), &self.separator, &self.enclosure)
             }
@@ -188,6 +252,31 @@ mod tests {
         assert_eq!(split("a|<<x|y>>|b", "|", "<<"), ["a"]); // unmatched multi-character enclosure
         assert_eq!(split("a|##x|y##|b", "|", "##"), ["a", "##x|y##", "b"]);
     }
+    #[test]
+    fn combined_enclosure_and_escape_follow_hop_chunk_order() {
+        assert_eq!(
+            split_combined(r#"ACME,"Tokyo, Japan",JPY"#, ",", "\"", "\\").unwrap(),
+            ["ACME", "\"Tokyo, Japan\"", "JPY"]
+        );
+        assert_eq!(
+            split_combined(r#"A\,B,"C,D",E"#, ",", "\"", "\\").unwrap(),
+            ["A\\", "B", "\"C,D\"", "E"]
+        );
+        assert_eq!(
+            split_combined(r#""AB"\,"CD",X"#, ",", "\"", "\\").unwrap(),
+            ["\"AB\",\"CD\"", "X"]
+        );
+        assert_eq!(
+            split_combined(r#""x"\,plain,"y""#, ",", "\"", "\\").unwrap(),
+            ["\"x\",", "plain\"y\""]
+        );
+        assert!(split_combined(r#""A\,B",C"#, ",", "\"", "\\").is_err());
+        assert_eq!(
+            split_combined(r#"a,"unfinished,x"#, ",", "\"", "\\").unwrap(),
+            ["a"]
+        );
+    }
+
     #[test]
     fn escaped_delimiters_follow_hop_rules() {
         assert_eq!(

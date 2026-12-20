@@ -2019,6 +2019,10 @@ fn sequence(s: &Step) -> Result<Vec<StepDef>, String> {
 mod field_split_enclosure_tests;
 
 #[cfg(test)]
+#[path = "field_split_combined_tests.rs"]
+mod field_split_combined_tests;
+
+#[cfg(test)]
 #[path = "field_split_escape_tests.rs"]
 mod field_split_escape_tests;
 
@@ -2035,9 +2039,6 @@ fn field_splitter(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>, Str
     let enclosure = txt(e, "enclosure");
     let escape = e.raw_text_of("escape_string");
     if enclosure.is_some() || escape.is_some() {
-        if enclosure.is_some() && escape.is_some() {
-            return Err("Field Splitter with both enclosure and escape is not supported".into());
-        }
         if fields(e).iter().any(|f| txt(f, "id").is_some()) {
             return Err(
                 "Field Splitter with enclosure or escape and field IDs is not supported".into(),

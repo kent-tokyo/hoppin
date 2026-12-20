@@ -2563,13 +2563,10 @@ fn parse_step(t: &Table, n: usize) -> Result<StepDef, String> {
                 Some(Value::Boolean(v)) => *v,
                 _ => return Err(format!("{what}: keep must be true or false")),
             };
-            if separator.is_empty()
-                || into.is_empty()
-                || (enclosure.is_empty() && escape.is_none())
-                || (!enclosure.is_empty() && escape.is_some())
+            if separator.is_empty() || into.is_empty() || (enclosure.is_empty() && escape.is_none())
             {
                 return Err(format!(
-                    "{what}: separator and output fields are required, and exactly one of enclosure or escape"
+                    "{what}: separator and output fields are required, and at least one of enclosure or escape"
                 ));
             }
             StepKind::HopFieldSplit {
