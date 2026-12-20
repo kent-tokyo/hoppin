@@ -19,6 +19,8 @@ pub struct Rule {
     pub column: String,
     /// The value must not be empty.
     pub required: bool,
+    /// Only NULL (or an empty string, as in Hop) is allowed.
+    pub only_null: bool,
     /// The value must convert to this type.
     pub ty: Option<DataType>,
     pub min: Option<String>,
@@ -108,7 +110,16 @@ impl Checked {
     fn check(&self, v: &Value) -> Vec<String> {
         let r = &self.rule;
         let mut why = Vec::new();
-        let empty = matches!(v, Value::Null) || matches!(v, Value::Text(t) if t.trim().is_empty());
+        // Hop treats an empty string as NULL but does not trim whitespace here.
+        let hop_null = matches!(v, Value::Null) || matches!(v, Value::Text(t) if t.is_empty());
+        if r.only_null && !hop_null {
+            why.push("must be null".to_string());
+        }
+        let empty = if r.only_null {
+            hop_null
+        } else {
+            matches!(v, Value::Null) || matches!(v, Value::Text(t) if t.trim().is_empty())
+        };
         if empty {
             if r.required {
                 why.push("is empty".to_string());
@@ -278,6 +289,52 @@ mod tests {
                 }
             })
             .collect()
+    }
+
+    #[test]
+    fn only_null_honors_empty_string_but_not_whitespace() {
+        let rule = Rule {
+            column: "金額".into(),
+            only_null: true,
+            ..Rule::default()
+        };
+        let schema = Schema::new(vec![Field::new("金額", DataType::String)]);
+        let mut validate = Validate::new(vec![rule.clone()], false);
+        validate.output_schema(&schema).unwrap();
+        let row = |v| Row {
+            row: 1,
+            values: vec![v],
+        };
+        for value in [Value::Null, Value::Text("".into())] {
+            assert!(matches!(
+                validate.apply(row(value)).unwrap(),
+                Outcome::Keep(_)
+            ));
+        }
+        for value in [
+            Value::Text(" ".into()),
+            Value::Text("42".into()),
+            Value::Int(0),
+        ] {
+            assert!(matches!(
+                validate.apply(row(value)).unwrap(),
+                Outcome::Reject { .. }
+            ));
+        }
+        let mut contradictory = Validate::new(
+            vec![Rule {
+                required: true,
+                ..rule
+            }],
+            false,
+        );
+        contradictory.output_schema(&schema).unwrap();
+        for value in [Value::Null, Value::Text(" ".into())] {
+            assert!(matches!(
+                contradictory.apply(row(value)).unwrap(),
+                Outcome::Reject { .. }
+            ));
+        }
     }
 
     #[test]

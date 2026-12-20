@@ -1382,6 +1382,7 @@ pub(crate) fn parse_layout(v: &Value) -> Result<Layout, String> {
 const RULE_KEYS: &[&str] = &[
     "column",
     "required",
+    "only-null",
     "type",
     "min",
     "max",
@@ -1429,6 +1430,11 @@ fn rule(v: &Value, what: &str) -> Result<crate::validate::Rule, String> {
         Some(Value::Boolean(b)) => *b,
         Some(_) => return Err(format!("{what}: `required` is true or false")),
     };
+    let only_null = match get("only-null") {
+        None => false,
+        Some(Value::Boolean(b)) => *b,
+        Some(_) => return Err(format!("{what}: `only-null` is true or false")),
+    };
     if let Some(p) = s("pattern")?
         && !p.contains("${")
     {
@@ -1437,6 +1443,7 @@ fn rule(v: &Value, what: &str) -> Result<crate::validate::Rule, String> {
     let r = crate::validate::Rule {
         column,
         required,
+        only_null,
         ty,
         min: s("min")?,
         max: s("max")?,
@@ -1455,7 +1462,7 @@ fn rule(v: &Value, what: &str) -> Result<crate::validate::Rule, String> {
         ..Default::default()
     }) {
         return Err(format!(
-            "{what}: no rule for `{}` (required, type, min, max, min-length, max-length, pattern, allowed)",
+            "{what}: no rule for `{}` (required, only-null, type, min, max, min-length, max-length, pattern, allowed)",
             r.column
         ));
     }
@@ -4217,6 +4224,9 @@ impl PipelineDef {
                         let mut items = vec![format!("column = {}", q(&r.column))];
                         if r.required {
                             items.push("required = true".into());
+                        }
+                        if r.only_null {
+                            items.push("only-null = true".into());
                         }
                         if let Some(t) = r.ty {
                             items.push(format!("type = {}", q(&type_text(t))));

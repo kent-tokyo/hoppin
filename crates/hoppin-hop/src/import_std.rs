@@ -3,6 +3,10 @@
 //! `if-null` steps.
 
 #[cfg(test)]
+#[path = "validator_only_null_tests.rs"]
+mod validator_only_null_tests;
+
+#[cfg(test)]
 #[path = "calculator_calendar_tests.rs"]
 mod calculator_calendar_tests;
 
@@ -1806,7 +1810,6 @@ fn validator(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>, String> 
         let column = txt(v, "name").ok_or("a validation without a field")?;
         let what = txt(v, "validation_name").unwrap_or(column);
         for k in [
-            "only_null_allowed",
             "is_sourcing_values",
             "start_string_not_allowed",
             "end_string_not_allowed",
@@ -1869,6 +1872,7 @@ fn validator(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>, String> 
             .unwrap_or_default();
         let rule = hoppin_engine::validate::Rule {
             column: column.to_string(),
+            only_null: flag(v, "only_null_allowed"),
             required: txt(v, "null_allowed").is_some_and(|n| n == "N"),
             ty,
             min: txt(v, "min_value").map(str::to_string),
