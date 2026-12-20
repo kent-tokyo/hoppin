@@ -1426,6 +1426,10 @@ fn from_result(s: &Step) -> Result<Vec<StepDef>, String> {
     Ok(out)
 }
 
+#[cfg(test)]
+#[path = "value_mapper_whitespace_tests.rs"]
+mod value_mapper_whitespace_tests;
+
 fn value_mapper(s: &Step) -> Result<Vec<StepDef>, String> {
     let e = &s.element;
     let source = txt(e, "field_to_use").ok_or("no field to map")?.to_string();
@@ -1433,8 +1437,8 @@ fn value_mapper(s: &Step) -> Result<Vec<StepDef>, String> {
     let mut values = Vec::new();
     for f in fields(e) {
         values.push((
-            f.text_of("source_value").unwrap_or("").to_string(),
-            f.text_of("target_value").unwrap_or("").to_string(),
+            f.raw_text_of("source_value").unwrap_or("").to_string(),
+            f.raw_text_of("target_value").unwrap_or("").to_string(),
         ));
     }
     if values.is_empty() {
@@ -1444,7 +1448,7 @@ fn value_mapper(s: &Step) -> Result<Vec<StepDef>, String> {
     let default = if keep {
         None
     } else {
-        txt(e, "non_match_default").map(str::to_string)
+        e.raw_text_of("non_match_default").map(str::to_string)
     };
     let map = |column: String, to: Option<String>| StepDef {
         name: s.name.clone(),
