@@ -646,6 +646,10 @@ fn without_leading_zeros(v: &str) -> String {
     }
 }
 
+#[cfg(test)]
+#[path = "hop_generator_text_tests.rs"]
+mod hop_generator_text_tests;
+
 fn grid(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>, String> {
     let e = &s.element;
     let fields = fields(e);
@@ -753,7 +757,15 @@ fn grid(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>, String> {
         })?;
         let row = fields
             .iter()
-            .map(|f| txt(f, "nullif").unwrap_or("").to_string())
+            .map(|f| {
+                if flag(f, "set_empty_string") {
+                    String::new()
+                } else if matches!(txt(f, "type"), None | Some("String") | Some("None")) {
+                    f.raw_text_of("nullif").unwrap_or("").to_string()
+                } else {
+                    txt(f, "nullif").unwrap_or("").to_string()
+                }
+            })
             .collect();
         (vec![row], repeat)
     };
