@@ -1759,6 +1759,23 @@ fn merge_join(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>, String>
     }])
 }
 
+#[cfg(test)]
+mod stream_lookup_default_spaces_test {
+    use super::*;
+    #[test]
+    fn preserves_text_defaults() {
+        let xml = r#"<pipeline><info><name>test</name></info><transform><name>lookup</name><type>StreamLookup</type><from>reference</from><lookup><key><name>code</name><field>code</field></key><value><name>label</name><rename>result</rename><default> 未分類 </default><type>String</type></value></lookup></transform></pipeline>"#;
+        let file = crate::HopFile::parse(xml.as_bytes()).unwrap();
+        let steps = stream_lookup(&file.steps[0], &mut Vec::new()).unwrap();
+        match &steps[0].kind {
+            StepKind::Lookup { defaults, .. } => {
+                assert_eq!(defaults, &vec![("result".into(), " 未分類 ".into())])
+            }
+            other => panic!("unexpected step {other:?}"),
+        }
+    }
+}
+
 fn stream_lookup(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>, String> {
     let e = &s.element;
     let from = txt(e, "from").ok_or("no lookup transform (`from`)")?;
@@ -1775,7 +1792,7 @@ fn stream_lookup(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>, Stri
         let name = txt(v, "name").ok_or("a value without a field")?;
         let to = txt(v, "rename").unwrap_or(name);
         values.push((name.to_string(), to.to_string()));
-        if let Some(d) = txt(v, "default") {
+        if let Some(d) = v.raw_text_of("default") {
             defaults.push((to.to_string(), d.to_string()));
         }
         if txt(v, "type").is_some_and(|t| t != "String" && t != "None") {
