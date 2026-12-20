@@ -157,24 +157,24 @@ impl Transform for DynamicDelay {
         };
         self.timeout_index = lookup(&self.timeout_field)?;
         self.scale_index = lookup(&self.scale_field)?;
-        if let Some(index) = self.timeout_index {
-            if !matches!(
+        if let Some(index) = self.timeout_index
+            && !matches!(
                 input.fields[index].ty,
                 DataType::Integer | DataType::Decimal { .. } | DataType::Float | DataType::String
-            ) {
-                return Err(DataError::new(
-                    Location::default(),
-                    "delay timeout field must be numeric or text",
-                ));
-            }
+            )
+        {
+            return Err(DataError::new(
+                Location::default(),
+                "delay timeout field must be numeric or text",
+            ));
         }
-        if let Some(index) = self.scale_index {
-            if input.fields[index].ty != DataType::String {
-                return Err(DataError::new(
-                    Location::default(),
-                    "delay scale field must be text",
-                ));
-            }
+        if let Some(index) = self.scale_index
+            && input.fields[index].ty != DataType::String
+        {
+            return Err(DataError::new(
+                Location::default(),
+                "delay scale field must be text",
+            ));
         }
         Ok(input.clone())
     }
