@@ -1332,6 +1332,7 @@ fn checked_official_import(project: &std::path::Path, name: &str) -> PathBuf {
         "mask",
         "append",
         "pivot",
+        "hop-pivot",
         "yaml-fields",
         "xml-input",
         "repeat",

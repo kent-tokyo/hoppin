@@ -7,9 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Git support
+## [0.8.5] - 2026-12-20
 
-- `hoppin git status` shows staged, unstaged and untracked definition candidates without modifying the worktree.
+0.8.5 expands Hop import behavior and migration reporting, improves visual editing and output comparison, and adds operational and MCP tools. Compatibility results are scoped to their documented test corpora; they are not an overall migration or output-equivalence rate.
 
 ### Changed
 
@@ -26,6 +26,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `hoppin git status` shows staged, unstaged and untracked definition candidates without modifying the worktree.
+- MCP adds safe step previews, a definition catalog and validation, and reviewed, one-time database or Snowflake loads with persistent run status. Execution requires explicit server configuration and an operator review; see [MCP](README.md#ai-clients-mcp).
+- Migration reports track import status and dependency impact against fixed Hop and Pentaho corpora. The fixed Hop output cohort separately records matched, failed and not-run cases.
+- Hop import adds supported file actions, number-range classification, flattener, field-copying and grouped-row options, plus selected Calculator, validation and string handling improvements. Unsupported settings still stop import or produce warnings.
 - Prometheus metrics at `GET /metrics` report server-started run counts, active runs, and outcomes, including scheduled runs. Counters reset when the server restarts.
 - Hop Calculator import supports ISO week-year and JD Edwards Julian date conversion for their default result types. Date range, fractional input and time-zone differences are reported on import.
 - Web editor: capture a definition and compare it with the current pipeline or workflow as a bounded line diff.
@@ -36,6 +40,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Hop Set Value Constant without configured fields now imports as a step that fails on the first row, matching Hop; runtime metadata injection remains unsupported.
 - The web server can emit opt-in, best-effort structured HTTP request logs without request data.
 
 - Hop String Cut import now uses Hop's UTF-16 positions, negative offsets and boundary rules. Cuts that split a surrogate pair are reported as errors because Hoppin cannot represent the resulting unpaired surrogate.
