@@ -2420,17 +2420,23 @@ fn mysql_atomic_incremental_survives_process_kill() {
 }
 
 #[test]
-fn atomic_incremental_between_mysql_and_sqlite() {
+fn atomic_incremental_between_mysql_and_other_databases() {
     let Ok(mysql) = std::env::var("HOPPIN_TEST_MYSQL_URL") else {
         return;
     };
     let dir = std::env::temp_dir().join(format!("hoppin-mysql-cross-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let sqlite = format!("sqlite://{}?mode=rwc", dir.join("cross.db").display());
-    for (label, input_url, output_url) in [
-        ("to_mysql", &sqlite, &mysql),
-        ("from_mysql", &mysql, &sqlite),
-    ] {
+    let postgres = std::env::var("HOPPIN_TEST_POSTGRES_URL").ok();
+    let mut pairs = vec![
+        ("sqlite_mysql", &sqlite, &mysql),
+        ("mysql_sqlite", &mysql, &sqlite),
+    ];
+    if let Some(ref pg) = postgres {
+        pairs.push(("postgres_mysql", pg, &mysql));
+        pairs.push(("mysql_postgres", &mysql, pg));
+    }
+    for (label, input_url, output_url) in pairs {
         let input = format!("cross_input_{}_{}", label, std::process::id());
         let output = format!("cross_output_{}_{}", label, std::process::id());
         let job = format!("cross_job_{}_{}", label, std::process::id());
