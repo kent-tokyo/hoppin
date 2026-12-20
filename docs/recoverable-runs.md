@@ -25,9 +25,10 @@ may already be visible while others are not. Do not remove or modify the
 
 The supported initial scope is local CSV and Excel inputs and append-only
 PostgreSQL or SQLite database outputs. Incremental inputs, other output modes
-and external side effects are rejected. Replay requires a typed rejected row,
-a primary key, a single output and a single supported downstream path; input
-parse failures without a typed row cannot be replayed. A key that already exists
+and external side effects are rejected. Replay supports rows rejected by a cast
+or validate step. It requires a typed rejected row, a primary key, a single
+output and a single supported downstream path; input parse failures without a
+typed row cannot be replayed. A key that already exists
 is rejected rather than overwritten. The saved files are integrity checked;
 corruption or a changed pipeline prevents replay. Keep the original database,
 run directory and pipeline together for the lifetime of the run. Filesystem and
