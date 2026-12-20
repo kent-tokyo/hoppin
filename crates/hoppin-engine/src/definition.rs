@@ -477,6 +477,7 @@ pub enum StepKind {
         group: Vec<String>,
         aggregates: Vec<(String, String)>,
         memory: Option<String>,
+        ignore_field: Option<String>,
     },
     /// Attach aggregates to every row of each consecutive group.
     GroupByAll {
@@ -1581,7 +1582,7 @@ pub fn step_keys(ty: &str) -> Option<&'static [&'static str]> {
         "map" => &["column", "to", "values", "default"],
         "if-null" => &["columns", "all"],
         "sort" => &["columns", "memory"],
-        "group-by" => &["group", "aggregates", "memory"],
+        "group-by" => &["group", "aggregates", "memory", "ignore-field"],
         "group-by-all" => &[
             "group",
             "aggregates",
@@ -2272,6 +2273,7 @@ fn parse_step(t: &Table, n: usize) -> Result<StepDef, String> {
                     group,
                     aggregates,
                     memory,
+                    ignore_field: opt("ignore-field")?,
                 }
             }
         }
@@ -3734,6 +3736,7 @@ impl PipelineDef {
                     group,
                     aggregates,
                     memory,
+                    ignore_field,
                 } => {
                     if !group.is_empty() {
                         let items: Vec<String> = group.iter().map(|a| q(a)).collect();
@@ -3747,6 +3750,7 @@ impl PipelineDef {
                         let _ = writeln!(o, "aggregates = {{ {} }}", items.join(", "));
                     }
                     opt(&mut o, "memory", memory);
+                    opt(&mut o, "ignore-field", ignore_field);
                 }
                 StepKind::GroupByAll {
                     group,

@@ -1632,10 +1632,12 @@ fn map_text(k: &StepKind, f: &mut impl FnMut(&str) -> String) -> StepKind {
             group,
             aggregates,
             memory,
+            ignore_field,
         } => StepKind::GroupBy {
             group: group.iter().map(|c| f(c)).collect(),
             aggregates: aggregates.iter().map(|(a, b)| (f(a), f(b))).collect(),
             memory: o(memory, f),
+            ignore_field: o(ignore_field, f),
         },
         StepKind::GroupByAll {
             group,
@@ -2355,18 +2357,22 @@ pub(crate) fn transform(step: &StepDef) -> Result<Option<Box<dyn Transform + Sen
             group,
             aggregates,
             memory,
-        } => Some(Box::new(GroupBy::new(
-            group.clone(),
-            aggregates
-                .iter()
-                .map(|(c, a)| {
-                    Aggregate::parse(a)
-                        .map(|a| (c.clone(), a))
-                        .map_err(|e| format!("step `{}`: aggregates.{c}: {e}", step.name))
-                })
-                .collect::<Result<_, _>>()?,
-            mem(memory)?,
-        ))),
+            ignore_field,
+        } => Some(Box::new(
+            GroupBy::new(
+                group.clone(),
+                aggregates
+                    .iter()
+                    .map(|(c, a)| {
+                        Aggregate::parse(a)
+                            .map(|a| (c.clone(), a))
+                            .map_err(|e| format!("step `{}`: aggregates.{c}: {e}", step.name))
+                    })
+                    .collect::<Result<_, _>>()?,
+                mem(memory)?,
+            )
+            .with_ignore_field(ignore_field.clone()),
+        )),
         StepKind::GroupByAll {
             group,
             aggregates,
