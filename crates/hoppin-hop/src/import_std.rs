@@ -1504,10 +1504,15 @@ mod value_type_null;
 #[path = "hop_ifnull_types_tests.rs"]
 mod value_type_null_tests;
 
+#[cfg(test)]
+#[path = "sort_unique_tests.rs"]
+mod sort_unique_tests;
+
 fn sort_rows(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>, String> {
     let e = &s.element;
     let mut columns = Vec::new();
     let mut names = Vec::new();
+    let mut ignore_case = Vec::new();
     for f in fields(e) {
         let name = txt(f, "name").ok_or("a sort field without a name")?;
         names.push(name.to_string());
@@ -1517,6 +1522,7 @@ fn sort_rows(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>, String> 
         }
         if txt(f, "case_sensitive").is_some_and(|c| c == "N") {
             column.push_str(" ignore-case");
+            ignore_case.push(name.to_string());
         }
         columns.push(column);
         if flag(f, "collator_enabled") {
@@ -1538,9 +1544,16 @@ fn sort_rows(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>, String> 
         note: None,
     }];
     if flag(e, "unique_rows") {
+        if !ignore_case.is_empty() {
+            notes.push(format!("{}: case-insensitive unique comparison supports ASCII text only; non-ASCII values cause an error", s.name));
+        }
         out.push(StepDef {
             name: named(&s.name, "unique"),
-            kind: StepKind::Unique { columns: names },
+            kind: StepKind::UniqueConsecutive {
+                columns: names,
+                count: None,
+                ignore_case,
+            },
             note: None,
         });
     }
