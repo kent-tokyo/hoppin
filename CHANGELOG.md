@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - Hop Select Values timestamp conversion accepts ordinary JDBC timestamps before the configured mask. Java overflow normalization and time-zone behavior are not yet reproduced and are reported on import.
+- Web UI: compare two local UTF-8 output files by line, without uploading their contents.
 - Imported Hop Select Values error routes retain `SELECT001`, including when the code is the only configured error field. Error-description wording can still differ.
 - Hop sample standard deviation returns NaN for a single non-null value, matching Hop. Rounding preserves NaN and numeric text formatting writes it as `NaN`; standard JSON output still writes non-finite numbers as null.
 
