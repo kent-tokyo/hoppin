@@ -30,6 +30,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Web UI: review a monthly Snowflake period replacement, inspect selected files, and copy the dry-run and load commands before execution. ([#29])
 
 - Scheduled run failures can send a best-effort webhook notification configured through `HOPPIN_SCHEDULE_FAILURE_WEBHOOK`.
+- `hoppin compare-csv` compares UTF-8 CSV outputs by parsed fields in row order.
 
 ### Fixed
 

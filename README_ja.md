@@ -68,6 +68,8 @@ gzip 圧縮（`.csv.gz`）のまま読めます。`'data/*.csv'` のようなパ
 
 先頭ゼロのコード（`007`、`0120…`）は文字列のまま扱うため、郵便番号や商品コードが数値に変わることはありません。`1,234`、`(1,234)`、`▲1,234`、`△1,234`、`¥1,234` のような金額表記は正確な小数として認識します（浮動小数点は使いません）。`--type 金額=decimal` で列の型を指定すると、合わない値の件数を表示します。`--empty-is-text` を付けると空欄を NULL ではなく空文字として扱います。
 
+2 つの CSV 出力は `hoppin compare-csv` でフィールド単位に比較できます（[詳細](docs/compare-csv.ja.md)）。
+
 ## Excel ファイル
 
 `hoppin inspect` と `hoppin convert` は Excel ファイル（`.xlsx`・`.xlsm`・`.xlsb`・`.xls`・`.ods`）も読めます。Apache POI で開けないファイルにも対応しています: Strict OOXML、コードページ指定の Excel 95 `.xls`、中身が HTML や CSV の `.xls`、パスワード付きブック、和暦の日付書式。`hoppin convert old.xls out.xlsx` は日付セル・固定した見出し行・CJK フォント付きの `.xlsx` を書き出します。詳細は [Excel 互換性](docs/excel-compat.ja.md)。

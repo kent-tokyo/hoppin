@@ -1,0 +1,14 @@
+# Comparing CSV outputs
+
+`hoppin compare-csv` compares two UTF-8 CSV files by parsed field values. It does not modify either file:
+
+```sh
+hoppin compare-csv before.csv after.csv
+hoppin compare-csv --delimiter tab --json before.tsv after.tsv
+```
+
+The files need headers with the same names in the same order. Header differences are reported first; when they differ, data rows are not read or validated. With matching headers, records are compared in order and columns by position. CSV quoting, delimiters, and embedded newlines are parsed, so `"Tokyo"` and `Tokyo` compare equally; quoted and unquoted empty fields also compare equally. Text values are otherwise exact: `1` and `1.0` differ. No type conversion, Unicode normalization, column remapping, key matching or sorting is performed. The underlying CSV reader skips blank lines and is not a strict syntax validator.
+
+The command reads records incrementally and retains at most one record from each file plus the report; memory use still depends on the largest record and headers. It counts differing fields and missing records, reporting at most 20 details. Values and column names in details are shortened to 200 Unicode characters, but full values are compared. Text output includes a summary followed by JSON detail lines; `--json` returns one JSON object with counts, details, and truncation flags. Reports can contain data from the files: handle them accordingly.
+
+The default delimiter is comma; `--delimiter tab` selects tab, or supply one ASCII character other than a quote, newline, or NUL. Both files use the same delimiter. Use `--` before file names that start with `-`. Exit status is 0 for equal files, 2 for differences, and 1 for invalid arguments, unreadable files, invalid UTF-8 or incompatible record widths. Errors are written to stderr even with `--json`.
