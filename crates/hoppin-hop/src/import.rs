@@ -1948,25 +1948,42 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
                 .first()
                 .and_then(|s| s.text_of("name"))
                 .map(str::to_string);
-            let start: u32 = sheets
-                .first()
-                .and_then(|s| s.text_of("startrow"))
-                .and_then(|r| r.parse().ok())
-                .unwrap_or(0);
-            let header = yes(e, "header").unwrap_or(true);
-            if sheets
-                .first()
-                .and_then(|s| s.text_of("startcol"))
-                .is_some_and(|c| c != "0")
-            {
-                note("start column is not applied: Hoppin reads from the first column".into());
+            // Hop's sheet coordinates are zero-based; the engine uses a
+            // one-based, open-ended cell range. Preserve the row offset even
+            // when the sheet has no header.
+            let offset = |key: &str| -> Result<u32, String> {
+                match sheets.first().and_then(|s| s.text_of(key)) {
+                    None => Ok(0),
+                    Some(value) => value.parse::<u32>().map_err(|_| {
+                        format!("Excel sheet `{key}` must be a non-negative integer, not `{value}`")
+                    }),
+                }
+            };
+            let start = offset("startrow")?;
+            let column = offset("startcol")?;
+            if column >= 16_384 {
+                return Err(format!(
+                    "Excel sheet startcol `{column}` exceeds the last Excel column"
+                ));
             }
+            let row = start
+                .checked_add(1)
+                .ok_or("Excel sheet startrow is too large")?;
+            let header = yes(e, "header").unwrap_or(true);
+            if start != 0 || column != 0 {
+                note("Excel start row and column are applied; Hop field metadata and empty-row stopping are not fully reproduced, so verify output columns and rows".into());
+            }
+            let range = if start == 0 && column == 0 {
+                None
+            } else {
+                Some(format!("{}{row}:", excel_column_name(column)))
+            };
             one(StepKind::ExcelInput {
                 headers: Vec::new(),
                 file,
                 sheet,
-                header_row: Some(if header { start + 1 } else { 0 }),
-                range: None,
+                header_row: Some(if header { row } else { 0 }),
+                range,
             })
         }
         "TextFileOutput" => {
@@ -3102,6 +3119,23 @@ fn json_path(path: &str) -> Option<(String, Option<String>, String)> {
 #[cfg(test)]
 #[path = "recursive_input_tests.rs"]
 mod recursive_input_tests;
+
+#[cfg(test)]
+#[path = "excel_start_offset_tests.rs"]
+mod excel_start_offset_tests;
+
+/// Excel's zero-based column number in A1 notation (0 => A).
+fn excel_column_name(mut column: u32) -> String {
+    let mut letters = Vec::new();
+    loop {
+        letters.push(char::from(b'A' + (column % 26) as u8));
+        if column < 26 {
+            break;
+        }
+        column = column / 26 - 1;
+    }
+    letters.into_iter().rev().collect()
+}
 
 fn input_file(e: &Element) -> Result<String, String> {
     // Older files list `<file><name>..</name><filemask>..</filemask></file>`
