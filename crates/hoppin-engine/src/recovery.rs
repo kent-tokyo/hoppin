@@ -606,7 +606,7 @@ pub fn apply_captured_run(
     Ok(applied)
 }
 
-pub fn committed_identity(url: &str, marker: &str) -> Result<Option<String>, String> {
+fn committed_identity(url: &str, marker: &str) -> Result<Option<String>, String> {
     runtime()?.block_on(async {
         let mut db = connect(url).await?;
         if !matches!(
@@ -639,6 +639,74 @@ pub fn committed_identity(url: &str, marker: &str) -> Result<Option<String>, Str
 }
 
 /// Count rejections that have no committed correction in the output database.
+/// Return IDs whose correction and marker are committed in the output.
+pub fn resolved_rejections(
+    dir: &Path,
+    connections: &std::collections::HashMap<String, String>,
+) -> Result<std::collections::HashSet<u64>, String> {
+    let run: PreparedRun =
+        serde_json::from_slice(&std::fs::read(dir.join("ready.json")).map_err(|e| e.to_string())?)
+            .map_err(|e| e.to_string())?;
+    if run.outputs.len() != 1 {
+        return Err("resolution status requires a single output".into());
+    }
+    if run.run_id.len() != 32 || !run.run_id.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err("invalid prepared run ID".into());
+    }
+    if run.rejected > 0 {
+        read_rejected_entry(dir, 1)?;
+    }
+    let output = &run.outputs[0];
+    let url = connections
+        .get(&output.step)
+        .ok_or("missing output connection")?;
+    if connection_digest(url) != output.connection_digest {
+        return Err("output connection differs from prepared run".into());
+    }
+    let prefix = format!("{}:reject:", run.run_id);
+    runtime()?.block_on(async {
+        let mut db = connect(url).await?;
+        if !matches!(
+            db.dialect(),
+            hoppin_core::sql::Dialect::Sqlite | hoppin_core::sql::Dialect::Postgres
+        ) {
+            return Err("recoverable output requires SQLite or PostgreSQL".into());
+        }
+        db.execute(crate::db_step::CREATE_RECOVERY_LEDGER)
+            .await
+            .map_err(|e| e.to_string())?;
+        let sql = format!(
+            "SELECT marker, identity FROM hoppin_recovery_commits WHERE marker LIKE {}",
+            db.dialect().quote_str(&format!("{prefix}%"))
+        );
+        let rows = db.query_text(&sql).await.map_err(|e| e.to_string())?;
+        let mut result = std::collections::HashSet::new();
+        for row in rows {
+            let [Some(marker), Some(identity)] = row.as_slice() else {
+                return Err("invalid correction record".into());
+            };
+            let suffix = marker
+                .strip_prefix(&prefix)
+                .ok_or("invalid correction marker")?;
+            let id: u64 = suffix.parse().map_err(|_| "invalid correction marker")?;
+            if id == 0 || id > run.rejected || id.to_string() != suffix || !result.insert(id) {
+                return Err("invalid correction marker".into());
+            }
+            let (table, digest, count): (String, String, u64) =
+                serde_json::from_str(identity).map_err(|_| "invalid correction record")?;
+            if table != output.table
+                || digest.len() != 64
+                || !digest.bytes().all(|b| b.is_ascii_hexdigit())
+                || count != 1
+            {
+                return Err("invalid correction record".into());
+            }
+        }
+        Ok(result)
+    })
+}
+
+/// Count rejections that have no committed correction in the output database.
 pub fn remaining_rejections(
     dir: &Path,
     connections: &std::collections::HashMap<String, String>,
@@ -649,33 +717,7 @@ pub fn remaining_rejections(
     if run.outputs.len() != 1 || run.rejected == 0 {
         return Ok(run.rejected);
     }
-    read_rejected_entry(dir, 1)?;
-    let output = &run.outputs[0];
-    let url = connections
-        .get(&output.step)
-        .ok_or("missing output connection")?;
-    if connection_digest(url) != output.connection_digest {
-        return Err("output connection differs from prepared run".into());
-    }
-    let mut remaining = 0;
-    for id in 1..=run.rejected {
-        let marker = format!("{}:reject:{id}", run.run_id);
-        match committed_identity(url, &marker)? {
-            None => remaining += 1,
-            Some(identity) => {
-                let (table, digest, rows): (String, String, u64) =
-                    serde_json::from_str(&identity).map_err(|_| "invalid correction record")?;
-                if table != output.table
-                    || digest.len() != 64
-                    || !digest.bytes().all(|b| b.is_ascii_hexdigit())
-                    || rows != 1
-                {
-                    return Err("invalid correction record".into());
-                }
-            }
-        }
-    }
-    Ok(remaining)
+    Ok(run.rejected - resolved_rejections(dir, connections)?.len() as u64)
 }
 
 /// Append a previously captured output to SQLite or PostgreSQL.

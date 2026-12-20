@@ -203,7 +203,7 @@ fn list(args: &[String]) -> Result<u8, String> {
     if status.is_some() && connection.is_none() {
         return Err("--status requires --connection STEP=URL".into());
     }
-    let url = if let Some(c) = connection {
+    let resolved = if let Some(c) = connection {
         let (name, url) = super::run_cmd::split_param(c)?;
         let output = manifest.outputs.first().ok_or("no output")?;
         if manifest.outputs.len() != 1 || name != output.step {
@@ -211,8 +211,7 @@ fn list(args: &[String]) -> Result<u8, String> {
         }
         // Use the existing validation, including the connection identity.
         let connections = std::collections::HashMap::from([(name, url.clone())]);
-        recovery::remaining_rejections(&dir, &connections)?;
-        Some(url)
+        Some(recovery::resolved_rejections(&dir, &connections)?)
     } else {
         None
     };
@@ -224,9 +223,8 @@ fn list(args: &[String]) -> Result<u8, String> {
         {
             continue;
         }
-        let state = if let Some(url) = &url {
-            let marker = format!("{}:reject:{id}", manifest.run_id);
-            if recovery::committed_identity(url, &marker)?.is_some() {
+        let state = if let Some(resolved) = &resolved {
+            if resolved.contains(&id) {
                 "resolved"
             } else {
                 "unresolved"
