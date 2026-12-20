@@ -30,6 +30,7 @@
   import { i18n } from './i18n.svelte';
   import { listenForDrops } from './drop';
   import { History as Changes } from './history';
+  import { definitionDiff, type DiffLine } from './definitionDiff';
   import ColumnMap from './ColumnMap.svelte';
   import { hopNoteStyle } from './canvasNotes';
   import { lineage } from './lineage';
@@ -152,6 +153,43 @@
   let notes = $state<string[]>([]);
   let noteQuery = $state('');
   let showToml = $state(false);
+  let showDiff = $state(false);
+  let diffBaseline = $state<string | null>(null);
+  let diffResult = $state<DiffLine[] | null>(null);
+  let diffSnapshot = $state('');
+  let diffBusy = $state(false);
+  let diffError = $state('');
+  const diffStale = $derived(diffResult !== null && JSON.stringify(p) !== diffSnapshot);
+
+  async function captureDefinition() {
+    if (diffBusy) return;
+    diffBusy = true;
+    diffError = '';
+    try {
+      const result = await compose($state.snapshot(p));
+      if (!result.toml) throw new Error(t('pe.diff.error'));
+      diffBaseline = result.toml;
+      diffResult = null;
+      diffSnapshot = '';
+    } catch (e) { diffError = failure(e); }
+    finally { diffBusy = false; }
+  }
+
+  async function compareDefinition() {
+    if (diffBusy || diffBaseline === null) return;
+    diffBusy = true;
+    diffError = '';
+    const snapshot = $state.snapshot(p);
+    try {
+      const result = await compose(snapshot);
+      if (!result.toml) throw new Error(t('pe.diff.error'));
+      const lines = definitionDiff(diffBaseline, result.toml);
+      if (lines === null) { diffResult = null; diffError = t('pe.diff.large'); return; }
+      diffResult = lines;
+      diffSnapshot = JSON.stringify(snapshot);
+    } catch (e) { diffError = failure(e); }
+    finally { diffBusy = false; }
+  }
   let loadError = $state('');
   let nameError = $state('');
   // Rows through each step, from the last preview or run.
@@ -1443,6 +1481,9 @@
       >
         <FlaskConical size={16} strokeWidth={1.5} />{t('pe.tests.button')}
       </button>
+      <button class="btn" aria-pressed={showDiff} onclick={() => (showDiff = !showDiff)}>
+        {t('pe.diff.button')}
+      </button>
       <button class="btn" aria-pressed={showToml} onclick={() => (showToml = !showToml)} disabled={!answer}>
         <Code size={16} strokeWidth={1.5} />{t('pe.toml')}
       </button>
@@ -2288,6 +2329,27 @@
                   · {t('tbl.matched', { shown: i18n.number(shown.length), total: i18n.number(r.rows.length) })}{/if}
                 · {seconds(pv.millis)} s · <span title={t('pe.baseDirTitle')}>{t('pe.baseDir', { dir: pv.base_dir })}</span>
               </p>
+            {/if}
+          {/if}
+        </section>
+      {/if}
+      {#if showDiff}
+        <section class="definition-diff" aria-label={t('pe.diff.button')}>
+          <h2>{t('pe.diff.button')}</h2>
+          <p>{t('pe.diff.hint')}</p>
+          <div class="diff-actions">
+            <button class="btn" onclick={captureDefinition} disabled={diffBusy}>{t('pe.diff.capture')}</button>
+            <button class="btn" onclick={compareDefinition} disabled={diffBusy || diffBaseline === null}>{t('pe.diff.compare')}</button>
+          </div>
+          {#if diffBaseline !== null}<p role="status">{t('pe.diff.captured')}</p>{/if}
+          {#if diffError}<p role="alert">{diffError}</p>{/if}
+          {#if diffStale}<p role="status">{t('pe.diff.stale')}</p>{/if}
+          {#if diffResult !== null}
+            {#if diffResult.every(line => line.kind === 'same')}
+              <p>{t('pe.diff.same')}</p>
+            {:else}
+              <pre class="diff-lines mono" aria-label={t('pe.diff.button')}>{#each diffResult as line}<span class:added={line.kind === 'added'} class:removed={line.kind === 'removed'}>{line.kind === 'added' ? '+' : line.kind === 'removed' ? '−' : ' '} {line.text}
+</span>{/each}</pre>
             {/if}
           {/if}
         </section>
@@ -3645,6 +3707,14 @@
     color: var(--muted);
   }
 
+  .definition-diff { border: 1px solid var(--line); border-radius: var(--r-card); background: var(--card); padding: 12px; }
+  .definition-diff h2 { margin: 0; font-size: 1rem; }
+  .definition-diff p { margin: 8px 0; font-size: .8125rem; }
+  .diff-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+  .diff-lines { max-height: 280px; overflow: auto; white-space: pre; font-size: .75rem; line-height: 1.5; }
+  .diff-lines span { display: block; }
+  .diff-lines .added { background: #d6f5de; color: #164d26; }
+  .diff-lines .removed { background: #ffe1e1; color: #762323; }
   .toml {
     max-height: 40%;
     overflow: auto;

@@ -45,6 +45,8 @@ For a step with incoming rows, **Cache input rows** runs the preceding steps sep
 
 In the editor, select a step and open **Data flow → Column lineage** to trace a named output column through select, remove, rename, cast, constant, calc, filter, sort and pass steps. The trace uses the definition only: it shows possible value dependencies, not row selection or evidence of execution. Input columns from external files or databases are not verified, and name collisions can yield multiple candidates. Joins are traced only when their input schemas are known from the definition; lookups show their source column, matching keys and possible default or NULL. Unsupported steps and special routes stop the trace; a displayed limit means the result is incomplete.
 
+**Comparing definitions.** In the web editor, choose **Definition diff**, capture the current definition as the baseline, make changes or open another definition, and choose **Compare current**. Added and removed TOML lines include layout and metadata as well as execution settings. A warning appears if the editor changes after comparison; compare again to refresh it. The baseline is kept only in the current page and is lost on reload. Comparisons are limited to 2,000 lines and 500,000 characters per definition. This compares definitions, not output data.
+
 ## Steps
 
 | Type | Settings |
