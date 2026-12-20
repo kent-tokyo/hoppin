@@ -1628,6 +1628,19 @@ mod snowflake_input_tests {
                 .unwrap()
         });
         assert_eq!(rows, vec![vec![Some("42".into())]]);
+        drop(rt);
+        // SQLx closes dropped SQLite connections on background threads.
+        // Windows may still deny removal while those handles are closing.
+        #[cfg(windows)]
+        for _ in 0..40 {
+            match std::fs::remove_file(&path) {
+                Ok(()) => return,
+                Err(e) if e.raw_os_error() == Some(32) => {
+                    std::thread::sleep(std::time::Duration::from_millis(25));
+                }
+                Err(e) => panic!("could not remove test database: {e}"),
+            }
+        }
         std::fs::remove_file(path).unwrap();
     }
 
