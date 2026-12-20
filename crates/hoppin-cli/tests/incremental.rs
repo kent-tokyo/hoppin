@@ -2197,3 +2197,155 @@ file = "now.csv"
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[cfg(feature = "fault-injection")]
+fn atomic_incremental_crash(url: &str, dir: &std::path::Path, before: bool) {
+    let scenario = if before { "before" } else { "after" };
+    let stamp_type = if before { "TEXT" } else { "INTEGER" };
+    let suffix = format!("{}_{scenario}", std::process::id());
+    let input = format!("hoppin_atomic_input_{suffix}");
+    let output = format!("hoppin_atomic_output_{suffix}");
+    let job = format!("hoppin_atomic_job_{suffix}");
+    sql(
+        url,
+        &[
+            &format!(
+                "CREATE TABLE {input} (id INTEGER PRIMARY KEY, stamp {stamp_type} NOT NULL, payload TEXT NOT NULL)"
+            ),
+            &format!("CREATE TABLE {output} (id INTEGER, stamp {stamp_type}, payload TEXT)"),
+            &format!(
+                "INSERT INTO {input} VALUES (4,'20','d'),(2,'10','b'),(1,'10','a'),(3,'10','c'),(5,'30','e')"
+            ),
+        ],
+    );
+    let def = dir.join(format!("{scenario}.toml"));
+    std::fs::write(
+        &def,
+        format!(
+            r#"
+name = "atomic checkpoint"
+[[steps]]
+name = "input"
+type = "db-input"
+url = '{url}'
+table = '{input}'
+incremental = 'stamp'
+[[steps]]
+name = "select"
+type = "select"
+columns = ["id", "stamp", "payload"]
+[[steps]]
+name = "output"
+type = "db-output"
+url = '{url}'
+table = '{output}'
+"#
+        ),
+    )
+    .unwrap();
+    let args = [
+        "run",
+        "--atomic-incremental",
+        &job,
+        "--batch-size",
+        "2",
+        def.to_str().unwrap(),
+    ];
+    let barrier = dir.join(format!("{scenario}.barrier"));
+    let variable = if before {
+        "HOPPIN_TEST_INCREMENTAL_PREPARED"
+    } else {
+        "HOPPIN_TEST_INCREMENTAL_COMMITTED"
+    };
+    let mut child = Command::new(env!("CARGO_BIN_EXE_hoppin"))
+        .args(args)
+        .env(variable, &barrier)
+        .spawn()
+        .unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while !barrier.exists() {
+        assert!(
+            child.try_wait().unwrap().is_none(),
+            "incremental child stopped before {scenario} barrier"
+        );
+        if std::time::Instant::now() >= deadline {
+            child.kill().unwrap();
+            child.wait().unwrap();
+            panic!("incremental child did not reach {scenario} barrier");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    child.kill().unwrap();
+    child.wait().unwrap();
+    let export = |query: &str| {
+        let (code, out, err) = hoppin(&["db", "export", "--url", url, "--query", query]);
+        assert_eq!(code, Some(0), "{out}{err}");
+        out.replace("\r\n", "\n")
+    };
+    let query = format!("SELECT id, stamp, payload FROM {output} ORDER BY id");
+    let prefix = "id,stamp,payload\n";
+    assert_eq!(
+        export(&query),
+        if before {
+            prefix.to_owned()
+        } else {
+            format!("{prefix}1,10,a\n2,10,b\n")
+        }
+    );
+    use sha2::{Digest, Sha256};
+    let prefix_hash = Sha256::digest(job.as_bytes())
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect::<String>();
+    let ledger = format!(
+        "SELECT COUNT(*) AS n FROM hoppin_recovery_commits WHERE marker LIKE 'incremental:{prefix_hash}:%'"
+    );
+    assert_eq!(export(&ledger), if before { "n\n0\n" } else { "n\n1\n" });
+    let (code, out, err) = hoppin(&args);
+    assert_eq!(code, Some(0), "{out}{err}");
+    let expected = format!("{prefix}1,10,a\n2,10,b\n3,10,c\n4,20,d\n5,30,e\n");
+    assert_eq!(export(&query), expected);
+    let (code, out, err) = hoppin(&args);
+    assert_eq!(code, Some(0), "{out}{err}");
+    assert!(out.contains("committed 0 rows"), "{out}");
+    assert_eq!(export(&query), expected);
+    assert_eq!(export(&ledger), "n\n3\n");
+    sql(url, &[&format!("INSERT INTO {input} VALUES (6,'30','f')")]);
+    let (code, out, err) = hoppin(&args);
+    assert_eq!(code, Some(0), "{out}{err}");
+    assert_eq!(export(&query), format!("{expected}6,30,f\n"));
+    assert_eq!(export(&ledger), "n\n4\n");
+    sql(
+        url,
+        &[
+            &format!("DROP TABLE {output}"),
+            &format!("DROP TABLE {input}"),
+        ],
+    );
+}
+
+#[cfg(feature = "fault-injection")]
+#[test]
+fn sqlite_atomic_incremental_survives_process_kill() {
+    let dir = std::env::temp_dir().join(format!("hoppin-atomic-sqlite-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let url = format!("sqlite://{}?mode=rwc", dir.join("db.sqlite").display());
+    atomic_incremental_crash(&url, &dir, true);
+    atomic_incremental_crash(&url, &dir, false);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[cfg(feature = "fault-injection")]
+#[test]
+fn postgres_atomic_incremental_survives_process_kill() {
+    let Ok(url) = std::env::var("HOPPIN_TEST_POSTGRES_URL") else {
+        return;
+    };
+    let dir = std::env::temp_dir().join(format!("hoppin-atomic-postgres-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    atomic_incremental_crash(&url, &dir, true);
+    atomic_incremental_crash(&url, &dir, false);
+    std::fs::remove_dir_all(dir).unwrap();
+}

@@ -40,7 +40,7 @@ pub fn state_file(definition: &Path) -> PathBuf {
 }
 
 /// What a saved value is, for writing it back into SQL.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub enum Kind {
     /// Written unquoted.
     Number,
@@ -88,7 +88,7 @@ impl Kind {
 }
 
 /// One saved value: as text (ISO for dates and timestamps), `None` for NULL.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Saved {
     pub column: String,
     pub value: Option<String>,
@@ -115,7 +115,7 @@ impl Saved {
 }
 
 /// The last row of a successful run.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Mark {
     pub column: String,
     /// The value as text (ISO for dates and timestamps).

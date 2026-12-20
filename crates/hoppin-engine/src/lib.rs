@@ -24,6 +24,7 @@ mod graph;
 pub mod hop_field_split;
 pub mod http;
 pub mod if_null_type;
+pub mod incremental;
 pub mod join;
 pub mod json;
 pub mod json_group;

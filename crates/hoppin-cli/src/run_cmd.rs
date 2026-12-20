@@ -38,14 +38,18 @@ Options:
                       only the rows after the saved checkpoint (the new
                       checkpoint is still saved, in NAME.state.json next to
                       the definition)
+  --atomic-incremental NAME
+                      commit each DB batch with its destination checkpoint
+  --batch-size N      rows per atomic incremental batch (default 10000)
   --recoverable DIR   save local CSV/Excel pipeline outputs in a new directory
                       before appending to SQLite or PostgreSQL
   --resume DIR        apply a previously saved run; give each output connection
                       as --connection STEP=URL
 
-Relative paths in the file are relative to the file's folder. Outputs are
-all-or-nothing: files are written under temporary names and database rows
-held in an open transaction until every step has finished.
+Relative paths in the file are relative to the file's folder. In ordinary
+runs, files are written under temporary names and database rows held in
+an open transaction until every step has finished. Atomic incremental
+runs make each completed batch visible immediately.
 
 ${NAME:-text} uses text when NAME has no value; any other ${NAME} without
 a value is an error.
@@ -75,6 +79,8 @@ fn execute(args: &[String], json: bool) -> Result<u8, String> {
     let mut check = false;
     let mut full = false;
     let mut recoverable = None;
+    let mut atomic_incremental = None;
+    let mut batch_size = None;
     let mut resume = None;
     let mut connections = std::collections::HashMap::new();
     let mut file: Option<PathBuf> = None;
@@ -87,6 +93,18 @@ fn execute(args: &[String], json: bool) -> Result<u8, String> {
             }
             "--check" => check = true,
             "--full" => full = true,
+            "--atomic-incremental" => {
+                atomic_incremental =
+                    Some(it.next().ok_or("--atomic-incremental needs a job name")?);
+            }
+            "--batch-size" => {
+                batch_size = Some(
+                    it.next()
+                        .ok_or("--batch-size needs a row count")?
+                        .parse::<usize>()
+                        .map_err(|_| "invalid --batch-size")?,
+                );
+            }
             "--recoverable" => {
                 recoverable = Some(PathBuf::from(
                     it.next().ok_or("--recoverable needs a new directory")?,
@@ -127,6 +145,12 @@ fn execute(args: &[String], json: bool) -> Result<u8, String> {
                 file = Some(PathBuf::from(s));
             }
         }
+    }
+    if (batch_size.is_some() && atomic_incremental.is_none())
+        || (atomic_incremental.is_some()
+            && (check || full || recoverable.is_some() || resume.is_some()))
+    {
+        return Err("--batch-size requires --atomic-incremental; atomic runs cannot use --check, --full, --recoverable or --resume".into());
     }
     if let Some(dir) = resume {
         if file.is_some()
@@ -174,8 +198,8 @@ fn execute(args: &[String], json: bool) -> Result<u8, String> {
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("."));
     if workflow::is_workflow(&src) {
-        if recoverable.is_some() {
-            return Err("--recoverable requires a pipeline".into());
+        if recoverable.is_some() || atomic_incremental.is_some() {
+            return Err("recoverable and atomic incremental runs require a pipeline".into());
         }
         let def = workflow::parse(&src).map_err(|e| format!("{}: {e}", file.display()))?;
         let opts = RunOptions {
@@ -213,6 +237,22 @@ fn execute(args: &[String], json: bool) -> Result<u8, String> {
         result_rows: None,
         capture: None,
     };
+    if let Some(name) = atomic_incremental {
+        let report =
+            hoppin_engine::incremental::run(&def, &opts, name, batch_size.unwrap_or(10_000))?;
+        if json {
+            println!(
+                "{}",
+                serde_json::json!({"ok": true, "rows": report.rows, "batches": report.batches})
+            );
+        } else {
+            println!(
+                "committed {} rows in {} incremental batches",
+                report.rows, report.batches
+            );
+        }
+        return Ok(0);
+    }
     if let Some(dir) = recoverable {
         let plan = runner::plan(&def, &opts)?;
         let connections: std::collections::HashMap<String, String> = plan
