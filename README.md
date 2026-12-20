@@ -233,6 +233,10 @@ For reviewed loads, start the server with `--root DATA --review-dir REVIEWS --al
 
 Safe by default: tools that change data are not offered unless the server is started with `--allow-execute`; every option is checked against a list per tool (a client cannot add `--execute`); `convert` and `hop_import` only write new files; `--root DIR` keeps every path inside the given folders, including the files a pipeline, workflow or test names and the definitions it runs (a path whose `${NAME}` is only known during the run is refused); workflows with `shell` actions are not run. Connection settings come only from the environment the client starts the server with (`HOPPIN_DB_URL`, `HOPPIN_SNOWFLAKE_*`, set in its `env`), so passwords stay out of the conversation.
 
+## Documentation
+
+For installation, command examples and Rust API links, see the [Hoppin CLI documentation](https://github.com/kent-tokyo/hoppin/blob/main/crates/hoppin-cli/README.md). Hoppin is published on [crates.io](https://crates.io/crates/hoppin).
+
 ## Repository layout
 
 | Path | Role |

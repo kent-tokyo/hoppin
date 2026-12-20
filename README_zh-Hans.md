@@ -212,6 +212,10 @@ Claude Code：`claude mcp add hoppin -- hoppin mcp --root ~/data`
 
 默认偏向安全：除非以 `--allow-execute` 启动，否则不提供会修改数据的工具；每个选项都按工具的允许列表检查（客户端无法自行加上 `--execute`）；`convert` 和 `hop_import` 只写新文件；`--root DIR` 把所有路径限制在指定文件夹内，包括管道、工作流和测试中写到的文件以及它们运行的定义（含有只在运行时才确定的 `${NAME}` 的路径会被拒绝）；含 `shell` 动作的工作流不会运行。连接设置只来自客户端启动服务器时的环境变量（在 `env` 中设置 `HOPPIN_DB_URL`、`HOPPIN_SNOWFLAKE_*`），因此密码不会进入对话。
 
+## 文档
+
+安装方法、命令示例和 Rust API 入口见 [Hoppin CLI 指南（英语）](https://github.com/kent-tokyo/hoppin/blob/main/crates/hoppin-cli/README.md)。Hoppin 发布在 [crates.io](https://crates.io/crates/hoppin)。
+
 ## 仓库结构
 
 | 路径 | 作用 |
