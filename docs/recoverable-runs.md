@@ -66,3 +66,16 @@ only one can commit that batch number. Rerun the same command on a conflict.
 Changing the resolved pipeline settings for a committed job is rejected.
 Keep the recovery ledger with the destination data when backing up or
 restoring the database.
+
+List rejected rows as JSON Lines with `hoppin rejects list --run DIR`.
+Use `--step`, `--column`, or `--reason` to filter. To filter by
+`--status resolved` or `--status unresolved`, also provide the original
+output connection as `--connection STEP=URL`.
+
+For multiple corrections, provide a JSON array such as
+`[{"id":1,"set":{"amount":"42"}},{"id":2,"set":{"amount":"99"}}]` to
+`hoppin rejects replay-batch --run DIR --pipeline FILE --corrections FILE`.
+The default validates each row. Add `--execute` to commit corrections.
+Rows are committed separately. Failures are reported per ID, processing
+continues, and the command exits with status 2 if any row fails. Repeating
+a committed correction uses the original per-row recovery marker.

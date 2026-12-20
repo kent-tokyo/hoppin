@@ -154,6 +154,83 @@ pub fn replay_corrected_row(
     output_step: &str,
     url: &str,
 ) -> Result<u64, String> {
+    let entry = read_rejected_entry(dir, reject_id)?;
+    replay_verified_entry(
+        dir,
+        &entry,
+        rejecting_step,
+        corrected,
+        downstream,
+        output_step,
+        url,
+    )
+}
+
+/// An integrity-checked snapshot of a reject journal for a batch of repairs.
+pub struct RejectedBatch {
+    entries: std::collections::HashMap<u64, RejectedEntry>,
+    dir: std::path::PathBuf,
+    manifest_digest: String,
+}
+
+impl RejectedBatch {
+    pub fn open(dir: &Path) -> Result<Self, String> {
+        let manifest_digest = file_digest(&dir.join("ready.json"))?;
+        let entries = read_rejected_entries(dir)?
+            .into_iter()
+            .map(|entry| (entry.id, entry))
+            .collect();
+        if file_digest(&dir.join("ready.json"))? != manifest_digest {
+            return Err("prepared run changed while reading".into());
+        }
+        Ok(Self {
+            entries,
+            dir: dir.to_path_buf(),
+            manifest_digest,
+        })
+    }
+
+    pub fn entry(&self, id: u64) -> Option<&RejectedEntry> {
+        self.entries.get(&id)
+    }
+
+    pub fn replay(
+        &self,
+        id: u64,
+        rejecting_step: &crate::definition::StepDef,
+        corrected: hoppin_core::data::Row,
+        downstream: &[crate::definition::StepDef],
+        output_step: &str,
+        url: &str,
+    ) -> Result<u64, String> {
+        if file_digest(&self.dir.join("ready.json"))? != self.manifest_digest {
+            return Err("reject batch belongs to a different run".into());
+        }
+        let entry = self
+            .entry(id)
+            .ok_or_else(|| format!("rejected row {id} not found"))?;
+        replay_verified_entry(
+            &self.dir,
+            entry,
+            rejecting_step,
+            corrected,
+            downstream,
+            output_step,
+            url,
+        )
+    }
+}
+
+fn replay_verified_entry(
+    dir: &Path,
+    entry: &RejectedEntry,
+    rejecting_step: &crate::definition::StepDef,
+    corrected: hoppin_core::data::Row,
+    downstream: &[crate::definition::StepDef],
+    output_step: &str,
+    url: &str,
+) -> Result<u64, String> {
+    let reject_id = entry.id;
     let manifest: PreparedRun =
         serde_json::from_slice(&std::fs::read(dir.join("ready.json")).map_err(|e| e.to_string())?)
             .map_err(|e| e.to_string())?;
@@ -173,10 +250,9 @@ pub fn replay_corrected_row(
     if committed_identity(url, &original_marker)?.as_deref() != Some(&original_identity) {
         return Err("original output has not been committed".into());
     }
-    let entry = read_rejected_entry(dir, reject_id)?;
     let (schema, row) = transform_corrected_row(
         dir,
-        &entry,
+        entry,
         rejecting_step,
         corrected,
         downstream,
@@ -245,11 +321,17 @@ struct StoredReject {
 }
 
 /// Load one entry from a complete rejected-row journal.
-pub fn read_rejected_entry(dir: &Path, wanted: u64) -> Result<RejectedEntry, String> {
+fn read_rejected_entries_selected(
+    dir: &Path,
+    wanted: Option<u64>,
+) -> Result<Vec<RejectedEntry>, String> {
     use std::io::BufRead;
     let manifest: PreparedRun =
         serde_json::from_slice(&std::fs::read(dir.join("ready.json")).map_err(|e| e.to_string())?)
             .map_err(|e| e.to_string())?;
+    if manifest.rejected == 0 {
+        return Ok(Vec::new());
+    }
     let expected = manifest
         .reject_digest
         .as_ref()
@@ -259,7 +341,7 @@ pub fn read_rejected_entry(dir: &Path, wanted: u64) -> Result<RejectedEntry, Str
     }
     let file = std::fs::File::open(dir.join("rejects.jsonl")).map_err(|e| e.to_string())?;
     let mut previous = 0;
-    let mut found = None;
+    let mut found = Vec::new();
     for line in std::io::BufReader::new(file).lines() {
         let line = line.map_err(|e| e.to_string())?;
         let record: StoredReject = serde_json::from_str(&line).map_err(|e| e.to_string())?;
@@ -292,8 +374,8 @@ pub fn read_rejected_entry(dir: &Path, wanted: u64) -> Result<RejectedEntry, Str
             (None, None) => {}
             _ => return Err("rejected row does not match its schema".into()),
         }
-        if record.id == wanted {
-            found = Some(RejectedEntry {
+        if wanted.is_none_or(|id| id == record.id) {
+            found.push(RejectedEntry {
                 id: record.id,
                 step: record.step,
                 rejected: record.rejected,
@@ -308,7 +390,18 @@ pub fn read_rejected_entry(dir: &Path, wanted: u64) -> Result<RejectedEntry, Str
     if file_digest(&dir.join("rejects.jsonl"))? != *expected {
         return Err("reject journal changed while reading".into());
     }
-    found.ok_or_else(|| format!("rejected row {wanted} not found"))
+    Ok(found)
+}
+
+pub fn read_rejected_entries(dir: &Path) -> Result<Vec<RejectedEntry>, String> {
+    read_rejected_entries_selected(dir, None)
+}
+
+pub fn read_rejected_entry(dir: &Path, wanted: u64) -> Result<RejectedEntry, String> {
+    read_rejected_entries_selected(dir, Some(wanted))?
+        .into_iter()
+        .find(|entry| entry.id == wanted)
+        .ok_or_else(|| format!("rejected row {wanted} not found"))
 }
 
 /// A prepared output. Connection settings are supplied again when resuming.
@@ -622,6 +715,74 @@ fn committed_identity(url: &str, marker: &str) -> Result<Option<String>, String>
 }
 
 /// Count rejections that have no committed correction in the output database.
+/// Return IDs whose correction and marker are committed in the output.
+pub fn resolved_rejections(
+    dir: &Path,
+    connections: &std::collections::HashMap<String, String>,
+) -> Result<std::collections::HashSet<u64>, String> {
+    let run: PreparedRun =
+        serde_json::from_slice(&std::fs::read(dir.join("ready.json")).map_err(|e| e.to_string())?)
+            .map_err(|e| e.to_string())?;
+    if run.outputs.len() != 1 {
+        return Err("resolution status requires a single output".into());
+    }
+    if run.run_id.len() != 32 || !run.run_id.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err("invalid prepared run ID".into());
+    }
+    if run.rejected > 0 {
+        read_rejected_entry(dir, 1)?;
+    }
+    let output = &run.outputs[0];
+    let url = connections
+        .get(&output.step)
+        .ok_or("missing output connection")?;
+    if connection_digest(url) != output.connection_digest {
+        return Err("output connection differs from prepared run".into());
+    }
+    let prefix = format!("{}:reject:", run.run_id);
+    runtime()?.block_on(async {
+        let mut db = connect(url).await?;
+        if !matches!(
+            db.dialect(),
+            hoppin_core::sql::Dialect::Sqlite | hoppin_core::sql::Dialect::Postgres
+        ) {
+            return Err("recoverable output requires SQLite or PostgreSQL".into());
+        }
+        db.execute(crate::db_step::CREATE_RECOVERY_LEDGER)
+            .await
+            .map_err(|e| e.to_string())?;
+        let sql = format!(
+            "SELECT marker, identity FROM hoppin_recovery_commits WHERE marker LIKE {}",
+            db.dialect().quote_str(&format!("{prefix}%"))
+        );
+        let rows = db.query_text(&sql).await.map_err(|e| e.to_string())?;
+        let mut result = std::collections::HashSet::new();
+        for row in rows {
+            let [Some(marker), Some(identity)] = row.as_slice() else {
+                return Err("invalid correction record".into());
+            };
+            let suffix = marker
+                .strip_prefix(&prefix)
+                .ok_or("invalid correction marker")?;
+            let id: u64 = suffix.parse().map_err(|_| "invalid correction marker")?;
+            if id == 0 || id > run.rejected || id.to_string() != suffix || !result.insert(id) {
+                return Err("invalid correction marker".into());
+            }
+            let (table, digest, count): (String, String, u64) =
+                serde_json::from_str(identity).map_err(|_| "invalid correction record")?;
+            if table != output.table
+                || digest.len() != 64
+                || !digest.bytes().all(|b| b.is_ascii_hexdigit())
+                || count != 1
+            {
+                return Err("invalid correction record".into());
+            }
+        }
+        Ok(result)
+    })
+}
+
+/// Count rejections that have no committed correction in the output database.
 pub fn remaining_rejections(
     dir: &Path,
     connections: &std::collections::HashMap<String, String>,
@@ -632,33 +793,7 @@ pub fn remaining_rejections(
     if run.outputs.len() != 1 || run.rejected == 0 {
         return Ok(run.rejected);
     }
-    read_rejected_entry(dir, 1)?;
-    let output = &run.outputs[0];
-    let url = connections
-        .get(&output.step)
-        .ok_or("missing output connection")?;
-    if connection_digest(url) != output.connection_digest {
-        return Err("output connection differs from prepared run".into());
-    }
-    let mut remaining = 0;
-    for id in 1..=run.rejected {
-        let marker = format!("{}:reject:{id}", run.run_id);
-        match committed_identity(url, &marker)? {
-            None => remaining += 1,
-            Some(identity) => {
-                let (table, digest, rows): (String, String, u64) =
-                    serde_json::from_str(&identity).map_err(|_| "invalid correction record")?;
-                if table != output.table
-                    || digest.len() != 64
-                    || !digest.bytes().all(|b| b.is_ascii_hexdigit())
-                    || rows != 1
-                {
-                    return Err("invalid correction record".into());
-                }
-            }
-        }
-    }
-    Ok(remaining)
+    Ok(run.rejected - resolved_rejections(dir, connections)?.len() as u64)
 }
 
 /// Append a previously captured output to SQLite or PostgreSQL.
