@@ -1594,6 +1594,15 @@ fn map_text(k: &StepKind, f: &mut impl FnMut(&str) -> String) -> StepKind {
             from: f(from),
             to: f(to),
         },
+        StepKind::SetConstant {
+            column,
+            value,
+            resolve,
+        } => StepKind::SetConstant {
+            column: f(column),
+            value: if *resolve { o(value, f) } else { value.clone() },
+            resolve: *resolve,
+        },
         StepKind::Rename { columns } => StepKind::Rename {
             columns: columns.iter().map(|(a, b)| (f(a), f(b))).collect(),
         },
@@ -2325,6 +2334,9 @@ pub(crate) fn transform(step: &StepDef) -> Result<Option<Box<dyn Transform + Sen
             from.clone(),
             to.clone(),
         ))),
+        StepKind::SetConstant { column, value, .. } => Some(Box::new(
+            crate::set_constant::SetConstant::new(column.clone(), value.clone()),
+        )),
         StepKind::Rename { columns } => Some(Box::new(Rename::new(columns.clone()))),
         StepKind::Cast { columns } => Some(Box::new(Cast::new(columns.clone()))),
         StepKind::Filter { condition } => {

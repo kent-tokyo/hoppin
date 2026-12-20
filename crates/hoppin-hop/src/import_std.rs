@@ -307,19 +307,7 @@ pub(crate) fn standard(s: &Step, notes: &mut Vec<String>) -> Option<Result<Vec<S
             result
         }
         "SetValueField" => crate::set_value_field::import(s),
-        "SetValueConstant" => fields(e)
-            .into_iter()
-            .map(|f| {
-                let name = txt(f, "name").ok_or("a field without a name")?;
-                let value = if flag(f, "set_empty_string") {
-                    ""
-                } else {
-                    txt(f, "value").unwrap_or("")
-                };
-                Ok((name.to_string(), text(value)))
-            })
-            .collect::<Result<Vec<_>, String>>()
-            .and_then(calc),
+        "SetValueConstant" => crate::set_value_constant::import(s, notes),
         "NullIf" => fields(e)
             .into_iter()
             .map(|f| {

@@ -431,6 +431,12 @@ pub enum StepKind {
         from: String,
         to: String,
     },
+    /// Set an existing column from text, retaining its type.
+    SetConstant {
+        column: String,
+        value: Option<String>,
+        resolve: bool,
+    },
     /// Rename columns (old → new).
     Rename {
         columns: Vec<(String, String)>,
@@ -828,6 +834,7 @@ pub const STEP_TYPES: &[&str] = &[
     "select",
     "remove",
     "copy-field",
+    "set-constant",
     "rename",
     "constant",
     "cast",
@@ -927,6 +934,7 @@ impl StepKind {
             StepKind::Select { .. } => "select",
             StepKind::Remove { .. } => "remove",
             StepKind::CopyField { .. } => "copy-field",
+            StepKind::SetConstant { .. } => "set-constant",
             StepKind::Rename { .. } => "rename",
             StepKind::Constant { .. } => "constant",
             StepKind::Cast { .. } => "cast",
@@ -1575,6 +1583,7 @@ pub fn step_keys(ty: &str) -> Option<&'static [&'static str]> {
         ],
         "select" | "remove" | "rename" | "constant" | "cast" => &["columns"],
         "copy-field" => &["from", "to"],
+        "set-constant" => &["column", "value", "resolve"],
         "csv-fields" => &["columns", "header"],
         "hop-field-split" => &["column", "separator", "enclosure", "escape", "into", "keep"],
         "filter" => &["condition"],
@@ -2182,6 +2191,15 @@ fn parse_step(t: &Table, n: usize) -> Result<StepDef, String> {
         "copy-field" => StepKind::CopyField {
             from: text(req("from")?, "from").map_err(|e| format!("{what}: {e}"))?,
             to: text(req("to")?, "to").map_err(|e| format!("{what}: {e}"))?,
+        },
+        "set-constant" => StepKind::SetConstant {
+            column: text(req("column")?, "column").map_err(|e| format!("{what}: {e}"))?,
+            value: opt("value")?,
+            resolve: match get("resolve") {
+                None => false,
+                Some(Value::Boolean(b)) => *b,
+                Some(_) => return Err(format!("{what}: `resolve` must be true or false")),
+            },
         },
         "rename" => StepKind::Rename {
             columns: columns_pairs()?,
@@ -3692,6 +3710,17 @@ impl PipelineDef {
                 StepKind::CopyField { from, to } => {
                     let _ = writeln!(o, "from = {}", q(from));
                     let _ = writeln!(o, "to = {}", q(to));
+                }
+                StepKind::SetConstant {
+                    column,
+                    value,
+                    resolve,
+                } => {
+                    let _ = writeln!(o, "column = {}", q(column));
+                    opt(&mut o, "value", value);
+                    if *resolve {
+                        let _ = writeln!(o, "resolve = true");
+                    }
                 }
                 StepKind::Rename { columns } | StepKind::Constant { columns } => {
                     table(&mut o, columns)
