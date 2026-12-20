@@ -24,6 +24,8 @@ const QUEUE: usize = 4;
 /// thread.
 const BATCH: usize = 256;
 
+pub(crate) const CREATE_RECOVERY_LEDGER: &str = "CREATE TABLE IF NOT EXISTS hoppin_recovery_commits (marker TEXT PRIMARY KEY, identity TEXT NOT NULL)";
+
 enum Msg {
     Begin(Schema),
     Rows(Vec<Row>),
@@ -670,7 +672,7 @@ async fn load(
         if !matches!(db.dialect(), Dialect::Sqlite | Dialect::Postgres) {
             return Err("recoverable output requires SQLite or PostgreSQL".into());
         }
-        db.execute("CREATE TABLE IF NOT EXISTS hoppin_recovery_commits (marker TEXT PRIMARY KEY, identity TEXT NOT NULL)")
+        db.execute(CREATE_RECOVERY_LEDGER)
             .await
             .map_err(|e| format!("cannot create recovery ledger: {e}"))?;
     }

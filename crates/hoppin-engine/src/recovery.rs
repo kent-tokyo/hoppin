@@ -491,7 +491,7 @@ fn sync_directory(_path: &Path) -> Result<(), String> {
     Ok(())
 }
 
-fn connection_digest(url: &str) -> String {
+pub(crate) fn connection_digest(url: &str) -> String {
     use sha2::Digest;
     sha2::Sha256::digest(url.as_bytes())
         .iter()
@@ -519,7 +519,7 @@ fn file_digest(path: &Path) -> Result<String, String> {
         .collect())
 }
 
-fn step_digest(step: &crate::definition::StepDef) -> Option<String> {
+pub(crate) fn step_digest(step: &crate::definition::StepDef) -> Option<String> {
     let def = PipelineDef {
         name: "replay-step".into(),
         description: None,
@@ -592,16 +592,30 @@ pub fn apply_captured_run(
 fn committed_identity(url: &str, marker: &str) -> Result<Option<String>, String> {
     runtime()?.block_on(async {
         let mut db = connect(url).await?;
-        if !matches!(db.dialect(), hoppin_core::sql::Dialect::Sqlite | hoppin_core::sql::Dialect::Postgres) {
+        if !matches!(
+            db.dialect(),
+            hoppin_core::sql::Dialect::Sqlite | hoppin_core::sql::Dialect::Postgres
+        ) {
             return Err("recoverable output requires SQLite or PostgreSQL".into());
         }
-        db.execute("CREATE TABLE IF NOT EXISTS hoppin_recovery_commits (marker TEXT PRIMARY KEY, identity TEXT NOT NULL)")
-            .await.map_err(|error| error.to_string())?;
-        let sql = format!("SELECT identity FROM hoppin_recovery_commits WHERE marker = {}", db.dialect().quote_str(marker));
-        let rows = db.query_text(&sql).await.map_err(|error| error.to_string())?;
+        db.execute(crate::db_step::CREATE_RECOVERY_LEDGER)
+            .await
+            .map_err(|error| error.to_string())?;
+        let sql = format!(
+            "SELECT identity FROM hoppin_recovery_commits WHERE marker = {}",
+            db.dialect().quote_str(marker)
+        );
+        let rows = db
+            .query_text(&sql)
+            .await
+            .map_err(|error| error.to_string())?;
         match rows.as_slice() {
             [] => Ok(None),
-            [row] => row.first().and_then(Clone::clone).map(Some).ok_or_else(|| "invalid recovery ledger record".into()),
+            [row] => row
+                .first()
+                .and_then(Clone::clone)
+                .map(Some)
+                .ok_or_else(|| "invalid recovery ledger record".into()),
             _ => Err("duplicate recovery ledger records".into()),
         }
     })

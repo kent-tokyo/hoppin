@@ -33,3 +33,36 @@ is rejected rather than overwritten. The saved files are integrity checked;
 corruption or a changed pipeline prevents replay. Keep the original database,
 run directory and pipeline together for the lifetime of the run. Filesystem and
 database durability also depend on their own storage and configuration.
+
+## Atomic database incremental runs
+
+Use a stable job name within the destination database. Start and resume with
+the same command. The database stores the cursor, so the command can resume
+from another machine with the same pipeline and connection settings.
+
+```sh
+hoppin run --atomic-incremental orders --batch-size 10000 orders.toml
+```
+
+Use a PostgreSQL or SQLite table as a `db-input` with `incremental` set.
+The source primary key breaks ties in the incremental column. If you set
+`incremental-key`, include the full source primary key. Cursor columns must
+be non-null. SQLite cursor values must be stored as integers or text.
+The source must expose new rows in increasing cursor order. Changes to rows
+behind the cursor, including late inserts, require a separate reconciliation.
+Use distinct source and destination tables. A query input, lookback, and
+re-reading null cursor rows are outside this mode.
+
+The path can contain select, remove, rename, cast, validate, map, if-null
+and pass steps, then one PostgreSQL or SQLite database output. A rejected
+row stops its batch before it commits. Fix the source or resolve the error
+before retrying. Earlier batches and their positions remain committed.
+Use a fresh job and target for an initial load. An existing ordinary
+incremental sidecar is not adopted as an atomic checkpoint.
+
+Each batch writes its new cursor to `hoppin_recovery_commits` in the same
+transaction as the output. If two processes read the same starting position,
+only one can commit that batch number. Rerun the same command on a conflict.
+Changing the resolved pipeline settings for a committed job is rejected.
+Keep the recovery ledger with the destination data when backing up or
+restoring the database.
