@@ -191,13 +191,17 @@ impl Transform for DynamicDelay {
                     Value::Decimal(s) | Value::Text(s) => s.trim().parse::<f64>().ok(),
                     _ => None,
                 }
-                .filter(|n| n.is_finite())
                 .ok_or_else(|| error("invalid delay timeout field"))?;
-                let rounded = (number + 0.5).floor();
-                if rounded < 0.0 || rounded >= i64::MAX as f64 {
-                    return Err(error("delay timeout field out of range"));
+                if number.is_nan() {
+                    // Java Math.round(NaN) returns zero in Hop.
+                    0
+                } else {
+                    let rounded = (number + 0.5).floor();
+                    if !rounded.is_finite() || rounded < 0.0 || rounded >= i64::MAX as f64 {
+                        return Err(error("delay timeout field out of range"));
+                    }
+                    rounded as u64
                 }
-                rounded as u64
             }
         };
         let scale = match self.scale_index.map(|i| &row.values[i]) {
@@ -2165,6 +2169,7 @@ mod delay_tests {
             (Value::Null, Value::Null),
             (Value::Text("0".into()), Value::Text("ms".into())),
             (Value::Text("0.4".into()), Value::Text("secs".into())),
+            (Value::Text("NaN".into()), Value::Text("ms".into())),
         ] {
             assert!(matches!(
                 delay.apply(row(amount, scale)).unwrap(),
