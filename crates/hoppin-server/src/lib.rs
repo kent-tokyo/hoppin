@@ -8,6 +8,7 @@
 //! The API is a thin layer over the other crates:
 //!
 //! - `GET  /api/health`: version
+//! - `GET  /metrics`: process-local Prometheus run metrics
 //! - `POST /api/inspect?name=<file name>[&encoding=..][&lang=..][&delimiter=..]`
 //!   with the file as the request body: what `hoppin inspect` reports,
 //!   plus the column names and the first rows for a preview
@@ -65,6 +66,7 @@ pub mod excel;
 pub mod files;
 pub mod history;
 pub mod messages;
+mod metrics;
 pub mod pipeline;
 pub mod replace;
 pub mod run;
@@ -113,6 +115,7 @@ pub fn router_with(options: Options) -> Router {
         .route("/api/replace/files", post(replace_files))
         .route("/api/replace/plan", post(replace_plan))
         .route("/api/health", get(health))
+        .route("/metrics", get(metrics::scrape))
         .route("/api/inspect", post(inspect))
         .route("/api/excel", post(excel_preview))
         .route("/api/pipeline/steps", get(pipeline_steps))
@@ -1095,6 +1098,40 @@ mod tests {
         let status = res.status();
         let bytes = res.into_body().collect().await.unwrap().to_bytes();
         (status, serde_json::from_slice(&bytes).unwrap_or_default())
+    }
+
+    #[tokio::test]
+    async fn prometheus_metrics_endpoint_is_text_and_obeys_host_policy() {
+        let response = router()
+            .oneshot(
+                Request::get("/metrics")
+                    .header(header::HOST, "localhost:8080")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            response.headers()[header::CONTENT_TYPE],
+            "text/plain; version=0.0.4; charset=utf-8"
+        );
+        let body = response.into_body().collect().await.unwrap().to_bytes();
+        assert!(
+            std::str::from_utf8(&body)
+                .unwrap()
+                .contains("# TYPE hoppin_runs_active gauge\n")
+        );
+        let forbidden = router()
+            .oneshot(
+                Request::get("/metrics")
+                    .header(header::HOST, "evil.example")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(forbidden.status(), StatusCode::FORBIDDEN);
     }
 
     #[tokio::test]
