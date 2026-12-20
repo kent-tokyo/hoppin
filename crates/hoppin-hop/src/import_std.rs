@@ -2206,6 +2206,10 @@ fn normaliser(s: &Step) -> Result<Vec<StepDef>, String> {
 #[path = "hop_denormaliser_runs_tests.rs"]
 mod hop_denormaliser_runs_tests;
 
+#[cfg(test)]
+#[path = "hop_denormaliser_key_spaces_tests.rs"]
+mod hop_denormaliser_key_spaces_tests;
+
 fn denormaliser(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>, String> {
     let e = &s.element;
     let key = txt(e, "key_field").ok_or("no key field")?;
@@ -2240,7 +2244,7 @@ fn denormaliser(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>, Strin
         typed |= txt(f, "target_format").is_some() || txt(f, "target_type").is_some();
         columns.push(PivotColumn {
             name: name.to_string(),
-            key: f.text_of("key_value").unwrap_or("").to_string(),
+            key: f.raw_text_of("key_value").unwrap_or("").to_string(),
             value: value.to_string(),
             aggregate: aggregate.to_string(),
         });
