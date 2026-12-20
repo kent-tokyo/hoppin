@@ -85,6 +85,10 @@ fn checksum(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>, String> {
     }])
 }
 
+#[cfg(test)]
+#[path = "coalesce_empty_tests.rs"]
+mod coalesce_empty_tests;
+
 /// Coalesce: the first non-empty value of several fields.
 fn coalesce(s: &Step) -> Result<Vec<StepDef>, String> {
     let e = &s.element;
@@ -102,7 +106,17 @@ fn coalesce(s: &Step) -> Result<Vec<StepDef>, String> {
         if inputs.is_empty() {
             return Err(format!("field `{name}`: no input fields"));
         }
-        let args: Vec<String> = inputs.iter().map(|i| column(i)).collect();
+        let args: Vec<String> = inputs
+            .iter()
+            .map(|i| {
+                let input = column(i);
+                if flag(e, "empty_is_null") {
+                    format!("hop_empty_to_null({input})")
+                } else {
+                    input
+                }
+            })
+            .collect();
         // coalesce() needs two arguments.
         let expr = if args.len() == 1 {
             args[0].clone()

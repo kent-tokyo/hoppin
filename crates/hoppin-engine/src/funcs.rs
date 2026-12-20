@@ -16,6 +16,7 @@ enum F {
     Base64Decode,
     WorkdaysBetween,
     Coalesce,
+    HopEmptyToNull,
     NullIf,
     If,
     Trim,
@@ -112,6 +113,7 @@ const FUNCS: &[(&str, &[&str], F, usize, usize)] = &[
         2,
         64,
     ),
+    ("hop_empty_to_null", &[], F::HopEmptyToNull, 1, 1),
     ("null_if", &["nullif"], F::NullIf, 2, 2),
     ("if", &["iif"], F::If, 3, 3),
     ("trim", &[], F::Trim, 1, 1),
@@ -338,7 +340,7 @@ impl Func {
         match self.f {
             F::Coalesce => unify(&args.iter().collect::<Vec<_>>()),
             F::If => unify(&[&args[1], &args[2]]),
-            F::NullIf => a(),
+            F::NullIf | F::HopEmptyToNull => a(),
             F::Trim
             | F::Ltrim
             | F::Rtrim
@@ -509,6 +511,10 @@ impl Func {
                 }
                 Value::Null
             }
+            F::HopEmptyToNull => match arg(0)? {
+                Value::Text(s) if s.is_empty() => Value::Null,
+                value => value,
+            },
             F::NullIf => {
                 let v = arg(0)?;
                 let same = crate::expr::Expr::Compare(
@@ -1902,6 +1908,18 @@ mod tests {
 
     fn t(s: &str) -> Value {
         Value::Text(s.into())
+    }
+
+    #[test]
+    fn hop_empty_to_null_preserves_nonempty_and_nontext_values() {
+        assert_eq!(calc("hop_empty_to_null('')"), Value::Null);
+        assert_eq!(calc("hop_empty_to_null(' ')"), t(" "));
+        assert_eq!(calc("hop_empty_to_null(空)"), Value::Null);
+        assert_eq!(calc("hop_empty_to_null(数)"), Value::Int(-7));
+        assert_eq!(
+            calc("coalesce(hop_empty_to_null(''), 'fallback')"),
+            t("fallback")
+        );
     }
 
     #[test]
