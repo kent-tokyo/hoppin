@@ -1226,9 +1226,14 @@ fn escape(s: &str) -> String {
     out
 }
 
+#[cfg(test)]
+#[path = "replace_whitespace_tests.rs"]
+mod replace_whitespace_tests;
+
 fn replace_string(f: &Element) -> Result<(String, String), String> {
     let input = txt(f, "in_stream_name").ok_or("a field without a name")?;
-    let search = f.text_of("replace_string").unwrap_or("");
+    // Search text is data, including leading, trailing and whitespace-only text.
+    let search = f.raw_text_of("replace_string").unwrap_or("");
     if search.is_empty() {
         return Err(format!("`{input}`: nothing to search for"));
     }
