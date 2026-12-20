@@ -7,6 +7,13 @@ use hoppin_core::data::{DataError, DataType, Item, Location, RecordSource, Schem
 
 /// Whether the file name part of `path` has `*` or `?`.
 pub fn is_pattern(path: &Path) -> bool {
+    if path
+        .parent()
+        .and_then(Path::file_name)
+        .is_some_and(|name| name == "**")
+    {
+        return true;
+    }
     path.file_name()
         .and_then(|n| n.to_str())
         .is_some_and(|n| n.contains(['*', '?']))
@@ -23,6 +30,13 @@ pub fn matching(pattern: &Path) -> Result<Vec<PathBuf>, String> {
         .file_name()
         .and_then(|n| n.to_str())
         .unwrap_or_default();
+    if dir.file_name().is_some_and(|name| name == "**") {
+        let root = dir
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        return matching_recursive(root, mask);
+    }
     let entries = std::fs::read_dir(&dir)
         .map_err(|e| format!("cannot list the folder {}: {e}", dir.display()))?;
     let mut files: Vec<PathBuf> = entries
@@ -38,6 +52,45 @@ pub fn matching(pattern: &Path) -> Result<Vec<PathBuf>, String> {
     files.sort();
     if files.is_empty() {
         return Err(format!("no file in {} matches `{mask}`", dir.display()));
+    }
+    Ok(files)
+}
+
+/// Descend real directories only; do not follow symlinks or hide I/O errors.
+fn matching_recursive(root: &Path, mask: &str) -> Result<Vec<PathBuf>, String> {
+    // Hop reads a directly named file regardless of the folder mask.
+    if root.is_file() {
+        return Ok(vec![root.to_path_buf()]);
+    }
+    let mut dirs = vec![root.to_path_buf()];
+    let mut files = Vec::new();
+    while let Some(dir) = dirs.pop() {
+        let entries = std::fs::read_dir(&dir)
+            .map_err(|e| format!("cannot list the folder {}: {e}", dir.display()))?;
+        for entry in entries {
+            let entry =
+                entry.map_err(|e| format!("cannot read an entry in {}: {e}", dir.display()))?;
+            let kind = entry
+                .file_type()
+                .map_err(|e| format!("cannot inspect {}: {e}", entry.path().display()))?;
+            if kind.is_dir() {
+                dirs.push(entry.path());
+            } else if kind.is_file()
+                && entry
+                    .file_name()
+                    .to_str()
+                    .is_some_and(|n| crate::workflow::wildcard(mask, n))
+            {
+                files.push(entry.path());
+            }
+        }
+    }
+    files.sort();
+    if files.is_empty() {
+        return Err(format!(
+            "no file in {} or its subfolders matches `{mask}`",
+            root.display()
+        ));
     }
     Ok(files)
 }
@@ -213,5 +266,50 @@ mod tests {
                 .contains("matches `x_*.csv`")
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod recursive_tests {
+    use super::*;
+    #[test]
+    fn recursively_matches_literal_and_wildcard_files_without_following_links() {
+        let dir =
+            std::env::temp_dir().join(format!("hoppin-multi-recursive-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("eu/jan")).unwrap();
+        std::fs::create_dir_all(dir.join("asia/feb")).unwrap();
+        for file in [
+            "root.csv",
+            "eu/jan/sales.csv",
+            "asia/feb/sales.csv",
+            "eu/jan/notes.txt",
+        ] {
+            std::fs::write(dir.join(file), "x").unwrap();
+        }
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&dir, dir.join("eu/jan/cycle")).unwrap();
+        assert_eq!(
+            matching(&dir.join("root.csv/**/*")).unwrap(),
+            vec![dir.join("root.csv")]
+        );
+        let literal = dir.join("**/sales.csv");
+        assert!(is_pattern(&literal));
+        let files = matching(&literal).unwrap();
+        assert_eq!(
+            files,
+            vec![dir.join("asia/feb/sales.csv"), dir.join("eu/jan/sales.csv")]
+        );
+        assert_eq!(matching(&dir.join("**/*.csv")).unwrap().len(), 3);
+        assert!(
+            matching(&dir.join("**/*.xlsx"))
+                .unwrap_err()
+                .contains("no file")
+        );
+        assert!(
+            matching(&dir.join("missing/**/*.csv"))
+                .unwrap_err()
+                .contains("cannot list")
+        );
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }
