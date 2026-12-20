@@ -69,6 +69,50 @@ fn inspect_over_stdio() {
             .contains("exists")
     );
 
+    let r = ask(json!({"jsonrpc":"2.0","id":6,"method":"tools/call",
+        "params":{"name":"pipeline_steps","arguments":{}}}))
+    .unwrap();
+    assert!(
+        r["result"]["structuredContent"]["steps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|step| step["type"] == "csv-input"
+                && step["keys"].as_array().unwrap().contains(&json!("file")))
+    );
+    let r = ask(json!({"jsonrpc":"2.0","id":7,"method":"tools/call",
+    "params":{"name":"pipeline_validate","arguments":{"pipeline":{"steps":[
+        {"type":"csv-input","name":"明細","fields":[{"key":"file","value":"["}]}
+    ]}}}}))
+    .unwrap();
+    assert_eq!(r["result"]["isError"], true);
+    let problem = &r["result"]["structuredContent"]["diagnostics"][0]["problem"];
+    assert_eq!(
+        (problem["step"].as_str(), problem["key"].as_str()),
+        (Some("明細"), Some("file"))
+    );
+
+    let source = r#"
+format = 1
+[[steps]]
+name = "入力"
+type = "data-grid"
+columns = ["amount"]
+rows = [["-1"], ["4"]]
+
+[[steps]]
+name = "検査"
+type = "validate"
+rules = [{ column = "amount", type = "decimal", min = "0" }]
+"#;
+    let r = ask(json!({"jsonrpc":"2.0","id":8,"method":"tools/call",
+        "params":{"name":"pipeline_validate","arguments":{"source":source,"step":"検査"}}}))
+    .unwrap();
+    let check = &r["result"]["structuredContent"];
+    assert_eq!(check["valid"], true, "{r}");
+    assert_eq!(check["diagnostics"][0]["step"], "検査");
+    assert_eq!(check["diagnostics"][0]["rejected_rows"], 1);
+
     drop(stdin);
     assert!(child.wait().unwrap().success());
 }

@@ -305,8 +305,8 @@ Not blocked by the phases above.
 ## Parallel track — AI integration through MCP
 
 1. [x] **Step preview without writing to pipeline destinations.** `pipeline_preview` reuses the Web editor's preview to return column types, row counts and up to 100 sample rows per route. It keeps local file inputs within the configured roots and blocks steps that access external services or write outside the preview.
-2. [ ] **Definition authoring and structured diagnostics.** Expose the step catalog and settings, validate proposed definitions before saving, and return step-level errors, warnings and rejected row counts as structured data.
-3. [ ] **Execution tied to a reviewed plan and run history.** Bind approval to the specific input, destination and affected period before running a load. Return a run ID for progress, failures and rejected row counts.
+2. [x] **Definition authoring and structured diagnostics.** Expose the step catalog and settings, validate proposed definitions before saving, and return step-level errors, warnings and rejected row counts as structured data.
+3. [x] **Execution tied to a reviewed plan and run history.** Bind approval to the specific input, destination and affected period before running a load. Return a run ID for progress, failures and rejected row counts.
 
 ## Deferred
 

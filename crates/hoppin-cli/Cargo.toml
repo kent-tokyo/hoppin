@@ -16,10 +16,13 @@ workspace = true
 
 [dependencies]
 mimalloc = { version = "0.1", default-features = false, features = ["no_thp"] }
+percent-encoding = "2"
 csv.workspace = true
 chrono = { workspace = true }
 glob.workspace = true
 serde_json.workspace = true
+serde.workspace = true
+tempfile = "3"
 sha2.workspace = true
 flate2.workspace = true
 tokio = { version = "1", features = ["rt", "rt-multi-thread", "net", "time"] }

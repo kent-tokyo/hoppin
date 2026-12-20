@@ -40,7 +40,7 @@ pub fn run(raw: &[String]) -> u8 {
         .clone()
         .unwrap_or_else(|| format!("replace {}", p.table));
     let started = Instant::now();
-    let result = execute(&p);
+    let result = execute(&p, &p.files, &mut LoadDiagnostics::default());
     let mut report = JobReport::new(
         job,
         if result.is_ok() {
@@ -77,14 +77,24 @@ pub fn run(raw: &[String]) -> u8 {
 
 /// What an executed run did.
 #[derive(Debug, Default)]
-struct Outcome {
-    rows: u64,
+pub(crate) struct Outcome {
+    pub(crate) rows: u64,
     /// `--skip-unchanged` found the same load already in place.
-    unchanged: bool,
+    pub(crate) unchanged: bool,
+}
+
+#[derive(Default)]
+pub(crate) struct LoadDiagnostics {
+    pub rejected_rows: Option<u64>,
+    pub failed_plan_step: Option<usize>,
 }
 
 /// Connect and run the plan.
-fn execute(p: &Prepared) -> Result<Outcome, String> {
+pub(crate) fn execute(
+    p: &Prepared,
+    input: &[String],
+    diagnostics: &mut LoadDiagnostics,
+) -> Result<Outcome, String> {
     let Some(plan) = &p.plan else {
         println!("{}", p.text.trim_end());
         return Ok(Outcome::default());
@@ -109,7 +119,8 @@ fn execute(p: &Prepared) -> Result<Outcome, String> {
         ));
     }
     let config = SnowflakeConfig::from_env().map_err(|e| e.to_string())?;
-    let mut source = CsvFiles::new(p.files.clone(), p.columns.clone())
+    let mut source = CsvFiles::new(input.to_vec(), p.columns.clone())
+        .with_original_paths(input, &p.files)
         .with_source_names(p.sources.clone())
         .with_added(p.added.clone())
         .with_excel_options(p.excel.clone())
@@ -178,6 +189,7 @@ fn execute(p: &Prepared) -> Result<Outcome, String> {
                 eprintln!("warning: cannot write profile {path}: {error}");
             }
         }
+        diagnostics.rejected_rows = Some(source.rejected);
         result
             .map(|r| {
                 if let Some(s) = source.row_filter().summary() {
@@ -192,7 +204,10 @@ fn execute(p: &Prepared) -> Result<Outcome, String> {
                     unchanged: false,
                 }
             })
-            .map_err(|e| e.to_string())
+            .map_err(|e| {
+                diagnostics.failed_plan_step = Some(e.step);
+                e.to_string()
+            })
     })
 }
 
@@ -239,6 +254,8 @@ pub fn is_csv(path: &str) -> bool {
 /// Any row that can't be read cleanly stops the load.
 pub struct CsvFiles {
     files: std::vec::IntoIter<String>,
+    original_paths: std::collections::BTreeMap<String, String>,
+    rejected: u64,
     /// File columns (header names) to read.
     read: Vec<String>,
     /// Target names of the `read` columns.
@@ -274,6 +291,7 @@ pub struct CsvFiles {
 enum Current {
     Csv {
         path: String,
+        physical: String,
         reader: Box<CsvReader>,
         index: Vec<usize>,
         hasher: SharedHasher,
@@ -374,6 +392,8 @@ impl CsvFiles {
     pub fn new(files: Vec<String>, columns: Vec<String>) -> CsvFiles {
         CsvFiles {
             files: files.into_iter(),
+            original_paths: Default::default(),
+            rejected: 0,
             read: columns.clone(),
             targets: columns.clone(),
             columns,
@@ -391,6 +411,17 @@ impl CsvFiles {
             unpivot_empty: 0,
             unpivot_left_out: Vec::new(),
         }
+    }
+
+    /// Keep source provenance and path-derived columns when reading a snapshot.
+    pub(crate) fn with_original_paths(mut self, paths: &[String], originals: &[String]) -> Self {
+        self.original_paths = paths
+            .iter()
+            .zip(originals)
+            .filter(|(path, original)| path != original)
+            .map(|(path, original)| (path.clone(), original.clone()))
+            .collect();
+        self
     }
 
     /// Turn columns into rows while reading (`--unpivot`).
@@ -508,6 +539,10 @@ impl CsvFiles {
         self.last.as_ref().map(|(f, r)| (f.as_str(), *r))
     }
 
+    pub(crate) fn rejected_rows(&self) -> u64 {
+        self.rejected
+    }
+
     /// How to read spreadsheet files (`--sheet`, `--header-row`, ...).
     pub fn with_excel_options(mut self, excel: ExcelOptions) -> CsvFiles {
         self.excel = excel;
@@ -515,14 +550,19 @@ impl CsvFiles {
     }
 
     fn open_next(&mut self) -> Result<bool, String> {
-        let Some(path) = self.files.next() else {
+        let Some(physical) = self.files.next() else {
             return Ok(false);
         };
-        if crate::excel_cmd::is_excel_name(&path) {
-            let hash = crate::replace_plan::sha256_file(Path::new(&path))
+        let path = self
+            .original_paths
+            .get(&physical)
+            .cloned()
+            .unwrap_or_else(|| physical.clone());
+        if crate::excel_cmd::is_excel_name(&physical) {
+            let hash = crate::replace_plan::sha256_file(Path::new(&physical))
                 .map_err(|e| format!("{path}: {e}"))?;
-            let reader =
-                ExcelReader::open(&path, self.excel.clone()).map_err(|e| format!("{path}: {e}"))?;
+            let reader = ExcelReader::open(&physical, self.excel.clone())
+                .map_err(|e| format!("{path}: {e}"))?;
             let index = self.bind_header(&path, reader.headers())?;
             self.current = Some(Current::Excel {
                 path,
@@ -532,10 +572,11 @@ impl CsvFiles {
             });
         } else {
             let (reader, hasher) =
-                open_hashed(&path, &self.csv).map_err(|e| format!("{path}: {e}"))?;
+                open_hashed(&physical, &self.csv).map_err(|e| format!("{path}: {e}"))?;
             let index = self.bind_header(&path, reader.headers())?;
             self.current = Some(Current::Csv {
                 path,
+                physical,
                 reader: Box::new(reader),
                 index,
                 hasher,
@@ -599,6 +640,7 @@ impl RowSource for CsvFiles {
             match self.current.as_mut().expect("opened above") {
                 Current::Csv {
                     path,
+                    physical,
                     reader,
                     index,
                     hasher,
@@ -606,6 +648,7 @@ impl RowSource for CsvFiles {
                     None => {
                         let hasher = hasher.clone();
                         let path = path.clone();
+                        let physical = physical.clone();
                         self.current = None;
                         // The reader is at the end, so its decoding thread
                         // has read (and hashed) the whole file.
@@ -615,11 +658,12 @@ impl RowSource for CsvFiles {
                             .take()
                             .expect("hashed once");
                         let hash =
-                            finish_hash(&path, h, len).map_err(|e| format!("{path}: {e}"))?;
+                            finish_hash(&physical, h, len).map_err(|e| format!("{path}: {e}"))?;
                         self.hashes.push(hash);
                     }
                     Some(Err(e)) => return Err(format!("{path}: {e}")),
                     Some(Ok(Row::Bad(bad))) => {
+                        self.rejected += 1;
                         return Err(format!("{path} line {}: {}", bad.line, bad.reason));
                     }
                     Some(Ok(Row::Good(rec))) => {
@@ -702,7 +746,8 @@ impl RowSource for CsvFiles {
                         if self.unpivot.is_some() {
                             let full = (0..headers.len())
                                 .map(|i| excel_value(path, row.row, &headers[i], row.cells.get(i)))
-                                .collect::<Result<Vec<_>, _>>()?;
+                                .collect::<Result<Vec<_>, _>>()
+                                .inspect_err(|_| self.rejected += 1)?;
                             let index = index.clone();
                             self.push_unpivoted(&full, &index, &extra);
                             continue;
@@ -710,7 +755,8 @@ impl RowSource for CsvFiles {
                         let mut values = index
                             .iter()
                             .map(|&i| excel_value(path, row.row, &headers[i], row.cells.get(i)))
-                            .collect::<Result<Vec<_>, _>>()?;
+                            .collect::<Result<Vec<_>, _>>()
+                            .inspect_err(|_| self.rejected += 1)?;
                         values.extend(extra);
                         return Ok(Some(values));
                     }

@@ -29,13 +29,14 @@ pub const HELP: &str = "\
 hoppin mcp: Model Context Protocol server for AI clients (standard input / output)
 
 Usage:
-  hoppin mcp [--root DIR]... [--allow-execute]
+  hoppin mcp [--root DIR]... [--allow-execute] [--review-dir DIR]
+  hoppin mcp review DIR PLAN_ID
 
 Tools: doctor, inspect, convert, replace_plan, db_check, db_load_plan,
-pipeline_check, pipeline_preview, hop_analyze, hop_import (dry runs, previews,
-or new files only).
-With --allow-execute also replace_execute (Snowflake), db_load_execute,
-run_execute (pipelines and workflows) and test_execute, which change data.
+pipeline_check, pipeline_preview, pipeline_steps, pipeline_validate,
+hop_analyze and hop_import. With --review-dir and --allow-execute, use
+load_prepare, review the plan in a terminal, then call load_execute.
+load_run_status and load_run_history read the saved results.
 
 Options:
   --root DIR        allow only files inside DIR (repeatable); relative paths
@@ -43,7 +44,9 @@ Options:
                     and tests may only name files inside DIR too. Default:
                     any file this user can read; relative paths from the
                     current folder
-  --allow-execute   offer the tools that change data in Snowflake or a database
+  --allow-execute   enable execution tools
+  --review-dir DIR  existing private directory outside all --root folders;
+                    enables reviewed loads and replaces run/test tools
 
 Connection settings come from the environment only: HOPPIN_DB_URL,
 HOPPIN_SNOWFLAKE_* (set them in the client's server configuration).
@@ -56,12 +59,13 @@ Example (Claude Desktop, claude_desktop_config.json):
 const PROTOCOL_VERSIONS: &[&str] = &["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 
 /// Longest text kept from one output stream of a tool run.
-const MAX_OUTPUT: usize = 200_000;
+pub(crate) const MAX_OUTPUT: usize = 200_000;
 
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Config {
     pub roots: Vec<PathBuf>,
     pub allow_execute: bool,
+    pub reviews: Option<PathBuf>,
 }
 
 pub fn parse(args: &[String]) -> Result<Option<Config>, String> {
@@ -71,6 +75,12 @@ pub fn parse(args: &[String]) -> Result<Option<Config>, String> {
         match arg.as_str() {
             "-h" | "--help" => return Ok(None),
             "--allow-execute" => c.allow_execute = true,
+            "--review-dir" => {
+                let dir = it.next().ok_or("--review-dir needs a folder")?;
+                c.reviews = Some(
+                    canonicalize(Path::new(dir)).map_err(|e| format!("--review-dir {dir}: {e}"))?,
+                );
+            }
             "--root" => {
                 let dir = it.next().ok_or("--root needs a folder")?;
                 let canon =
@@ -83,11 +93,19 @@ pub fn parse(args: &[String]) -> Result<Option<Config>, String> {
             other => return Err(format!("unknown option `{other}`")),
         }
     }
+    if let Some(dir) = &c.reviews {
+        crate::mcp_load::check_directory(dir, &c.roots)?;
+    }
     Ok(Some(c))
 }
 
 /// Runs the server until standard input closes. Returns the exit status.
 pub fn run(args: &[String]) -> Result<u8, String> {
+    match args.first().map(String::as_str) {
+        Some("review") => return crate::mcp_load::review(&args[1..]),
+        Some("load-worker") => return crate::mcp_load::worker(&args[1..]),
+        _ => {}
+    }
     let Some(config) = parse(args)? else {
         println!("{HELP}");
         return Ok(0);
@@ -182,17 +200,12 @@ impl Server {
              without writing to its destinations. Apache Hop projects: `hop_analyze` reports what moves to Hoppin, \
              `hop_import` writes Hoppin definitions (new files only).",
         );
-        if self.config.allow_execute {
+        instructions.push_str(" Use pipeline_steps and pipeline_validate to author and check a definition before saving it.");
+        if self.config.reviews.is_some() {
+            instructions.push_str(" Reviewed database loads use load_prepare. Ask the user to approve the saved plan using hoppin mcp review in their terminal. When execution is enabled, call load_execute with the plan ID and poll load_run_status.");
+        } else if self.config.allow_execute {
             instructions.push_str(
-                " `replace_execute`, `db_load_execute`, `run_execute` and `test_execute` change \
-                 data: show the user the plan or `pipeline_check` first and run them only when \
-                 the user asks.",
-            );
-        } else {
-            instructions.push_str(
-                " Loads that change data are not available here (the server was started \
-                 without --allow-execute); give the user the `hoppin replace ... --execute` \
-                 or `hoppin run FILE` command to run instead.",
+                " run_execute and test_execute change data. Use them only when the user asks.",
             );
         }
         json!({
@@ -206,9 +219,22 @@ impl Server {
     pub fn tools(&self) -> Vec<Value> {
         TOOLS
             .iter()
-            .filter(|t| self.config.allow_execute || !t.execute)
+            .filter(|t| self.offers(t))
             .map(Tool::describe)
             .collect()
+    }
+
+    fn offers(&self, tool: &Tool) -> bool {
+        match tool.name {
+            "load_prepare" | "load_run_status" | "load_run_history" => {
+                self.config.reviews.is_some()
+            }
+            "load_execute" => self.config.reviews.is_some() && self.config.allow_execute,
+            "run_execute" | "test_execute" => {
+                self.config.reviews.is_none() && self.config.allow_execute
+            }
+            _ => true,
+        }
     }
 
     fn call(&self, params: &Value) -> Result<Value, (i64, String)> {
@@ -218,7 +244,7 @@ impl Server {
             .ok_or((-32602, "tools/call needs a tool name".to_string()))?;
         let tool = TOOLS
             .iter()
-            .find(|t| t.name == name && (self.config.allow_execute || !t.execute))
+            .find(|t| t.name == name && self.offers(t))
             .ok_or_else(|| (-32602, format!("unknown tool: {name}")))?;
         let empty = json!({});
         let args = match params.get("arguments") {
@@ -231,6 +257,12 @@ impl Server {
                 .pipeline_preview(tool, args)
                 .unwrap_or_else(|e| tool_result(format!("error: {e}"), true)));
         }
+        if tool.command.is_empty() {
+            return Ok(match self.native_tool(tool, args) {
+                Ok((value, is_error)) => structured_result(value, is_error),
+                Err(message) => structured_result(json!({"ok":false,"error":message}), true),
+            });
+        }
         Ok(match self.command_line(tool, args) {
             Ok(argv) => self.run_tool(&argv),
             Err(e) => tool_result(format!("error: {e}"), true),
@@ -239,6 +271,10 @@ impl Server {
 
     /// The `hoppin` arguments for a tool call, after every check.
     pub fn command_line(&self, tool: &Tool, args: &Value) -> Result<Vec<String>, String> {
+        self.command_parts(tool, args).map(|(argv, _)| argv)
+    }
+
+    fn command_parts(&self, tool: &Tool, args: &Value) -> Result<(Vec<String>, usize), String> {
         tool.check_arguments(args)?;
         let mut argv: Vec<String> = tool.command.iter().map(|s| s.to_string()).collect();
         let mut positional = Vec::new();
@@ -254,7 +290,9 @@ impl Server {
                 continue;
             };
             match p.kind {
-                Kind::Text => return Err("this tool does not run a CLI command".into()),
+                Kind::Text | Kind::Object => {
+                    return Err("this tool does not run a CLI command".into());
+                }
                 Kind::Files => {
                     let list = string_list(p.name, v)?;
                     if list.is_empty() {
@@ -337,8 +375,143 @@ impl Server {
             }
         }
         argv.extend(tool.fixed.iter().map(|s| s.to_string()));
+        let files_at = argv.len();
         argv.extend(positional);
-        Ok(argv)
+        Ok((argv, files_at))
+    }
+
+    fn native_tool(&self, tool: &Tool, args: &Value) -> Result<(Value, bool), String> {
+        tool.check_arguments(args)?;
+        match tool.name {
+            "pipeline_steps" => {
+                return Ok((
+                    json!({
+                        "format":1, "steps":hoppin_server::pipeline::step_types()
+                    }),
+                    false,
+                ));
+            }
+            "pipeline_validate" => return self.pipeline_validate(args),
+            _ => {}
+        }
+        let root = self
+            .config
+            .reviews
+            .as_deref()
+            .ok_or("reviewed loads are disabled")?;
+        let value = match tool.name {
+            "load_prepare" => {
+                let (kind, command, prefix) = match string("kind", &args["kind"])?.as_str() {
+                    "database" => (crate::mcp_load::Kind::Database, "db_load_plan", 2),
+                    "snowflake" => (crate::mcp_load::Kind::Snowflake, "replace_plan", 1),
+                    _ => return Err("kind must be database or snowflake".into()),
+                };
+                let plan = TOOLS
+                    .iter()
+                    .find(|t| t.name == command)
+                    .expect("load plan tool");
+                if !args["arguments"].is_object() {
+                    return Err("arguments must be an object".into());
+                }
+                let (argv, files_at) = self.command_parts(plan, &args["arguments"])?;
+                let args = argv.into_iter().skip(prefix).collect();
+                crate::mcp_load::prepare(root, &self.config.roots, kind, args, files_at - prefix)?
+            }
+            "load_execute" => crate::mcp_load::start(
+                root,
+                &self.config.roots,
+                &string("plan_id", &args["plan_id"])?,
+                &self.exe,
+            )?,
+            "load_run_status" => {
+                crate::mcp_load::status(root, &string("run_id", &args["run_id"])?)?
+            }
+            "load_run_history" => crate::mcp_load::history(root)?,
+            _ => return Err("unknown native tool".into()),
+        };
+        let failed = tool.name == "load_execute" && value["status"] == "failed";
+        Ok((value, failed))
+    }
+
+    fn pipeline_validate(&self, args: &Value) -> Result<(Value, bool), String> {
+        use hoppin_server::pipeline::{Pipeline, compose, parse_text};
+        let (model, validated) = match (&args["source"], &args["pipeline"]) {
+            (Value::String(text), Value::Null) => {
+                let result = parse_text(text);
+                (result.pipeline.clone(), result)
+            }
+            (Value::Null, model) if model.is_object() => {
+                let model: Pipeline =
+                    serde_json::from_value(model.clone()).map_err(|e| e.to_string())?;
+                if !matches!(model.kind.as_str(), "" | "pipeline" | "workflow") {
+                    return Err("pipeline.kind must be pipeline or workflow".into());
+                }
+                let validated = compose(&model);
+                (Some(model), validated)
+            }
+            _ => return Err("give exactly one of source (TOML text) or pipeline (object)".into()),
+        };
+        if let Some(problem) = validated.problem {
+            return Ok((
+                json!({"valid":false, "diagnostics":[{"severity":"error","problem":problem}]}),
+                true,
+            ));
+        }
+        let mut diagnostics = Vec::new();
+        let mut counts = Vec::new();
+        let check_rows = !args["step"].is_null();
+        if check_rows {
+            let step = string("step", &args["step"])?;
+            let model = model.ok_or("expected a pipeline definition")?;
+            let base = if args["base_dir"].is_null() {
+                self.config.roots.first().unwrap_or(&self.cwd).clone()
+            } else {
+                let raw = self.path(&string("base_dir", &args["base_dir"])?, false)?;
+                let base = canonicalize(Path::new(&raw)).map_err(|e| e.to_string())?;
+                if !base.is_dir()
+                    || (!self.config.roots.is_empty()
+                        && !self.config.roots.iter().any(|root| base.starts_with(root)))
+                {
+                    return Err("base_dir must be a directory inside --root".into());
+                }
+                base
+            };
+            let params = if args["params"].is_null() {
+                vec![]
+            } else {
+                params("params", &args["params"])?
+            };
+            let answer = hoppin_server::run::preview_local(
+                &model,
+                &step,
+                &params,
+                &base,
+                &self.config.roots,
+            );
+            if answer.problem.is_some() || answer.blocked.is_some() {
+                return Ok((
+                    json!({"valid":false,"diagnostics":[{
+                        "severity":"error","problem":answer.problem,"blocked":answer.blocked
+                    }]}),
+                    true,
+                ));
+            }
+            for count in &answer.counts {
+                let rejected = count.rejected + count.to_error;
+                if rejected > 0 {
+                    diagnostics.push(json!({"severity":"warning","code":"rejected_rows",
+                        "step":count.step,"rejected_rows":rejected,"routed_to_error":count.to_error}));
+                }
+            }
+            counts = answer.counts;
+        } else if !args["base_dir"].is_null() || !args["params"].is_null() {
+            return Err("base_dir and params require a step to check".into());
+        }
+        Ok((
+            json!({"valid":true,"validation":if check_rows {"local_step"} else {"definition"},
+            "definition":validated.toml,"diagnostics":diagnostics,"counts":counts}),
+            false,
+        ))
     }
 
     fn pipeline_preview(&self, tool: &Tool, args: &Value) -> Result<Value, String> {
@@ -649,6 +822,14 @@ impl Server {
     }
 }
 
+fn structured_result(value: Value, is_error: bool) -> Value {
+    let text = value.to_string();
+    if text.len() > MAX_OUTPUT {
+        return tool_result("result exceeds the MCP response size limit".into(), true);
+    }
+    json!({"content":[{"type":"text","text":text}],"structuredContent":value,"isError":is_error})
+}
+
 fn tool_result(text: String, is_error: bool) -> Value {
     json!({"content": [{"type": "text", "text": text}], "isError": is_error})
 }
@@ -759,6 +940,7 @@ const fn o(flag: &'static str, value: Val) -> Opt {
 #[derive(Clone, Copy)]
 pub enum Kind {
     Text,
+    Object,
     Files,
     InputFile,
     OutputFile,
@@ -907,48 +1089,6 @@ const PLAN_OPTS: &[Opt] = &[
     o("--allow-delete-all", Val::None),
     o("--on-missing", Val::Text),
     o("--same-month", Val::Text),
-];
-
-const EXECUTE_OPTS: &[Opt] = &[
-    o("--encoding", Val::Text),
-    o("--null", Val::Text),
-    o("--decimal", Val::Text),
-    o("--date-order", Val::Text),
-    o("--locale", Val::Text),
-    o("--sheet", Val::Text),
-    o("--header-row", Val::Text),
-    o("--header-rows", Val::Text),
-    o("--data-start", Val::Text),
-    o("--range", Val::Text),
-    o("--merged", Val::Text),
-    o("--skip-hidden", Val::None),
-    o("--xls-codepage", Val::Text),
-    o("--max-cells", Val::Text),
-    o("--max-memory", Val::Text),
-    o("--password-env", Val::Text),
-    o("--sum-columns", Val::Text),
-    o("--max-change", Val::Text),
-    o("--skip-rows", Val::Text),
-    o("--skip-total-rows", Val::None),
-    o("--unpivot", Val::Text),
-    o("--unpivot-to", Val::Text),
-    o("--unpivot-keep-empty", Val::None),
-    o("--history-table", Val::Text),
-    o("--tz-offset", Val::Text),
-    o("--today", Val::Text),
-    o("--load-id", Val::Text),
-    o("--add-column", Val::Text),
-    o("--match-columns", Val::Text),
-    o("--period-from-name", Val::Text),
-    o("--skip-unrecognized", Val::None),
-    o("--allow-delete-all", Val::None),
-    o("--on-missing", Val::Text),
-    o("--same-month", Val::Text),
-    o("--skip-unchanged", Val::None),
-    o("--job", Val::Text),
-    o("--notify", Val::Text),
-    o("--notify-success", Val::Text),
-    o("--notify-failure", Val::Text),
 ];
 
 const FILES: Param = p(
@@ -1313,42 +1453,117 @@ pub const TOOLS: &[Tool] = &[
         execute: true,
         deep: Deep::Definitions,
     },
-    Tool {
-        name: "replace_execute",
-        title: "Run a period replace in Snowflake",
-        description: "CHANGES DATA. Runs a Snowflake period replace load: deletes the \
-            selected months from the table and inserts the files' rows in one transaction, \
-            with checks and load history. Connection from HOPPIN_SNOWFLAKE_* variables. \
-            Show the user replace_plan first and run this only when the user asks. Options \
-            as replace_plan, plus --skip-unchanged, --job, --notify URL, --notify-success, \
-            --notify-failure.",
-        command: &["replace"],
-        fixed: &["--execute"],
-        params: REPLACE_PARAMS,
-        options: EXECUTE_OPTS,
-        one_of: Some(&["month_column", "date_column"]),
-        read_only: false,
-        execute: true,
-        deep: Deep::None,
-    },
-    Tool {
-        name: "db_load_execute",
-        title: "Run a database load",
-        description: "CHANGES DATA. Runs `hoppin db load --execute` into the database in \
-            HOPPIN_DB_URL: period replace (delete the selected months, insert the files) or \
-            append, in one transaction with checks and load history. Show the user \
-            db_load_plan first and run this only when the user asks. Options as \
-            replace_execute.",
-        command: &["db", "load"],
-        fixed: &["--execute"],
-        params: DB_LOAD_PARAMS,
-        options: EXECUTE_OPTS,
-        one_of: None,
-        read_only: false,
-        execute: true,
-        deep: Deep::None,
-    },
+    native(
+        "pipeline_steps",
+        "List definition steps and actions",
+        "List pipeline and workflow step types, roles and accepted settings.",
+        &[],
+        true,
+        false,
+    ),
+    native(
+        "pipeline_validate",
+        "Validate an unsaved definition",
+        "Check inline TOML or an editor pipeline object and return the canonical TOML and diagnostics. To check an actual local pipeline step, also give step and optionally base_dir and params. Does not save or change the pipeline's destinations.",
+        &[
+            p(
+                "source",
+                Kind::Text,
+                false,
+                "Unsaved pipeline or workflow TOML.",
+            ),
+            p(
+                "pipeline",
+                Kind::Object,
+                false,
+                "Editor model with kind, name, steps, and hops. Each step has name, type and fields (key and inline TOML value).",
+            ),
+            p(
+                "step",
+                Kind::Text,
+                false,
+                "Exact local pipeline step to check with data.",
+            ),
+            p(
+                "base_dir",
+                Kind::Text,
+                false,
+                "Base directory for the step's input paths.",
+            ),
+            RUN_PARAMS,
+        ],
+        true,
+        false,
+    ),
+    native(
+        "load_prepare",
+        "Prepare a database load for operator review",
+        "Save a dry-run plan for terminal approval. Use the same arguments as db_load_plan (database) or replace_plan (snowflake).",
+        &[
+            p("kind", Kind::Text, true, "database or snowflake."),
+            p(
+                "arguments",
+                Kind::Object,
+                true,
+                "Arguments for the corresponding dry-run tool.",
+            ),
+        ],
+        false,
+        false,
+    ),
+    native(
+        "load_execute",
+        "Start an approved load",
+        "Start the exact saved plan approved in the operator's terminal. Returns a run ID. An approval is consumed once.",
+        &[p(
+            "plan_id",
+            Kind::Text,
+            true,
+            "The approved plan ID from load_prepare.",
+        )],
+        false,
+        true,
+    ),
+    native(
+        "load_run_status",
+        "Read the status of a reviewed load",
+        "Fetch the phase, outcome, failure and available row counts for one run.",
+        &[p("run_id", Kind::Text, true, "Run ID from load_execute.")],
+        true,
+        false,
+    ),
+    native(
+        "load_run_history",
+        "List recent reviewed loads",
+        "Read the 20 most recent reviewed loads, including running and failed loads.",
+        &[],
+        true,
+        false,
+    ),
 ];
+
+const fn native(
+    name: &'static str,
+    title: &'static str,
+    description: &'static str,
+    params: &'static [Param],
+    read_only: bool,
+    execute: bool,
+) -> Tool {
+    Tool {
+        name,
+        title,
+        description,
+        params,
+        read_only,
+        execute,
+        command: &[],
+        fixed: &[],
+        options: &[],
+        one_of: None,
+        deep: Deep::None,
+    }
+}
 
 impl Tool {
     fn check_arguments(&self, args: &Value) -> Result<(), String> {
@@ -1370,6 +1585,7 @@ impl Tool {
                         "type": "array", "items": {"type": "string"}, "description": p.description
                     })
                 }
+                Kind::Object => json!({"type":"object","description":p.description}),
                 Kind::Params => json!({
                     "type": "object",
                     "additionalProperties": {"type": "string"},
@@ -1412,6 +1628,7 @@ mod tests {
             config: Config {
                 roots,
                 allow_execute,
+                reviews: None,
             },
             exe: PathBuf::from("hoppin"),
             cwd: std::env::temp_dir(),
@@ -1479,7 +1696,9 @@ mod tests {
                 "pipeline_check",
                 "pipeline_preview",
                 "hop_analyze",
-                "hop_import"
+                "hop_import",
+                "pipeline_steps",
+                "pipeline_validate"
             ]
         );
         let r = s
@@ -1503,8 +1722,7 @@ mod tests {
             .iter()
             .map(|t| t["name"].as_str().unwrap().to_string())
             .collect();
-        assert!(names.contains(&"replace_execute".to_string()));
-        assert!(names.contains(&"db_load_execute".to_string()));
+        assert!(!names.contains(&"load_execute".to_string()));
         assert!(names.contains(&"run_execute".to_string()));
         assert!(names.contains(&"test_execute".to_string()));
         let s = server(vec![], false);
@@ -1513,13 +1731,18 @@ mod tests {
                 "params":{"name":"run_execute","arguments":{"definition":"p.toml"}}}))
             .unwrap();
         assert_eq!(r["error"]["code"], -32602);
-        let s = server(vec![], true);
-        let t = s
-            .tools()
-            .into_iter()
-            .find(|t| t["name"] == "replace_execute")
-            .unwrap();
+        let mut s = server(vec![], true);
+        s.config.reviews = Some(PathBuf::from("reviews"));
+        let tools = s.tools();
+        let t = tools.iter().find(|t| t["name"] == "load_execute").unwrap();
         assert_eq!(t["annotations"]["destructiveHint"], true);
+        assert!(
+            tools
+                .iter()
+                .all(|t| t["name"] != "run_execute" && t["name"] != "test_execute")
+        );
+        s.config.allow_execute = false;
+        assert!(s.tools().iter().all(|t| t["name"] != "load_execute"));
     }
 
     #[test]
@@ -1600,10 +1823,6 @@ mod tests {
         let both = json!({"files": [abs("/d/a.csv")], "table": "T", "columns": ["A"], "period": "2026",
             "month_column": "YM", "date_column": "D"});
         assert!(s.command_line(tool("replace_plan"), &both).is_err());
-        let s = server(vec![], true);
-        let argv = s.command_line(tool("replace_execute"), &args).unwrap();
-        assert_eq!(argv[0], "replace");
-        assert!(argv.contains(&"--execute".to_string()));
     }
 
     #[test]
