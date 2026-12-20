@@ -32,6 +32,32 @@ describe('CSV output comparison', () => {
       expect(() => parseCsv(text, ',')).toThrow(OutputCompareError);
     }
   });
+  it('matches reordered records by an exact unique key and reports missing keys', () => {
+    const r = compareCsvText('id,value\n東京,old\n大阪,same\n京都,gone', 'id,value\n大阪,same\n東京,new\n札幌,added', ',', 'id');
+    expect(r.comparedRows).toBe(2);
+    expect(r.differences).toEqual([
+      {kind:'field',row:1,column:2,name:'value',before:'old',after:'new',key:'東京'},
+      {kind:'missing-after',row:3,column:null,name:null,before:'',after:null,key:'京都'},
+      {kind:'missing-before',row:3,column:null,name:null,before:null,after:'',key:'札幌'},
+    ]);
+    expect(compareCsvText('id,v\n1,a\n2,b', 'id,v\n2,b\n1,a', ',', 'id').differing).toBe(0);
+    expect(compareCsvText('id\nA', 'id\na', ',', 'id').differing).toBe(2);
+    expect(compareCsvText('id,v\n__proto__,x', 'id,v\n__proto__,x', ',', 'id').differing).toBe(0);
+  });
+  it('rejects missing or ambiguous key columns, duplicate keys and empty keys in either file', () => {
+    const check = (a: string, b: string, key: string, code: string) => {
+      try { compareCsvText(a, b, ',', key); throw new Error('expected failure'); }
+      catch (e) { expect(e).toBeInstanceOf(OutputCompareError); expect((e as OutputCompareError).code).toBe(code); }
+    };
+    check('id,v\n1,a', 'id,v\n1,a', 'missing', 'csvKeyColumn');
+    check('id,id\n1,2', 'id,id\n1,2', 'id', 'csvKeyColumn');
+    check('id,v\n1,a\n1,b', 'id,v\n1,a', 'id', 'csvDuplicateKey');
+    check('id,v\n1,a', 'id,v\n1,a\n1,b', 'id', 'csvDuplicateKey');
+    check('id,v\n,a', 'id,v\n1,a', 'id', 'csvEmptyKey');
+    check('id,v\n1,a', 'id,v\n,a', 'id', 'csvEmptyKey');
+    const many = Array.from({length: 205}, (_, i) => `${i},x`).join('\n');
+    check(`id,v\n${many}`, `id,v\n${many}\n0,y`, 'id', 'csvDuplicateKey');
+  });
   it('bounds details and field allocation', () => {
     const count = MAX_SHOWN_DIFFERENCES + 3;
     const r = compareCsvText('a\n' + 'x\n'.repeat(count), 'a\n' + 'y\n'.repeat(count), ',');

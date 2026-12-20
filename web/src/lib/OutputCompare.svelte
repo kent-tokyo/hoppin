@@ -10,6 +10,8 @@
   let csvResult = $state<CsvComparison | null>(null);
   let mode = $state<'text' | 'csv'>('text');
   let separator = $state<',' | '\t'>(',');
+  let matching = $state<'order' | 'key'>('order');
+  let keyColumn = $state('');
   let error = $state('');
   let running = $state(false);
   let request = 0;
@@ -41,7 +43,7 @@
     error = '';
     try {
       if (mode === 'csv') {
-        const answer = await compareCsvFiles(before, after, separator);
+        const answer = await compareCsvFiles(before, after, separator, matching === 'key' ? keyColumn : undefined);
         if (id === request) csvResult = answer;
       } else {
         const answer = await compareOutputFiles(before, after);
@@ -82,6 +84,15 @@
           <option value={'\t'}>{t('outputDiff.tab')}</option>
         </select>
       </label>
+      <label>{t('outputDiff.matching')}
+        <select bind:value={matching} onchange={resetComparison}>
+          <option value="order">{t('outputDiff.matchOrder')}</option>
+          <option value="key">{t('outputDiff.matchKey')}</option>
+        </select>
+      </label>
+      {#if matching === 'key'}
+        <label>{t('outputDiff.keyColumn')} <input type="text" bind:value={keyColumn} oninput={resetComparison} /></label>
+      {/if}
     {/if}
     <label>{t('outputDiff.before')} <input type="file" onchange={e => choose('before', e.currentTarget.files?.[0] ?? null)} /></label>
     <label>{t('outputDiff.after')} <input type="file" onchange={e => choose('after', e.currentTarget.files?.[0] ?? null)} /></label>
@@ -95,11 +106,13 @@
       <p role="status">{t('outputDiff.csvCount', { n: i18n.number(csvResult.differing), shown: i18n.number(csvResult.differences.length) })}</p>
       {#if !csvResult.headersMatch}<p>{t('outputDiff.headersDiffer')}</p>{/if}
       <p>{t('outputDiff.csvClipped')}</p>
+      {#if matching === 'key'}<p>{t('outputDiff.keyRows')}</p>{/if}
       <div class="table-wrap"><table>
-        <thead><tr><th scope="col">{t('outputDiff.record')}</th><th scope="col">{t('outputDiff.column')}</th><th scope="col">{t('outputDiff.before')}</th><th scope="col">{t('outputDiff.after')}</th></tr></thead>
+        <thead><tr><th scope="col">{t('outputDiff.record')}</th>{#if matching === 'key'}<th scope="col">{t('outputDiff.keyValue')}</th>{/if}<th scope="col">{t('outputDiff.column')}</th><th scope="col">{t('outputDiff.before')}</th><th scope="col">{t('outputDiff.after')}</th></tr></thead>
         <tbody>{#each csvResult.differences as d, index (index)}
           <tr>
             <th scope="row">{d.row === null ? t('outputDiff.header') : d.row}</th>
+            {#if matching === 'key'}<td>{#if d.key !== undefined}<code>{display(d.key)}</code>{/if}</td>{/if}
             <td>{#if d.column !== null}{#if d.name !== null}<code>{display(d.name)}</code> {/if}(#{d.column}){/if}</td>
             <td>{#if d.before === null}<i>{t('outputDiff.missing')}</i>{:else if d.kind === 'missing-after'}<i>{t('outputDiff.present')}</i>{:else}<code>{display(d.before)}</code>{/if}</td>
             <td>{#if d.after === null}<i>{t('outputDiff.missing')}</i>{:else if d.kind === 'missing-before'}<i>{t('outputDiff.present')}</i>{:else}<code>{display(d.after)}</code>{/if}</td>

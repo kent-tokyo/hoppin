@@ -3,7 +3,7 @@ import { MAX_OUTPUT_LINES, MAX_SHOWN_DIFFERENCES, OutputCompareError, readOutput
 // The byte cap is enforced before decoding. This also bounds the number of
 // array entries a delimiter-heavy file can allocate.
 export const MAX_CSV_FIELDS = 100_000;
-export type CsvDifference = { kind: 'header' | 'field' | 'missing-before' | 'missing-after'; row: number | null; column: number | null; name: string | null; before: string | null; after: string | null };
+export type CsvDifference = { kind: 'header' | 'field' | 'missing-before' | 'missing-after'; row: number | null; column: number | null; name: string | null; before: string | null; after: string | null; key?: string };
 export type CsvComparison = { headersMatch: boolean; comparedRows: number; differing: number; differences: CsvDifference[] };
 
 type State = 'start' | 'unquoted' | 'quoted' | 'after-quote';
@@ -58,7 +58,7 @@ export function parseCsv(text: string, delimiter: ',' | '\t'): string[][] {
 }
 
 /** Compare headers first, then records and fields in their original order. */
-export function compareCsvText(before: string, after: string, delimiter: ',' | '\t'): CsvComparison {
+export function compareCsvText(before: string, after: string, delimiter: ',' | '\t', keyColumn?: string): CsvComparison {
   const left = parseCsv(before, delimiter);
   const right = parseCsv(after, delimiter);
   const result: CsvComparison = {headersMatch: true, comparedRows: 0, differing: 0, differences: []};
@@ -74,6 +74,39 @@ export function compareCsvText(before: string, after: string, delimiter: ',' | '
     }
   }
   if (!result.headersMatch) return result;
+  if (keyColumn !== undefined) {
+    // Header names must identify exactly one field. Keys are exact, non-empty
+    // text and must be unique in each complete input, even beyond the display cap.
+    const indexes = a.flatMap((name, i) => name === keyColumn ? [i] : []);
+    if (!keyColumn || indexes.length !== 1) throw new OutputCompareError('csvKeyColumn');
+    const column = indexes[0];
+    function index(rows: string[][]) {
+      const result = new Map<string, {row: string[]; number: number}>();
+      for (let i = 1; i < rows.length; i++) {
+        const key = rows[i][column];
+        if (key === '') throw new OutputCompareError('csvEmptyKey');
+        if (result.has(key)) throw new OutputCompareError('csvDuplicateKey');
+        result.set(key, {row: rows[i], number: i});
+      }
+      return result;
+    }
+    const beforeRows = index(left), afterRows = index(right);
+    for (const [key, before] of beforeRows) {
+      const after = afterRows.get(key);
+      if (!after) {
+        add({kind:'missing-after', row:before.number, column:null, name:null, before:'', after:null, key});
+        continue;
+      }
+      result.comparedRows++;
+      for (let col = 0; col < a.length; col++) {
+        if (before.row[col] !== after.row[col]) add({kind:'field', row:before.number, column:col + 1, name:a[col], before:before.row[col], after:after.row[col], key});
+      }
+    }
+    for (const [key, after] of afterRows) {
+      if (!beforeRows.has(key)) add({kind:'missing-before', row:after.number, column:null, name:null, before:null, after:'', key});
+    }
+    return result;
+  }
   for (let i = 1; i < Math.max(left.length, right.length); i++) {
     if (!left[i] || !right[i]) {
       add({kind:left[i] ? 'missing-after' : 'missing-before', row:i, column:null, name:null, before:left[i] ? '' : null, after:right[i] ? '' : null});
@@ -87,7 +120,7 @@ export function compareCsvText(before: string, after: string, delimiter: ',' | '
   return result;
 }
 
-export async function compareCsvFiles(before: File, after: File, delimiter: ',' | '\t'): Promise<CsvComparison> {
+export async function compareCsvFiles(before: File, after: File, delimiter: ',' | '\t', keyColumn?: string): Promise<CsvComparison> {
   const [a, b] = await readOutputFiles(before, after);
-  return compareCsvText(a, b, delimiter);
+  return compareCsvText(a, b, delimiter, keyColumn);
 }
