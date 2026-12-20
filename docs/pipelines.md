@@ -424,6 +424,8 @@ The web UI's pipeline editor keeps where it draws each step in a `[layout]` sect
 
 ## Parameters
 
+In the web editor, **Environment** provides session-only development, test, and production overrides for declared parameters. Choose a profile and enter its values; blank entries use normal resolution. The selected profile overrides editor-entered connection secrets for the same declared name. It applies to the current pipeline or workflow run, previews, and debug/cache operations, but not schedules, tests, connection tests, or retries of past runs. Values are not stored in the definition or browser storage; opening another definition or reloading clears them. Values used in output paths, data, or errors may appear in run results or history. Profiles do not provide persistent environment management.
+
 `${NAME}` works in every text setting. The value comes from, in this order:
 
 1. `--param NAME=VALUE`
