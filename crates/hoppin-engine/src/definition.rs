@@ -727,6 +727,13 @@ pub enum StepKind {
     Delay {
         millis: u64,
     },
+    /// Delay rows using values from input fields.
+    DynamicDelay {
+        amount: u64,
+        scale: u64,
+        timeout_field: Option<String>,
+        scale_field: Option<String>,
+    },
     /// Passes rows through unchanged.
     Pass,
     /// Rows written in the definition (Hop's Data grid and Generate rows).
@@ -881,6 +888,7 @@ pub const STEP_TYPES: &[&str] = &[
     "dimension",
     "pass",
     "delay",
+    "delay-fields",
     "data-grid",
     "abort",
     "log",
@@ -982,6 +990,7 @@ impl StepKind {
             StepKind::Dimension(_) => "dimension",
             StepKind::Pass => "pass",
             StepKind::Delay { .. } => "delay",
+            StepKind::DynamicDelay { .. } => "delay-fields",
             StepKind::DataGrid { .. } => "data-grid",
             StepKind::Abort { .. } => "abort",
             StepKind::Log { .. } => "log",
@@ -1080,6 +1089,7 @@ impl StepKind {
             self,
             StepKind::Pass
                 | StepKind::Delay { .. }
+                | StepKind::DynamicDelay { .. }
                 | StepKind::Abort { .. }
                 | StepKind::Log { .. }
                 | StepKind::SetVariables { .. }
@@ -1682,6 +1692,7 @@ pub fn step_keys(ty: &str) -> Option<&'static [&'static str]> {
             "url", "table", "query", "keys", "values", "defaults", "memory",
         ],
         "delay" => &["millis"],
+        "delay-fields" => &["amount", "scale", "timeout-field", "scale-field"],
         "pass" | "detect-empty" | "to-result" => &[],
         "from-result" => &["columns"],
         "data-grid" => &["columns", "rows", "repeat"],
@@ -3161,6 +3172,18 @@ fn parse_step(t: &Table, n: usize) -> Result<StepDef, String> {
                 _ => return Err(format!("{what}: `millis` must be a non-negative integer")),
             },
         },
+        "delay-fields" => StepKind::DynamicDelay {
+            amount: match get("amount") {
+                Some(Value::Integer(n)) if *n >= 0 => *n as u64,
+                _ => return Err(format!("{what}: invalid delay amount")),
+            },
+            scale: match get("scale") {
+                Some(Value::Integer(n)) if [1, 1000, 60000, 3600000].contains(n) => *n as u64,
+                _ => return Err(format!("{what}: invalid delay scale")),
+            },
+            timeout_field: opt("timeout-field")?,
+            scale_field: opt("scale-field")?,
+        },
         "abort" => StepKind::Abort {
             threshold: match get("threshold") {
                 None => 0,
@@ -4381,6 +4404,16 @@ impl PipelineDef {
                     if *all {
                         let _ = writeln!(o, "all = true");
                     }
+                }
+                StepKind::DynamicDelay {
+                    amount,
+                    scale,
+                    timeout_field,
+                    scale_field,
+                } => {
+                    let _ = writeln!(o, "amount = {amount}\nscale = {scale}");
+                    opt(&mut o, "timeout-field", timeout_field);
+                    opt(&mut o, "scale-field", scale_field);
                 }
                 StepKind::Delay { millis } => {
                     let _ = writeln!(o, "millis = {millis}");

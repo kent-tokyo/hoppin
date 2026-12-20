@@ -2243,13 +2243,22 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
             Ok(out)
         }
         "Delay" => {
-            if yes(e, "scaletime_from_field") == Some(true)
-                || yes(e, "timeout_from_field") == Some(true)
-                || e.text_of("timeout_field")
-                    .is_some_and(|v| !v.trim().is_empty())
-            {
-                return Err("delay values from fields are not supported".into());
-            }
+            let timeout_field = e
+                .text_of("timeout_field")
+                .map(str::trim)
+                .filter(|v| !v.is_empty())
+                .map(str::to_owned);
+            let scale_field = if yes(e, "scaletime_from_field") == Some(true) {
+                Some(
+                    e.text_of("scaletime_field")
+                        .map(str::trim)
+                        .filter(|v| !v.is_empty())
+                        .ok_or("delay scale field is missing")?
+                        .to_owned(),
+                )
+            } else {
+                None
+            };
             let raw = e.text_of("timeout").unwrap_or("0").trim();
             if raw.contains("${") {
                 return Err("delay timeout variables are not supported".into());
@@ -2269,13 +2278,20 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
                 "hour" | "hours" | "h" => 3_600_000,
                 _ => return Err("unsupported delay time scale".into()),
             };
-            let millis = amount
-                .checked_mul(multiplier)
-                .ok_or("delay timeout is too large")?;
-            if millis > i64::MAX as u64 {
-                return Err("delay timeout is too large".into());
+            if timeout_field.is_some() || scale_field.is_some() {
+                one(StepKind::DynamicDelay {
+                    amount,
+                    scale: multiplier,
+                    timeout_field,
+                    scale_field,
+                })
+            } else {
+                let millis = amount
+                    .checked_mul(multiplier)
+                    .filter(|n| *n <= i64::MAX as u64)
+                    .ok_or("delay timeout is too large")?;
+                one(StepKind::Delay { millis })
             }
-            one(StepKind::Delay { millis })
         }
         "Dummy" => one(StepKind::Pass),
         "GetVariable" => get_variable(s, db.fed.contains(&s.name)),
@@ -6928,7 +6944,43 @@ mod delay_import_tests {
     use super::*;
 
     #[test]
-    fn fixed_delay_round_trips_and_field_delay_is_rejected() {
+    fn field_delay_executes_rows_in_order() {
+        let dir = std::env::temp_dir().join(format!("hoppin-delay-fields-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("delay.hpl");
+        std::fs::write(&file, r#"<pipeline><info><name>delay</name></info>
+<order><hop><from>grid</from><to>wait</to><enabled>Y</enabled></hop><hop><from>wait</from><to>out</to><enabled>Y</enabled></hop></order>
+<transform><name>grid</name><type>DataGrid</type><fields><field><name>amount</name><type>String</type></field><field><name>scale</name><type>String</type></field></fields><data><line><item>1</item><item>ms</item></line><line><item>2</item><item>ms</item></line></data></transform>
+<transform><name>wait</name><type>Delay</type><timeout_field>amount</timeout_field><scaletime_from_field>Y</scaletime_from_field><scaletime_field>scale</scaletime_field><scaletime>seconds</scaletime></transform><transform><name>out</name><type>TextFileOutput</type><separator>,</separator><header>Y</header><file><name>delay-output</name><extention>csv</extention></file><fields><field><name>amount</name><type>String</type></field><field><name>scale</name><type>String</type></field></fields></transform></pipeline>"#).unwrap();
+        let definition = import(&file, &[]).unwrap().definition;
+        let capture = std::sync::Arc::new(hoppin_engine::runner::Capture::new("out"));
+        let options = hoppin_engine::runner::RunOptions {
+            base_dir: dir.clone(),
+            capture: Some(capture.clone()),
+            ..Default::default()
+        };
+        hoppin_engine::runner::run(&definition, &options).unwrap();
+        let rows = capture.rows.lock().unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(
+            rows[0],
+            vec![
+                hoppin_core::data::Value::Text("1".into()),
+                hoppin_core::data::Value::Text("ms".into())
+            ]
+        );
+        assert_eq!(
+            rows[1],
+            vec![
+                hoppin_core::data::Value::Text("2".into()),
+                hoppin_core::data::Value::Text("ms".into())
+            ]
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn fixed_and_field_delays_round_trip() {
         let dir = std::env::temp_dir().join(format!("hoppin-delay-import-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("delay.hpl");
@@ -6977,7 +7029,12 @@ mod delay_import_tests {
             xml("<timeout_field>counter</timeout_field><scaletime>seconds</scaletime>"),
         )
         .unwrap();
-        assert!(import(&file, &[]).is_err());
+        let dynamic = import(&file, &[]).unwrap().definition;
+        assert!(dynamic.steps.iter().any(|step| matches!(&step.kind, StepKind::DynamicDelay { timeout_field: Some(field), .. } if field == "counter")));
+        assert_eq!(
+            hoppin_engine::definition::parse(&dynamic.to_toml()).unwrap(),
+            dynamic
+        );
         std::fs::remove_dir_all(dir).unwrap();
     }
 }
