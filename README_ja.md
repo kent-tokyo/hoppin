@@ -201,10 +201,13 @@ Claude Code: `claude mcp add hoppin -- hoppin mcp --root ~/data`
 | `db_check` | CJK の文字が失われるデータベース設定の確認 |
 | `db_load_plan` | データベースへのロードのドライラン |
 | `pipeline_check` | パイプラインやワークフローを実行せずに確認（`hoppin run --check`） |
+| `pipeline_preview` | ローカルの入力を使って指定ステップをプレビュー。列型と件数、経路ごとに最大 100 行を返す |
 | `hop_analyze` | Apache Hop のプロジェクトやファイルを Hoppin へ移す見通し（JSON） |
 | `hop_import` | Hop のパイプライン、ワークフロー、ユニットテストを Hoppin の定義に変換（新しいファイルだけ） |
 | `replace_execute`、`db_load_execute` | ロードを実行（`--allow-execute` を付けたときだけ） |
 | `run_execute`、`test_execute` | パイプラインやワークフロー、パイプラインテストを実行（`--allow-execute` を付けたときだけ） |
+
+たとえば `pipeline_preview` に `{"definition":"sales.hoppin.toml","step":"月別集計"}` を渡すと、月別集計の結果を確認できます。`--allow-execute` は不要です。一時ディレクトリを使い、パイプラインの出力先には書き込みません。入力は設定したルート内のローカルファイルに限り、パラメーターには `params` または定義の既定値を使います。
 
 既定は安全側です。データを変更するツールは、`--allow-execute` を付けて起動しない限り提供しません。オプションはツールごとの許可リストで確認するため、クライアントが `--execute` を足すことはできません。`convert` と `hop_import` は新しいファイルだけを書きます。`--root DIR` を指定すると、すべてのパスをそのフォルダー内に限定します。パイプライン、ワークフロー、テストの中に書かれたファイルや、そこから実行する定義も対象です（実行中にしか決まらない `${NAME}` を含むパスは拒否します）。`shell` アクションを含むワークフローは実行しません。接続設定はクライアントがサーバーを起動するときの環境変数（`env` に設定する `HOPPIN_DB_URL`、`HOPPIN_SNOWFLAKE_*`）からだけ読むため、パスワードが会話に入ることはありません。
 

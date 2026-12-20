@@ -970,6 +970,28 @@ pub fn preview(
     secrets: &[(String, String)],
     base_dir: &Path,
 ) -> PreviewAnswer {
+    preview_with(p, step, secrets, base_dir, None)
+}
+
+/// Preview a definition from an AI client using local inputs and temporary
+/// output sinks. Only explicit parameters and definition defaults are used.
+pub fn preview_local(
+    p: &Pipeline,
+    step: &str,
+    params: &[(String, String)],
+    base_dir: &Path,
+    roots: &[PathBuf],
+) -> PreviewAnswer {
+    preview_with(p, step, params, base_dir, Some(roots))
+}
+
+fn preview_with(
+    p: &Pipeline,
+    step: &str,
+    secrets: &[(String, String)],
+    base_dir: &Path,
+    roots: Option<&[PathBuf]>,
+) -> PreviewAnswer {
     let p = &declared(p, secrets);
     let started = Instant::now();
     let mut answer = PreviewAnswer {
@@ -1044,15 +1066,28 @@ pub fn preview(
         });
         return answer;
     }
-    let opts = options(base_dir, secrets);
-    let plan = match runner::plan(&def, &opts) {
+    let mut opts = options(base_dir, secrets);
+    opts.use_env = roots.is_none();
+    let local = roots.map(|roots| runner::LocalPreview {
+        roots,
+        scratch: dir.path(),
+    });
+    let plan = match &local {
+        Some(local) => local.plan(&def, &opts),
+        None => runner::plan(&def, &opts),
+    };
+    let plan = match plan {
         Ok(plan) => plan,
         Err(e) => {
             answer.problem = Some(fix(Problem::from_engine(e, Some(&cut.pipeline))));
             return answer;
         }
     };
-    let result = match runner::run(&def, &opts) {
+    let result = match &local {
+        Some(local) => local.run(&def, &opts),
+        None => runner::run(&def, &opts),
+    };
+    let result = match result {
         Ok(r) => r,
         Err(e) => {
             answer.problem = Some(fix(Problem::from_engine(e, Some(&cut.pipeline))));

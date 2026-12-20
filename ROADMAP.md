@@ -300,11 +300,16 @@ Not blocked by the phases above.
 - [x] Compress and upload to a stage, `COPY INTO`; remove stage files on success, keep them on failure (Hop pain point; done in 0.6.0 with `--stage` through an external stage on S3; internal stages with `PUT` are not possible with the current driver)
 - [ ] Round-trip tests for `DATE`, `TIMESTAMP_NTZ / LTZ / TZ`, `BOOLEAN` and null (Hop pain point)
 
+## Parallel track — AI integration through MCP
+
+1. [x] **Step preview without writing to pipeline destinations.** `pipeline_preview` reuses the Web editor's preview to return column types, row counts and up to 100 sample rows per route. It keeps local file inputs within the configured roots and blocks steps that access external services or write outside the preview.
+2. [ ] **Definition authoring and structured diagnostics.** Expose the step catalog and settings, validate proposed definitions before saving, and return step-level errors, warnings and rejected row counts as structured data.
+3. [ ] **Execution tied to a reviewed plan and run history.** Bind approval to the specific input, destination and affected period before running a load. Return a run ID for progress, failures and rejected row counts.
+
 ## Deferred
 
 Lower priority until stage 1 is reached:
 
-- More MCP features
 - AI-generated pipelines
 - Distributed execution, Spark / Flink integration
 - Real-time streaming
