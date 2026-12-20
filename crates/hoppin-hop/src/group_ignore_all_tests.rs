@@ -70,13 +70,13 @@ fn unsupported_aggregations_and_missing_ignore_field_are_reported() {
         HopFile::parse(xml("COUNT_DISTINCT", "<field_ignore>skip</field_ignore>").as_bytes())
             .unwrap();
     assert!(
-        super::group_by(&source.steps[0], &Default::default())
+        super::group_by(&source.steps[0], &Default::default(), &mut Vec::new())
             .unwrap_err()
             .contains("not supported")
     );
     let missing = HopFile::parse(xml("SUM", "").as_bytes()).unwrap();
     assert!(
-        super::group_by(&missing.steps[0], &Default::default())
+        super::group_by(&missing.steps[0], &Default::default(), &mut Vec::new())
             .unwrap_err()
             .contains("boolean field")
     );
