@@ -764,12 +764,23 @@ fn grid(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>, String> {
     Ok(out)
 }
 
+#[cfg(test)]
+#[path = "calculator_date_diff_tests.rs"]
+mod calculator_date_diff_tests;
+
 /// One Calculator calculation as an expression.
 fn calculation(c: &Element) -> Result<Option<(String, String)>, String> {
     let name = txt(c, "field_name").ok_or("a calculation without a field name")?;
     let ty = txt(c, "calc_type").unwrap_or("NONE");
     let expected = match ty {
-        "WEEK_OF_YEAR" | "YEAR_OF_DATE_ISO8601" | "DATE_TO_JDE_JULIAN" => Some("Integer"),
+        "WEEK_OF_YEAR"
+        | "YEAR_OF_DATE_ISO8601"
+        | "DATE_TO_JDE_JULIAN"
+        | "DATE_DIFF"
+        | "DATE_DIFF_HR"
+        | "DATE_DIFF_MN"
+        | "DATE_DIFF_SEC"
+        | "DATE_DIFF_MSEC" => Some("Integer"),
         "JDE_JULIAN_TO_DATE" => Some("Date"),
         _ => None,
     };
@@ -847,8 +858,17 @@ fn calculation(c: &Element) -> Result<Option<(String, String)>, String> {
         "FIRST_DAY_OF_MONTH" => f1("first_day")?,
         "LAST_DAY_OF_MONTH" => f1("last_day")?,
         "REMOVE_TIME_FROM_DATE" => f1("to_date")?,
-        // Hop: A - B in days.
-        "DATE_DIFF" => format!("days_between({}, {})", b()?, a()?),
+        // Hop uses wall-clock millisecond differences and truncates towards zero.
+        "DATE_DIFF" | "DATE_DIFF_HR" | "DATE_DIFF_MN" | "DATE_DIFF_SEC" | "DATE_DIFF_MSEC" => {
+            let unit = match ty {
+                "DATE_DIFF" => "d",
+                "DATE_DIFF_HR" => "h",
+                "DATE_DIFF_MN" => "mn",
+                "DATE_DIFF_SEC" => "s",
+                _ => "ms",
+            };
+            format!("hop_date_diff({}, {}, '{unit}')", a()?, b()?)
+        }
         // Hop: Monday to Friday from B to A, both counted.
         "DATE_WORKING_DIFF" => format!("workdays_between({}, {})", b()?, a()?),
         "BASE64_ENCODE" => format!("regex_replace(base64_encode({}), '=+$', '')", a()?),
@@ -918,6 +938,16 @@ fn calculator(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>, String>
         )
     }) {
         notes.push(format!("{}: JDE dates use Hoppin's date range (1900–65535) and whole-number input; Hop accepts a wider range, may convert fractional inputs differently, and uses the local time zone", s.name));
+    }
+    if e.children_named("calculation").any(|c| {
+        matches!(
+            txt(c, "calc_type"),
+            Some(
+                "DATE_DIFF" | "DATE_DIFF_HR" | "DATE_DIFF_MN" | "DATE_DIFF_SEC" | "DATE_DIFF_MSEC"
+            )
+        )
+    }) {
+        notes.push(format!("{}: date differences use millisecond-precision local wall-clock values without a time zone; verify Hop's time zone and DST handling. Dates before 1582-10-15 are rejected", s.name));
     }
     if e.children_named("calculation")
         .any(|c| txt(c, "calc_type") == Some("WEEK_OF_YEAR"))
@@ -2593,7 +2623,7 @@ mod tests {
                 .unwrap()
                 .unwrap()
                 .1,
-            "days_between(b, a)"
+            "hop_date_diff(a, b, 'd')"
         );
         assert!(
             c("<field_name>x</field_name><calc_type>SOUNDEX</calc_type><field_a>a</field_a>")
