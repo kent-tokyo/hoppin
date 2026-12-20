@@ -1650,8 +1650,8 @@ pub(crate) fn group_by(
 
 /// A column inside an aggregate: backticks when it has `,` or `)`.
 fn column_arg(name: &str) -> String {
-    if name.contains([',', '(', ')', '`']) || name.trim() != name {
-        format!("`{name}`")
+    if name == "*" || name.contains([',', '(', ')', '`']) || name.trim() != name {
+        format!("`{}`", name.replace('`', "``"))
     } else {
         name.to_string()
     }

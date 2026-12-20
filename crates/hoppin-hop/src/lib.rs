@@ -10,6 +10,8 @@ mod formula;
 mod hop_flatten;
 #[cfg(test)]
 mod hop_flatten_tests;
+#[cfg(test)]
+mod hop_group_column_tests;
 pub mod import;
 mod import_std;
 pub mod import_test;
