@@ -947,6 +947,7 @@ fn data_set_input(s: &Step, db: &DbCtx) -> Result<Vec<StepDef>, String> {
             file: rel.to_string_lossy().replace('\\', "/"),
             encoding: Some("utf-8".into()),
             delimiter: Some(",".into()),
+            enclosure: None,
             header: Some(true),
             headers: Vec::new(),
         },
@@ -1561,6 +1562,10 @@ fn integer_fields(file: &HopFile) -> std::collections::BTreeSet<String> {
     out
 }
 
+#[cfg(test)]
+#[path = "csv_enclosure_tests.rs"]
+mod csv_enclosure_tests;
+
 fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef>, String> {
     let e = &s.element;
     let one = |kind: StepKind| {
@@ -1619,6 +1624,10 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
                 return Err("reads file names from a field; not supported yet".into());
             }
             let header = yes(e, "header").unwrap_or(true);
+            let enclosure = e.child("enclosure").map(|v| v.text.clone());
+            if !enclosure.as_deref().is_some_and(|s| s.contains("${")) {
+                hoppin_engine::definition::csv_enclosure(enclosure.as_deref())?;
+            }
             let mut steps = with_field_names(
                 s,
                 StepKind::CsvInput {
@@ -1626,6 +1635,7 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
                     file,
                     encoding: e.text_of("encoding").map(str::to_string),
                     delimiter: e.text_of("separator").map(str::to_string),
+                    enclosure,
                     header: Some(header),
                 },
                 true,
@@ -1699,6 +1709,7 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
                     file: file.clone(),
                     encoding: e.text_of("encoding").map(str::to_string),
                     delimiter: e.text_of("separator").map(str::to_string),
+                    enclosure: None,
                     header: yes(e, "header"),
                 },
                 false,

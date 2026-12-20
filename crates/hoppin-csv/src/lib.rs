@@ -53,6 +53,7 @@ pub struct CsvOptions {
     /// `None`: detect.
     pub delimiter: Option<u8>,
     pub header: HeaderMode,
+    /// ASCII quote byte; zero disables quoted fields.
     pub quote: u8,
     /// Values treated as NULL (compared after trimming spaces).
     pub null_values: Vec<String>,
@@ -330,6 +331,7 @@ fn prepare<R: Read, S: TextSource>(
     let mut inner = csv::ReaderBuilder::new()
         .delimiter(delimiter)
         .quote(options.quote)
+        .quoting(options.quote != 0)
         .has_headers(false)
         .flexible(true)
         .buffer_capacity(READ_BUF)
