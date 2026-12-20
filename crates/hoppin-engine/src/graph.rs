@@ -1712,12 +1712,18 @@ pub(crate) fn execute(mut built: Built, pipeline: &str, watch: Watch) -> Result<
         let seg = Segment {
             units: units
                 .iter()
-                .map(|&u| Unit {
-                    step: plan.steps[u].clone(),
-                    t: built.transforms[u].take(),
-                    width: built.inputs[u].fields.len(),
-                    input_schema: built.inputs[u].clone(),
-                    rep: step_report(&plan.steps[u]),
+                .map(|&u| {
+                    let mut transform = built.transforms[u].take();
+                    if let Some(t) = &mut transform {
+                        t.set_control(built.shared.stop.clone(), built.shared.cancel.clone());
+                    }
+                    Unit {
+                        step: plan.steps[u].clone(),
+                        t: transform,
+                        width: built.inputs[u].fields.len(),
+                        input_schema: built.inputs[u].clone(),
+                        rep: step_report(&plan.steps[u]),
+                    }
                 })
                 .collect(),
             tail,
