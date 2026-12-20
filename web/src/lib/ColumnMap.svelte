@@ -5,7 +5,8 @@
   import { tick } from 'svelte';
   import { i18n } from './i18n.svelte';
   import { suggestColumnNames } from './columnSuggestions';
-  import { CAST_TYPES, COLUMN_STEPS, listToml, stringList, stringTable, tableToml } from './pipeline';
+  import { selectVisibleColumns } from './columnSelection';
+  import { CAST_TYPES, COLUMN_STEPS, listToml, matchesAll, stringList, stringTable, tableToml } from './pipeline';
 
   interface Props {
     type: string;
@@ -29,6 +30,8 @@
   /** The setting cannot be shown as a table (hand-written TOML of another shape). */
   const raw = $derived(list === null && table === null);
   const names = $derived(columns?.map((c) => c.name) ?? []);
+  let query = $state('');
+  const visible = $derived((columns ?? []).filter((column) => matchesAll(query, column.name)));
   let targets = $state('');
   let suggestionMessage = $state('');
   let dragging = $state<number | null>(null);
@@ -58,6 +61,12 @@
   const missing = $derived(
     (list ?? table?.map(([k]) => k) ?? []).filter((n) => columns && !names.includes(n)),
   );
+
+  function toggleVisible(on: boolean) {
+    if (!list) return;
+    const next = selectVisibleColumns(list, visible.map((column) => column.name), on);
+    if (JSON.stringify(next) !== JSON.stringify(list)) onchange(listToml(next));
+  }
 
   function toggle(name: string, on: boolean) {
     const xs = (list ?? []).filter((x) => x !== name);
@@ -100,6 +109,17 @@
   {:else if raw}
     <p class="note">{t('pe.map.raw')}</p>
   {:else if columns}
+    <label class="search">{t('pe.map.search')}
+      <input class="input" type="search" bind:value={query} />
+    </label>
+    {#if mode === 'keep' || mode === 'drop'}
+      <div class="bulk">
+        <button type="button" class="link" onclick={() => toggleVisible(true)} disabled={!visible.length}>{t('pe.map.selectVisible')}</button>
+        <button type="button" class="link" onclick={() => toggleVisible(false)} disabled={!visible.length}>{t('pe.map.clearVisible')}</button>
+      </div>
+      <p class="note">{t('pe.map.bulkHint')}</p>
+    {/if}
+    {#if !visible.length}<p class="note" role="status">{t('pe.map.noMatches')}</p>{/if}
     <table>
       <thead>
         <tr>
@@ -108,7 +128,7 @@
         </tr>
       </thead>
       <tbody>
-        {#each columns as c (c.name)}
+        {#each visible as c (c.name)}
           <tr>
             <td>
               <span class="name">{c.name}</span>
@@ -192,6 +212,8 @@
     border-radius: var(--r-control);
     background: var(--raised);
   }
+  .search { display: grid; gap: 4px; font-size: .8125rem; }
+  .bulk { display: flex; flex-wrap: wrap; gap: 12px; }
   .order { border: 1px solid var(--line); border-radius: var(--r-control); padding: 8px; }
   .order h4 { margin: 0 0 4px; font-size: .8125rem; }
   .order ol { margin: 8px 0 0; padding-left: 2em; }
