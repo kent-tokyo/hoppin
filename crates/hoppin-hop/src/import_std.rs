@@ -48,6 +48,10 @@ fn fields(e: &Element) -> Vec<&Element> {
 
 /// Add a checksum: a `calc` with `md5(...)`, `crc32(...)` and so on over
 /// the listed fields.
+#[cfg(test)]
+#[path = "hop_group_newline_tests.rs"]
+mod hop_group_newline_tests;
+
 fn checksum(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>, String> {
     let e = &s.element;
     let kind = txt(e, "checksumtype").unwrap_or("CRC32");
@@ -383,7 +387,7 @@ pub(crate) fn standard(s: &Step, notes: &mut Vec<String>) -> Option<Result<Vec<S
         // Rows from every input are merged by the hops; sorting them by the
         // same fields gives the merged order.
         "SortedMerge" => sort_rows(s, notes),
-        "GroupBy" | "MemoryGroupBy" => group_by(s, &Default::default()),
+        "GroupBy" | "MemoryGroupBy" => group_by(s, &Default::default(), notes),
         "Unique" | "UniqueRowsByHashSet" => unique(s, notes),
         "MergeJoin" => merge_join(s, notes),
         "StreamLookup" => stream_lookup(s, notes),
@@ -1620,6 +1624,7 @@ mod group_ignore_summary_tests;
 pub(crate) fn group_by(
     s: &Step,
     ints: &std::collections::BTreeSet<String>,
+    notes: &mut Vec<String>,
 ) -> Result<Vec<StepDef>, String> {
     let e = &s.element;
     let all_rows = flag(e, "all_rows");
@@ -1711,6 +1716,14 @@ pub(crate) fn group_by(
             "FIRST" => format!("first({})", subject()?),
             "LAST" => format!("last({})", subject()?),
             "CONCAT_COMMA" => format!("concat({}, ', ')", subject()?),
+            "CONCAT_STRING_CRLF" => {
+                notes.push(format!("{}: newline concatenation uses the import host's line ending; verify empty and NULL values against Hop", s.name));
+                format!(
+                    "concat({}, {})",
+                    subject()?,
+                    text(if cfg!(windows) { "\r\n" } else { "\n" })
+                )
+            }
             "CONCAT_STRING" => format!(
                 "concat({}, {})",
                 subject()?,

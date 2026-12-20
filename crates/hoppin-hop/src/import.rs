@@ -1576,7 +1576,7 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
         }])
     };
     if matches!(s.type_id.as_str(), "GroupBy" | "MemoryGroupBy") {
-        return crate::import_std::group_by(s, &db.integer_fields);
+        return crate::import_std::group_by(s, &db.integer_fields, notes);
     }
     if let Some(r) = crate::import_std::standard(s, notes) {
         return r;
