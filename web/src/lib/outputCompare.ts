@@ -6,7 +6,7 @@ export const MAX_LINE_DISPLAY = 500;
 
 export type Difference = { line: number; before: string | null; after: string | null };
 export type Comparison = { beforeLines: number; afterLines: number; differingLines: number; differences: Difference[] };
-export type CompareError = 'size' | 'encoding' | 'binary' | 'lines' | 'csvSyntax' | 'csvWidth' | 'csvLimit' | 'csvHeader';
+export type CompareError = 'size' | 'encoding' | 'binary' | 'lines' | 'csvSyntax' | 'csvWidth' | 'csvLimit' | 'csvHeader' | 'csvKeyColumn' | 'csvDuplicateKey' | 'csvEmptyKey';
 export class OutputCompareError extends Error {
   constructor(public code: CompareError) { super(code); }
 }

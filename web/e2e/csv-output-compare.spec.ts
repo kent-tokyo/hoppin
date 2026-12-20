@@ -40,3 +40,25 @@ test('supports TSV, rejects bad CSV and clears results on mode change', async ({
   await expect(page.getByRole('alert')).toHaveCount(0);
   await expect(page.getByRole('status')).toHaveCount(0);
 });
+
+test('matches CSV records by key and rejects duplicates', async ({page}) => {
+  await page.goto('/#/output-compare');
+  await page.evaluate(() => localStorage.setItem('hoppin.locale', 'en'));
+  await page.reload();
+  await page.getByLabel('Comparison mode').selectOption('csv');
+  await page.getByLabel('Match records').selectOption('key');
+  await page.getByLabel('Key column name').fill('id');
+  const before = page.getByLabel('Before', {exact:true});
+  const after = page.getByLabel('After', {exact:true});
+  await before.setInputFiles({name:'before.csv', mimeType:'text/csv', buffer:Buffer.from('id,value\n東京,old\n大阪,same\n')});
+  await after.setInputFiles({name:'after.csv', mimeType:'text/csv', buffer:Buffer.from('id,value\n大阪,same\n東京,new\n')});
+  await page.getByRole('button', {name:'Compare', exact:true}).click();
+  await expect(page.getByRole('status')).toHaveText('Different items: 1. Showing 1.');
+  await expect(page.getByRole('row').filter({hasText:'東京'})).toContainText('old');
+  await expect(page.getByRole('row').filter({hasText:'東京'})).toContainText('new');
+  await after.setInputFiles({name:'duplicate.csv', mimeType:'text/csv', buffer:Buffer.from('id,value\n東京,1\n東京,2\n')});
+  await page.getByRole('button', {name:'Compare', exact:true}).click();
+  await expect(page.getByRole('alert')).toHaveText('Key values must be unique in each file.');
+  await page.getByLabel('Match records').selectOption('order');
+  await expect(page.getByRole('alert')).toHaveCount(0);
+});

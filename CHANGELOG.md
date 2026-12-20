@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Web CSV and TSV output comparison can match records by a unique, non-empty key column, independently of row order.
+
 ## [0.8.6] - 2026-12-20
 
 ### Changed
