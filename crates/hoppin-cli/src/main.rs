@@ -17,6 +17,7 @@ mod doctor;
 mod excel_cmd;
 mod excel_convert;
 mod format_opts;
+mod git_cmd;
 mod hop_cmd;
 mod kettle_cmd;
 mod load_columns;
@@ -49,6 +50,7 @@ Usage:
   hoppin notify-test [options]               (see `hoppin notify-test --help`)
   hoppin serve [--port N] [--open]           web UI in a browser (see `hoppin serve --help`)
   hoppin service install|uninstall|status    start hoppin serve with the computer (see `hoppin service --help`)
+  hoppin git status [--folder DIR] [--json]  Git changes to definition candidates
   hoppin mcp [--root DIR] [--allow-execute]  MCP server for AI clients (see `hoppin mcp --help`)
   hoppin db check|export|load [options]      PostgreSQL / MySQL / MariaDB / SQLite (see `hoppin db --help`)
   hoppin kettle analyze|import ...            Pentaho assets (see `hoppin kettle --help`)
@@ -118,6 +120,13 @@ fn main() -> ExitCode {
         }
         Some("serve") => match serve::run(&args[1..]) {
             Ok(code) => ExitCode::from(code),
+            Err(e) => {
+                eprintln!("error: {e}");
+                ExitCode::FAILURE
+            }
+        },
+        Some("git") => match git_cmd::run(&args[1..]) {
+            Ok(()) => ExitCode::SUCCESS,
             Err(e) => {
                 eprintln!("error: {e}");
                 ExitCode::FAILURE

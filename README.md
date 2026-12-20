@@ -133,6 +133,8 @@ hoppin vars --env-file prod.env monthly.toml  # every value it would run with, a
 
 See [Pipeline definitions](docs/pipelines.md), [Workflows](docs/workflows.md) and [Pipeline tests](docs/tests.md) (`hoppin test`: compare a step's rows with expected CSV files).
 
+To review Git changes to definition candidates, use `hoppin git status` ([details](docs/git-status.md)).
+
 ## Python
 
 ```python
