@@ -2406,6 +2406,88 @@ fn postgres_atomic_incremental_survives_process_kill() {
 }
 
 #[cfg(feature = "fault-injection")]
+#[test]
+fn mysql_atomic_incremental_survives_process_kill() {
+    let Ok(url) = std::env::var("HOPPIN_TEST_MYSQL_URL") else {
+        return;
+    };
+    let dir = std::env::temp_dir().join(format!("hoppin-atomic-mysql-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    atomic_incremental_crash(&url, &dir, true);
+    atomic_incremental_crash(&url, &dir, false);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn mysql_atomic_incremental_rejects_nontransactional_output() {
+    let Ok(url) = std::env::var("HOPPIN_TEST_MYSQL_URL") else {
+        return;
+    };
+    let dir = std::env::temp_dir().join(format!("hoppin-mysql-myisam-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let input = format!("hoppin_myisam_input_{}", std::process::id());
+    let output = format!("hoppin_myisam_output_{}", std::process::id());
+    sql(
+        &url,
+        &[
+            &format!(
+                "CREATE TABLE {input} (id INTEGER PRIMARY KEY, stamp INTEGER NOT NULL) ENGINE=InnoDB"
+            ),
+            &format!("CREATE TABLE {output} (id INTEGER, stamp INTEGER) ENGINE=MyISAM"),
+            &format!("INSERT INTO {input} VALUES (1, 1)"),
+        ],
+    );
+    let def = dir.join("pipeline.toml");
+    std::fs::write(
+        &def,
+        format!(
+            r#"
+name = "reject nontransactional output"
+[[steps]]
+name = "input"
+type = "db-input"
+url = '{url}'
+table = '{input}'
+incremental = 'stamp'
+[[steps]]
+name = "output"
+type = "db-output"
+url = '{url}'
+table = '{output}'
+"#
+        ),
+    )
+    .unwrap();
+    let (code, out, err) = hoppin(&[
+        "run",
+        "--atomic-incremental",
+        "myisam-test",
+        def.to_str().unwrap(),
+    ]);
+    assert_ne!(code, Some(0), "{out}{err}");
+    assert!(err.contains("InnoDB"), "{out}{err}");
+    let (code, out, err) = hoppin(&[
+        "db",
+        "export",
+        "--url",
+        &url,
+        "--query",
+        &format!("SELECT COUNT(*) AS n FROM {output}"),
+    ]);
+    assert_eq!(code, Some(0), "{out}{err}");
+    assert_eq!(out.replace("\r\n", "\n"), "n\n0\n");
+    sql(
+        &url,
+        &[
+            &format!("DROP TABLE {output}"),
+            &format!("DROP TABLE {input}"),
+        ],
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[cfg(feature = "fault-injection")]
 fn batch_replay_recovers_from_failure_and_kill(url: &str, dir: &std::path::Path, label: &str) {
     let table = format!("hoppin_batch_{}_{}", label, std::process::id());
     sql(

@@ -26,6 +26,62 @@ const BATCH: usize = 256;
 
 pub(crate) const CREATE_RECOVERY_LEDGER: &str = "CREATE TABLE IF NOT EXISTS hoppin_recovery_commits (marker TEXT PRIMARY KEY, identity TEXT NOT NULL)";
 
+/// Create the ledger before opening a write transaction. MySQL DDL commits
+/// implicitly, so it must never run between output writes and their marker.
+pub(crate) async fn recovery_ledger(db: &mut Db) -> Result<(), String> {
+    let sql = match db.dialect() {
+        Dialect::Sqlite | Dialect::Postgres => CREATE_RECOVERY_LEDGER,
+        Dialect::MySql => {
+            "CREATE TABLE IF NOT EXISTS hoppin_recovery_commits (marker VARCHAR(191) CHARACTER SET ascii COLLATE ascii_bin PRIMARY KEY, identity LONGTEXT NOT NULL) ENGINE=InnoDB"
+        }
+        _ => return Err("recoverable output requires SQLite, PostgreSQL or MySQL".into()),
+    };
+    db.execute(sql)
+        .await
+        .map_err(|e| format!("cannot create recovery ledger: {e}"))?;
+    if db.dialect() == Dialect::MySql {
+        require_innodb(db, "hoppin_recovery_commits").await?;
+        let pk = db
+            .primary_key("hoppin_recovery_commits")
+            .await
+            .map_err(|e| e.to_string())?;
+        if pk != ["marker"] {
+            return Err("recovery ledger must have marker as its primary key".into());
+        }
+    }
+    Ok(())
+}
+
+async fn require_innodb(db: &mut Db, table: &str) -> Result<(), String> {
+    let parts: Vec<_> = table.split('.').collect();
+    let dialect = db.dialect();
+    let (schema, name) = match parts.as_slice() {
+        [name] if !name.is_empty() => ("DATABASE()".to_owned(), *name),
+        [schema, name] if !schema.is_empty() && !name.is_empty() => {
+            (dialect.quote_str(schema), *name)
+        }
+        _ => return Err("invalid MySQL table name".into()),
+    };
+    let sql = format!(
+        "SELECT ENGINE FROM information_schema.TABLES WHERE TABLE_SCHEMA = {schema} AND TABLE_NAME = {} AND TABLE_TYPE = 'BASE TABLE'",
+        dialect.quote_str(name)
+    );
+    let rows = db.query_text(&sql).await.map_err(|e| e.to_string())?;
+    match rows.as_slice() {
+        [row]
+            if row
+                .first()
+                .and_then(|s| s.as_deref())
+                .is_some_and(|s| s.eq_ignore_ascii_case("InnoDB")) =>
+        {
+            Ok(())
+        }
+        _ => Err(format!(
+            "recoverable MySQL table `{table}` must exist and use InnoDB"
+        )),
+    }
+}
+
 enum Msg {
     Begin(Schema),
     Rows(Vec<Row>),
@@ -669,12 +725,10 @@ async fn load(
     }
     let mut db = connect(&url).await?;
     if marker.is_some() {
-        if !matches!(db.dialect(), Dialect::Sqlite | Dialect::Postgres) {
-            return Err("recoverable output requires SQLite or PostgreSQL".into());
+        recovery_ledger(&mut db).await?;
+        if db.dialect() == Dialect::MySql {
+            require_innodb(&mut db, &table).await?;
         }
-        db.execute(CREATE_RECOVERY_LEDGER)
-            .await
-            .map_err(|e| format!("cannot create recovery ledger: {e}"))?;
     }
     let types = db
         .column_types(&table)

@@ -23,7 +23,7 @@ pub struct Report {
 }
 
 fn supported(url: &str) -> bool {
-    ["sqlite:", "postgres:", "postgresql:"]
+    ["sqlite:", "postgres:", "postgresql:", "mysql:"]
         .iter()
         .any(|prefix| url.starts_with(prefix))
 }
@@ -79,7 +79,9 @@ pub fn run(
         );
     };
     if !supported(input_url) || !supported(output_url) {
-        return Err("atomic incremental runs require PostgreSQL or SQLite at both ends".into());
+        return Err(
+            "atomic incremental runs require PostgreSQL, SQLite or MySQL at both ends".into(),
+        );
     }
     if input_url == output_url && input_table.eq_ignore_ascii_case(output_table) {
         return Err("atomic incremental runs require distinct source and output tables".into());
@@ -339,10 +341,10 @@ fn latest(url: &str, prefix: &str, definition: &str) -> Result<(u64, Option<Mark
     db_step::runtime()?.block_on(async {
         let mut db = db_step::connect(url).await?;
         let dialect = db.dialect();
-        if !matches!(dialect, Dialect::Postgres | Dialect::Sqlite) {
+        if !matches!(dialect, Dialect::Postgres | Dialect::Sqlite | Dialect::MySql) {
             return Err("unsupported destination for atomic incremental state".into());
         }
-        db.execute(db_step::CREATE_RECOVERY_LEDGER).await.map_err(|e| e.to_string())?;
+        db_step::recovery_ledger(&mut db).await?;
         let pattern = dialect.quote_str(&format!("{prefix}%"));
         let rows = db.query_text(&format!("SELECT marker, identity FROM hoppin_recovery_commits WHERE marker LIKE {pattern} ORDER BY marker DESC LIMIT 1"))
             .await.map_err(|e| e.to_string())?;
