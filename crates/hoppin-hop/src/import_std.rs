@@ -155,6 +155,10 @@ fn coalesce(s: &Step) -> Result<Vec<StepDef>, String> {
 }
 
 /// Concat fields: a `calc` column joining the fields like a CSV line.
+#[cfg(test)]
+#[path = "hop_concat_null_tests.rs"]
+mod hop_concat_null_tests;
+
 fn concat_fields(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>, String> {
     let e = &s.element;
     let cf = e.child("ConcatFields");
@@ -175,6 +179,17 @@ fn concat_fields(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>, Stri
             s.name
         ));
     }
+    let values: Vec<String> = list
+        .iter()
+        .filter_map(|f| {
+            let name = txt(f, "name")?;
+            let value = column(name);
+            Some(match f.raw_text_of("nullif") {
+                Some(default) => format!("coalesce(to_text({value}), {})", text(default)),
+                None => value,
+            })
+        })
+        .collect();
     // A separator or enclosure may be a space: not trimmed.
     let sep = e.text_of("separator").unwrap_or_default();
     let enc = e.text_of("enclosure").unwrap_or_default();
@@ -185,13 +200,13 @@ fn concat_fields(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>, Stri
         } else {
             format!("{enc}{enc}")
         };
-        let parts: Vec<String> = names
+        let parts: Vec<String> = values
             .iter()
             .map(|n| {
                 format!(
                     "{}, replace(to_text({}), {}, {}), {}",
                     text(enc),
-                    column(n),
+                    n,
                     text(enc),
                     text(&doubled),
                     text(enc)
@@ -200,7 +215,7 @@ fn concat_fields(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>, Stri
             .collect();
         format!("concat({})", parts.join(&format!(", {}, ", text(sep))))
     } else {
-        let cols: Vec<String> = names.iter().map(|n| column(n)).collect();
+        let cols = &values;
         format!(
             "csv_line({}, {}, {})",
             text(sep),
