@@ -152,7 +152,7 @@ pub fn run(args: &[String]) -> Result<u8, String> {
             planner: Some(std::sync::Arc::new(plan_view)),
             any_host: !a.host.is_loopback(),
         };
-        hoppin_server::serve_with(listener, options)
+        hoppin_server::serve_with_history(listener, options, !a.no_history)
             .await
             .map_err(|e| e.to_string())?;
         Ok(0)

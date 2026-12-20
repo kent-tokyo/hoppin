@@ -181,6 +181,8 @@ To keep `hoppin serve` running so schedules run without anyone starting it, `hop
 
 Developing the UI: see [web/README.md](web/README.md).
 
+Server [health and readiness endpoints](docs/server-readiness.md) report HTTP availability and configured history-store read readiness.
+
 ## AI clients (MCP)
 
 `hoppin mcp` is a [Model Context Protocol](https://modelcontextprotocol.io/) server on standard input / output, so Claude and other AI clients can inspect files, convert them, plan loads, check and run pipelines and workflows, and analyze and import Apache Hop projects with Hoppin. Claude Desktop (`claude_desktop_config.json`):
