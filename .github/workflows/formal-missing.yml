@@ -1,0 +1,36 @@
+name: Verify missing periods
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'formal/missing/**'
+      - 'crates/hoppin-cli/src/replace_plan*'
+      - 'crates/hoppin-core/src/period.rs'
+      - 'crates/hoppin-snowflake/src/replace.rs'
+      - '.github/workflows/formal-missing.yml'
+  pull_request:
+    paths:
+      - 'formal/missing/**'
+      - 'crates/hoppin-cli/src/replace_plan*'
+      - 'crates/hoppin-core/src/period.rs'
+      - 'crates/hoppin-snowflake/src/replace.rs'
+      - '.github/workflows/formal-missing.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  missing:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Install Lean 4
+        run: |
+          curl -sSf https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh | sh -s -- -y --default-toolchain none
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+      - name: Prove and compare missing-period policies
+        run: formal/missing/run.sh
+      - name: Check injected regressions
+        run: python3 formal/missing/mutations.py
