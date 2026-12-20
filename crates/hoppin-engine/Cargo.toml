@@ -11,6 +11,9 @@ keywords = ["etl", "pipeline", "cjk", "data"]
 categories = ["database"]
 readme = "../../README.md"
 
+[features]
+fault-injection = []
+
 [dependencies]
 hoppin-core.workspace = true
 hoppin-encoding.workspace = true

@@ -500,6 +500,32 @@ pub struct DbWriter {
 
 impl DbWriter {
     pub fn start(url: &str, table: &str, how: Write, source_name: &str) -> DbWriter {
+        Self::start_with_marker(url, table, how, source_name, None)
+    }
+
+    pub fn start_with_marker(
+        url: &str,
+        table: &str,
+        how: Write,
+        source_name: &str,
+        marker: Option<String>,
+    ) -> DbWriter {
+        Self::start_with_identity(
+            url,
+            table,
+            how,
+            source_name,
+            marker.map(|m| (m, String::new())),
+        )
+    }
+
+    pub fn start_with_identity(
+        url: &str,
+        table: &str,
+        how: Write,
+        source_name: &str,
+        marker: Option<(String, String)>,
+    ) -> DbWriter {
         let (tx, rx) = sync_channel(QUEUE);
         let (ready_tx, ready) = sync_channel(1);
         let (go, go_rx) = sync_channel(1);
@@ -511,7 +537,7 @@ impl DbWriter {
                 ready: ready_tx,
                 go: go_rx,
             };
-            rt.block_on(load(url_, table, how, source_name, rx, gate))
+            rt.block_on(load(url_, table, how, source_name, rx, gate, marker))
         });
         DbWriter {
             tx: Some(tx),
@@ -628,14 +654,26 @@ async fn load(
     source_name: String,
     rx: Receiver<Msg>,
     gate: Gate,
+    marker: Option<(String, String)>,
 ) -> Result<u64, String> {
     if url == "snowflake://" {
+        if marker.is_some() {
+            return Err("recoverable output is not supported for Snowflake".into());
+        }
         return load_snowflake(table, how, source_name, rx, gate).await;
     }
     if how.stage.is_some() || how.stage_url.is_some() {
         return Err("`stage` and `stage-url` are only supported for snowflake:// outputs".into());
     }
     let mut db = connect(&url).await?;
+    if marker.is_some() {
+        if !matches!(db.dialect(), Dialect::Sqlite | Dialect::Postgres) {
+            return Err("recoverable output requires SQLite or PostgreSQL".into());
+        }
+        db.execute("CREATE TABLE IF NOT EXISTS hoppin_recovery_commits (marker TEXT PRIMARY KEY, identity TEXT NOT NULL)")
+            .await
+            .map_err(|e| format!("cannot create recovery ledger: {e}"))?;
+    }
     let types = db
         .column_types(&table)
         .await
@@ -706,6 +744,21 @@ async fn load(
         Some(at) => head.steps.split_off(at),
         None => Vec::new(),
     };
+    if let Some((marker, identity)) = marker {
+        let begin = head
+            .steps
+            .iter()
+            .position(|step| matches!(step, Step::Begin(_)))
+            .ok_or("recoverable output requires a transaction")?;
+        head.steps.insert(
+            begin + 1,
+            Step::Sql(format!(
+                "INSERT INTO hoppin_recovery_commits (marker, identity) VALUES ({}, {})",
+                d.quote_str(&marker),
+                d.quote_str(&identity)
+            )),
+        );
+    }
     let rows = run_plan(&mut db, &head, &mut source, RunOptions::default())
         .await
         .map(|r| r.rows)
@@ -1162,6 +1215,419 @@ fn snowflake_merge_sql(
 #[cfg(test)]
 mod snowflake_input_tests {
     use super::*;
+
+    #[test]
+    fn recovery_survives_process_killed_before_commit() {
+        use hoppin_core::data::{DataType, Field};
+        if let Ok(base) = std::env::var("HOPPIN_CRASH_TEST_DIR") {
+            let dir = std::path::PathBuf::from(base);
+            let url = std::env::var("HOPPIN_CRASH_TEST_URL").unwrap_or_else(|_| {
+                format!("sqlite://{}?mode=rwc", dir.join("db.sqlite").display())
+            });
+            let table =
+                std::env::var("HOPPIN_CRASH_TEST_TABLE").unwrap_or_else(|_| "output".into());
+            let marker =
+                std::env::var("HOPPIN_CRASH_TEST_MARKER").unwrap_or_else(|_| "crash-test".into());
+            let mut writer =
+                DbWriter::start_with_marker(&url, &table, Write::default(), "test", Some(marker));
+            writer
+                .begin(&Schema::new(vec![Field::new("id", DataType::Integer)]))
+                .unwrap();
+            writer
+                .write(Row {
+                    row: 1,
+                    values: vec![Value::Int(42)],
+                })
+                .unwrap();
+            writer.prepare().unwrap();
+            if std::env::var_os("HOPPIN_CRASH_TEST_AFTER_COMMIT").is_some() {
+                writer.commit().unwrap();
+            }
+            std::fs::write(dir.join("prepared"), b"ready").unwrap();
+            loop {
+                std::thread::park();
+            }
+        }
+        let dir = std::env::temp_dir().join(format!(
+            "hoppin-crash-{}-{}",
+            std::process::id(),
+            fastrand::u64(..)
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let url = format!("sqlite://{}?mode=rwc", dir.join("db.sqlite").display());
+        let rt = runtime().unwrap();
+        rt.block_on(async {
+            connect(&url)
+                .await
+                .unwrap()
+                .execute("CREATE TABLE output (id INTEGER)")
+                .await
+                .unwrap();
+        });
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "db_step::snowflake_input_tests::recovery_survives_process_killed_before_commit",
+            ])
+            .env("HOPPIN_CRASH_TEST_DIR", &dir)
+            .spawn()
+            .unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while !dir.join("prepared").exists() {
+            assert!(
+                child.try_wait().unwrap().is_none(),
+                "worker exited before preparing"
+            );
+            assert!(
+                std::time::Instant::now() < deadline,
+                "worker did not prepare"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        child.kill().unwrap();
+        child.wait().unwrap();
+        let counts = rt.block_on(async {
+            let mut db = connect(&url).await.unwrap();
+            let rows = db.query_text("SELECT COUNT(*) FROM output").await.unwrap();
+            let markers = db
+                .query_text("SELECT COUNT(*) FROM hoppin_recovery_commits")
+                .await
+                .unwrap();
+            (rows, markers)
+        });
+        assert_eq!(counts.0[0][0].as_deref(), Some("0"));
+        assert_eq!(counts.1[0][0].as_deref(), Some("0"));
+        let mut writer = DbWriter::start_with_marker(
+            &url,
+            "output",
+            Write::default(),
+            "test",
+            Some("crash-test".into()),
+        );
+        writer
+            .begin(&Schema::new(vec![Field::new("id", DataType::Integer)]))
+            .unwrap();
+        writer
+            .write(Row {
+                row: 1,
+                values: vec![Value::Int(42)],
+            })
+            .unwrap();
+        assert_eq!(writer.commit().unwrap(), 1);
+        let rows = rt.block_on(async {
+            connect(&url)
+                .await
+                .unwrap()
+                .query_text("SELECT id FROM output")
+                .await
+                .unwrap()
+        });
+        assert_eq!(rows, vec![vec![Some("42".into())]]);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn postgres_recovery_survives_process_kill() {
+        use hoppin_core::data::{DataType, Field};
+        let Ok(url) = std::env::var("HOPPIN_TEST_POSTGRES_URL") else {
+            return;
+        };
+        let suffix = fastrand::u64(..);
+        let table = format!("hoppin_crash_{suffix}");
+        let dir = std::env::temp_dir().join(format!("hoppin-pg-crash-{suffix}"));
+        std::fs::create_dir_all(&dir).unwrap();
+        let rt = runtime().unwrap();
+        rt.block_on(async {
+            connect(&url)
+                .await
+                .unwrap()
+                .execute(&format!("CREATE TABLE {table} (id INTEGER)"))
+                .await
+                .unwrap();
+        });
+        for after_commit in [false, true] {
+            let marker = format!("crash-{suffix}-{after_commit}");
+            let mut cmd = std::process::Command::new(std::env::current_exe().unwrap());
+            cmd.args([
+                "--exact",
+                "db_step::snowflake_input_tests::recovery_survives_process_killed_before_commit",
+            ])
+            .env("HOPPIN_CRASH_TEST_DIR", &dir)
+            .env("HOPPIN_CRASH_TEST_URL", &url)
+            .env("HOPPIN_CRASH_TEST_TABLE", &table)
+            .env("HOPPIN_CRASH_TEST_MARKER", &marker);
+            if after_commit {
+                cmd.env("HOPPIN_CRASH_TEST_AFTER_COMMIT", "1");
+            }
+            let mut child = cmd.spawn().unwrap();
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+            while !dir.join("prepared").exists() {
+                assert!(child.try_wait().unwrap().is_none(), "worker exited early");
+                assert!(std::time::Instant::now() < deadline, "worker timed out");
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            child.kill().unwrap();
+            child.wait().unwrap();
+            std::fs::remove_file(dir.join("prepared")).unwrap();
+            let mut writer = DbWriter::start_with_marker(
+                &url,
+                &table,
+                Write::default(),
+                "test",
+                Some(marker.clone()),
+            );
+            writer
+                .begin(&Schema::new(vec![Field::new("id", DataType::Integer)]))
+                .unwrap();
+            writer
+                .write(Row {
+                    row: 1,
+                    values: vec![Value::Int(42)],
+                })
+                .unwrap();
+            assert_eq!(writer.commit().is_ok(), !after_commit);
+            let rows = rt.block_on(async {
+                connect(&url)
+                    .await
+                    .unwrap()
+                    .query_text(&format!("SELECT id FROM {table}"))
+                    .await
+                    .unwrap()
+            });
+            assert_eq!(rows, vec![vec![Some("42".into())]]);
+            rt.block_on(async {
+                let mut db = connect(&url).await.unwrap();
+                db.execute(&format!("DELETE FROM {table}")).await.unwrap();
+                db.execute(&format!(
+                    "DELETE FROM hoppin_recovery_commits WHERE marker = '{}'",
+                    marker
+                ))
+                .await
+                .unwrap();
+            });
+        }
+        rt.block_on(async {
+            connect(&url)
+                .await
+                .unwrap()
+                .execute(&format!("DROP TABLE {table}"))
+                .await
+                .unwrap();
+        });
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn recovery_survives_process_killed_after_commit() {
+        use hoppin_core::data::{DataType, Field};
+        let dir = std::env::temp_dir().join(format!(
+            "hoppin-after-{}-{}",
+            std::process::id(),
+            fastrand::u64(..)
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let url = format!("sqlite://{}?mode=rwc", dir.join("db.sqlite").display());
+        let rt = runtime().unwrap();
+        rt.block_on(async {
+            connect(&url)
+                .await
+                .unwrap()
+                .execute("CREATE TABLE output (id INTEGER)")
+                .await
+                .unwrap();
+        });
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "db_step::snowflake_input_tests::recovery_survives_process_killed_before_commit",
+            ])
+            .env("HOPPIN_CRASH_TEST_DIR", &dir)
+            .env("HOPPIN_CRASH_TEST_AFTER_COMMIT", "1")
+            .spawn()
+            .unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while !dir.join("prepared").exists() {
+            assert!(
+                child.try_wait().unwrap().is_none(),
+                "worker exited before committing"
+            );
+            assert!(
+                std::time::Instant::now() < deadline,
+                "worker did not commit"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        child.kill().unwrap();
+        child.wait().unwrap();
+        let mut writer = DbWriter::start_with_marker(
+            &url,
+            "output",
+            Write::default(),
+            "test",
+            Some("crash-test".into()),
+        );
+        writer
+            .begin(&Schema::new(vec![Field::new("id", DataType::Integer)]))
+            .unwrap();
+        writer
+            .write(Row {
+                row: 1,
+                values: vec![Value::Int(42)],
+            })
+            .unwrap();
+        assert!(writer.commit().is_err());
+        let rows = rt.block_on(async {
+            connect(&url)
+                .await
+                .unwrap()
+                .query_text("SELECT id FROM output")
+                .await
+                .unwrap()
+        });
+        assert_eq!(rows, vec![vec![Some("42".into())]]);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn recovery_marker_commits_with_postgres_output() {
+        use hoppin_core::data::{DataType, Field};
+        let Ok(url) = std::env::var("HOPPIN_TEST_POSTGRES_URL") else {
+            return;
+        };
+        let suffix = fastrand::u64(..);
+        let table = format!("hoppin_marker_test_{suffix}");
+        let marker = format!("test-{suffix}");
+        let rt = runtime().unwrap();
+        rt.block_on(async {
+            connect(&url)
+                .await
+                .unwrap()
+                .execute(&format!("CREATE TABLE {table} (id INTEGER)"))
+                .await
+                .unwrap();
+        });
+        let schema = Schema::new(vec![Field::new("id", DataType::Integer)]);
+        let row = Row {
+            row: 1,
+            values: vec![Value::Int(42)],
+        };
+        let writer = || {
+            DbWriter::start_with_marker(
+                &url,
+                &table,
+                Write::default(),
+                "test",
+                Some(marker.clone()),
+            )
+        };
+        let mut interrupted = writer();
+        interrupted.begin(&schema).unwrap();
+        interrupted.write(row.clone()).unwrap();
+        interrupted.prepare().unwrap();
+        interrupted.abort();
+        let after_abort = rt.block_on(async {
+            connect(&url)
+                .await
+                .unwrap()
+                .query_text(&format!("SELECT COUNT(*) FROM {table}"))
+                .await
+                .unwrap()
+        });
+        assert_eq!(after_abort[0][0].as_deref(), Some("0"));
+        let mut first = writer();
+        first.begin(&schema).unwrap();
+        first.write(row.clone()).unwrap();
+        first.commit().unwrap();
+        let mut replay = writer();
+        replay.begin(&schema).unwrap();
+        replay.write(row).unwrap();
+        assert!(replay.commit().is_err());
+        let rows = rt.block_on(async {
+            connect(&url)
+                .await
+                .unwrap()
+                .query_text(&format!("SELECT id FROM {table}"))
+                .await
+                .unwrap()
+        });
+        assert_eq!(rows, vec![vec![Some("42".into())]]);
+        rt.block_on(async {
+            let mut db = connect(&url).await.unwrap();
+            db.execute(&format!(
+                "DELETE FROM hoppin_recovery_commits WHERE marker = '{}'",
+                marker
+            ))
+            .await
+            .unwrap();
+            db.execute(&format!("DROP TABLE {table}")).await.unwrap();
+        });
+    }
+
+    #[test]
+    fn recovery_marker_commits_with_sqlite_output() {
+        use hoppin_core::data::{DataType, Field};
+        let path = std::env::temp_dir().join(format!(
+            "hoppin-marker-{}-{}.db",
+            std::process::id(),
+            fastrand::u64(..)
+        ));
+        let url = format!("sqlite://{}?mode=rwc", path.display());
+        let rt = runtime().unwrap();
+        rt.block_on(async {
+            connect(&url)
+                .await
+                .unwrap()
+                .execute("CREATE TABLE output (id INTEGER)")
+                .await
+                .unwrap();
+        });
+        let schema = Schema::new(vec![Field::new("id", DataType::Integer)]);
+        let row = Row {
+            row: 1,
+            values: vec![Value::Int(42)],
+        };
+        let writer = || {
+            DbWriter::start_with_marker(
+                &url,
+                "output",
+                Write::default(),
+                "test",
+                Some("run-output".into()),
+            )
+        };
+        let mut interrupted = writer();
+        interrupted.begin(&schema).unwrap();
+        interrupted.write(row.clone()).unwrap();
+        interrupted.prepare().unwrap();
+        interrupted.abort();
+        let after_abort = rt.block_on(async {
+            connect(&url)
+                .await
+                .unwrap()
+                .query_text("SELECT COUNT(*) FROM output")
+                .await
+                .unwrap()
+        });
+        assert_eq!(after_abort[0][0].as_deref(), Some("0"));
+        let mut first = writer();
+        first.begin(&schema).unwrap();
+        first.write(row.clone()).unwrap();
+        first.commit().unwrap();
+        let mut replay = writer();
+        replay.begin(&schema).unwrap();
+        replay.write(row).unwrap();
+        assert!(replay.commit().is_err());
+        let rows = rt.block_on(async {
+            connect(&url)
+                .await
+                .unwrap()
+                .query_text("SELECT id FROM output")
+                .await
+                .unwrap()
+        });
+        assert_eq!(rows, vec![vec![Some("42".into())]]);
+        std::fs::remove_file(path).unwrap();
+    }
 
     #[test]
     fn snowflake_merge_quotes_identifiers_and_checks_modes() {

@@ -97,11 +97,14 @@ use crate::runner::CANCELLED;
 struct RejectLog {
     path: std::path::PathBuf,
     out: Option<std::io::BufWriter<std::fs::File>>,
+    journal_path: Option<std::path::PathBuf>,
+    journal: Option<std::io::BufWriter<std::fs::File>>,
+    next_id: u64,
     failed: bool,
 }
 
 impl RejectLog {
-    fn write(&mut self, step: &str, r: &Rejected) {
+    fn write(&mut self, step: &str, r: &Rejected, typed: Option<(&Schema, &Row)>) {
         use std::io::Write;
         if self.failed {
             return;
@@ -141,13 +144,60 @@ impl RejectLog {
         if write!(w, "{line}\r\n").is_err() {
             self.failed = true;
         }
+        if let Some(path) = &self.journal_path {
+            if self.journal.is_none() {
+                match std::fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(path)
+                {
+                    Ok(file) => self.journal = Some(std::io::BufWriter::new(file)),
+                    Err(_) => {
+                        self.failed = true;
+                        return;
+                    }
+                }
+            }
+            self.next_id += 1;
+            let (schema, row) = match typed {
+                Some((schema, row)) => {
+                    let mut bytes = Vec::new();
+                    crate::spill::encode(row, &mut bytes);
+                    (
+                        Some(schema),
+                        Some(bytes.iter().map(|b| format!("{b:02x}")).collect::<String>()),
+                    )
+                }
+                None => (None, None),
+            };
+            let record = serde_json::json!({"id": self.next_id, "step": step, "rejected": r, "schema": schema, "row": row});
+            if serde_json::to_writer(self.journal.as_mut().expect("open"), &record).is_err()
+                || writeln!(self.journal.as_mut().expect("open")).is_err()
+            {
+                self.failed = true;
+            }
+        }
     }
 
-    fn finish(&mut self) {
+    fn finish(&mut self) -> Result<(), String> {
         use std::io::Write;
         if let Some(w) = self.out.as_mut() {
-            let _ = w.flush();
+            if w.flush().and_then(|()| w.get_ref().sync_all()).is_err() {
+                self.failed = true;
+            }
         }
+        if let Some(w) = self.journal.as_mut() {
+            if w.flush().and_then(|()| w.get_ref().sync_all()).is_err() {
+                self.failed = true;
+            }
+        }
+        if self.failed {
+            return Err(format!(
+                "cannot write rejected rows to {}",
+                self.path.display()
+            ));
+        }
+        Ok(())
     }
 }
 
@@ -156,6 +206,33 @@ fn csv_field(s: &str) -> String {
         format!("\"{}\"", s.replace('"', "\"\""))
     } else {
         s.to_string()
+    }
+}
+
+#[cfg(test)]
+mod reject_log_tests {
+    use super::*;
+
+    #[test]
+    fn reject_log_reports_unwritable_destination() {
+        let mut log = RejectLog {
+            path: std::env::temp_dir(),
+            out: None,
+            journal_path: None,
+            journal: None,
+            next_id: 0,
+            failed: false,
+        };
+        log.write(
+            "validation",
+            &Rejected {
+                location: Default::default(),
+                reason: "invalid value".into(),
+                raw: vec!["bad".into()],
+            },
+            None,
+        );
+        assert!(log.finish().is_err());
     }
 }
 
@@ -183,8 +260,12 @@ impl Shared {
     }
 
     fn reject(&self, step: &str, r: Rejected) {
+        self.reject_with_row(step, r, None);
+    }
+
+    fn reject_with_row(&self, step: &str, r: Rejected, typed: Option<(&Schema, &Row)>) {
         if let Some(log) = &self.reject_log {
-            log.lock().expect("not poisoned").write(step, &r);
+            log.lock().expect("not poisoned").write(step, &r, typed);
         }
         let mut v = self.rejects.lock().expect("not poisoned");
         if v.len() < KEEP_REJECTS {
@@ -449,6 +530,7 @@ struct Unit {
     t: Option<Box<dyn Transform + Send>>,
     /// Columns the step receives (for error rows).
     width: usize,
+    input_schema: Schema,
     rep: StepReport,
 }
 
@@ -601,9 +683,22 @@ impl Segment {
             });
         }
         if let Some(c) = &self.shared.capture
-            && c.step == step.name
+            && (c.step == step.name || c.durable_outputs.contains_key(&step.name))
         {
-            let mut sink: Box<dyn FileOut> = Box::new(MemOut(c.clone(), Vec::new()));
+            let path = c
+                .durable_outputs
+                .get(&step.name)
+                .or(c.durable_path.as_ref());
+            let mut sink: Box<dyn FileOut> = if let Some(path) = path {
+                let writer = crate::spill::DurableRowsWriter::create(path, &spec.schema)
+                    .map_err(|error| real(format!("cannot create {}: {error}", path.display())))?;
+                Box::new(DurableOut {
+                    capture: c.clone(),
+                    writer: Some(writer),
+                })
+            } else {
+                Box::new(MemOut(c.clone(), Vec::new()))
+            };
             sink.begin(&spec.schema)?;
             return Ok(Sink::File {
                 sink,
@@ -791,6 +886,9 @@ fn push_through(
         };
         let last = k + 1 == n;
         let original = (last && sink.has_false()).then(|| row.clone());
+        // A transform can modify fields before it rejects a later field.  The
+        // replay record must match the schema at the transform's input.
+        let replay_input = shared.reject_log.as_ref().map(|_| row.clone());
         match timed(&mut u.rep.processing_ns, || t.apply(row))? {
             Outcome::Keep(r) => {
                 u.rep.rows_out += 1;
@@ -841,13 +939,14 @@ fn push_through(
                         u.rep.rejected += 1;
                         let mut location = Location::file(&u.step.name).with_row(r.row);
                         location.column = column;
-                        shared.reject(
+                        shared.reject_with_row(
                             &u.step.name,
                             Rejected {
                                 location,
                                 reason,
                                 raw: r.values.iter().map(ToString::to_string).collect(),
                             },
+                            Some((&u.input_schema, replay_input.as_ref().unwrap_or(&r))),
                         );
                     }
                 }
@@ -949,6 +1048,36 @@ impl FileOut for XmlOut {
 }
 
 /// Rows kept in memory (`RunOptions::capture`); nothing to commit.
+struct DurableOut {
+    capture: Arc<crate::runner::Capture>,
+    writer: Option<crate::spill::DurableRowsWriter>,
+}
+
+impl FileOut for DurableOut {
+    fn begin(&mut self, schema: &Schema) -> Result<(), DataError> {
+        *self.capture.schema.lock().expect("capture") = Some(schema.clone());
+        Ok(())
+    }
+    fn write(&mut self, row: &Row) -> Result<Option<String>, DataError> {
+        self.writer
+            .as_mut()
+            .expect("open")
+            .write_row(row)
+            .map_err(|error| DataError::new(Location::default(), error.to_string()))?;
+        Ok(None)
+    }
+    fn finish(&mut self) -> Result<(), DataError> {
+        self.writer
+            .take()
+            .expect("open")
+            .finish()
+            .map_err(|error| DataError::new(Location::default(), error.to_string()))
+    }
+    fn pending(&mut self) -> Option<Pending> {
+        None
+    }
+}
+
 struct MemOut(Arc<crate::runner::Capture>, Vec<Vec<Value>>);
 
 impl MemOut {
@@ -1419,10 +1548,18 @@ pub(crate) fn execute(mut built: Built, pipeline: &str, watch: Watch) -> Result<
     built.shared.capture = watch.capture;
     built.shared.bounded_capture = watch.bounded_capture;
     built.shared.breakpoint = watch.breakpoint;
+    let durable_rejects = built
+        .shared
+        .capture
+        .as_ref()
+        .is_some_and(|capture| !capture.durable_outputs.is_empty());
     built.shared.reject_log = watch.reject_file.map(|path| {
         Arc::new(Mutex::new(RejectLog {
+            journal_path: durable_rejects.then(|| path.with_file_name("rejects.jsonl")),
             path,
             out: None,
+            journal: None,
+            next_id: 0,
             failed: false,
         }))
     });
@@ -1579,6 +1716,7 @@ pub(crate) fn execute(mut built: Built, pipeline: &str, watch: Watch) -> Result<
                     step: plan.steps[u].clone(),
                     t: built.transforms[u].take(),
                     width: built.inputs[u].fields.len(),
+                    input_schema: built.inputs[u].clone(),
                     rep: step_report(&plan.steps[u]),
                 })
                 .collect(),
@@ -1647,7 +1785,9 @@ pub(crate) fn execute(mut built: Built, pipeline: &str, watch: Watch) -> Result<
         }
     }
     if let Some(log) = &built.shared.reject_log {
-        log.lock().expect("not poisoned").finish();
+        if let Err(error) = log.lock().expect("not poisoned").finish() {
+            failure.get_or_insert(error);
+        }
     }
     // A cancel that came after the last batch still writes nothing.
     if failure.is_none()

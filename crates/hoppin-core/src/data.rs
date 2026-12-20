@@ -7,12 +7,12 @@
 
 use std::fmt;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::date::{Date, Timestamp};
 
 /// Column type.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "lowercase")]
 pub enum DataType {
     Boolean,
@@ -116,7 +116,7 @@ impl fmt::Display for Value {
 }
 
 /// A column.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Field {
     pub name: String,
     #[serde(flatten)]
@@ -135,7 +135,7 @@ impl Field {
 }
 
 /// Column list of a record stream.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Schema {
     pub fields: Vec<Field>,
 }
@@ -165,7 +165,7 @@ impl Schema {
 
 /// Where a row came from, for error messages: file, sheet and 1-based
 /// line (text files) or row (spreadsheets).
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Location {
     pub file: Option<String>,
     pub sheet: Option<String>,
@@ -227,7 +227,7 @@ pub struct Row {
 
 /// A row that a reader or transform could not accept. Rejected rows are
 /// counted and kept (reject file, load history), never silently dropped.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Rejected {
     pub location: Location,
     pub reason: String,
