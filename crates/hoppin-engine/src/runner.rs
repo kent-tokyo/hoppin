@@ -156,6 +156,7 @@ impl LocalPreview<'_> {
             | StepKind::IfNullType { .. }
             | StepKind::Diff { .. }
             | StepKind::Pass
+            | StepKind::Delay { .. }
             | StepKind::Abort { .. }
             | StepKind::DetectEmpty => {}
             kind => {
@@ -2203,6 +2204,7 @@ fn map_text(k: &StepKind, f: &mut impl FnMut(&str) -> String) -> StepKind {
             all: *all,
         },
         StepKind::Pass => StepKind::Pass,
+        StepKind::Delay { millis } => StepKind::Delay { millis: *millis },
         StepKind::DetectEmpty => StepKind::DetectEmpty,
         StepKind::ToResult => StepKind::ToResult,
         StepKind::FromResult { columns } => StepKind::FromResult {
@@ -2504,6 +2506,7 @@ pub(crate) fn transform(step: &StepDef) -> Result<Option<Box<dyn Transform + Sen
             .map_err(|e| format!("step `{}`: {e}", step.name))
     };
     Ok(match &step.kind {
+        StepKind::Delay { millis } => Some(Box::new(crate::transform::Delay(*millis))),
         StepKind::Select { columns } => Some(Box::new(Select::new(columns.clone()))),
         StepKind::Remove { columns } => Some(Box::new(Remove::new(columns.clone()))),
         StepKind::CopyField { from, to } => Some(Box::new(crate::copy_field::CopyField::new(

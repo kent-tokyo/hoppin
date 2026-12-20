@@ -87,6 +87,7 @@ pub fn transform(type_id: &str) -> Support {
         | "NullIf" | "RegexEval" => eq("calc (expressions)"),
         "ValueMapper" => eq("map"),
         "IfNull" => eq("if-null"),
+        "Delay" => eq("delay"),
         "SortRows" => eq("sort"),
         "GroupBy" | "MemoryGroupBy" => eq("group-by"),
         "MergeJoin" => eq("join"),

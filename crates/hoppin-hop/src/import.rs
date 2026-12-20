@@ -2242,6 +2242,39 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
             }
             Ok(out)
         }
+        "Delay" => {
+            if yes(e, "scaletime_from_field") == Some(true)
+                || yes(e, "timeout_from_field") == Some(true)
+                || e.text_of("timeout_field")
+                    .is_some_and(|v| !v.trim().is_empty())
+            {
+                return Err("delay values from fields are not supported".into());
+            }
+            let amount = e
+                .text_of("timeout")
+                .unwrap_or("0")
+                .parse::<u64>()
+                .map_err(|_| "delay timeout must be a non-negative integer")?;
+            let multiplier = match e
+                .text_of("scaletime")
+                .unwrap_or("seconds")
+                .to_ascii_lowercase()
+                .as_str()
+            {
+                "millisecond" | "milliseconds" | "ms" => 1,
+                "second" | "seconds" | "s" => 1000,
+                "minute" | "minutes" | "m" => 60_000,
+                "hour" | "hours" | "h" => 3_600_000,
+                _ => return Err("unsupported delay time scale".into()),
+            };
+            let millis = amount
+                .checked_mul(multiplier)
+                .ok_or("delay timeout is too large")?;
+            if millis > i64::MAX as u64 {
+                return Err("delay timeout is too large".into());
+            }
+            one(StepKind::Delay { millis })
+        }
         "Dummy" => one(StepKind::Pass),
         "GetVariable" => get_variable(s, db.fed.contains(&s.name)),
         "SystemInfo" => system_info(s, db.fed.contains(&s.name), &mut note),
@@ -6887,3 +6920,46 @@ mod tests {
 #[cfg(test)]
 #[path = "get_file_names_tests.rs"]
 mod get_file_names_tests;
+
+#[cfg(test)]
+mod delay_import_tests {
+    use super::*;
+
+    #[test]
+    fn fixed_delay_round_trips_and_field_delay_is_rejected() {
+        let dir = std::env::temp_dir().join(format!("hoppin-delay-import-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("delay.hpl");
+        let xml = |settings: &str| {
+            format!(
+                r#"<pipeline><info><name>delay</name></info>
+<order><hop><from>grid</from><to>wait</to><enabled>Y</enabled></hop></order>
+<transform><name>grid</name><type>DataGrid</type><fields><field><name>a</name><type>String</type></field></fields><data><line><item>x</item></line></data></transform>
+<transform><name>wait</name><type>Delay</type>{settings}</transform></pipeline>"#
+            )
+        };
+        std::fs::write(
+            &file,
+            xml("<timeout>2</timeout><scaletime>seconds</scaletime>"),
+        )
+        .unwrap();
+        let definition = import(&file, &[]).unwrap().definition;
+        assert!(
+            definition
+                .steps
+                .iter()
+                .any(|s| matches!(s.kind, StepKind::Delay { millis: 2000 }))
+        );
+        assert_eq!(
+            hoppin_engine::definition::parse(&definition.to_toml()).unwrap(),
+            definition
+        );
+        std::fs::write(
+            &file,
+            xml("<timeout_field>counter</timeout_field><scaletime>seconds</scaletime>"),
+        )
+        .unwrap();
+        assert!(import(&file, &[]).is_err());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}

@@ -107,6 +107,19 @@ fn missing(name: &str, schema: &Schema) -> DataError {
 }
 
 /// Keeps the named columns, in the given order.
+/// Delay each row before passing it downstream.
+pub struct Delay(pub u64);
+
+impl Transform for Delay {
+    fn output_schema(&mut self, input: &Schema) -> Result<Schema, DataError> {
+        Ok(input.clone())
+    }
+    fn apply(&mut self, row: Row) -> Result<Outcome, DataError> {
+        std::thread::sleep(std::time::Duration::from_millis(self.0));
+        Ok(Outcome::Keep(row))
+    }
+}
+
 pub struct Select {
     names: Vec<String>,
     indices: Vec<usize>,
@@ -2028,5 +2041,28 @@ mod tests {
             Outcome::Many(rows) => assert_eq!(rows.len(), 1),
             _ => panic!(),
         }
+    }
+}
+
+#[cfg(test)]
+mod delay_tests {
+    use super::*;
+    #[test]
+    fn delay_waits_for_each_row_and_preserves_it() {
+        let mut delay = Delay(15);
+        let schema = Schema::new(vec![]);
+        assert_eq!(delay.output_schema(&schema).unwrap(), schema);
+        let row = Row {
+            row: 4,
+            values: vec![],
+        };
+        let started = std::time::Instant::now();
+        for _ in 0..2 {
+            match delay.apply(row.clone()).unwrap() {
+                Outcome::Keep(actual) => assert_eq!(actual, row),
+                _ => panic!("delay did not forward the row"),
+            }
+        }
+        assert!(started.elapsed() >= std::time::Duration::from_millis(30));
     }
 }

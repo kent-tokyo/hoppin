@@ -723,6 +723,10 @@ pub enum StepKind {
     },
     /// A slowly changing dimension (type 2) in a database table.
     Dimension(Box<crate::dimension::DimensionSpec>),
+    /// Wait for a fixed number of milliseconds before forwarding each row.
+    Delay {
+        millis: u64,
+    },
     /// Passes rows through unchanged.
     Pass,
     /// Rows written in the definition (Hop's Data grid and Generate rows).
@@ -876,6 +880,7 @@ pub const STEP_TYPES: &[&str] = &[
     "diff",
     "dimension",
     "pass",
+    "delay",
     "data-grid",
     "abort",
     "log",
@@ -976,6 +981,7 @@ impl StepKind {
             StepKind::Diff { .. } => "diff",
             StepKind::Dimension(_) => "dimension",
             StepKind::Pass => "pass",
+            StepKind::Delay { .. } => "delay",
             StepKind::DataGrid { .. } => "data-grid",
             StepKind::Abort { .. } => "abort",
             StepKind::Log { .. } => "log",
@@ -1073,6 +1079,7 @@ impl StepKind {
         matches!(
             self,
             StepKind::Pass
+                | StepKind::Delay { .. }
                 | StepKind::Abort { .. }
                 | StepKind::Log { .. }
                 | StepKind::SetVariables { .. }
@@ -1674,6 +1681,7 @@ pub fn step_keys(ty: &str) -> Option<&'static [&'static str]> {
         "db-lookup" => &[
             "url", "table", "query", "keys", "values", "defaults", "memory",
         ],
+        "delay" => &["millis"],
         "pass" | "detect-empty" | "to-result" => &[],
         "from-result" => &["columns"],
         "data-grid" => &["columns", "rows", "repeat"],
@@ -3147,6 +3155,12 @@ fn parse_step(t: &Table, n: usize) -> Result<StepDef, String> {
                 repeat,
             }
         }
+        "delay" => StepKind::Delay {
+            millis: match get("millis") {
+                Some(Value::Integer(n)) if *n >= 0 => *n as u64,
+                _ => return Err(format!("{what}: `millis` must be a non-negative integer")),
+            },
+        },
         "abort" => StepKind::Abort {
             threshold: match get("threshold") {
                 None => 0,
@@ -4367,6 +4381,9 @@ impl PipelineDef {
                     if *all {
                         let _ = writeln!(o, "all = true");
                     }
+                }
+                StepKind::Delay { millis } => {
+                    let _ = writeln!(o, "millis = {millis}");
                 }
                 StepKind::Pass | StepKind::DetectEmpty | StepKind::ToResult => {}
                 StepKind::DataGrid {
