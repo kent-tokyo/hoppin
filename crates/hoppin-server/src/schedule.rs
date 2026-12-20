@@ -379,6 +379,18 @@ fn missed_starts(when: &When, first: u64, now: u64) -> (u32, u64) {
 
 /// [`tick`] with the schedules in `s`.
 pub async fn tick_in(s: &Store, now: u64, base_dir: &std::path::Path) -> Result<Vec<u64>, String> {
+    let webhook = std::env::var(crate::schedule_notify::ENV_NAME)
+        .ok()
+        .filter(|url| !url.trim().is_empty());
+    tick_with_webhook(s, now, base_dir, webhook).await
+}
+
+async fn tick_with_webhook(
+    s: &Store,
+    now: u64,
+    base_dir: &std::path::Path,
+    webhook: Option<String>,
+) -> Result<Vec<u64>, String> {
     let mut started = Vec::new();
     for (sch, p) in all(s).await? {
         let Some(at) = sch.next_at.filter(|&at| sch.enabled && at <= now) else {
@@ -390,7 +402,14 @@ pub async fn tick_in(s: &Store, now: u64, base_dir: &std::path::Path) -> Result<
         let mut last = sch.last_run;
         let mut ran = None;
         if !busy && !(late && sch.catch_up == CatchUp::Skip) {
-            let id = run::start_triggered(p, base_dir.to_path_buf(), sch.name.clone()).await;
+            let id = if let Some(url) = webhook.clone() {
+                let (id, completion) =
+                    run::start_scheduled(p, base_dir.to_path_buf(), sch.name.clone()).await;
+                crate::schedule_notify::watch(sch.name.clone(), id, url, completion);
+                id
+            } else {
+                run::start_triggered(p, base_dir.to_path_buf(), sch.name.clone()).await
+            };
             started.push(id);
             last = Some(id);
             ran = Some(id);
@@ -496,6 +515,62 @@ mod tests {
         let on_time = by("定刻");
         assert_eq!(on_time.missed, None);
         assert_eq!(on_time.last_run, Some(started[1]));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn failed_schedule_sends_webhook_after_real_run() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            let mut data = Vec::new();
+            let mut buf = [0; 2048];
+            loop {
+                let n = stream.read(&mut buf).unwrap();
+                assert!(n > 0);
+                data.extend_from_slice(&buf[..n]);
+                if data.windows(7).any(|w| w == b"failure") {
+                    break;
+                }
+            }
+            stream
+                .write_all(b"HTTP/1.1 204 No Content\r\nContent-Length: 0\r\n\r\n")
+                .unwrap();
+            let _ = tx.send(String::from_utf8(data).unwrap());
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let st = Store::open(&dir.path().join("history.sqlite"), 30)
+            .await
+            .unwrap();
+        let pipeline = crate::pipeline::parse_text(
+            "name = \"fails\"\n[[steps]]\nname = \"read\"\ntype = \"csv-input\"\nfile = \"missing.csv\"\n"
+        ).pipeline.unwrap();
+        let spec = serde_json::to_string(&When::Minutes { minutes: 60 }).unwrap();
+        sqlx::query("INSERT INTO schedules (name, enabled, spec, pipeline, next_at, created_at, catch_up) VALUES (?, 1, ?, ?, ?, 0, 'skip')")
+            .bind("daily").bind(spec).bind(serde_json::to_string(&pipeline).unwrap()).bind(1000i64)
+            .execute(&st.pool).await.unwrap();
+        let started = tick_with_webhook(
+            &st,
+            1000,
+            dir.path(),
+            Some(format!("http://{address}/secret")),
+        )
+        .await
+        .unwrap();
+        assert_eq!(started.len(), 1);
+        let request = tokio::time::timeout(Duration::from_secs(10), rx)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(request.contains("\"status\":\"failure\""));
+        assert!(request.contains(&format!("\"load_id\":\"{}\"", started[0])));
+        assert!(!request.contains("missing.csv"));
     }
 
     #[test]

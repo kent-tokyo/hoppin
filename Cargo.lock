@@ -2037,6 +2037,7 @@ dependencies = [
  "toml",
  "tower",
  "unicode-normalization",
+ "ureq",
 ]
 
 [[package]]

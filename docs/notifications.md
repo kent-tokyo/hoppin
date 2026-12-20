@@ -41,3 +41,11 @@ To check the setup, `hoppin notify-test --notify URL --status failure` sends a s
 
 - 10-second timeout, up to 3 retries (4xx responses other than 429 are not retried).
 - A failed notification never changes the job's result (exit code); the failure is printed to standard error.
+
+## Scheduled run failures
+
+To receive failure notifications from `hoppin serve`, set the environment variable `HOPPIN_SCHEDULE_FAILURE_WEBHOOK` to an HTTP or HTTPS webhook URL before starting the server. This setting applies to every schedule started by that server, including missed schedules caught up after a restart. It is not stored in the schedule or run history. Leave it unset to disable notifications.
+
+A failed, partially written, or cancelled scheduled run sends the existing `text` / `hoppin` JSON payload. The schedule name, run ID (`load_id`), status, and, when available, duration are included. The problem message, parameters, file names, row data, and webhook URL are not included. A worker that ends without returning a result also sends a failure notification. Successful runs and manually started runs do not send one.
+
+Delivery is best effort: it is attempted up to three times (except non-429 HTTP 4xx responses), with a 10-second timeout per attempt. Delivery failure is logged without the URL and does not alter the run result. There is no durable notification queue: stopping the server before delivery completes can lose a notification. Run history remains the source for detailed results. Protect the webhook URL as a secret and ensure the server process inherits it; service managers need it in their own environment.

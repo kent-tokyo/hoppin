@@ -69,6 +69,7 @@ pub mod pipeline;
 pub mod replace;
 pub mod run;
 pub mod schedule;
+mod schedule_notify;
 pub mod secret;
 pub mod unit_tests;
 
