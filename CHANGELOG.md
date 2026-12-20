@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.8.6] - 2026-12-20
+
+### Changed
+
+- Publish a dedicated Hoppin CLI guide in the crate package, with installation and command examples and links to the component APIs. Add a library documentation target so docs.rs can build the guide. ([#332](https://github.com/kent-tokyo/hoppin/pull/332))
+- Add Ask DeepWiki links to the English, Japanese and Simplified Chinese repository READMEs. ([#333](https://github.com/kent-tokyo/hoppin/pull/333))
+
 ## [0.8.5] - 2026-12-20
 
 0.8.5 expands Hop import behavior and migration reporting, improves visual editing and output comparison, and adds operational and MCP tools. Compatibility results are scoped to their documented test corpora; they are not an overall migration or output-equivalence rate.
