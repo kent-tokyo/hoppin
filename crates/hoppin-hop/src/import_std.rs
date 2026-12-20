@@ -427,7 +427,7 @@ pub(crate) fn standard(s: &Step, notes: &mut Vec<String>) -> Option<Result<Vec<S
                 number,
             })])
         })(),
-        "RepeatFields" => repeat_fields(s),
+        "RepeatFields" => repeat_fields(s, notes),
         "Abort" => {
             match txt(e, "abort_option") {
                 Some("ABORT") | Some("SAFE_STOP") => notes.push(format!(
@@ -489,8 +489,12 @@ pub(crate) fn standard(s: &Step, notes: &mut Vec<String>) -> Option<Result<Vec<S
 
 /// Data grid (rows in the transform) and Generate rows (one row, `limit`
 /// times) as a `data-grid` step, then a `cast` for typed fields.
+#[cfg(test)]
+#[path = "repeat_indicator_tests.rs"]
+mod repeat_indicator_tests;
+
 /// Hop's Repeat fields as `repeat`.
-fn repeat_fields(s: &Step) -> Result<Vec<StepDef>, String> {
+fn repeat_fields(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>, String> {
     let e = &s.element;
     let group: Vec<String> = e
         .child("group_fields")
@@ -515,8 +519,11 @@ fn repeat_fields(s: &Step) -> Result<Vec<StepDef>, String> {
             "current_when_indicated" => {
                 let ind = txt(f, "indicator_field_name")
                     .ok_or_else(|| format!("`{to}`: no indicator field"))?;
-                let value = f.text_of("indicator_value").unwrap_or("");
-                hoppin_engine::repeat::Take::When(format!("{} = {}", column(ind), text(value)))
+                let value = f.raw_text_of("indicator_value").unwrap_or("");
+                hoppin_engine::repeat::Take::HopWhen {
+                    indicator: ind.to_string(),
+                    value: value.to_string(),
+                }
             }
             other => {
                 return Err(format!(
@@ -532,6 +539,12 @@ fn repeat_fields(s: &Step) -> Result<Vec<StepDef>, String> {
     }
     if columns.is_empty() {
         return Err("no fields to repeat".into());
+    }
+    if columns
+        .iter()
+        .any(|c| matches!(c.take, hoppin_engine::repeat::Take::HopWhen { .. }))
+    {
+        notes.push(format!("{}: indicated Repeat Fields requires a text indicator in Hoppin; verify indicator field types", s.name));
     }
     Ok(vec![StepDef {
         name: s.name.clone(),

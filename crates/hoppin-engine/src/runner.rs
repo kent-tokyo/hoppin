@@ -1981,6 +1981,12 @@ fn map_text(k: &StepKind, f: &mut impl FnMut(&str) -> String) -> StepKind {
                     from: f(&c.from),
                     take: match &c.take {
                         crate::repeat::Take::When(w) => crate::repeat::Take::When(f(w)),
+                        crate::repeat::Take::HopWhen { indicator, value } => {
+                            crate::repeat::Take::HopWhen {
+                                indicator: f(indicator),
+                                value: value.clone(),
+                            }
+                        }
                         t => t.clone(),
                     },
                 })
