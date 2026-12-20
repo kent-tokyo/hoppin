@@ -2266,17 +2266,14 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
             // Hop's static timeout parser falls back to zero and clamps
             // negative values to zero.
             let amount = raw.parse::<i64>().unwrap_or(0).max(0) as u64;
-            let multiplier = match e
-                .text_of("scaletime")
-                .unwrap_or("seconds")
-                .to_ascii_lowercase()
-                .as_str()
-            {
-                "millisecond" | "milliseconds" | "ms" => 1,
-                "second" | "seconds" | "s" => 1000,
-                "minute" | "minutes" | "m" => 60_000,
-                "hour" | "hours" | "h" => 3_600_000,
-                _ => return Err("unsupported delay time scale".into()),
+            // Hop DelayMeta recognises these exact static codes and falls
+            // back to seconds for every other value. Row scale fields have
+            // a separate, more permissive set of aliases.
+            let multiplier = match e.text_of("scaletime").unwrap_or("seconds") {
+                "milliseconds" => 1,
+                "minutes" => 60_000,
+                "hours" => 3_600_000,
+                _ => 1000,
             };
             if timeout_field.is_some() || scale_field.is_some() {
                 one(StepKind::DynamicDelay {
@@ -7008,6 +7005,22 @@ mod delay_import_tests {
             hoppin_engine::definition::parse(&definition.to_toml()).unwrap(),
             definition
         );
+        for code in ["ms", "Milliseconds", "invalid", ""] {
+            std::fs::write(
+                &file,
+                xml(&format!(
+                    "<timeout>1</timeout><scaletime>{code}</scaletime>"
+                )),
+            )
+            .unwrap();
+            let parsed = import(&file, &[]).unwrap().definition;
+            assert!(
+                parsed
+                    .steps
+                    .iter()
+                    .any(|s| matches!(s.kind, StepKind::Delay { millis: 1000 }))
+            );
+        }
         for value in ["-2", "invalid", ""] {
             std::fs::write(
                 &file,
