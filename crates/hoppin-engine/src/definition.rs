@@ -492,6 +492,7 @@ pub enum StepKind {
     UniqueConsecutive {
         columns: Vec<String>,
         count: Option<String>,
+        ignore_case: Vec<String>,
     },
     /// Joins the rows of two steps on key columns.
     Join {
@@ -1552,7 +1553,7 @@ pub fn step_keys(ty: &str) -> Option<&'static [&'static str]> {
         "group-by" => &["group", "aggregates", "memory"],
         "group-by-all" => &["group", "aggregates", "memory", "line-number"],
         "unique" => &["columns"],
-        "unique-consecutive" => &["columns", "count"],
+        "unique-consecutive" => &["columns", "count", "ignore-case"],
         "join" => &["left", "right", "keys", "right-keys", "how", "memory"],
         "lookup" => &["from", "keys", "values", "defaults", "keep", "memory"],
         "switch" => &["column", "cases", "default", "contains"],
@@ -2241,6 +2242,10 @@ fn parse_step(t: &Table, n: usize) -> Result<StepDef, String> {
                 None => Vec::new(),
             },
             count: opt("count")?,
+            ignore_case: match get("ignore-case") {
+                Some(v) => list(v, "ignore-case").map_err(|e| format!("{what}: {e}"))?,
+                None => Vec::new(),
+            },
         },
         "join" => {
             let names = |k: &str| -> Result<Vec<String>, String> {
@@ -3707,11 +3712,19 @@ impl PipelineDef {
                         arr(&mut o, columns);
                     }
                 }
-                StepKind::UniqueConsecutive { columns, count } => {
+                StepKind::UniqueConsecutive {
+                    columns,
+                    count,
+                    ignore_case,
+                } => {
                     if !columns.is_empty() {
                         arr(&mut o, columns);
                     }
                     opt(&mut o, "count", count);
+                    if !ignore_case.is_empty() {
+                        let items: Vec<String> = ignore_case.iter().map(|v| q(v)).collect();
+                        let _ = writeln!(o, "ignore-case = [{}]", items.join(", "));
+                    }
                 }
                 StepKind::Join {
                     left,
