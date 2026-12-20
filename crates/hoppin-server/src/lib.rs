@@ -49,6 +49,7 @@
 //!   `DELETE /api/connections/{name}`: connections saved for reuse, with
 //!   passwords in the operating system's credential store (see
 //!   [`connections`], [`secret`])
+//! - `GET  /api/ready`: readiness and local history availability
 //! - `GET /api/schedules`, `POST /api/schedules` (add or change),
 //!   `GET /api/schedules/{id}` (its pipeline), `DELETE /api/schedules/{id}`:
 //!   runs `hoppin serve` starts on a timetable (see [`schedule`])
@@ -68,6 +69,7 @@ pub mod history;
 pub mod messages;
 mod metrics;
 pub mod pipeline;
+mod readiness;
 pub mod replace;
 pub mod run;
 pub mod schedule;
@@ -111,6 +113,10 @@ pub fn router() -> Router {
 }
 
 pub fn router_with(options: Options) -> Router {
+    router_with_history(options, false)
+}
+
+fn router_with_history(options: Options, history_required: bool) -> Router {
     let any_host = options.any_host;
     Router::new()
         .route("/api/replace/files", post(replace_files))
@@ -176,6 +182,10 @@ pub fn router_with(options: Options) -> Router {
         )
         .route("/api/tests", get(tests_list))
         .route("/api/tests/run", post(tests_run))
+        .route(
+            "/api/ready",
+            get(move || readiness::response(history_required)),
+        )
         .fallback(static_file)
         .with_state(options)
         .layer(axum::middleware::from_fn_with_state(
@@ -249,8 +259,18 @@ pub async fn serve(listener: tokio::net::TcpListener) -> io::Result<()> {
 }
 
 pub async fn serve_with(listener: tokio::net::TcpListener, options: Options) -> io::Result<()> {
+    serve_with_history(listener, options, false).await
+}
+
+/// Serve with readiness requiring a successfully opened run-history store.
+/// If `history_required` is false, absence of a store is reported as disabled.
+pub async fn serve_with_history(
+    listener: tokio::net::TcpListener,
+    options: Options,
+    history_required: bool,
+) -> io::Result<()> {
     schedule::spawn(base_dir());
-    axum::serve(listener, router_with(options)).await
+    axum::serve(listener, router_with_history(options, history_required)).await
 }
 
 /// Whether the UI was built and embedded.

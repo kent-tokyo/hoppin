@@ -180,6 +180,8 @@ Windows では、[GitHub Release](https://github.com/kent-tokyo/hoppin/releases)
 
 UI の開発方法は [web/README.md](web/README.md) を参照してください。
 
+サーバーの [ヘルスチェックとレディネス](docs/server-readiness.ja.md) で HTTP の応答と履歴ストアの読み取り状態を確認できます。
+
 ## AI クライアント（MCP）
 
 `hoppin mcp` は標準入出力で動く [Model Context Protocol](https://modelcontextprotocol.io/) サーバーです。Claude などの AI クライアントから、ファイルの検査、変換、ロードの計画、パイプラインとワークフローの確認と実行、Apache Hop プロジェクトの解析と取り込みを Hoppin で実行できます。Claude Desktop の設定（`claude_desktop_config.json`）:
