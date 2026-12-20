@@ -215,18 +215,10 @@ mod tests {
     use super::*;
     use std::io::Write as _;
 
-    fn temp_files(a: &[u8], b: &[u8]) -> (PathBuf, PathBuf, PathBuf) {
-        let unique = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let dir = std::env::temp_dir().join(format!(
-            "hoppin-compare-csv-{}-{unique}",
-            std::process::id()
-        ));
-        std::fs::create_dir_all(&dir).unwrap();
-        let a_path = dir.join("前.csv");
-        let b_path = dir.join("後.csv");
+    fn temp_files(a: &[u8], b: &[u8]) -> (tempfile::TempDir, PathBuf, PathBuf) {
+        let dir = tempfile::tempdir().unwrap();
+        let a_path = dir.path().join("前.csv");
+        let b_path = dir.path().join("後.csv");
         std::fs::write(&a_path, a).unwrap();
         std::fs::write(&b_path, b).unwrap();
         (dir, a_path, b_path)
@@ -234,7 +226,7 @@ mod tests {
 
     #[test]
     fn compares_parsed_fields_including_multiline_and_quoted_empty() {
-        let (dir, a, b) = temp_files(
+        let (_dir, a, b) = temp_files(
             "名前,備考\r\n東京,\"a,b\n二行\"\r\n大阪,\"\"\r\n".as_bytes(),
             "名前,備考\n\"東京\",\"a,b\n二行\"\n大阪,\n".as_bytes(),
         );
@@ -249,12 +241,11 @@ mod tests {
             .unwrap(),
             0
         );
-        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
     fn reports_cells_missing_rows_headers_and_limits_details() {
-        let (dir, a, b) = temp_files(b"x,y\n1,a\n2,b\n", b"x,y\n1,z\n");
+        let (_dir, a, b) = temp_files(b"x,y\n1,a\n2,b\n", b"x,y\n1,z\n");
         let report = compare(&a, &b, b',').unwrap();
         assert_eq!((report.compared_rows, report.differences), (1, 2));
         assert_eq!(report.details[0]["kind"], "value");
@@ -285,12 +276,11 @@ mod tests {
         assert_eq!(report.details.len(), MAX_DETAILS);
         assert_eq!(report.details[0]["before_truncated"], true);
         assert_eq!(report.json()["details_truncated"], true);
-        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
     fn supports_tsv_and_compares_values_as_exact_text() {
-        let (dir, a, b) = temp_files(b"x\ty\n1\t2.0\n", b"x\ty\n1\t2\n");
+        let (_dir, a, b) = temp_files(b"x\ty\n1\t2.0\n", b"x\ty\n1\t2\n");
         let report = compare(&a, &b, b'\t').unwrap();
         assert_eq!(report.differences, 1);
         assert_eq!(report.details[0]["column_name"], "y");
@@ -306,18 +296,16 @@ mod tests {
             .unwrap(),
             2
         );
-        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
     fn rejects_bad_encoding_row_width_and_arguments() {
-        let (dir, a, b) = temp_files(b"a,b\n1,2\n", b"a,b\n1\n");
+        let (_dir, a, b) = temp_files(b"a,b\n1,2\n", b"a,b\n1\n");
         assert!(compare(&a, &b, b',').is_err());
         std::fs::write(&b, b"a,b\n1,\xff\n").unwrap();
         assert!(compare(&a, &b, b',').is_err());
         assert!(run(&["--delimiter".into(), "\"".into()]).is_err());
         assert!(run(&["--unknown".into()]).is_err());
         assert_eq!(delimiter("tab").unwrap(), b'\t');
-        std::fs::remove_dir_all(dir).unwrap();
     }
 }

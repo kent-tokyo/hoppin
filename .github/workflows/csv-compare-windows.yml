@@ -1,0 +1,33 @@
+name: CSV comparison on Windows
+
+on:
+  pull_request:
+    paths:
+      - .github/workflows/csv-compare-windows.yml
+      - crates/hoppin-cli/src/compare_csv.rs
+      - Cargo.toml
+      - Cargo.lock
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_INCREMENTAL: 0
+  RUSTFLAGS: -D warnings
+
+jobs:
+  test:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Exercise parallel CSV comparison tests repeatedly
+        shell: pwsh
+        run: |
+          1..10 | ForEach-Object {
+            cargo test --locked -p hoppin --bin hoppin compare_csv::tests -- --test-threads=8
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
