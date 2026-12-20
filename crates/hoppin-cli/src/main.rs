@@ -22,6 +22,7 @@ mod hop_cmd;
 mod kettle_cmd;
 mod load_columns;
 mod mcp;
+mod mcp_load;
 mod mcp_refs;
 mod notify;
 mod replace_exec;
@@ -52,6 +53,7 @@ Usage:
   hoppin service install|uninstall|status    start hoppin serve with the computer (see `hoppin service --help`)
   hoppin git status [--folder DIR] [--json]  Git changes to definition candidates
   hoppin mcp [--root DIR] [--allow-execute]  MCP server for AI clients (see `hoppin mcp --help`)
+  hoppin mcp review DIR PLAN_ID             review and approve a saved load in a terminal
   hoppin db check|export|load [options]      PostgreSQL / MySQL / MariaDB / SQLite (see `hoppin db --help`)
   hoppin kettle analyze|import ...            Pentaho assets (see `hoppin kettle --help`)
   hoppin hop analyze|import ...              Apache Hop projects: migration report, import (see `hoppin hop --help`)

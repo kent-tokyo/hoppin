@@ -18,7 +18,7 @@ use hoppin_csv::CsvOptions;
 use hoppin_db::{Db, dialect_of_url, redact_url};
 use hoppin_snowflake::RowSource;
 
-use crate::replace_exec::{CsvFiles, is_loadable, read_options_label};
+use crate::replace_exec::{CsvFiles, LoadDiagnostics, is_loadable, read_options_label};
 use crate::replace_plan::{prepare, sha256_file};
 
 /// SHA-256 of each file, recorded in the load history and part of the load
@@ -80,17 +80,17 @@ The load history table defaults to hoppin_load_history next to the target.
 ";
 
 /// What to run, decided from the arguments.
-struct Job {
-    url: String,
-    plan: Option<Plan>,
+pub(crate) struct Job {
+    pub(crate) url: String,
+    pub(crate) plan: Option<Plan>,
     header: String,
-    table: String,
+    pub(crate) table: String,
     columns: Vec<String>,
     /// The file column (header name) of each of `columns`.
     sources: Vec<String>,
     /// Columns added to every row (`--add-column`).
     added: Vec<crate::load_columns::Resolved>,
-    files: Vec<String>,
+    pub(crate) files: Vec<String>,
     skipped: Vec<String>,
     execute: bool,
     skip_unchanged: bool,
@@ -392,11 +392,10 @@ fn replace_job(url: String, d: Dialect, raw: &[String]) -> Result<Option<Job>, S
 }
 
 /// Runs `hoppin db load`; returns the exit code.
-pub fn run(raw: &[String]) -> Result<u8, String> {
+pub(crate) fn prepare_job(raw: &[String]) -> Result<Option<Job>, String> {
     let (url, append, rest) = own_args(raw)?;
     if rest.iter().any(|a| a == "-h" || a == "--help") || rest.is_empty() {
-        print!("{HELP}");
-        return Ok(0);
+        return Ok(None);
     }
     let url = resolve_url(url)?;
     let d = dialect_of_url(&url).ok_or_else(|| {
@@ -405,12 +404,15 @@ pub fn run(raw: &[String]) -> Result<u8, String> {
             redact_url(&url)
         )
     })?;
-    let job = if append {
-        append_job(url, d, &rest)?
+    if append {
+        append_job(url, d, &rest)
     } else {
-        replace_job(url, d, &rest)?
-    };
-    let Some(job) = job else {
+        replace_job(url, d, &rest)
+    }
+}
+
+pub fn run(raw: &[String]) -> Result<u8, String> {
+    let Some(job) = prepare_job(raw)? else {
         print!("{HELP}");
         return Ok(0);
     };
@@ -431,7 +433,7 @@ fn execute_and_report(job: &Job) -> u8 {
         .clone()
         .unwrap_or_else(|| format!("db load {}", job.table));
     let started = Instant::now();
-    let result = execute(job);
+    let result = execute(job, &job.files, &mut LoadDiagnostics::default());
     let mut report = JobReport::new(
         name,
         if result.is_ok() {
@@ -469,7 +471,11 @@ fn execute_and_report(job: &Job) -> u8 {
 }
 
 /// Connect and run the plan: (rows loaded, skipped as unchanged).
-fn execute(job: &Job) -> Result<(u64, bool), String> {
+pub(crate) fn execute(
+    job: &Job,
+    input: &[String],
+    diagnostics: &mut LoadDiagnostics,
+) -> Result<(u64, bool), String> {
     let Some(plan) = &job.plan else {
         print!("{}", job.header);
         return Ok((0, false));
@@ -484,7 +490,8 @@ fn execute(job: &Job) -> Result<(u64, bool), String> {
             ));
         }
     }
-    let files = CsvFiles::new(job.files.clone(), job.columns.clone())
+    let files = CsvFiles::new(input.to_vec(), job.columns.clone())
+        .with_original_paths(input, &job.files)
         .with_source_names(job.sources.clone())
         .with_added(job.added.clone())
         .with_excel_options(job.excel.clone())
@@ -533,9 +540,9 @@ fn execute(job: &Job) -> Result<(u64, bool), String> {
         )?;
         let mut source = CsvRecords::new(files, &types, job.csv.format)
             .binary_decimals(db.dialect() == Dialect::Sqlite);
-        sql::run_plan(&mut db, plan, &mut source, RunOptions::default())
-            .await
-            .map(|r| {
+        match sql::run_plan(&mut db, plan, &mut source, RunOptions::default()).await {
+            Ok(r) => {
+                diagnostics.rejected_rows = Some(r.rejected);
                 if let Some(s) = source.files.row_filter().summary() {
                     println!("{s}");
                 }
@@ -543,9 +550,16 @@ fn execute(job: &Job) -> Result<(u64, bool), String> {
                     println!("{s}");
                 }
                 print_comparisons(&r.comparisons);
-                (r.rows, false)
-            })
-            .map_err(|e| e.to_string())
+                Ok((r.rows, false))
+            }
+            Err(e) => {
+                let rejected = source.files.rejected_rows();
+                let typed = matches!(&e.kind, sql::RunErrorKind::BadSource(message) if message.starts_with("rejected row at "));
+                diagnostics.rejected_rows = Some(rejected + u64::from(typed));
+                diagnostics.failed_plan_step = Some(e.step);
+                Err(e.to_string())
+            }
+        }
     })
 }
 

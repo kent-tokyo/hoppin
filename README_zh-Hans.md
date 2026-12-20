@@ -203,8 +203,12 @@ Claude Code：`claude mcp add hoppin -- hoppin mcp --root ~/data`
 | `pipeline_check` | 不运行而检查管道或工作流（`hoppin run --check`） |
 | `hop_analyze` | Apache Hop 项目或文件迁移到 Hoppin 的评估（JSON） |
 | `hop_import` | 把 Hop 管道、工作流或单元测试转换为 Hoppin 定义（只写新文件） |
-| `replace_execute`、`db_load_execute` | 执行导入（仅在使用 `--allow-execute` 启动时提供） |
+| `pipeline_steps`、`pipeline_validate` | 查看步骤设置并验证尚未保存的定义 |
+| `load_prepare`、`load_execute` | 准备导入计划并执行已在终端批准的计划 |
+| `load_run_status`、`load_run_history` | 查询已批准导入的进度和历史 |
 | `run_execute`、`test_execute` | 运行管道或工作流，或运行管道测试（仅在使用 `--allow-execute` 启动时提供） |
+
+使用 `--root DATA --review-dir REVIEWS --allow-execute` 启动经审核的导入模式。审核目录必须位于数据根目录之外，并且仅当前用户可访问。调用 `load_prepare` 准备计划，通过 `hoppin mcp review REVIEWS PLAN_ID` 在终端审核批准，然后使用 `load_execute` 执行。该模式下提供经审核的导入工具。
 
 默认偏向安全：除非以 `--allow-execute` 启动，否则不提供会修改数据的工具；每个选项都按工具的允许列表检查（客户端无法自行加上 `--execute`）；`convert` 和 `hop_import` 只写新文件；`--root DIR` 把所有路径限制在指定文件夹内，包括管道、工作流和测试中写到的文件以及它们运行的定义（含有只在运行时才确定的 `${NAME}` 的路径会被拒绝）；含 `shell` 动作的工作流不会运行。连接设置只来自客户端启动服务器时的环境变量（在 `env` 中设置 `HOPPIN_DB_URL`、`HOPPIN_SNOWFLAKE_*`），因此密码不会进入对话。
 
