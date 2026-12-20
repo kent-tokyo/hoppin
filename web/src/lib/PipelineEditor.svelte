@@ -37,6 +37,7 @@
   import ExpressionMap from './ExpressionMap.svelte';
   import JoinLookupMap from './JoinLookupMap.svelte';
   import SortButton from './SortButton.svelte';
+  import { emptyProfiles, runtimeParameters, type Profile, type NamedProfile } from './runtimeProfiles';
   import FilterRow from './FilterRow.svelte';
   import { ariaSort, filterRows, nextSort, sortRows, type SortState } from './table';
   import { TEMPLATE_IDS, template, type TemplateId } from './templates';
@@ -241,6 +242,15 @@
   let runResult = $state<RunAnswer | null>(null);
   // Passwords typed for connections: kept in this page only, sent with previews and runs.
   let secrets = $state<Record<string, string>>({});
+  let profile = $state<Profile>('default');
+  let profileValues = $state(emptyProfiles());
+  const profileNames: Profile[] = ['default', 'development', 'test', 'production'];
+  function resetProfiles() { profile = 'default'; profileValues = emptyProfiles(); }
+  function setProfileValue(name: string, value: string) {
+    if (profile === 'default') return;
+    const selected = profile as NamedProfile;
+    profileValues = { ...profileValues, [selected]: { ...profileValues[selected], [name]: value } };
+  }
   let draft = $state<Connection | null>(null);
   let draftFrom = $state<string | null>(null);
   let draftPassword = $state('');
@@ -650,6 +660,7 @@
         return;
       }
       p = a.pipeline;
+      resetProfiles();
       notes = a.notes ?? [];
       answer = a;
       sel = null;
@@ -667,6 +678,7 @@
     newMenu = false;
     if (p.steps.length && !confirm(t('pe.newConfirm'))) return;
     p = template(id, t);
+      resetProfiles();
     preview = null;
     runResult = null;
     counts = {};
@@ -711,6 +723,7 @@
         return;
       }
       p = a.pipeline;
+      resetProfiles();
       notes = a.notes ?? [];
       answer = a;
       sel = null;
@@ -765,6 +778,7 @@
     newMenu = false;
     if (p.steps.length && !confirm(t('pe.newConfirm'))) return;
     p = emptyPipeline(kind);
+      resetProfiles();
     preview = null;
     runResult = null;
     counts = {};
@@ -799,7 +813,7 @@
     previewing = step;
     loadError = '';
     try {
-      const a = await previewStep(snapshot, step, secretList());
+      const a = await previewStep(snapshot, step, runtimeSecrets());
       // A slow request must never replace a newer preview, or present rows
       // from an older pipeline as current.
       if (request !== previewRequest || original !== JSON.stringify($state.snapshot(p))) return;
@@ -874,7 +888,7 @@
     debugBusy = true;
     loadError = '';
     try {
-      const started = await startDebug(snapshot, step, cachedInputs.cache_id, debugCondition, secretList());
+      const started = await startDebug(snapshot, step, cachedInputs.cache_id, debugCondition, runtimeSecrets());
       if (disposed) { void cancelDebug(started.id).catch(() => {}); return; }
       debugStep = step;
       debugOriginal = original;
@@ -910,7 +924,7 @@
     caching = true;
     loadError = '';
     try {
-      const cache = await cacheInputs(snapshot, step, secretList());
+      const cache = await cacheInputs(snapshot, step, runtimeSecrets());
       if (original !== JSON.stringify($state.snapshot(p))) {
         cachedInputs = null;
         loadError = t('pe.cache.changed');
@@ -934,7 +948,7 @@
     cachedPreviewing = true;
     loadError = '';
     try {
-      const a = await previewCached(snapshot, step, cachedInputs.cache_id, secretList(), target);
+      const a = await previewCached(snapshot, step, cachedInputs.cache_id, runtimeSecrets(), target);
       if (original !== JSON.stringify($state.snapshot(p))) return;
       if (preview?.step !== target) previewTab = 0;
       preview = a;
@@ -988,7 +1002,7 @@
     if (!from) return;
     readingColumns = step;
     try {
-      const a = await previewStep($state.snapshot(p), from, secretList());
+      const a = await previewStep($state.snapshot(p), from, runtimeSecrets());
       const r = a.routes.find((x) => x.to === step) ?? a.routes[0];
       if (a.problem || !r) incomingError = { ...incomingError, [step]: a.problem?.message ?? t('pe.preview.none') };
       else {
@@ -1005,7 +1019,7 @@
 
   async function runNow() {
     if (!confirm(t('pe.runConfirm'))) return;
-    await follow(() => startRun($state.snapshot(p), secretList(), profileSteps));
+    await follow(() => startRun($state.snapshot(p), runtimeSecrets(), profileSteps));
   }
 
   /** Runs a past run's pipeline again, after opening it in the editor. */
@@ -1016,6 +1030,7 @@
       if (!same && !confirm(t('pe.history.replace', { name: e.name || t('pe.untitled') }))) return;
       if (!same) {
         p = old;
+      resetProfiles();
         sel = null;
         preview = null;
       }
@@ -1042,6 +1057,7 @@
       const old = await pipelineOfRun(e.id);
       if (p.steps.length && !confirm(t('pe.history.replace', { name: e.name || t('pe.untitled') }))) return;
       p = old;
+      resetProfiles();
       sel = null;
       preview = null;
     } catch (err) {
@@ -1140,6 +1156,7 @@
       const old = await pipelineOfSchedule(x.id);
       if (p.steps.length && !confirm(t('pe.history.replace', { name: x.pipeline || t('pe.untitled') }))) return;
       p = old;
+      resetProfiles();
       sel = null;
       preview = null;
     } catch (e) {
@@ -1268,6 +1285,22 @@
 
   const conns = $derived(connections(p));
   const secretList = (): Secrets => Object.entries(secrets).filter(([, v]) => v !== '');
+  const runtimeSecrets = (): Secrets => runtimeParameters(secretList(), profile, profileValues, p.parameters);
+  let previousRuntime = '';
+  $effect(() => {
+    const current = JSON.stringify(runtimeSecrets());
+    if (previousRuntime && previousRuntime !== current) {
+      // Rows and cached inputs belong to the values used to obtain them.
+      previewRequest++;
+      previewing = null;
+      if (preview) previewStale = true;
+      counts = {};
+      cachedInputs = null;
+      incoming = {};
+      incomingError = {};
+    }
+    previousRuntime = current;
+  });
 
   async function loadLibrary() {
     try {
@@ -1548,6 +1581,31 @@
       />
     </div>
   </header>
+
+  <details class="runtime-environments">
+    <summary>{t('env.title')}: {t(`env.${profile}`)}</summary>
+    <p>{t('env.scope')}</p>
+    <p>{t('env.history')}</p>
+    <label class="env-select">{t('env.title')}
+      <select class="select" value={profile} disabled={running || !!previewing || debugActive || debugBusy || caching || cachedPreviewing} onchange={(e) => (profile = e.currentTarget.value as Profile)}>
+        {#each profileNames as name}<option value={name}>{t(`env.${name}`)}</option>{/each}
+      </select>
+    </label>
+    {#if profile !== 'default'}
+      <h2>{t('env.overrides')}</h2>
+      <p>{t('env.hint')}</p>
+      {#if !p.parameters.some(([name]) => !!name)}<p>{t('env.empty')}</p>{/if}
+      <div class="env-values">
+        {#each p.parameters.filter(([name]) => !!name) as [name], index (index)}
+          <label>{name}
+            <input type="password" class="input mono" autocomplete="off" aria-label={t('env.value', { name })}
+              value={profileValues[profile][name] ?? ''} disabled={running || !!previewing || debugActive || debugBusy || caching || cachedPreviewing}
+              oninput={(e) => setProfileValue(name, e.currentTarget.value)} />
+          </label>
+        {/each}
+      </div>
+    {/if}
+  </details>
 
   {#if loadError}
     <div class="banner bad" role="alert"><TriangleAlert size={16} strokeWidth={1.5} /><p class="mono">{loadError}</p></div>
@@ -3732,6 +3790,12 @@
     flex-direction: column;
     gap: 12px;
   }
+  .runtime-environments { border: 1px solid var(--line); border-radius: var(--r-control); padding: 10px; }
+  .runtime-environments summary { cursor: pointer; font-weight: 600; }
+  .runtime-environments p { font-size: .8125rem; margin: 8px 0; }
+  .runtime-environments h2 { font-size: .9rem; margin: 12px 0 6px; }
+  .env-select, .env-values label { display: grid; gap: 4px; }
+  .env-values { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(220px, 100%), 1fr)); gap: 8px; }
   .profile-toggle { display: inline-flex; align-items: center; gap: 4px; font-size: .8125rem; }
   .step-settings { display: flex; flex-direction: column; gap: 12px; min-width: 0; margin: 0; padding: 0; border: 0; }
   .lineage { border: 1px solid var(--line); border-radius: var(--r-control); padding: 10px; overflow-wrap: anywhere; }
