@@ -2,6 +2,7 @@
   // The `columns` of a select, remove, rename or cast step, as a table of the
   // columns that come into the step.
   import { RefreshCw } from '@lucide/svelte';
+  import { tick } from 'svelte';
   import { i18n } from './i18n.svelte';
   import { suggestColumnNames } from './columnSuggestions';
   import { CAST_TYPES, COLUMN_STEPS, listToml, stringList, stringTable, tableToml } from './pipeline';
@@ -30,6 +31,23 @@
   const names = $derived(columns?.map((c) => c.name) ?? []);
   let targets = $state('');
   let suggestionMessage = $state('');
+  let dragging = $state<number | null>(null);
+  let orderList = $state<HTMLOListElement>();
+
+  async function move(from: number, to: number, focusDirection?: 'up' | 'down') {
+    if (!list || from === to || from < 0 || to < 0 || from >= list.length || to >= list.length) return;
+    const next = [...list];
+    const [item] = next.splice(from, 1);
+    next.splice(to, 0, item);
+    onchange(listToml(next));
+    if (focusDirection) {
+      await tick();
+      const row = orderList?.children[to];
+      const preferred = row?.querySelector<HTMLButtonElement>(`button[data-direction="${focusDirection}"]`);
+      const fallback = row?.querySelector<HTMLButtonElement>('button:not(:disabled)');
+      (preferred && !preferred.disabled ? preferred : fallback)?.focus();
+    }
+  }
   function suggest() {
     if (!table || !columns) return;
     const result = suggestColumnNames(names, targets, table);
@@ -128,6 +146,23 @@
         {/each}
       </tbody>
     </table>
+    {#if mode === 'keep' && list && list.length}
+      <div class="order">
+        <h4>{t('pe.map.order')}</h4>
+        <p class="note">{t('pe.map.orderHint')}</p>
+        <ol bind:this={orderList} aria-label={t('pe.map.order')}>
+          {#each list as name, index (index)}
+            <li draggable="true" ondragstart={(event) => { dragging = index; event.dataTransfer?.setData('text/plain', name); }}
+              ondragend={() => (dragging = null)} ondragover={(event) => { if (dragging !== null) event.preventDefault(); }}
+              ondrop={(event) => { event.preventDefault(); if (dragging !== null) move(dragging, index); dragging = null; }}>
+              <span class="order-name">{name}</span>
+              <button type="button" class="link" data-direction="up" aria-label="{t('pe.map.moveUp')}: {name}" disabled={index === 0} onclick={() => move(index, index - 1, 'up')}>↑</button>
+              <button type="button" class="link" data-direction="down" aria-label="{t('pe.map.moveDown')}: {name}" disabled={index === list.length - 1} onclick={() => move(index, index + 1, 'down')}>↓</button>
+            </li>
+          {/each}
+        </ol>
+      </div>
+    {/if}
     {#if mode === 'name'}
       <details class="suggest">
         <summary>{t('pe.suggest.title')}</summary>
@@ -157,6 +192,12 @@
     border-radius: var(--r-control);
     background: var(--raised);
   }
+  .order { border: 1px solid var(--line); border-radius: var(--r-control); padding: 8px; }
+  .order h4 { margin: 0 0 4px; font-size: .8125rem; }
+  .order ol { margin: 8px 0 0; padding-left: 2em; }
+  .order li { padding: 3px 0; cursor: grab; }
+  .order-name { display: inline-block; min-width: 8em; overflow-wrap: anywhere; }
+  .order button { margin-left: 8px; }
   .suggest { border: 1px solid var(--line); border-radius: var(--r-control); padding: 8px; }
   .suggest summary { cursor: pointer; font-size: .8125rem; font-weight: 600; }
   .suggest label { display: grid; gap: 4px; font-size: .8125rem; }
