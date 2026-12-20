@@ -230,6 +230,10 @@ Claude Code: `claude mcp add hoppin -- hoppin mcp --root ~/data`
 
 既定は安全側です。データを変更するツールは、`--allow-execute` を付けて起動しない限り提供しません。オプションはツールごとの許可リストで確認するため、クライアントが `--execute` を足すことはできません。`convert` と `hop_import` は新しいファイルだけを書きます。`--root DIR` を指定すると、すべてのパスをそのフォルダー内に限定します。パイプライン、ワークフロー、テストの中に書かれたファイルや、そこから実行する定義も対象です（実行中にしか決まらない `${NAME}` を含むパスは拒否します）。`shell` アクションを含むワークフローは実行しません。接続設定はクライアントがサーバーを起動するときの環境変数（`env` に設定する `HOPPIN_DB_URL`、`HOPPIN_SNOWFLAKE_*`）からだけ読むため、パスワードが会話に入ることはありません。
 
+## ドキュメント
+
+インストール手順とコマンドの実行例は、[Hoppin CLI ガイド（英語）](https://github.com/kent-tokyo/hoppin/blob/main/crates/hoppin-cli/README.md)にまとめています。用途別の解説と Rust API リファレンスへのリンクも掲載しています。[crates.io](https://crates.io/crates/hoppin) からインストールできます。
+
 ## リポジトリ構成
 
 | パス | 役割 |

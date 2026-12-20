@@ -1,6 +1,6 @@
 [package]
 name = "hoppin"
-description = "Hoppin: lightweight, fast ETL in Rust and a migration target for Apache Hop (command line)"
+description = "Hoppin ETL CLI for CSV, Excel, Snowflake and Apache Hop migration"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -9,7 +9,8 @@ repository.workspace = true
 authors.workspace = true
 keywords = ["etl", "snowflake", "excel", "apache-hop", "data"]
 categories = ["command-line-utilities", "database"]
-readme = "../../README.md"
+documentation = "https://docs.rs/hoppin"
+readme = "README.md"
 
 [lints]
 workspace = true
