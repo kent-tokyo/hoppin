@@ -66,6 +66,7 @@ pub mod db;
 pub mod excel;
 pub mod files;
 pub mod history;
+mod http_logging;
 pub mod messages;
 mod metrics;
 pub mod pipeline;
@@ -191,6 +192,10 @@ fn router_with_history(options: Options, history_required: bool) -> Router {
         .layer(axum::middleware::from_fn_with_state(
             any_host,
             local_host_only,
+        ))
+        .layer(axum::middleware::from_fn_with_state(
+            http_logging::config(),
+            http_logging::middleware,
         ))
 }
 
