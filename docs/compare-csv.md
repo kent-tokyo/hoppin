@@ -17,4 +17,4 @@ The default delimiter is comma; `--delimiter tab` selects tab, or supply one ASC
 
 Use `hoppin compare-csv --key id before.csv after.csv` when row order may differ. Repeat `--key` for a composite key. Every selected header must be unique, and every key component must be nonempty. Duplicate keys in either file are errors. Values are compared exactly as text, and unmatched keys count as missing rows.
 
-The command builds a temporary disk-backed SQLite index and removes it after the comparison. Allow temporary disk space proportional to the inputs. The temporary index and the difference report can contain sensitive data. This is a local CLI operation.
+The command builds a temporary disk-backed SQLite index and removes it on normal completion or a reported error. An abrupt process termination can leave a directory named `hoppin-compare-csv-*` in the system temporary directory. Remove it after confirming the comparison is no longer running. Allow temporary disk space proportional to the inputs. The temporary index and the difference report can contain sensitive data. This is a local CLI operation.

@@ -180,8 +180,10 @@ fn compare_keyed(
         }
         indices.push(matches[0]);
     }
-    let temp =
-        tempfile::tempdir().map_err(|e| format!("cannot create comparison directory: {e}"))?;
+    let temp = tempfile::Builder::new()
+        .prefix("hoppin-compare-csv-")
+        .tempdir()
+        .map_err(|e| format!("cannot create comparison directory: {e}"))?;
     let mut db =
         rusqlite::Connection::open(temp.path().join("rows.sqlite")).map_err(|e| e.to_string())?;
     db.execute_batch("PRAGMA journal_mode=OFF; PRAGMA synchronous=OFF; PRAGMA temp_store=FILE; PRAGMA cache_size=-8192; CREATE TABLE before_rows (key TEXT PRIMARY KEY, row TEXT NOT NULL) WITHOUT ROWID; CREATE TABLE after_rows (key TEXT PRIMARY KEY, row TEXT NOT NULL) WITHOUT ROWID;").map_err(|e| format!("cannot create comparison index: {e}"))?;
