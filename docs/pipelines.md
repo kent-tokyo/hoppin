@@ -256,7 +256,7 @@ Text values (a text `incremental` column or text keys) are compared in binary or
 
 ### Several outputs
 
-Outputs commit one after the other at the end of the run. Before the first commits, every database output has loaded its rows and run its checks (a missing table, a duplicate key, a value that does not fit), so these stop the run with nothing written. Only a failure of the COMMIT itself can leave the first outputs written and a later one not. The error lists what was written, and the checkpoint is not saved, so the next run reads the same rows again: with upsert outputs this repairs the run. (Outputs into the same SQLite file wait for each other, because SQLite allows one writer at a time.)
+Outputs commit one after the other at the end of the run. Before the first commits, every database output has loaded its rows and run its checks (a missing table, a duplicate key, a value that does not fit), so these stop the run with nothing written. A failure during sequential finalization can leave earlier outputs written and later ones not. The error lists what was written, and the checkpoint is not saved, so the next run reads the same rows again: with upsert outputs this repairs the run. (Outputs into the same SQLite file wait for each other, because SQLite allows one writer at a time.)
 
 ## Conditions
 
