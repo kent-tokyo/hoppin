@@ -2,6 +2,8 @@
 
 English | [Japanese](hop-migration.ja.md)
 
+For a hands-on example, start with the [Apache Hop migration tutorial](hop-migration-tutorial.md).
+
 Hoppin's first goal is to run the jobs people run on Apache Hop today ([roadmap](../ROADMAP.md), [parity plan](hop-parity.md)). The first step is knowing what a Hop project needs. The [compatibility report](hop-compat-report.md) shows how much of Hop's own sample projects Hoppin covers today.
 
 ## `hoppin hop analyze`

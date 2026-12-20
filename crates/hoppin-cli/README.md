@@ -49,8 +49,10 @@ hoppin hop analyze ./hop-project
 ```
 
 Start with the report to see which Hop transforms and actions need attention.
-The [Apache Hop migration guide](https://github.com/kent-tokyo/hoppin/blob/main/docs/hop-migration.md)
-shows how to import a pipeline and compare its output with a run in Hop.
+The [Apache Hop migration tutorial](https://github.com/kent-tokyo/hoppin/blob/main/docs/hop-migration-tutorial.md)
+walks through importing a sample and comparing the CSV output with Hop. See the
+[migration reference](https://github.com/kent-tokyo/hoppin/blob/main/docs/hop-migration.md)
+for command options and supported transforms.
 
 ## Run pipelines and load data
 
