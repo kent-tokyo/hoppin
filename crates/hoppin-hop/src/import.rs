@@ -5639,13 +5639,8 @@ fn script_values(s: &Step, note: &mut dyn FnMut(String)) -> Result<Vec<StepDef>,
         }
     }
     let script = script.ok_or("no script is set")?;
-    static NULL_CHECK: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
-    let null_check = NULL_CHECK.get_or_init(|| regex::Regex::new(
-        r#"(?s)^\s*var\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*=\s*rowMeta\.indexOfValue\(\s*["']([^"']+)["']\s*\)\s*;\s*if\s*\(\s*row\[\s*([A-Za-z_$][A-Za-z0-9_$]*)\s*\]\s*==\s*null\s*\)\s*\{\s*pipeline_Status\s*=\s*ERROR_PIPELINE\s*;?\s*\}\s*;?\s*$"#,
-    ).expect("static row check pattern"));
-    if let Some(c) = null_check.captures(&script)
-        && c[1] == c[3]
-        && e.child("fields").is_none_or(|fields| {
+    if let Some(control) = crate::js::row_status(&script)? {
+        if !e.child("fields").is_none_or(|fields| {
             fields.children_named("field").all(|field| {
                 let name = field.text_of("name");
                 yes(field, "replace") == Some(true)
@@ -5654,30 +5649,42 @@ fn script_values(s: &Step, note: &mut dyn FnMut(String)) -> Result<Vec<StepDef>,
                         .is_none_or(|rename| Some(rename) == name)
                     && matches!(field.text_of("type"), None | Some("String") | Some("None"))
             })
-        })
-    {
-        return Ok(vec![
-            StepDef {
-                name: named(&s.name, "null check"),
-                kind: StepKind::Filter {
-                    condition: format!("{} is null", column(&c[2])),
-                },
-                note: None,
-            },
-            StepDef {
+        }) {
+            return Err(
+                "row status script with field additions, renames or casts is not translated".into(),
+            );
+        }
+        let selected = if control.error_when_true {
+            control.condition
+        } else {
+            format!("not ({})", control.condition)
+        };
+        let condition = if control.skip {
+            format!("not ({selected})")
+        } else {
+            selected
+        };
+        let mut steps = vec![StepDef {
+            name: named(&s.name, "status check"),
+            kind: StepKind::Filter { condition },
+            note: None,
+        }];
+        if !control.skip {
+            steps.push(StepDef {
                 name: named(&s.name, "error"),
                 kind: StepKind::Abort {
                     threshold: 0,
                     message: Some("ScriptValueMod set ERROR_PIPELINE".into()),
                 },
                 note: None,
-            },
-            StepDef {
-                name: s.name.clone(),
-                kind: StepKind::Pass,
-                note: None,
-            },
-        ]);
+            });
+        }
+        steps.push(StepDef {
+            name: s.name.clone(),
+            kind: StepKind::Pass,
+            note: None,
+        });
+        return Ok(steps);
     }
     let (assignments, notes) = crate::js::translate(&script)?;
     for n in notes {
