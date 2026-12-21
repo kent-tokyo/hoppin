@@ -31,7 +31,7 @@ pub struct DbQueryOptions {
     pub single_statement: bool,
     /// Keep Hoppin parameter syntax in the SQL as literal text.
     pub literal_sql: bool,
-    /// If nonempty, load one Snowflake COPY file in a transaction and require this many rows.
+    /// If present, require a positive expected row count for a guarded Snowflake COPY.
     pub copy_expected_rows: Option<String>,
     /// Output only the query's columns (Hop Table input fed by a step).
     pub drop_input: bool,
@@ -280,11 +280,7 @@ impl DbQuery {
 
 impl Transform for DbQuery {
     fn output_schema(&mut self, input: &Schema) -> Result<Schema, DataError> {
-        if let Some(expected) = self
-            .o
-            .copy_expected_rows
-            .as_deref()
-            .filter(|value| !value.is_empty())
+        if let Some(expected) = self.o.copy_expected_rows.as_deref()
             && (self.o.url != "snowflake://"
                 || !self.o.execute
                 || self.o.query_column.is_some()
@@ -417,12 +413,7 @@ impl Transform for DbQuery {
                 },
                 None => self.o.query.clone(),
             };
-            if let Some(expected) = self
-                .o
-                .copy_expected_rows
-                .as_deref()
-                .filter(|value| !value.is_empty())
-            {
+            if let Some(expected) = self.o.copy_expected_rows.as_deref() {
                 let expected = expected.parse::<u64>().map_err(|_| {
                     self.err(Some(row.row), "invalid COPY expected row count".into())
                 })?;
@@ -592,7 +583,7 @@ impl Transform for DbQuery {
 }
 
 /// Return the direct S3 source of a single COPY statement.
-pub fn checked_copy_source(sql: &str) -> Result<&str, String> {
+fn copy_source_and_tail(sql: &str) -> Result<(&str, &str), String> {
     let parts = snowflake_statements(sql)?;
     if parts.len() != 1 || parts[0].1 != 0 {
         return Err("expected one COPY without bound parameters".into());
@@ -672,7 +663,98 @@ pub fn checked_copy_source(sql: &str) -> Result<&str, String> {
     if tail.as_bytes().get(end + 1) == Some(&b'\'') || !object || source.contains('\\') {
         return Err("COPY source must be a direct S3 URI".into());
     }
+    Ok((source, &tail[end + 1..]))
+}
+
+/// Guarded COPY must explicitly override any table-level purge setting.
+pub fn checked_copy_source(sql: &str) -> Result<&str, String> {
+    let (source, tail) = copy_source_and_tail(sql)?;
+    if copy_purge_option(tail)? != Some(false) {
+        return Err("guarded COPY requires explicit PURGE = FALSE".into());
+    }
     Ok(source)
+}
+
+/// Add PURGE = FALSE to an opt-in fallback COPY, or retain an explicit FALSE.
+/// Reject TRUE and ambiguous options instead of changing their meaning.
+pub fn protect_copy_no_purge(sql: &str) -> Result<String, String> {
+    let (_, tail) = copy_source_and_tail(sql)?;
+    match copy_purge_option(tail)? {
+        Some(false) => Ok(sql.to_string()),
+        Some(true) => Err("guarded COPY cannot use PURGE = TRUE".into()),
+        None => {
+            let parts = snowflake_statements(sql)?;
+            Ok(format!("{} PURGE = FALSE", parts[0].0.trim()))
+        }
+    }
+}
+
+/// Read only top-level COPY option tokens; literals and nested format options
+/// do not constitute a PURGE option.
+fn copy_purge_option(tail: &str) -> Result<Option<bool>, String> {
+    let (chars, complete) = scan_sql(tail, true);
+    if !complete {
+        return Err("COPY contains an unterminated quote or comment".into());
+    }
+    let mut tokens = Vec::new();
+    let mut word = String::new();
+    let mut depth = 0usize;
+    let mut quoted = false;
+    let flush = |word: &mut String, tokens: &mut Vec<String>| {
+        if !word.is_empty() {
+            tokens.push(std::mem::take(word).to_ascii_uppercase());
+        }
+    };
+    for (_, c, code) in chars {
+        if !code {
+            flush(&mut word, &mut tokens);
+            if depth == 0 && !quoted {
+                tokens.push("<quoted>".into());
+            }
+            quoted = true;
+            continue;
+        }
+        quoted = false;
+        match c {
+            '(' => {
+                flush(&mut word, &mut tokens);
+                depth += 1;
+            }
+            ')' => {
+                flush(&mut word, &mut tokens);
+                depth = depth
+                    .checked_sub(1)
+                    .ok_or("COPY has unbalanced parentheses")?;
+            }
+            c if depth == 0 && (c.is_ascii_alphanumeric() || c == '_') => word.push(c),
+            '=' if depth == 0 => {
+                flush(&mut word, &mut tokens);
+                tokens.push("=".into());
+            }
+            _ => flush(&mut word, &mut tokens),
+        }
+    }
+    flush(&mut word, &mut tokens);
+    if depth != 0 {
+        return Err("COPY has unbalanced parentheses".into());
+    }
+    let matches: Vec<_> = tokens
+        .iter()
+        .enumerate()
+        .filter(|(_, token)| *token == "PURGE")
+        .collect();
+    match matches.as_slice() {
+        [] => Ok(None),
+        [(index, _)] => match (
+            tokens.get(index + 1).map(String::as_str),
+            tokens.get(index + 2).map(String::as_str),
+        ) {
+            (Some("="), Some("FALSE")) => Ok(Some(false)),
+            (Some("="), Some("TRUE")) => Ok(Some(true)),
+            _ => Err("guarded COPY has an ambiguous PURGE option".into()),
+        },
+        _ => Err("guarded COPY has duplicate PURGE options".into()),
+    }
 }
 
 fn validate_copy_report(
@@ -691,7 +773,14 @@ fn validate_copy_report(
     if file.file != source && file.file != location && file.file != key {
         return Err("COPY result does not identify the published object".into());
     }
-    if !file.loaded() || file.rows_parsed != file.rows_loaded || file.rows_loaded != expected {
+    if !file.loaded()
+        || file
+            .first_error
+            .as_deref()
+            .is_some_and(|error| !error.is_empty())
+        || file.rows_parsed != file.rows_loaded
+        || file.rows_loaded != expected
+    {
         return Err(format!(
             "COPY did not load the expected {expected} rows (parsed {}, loaded {}, errors {}, status {})",
             file.rows_parsed, file.rows_loaded, file.errors_seen, file.status
@@ -737,12 +826,19 @@ async fn checked_snowflake_copy(
     sql: &str,
     expected: u64,
 ) -> Result<(), String> {
+    if expected == 0 {
+        return Err("guarded COPY requires a positive expected row count".into());
+    }
     let source = checked_copy_source(sql)?;
     session.statement("BEGIN TRANSACTION").await?;
     let outcome = match session.copy_report(sql).await {
-        Ok((report, id)) => validate_copy_report(&report, source, expected)
-            .map(|()| id.clone())
-            .map_err(|error| format!("COPY {id}: {error}")),
+        Ok((report, id)) => (if id.trim().is_empty() {
+            Err("COPY did not return a query ID".into())
+        } else {
+            validate_copy_report(&report, source, expected)
+        })
+        .map(|()| id.clone())
+        .map_err(|error| format!("COPY {id}: {error}")),
         Err(error) => Err(error),
     };
     let id = match outcome {
@@ -816,12 +912,78 @@ mod tests {
     use super::*;
 
     #[test]
+    fn guarded_copy_never_disables_itself_for_empty_or_invalid_count() {
+        let query = "COPY INTO T FROM 's3://bucket/data.csv' PURGE = FALSE";
+        for expected in ["", " ", "0", "-1", "1.0", "18446744073709551616"] {
+            let mut step = DbQuery::new(
+                "copy",
+                DbQueryOptions {
+                    url: "snowflake://".into(),
+                    query: query.into(),
+                    execute: true,
+                    copy_expected_rows: Some(expected.into()),
+                    ..Default::default()
+                },
+            );
+            let error = step.output_schema(&Schema::new(Vec::new())).unwrap_err();
+            assert!(
+                error.to_string().contains("positive expected row count"),
+                "{expected:?}: {error}"
+            );
+        }
+    }
+
+    #[test]
+    fn guarded_copy_requires_unambiguous_top_level_purge_false() {
+        let base = "COPY INTO T FROM 's3://bucket/path/data.csv'";
+        assert!(checked_copy_source(base).is_err());
+        let protected = protect_copy_no_purge(base).unwrap();
+        assert_eq!(protected, format!("{base} PURGE = FALSE"));
+        assert_eq!(
+            checked_copy_source(&protected).unwrap(),
+            "s3://bucket/path/data.csv"
+        );
+        for suffix in [
+            "PURGE=TRUE",
+            "purge = true",
+            "PURGE='FALSE'",
+            "PURGE='TRUE' FALSE",
+            "PURGE = $VALUE",
+            "PURGE=FALSE PURGE=TRUE",
+            "PURGE=FALSE PURGE=FALSE",
+            "PURGE=(FALSE)",
+            "FILE_FORMAT=(TYPE=CSV PURGE=FALSE",
+        ] {
+            let sql = format!("{base} {suffix}");
+            assert!(protect_copy_no_purge(&sql).is_err(), "{sql}");
+            assert!(checked_copy_source(&sql).is_err(), "{sql}");
+        }
+        for suffix in [
+            "PURGE=FALSE",
+            "purge = false",
+            "FILE_FORMAT=(TYPE=CSV NULL_IF=('PURGE=TRUE')) PURGE=FALSE",
+            "FORCE=TRUE PURGE=FALSE",
+        ] {
+            let sql = format!("{base} {suffix};");
+            assert_eq!(protect_copy_no_purge(&sql).unwrap(), sql);
+            assert!(checked_copy_source(&sql).is_ok(), "{sql}");
+        }
+        let nested = format!("{base} FILE_FORMAT=(TYPE=CSV NULL_IF=('PURGE=TRUE'))");
+        let result = protect_copy_no_purge(&nested).unwrap();
+        assert!(result.ends_with("PURGE = FALSE"));
+        assert!(checked_copy_source(&result).is_ok());
+    }
+
+    #[test]
     fn checked_copy_requires_the_published_file_and_exact_count() {
         let source = "s3://bucket/runs/123/data.csv";
-        let sql = format!("COPY INTO T FROM '{source}' FILE_FORMAT = (TYPE = CSV)");
+        let sql = format!("COPY INTO T FROM '{source}' FILE_FORMAT = (TYPE = CSV) PURGE = FALSE");
         assert_eq!(checked_copy_source(&sql).unwrap(), source);
         assert_eq!(
-            checked_copy_source(&format!("COPY INTO \"DB\".\"T\"\nFROM\n'{source}'")).unwrap(),
+            checked_copy_source(&format!(
+                "COPY INTO \"DB\".\"T\"\nFROM\n'{source}' PURGE = FALSE"
+            ))
+            .unwrap(),
             source
         );
         assert!(checked_copy_source(&format!("DELETE FROM T; {sql}")).is_err());
@@ -851,6 +1013,9 @@ mod tests {
         report.files[0].errors_seen = 1;
         assert!(validate_copy_report(&report, source, 2).is_err());
         report.files[0].errors_seen = 0;
+        report.files[0].first_error = Some("inconsistent error".into());
+        assert!(validate_copy_report(&report, source, 2).is_err());
+        report.files[0].first_error = None;
         report.files[0].file = "s3://other/runs/123/data.csv".into();
         assert!(validate_copy_report(&report, source, 2).is_err());
         report.files[0].file = "runs/123/data.csv".into();
@@ -914,7 +1079,7 @@ mod tests {
                 Ok((report, "q1".into()))
             }
         }
-        let sql = "COPY INTO T FROM 's3://bucket/runs/123/data.csv'";
+        let sql = "COPY INTO T FROM 's3://bucket/runs/123/data.csv' PURGE = FALSE";
         let rt = crate::db_step::runtime().unwrap();
         for (rows, copy_error, expected, success) in [
             (Some(2), false, 2, true),
@@ -951,6 +1116,85 @@ mod tests {
             .unwrap_err();
         assert!(error.contains("outcome may be unknown"), "{error}");
         assert_eq!(mock.calls, ["BEGIN TRANSACTION", "COPY", "COMMIT"]);
+    }
+
+    #[test]
+    fn checked_copy_rolls_back_missing_query_id_and_reports_rollback_failure() {
+        struct Mock {
+            calls: Vec<String>,
+            rollback_error: bool,
+            copy_error: bool,
+            id: String,
+        }
+        impl CheckedCopySession for Mock {
+            async fn statement(&mut self, sql: &str) -> Result<(), String> {
+                self.calls.push(sql.into());
+                if sql == "ROLLBACK" && self.rollback_error {
+                    Err("rollback unavailable".into())
+                } else {
+                    Ok(())
+                }
+            }
+            async fn copy_report(
+                &mut self,
+                _: &str,
+            ) -> Result<(hoppin_snowflake::staged_copy::CopyReport, String), String> {
+                self.calls.push("COPY".into());
+                if self.copy_error {
+                    return Err("copy failed".into());
+                }
+                let mut report = hoppin_snowflake::staged_copy::CopyReport::default();
+                report
+                    .files
+                    .push(hoppin_snowflake::staged_copy::FileResult {
+                        file: "s3://bucket/data.csv".into(),
+                        status: "LOADED".into(),
+                        rows_parsed: 1,
+                        rows_loaded: 1,
+                        errors_seen: 0,
+                        first_error: None,
+                    });
+                Ok((report, self.id.clone()))
+            }
+        }
+        let sql = "COPY INTO T FROM 's3://bucket/data.csv' PURGE=FALSE";
+        let rt = crate::db_step::runtime().unwrap();
+        let mut empty = Mock {
+            calls: Vec::new(),
+            rollback_error: false,
+            copy_error: false,
+            id: "".into(),
+        };
+        let error = rt
+            .block_on(checked_snowflake_copy(&mut empty, sql, 1))
+            .unwrap_err();
+        assert!(error.contains("query ID"), "{error}");
+        assert_eq!(empty.calls, ["BEGIN TRANSACTION", "COPY", "ROLLBACK"]);
+        let mut zero = Mock {
+            calls: Vec::new(),
+            rollback_error: false,
+            copy_error: false,
+            id: "q".into(),
+        };
+        assert!(
+            rt.block_on(checked_snowflake_copy(&mut zero, sql, 0))
+                .is_err()
+        );
+        assert!(zero.calls.is_empty());
+        let mut rollback = Mock {
+            calls: Vec::new(),
+            rollback_error: true,
+            copy_error: true,
+            id: "q".into(),
+        };
+        let error = rt
+            .block_on(checked_snowflake_copy(&mut rollback, sql, 1))
+            .unwrap_err();
+        assert!(
+            error.contains("copy failed") && error.contains("rollback failed"),
+            "{error}"
+        );
+        assert_eq!(rollback.calls, ["BEGIN TRANSACTION", "COPY", "ROLLBACK"]);
     }
 
     #[test]
