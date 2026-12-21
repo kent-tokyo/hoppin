@@ -151,11 +151,9 @@ impl LineEncoder {
             .write_record(fields.iter().map(|f| f.as_ref().as_bytes()))?;
         self.writer.flush()?;
         let mut buf = self.buf.0.borrow_mut();
-        if self.no_terminator {
-            if buf.pop() != Some(0) {
-                buf.clear();
-                return Err(io::Error::other("missing CSV terminator"));
-            }
+        if self.no_terminator && buf.pop() != Some(0) {
+            buf.clear();
+            return Err(io::Error::other("missing CSV terminator"));
         }
         let result = if matches!(self.encoding, TextEncoding::Utf8 | TextEncoding::Utf8Bom) {
             // The fields are UTF-8 already: no conversion, no copy.
