@@ -63,10 +63,32 @@ Use a PostgreSQL, SQLite or MySQL table as a `db-input` with `incremental` set.
 The source primary key breaks ties in the incremental column. If you set
 `incremental-key`, include the full source primary key. Cursor columns must
 be non-null. SQLite cursor values must be stored as integers or text.
-The source must expose new rows in increasing cursor order. Changes to rows
-behind the cursor, including late inserts, require a separate reconciliation.
-Use distinct source and destination tables. A query input, lookback, and
-re-reading null cursor rows are outside this mode.
+Without `lookback`, the source must expose new rows in increasing cursor order;
+late inserts and changes behind the cursor require a separate reconciliation.
+Use distinct source and destination tables. Query input and re-reading null
+cursor rows are outside this mode.
+
+To reread a bounded interval, add `lookback = "2h"` to the input and use a
+`db-output` with `mode = "upsert"`. Atomic lookback currently requires the
+same integer primary-key columns on both tables, preserves those keys through
+all transforms, and updates all non-key columns. Its incremental column must
+be a timestamp without a time zone: PostgreSQL `timestamp without time zone`,
+MySQL `datetime`, or a SQLite TEXT column containing consistently formatted
+`YYYY-MM-DD HH:MM:SS[.fraction]` values (one to nine fractional digits).
+SQLite validates all timestamp values before each run; this scan can be costly
+on large tables. Text keys, secondary unique keys, and MySQL `timestamp` are
+not yet supported in atomic lookback mode. Existing atomic upsert jobs can add
+lookback while retaining their destination cursor when no other pipeline
+setting changes.
+
+Each lookback run persists its previous watermark and an upper cursor before
+reading a page. Page positions and output commit together. A restart completes
+the same window, then a subsequent run starts a new one. Rows arriving behind
+the page position are picked up on a later run only if they are still inside
+that run's lookback interval. Changes older than the interval, or concurrent
+changes to the source while it is being read, require reconciliation; physical
+deletes are not propagated. Keep the source cursor and key values non-NULL and
+ensure the source and destination preserve the same key values.
 
 The path can contain select, remove, rename, cast, validate, map, if-null
 and pass steps, then one PostgreSQL, SQLite or MySQL database output. A rejected
@@ -88,3 +110,7 @@ ledgers are rejected. MySQL cursor columns must use text, date, timestamp or
 signed 64-bit integer values. Decimal and floating-point cursor columns are
 rejected. MariaDB is not included in this recovery mode. Database triggers and
 external effects must themselves be transactional to participate in recovery.
+
+The atomic lookback implementation is a separate mode from the ordinary
+sidecar checkpoint. It does not automatically detect corrections older than
+the window or capture a historical sequence of intermediate changes.

@@ -2970,3 +2970,807 @@ table = 'result'
     assert!(out.lines().any(|line| line == "100"), "{out}");
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn sqlite_atomic_lookback_captures_late_boundary_and_same_timestamp_keys() {
+    let dir = std::env::temp_dir().join(format!("hoppin-atomic-lookback-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let url = format!("sqlite://{}?mode=rwc", dir.join("db.sqlite").display());
+    sql(
+        &url,
+        &[
+            "CREATE TABLE source (id INTEGER PRIMARY KEY, stamp TEXT NOT NULL, payload TEXT NOT NULL)",
+            "CREATE TABLE target (id INTEGER PRIMARY KEY, stamp TEXT NOT NULL, payload TEXT NOT NULL)",
+            "INSERT INTO source VALUES (10,'2026-12-21 12:00:00','a'), (20,'2026-12-21 12:00:00','b')",
+        ],
+    );
+    let def = dir.join("pipeline.toml");
+    std::fs::write(
+        &def,
+        format!(
+            r#"
+name = "atomic lookback"
+[[steps]]
+name = "input"
+type = "db-input"
+url = '{url}'
+table = 'source'
+incremental = 'stamp'
+lookback = '2h'
+[[steps]]
+name = "output"
+type = "db-output"
+url = '{url}'
+table = 'target'
+mode = 'upsert'
+keys = ['id']
+"#
+        ),
+    )
+    .unwrap();
+    let path = def.to_str().unwrap();
+    let args = [
+        "run",
+        "--atomic-incremental",
+        "late-window",
+        "--batch-size",
+        "1",
+        path,
+    ];
+    let run = || {
+        let (code, out, err) = hoppin(&args);
+        assert_eq!(code, Some(0), "{out}{err}");
+    };
+    let export = || {
+        let (code, out, err) = hoppin(&[
+            "db",
+            "export",
+            "--url",
+            &url,
+            "--query",
+            "SELECT id,stamp,payload FROM target ORDER BY id",
+        ]);
+        assert_eq!(code, Some(0), "{out}{err}");
+        out.replace("\r\n", "\n")
+    };
+    run();
+    sql(
+        &url,
+        &[
+            "INSERT INTO source VALUES (1,'2026-12-21 10:00:00','boundary'), (2,'2026-12-21 09:59:59','outside'), (3,'2026-12-21 12:00:00','same-time'), (30,'2026-12-21 12:30:00','new')",
+        ],
+    );
+    run();
+    let expected = "id,stamp,payload\n1,2026-12-21 10:00:00,boundary\n3,2026-12-21 12:00:00,same-time\n10,2026-12-21 12:00:00,a\n20,2026-12-21 12:00:00,b\n30,2026-12-21 12:30:00,new\n";
+    assert_eq!(export(), expected);
+    run();
+    assert_eq!(export(), expected);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[cfg(feature = "fault-injection")]
+fn sqlite_atomic_lookback_resume_after_kill(variable: &str) {
+    let dir = std::env::temp_dir().join(format!(
+        "hoppin-window-kill-{}-{variable}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let url = format!("sqlite://{}?mode=rwc", dir.join("db.sqlite").display());
+    sql(
+        &url,
+        &[
+            "CREATE TABLE source (id INTEGER PRIMARY KEY, stamp TEXT NOT NULL, payload TEXT NOT NULL)",
+            "CREATE TABLE target (id INTEGER PRIMARY KEY, stamp TEXT NOT NULL, payload TEXT NOT NULL)",
+            "INSERT INTO source VALUES (10,'2026-12-21 12:00:00','a'), (20,'2026-12-21 12:00:00','b')",
+        ],
+    );
+    let def = dir.join("pipeline.toml");
+    std::fs::write(
+        &def,
+        format!(
+            r#"
+name = "window kill"
+[[steps]]
+name = "input"
+type = "db-input"
+url = '{url}'
+table = 'source'
+incremental = 'stamp'
+lookback = '2h'
+[[steps]]
+name = "output"
+type = "db-output"
+url = '{url}'
+table = 'target'
+mode = 'upsert'
+keys = ['id']
+"#
+        ),
+    )
+    .unwrap();
+    let args = [
+        "run",
+        "--atomic-incremental",
+        "window-kill",
+        "--batch-size",
+        "2",
+        def.to_str().unwrap(),
+    ];
+    let run = || {
+        let (code, out, err) = hoppin(&args);
+        assert_eq!(code, Some(0), "{out}{err}");
+    };
+    let export = |query: &str| {
+        let (code, out, err) = hoppin(&["db", "export", "--url", &url, "--query", query]);
+        assert_eq!(code, Some(0), "{out}{err}");
+        out.replace("\r\n", "\n")
+    };
+    run();
+    sql(
+        &url,
+        &[
+            "INSERT INTO source VALUES (1,'2026-12-21 10:45:00','late1'), (5,'2026-12-21 11:01:00','late2'), (30,'2026-12-21 12:30:00','new')",
+        ],
+    );
+    let count = export("SELECT COUNT(*) AS n FROM hoppin_recovery_commits");
+    let sequence: u64 = count.lines().nth(1).unwrap().parse::<u64>().unwrap() + 2;
+    let barrier = dir.join("committed.barrier");
+    let mut child = Command::new(env!("CARGO_BIN_EXE_hoppin"))
+        .args(args)
+        .env(variable, &barrier)
+        .env("HOPPIN_TEST_INCREMENTAL_SEQUENCE", sequence.to_string())
+        .spawn()
+        .unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while !barrier.exists() {
+        assert!(
+            child.try_wait().unwrap().is_none(),
+            "child stopped before committed barrier"
+        );
+        if std::time::Instant::now() >= deadline {
+            child.kill().unwrap();
+            child.wait().unwrap();
+            panic!("no barrier");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    child.kill().unwrap();
+    child.wait().unwrap();
+    sql(
+        &url,
+        &[
+            "INSERT INTO source VALUES (0,'2026-12-21 11:00:00','behind-page'), (40,'2026-12-21 13:00:00','after-upper')",
+        ],
+    );
+    run();
+    assert_eq!(
+        export("SELECT id FROM target ORDER BY id"),
+        if variable == "HOPPIN_TEST_INCREMENTAL_PREPARED" {
+            "id\n0\n1\n5\n10\n20\n30\n"
+        } else {
+            "id\n1\n5\n10\n20\n30\n"
+        }
+    );
+    run();
+    assert_eq!(
+        export("SELECT id FROM target ORDER BY id"),
+        "id\n0\n1\n5\n10\n20\n30\n40\n"
+    );
+    run();
+    assert_eq!(
+        export("SELECT id FROM target ORDER BY id"),
+        "id\n0\n1\n5\n10\n20\n30\n40\n"
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[cfg(feature = "fault-injection")]
+#[test]
+fn sqlite_atomic_lookback_resumes_the_original_window_after_process_kill() {
+    for variable in [
+        "HOPPIN_TEST_INCREMENTAL_PREPARED",
+        "HOPPIN_TEST_INCREMENTAL_COMMITTED",
+    ] {
+        sqlite_atomic_lookback_resume_after_kill(variable);
+    }
+}
+
+#[cfg(feature = "fault-injection")]
+#[test]
+fn sqlite_atomic_lookback_fixes_upper_bound_before_the_first_page() {
+    let dir = std::env::temp_dir().join(format!("hoppin-window-start-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let url = format!("sqlite://{}?mode=rwc", dir.join("db.sqlite").display());
+    sql(
+        &url,
+        &[
+            "CREATE TABLE source (id INTEGER PRIMARY KEY, stamp TEXT NOT NULL)",
+            "CREATE TABLE target (id INTEGER PRIMARY KEY, stamp TEXT NOT NULL)",
+            "INSERT INTO source VALUES (1,'2026-12-21 12:00:00')",
+        ],
+    );
+    let def = dir.join("pipeline.toml");
+    std::fs::write(
+        &def,
+        format!(
+            r#"
+[[steps]]
+name = 'input'
+type = 'db-input'
+url = '{url}'
+table = 'source'
+incremental = 'stamp'
+lookback = '2h'
+[[steps]]
+name = 'output'
+type = 'db-output'
+url = '{url}'
+table = 'target'
+mode = 'upsert'
+keys = ['id']
+"#
+        ),
+    )
+    .unwrap();
+    let args = [
+        "run",
+        "--atomic-incremental",
+        "window-start",
+        "--batch-size",
+        "1",
+        def.to_str().unwrap(),
+    ];
+    let barrier = dir.join("window.barrier");
+    let mut child = Command::new(env!("CARGO_BIN_EXE_hoppin"))
+        .args(args)
+        .env("HOPPIN_TEST_INCREMENTAL_COMMITTED", &barrier)
+        .env("HOPPIN_TEST_INCREMENTAL_SEQUENCE", "1")
+        .spawn()
+        .unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while !barrier.exists() {
+        assert!(
+            child.try_wait().unwrap().is_none(),
+            "child stopped before window marker"
+        );
+        if std::time::Instant::now() >= deadline {
+            child.kill().unwrap();
+            child.wait().unwrap();
+            panic!("no window marker");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    child.kill().unwrap();
+    child.wait().unwrap();
+    sql(
+        &url,
+        &["INSERT INTO source VALUES (2,'2026-12-21 13:00:00')"],
+    );
+    let run = || {
+        let (code, out, err) = hoppin(&args);
+        assert_eq!(code, Some(0), "{out}{err}");
+    };
+    let export = || {
+        let (code, out, err) = hoppin(&[
+            "db",
+            "export",
+            "--url",
+            &url,
+            "--query",
+            "SELECT id FROM target ORDER BY id",
+        ]);
+        assert_eq!(code, Some(0), "{out}{err}");
+        out.replace("\r\n", "\n")
+    };
+    run();
+    assert_eq!(export(), "id\n1\n");
+    run();
+    assert_eq!(export(), "id\n1\n2\n");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn sqlite_atomic_lookback_rejects_unsafe_inputs_before_writing() {
+    for scenario in [
+        "append",
+        "no-key",
+        "wrong-key",
+        "null",
+        "noncanonical",
+        "numeric",
+        "text-key",
+        "changed-key",
+    ] {
+        let dir = std::env::temp_dir().join(format!(
+            "hoppin-window-unsafe-{}-{scenario}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let url = format!("sqlite://{}?mode=rwc", dir.join("db.sqlite").display());
+        let target = if scenario == "no-key" {
+            "CREATE TABLE target (id INTEGER, stamp TEXT)"
+        } else {
+            "CREATE TABLE target (id INTEGER PRIMARY KEY, stamp TEXT)"
+        };
+        let value = match scenario {
+            "null" => "NULL",
+            "noncanonical" => "'2026-12-21T10:00:00'",
+            "numeric" => "123",
+            _ => "'2026-12-21 10:00:00'",
+        };
+        let source_type = if scenario == "numeric" {
+            "INTEGER"
+        } else {
+            "TEXT"
+        };
+        let id_type = if scenario == "text-key" {
+            "TEXT"
+        } else {
+            "INTEGER"
+        };
+        sql(
+            &url,
+            &[
+                &format!("CREATE TABLE source (id {id_type} PRIMARY KEY, stamp {source_type})"),
+                target,
+                &format!("INSERT INTO source VALUES (1, {value})"),
+            ],
+        );
+        let def = dir.join("pipeline.toml");
+        let mode = if scenario == "append" {
+            ""
+        } else if scenario == "wrong-key" {
+            "mode = 'upsert'\nkeys = ['stamp']"
+        } else {
+            "mode = 'upsert'\nkeys = ['id']"
+        };
+        let transform = if scenario == "changed-key" {
+            "[[steps]]\nname = 'change'\ntype = 'map'\ncolumn = 'id'\nvalues = { '1' = '2' }\n"
+        } else {
+            ""
+        };
+        std::fs::write(
+            &def,
+            format!(
+                r#"
+[[steps]]
+name = 'input'
+type = 'db-input'
+url = '{url}'
+table = 'source'
+incremental = 'stamp'
+lookback = '2h'
+{transform}
+[[steps]]
+name = 'output'
+type = 'db-output'
+url = '{url}'
+table = 'target'
+{mode}
+"#
+            ),
+        )
+        .unwrap();
+        let (code, out, err) = hoppin(&[
+            "run",
+            "--atomic-incremental",
+            "unsafe",
+            "--batch-size",
+            "1",
+            def.to_str().unwrap(),
+        ]);
+        assert_eq!(code, Some(1), "{scenario}: {out}{err}");
+        let (code, out, err) = hoppin(&[
+            "db",
+            "export",
+            "--url",
+            &url,
+            "--query",
+            "SELECT COUNT(*) AS n FROM target",
+        ]);
+        assert_eq!(code, Some(0), "{scenario}: {out}{err}");
+        assert_eq!(out.replace("\r\n", "\n"), "n\n0\n", "{scenario}");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[cfg(feature = "fault-injection")]
+fn live_atomic_lookback_recovers_across_a_window(
+    url: String,
+    label: &str,
+    timestamp_type: &str,
+    engine: &str,
+) {
+    let dir = std::env::temp_dir().join(format!("hoppin-window-{label}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let source = format!("hoppin_win_src_{}", std::process::id());
+    let target = format!("hoppin_win_dst_{}", std::process::id());
+    let job = format!("hoppin_win_job_{}", std::process::id());
+    sql(
+        &url,
+        &[
+            &format!(
+                "CREATE TABLE {source} (id INTEGER PRIMARY KEY, stamp {timestamp_type} NOT NULL, payload TEXT NOT NULL){engine}"
+            ),
+            &format!(
+                "CREATE TABLE {target} (id INTEGER PRIMARY KEY, stamp {timestamp_type} NOT NULL, payload TEXT NOT NULL){engine}"
+            ),
+            &format!(
+                "INSERT INTO {source} VALUES (10,'2026-12-21 12:00:00','a'),(20,'2026-12-21 12:00:00','b')"
+            ),
+        ],
+    );
+    let def = dir.join("pipeline.toml");
+    std::fs::write(
+        &def,
+        format!(
+            r#"
+[[steps]]
+name = 'input'
+type = 'db-input'
+url = '{url}'
+table = '{source}'
+incremental = 'stamp'
+lookback = '2h'
+[[steps]]
+name = 'output'
+type = 'db-output'
+url = '{url}'
+table = '{target}'
+mode = 'upsert'
+keys = ['id']
+"#
+        ),
+    )
+    .unwrap();
+    let args = [
+        "run",
+        "--atomic-incremental",
+        &job,
+        "--batch-size",
+        "2",
+        def.to_str().unwrap(),
+    ];
+    let run = || {
+        let (code, out, err) = hoppin(&args);
+        assert_eq!(code, Some(0), "{out}{err}");
+    };
+    let export = |query: &str| {
+        let (code, out, err) = hoppin(&["db", "export", "--url", &url, "--query", query]);
+        assert_eq!(code, Some(0), "{out}{err}");
+        out.replace("\r\n", "\n")
+    };
+    run();
+    sql(
+        &url,
+        &[&format!(
+            "INSERT INTO {source} VALUES (1,'2026-12-21 10:45:00','late1'),(5,'2026-12-21 11:01:00','late2'),(30,'2026-12-21 12:30:00','new')"
+        )],
+    );
+    use sha2::{Digest, Sha256};
+    let digest = Sha256::digest(job.as_bytes())
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect::<String>();
+    let count = export(&format!(
+        "SELECT COUNT(*) AS n FROM hoppin_recovery_commits WHERE marker LIKE 'incremental:{digest}:%'"
+    ));
+    let sequence = count.lines().nth(1).unwrap().parse::<u64>().unwrap() + 2;
+    let barrier = dir.join("committed.barrier");
+    let mut child = Command::new(env!("CARGO_BIN_EXE_hoppin"))
+        .args(args)
+        .env("HOPPIN_TEST_INCREMENTAL_COMMITTED", &barrier)
+        .env("HOPPIN_TEST_INCREMENTAL_SEQUENCE", sequence.to_string())
+        .spawn()
+        .unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while !barrier.exists() {
+        assert!(
+            child.try_wait().unwrap().is_none(),
+            "child stopped before committed barrier"
+        );
+        if std::time::Instant::now() >= deadline {
+            child.kill().unwrap();
+            child.wait().unwrap();
+            panic!("no barrier");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    child.kill().unwrap();
+    child.wait().unwrap();
+    sql(
+        &url,
+        &[&format!(
+            "INSERT INTO {source} VALUES (0,'2026-12-21 11:00:00','behind-page'),(40,'2026-12-21 13:00:00','after-upper')"
+        )],
+    );
+    run();
+    assert_eq!(
+        export(&format!("SELECT id FROM {target} ORDER BY id")),
+        "id\n1\n5\n10\n20\n30\n"
+    );
+    run();
+    assert_eq!(
+        export(&format!("SELECT id FROM {target} ORDER BY id")),
+        "id\n0\n1\n5\n10\n20\n30\n40\n"
+    );
+    run();
+    assert_eq!(
+        export(&format!("SELECT id FROM {target} ORDER BY id")),
+        "id\n0\n1\n5\n10\n20\n30\n40\n"
+    );
+    sql(
+        &url,
+        &[
+            &format!("DROP TABLE {target}"),
+            &format!("DROP TABLE {source}"),
+        ],
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[cfg(feature = "fault-injection")]
+#[test]
+fn postgres_atomic_lookback_recovers_across_a_window() {
+    if let Ok(url) = std::env::var("HOPPIN_TEST_POSTGRES_URL") {
+        live_atomic_lookback_recovers_across_a_window(url, "postgres", "TIMESTAMP", "");
+    } else {
+        eprintln!("skipping: HOPPIN_TEST_POSTGRES_URL is not set");
+    }
+}
+
+#[cfg(feature = "fault-injection")]
+#[test]
+fn mysql_atomic_lookback_recovers_across_a_window() {
+    if let Ok(url) = std::env::var("HOPPIN_TEST_MYSQL_URL") {
+        live_atomic_lookback_recovers_across_a_window(url, "mysql", "DATETIME", " ENGINE=InnoDB");
+    } else {
+        eprintln!("skipping: HOPPIN_TEST_MYSQL_URL is not set");
+    }
+}
+
+#[test]
+fn sqlite_atomic_lookback_can_extend_an_existing_atomic_upsert() {
+    let dir = std::env::temp_dir().join(format!("hoppin-window-migrate-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let url = format!("sqlite://{}?mode=rwc", dir.join("db.sqlite").display());
+    sql(
+        &url,
+        &[
+            "CREATE TABLE source (id INTEGER PRIMARY KEY, stamp TEXT NOT NULL)",
+            "CREATE TABLE target (id INTEGER PRIMARY KEY, stamp TEXT NOT NULL)",
+            "INSERT INTO source VALUES (10,'2026-12-21 12:00:00')",
+        ],
+    );
+    let def = dir.join("pipeline.toml");
+    let pipeline = format!(
+        r#"
+[[steps]]
+name = 'input'
+type = 'db-input'
+url = '{url}'
+table = 'source'
+incremental = 'stamp'
+[[steps]]
+name = 'output'
+type = 'db-output'
+url = '{url}'
+table = 'target'
+mode = 'upsert'
+keys = ['id']
+"#
+    );
+    std::fs::write(&def, &pipeline).unwrap();
+    let args = [
+        "run",
+        "--atomic-incremental",
+        "upgrade",
+        "--batch-size",
+        "1",
+        def.to_str().unwrap(),
+    ];
+    let run = || {
+        let (code, out, err) = hoppin(&args);
+        assert_eq!(code, Some(0), "{out}{err}");
+    };
+    run();
+    sql(
+        &url,
+        &["INSERT INTO source VALUES (1,'2026-12-21 11:00:00')"],
+    );
+    std::fs::write(
+        &def,
+        pipeline.replace(
+            "incremental = 'stamp'",
+            "incremental = 'stamp'\nlookback = '2h'",
+        ),
+    )
+    .unwrap();
+    run();
+    let (code, out, err) = hoppin(&[
+        "db",
+        "export",
+        "--url",
+        &url,
+        "--query",
+        "SELECT id FROM target ORDER BY id",
+    ]);
+    assert_eq!(code, Some(0), "{out}{err}");
+    assert_eq!(out.replace("\r\n", "\n"), "id\n1\n10\n");
+    run();
+    let (code, out, err) = hoppin(&[
+        "db",
+        "export",
+        "--url",
+        &url,
+        "--query",
+        "SELECT COUNT(*) AS n FROM target",
+    ]);
+    assert_eq!(code, Some(0), "{out}{err}");
+    assert_eq!(out.replace("\r\n", "\n"), "n\n2\n");
+    // An empty source must complete the window without moving H backwards.
+    // Deletions are not propagated; a later in-window row is still found.
+    sql(&url, &["DELETE FROM source"]);
+    run();
+    sql(
+        &url,
+        &["INSERT INTO source VALUES (2,'2026-12-21 11:30:00')"],
+    );
+    run();
+    let (code, out, err) = hoppin(&[
+        "db",
+        "export",
+        "--url",
+        &url,
+        "--query",
+        "SELECT id FROM target ORDER BY id",
+    ]);
+    assert_eq!(code, Some(0), "{out}{err}");
+    assert_eq!(out.replace("\r\n", "\n"), "id\n1\n2\n10\n");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn sqlite_atomic_lookback_rolls_back_a_failed_page_and_recovers() {
+    let dir = std::env::temp_dir().join(format!("hoppin-window-failed-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let url = format!("sqlite://{}?mode=rwc", dir.join("db.sqlite").display());
+    sql(
+        &url,
+        &[
+            "CREATE TABLE source (id INTEGER PRIMARY KEY, stamp TEXT NOT NULL, payload TEXT NOT NULL)",
+            "CREATE TABLE target (id INTEGER PRIMARY KEY, stamp TEXT NOT NULL, payload TEXT NOT NULL CHECK(payload <> 'bad'))",
+            "INSERT INTO source VALUES (1,'2026-12-21 12:00:00','good'), (2,'2026-12-21 12:00:00','bad'), (3,'2026-12-21 12:00:00','good')",
+        ],
+    );
+    let def = dir.join("pipeline.toml");
+    std::fs::write(
+        &def,
+        format!(
+            r#"
+[[steps]]
+name = 'input'
+type = 'db-input'
+url = '{url}'
+table = 'source'
+incremental = 'stamp'
+lookback = '2h'
+[[steps]]
+name = 'output'
+type = 'db-output'
+url = '{url}'
+table = 'target'
+mode = 'upsert'
+keys = ['id']
+"#
+        ),
+    )
+    .unwrap();
+    let args = [
+        "run",
+        "--atomic-incremental",
+        "failed-page",
+        "--batch-size",
+        "2",
+        def.to_str().unwrap(),
+    ];
+    let (code, out, err) = hoppin(&args);
+    assert_eq!(code, Some(1), "{out}{err}");
+    let export = || {
+        let (code, out, err) = hoppin(&[
+            "db",
+            "export",
+            "--url",
+            &url,
+            "--query",
+            "SELECT id FROM target ORDER BY id",
+        ]);
+        assert_eq!(code, Some(0), "{out}{err}");
+        out.replace("\r\n", "\n")
+    };
+    assert_eq!(export(), "id\n");
+    sql(&url, &["UPDATE source SET payload = 'fixed' WHERE id = 2"]);
+    let (code, out, err) = hoppin(&args);
+    assert_eq!(code, Some(0), "{out}{err}");
+    assert_eq!(export(), "id\n1\n2\n3\n");
+    let (code, out, err) = hoppin(&args);
+    assert_eq!(code, Some(0), "{out}{err}");
+    assert_eq!(export(), "id\n1\n2\n3\n");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn sqlite_atomic_lookback_handles_late_composite_keys() {
+    let dir = std::env::temp_dir().join(format!("hoppin-window-composite-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let url = format!("sqlite://{}?mode=rwc", dir.join("db.sqlite").display());
+    sql(
+        &url,
+        &[
+            "CREATE TABLE source (a INTEGER NOT NULL, b INTEGER NOT NULL, stamp TEXT NOT NULL, PRIMARY KEY (a,b))",
+            "CREATE TABLE target (a INTEGER NOT NULL, b INTEGER NOT NULL, stamp TEXT NOT NULL, PRIMARY KEY (a,b))",
+            "INSERT INTO source VALUES (1,1,'2026-12-21 12:00:00'),(1,3,'2026-12-21 12:00:00')",
+        ],
+    );
+    let def = dir.join("pipeline.toml");
+    std::fs::write(
+        &def,
+        format!(
+            r#"
+[[steps]]
+name = 'input'
+type = 'db-input'
+url = '{url}'
+table = 'source'
+incremental = 'stamp'
+lookback = '2h'
+[[steps]]
+name = 'output'
+type = 'db-output'
+url = '{url}'
+table = 'target'
+mode = 'upsert'
+keys = ['a','b']
+"#
+        ),
+    )
+    .unwrap();
+    let args = [
+        "run",
+        "--atomic-incremental",
+        "composite",
+        "--batch-size",
+        "1",
+        def.to_str().unwrap(),
+    ];
+    let run = || {
+        let (code, out, err) = hoppin(&args);
+        assert_eq!(code, Some(0), "{out}{err}");
+    };
+    run();
+    sql(
+        &url,
+        &["INSERT INTO source VALUES (1,2,'2026-12-21 12:00:00')"],
+    );
+    run();
+    run();
+    let (code, out, err) = hoppin(&[
+        "db",
+        "export",
+        "--url",
+        &url,
+        "--query",
+        "SELECT a,b FROM target ORDER BY a,b",
+    ]);
+    assert_eq!(code, Some(0), "{out}{err}");
+    assert_eq!(out.replace("\r\n", "\n"), "a,b\n1,1\n1,2\n1,3\n");
+    std::fs::remove_dir_all(dir).unwrap();
+}

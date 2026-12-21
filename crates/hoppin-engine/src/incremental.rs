@@ -3,17 +3,31 @@
 use hoppin_core::data::{Item, Value};
 use hoppin_core::sql::{Dialect, MergeMode};
 
-use crate::checkpoint::{Kind, Mark, Point, Saved, Settings};
+use crate::checkpoint::{Kind, Lookback, Mark, Point, Saved, Settings};
 use crate::db_step::{self, DbWriter, Write};
 use crate::definition::{PipelineDef, Route, StepKind};
 use crate::recovery::{connection_digest, step_digest};
 use crate::runner::{self, RunOptions};
 use crate::transform::Outcome;
 
-#[derive(serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 struct CommittedBatch {
     definition: String,
     mark: Mark,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    window: Option<CommittedWindow>,
+}
+
+/// A page committed inside a bounded lookback window. The previous watermark
+/// remains unchanged until the window completes. `mark` in the containing
+/// record is the last committed page position, not the watermark.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+struct CommittedWindow {
+    version: u8,
+    previous: Option<Mark>,
+    upper: Mark,
+    #[serde(default)]
+    start_only: bool,
 }
 
 #[derive(Default, serde::Serialize)]
@@ -68,12 +82,16 @@ pub fn run(
         table: Some(input_table),
         incremental: Some(column),
         incremental_key,
-        lookback: None,
+        lookback,
         nulls_every_run: false,
     } = &steps[0].kind
     else {
-        return Err("atomic incremental runs require a db-input table with incremental set, without lookback or incremental-nulls".into());
+        return Err("atomic incremental runs require a db-input table with incremental set, without incremental-nulls".into());
     };
+    let lookback = lookback.as_deref().map(Lookback::parse).transpose()?;
+    if matches!(lookback, Some(Lookback::Number(_))) {
+        return Err("atomic lookback requires a timestamp duration".into());
+    }
     let StepKind::DbOutput {
         url: output_url,
         table: output_table,
@@ -89,6 +107,9 @@ pub fn run(
             "atomic incremental runs require a db-output without truncate or staging".into(),
         );
     };
+    if lookback.is_some() && *mode != Some(MergeMode::Upsert) {
+        return Err("atomic lookback requires upsert output".into());
+    }
     if !supported(input_url) || !supported(output_url) {
         return Err(
             "atomic incremental runs require PostgreSQL, SQLite or MySQL at both ends".into(),
@@ -144,7 +165,7 @@ pub fn run(
             .primary_key(input_table)
             .await
             .map_err(|e| e.to_string())?;
-        let types = if input.dialect() == Dialect::MySql {
+        let types = if input.dialect() == Dialect::MySql || lookback.is_some() {
             input
                 .column_defs(input_table)
                 .await
@@ -161,6 +182,70 @@ pub fn run(
     };
     if pk.is_empty() || !pk.iter().all(|part| keys.contains(part)) {
         return Err("incremental-key must include the source table's full primary key".into());
+    }
+    if lookback.is_some() {
+        let column_def = mysql_types
+            .iter()
+            .find(|item| item.name.eq_ignore_ascii_case(column))
+            .ok_or("lookback timestamp column not found")?;
+        let declared = column_def.declared.to_ascii_lowercase();
+        let is_timestamp = match dialect {
+            Dialect::Sqlite => matches!(declared.as_str(), "text" | "timestamp" | "datetime"),
+            Dialect::Postgres => declared == "timestamp without time zone",
+            Dialect::MySql => declared.starts_with("datetime"),
+            _ => false,
+        };
+        if !is_timestamp {
+            return Err("atomic lookback requires a timestamp column without a time zone".into());
+        }
+        let (target_pk, target_types) = runtime.block_on(async {
+            let mut output = db_step::connect(output_url).await?;
+            let keys = output
+                .primary_key(output_table)
+                .await
+                .map_err(|e| e.to_string())?;
+            let types = output
+                .column_defs(output_table)
+                .await
+                .map_err(|e| e.to_string())?;
+            Ok::<_, String>((keys, types))
+        })?;
+        let output_keys = if write.keys.is_empty() {
+            &target_pk
+        } else {
+            &write.keys
+        };
+        let same = |a: &[String], b: &[String]| {
+            !a.is_empty()
+                && a.len() == b.len()
+                && a.iter()
+                    .all(|x| b.iter().any(|y| x.eq_ignore_ascii_case(y)))
+        };
+        if !write.update.is_empty() {
+            return Err("atomic lookback requires all non-key columns to be updated".into());
+        }
+        if !same(&pk, &target_pk) || !same(output_keys, &target_pk) {
+            return Err(
+                "atomic lookback requires matching source and destination primary keys".into(),
+            );
+        }
+        // Different text collations can make distinct source keys collide at
+        // the target. Until collation compatibility can be established,
+        // accept integer keys only and reject potential lossy conversions.
+        for key in &pk {
+            let kind = |defs: &[hoppin_db::ColumnDef]| {
+                defs.iter()
+                    .find(|field| field.name.eq_ignore_ascii_case(key))
+                    .map(|field| field.ty)
+            };
+            if kind(&mysql_types) != Some(hoppin_core::sql::ColumnType::Integer)
+                || kind(&target_types) != Some(hoppin_core::sql::ColumnType::Integer)
+            {
+                return Err(
+                    "atomic lookback currently requires integer primary keys at both ends".into(),
+                );
+            }
+        }
     }
     if dialect == Dialect::MySql {
         for cursor in std::iter::once(column).chain(&keys) {
@@ -180,16 +265,49 @@ pub fn run(
         key: keys,
         ..Settings::default()
     };
-    let definition = steps
-        .iter()
-        .map(|step| {
-            step_digest(step)
-                .ok_or_else(|| format!("step `{}` cannot be serialized losslessly", step.name))
-        })
-        .collect::<Result<Vec<_>, _>>()?
-        .join(":");
+    let definition_of = |steps: &[crate::definition::StepDef]| {
+        steps
+            .iter()
+            .map(|step| {
+                step_digest(step)
+                    .ok_or_else(|| format!("step `{}` cannot be serialized losslessly", step.name))
+            })
+            .collect::<Result<Vec<_>, _>>()
+            .map(|digests| digests.join(":"))
+    };
+    let definition = definition_of(&steps)?;
+    // An existing atomic upsert may opt into lookback without discarding its
+    // destination watermark. Only the removal of this one setting is allowed.
+    let legacy_definition = if lookback.is_some() {
+        let mut legacy = steps.clone();
+        if let StepKind::DbInput { lookback, .. } = &mut legacy[0].kind {
+            *lookback = None;
+        }
+        Some(definition_of(&legacy)?)
+    } else {
+        None
+    };
     let prefix = format!("incremental:{}:", connection_digest(name));
-    let (mut sequence, mut since) = latest(output_url, &prefix, &definition)?;
+    let (mut sequence, last) = latest(
+        output_url,
+        &prefix,
+        &definition,
+        legacy_definition.as_deref(),
+    )?;
+    if lookback.is_none() && last.as_ref().is_some_and(|batch| batch.window.is_some()) {
+        return Err("unfinished lookback window is not supported by this version".into());
+    }
+    let mut since = last.as_ref().and_then(|batch| {
+        if batch
+            .window
+            .as_ref()
+            .is_some_and(|window| window.start_only)
+        {
+            None
+        } else {
+            Some(batch.mark.clone())
+        }
+    });
     if let Some(mark) = &since
         && (mark.column != settings.column
             || !mark.key.iter().map(|part| &part.column).eq(&settings.key))
@@ -205,46 +323,187 @@ pub fn run(
         return Err("ordinary incremental checkpoint exists; use a fresh target and pipeline state for the atomic job".into());
     }
     let mut report = Report::default();
+    let source_column = |name: &str| format!("hoppin_input.{}", dialect.quote_ident(name));
+    let cursor_columns: Vec<_> = std::iter::once(column).chain(&settings.key).collect();
+    let projection = cursor_columns
+        .iter()
+        .map(|name| {
+            let ident = source_column(name);
+            match dialect {
+                Dialect::Sqlite => format!("CAST({ident} AS TEXT), typeof({ident})"),
+                Dialect::MySql => format!("CAST({ident} AS CHAR)"),
+                _ => format!("CAST({ident} AS TEXT)"),
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    let cursor_width = cursor_columns.len() * if dialect == Dialect::Sqlite { 2 } else { 1 };
+    let sorting = cursor_columns
+        .iter()
+        .map(|name| {
+            let column = source_column(name);
+            if dialect == Dialect::MySql {
+                format!("{column} ASC")
+            } else {
+                format!("{column} ASC NULLS FIRST")
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    let mut start_pending = lookback.is_some()
+        && last
+            .as_ref()
+            .and_then(|batch| batch.window.as_ref())
+            .is_none();
+    let window = if lookback.is_some() {
+        // Reject NULL cursor values before writing any page: ordering NULLs
+        // cannot be resumed using the tuple checkpoint.
+        let invalid = cursor_columns
+            .iter()
+            .map(|name| format!("{} IS NULL", source_column(name)))
+            .collect::<Vec<_>>()
+            .join(" OR ");
+        let query = format!(
+            "SELECT * FROM {} AS hoppin_input WHERE {invalid} LIMIT 1",
+            dialect.quote_name(input_table)
+        );
+        let mut check = db_step::open_source(input_url, Some(&query), None, None)?;
+        if check.next_item().map_err(|e| e.to_string())?.is_some() {
+            return Err(
+                "atomic lookback requires non-NULL timestamp and primary key values".into(),
+            );
+        }
+        drop(check);
+        if dialect == Dialect::Sqlite {
+            // SQLite TEXT timestamps are ordered lexically. Validate every
+            // value before any commit so mixed separators, storage classes,
+            // offsets, or invalid dates cannot change the cursor order.
+            let col = source_column(column);
+            let query = format!(
+                "SELECT CAST({col} AS TEXT), typeof({col}) FROM {} AS hoppin_input",
+                dialect.quote_name(input_table)
+            );
+            let mut values = db_step::open_source(input_url, Some(&query), None, None)?;
+            while let Some(item) = values.next_item().map_err(|e| e.to_string())? {
+                let Item::Row(row) = item else {
+                    return Err("source rejected a timestamp".into());
+                };
+                match row.values.as_slice() {
+                    [Value::Text(value), Value::Text(storage)]
+                        if storage == "text" && sqlite_timestamp(value) => {}
+                    _ => {
+                        return Err(
+                            "atomic lookback requires canonical SQLite TEXT timestamps".into()
+                        );
+                    }
+                }
+            }
+        }
+        if let Some(active) = last.as_ref().and_then(|batch| batch.window.clone()) {
+            if active.previous.as_ref().is_some_and(|m| {
+                m.column != settings.column || !m.key.iter().map(|k| &k.column).eq(&settings.key)
+            }) || active.upper.column != settings.column
+                || !active.upper.key.iter().map(|k| &k.column).eq(&settings.key)
+            {
+                return Err("saved lookback window columns differ from the source order".into());
+            }
+            Some(active)
+        } else {
+            // Choose U in the database's own tuple order. Retain H when no
+            // current source row sorts after it, even if H was deleted.
+            let previous = since.take();
+            let previous_point = Point::new(&steps[0].name, settings.clone(), previous.clone());
+            let after = previous_point.condition(
+                source_column,
+                |v, _| dialect.quote_str(v),
+                str::to_owned,
+            )?;
+            let where_after = after.map_or(String::new(), |value| format!(" WHERE {value}"));
+            let descending = cursor_columns
+                .iter()
+                .map(|name| format!("{} DESC", source_column(name)))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let query = format!(
+                "SELECT *, {projection} FROM {} AS hoppin_input{where_after} ORDER BY {descending} LIMIT 1",
+                dialect.quote_name(input_table)
+            );
+            let mut source = db_step::open_source(input_url, Some(&query), None, None)?;
+            let candidate = match source.next_item().map_err(|e| e.to_string())? {
+                Some(Item::Row(mut row)) => {
+                    let width = row
+                        .values
+                        .len()
+                        .checked_sub(cursor_width)
+                        .ok_or("source omitted cursor columns")?;
+                    Some(cursor_mark(
+                        row.values.split_off(width),
+                        &cursor_columns,
+                        dialect,
+                        &mysql_types,
+                    )?)
+                }
+                Some(_) => return Err("source rejected a row before the checkpoint".into()),
+                None => None,
+            };
+            drop(source);
+            let Some(upper) = candidate.or_else(|| previous.clone()) else {
+                return Ok(report);
+            };
+            if hoppin_core::date::parse_timestamp(&upper.value).is_none() {
+                return Err("atomic lookback requires parseable timestamp values".into());
+            }
+            Some(CommittedWindow {
+                version: 1,
+                previous,
+                upper,
+                start_only: true,
+            })
+        }
+    } else {
+        None
+    };
     loop {
         let point = Point::new(&steps[0].name, settings.clone(), since);
-        let source_column = |name: &str| format!("hoppin_input.{}", dialect.quote_ident(name));
-        let condition = point.condition(
+        let mut predicates = Vec::new();
+        if let Some(condition) = point.condition(
             source_column,
             |value, _| dialect.quote_str(value),
             str::to_owned,
-        )?;
-        let sorting = std::iter::once(column)
-            .chain(&settings.key)
-            .map(|name| {
-                let column = source_column(name);
-                if dialect == Dialect::MySql {
-                    format!("{column} ASC")
-                } else {
-                    format!("{column} ASC NULLS FIRST")
-                }
-            })
-            .collect::<Vec<_>>()
-            .join(", ");
-        let filter = condition.map_or(String::new(), |sql| format!(" WHERE {sql}"));
-        let cursor_columns: Vec<_> = std::iter::once(column).chain(&settings.key).collect();
-        let projection = cursor_columns
-            .iter()
-            .map(|name| {
-                let ident = source_column(name);
-                match dialect {
-                    Dialect::Sqlite => format!("CAST({ident} AS TEXT), typeof({ident})"),
-                    Dialect::MySql => format!("CAST({ident} AS CHAR)"),
-                    _ => format!("CAST({ident} AS TEXT)"),
-                }
-            })
-            .collect::<Vec<_>>()
-            .join(", ");
+        )? {
+            predicates.push(condition);
+        }
+        if let Some(active) = &window {
+            let mut lower_settings = settings.clone();
+            lower_settings.lookback = lookback.clone();
+            let lower = Point::new(&steps[0].name, lower_settings, active.previous.clone());
+            if let Some(condition) = lower.condition(
+                source_column,
+                |value, _| dialect.quote_str(value),
+                str::to_owned,
+            )? {
+                predicates.push(condition);
+            }
+            let upper = Point::new(&steps[0].name, settings.clone(), Some(active.upper.clone()));
+            let condition = upper
+                .condition(
+                    source_column,
+                    |value, _| dialect.quote_str(value),
+                    str::to_owned,
+                )?
+                .ok_or("lookback upper bound missing")?;
+            predicates.push(format!("NOT ({condition})"));
+        }
+        let filter = if predicates.is_empty() {
+            String::new()
+        } else {
+            format!(" WHERE {}", predicates.join(" AND "))
+        };
         let query = format!(
             "SELECT *, {projection} FROM {} AS hoppin_input{filter} ORDER BY {sorting} LIMIT {batch_size}",
             dialect.quote_name(input_table)
         );
         let mut source = db_step::open_source(input_url, Some(&query), None, None)?;
-        let cursor_width = cursor_columns.len() * if dialect == Dialect::Sqlite { 2 } else { 1 };
         let mut schema = source.schema().clone();
         let width = schema
             .fields
@@ -252,10 +511,65 @@ pub fn run(
             .checked_sub(cursor_width)
             .ok_or("source omitted cursor columns")?;
         schema.fields.truncate(width);
+        let input_schema = schema.clone();
         for transform in &mut transforms {
             schema = transform
                 .output_schema(&schema)
                 .map_err(|error| error.to_string())?;
+        }
+        let key_positions = if window.is_some() {
+            pk.iter()
+                .map(|key| {
+                    let input = input_schema
+                        .index_of(key)
+                        .ok_or_else(|| format!("source primary key `{key}` is missing"))?;
+                    let output = schema
+                        .index_of(key)
+                        .ok_or_else(|| format!("transform removed primary key `{key}`"))?;
+                    Ok((input, output))
+                })
+                .collect::<Result<Vec<_>, String>>()?
+        } else {
+            Vec::new()
+        };
+        if start_pending {
+            // Persist H and U before the first page. This marker commits no
+            // output rows, but reserves the sequence and fixes the window if
+            // the process stops before a later page can commit.
+            drop(source);
+            let active = window.as_ref().ok_or("lookback window missing")?;
+            sequence = sequence
+                .checked_add(1)
+                .ok_or("incremental batch number exhausted")?;
+            let identity = serde_json::to_string(&CommittedBatch {
+                definition: definition.clone(),
+                mark: active.upper.clone(),
+                window: Some(active.clone()),
+            })
+            .map_err(|e| e.to_string())?;
+            let marker = format!("{prefix}{sequence:020}");
+            let mut writer = DbWriter::start_with_identity(
+                output_url,
+                output_table,
+                write.clone(),
+                &steps[0].name,
+                Some((marker, identity)),
+            );
+            if writer.begin(&schema).is_err() {
+                return Err(writer.failure());
+            }
+            #[cfg(feature = "fault-injection")]
+            if writer.prepare().is_err() {
+                return Err(writer.failure());
+            }
+            #[cfg(feature = "fault-injection")]
+            pause("HOPPIN_TEST_INCREMENTAL_PREPARED", sequence)?;
+            writer.commit()?;
+            #[cfg(feature = "fault-injection")]
+            pause("HOPPIN_TEST_INCREMENTAL_COMMITTED", sequence)?;
+            start_pending = false;
+            since = None;
+            continue;
         }
         let mut rows = Vec::new();
         let mut position = None;
@@ -263,42 +577,19 @@ pub fn run(
             let Item::Row(mut row) = item else {
                 return Err("source rejected a row before the checkpoint".into());
             };
-            let mut bookmark = row.values.split_off(width).into_iter();
-            let mut parts = cursor_columns.iter().map(|column| {
-                let Some(Value::Text(value)) = bookmark.next() else {
-                    return Err(format!("incremental cursor column `{column}` must have a non-NULL value"));
-                };
-                if value.contains('\0') {
-                    return Err(format!("incremental cursor column `{column}` contains a NUL byte"));
-                }
-                let kind = if dialect == Dialect::Sqlite {
-                    match bookmark.next() {
-                        Some(Value::Text(storage)) if storage == "text" => Kind::Text,
-                        Some(Value::Text(storage)) if storage == "integer" => Kind::Number,
-                        _ => return Err(format!("SQLite incremental cursor column `{column}` must contain an integer or text")),
-                    }
-                } else if dialect == Dialect::MySql {
-                    mysql_types.iter()
-                        .find(|def| def.name.eq_ignore_ascii_case(column))
-                        .and_then(|def| mysql_cursor_kind(&def.declared))
-                        .ok_or_else(|| format!("unsupported MySQL incremental cursor column `{column}`"))?
-                } else {
-                    Kind::Text
-                };
-                Ok(Saved { column: (*column).clone(), value: Some(value), kind })
-            });
-            let first = parts.next().expect("incremental column")?;
-            let mark = Mark {
-                column: first.column,
-                kind: first.kind,
-                value: first.value.expect("non-null value"),
-                key: parts.collect::<Result<_, _>>()?,
-            };
-            validate_mark(&mark)?;
+            let bookmark = row.values.split_off(width);
+            let mark = cursor_mark(bookmark, &cursor_columns, dialect, &mysql_types)?;
+            if window.is_some() && hoppin_core::date::parse_timestamp(&mark.value).is_none() {
+                return Err("atomic lookback requires parseable timestamp values".into());
+            }
             if position.as_ref().or(point.since.as_ref()) == Some(&mark) {
                 return Err("source cursor did not advance".into());
             }
             position = Some(mark);
+            let original_keys: Vec<_> = key_positions
+                .iter()
+                .map(|(input, _)| row.values[*input].clone())
+                .collect();
             for transform in &mut transforms {
                 row = match transform.apply(row).map_err(|e| e.to_string())? {
                     Outcome::Keep(row) => row,
@@ -310,11 +601,30 @@ pub fn run(
                     _ => return Err("incremental transform must produce one row".into()),
                 };
             }
+            if key_positions
+                .iter()
+                .zip(&original_keys)
+                .any(|((_, output), original)| row.values.get(*output) != Some(original))
+            {
+                return Err("atomic lookback transforms must preserve primary key values".into());
+            }
             rows.push(row);
         }
         drop(source);
-        let Some(mark) = position else {
-            return Ok(report);
+        let complete = window.is_some() && rows.len() < batch_size;
+        let mark = match (position, &window, complete) {
+            (Some(_), Some(active), true) => active.upper.clone(),
+            (None, Some(active), true) => active.upper.clone(),
+            (Some(mark), _, _) => mark,
+            (None, _, _) => return Ok(report),
+        };
+        let saved_window = if complete {
+            None
+        } else {
+            window.clone().map(|mut active| {
+                active.start_only = false;
+                active
+            })
         };
         sequence = sequence
             .checked_add(1)
@@ -322,6 +632,7 @@ pub fn run(
         let identity = serde_json::to_string(&CommittedBatch {
             definition: definition.clone(),
             mark: mark.clone(),
+            window: saved_window,
         })
         .map_err(|e| e.to_string())?;
         let marker = format!("{prefix}{sequence:020}");
@@ -350,8 +661,76 @@ pub fn run(
         #[cfg(feature = "fault-injection")]
         pause("HOPPIN_TEST_INCREMENTAL_COMMITTED", sequence)?;
         report.batches += 1;
+        if complete {
+            return Ok(report);
+        }
         since = Some(mark);
     }
+}
+
+/// Only representations whose lexical order is the timestamp order are
+/// admitted for SQLite. Fractions may have one to nine decimal digits.
+fn sqlite_timestamp(value: &str) -> bool {
+    let Some(timestamp) = hoppin_core::date::parse_timestamp(value) else {
+        return false;
+    };
+    let canonical = timestamp.to_string();
+    if value.get(..19) != canonical.get(..19) {
+        return false;
+    }
+    match value.get(19..) {
+        Some("") => true,
+        Some(rest) => rest.strip_prefix('.').is_some_and(|digits| {
+            !digits.is_empty() && digits.len() <= 9 && digits.bytes().all(|b| b.is_ascii_digit())
+        }),
+        None => false,
+    }
+}
+
+/// Decode the cursor columns projected as text by the source query. SQLite
+/// includes storage classes so numeric keys retain numeric ordering.
+fn cursor_mark(
+    bookmark: Vec<Value>,
+    columns: &[&String],
+    dialect: Dialect,
+    mysql_types: &[hoppin_db::ColumnDef],
+) -> Result<Mark, String> {
+    let mut bookmark = bookmark.into_iter();
+    let mut parts = columns.iter().map(|column| {
+        let Some(Value::Text(value)) = bookmark.next() else {
+            return Err(format!("incremental cursor column `{column}` must have a non-NULL value"));
+        };
+        if value.contains('\0') {
+            return Err(format!("incremental cursor column `{column}` contains a NUL byte"));
+        }
+        let kind = if dialect == Dialect::Sqlite {
+            match bookmark.next() {
+                Some(Value::Text(storage)) if storage == "text" => Kind::Text,
+                Some(Value::Text(storage)) if storage == "integer" => Kind::Number,
+                _ => return Err(format!("SQLite incremental cursor column `{column}` must contain an integer or text")),
+            }
+        } else if dialect == Dialect::MySql {
+            mysql_types.iter()
+                .find(|def| def.name.eq_ignore_ascii_case(column))
+                .and_then(|def| mysql_cursor_kind(&def.declared))
+                .ok_or_else(|| format!("unsupported MySQL incremental cursor column `{column}`"))?
+        } else {
+            Kind::Text
+        };
+        Ok(Saved { column: (*column).clone(), value: Some(value), kind })
+    });
+    let first = parts.next().ok_or("incremental cursor has no columns")??;
+    let mark = Mark {
+        column: first.column,
+        kind: first.kind,
+        value: first.value.ok_or("incremental cursor is NULL")?,
+        key: parts.collect::<Result<_, _>>()?,
+    };
+    if bookmark.next().is_some() {
+        return Err("source returned unexpected cursor columns".into());
+    }
+    validate_mark(&mark)?;
+    Ok(mark)
 }
 
 fn validate_mark(mark: &Mark) -> Result<(), String> {
@@ -391,7 +770,12 @@ fn pause(variable: &str, sequence: u64) -> Result<(), String> {
     Ok(())
 }
 
-fn latest(url: &str, prefix: &str, definition: &str) -> Result<(u64, Option<Mark>), String> {
+fn latest(
+    url: &str,
+    prefix: &str,
+    definition: &str,
+    legacy_definition: Option<&str>,
+) -> Result<(u64, Option<CommittedBatch>), String> {
     db_step::runtime()?.block_on(async {
         let mut db = db_step::connect(url).await?;
         let dialect = db.dialect();
@@ -410,17 +794,104 @@ fn latest(url: &str, prefix: &str, definition: &str) -> Result<(u64, Option<Mark
             .and_then(|suffix| suffix.parse().ok()).filter(|seq| *seq > 0)
             .ok_or("invalid incremental batch sequence")?;
         let batch: CommittedBatch = serde_json::from_str(identity).map_err(|e| e.to_string())?;
-        if batch.definition != definition {
+        if batch.definition != definition
+            && !(batch.window.is_none() && legacy_definition == Some(batch.definition.as_str()))
+        {
             return Err("pipeline differs from the incremental job already committed to this destination".into());
         }
-        validate_mark(&batch.mark)?;
-        Ok((sequence, Some(batch.mark)))
+        validate_batch(&batch)?;
+        Ok((sequence, Some(batch)))
     })
+}
+
+fn validate_batch(batch: &CommittedBatch) -> Result<(), String> {
+    validate_mark(&batch.mark)?;
+    if let Some(window) = &batch.window {
+        if window.version != 1 {
+            return Err("unsupported incremental window version".into());
+        }
+        validate_mark(&window.upper)?;
+        let same_columns = |mark: &Mark| {
+            mark.column == batch.mark.column
+                && mark.key.iter().map(|key| &key.column).eq(batch
+                    .mark
+                    .key
+                    .iter()
+                    .map(|key| &key.column))
+        };
+        if !same_columns(&window.upper) || (window.start_only && batch.mark != window.upper) {
+            return Err("invalid incremental window bounds".into());
+        }
+        if let Some(previous) = &window.previous {
+            validate_mark(previous)?;
+            if !same_columns(previous) {
+                return Err("invalid incremental window bounds".into());
+            }
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
 mod mysql_cursor_tests {
-    use super::{Kind, mysql_cursor_kind};
+    use super::{
+        CommittedBatch, CommittedWindow, Kind, Mark, Saved, mysql_cursor_kind, sqlite_timestamp,
+        validate_batch,
+    };
+
+    #[test]
+    fn sqlite_timestamp_requires_lexically_ordered_representation() {
+        for value in [
+            "2026-12-21 00:00:00",
+            "2026-12-21 00:00:00.0",
+            "2026-12-21 00:00:00.123456789",
+        ] {
+            assert!(sqlite_timestamp(value), "{value}");
+        }
+        for value in [
+            "2026-12-21T00:00:00",
+            "2026-12-21 00:00:00Z",
+            "2026-02-30 00:00:00",
+            "2026-12-21 00:00:00.1234567890",
+            "2026-12-21",
+        ] {
+            assert!(!sqlite_timestamp(value), "{value}");
+        }
+    }
+
+    #[test]
+    fn old_checkpoints_remain_readable_and_unknown_windows_fail_closed() {
+        let mark = Mark {
+            column: "stamp".into(),
+            value: "2026-12-21 12:00:00".into(),
+            kind: Kind::Text,
+            key: vec![Saved {
+                column: "id".into(),
+                value: Some("1".into()),
+                kind: Kind::Number,
+            }],
+        };
+        let old = CommittedBatch {
+            definition: "pipeline".into(),
+            mark: mark.clone(),
+            window: None,
+        };
+        let json = serde_json::to_string(&old).unwrap();
+        assert!(!json.contains("window"));
+        let mut decoded: CommittedBatch = serde_json::from_str(&json).unwrap();
+        assert!(validate_batch(&decoded).is_ok());
+        decoded.window = Some(CommittedWindow {
+            version: 2,
+            previous: None,
+            upper: mark.clone(),
+            start_only: true,
+        });
+        assert!(validate_batch(&decoded).is_err());
+        let window = decoded.window.as_mut().unwrap();
+        window.version = 1;
+        window.upper.key[0].column = "different".into();
+        assert!(validate_batch(&decoded).is_err());
+    }
 
     #[test]
     fn only_losslessly_representable_cursor_types_are_allowed() {
