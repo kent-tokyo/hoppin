@@ -126,6 +126,7 @@ impl LocalPreview<'_> {
             | StepKind::Cast { .. }
             | StepKind::Filter { .. }
             | StepKind::HopRowStatus { .. }
+            | StepKind::HopYearGuard { .. }
             | StepKind::Calc { .. }
             | StepKind::Map { .. }
             | StepKind::IfNull { .. }
@@ -1859,6 +1860,15 @@ fn map_text(k: &StepKind, f: &mut impl FnMut(&str) -> String) -> StepKind {
             otherwise: otherwise.clone(),
             string_fields: string_fields.clone(),
         },
+        StepKind::HopYearGuard {
+            field,
+            year,
+            footer_values,
+        } => StepKind::HopYearGuard {
+            field: field.clone(),
+            year: f(year),
+            footer_values: footer_values.clone(),
+        },
         StepKind::Calc { columns } => StepKind::Calc {
             columns: columns.iter().map(|(a, b)| (f(a), f(b))).collect(),
         },
@@ -2636,6 +2646,14 @@ pub(crate) fn transform(step: &StepDef) -> Result<Option<Box<dyn Transform + Sen
             string_fields,
         } => Some(Box::new(
             crate::hop_row_status::HopRowStatus::new(cases, otherwise, string_fields)
+                .map_err(|e| format!("step `{}`: {e}", step.name))?,
+        )),
+        StepKind::HopYearGuard {
+            field,
+            year,
+            footer_values,
+        } => Some(Box::new(
+            crate::hop_year_guard::HopYearGuard::new(field, year, footer_values)
                 .map_err(|e| format!("step `{}`: {e}", step.name))?,
         )),
         StepKind::Calc { columns } => Some(Box::new(

@@ -70,6 +70,7 @@ In the editor, select a step and open **Data flow → Column lineage** to trace 
 | `cast` | `columns = { "amount" = "decimal(12,2)" }`: `string`, `integer`, `decimal(p,s)`, `float`, `boolean`, `date`, `timestamp`; a value that does not fit rejects the row. `integer` and `decimal` also take scientific notation (`1.5E+05`), exactly |
 | `filter` | `condition`: keep matching rows |
 | `hop-row-status` | Ordered `cases` and `otherwise` set `continue`, `skip`, or `error`. `string-fields` requires String schema for JavaScript text comparisons. |
+| `hop-year-guard` | `field`, `year`, optional `footer-values`: require a real `YYYY/MM/DD` or `YYYY-MM-DD`, keep the configured year, skip other years and named footer rows, and stop on missing or invalid dates. |
 | `calc` | `columns = { "税込" = "round(金額 * 1.1)" }`: set columns from [expressions](#expressions); an existing column is replaced, a new one is added at the end; later columns can use earlier ones |
 | `map` | `column`, `values = { "A" = "法人", "B" = "個人" }`; `to` (write to this column instead), `default` (for values not in the table; without it the value is kept, or empty with `to`). The key `""` matches empty values |
 | `if-null` | `columns = { "備考" = "なし", "数量" = "0" }` and / or `all = "0"`: fill empty values; the value is converted to the column's type (a value that does not fit stops the run before it starts) |

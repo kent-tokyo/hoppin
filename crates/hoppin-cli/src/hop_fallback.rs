@@ -137,6 +137,7 @@ impl Policy {
         config: &Path,
         env: &[PathBuf],
         generator: bool,
+        year_policy: Option<&crate::hop_year_policy::Policy>,
     ) -> Result<Self, String> {
         let data =
             std::fs::read_to_string(config).map_err(|e| format!("{}: {e}", config.display()))?;
@@ -203,7 +204,7 @@ impl Policy {
                     return Err("fallback notification must call Rest exactly once".into());
                 }
                 let mut pipeline =
-                    hoppin_hop::import::import_with_generator_values(notification, env, generator)?
+                    crate::hop_cmd::import_pipeline(notification, env, generator, year_policy)?
                         .definition;
                 configure_notification(&mut pipeline)?;
             }
@@ -245,15 +246,17 @@ impl Policy {
             {
                 return Err("published_uri cannot be represented by a checked direct COPY".into());
             }
-            let primary = hoppin_hop::import::import_with_generator_values(
+            let primary = crate::hop_cmd::import_pipeline(
                 &spec.primary_pipeline,
                 env,
                 generator,
+                year_policy,
             )?;
-            let backup = hoppin_hop::import::import_with_generator_values(
+            let backup = crate::hop_cmd::import_pipeline(
                 &spec.fallback_pipeline,
                 env,
                 generator,
+                year_policy,
             )?;
             let old_uri = csv_target(&primary.definition)
                 .map_err(|error| format!("{}: {error}", spec.primary_pipeline.display()))?;
@@ -265,12 +268,9 @@ impl Policy {
                     spec.primary, spec.fallback
                 ));
             }
-            let mut sql = hoppin_hop::import::import_with_generator_values(
-                &spec.sql_pipeline,
-                env,
-                generator,
-            )?
-            .definition;
+            let mut sql =
+                crate::hop_cmd::import_pipeline(&spec.sql_pipeline, env, generator, year_policy)?
+                    .definition;
             rewrite_copy(&mut sql, &old_uri)
                 .map_err(|error| format!("{}: {error}", spec.sql_pipeline.display()))?;
             let prefix =

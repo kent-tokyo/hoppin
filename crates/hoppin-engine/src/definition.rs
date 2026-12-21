@@ -473,6 +473,12 @@ pub enum StepKind {
         otherwise: String,
         string_fields: Vec<String>,
     },
+    /// Validate a required ISO-style date and retain only the configured year.
+    HopYearGuard {
+        field: String,
+        year: String,
+        footer_values: Vec<String>,
+    },
     /// Set columns from expressions (see [`crate::expr`]); new columns are
     /// added at the end.
     Calc {
@@ -973,6 +979,7 @@ impl StepKind {
             StepKind::Cast { .. } => "cast",
             StepKind::Filter { .. } => "filter",
             StepKind::HopRowStatus { .. } => "hop-row-status",
+            StepKind::HopYearGuard { .. } => "hop-year-guard",
             StepKind::Calc { .. } => "calc",
             StepKind::Map { .. } => "map",
             StepKind::IfNull { .. } => "if-null",
@@ -1117,6 +1124,7 @@ impl StepKind {
                 | StepKind::ToResult
                 | StepKind::Filter { .. }
                 | StepKind::HopRowStatus { .. }
+                | StepKind::HopYearGuard { .. }
                 | StepKind::Http(_)
                 | StepKind::RunEach(_)
                 | StepKind::KafkaOutput(_)
@@ -1653,6 +1661,7 @@ pub fn step_keys(ty: &str) -> Option<&'static [&'static str]> {
         "hop-field-split" => &["column", "separator", "enclosure", "escape", "into", "keep"],
         "filter" => &["condition"],
         "hop-row-status" => &["cases", "otherwise", "string-fields"],
+        "hop-year-guard" => &["field", "year", "footer-values"],
         "calc" => &["columns"],
         "map" => &["column", "to", "values", "default"],
         "if-null" => &["columns", "all"],
@@ -2370,6 +2379,18 @@ fn parse_step(t: &Table, n: usize) -> Result<StepDef, String> {
             let unique: std::collections::BTreeSet<_> = string_fields.iter().collect();
             if unique.len() != string_fields.len() || string_fields.iter().any(String::is_empty) { return Err(format!("{what}: string-fields must have distinct nonempty names")); }
             StepKind::HopRowStatus { cases, otherwise, string_fields }
+        }
+        "hop-year-guard" => {
+            let field = text(req("field")?, "field")?;
+            let year = text(req("year")?, "year")?;
+            if field.is_empty() { return Err(format!("{what}: field must not be empty")); }
+            if !year.contains("${") { crate::hop_year_guard::parse_year(&year)?; }
+            let footer_values = get("footer-values").map(|v| list(v, "footer-values")).transpose()?.unwrap_or_default();
+            let unique: std::collections::BTreeSet<_> = footer_values.iter().collect();
+            if unique.len() != footer_values.len() || footer_values.iter().any(String::is_empty) {
+                return Err(format!("{what}: footer-values must be distinct nonempty strings"));
+            }
+            StepKind::HopYearGuard { field, year, footer_values }
         }
         "calc" => {
             let columns = columns_pairs()?;
@@ -3981,6 +4002,22 @@ impl PipelineDef {
                             .collect::<Vec<_>>()
                             .join(", ");
                         let _ = writeln!(o, "string-fields = [{entries}]");
+                    }
+                }
+                StepKind::HopYearGuard {
+                    field,
+                    year,
+                    footer_values,
+                } => {
+                    let _ = writeln!(o, "field = {}", q(field));
+                    let _ = writeln!(o, "year = {}", q(year));
+                    if !footer_values.is_empty() {
+                        let entries = footer_values
+                            .iter()
+                            .map(|value| q(value))
+                            .collect::<Vec<_>>()
+                            .join(", ");
+                        let _ = writeln!(o, "footer-values = [{entries}]");
                     }
                 }
                 StepKind::Calc { columns } => table(&mut o, columns),
