@@ -218,6 +218,7 @@ struct RecvSource {
     strict_values: bool,
     sqlite_lossless: bool,
     float32_columns: Vec<bool>,
+    integer_bounds: Vec<Option<(i128, i128)>>,
     done: bool,
 }
 
@@ -233,6 +234,7 @@ impl RecvSource {
                 strict_values: false,
                 sqlite_lossless: false,
                 float32_columns: Vec::new(),
+                integer_bounds: Vec::new(),
                 done: false,
             }),
             Ok(Msg::Error(e)) => Err(e),
@@ -299,6 +301,13 @@ impl RecordSource for RecvSource {
                                 && let Value::Decimal(number) = &value
                             {
                                 hoppin_core::sql::check_binary_float(number)?;
+                            }
+                            if let Some(Some((min, max))) = self.integer_bounds.get(i) {
+                                let number = value.to_string().parse::<i128>()
+                                    .map_err(|_| "integer value is out of range".to_string())?;
+                                if number < *min || number > *max {
+                                    return Err("integer value is out of range for the destination column".into());
+                                }
                             }
                             if self.float32_columns.get(i).copied().unwrap_or(false) {
                                 let number = value.to_string().parse::<f64>()
@@ -835,6 +844,25 @@ async fn load(
             .column_defs(&table)
             .await
             .map_err(|e| format!("cannot read output column definitions: {e}"))?;
+        source.integer_bounds = columns
+            .iter()
+            .zip(&source.types)
+            .map(|(column, ty)| {
+                if *ty != ColumnType::Integer {
+                    return Ok(None);
+                }
+                let def = defs
+                    .iter()
+                    .find(|def| {
+                        def.name == *column
+                            || (d != Dialect::Postgres && def.name.eq_ignore_ascii_case(column))
+                    })
+                    .ok_or_else(|| format!("cannot determine integer type for `{column}`"))?;
+                integer_bounds(d, &def.declared)
+                    .map(Some)
+                    .ok_or_else(|| format!("unsupported integer output type for `{column}`"))
+            })
+            .collect::<Result<Vec<_>, String>>()?;
         source.float32_columns = columns
             .iter()
             .zip(&source.types)
@@ -970,6 +998,33 @@ async fn load(
         .await
         .map_err(|e| e.to_string())?;
     Ok(rows)
+}
+
+/// Bounds of a database integer column. SQLite stores INTEGER-affinity values
+/// in signed 64-bit slots even when the declaration says SMALLINT.
+fn integer_bounds(dialect: Dialect, declared: &str) -> Option<(i128, i128)> {
+    if dialect == Dialect::Sqlite {
+        return Some((i64::MIN as i128, i64::MAX as i128));
+    }
+    let text = declared.trim().to_ascii_lowercase();
+    let base = text.split([' ', '(']).next()?;
+    let bits = match (dialect, base) {
+        (Dialect::Postgres, "smallint" | "int2") | (Dialect::MySql, "smallint") => 16,
+        (Dialect::Postgres, "integer" | "int" | "int4") | (Dialect::MySql, "int" | "integer") => 32,
+        (Dialect::Postgres, "bigint" | "int8") | (Dialect::MySql, "bigint") => 64,
+        (Dialect::MySql, "tinyint") => 8,
+        (Dialect::MySql, "mediumint") => 24,
+        _ => return None,
+    };
+    let unsigned = dialect == Dialect::MySql
+        && text
+            .split_whitespace()
+            .any(|part| part == "unsigned" || part == "zerofill");
+    if unsigned {
+        Some((0, (1_i128 << bits) - 1))
+    } else {
+        Some((-(1_i128 << (bits - 1)), (1_i128 << (bits - 1)) - 1))
+    }
 }
 
 /// Read column types together with their names, preserving quoted names.
@@ -2626,5 +2681,48 @@ file = {:?}
         .unwrap();
         assert_eq!(empty.schema().names().collect::<Vec<_>>(), ["N"]);
         assert!(empty.next_item().unwrap().is_none());
+    }
+}
+
+#[cfg(test)]
+mod integer_bound_tests {
+    use super::integer_bounds;
+    use hoppin_core::sql::Dialect;
+
+    #[test]
+    fn atomic_integer_bounds_cover_signed_unsigned_and_sqlite_affinity() {
+        assert_eq!(
+            integer_bounds(Dialect::Postgres, "smallint"),
+            Some((-32768, 32767))
+        );
+        assert_eq!(
+            integer_bounds(Dialect::Postgres, "integer"),
+            Some((i32::MIN as i128, i32::MAX as i128))
+        );
+        assert_eq!(
+            integer_bounds(Dialect::Postgres, "bigint"),
+            Some((i64::MIN as i128, i64::MAX as i128))
+        );
+        assert_eq!(
+            integer_bounds(Dialect::MySql, "tinyint unsigned"),
+            Some((0, 255))
+        );
+        assert_eq!(
+            integer_bounds(Dialect::MySql, "mediumint(8) unsigned"),
+            Some((0, 16_777_215))
+        );
+        assert_eq!(
+            integer_bounds(Dialect::MySql, "int unsigned"),
+            Some((0, u32::MAX as i128))
+        );
+        assert_eq!(
+            integer_bounds(Dialect::MySql, "bigint unsigned"),
+            Some((0, u64::MAX as i128))
+        );
+        assert_eq!(
+            integer_bounds(Dialect::Sqlite, "SMALLINT"),
+            Some((i64::MIN as i128, i64::MAX as i128))
+        );
+        assert_eq!(integer_bounds(Dialect::MySql, "unknown"), None);
     }
 }

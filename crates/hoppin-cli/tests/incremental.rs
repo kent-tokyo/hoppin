@@ -7545,3 +7545,136 @@ keys = ['id']
     assert_eq!(out.replace("\r\n", "\n"), "payload,n\nfixed,1\n");
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+fn server_reconciliation_rejects_integer_range_loss(
+    url: &str,
+    label: &str,
+    time_type: &str,
+    target_type: &str,
+    lossy: &str,
+    engine: &str,
+) {
+    let dir = std::env::temp_dir().join(format!("hoppin-rec-int-{label}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let table_label = label.replace('-', "_");
+    let source = format!("hoppin_ri_src_{table_label}_{}", std::process::id());
+    let target = format!("hoppin_ri_dst_{table_label}_{}", std::process::id());
+    let job = format!("reconcile-int-{label}-{}", std::process::id());
+    sql(
+        url,
+        &[
+            &format!(
+                "CREATE TABLE {source} (id INTEGER PRIMARY KEY, stamp {time_type} NOT NULL, amount BIGINT NOT NULL){engine}"
+            ),
+            &format!(
+                "CREATE TABLE {target} (id INTEGER PRIMARY KEY, stamp {time_type} NOT NULL, amount {target_type} NOT NULL){engine}"
+            ),
+            &format!(
+                "INSERT INTO {source} VALUES (1,'2026-12-21 08:00:00',10),(2,'2026-12-21 12:00:00',20)"
+            ),
+        ],
+    );
+    let def = dir.join("pipeline.toml");
+    std::fs::write(
+        &def,
+        format!(
+            r#"
+[[steps]]
+name = 'input'
+type = 'db-input'
+url = '{url}'
+table = '{source}'
+incremental = 'stamp'
+lookback = '2h'
+[[steps]]
+name = 'output'
+type = 'db-output'
+url = '{url}'
+table = '{target}'
+mode = 'upsert'
+keys = ['id']
+"#
+        ),
+    )
+    .unwrap();
+    let def = def.to_str().unwrap();
+    let (code, out, err) = hoppin(&["run", "--atomic-incremental", &job, def]);
+    assert_eq!(code, Some(0), "{out}{err}");
+    sql(
+        url,
+        &[&format!("UPDATE {source} SET amount={lossy} WHERE id=1")],
+    );
+    let report = dir.join("missing.csv");
+    let (code, out, err) = hoppin(&[
+        "run",
+        "--atomic-incremental",
+        &job,
+        "--reconcile",
+        "--missing-keys",
+        report.to_str().unwrap(),
+        def,
+    ]);
+    assert_eq!(code, Some(1), "out-of-range integer must fail: {out}{err}");
+    assert!(err.contains("out of range"), "{out}{err}");
+    assert!(!report.exists());
+    let (code, out, err) = hoppin(&[
+        "db",
+        "export",
+        "--url",
+        url,
+        "--query",
+        &format!("SELECT amount FROM {target} WHERE id=1"),
+    ]);
+    assert_eq!(code, Some(0), "{out}{err}");
+    assert_eq!(out.replace("\r\n", "\n"), "amount\n10\n");
+    cleanup_atomic_job(url, &job);
+    sql(
+        url,
+        &[
+            &format!("DROP TABLE {target}"),
+            &format!("DROP TABLE {source}"),
+        ],
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn postgres_reconciliation_rejects_integer_range_loss() {
+    if let Ok(url) = std::env::var("HOPPIN_TEST_POSTGRES_URL") {
+        server_reconciliation_rejects_integer_range_loss(
+            &url,
+            "pg",
+            "TIMESTAMP",
+            "SMALLINT",
+            "40000",
+            "",
+        );
+    } else {
+        eprintln!("skipping: HOPPIN_TEST_POSTGRES_URL is not set");
+    }
+}
+
+#[test]
+fn mysql_reconciliation_rejects_integer_range_loss() {
+    if let Ok(url) = std::env::var("HOPPIN_TEST_MYSQL_URL") {
+        server_reconciliation_rejects_integer_range_loss(
+            &url,
+            "my-small",
+            "DATETIME",
+            "SMALLINT",
+            "40000",
+            " ENGINE=InnoDB",
+        );
+        server_reconciliation_rejects_integer_range_loss(
+            &url,
+            "my-unsigned",
+            "DATETIME",
+            "INT UNSIGNED",
+            "-1",
+            " ENGINE=InnoDB",
+        );
+    } else {
+        eprintln!("skipping: HOPPIN_TEST_MYSQL_URL is not set");
+    }
+}
