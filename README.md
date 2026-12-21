@@ -11,7 +11,7 @@ English | [Japanese](README_ja.md) | [Simplified Chinese](README_zh-Hans.md)
 
 **Lightweight, fast ETL in a single binary.** Hoppin is an ETL tool written in Rust and a migration target for Apache Hop: it loads CSV, Excel, JSON, Parquet, databases and REST APIs into Snowflake, PostgreSQL, MySQL, SQL Server, Oracle and more, runs pipelines and workflows imported from Hop, and reloads a chosen period of data safely. It reads business files in any encoding, with first-class support for Chinese, Japanese and Korean data.
 
-> Hoppin is in development (0.x; the current release is 0.8.7). Everything below works today unless it is marked as a preview; see [ROADMAP.md](ROADMAP.md) for what comes next and [CHANGELOG.md](CHANGELOG.md) for what changed in each release.
+> Hoppin is in development (0.x; the current release is 0.8.8). Everything below works today unless it is marked as a preview; see [ROADMAP.md](ROADMAP.md) for what comes next and [CHANGELOG.md](CHANGELOG.md) for what changed in each release.
 
 ## Why Hoppin
 
@@ -183,7 +183,11 @@ Reads every pipeline and workflow with the project settings (`project-config.jso
 For an initial Pentaho Data Integration migration, `hoppin kettle analyze --json ./project` inventories `.ktr` and `.kjb` files and child references and reports trial-conversion results without writing files. Trial conversion does not establish behavioral equivalence. `hoppin kettle import file.ktr` converts a limited set of transformation steps, including CSV input with migration notes on formats and quoting, static database table input and output with explicit URL parameters, field selection and copying without metadata changes, conditional row routing, and Group By with migration notes on grouping and empty inputs, and `hoppin kettle import file.kjb` also converts supported local child jobs and transformations. Unsupported step types and several unsupported execution settings stop the import, and existing output files are not overwritten. For explicit shared connections, `--shared-objects /path/to/shared.xml` can be passed to `kettle analyze` and `kettle import`; only unambiguous native SQLite connections with a plain absolute path get a URL default, while other connections require a URL supplied at runtime. The generated definitions retain conversion notes; check their behavior against Pentaho before using them. Imports must be written in the input file's folder to preserve relative paths.
 
 
+Check a whole project with `hoppin hop import --dry-run --json ./hop-project` before writing converted files. See the [project import guide](docs/hop-project-compatibility.ja.md) and [Snowflake migration guide](docs/hop-snowflake-migration-safety.ja.md) (Japanese).
+
 ## Web UI (preview)
+
+Use **Recovery** to edit rejected rows from a captured run, validate the corrections, and preview output before replay. The [recovery guide](docs/recoverable-runs.md) covers the required inputs and results.
 
 The step palette can search names in any supported UI language, regardless of the display language.
 

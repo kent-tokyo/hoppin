@@ -7,6 +7,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.8.8] - 2026-12-21
+
+### Added
+
+- Review rejected rows in the Web UI, edit values or import corrections as JSON, and validate a preview before replaying the staged corrections. The server reports progress and uses database recovery markers to recognize corrections it has already committed. [Recovery guide](https://github.com/kent-tokyo/hoppin/blob/v0.8.8/docs/recoverable-runs.md) ([#355]).
+- Resume recoverable MySQL writes and atomic incremental loads. PostgreSQL, SQLite and supported MySQL upsert jobs can reread a bounded lookback window and resume the same window after interruption. Reconcile a fixed historical interval without advancing the normal watermark. [Atomic incremental guide](https://github.com/kent-tokyo/hoppin/blob/v0.8.8/docs/recoverable-runs.md#atomic-database-incremental-runs) ([#349], [#350], [#356], [#357], [#360]).
+- Compare CSV or TSV outputs by a single or composite key. Use `--sorted` for a streaming merge of inputs already in strict key order. The Web UI can send files to the server for large key comparisons. [CSV comparison guide](https://github.com/kent-tokyo/hoppin/blob/v0.8.8/docs/compare-csv.md) ([#353], [#354], [#359]).
+- Run project-wide Apache Hop import, with a dry run and JSON reports for standalone definitions and shared children. The importer detects enabled workflow paths that could invoke the same action twice. [Project migration guide (Japanese)](https://github.com/kent-tokyo/hoppin/blob/v0.8.8/docs/hop-project-compatibility.ja.md) ([#365]).
+- Add controls around Snowflake replacements, including opt-in empty-input and rejected-row guards, and staging multiple files before applying them with per-file reconciliation. [Snowflake migration guide (Japanese)](https://github.com/kent-tokyo/hoppin/blob/v0.8.8/docs/hop-snowflake-migration-safety.ja.md) ([#365]).
+
+### Changed
+
+- Import supported Hop Delay actions, child workflow wait modes and timeouts, and more ExecSQL, REST, CSV and external-command settings. Text File Input can skip multiple header and footer records. Timeout handling cancels cooperative child operations. Compatibility analysis still marks configurations with unverified behavior as partial. [Hop migration reference](https://github.com/kent-tokyo/hoppin/blob/v0.8.8/docs/hop-migration.md) ([#352], [#362], [#363], [#364], [#365]).
+- Record a versioned Hop dependency baseline, inventory metadata injection mappings, and run pinned Hop and Hoppin cases in isolated directories. These tools report differences for the cases they exercise. ([#351], [#358], [#361]).
+
+### Fixed
+
+- Publish Python packages only from the commit referenced by the release tag.
+
 ## [0.8.7] - 2026-12-21
 
 ### Added
@@ -851,6 +870,7 @@ First published release (`hoppin` (CLI, `cargo install hoppin`), `hoppin-core`, 
 - `--on-missing delete`: months with no file are now deleted without being required in the stage checks, so the run no longer aborts; a run where every month is cleared skips the stage entirely. Cleared months are recorded in the new `cleared_periods` history column ([#7])
 
 [Unreleased]: https://github.com/kent-tokyo/hoppin/compare/v0.8.7...HEAD
+[0.8.8]: https://github.com/kent-tokyo/hoppin/compare/v0.8.7...v0.8.8
 [0.8.7]: https://github.com/kent-tokyo/hoppin/compare/v0.8.6...v0.8.7
 [0.8.4]: https://github.com/kent-tokyo/hoppin/compare/v0.8.3...v0.8.4
 [0.8.3]: https://github.com/kent-tokyo/hoppin/compare/v0.8.2...v0.8.3
@@ -1077,3 +1097,20 @@ First published release (`hoppin` (CLI, `cargo install hoppin`), `hoppin-core`, 
 [#57]: https://github.com/kent-tokyo/hoppin/pull/57
 
 [#29]: https://github.com/kent-tokyo/hoppin/pull/29
+[#349]: https://github.com/kent-tokyo/hoppin/pull/349
+[#350]: https://github.com/kent-tokyo/hoppin/pull/350
+[#351]: https://github.com/kent-tokyo/hoppin/pull/351
+[#352]: https://github.com/kent-tokyo/hoppin/pull/352
+[#353]: https://github.com/kent-tokyo/hoppin/pull/353
+[#354]: https://github.com/kent-tokyo/hoppin/pull/354
+[#355]: https://github.com/kent-tokyo/hoppin/pull/355
+[#356]: https://github.com/kent-tokyo/hoppin/pull/356
+[#357]: https://github.com/kent-tokyo/hoppin/pull/357
+[#358]: https://github.com/kent-tokyo/hoppin/pull/358
+[#359]: https://github.com/kent-tokyo/hoppin/pull/359
+[#360]: https://github.com/kent-tokyo/hoppin/pull/360
+[#361]: https://github.com/kent-tokyo/hoppin/pull/361
+[#362]: https://github.com/kent-tokyo/hoppin/pull/362
+[#363]: https://github.com/kent-tokyo/hoppin/pull/363
+[#364]: https://github.com/kent-tokyo/hoppin/pull/364
+[#365]: https://github.com/kent-tokyo/hoppin/pull/365

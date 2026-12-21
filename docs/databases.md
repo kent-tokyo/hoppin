@@ -64,6 +64,8 @@ hoppin db copy --table 注文 --to-table raw.注文 --mode upsert --keys 注文�
 
 `--truncate`, `--mode upsert|update|delete`, `--keys`, `--update` and `--incremental` work as in a pipeline's `db-input` / `db-output` steps (see [pipelines](pipelines.md)); `--full` reads everything once. 1M rows from MySQL 8.0 to PostgreSQL 16 on one machine take about 4 seconds.
 
+For pipeline loads that can resume after an interruption, see [Recoverable database runs](recoverable-runs.md). The guide covers append recovery, rejected-row replay, and atomic incremental loads for PostgreSQL, SQLite and supported MySQL configurations.
+
 ## Period replace
 
 Same steps on every database:
