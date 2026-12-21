@@ -64,6 +64,36 @@ fn read_json(output: &Output) -> serde_json::Value {
 }
 
 #[test]
+fn invalid_workflow_hops_are_reported_without_writing_outputs() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    std::fs::write(dir.join("project-config.json"), "{}").unwrap();
+    let invalid = FLOW.replace("<to>convert</to><enabled>Y</enabled><unconditional>N</unconditional><evaluation>Y</evaluation>", "<to>missing</to><enabled>Y</enabled><unconditional>N</unconditional><evaluation>Y</evaluation>");
+    std::fs::write(dir.join("sample_workflow.hwf"), invalid).unwrap();
+    std::fs::write(dir.join("sample.hpl"), SAMPLE).unwrap();
+    let analysis = cli(dir, &["hop", "analyze", "--json", "."]);
+    let analysis = read_json(&analysis);
+    assert!(
+        analysis.to_string().contains("unknown destination"),
+        "{analysis}"
+    );
+    assert!(!dir.join("sample_workflow.hoppin.toml").exists());
+    for args in [
+        vec!["hop", "import", "--dry-run", "--json", "."],
+        vec!["hop", "import", "--json", "."],
+    ] {
+        let output = cli(dir, &args);
+        let report = read_json(&output);
+        assert!(!output.status.success(), "{report}");
+        assert!(
+            report.to_string().contains("unknown destination"),
+            "{report}"
+        );
+        assert!(!dir.join("sample_workflow.hoppin.toml").exists());
+    }
+}
+
+#[test]
 fn reviewed_year_policy_checks_dates_and_propagates_failures() {
     use sha2::{Digest, Sha256};
     let temp = tempfile::tempdir().unwrap();
