@@ -14,9 +14,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use object_store::aws::{AmazonS3, AmazonS3Builder};
+use object_store::aws::{AmazonS3, AmazonS3Builder, S3CopyIfNotExists};
 use object_store::path::Path as ObjectPath;
-use object_store::{ObjectStoreExt, PutPayload, WriteMultipart};
+use object_store::{ObjectStore, ObjectStoreExt, PutMode, PutPayload, WriteMultipart};
 
 /// Uploads up to this size go in one request; larger ones in parts.
 const SINGLE_PUT: u64 = 16 * 1024 * 1024;
@@ -136,6 +136,61 @@ impl Remote {
         }
     }
 
+    /// Publish a file using a conditional write at the destination.
+    pub fn upload_new(&self, from: &Path) -> Result<(), String> {
+        let Remote::S3 { bucket, key } = self else {
+            return Err("publish-s3 needs an s3:// object URL".into());
+        };
+        let size = std::fs::metadata(from)
+            .map_err(|e| format!("{}: {e}", from.display()))?
+            .len();
+        if size == 0 {
+            return Err(format!("{} is empty", from.display()));
+        }
+        let path = ObjectPath::from(key.as_str());
+        let store = s3_with_conditional_copy(bucket, true).map_err(|e| self.err(e))?;
+        if size <= SINGLE_PUT {
+            let mut bytes = Vec::new();
+            std::fs::File::open(from)
+                .and_then(|file| file.take(SINGLE_PUT + 1).read_to_end(&mut bytes))
+                .map_err(|e| format!("{}: {e}", from.display()))?;
+            if bytes.len() as u64 != size {
+                return Err(format!(
+                    "{} changed while preparing the upload",
+                    from.display()
+                ));
+            }
+            return rt()?.block_on(async {
+                store
+                    .put_opts(&path, PutPayload::from(bytes), PutMode::Create.into())
+                    .await
+                    .map_err(|e| self.store_err(e))?;
+                Ok(())
+            });
+        }
+        let temporary = Remote::S3 {
+            bucket: bucket.clone(),
+            key: format!(
+                "__hoppin_publish/{:016x}{:016x}",
+                fastrand::u64(..),
+                fastrand::u64(..)
+            ),
+        };
+        let Remote::S3 { key, .. } = &temporary else {
+            unreachable!()
+        };
+        let temporary_path = ObjectPath::from(key.as_str());
+        temporary.upload(from)?;
+        let copied = rt()?.block_on(async {
+            store
+                .copy_if_not_exists(&temporary_path, &path)
+                .await
+                .map_err(|e| self.store_err(e))
+        });
+        let _ = temporary.delete();
+        copied
+    }
+
     /// Deletes the remote file (S3 only; nothing to do if it is gone).
     pub fn delete(&self) -> Result<(), String> {
         match self {
@@ -190,6 +245,10 @@ fn rt() -> Result<tokio::runtime::Runtime, String> {
 
 /// An S3 client for `bucket`, configured from the environment.
 fn s3(bucket: &str) -> Result<AmazonS3, String> {
+    s3_with_conditional_copy(bucket, false)
+}
+
+fn s3_with_conditional_copy(bucket: &str, conditional_copy: bool) -> Result<AmazonS3, String> {
     let mut b = AmazonS3Builder::from_env().with_bucket_name(bucket);
     let endpoint = std::env::var("AWS_ENDPOINT_URL_S3")
         .or_else(|_| std::env::var("AWS_ENDPOINT_URL"))
@@ -207,6 +266,9 @@ fn s3(bucket: &str) -> Result<AmazonS3, String> {
         && let Ok(r) = std::env::var("AWS_DEFAULT_REGION")
     {
         b = b.with_region(r);
+    }
+    if conditional_copy {
+        b = b.with_copy_if_not_exists(S3CopyIfNotExists::Multipart);
     }
     b.build()
         .map_err(|e| format!("{e}; set AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY and AWS_REGION"))

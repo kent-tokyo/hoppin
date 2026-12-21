@@ -2,22 +2,28 @@
 
 #[cfg(test)]
 use hoppin_csv::compare::MAX_DETAILS;
-use hoppin_csv::compare::{compare, compare_keyed, compare_keyed_sorted};
+use hoppin_csv::compare::{
+    Options, compare_keyed_sorted, compare_keyed_with_options, compare_with_options,
+};
+#[cfg(test)]
+use hoppin_csv::compare::{compare, compare_keyed};
 use std::path::PathBuf;
 
 const HELP: &str = "\
 hoppin compare-csv: compare two UTF-8 CSV outputs by parsed field values
 
 Usage:
-  hoppin compare-csv [--delimiter CHAR|tab] [--key COLUMN]... [--sorted] [--json] BEFORE AFTER
+  hoppin compare-csv [--delimiter CHAR|tab] [--key COLUMN]... [--sorted] [--numeric COLUMN]... [--null-token VALUE] [--json] BEFORE AFTER
 
 Both files must have a header and the same header names in the same order.
 Rows and fields are compared as text in order, without type inference or
 sorting. With --key, rows are matched by one or more named columns using a
-disk-backed index; --sorted uses a streaming merge for already sorted keys.
-Duplicate, empty or out-of-order keys (with --sorted) are errors. CSV quoting and embedded newlines are parsed. Empty quoted and
+disk-backed index; --sorted uses a streaming merge for sorted keys. Empty keys
+are errors. JSON reports duplicate keys in the default keyed mode. CSV quoting
+and embedded newlines are parsed. Empty quoted and
 unquoted fields are equal. Output shows at most 20 differences; comparison
-continues through both files. Values in reports may contain sensitive data.
+continues through both files. --sorted cannot be combined with --numeric or
+--null-token. Values in reports may contain sensitive data.
 Exit status: 0 equal, 2 different, 1 invalid input or I/O error.";
 
 fn delimiter(value: &str) -> Result<u8, String> {
@@ -36,6 +42,8 @@ pub fn run(args: &[String]) -> Result<u8, String> {
     let mut delim = b',';
     let mut json = false;
     let mut keys = Vec::new();
+    let mut numeric = Vec::new();
+    let mut null_token = None;
     let mut sorted = false;
     let mut files = Vec::<PathBuf>::new();
     let mut i = 0;
@@ -46,6 +54,14 @@ pub fn run(args: &[String]) -> Result<u8, String> {
                 return Ok(0);
             }
             "--json" => json = true,
+            "--numeric" => {
+                i += 1;
+                numeric.push(args.get(i).ok_or("--numeric needs a column name")?.clone());
+            }
+            "--null-token" => {
+                i += 1;
+                null_token = Some(args.get(i).ok_or("--null-token needs a value")?.as_str());
+            }
             "--sorted" => sorted = true,
             "--key" => {
                 i += 1;
@@ -74,12 +90,20 @@ pub fn run(args: &[String]) -> Result<u8, String> {
     if sorted && keys.is_empty() {
         return Err("--sorted requires at least one --key".into());
     }
+    if sorted && (!numeric.is_empty() || null_token.is_some()) {
+        return Err("--sorted cannot be combined with --numeric or --null-token".into());
+    }
+    let options = Options {
+        numeric: &numeric,
+        null_token,
+        report_duplicates: json,
+    };
     let report = if sorted {
         compare_keyed_sorted(&files[0], &files[1], delim, &keys)?
     } else if keys.is_empty() {
-        compare(&files[0], &files[1], delim)?
+        compare_with_options(&files[0], &files[1], delim, &options)?
     } else {
-        compare_keyed(&files[0], &files[1], delim, &keys)?
+        compare_keyed_with_options(&files[0], &files[1], delim, &keys, &options)?
     };
     if json {
         println!(
@@ -124,6 +148,27 @@ mod tests {
         std::fs::write(&a_path, a).unwrap();
         std::fs::write(&b_path, b).unwrap();
         (dir, a_path, b_path)
+    }
+
+    #[test]
+    fn sorted_rejects_numeric_and_null_options() {
+        for option in ["--numeric", "--null-token"] {
+            let args = [
+                "--key",
+                "id",
+                "--sorted",
+                option,
+                "value",
+                "before.csv",
+                "after.csv",
+            ]
+            .map(str::to_string);
+            assert!(
+                super::run(&args)
+                    .unwrap_err()
+                    .contains("cannot be combined")
+            );
+        }
     }
 
     #[test]

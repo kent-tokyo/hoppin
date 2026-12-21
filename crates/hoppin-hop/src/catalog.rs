@@ -99,7 +99,7 @@ pub fn transform(type_id: &str) -> Support {
         "DBJoin" => eq("db-query"),
         "KafkaConsumer" => eq("kafka-input"),
         "KafkaProducerOutput" => eq("kafka-output"),
-        "ExecSql" => eq("db-query (execute)"),
+        "ExecSql" | "ExecSQL" => eq("db-query (execute)"),
         "Sequence" | "FieldsChangeSequence" => eq("sequence"),
         "FieldSplitter" => eq("split"),
         "SplitFieldToRows3" => eq("split-rows"),

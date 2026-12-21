@@ -91,6 +91,7 @@ enum Tok {
     Word(String),
     Num(String),
     Str(String),
+    Regex(String),
     Op(String),
     /// `;` or a line break.
     Sep,
@@ -122,6 +123,54 @@ fn lex(s: &str) -> Result<Vec<(Tok, usize)>, String> {
                 i += 1;
             }
             i += 2;
+        } else if ch == '/'
+            && matches!(out.last(), Some((Tok::Op(op), _)) if op == "(" || op == ",")
+        {
+            i += 1;
+            let mut pattern = String::new();
+            let mut in_class = false;
+            while i < c.len() && c[i] != '\n' && (c[i] != '/' || in_class) {
+                match c[i] {
+                    '\\' if i + 1 < c.len() => {
+                        i += 1;
+                        match c[i] {
+                            '/' => pattern.push('/'),
+                            'd' => pattern.push_str(if in_class { "0-9" } else { "[0-9]" }),
+                            'n' | 'r' | 't' | '.' | '$' | '[' | ']' | '(' | ')' | '-' | '\\' => {
+                                pattern.push('\\');
+                                pattern.push(c[i]);
+                            }
+                            _ => {
+                                return Err(format!(
+                                    "line {line}: unsupported JavaScript regex escape"
+                                ));
+                            }
+                        }
+                    }
+                    '[' => {
+                        in_class = true;
+                        pattern.push('[');
+                    }
+                    ']' => {
+                        in_class = false;
+                        pattern.push(']');
+                    }
+                    c => pattern.push(c),
+                }
+                i += 1;
+            }
+            if c.get(i) != Some(&'/') {
+                return Err(format!("line {line}: regex literal is not closed"));
+            }
+            i += 1;
+            if c.get(i).is_some_and(char::is_ascii_alphabetic) || pattern.contains("(?") {
+                return Err(format!(
+                    "line {line}: regex flags or special groups are not translated"
+                ));
+            }
+            regex::Regex::new(&pattern)
+                .map_err(|e| format!("line {line}: unsupported regex: {e}"))?;
+            out.push((Tok::Regex(pattern), line));
         } else if ch == '"' || ch == '\'' {
             let mut v = String::new();
             i += 1;
@@ -196,6 +245,7 @@ fn lex(s: &str) -> Result<Vec<(Tok, usize)>, String> {
 enum E {
     Num(String),
     Str(String),
+    Regex(String),
     Word(String),
     Lit(&'static str),
     Call(String, Vec<E>),
@@ -324,6 +374,7 @@ impl Parser {
         match self.next() {
             Some(Tok::Num(n)) => Ok(E::Num(n)),
             Some(Tok::Str(s)) => Ok(E::Str(s)),
+            Some(Tok::Regex(pattern)) => Ok(E::Regex(pattern)),
             Some(Tok::Op(o)) if o == "(" => {
                 let e = self.expr()?;
                 if self.eat_op(")") { Ok(e) } else { Err(()) }
@@ -340,11 +391,37 @@ impl Parser {
         }
     }
 
+    fn emit_condition(&mut self, e: &E) -> Result<String, String> {
+        match e {
+            E::Method(value, name, args) if name == "match" => {
+                let [E::Regex(pattern)] = args.as_slice() else {
+                    return Err("a match condition needs a supported regex literal".into());
+                };
+                Ok(format!(
+                    "regex_match({}, {})",
+                    self.emit(value)?.0,
+                    quote(pattern)?
+                ))
+            }
+            E::Bin(op, a, b) if op == "&&" || op == "||" => Ok(format!(
+                "({}) {} ({})",
+                self.emit_condition(a)?,
+                if op == "&&" { "and" } else { "or" },
+                self.emit_condition(b)?
+            )),
+            E::Not(a) => Ok(format!("not ({})", self.emit_condition(a)?)),
+            _ => self.emit(e).map(|(text, _)| text),
+        }
+    }
+
     /// Hoppin text for `e`, and whether it is text (for `+`).
     fn emit(&mut self, e: &E) -> Result<(String, bool), String> {
         Ok(match e {
             E::Num(n) => (n.clone(), false),
             E::Str(s) => (quote(s)?, true),
+            E::Regex(_) => {
+                return Err("a regex literal is supported only in a match condition".into());
+            }
             E::Lit(l) => (l.to_string(), false),
             E::Word(w) => match self.vars.iter().find(|(n, _)| n == w) {
                 Some((_, x)) => (format!("({x})"), false),
@@ -356,11 +433,27 @@ impl Parser {
                 let (a, at) = self.emit(a)?;
                 let (b, bt) = self.emit(b)?;
                 (
-                    format!("case when {} then {a} else {b} end", self.emit(c)?.0),
+                    format!(
+                        "case when {} then {a} else {b} end",
+                        self.emit_condition(c)?
+                    ),
                     at || bt,
                 )
             }
             E::Bin(o, a, b) => {
+                if matches!(o.as_str(), "==" | "!=")
+                    && (matches!(**a, E::Lit("null")) || matches!(**b, E::Lit("null")))
+                {
+                    let value = if matches!(**a, E::Lit("null")) { b } else { a };
+                    return Ok((
+                        format!(
+                            "{} is {}null",
+                            self.emit(value)?.0,
+                            if o == "!=" { "not " } else { "" }
+                        ),
+                        false,
+                    ));
+                }
                 let (x, xt) = self.emit(a)?;
                 let (y, yt) = self.emit(b)?;
                 let op = match o.as_str() {

@@ -172,6 +172,22 @@ pub async fn connect(config: &SnowflakeConfig) -> Result<SnowflakeSession, ExecE
     })
 }
 
+/// A COPY report could not be produced. The ID is available after Snowflake
+/// accepts the statement, including when its result cannot be decoded.
+#[derive(Debug)]
+pub struct QueryReportError {
+    pub query_id: Option<String>,
+    pub error: ExecError,
+}
+
+impl std::fmt::Display for QueryReportError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.error.fmt(f)
+    }
+}
+
+impl std::error::Error for QueryReportError {}
+
 /// Stream query partitions into a Hoppin sink without collecting the full result.
 impl SnowflakeSession {
     pub async fn copy_query(
@@ -182,6 +198,15 @@ impl SnowflakeSession {
         self.copy_query_incremental(sql, sink, &[]).await
     }
 
+    /// Stream a result and return its Snowflake query ID.
+    pub async fn copy_query_with_id(
+        &mut self,
+        sql: &str,
+        sink: &mut dyn hoppin_core::data::RecordSink,
+    ) -> Result<(u64, String), QueryReportError> {
+        self.copy_query_impl(sql, sink, &[]).await
+    }
+
     /// Fetch rows while preserving types needed for checkpoint comparison.
     pub async fn copy_query_incremental(
         &mut self,
@@ -189,14 +214,31 @@ impl SnowflakeSession {
         sink: &mut dyn hoppin_core::data::RecordSink,
         checkpoint_columns: &[String],
     ) -> Result<u64, ExecError> {
+        self.copy_query_impl(sql, sink, checkpoint_columns)
+            .await
+            .map(|(count, _)| count)
+            .map_err(|report| report.error)
+    }
+
+    async fn copy_query_impl(
+        &mut self,
+        sql: &str,
+        sink: &mut dyn hoppin_core::data::RecordSink,
+        checkpoint_columns: &[String],
+    ) -> Result<(u64, String), QueryReportError> {
         use hoppin_core::data::{DataType, Field, Row, Schema};
         use snowflake_connector_rs::ColumnType;
 
-        let mut cursor = self
-            .session
-            .query(sql.to_string())
-            .await
-            .map_err(driver_error)?;
+        let mut cursor =
+            self.session
+                .query(sql.to_string())
+                .await
+                .map_err(|error| QueryReportError {
+                    query_id: error.query_id().map(str::to_owned),
+                    error: driver_error(error),
+                })?;
+        let query_id = cursor.query_id().to_string();
+        let result = async {
         let metadata = cursor.schema().columns();
         for name in checkpoint_columns {
             let column = metadata.iter().find(|c| c.name() == name)
@@ -280,6 +322,14 @@ impl SnowflakeSession {
         }
         sink.finish().map_err(|e| ExecError(e.to_string()))?;
         Ok(count)
+        }.await;
+        match result {
+            Ok(count) => Ok((count, query_id)),
+            Err(error) => Err(QueryReportError {
+                query_id: Some(query_id),
+                error,
+            }),
+        }
     }
 }
 

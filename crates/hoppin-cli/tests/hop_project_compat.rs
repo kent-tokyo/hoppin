@@ -1,0 +1,296 @@
+use std::path::Path;
+use std::process::{Command, Output};
+
+// Hop RowGenerator stores the Value field as <nullif>.
+const SAMPLE: &str = r#"
+<pipeline><info><name>sample</name></info><order>
+<hop><from>source</from><to>month_start</to><enabled>Y</enabled></hop>
+<hop><from>month_start</from><to>columns</to><enabled>Y</enabled></hop>
+<hop><from>columns</from><to>output</to><enabled>Y</enabled></hop>
+</order>
+<transform><name>source</name><type>RowGenerator</type><limit>1</limit><never_ending>N</never_ending>
+<fields><field><name>code</name><type>String</type><nullif>00123</nullif></field>
+<field><name>ym</name><type>String</type><nullif>2026/04</nullif></field>
+<field><name>memo</name><type>String</type><nullif>test</nullif></field></fields></transform>
+<transform><name>month_start</name><type>ScriptValueMod</type>
+<jsScripts><jsScript><jsScript_type>0</jsScript_type><jsScript_name>month</jsScript_name>
+<jsScript_script><![CDATA[
+ym = (ym != null && ym != "" && String(ym).match(/^\d{4}\/\d{2}$/)) ? String(ym) + "/01" : ym;
+]]></jsScript_script></jsScript></jsScripts>
+<fields><field><name>ym</name><rename>ym</rename><type>String</type><replace>Y</replace></field></fields>
+</transform>
+<transform><name>columns</name><type>SelectValues</type><fields>
+<field><name>code</name><rename>CODE</rename></field>
+<field><name>ym</name><rename>MONTH_START</rename></field><select_unspecified>N</select_unspecified>
+</fields></transform>
+<transform><name>output</name><type>TextFileOutput</type>
+<separator>,</separator><enclosure>"</enclosure><enclosure_forced>Y</enclosure_forced>
+<header>Y</header><format>Unix</format><encoding>UTF-8</encoding>
+<file><name>sample-output.csv</name><extention/><append>N</append><split>N</split></file>
+<fields/></transform></pipeline>"#;
+
+const FLOW: &str = r#"
+<workflow><name>sample_workflow</name><actions>
+<action><name>Start</name><type>SPECIAL</type><start>Y</start><repeat>N</repeat></action>
+<action><name>ready</name><type>FILES_EXIST</type><fields><field><name>${PROJECT_HOME}/ready.flag</name></field></fields></action>
+<action><name>convert</name><type>PIPELINE</type><filename>${PROJECT_HOME}/sample.hpl</filename>
+<run_configuration>local</run_configuration><wait_until_finished>Y</wait_until_finished></action>
+<action><name>done</name><type>SUCCESS</type></action>
+<action><name>failed</name><type>ABORT</type><message>Conversion failed</message><loglevel>Error</loglevel></action>
+</actions><hops>
+<hop><from>Start</from><to>ready</to><enabled>Y</enabled><unconditional>Y</unconditional></hop>
+<hop><from>ready</from><to>convert</to><enabled>Y</enabled><unconditional>N</unconditional><evaluation>Y</evaluation></hop>
+<hop><from>ready</from><to>done</to><enabled>Y</enabled><unconditional>N</unconditional><evaluation>N</evaluation></hop>
+<hop><from>convert</from><to>done</to><enabled>Y</enabled><unconditional>N</unconditional><evaluation>Y</evaluation></hop>
+<hop><from>convert</from><to>failed</to><enabled>Y</enabled><unconditional>N</unconditional><evaluation>N</evaluation></hop>
+</hops></workflow>"#;
+
+fn cli(dir: &Path, args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_hoppin"))
+        .current_dir(dir)
+        .args(args)
+        .output()
+        .unwrap()
+}
+
+fn read_json(output: &Output) -> serde_json::Value {
+    serde_json::from_slice(&output.stdout).unwrap_or_else(|error| {
+        panic!(
+            "{error}\nstdout: {}\nstderr: {}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        )
+    })
+}
+
+#[test]
+fn appendix_imports_and_runs_both_selection_modes_and_workflow_outcomes() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    std::fs::write(dir.join("project-config.json"), "{}").unwrap();
+    std::fs::write(dir.join("sample.hpl"), SAMPLE).unwrap();
+    let workflow = FLOW.replace("</actions>", r#"
+        <action><name>unconnected</name><type>FILES_EXIST</type><filename>unused</filename></action>
+        <action><name>must not run</name><type>ABORT</type></action>
+        </actions>"#).replace("</hops>", r#"
+        <hop><from>unconnected</from><to>must not run</to><enabled>Y</enabled><unconditional>Y</unconditional></hop>
+        </hops>"#);
+    std::fs::write(dir.join("sample_workflow.hwf"), workflow).unwrap();
+    // This independent definition has no callers and must still be imported.
+    let standalone = SAMPLE.replace("<name>sample</name>", "<name>単独 実行</name>");
+    std::fs::write(dir.join("単独 実行.hpl"), standalone).unwrap();
+    let dry = cli(dir, &["hop", "import", "--dry-run", "--json", "."]);
+    assert!(dry.status.success(), "{}", read_json(&dry));
+    assert_eq!(read_json(&dry)["dry_run"], true);
+    assert!(!dir.join("sample.hoppin.toml").exists());
+    let import = cli(dir, &["hop", "import", "--json", "."]);
+    let result = read_json(&import);
+    assert!(import.status.success(), "{result}");
+    assert_eq!(result["files"].as_array().unwrap().len(), 3, "{result}");
+    assert!(dir.join("単独 実行.hoppin.toml").exists());
+    assert!(!dir.join("sample-output.csv").exists());
+
+    let run = || cli(dir, &["run", "--json", "sample_workflow.hoppin.toml"]);
+    let missing = run();
+    assert!(missing.status.success(), "{}", read_json(&missing));
+    assert_eq!(read_json(&missing)["actions"].as_array().unwrap().len(), 2);
+    assert!(!dir.join("sample-output.csv").exists());
+
+    std::fs::write(dir.join("ready.flag"), "").unwrap();
+    for keep in [false, true] {
+        if keep {
+            let source = SAMPLE.replace("<select_unspecified>N", "<select_unspecified>Y");
+            std::fs::write(dir.join("sample.hpl"), source).unwrap();
+            let import = cli(dir, &["hop", "import", "--force", "sample.hpl"]);
+            assert!(import.status.success(), "{import:?}");
+        }
+        let success = run();
+        let report = read_json(&success);
+        assert!(success.status.success(), "{report}");
+        assert_eq!(report["actions"][1]["name"], "convert");
+        assert_eq!(report["actions"][2]["name"], "done");
+        let csv = std::fs::read_to_string(dir.join("sample-output.csv")).unwrap();
+        let expected = if keep {
+            "\"CODE\",\"MONTH_START\",\"memo\"\n\"00123\",\"2026/04/01\",\"test\"\n"
+        } else {
+            "\"CODE\",\"MONTH_START\"\n\"00123\",\"2026/04/01\"\n"
+        };
+        assert_eq!(csv, expected);
+    }
+
+    std::fs::write(dir.join("sample.hoppin.toml"), "invalid").unwrap();
+    let failed = run();
+    let report = read_json(&failed);
+    assert!(!failed.status.success());
+    assert_eq!(report["actions"][1]["name"], "convert");
+    assert_eq!(report["actions"][1]["ok"], false);
+    assert_eq!(report["actions"][2]["name"], "failed");
+}
+
+#[test]
+fn duplicate_enabled_hops_are_in_analysis_and_block_import() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    std::fs::write(dir.join("sample.hpl"), SAMPLE).unwrap();
+    let duplicate = FLOW.replace(
+        "</hops>",
+        "<hop><from>ready</from><to>convert</to><enabled>Y</enabled><evaluation>Y</evaluation></hop></hops>",
+    );
+    std::fs::write(dir.join("sample_workflow.hwf"), duplicate).unwrap();
+    let analysis = cli(dir, &["hop", "analyze", "--json", "."]);
+    let analysis = read_json(&analysis).to_string();
+    assert!(analysis.contains("hops 2 and 6 overlap"), "{analysis}");
+    let import = cli(dir, &["hop", "import", "--json", "."]);
+    assert!(!import.status.success());
+    let report = read_json(&import);
+    assert!(
+        report.to_string().contains("hops 2 and 6 overlap"),
+        "{report}"
+    );
+    assert!(!dir.join("sample_workflow.hoppin.toml").exists());
+    assert!(dir.join("sample.hoppin.toml").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn hop_external_program_preserves_empty_arguments_and_working_directory() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    std::fs::write(dir.join("project-config.json"), "{}").unwrap();
+    let executable = dir.join("確認 プログラム");
+    std::fs::write(&executable, "#!/bin/sh\n[ \"$#\" -eq 3 ] && [ \"$1\" = '  店舗 A  ' ] && [ -z \"$2\" ] && [ \"$3\" = 'a\"b' ] && [ -e ./ready.flag ]\n").unwrap();
+    std::fs::set_permissions(executable, std::fs::Permissions::from_mode(0o700)).unwrap();
+    std::fs::write(dir.join("ready.flag"), "").unwrap();
+    let wf = r#"<workflow><name>shell</name><actions>
+<action><name>start</name><type>SPECIAL</type><start>Y</start></action>
+<action><name>check</name><type>SHELL</type><filename>${PROJECT_HOME}/確認 プログラム</filename>
+<work_directory>${PROJECT_HOME}</work_directory>
+<arguments><argument>  店舗 A  </argument><argument/><argument>a"b</argument></arguments>
+</action></actions><hops><hop><from>start</from><to>check</to><enabled>Y</enabled><unconditional>Y</unconditional></hop></hops></workflow>"#;
+    std::fs::write(dir.join("shell.hwf"), wf).unwrap();
+    let import = cli(dir, &["hop", "import", "shell.hwf"]);
+    assert!(import.status.success(), "{import:?}");
+    let run = cli(dir, &["run", "--json", "shell.hoppin.toml"]);
+    assert!(run.status.success(), "{}", read_json(&run));
+    std::fs::remove_file(dir.join("ready.flag")).unwrap();
+    let run = cli(dir, &["run", "--json", "shell.hoppin.toml"]);
+    assert!(!run.status.success());
+}
+
+#[test]
+fn rest_import_keeps_timeout_and_result_names_without_expanding_webhook() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let xml = r#"<pipeline><info><name>notification</name></info><order>
+ <hop><from>row</from><to>send</to><enabled>Y</enabled></hop></order>
+ <transform><name>row</name><type>RowGenerator</type><limit>1</limit><fields>
+ <field><name>payload</name><type>String</type><nullif>{}</nullif></field>
+ </fields></transform>
+ <transform><name>send</name><type>Rest</type><url>${WEBHOOK_URL}</url>
+ <method>POST</method><bodyField>payload</bodyField><applicationType>JSON</applicationType>
+ <connectionTimeout>10000</connectionTimeout><readTimeout>10000</readTimeout>
+ <result><fieldname>response</fieldname><code>status</code><response_time>elapsed</response_time></result>
+ </transform></pipeline>"#;
+    std::fs::write(dir.join("notification.hpl"), xml).unwrap();
+    std::fs::write(
+        dir.join("env.json"),
+        r#"{"variables":[{"name":"WEBHOOK_URL","value":"https://example.invalid/private-path"}]}"#,
+    )
+    .unwrap();
+    let out = cli(
+        dir,
+        &[
+            "hop",
+            "import",
+            "--json",
+            "--env",
+            "env.json",
+            "notification.hpl",
+        ],
+    );
+    assert!(out.status.success(), "{}", read_json(&out));
+    assert!(!String::from_utf8_lossy(&out.stdout).contains("private-path"));
+    let def = std::fs::read_to_string(dir.join("notification.hoppin.toml")).unwrap();
+    assert!(!def.contains("private-path"));
+    for expected in [
+        "connect-timeout-ms = 10000",
+        "read-timeout-ms = 10000",
+        "no-retry = true",
+        "hide-endpoint = true",
+        "result = \"response\"",
+        "status = \"status\"",
+        "time = \"elapsed\"",
+    ] {
+        assert!(def.contains(expected), "{def}");
+    }
+}
+
+#[test]
+fn sql_import_preserves_script_and_supports_explicit_snowflake_connection() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let script = "EXECUTE IMMEDIATE $$ BEGIN RETURN '${YYYYMM}; $1'; END; $$";
+    let source = format!(
+        r#"<pipeline><info><name>execute_once</name></info><order>
+ <hop><from>trigger</from><to>sql</to><enabled>Y</enabled></hop></order>
+ <transform><name>trigger</name><type>RowGenerator</type><fields/><limit>1</limit></transform>
+ <transform><name>sql</name><type>ExecSQL</type><connection>DEMO</connection>
+ <sql><![CDATA[{script}]]></sql><execute_each_row>N</execute_each_row>
+ <single_statement>N</single_statement><variable_substitution>Y</variable_substitution>
+ </transform></pipeline>"#
+    );
+    std::fs::write(dir.join("sql.hpl"), source).unwrap();
+    std::fs::write(
+        dir.join("env.json"),
+        r#"{"variables":[{"name":"DEMO_URL","value":"snowflake://"}]}"#,
+    )
+    .unwrap();
+    let result = cli(
+        dir,
+        &["hop", "import", "--json", "--env", "env.json", "sql.hpl"],
+    );
+    assert!(result.status.success(), "{}", read_json(&result));
+    let text = std::fs::read_to_string(dir.join("sql.hoppin.toml")).unwrap();
+    assert!(text.contains(script), "{text}");
+    assert!(text.contains("DEMO_URL = \"snowflake://\""), "{text}");
+    assert!(!text.contains("literal-sql = true"), "{text}");
+    assert!(!text.contains("single-statement = true"), "{text}");
+    assert_eq!(text.matches("type = \"db-query\"").count(), 1);
+}
+
+#[test]
+fn text_file_input_keeps_data_between_headers_and_footers() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    std::fs::write(
+        dir.join("input.csv"),
+        "\u{feff}Report title\r\nid;value\r\n1;\"first\r\nsecond\"\r\n2;last\r\ntotal;2\r\nEnd of report\r\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("report.hpl"),
+        r#"
+<pipeline><info><name>report</name></info>
+<order><hop><from>input</from><to>output</to><enabled>Y</enabled></hop></order>
+<transform><name>input</name><type>TextFileInput2</type>
+<file_type>CSV</file_type><enclosure>"</enclosure><encoding>UTF-8</encoding>
+<header>Y</header><nr_headerlines>2</nr_headerlines><footer>Y</footer><nr_footerlines>2</nr_footerlines>
+<file><name>input.csv</name></file><fields/></transform>
+<transform><name>output</name><type>TextFileOutput</type>
+<separator>,</separator><enclosure>"</enclosure><header>Y</header><format>Unix</format>
+<file><name>output.csv</name><extention/><append>N</append><split>N</split></file>
+<fields/></transform></pipeline>"#,
+    )
+    .unwrap();
+
+    let import = cli(dir, &["hop", "import", "report.hpl"]);
+    assert!(import.status.success(), "{import:?}");
+    let run = cli(dir, &["run", "report.hoppin.toml"]);
+    assert!(run.status.success(), "{run:?}");
+    let actual = std::fs::read_to_string(dir.join("output.csv"))
+        .unwrap()
+        .replace("\r\n", "\n");
+    assert_eq!(actual, "id,value\n1,\"first\nsecond\"\n2,last\n");
+}

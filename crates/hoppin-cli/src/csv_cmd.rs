@@ -280,6 +280,7 @@ pub fn run_convert(args: &[String]) -> Result<u8, String> {
         delimiter: c.out_delimiter.unwrap_or(b','),
         cp932_compat: c.cp932_compat,
         crlf: c.crlf,
+        ..ConvertOptions::default()
     };
     let summary = convert(
         &mut reader,

@@ -27,6 +27,10 @@ pub struct DbQueryOptions {
     /// may hold several statements split by `;`; each gets the values from
     /// the first one on.
     pub execute: bool,
+    /// Send the script verbatim as a single Snowflake statement.
+    pub single_statement: bool,
+    /// Keep Hoppin parameter syntax in the SQL as literal text.
+    pub literal_sql: bool,
     /// Output only the query's columns (Hop Table input fed by a step).
     pub drop_input: bool,
     /// With `execute`: columns for the number of rows the statements
@@ -63,12 +67,17 @@ impl DbQueryOptions {
 /// Each character of `sql` with whether it is SQL code (`false` inside
 /// quotes and `--` / `/* */` comments, quote marks included).
 fn code_chars(sql: &str) -> Vec<(usize, char, bool)> {
+    scan_sql(sql, false).0
+}
+
+fn scan_sql(sql: &str, snowflake: bool) -> (Vec<(usize, char, bool)>, bool) {
     #[derive(PartialEq)]
     enum S {
         Code,
         Quote(char),
         Line,
         Block,
+        DollarQuote,
     }
     let mut out = Vec::with_capacity(sql.len());
     let mut st = S::Code;
@@ -77,6 +86,13 @@ fn code_chars(sql: &str) -> Vec<(usize, char, bool)> {
         let next = it.peek().map(|(_, n)| *n);
         let code = match st {
             S::Code => match (c, next) {
+                ('$', Some('$')) if snowflake => {
+                    st = S::DollarQuote;
+                    out.push((i, c, false));
+                    let (j, n) = it.next().expect("peeked");
+                    out.push((j, n, false));
+                    continue;
+                }
                 ('\'' | '"', _) => {
                     st = S::Quote(c);
                     false
@@ -95,8 +111,24 @@ fn code_chars(sql: &str) -> Vec<(usize, char, bool)> {
                 _ => true,
             },
             S::Quote(q) => {
+                if snowflake && q == '\'' && c == '\\' && next.is_some() {
+                    out.push((i, c, false));
+                    let (j, n) = it.next().expect("peeked");
+                    out.push((j, n, false));
+                    continue;
+                }
                 if c == q {
                     st = S::Code;
+                }
+                false
+            }
+            S::DollarQuote => {
+                if c == '$' && next == Some('$') {
+                    st = S::Code;
+                    out.push((i, c, false));
+                    let (j, n) = it.next().expect("peeked");
+                    out.push((j, n, false));
+                    continue;
                 }
                 false
             }
@@ -119,7 +151,7 @@ fn code_chars(sql: &str) -> Vec<(usize, char, bool)> {
         };
         out.push((i, c, code));
     }
-    out
+    (out, matches!(st, S::Code | S::Line))
 }
 
 /// Which count a statement adds to: 0 insert, 1 update / merge, 2 delete,
@@ -246,6 +278,14 @@ impl DbQuery {
 
 impl Transform for DbQuery {
     fn output_schema(&mut self, input: &Schema) -> Result<Schema, DataError> {
+        if self.o.single_statement
+            && (self.o.url != "snowflake://" || !self.o.execute || !self.o.params.is_empty())
+        {
+            return Err(self.err(
+                None,
+                "single-statement requires a Snowflake execute step without params".into(),
+            ));
+        }
         if self.o.params.len() == 1 && self.o.params[0] == "*" {
             self.o.params = input.fields.iter().map(|f| f.name.clone()).collect();
         }
@@ -361,23 +401,30 @@ impl Transform for DbQuery {
                 },
                 None => self.o.query.clone(),
             };
-            if script.contains("$$") {
+            if self.o.single_statement {
+                let (Some(rt), Some(session)) = (&self.rt, &mut self.snowflake) else {
+                    return Err(self.err(Some(row.row), "not connected".into()));
+                };
+                rt.block_on(session.execute(&script)).map_err(|e| {
+                    DataError::new(
+                        Location::default().with_row(row.row),
+                        format!("step `{}` (db-query): {e}", self.step),
+                    )
+                })?;
+                let mut result = row;
+                if self.o.drop_input {
+                    result.values.clear();
+                }
+                return Ok(Outcome::Keep(result));
+            }
+            let parts = snowflake_statements(&script).map_err(|e| self.err(Some(row.row), e))?;
+            if parts.iter().any(|(_, count)| *count > values.len()) {
                 return Err(self.err(
                     Some(row.row),
-                    "Snowflake dollar-quoted SQL is not supported in db-query scripts".into(),
+                    format!("the query has more `?` than `params` ({})", values.len()),
                 ));
             }
-            for sql in statements(&script) {
-                let count = code_chars(sql)
-                    .into_iter()
-                    .filter(|(_, c, code)| *code && *c == '?')
-                    .count();
-                if count > values.len() {
-                    return Err(self.err(
-                        Some(row.row),
-                        format!("the query has more `?` than `params` ({})", values.len()),
-                    ));
-                }
+            for (sql, count) in parts {
                 let binds = values
                     .iter()
                     .take(count)
@@ -389,13 +436,19 @@ impl Transform for DbQuery {
                 let (Some(rt), Some(session)) = (&self.rt, &mut self.snowflake) else {
                     return Err(self.err(Some(row.row), "not connected".into()));
                 };
-                rt.block_on(session.execute_bound(sql, binds))
-                    .map_err(|e| {
-                        DataError::new(
-                            Location::default().with_row(row.row),
-                            format!("step `{}` (db-query): {e}", self.step),
-                        )
-                    })?;
+                let result = if count == 0 {
+                    rt.block_on(session.execute(sql))
+                } else {
+                    rt.block_on(session.execute_bound(sql, binds))
+                };
+                if let Err(error) = result {
+                    let rollback = rt.block_on(session.execute("ROLLBACK"));
+                    let reason = match rollback {
+                        Ok(()) => error.to_string(),
+                        Err(rollback) => format!("{error}; rollback failed: {rollback}"),
+                    };
+                    return Err(self.err(Some(row.row), reason));
+                }
             }
             let mut result = row;
             if self.o.drop_input {
@@ -513,9 +566,60 @@ fn statements(sql: &str) -> Vec<&str> {
     out
 }
 
+/// Split Snowflake statements and count their positional placeholders
+/// before any SQL is sent to the session.
+fn snowflake_statements(sql: &str) -> Result<Vec<(&str, usize)>, String> {
+    let (chars, complete) = scan_sql(sql, true);
+    if !complete {
+        return Err("unterminated quote or comment in Snowflake SQL".into());
+    }
+    let mut parts = Vec::new();
+    let (mut start, mut count, mut has_sql) = (0, 0, false);
+    for (i, ch, code) in chars {
+        if !code {
+            continue;
+        }
+        match ch {
+            ';' => {
+                if has_sql {
+                    parts.push((sql[start..i].trim(), count));
+                }
+                (start, count, has_sql) = (i + 1, 0, false);
+            }
+            '?' => {
+                count += 1;
+                has_sql = true;
+            }
+            ch if !ch.is_whitespace() => has_sql = true,
+            _ => {}
+        }
+    }
+    if has_sql {
+        parts.push((sql[start..].trim(), count));
+    }
+    Ok(parts)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn snowflake_script_splits_between_statements_only() {
+        let sql = r#"BEGIN TRANSACTION;
+ EXECUTE IMMEDIATE $$ BEGIN RETURN 'one;two?'; END; $$;
+ SELECT $1, 'escaped\';quote?', ?;
+ COMMIT; -- comment only"#;
+        let parts = snowflake_statements(sql).unwrap();
+        assert_eq!(parts.len(), 4);
+        assert_eq!(
+            parts[1],
+            ("EXECUTE IMMEDIATE $$ BEGIN RETURN 'one;two?'; END; $$", 0)
+        );
+        assert_eq!(parts[2].1, 1);
+        assert_eq!(parts[3], ("COMMIT", 0));
+        assert!(snowflake_statements("BEGIN; EXECUTE IMMEDIATE $$ BEGIN RETURN 1;").is_err());
+    }
 
     #[test]
     fn live_snowflake_bound_execute_preserves_input() {

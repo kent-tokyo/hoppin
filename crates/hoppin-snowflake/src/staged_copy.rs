@@ -97,6 +97,14 @@ pub fn copy_sql(
     copy_sql_with_options(table, stage, files, format, OnError::Abort, false)
 }
 
+#[derive(Debug, Clone, Copy, Default)]
+pub struct CopyOptions {
+    pub on_error: OnError,
+    pub validate: bool,
+    pub match_by_name: bool,
+    pub force: bool,
+}
+
 /// Build a COPY statement, optionally validating files without loading them.
 pub fn copy_sql_with_options(
     table: &str,
@@ -106,6 +114,38 @@ pub fn copy_sql_with_options(
     on_error: OnError,
     validate: bool,
 ) -> Result<String, String> {
+    build_copy_sql(
+        table,
+        stage,
+        files,
+        format,
+        CopyOptions {
+            on_error,
+            validate,
+            ..CopyOptions::default()
+        },
+    )
+}
+
+pub fn build_copy_sql(
+    table: &str,
+    stage: &str,
+    files: &[String],
+    format: FileFormat,
+    options: CopyOptions,
+) -> Result<String, String> {
+    let CopyOptions {
+        on_error,
+        validate,
+        match_by_name,
+        force,
+    } = options;
+    if match_by_name && format != FileFormat::Csv {
+        return Err("match by header name requires CSV".into());
+    }
+    if validate && (match_by_name || force) {
+        return Err("validation cannot use match-by-name or force".into());
+    }
     if validate && on_error != OnError::Abort {
         return Err("validation cannot use a non-default on-error option".into());
     }
@@ -115,16 +155,66 @@ pub fn copy_sql_with_options(
     ) {
         return Err("invalid skip-file error threshold".into());
     }
-    let valid_name = |name: &str| {
-        !name.is_empty()
-            && name.split('.').count() <= 3
-            && name
-                .split('.')
-                .all(|p| !p.is_empty() && !p.chars().any(char::is_control))
-    };
-    if !valid_name(table) {
+    if !valid_stage_name(table) {
         return Err("invalid target table name".into());
     }
+    let location = stage_path(stage)?;
+    if files.len() > 1000 {
+        return Err("at most 1000 files can be specified".into());
+    }
+    if files
+        .iter()
+        .any(|f| f.is_empty() || f.chars().any(char::is_control))
+    {
+        return Err("file names must not be empty or contain control characters".into());
+    }
+    let file_clause = if files.is_empty() {
+        String::new()
+    } else {
+        format!(
+            " FILES = ({})",
+            files
+                .iter()
+                .map(|f| quote_str(f))
+                .collect::<Vec<_>>()
+                .join(", ")
+        )
+    };
+    let options = if validate {
+        "VALIDATION_MODE = RETURN_ALL_ERRORS".to_string()
+    } else {
+        let force_flag = if force { "TRUE" } else { "FALSE" };
+        let matching = if match_by_name {
+            " MATCH_BY_COLUMN_NAME = CASE_INSENSITIVE"
+        } else {
+            ""
+        };
+        format!(
+            "ON_ERROR = {} PURGE = FALSE FORCE = {force_flag}{matching}",
+            on_error.sql()
+        )
+    };
+    let header = if match_by_name {
+        r#" PARSE_HEADER = TRUE FIELD_OPTIONALLY_ENCLOSED_BY = '"' ERROR_ON_COLUMN_COUNT_MISMATCH = TRUE"#
+    } else {
+        ""
+    };
+    Ok(format!(
+        "COPY INTO {} FROM {location}{file_clause} FILE_FORMAT = (TYPE = {}{header}) {options}",
+        quote_name(table),
+        format.sql()
+    ))
+}
+
+fn valid_stage_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.split('.').count() <= 3
+        && name
+            .split('.')
+            .all(|p| !p.is_empty() && !p.chars().any(char::is_control))
+}
+
+fn stage_path(stage: &str) -> Result<String, String> {
     let stage = stage.strip_prefix('@').ok_or("stage must start with @")?;
     let (name, path) = stage.split_once('/').unwrap_or((stage, ""));
     if !path
@@ -150,7 +240,7 @@ pub fn copy_sql_with_options(
                 part.strip_prefix('%').expect("table stage marker")
             )
         };
-        if !valid_name(&table) {
+        if !valid_stage_name(&table) {
             return Err("invalid table stage".into());
         }
         let location = match table.rsplit_once('.') {
@@ -163,47 +253,228 @@ pub fn copy_sql_with_options(
         };
         format!("@{location}")
     } else {
-        if !valid_name(name) {
+        if !valid_stage_name(name) {
             return Err("invalid stage name".into());
         }
         format!("@{}", quote_name(name))
     };
-    if files.len() > 1000 {
-        return Err("at most 1000 files can be specified".into());
+    Ok(if path.is_empty() {
+        location
+    } else {
+        format!("{location}/{path}")
+    })
+}
+
+#[derive(Debug)]
+pub struct HeaderCheckError {
+    pub status: &'static str,
+    pub message: String,
+}
+
+impl std::fmt::Display for HeaderCheckError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
     }
-    if files
-        .iter()
-        .any(|f| f.is_empty() || f.chars().any(char::is_control))
+}
+
+impl std::error::Error for HeaderCheckError {}
+
+/// Read the first record from one exact staged CSV file using a named format
+/// that reads the header as data. Copy options still use PARSE_HEADER = TRUE.
+pub async fn check_csv_header(
+    session: &mut crate::SnowflakeSession,
+    stage: &str,
+    file: &str,
+    header_format: &str,
+    columns: &[String],
+) -> Result<(), HeaderCheckError> {
+    use hoppin_core::data::{DataError, RecordSink, Row, Schema, Value};
+
+    use crate::Executor;
+    let error = |status, message: String| HeaderCheckError {
+        status,
+        message: format!("{file}: {message}"),
+    };
+
+    if columns.is_empty()
+        || columns.len() >= 16000
+        || !valid_stage_name(header_format)
+        || file.is_empty()
+        || file == "."
+        || file == ".."
+        || !file
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
     {
-        return Err("file names must not be empty or contain control characters".into());
+        return Err(error("invalid_header_configuration", "header validation needs a named file format, declared columns and a simple file basename".into()));
     }
-    let path = if path.is_empty() {
-        String::new()
-    } else {
-        format!("/{path}")
+    let location = format!(
+        "{}/{}",
+        stage_path(stage)
+            .map_err(|reason| error("invalid_header_configuration", reason))?
+            .trim_end_matches('/'),
+        file
+    );
+    let sizes = session
+        .query_strings(&format!(
+            "LIST {location} ->> SELECT \"size\"::VARCHAR FROM $1 \
+         WHERE SPLIT_PART(\"name\", '/', -1) = {}",
+            quote_str(file)
+        ))
+        .await
+        .map_err(|e| error("stage_check_failed", e.to_string()))?
+        .unwrap_or_default();
+    match sizes.as_slice() {
+        [] => return Err(error("file_missing", "the file is not in the stage".into())),
+        [size] if size == "0" => return Err(error("empty_file", "the file has no bytes".into())),
+        [_] => {}
+        _ => {
+            return Err(error(
+                "ambiguous_file",
+                "more than one staged object matches the file".into(),
+            ));
+        }
+    }
+    let width = columns.len();
+    let columns_sql = (1..=width + 1)
+        .map(|n| format!("t.${n}::VARCHAR"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let sql = format!(
+        "SELECT {columns_sql} FROM {location} (FILE_FORMAT => {}) t \
+         WHERE METADATA$FILE_ROW_NUMBER = 1 AND SPLIT_PART(METADATA$FILENAME, '/', -1) = {} LIMIT 2",
+        quote_str(header_format),
+        quote_str(file)
+    );
+    #[derive(Default)]
+    struct Header(Vec<Row>);
+    impl RecordSink for Header {
+        fn begin(&mut self, _: &Schema) -> Result<(), DataError> {
+            Ok(())
+        }
+        fn write(&mut self, row: &Row) -> Result<Option<String>, DataError> {
+            self.0.push(row.clone());
+            Ok(None)
+        }
+        fn finish(&mut self) -> Result<(), DataError> {
+            Ok(())
+        }
+    }
+    let mut result = Header::default();
+    session
+        .copy_query(&sql, &mut result)
+        .await
+        .map_err(|e| error("header_check_failed", e.to_string()))?;
+    let [row] = result.0.as_slice() else {
+        return Err(error(
+            "invalid_header",
+            format!("expected one header row, found {}", result.0.len()),
+        ));
     };
-    let file_clause = if files.is_empty() {
-        String::new()
-    } else {
-        format!(
-            " FILES = ({})",
-            files
+    let expected = columns
+        .iter()
+        .map(|name| name.to_uppercase())
+        .collect::<std::collections::BTreeSet<_>>();
+    let actual = row
+        .values
+        .iter()
+        .take(width)
+        .filter_map(|value| match value {
+            Value::Text(s) if !s.is_empty() => Some(s.to_uppercase()),
+            _ => None,
+        })
+        .collect::<std::collections::BTreeSet<_>>();
+    if expected.len() != width
+        || row.values.len() != width + 1
+        || !row.values[width].is_null()
+        || actual != expected
+    {
+        return Err(error(
+            "invalid_header",
+            format!(
+                "CSV header has missing, extra or duplicate columns (expected {expected:?}, got {actual:?})"
+            ),
+        ));
+    }
+    Ok(())
+}
+
+/// Metadata returned by one COPY result set.
+#[derive(Debug, Default)]
+pub struct CopyReport {
+    fields: Vec<String>,
+    pub files: Vec<FileResult>,
+    pub message: Option<String>,
+}
+
+#[derive(Debug)]
+pub struct FileResult {
+    pub file: String,
+    pub status: String,
+    pub rows_parsed: u64,
+    pub rows_loaded: u64,
+    pub errors_seen: u64,
+    pub first_error: Option<String>,
+}
+
+impl FileResult {
+    pub fn loaded(&self) -> bool {
+        self.status.eq_ignore_ascii_case("LOADED") && self.errors_seen == 0
+    }
+}
+
+impl hoppin_core::data::RecordSink for CopyReport {
+    fn begin(
+        &mut self,
+        schema: &hoppin_core::data::Schema,
+    ) -> Result<(), hoppin_core::data::DataError> {
+        self.fields = schema.names().map(str::to_ascii_lowercase).collect();
+        Ok(())
+    }
+
+    fn write(
+        &mut self,
+        row: &hoppin_core::data::Row,
+    ) -> Result<Option<String>, hoppin_core::data::DataError> {
+        let field = |name: &str| {
+            self.fields
                 .iter()
-                .map(|f| quote_str(f))
-                .collect::<Vec<_>>()
-                .join(", ")
-        )
-    };
-    let options = if validate {
-        "VALIDATION_MODE = RETURN_ALL_ERRORS".to_string()
-    } else {
-        format!("ON_ERROR = {} PURGE = FALSE FORCE = FALSE", on_error.sql())
-    };
-    Ok(format!(
-        "COPY INTO {} FROM {location}{path}{file_clause} FILE_FORMAT = (TYPE = {}) {options}",
-        quote_name(table),
-        format.sql()
-    ))
+                .position(|field| field == name)
+                .and_then(|index| row.values.get(index))
+                .filter(|value| !value.is_null())
+                .map(ToString::to_string)
+        };
+        let (Some(file), Some(status)) = (field("file"), field("status")) else {
+            if self.fields.as_slice() == ["status"] {
+                self.message = field("status");
+                return Ok(None);
+            }
+            return Ok(Some("unexpected Snowflake COPY result columns".into()));
+        };
+        let number = |name| field(name).and_then(|value| value.parse().ok());
+        let (Some(rows_parsed), Some(rows_loaded), Some(errors_seen)) = (
+            number("rows_parsed"),
+            number("rows_loaded"),
+            number("errors_seen"),
+        ) else {
+            return Ok(Some(format!(
+                "Snowflake COPY did not return numeric counts for {file}"
+            )));
+        };
+        self.files.push(FileResult {
+            file,
+            status,
+            rows_parsed,
+            rows_loaded,
+            errors_seen,
+            first_error: field("first_error"),
+        });
+        Ok(None)
+    }
+
+    fn finish(&mut self) -> Result<(), hoppin_core::data::DataError> {
+        Ok(())
+    }
 }
 
 #[cfg(test)]

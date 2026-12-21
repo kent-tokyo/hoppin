@@ -237,10 +237,12 @@ impl Refs {
                         self.definition(&child, given, env_file, depth + 1);
                     }
                 }
-                ActionKind::Sql { file: Some(f), .. } => {
+                ActionKind::Sql { file: Some(f), .. }
+                | ActionKind::SnowflakeReplaceStaged { file: f } => {
                     self.path(f, &base, &scope, file);
                 }
-                ActionKind::FileExists { file: f }
+                ActionKind::PublishS3 { file: f, .. }
+                | ActionKind::FileExists { file: f, .. }
                 | ActionKind::DeleteFiles { files: f, .. }
                 | ActionKind::CreateFile { file: f, .. }
                 | ActionKind::WriteFile { file: f, .. } => {

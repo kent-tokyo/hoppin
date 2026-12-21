@@ -31,4 +31,4 @@ key fields, compared as exact UTF-8 strings (not as numbers or using a locale).
 Every component must be nonempty. An out-of-order or duplicate key is an error,
 including after all rows from the other file have been consumed. Memory is
 bounded by the largest records, keys and the capped report; it does not depend
-on the number of rows. Use the default indexed mode for unsorted inputs.
+on the number of rows. Use the default indexed mode for unsorted inputs. `--sorted` cannot be combined with `--numeric` or `--null-token`.

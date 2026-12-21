@@ -61,6 +61,7 @@ enum F {
     Power,
     Today,
     Now,
+    ZonedTime,
     Random,
     VectorText,
     HexBytes,
@@ -180,6 +181,7 @@ const FUNCS: &[(&str, &[&str], F, usize, usize)] = &[
     ("power", &["pow"], F::Power, 2, 2),
     ("today", &["current_date"], F::Today, 0, 0),
     ("now", &["current_timestamp"], F::Now, 0, 0),
+    ("zoned_time", &[], F::ZonedTime, 1, 2),
     ("random", &["rand"], F::Random, 0, 0),
     ("vector_text", &[], F::VectorText, 1, 1),
     ("hex_bytes", &[], F::HexBytes, 1, 1),
@@ -433,7 +435,7 @@ impl Func {
                 _ => DataType::Float,
             },
             F::Today | F::MakeDate => DataType::Date,
-            F::Now => DataType::Timestamp,
+            F::Now | F::ZonedTime => DataType::Timestamp,
             F::Random => DataType::Float,
             F::RandomInt => DataType::Integer,
             F::RandomText | F::Uuid | F::VectorText | F::HexBytes => DataType::String,
@@ -957,9 +959,29 @@ impl Func {
                     &h[20..]
                 ))
             }
-            F::Today | F::Now => {
+            F::Today | F::Now | F::ZonedTime => {
                 use chrono::{Datelike, Timelike};
-                let n = chrono::Local::now().naive_local();
+                let n = if self.f == F::ZonedTime {
+                    let Some(zone) = text(0)? else {
+                        return Ok(Value::Null);
+                    };
+                    let zone: chrono_tz::Tz = zone
+                        .parse()
+                        .map_err(|_| format!("zoned_time(): unknown time zone {zone:?}"))?;
+                    let instant = if args.len() == 2 {
+                        let Some(input) = text(1)? else {
+                            return Ok(Value::Null);
+                        };
+                        chrono::DateTime::parse_from_rfc3339(&input)
+                            .map_err(|e| format!("zoned_time(): expected RFC 3339 timestamp: {e}"))?
+                            .to_utc()
+                    } else {
+                        chrono::Utc::now()
+                    };
+                    instant.with_timezone(&zone).naive_local()
+                } else {
+                    chrono::Local::now().naive_local()
+                };
                 let date = Date::new(n.year() as u16, n.month() as u8, n.day() as u8)
                     .ok_or("today(): the date is out of range")?;
                 if self.f == F::Today {

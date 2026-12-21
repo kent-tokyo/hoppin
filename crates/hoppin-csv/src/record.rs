@@ -10,7 +10,7 @@ use hoppin_core::data::{
 };
 
 use crate::write::{ConvertOptions, LineEncoder};
-use crate::{BadReason, CsvOptions, CsvReader, Row};
+use crate::{BadReason, CsvOptions, CsvReader, RecordWindow, Row};
 
 /// Reads a CSV file as records. Every column is `string`; values matching
 /// the NULL rule are [`Value::Null`]. Use a `Cast` transform for types.
@@ -22,8 +22,16 @@ pub struct CsvSource {
 
 impl CsvSource {
     pub fn open(path: &Path, options: CsvOptions) -> Result<CsvSource, DataError> {
+        Self::open_window(path, options, RecordWindow::default())
+    }
+
+    pub fn open_window(
+        path: &Path,
+        options: CsvOptions,
+        window: RecordWindow,
+    ) -> Result<CsvSource, DataError> {
         let name = path.to_string_lossy().into_owned();
-        let reader = CsvReader::open(path, options)
+        let reader = CsvReader::open_window(path, options, window)
             .map_err(|e| DataError::new(Location::file(&name), e.to_string()))?;
         Ok(CsvSource::from_reader(reader, name))
     }
@@ -103,6 +111,7 @@ pub struct CsvSink<W: Write> {
     encoder: LineEncoder,
     bom: &'static [u8],
     header: bool,
+    null_token: Option<String>,
     name: String,
     /// The text of each value, reused from row to row.
     fields: Vec<String>,
@@ -115,6 +124,7 @@ impl<W: Write> CsvSink<W> {
             encoder: LineEncoder::new(options),
             bom: options.encoding.bom(),
             header: true,
+            null_token: options.null_token.clone(),
             name: name.into(),
             fields: Vec::new(),
         }
@@ -165,10 +175,23 @@ impl<W: Write> RecordSink for CsvSink<W> {
         for (f, v) in self.fields.iter_mut().zip(&row.values) {
             f.clear();
             match v {
+                Value::Null if self.null_token.is_some() => {
+                    f.push_str(self.null_token.as_deref().unwrap_or_default());
+                }
                 Value::Text(t) => f.push_str(t),
                 v => {
                     let _ = write!(f, "{v}");
                 }
+            }
+            if !v.is_null()
+                && self
+                    .null_token
+                    .as_deref()
+                    .is_some_and(|token| token == f.trim())
+            {
+                return Ok(Some(format!(
+                    "field value collides with CSV NULL token: {f:?}"
+                )));
             }
         }
         match self

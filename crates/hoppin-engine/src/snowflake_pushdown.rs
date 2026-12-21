@@ -101,6 +101,8 @@ fn shape<'a>(plan: &'a Plan, opts: &RunOptions) -> Option<Shape<'a>> {
             url,
             table,
             truncate: false,
+            min_rows: 0,
+            work_table: None,
             mode: None,
             keys,
             update,
@@ -197,7 +199,13 @@ fn projected_columns(
         .collect();
     for step in steps {
         match &step.kind {
-            StepKind::Select { columns } => {
+            StepKind::Select {
+                columns,
+                keep_unspecified,
+            } => {
+                if *keep_unspecified {
+                    return None;
+                }
                 fields = columns
                     .iter()
                     .map(|name| fields.iter().find(|f| &f.name == name).cloned())

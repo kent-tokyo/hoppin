@@ -84,6 +84,7 @@ pub(crate) struct Watch {
     pub progress: Option<Arc<crate::runner::Progress>>,
     pub cancel: Option<Arc<AtomicBool>>,
     pub reject_file: Option<std::path::PathBuf>,
+    pub fail_on_rejected: bool,
     pub capture: Option<Arc<crate::runner::Capture>>,
     pub bounded_capture: Option<Arc<crate::runner::BoundedCapture>>,
     pub breakpoint: Option<Arc<crate::debug::Breakpoint>>,
@@ -710,6 +711,8 @@ impl Segment {
             url,
             table,
             truncate,
+            min_rows,
+            work_table,
             mode,
             keys,
             update,
@@ -719,6 +722,8 @@ impl Segment {
         {
             let how = crate::db_step::Write {
                 truncate: *truncate,
+                min_rows: *min_rows,
+                work_table: work_table.clone(),
                 mode: *mode,
                 keys: keys.clone(),
                 update: update.clone(),
@@ -742,11 +747,15 @@ impl Segment {
         let werr = |e: String| real(format!("{}: {e}", path.display()));
         let mut sink: Box<dyn FileOut> = match &step.kind {
             StepKind::CsvOutput {
+                quote_all,
+                null_token,
                 encoding: enc,
                 delimiter: del,
                 ..
             } => {
                 let options = ConvertOptions {
+                    quote_all: *quote_all,
+                    null_token: null_token.clone(),
                     encoding: encoding(enc, step).map_err(Fail::Real)?,
                     delimiter: delimiter(del, step).map_err(Fail::Real)?,
                     ..ConvertOptions::default()
@@ -1805,6 +1814,33 @@ pub(crate) fn execute(mut built: Built, pipeline: &str, watch: Watch) -> Result<
             .is_some_and(|c| c.load(Ordering::Relaxed))
     {
         failure = Some(CANCELLED.into());
+    }
+    if failure.is_none() && watch.fail_on_rejected {
+        let rejected: u64 = reports.iter().map(|r| r.rejected + r.to_error).sum();
+        if rejected > 0 {
+            if let Some(progress) = &built.shared.progress {
+                progress.mark_data_failure();
+            }
+            failure = Some(format!(
+                "{rejected} rejected or error-routed rows; outputs were rolled back"
+            ));
+        }
+    }
+    if failure.is_none() {
+        for r in &reports {
+            if let StepKind::DbOutput { min_rows, .. } | StepKind::CsvOutput { min_rows, .. } =
+                &plan.steps[plan.index(&r.name)].kind
+                && r.rows_out < *min_rows
+            {
+                if let Some(progress) = &built.shared.progress {
+                    progress.mark_data_failure();
+                }
+                failure = Some(crate::db_step::minimum_rows_error(
+                    &r.name, r.rows_out, *min_rows,
+                ));
+                break;
+            }
+        }
     }
     let note = |name: &str, state: crate::runner::OutputState| {
         if let Some(p) = &built.shared.progress {

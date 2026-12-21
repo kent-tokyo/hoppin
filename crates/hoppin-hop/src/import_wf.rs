@@ -69,13 +69,67 @@ pub fn convert(
     if file.kind != Kind::Workflow {
         return Err("not a workflow; import pipelines with the same command".into());
     }
+    // Two simultaneously eligible hops into the same action would run it
+    // twice. A success and failure hop are mutually exclusive.
+    let links: Vec<_> = file
+        .hops
+        .iter()
+        .enumerate()
+        .filter(|(_, hop)| hop.enabled)
+        .collect();
+    let mut conflicts = Vec::new();
+    for (i, (first_index, first)) in links.iter().enumerate() {
+        for (second_index, second) in &links[i + 1..] {
+            if first.from == second.from
+                && first.to == second.to
+                && (first.condition == second.condition
+                    || first.condition == Condition::Always
+                    || second.condition == Condition::Always)
+            {
+                conflicts.push(format!(
+                    "hops {} and {} overlap: {:?} -> {:?} ({:?} / {:?}); choose which hop to keep",
+                    first_index + 1,
+                    second_index + 1,
+                    first.from,
+                    first.to,
+                    first.condition,
+                    second.condition
+                ));
+            }
+        }
+    }
+    if !conflicts.is_empty() {
+        return Err(format!(
+            "ambiguous enabled workflow hops:\n  {}",
+            conflicts.join("\n  ")
+        ));
+    }
     let mut notes = Vec::new();
+    for step in &file.steps {
+        let targets: Vec<_> = file
+            .enabled_hops()
+            .filter(|hop| hop.from == step.name && hop.condition == Condition::Failure)
+            .map(|hop| hop.to.as_str())
+            .collect();
+        if targets.len() > 1 {
+            notes.push(format!(
+                "{}: multiple failure hops run in order: {}; check fallback and notification ordering",
+                step.name, targets.join(", ")
+            ));
+        }
+    }
     let mut problems = Vec::new();
     let mut db = DbCtx {
         project,
         folder,
+        connection_variables: env_values
+            .iter()
+            .chain(&project_values(project))
+            .cloned()
+            .collect(),
         urls: Vec::new(),
         fed: Default::default(),
+        once_triggers: Default::default(),
         incoming: Default::default(),
         integer_fields: Default::default(),
         mapping_paths: Vec::new(),
@@ -206,6 +260,9 @@ pub fn convert(
                     from: last.clone(),
                     ..h
                 }),
+                When::Missing | When::DataFailure => {
+                    unreachable!("Hop only imports success, failure and always")
+                }
                 When::Failure | When::Always => {
                     for (i, p) in parts.iter().enumerate() {
                         let when = if i + 1 == parts.len() {
@@ -231,16 +288,26 @@ pub fn convert(
         }
         hops = out;
     }
-    // Actions that only the start action led to run first; others that
-    // nothing leads to (left unconnected in Hop) would run too.
+    // Reachability must start at SPECIAL. Keeping the destination of an
+    // unreachable link could turn it into an unintended entry action.
     let started: Vec<&str> = file
         .enabled_hops()
-        .filter(|h| starts.contains(&h.from.as_str()))
+        .filter(|h| starts.contains(&h.from.as_str()) && h.condition != Condition::Failure)
         .map(|h| h.to.as_str())
         .collect();
-    let reached: Vec<&str> = hops.iter().map(|h| h.to.as_str()).collect();
+    let mut reachable = std::collections::HashSet::new();
+    let mut pending: Vec<String> = started.iter().map(|name| (*name).into()).collect();
+    while let Some(name) = pending.pop() {
+        if reachable.insert(name.clone()) {
+            pending.extend(
+                hops.iter()
+                    .filter(|hop| hop.from == name)
+                    .map(|hop| hop.to.clone()),
+            );
+        }
+    }
     actions.retain(|a| {
-        let keep = started.contains(&a.name.as_str()) || reached.contains(&a.name.as_str());
+        let keep = reachable.contains(&a.name);
         if !keep {
             notes.push(format!(
                 "{}: not reached from the start action; left out",
@@ -249,7 +316,15 @@ pub fn convert(
         }
         keep
     });
-    hops.retain(|h| actions.iter().any(|a| a.name == h.from));
+    hops.retain(|hop| reachable.contains(&hop.from) && reachable.contains(&hop.to));
+    if let Some(name) = started
+        .iter()
+        .find(|name| hops.iter().any(|hop| hop.to == **name))
+    {
+        return Err(format!(
+            "start target {name:?} also has an incoming hop; branching would change when it first runs"
+        ));
+    }
     if actions.is_empty() {
         return Err("no action is reached from the start action".into());
     }
@@ -368,6 +443,7 @@ pub fn convert(
     let _ = folder;
     Ok(ImportedWorkflow {
         definition: WorkflowDef {
+            keep_failures: false,
             name: file.name.clone(),
             parameters,
             actions,
@@ -643,7 +719,12 @@ fn action(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<Actio
                 ChildWait::Detached
             };
             if s.type_id == "PIPELINE" {
-                ActionKind::Pipeline { file, params, wait }
+                ActionKind::Pipeline {
+                    file,
+                    params,
+                    wait,
+                    fail_on_rejected: false,
+                }
             } else {
                 ActionKind::Workflow { file, params, wait }
             }
@@ -653,29 +734,28 @@ fn action(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<Actio
                 .connection
                 .as_deref()
                 .ok_or("the action has no database connection")?;
-            if e.text_of("useVariableSubstitution") == Some("F")
-                || e.text_of("useVariableSubstitution") == Some("N")
-            {
-                notes.push(format!(
-                    "{name}: Hoppin replaces ${{...}} in the SQL (Hop did not for this action)"
-                ));
-            }
+            let variables =
+                matches!(e.text_of("useVariableSubstitution"), Some("F" | "N")).then(Vec::new);
             if yes(e, "sqlfromfile") {
                 ActionKind::Sql {
                     url: db.url(conn, notes)?,
                     sql: String::new(),
                     file: Some(required(e, "sqlfilename")?),
+                    variables,
                 }
             } else {
                 ActionKind::Sql {
                     url: db.url(conn, notes)?,
                     sql: required(e, "sql")?,
                     file: None,
+                    variables,
                 }
             }
         }
         "SFTP" | "SFTPPUT" => sftp_action(s, notes, db)?,
         "FILE_EXISTS" => ActionKind::FileExists {
+            nonempty: false,
+            allow_missing: false,
             file: required(e, "filename")?,
         },
         "EVAL_FILES_METRICS" => {
@@ -940,12 +1020,16 @@ fn action(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<Actio
                 .into_iter()
                 .map(|f| {
                     Ok(ActionKind::FileExists {
+                        nonempty: false,
+                        allow_missing: false,
                         file: required(f, "name")?,
                     })
                 })
                 .collect::<Result<_, String>>()?;
             if let Some(f) = e.text_of("filename").filter(|f| !f.trim().is_empty()) {
                 out.push(ActionKind::FileExists {
+                    nonempty: false,
+                    allow_missing: false,
                     file: f.to_string(),
                 });
             }
@@ -1206,30 +1290,25 @@ fn action(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<Actio
                     "{name}: the log file is not written; the output goes to the run's log"
                 ));
             }
-            let command = if yes(e, "insertScript") {
-                required(e, "script")?
+            let (command, program, arguments) = if yes(e, "insertScript") {
+                notes.push(format!("{name}: the inline script uses sh or cmd"));
+                (required(e, "script")?, None, Vec::new())
             } else {
-                let file = required(e, "filename")?;
-                let args: Vec<String> = e
+                let arguments = e
                     .child("arguments")
-                    .map(|a| {
-                        a.children_named("argument")
-                            .map(|x| x.text.trim().to_string())
-                            .filter(|x| !x.is_empty())
+                    .map(|items| {
+                        items
+                            .children_named("argument")
+                            .map(|item| item.text.clone())
                             .collect()
                     })
                     .unwrap_or_default();
-                let quote = |s: &str| format!("\"{}\"", s.replace('"', "\\\""));
-                std::iter::once(quote(&file))
-                    .chain(args.iter().map(|a| quote(a)))
-                    .collect::<Vec<_>>()
-                    .join(" ")
+                (String::new(), Some(required(e, "filename")?), arguments)
             };
-            notes.push(format!(
-                "{name}: the command runs with `sh -c` (`cmd /C` on Windows); check it before running"
-            ));
             ActionKind::Shell {
                 command,
+                program,
+                arguments,
                 folder: e
                     .text_of("work_directory")
                     .map(str::trim)
@@ -1402,7 +1481,9 @@ fn resolve(file: &str, params: &[(String, String)], folder: &Path) -> Option<Str
 fn each_text(k: &mut ActionKind, f: &dyn Fn(&str) -> String) {
     let g = |s: &mut String| *s = f(s);
     match k {
-        ActionKind::Pipeline { file, params, wait }
+        ActionKind::Pipeline {
+            file, params, wait, ..
+        }
         | ActionKind::Workflow { file, params, wait } => {
             g(file);
             if let ChildWait::Timeout(value) = wait {
@@ -1411,6 +1492,10 @@ fn each_text(k: &mut ActionKind, f: &dyn Fn(&str) -> String) {
             for (_, v) in params {
                 g(v);
             }
+        }
+        ActionKind::PublishS3 { file, to } => {
+            g(file);
+            g(to);
         }
         ActionKind::Sql { sql, file, .. } => {
             g(sql);
@@ -1441,7 +1526,9 @@ fn each_text(k: &mut ActionKind, f: &dyn Fn(&str) -> String) {
                 g(size);
             }
         }
-        ActionKind::FileExists { file } => g(file),
+        ActionKind::FileExists { file, .. } | ActionKind::SnowflakeReplaceStaged { file } => {
+            g(file)
+        }
         ActionKind::FileMetrics {
             source,
             regex,
@@ -1517,8 +1604,19 @@ fn each_text(k: &mut ActionKind, f: &dyn Fn(&str) -> String) {
                 g(t);
             }
         }
-        ActionKind::Shell { command, folder } => {
+        ActionKind::Shell {
+            command,
+            program,
+            arguments,
+            folder,
+        } => {
             g(command);
+            if let Some(program) = program {
+                g(program);
+            }
+            for argument in arguments {
+                g(argument);
+            }
             if let Some(f) = folder {
                 g(f);
             }

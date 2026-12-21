@@ -25,9 +25,14 @@ pub fn parse(text: &str, delimiter: u8, quote: u8, max_rows: usize) -> Vec<Vec<S
 /// Picks the delimiter that splits the sample into the most rows with the
 /// same, largest number of fields. Defaults to `,`.
 pub fn delimiter(text: &str, quote: u8) -> u8 {
+    delimiter_after(text, quote, 0)
+}
+
+pub(crate) fn delimiter_after(text: &str, quote: u8, skip_leading: usize) -> u8 {
     let mut best = (b',', 0usize);
     for &d in CANDIDATES {
-        let rows = parse(text, d, quote, 100);
+        let rows = parse(text, d, quote, 100usize.saturating_add(skip_leading));
+        let rows = rows.get(skip_leading..).unwrap_or_default();
         if rows.is_empty() {
             continue;
         }

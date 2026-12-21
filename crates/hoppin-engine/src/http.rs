@@ -36,6 +36,10 @@ pub struct HttpOptions {
     pub time: Option<String>,
     /// Column for the response headers (a JSON object).
     pub response_headers: Option<String>,
+    pub connect_timeout_ms: Option<u64>,
+    pub read_timeout_ms: Option<u64>,
+    pub no_retry: bool,
+    pub hide_endpoint: bool,
 }
 
 pub const METHODS: &[&str] = &["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"];
@@ -53,9 +57,11 @@ pub fn check(o: &HttpOptions) -> Result<(), String> {
         (Some(u), None) if !u.contains("${") => {
             let l = u.to_ascii_lowercase();
             if !l.starts_with("http://") && !l.starts_with("https://") {
-                return Err(format!(
-                    "`url` must start with http:// or https://, not `{u}`"
-                ));
+                return Err(if o.hide_endpoint {
+                    "`url` must start with http:// or https://".into()
+                } else {
+                    format!("`url` must start with http:// or https://, not `{u}`")
+                });
             }
         }
         _ => {}
@@ -105,11 +111,17 @@ pub struct Http {
 impl Http {
     pub fn new(step: &str, o: HttpOptions) -> Result<Http, String> {
         check(&o)?;
-        let agent: ureq::Agent = ureq::Agent::config_builder()
-            .timeout_global(Some(Duration::from_secs(120)))
-            .http_status_as_error(false)
-            .build()
-            .into();
+        let mut builder = ureq::Agent::config_builder().http_status_as_error(false);
+        if let Some(ms) = o.connect_timeout_ms {
+            builder = builder.timeout_connect((ms > 0).then(|| Duration::from_millis(ms)));
+        }
+        if let Some(ms) = o.read_timeout_ms {
+            builder = builder.timeout_per_read((ms > 0).then(|| Duration::from_millis(ms)));
+        }
+        if o.connect_timeout_ms.is_none() && o.read_timeout_ms.is_none() {
+            builder = builder.timeout_global(Some(Duration::from_secs(120)));
+        }
+        let agent = builder.build().into();
         Ok(Http {
             o,
             step: step.to_string(),
@@ -131,7 +143,16 @@ impl Http {
         body: Option<&str>,
         row_headers: &[(String, String)],
     ) -> Result<(u16, String, String), String> {
-        let shown = crate::rest::redact(url);
+        let shown = if self.o.hide_endpoint {
+            "HTTP endpoint".into()
+        } else {
+            crate::rest::redact(url)
+        };
+        let retries = if self.o.no_retry {
+            0
+        } else {
+            crate::rest::RETRIES
+        };
         let mut attempt = 0;
         loop {
             attempt += 1;
@@ -151,9 +172,13 @@ impl Http {
             for (k, v) in self.o.headers.iter().chain(row_headers) {
                 req = req.header(k.as_str(), v.as_str());
             }
-            let req = req
-                .body(body.unwrap_or("").to_string())
-                .map_err(|e| format!("{shown}: {e}"))?;
+            let req = req.body(body.unwrap_or("").to_string()).map_err(|e| {
+                if self.o.hide_endpoint {
+                    "invalid HTTP request".into()
+                } else {
+                    format!("{shown}: {e}")
+                }
+            })?;
             let wait = |retry_after: Option<u64>| {
                 Duration::from_secs(retry_after.unwrap_or(1 << (attempt - 1)).min(60))
             };
@@ -165,7 +190,7 @@ impl Http {
                         .get("retry-after")
                         .and_then(|v| v.to_str().ok())
                         .and_then(|v| v.trim().parse::<u64>().ok());
-                    if (status == 429 || status >= 500) && attempt <= crate::rest::RETRIES {
+                    if (status == 429 || status >= 500) && attempt <= retries {
                         std::thread::sleep(wait(retry_after));
                         continue;
                     }
@@ -183,13 +208,19 @@ impl Http {
                             .with_config()
                             .limit(1 << 30)
                             .read_to_string()
-                            .map_err(|e| format!("{shown}: reading the response failed: {e}"))?
+                            .map_err(|e| {
+                                if self.o.hide_endpoint {
+                                    "reading the HTTP response failed".into()
+                                } else {
+                                    format!("{shown}: reading the response failed: {e}")
+                                }
+                            })?
                     };
                     return Ok((status, text, serde_json::Value::Object(hs).to_string()));
                 }
                 Err(e) => {
                     let timeout = matches!(e, ureq::Error::Timeout(_));
-                    if timeout && attempt <= crate::rest::RETRIES {
+                    if timeout && attempt <= retries {
                         std::thread::sleep(wait(None));
                         continue;
                     }
@@ -199,6 +230,7 @@ impl Http {
                             ureq::Error::Timeout(_) => "timed out".to_string(),
                             ureq::Error::HostNotFound => "host not found".to_string(),
                             ureq::Error::Io(e) => e.kind().to_string(),
+                            _ if self.o.hide_endpoint => "request failed".into(),
                             other => other.to_string(),
                         }
                     ));

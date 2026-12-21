@@ -31,3 +31,5 @@ hoppin compare-csv --key region --key id --sorted before.csv after.csv
 エラーです。片方のファイルを読み終えた後も、残りの順序とキーを検証します。
 メモリ使用量は最大行・キーと上限付きのレポートに依存し、行数には比例しません。
 未整列の入力には通常のディスク索引方式を使ってください。
+
+`--sorted` は `--numeric` または `--null-token` と併用できません。

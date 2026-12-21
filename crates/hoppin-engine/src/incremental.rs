@@ -132,6 +132,8 @@ fn run_inner(
         keys,
         update,
         truncate: false,
+        min_rows: 0,
+        work_table: None,
         stage: None,
         stage_url: None,
     } = &steps.last().expect("checked path").kind

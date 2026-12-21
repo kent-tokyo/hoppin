@@ -21,6 +21,8 @@ pub struct ConvertOptions {
     pub cp932_compat: bool,
     /// Line ending: `\n` (default) or `\r\n`.
     pub crlf: bool,
+    pub quote_all: bool,
+    pub null_token: Option<String>,
 }
 
 impl Default for ConvertOptions {
@@ -30,6 +32,8 @@ impl Default for ConvertOptions {
             delimiter: b',',
             cp932_compat: false,
             crlf: false,
+            quote_all: false,
+            null_token: None,
         }
     }
 }
@@ -65,6 +69,11 @@ impl LineEncoder {
             csv::Terminator::Any(b'\n')
         };
         let writer = csv::WriterBuilder::new()
+            .quote_style(if options.quote_all {
+                csv::QuoteStyle::Always
+            } else {
+                csv::QuoteStyle::Necessary
+            })
             .delimiter(options.delimiter)
             .terminator(terminator)
             .flexible(true)
