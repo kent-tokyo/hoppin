@@ -21,6 +21,7 @@ workspace = true
 
 [dependencies]
 glob = "0.3"
+getrandom = "0.4"
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "query", "tokio", "matched-path"] }
 chrono.workspace = true
 hoppin-core.workspace = true

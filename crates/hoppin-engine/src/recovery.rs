@@ -264,6 +264,26 @@ impl RejectReplaySession {
         self.batch.entry(id)
     }
 
+    /// Read committed correction markers from the original destination.
+    pub fn resolved(&self) -> Result<std::collections::HashSet<u64>, String> {
+        if file_digest(&self.batch.dir.join("ready.json"))? != self.batch.manifest_digest {
+            return Err("reject batch belongs to a different run".into());
+        }
+        let output = &self.manifest.outputs[0];
+        let url = self
+            .steps
+            .iter()
+            .find_map(|step| match &step.kind {
+                StepKind::DbOutput { url, .. } if step.name == output.step => Some(url.clone()),
+                _ => None,
+            })
+            .ok_or("output connection missing")?;
+        resolved_rejections(
+            &self.batch.dir,
+            &std::collections::HashMap::from([(output.step.clone(), url)]),
+        )
+    }
+
     /// Return a bounded page in stable reject-ID order.
     pub fn page(&self, after: u64, limit: usize) -> Result<Vec<&RejectedEntry>, String> {
         if !(1..=1000).contains(&limit) {

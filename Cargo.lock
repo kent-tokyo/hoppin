@@ -2021,6 +2021,7 @@ dependencies = [
  "axum",
  "chrono",
  "encoding_rs",
+ "getrandom 0.4.4",
  "glob",
  "hoppin-core",
  "hoppin-csv",
