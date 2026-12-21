@@ -147,6 +147,9 @@ fn lex(s: &str) -> Result<Vec<(Tok, usize)>, String> {
                 }
                 i += 1;
             }
+            if i >= c.len() {
+                return Err(format!("line {line}: block comment is not closed"));
+            }
             i += 2;
         } else if ch == '/'
             && matches!(out.last(), Some((Tok::Op(op), _)) if op == "(" || op == ",")
@@ -201,25 +204,114 @@ fn lex(s: &str) -> Result<Vec<(Tok, usize)>, String> {
                 .map_err(|e| format!("line {line}: unsupported regex: {e}"))?;
             out.push((Tok::Regex(pattern, global), line));
         } else if ch == '"' || ch == '\'' {
-            let mut v = String::new();
+            let start_line = line;
+            let mut value = String::new();
+            let mut closed = false;
             i += 1;
-            while i < c.len() && c[i] != ch {
-                if c[i] == '\\' && i + 1 < c.len() {
+            while i < c.len() {
+                if c[i] == ch {
                     i += 1;
-                    v.push(match c[i] {
-                        'n' => '\n',
-                        't' => '\t',
-                        o => o,
-                    });
-                } else if c[i] == '\n' {
-                    return Err(format!("line {line}: a text value is not closed"));
-                } else {
-                    v.push(c[i]);
+                    closed = true;
+                    break;
+                }
+                if matches!(c[i], '\n' | '\r') {
+                    return Err(format!("line {start_line}: a text value is not closed"));
+                }
+                if c[i] != '\\' {
+                    value.push(c[i]);
+                    i += 1;
+                    continue;
                 }
                 i += 1;
+                if i == c.len() {
+                    break;
+                }
+                match c[i] {
+                    '\n' => {
+                        line += 1;
+                        i += 1;
+                    }
+                    '\r' => {
+                        i += 1;
+                        if c.get(i) == Some(&'\n') {
+                            i += 1;
+                        }
+                        line += 1;
+                    }
+                    'n' => {
+                        value.push('\n');
+                        i += 1;
+                    }
+                    'r' => {
+                        value.push('\r');
+                        i += 1;
+                    }
+                    't' => {
+                        value.push('\t');
+                        i += 1;
+                    }
+                    'b' => {
+                        value.push('\u{0008}');
+                        i += 1;
+                    }
+                    'f' => {
+                        value.push('\u{000c}');
+                        i += 1;
+                    }
+                    'v' => {
+                        value.push('\u{000b}');
+                        i += 1;
+                    }
+                    '0' if !c.get(i + 1).is_some_and(char::is_ascii_digit) => {
+                        value.push('\0');
+                        i += 1;
+                    }
+                    'x' | 'u' => {
+                        let width = if c[i] == 'x' { 2 } else { 4 };
+                        let parse = |start: usize, width: usize| -> Option<u32> {
+                            c.get(start..start + width)?
+                                .iter()
+                                .try_fold(0, |n, digit| digit.to_digit(16).map(|d| n * 16 + d))
+                        };
+                        let first = parse(i + 1, width).ok_or_else(|| {
+                            format!("line {start_line}: invalid JavaScript character escape")
+                        })?;
+                        i += width + 1;
+                        let codepoint = if (0xd800..=0xdbff).contains(&first) {
+                            if c.get(i) != Some(&'\\') || c.get(i + 1) != Some(&'u') {
+                                return Err(format!(
+                                    "line {start_line}: unpaired UTF-16 surrogate"
+                                ));
+                            }
+                            let low = parse(i + 2, 4)
+                                .filter(|n| (0xdc00..=0xdfff).contains(n))
+                                .ok_or_else(|| {
+                                    format!("line {start_line}: unpaired UTF-16 surrogate")
+                                })?;
+                            i += 6;
+                            0x10000 + ((first - 0xd800) << 10) + low - 0xdc00
+                        } else {
+                            first
+                        };
+                        value.push(char::from_u32(codepoint).ok_or_else(|| {
+                            format!("line {start_line}: unpaired UTF-16 surrogate")
+                        })?);
+                    }
+                    d if d.is_ascii_digit() => {
+                        return Err(format!(
+                            "line {start_line}: legacy octal escapes are not supported"
+                        ));
+                    }
+                    d => {
+                        value.push(d);
+                        i += 1;
+                    }
+                }
             }
-            i += 1;
-            out.push((Tok::Str(v), line));
+            if !closed {
+                return Err(format!("line {start_line}: a text value is not closed"));
+            }
+            out.push((Tok::Str(value), start_line));
         } else if ch.is_ascii_digit()
             || (ch == '.' && c.get(i + 1).is_some_and(char::is_ascii_digit))
         {
@@ -503,7 +595,7 @@ impl Parser {
                 };
                 (format!("{x} {op} {y}"), op == "||")
             }
-            E::Prop(x, p) if p == "length" => (format!("length({})", self.emit(x)?.0), false),
+            E::Prop(x, p) if p == "length" => (format!("js_length({})", self.emit(x)?.0), false),
             E::Method(x, m, args) => {
                 let (s, _) = self.emit(x)?;
                 if m == "replace"
@@ -523,19 +615,19 @@ impl Parser {
                     ("trim", []) => (format!("trim({s})"), true),
                     ("toString", []) => (format!("to_text({s})"), true),
                     ("replace", [from, to]) if matches!(args[0], E::Str(_)) => {
-                        self.notes.push(format!(
-                            "{s}.replace(...) replaces the first match in JavaScript; Hoppin's replace replaces every match"
-                        ));
-                        (format!("replace({s}, {from}, {to})"), true)
+                        (format!("js_replace({s}, {from}, {to})"), true)
                     }
-                    ("substring", [from]) => (format!("substr({s}, ({from}) + 1)"), true),
-                    ("substring", [from, to]) => (
-                        format!("substr({s}, ({from}) + 1, ({to}) - ({from}))"),
-                        true,
-                    ),
-                    ("indexOf", _) | ("charAt", _) | ("split", _) => {
-                        return Err(format!("`.{m}()` is not translated; rewrite it"));
+                    ("substring", [from]) => (format!("js_substring({s}, {from})"), true),
+                    ("substring", [from, to]) => (format!("js_substring({s}, {from}, {to})"), true),
+                    ("charAt", []) => (format!("js_char_at({s})"), true),
+                    ("charAt", [index]) => (format!("js_char_at({s}, {index})"), true),
+                    ("indexOf", [search]) => (format!("js_index_of({s}, {search})"), false),
+                    ("indexOf", [search, start]) => {
+                        (format!("js_index_of({s}, {search}, {start})"), false)
                     }
+                    ("includes", [search]) => (format!("js_includes({s}, {search})"), false),
+                    ("startsWith", [search]) => (format!("js_starts_with({s}, {search})"), false),
+                    ("endsWith", [search]) => (format!("js_ends_with({s}, {search})"), false),
                     _ => {
                         if let E::Word(obj) = &**x
                             && obj == "Math"
@@ -625,7 +717,7 @@ fn quote(s: &str) -> Result<String, String> {
     } else if !s.contains('"') {
         Ok(format!("\"{s}\""))
     } else {
-        Err("a text value with both ' and \" is not translated".into())
+        Ok(format!("'{}'", s.replace('\'', "''")))
     }
 }
 
@@ -640,6 +732,38 @@ fn column(w: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn javascript_string_methods_translate_and_bad_literals_fail_closed() {
+        for (source, expected) in [
+            ("out = text.length;", "js_length(text)"),
+            ("out = text.substring(4, 1);", "js_substring(text, 4, 1)"),
+            ("out = text.charAt(2);", "js_char_at(text, 2)"),
+            ("out = text.indexOf('x', 2);", "js_index_of(text, 'x', 2)"),
+            ("out = text.includes('x');", "js_includes(text, 'x')"),
+            ("out = text.startsWith('x');", "js_starts_with(text, 'x')"),
+            ("out = text.endsWith('x');", "js_ends_with(text, 'x')"),
+            (
+                "out = text.replace('x', 'y');",
+                "js_replace(text, 'x', 'y')",
+            ),
+            (r#"out = "\uD83D\uDE00";"#, "'😀'"),
+            (r#"out = "\x41\n";"#, "'A\n'"),
+        ] {
+            assert_eq!(one(source), expected, "{source}");
+        }
+        for source in [
+            "out = 'unterminated",
+            "/* unterminated",
+            r#"out = "\uD83D";"#,
+            r#"out = "\xQQ";"#,
+            r#"out = "\123";"#,
+        ] {
+            assert!(translate(source).is_err(), "{source}");
+        }
+        let both = translate(r#"out = "say \"hello\" and 'bye'";"#).unwrap();
+        assert!(both.0[0].expr.contains("''bye''"));
+    }
+
     #[test]
     fn imports_requested_timestamp_and_numeric_idioms() {
         let script = r#"var tz = java.util.TimeZone.getTimeZone("Asia/Tokyo");
@@ -685,10 +809,7 @@ ym = fmt.format(new java.util.Date());"#;
             "trim(upper(name))"
         );
         assert_eq!(one("var v = getVariable('YM', '');"), "'${YM:-}'");
-        assert_eq!(
-            one("var s = s.substring(0, 3);"),
-            "substr(s, (0) + 1, (3) - (0))"
-        );
+        assert_eq!(one("var s = s.substring(0, 3);"), "js_substring(s, 0, 3)");
         assert_eq!(
             one("// note\nvar f = a == 1 && !(b != 2);"),
             "a = 1 and not (b <> 2)"

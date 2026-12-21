@@ -56,6 +56,12 @@ hoppin hop import --fallback-policy fallback.json --json ./project
 
 DEMOは接続名。接続名自体が変数 CONN なら CONN_URL を指定できる。Snowflakeの認証は実行時の環境変数で設定する。
 
+## JavaScript文字列操作の互換変換
+
+`ScriptValueMod` の文字列の `length`、`substring`、`charAt`、`indexOf`、`includes`、`startsWith`、`endsWith` と、文字列を検索する `replace` を自動変換できる。`replace` は最初の一致だけを置換し、`$$`、`$&`、`` $` ``、`$'` の置換指定を扱う。位置と長さは JavaScript の UTF-16 単位で数える。数値インデックスは整数に限り、位置指定付きの `includes`、`startsWith`、`endsWith` と正規表現による一般的な `replace` は対象外。UTF-16のサロゲート片だけを取り出す結果は、値を変えて保存せずエラーにする。文字列以外の値に文字列操作を適用した場合もエラーになる。
+
+JavaScript文字列のエスケープ（`\xNN`、`\uNNNN` とサロゲート対を含む）を読み取り、引用符が混在する値も保持する。閉じていない文字列・コメント、不正なエスケープや単独のサロゲートは変換を停止する。
+
 ## 項目別の状況
 
 | 項目 | v0.8.7 | ローカルで追加した範囲と残る確認 |
