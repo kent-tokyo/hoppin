@@ -779,6 +779,11 @@ pub fn run(
         })
         .map_err(|e| e.to_string())?;
         let marker = format!("{prefix}{sequence:020}");
+        // A competing writer can finish this window after the source page was
+        // read but before this transaction begins. The marker must still fence
+        // out this stale snapshot before any output becomes visible.
+        #[cfg(feature = "fault-injection")]
+        pause("HOPPIN_TEST_INCREMENTAL_BEFORE_WRITE", sequence)?;
         let mut writer = DbWriter::start_with_identity(
             output_url,
             output_table,

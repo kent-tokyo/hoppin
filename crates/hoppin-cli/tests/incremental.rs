@@ -3887,6 +3887,7 @@ fn atomic_lookback_rejects_a_stale_writer(
     label: &str,
     timestamp_type: &str,
     engine: &str,
+    pause_after_read: bool,
 ) {
     let dir = std::env::temp_dir().join(format!(
         "hoppin-window-writers-{label}-{}",
@@ -3894,8 +3895,9 @@ fn atomic_lookback_rejects_a_stale_writer(
     ));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
-    let source = format!("hoppin_writer_src_{}", std::process::id());
-    let target = format!("hoppin_writer_dst_{}", std::process::id());
+    let table_label = label.replace('-', "_");
+    let source = format!("hoppin_writer_src_{table_label}_{}", std::process::id());
+    let target = format!("hoppin_writer_dst_{table_label}_{}", std::process::id());
     let job = format!("hoppin_writer_job_{label}_{}", std::process::id());
     sql(
         url,
@@ -3954,8 +3956,18 @@ keys = ['id']
     let mut stale = KillOnDrop(
         Command::new(env!("CARGO_BIN_EXE_hoppin"))
             .args(args)
-            .env("HOPPIN_TEST_INCREMENTAL_COMMITTED", &barrier)
-            .env("HOPPIN_TEST_INCREMENTAL_SEQUENCE", "1")
+            .env(
+                if pause_after_read {
+                    "HOPPIN_TEST_INCREMENTAL_BEFORE_WRITE"
+                } else {
+                    "HOPPIN_TEST_INCREMENTAL_COMMITTED"
+                },
+                &barrier,
+            )
+            .env(
+                "HOPPIN_TEST_INCREMENTAL_SEQUENCE",
+                if pause_after_read { "2" } else { "1" },
+            )
             .env("HOPPIN_TEST_INCREMENTAL_RELEASE", &release)
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
@@ -4025,11 +4037,48 @@ keys = ['id']
 
 #[cfg(feature = "fault-injection")]
 #[test]
+fn sqlite_atomic_lookback_rejects_stale_page_after_source_read() {
+    let path =
+        std::env::temp_dir().join(format!("hoppin-stale-page-{}.sqlite", std::process::id()));
+    let _ = std::fs::remove_file(&path);
+    let url = format!("sqlite://{}?mode=rwc", path.display());
+    atomic_lookback_rejects_a_stale_writer(&url, "sqlite-page", "TEXT", "", true);
+    std::fs::remove_file(path).unwrap();
+}
+
+#[cfg(feature = "fault-injection")]
+#[test]
+fn postgres_atomic_lookback_rejects_stale_page_after_source_read() {
+    if let Ok(url) = std::env::var("HOPPIN_TEST_POSTGRES_URL") {
+        atomic_lookback_rejects_a_stale_writer(&url, "postgres-page", "TIMESTAMP", "", true);
+    } else {
+        eprintln!("skipping: HOPPIN_TEST_POSTGRES_URL is not set");
+    }
+}
+
+#[cfg(feature = "fault-injection")]
+#[test]
+fn mysql_atomic_lookback_rejects_stale_page_after_source_read() {
+    if let Ok(url) = std::env::var("HOPPIN_TEST_MYSQL_URL") {
+        atomic_lookback_rejects_a_stale_writer(
+            &url,
+            "mysql-page",
+            "DATETIME",
+            " ENGINE=InnoDB",
+            true,
+        );
+    } else {
+        eprintln!("skipping: HOPPIN_TEST_MYSQL_URL is not set");
+    }
+}
+
+#[cfg(feature = "fault-injection")]
+#[test]
 fn sqlite_atomic_lookback_rejects_stale_writer() {
     let path = std::env::temp_dir().join(format!("hoppin-writers-{}.sqlite", std::process::id()));
     let _ = std::fs::remove_file(&path);
     let url = format!("sqlite://{}?mode=rwc", path.display());
-    atomic_lookback_rejects_a_stale_writer(&url, "sqlite", "TEXT", "");
+    atomic_lookback_rejects_a_stale_writer(&url, "sqlite", "TEXT", "", false);
     std::fs::remove_file(path).unwrap();
 }
 
@@ -4037,7 +4086,7 @@ fn sqlite_atomic_lookback_rejects_stale_writer() {
 #[test]
 fn postgres_atomic_lookback_rejects_stale_writer() {
     if let Ok(url) = std::env::var("HOPPIN_TEST_POSTGRES_URL") {
-        atomic_lookback_rejects_a_stale_writer(&url, "postgres", "TIMESTAMP", "");
+        atomic_lookback_rejects_a_stale_writer(&url, "postgres", "TIMESTAMP", "", false);
     } else {
         eprintln!("skipping: HOPPIN_TEST_POSTGRES_URL is not set");
     }
@@ -4047,7 +4096,7 @@ fn postgres_atomic_lookback_rejects_stale_writer() {
 #[test]
 fn mysql_atomic_lookback_rejects_stale_writer() {
     if let Ok(url) = std::env::var("HOPPIN_TEST_MYSQL_URL") {
-        atomic_lookback_rejects_a_stale_writer(&url, "mysql", "DATETIME", " ENGINE=InnoDB");
+        atomic_lookback_rejects_a_stale_writer(&url, "mysql", "DATETIME", " ENGINE=InnoDB", false);
     } else {
         eprintln!("skipping: HOPPIN_TEST_MYSQL_URL is not set");
     }
