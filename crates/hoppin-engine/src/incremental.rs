@@ -192,7 +192,7 @@ pub fn run(
     if lookback.is_some() {
         let column_def = mysql_types
             .iter()
-            .find(|item| item.name.eq_ignore_ascii_case(column))
+            .find(|item| names_match(dialect, &item.name, column))
             .ok_or("lookback timestamp column not found")?;
         let declared = column_def.declared.to_ascii_lowercase();
         let is_timestamp = match dialect {
@@ -242,7 +242,9 @@ pub fn run(
                 precision_rows
                     .iter()
                     .find_map(|row| match row.as_slice() {
-                        [Some(name), Some(precision)] if name.eq_ignore_ascii_case(&field.name) => {
+                        [Some(name), Some(precision)]
+                            if names_match(output_dialect, name, &field.name) =>
+                        {
                             precision.trim().parse::<u32>().ok()
                         }
                         _ => None,
@@ -262,15 +264,22 @@ pub fn run(
         let same = |a: &[String], b: &[String]| {
             !a.is_empty()
                 && a.len() == b.len()
-                && a.iter()
-                    .all(|x| b.iter().any(|y| x.eq_ignore_ascii_case(y)))
+                && a.iter().all(|x| {
+                    b.iter().any(|y| {
+                        if dialect == Dialect::Postgres || output_dialect == Dialect::Postgres {
+                            x == y
+                        } else {
+                            x.eq_ignore_ascii_case(y)
+                        }
+                    })
+                })
         };
         if !write.update.is_empty() {
             return Err("atomic lookback requires all non-key columns to be updated".into());
         }
-        if !same(&pk, &target_pk) || !same(output_keys, &target_pk) {
+        if !same(&pk, output_keys) {
             return Err(
-                "atomic lookback requires matching source and destination primary keys".into(),
+                "atomic lookback requires output keys matching the source primary key".into(),
             );
         }
         // A text key is safe only when the target's primary index cannot
@@ -278,11 +287,11 @@ pub fn run(
         for key in &pk {
             let input = mysql_types
                 .iter()
-                .find(|field| field.name.eq_ignore_ascii_case(key))
+                .find(|field| names_match(dialect, &field.name, key))
                 .ok_or_else(|| format!("source primary key `{key}` is missing"))?;
             let target = target_types
                 .iter()
-                .find(|field| field.name.eq_ignore_ascii_case(key))
+                .find(|field| names_match(output_dialect, &field.name, key))
                 .ok_or_else(|| format!("destination primary key `{key}` is missing"))?;
             if input.ty == hoppin_core::sql::ColumnType::Integer
                 && target.ty == hoppin_core::sql::ColumnType::Integer
@@ -290,18 +299,26 @@ pub fn run(
                 continue;
             }
             if text_key_type(dialect, input) && text_key_type(output_dialect, target) {
-                let safe = runtime.block_on(async {
-                    let mut output = db_step::connect(output_url).await?;
-                    safe_text_primary_key(&mut output, output_table, &target.name).await
-                })?;
-                if safe {
-                    text_primary_keys.push(key.clone());
-                    continue;
-                }
+                text_primary_keys.push(key.clone());
+                continue;
             }
             return Err(format!(
                 "atomic lookback cannot preserve primary key `{key}` across these types or collations"
             ));
+        }
+        let safe = runtime.block_on(async {
+            let mut output = db_step::connect(output_url).await?;
+            safe_unique_key(
+                &mut output,
+                output_table,
+                output_keys,
+                &text_primary_keys,
+                &target_pk,
+            )
+            .await
+        })?;
+        if !safe {
+            return Err("atomic lookback requires a matching full unique index with safe types or collations".into());
         }
     }
     if dialect == Dialect::MySql {
@@ -794,6 +811,10 @@ pub fn run(
     }
 }
 
+fn names_match(dialect: Dialect, left: &str, right: &str) -> bool {
+    left == right || (dialect != Dialect::Postgres && left.eq_ignore_ascii_case(right))
+}
+
 fn text_key_type(dialect: Dialect, field: &hoppin_db::ColumnDef) -> bool {
     if field.ty != hoppin_core::sql::ColumnType::Other {
         return false;
@@ -807,58 +828,110 @@ fn text_key_type(dialect: Dialect, field: &hoppin_db::ColumnDef) -> bool {
     }
 }
 
-/// Check the target's actual primary index, rather than its displayed column
-/// type: a case-insensitive unique index can collapse different input keys.
-async fn safe_text_primary_key(
+/// Find one full, non-partial unique index that covers exactly the requested
+/// columns. Text components must preserve byte-distinct values; checking each
+/// component against different indexes would not establish a unique key.
+async fn safe_unique_key(
     db: &mut hoppin_db::Db,
     table: &str,
-    key: &str,
+    keys: &[String],
+    text_keys: &[String],
+    primary: &[String],
 ) -> Result<bool, String> {
     let dialect = db.dialect();
+    let same = |columns: &[String]| {
+        columns.len() == keys.len()
+            && keys.iter().all(|key| {
+                columns
+                    .iter()
+                    .any(|column| names_match(dialect, column, key))
+            })
+    };
+    // SQLite's INTEGER PRIMARY KEY is the rowid and has no separate index.
+    if dialect == Dialect::Sqlite && text_keys.is_empty() && !primary.is_empty() && same(primary) {
+        return Ok(true);
+    }
     let (schema, name) = table
         .rsplit_once('.')
         .map_or((None, table), |(schema, name)| (Some(schema), name));
-    let rows = match dialect {
+    let mut indexes: std::collections::BTreeMap<String, Vec<(String, String)>> =
+        std::collections::BTreeMap::new();
+    match dialect {
         Dialect::Sqlite => {
             let extra = schema.map_or(String::new(), |schema| {
                 format!(", {}", dialect.quote_str(schema))
             });
-            let indexes = db
-                .query_text(&format!(
-                    "SELECT name FROM pragma_index_list({}{extra}) WHERE origin = 'pk'",
-                    dialect.quote_str(name)
-                ))
-                .await
-                .map_err(|e| e.to_string())?;
-            let [index] = indexes.as_slice() else {
-                return Ok(false);
-            };
-            let [Some(index)] = index.as_slice() else {
-                return Ok(false);
-            };
-            db.query_text(&format!(
-                "SELECT coll FROM pragma_index_xinfo({}{extra}) WHERE key = 1 AND name = {}",
-                dialect.quote_str(index),
-                dialect.quote_str(key)
-            ))
-            .await
-            .map_err(|e| e.to_string())?
+            let rows = db.query_text(&format!("SELECT name FROM pragma_index_list({}{extra}) WHERE \"unique\" = 1 AND partial = 0", dialect.quote_str(name))).await.map_err(|e| e.to_string())?;
+            for row in rows {
+                let [Some(index)] = row.as_slice() else {
+                    continue;
+                };
+                let parts = db.query_text(&format!("SELECT name, coll FROM pragma_index_xinfo({}{extra}) WHERE key = 1 ORDER BY seqno", dialect.quote_str(index))).await.map_err(|e| e.to_string())?;
+                let mut columns = Vec::new();
+                for part in parts {
+                    match part.as_slice() {
+                        [Some(column), Some(collation)] => {
+                            columns.push((column.clone(), collation.clone()))
+                        }
+                        _ => {
+                            columns.clear();
+                            break;
+                        }
+                    }
+                }
+                indexes.insert(index.clone(), columns);
+            }
         }
         Dialect::Postgres => {
             let schema = schema.map_or("current_schema()".to_string(), |value| {
                 dialect.quote_str(value)
             });
-            db.query_text(&format!("SELECT CASE WHEN co.collisdeterministic THEN 'BINARY' ELSE 'UNSAFE' END FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace JOIN pg_catalog.pg_index i ON i.indrelid = c.oid AND i.indisprimary JOIN LATERAL unnest(i.indkey::smallint[], i.indcollation::oid[]) WITH ORDINALITY AS k(attnum, collid, ord) ON k.ord <= i.indnkeyatts JOIN pg_catalog.pg_attribute a ON a.attrelid = c.oid AND a.attnum = k.attnum JOIN pg_catalog.pg_collation co ON co.oid = k.collid WHERE n.nspname = {schema} AND c.relname = {} AND a.attname = {} AND a.attnum > 0 AND NOT a.attisdropped", dialect.quote_str(name), dialect.quote_str(key))).await.map_err(|e| e.to_string())?
+            let query = format!(
+                "SELECT i.indexrelid::text, a.attname, CASE WHEN k.collid = 0 OR co.collisdeterministic THEN 'BINARY' ELSE 'UNSAFE' END FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace JOIN pg_catalog.pg_index i ON i.indrelid = c.oid AND i.indisunique AND i.indisvalid AND i.indisready AND i.indpred IS NULL AND i.indexprs IS NULL JOIN LATERAL unnest(i.indkey::smallint[], i.indcollation::oid[]) WITH ORDINALITY AS k(attnum, collid, ord) ON k.ord <= i.indnkeyatts JOIN pg_catalog.pg_attribute a ON a.attrelid = c.oid AND a.attnum = k.attnum LEFT JOIN pg_catalog.pg_collation co ON co.oid = k.collid WHERE n.nspname = {schema} AND c.relname = {} AND a.attnum > 0 AND NOT a.attisdropped ORDER BY i.indexrelid, k.ord",
+                dialect.quote_str(name)
+            );
+            for row in db.query_text(&query).await.map_err(|e| e.to_string())? {
+                if let [Some(index), Some(column), Some(quality)] = row.as_slice() {
+                    indexes
+                        .entry(index.clone())
+                        .or_default()
+                        .push((column.clone(), quality.clone()));
+                }
+            }
         }
         Dialect::MySql => {
             let schema = schema.map_or("DATABASE()".to_string(), |value| dialect.quote_str(value));
-            db.query_text(&format!("SELECT CASE WHEN c.character_set_name = 'utf8mb4' AND RIGHT(c.collation_name, 4) = '_bin' AND co.PAD_ATTRIBUTE = 'NO PAD' AND s.SUB_PART IS NULL THEN 'BINARY' ELSE 'UNSAFE' END FROM information_schema.columns c JOIN information_schema.collations co ON co.collation_name = c.collation_name JOIN information_schema.statistics s ON s.table_schema = c.table_schema AND s.table_name = c.table_name AND s.column_name = c.column_name AND s.index_name = 'PRIMARY' WHERE c.table_schema = {schema} AND c.table_name = {} AND c.column_name = {}", dialect.quote_str(name), dialect.quote_str(key))).await.map_err(|e| e.to_string())?
+            let query = format!(
+                "SELECT s.index_name, s.column_name, CASE WHEN s.sub_part IS NOT NULL THEN 'PREFIX' WHEN c.character_set_name = 'utf8mb4' AND RIGHT(c.collation_name, 4) = '_bin' AND co.PAD_ATTRIBUTE = 'NO PAD' THEN 'BINARY' ELSE 'OTHER' END FROM information_schema.statistics s LEFT JOIN information_schema.columns c ON c.table_schema = s.table_schema AND c.table_name = s.table_name AND c.column_name = s.column_name LEFT JOIN information_schema.collations co ON co.collation_name = c.collation_name WHERE s.table_schema = {schema} AND s.table_name = {} AND s.non_unique = 0 ORDER BY s.index_name, s.seq_in_index",
+                dialect.quote_str(name)
+            );
+            for row in db.query_text(&query).await.map_err(|e| e.to_string())? {
+                match row.as_slice() {
+                    [Some(index), Some(column), Some(quality)] => indexes
+                        .entry(index.clone())
+                        .or_default()
+                        .push((column.clone(), quality.clone())),
+                    [Some(index), _, _] => {
+                        indexes
+                            .entry(index.clone())
+                            .or_default()
+                            .push((String::new(), "UNSAFE".into()));
+                    }
+                    _ => {}
+                }
+            }
         }
         _ => return Ok(false),
-    };
-    Ok(
-        matches!(rows.as_slice(), [row] if matches!(row.as_slice(), [Some(value)] if value.eq_ignore_ascii_case("BINARY"))),
-    )
+    }
+    Ok(indexes.values().any(|parts| {
+        let names: Vec<_> = parts.iter().map(|(name, _)| name.clone()).collect();
+        same(&names)
+            && parts.iter().all(|(name, quality)| {
+                quality != "PREFIX"
+                    && (!text_keys.iter().any(|key| names_match(dialect, name, key))
+                        || quality.eq_ignore_ascii_case("BINARY"))
+            })
+    }))
 }
 
 /// Only representations whose lexical order is the timestamp order are

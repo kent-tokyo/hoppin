@@ -807,7 +807,8 @@ async fn load(
                 .iter()
                 .filter(|column| {
                     types.iter().any(|(name, ty)| {
-                        name.eq_ignore_ascii_case(column)
+                        (name == *column
+                            || (d != Dialect::Postgres && name.eq_ignore_ascii_case(column)))
                             && matches!(
                                 ty,
                                 ColumnType::Integer

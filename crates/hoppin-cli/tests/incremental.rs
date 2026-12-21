@@ -4176,14 +4176,20 @@ fn live_atomic_lookback_updates_only_changed_values(url: &str, label: &str) {
         )
     };
     let number_type = if is_pg { "DOUBLE PRECISION" } else { "DOUBLE" };
+    let extra = if is_pg {
+        ", \"PAYLOAD\" DOUBLE PRECISION"
+    } else {
+        ""
+    };
+    let extra_value = if is_pg { ",0.0" } else { "" };
     sql(
         url,
         &[
             &format!(
-                "CREATE TABLE {source} (id INTEGER PRIMARY KEY, stamp {time_type} NOT NULL, payload {payload_type}, magnitude {number_type}){suffix}"
+                "CREATE TABLE {source} (id INTEGER PRIMARY KEY, stamp {time_type} NOT NULL, payload {payload_type}, magnitude {number_type}{extra}){suffix}"
             ),
             &format!(
-                "CREATE TABLE {target} (id INTEGER PRIMARY KEY, stamp {time_type} NOT NULL, payload {payload_type}, magnitude {number_type}){suffix}"
+                "CREATE TABLE {target} (id INTEGER PRIMARY KEY, stamp {time_type} NOT NULL, payload {payload_type}, magnitude {number_type}{extra}){suffix}"
             ),
             &format!("CREATE TABLE {audit} (id INTEGER){suffix}"),
         ],
@@ -4211,7 +4217,7 @@ fn live_atomic_lookback_updates_only_changed_values(url: &str, label: &str) {
     sql(
         url,
         &[&format!(
-            "INSERT INTO {source} VALUES (1,'2026-12-21 12:00:00','a',1.0000000000000002)"
+            "INSERT INTO {source} VALUES (1,'2026-12-21 12:00:00','a',1.0000000000000002{extra_value})"
         )],
     );
     let def = dir.join("pipeline.toml");
@@ -5264,5 +5270,483 @@ keys = ['code','seq']
     ]);
     assert_eq!(code, Some(0), "{out}{err}");
     assert_eq!(out.replace("\r\n", "\n"), "code,seq\nA,1\nA,2\na,0\na,1\n");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn atomic_lookback_uses_full_secondary_unique_keys() {
+    let dir = std::env::temp_dir().join(format!("hoppin-window-unique-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let input = format!("sqlite://{}?mode=rwc", dir.join("input.sqlite").display());
+    let sqlite_output = format!("sqlite://{}?mode=rwc", dir.join("output.sqlite").display());
+    sql(
+        &input,
+        &[
+            "CREATE TABLE source (code TEXT PRIMARY KEY NOT NULL, stamp TEXT NOT NULL, payload TEXT NOT NULL)",
+            "INSERT INTO source VALUES ('A','2026-12-21 12:00:00','upper'),('a','2026-12-21 12:00:00','lower')",
+        ],
+    );
+    let postgres = std::env::var("HOPPIN_TEST_POSTGRES_URL").ok();
+    let mysql = std::env::var("HOPPIN_TEST_MYSQL_URL").ok();
+    let mut outputs = vec![(
+        "sqlite",
+        sqlite_output.as_str(),
+        "TEXT",
+        "TEXT COLLATE NOCASE",
+        "",
+    )];
+    if let Some(url) = postgres.as_deref() {
+        outputs.push(("postgres", url, "TIMESTAMP", "TEXT COLLATE \"C\"", ""));
+    }
+    if let Some(url) = mysql.as_deref() {
+        outputs.push((
+            "mysql",
+            url,
+            "DATETIME",
+            "VARCHAR(128) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin",
+            " ENGINE=InnoDB",
+        ));
+    }
+    for (label, url, time_type, key_type, engine) in outputs {
+        let target = format!("hoppin_unique_dst_{label}_{}", std::process::id());
+        let index = format!("hoppin_unique_idx_{label}_{}", std::process::id());
+        let job = format!("hoppin_unique_job_{label}_{}", std::process::id());
+        sql(
+            url,
+            &[&format!(
+                "CREATE TABLE {target} (code {key_type} NOT NULL, stamp {time_type} NOT NULL, payload TEXT NOT NULL){engine}"
+            )],
+        );
+        let indexed = if label == "sqlite" {
+            "code COLLATE BINARY"
+        } else {
+            "code"
+        };
+        sql(
+            url,
+            &[&format!(
+                "CREATE UNIQUE INDEX {index} ON {target} ({indexed})"
+            )],
+        );
+        let def = dir.join(format!("{label}.toml"));
+        std::fs::write(
+            &def,
+            format!(
+                r#"
+[[steps]]
+name = 'input'
+type = 'db-input'
+url = '{input}'
+table = 'source'
+incremental = 'stamp'
+lookback = '2h'
+[[steps]]
+name = 'output'
+type = 'db-output'
+url = '{url}'
+table = '{target}'
+mode = 'upsert'
+keys = ['code']
+"#
+            ),
+        )
+        .unwrap();
+        let args = [
+            "run",
+            "--atomic-incremental",
+            &job,
+            "--batch-size",
+            "1",
+            def.to_str().unwrap(),
+        ];
+        let run = || {
+            let (code, out, err) = hoppin(&args);
+            assert_eq!(code, Some(0), "{label}: {out}{err}");
+        };
+        run();
+        run();
+        let (code, out, err) = hoppin(&[
+            "db",
+            "export",
+            "--url",
+            url,
+            "--query",
+            &format!("SELECT COUNT(*) AS n FROM {target}"),
+        ]);
+        assert_eq!(code, Some(0), "{label}: {out}{err}");
+        assert_eq!(out.replace("\r\n", "\n"), "n\n2\n", "{label}");
+        cleanup_atomic_job(url, &job);
+        sql(url, &[&format!("DROP TABLE {target}")]);
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn sqlite_atomic_lookback_rejects_partial_or_wrong_unique_indexes() {
+    for scenario in ["partial", "wrong-columns", "unsafe-collation"] {
+        let dir = std::env::temp_dir().join(format!(
+            "hoppin-window-index-{}-{scenario}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let url = format!("sqlite://{}?mode=rwc", dir.join("db.sqlite").display());
+        sql(
+            &url,
+            &[
+                "CREATE TABLE source (code TEXT PRIMARY KEY NOT NULL, stamp TEXT NOT NULL, active INTEGER NOT NULL)",
+                "CREATE TABLE target (code TEXT NOT NULL, stamp TEXT NOT NULL, active INTEGER NOT NULL)",
+                "INSERT INTO source VALUES ('A','2026-12-21 12:00:00',1),('a','2026-12-21 12:00:00',1)",
+            ],
+        );
+        let index = match scenario {
+            "partial" => "CREATE UNIQUE INDEX unique_key ON target(code) WHERE active = 1",
+            "wrong-columns" => "CREATE UNIQUE INDEX unique_key ON target(code,active)",
+            _ => "CREATE UNIQUE INDEX unique_key ON target(code COLLATE NOCASE)",
+        };
+        sql(&url, &[index]);
+        let def = dir.join("pipeline.toml");
+        std::fs::write(
+            &def,
+            format!(
+                r#"
+[[steps]]
+name = 'input'
+type = 'db-input'
+url = '{url}'
+table = 'source'
+incremental = 'stamp'
+lookback = '2h'
+[[steps]]
+name = 'output'
+type = 'db-output'
+url = '{url}'
+table = 'target'
+mode = 'upsert'
+keys = ['code']
+"#
+            ),
+        )
+        .unwrap();
+        let (code, out, err) = hoppin(&[
+            "run",
+            "--atomic-incremental",
+            "bad-index",
+            def.to_str().unwrap(),
+        ]);
+        assert_eq!(code, Some(1), "{scenario}: {out}{err}");
+        assert!(err.contains("full unique index"), "{scenario}: {err}");
+        let (code, out, err) = hoppin(&[
+            "db",
+            "export",
+            "--url",
+            &url,
+            "--query",
+            "SELECT COUNT(*) AS n FROM target",
+        ]);
+        assert_eq!(code, Some(0), "{out}{err}");
+        assert_eq!(out.replace("\r\n", "\n"), "n\n0\n");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[test]
+fn postgres_atomic_lookback_rejects_partial_unique_index() {
+    let Ok(url) = std::env::var("HOPPIN_TEST_POSTGRES_URL") else {
+        eprintln!("skipping: HOPPIN_TEST_POSTGRES_URL is not set");
+        return;
+    };
+    let dir = std::env::temp_dir().join(format!("hoppin-window-partial-pg-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let source_url = format!("sqlite://{}?mode=rwc", dir.join("source.sqlite").display());
+    let target = format!("hoppin_partial_dst_{}", std::process::id());
+    let index = format!("hoppin_partial_idx_{}", std::process::id());
+    sql(
+        &source_url,
+        &[
+            "CREATE TABLE source (code TEXT PRIMARY KEY NOT NULL, stamp TEXT NOT NULL, active INTEGER NOT NULL)",
+            "INSERT INTO source VALUES ('A','2026-12-21 12:00:00',1)",
+        ],
+    );
+    sql(
+        &url,
+        &[
+            &format!(
+                "CREATE TABLE {target} (code TEXT COLLATE \"C\" NOT NULL, stamp TIMESTAMP NOT NULL, active INTEGER NOT NULL)"
+            ),
+            &format!("CREATE UNIQUE INDEX {index} ON {target}(code) WHERE active = 1"),
+        ],
+    );
+    let def = dir.join("pipeline.toml");
+    std::fs::write(
+        &def,
+        format!(
+            r#"
+[[steps]]
+name = 'input'
+type = 'db-input'
+url = '{source_url}'
+table = 'source'
+incremental = 'stamp'
+lookback = '2h'
+[[steps]]
+name = 'output'
+type = 'db-output'
+url = '{url}'
+table = '{target}'
+mode = 'upsert'
+keys = ['code']
+"#
+        ),
+    )
+    .unwrap();
+    let (code, out, err) = hoppin(&[
+        "run",
+        "--atomic-incremental",
+        "partial-pg",
+        def.to_str().unwrap(),
+    ]);
+    assert_eq!(code, Some(1), "{out}{err}");
+    assert!(err.contains("full unique index"), "{err}");
+    let (code, out, err) = hoppin(&[
+        "db",
+        "export",
+        "--url",
+        &url,
+        "--query",
+        &format!("SELECT COUNT(*) AS n FROM {target}"),
+    ]);
+    assert_eq!(code, Some(0), "{out}{err}");
+    assert_eq!(out.replace("\r\n", "\n"), "n\n0\n");
+    sql(&url, &[&format!("DROP TABLE {target}")]);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn mysql_atomic_lookback_rejects_prefix_unique_index() {
+    let Ok(url) = std::env::var("HOPPIN_TEST_MYSQL_URL") else {
+        eprintln!("skipping: HOPPIN_TEST_MYSQL_URL is not set");
+        return;
+    };
+    let dir =
+        std::env::temp_dir().join(format!("hoppin-window-prefix-mysql-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let source_url = format!("sqlite://{}?mode=rwc", dir.join("source.sqlite").display());
+    let target = format!("hoppin_prefix_dst_{}", std::process::id());
+    let index = format!("hoppin_prefix_idx_{}", std::process::id());
+    sql(
+        &source_url,
+        &[
+            "CREATE TABLE source (code TEXT PRIMARY KEY NOT NULL, stamp TEXT NOT NULL)",
+            "INSERT INTO source VALUES ('A1','2026-12-21 12:00:00'),('A2','2026-12-21 12:00:00')",
+        ],
+    );
+    sql(
+        &url,
+        &[
+            &format!(
+                "CREATE TABLE {target} (code VARCHAR(128) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL, stamp DATETIME NOT NULL) ENGINE=InnoDB"
+            ),
+            &format!("CREATE UNIQUE INDEX {index} ON {target}(code(1))"),
+        ],
+    );
+    let def = dir.join("pipeline.toml");
+    std::fs::write(
+        &def,
+        format!(
+            r#"
+[[steps]]
+name = 'input'
+type = 'db-input'
+url = '{source_url}'
+table = 'source'
+incremental = 'stamp'
+lookback = '2h'
+[[steps]]
+name = 'output'
+type = 'db-output'
+url = '{url}'
+table = '{target}'
+mode = 'upsert'
+keys = ['code']
+"#
+        ),
+    )
+    .unwrap();
+    let (code, out, err) = hoppin(&[
+        "run",
+        "--atomic-incremental",
+        "prefix-mysql",
+        def.to_str().unwrap(),
+    ]);
+    assert_eq!(code, Some(1), "{out}{err}");
+    assert!(err.contains("full unique index"), "{err}");
+    let (code, out, err) = hoppin(&[
+        "db",
+        "export",
+        "--url",
+        &url,
+        "--query",
+        &format!("SELECT COUNT(*) AS n FROM {target}"),
+    ]);
+    assert_eq!(code, Some(0), "{out}{err}");
+    assert_eq!(out.replace("\r\n", "\n"), "n\n0\n");
+    sql(&url, &[&format!("DROP TABLE {target}")]);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn postgres_atomic_lookback_does_not_confuse_case_variant_unique_columns() {
+    let Ok(url) = std::env::var("HOPPIN_TEST_POSTGRES_URL") else {
+        eprintln!("skipping: HOPPIN_TEST_POSTGRES_URL is not set");
+        return;
+    };
+    let dir = std::env::temp_dir().join(format!(
+        "hoppin-window-pg-case-index-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let source = format!("hoppin_case_src_{}", std::process::id());
+    let target = format!("hoppin_case_dst_{}", std::process::id());
+    sql(
+        &url,
+        &[
+            &format!(
+                "CREATE TABLE {source} (\"KEY\" TEXT COLLATE \"C\" PRIMARY KEY, \"key\" TEXT NOT NULL, stamp TIMESTAMP NOT NULL)"
+            ),
+            &format!(
+                "CREATE TABLE {target} (\"KEY\" TEXT COLLATE \"C\" NOT NULL, \"key\" TEXT UNIQUE NOT NULL, stamp TIMESTAMP NOT NULL)"
+            ),
+            &format!(
+                "INSERT INTO {source} VALUES ('A','x','2026-12-21 12:00:00'),('a','y','2026-12-21 12:00:00')"
+            ),
+        ],
+    );
+    let def = dir.join("pipeline.toml");
+    std::fs::write(
+        &def,
+        format!(
+            r#"
+[[steps]]
+name = 'input'
+type = 'db-input'
+url = '{url}'
+table = '{source}'
+incremental = 'stamp'
+lookback = '2h'
+[[steps]]
+name = 'output'
+type = 'db-output'
+url = '{url}'
+table = '{target}'
+mode = 'upsert'
+keys = ['KEY']
+"#
+        ),
+    )
+    .unwrap();
+    let (code, out, err) = hoppin(&[
+        "run",
+        "--atomic-incremental",
+        "pg-case-index",
+        def.to_str().unwrap(),
+    ]);
+    assert_eq!(code, Some(1), "{out}{err}");
+    assert!(err.contains("full unique index"), "{err}");
+    let (code, out, err) = hoppin(&[
+        "db",
+        "export",
+        "--url",
+        &url,
+        "--query",
+        &format!("SELECT COUNT(*) AS n FROM {target}"),
+    ]);
+    assert_eq!(code, Some(0), "{out}{err}");
+    assert_eq!(out.replace("\r\n", "\n"), "n\n0\n");
+    sql(
+        &url,
+        &[
+            &format!("DROP TABLE {target}"),
+            &format!("DROP TABLE {source}"),
+        ],
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn postgres_atomic_lookback_uses_exact_case_for_timestamp_precision() {
+    let Ok(url) = std::env::var("HOPPIN_TEST_POSTGRES_URL") else {
+        eprintln!("skipping: HOPPIN_TEST_POSTGRES_URL is not set");
+        return;
+    };
+    let dir =
+        std::env::temp_dir().join(format!("hoppin-window-pg-case-time-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let source = format!("hoppin_case_time_src_{}", std::process::id());
+    let target = format!("hoppin_case_time_dst_{}", std::process::id());
+    let job = format!("hoppin_case_time_job_{}", std::process::id());
+    sql(
+        &url,
+        &[
+            &format!(
+                "CREATE TABLE {source} (id INTEGER PRIMARY KEY, stamp TIMESTAMP(6) NOT NULL, \"STAMP\" TIMESTAMP(6) NOT NULL)"
+            ),
+            &format!(
+                "CREATE TABLE {target} (id INTEGER PRIMARY KEY, \"STAMP\" TIMESTAMP(6) NOT NULL, stamp TIMESTAMP(3) NOT NULL)"
+            ),
+            &format!(
+                "INSERT INTO {source} VALUES (1,'2026-12-21 12:00:00.123456','2026-12-21 12:00:00')"
+            ),
+        ],
+    );
+    let def = dir.join("pipeline.toml");
+    std::fs::write(
+        &def,
+        format!(
+            r#"
+[[steps]]
+name = 'input'
+type = 'db-input'
+url = '{url}'
+table = '{source}'
+incremental = 'stamp'
+lookback = '2h'
+[[steps]]
+name = 'output'
+type = 'db-output'
+url = '{url}'
+table = '{target}'
+mode = 'upsert'
+keys = ['id']
+"#
+        ),
+    )
+    .unwrap();
+    let (code, out, err) = hoppin(&["run", "--atomic-incremental", &job, def.to_str().unwrap()]);
+    assert_eq!(code, Some(1), "{out}{err}");
+    assert!(err.contains("lose fractional precision"), "{err}");
+    let (code, out, err) = hoppin(&[
+        "db",
+        "export",
+        "--url",
+        &url,
+        "--query",
+        &format!("SELECT COUNT(*) AS n FROM {target}"),
+    ]);
+    assert_eq!(code, Some(0), "{out}{err}");
+    assert_eq!(out.replace("\r\n", "\n"), "n\n0\n");
+    cleanup_atomic_job(&url, &job);
+    sql(
+        &url,
+        &[
+            &format!("DROP TABLE {target}"),
+            &format!("DROP TABLE {source}"),
+        ],
+    );
     std::fs::remove_dir_all(dir).unwrap();
 }
