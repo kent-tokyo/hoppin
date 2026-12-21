@@ -54,6 +54,14 @@ class DifferentialTests(unittest.TestCase):
     def test_csv_quoting_and_unicode(self):
         self.assertEqual(self.outputs('"東京","a\nb"\n', '東京,"a\nb"\n')['status'], 'matched')
 
+    def test_identical_empty_outputs_do_not_satisfy_expected_count(self):
+        self.case['outputs'][0]['expected_records'] = 2
+        self.assertEqual(self.outputs('', '')['status'], 'failed')
+
+    def test_expected_count_includes_csv_header(self):
+        self.case['outputs'][0]['expected_records'] = 2
+        self.assertEqual(self.outputs('header\nrow\n', 'header\nrow\n')['status'], 'matched')
+
     def test_missing_output(self):
         self.assertEqual(self.run_case()['status'], 'failed')
 

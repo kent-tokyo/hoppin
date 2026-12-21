@@ -93,17 +93,23 @@ def records(path, kind):
             raise ValueError(f'unsupported output format: {kind}')
 
 
-def compare_files(left, right, kind, ordered):
+def compare_files(left, right, kind, ordered, expected_records=None):
     a, b = records(left, kind), records(right, kind)
     if ordered:
         from itertools import zip_longest
         sentinel = object()
+        number = 0
         for number, (x, y) in enumerate(zip_longest(a, b, fillvalue=sentinel), 1):
             if x != y:
                 return f'record {number} differs or is missing'
+        if expected_records is not None and number != expected_records:
+            return f'record count {number}, expected {expected_records}'
         return None
-    if Counter(a) != Counter(b):
+    left_counts, right_counts = Counter(a), Counter(b)
+    if left_counts != right_counts:
         return 'unordered records or duplicate counts differ'
+    if expected_records is not None and sum(left_counts.values()) != expected_records:
+        return f'record count {sum(left_counts.values())}, expected {expected_records}'
     return None
 
 
@@ -151,6 +157,9 @@ def run_case(case, fixture_root, hop, hoppin, work_root, java_home=None):
             raise ValueError('fixture must not contain a declared output')
         if spec.get('presence', 'present') == 'present' and (spec.get('format') not in ('csv', 'jsonl') or not isinstance(spec.get('ordered'), bool)):
             raise ValueError('present output requires a supported format and boolean ordered')
+        count = spec.get('expected_records')
+        if count is not None and (not isinstance(count, int) or isinstance(count, bool) or count < 0):
+            raise ValueError('expected_records must be a nonnegative integer')
     extra = case.get('environment', {})
     if not isinstance(extra, dict) or not all(isinstance(k, str) and isinstance(v, str) for k, v in extra.items()):
         raise ValueError('environment must be a string map')
@@ -204,7 +213,7 @@ def run_case(case, fixture_root, hop, hoppin, work_root, java_home=None):
         if not isinstance(ordered, bool):
             raise ValueError('ordered must be boolean')
         try:
-            difference = compare_files(paths['hop'], paths['hoppin'], kind, ordered)
+            difference = compare_files(paths['hop'], paths['hoppin'], kind, ordered, spec.get('expected_records'))
         except (UnicodeError, ValueError, csv.Error) as error:
             difference = f'invalid or unsupported output: {error}'
         if difference:
