@@ -434,6 +434,8 @@ pub enum ActionKind {
     /// succeeds when it exits with 0.
     Shell {
         command: String,
+        program: Option<String>,
+        arguments: Vec<String>,
         /// Working folder (default: the workflow's folder).
         folder: Option<String>,
     },
@@ -738,7 +740,7 @@ pub fn action_keys(ty: &str) -> Option<&'static [&'static str]> {
         "row-count" => &["url", "table", "query", "is", "to"],
         "check-db" => &["url", "urls"],
         "run-tests" => &["file", "files"],
-        "shell" => &["command", "folder"],
+        "shell" => &["command", "program", "arguments", "folder"],
         _ => return None,
     })
 }
@@ -1233,10 +1235,27 @@ fn action(t: &Table, i: usize) -> Result<ActionDef, String> {
             }
             ActionKind::RunTests { files }
         }
-        "shell" => ActionKind::Shell {
-            command: req("command")?,
-            folder: opt("folder")?,
-        },
+        "shell" => {
+            let program = opt("program")?;
+            let command = opt("command")?;
+            if program.is_some() == command.is_some()
+                || (program.is_none() && get("arguments").is_some())
+            {
+                return Err(format!(
+                    "{what}: give command or program with optional arguments"
+                ));
+            }
+            let arguments = get("arguments")
+                .map(|value| definition::list(value, "arguments"))
+                .transpose()?
+                .unwrap_or_default();
+            ActionKind::Shell {
+                command: command.unwrap_or_default(),
+                program,
+                arguments,
+                folder: opt("folder")?,
+            }
+        }
         _ => ActionKind::Fail {
             message: opt("message")?,
         },
@@ -1650,8 +1669,23 @@ impl WorkflowDef {
                         let _ = writeln!(o, "urls = [{}]", items.join(", "));
                     }
                 }
-                ActionKind::Shell { command, folder } => {
-                    let _ = writeln!(o, "command = {}", q(command));
+                ActionKind::Shell {
+                    command,
+                    program,
+                    arguments,
+                    folder,
+                } => {
+                    if let Some(program) = program {
+                        let _ = writeln!(o, "program = {}", q(program));
+                        let values = arguments
+                            .iter()
+                            .map(|value| q(value))
+                            .collect::<Vec<_>>()
+                            .join(", ");
+                        let _ = writeln!(o, "arguments = [{values}]");
+                    } else {
+                        let _ = writeln!(o, "command = {}", q(command));
+                    }
                     if let Some(f) = folder {
                         let _ = writeln!(o, "folder = {}", q(f));
                     }
@@ -2842,27 +2876,48 @@ impl Ctx<'_> {
                 .map_err(|_| "the database side crashed".to_string())??;
                 Ok(format!("{n} connections open"))
             }
-            ActionKind::Shell { command, folder } => {
-                // Known values are filled in; other `${...}` are the
-                // shell's own variables and stay as they are.
-                let command = substitute(command, &|n| {
-                    lookup(&self.values, self.opts, self.run_id, n)
-                        .or_else(|| Some(format!("${{{n}}}")))
-                })
-                .unwrap_or_else(|_| command.clone());
+            ActionKind::Shell {
+                command,
+                program,
+                arguments,
+                folder,
+            } => {
                 let dir = match folder {
                     Some(f) => self.path(f)?,
                     None => self.base.to_path_buf(),
                 };
-                let mut cmd = if cfg!(windows) {
-                    let mut c = std::process::Command::new("cmd");
-                    c.arg("/C").arg(&command);
-                    c
+                let (program, args) = if let Some(program) = program {
+                    let program = self.sub(program)?;
+                    let program_path = Path::new(&program);
+                    let executable =
+                        if program_path.is_relative() && program_path.components().count() > 1 {
+                            std::path::absolute(dir.join(program_path))
+                                .map_err(|e| format!("cannot resolve executable: {e}"))?
+                                .into_os_string()
+                        } else {
+                            program.into()
+                        };
+                    let args = arguments
+                        .iter()
+                        .map(|arg| self.sub(arg))
+                        .collect::<Result<Vec<_>, _>>()?;
+                    (executable, args)
                 } else {
-                    let mut c = std::process::Command::new("sh");
-                    c.arg("-c").arg(&command);
-                    c
+                    // Inline scripts may use the shell's own variables.
+                    let command = substitute(command, &|n| {
+                        lookup(&self.values, self.opts, self.run_id, n)
+                            .or_else(|| Some(format!("${{{n}}}")))
+                    })
+                    .unwrap_or_else(|_| command.clone());
+                    let (program, flag) = if cfg!(windows) {
+                        ("cmd", "/C")
+                    } else {
+                        ("sh", "-c")
+                    };
+                    (program.into(), vec![flag.into(), command])
                 };
+                let mut cmd = std::process::Command::new(program);
+                cmd.args(args);
                 for (k, v) in &self.values {
                     cmd.env(k, v);
                 }

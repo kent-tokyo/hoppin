@@ -7,7 +7,8 @@ hoppin hop: Apache Hop projects (.hpl pipelines, .hwf workflows)
 
 Usage:
   hoppin hop analyze [--env FILE]... [--json] <project folder | file.hpl | file.hwf>
-  hoppin hop import  [--env FILE]... [-o FILE] [--force] <file.hpl | file.hwf | unit-test.json>
+  hoppin hop import  [--env FILE]... [-o FILE] [--force] [--json] [--dry-run]
+                     <project folder | file.hpl | file.hwf | unit-test.json>
   hoppin hop compare [--env FILE]... [--param NAME=VALUE]... [--ignore-order]
                      (--hop HOP_FOLDER | --hop-output FILE) <file.hpl> [-- HOP_ARGS...]
 
@@ -116,6 +117,8 @@ fn import(args: &[String]) -> Result<u8, String> {
     let mut env = Vec::new();
     let mut out: Option<PathBuf> = None;
     let mut force = false;
+    let mut dry_run = false;
+    let mut json = false;
     let mut path: Option<PathBuf> = None;
     let mut it = args.iter();
     while let Some(a) = it.next() {
@@ -125,6 +128,8 @@ fn import(args: &[String]) -> Result<u8, String> {
                 return Ok(0);
             }
             "--force" => force = true,
+            "--dry-run" => dry_run = true,
+            "--json" => json = true,
             "-o" | "--output" => {
                 out = Some(PathBuf::from(it.next().ok_or("-o needs a file name")?))
             }
@@ -137,121 +142,177 @@ fn import(args: &[String]) -> Result<u8, String> {
             }
             s => {
                 if path.is_some() {
-                    return Err("give one .hpl or .hwf file".into());
+                    return Err("give one project folder, .hpl or .hwf file".into());
                 }
                 path = Some(PathBuf::from(s));
             }
         }
     }
     let path = path.ok_or("give a .hpl or .hwf file, for example: hoppin hop import sales.hpl")?;
-    let is_test = hoppin_hop::import_test::is_unit_test(&path);
-    let kind = if is_test {
-        hoppin_hop::model::Kind::Workflow
+    let root = if path.is_dir() {
+        if out.is_some() {
+            return Err("-o needs a single input file".into());
+        }
+        Some(hoppin_core::paths::canonicalize(&path).map_err(|e| e.to_string())?)
     } else {
-        hoppin_hop::model::HopFile::read(&path)
-            .map_err(|e| format!("{}: {e}", path.display()))?
-            .kind
+        None
     };
-    let out = out.unwrap_or_else(|| default_output(&path));
-    if out.exists() && !force {
-        return Err(format!(
-            "{} already exists; use --force to replace it or -o for another name",
-            out.display()
-        ));
+    let mut queue = Vec::new();
+    if let Some(root) = &root {
+        let mut inputs = Vec::new();
+        hoppin_hop::analyze::collect_files(root, &mut inputs)?;
+        if inputs.is_empty() {
+            return Err(format!("{}: no .hpl or .hwf files found", root.display()));
+        }
+        inputs.sort();
+        queue.extend(inputs.into_iter().map(|src| (default_output(&src), src)));
+    } else {
+        let out = out.unwrap_or_else(|| default_output(&path));
+        queue.push((out, path.clone()));
     }
-    if !is_test && kind == hoppin_hop::model::Kind::Pipeline {
-        let imported = hoppin_hop::import::import(&path, &env)?;
-        write_imported(
-            &path,
-            &out,
-            imported.definition.to_toml(),
-            &imported.notes,
-            &format!("{} steps", imported.definition.steps.len()),
-        )?;
-        println!("Run it with: hoppin run {}", out.display());
-        return Ok(0);
+    let mut destinations = std::collections::BTreeMap::new();
+    for (dst, src) in &queue {
+        if let Some(previous) = destinations.insert(destination_key(dst), src.clone()) {
+            return Err(format!(
+                "{} and {} convert to the same TOML path {}",
+                previous.display(),
+                src.display(),
+                dst.display()
+            ));
+        }
     }
-    // A workflow, then every pipeline and workflow it runs.
-    let mut failed = 0;
-    let mut done: Vec<PathBuf> = Vec::new();
-    let mut queue = vec![(path.clone(), out.clone())];
-    while let Some((src, dst)) = queue.pop() {
-        let key = src.canonicalize().unwrap_or(src.clone());
-        if done.contains(&key) {
+    queue.reverse();
+    let mut seen = std::collections::BTreeSet::new();
+    let mut report = Vec::new();
+    let mut failed = false;
+    while let Some((dst, src)) = queue.pop() {
+        let key = hoppin_core::paths::canonicalize(&src).unwrap_or_else(|_| src.clone());
+        if !seen.insert(key.clone()) {
             continue;
         }
-        done.push(key);
-        let top = src == path;
-        if !top {
-            if !src.exists() {
-                eprintln!(
-                    "  warning: {} does not exist; it is run by the workflow",
-                    src.display()
-                );
-                failed += 1;
-                continue;
+        let top = root.is_none() && src == path;
+        let result = (|| {
+            if root.as_ref().is_some_and(|root| !key.starts_with(root)) {
+                return Err("referenced definition is outside the imported project folder".into());
             }
-            if dst.exists() && !force {
-                println!(
-                    "{} -> {} kept (it exists; --force replaces it)",
-                    src.display(),
-                    dst.display()
-                );
-                continue;
+            let output_key = destination_key(&dst);
+            if let Some(previous) = destinations.insert(output_key, src.clone())
+                && hoppin_core::paths::canonicalize(&previous).ok().as_ref() != Some(&key)
+                && previous != src
+            {
+                return Err(format!(
+                    "output path is also used by {}",
+                    previous.display()
+                ));
             }
-        }
-        let result = if src.extension().is_some_and(|e| e == "json") {
-            hoppin_hop::import_test::import_test(&src).map(|i| {
-                let n = format!("{} expected data sets", i.test.expect.len());
-                (
-                    hoppin_engine::unit_test::to_toml(&i.test),
-                    i.notes,
-                    n,
-                    i.runs,
-                )
-            })
-        } else {
-            match hoppin_hop::model::HopFile::read(&src).map(|f| f.kind) {
-                Ok(hoppin_hop::model::Kind::Pipeline) => hoppin_hop::import::import(&src, &env)
-                    .map(|i| {
-                        let n = format!("{} steps", i.definition.steps.len());
-                        (i.definition.to_toml(), i.notes, n, Vec::new())
-                    }),
-                Ok(hoppin_hop::model::Kind::Workflow) => {
-                    hoppin_hop::import_wf::import_workflow(&src, &env).map(|i| {
-                        let n = format!("{} actions", i.definition.actions.len());
-                        (i.definition.to_toml(), i.notes, n, i.runs)
-                    })
+            if dst.exists() && !force && !dry_run {
+                if top {
+                    return Err(format!(
+                        "{} already exists; use --force to replace it or -o for another name",
+                        dst.display()
+                    ));
                 }
-                Err(e) => Err(e),
+                return Ok(("kept", Vec::new(), Vec::new()));
+            }
+            let (text, notes, count, runs) = import_definition(&src, &env)?;
+            if !dry_run {
+                write_imported(&src, &dst, text, &notes, &count, !json)?;
+            } else if !json {
+                println!("{} -> {} (dry run, {count})", src.display(), dst.display());
+                for note in &notes {
+                    println!("  note: {note}");
+                }
+            }
+            Ok((
+                if notes.is_empty() {
+                    "converted"
+                } else {
+                    "review"
+                },
+                notes,
+                runs,
+            ))
+        })();
+        let (status, notes) = match result {
+            Ok((status, notes, runs)) => {
+                if status == "kept" && !json {
+                    println!(
+                        "{} -> {} kept (it exists; --force replaces it)",
+                        src.display(),
+                        dst.display()
+                    );
+                }
+                queue.extend(
+                    runs.into_iter()
+                        .rev()
+                        .map(|src| (default_output(&src), src)),
+                );
+                (status, notes)
+            }
+            Err(e) if top && !json => return Err(e),
+            Err(e) => {
+                failed = true;
+                if !json {
+                    eprintln!("  warning: {} was not imported: {e}", src.display());
+                }
+                ("not_imported", vec![e])
             }
         };
-        match result {
-            Ok((text, notes, count, runs)) => {
-                write_imported(&src, &dst, text, &notes, &count)?;
-                for r in runs.into_iter().rev() {
-                    let d = default_output(&r);
-                    queue.push((r, d));
-                }
-            }
-            Err(e) if top => return Err(e),
-            Err(e) => {
-                eprintln!("  warning: {} was not imported: {e}", src.display());
-                failed += 1;
-            }
+        if json {
+            report.push(serde_json::json!({
+                "source": src, "output": dst, "status": status, "notes": notes,
+            }));
         }
     }
-    if failed > 0 {
-        eprintln!(
-            "{failed} file(s) the workflow runs were not imported; the workflow fails at those actions until they are"
+    if json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(
+                &serde_json::json!({ "ok": !failed, "dry_run": dry_run, "files": report })
+            )
+            .map_err(|e| e.to_string())?
         );
     }
-    if is_test {
-        println!("Run it with: hoppin test {}", out.display());
-    } else {
-        println!("Run it with: hoppin run {}", out.display());
+    Ok(u8::from(failed))
+}
+
+fn destination_key(path: &std::path::Path) -> String {
+    // A project exported to a case-insensitive filesystem must still have
+    // exactly one definition at each generated path.
+    let parent = path.parent().unwrap_or(std::path::Path::new("."));
+    let parent = hoppin_core::paths::canonicalize(parent).unwrap_or_else(|_| parent.to_owned());
+    parent
+        .join(path.file_name().unwrap_or_default())
+        .to_string_lossy()
+        .to_lowercase()
+}
+
+fn import_definition(
+    src: &std::path::Path,
+    env: &[PathBuf],
+) -> Result<(String, Vec<String>, String, Vec<PathBuf>), String> {
+    if hoppin_hop::import_test::is_unit_test(src) {
+        let i = hoppin_hop::import_test::import_test(src)?;
+        let count = format!("{} expected data sets", i.test.expect.len());
+        return Ok((
+            hoppin_engine::unit_test::to_toml(&i.test),
+            i.notes,
+            count,
+            i.runs,
+        ));
     }
-    Ok(0)
+    match hoppin_hop::model::HopFile::read(src)?.kind {
+        hoppin_hop::model::Kind::Pipeline => {
+            let i = hoppin_hop::import::import(src, env)?;
+            let count = format!("{} steps", i.definition.steps.len());
+            Ok((i.definition.to_toml(), i.notes, count, Vec::new()))
+        }
+        hoppin_hop::model::Kind::Workflow => {
+            let i = hoppin_hop::import_wf::import_workflow(src, env)?;
+            let count = format!("{} actions", i.definition.actions.len());
+            Ok((i.definition.to_toml(), i.notes, count, i.runs))
+        }
+    }
 }
 
 /// `sales.hpl` -> `sales.hoppin.toml` in the same folder (a unit test
@@ -274,6 +335,7 @@ fn write_imported(
     mut text: String,
     notes: &[String],
     count: &str,
+    verbose: bool,
 ) -> Result<(), String> {
     let same_folder =
         out.parent().map(|p| p.canonicalize().ok()) == path.parent().map(|p| p.canonicalize().ok());
@@ -294,6 +356,9 @@ fn write_imported(
         text = head + &text;
     }
     std::fs::write(out, text).map_err(|e| format!("{}: {e}", out.display()))?;
+    if !verbose {
+        return Ok(());
+    }
     println!("{} -> {} ({count})", path.display(), out.display());
     for n in notes {
         println!("  note: {n}");
@@ -367,6 +432,12 @@ fn compare(args: &[String]) -> Result<u8, String> {
         path.ok_or("give a .hpl file, for example: hoppin hop compare --hop ~/hop sales.hpl")?;
     let imported = hoppin_hop::import::import(&path, &env)?;
     let def = imported.definition;
+    if let Some(step) = def.steps.iter().find(|step| step.kind.writes()) {
+        return Err(format!(
+            "step `{}` can have side effects; compare already-produced snapshots using compare-csv",
+            step.name
+        ));
+    }
     let base_dir = hoppin_core::paths::canonicalize(&path)
         .ok()
         .and_then(|p| p.parent().map(PathBuf::from))

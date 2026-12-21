@@ -113,8 +113,22 @@ pub struct FileReport {
     pub warnings: Vec<String>,
     /// Classified diagnostics. Unknown warnings remain explicitly unclassified.
     pub warning_details: Vec<WarningDetail>,
+    pub parameters: Vec<String>,
+    pub variables: BTreeSet<String>,
+    pub connections: BTreeSet<String>,
+    pub external_programs: Vec<ExternalProgram>,
     /// Resolved direct workflow dependencies within the analyzed project.
     pub dependencies: Vec<FileDependency>,
+}
+
+/// External SHELL dependency without expanded parameters or argument values.
+#[derive(Debug, Clone, Serialize)]
+pub struct ExternalProgram {
+    pub action: String,
+    pub executable: Option<String>,
+    pub working_directory: Option<String>,
+    pub argument_count: usize,
+    pub status: &'static str,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -229,7 +243,7 @@ pub fn analyze(path: &Path, env_files: &[PathBuf]) -> Result<Report, String> {
     if path.is_file() {
         paths.push(path.to_path_buf());
     } else {
-        collect_files(path, &mut paths);
+        collect_files(path, &mut paths)?;
     }
     paths.sort();
     if paths.is_empty() {
@@ -293,24 +307,32 @@ impl Projects {
     }
 }
 
-fn collect_files(dir: &Path, out: &mut Vec<PathBuf>) {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return;
-    };
-    for e in entries.flatten() {
-        let p = e.path();
-        let name = e.file_name().to_string_lossy().into_owned();
-        if p.is_dir() {
+/// Collect project definitions for analysis and project import. Directory
+/// symlinks are omitted so an inventory cannot recurse or escape the project.
+pub fn collect_files(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), String> {
+    let err = |e: std::io::Error| format!("cannot enumerate {}: {e}", dir.display());
+    for entry in std::fs::read_dir(dir).map_err(err)? {
+        let entry = entry.map_err(err)?;
+        let ty = entry.file_type().map_err(err)?;
+        let path = entry.path();
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if ty.is_dir() {
             if !name.starts_with('.') && name != "target" && name != "node_modules" {
-                collect_files(&p, out);
+                collect_files(&path, out)?;
             }
-        } else {
-            let lower = name.to_ascii_lowercase();
-            if lower.ends_with(".hpl") || lower.ends_with(".hwf") {
-                out.push(p);
-            }
+        } else if ty.is_file()
+            && path
+                .extension()
+                .and_then(|ext| ext.to_str())
+                .is_some_and(|ext| {
+                    ext.eq_ignore_ascii_case("hpl") || ext.eq_ignore_ascii_case("hwf")
+                })
+        {
+            out.push(path);
         }
     }
+    Ok(())
 }
 
 fn relative(p: &Path, root: &Path) -> PathBuf {
@@ -443,7 +465,16 @@ fn build(
             }
             if let Some(c) = &s.connection {
                 *connection_uses.entry(c.clone()).or_default() += 1;
-                match defined_connections.get(c.as_str()) {
+                let override_key = crate::import::connection_parameter(c);
+                let explicit_snowflake = env_values
+                    .iter()
+                    .find(|(key, _)| key == &override_key)
+                    .is_some_and(|(_, value)| value == "snowflake://");
+                match if explicit_snowflake {
+                    Some(&"SNOWFLAKE")
+                } else {
+                    defined_connections.get(c.as_str())
+                } {
                     None if !c.contains("${") => warnings.push(format!(
                         "connection \"{c}\" (used by {}) is not defined in {}",
                         s.name,
@@ -520,6 +551,49 @@ fn build(
             ));
         }
 
+        let external_programs: Vec<_> = f
+            .steps
+            .iter()
+            .filter(|s| s.type_id == "SHELL")
+            .map(|s| {
+                let source = s
+                    .element
+                    .text_of("filename")
+                    .filter(|value| !value.is_empty());
+                let inline = s.element.text_of("insertScript") == Some("Y");
+                let status = match source {
+                    _ if inline => "inline",
+                    None => "missing_setting",
+                    Some(path) if path.contains(':') || path.contains('\\') => "runtime_path",
+                    Some(path) if path.contains("${") && !path.contains("${PROJECT_HOME}") => {
+                        "runtime_variable"
+                    }
+                    Some(path) if !path.contains('/') => "runtime_path_lookup",
+                    Some(path) => match project.resolve_path(path, folder) {
+                        Some(path) if path.is_file() => "found",
+                        Some(_) => "missing_file",
+                        None => "runtime_variable",
+                    },
+                };
+                if matches!(status, "missing_setting" | "missing_file") {
+                    warnings.push(format!(
+                        "{}: external program requires a valid filename or executable file",
+                        s.name
+                    ));
+                }
+                ExternalProgram {
+                    action: s.name.clone(),
+                    executable: source.map(str::to_owned),
+                    working_directory: s.element.text_of("work_directory").map(str::to_owned),
+                    argument_count: s
+                        .element
+                        .child("arguments")
+                        .map_or(0, |node| node.children_named("argument").count()),
+                    status,
+                }
+            })
+            .collect();
+
         let counts = match f.kind {
             Kind::Pipeline => {
                 summary.pipelines += 1;
@@ -576,6 +650,18 @@ fn build(
             needs,
             warnings,
             warning_details,
+            parameters: f.parameters.iter().map(|p| p.name.clone()).collect(),
+            variables: f
+                .steps
+                .iter()
+                .flat_map(|step| step.variables.iter().cloned())
+                .collect(),
+            connections: f
+                .steps
+                .iter()
+                .filter_map(|step| step.connection.clone())
+                .collect(),
+            external_programs,
             dependencies: Vec::new(),
         });
     }

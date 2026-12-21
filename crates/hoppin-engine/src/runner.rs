@@ -2303,6 +2303,7 @@ fn map_text(k: &StepKind, f: &mut impl FnMut(&str) -> String) -> StepKind {
                 status: h.status.clone(),
                 time: h.time.clone(),
                 response_headers: h.response_headers.clone(),
+                ..(**h).clone()
             }))
         }
         StepKind::PropertiesInput { file, required } => StepKind::PropertiesInput {

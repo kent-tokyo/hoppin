@@ -595,10 +595,49 @@ pub(crate) fn parameters(
     urls: &[(String, String)],
     notes: &mut Vec<String>,
 ) -> Vec<(String, String)> {
+    let mut endpoints = BTreeSet::new();
+    for step in &file.steps {
+        if step.type_id == "Rest"
+            && let Some(url) = step.element.text_of("url")
+        {
+            crate::model::variables_in(url, &mut endpoints);
+        }
+    }
+    loop {
+        let before = endpoints.len();
+        for (name, value) in file
+            .parameters
+            .iter()
+            .filter_map(|p| p.default.as_deref().map(|value| (p.name.as_str(), value)))
+            .chain(
+                config
+                    .iter()
+                    .chain(env_values)
+                    .map(|(name, value)| (name.as_str(), value.as_str())),
+            )
+        {
+            if endpoints.contains(name) {
+                crate::model::variables_in(value, &mut endpoints);
+            }
+        }
+        if endpoints.len() == before {
+            break;
+        }
+    }
     let mut parameters: Vec<(String, String)> = file
         .parameters
         .iter()
-        .map(|p| (p.name.clone(), p.default.clone().unwrap_or_default()))
+        .map(|p| {
+            let default = p.default.clone().unwrap_or_default();
+            let late_reference = default.starts_with("${")
+                && default.ends_with('}')
+                && !default[2..default.len() - 1].contains(['{', '}', ':']);
+            if endpoints.contains(&p.name) && !late_reference {
+                (p.name.clone(), String::new())
+            } else {
+                (p.name.clone(), default)
+            }
+        })
         .collect();
     let mut used: HashSet<String> = file
         .steps
@@ -630,7 +669,7 @@ pub(crate) fn parameters(
     let mut secrets = Vec::new();
     for (k, v) in config.iter().chain(env_values) {
         if used.contains(k) && !parameters.iter().any(|(p, _)| p == k) {
-            if is_secret(k) {
+            if is_secret(k) || endpoints.contains(k) {
                 // Never copied into the file: it is read from the
                 // environment when the pipeline runs.
                 if !secrets.contains(k) {
@@ -1042,29 +1081,42 @@ pub(crate) struct DbCtx<'a> {
     pub(crate) mapping_paths: Vec<std::path::PathBuf>,
 }
 
+pub(crate) fn connection_parameter(name: &str) -> String {
+    let param: String = name
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() {
+                c.to_ascii_uppercase()
+            } else {
+                '_'
+            }
+        })
+        .collect::<String>()
+        .trim_matches('_')
+        .to_string();
+    if param.is_empty() {
+        "DB_URL".to_string()
+    } else {
+        format!("{param}_URL")
+    }
+}
+
 impl DbCtx<'_> {
     /// The `${..._URL}` parameter for Hop connection `name`; its default is
     /// built from `metadata/rdbms/<name>.json`, without a password unless the
     /// password is itself a variable.
     pub(crate) fn url(&mut self, name: &str, notes: &mut Vec<String>) -> Result<String, String> {
-        let param: String = name
-            .chars()
-            .map(|c| {
-                if c.is_ascii_alphanumeric() {
-                    c.to_ascii_uppercase()
-                } else {
-                    '_'
-                }
-            })
-            .collect::<String>()
-            .trim_matches('_')
-            .to_string();
-        let param = if param.is_empty() {
-            "DB_URL".to_string()
-        } else {
-            format!("{param}_URL")
-        };
+        let param = connection_parameter(name);
         if self.urls.iter().any(|(p, _)| *p == param) {
+            return Ok(format!("${{{param}}}"));
+        }
+        if self
+            .connection_variables
+            .iter()
+            .find(|(key, _)| key == &param)
+            .is_some_and(|(_, value)| value == "snowflake://")
+        {
+            self.urls.push((param.clone(), "snowflake://".into()));
             return Ok(format!("${{{param}}}"));
         }
         let resolved = hoppin_engine::definition::substitute(name, &|key| {
@@ -1509,7 +1561,11 @@ pub(crate) fn file_name(e: &Element) -> Option<String> {
     let f = e.child("file")?;
     let name = f.text_of("name")?.to_string();
     Some(
-        match f.text_of("extention").or_else(|| f.text_of("extension")) {
+        match f
+            .text_of("extention")
+            .or_else(|| f.text_of("extension"))
+            .filter(|ext| !ext.is_empty())
+        {
             Some(ext) => format!("{name}.{ext}"),
             None => name,
         },
@@ -1743,6 +1799,29 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
             if ty != "CSV" {
                 return Err(format!("file type {ty} (fixed width) is not supported yet"));
             }
+            if e.raw_text_of("escapechar")
+                .is_some_and(|value| !value.is_empty())
+            {
+                return Err("TextFileInput escapechar is not carried over; verify the escape character and quoted records".into());
+            }
+            if yes(e, "header") == Some(true)
+                && e.text_of("nr_headerlines")
+                    .is_some_and(|value| value != "1")
+            {
+                return Err("TextFileInput with several header lines is not supported".into());
+            }
+            let enclosure = e.raw_text_of("enclosure").map(str::to_string);
+            if !enclosure.as_deref().is_some_and(|s| s.contains("${")) {
+                hoppin_engine::definition::csv_enclosure(enclosure.as_deref())?;
+            }
+            if yes(e, "enclosure_breaks") == Some(false) {
+                note(
+                    "Hoppin accepts quoted newlines; check the Hop enclosure_breaks setting".into(),
+                );
+            }
+            if file.contains('*') || file.contains('?') {
+                note("file masks are expanded locally in sorted path order; check matching files and order".into());
+            }
             with_field_names(
                 s,
                 StepKind::CsvInput {
@@ -1751,7 +1830,7 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
                     file: file.clone(),
                     encoding: e.text_of("encoding").map(str::to_string),
                     delimiter: e.text_of("separator").map(str::to_string),
-                    enclosure: None,
+                    enclosure,
                     header: yes(e, "header"),
                 },
                 false,
@@ -1978,6 +2057,17 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
             let file = input_file(e)?;
             if file.contains("/**/") {
                 note("recursive input is local and sorted by path; symbolic links are skipped, no matches are an error, and Hop's ordering may differ".into());
+            }
+            if let Some(engine) = e
+                .text_of("spreadsheet_type")
+                .or_else(|| e.text_of("excel_type"))
+            {
+                note(format!(
+                    "Excel reader {engine}: POI and SAX_POI both use Hoppin's Excel reader; review fallback behavior"
+                ));
+            }
+            if yes(e, "stop_on_empty") == Some(true) {
+                note("Excel stop_on_empty is not reproduced; the reader can continue after blank rows".into());
             }
             let sheets: Vec<&Element> = e
                 .child("sheets")
@@ -2504,6 +2594,15 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
             if sql.trim().is_empty() {
                 return Err("the SQL is empty".into());
             }
+            let truncate = regex::Regex::new(
+                r#"(?i)^\s*TRUNCATE\s+(?:TABLE\s+)?((?:"(?:[^"]|"")+"|[a-z_][\w$]*)(?:\.(?:"(?:[^"]|"")+"|[a-z_][\w$]*))*)\s*;?\s*$"#,
+            ).expect("static TRUNCATE recognizer");
+            if let Some(target) = truncate.captures(&sql).and_then(|captures| captures.get(1)) {
+                note(format!(
+                    "standalone TRUNCATE clears every row of {}",
+                    target.as_str()
+                ));
+            }
             let params: Vec<String> = e
                 .child("arguments")
                 .map(|p| {
@@ -2545,7 +2644,9 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
                 params,
                 execute: true,
                 single_statement: snowflake && single_statement,
-                literal_sql: yes(e, "replace_variables") == Some(false),
+                literal_sql: yes(e, "replace_variables")
+                    .or_else(|| yes(e, "variable_substitution"))
+                    .map_or(false, |replace| !replace),
                 inserted: count("insert_field"),
                 updated: count("update_field"),
                 deleted: count("delete_field"),
@@ -5234,6 +5335,16 @@ fn rest(s: &Step, note: &mut dyn FnMut(String)) -> Result<Vec<StepDef>, String> 
     if r.is_some_and(|r| yes(r, "binary")) {
         note("the response is read as text, not binary".into());
     }
+    let timeout = |key: &str| -> Result<Option<u64>, String> {
+        Ok(Some(match t(e, key) {
+            Some(value) => value
+                .parse::<u64>()
+                .ok()
+                .filter(|ms| *ms <= i64::MAX as u64)
+                .ok_or_else(|| format!("{key} must be a literal non-negative millisecond value"))?,
+            None => 10_000,
+        }))
+    };
     Ok(vec![StepDef {
         name: s.name.clone(),
         kind: StepKind::Http(Box::new(hoppin_engine::http::HttpOptions {
@@ -5246,10 +5357,16 @@ fn rest(s: &Step, note: &mut dyn FnMut(String)) -> Result<Vec<StepDef>, String> 
             params: pairs("parameters", "parameter"),
             body_column: t(e, "bodyField"),
             content_type,
-            result: rt("name").filter(|n| n != "result"),
+            result: rt("fieldname")
+                .or_else(|| rt("name"))
+                .filter(|n| n != "result"),
             status: rt("code"),
             time: rt("response_time"),
             response_headers: rt("response_header"),
+            connect_timeout_ms: timeout("connectionTimeout")?,
+            read_timeout_ms: timeout("readTimeout")?,
+            no_retry: true,
+            hide_endpoint: true,
         })),
         note: None,
     }])
@@ -5376,6 +5493,7 @@ fn http_client(s: &Step, post: bool, note: &mut dyn FnMut(String)) -> Result<Vec
             status: rt("code"),
             time: rt("response_time"),
             response_headers: rt("response_header"),
+            ..Default::default()
         })),
         note: None,
     }])

@@ -1734,6 +1734,10 @@ pub fn step_keys(ty: &str) -> Option<&'static [&'static str]> {
             "status",
             "time",
             "response-headers",
+            "connect-timeout-ms",
+            "read-timeout-ms",
+            "no-retry",
+            "hide-endpoint",
         ],
         "properties-input" => &["file", "required"],
         "file-list" => &[
@@ -3281,7 +3285,18 @@ fn parse_step(t: &Table, n: usize) -> Result<StepDef, String> {
             },
         },
         "http" => {
+            let timeout = |key| get(key).map(|value| {
+                value.as_integer().and_then(|number| u64::try_from(number).ok())
+                    .ok_or_else(|| format!("{what}: {key} must be non-negative milliseconds"))
+            }).transpose();
+            let flag = |key| get(key).map(|value| value.as_bool()
+                .ok_or_else(|| format!("{what}: {key} must be true or false")))
+                .transpose().map(|value| value.unwrap_or(false));
             let o = crate::http::HttpOptions {
+                connect_timeout_ms: timeout("connect-timeout-ms")?,
+                read_timeout_ms: timeout("read-timeout-ms")?,
+                no_retry: flag("no-retry")?,
+                hide_endpoint: flag("hide-endpoint")?,
                 url: opt("url")?,
                 url_column: opt("url-column")?,
                 method: opt("method")?,
@@ -4589,6 +4604,20 @@ impl PipelineDef {
                     opt(&mut o, "result", &h.result);
                     opt(&mut o, "status", &h.status);
                     opt(&mut o, "time", &h.time);
+                    for (key, value) in [
+                        ("connect-timeout-ms", h.connect_timeout_ms),
+                        ("read-timeout-ms", h.read_timeout_ms),
+                    ] {
+                        if let Some(value) = value {
+                            let _ = writeln!(o, "{key} = {value}");
+                        }
+                    }
+                    if h.no_retry {
+                        let _ = writeln!(o, "no-retry = true");
+                    }
+                    if h.hide_endpoint {
+                        let _ = writeln!(o, "hide-endpoint = true");
+                    }
                     opt(&mut o, "response-headers", &h.response_headers);
                 }
                 StepKind::PropertiesInput { file, required } => {
