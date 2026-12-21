@@ -1,7 +1,8 @@
 //! Destination-backed checkpoints for ordered database batches.
 
-use hoppin_core::data::{Item, Value};
+use hoppin_core::data::{DataError, Item, Location, RecordSource, Row, Schema, Value};
 use hoppin_core::sql::{Dialect, MergeMode};
+use std::path::{Path, PathBuf};
 
 use crate::checkpoint::{Kind, Lookback, Mark, Point, Saved, Settings};
 use crate::db_step::{self, DbWriter, Write};
@@ -34,6 +35,7 @@ struct CommittedWindow {
 pub struct Report {
     pub batches: u64,
     pub rows: u64,
+    pub missing: u64,
 }
 
 fn supported(url: &str) -> bool {
@@ -60,6 +62,34 @@ pub fn run(
     options: &RunOptions,
     name: &str,
     batch_size: usize,
+) -> Result<Report, String> {
+    run_inner(def, options, name, batch_size, None)
+}
+
+/// Explicit full or half-open timestamp-range reconciliation. Missing output
+/// keys are published to a new CSV file and are never removed from the target.
+#[derive(Debug, Clone)]
+pub struct ReconcileRequest {
+    pub from: Option<String>,
+    pub until: Option<String>,
+    pub missing_keys: PathBuf,
+}
+
+pub fn reconcile(
+    def: &PipelineDef,
+    options: &RunOptions,
+    name: &str,
+    request: &ReconcileRequest,
+) -> Result<Report, String> {
+    run_inner(def, options, name, 10_000, Some(request))
+}
+
+fn run_inner(
+    def: &PipelineDef,
+    options: &RunOptions,
+    name: &str,
+    batch_size: usize,
+    reconcile: Option<&ReconcileRequest>,
 ) -> Result<Report, String> {
     if name.trim().is_empty() || !(1..=100_000).contains(&batch_size) {
         return Err("incremental job needs a name and a batch size from 1 to 100000".into());
@@ -89,6 +119,9 @@ pub fn run(
         return Err("atomic incremental runs require a db-input table with incremental set, without incremental-nulls".into());
     };
     let lookback = lookback.as_deref().map(Lookback::parse).transpose()?;
+    if reconcile.is_some() && lookback.is_none() {
+        return Err("reconciliation requires an atomic lookback upsert definition".into());
+    }
     if matches!(lookback, Some(Lookback::Number(_))) {
         return Err("atomic lookback requires a timestamp duration".into());
     }
@@ -488,6 +521,38 @@ pub fn run(
                 }
             }
         }
+        if let Some(request) = reconcile {
+            let previous = last
+                .as_ref()
+                .ok_or("reconciliation requires a completed atomic incremental run")?;
+            if previous.window.is_some() {
+                return Err("complete the active lookback window before reconciliation".into());
+            }
+            return reconcile_rows(ReconcileContext {
+                request,
+                input_url,
+                input_table,
+                output_url,
+                output_table,
+                source_name: &steps[0].name,
+                column,
+                pk: &pk,
+                text_keys: &text_primary_keys,
+                output_dialect: if case_insensitive_output {
+                    None
+                } else {
+                    Some(Dialect::Postgres)
+                },
+                timestamp_precisions: &timestamp_precisions,
+                timezone_columns: &timezone_columns,
+                text_lengths: &text_lengths,
+                write,
+                sequence,
+                prefix: &prefix,
+                previous,
+                transforms: &mut transforms,
+            });
+        }
         if let Some(active) = last.as_ref().and_then(|batch| batch.window.clone()) {
             if active.previous.as_ref().is_some_and(|m| {
                 m.column != settings.column || !m.key.iter().map(|k| &k.column).eq(&settings.key)
@@ -699,58 +764,13 @@ pub fn run(
                 return Err("source cursor did not advance".into());
             }
             position = Some(mark);
-            let original_keys: Vec<_> = key_positions
-                .iter()
-                .map(|(input, _)| row.values[*input].clone())
-                .collect();
-            for transform in &mut transforms {
-                row = match transform.apply(row).map_err(|e| e.to_string())? {
-                    Outcome::Keep(row) => row,
-                    Outcome::Reject { reason, .. } => {
-                        return Err(format!(
-                            "incremental batch contains a rejected row: {reason}"
-                        ));
-                    }
-                    _ => return Err("incremental transform must produce one row".into()),
-                };
-            }
-            if key_positions
-                .iter()
-                .zip(&original_keys)
-                .any(|((_, output), original)| row.values.get(*output) != Some(original))
-            {
-                return Err("atomic lookback transforms must preserve primary key values".into());
-            }
-            for (index, name, length) in &length_positions {
-                let Some(value) = row.values.get(*index) else {
-                    return Err(format!("output column `{name}` is missing"));
-                };
-                if !value.is_null() && value.to_string().chars().count() > *length as usize {
-                    return Err(format!(
-                        "output column `{name}` would exceed its text length"
-                    ));
-                }
-            }
-            for (index, name, precision) in &timestamp_positions {
-                let Some(value) = row.values.get(*index) else {
-                    return Err(format!("output timestamp `{name}` is missing"));
-                };
-                if value.is_null() {
-                    continue;
-                }
-                let converted = hoppin_core::sql::coerce(
-                    hoppin_core::sql::ColumnType::Timestamp,
-                    &value.to_string(),
-                )?;
-                let Value::Timestamp(timestamp) = converted else {
-                    return Err(format!("invalid output timestamp `{name}`"));
-                };
-                if timestamp.nanos % 10_u32.pow(9 - precision) != 0 {
-                    return Err(format!(
-                        "output timestamp `{name}` would lose fractional precision"
-                    ));
-                }
-            }
+            row = transform_checked_row(
+                row,
+                &mut transforms,
+                &key_positions,
+                &length_positions,
+                &timestamp_positions,
+            )?;
             rows.push(row);
         }
         drop(source);
@@ -814,6 +834,395 @@ pub fn run(
         }
         since = Some(mark);
     }
+}
+
+/// Apply the row-local path and check that output keys and constrained values
+/// are preserved. Reconciliation must use exactly the same rules as incremental
+/// batches before comparing or writing a transformed snapshot.
+fn transform_checked_row(
+    mut row: Row,
+    transforms: &mut [Box<dyn crate::Transform + Send>],
+    key_positions: &[(usize, usize)],
+    length_positions: &[(usize, &String, u32)],
+    timestamp_positions: &[(usize, &String, u32)],
+) -> Result<Row, String> {
+    let original_keys: Vec<_> = key_positions
+        .iter()
+        .map(|(input, _)| row.values[*input].clone())
+        .collect();
+    for transform in transforms.iter_mut() {
+        row = match transform.apply(row).map_err(|e| e.to_string())? {
+            Outcome::Keep(row) => row,
+            Outcome::Reject { reason, .. } => {
+                return Err(format!(
+                    "incremental batch contains a rejected row: {reason}"
+                ));
+            }
+            _ => return Err("incremental transform must produce one row".into()),
+        };
+    }
+    if key_positions
+        .iter()
+        .zip(&original_keys)
+        .any(|((_, output), original)| row.values.get(*output) != Some(original))
+    {
+        return Err(
+            "atomic incremental transforms must preserve checked key and timestamp values".into(),
+        );
+    }
+    for (index, name, length) in length_positions {
+        let Some(value) = row.values.get(*index) else {
+            return Err(format!("output column `{name}` is missing"));
+        };
+        if !value.is_null() && value.to_string().chars().count() > *length as usize {
+            return Err(format!(
+                "output column `{name}` would exceed its text length"
+            ));
+        }
+    }
+    for (index, name, precision) in timestamp_positions {
+        let Some(value) = row.values.get(*index) else {
+            return Err(format!("output timestamp `{name}` is missing"));
+        };
+        if value.is_null() {
+            continue;
+        }
+        let converted =
+            hoppin_core::sql::coerce(hoppin_core::sql::ColumnType::Timestamp, &value.to_string())?;
+        let Value::Timestamp(timestamp) = converted else {
+            return Err(format!("invalid output timestamp `{name}`"));
+        };
+        if timestamp.nanos % 10_u32.pow(9 - precision) != 0 {
+            return Err(format!(
+                "output timestamp `{name}` would lose fractional precision"
+            ));
+        }
+    }
+    Ok(row)
+}
+
+struct ReconcileContext<'a> {
+    request: &'a ReconcileRequest,
+    input_url: &'a str,
+    input_table: &'a str,
+    output_url: &'a str,
+    output_table: &'a str,
+    source_name: &'a str,
+    column: &'a str,
+    pk: &'a [String],
+    text_keys: &'a [String],
+    output_dialect: Option<Dialect>,
+    timestamp_precisions: &'a [(String, u32)],
+    timezone_columns: &'a [String],
+    text_lengths: &'a [(String, u32)],
+    write: Write,
+    sequence: u64,
+    prefix: &'a str,
+    previous: &'a CommittedBatch,
+    transforms: &'a mut [Box<dyn crate::Transform + Send>],
+}
+
+struct ReconcileSource<'a> {
+    source: Box<dyn RecordSource>,
+    schema: Schema,
+    transforms: &'a mut [Box<dyn crate::Transform + Send>],
+    key_positions: Vec<(usize, usize)>,
+    expected_text: Vec<bool>,
+    stamp_index: usize,
+    sqlite_input: bool,
+    from: Option<hoppin_core::date::Timestamp>,
+    until: Option<hoppin_core::date::Timestamp>,
+    lengths: Vec<(usize, &'a String, u32)>,
+    precisions: Vec<(usize, &'a String, u32)>,
+    keys: &'a mut crate::reconcile_snapshot::KeyIndex,
+}
+
+fn timestamp_value(value: &Value, sqlite: bool) -> Result<hoppin_core::date::Timestamp, String> {
+    match value {
+        Value::Timestamp(value) => Ok(*value),
+        Value::Text(value) if !sqlite || sqlite_timestamp(value) => {
+            hoppin_core::date::parse_timestamp(value)
+                .ok_or_else(|| "invalid reconciliation timestamp".into())
+        }
+        _ => Err("reconciliation requires non-NULL canonical timestamps".into()),
+    }
+}
+
+fn in_range(
+    value: hoppin_core::date::Timestamp,
+    from: Option<hoppin_core::date::Timestamp>,
+    until: Option<hoppin_core::date::Timestamp>,
+) -> bool {
+    from.is_none_or(|from| value >= from) && until.is_none_or(|until| value < until)
+}
+
+impl RecordSource for ReconcileSource<'_> {
+    fn schema(&self) -> &Schema {
+        &self.schema
+    }
+    fn name(&self) -> String {
+        self.source.name()
+    }
+    fn next_item(&mut self) -> Result<Option<Item>, DataError> {
+        loop {
+            let Some(item) = self.source.next_item()? else {
+                return Ok(None);
+            };
+            let Item::Row(row) = item else {
+                return Ok(Some(item));
+            };
+            let checked = || -> Result<(Row, bool, Vec<Value>), String> {
+                let stamp = row
+                    .values
+                    .get(self.stamp_index)
+                    .ok_or("missing reconciliation timestamp")?;
+                let stamp = timestamp_value(stamp, self.sqlite_input)?;
+                let mut keys = Vec::with_capacity(self.key_positions.len());
+                for ((input, _), text) in self.key_positions.iter().zip(&self.expected_text) {
+                    let value = row.values.get(*input).ok_or("missing reconciliation key")?;
+                    if !matches!(
+                        (text, value),
+                        (true, Value::Text(_)) | (false, Value::Int(_))
+                    ) {
+                        return Err("reconciliation key has incompatible storage type".into());
+                    }
+                    keys.push(value.clone());
+                }
+                let row = transform_checked_row(
+                    row,
+                    self.transforms,
+                    &self.key_positions,
+                    &self.lengths,
+                    &self.precisions,
+                )?;
+                Ok((row, in_range(stamp, self.from, self.until), keys))
+            };
+            let (row, selected, keys) =
+                checked().map_err(|e| DataError::new(Location::default(), e))?;
+            self.keys
+                .source_key(&keys)
+                .map_err(|e| DataError::new(Location::default(), e))?;
+            if selected {
+                return Ok(Some(Item::Row(row)));
+            }
+        }
+    }
+}
+
+fn reconcile_rows(context: ReconcileContext<'_>) -> Result<Report, String> {
+    let parse_bound =
+        |value: &Option<String>| -> Result<Option<hoppin_core::date::Timestamp>, String> {
+            value
+                .as_ref()
+                .map(|v| {
+                    if !sqlite_timestamp(v) {
+                        return Err("reconciliation bounds must be canonical timestamps".into());
+                    }
+                    hoppin_core::date::parse_timestamp(v)
+                        .ok_or_else(|| "invalid reconciliation bound".into())
+                })
+                .transpose()
+        };
+    let from = parse_bound(&context.request.from)?;
+    let until = parse_bound(&context.request.until)?;
+    if matches!((from, until), (Some(a), Some(b)) if a >= b) {
+        return Err("reconciliation requires from < until".into());
+    }
+    let path = &context.request.missing_keys;
+    match std::fs::symlink_metadata(path) {
+        Ok(_) => return Err("missing-key report already exists".into()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(format!("cannot inspect missing-key report: {error}")),
+    }
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let mut report_file = tempfile::NamedTempFile::new_in(parent)
+        .map_err(|e| format!("cannot create missing-key report: {e}"))?;
+    let mut keys = crate::reconcile_snapshot::KeyIndex::create(&std::env::temp_dir())?;
+    let source = db_step::open_source(context.input_url, None, Some(context.input_table), None)?;
+    let input_schema = source.schema().clone();
+    let mut schema = input_schema.clone();
+    for transform in context.transforms.iter_mut() {
+        schema = transform
+            .output_schema(&schema)
+            .map_err(|e| e.to_string())?;
+    }
+    let output_index = |name: &str| {
+        schema.fields.iter().position(|field| {
+            field.name == name
+                || (context.output_dialect.is_none() && field.name.eq_ignore_ascii_case(name))
+        })
+    };
+    let mut key_positions = context
+        .pk
+        .iter()
+        .map(|key| {
+            Ok((
+                input_schema
+                    .index_of(key)
+                    .ok_or_else(|| format!("source key `{key}` is missing"))?,
+                output_index(key).ok_or_else(|| format!("output key `{key}` is missing"))?,
+            ))
+        })
+        .collect::<Result<Vec<_>, String>>()?;
+    let stamp_index = input_schema
+        .index_of(context.column)
+        .ok_or("source timestamp is missing")?;
+    let output_stamp = output_index(context.column)
+        .ok_or("reconciliation requires the output timestamp column")?;
+    if !key_positions.contains(&(stamp_index, output_stamp)) {
+        key_positions.push((stamp_index, output_stamp));
+    }
+    if let Some(name) = context
+        .timezone_columns
+        .iter()
+        .find(|name| output_index(name).is_some())
+    {
+        return Err(format!(
+            "reconciliation requires timezone-independent output timestamp `{name}`"
+        ));
+    }
+    let lengths = context
+        .text_lengths
+        .iter()
+        .filter_map(|(name, length)| output_index(name).map(|i| (i, name, *length)))
+        .collect();
+    let precisions = context
+        .timestamp_precisions
+        .iter()
+        .filter_map(|(name, precision)| output_index(name).map(|i| (i, name, *precision)))
+        .collect();
+    let expected_text = context
+        .pk
+        .iter()
+        .map(|key| context.text_keys.iter().any(|text| text == key))
+        .collect();
+    let mut source = ReconcileSource {
+        source,
+        schema: schema.clone(),
+        transforms: context.transforms,
+        key_positions,
+        expected_text,
+        stamp_index,
+        sqlite_input: context.input_url.starts_with("sqlite:"),
+        from,
+        until,
+        lengths,
+        precisions,
+        keys: &mut keys,
+    };
+    let snapshot =
+        crate::reconcile_snapshot::Snapshot::capture(&mut source, &std::env::temp_dir())?;
+    drop(source);
+    keys.begin_target()?;
+    let mut target =
+        db_step::open_source(context.output_url, None, Some(context.output_table), None)?;
+    let target_schema = target.schema().clone();
+    let target_index = |name: &str| {
+        target_schema.fields.iter().position(|field| {
+            field.name == name
+                || (context.output_dialect.is_none() && field.name.eq_ignore_ascii_case(name))
+        })
+    };
+    let target_keys = context
+        .pk
+        .iter()
+        .map(|name| target_index(name).ok_or_else(|| format!("target key `{name}` is missing")))
+        .collect::<Result<Vec<_>, _>>()?;
+    let target_stamp = target_index(context.column).ok_or("target timestamp column missing")?;
+    let mut missing = 0u64;
+    {
+        let mut csv = csv::Writer::from_writer(report_file.as_file_mut());
+        csv.write_record(context.pk).map_err(|e| e.to_string())?;
+        while let Some(item) = target.next_item().map_err(|e| e.to_string())? {
+            let Item::Row(row) = item else {
+                return Err("target rejected a row during reconciliation".into());
+            };
+            let stamp = row
+                .values
+                .get(target_stamp)
+                .ok_or("missing target timestamp")?;
+            let stamp = timestamp_value(stamp, context.output_url.starts_with("sqlite:"))?;
+            if !in_range(stamp, from, until) {
+                continue;
+            }
+            let key = target_keys
+                .iter()
+                .map(|&i| {
+                    row.values
+                        .get(i)
+                        .cloned()
+                        .ok_or("missing target key".to_string())
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            for (value, name) in key.iter().zip(context.pk) {
+                let text = context.text_keys.iter().any(|text| text == name);
+                if !matches!(
+                    (text, value),
+                    (true, Value::Text(_)) | (false, Value::Int(_))
+                ) {
+                    return Err("target reconciliation key has incompatible storage type".into());
+                }
+            }
+            if keys.target_missing(&key)? {
+                missing = missing.checked_add(1).ok_or("too many missing keys")?;
+                csv.write_record(key.iter().map(ToString::to_string))
+                    .map_err(|e| e.to_string())?;
+            }
+        }
+        csv.flush().map_err(|e| e.to_string())?;
+    }
+    drop(target);
+    report_file
+        .as_file()
+        .sync_all()
+        .map_err(|e| e.to_string())?;
+    let sequence = context
+        .sequence
+        .checked_add(1)
+        .ok_or("incremental batch number exhausted")?;
+    let identity = serde_json::to_string(context.previous).map_err(|e| e.to_string())?;
+    let marker = format!("{}{sequence:020}", context.prefix);
+    #[cfg(feature = "fault-injection")]
+    pause("HOPPIN_TEST_INCREMENTAL_BEFORE_WRITE", sequence)?;
+    let mut writer = DbWriter::start_with_identity(
+        context.output_url,
+        context.output_table,
+        context.write,
+        context.source_name,
+        Some((marker, identity)),
+    );
+    if writer.begin(&schema).is_err() {
+        return Err(writer.failure());
+    }
+    if let Err(error) = snapshot.visit(|row| writer.write(row).map_err(std::io::Error::other)) {
+        writer.abort();
+        return Err(format!(
+            "reconciliation snapshot could not be applied: {error}"
+        ));
+    }
+    #[cfg(feature = "fault-injection")]
+    if writer.prepare().is_err() {
+        return Err(writer.failure());
+    }
+    #[cfg(feature = "fault-injection")]
+    pause("HOPPIN_TEST_INCREMENTAL_PREPARED", sequence)?;
+    let rows = writer.commit()?;
+    #[cfg(feature = "fault-injection")]
+    pause("HOPPIN_TEST_INCREMENTAL_COMMITTED", sequence)?;
+    report_file.persist_noclobber(path).map_err(|e| {
+        format!(
+            "reconciliation committed, but missing-key report could not be published: {}",
+            e.error
+        )
+    })?;
+    Ok(Report {
+        batches: 1,
+        rows,
+        missing,
+    })
 }
 
 fn names_match(dialect: Dialect, left: &str, right: &str) -> bool {
