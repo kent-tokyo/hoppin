@@ -1068,6 +1068,18 @@ fn prepare(
                     ) {
                         return Err("CSV min-modified-unix supports local paths only".into());
                     }
+                    if matches!(
+                        k,
+                        StepKind::CsvInput {
+                            expected_sha256: Some(_),
+                            ..
+                        } | StepKind::CsvInput {
+                            expected_bytes: Some(_),
+                            ..
+                        }
+                    ) {
+                        return Err("verified CSV input supports local paths only".into());
+                    }
                     let mut remote = remote?;
                     match &mut remote {
                         crate::remote::Remote::Web(w) => {
@@ -1629,6 +1641,8 @@ fn map_text(k: &StepKind, f: &mut impl FnMut(&str) -> String) -> StepKind {
             missing_columns,
             min_file_rows,
             expected_files,
+            expected_sha256,
+            expected_bytes,
             min_modified_unix,
             header,
             window,
@@ -1643,6 +1657,18 @@ fn map_text(k: &StepKind, f: &mut impl FnMut(&str) -> String) -> StepKind {
             missing_columns: missing_columns.clone(),
             min_file_rows: *min_file_rows,
             min_modified_unix: o(min_modified_unix, f),
+            expected_sha256: expected_sha256.as_ref().map(|items| {
+                items
+                    .iter()
+                    .map(|(name, digest)| (f(name), f(digest)))
+                    .collect()
+            }),
+            expected_bytes: expected_bytes.as_ref().map(|items| {
+                items
+                    .iter()
+                    .map(|(name, count)| (f(name), *count))
+                    .collect()
+            }),
             expected_files: expected_files.as_ref().map(|items| {
                 items
                     .iter()
@@ -2533,6 +2559,38 @@ pub(crate) fn open_source(
         ),
         _ => (None, 0, None, None),
     };
+    if let StepKind::CsvInput {
+        expected_sha256,
+        expected_bytes,
+        ..
+    } = &step.kind
+    {
+        let required: std::collections::BTreeSet<_> = expected_files
+            .into_iter()
+            .flatten()
+            .map(|(name, _)| name.as_str())
+            .collect();
+        if let Some(hashes) = expected_sha256 {
+            let names: std::collections::BTreeSet<_> =
+                hashes.iter().map(|(name, _)| name.as_str()).collect();
+            if required.is_empty() || names.len() != hashes.len() || names != required {
+                return Err("expected-sha256 must contain exactly the expected file names".into());
+            }
+            for (_, hash) in hashes {
+                crate::definition::parse_sha256(hash)?;
+            }
+        }
+        if let Some(sizes) = expected_bytes {
+            if expected_sha256.is_none() {
+                return Err("expected-bytes requires expected-sha256".into());
+            }
+            let names: std::collections::BTreeSet<_> =
+                sizes.iter().map(|(name, _)| name.as_str()).collect();
+            if names.len() != sizes.len() || !names.is_subset(&required) {
+                return Err("expected-bytes must name distinct expected files".into());
+            }
+        }
+    }
     let cutoff = min_modified
         .map(|value| -> Result<_, String> {
             if expected_files.is_none() {
@@ -2735,6 +2793,8 @@ fn open_file(step: &StepDef, path: &Path) -> Result<Box<dyn RecordSource>, Strin
             delimiter: del,
             enclosure,
             null_values,
+            expected_sha256,
+            expected_bytes,
             header,
             window,
             ..
@@ -2754,7 +2814,28 @@ fn open_file(step: &StepDef, path: &Path) -> Result<Box<dyn RecordSource>, Strin
             if let Some(values) = null_values {
                 options.null_values.clone_from(values);
             }
-            Box::new(CsvSource::open_window(path, options, *window).map_err(|e| err(e.message))?)
+            if let Some(hashes) = expected_sha256 {
+                let name = path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .ok_or_else(|| err("CSV filename is not UTF-8".into()))?;
+                let digest = hashes
+                    .iter()
+                    .find(|(key, _)| key == name)
+                    .ok_or_else(|| err("missing expected digest".into()))?;
+                let digest = crate::definition::parse_sha256(&digest.1).map_err(err)?;
+                let size = expected_bytes
+                    .as_ref()
+                    .and_then(|sizes| sizes.iter().find(|(key, _)| key == name).map(|(_, n)| *n));
+                Box::new(
+                    CsvSource::open_verified_window(path, options, *window, digest, size)
+                        .map_err(|e| err(e.message))?,
+                )
+            } else {
+                Box::new(
+                    CsvSource::open_window(path, options, *window).map_err(|e| err(e.message))?,
+                )
+            }
         }
         StepKind::ExcelInput {
             sheet,
@@ -3259,6 +3340,8 @@ pub fn read_output(step: &StepDef, path: &Path) -> Result<Box<dyn RecordSource>,
             missing_columns: None,
             min_file_rows: 0,
             expected_files: None,
+            expected_sha256: None,
+            expected_bytes: None,
             min_modified_unix: None,
             headers: Vec::new(),
             file: String::new(),

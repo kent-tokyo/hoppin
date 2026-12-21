@@ -2183,6 +2183,7 @@ fn hop_timed_parent_cancels_cooperative_detached_grandchild() {
 
 #[test]
 fn fallback_policy_stages_candidates_and_stops_before_copy_on_failure() {
+    use sha2::{Digest, Sha256};
     use std::io::{Read, Write};
     use std::net::TcpListener;
     use std::time::{Duration, Instant};
@@ -2228,7 +2229,15 @@ fn fallback_policy_stages_candidates_and_stops_before_copy_on_failure() {
     std::fs::write(dir.join("policy.json"), r#"{"pairs":[{"workflow":"main.hwf","primary":"primary","fallback":"fallback","primary_pipeline":"primary.hpl","fallback_pipeline":"fallback.hpl","sql_action":"copy","sql_pipeline":"copy.hpl","published_uri":"s3://example-bucket/runs/${YYYYMM}/${HOPPIN_WORKFLOW_RUN_ID}/data.csv"}]}"#).unwrap();
     let policy = dir.join("policy.json");
     let manifest = dir.join("manifest.json");
-    std::fs::write(&manifest, r#"{"inputs":[{"pipeline":"primary.hpl","step":"input","files":{"primary.csv":1}},{"pipeline":"fallback.hpl","step":"input","files":{"fallback.csv":1}}]}"#).unwrap();
+    let hash: String = Sha256::digest(b"code\n00123\n")
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    let manifest_data = serde_json::json!({"inputs":[
+        {"pipeline":"primary.hpl","step":"input","files":{"primary.csv":{"rows":1,"sha256":hash}}},
+        {"pipeline":"fallback.hpl","step":"input","files":{"fallback.csv":{"rows":1,"sha256":hash}}}
+    ]});
+    std::fs::write(&manifest, manifest_data.to_string()).unwrap();
     let env = dir.join("env.json");
     let (ok, out, err) = hoppin(&[
         "hop",
@@ -2306,6 +2315,8 @@ fn fallback_policy_stages_candidates_and_stops_before_copy_on_failure() {
         "{out}"
     );
     std::fs::write(dir.join("fallback.csv"), "code\n00123\n").unwrap();
+    // Same row count as expected, but different bytes: only the verified fallback may publish.
+    std::fs::write(dir.join("primary.csv"), "code\n99999\n").unwrap();
     let unsafe_uri = Command::new(env!("CARGO_BIN_EXE_hoppin"))
         .args([
             "run",

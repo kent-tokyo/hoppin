@@ -478,3 +478,5 @@ Hop や Pentaho の XML コメントは、出現順に `[[source_comments]]` と
 Web UI では [2 つの UTF-8 テキスト出力を比較](output-comparison.ja.md) できます。
 
 保護するローカルCSV入力では `expected-files` にファイル名と正の予定読取行数を指定できる。不足・余分・同名ファイルや件数不一致は失敗する。`min-modified-unix` にはUnix秒の文字列または実行時変数を指定できる。ファイルのロックや出力・COPY件数の照合は行わない。
+
+非圧縮のローカルCSVでは `expected-sha256` に全対象ファイルの生データに対する64桁の16進値を指定でき、`expected-bytes` に一部または全件のバイト数を指定できる。読取中に検査し、EOFで完了するため、出力の確定保留と不良行の保護を併用する。`run --check` は全内容を照合しない。

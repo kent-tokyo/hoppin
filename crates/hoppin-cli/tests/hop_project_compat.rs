@@ -684,3 +684,302 @@ fn manifest_does_not_silently_skip_an_excluded_project_directory() {
     assert!(read_json(&failed).to_string().contains("not selected"));
     assert!(!dir.join("other.hoppin.toml").exists());
 }
+
+#[test]
+fn manifest_verified_bytes_block_same_count_changes_and_preserve_output() {
+    use sha2::{Digest, Sha256};
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    std::fs::write(dir.join("input.hpl"), r#"<pipeline><info><name>check</name></info><order>
+    <hop><from>source</from><to>output</to><enabled>Y</enabled></hop></order>
+    <transform><name>source</name><type>TextFileInput2</type><separator>,</separator><header>Y</header><encoding>UTF-8</encoding>
+    <file><name>input.csv</name><file_required>Y</file_required></file>
+    <fields><field><name>code</name><type>String</type></field></fields></transform>
+    <transform><name>output</name><type>TextFileOutput</type><separator>,</separator><header>Y</header>
+    <file><name>output.csv</name><extention/></file></transform></pipeline>"#).unwrap();
+    // Exceeds the reader's detection sample, so integrity errors also occur
+    // after rows have entered the deferred output.
+    let contents = format!("code\n{}", "00123456789\n".repeat(10000));
+    let hash: String = Sha256::digest(contents.as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    std::fs::write(dir.join("input.csv"), &contents).unwrap();
+    std::fs::write(dir.join("output.csv"), "old\n").unwrap();
+    let policy = serde_json::json!({"inputs":[{"pipeline":"input.hpl","step":"source","files":{"input.csv":{"rows":10000,"sha256":"${DIGEST}","bytes":contents.len()}}}]});
+    std::fs::write(dir.join("manifest.json"), policy.to_string()).unwrap();
+    let dry = cli(
+        dir,
+        &[
+            "hop",
+            "import",
+            "--csv-manifest",
+            "manifest.json",
+            "--dry-run",
+            "--json",
+            ".",
+        ],
+    );
+    assert!(dry.status.success(), "{}", read_json(&dry));
+    assert!(read_json(&dry).to_string().contains("verify SHA-256"));
+    let imported = cli(
+        dir,
+        &[
+            "hop",
+            "import",
+            "--csv-manifest",
+            "manifest.json",
+            "--json",
+            ".",
+        ],
+    );
+    assert!(imported.status.success(), "{}", read_json(&imported));
+    let toml = std::fs::read_to_string(dir.join("input.hoppin.toml")).unwrap();
+    assert!(
+        toml.contains("expected-sha256") && toml.contains("expected-bytes"),
+        "{toml}"
+    );
+    let run = |digest: &str| {
+        cli(
+            dir,
+            &[
+                "run",
+                "--param",
+                &format!("DIGEST={digest}"),
+                "input.hoppin.toml",
+            ],
+        )
+    };
+    let wrong = run(&"0".repeat(64));
+    assert!(
+        !wrong.status.success(),
+        "{}",
+        String::from_utf8_lossy(&wrong.stdout)
+    );
+    assert_eq!(
+        std::fs::read_to_string(dir.join("output.csv")).unwrap(),
+        "old\n"
+    );
+    std::fs::write(
+        dir.join("input.csv"),
+        contents.replacen("00123456789", "90123456789", 1),
+    )
+    .unwrap();
+    let changed = run(&hash);
+    assert!(
+        !changed.status.success(),
+        "{}",
+        String::from_utf8_lossy(&changed.stdout)
+    );
+    assert_eq!(
+        std::fs::read_to_string(dir.join("output.csv")).unwrap(),
+        "old\n"
+    );
+    std::fs::write(dir.join("input.csv"), &contents).unwrap();
+    let invalid = run("not-a-digest");
+    assert!(!invalid.status.success());
+    assert!(!String::from_utf8_lossy(&invalid.stderr).contains("not-a-digest"));
+    assert_eq!(
+        std::fs::read_to_string(dir.join("output.csv")).unwrap(),
+        "old\n"
+    );
+    let ok = run(&hash.to_uppercase());
+    assert!(
+        ok.status.success(),
+        "{}",
+        String::from_utf8_lossy(&ok.stderr)
+    );
+    assert_eq!(
+        std::fs::read_to_string(dir.join("output.csv")).unwrap(),
+        contents
+    );
+    std::fs::write(dir.join("output.csv"), "old\n").unwrap();
+    let bad_size = toml.replace(
+        &format!("\"input.csv\" = {}", contents.len()),
+        &format!("\"input.csv\" = {}", contents.len() + 1),
+    );
+    assert_ne!(toml, bad_size);
+    std::fs::write(dir.join("input.hoppin.toml"), bad_size).unwrap();
+    let mismatch = run(&hash);
+    assert!(!mismatch.status.success());
+    assert_eq!(
+        std::fs::read_to_string(dir.join("output.csv")).unwrap(),
+        "old\n"
+    );
+}
+
+#[test]
+fn verified_manifest_rejects_late_second_file_mismatch_and_gzip() {
+    use sha2::{Digest, Sha256};
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    std::fs::create_dir(dir.join("arrivals")).unwrap();
+    std::fs::write(dir.join("output.csv"), "old\n").unwrap();
+    let a = "code\n00001\n";
+    let b = format!("code\n{}", "00123456789\n".repeat(10000));
+    let hash = |bytes: &[u8]| -> String {
+        Sha256::digest(bytes)
+            .iter()
+            .map(|n| format!("{n:02x}"))
+            .collect()
+    };
+    std::fs::write(dir.join("arrivals/a.csv"), a).unwrap();
+    std::fs::write(
+        dir.join("arrivals/b.csv"),
+        b.replacen("00123456789", "90123456789", 1),
+    )
+    .unwrap();
+    let toml = format!(
+        r#"name = "manifest"
+fail-on-rejected = true
+[[steps]]
+name = "input"
+type = "csv-input"
+file = "arrivals/*.csv"
+header = true
+expected-files = {{ "a.csv" = 1, "b.csv" = 10000 }}
+expected-sha256 = {{ "a.csv" = "{}", "b.csv" = "{}" }}
+[[steps]]
+name = "output"
+type = "csv-output"
+file = "output.csv"
+min-rows = 1
+"#,
+        hash(a.as_bytes()),
+        hash(b.as_bytes())
+    );
+    std::fs::write(dir.join("run.toml"), &toml).unwrap();
+    let mismatch = cli(dir, &["run", "run.toml"]);
+    assert!(!mismatch.status.success());
+    assert_eq!(
+        std::fs::read_to_string(dir.join("output.csv")).unwrap(),
+        "old\n"
+    );
+    // Content verification rejects compressed input rather than interpreting
+    // the expected hash as a hash of decompressed bytes.
+    std::fs::remove_file(dir.join("arrivals/b.csv")).unwrap();
+    let gzip = [0x1f, 0x8b, 0x08, 0x00];
+    std::fs::write(dir.join("arrivals/a.csv"), gzip).unwrap();
+    let only_a = format!(
+        r#"name = "gzip"
+fail-on-rejected = true
+[[steps]]
+name = "input"
+type = "csv-input"
+file = "arrivals/a.csv"
+header = true
+expected-files = {{ "a.csv" = 1 }}
+expected-sha256 = {{ "a.csv" = "{}" }}
+[[steps]]
+name = "output"
+type = "csv-output"
+file = "output.csv"
+min-rows = 1
+"#,
+        hash(&gzip)
+    );
+    std::fs::write(dir.join("run.toml"), only_a).unwrap();
+    let compressed = cli(dir, &["run", "run.toml"]);
+    assert!(!compressed.status.success());
+    assert!(String::from_utf8_lossy(&compressed.stderr).contains("does not support gzip"));
+    assert_eq!(
+        std::fs::read_to_string(dir.join("output.csv")).unwrap(),
+        "old\n"
+    );
+}
+
+#[test]
+fn verified_input_rejects_incomplete_or_inconsistent_integrity_configuration() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    std::fs::write(dir.join("input.csv"), "code\n1\n").unwrap();
+    std::fs::write(dir.join("output.csv"), "old\n").unwrap();
+    let hash = "a".repeat(64);
+    for settings in [
+        format!(r#"expected-sha256 = {{ "input.csv" = "{hash}" }}"#),
+        r#"expected-files = { "input.csv" = 1 }
+expected-bytes = { "input.csv" = 7 }"#
+            .into(),
+        format!(
+            "expected-files = {{ \"input.csv\" = 1 }}\nexpected-sha256 = {{ \"other.csv\" = \"{hash}\" }}"
+        ),
+        format!(
+            "expected-files = {{ \"input.csv\" = 1 }}\nexpected-sha256 = {{ \"input.csv\" = \"{hash}\" }}\nexpected-bytes = {{ \"other.csv\" = 7 }}"
+        ),
+        "expected-files = { \"input.csv\" = 1 }\nexpected-sha256 = { \"input.csv\" = \"broken\" }"
+            .into(),
+    ] {
+        let toml = format!(
+            r#"name = "manifest"
+fail-on-rejected = true
+[[steps]]
+name = "input"
+type = "csv-input"
+file = "input.csv"
+header = true
+{settings}
+[[steps]]
+name = "output"
+type = "csv-output"
+file = "output.csv"
+min-rows = 1
+"#
+        );
+        std::fs::write(dir.join("run.toml"), toml).unwrap();
+        let result = cli(dir, &["run", "run.toml"]);
+        assert!(
+            !result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stdout)
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.join("output.csv")).unwrap(),
+            "old\n"
+        );
+    }
+}
+
+#[test]
+fn verified_manifest_hashes_original_windows_31j_bytes_before_decoding() {
+    use sha2::{Digest, Sha256};
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let bytes: &[u8] = b"\x93\xfa\x96\x7b\n"; // 日本 in Windows-31J
+    let hash: String = Sha256::digest(bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    std::fs::write(dir.join("input.csv"), bytes).unwrap();
+    std::fs::write(dir.join("input.hpl"), r#"<pipeline><info><name>check</name></info><order>
+    <hop><from>source</from><to>output</to><enabled>Y</enabled></hop></order>
+    <transform><name>source</name><type>TextFileInput2</type><separator>,</separator><enclosure>"</enclosure>
+    <escapechar>␛</escapechar><header>N</header><nr_headerlines>1</nr_headerlines><encoding>Windows-31J</encoding>
+    <file><name>input.csv</name><file_required>Y</file_required></file>
+    <fields><field><name>name</name><type>String</type></field></fields></transform>
+    <transform><name>output</name><type>TextFileOutput</type><separator>,</separator><header>Y</header><encoding>UTF-8</encoding>
+    <file><name>output.csv</name><extention/></file></transform></pipeline>"#).unwrap();
+    let policy = serde_json::json!({"inputs":[{"pipeline":"input.hpl","step":"source","files":{"input.csv":{"rows":1,"sha256":hash,"bytes":bytes.len()}}}]});
+    std::fs::write(dir.join("manifest.json"), policy.to_string()).unwrap();
+    let imported = cli(
+        dir,
+        &[
+            "hop",
+            "import",
+            "--csv-manifest",
+            "manifest.json",
+            "--json",
+            ".",
+        ],
+    );
+    assert!(imported.status.success(), "{}", read_json(&imported));
+    let result = cli(dir, &["run", "input.hoppin.toml"]);
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    assert_eq!(
+        std::fs::read_to_string(dir.join("output.csv")).unwrap(),
+        "name\n日本\n"
+    );
+}

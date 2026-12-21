@@ -2,7 +2,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-use hoppin_engine::definition::{PipelineDef, StepKind, validate_expected_file_name};
+use hoppin_engine::definition::{PipelineDef, StepKind, parse_sha256, validate_expected_file_name};
 use serde::Deserialize;
 
 #[derive(Deserialize)]
@@ -17,18 +17,43 @@ struct Input {
     pipeline: PathBuf,
     step: String,
     #[serde(deserialize_with = "unique_files")]
-    files: BTreeMap<String, u64>,
+    files: BTreeMap<String, FileSpec>,
     #[serde(default)]
     modified_after_unix: Option<String>,
 }
 
-fn unique_files<'de, D>(deserializer: D) -> Result<BTreeMap<String, u64>, D::Error>
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum FileSpec {
+    Count(u64),
+    Verified(VerifiedFile),
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct VerifiedFile {
+    rows: u64,
+    sha256: String,
+    #[serde(default)]
+    bytes: Option<u64>,
+}
+
+impl FileSpec {
+    fn rows(&self) -> u64 {
+        match self {
+            Self::Count(n) => *n,
+            Self::Verified(file) => file.rows,
+        }
+    }
+}
+
+fn unique_files<'de, D>(deserializer: D) -> Result<BTreeMap<String, FileSpec>, D::Error>
 where
     D: serde::Deserializer<'de>,
 {
     struct Files;
     impl<'de> serde::de::Visitor<'de> for Files {
-        type Value = BTreeMap<String, u64>;
+        type Value = BTreeMap<String, FileSpec>;
         fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
             f.write_str("a map of unique file names to row counts")
         }
@@ -37,7 +62,7 @@ where
             mut map: M,
         ) -> Result<Self::Value, M::Error> {
             let mut files = BTreeMap::new();
-            while let Some((name, count)) = map.next_entry::<String, u64>()? {
+            while let Some((name, count)) = map.next_entry::<String, FileSpec>()? {
                 if files.insert(name, count).is_some() {
                     return Err(serde::de::Error::custom("duplicate expected file name"));
                 }
@@ -88,10 +113,31 @@ impl Policy {
             if input.files.is_empty() {
                 return Err("CSV manifest files must not be empty".into());
             }
-            for (name, count) in &input.files {
+            let verified = input
+                .files
+                .values()
+                .filter(|file| matches!(file, FileSpec::Verified(_)))
+                .count();
+            if verified != 0 && verified != input.files.len() {
+                return Err(
+                    "CSV manifest must specify a SHA-256 digest for every file or none".into(),
+                );
+            }
+            for (name, file) in &input.files {
                 validate_expected_file_name(name)?;
-                if *count == 0 || *count > i64::MAX as u64 {
+                let count = file.rows();
+                if count == 0 || count > i64::MAX as u64 {
                     return Err("CSV manifest row counts must be positive TOML integers".into());
+                }
+                if let FileSpec::Verified(file) = file {
+                    if !file.sha256.contains("${") {
+                        parse_sha256(&file.sha256)?;
+                    }
+                    if file.bytes.is_some_and(|n| n > i64::MAX as u64) {
+                        return Err(
+                            "CSV manifest byte counts must be nonnegative TOML integers".into()
+                        );
+                    }
                 }
             }
             let source = hoppin_hop::model::HopFile::read(&input.pipeline)?;
@@ -172,6 +218,8 @@ impl Policy {
                     && let StepKind::CsvInput {
                         file,
                         expected_files,
+                        expected_sha256,
+                        expected_bytes,
                         min_modified_unix,
                         ..
                     } = &mut step.kind
@@ -184,9 +232,40 @@ impl Policy {
                         input
                             .files
                             .iter()
-                            .map(|(name, count)| (name.clone(), *count))
+                            .map(|(name, file)| (name.clone(), file.rows()))
                             .collect(),
                     );
+                    if input
+                        .files
+                        .values()
+                        .all(|file| matches!(file, FileSpec::Verified(_)))
+                    {
+                        *expected_sha256 = Some(
+                            input
+                                .files
+                                .iter()
+                                .filter_map(|(name, file)| match file {
+                                    FileSpec::Verified(file) => {
+                                        Some((name.clone(), file.sha256.clone()))
+                                    }
+                                    _ => None,
+                                })
+                                .collect(),
+                        );
+                        let sizes: Vec<_> = input
+                            .files
+                            .iter()
+                            .filter_map(|(name, file)| match file {
+                                FileSpec::Verified(file) => {
+                                    file.bytes.map(|size| (name.clone(), size))
+                                }
+                                _ => None,
+                            })
+                            .collect();
+                        if !sizes.is_empty() {
+                            *expected_bytes = Some(sizes);
+                        }
+                    }
                     found += 1;
                 }
             }
@@ -200,6 +279,16 @@ impl Policy {
                 "{}: enforce the configured file set and exact input row counts",
                 input.step
             ));
+            if input
+                .files
+                .values()
+                .all(|file| matches!(file, FileSpec::Verified(_)))
+            {
+                notes.push(format!(
+                    "{}: verify SHA-256 and any configured byte counts while reading",
+                    input.step
+                ));
+            }
             if input.modified_after_unix.is_some() {
                 notes.push(format!(
                     "{}: require files at or after the configured modification cutoff",
@@ -208,5 +297,31 @@ impl Policy {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rejects_partial_hashes_malformed_values_and_duplicate_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        std::fs::write(root.join("input.hpl"), r#"<pipeline><info><name>x</name></info><transform><name>source</name><type>TextFileInput2</type></transform></pipeline>"#).unwrap();
+        let good = "a".repeat(64);
+        for (json, want) in [
+            (format!(r#"{{"inputs":[{{"pipeline":"input.hpl","step":"source","files":{{"a.csv":1,"b.csv":{{"rows":1,"sha256":"{good}"}}}}}}]}}"#), "every file"),
+            (r#"{"inputs":[{"pipeline":"input.hpl","step":"source","files":{"a.csv":{"rows":1,"sha256":"secret-invalid"}}}]}"#.to_string(), "64 hexadecimal"),
+            (format!(r#"{{"inputs":[{{"pipeline":"input.hpl","step":"source","files":{{"a.csv":{{"rows":1,"sha256":"{good}","bytes":-1}}}}}}]}}"#), "invalid CSV manifest"),
+            (format!(r#"{{"inputs":[{{"pipeline":"input.hpl","step":"source","files":{{"a.csv":{{"rows":1,"sha256":"{good}","other":1}}}}}}]}}"#), "invalid CSV manifest"),
+            (r#"{"inputs":[{"pipeline":"input.hpl","step":"source","files":{"a.csv":1,"a.csv":2}}]}"#.to_string(), "duplicate expected"),
+        ] {
+            let path = root.join("manifest.json");
+            std::fs::write(&path, json).unwrap();
+            let error = Policy::load(&root, &path).err().expect("invalid manifest");
+            assert!(error.contains(want), "{want}: {error}");
+            assert!(!error.contains("secret-invalid"));
+        }
     }
 }

@@ -51,7 +51,8 @@ Options:
   --guard-csv  require at least one row in each matched CSV input file
                and CSV output, and fail child pipelines on rejected rows.
   --fallback-policy FILE  stage and publish explicitly selected fallback pairs.
-  --csv-manifest FILE     require named CSV files and exact input row counts.
+  --csv-manifest FILE     require named CSV files and exact input row counts;
+                          optionally verify SHA-256 and byte counts.
   --json       the report as JSON
   --param NAME=VALUE  a pipeline parameter, for both runs
   --ignore-order      sort both outputs before comparing (Hop may change the
