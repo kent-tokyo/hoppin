@@ -15,6 +15,8 @@ skip-file, skip-file-N or skip-file-N%. Partial loads exit with status 1.\n\
 \
 --min-rows N requires at least N rows per file and rolls back the load on failure.
 \
+--expected-rows FILE=N requires an exact positive count for each --file and rolls back mismatches.
+\
 --json returns the query ID and per-file results.
 \
 --header-format NAME --required-column NAME ... checks exact CSV headers before COPY.
@@ -73,6 +75,7 @@ pub fn run(args: &[String]) -> Result<u8, String> {
     let mut match_by_name = false;
     let mut force = false;
     let mut min_rows = None;
+    let mut expected_args = Vec::new();
     let mut header_format = None;
     let mut columns = Vec::new();
     let mut json = false;
@@ -114,6 +117,7 @@ pub fn run(args: &[String]) -> Result<u8, String> {
                         .ok_or("--min-rows must be a positive integer")?,
                 );
             }
+            "--expected-rows" => expected_args.push(value()?),
             "--json" => json = true,
             _ => return Err(format!("unknown argument {arg}")),
         }
@@ -121,8 +125,10 @@ pub fn run(args: &[String]) -> Result<u8, String> {
     if validate && on_error.is_some() {
         return Err("--validate cannot be combined with --on-error".into());
     }
-    if validate && (json || min_rows.is_some()) {
-        return Err("--validate cannot be combined with --json or --min-rows".into());
+    if validate && (json || min_rows.is_some() || !expected_args.is_empty()) {
+        return Err(
+            "--validate cannot be combined with --json, --min-rows or --expected-rows".into(),
+        );
     }
     if (header_format.is_some() || !columns.is_empty())
         && (!match_by_name || files.is_empty() || columns.is_empty() || header_format.is_none())
@@ -130,6 +136,7 @@ pub fn run(args: &[String]) -> Result<u8, String> {
         return Err("header checking requires --match-by-name, explicit --file entries, --header-format and --required-column".into());
     }
     let stage = stage.ok_or("--stage is required")?;
+    let expected_rows = parse_expected_rows(&files, &expected_args, min_rows)?;
     let sql = build_copy_sql(
         &table.ok_or("--table is required")?,
         &stage,
@@ -166,8 +173,8 @@ pub fn run(args: &[String]) -> Result<u8, String> {
                 }
             }
         }
-        if min_rows.is_some() || json {
-            return run_reported(&mut session, &sql, &stage, &files, min_rows, json).await;
+        if min_rows.is_some() || expected_rows.is_some() || json {
+            return run_reported(&mut session, &sql, &stage, &files, min_rows, expected_rows.as_deref(), json).await;
         }
         let mut report = CsvReport {
             writer: csv::Writer::from_writer(std::io::stdout()),
@@ -181,6 +188,57 @@ pub fn run(args: &[String]) -> Result<u8, String> {
             .map_err(|e| e.to_string())?;
         Ok(u8::from(report.has_errors || (validate && rows > 0)))
     })
+}
+
+fn parse_expected_rows(
+    files: &[String],
+    args: &[String],
+    min_rows: Option<u64>,
+) -> Result<Option<Vec<u64>>, String> {
+    if args.is_empty() {
+        return Ok(None);
+    }
+    if files.is_empty() {
+        return Err("--expected-rows requires explicit --file entries".into());
+    }
+    let mut counts = std::collections::HashMap::new();
+    for arg in args {
+        let (file, count) = arg
+            .rsplit_once('=')
+            .ok_or("--expected-rows must be FILE=N")?;
+        if file.is_empty() {
+            return Err("--expected-rows file name must not be empty".into());
+        }
+        let count = count
+            .parse::<u64>()
+            .ok()
+            .filter(|count| *count > 0)
+            .ok_or("--expected-rows count must be a positive integer")?;
+        if min_rows.is_some_and(|minimum| count < minimum) {
+            return Err("--expected-rows count cannot be smaller than --min-rows".into());
+        }
+        if counts.insert(file, count).is_some() {
+            return Err(format!("duplicate --expected-rows for {file:?}"));
+        }
+    }
+    if let Some(file) = counts
+        .keys()
+        .find(|file| !files.iter().any(|candidate| candidate == **file))
+    {
+        return Err(format!(
+            "--expected-rows names a file not specified by --file: {file:?}"
+        ));
+    }
+    let result = files
+        .iter()
+        .map(|file| {
+            counts
+                .get(file.as_str())
+                .copied()
+                .ok_or_else(|| format!("missing --expected-rows for {file:?}"))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(Some(result))
 }
 
 trait ReportedCopySession {
@@ -211,11 +269,11 @@ async fn run_reported(
     stage: &str,
     files: &[String],
     min_rows: Option<u64>,
+    expected_rows: Option<&[u64]>,
     json: bool,
 ) -> Result<u8, String> {
-    if min_rows.is_some()
-        && let Err(error) = session.statement("BEGIN TRANSACTION").await
-    {
+    let guarded = min_rows.is_some() || expected_rows.is_some();
+    if guarded && let Err(error) = session.statement("BEGIN TRANSACTION").await {
         if json {
             println!(
                 "{}",
@@ -233,9 +291,7 @@ async fn run_reported(
     let query_id = match result {
         Ok(id) => id,
         Err(error) => {
-            if min_rows.is_some()
-                && let Err(rollback) = session.statement("ROLLBACK").await
-            {
+            if guarded && let Err(rollback) = session.statement("ROLLBACK").await {
                 if json {
                     println!(
                         "{}",
@@ -259,12 +315,12 @@ async fn run_reported(
             return Err(error.to_string());
         }
     };
-    let status = classify_report(&report, &query_id, stage, files, min_rows);
+    let status = classify_report(&report, &query_id, stage, files, min_rows, expected_rows);
     let ok = status == "loaded";
-    if min_rows.is_some() {
+    if guarded {
         let command = if ok { "COMMIT" } else { "ROLLBACK" };
         if let Err(error) = session.statement(command).await {
-            let status = if ok {
+            let txn_status = if ok {
                 "commit_unknown"
             } else {
                 "rollback_failed"
@@ -273,32 +329,24 @@ async fn run_reported(
                 println!(
                     "{}",
                     serde_json::json!({
-                        "ok": false, "status": status, "query_id": query_id,
-                        "copy_status": classify_report(&report, &query_id, stage, files, min_rows),
+                        "ok": false, "status": txn_status, "query_id": query_id,
+                        "copy_status": status,
+                        "files": report_json_files(&report, stage, files, expected_rows),
                         "error": error.to_string(), "committed": null,
                     })
                 );
                 return Ok(1);
             }
-            return Err(format!("{status} after COPY {query_id}: {error}"));
+            return Err(format!("{txn_status} after COPY {query_id}: {error}"));
         }
     }
     if json {
-        let files = report
-            .files
-            .iter()
-            .map(|file| {
-                serde_json::json!({
-                    "file": file.file, "status": file.status, "rows_parsed": file.rows_parsed,
-                    "rows_loaded": file.rows_loaded, "errors_seen": file.errors_seen, "first_error": file.first_error,
-                })
-            })
-            .collect::<Vec<_>>();
+        let files = report_json_files(&report, stage, files, expected_rows);
         println!(
             "{}",
             serde_json::json!({
                 "ok": ok, "status": status, "query_id": query_id, "files": files, "message": report.message,
-                "committed": min_rows.map(|_| ok),
+                "committed": guarded.then_some(ok),
             })
         );
     } else {
@@ -313,12 +361,31 @@ async fn run_reported(
     Ok(u8::from(!ok))
 }
 
+fn report_json_files(
+    report: &CopyReport,
+    stage: &str,
+    files: &[String],
+    expected_rows: Option<&[u64]>,
+) -> Vec<serde_json::Value> {
+    let mapping = report_file_mapping(report, stage, files);
+    report.files.iter().enumerate().map(|(index, file)| {
+        let expected = mapping.as_ref().and_then(|mapping| mapping.get(index))
+            .and_then(|index| expected_rows.and_then(|counts| counts.get(*index)));
+        serde_json::json!({
+            "file": file.file, "status": file.status, "rows_parsed": file.rows_parsed,
+            "rows_loaded": file.rows_loaded, "errors_seen": file.errors_seen, "first_error": file.first_error,
+            "expected_rows": expected,
+        })
+    }).collect()
+}
+
 fn classify_report(
     report: &CopyReport,
     query_id: &str,
     stage: &str,
     files: &[String],
     min_rows: Option<u64>,
+    expected_rows: Option<&[u64]>,
 ) -> &'static str {
     if query_id.trim().is_empty() {
         return "missing_query_id";
@@ -340,7 +407,7 @@ fn classify_report(
         != report.files.len()
     {
         "duplicate_result_files"
-    } else if !files.is_empty() && !report_matches_files(report, stage, files) {
+    } else if !files.is_empty() && report_file_mapping(report, stage, files).is_none() {
         "files_unprocessed"
     } else if report
         .files
@@ -348,14 +415,25 @@ fn classify_report(
         .any(|file| file.rows_loaded < min_rows.unwrap_or(1))
     {
         "insufficient_rows"
+    } else if expected_rows.is_some_and(|counts| {
+        report_file_mapping(report, stage, files).is_none_or(|mapping| {
+            mapping.len() != counts.len()
+                || mapping.iter().enumerate().any(|(i, &file)| {
+                    counts
+                        .get(file)
+                        .is_none_or(|&expected| report.files[i].rows_loaded != expected)
+                })
+        })
+    }) {
+        "unexpected_row_count"
     } else {
         "loaded"
     }
 }
 
-fn report_matches_files(report: &CopyReport, stage: &str, files: &[String]) -> bool {
+fn report_file_mapping(report: &CopyReport, stage: &str, files: &[String]) -> Option<Vec<usize>> {
     if report.files.len() != files.len() {
-        return false;
+        return None;
     }
     let stage_path = stage.split_once('/').map_or("", |(_, path)| path);
     let expected: Vec<_> = files
@@ -363,6 +441,7 @@ fn report_matches_files(report: &CopyReport, stage: &str, files: &[String]) -> b
         .map(|file| format!("{stage_path}{file}"))
         .collect();
     let mut matched = vec![false; files.len()];
+    let mut mapping = Vec::with_capacity(files.len());
     for result in &report.files {
         let matches: Vec<_> = expected
             .iter()
@@ -377,13 +456,14 @@ fn report_matches_files(report: &CopyReport, stage: &str, files: &[String]) -> b
             .map(|(index, _)| index)
             .collect();
         let [index] = matches.as_slice() else {
-            return false;
+            return None;
         };
         if std::mem::replace(&mut matched[*index], true) {
-            return false;
+            return None;
         }
+        mapping.push(*index);
     }
-    matched.into_iter().all(|value| value)
+    matched.into_iter().all(|value| value).then_some(mapping)
 }
 
 #[cfg(test)]
@@ -400,6 +480,113 @@ mod tests {
             errors_seen: 0,
             first_error: None,
         }
+    }
+
+    #[test]
+    fn expected_counts_validate_full_file_set_and_positive_values() {
+        let files = vec!["a.csv".into(), "x=y.csv".into()];
+        let args = |values: &[&str]| values.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            parse_expected_rows(&files, &args(&["x=y.csv=7", "a.csv=3"]), None).unwrap(),
+            Some(vec![3, 7])
+        );
+        for invalid in [
+            vec!["a.csv=3"],
+            vec!["a.csv=3", "x=y.csv=0"],
+            vec!["a.csv=3", "x=y.csv=-1"],
+            vec!["a.csv=3", "x=y.csv=1.2"],
+            vec!["a.csv=3", "x=y.csv=18446744073709551616"],
+            vec!["a.csv=3", "a.csv=3", "x=y.csv=7"],
+            vec!["a.csv=3", "other=7"],
+            vec!["a.csv=3", "=7"],
+            vec!["a.csv=3", "x=y.csv"],
+            vec!["a.csv=3", "x=y.csv="],
+        ] {
+            assert!(
+                parse_expected_rows(&files, &args(&invalid), None).is_err(),
+                "{invalid:?}"
+            );
+        }
+        assert!(parse_expected_rows(&[], &args(&["a.csv=3"]), None).is_err());
+        assert!(parse_expected_rows(&files, &args(&["a.csv=3", "x=y.csv=7"]), Some(4)).is_err());
+        assert_eq!(parse_expected_rows(&files, &[], Some(4)).unwrap(), None);
+    }
+
+    #[tokio::test]
+    async fn expected_counts_are_per_file_and_rollback_even_when_totals_match() {
+        let files = vec!["a.csv".into(), "b.csv".into()];
+        let mut a = result("s3://bucket/input/a.csv");
+        a.rows_loaded = 1;
+        a.rows_parsed = 1;
+        let mut b = result("s3://bucket/input/b.csv");
+        b.rows_loaded = 3;
+        b.rows_parsed = 3;
+        let mut session = FakeSession {
+            id: "id".into(),
+            ..Default::default()
+        };
+        session.report.files = vec![b, a];
+        let json = report_json_files(&session.report, "@S/input/", &files, Some(&[2, 2]));
+        assert_eq!(json[0]["rows_loaded"], 3);
+        assert_eq!(json[0]["expected_rows"], 2);
+        assert_eq!(json[1]["rows_loaded"], 1);
+        assert_eq!(json[1]["expected_rows"], 2);
+        let reversed = report_json_files(&session.report, "@S/input/", &files, Some(&[1, 3]));
+        assert_eq!(reversed[0]["expected_rows"], 3);
+        assert_eq!(reversed[1]["expected_rows"], 1);
+        assert_eq!(
+            classify_report(
+                &session.report,
+                "id",
+                "@S/input/",
+                &files,
+                None,
+                Some(&[2, 2])
+            ),
+            "unexpected_row_count"
+        );
+        assert_eq!(
+            run_reported(
+                &mut session,
+                "COPY",
+                "@S/input/",
+                &files,
+                None,
+                Some(&[2, 2]),
+                true
+            )
+            .await
+            .unwrap(),
+            1
+        );
+        assert_eq!(session.calls, ["BEGIN TRANSACTION", "COPY", "ROLLBACK"]);
+
+        let mut session = FakeSession {
+            id: "id".into(),
+            ..Default::default()
+        };
+        let mut a = result("s3://bucket/input/a.csv");
+        a.rows_loaded = 1;
+        a.rows_parsed = 1;
+        let mut b = result("s3://bucket/input/b.csv");
+        b.rows_loaded = 3;
+        b.rows_parsed = 3;
+        session.report.files = vec![b, a];
+        assert_eq!(
+            run_reported(
+                &mut session,
+                "COPY",
+                "@S/input/",
+                &files,
+                None,
+                Some(&[1, 3]),
+                true
+            )
+            .await
+            .unwrap(),
+            0
+        );
+        assert_eq!(session.calls, ["BEGIN TRANSACTION", "COPY", "COMMIT"]);
     }
 
     #[derive(Default)]
@@ -512,7 +699,8 @@ mod tests {
                 ..Default::default()
             };
             session.report.files.push(result(file));
-            let status = run_reported(&mut session, "COPY", "@S", &files, Some(1), true).await;
+            let status =
+                run_reported(&mut session, "COPY", "@S", &files, Some(1), None, true).await;
             assert_eq!(
                 status.unwrap(),
                 if expected_status == 2 {
@@ -535,7 +723,14 @@ mod tests {
             result("s3://bucket/incoming/nested/b.csv"),
         ];
         let classify = |report: &CopyReport| {
-            classify_report(report, "query-id", "@STAGE/incoming/", &files, Some(1))
+            classify_report(
+                report,
+                "query-id",
+                "@STAGE/incoming/",
+                &files,
+                Some(1),
+                None,
+            )
         };
         assert_eq!(classify(&report), "loaded");
         report.files[1].file = "s3://bucket/incoming/other.csv".into();
@@ -554,51 +749,51 @@ mod tests {
         report.files = vec![result("s3://bucket/x/a.csv"), result("s3://bucket/a.csv")];
         let names = vec!["a.csv".into(), "x/a.csv".into()];
         assert_eq!(
-            classify_report(&report, "id", "@S", &names, Some(1)),
+            classify_report(&report, "id", "@S", &names, Some(1), None),
             "files_unprocessed"
         );
         let names = vec!["x/a.csv".into(), "a.csv".into()];
         report.files[0].file = "s3://bucket/x/a.csv".into();
         report.files[1].file = "s3://bucket/a.csv".into();
         assert_eq!(
-            classify_report(&report, "", "@S", &names, Some(1)),
+            classify_report(&report, "", "@S", &names, Some(1), None),
             "missing_query_id"
         );
         report.files[0].rows_parsed = 3;
         assert_eq!(
-            classify_report(&report, "id", "@S", &names, Some(1)),
+            classify_report(&report, "id", "@S", &names, Some(1), None),
             "file_failed"
         );
         report.files[0].rows_parsed = 2;
         report.files[0].first_error = Some("bad row".into());
         assert_eq!(
-            classify_report(&report, "id", "@S", &names, Some(1)),
+            classify_report(&report, "id", "@S", &names, Some(1), None),
             "file_failed"
         );
         report.files[0].first_error = None;
         report.files[0].errors_seen = 1;
         assert_eq!(
-            classify_report(&report, "id", "@S", &names, Some(1)),
+            classify_report(&report, "id", "@S", &names, Some(1), None),
             "file_failed"
         );
         report.files[0].errors_seen = 0;
         report.files[0].status = "PARTIALLY_LOADED".into();
         assert_eq!(
-            classify_report(&report, "id", "@S", &names, Some(1)),
+            classify_report(&report, "id", "@S", &names, Some(1), None),
             "file_failed"
         );
         report.files.clear();
         assert_eq!(
-            classify_report(&report, "id", "@S", &names, Some(1)),
+            classify_report(&report, "id", "@S", &names, Some(1), None),
             "files_unprocessed"
         );
         assert_eq!(
-            classify_report(&report, "id", "@S", &[], Some(1)),
+            classify_report(&report, "id", "@S", &[], Some(1), None),
             "no_files_processed"
         );
         report.files.push(result("a.csv"));
         assert_eq!(
-            classify_report(&report, "id", "@S", &[], Some(3)),
+            classify_report(&report, "id", "@S", &[], Some(3), None),
             "insufficient_rows"
         );
     }
