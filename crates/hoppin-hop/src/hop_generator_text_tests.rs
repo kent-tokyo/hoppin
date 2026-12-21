@@ -268,3 +268,116 @@ fn javascript_string_operations_survive_hop_import_and_execution() {
     }
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn row_status_null_conditions_preserve_continue_skip_and_error_routes() {
+    let dir = std::env::temp_dir().join(format!("hoppin-js-row-control-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let xml = r#"<pipeline><info><name>row-status</name></info><order>
+      <hop><from>source</from><to>check</to><enabled>Y</enabled></hop>
+      <hop><from>check</from><to>output</to><enabled>Y</enabled></hop>
+    </order><transform><name>source</name><type>RowGenerator</type><limit>1</limit><fields>
+      <field><name>年月</name><type>String</type><nullif>INPUT</nullif></field>
+      <field><name>other</name><type>String</type><nullif>present</nullif></field>
+    </fields></transform><transform><name>check</name><type>ScriptValueMod</type>
+      <jsScripts><jsScript><jsScript_type>0</jsScript_type><jsScript_script><![CDATA[SCRIPT]]>
+      </jsScript_script></jsScript></jsScripts><fields/></transform>
+    <transform><name>output</name><type>TextFileOutput</type><separator>,</separator><header>Y</header>
+      <file><name>out.csv</name><extention/></file></transform></pipeline>"#;
+    // Each case exercises both the selected and the continue path.
+    let cases = [
+        (
+            "var i = rowMeta.indexOfValue('年月'); if (row[i] == null) { pipeline_Status = ERROR_PIPELINE; }",
+            true,
+            false,
+        ),
+        (
+            "let i = rowMeta.indexOfValue('年月'); if (null === row[i]) pipeline_Status = SKIP_PIPELINE;",
+            true,
+            true,
+        ),
+        (
+            "const i = rowMeta.indexOfValue('年月'); if (row[i] !== null) { pipeline_Status = CONTINUE_PIPELINE; } else { pipeline_Status = ERROR_PIPELINE; }",
+            true,
+            false,
+        ),
+        (
+            "var i = rowMeta.indexOfValue('年月'); if (!(row[i] != null)) { pipeline_Status = SKIP_PIPELINE; }",
+            true,
+            true,
+        ),
+        (
+            "var i = rowMeta.indexOfValue('年月'); var j = rowMeta.indexOfValue('other'); if (row[i] == null && row[j] != null) { pipeline_Status = ERROR_PIPELINE; }",
+            true,
+            false,
+        ),
+        (
+            "var i = rowMeta.indexOfValue('年月'); var j = rowMeta.indexOfValue('other'); if (row[i] === null || row[j] == null) { pipeline_Status = SKIP_PIPELINE; }",
+            true,
+            true,
+        ),
+        (
+            "// comment\nvar i = rowMeta.indexOfValue('年月'); if (null != row[i]) { pipeline_Status = CONTINUE_PIPELINE; } else { pipeline_Status = SKIP_PIPELINE; }",
+            true,
+            true,
+        ),
+        (
+            "var i = rowMeta.indexOfValue('年月'); if (row[i] !== null) { pipeline_Status = ERROR_PIPELINE; }",
+            false,
+            false,
+        ),
+        (
+            "var i = rowMeta.indexOfValue('年月'); if (row[i] != null) { pipeline_Status = SKIP_PIPELINE; }",
+            false,
+            true,
+        ),
+        (
+            "var i = rowMeta.indexOfValue('年月'); if (!(null == row[i])) { pipeline_Status = CONTINUE_PIPELINE; } else { pipeline_Status = ERROR_PIPELINE; }",
+            true,
+            false,
+        ),
+    ];
+    for (script, selected_when_null, skip) in cases {
+        for is_null in [true, false] {
+            let source = if is_null { "" } else { "2024/02/29" };
+            let file = HopFile::parse(
+                xml.replace("INPUT", source)
+                    .replace("SCRIPT", script)
+                    .as_bytes(),
+            )
+            .unwrap();
+            let imported = import::convert(&file, &Project::find(&dir), &dir, &[])
+                .unwrap_or_else(|e| panic!("{script}: {e}"));
+            let definition =
+                hoppin_engine::definition::parse(&imported.definition.to_toml()).unwrap();
+            let path = dir.join("out.csv");
+            std::fs::write(&path, "old\n").unwrap();
+            let result = runner::run(
+                &definition,
+                &RunOptions {
+                    base_dir: dir.clone(),
+                    ..Default::default()
+                },
+            );
+            let selected = is_null == selected_when_null;
+            if selected && !skip {
+                assert!(result.is_err(), "{script} {source}");
+                assert_eq!(std::fs::read_to_string(&path).unwrap(), "old\n");
+            } else {
+                let result = result.unwrap_or_else(|e| panic!("{script} {source}: {e}"));
+                assert_eq!(
+                    result.report.written,
+                    u64::from(!selected),
+                    "{script} {source}"
+                );
+                assert_eq!(
+                    result.report.skipped,
+                    u64::from(selected),
+                    "{script} {source}"
+                );
+                assert_eq!(result.report.rejected, 0, "{script} {source}");
+            }
+        }
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
