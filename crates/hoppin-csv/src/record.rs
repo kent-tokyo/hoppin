@@ -315,7 +315,7 @@ impl<W: Write> RecordSink for CsvSink<W> {
         }
         if self.hop_format {
             let mut encoded = Vec::new();
-            match self
+            if let Err(reason) = self
                 .encoder
                 .write_hop_line(
                     &self.fields[..row.values.len()],
@@ -327,8 +327,7 @@ impl<W: Write> RecordSink for CsvSink<W> {
                 )
                 .map_err(|e| self.io(e))?
             {
-                Err(reason) => return Ok(Some(reason)),
-                Ok(()) => {}
+                return Ok(Some(reason));
             }
             if self.header && !self.header_written && !self.header_fields.is_empty() {
                 match self
