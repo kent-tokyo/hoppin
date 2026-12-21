@@ -14,7 +14,7 @@ python3 scripts/hop_differential.py \
   --output /tmp/hop-differential-results.json
 ```
 
-The sales fixture is a copy of `fixtures/hop/convert/売上変換.hpl`; keep the two in sync. The default Hop project and local run configuration must exist. Pin the executable versions, input revision, environment and case list when publishing a result. The example runs Hop and Hoppin on the same original input, with Hoppin importing the `.hpl` before executing it. Failures and timeouts are not counted as matches. Review the JSON report; it contains command log tails that may contain sensitive data.
+The sales fixture is a copy of `fixtures/hop/convert/売上変換.hpl`. The monthly workflow fixture uses the same pipeline and a copy of `fixtures/hop/convert/月次処理.hwf` with `wait_until_finished` set to `Y`. The default Hop project and local run configuration must exist. Pin the executable versions, input revision, environment and case list when publishing a result. The example runs Hop and Hoppin on the same original input, with Hoppin importing the `.hpl` before executing it. Failures and timeouts are not counted as matches. Review the JSON report; it contains command log tails that may contain sensitive data.
 
 ## Manifest
 
@@ -31,3 +31,7 @@ Cases with different expected exits, missing outputs, malformed data or differen
 `fixtures/hop/differential/known-differences.json` is separate from the passing tutorial manifest. It records the existing `売上計算.hpl` fixture with no CSV field declarations. On Hop 2.20.0 the Calculator cannot find its first input field and the pipeline exits 1; Hoppin's importer warns that it keeps the input columns, and its run exits 0 with three rows. At Hoppin revision `4bf5c75`, the analyzer reports this as `Ready with warnings`; the two executions are not equivalent. Reproduce it by changing `--manifest` above to `fixtures/hop/differential/known-differences.json`; a nonzero runner exit is expected until the difference is addressed. The fixture and input are copies of the similarly named files in `fixtures/hop/convert`.
 
 To retain a failed case's original fixture and both generated outputs for diagnosis, add `--artifacts /path/to/new-directory`. The path must not already exist. Files can contain sensitive input and output values; secure and remove them as appropriate. Output files larger than the comparison limit are not copied. An artifact-copy error is recorded separately and cannot turn a failed comparison into a match.
+
+## Child pipeline completion
+
+The passing manifest also runs the monthly workflow with explicit `wait_until_finished=Y` and checks the generated report and copied input. The separate known-differences manifest includes the original workflow without that flag. In a Hop 2.20.0 run, the parent completed while the child pipeline was still executing; the Hoppin workflow waited for the child. The observed output difference is timing-dependent and may vary across runs. Waiting for the child is necessary when later workflow steps depend on its result.

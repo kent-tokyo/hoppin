@@ -27,6 +27,40 @@
         }
       ],
       "timeout_seconds": 120
+    },
+    {
+      "id": "monthly-workflow-without-wait",
+      "fixture": "workflow-nowait",
+      "hop": [
+        "{runner}",
+        "--file={case}/月次処理.hwf",
+        "--project=default",
+        "--runconfig=local",
+        "--parameters=YM=202612"
+      ],
+      "hoppin": [
+        "/bin/sh",
+        "-c",
+        "\"$1\" hop import 月次処理.hwf && \"$1\" run --param YM=202612 月次処理.hoppin.toml",
+        "runner",
+        "{runner}"
+      ],
+      "expected_exit": 0,
+      "outputs": [
+        {
+          "path": "out/売上_202612.csv",
+          "format": "csv",
+          "ordered": true,
+          "expected_records": 3
+        },
+        {
+          "path": "done/売上_202612.csv",
+          "format": "csv",
+          "ordered": true,
+          "expected_records": 5
+        }
+      ],
+      "timeout_seconds": 120
     }
   ]
 }
