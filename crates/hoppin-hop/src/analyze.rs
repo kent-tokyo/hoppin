@@ -26,7 +26,7 @@ pub enum Status {
     /// differently, or a variable or file needs checking.
     ReadyWithWarnings,
     /// Every part is supported, but the import stops on a setting (or a
-    /// file it runs is not ready): needs a manual change.
+    /// file it runs is not ready), or known differences need a manual change.
     Partial,
     /// Needs a later roadmap phase.
     Planned,
@@ -139,6 +139,8 @@ fn classify_warning(message: &str) -> WarningDetail {
         ("type_conversion", "data")
     } else if message.ends_with(": JDBC timestamps with ordinary one- or two-digit fields are accepted before the mask; Java overflow normalization, unusual numeric fields and time-zone behavior may differ") {
         ("timestamp_jdbc_subset", "data")
+    } else if message.ends_with(crate::import::UNDECLARED_CSV_FIELDS) {
+        ("csv_undeclared_fields", "data")
     } else if message.ends_with(": CSV NULL markers, duplicate headers, invalid rows and locale-specific conversions may differ from Hop; verify the input") {
         ("csv_semantics", "data")
     } else if message.contains(": field types or formats for ") && message.ends_with(" are not applied; verify them and add conversions") {
@@ -561,7 +563,11 @@ fn build(
         };
         let warning_details = status_notes
             .iter()
-            .filter(|_| status == Status::ReadyWithWarnings)
+            .filter(|note| {
+                status == Status::ReadyWithWarnings
+                    || (status == Status::Partial
+                        && note.ends_with(crate::import::UNDECLARED_CSV_FIELDS))
+            })
             .chain(warnings.iter())
             .map(|w| classify_warning(w))
             .collect();
@@ -729,7 +735,7 @@ fn normalize(p: &Path) -> PathBuf {
 
 /// Converts the file as `hoppin hop import` would, without writing
 /// anything: ready (nothing left out), ready with warnings (notes from
-/// the import or the analysis), or partial (the import stops).
+/// the import or the analysis), or partial (import stops or a known execution difference remains).
 fn trial_import(
     f: &HopFile,
     project: &Project,
@@ -744,6 +750,13 @@ fn trial_import(
         }
     };
     match result {
+        Ok(notes)
+            if notes
+                .iter()
+                .any(|note| note.ends_with(crate::import::UNDECLARED_CSV_FIELDS)) =>
+        {
+            (Status::Partial, notes)
+        }
         Ok(notes) if notes.is_empty() && warnings.is_empty() => (Status::Ready, notes),
         Ok(notes) => (Status::ReadyWithWarnings, notes),
         Err(e) => (
@@ -863,7 +876,7 @@ impl Report {
         }
         let _ = writeln!(
             o,
-            "  (Ready: `hoppin hop import` converts it and nothing is left out. Ready with warnings: converts, check the notes. Partial: needs a manual change first. Planned: needs a later phase. Unsupported: needs a rewrite.)"
+            "  (Ready: `hoppin hop import` converts it and nothing is left out. Ready with warnings: converts, check the notes. Partial: needs a manual change or has a known execution difference. Planned: needs a later phase. Unsupported: needs a rewrite.)"
         );
         let _ = writeln!(o);
         let _ = writeln!(
@@ -1154,6 +1167,51 @@ mod tests {
     }
 
     #[test]
+    fn undeclared_csv_fields_make_parent_workflows_partial() {
+        let dir = std::env::temp_dir().join(format!(
+            "hoppin-hop-undeclared-parent-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        write(
+            &dir,
+            "project-config.json",
+            r#"{"config":{"variables":[]}}"#,
+        );
+        write(
+            &dir,
+            "child.hpl",
+            &pipeline(
+                &[("in", "CSVInput"), ("out", "TextFileOutput")],
+                &[("in", "out")],
+                "<filename>input.csv</filename><file><name>output</name><extention>csv</extention></file>",
+            ),
+        );
+        write(&dir, "parent.hwf", &workflow(&[("PIPELINE", "child.hpl")]));
+        let report = analyze(&dir, &[]).unwrap();
+        let child = report
+            .files
+            .iter()
+            .find(|f| f.path == Path::new("child.hpl"))
+            .unwrap();
+        let parent = report
+            .files
+            .iter()
+            .find(|f| f.path == Path::new("parent.hwf"))
+            .unwrap();
+        assert_eq!(child.status, Status::Partial);
+        assert!(
+            child
+                .warning_details
+                .iter()
+                .any(|w| w.code == "csv_undeclared_fields" && w.impact == "data")
+        );
+        assert_eq!(parent.status, Status::Partial);
+        assert_eq!(report.coverage.ready, 0);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn nested_workflow_status_propagates() {
         let dir = std::env::temp_dir().join(format!("hoppin-hop-nested-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -1184,7 +1242,7 @@ mod tests {
             &pipeline(
                 &[("in", "CSVInput"), ("out", "TextFileOutput")],
                 &[("in", "out")],
-                "<filename>/d/a.csv</filename><file><name>/d/b</name><extention>csv</extention></file>",
+                "<filename>/d/a.csv</filename><fields><field><name>value</name><type>String</type></field></fields><file><name>/d/b</name><extention>csv</extention></file>",
             ),
         );
         // p ⇄ q run each other and q also runs c: both end partial.
