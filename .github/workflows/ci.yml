@@ -35,6 +35,7 @@ jobs:
           fetch-depth: 0
       - name: Migration report script tests
         run: |
+          python3 -m unittest discover -s scripts/tests -p 'test_hop_differential.py' -v
           python3 -m unittest discover -s scripts/tests -p 'test_hop_dependency_impact.py' -v
           python3 -m unittest discover -s scripts/tests -p 'test_hop_injection_inventory.py' -v
           python3 -m unittest discover -s scripts/tests -p 'test_kettle_coverage_report.py' -v

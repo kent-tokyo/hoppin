@@ -1,0 +1,27 @@
+# Differential checks for Hop migration
+
+`scripts/hop_differential.py` runs explicit cases in isolated copies of the same fixture and compares declared CSV or JSONL outputs and expected exit codes. A match only covers the declared outputs of that case. It is not a static migration rate, a proof of semantic equivalence, or a substitute for checking database side effects and rejected rows.
+
+With Apache Hop 2.20.0, Java 21, and a built Hoppin executable, run the tutorial case:
+
+```sh
+python3 scripts/hop_differential.py \
+  --fixtures fixtures/hop/differential \
+  --manifest fixtures/hop/differential/manifest.json \
+  --hop /path/to/hop/hop-run.sh \
+  --hoppin /path/to/hoppin \
+  --java-home /path/to/java/home \
+  --output /tmp/hop-differential-results.json
+```
+
+The sales fixture is a copy of `fixtures/hop/convert/売上変換.hpl`; keep the two in sync. The default Hop project and local run configuration must exist. Pin the executable versions, input revision, environment and case list when publishing a result. The example runs Hop and Hoppin on the same original input, with Hoppin importing the `.hpl` before executing it. Failures and timeouts are not counted as matches. Review the JSON report; it contains command log tails that may contain sensitive data.
+
+## Manifest
+
+Each `cases` entry has a unique nonempty `id`, a relative fixture directory, `hop` and `hoppin` command argument arrays, an integer `expected_exit`, and at least one `outputs` entry. Commands are trusted local code; no shell is used unless explicitly requested. `{runner}` expands to the chosen executable and `{case}` to that side's fixture copy. An optional string-to-string `environment` map can use `{case}` and `{side}` (`hop` or `hoppin`); the runner reserves its isolation and locale variables. `timeout_seconds` defaults to 60 and must be between 1 and 3600.
+
+For a generated output, set relative `path`, `format` (`csv` or `jsonl`) and `ordered` (boolean). For a file that must not exist, use `presence: "absent"`. A fixture cannot already contain a declared output. CSV is compared as exact parsed fields; JSONL distinguishes null, strings, booleans, integers and decimal numbers, and rejects duplicate keys. Unordered mode compares multisets including duplicates. There is no type inference, floating-point tolerance, schema equivalence or implicit treatment of headers. Each output is limited to 64 MiB; unordered comparison retains records in memory.
+
+The fixture directories and temporary HOME directories are separate, but external services are **not** automatically isolated. DB cases must use separate databases or schemas, provision identical input snapshots, and export all relevant result tables and error records for comparison. The runner does not clean up external side effects. Commands must not leave background processes. Use trusted fixtures and commands only.
+
+Cases with different expected exits, missing outputs, malformed data or differences are `failed`; a launch error, timeout or invalid case is `not_run`. Both statuses make the process return nonzero. The report distinguishes these from `matched`; it does not silently treat two matching failures as success unless that exit code is explicitly expected.
