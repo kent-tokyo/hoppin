@@ -125,6 +125,7 @@ impl LocalPreview<'_> {
             | StepKind::Constant { .. }
             | StepKind::Cast { .. }
             | StepKind::Filter { .. }
+            | StepKind::HopRowStatus { .. }
             | StepKind::Calc { .. }
             | StepKind::Map { .. }
             | StepKind::IfNull { .. }
@@ -1846,6 +1847,18 @@ fn map_text(k: &StepKind, f: &mut impl FnMut(&str) -> String) -> StepKind {
         StepKind::Filter { condition } => StepKind::Filter {
             condition: f(condition),
         },
+        StepKind::HopRowStatus {
+            cases,
+            otherwise,
+            string_fields,
+        } => StepKind::HopRowStatus {
+            cases: cases
+                .iter()
+                .map(|(condition, status)| (f(condition), status.clone()))
+                .collect(),
+            otherwise: otherwise.clone(),
+            string_fields: string_fields.clone(),
+        },
         StepKind::Calc { columns } => StepKind::Calc {
             columns: columns.iter().map(|(a, b)| (f(a), f(b))).collect(),
         },
@@ -2617,6 +2630,14 @@ pub(crate) fn transform(step: &StepDef) -> Result<Option<Box<dyn Transform + Sen
                 format!("step `{}`: condition: {e}", step.name)
             })?))
         }
+        StepKind::HopRowStatus {
+            cases,
+            otherwise,
+            string_fields,
+        } => Some(Box::new(
+            crate::hop_row_status::HopRowStatus::new(cases, otherwise, string_fields)
+                .map_err(|e| format!("step `{}`: {e}", step.name))?,
+        )),
         StepKind::Calc { columns } => Some(Box::new(
             Calc::new(columns.clone()).map_err(|e| format!("step `{}`: {e}", step.name))?,
         )),

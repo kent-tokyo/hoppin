@@ -66,6 +66,7 @@ file = "out/売上_${YM}.csv"
 | `constant` | `columns = { "列名" = "値" }`: 固定の文字列の列を追加 |
 | `cast` | `columns = { "金額" = "decimal(12,2)" }`: `string`、`integer`、`decimal(p,s)`、`float`、`boolean`、`date`、`timestamp`。変換できない値の行はリジェクト。`integer` と `decimal` は指数表記（`1.5E+05`）も正確に変換する |
 | `filter` | `condition`: 条件に合う行を残す |
+| `hop-row-status` | `cases` を順に評価し、一致がなければ `otherwise` を適用する。状態は `continue`、`skip`、`error`。`string-fields` は文字列比較に必要なString型の列。 |
 | `calc` | `columns = { "税込" = "round(金額 * 1.1)" }`: [計算式](#計算式)で列を設定。既存の列は置き換え、新しい列は末尾に追加。後の列は前の列を使える |
 | `map` | `column`、`values = { "A" = "法人", "B" = "個人" }`。`to`（この列に書く）、`default`（表にない値の置き換え先。省略時は元の値のまま、`to` を指定したときは空）。キー `""` は空の値に一致 |
 | `if-null` | `columns = { "備考" = "なし", "数量" = "0" }` または `all = "0"`（両方も可）: 空の値を埋める。値は列の型に変換する（合わない値なら実行前に停止） |

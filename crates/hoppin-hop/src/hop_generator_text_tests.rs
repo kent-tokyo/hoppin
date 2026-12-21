@@ -381,3 +381,101 @@ fn row_status_null_conditions_preserve_continue_skip_and_error_routes() {
     }
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn row_status_ordered_else_if_handles_null_empty_footer_and_three_outcomes() {
+    let dir = std::env::temp_dir().join(format!("hoppin-row-status-multi-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let xml = r#"<pipeline><info><name>status</name></info><order>
+    <hop><from>source</from><to>check</to><enabled>Y</enabled></hop>
+    <hop><from>check</from><to>output</to><enabled>Y</enabled></hop></order>
+    <transform><name>source</name><type>RowGenerator</type><limit>1</limit><fields>
+      <field><name>年月</name><type>String</type><nullif>INPUT</nullif></field></fields></transform>
+    <transform><name>check</name><type>ScriptValueMod</type><jsScripts><jsScript>
+      <jsScript_type>0</jsScript_type><jsScript_script><![CDATA[SCRIPT]]></jsScript_script></jsScript></jsScripts><fields/></transform>
+    <transform><name>output</name><type>TextFileOutput</type><separator>,</separator><header>Y</header>
+      <file><name>out.csv</name><extention/></file></transform></pipeline>"#;
+    let script = r#"var i = rowMeta.indexOfValue('年月');
+      if (row[i] == null || row[i] === '') { pipeline_Status = ERROR_PIPELINE; }
+      else if ('フッター' === row[i]) { pipeline_Status = SKIP_PIPELINE; }
+      else { pipeline_Status = CONTINUE_PIPELINE; }"#;
+    for (input, expected) in [
+        ("", "error"),
+        ("フッター", "skip"),
+        ("2024/02/29", "continue"),
+        (" フッター ", "continue"),
+        ("NULL", "continue"),
+    ] {
+        let source = xml.replace("INPUT", input).replace("SCRIPT", script);
+        let file = HopFile::parse(source.as_bytes()).unwrap();
+        let imported = import::convert(&file, &Project::find(&dir), &dir, &[]).unwrap();
+        let toml = imported.definition.to_toml();
+        assert!(
+            toml.contains("hop-row-status") && toml.contains("string-fields"),
+            "{toml}"
+        );
+        let def = hoppin_engine::definition::parse(&toml).unwrap();
+        std::fs::write(dir.join("out.csv"), "old\n").unwrap();
+        let result = runner::run(
+            &def,
+            &RunOptions {
+                base_dir: dir.clone(),
+                ..Default::default()
+            },
+        );
+        if expected == "error" {
+            assert!(result.is_err(), "{input}");
+            assert_eq!(
+                std::fs::read_to_string(dir.join("out.csv")).unwrap(),
+                "old\n"
+            );
+        } else {
+            let report = result.unwrap().report;
+            assert_eq!(report.written, u64::from(expected == "continue"), "{input}");
+            assert_eq!(report.skipped, u64::from(expected == "skip"), "{input}");
+            assert_eq!(report.rejected, 0);
+        }
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn row_status_mixed_file_preserves_old_output_on_late_error() {
+    let dir = std::env::temp_dir().join(format!("hoppin-row-status-mixed-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let xml = r#"<pipeline><info><name>status</name></info><order>
+    <hop><from>source</from><to>check</to><enabled>Y</enabled></hop>
+    <hop><from>check</from><to>output</to><enabled>Y</enabled></hop></order>
+    <transform><name>source</name><type>CSVInput</type><filename>input.csv</filename><header>Y</header><separator>,</separator><encoding>UTF-8</encoding>
+    <fields><field><name>ym</name><type>String</type></field><field><name>value</name><type>String</type></field></fields></transform>
+    <transform><name>check</name><type>ScriptValueMod</type><jsScripts><jsScript><jsScript_type>0</jsScript_type><jsScript_script><![CDATA[
+      var i = rowMeta.indexOfValue('ym');
+      if (row[i] == null || row[i] == '') pipeline_Status = ERROR_PIPELINE;
+      else if (row[i] == 'footer') pipeline_Status = SKIP_PIPELINE;
+      else pipeline_Status = CONTINUE_PIPELINE;
+    ]]></jsScript_script></jsScript></jsScripts><fields/></transform>
+    <transform><name>output</name><type>TextFileOutput</type><separator>,</separator><header>Y</header>
+      <file><name>out.csv</name><extention/></file></transform></pipeline>"#;
+    let file = HopFile::parse(xml.as_bytes()).unwrap();
+    let imported = import::convert(&file, &Project::find(&dir), &dir, &[]).unwrap();
+    let def = hoppin_engine::definition::parse(&imported.definition.to_toml()).unwrap();
+    let good = format!("ym,value\n{}footer,last\n", "2024/02/29,00123\n".repeat(99));
+    std::fs::write(dir.join("input.csv"), &good).unwrap();
+    let opts = RunOptions {
+        base_dir: dir.clone(),
+        ..Default::default()
+    };
+    let report = runner::run(&def, &opts).unwrap().report;
+    assert_eq!(
+        (report.written, report.skipped, report.rejected),
+        (99, 1, 0)
+    );
+    std::fs::write(dir.join("out.csv"), "old\n").unwrap();
+    std::fs::write(dir.join("input.csv"), format!("{good},missing\n")).unwrap();
+    assert!(runner::run(&def, &opts).is_err());
+    assert_eq!(
+        std::fs::read_to_string(dir.join("out.csv")).unwrap(),
+        "old\n"
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}
