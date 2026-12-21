@@ -2009,3 +2009,29 @@ fn hop_official_child_wait_timeout_branches() {
     }
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn hop_timed_parent_cancels_cooperative_detached_grandchild() {
+    let source =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/hop/nested-timeout");
+    let dir = std::env::temp_dir().join(format!("hoppin-hop-grandchild-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    for name in ["parent.hwf", "middle.hwf", "grand.hwf"] {
+        std::fs::copy(source.join(name), dir.join(name)).unwrap();
+    }
+    let (ok, out, err) = hoppin(&["hop", "import", dir.join("parent.hwf").to_str().unwrap()]);
+    assert!(ok, "{out}\n{err}");
+    let (ok, out, err) = hoppin(&["run", dir.join("parent.hoppin.toml").to_str().unwrap()]);
+    assert!(ok, "{out}\n{err}");
+    assert!(err.contains("timed (workflow) FAILED"), "{out}\n{err}");
+    assert!(
+        dir.join("started.txt").is_file(),
+        "grandchild never started"
+    );
+    assert!(
+        !dir.join("late.txt").exists(),
+        "cancelled grandchild wrote late output"
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}

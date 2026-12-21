@@ -3799,6 +3799,86 @@ when = "failure"
     }
 
     #[test]
+    fn timed_workflow_cancels_cooperative_detached_grandchild() {
+        let dir =
+            std::env::temp_dir().join(format!("hoppin-grandchild-timeout-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("grand.toml"),
+            r#"
+[[actions]]
+name = "started"
+type = "create-file"
+file = "started.txt"
+[[actions]]
+name = "delay"
+type = "wait"
+seconds = 1
+[[actions]]
+name = "late"
+type = "create-file"
+file = "late.txt"
+[[hops]]
+from = "started"
+to = "delay"
+[[hops]]
+from = "delay"
+to = "late"
+"#,
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("middle.toml"),
+            r#"
+[[actions]]
+name = "detached"
+type = "workflow"
+file = "grand.toml"
+wait = false
+[[actions]]
+name = "delay"
+type = "wait"
+seconds = 5
+[[hops]]
+from = "detached"
+to = "delay"
+"#,
+        )
+        .unwrap();
+        let parent = parse(
+            r#"
+[[actions]]
+name = "timed"
+type = "workflow"
+file = "middle.toml"
+timeout-ms = 500
+[[actions]]
+name = "after-failure"
+type = "wait"
+seconds = 2
+[[hops]]
+from = "timed"
+to = "after-failure"
+when = "failure"
+"#,
+        )
+        .unwrap();
+        let opts = RunOptions {
+            base_dir: dir.clone(),
+            ..Default::default()
+        };
+        let result = run(&parent, &opts).unwrap();
+        assert!(result.ok, "{:?}", result.actions);
+        assert!(dir.join("started.txt").exists(), "grandchild did not start");
+        assert!(
+            !dir.join("late.txt").exists(),
+            "cancelled grandchild wrote output"
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn workflow_wait_settings_round_trip() {
         let input = r#"name = "wait"
 [[actions]]
