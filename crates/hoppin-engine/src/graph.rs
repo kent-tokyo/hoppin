@@ -748,6 +748,12 @@ impl Segment {
         let mut sink: Box<dyn FileOut> = match &step.kind {
             StepKind::CsvOutput {
                 quote_all,
+                header,
+                footer,
+                line_ending,
+                ending_line,
+                enclosure,
+                trim_columns,
                 null_token,
                 encoding: enc,
                 delimiter: del,
@@ -755,17 +761,38 @@ impl Segment {
             } => {
                 let options = ConvertOptions {
                     quote_all: *quote_all,
+                    line_ending: line_ending.clone(),
+                    quote: crate::definition::csv_enclosure(enclosure.as_deref())
+                        .map_err(|e| real(format!("step `{}`: {e}", step.name)))?,
                     null_token: null_token.clone(),
                     encoding: encoding(enc, step).map_err(Fail::Real)?,
                     delimiter: delimiter(del, step).map_err(Fail::Real)?,
                     ..ConvertOptions::default()
                 };
+                if options.quote == options.delimiter
+                    || options.quote == b'\n'
+                    || options.quote == b'\r'
+                {
+                    return Err(real(format!(
+                        "step `{}`: enclosure conflicts with delimiter or newline",
+                        step.name
+                    )));
+                }
+                if options.quote == 0 && *quote_all {
+                    return Err(real(format!(
+                        "step `{}`: quote-all requires an enclosure",
+                        step.name
+                    )));
+                }
                 let file = OutputFile::create(&path).map_err(|e| werr(e.to_string()))?;
-                Box::new(CsvOut(Some(CsvSink::new(
-                    file,
-                    &options,
-                    path.to_string_lossy(),
-                ))))
+                let mut sink = CsvSink::new(file, &options, path.to_string_lossy())
+                    .with_footer(*footer)
+                    .with_trailer(ending_line.clone())
+                    .with_trim_columns(trim_columns.clone());
+                if !header {
+                    sink = sink.without_header();
+                }
+                Box::new(CsvOut(Some(sink)))
             }
             StepKind::ExcelOutput { .. } => Box::new(XlsxOut {
                 sink: XlsxSink::create(temp_name(&path)).map_err(|e| werr(e.message))?,

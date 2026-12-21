@@ -482,6 +482,9 @@ This metadata does not affect execution and is retained when the editor saves TO
 
 The web UI can also [compare two UTF-8 text outputs](output-comparison.md).
 
+
+`csv-output` also supports `header = false`, `footer = true`, `line-ending = "lf" | "crlf" | "cr" | "none"`, `enclosure`, `ending-line`, and `trim-columns = { column = "left" | "right" | "both" }`. A footer repeats the header after at least one output row; an ending line is written literally after it. With no record terminator, empty or NUL-containing fields are rejected. Trimming applies only to the file output; a value trimmed to empty is rejected to avoid a Hop quoting mismatch. `min-rows` counts data rows only.
+
 For guarded local CSV input, `expected-files` maps literal basenames to positive exact parsed row counts; extra, missing, or duplicate basenames fail. `min-modified-unix` optionally supplies a Unix-seconds string, including a runtime variable. These checks do not lock input files or verify output/COPY counts.
 
 For uncompressed local CSV, `expected-sha256` maps every expected basename to a 64-hex digest of its exact input bytes. `expected-bytes` optionally maps a subset to exact byte counts. Verification happens while reading and only completes at EOF; use deferred output and rejected-row protection. `run --check` does not verify the full file.

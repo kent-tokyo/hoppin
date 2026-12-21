@@ -21,6 +21,10 @@ pub struct ConvertOptions {
     pub cp932_compat: bool,
     /// Line ending: `\n` (default) or `\r\n`.
     pub crlf: bool,
+    /// Optional CSV record terminator override: LF, CRLF or CR.
+    pub line_ending: Option<String>,
+    /// ASCII enclosure byte, or 0 to write without quoting.
+    pub quote: u8,
     pub quote_all: bool,
     pub null_token: Option<String>,
 }
@@ -32,6 +36,8 @@ impl Default for ConvertOptions {
             delimiter: b',',
             cp932_compat: false,
             crlf: false,
+            line_ending: None,
+            quote: b'"',
             quote_all: false,
             null_token: None,
         }
@@ -59,20 +65,31 @@ pub struct LineEncoder {
     buf: SharedBuf,
     encoding: TextEncoding,
     compat: bool,
+    no_terminator: bool,
 }
 
 impl LineEncoder {
     pub fn new(options: &ConvertOptions) -> LineEncoder {
-        let terminator = if options.crlf {
-            csv::Terminator::CRLF
-        } else {
-            csv::Terminator::Any(b'\n')
+        let terminator = match options.line_ending.as_deref() {
+            Some("crlf") => csv::Terminator::CRLF,
+            Some("cr") => csv::Terminator::Any(b'\r'),
+            Some("none") => csv::Terminator::Any(0),
+            Some("lf") => csv::Terminator::Any(b'\n'),
+            _ if options.crlf => csv::Terminator::CRLF,
+            _ => csv::Terminator::Any(b'\n'),
         };
         let writer = csv::WriterBuilder::new()
-            .quote_style(if options.quote_all {
+            .quote_style(if options.quote == 0 {
+                csv::QuoteStyle::Never
+            } else if options.quote_all {
                 csv::QuoteStyle::Always
             } else {
                 csv::QuoteStyle::Necessary
+            })
+            .quote(if options.quote == 0 {
+                b'"'
+            } else {
+                options.quote
             })
             .delimiter(options.delimiter)
             .terminator(terminator)
@@ -84,6 +101,26 @@ impl LineEncoder {
             buf,
             encoding: options.encoding,
             compat: options.cp932_compat && options.encoding == TextEncoding::ShiftJis,
+            no_terminator: options.line_ending.as_deref() == Some("none"),
+        }
+    }
+
+    /// Write a literal trailer without adding CSV quoting or a record terminator.
+    pub fn write_raw(&self, text: &str, out: &mut dyn Write) -> io::Result<Result<(), String>> {
+        let text = if self.compat {
+            cp932_compat(text)
+        } else {
+            Cow::Borrowed(text)
+        };
+        match encode_strict(&text, self.encoding) {
+            Ok(bytes) => {
+                out.write_all(&bytes[self.encoding.bom().len()..])?;
+                Ok(Ok(()))
+            }
+            Err(e) => Ok(Err(format!(
+                "trailer character U+{:04X} cannot be written in {}",
+                e.ch as u32, self.encoding
+            ))),
         }
     }
 
@@ -102,10 +139,22 @@ impl LineEncoder {
         fields: &[S],
         out: &mut dyn Write,
     ) -> io::Result<Result<(), String>> {
+        if self.no_terminator && fields.iter().any(|field| field.as_ref().contains('\0')) {
+            return Ok(Err("NUL cannot be written with no record terminator".into()));
+        }
+        if self.no_terminator && fields.iter().any(|field| field.as_ref().is_empty()) {
+            return Ok(Err(
+                "empty fields cannot be safely written with no record terminator".into(),
+            ));
+        }
         self.writer
             .write_record(fields.iter().map(|f| f.as_ref().as_bytes()))?;
         self.writer.flush()?;
         let mut buf = self.buf.0.borrow_mut();
+        if self.no_terminator && buf.pop() != Some(0) {
+            buf.clear();
+            return Err(io::Error::other("missing CSV terminator"));
+        }
         let result = if matches!(self.encoding, TextEncoding::Utf8 | TextEncoding::Utf8Bom) {
             // The fields are UTF-8 already: no conversion, no copy.
             out.write_all(&buf)?;
@@ -218,6 +267,21 @@ mod tests {
         let mut rej = Vec::new();
         let summary = convert(&mut reader, &mut out, Some(&mut rej), options).unwrap();
         (out, String::from_utf8(rej).unwrap(), summary)
+    }
+
+    #[test]
+    fn no_terminator_rejects_ambiguous_fields_without_writing_or_poisoning_next_row() {
+        let options = ConvertOptions {
+            line_ending: Some("none".into()),
+            ..Default::default()
+        };
+        let mut encoder = LineEncoder::new(&options);
+        let mut out = Vec::new();
+        assert!(encoder.write_line(&["a\0b"], &mut out).unwrap().is_err());
+        assert!(encoder.write_line(&[""], &mut out).unwrap().is_err());
+        assert!(out.is_empty());
+        encoder.write_line(&["ok"], &mut out).unwrap().unwrap();
+        assert_eq!(out, b"ok");
     }
 
     #[test]

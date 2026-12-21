@@ -17,15 +17,16 @@ fn text_output_rejects_unpreserved_settings_before_execution() {
         <fields><field><name>code</name><type>String</type><fieldopts/></field></fields>
       </transform></pipeline>"#;
     let cases = [
-        ("<header>Y</header>", "<header>N</header>", "header=N"),
-        ("<footer>N</footer>", "<footer>Y</footer>", "footer=Y"),
+        (
+            "<format>UNIX</format>",
+            "<format>unknown</format>",
+            "format",
+        ),
         (
             "<enclosure>\"</enclosure>",
-            "<enclosure>'</enclosure>",
+            "<enclosure>複</enclosure>",
             "enclosure",
         ),
-        ("<enclosure>\"</enclosure>", "<enclosure/>", "enclosure"),
-        ("<format>UNIX</format>", "<format>DOS</format>", "format"),
         (
             "<compression>None</compression>",
             "<compression>Zip</compression>",
@@ -36,7 +37,6 @@ fn text_output_rejects_unpreserved_settings_before_execution() {
             "<compression/><zipped-test/>",
             "unused",
         ),
-        ("<outputopts/>", "<endedLine>END</endedLine>", "endedLine"),
         (
             "<outputopts/>",
             "<fileNameInField>Y</fileNameInField>",
@@ -57,10 +57,14 @@ fn text_output_rejects_unpreserved_settings_before_execution() {
         ),
         (
             "<fieldopts/>",
-            "<nullif>private-null-marker</nullif>",
+            "<nullif>private-null-marker</nullif></field><field><name>other</name><type>String</type>",
             "nullif",
         ),
-        ("<fieldopts/>", "<trim_type>both</trim_type>", "trim_type"),
+        (
+            "<fieldopts/>",
+            "<trim_type>unknown</trim_type>",
+            "trim_type",
+        ),
         ("<fieldopts/>", "<format>0000</format>", "format mask"),
         ("<fieldopts/>", "<length>3</length>", "length"),
         ("<fieldopts/>", "<precision>2</precision>", "precision"),
@@ -83,6 +87,13 @@ fn text_output_rejects_unpreserved_settings_before_execution() {
         assert!(!error.contains("private-null-marker"));
         assert!(!dir.join("out.csv").exists());
     }
+    // Null markers with forced quoting are not claimed to preserve Hop semantics.
+    let forced = xml
+        .replace("<outputopts/>", "<enclosure_forced>Y</enclosure_forced>")
+        .replace("<fieldopts/>", "<nullif>private-null-marker</nullif>");
+    let file = HopFile::parse(forced.as_bytes()).unwrap();
+    let error = import::convert(&file, &Project::find(&dir), &dir, &[]).unwrap_err();
+    assert!(error.contains("nullif") && !error.contains("private-null-marker"));
     // Hop's explicit None compression takes precedence over the old zipped flag.
     let safe = xml.replace("<fileopts/>", "<zipped>Y</zipped>");
     let file = HopFile::parse(safe.as_bytes()).unwrap();

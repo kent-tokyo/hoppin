@@ -501,3 +501,92 @@ fn fallback_is_reserved_for_invalid_prepared_data() {
     assert!(empty_output.ok && empty_output.actions[0].data_failure);
     assert!(fixture.path("updated.flag").exists());
 }
+
+#[test]
+fn csv_footer_and_trailer_never_override_minimum_row_protection() {
+    let fixture = Fixture::new();
+    fixture.write("input.csv", "code\n");
+    fixture.write("candidate.csv", "old\n");
+    let source = r#"
+[[steps]]
+name = "input"
+type = "csv-input"
+file = "input.csv"
+header = true
+[[steps]]
+name = "output"
+type = "csv-output"
+file = "candidate.csv"
+min-rows = 1
+footer = true
+ending-line = "end"
+"#;
+    let definition = hoppin_engine::definition::parse(source).unwrap();
+    let result = hoppin_engine::runner::run(
+        &definition,
+        &RunOptions {
+            base_dir: fixture.0.clone(),
+            ..Default::default()
+        },
+    );
+    assert!(result.is_err(), "{result:?}");
+    assert_eq!(fixture.read("candidate.csv"), "old\n");
+}
+
+#[test]
+fn output_trim_empty_field_does_not_replace_previous_output_in_strict_mode() {
+    let fixture = Fixture::new();
+    fixture.write("candidate.csv", "old\n");
+    let source = r#"
+fail-on-rejected = true
+[[steps]]
+name = "input"
+type = "data-grid"
+columns = ["code"]
+rows = [["   "]]
+[[steps]]
+name = "output"
+type = "csv-output"
+file = "candidate.csv"
+trim-columns = { code = "both" }
+"#;
+    let definition = hoppin_engine::definition::parse(source).unwrap();
+    let result = hoppin_engine::runner::run(
+        &definition,
+        &RunOptions {
+            base_dir: fixture.0.clone(),
+            ..Default::default()
+        },
+    );
+    assert!(result.is_err(), "{result:?}");
+    assert_eq!(fixture.read("candidate.csv"), "old\n");
+}
+
+#[test]
+fn unencodable_csv_trailer_preserves_existing_output() {
+    let fixture = Fixture::new();
+    fixture.write("candidate.csv", "old\n");
+    let source = r#"
+[[steps]]
+name = "input"
+type = "data-grid"
+columns = ["code"]
+rows = [["123"]]
+[[steps]]
+name = "output"
+type = "csv-output"
+file = "candidate.csv"
+encoding = "Windows-31J"
+ending-line = "🍣"
+"#;
+    let definition = hoppin_engine::definition::parse(source).unwrap();
+    let result = hoppin_engine::runner::run(
+        &definition,
+        &RunOptions {
+            base_dir: fixture.0.clone(),
+            ..Default::default()
+        },
+    );
+    assert!(result.is_err(), "{result:?}");
+    assert_eq!(fixture.read("candidate.csv"), "old\n");
+}

@@ -124,6 +124,12 @@ pub struct CsvSink<W: Write> {
     encoder: LineEncoder,
     bom: &'static [u8],
     header: bool,
+    footer: bool,
+    trailer: Option<String>,
+    header_fields: Vec<String>,
+    trim_columns: Vec<(String, String)>,
+    trim_modes: Vec<Option<String>>,
+    wrote_row: bool,
     null_token: Option<String>,
     name: String,
     /// The text of each value, reused from row to row.
@@ -137,6 +143,12 @@ impl<W: Write> CsvSink<W> {
             encoder: LineEncoder::new(options),
             bom: options.encoding.bom(),
             header: true,
+            footer: false,
+            trailer: None,
+            header_fields: Vec::new(),
+            trim_columns: Vec::new(),
+            trim_modes: Vec::new(),
+            wrote_row: false,
             null_token: options.null_token.clone(),
             name: name.into(),
             fields: Vec::new(),
@@ -146,6 +158,21 @@ impl<W: Write> CsvSink<W> {
     /// Do not write a header row.
     pub fn without_header(mut self) -> CsvSink<W> {
         self.header = false;
+        self
+    }
+
+    pub fn with_footer(mut self, footer: bool) -> CsvSink<W> {
+        self.footer = footer;
+        self
+    }
+
+    pub fn with_trailer(mut self, trailer: Option<String>) -> CsvSink<W> {
+        self.trailer = trailer;
+        self
+    }
+
+    pub fn with_trim_columns(mut self, columns: Vec<(String, String)>) -> CsvSink<W> {
+        self.trim_columns = columns;
         self
     }
 
@@ -161,6 +188,23 @@ impl<W: Write> CsvSink<W> {
 impl<W: Write> RecordSink for CsvSink<W> {
     fn begin(&mut self, schema: &Schema) -> Result<(), DataError> {
         self.out.write_all(self.bom).map_err(|e| self.io(e))?;
+        self.header_fields = schema.names().map(str::to_owned).collect();
+        self.trim_modes = vec![None; schema.fields.len()];
+        for (column, mode) in &self.trim_columns {
+            let matches: Vec<usize> = schema
+                .fields
+                .iter()
+                .enumerate()
+                .filter_map(|(i, field)| (&field.name == column).then_some(i))
+                .collect();
+            if matches.len() != 1 || !matches!(mode.as_str(), "left" | "right" | "both") {
+                return Err(DataError::new(
+                    Location::file(&self.name),
+                    format!("trim column {column:?} must exist exactly once and have a valid mode"),
+                ));
+            }
+            self.trim_modes[matches[0]] = Some(mode.clone());
+        }
         // No columns (an empty input file): an empty file, not a line
         // holding one empty field (`""`).
         if self.header && !schema.fields.is_empty() {
@@ -185,13 +229,29 @@ impl<W: Write> RecordSink for CsvSink<W> {
     fn write(&mut self, row: &DataRow) -> Result<Option<String>, DataError> {
         use std::fmt::Write as _;
         self.fields.resize_with(row.values.len(), String::new);
-        for (f, v) in self.fields.iter_mut().zip(&row.values) {
+        for (index, (f, v)) in self.fields.iter_mut().zip(&row.values).enumerate() {
             f.clear();
             match v {
                 Value::Null if self.null_token.is_some() => {
                     f.push_str(self.null_token.as_deref().unwrap_or_default());
                 }
-                Value::Text(t) => f.push_str(t),
+                Value::Text(t) => {
+                    let trimmed = match self.trim_modes.get(index).and_then(Option::as_deref) {
+                        Some("left") => t.trim_start_matches(hop_space),
+                        Some("right") => t.trim_end_matches(hop_space),
+                        Some("both") => t.trim_matches(hop_space),
+                        _ => t,
+                    };
+                    // CSV's single empty field is quoted; Hop writes an empty field.
+                    // Avoid silently changing that representation for trimmed values.
+                    if trimmed.is_empty() && !t.is_empty() {
+                        return Ok(Some(
+                            "trimming produced an empty field whose quoting may differ from Hop"
+                                .into(),
+                        ));
+                    }
+                    f.push_str(trimmed);
+                }
                 v => {
                     let _ = write!(f, "{v}");
                 }
@@ -212,14 +272,46 @@ impl<W: Write> RecordSink for CsvSink<W> {
             .write_line(&self.fields[..row.values.len()], &mut self.out)
             .map_err(|e| self.io(e))?
         {
-            Ok(()) => Ok(None),
+            Ok(()) => {
+                self.wrote_row = true;
+                Ok(None)
+            }
             Err(reason) => Ok(Some(reason)),
         }
     }
 
     fn finish(&mut self) -> Result<(), DataError> {
+        if self.footer && self.wrote_row && !self.header_fields.is_empty() {
+            match self
+                .encoder
+                .write_line(&self.header_fields, &mut self.out)
+                .map_err(|e| self.io(e))?
+            {
+                Ok(()) => {}
+                Err(reason) => return Err(DataError::new(Location::file(&self.name), reason)),
+            }
+        }
+        if let Some(trailer) = self
+            .trailer
+            .as_deref()
+            .filter(|text| !text.trim().is_empty())
+        {
+            match self
+                .encoder
+                .write_raw(trailer, &mut self.out)
+                .map_err(|e| self.io(e))?
+            {
+                Ok(()) => {}
+                Err(reason) => return Err(DataError::new(Location::file(&self.name), reason)),
+            }
+        }
         self.out.flush().map_err(|e| self.io(e))
     }
+}
+
+/// Java Character.isWhitespace plus Hop's explicit ASCII controls.
+fn hop_space(c: char) -> bool {
+    matches!(c, '\u{0009}'..='\u{000D}' | '\u{001C}'..='\u{0020}' | '\u{1680}' | '\u{2000}'..='\u{2006}' | '\u{2008}'..='\u{200A}' | '\u{2028}' | '\u{2029}' | '\u{205F}' | '\u{3000}')
 }
 
 #[cfg(test)]
@@ -227,6 +319,29 @@ mod tests {
     use super::*;
     use hoppin_encoding::TextEncoding;
     use std::io::Cursor;
+
+    #[test]
+    fn footer_requires_a_data_row_and_trailer_is_literal() {
+        let schema = Schema::new(vec![Field::new("code", DataType::String)]);
+        let options = ConvertOptions::default();
+        let mut empty = CsvSink::new(Vec::new(), &options, "empty")
+            .with_footer(true)
+            .with_trailer(Some("END".into()));
+        empty.begin(&schema).unwrap();
+        empty.finish().unwrap();
+        assert_eq!(empty.into_inner(), b"code\nEND");
+        let mut data = CsvSink::new(Vec::new(), &options, "data")
+            .with_footer(true)
+            .with_trailer(Some("END".into()));
+        data.begin(&schema).unwrap();
+        data.write(&DataRow {
+            row: 1,
+            values: vec![Value::Text("1".into())],
+        })
+        .unwrap();
+        data.finish().unwrap();
+        assert_eq!(data.into_inner(), b"code\n1\ncode\nEND");
+    }
 
     #[test]
     fn source_maps_rows_nulls_and_rejects() {

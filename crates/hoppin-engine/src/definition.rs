@@ -286,6 +286,12 @@ pub enum StepKind {
     },
     CsvOutput {
         file: String,
+        header: bool,
+        footer: bool,
+        line_ending: Option<String>,
+        ending_line: Option<String>,
+        enclosure: Option<String>,
+        trim_columns: Vec<(String, String)>,
         quote_all: bool,
         min_rows: u64,
         null_token: Option<String>,
@@ -1626,6 +1632,12 @@ pub fn step_keys(ty: &str) -> Option<&'static [&'static str]> {
             "encoding",
             "delimiter",
             "quote-all",
+            "header",
+            "footer",
+            "line-ending",
+            "ending-line",
+            "enclosure",
+            "trim-columns",
             "null-token",
             "min-rows",
         ],
@@ -2043,6 +2055,21 @@ fn parse_step(t: &Table, n: usize) -> Result<StepDef, String> {
         },
         "csv-output" => StepKind::CsvOutput {
             file: file()?,
+            header: match get("header") { None => true, Some(Value::Boolean(b)) => *b, Some(_) => return Err(format!("{what}: `header` must be true or false")) },
+            footer: match get("footer") { None => false, Some(Value::Boolean(b)) => *b, Some(_) => return Err(format!("{what}: `footer` must be true or false")) },
+            line_ending: opt("line-ending")?.map(|v| { if matches!(v.as_str(), "lf" | "crlf" | "cr" | "none") { Ok(v) } else { Err(format!("{what}: `line-ending` must be lf, crlf, cr or none")) } }).transpose()?,
+            ending_line: opt("ending-line")?,
+            enclosure: { let value = opt("enclosure")?; if !value.as_deref().is_some_and(|s| s.contains("${")) { let quote = csv_enclosure(value.as_deref()).map_err(|e| format!("{what}: {e}"))?; if quote == b'\r' || quote == b'\n' { return Err(format!("{what}: enclosure cannot be a newline")); } } value },
+            trim_columns: match get("trim-columns") {
+                None => Vec::new(),
+                Some(value) => {
+                    let entries = pairs(value, "trim-columns").map_err(|e| format!("{what}: {e}"))?;
+                    if entries.iter().any(|(column, mode)| column.is_empty() || !matches!(mode.as_str(), "left" | "right" | "both")) {
+                        return Err(format!("{what}: trim-columns needs named columns with left, right or both"));
+                    }
+                    entries
+                }
+            },
             min_rows: match get("min-rows") {
                 None => 0,
                 Some(v) => v.as_integer().and_then(|n| u64::try_from(n).ok())
@@ -3816,6 +3843,12 @@ impl PipelineDef {
                 }
                 StepKind::CsvOutput {
                     file,
+                    header,
+                    footer,
+                    line_ending,
+                    ending_line,
+                    enclosure,
+                    trim_columns,
                     quote_all,
                     min_rows,
                     null_token,
@@ -3825,6 +3858,22 @@ impl PipelineDef {
                     let _ = writeln!(o, "file = {}", q(file));
                     opt(&mut o, "encoding", encoding);
                     opt(&mut o, "delimiter", delimiter);
+                    if !header {
+                        let _ = writeln!(o, "header = false");
+                    }
+                    if *footer {
+                        let _ = writeln!(o, "footer = true");
+                    }
+                    opt(&mut o, "line-ending", line_ending);
+                    opt(&mut o, "ending-line", ending_line);
+                    opt(&mut o, "enclosure", enclosure);
+                    if !trim_columns.is_empty() {
+                        let items: Vec<String> = trim_columns
+                            .iter()
+                            .map(|(column, mode)| format!("{} = {}", key(column), q(mode)))
+                            .collect();
+                        let _ = writeln!(o, "trim-columns = {{ {} }}", items.join(", "));
+                    }
                     opt(&mut o, "null-token", null_token);
                     if *min_rows > 0 {
                         let _ = writeln!(o, "min-rows = {min_rows}");
