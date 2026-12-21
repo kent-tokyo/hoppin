@@ -780,6 +780,7 @@ pub fn run(
             resume_from: None,
             result_rows: None,
             capture: None,
+            fail_on_rejected: false,
         };
         let r = crate::runner::run(&def, &opts)
             .map_err(|e| format!("the pipeline {} failed: {e}", pipe_path.display()))?;
@@ -865,6 +866,7 @@ fn prepare(
             .find(|s| s.name == set.step)
             .expect("found");
         step.kind = StepKind::CsvInput {
+            null_values: None,
             headers: Vec::new(),
             file: tmp.display().to_string(),
             encoding: Some("UTF-8".into()),

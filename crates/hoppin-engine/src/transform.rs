@@ -293,15 +293,24 @@ impl Transform for DynamicDelay {
 
 pub struct Select {
     names: Vec<String>,
+    keep_unspecified: bool,
     indices: Vec<usize>,
 }
 
 impl Select {
     pub fn new<S: Into<String>>(names: impl IntoIterator<Item = S>) -> Select {
         Select {
+            keep_unspecified: false,
             names: names.into_iter().map(Into::into).collect(),
             indices: Vec::new(),
         }
+    }
+}
+
+impl Select {
+    pub(crate) fn keeping_unspecified(mut self, keep: bool) -> Self {
+        self.keep_unspecified = keep;
+        self
     }
 }
 
@@ -312,6 +321,13 @@ impl Transform for Select {
             .iter()
             .map(|n| input.index_of(n).ok_or_else(|| missing(n, input)))
             .collect::<Result<_, _>>()?;
+        if self.keep_unspecified {
+            for index in 0..input.fields.len() {
+                if !self.indices.contains(&index) {
+                    self.indices.push(index);
+                }
+            }
+        }
         Ok(Schema::new(
             self.indices
                 .iter()

@@ -43,6 +43,7 @@ Options:
   --batch-size N      rows per atomic incremental batch (default 10000)
   --recoverable DIR   save local CSV/Excel pipeline outputs in a new directory
                       before appending to SQLite, PostgreSQL or MySQL
+  --resume-from NAME  start a workflow at the named action and follow its hops
   --resume DIR        apply a previously saved run; give each output connection
                       as --connection STEP=URL
 
@@ -82,6 +83,7 @@ fn execute(args: &[String], json: bool) -> Result<u8, String> {
     let mut atomic_incremental = None;
     let mut batch_size = None;
     let mut resume = None;
+    let mut resume_from = None;
     let mut connections = std::collections::HashMap::new();
     let mut file: Option<PathBuf> = None;
     let mut it = args.iter();
@@ -109,6 +111,13 @@ fn execute(args: &[String], json: bool) -> Result<u8, String> {
                 recoverable = Some(PathBuf::from(
                     it.next().ok_or("--recoverable needs a new directory")?,
                 ))
+            }
+            "--resume-from" => {
+                resume_from = Some(
+                    it.next()
+                        .ok_or("--resume-from needs an action name")?
+                        .clone(),
+                );
             }
             "--resume" => {
                 resume = Some(PathBuf::from(
@@ -157,6 +166,7 @@ fn execute(args: &[String], json: bool) -> Result<u8, String> {
             || recoverable.is_some()
             || check
             || full
+            || resume_from.is_some()
             || !params.is_empty()
             || !env_file.is_empty()
         {
@@ -212,11 +222,15 @@ fn execute(args: &[String], json: bool) -> Result<u8, String> {
             progress: None,
             cancel: None,
             reject_file: None,
-            resume_from: None,
+            resume_from,
             result_rows: None,
             capture: None,
+            fail_on_rejected: false,
         };
         return run_workflow(&file, &def, &opts, check, json);
+    }
+    if resume_from.is_some() {
+        return Err("--resume-from requires a workflow".into());
     }
     let def = definition::read(&file)?;
     let opts = RunOptions {
@@ -236,6 +250,7 @@ fn execute(args: &[String], json: bool) -> Result<u8, String> {
         resume_from: None,
         result_rows: None,
         capture: None,
+        fail_on_rejected: false,
     };
     if let Some(name) = atomic_incremental {
         let report =
@@ -479,6 +494,9 @@ fn run_workflow(
                     "message": a.message,
                     "seconds": a.elapsed.as_secs_f64(),
                     "depth": a.depth,
+                    "missing": a.missing,
+                    "data_failure": a.data_failure,
+                    "counts": a.counts,
                 })
             })
             .collect();
@@ -489,6 +507,12 @@ fn run_workflow(
             "status": if r.ok { "success" } else { "failed" },
             "seconds": r.elapsed.as_secs_f64(),
             "actions": actions,
+            "run_id": r.run_id,
+            "failed_actions": r.actions.iter().filter(|a| !a.ok)
+                .map(|a| serde_json::json!({"name": a.name, "depth": a.depth, "message": a.message}))
+                .collect::<Vec<_>>(),
+            "resume_candidates": r.actions.iter().filter(|a| !a.ok && a.depth == 0)
+                .map(|a| &a.name).collect::<std::collections::BTreeSet<_>>(),
         });
         println!("{}", serde_json::to_string_pretty(&out).expect("JSON"));
         return Ok(if r.ok { 0 } else { 1 });

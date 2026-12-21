@@ -64,6 +64,8 @@ pub struct RunOptions {
     /// Keep the rows of this output step in memory instead of writing them
     /// (the Python package's `collect()`).
     pub capture: Option<std::sync::Arc<Capture>>,
+    /// Roll back outputs on any rejected or error-routed row.
+    pub fail_on_rejected: bool,
 }
 
 /// Restrict an editor preview to local inputs and its temporary output sinks.
@@ -411,6 +413,7 @@ pub struct Progress {
     outputs: std::sync::Mutex<Vec<(String, OutputState)>>,
     /// The outputs were written but the checkpoint was not saved.
     checkpoint_unsaved: std::sync::atomic::AtomicBool,
+    data_failure: std::sync::atomic::AtomicBool,
 }
 
 /// What became of one output (or a step that writes, such as `dimension`)
@@ -447,6 +450,15 @@ impl Progress {
     /// never got to write are not listed).
     pub fn outputs(&self) -> Vec<(String, OutputState)> {
         self.outputs.lock().map(|v| v.clone()).unwrap_or_default()
+    }
+
+    pub(crate) fn mark_data_failure(&self) {
+        self.data_failure
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    pub(crate) fn data_failed(&self) -> bool {
+        self.data_failure.load(std::sync::atomic::Ordering::Relaxed)
     }
 
     /// Whether the outputs were written but the incremental checkpoint was
@@ -799,6 +811,8 @@ fn expand(def: &PipelineDef) -> std::borrow::Cow<'_, PipelineDef> {
                         url: url.clone(),
                         table: table.clone(),
                         truncate: false,
+                        min_rows: 0,
+                        work_table: None,
                         mode: Some(mode),
                         stage: None,
                         stage_url: None,
@@ -933,6 +947,7 @@ fn prepare(
         def,
         opts,
         missing: std::cell::RefCell::new(Vec::new()),
+        started_utc: chrono::Utc::now().to_rfc3339(),
     };
     let inner_missing = &values.missing;
     let lookup = |name: &str| values.get(name, 0);
@@ -1273,6 +1288,7 @@ pub fn resolve_replay_steps(def: &PipelineDef, opts: &RunOptions) -> Result<Vec<
         def: &expanded,
         opts,
         missing: std::cell::RefCell::new(Vec::new()),
+        started_utc: chrono::Utc::now().to_rfc3339(),
     };
     let mut missing = Vec::new();
     let mut sub = |text: &str| {
@@ -1367,6 +1383,17 @@ fn run_cached_inner(
         return Err("a bounded capture can only be used for one run".into());
     }
     let plan = prepare(def, opts, cached, local_preview)?;
+    if opts.fail_on_rejected
+        && let Some(step) = plan
+            .steps
+            .iter()
+            .find(|s| s.kind.writes() && !s.kind.is_output())
+    {
+        return Err(format!(
+            "step `{}`: fail-on-rejected requires deferred outputs; move this action to a later workflow step",
+            step.name
+        ));
+    }
     if let Some(capture) = &capture {
         if !plan
             .steps
@@ -1406,6 +1433,7 @@ fn run_cached_inner(
     }
     if cached.is_empty()
         && capture.is_none()
+        && !opts.fail_on_rejected
         && breakpoint.is_none()
         && let Some(result) = crate::snowflake_pushdown::try_run(&plan, opts)?
     {
@@ -1427,6 +1455,7 @@ fn run_cached_inner(
             progress: opts.progress.clone(),
             cancel: opts.cancel.clone(),
             reject_file: opts.reject_file.clone(),
+            fail_on_rejected: opts.fail_on_rejected,
             capture: opts.capture.clone(),
             bounded_capture: capture.clone(),
             breakpoint: breakpoint.clone(),
@@ -1489,6 +1518,7 @@ struct Values<'a> {
     opts: &'a RunOptions,
     /// Names used inside defaults that have no value.
     missing: std::cell::RefCell<Vec<String>>,
+    started_utc: String,
 }
 
 /// Every `${NAME}` the definition's steps and parameter defaults use.
@@ -1516,6 +1546,9 @@ pub(crate) fn referenced(def: &PipelineDef) -> Vec<String> {
 
 impl Values<'_> {
     fn get(&self, name: &str, depth: usize) -> Option<String> {
+        if name == "HOPPIN_RUN_STARTED_UTC" {
+            return Some(self.started_utc.clone());
+        }
         if let Some((v, _)) = self.opts.given(name) {
             return Some(v);
         }
@@ -1565,6 +1598,7 @@ fn map_text(k: &StepKind, f: &mut impl FnMut(&str) -> String) -> StepKind {
             encoding,
             delimiter,
             enclosure,
+            null_values,
             header,
             headers,
         } => StepKind::CsvInput {
@@ -1572,6 +1606,7 @@ fn map_text(k: &StepKind, f: &mut impl FnMut(&str) -> String) -> StepKind {
             encoding: o(encoding, f),
             delimiter: o(delimiter, f),
             enclosure: o(enclosure, f),
+            null_values: null_values.clone(),
             header: *header,
             headers: map_pairs(headers, f),
         },
@@ -1590,10 +1625,16 @@ fn map_text(k: &StepKind, f: &mut impl FnMut(&str) -> String) -> StepKind {
         },
         StepKind::CsvOutput {
             file,
+            quote_all,
+            min_rows,
+            null_token,
             encoding,
             delimiter,
         } => StepKind::CsvOutput {
             file: f(file),
+            quote_all: *quote_all,
+            min_rows: *min_rows,
+            null_token: null_token.clone(),
             encoding: o(encoding, f),
             delimiter: o(delimiter, f),
         },
@@ -1747,6 +1788,8 @@ fn map_text(k: &StepKind, f: &mut impl FnMut(&str) -> String) -> StepKind {
             url,
             table,
             truncate,
+            min_rows,
+            work_table,
             mode,
             keys,
             update,
@@ -1756,13 +1799,19 @@ fn map_text(k: &StepKind, f: &mut impl FnMut(&str) -> String) -> StepKind {
             url: f(url),
             table: f(table),
             truncate: *truncate,
+            min_rows: *min_rows,
+            work_table: work_table.as_ref().map(|s| f(s)),
             mode: *mode,
             keys: keys.iter().map(|c| f(c)).collect(),
             update: update.iter().map(|c| f(c)).collect(),
             stage: stage.as_ref().map(|s| f(s)),
             stage_url: stage_url.as_ref().map(|s| f(s)),
         },
-        StepKind::Select { columns } => StepKind::Select {
+        StepKind::Select {
+            columns,
+            keep_unspecified,
+        } => StepKind::Select {
+            keep_unspecified: *keep_unspecified,
             columns: columns.iter().map(|c| f(c)).collect(),
         },
         StepKind::Remove { columns } => StepKind::Remove {
@@ -2157,7 +2206,11 @@ fn map_text(k: &StepKind, f: &mut impl FnMut(&str) -> String) -> StepKind {
         }
         StepKind::DbQuery(d) => StepKind::DbQuery(Box::new(crate::db_query::DbQueryOptions {
             url: f(&d.url),
-            query: f(&d.query),
+            query: if d.literal_sql {
+                d.query.clone()
+            } else {
+                f(&d.query)
+            },
             ..(**d).clone()
         })),
         StepKind::IfNullType { values } => StepKind::IfNullType {
@@ -2446,11 +2499,12 @@ fn open_file(step: &StepDef, path: &Path) -> Result<Box<dyn RecordSource>, Strin
             encoding: enc,
             delimiter: del,
             enclosure,
+            null_values,
             header,
             ..
         } => {
             let quote = crate::definition::csv_enclosure(enclosure.as_deref()).map_err(err)?;
-            let options = CsvOptions {
+            let mut options = CsvOptions {
                 quote,
                 encoding: encoding(enc, step)?,
                 delimiter: delimiter(del, step)?,
@@ -2461,6 +2515,9 @@ fn open_file(step: &StepDef, path: &Path) -> Result<Box<dyn RecordSource>, Strin
                 },
                 ..CsvOptions::default()
             };
+            if let Some(values) = null_values {
+                options.null_values.clone_from(values);
+            }
             Box::new(CsvSource::open(path, options).map_err(|e| err(e.message))?)
         }
         StepKind::ExcelInput {
@@ -2530,7 +2587,12 @@ pub(crate) fn transform(step: &StepDef) -> Result<Option<Box<dyn Transform + Sen
             timeout_field.clone(),
             scale_field.clone(),
         ))),
-        StepKind::Select { columns } => Some(Box::new(Select::new(columns.clone()))),
+        StepKind::Select {
+            columns,
+            keep_unspecified,
+        } => Some(Box::new(
+            Select::new(columns.clone()).keeping_unspecified(*keep_unspecified),
+        )),
         StepKind::Remove { columns } => Some(Box::new(Remove::new(columns.clone()))),
         StepKind::CopyField { from, to } => Some(Box::new(crate::copy_field::CopyField::new(
             from.clone(),
@@ -2950,6 +3012,7 @@ impl Transform for Chain {
 pub fn read_output(step: &StepDef, path: &Path) -> Result<Box<dyn RecordSource>, String> {
     let kind = match &step.kind {
         StepKind::CsvOutput {
+            null_token,
             encoding,
             delimiter,
             ..
@@ -2959,6 +3022,7 @@ pub fn read_output(step: &StepDef, path: &Path) -> Result<Box<dyn RecordSource>,
             encoding: encoding.clone(),
             delimiter: delimiter.clone().or_else(|| Some(",".into())),
             enclosure: None,
+            null_values: null_token.as_ref().map(|token| vec![token.clone()]),
             header: Some(true),
         },
         StepKind::ExcelOutput { .. } => StepKind::ExcelInput {

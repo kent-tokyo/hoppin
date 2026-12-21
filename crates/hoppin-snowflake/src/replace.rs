@@ -257,6 +257,7 @@ impl LoadMeta {
 /// Error building a plan.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PlanError {
+    ExistingTables(String),
     NoMonths,
     NoColumns,
     /// Days were selected but the period column holds `YYYYMM` months.
@@ -274,6 +275,7 @@ pub enum PlanError {
 impl std::fmt::Display for PlanError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            PlanError::ExistingTables(message) => f.write_str(message),
             PlanError::NoMonths => f.write_str("no months selected"),
             PlanError::DaysNeedDateColumn(c) => write!(
                 f,
@@ -336,6 +338,28 @@ pub fn plan_replace(
     months: &MonthSet,
     meta: &LoadMeta,
 ) -> Result<ReplacePlan, PlanError> {
+    plan_replace_impl(target, months, meta, None)
+}
+
+/// Plan a replace without DDL, using an empty work table reserved for this run.
+pub fn plan_replace_existing(
+    target: &ReplaceTarget,
+    months: &MonthSet,
+    meta: &LoadMeta,
+    work_table: &str,
+) -> Result<ReplacePlan, PlanError> {
+    check_work_table(&target.table, work_table).map_err(PlanError::ExistingTables)?;
+    check_work_table(&target.history_table, work_table).map_err(PlanError::ExistingTables)?;
+    check_work_table(&target.table, &target.history_table).map_err(PlanError::ExistingTables)?;
+    plan_replace_impl(target, months, meta, Some(work_table))
+}
+
+fn plan_replace_impl(
+    target: &ReplaceTarget,
+    months: &MonthSet,
+    meta: &LoadMeta,
+    work_table: Option<&str>,
+) -> Result<ReplacePlan, PlanError> {
     let load_id = meta.load_id.as_str();
     let deleted = MonthSet::new(
         months
@@ -370,7 +394,9 @@ pub fn plan_replace(
         return Err(PlanError::SumColumnNotLoaded(c.clone()));
     }
     let table = quote_name(&target.table);
-    let stage = quote_name(&stage_table_name(&target.table, load_id));
+    let stage = work_table
+        .map(quote_name)
+        .unwrap_or_else(|| quote_name(&stage_table_name(&target.table, load_id)));
     let history = quote_name(&target.history_table);
     let cols = target
         .columns
@@ -429,10 +455,16 @@ pub fn plan_replace(
          loaded_at TIMESTAMP_TZ NOT NULL DEFAULT CURRENT_TIMESTAMP()\n)"
     );
     // Tables created by Hoppin 0.1.0 have no fingerprint column.
-    let history_setup = vec![
-        history_ddl,
-        format!("ALTER TABLE {history} ADD COLUMN IF NOT EXISTS fingerprint VARCHAR"),
-    ];
+    let history_setup = if work_table.is_some() {
+        vec![format!(
+            "SELECT load_id, target_table, periods, skipped_periods, cleared_periods, source_files, source_hashes, fingerprint, row_count, status, error, loaded_at FROM {history} LIMIT 0"
+        )]
+    } else {
+        vec![
+            history_ddl,
+            format!("ALTER TABLE {history} ADD COLUMN IF NOT EXISTS fingerprint VARCHAR"),
+        ]
+    };
     let key = |ms: &MonthSet| ms.months().iter().map(|m| m.key()).collect::<Vec<_>>();
     let record = HistoryRecord {
         history: history.clone(),
@@ -475,10 +507,20 @@ pub fn plan_replace(
     });
     let mut steps: Vec<Step> = history_setup.iter().cloned().map(Step::Sql).collect();
     if has_input {
-        steps.extend([
-            Step::Sql(format!(
+        if work_table.is_some() {
+            steps.push(Step::Sql(format!("SELECT {cols} FROM {table} LIMIT 0")));
+            steps.push(Step::Sql(format!("SELECT {cols} FROM {stage} LIMIT 0")));
+            steps.push(Step::Sql("BEGIN TRANSACTION".into()));
+            steps.push(Step::ExpectZero {
+                sql: format!("SELECT COUNT(*) FROM {stage}"),
+                reason: "work table must be empty before the load".into(),
+            });
+        } else {
+            steps.push(Step::Sql(format!(
                 "CREATE OR REPLACE TEMPORARY TABLE {stage} LIKE {table}"
-            )),
+            )));
+        }
+        steps.extend([
             Step::LoadStage {
                 stage_table: stage.clone(),
             },
@@ -518,7 +560,9 @@ pub fn plan_replace(
             steps.push(Step::EnforceMaxChange { max_percent });
         }
     }
-    steps.push(Step::Sql("BEGIN TRANSACTION".into()));
+    if work_table.is_none() || !has_input {
+        steps.push(Step::Sql("BEGIN TRANSACTION".into()));
+    }
     steps.push(Step::Sql(format!("DELETE FROM {table} WHERE {in_deleted}")));
     if has_input {
         steps.push(Step::Sql(format!(
@@ -544,8 +588,11 @@ pub fn plan_replace(
         }
     }
     steps.push(Step::RecordLoad);
+    if has_input && work_table.is_some() {
+        steps.push(Step::Sql(format!("DELETE FROM {stage}")));
+    }
     steps.push(Step::Sql("COMMIT".into()));
-    if has_input {
+    if has_input && work_table.is_none() {
         steps.push(Step::Sql(format!("DROP TABLE IF EXISTS {stage}")));
     }
     Ok(ReplacePlan {
@@ -595,6 +642,22 @@ fn months_predicate(kind: &PeriodColumn, col: &str, months: &MonthSet) -> String
 }
 
 /// Stage table name: same database and schema as the target.
+/// Validate precreated work table names before running any write.
+pub fn check_work_table(target: &str, work: &str) -> Result<(), String> {
+    let qualified = |name: &str| {
+        name.split('.').count() == 3
+            && name
+                .split('.')
+                .all(|part| !part.is_empty() && !part.chars().any(char::is_control))
+    };
+    if !qualified(target) || !qualified(work) || target.eq_ignore_ascii_case(work) {
+        return Err(
+            "the target and work table must be distinct fully qualified Snowflake tables".into(),
+        );
+    }
+    Ok(())
+}
+
 fn stage_table_name(table: &str, load_id: &str) -> String {
     let safe: String = load_id
         .chars()
@@ -657,6 +720,40 @@ mod tests {
                 _ => None,
             })
             .collect()
+    }
+
+    #[test]
+    fn existing_table_plan_uses_no_ddl_and_cleans_work_before_commit() {
+        let plan = plan_replace_existing(
+            &target(PeriodColumn::YearMonthText("対象月".into())),
+            &MonthSet::new([Period::month(2026, 12).unwrap()]),
+            &LoadMeta::new("trial"),
+            "DB.S.WORK",
+        )
+        .unwrap();
+        let sql = sql_steps(&plan);
+        assert!(sql.iter().all(|s| !s.starts_with("CREATE")
+            && !s.starts_with("ALTER")
+            && !s.starts_with("DROP")));
+        assert!(plan.history_setup[0].starts_with("SELECT load_id"));
+        let begin = plan
+            .steps
+            .iter()
+            .position(|step| matches!(step, Step::Sql(sql) if sql == "BEGIN TRANSACTION"))
+            .unwrap();
+        let copy = plan
+            .steps
+            .iter()
+            .position(|step| matches!(step, Step::LoadStage { .. }))
+            .unwrap();
+        let deletion = plan
+            .steps
+            .iter()
+            .position(|step| matches!(step, Step::Sql(sql) if sql.starts_with("DELETE FROM")))
+            .unwrap();
+        assert!(begin < copy && copy < deletion);
+        assert_eq!(sql[sql.len() - 2], "DELETE FROM \"DB\".\"S\".\"WORK\"");
+        assert_eq!(sql[sql.len() - 1], "COMMIT");
     }
 
     #[test]

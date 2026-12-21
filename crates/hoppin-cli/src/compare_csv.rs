@@ -2,6 +2,8 @@
 
 #[cfg(test)]
 use hoppin_csv::compare::MAX_DETAILS;
+use hoppin_csv::compare::{Options, compare_keyed_with_options, compare_with_options};
+#[cfg(test)]
 use hoppin_csv::compare::{compare, compare_keyed};
 use std::path::PathBuf;
 
@@ -9,12 +11,14 @@ const HELP: &str = "\
 hoppin compare-csv: compare two UTF-8 CSV outputs by parsed field values
 
 Usage:
-  hoppin compare-csv [--delimiter CHAR|tab] [--key COLUMN]... [--json] BEFORE AFTER
+  hoppin compare-csv [--delimiter CHAR|tab] [--key COLUMN]... [--numeric COLUMN]... [--null-token VALUE] [--json] BEFORE AFTER
 
 Both files must have a header and the same header names in the same order.
 Rows and fields are compared as text in order, without type inference or
 sorting. With --key, rows are matched by one or more named columns using a
-disk-backed index. Duplicate or empty keys are errors. CSV quoting and embedded newlines are parsed. Empty quoted and
+disk-backed index. Empty keys are errors. JSON reports duplicate keys and
+counts missing keys without comparing values for duplicate keys. CSV quoting
+and embedded newlines are parsed. Empty quoted and
 unquoted fields are equal. Output shows at most 20 differences; comparison
 continues through both files. Values in reports may contain sensitive data.
 Exit status: 0 equal, 2 different, 1 invalid input or I/O error.";
@@ -35,6 +39,8 @@ pub fn run(args: &[String]) -> Result<u8, String> {
     let mut delim = b',';
     let mut json = false;
     let mut keys = Vec::new();
+    let mut numeric = Vec::new();
+    let mut null_token = None;
     let mut files = Vec::<PathBuf>::new();
     let mut i = 0;
     while i < args.len() {
@@ -44,6 +50,14 @@ pub fn run(args: &[String]) -> Result<u8, String> {
                 return Ok(0);
             }
             "--json" => json = true,
+            "--numeric" => {
+                i += 1;
+                numeric.push(args.get(i).ok_or("--numeric needs a column name")?.clone());
+            }
+            "--null-token" => {
+                i += 1;
+                null_token = Some(args.get(i).ok_or("--null-token needs a value")?.as_str());
+            }
             "--key" => {
                 i += 1;
                 let key = args.get(i).ok_or("--key needs a column name")?;
@@ -68,10 +82,15 @@ pub fn run(args: &[String]) -> Result<u8, String> {
     if files.len() != 2 {
         return Err("give exactly two CSV files; see hoppin compare-csv --help".into());
     }
+    let options = Options {
+        numeric: &numeric,
+        null_token,
+        report_duplicates: json,
+    };
     let report = if keys.is_empty() {
-        compare(&files[0], &files[1], delim)?
+        compare_with_options(&files[0], &files[1], delim, &options)?
     } else {
-        compare_keyed(&files[0], &files[1], delim, &keys)?
+        compare_keyed_with_options(&files[0], &files[1], delim, &keys, &options)?
     };
     if json {
         println!(

@@ -226,11 +226,18 @@ fn known_schema(
             return Some(schema);
         }
         match &step.kind {
-            StepKind::Select { columns } => {
+            StepKind::Select {
+                columns,
+                keep_unspecified,
+            } => {
                 if columns.iter().any(|n| dynamic(n) || !schema.contains(n)) {
                     None
                 } else {
-                    Some(columns.clone())
+                    let mut out = columns.clone();
+                    if *keep_unspecified {
+                        out.extend(schema.into_iter().filter(|name| !columns.contains(name)));
+                    }
+                    Some(out)
                 }
             }
             StepKind::Remove { columns } => {
@@ -472,10 +479,13 @@ fn visit(
                         }
                     }
                 }
-                StepKind::Select { columns } => {
+                StepKind::Select {
+                    columns,
+                    keep_unspecified,
+                } => {
                     if columns.iter().any(|s| dynamic(s)) {
                         status = "unknown";
-                    } else if columns.contains(column) {
+                    } else if *keep_unspecified || columns.contains(column) {
                         status = "pass";
                         input_columns.push(column.clone());
                     } else {

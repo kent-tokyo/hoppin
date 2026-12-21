@@ -27,6 +27,10 @@ pub struct DbQueryOptions {
     /// may hold several statements split by `;`; each gets the values from
     /// the first one on.
     pub execute: bool,
+    /// Send the script verbatim as a single Snowflake statement.
+    pub single_statement: bool,
+    /// Keep Hoppin parameter syntax in the SQL as literal text.
+    pub literal_sql: bool,
     /// Output only the query's columns (Hop Table input fed by a step).
     pub drop_input: bool,
     /// With `execute`: columns for the number of rows the statements
@@ -246,6 +250,14 @@ impl DbQuery {
 
 impl Transform for DbQuery {
     fn output_schema(&mut self, input: &Schema) -> Result<Schema, DataError> {
+        if self.o.single_statement
+            && (self.o.url != "snowflake://" || !self.o.execute || !self.o.params.is_empty())
+        {
+            return Err(self.err(
+                None,
+                "single-statement requires a Snowflake execute step without params".into(),
+            ));
+        }
         if self.o.params.len() == 1 && self.o.params[0] == "*" {
             self.o.params = input.fields.iter().map(|f| f.name.clone()).collect();
         }
@@ -361,6 +373,22 @@ impl Transform for DbQuery {
                 },
                 None => self.o.query.clone(),
             };
+            if self.o.single_statement {
+                let (Some(rt), Some(session)) = (&self.rt, &mut self.snowflake) else {
+                    return Err(self.err(Some(row.row), "not connected".into()));
+                };
+                rt.block_on(session.execute(&script)).map_err(|e| {
+                    DataError::new(
+                        Location::default().with_row(row.row),
+                        format!("step `{}` (db-query): {e}", self.step),
+                    )
+                })?;
+                let mut result = row;
+                if self.o.drop_input {
+                    result.values.clear();
+                }
+                return Ok(Outcome::Keep(result));
+            }
             if script.contains("$$") {
                 return Err(self.err(
                     Some(row.row),

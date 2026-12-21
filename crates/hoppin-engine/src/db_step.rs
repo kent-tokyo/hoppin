@@ -529,7 +529,7 @@ impl RecordSource for Watch {
     }
 }
 
-fn load_id() -> String {
+pub(crate) fn load_id() -> String {
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default();
@@ -558,6 +558,8 @@ fn history_table(table: &str) -> String {
 #[derive(Debug, Clone, Default)]
 pub struct Write {
     pub truncate: bool,
+    pub min_rows: u64,
+    pub work_table: Option<String>,
     pub mode: Option<MergeMode>,
     pub keys: Vec<String>,
     pub update: Vec<String>,
@@ -741,6 +743,9 @@ async fn load(
             return Err("recoverable output is not supported for Snowflake".into());
         }
         return load_snowflake(table, how, source_name, rx, gate).await;
+    }
+    if how.work_table.is_some() {
+        return Err("`work-table` is only supported for snowflake:// outputs".into());
     }
     if how.stage.is_some() || how.stage_url.is_some() {
         return Err("`stage` and `stage-url` are only supported for snowflake:// outputs".into());
@@ -995,6 +1000,10 @@ impl hoppin_snowflake::RowSource for SnowflakeRows<'_> {
 }
 
 /// Load into a session-local staging table before preparing the transaction.
+pub(crate) fn minimum_rows_error(output: &str, count: u64, minimum: u64) -> String {
+    format!("{output}: replacement needs at least {minimum} rows but received {count}")
+}
+
 async fn load_snowflake(
     table: String,
     how: Write,
@@ -1058,99 +1067,128 @@ async fn load_snowflake(
     if table.rsplit('.').next() == Some(stage_name.as_str()) {
         return Err("staging table matches output table".into());
     }
-    let stage = quote_ident(&stage_name);
-    session
-        .execute(&format!("CREATE TEMPORARY TABLE {stage} LIKE {target}"))
-        .await
-        .map_err(|e| e.to_string())?;
-    let names = columns
-        .iter()
-        .map(|c| quote_ident(c))
-        .collect::<Vec<_>>()
-        .join(", ");
-    let count = if let Some(target) = staged {
-        let mut files = crate::snowflake_stage::S3Stage::new(&target.location, &target.url);
-        let mut rows = SnowflakeRows {
-            source: &mut source,
-            columns: columns.clone(),
-        };
-        hoppin_snowflake::exec::load_rows_staged(
-            &mut session,
-            &stage,
-            &mut rows,
-            &target_types,
-            &mut files,
-        )
-        .await
-        .map_err(|e| e.to_string())?
+    let stage = if let Some(work_table) = &how.work_table {
+        hoppin_snowflake::replace::check_work_table(&table, work_table)?;
+        let work_types = snowflake_output_types(&mut session, work_table, &columns).await?;
+        if work_types != target_types {
+            return Err("work-table column types must match the target".into());
+        }
+        quote_name(work_table)
     } else {
-        let width = columns.len();
-        let batch_size = (16000 / width).min(500);
-        let placeholders = format!("({})", vec!["?"; width].join(", "));
-        let mut batch = Vec::new();
-        let mut batch_rows = 0usize;
-        let mut count = 0u64;
-        loop {
-            let item = source.next_item().map_err(|e| e.to_string())?;
-            let done = item.is_none();
-            match item {
-                Some(Item::Row(row)) => {
-                    if row.values.len() != width {
-                        return Err(format!(
-                            "row {} has {} values, expected {width}",
-                            row.row,
-                            row.values.len()
-                        ));
-                    }
-                    if check_json {
-                        validate_snowflake_complex_row(&row, &columns, &target_types)?;
-                    }
-                    batch.extend(row.values.into_iter().map(|v| match v {
-                        Value::Null => None,
-                        other => Some(other.to_string()),
-                    }));
-                    batch_rows += 1;
-                }
-                Some(Item::Rejected(row)) => return Err(row.reason),
-                None => {}
-            }
-            if batch_rows > 0 && (batch_rows == batch_size || done) {
-                let sql = snowflake_insert_sql(
-                    &stage,
-                    &names,
-                    &placeholders,
-                    batch_rows,
-                    Some(&target_types),
-                );
-                session
-                    .execute_bound(&sql, std::mem::take(&mut batch))
-                    .await
-                    .map_err(|e| e.to_string())?;
-                count += batch_rows as u64;
-                batch_rows = 0;
-            }
-            if done {
-                break;
+        let stage = quote_ident(&stage_name);
+        session
+            .execute(&format!("CREATE TEMPORARY TABLE {stage} LIKE {target}"))
+            .await
+            .map_err(|e| e.to_string())?;
+        stage
+    };
+    let result = async {
+        if how.work_table.is_some() {
+            session
+                .execute("BEGIN TRANSACTION")
+                .await
+                .map_err(|e| e.to_string())?;
+            if session
+                .query_i64(&format!("SELECT COUNT(*) FROM {stage}"))
+                .await
+                .map_err(|e| e.to_string())?
+                != 0
+            {
+                return Err("work-table must be empty before the load".into());
             }
         }
-        count
-    };
-    let merge = match how.mode {
-        Some(mode) => Some(snowflake_merge_sql(
-            &target,
-            &stage,
-            &columns,
-            &keys,
-            &how.update,
-            mode,
-        )?),
-        None => None,
-    };
-    session
-        .execute("BEGIN TRANSACTION")
-        .await
-        .map_err(|e| e.to_string())?;
-    let result = async {
+        let names = columns
+            .iter()
+            .map(|c| quote_ident(c))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let count = if let Some(target) = staged {
+            let mut files = crate::snowflake_stage::S3Stage::new(&target.location, &target.url);
+            let mut rows = SnowflakeRows {
+                source: &mut source,
+                columns: columns.clone(),
+            };
+            hoppin_snowflake::exec::load_rows_staged(
+                &mut session,
+                &stage,
+                &mut rows,
+                &target_types,
+                &mut files,
+            )
+            .await
+            .map_err(|e| e.to_string())?
+        } else {
+            let width = columns.len();
+            let batch_size = (16000 / width).min(500);
+            let placeholders = format!("({})", vec!["?"; width].join(", "));
+            let mut batch = Vec::new();
+            let mut batch_rows = 0usize;
+            let mut count = 0u64;
+            loop {
+                let item = source.next_item().map_err(|e| e.to_string())?;
+                let done = item.is_none();
+                match item {
+                    Some(Item::Row(row)) => {
+                        if row.values.len() != width {
+                            return Err(format!(
+                                "row {} has {} values, expected {width}",
+                                row.row,
+                                row.values.len()
+                            ));
+                        }
+                        if check_json {
+                            validate_snowflake_complex_row(&row, &columns, &target_types)?;
+                        }
+                        batch.extend(row.values.into_iter().map(|v| match v {
+                            Value::Null => None,
+                            other => Some(other.to_string()),
+                        }));
+                        batch_rows += 1;
+                    }
+                    Some(Item::Rejected(row)) => return Err(row.reason),
+                    None => {}
+                }
+                if batch_rows > 0 && (batch_rows == batch_size || done) {
+                    let sql = snowflake_insert_sql(
+                        &stage,
+                        &names,
+                        &placeholders,
+                        batch_rows,
+                        Some(&target_types),
+                    );
+                    session
+                        .execute_bound(&sql, std::mem::take(&mut batch))
+                        .await
+                        .map_err(|e| e.to_string())?;
+                    count += batch_rows as u64;
+                    batch_rows = 0;
+                }
+                if done {
+                    break;
+                }
+            }
+            count
+        };
+        if count < how.min_rows {
+            return Err(minimum_rows_error(&table, count, how.min_rows));
+        }
+        let merge = match how.mode {
+            Some(mode) => Some(snowflake_merge_sql(
+                &target,
+                &stage,
+                &columns,
+                &keys,
+                &how.update,
+                mode,
+            )?),
+            None => None,
+        };
+        if how.work_table.is_none() {
+            session
+                .execute("BEGIN TRANSACTION")
+                .await
+                .map_err(|e| e.to_string())?;
+        }
         if how.truncate {
             session
                 .execute(&format!("DELETE FROM {target}"))
@@ -1187,6 +1225,12 @@ async fn load_snowflake(
                 .execute(&format!(
                     "INSERT INTO {target} ({names}) SELECT {names} FROM {stage}"
                 ))
+                .await
+                .map_err(|e| e.to_string())?;
+        }
+        if how.work_table.is_some() {
+            session
+                .execute(&format!("DELETE FROM {stage}"))
                 .await
                 .map_err(|e| e.to_string())?;
         }

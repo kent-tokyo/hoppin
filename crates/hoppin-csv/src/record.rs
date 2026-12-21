@@ -103,6 +103,7 @@ pub struct CsvSink<W: Write> {
     encoder: LineEncoder,
     bom: &'static [u8],
     header: bool,
+    null_token: Option<String>,
     name: String,
     /// The text of each value, reused from row to row.
     fields: Vec<String>,
@@ -115,6 +116,7 @@ impl<W: Write> CsvSink<W> {
             encoder: LineEncoder::new(options),
             bom: options.encoding.bom(),
             header: true,
+            null_token: options.null_token.clone(),
             name: name.into(),
             fields: Vec::new(),
         }
@@ -165,10 +167,23 @@ impl<W: Write> RecordSink for CsvSink<W> {
         for (f, v) in self.fields.iter_mut().zip(&row.values) {
             f.clear();
             match v {
+                Value::Null if self.null_token.is_some() => {
+                    f.push_str(self.null_token.as_deref().unwrap_or_default());
+                }
                 Value::Text(t) => f.push_str(t),
                 v => {
                     let _ = write!(f, "{v}");
                 }
+            }
+            if !v.is_null()
+                && self
+                    .null_token
+                    .as_deref()
+                    .is_some_and(|token| token == f.trim())
+            {
+                return Ok(Some(format!(
+                    "field value collides with CSV NULL token: {f:?}"
+                )));
             }
         }
         match self

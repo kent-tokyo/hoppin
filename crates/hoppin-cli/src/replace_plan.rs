@@ -14,6 +14,7 @@ use hoppin_core::MonthSet;
 use hoppin_core::notify::NotifyConfig;
 use hoppin_core::period::{Granularity, NameRule, current_date, missing_months, select_files_by};
 use hoppin_core::{Period, PeriodSpec};
+use hoppin_snowflake::replace::plan_replace_existing;
 use hoppin_snowflake::{LoadMeta, PeriodColumn, ReplacePlan, ReplaceTarget, plan_replace};
 
 use crate::load_columns::{AddColumn, Resolved};
@@ -39,6 +40,7 @@ Period SPEC (comma-separated):
 Run it (hoppin replace … --execute):
   --profile               print Snowflake timing data as JSON to stderr.
   --profile-output PATH   also save timing data to PATH.
+  --existing-work-table DB.SCHEMA.TABLE   use precreated work and history tables without DDL.
   --execute               connect to Snowflake and run the plan (default: print it).
                           Connection settings come from HOPPIN_SNOWFLAKE_* variables.
   --job NAME              job name used in notifications
@@ -208,6 +210,7 @@ struct Args {
     unpivot_keep_empty: bool,
     period: Option<String>,
     history_table: Option<String>,
+    existing_work_table: Option<String>,
     tz_offset: Option<String>,
     today: Option<String>,
     load_id: Option<String>,
@@ -332,6 +335,7 @@ fn parse_args(raw: &[String]) -> Result<Option<Args>, String> {
             }
             "--max-change" => a.max_change = Some(parse_max_change(&val(arg)?)?),
             "--history-table" => a.history_table = Some(val(arg)?),
+            "--existing-work-table" => a.existing_work_table = Some(val(arg)?),
             "--tz" | "--tz-offset" => a.tz_offset = Some(val(arg)?),
             "--today" => a.today = Some(val(arg)?),
             "--match-columns" => a.by_position = crate::load_columns::parse_match(&val(arg)?)?,
@@ -530,6 +534,7 @@ pub struct PlanInputs {
     pub meta: LoadMeta,
     /// `--history-table` was given (otherwise the Snowflake default name).
     pub history_given: bool,
+    pub existing_tables: bool,
 }
 
 /// `hoppin replace-plan`: the dry-run text.
@@ -970,7 +975,11 @@ pub fn prepare(raw: &[String]) -> Result<Prepared, String> {
         skipped,
         cleared,
     };
-    let plan = plan_replace(&target, &load_months, &meta).map_err(|e| e.to_string())?;
+    let plan = match &a.existing_work_table {
+        Some(work) => plan_replace_existing(&target, &load_months, &meta, work),
+        None => plan_replace(&target, &load_months, &meta),
+    }
+    .map_err(|e| e.to_string())?;
     // Every row of this run gets the same time.
     let added =
         crate::load_columns::resolve(&a.add_columns, chrono::Utc::now(), zone, &meta.load_id);
@@ -993,6 +1002,7 @@ pub fn prepare(raw: &[String]) -> Result<Prepared, String> {
         months: load_months,
         meta: meta.clone(),
         history_given,
+        existing_tables: a.existing_work_table.is_some(),
     };
     Ok(Prepared {
         review,

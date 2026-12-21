@@ -164,6 +164,7 @@ impl RunEach {
             resume_from: None,
             result_rows: rows,
             capture: None,
+            fail_on_rejected: false,
         };
         if ACTIVE.fetch_add(1, Ordering::SeqCst) >= MAX_ACTIVE {
             ACTIVE.fetch_sub(1, Ordering::SeqCst);

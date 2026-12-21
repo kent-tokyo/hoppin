@@ -71,8 +71,14 @@ pub fn convert(
     let mut db = DbCtx {
         project,
         folder,
+        connection_variables: env_values
+            .iter()
+            .chain(&project_values(project))
+            .cloned()
+            .collect(),
         urls: Vec::new(),
         fed: Default::default(),
+        once_triggers: Default::default(),
         incoming: Default::default(),
         integer_fields: Default::default(),
         mapping_paths: Vec::new(),
@@ -203,6 +209,9 @@ pub fn convert(
                     from: last.clone(),
                     ..h
                 }),
+                When::Missing | When::DataFailure => {
+                    unreachable!("Hop only imports success, failure and always")
+                }
                 When::Failure | When::Always => {
                     for (i, p) in parts.iter().enumerate() {
                         let when = if i + 1 == parts.len() {
@@ -365,6 +374,7 @@ pub fn convert(
     let _ = folder;
     Ok(ImportedWorkflow {
         definition: WorkflowDef {
+            keep_failures: false,
             name: file.name.clone(),
             parameters,
             actions,
@@ -619,7 +629,11 @@ fn action(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<Actio
                 }
             }
             if s.type_id == "PIPELINE" {
-                ActionKind::Pipeline { file, params }
+                ActionKind::Pipeline {
+                    file,
+                    params,
+                    fail_on_rejected: false,
+                }
             } else {
                 ActionKind::Workflow { file, params }
             }
@@ -629,29 +643,28 @@ fn action(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<Actio
                 .connection
                 .as_deref()
                 .ok_or("the action has no database connection")?;
-            if e.text_of("useVariableSubstitution") == Some("F")
-                || e.text_of("useVariableSubstitution") == Some("N")
-            {
-                notes.push(format!(
-                    "{name}: Hoppin replaces ${{...}} in the SQL (Hop did not for this action)"
-                ));
-            }
+            let variables =
+                matches!(e.text_of("useVariableSubstitution"), Some("F" | "N")).then(Vec::new);
             if yes(e, "sqlfromfile") {
                 ActionKind::Sql {
                     url: db.url(conn, notes)?,
                     sql: String::new(),
                     file: Some(required(e, "sqlfilename")?),
+                    variables,
                 }
             } else {
                 ActionKind::Sql {
                     url: db.url(conn, notes)?,
                     sql: required(e, "sql")?,
                     file: None,
+                    variables,
                 }
             }
         }
         "SFTP" | "SFTPPUT" => sftp_action(s, notes, db)?,
         "FILE_EXISTS" => ActionKind::FileExists {
+            nonempty: false,
+            allow_missing: false,
             file: required(e, "filename")?,
         },
         "EVAL_FILES_METRICS" => {
@@ -916,12 +929,16 @@ fn action(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<Actio
                 .into_iter()
                 .map(|f| {
                     Ok(ActionKind::FileExists {
+                        nonempty: false,
+                        allow_missing: false,
                         file: required(f, "name")?,
                     })
                 })
                 .collect::<Result<_, String>>()?;
             if let Some(f) = e.text_of("filename").filter(|f| !f.trim().is_empty()) {
                 out.push(ActionKind::FileExists {
+                    nonempty: false,
+                    allow_missing: false,
                     file: f.to_string(),
                 });
             }
@@ -1378,11 +1395,15 @@ fn resolve(file: &str, params: &[(String, String)], folder: &Path) -> Option<Str
 fn each_text(k: &mut ActionKind, f: &dyn Fn(&str) -> String) {
     let g = |s: &mut String| *s = f(s);
     match k {
-        ActionKind::Pipeline { file, params } | ActionKind::Workflow { file, params } => {
+        ActionKind::Pipeline { file, params, .. } | ActionKind::Workflow { file, params } => {
             g(file);
             for (_, v) in params {
                 g(v);
             }
+        }
+        ActionKind::PublishS3 { file, to } => {
+            g(file);
+            g(to);
         }
         ActionKind::Sql { sql, file, .. } => {
             g(sql);
@@ -1413,7 +1434,9 @@ fn each_text(k: &mut ActionKind, f: &dyn Fn(&str) -> String) {
                 g(size);
             }
         }
-        ActionKind::FileExists { file } => g(file),
+        ActionKind::FileExists { file, .. } | ActionKind::SnowflakeReplaceStaged { file } => {
+            g(file)
+        }
         ActionKind::FileMetrics {
             source,
             regex,

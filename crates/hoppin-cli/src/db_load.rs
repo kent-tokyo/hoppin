@@ -333,6 +333,9 @@ fn replace_job(url: String, d: Dialect, raw: &[String]) -> Result<Option<Job>, S
     let plan = match &p.inputs {
         None => None,
         Some(i) => {
+            if i.existing_tables {
+                return Err("--existing-work-table is only available for Snowflake replace".into());
+            }
             let t = &i.target;
             let target = Target {
                 table: t.table.clone(),

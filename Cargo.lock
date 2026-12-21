@@ -1941,6 +1941,7 @@ dependencies = [
  "arrow-cast",
  "arrow-schema",
  "chrono",
+ "chrono-tz",
  "crc32fast",
  "fastrand",
  "hoppin-core",

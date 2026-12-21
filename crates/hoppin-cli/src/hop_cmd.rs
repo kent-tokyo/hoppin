@@ -387,6 +387,7 @@ fn compare(args: &[String]) -> Result<u8, String> {
         resume_from: None,
         result_rows: None,
         capture: None,
+        fail_on_rejected: false,
     };
     let plan = runner::plan(&def, &opts)?;
     let [(out_name, out_end)] = &plan.outputs[..] else {

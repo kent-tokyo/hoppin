@@ -249,6 +249,7 @@ pub enum StepKind {
         delimiter: Option<String>,
         /// `None`: double quote; empty: quoting disabled; otherwise one ASCII byte.
         enclosure: Option<String>,
+        null_values: Option<Vec<String>>,
         /// `None`: detect.
         header: Option<bool>,
         /// Request headers when `file` is an https:// URL.
@@ -267,6 +268,9 @@ pub enum StepKind {
     },
     CsvOutput {
         file: String,
+        quote_all: bool,
+        min_rows: u64,
+        null_token: Option<String>,
         /// Default UTF-8.
         encoding: Option<String>,
         /// Default `,`.
@@ -390,6 +394,9 @@ pub enum StepKind {
         table: String,
         /// Delete the table's rows first (in the same transaction).
         truncate: bool,
+        /// Minimum accepted rows for a full replacement.
+        min_rows: u64,
+        work_table: Option<String>,
         /// `None`: add the rows; otherwise upsert / update / delete by `keys`.
         mode: Option<MergeMode>,
         /// Columns that identify a row (for `mode`).
@@ -421,6 +428,7 @@ pub enum StepKind {
     /// Keep these columns, in this order.
     Select {
         columns: Vec<String>,
+        keep_unspecified: bool,
     },
     /// Drop these columns.
     Remove {
@@ -1187,7 +1195,7 @@ fn text(v: &Value, what: &str) -> Result<String, String> {
     }
 }
 
-fn list(v: &Value, what: &str) -> Result<Vec<String>, String> {
+pub(crate) fn list(v: &Value, what: &str) -> Result<Vec<String>, String> {
     match v {
         Value::Array(a) => a.iter().map(|x| text(x, what)).collect(),
         Value::String(s) => Ok(vec![s.clone()]),
@@ -1531,11 +1539,19 @@ pub fn step_keys(ty: &str) -> Option<&'static [&'static str]> {
             "encoding",
             "delimiter",
             "enclosure",
+            "null-values",
             "header",
             "headers",
         ],
         "excel-input" => &["file", "sheet", "header-row", "range", "headers"],
-        "csv-output" => &["file", "encoding", "delimiter"],
+        "csv-output" => &[
+            "file",
+            "encoding",
+            "delimiter",
+            "quote-all",
+            "null-token",
+            "min-rows",
+        ],
         "excel-output" => &["file"],
         "json-input" => &[
             "file",
@@ -1582,6 +1598,8 @@ pub fn step_keys(ty: &str) -> Option<&'static [&'static str]> {
             "url",
             "table",
             "truncate",
+            "min-rows",
+            "work-table",
             "mode",
             "keys",
             "update",
@@ -1598,7 +1616,8 @@ pub fn step_keys(ty: &str) -> Option<&'static [&'static str]> {
             "update-when",
             "delete-when",
         ],
-        "select" | "remove" | "rename" | "constant" | "cast" => &["columns"],
+        "select" => &["columns", "keep-unspecified"],
+        "remove" | "rename" | "constant" | "cast" => &["columns"],
         "copy-field" => &["from", "to"],
         "set-constant" => &["column", "value", "resolve"],
         "csv-fields" => &["columns", "header"],
@@ -1647,6 +1666,8 @@ pub fn step_keys(ty: &str) -> Option<&'static [&'static str]> {
         "repeat" => &["group", "columns"],
         "if-null-type" => &["values"],
         "db-query" => &[
+            "single-statement",
+            "literal-sql",
             "url",
             "query",
             "query-column",
@@ -1851,6 +1872,7 @@ fn parse_step(t: &Table, n: usize) -> Result<StepDef, String> {
                 encoding: opt("encoding")?,
                 delimiter: opt("delimiter")?,
                 enclosure,
+                null_values: get("null-values").map(|v| list(v, "null-values")).transpose()?,
                 header: match get("header") {
                     None => None,
                     Some(Value::Boolean(b)) => Some(*b),
@@ -1876,6 +1898,24 @@ fn parse_step(t: &Table, n: usize) -> Result<StepDef, String> {
         },
         "csv-output" => StepKind::CsvOutput {
             file: file()?,
+            min_rows: match get("min-rows") {
+                None => 0,
+                Some(v) => v.as_integer().and_then(|n| u64::try_from(n).ok())
+                    .ok_or_else(|| format!("{what}: `min-rows` must be a non-negative integer"))?,
+            },
+            quote_all: match get("quote-all") {
+                None => false,
+                Some(Value::Boolean(b)) => *b,
+                Some(_) => return Err(format!("{what}: `quote-all` must be true or false")),
+            },
+            null_token: opt("null-token")?
+                .map(|v| {
+                    if v.is_empty() || v.trim() != v {
+                        Err(format!("{what}: `null-token` must be nonempty and have no surrounding whitespace"))
+                    } else {
+                        Ok(v)
+                    }
+                }).transpose()?,
             encoding: opt("encoding")?,
             delimiter: opt("delimiter")?,
         },
@@ -2104,6 +2144,14 @@ fn parse_step(t: &Table, n: usize) -> Result<StepDef, String> {
                 Some(Value::Boolean(b)) => *b,
                 Some(_) => return Err(format!("{what}: `truncate` must be true or false")),
             };
+            let min_rows = match get("min-rows") {
+                None => 0,
+                Some(v) => v.as_integer().and_then(|n| u64::try_from(n).ok())
+                    .ok_or_else(|| format!("{what}: `min-rows` must be a non-negative integer"))?,
+            };
+            if min_rows > 0 && !truncate {
+                return Err(format!("{what}: `min-rows` requires `truncate = true`"));
+            }
             let mode = match opt("mode")?.as_deref() {
                 None | Some("insert") => None,
                 Some("upsert") => Some(MergeMode::Upsert),
@@ -2161,6 +2209,8 @@ fn parse_step(t: &Table, n: usize) -> Result<StepDef, String> {
                 url: text(req("url")?, "url").map_err(|e| format!("{what}: {e}"))?,
                 table: text(req("table")?, "table").map_err(|e| format!("{what}: {e}"))?,
                 truncate,
+                min_rows,
+                work_table: opt("work-table")?,
                 mode,
                 keys,
                 update,
@@ -2202,6 +2252,11 @@ fn parse_step(t: &Table, n: usize) -> Result<StepDef, String> {
             kind
         }
         "select" => StepKind::Select {
+            keep_unspecified: match get("keep-unspecified") {
+                None => false,
+                Some(Value::Boolean(b)) => *b,
+                Some(_) => return Err(format!("{what}: `keep-unspecified` must be true or false")),
+            },
             columns: columns_list()?,
         },
         "remove" => StepKind::Remove {
@@ -2879,6 +2934,8 @@ fn parse_step(t: &Table, n: usize) -> Result<StepDef, String> {
                 },
                 outer: flag("outer")?,
                 execute,
+                single_statement: flag("single-statement")?,
+                literal_sql: flag("literal-sql")?,
                 drop_input: match get("keep-input") {
                     None => false,
                     Some(Value::Boolean(b)) => !*b,
@@ -3481,6 +3538,7 @@ impl PipelineDef {
                     encoding,
                     delimiter,
                     enclosure,
+                    null_values,
                     header,
                     headers,
                 } => {
@@ -3488,6 +3546,10 @@ impl PipelineDef {
                     opt(&mut o, "encoding", encoding);
                     opt(&mut o, "delimiter", delimiter);
                     opt(&mut o, "enclosure", enclosure);
+                    if let Some(values) = null_values {
+                        let listed = values.iter().map(|s| q(s)).collect::<Vec<_>>().join(", ");
+                        let _ = writeln!(o, "null-values = [{listed}]");
+                    }
                     if let Some(h) = header {
                         let _ = writeln!(o, "header = {h}");
                     }
@@ -3510,12 +3572,22 @@ impl PipelineDef {
                 }
                 StepKind::CsvOutput {
                     file,
+                    quote_all,
+                    min_rows,
+                    null_token,
                     encoding,
                     delimiter,
                 } => {
                     let _ = writeln!(o, "file = {}", q(file));
                     opt(&mut o, "encoding", encoding);
                     opt(&mut o, "delimiter", delimiter);
+                    opt(&mut o, "null-token", null_token);
+                    if *min_rows > 0 {
+                        let _ = writeln!(o, "min-rows = {min_rows}");
+                    }
+                    if *quote_all {
+                        let _ = writeln!(o, "quote-all = true");
+                    }
                 }
                 StepKind::ExcelOutput { file } => {
                     let _ = writeln!(o, "file = {}", q(file));
@@ -3673,6 +3745,8 @@ impl PipelineDef {
                     url,
                     table,
                     truncate,
+                    min_rows,
+                    work_table,
                     mode,
                     keys,
                     update,
@@ -3683,8 +3757,12 @@ impl PipelineDef {
                     let _ = writeln!(o, "table = {}", q(table));
                     opt(&mut o, "stage", stage);
                     opt(&mut o, "stage-url", stage_url);
+                    opt(&mut o, "work-table", work_table);
                     if *truncate {
                         let _ = writeln!(o, "truncate = true");
+                    }
+                    if *min_rows > 0 {
+                        let _ = writeln!(o, "min-rows = {min_rows}");
                     }
                     if let Some(m) = mode {
                         let _ = writeln!(o, "mode = {}", q(m.name()));
@@ -3731,9 +3809,18 @@ impl PipelineDef {
                         }
                     }
                 }
-                StepKind::Select { columns }
-                | StepKind::Remove { columns }
-                | StepKind::FromResult { columns } => arr(&mut o, columns),
+                StepKind::Select {
+                    columns,
+                    keep_unspecified,
+                } => {
+                    arr(&mut o, columns);
+                    if *keep_unspecified {
+                        let _ = writeln!(o, "keep-unspecified = true");
+                    }
+                }
+                StepKind::Remove { columns } | StepKind::FromResult { columns } => {
+                    arr(&mut o, columns)
+                }
                 StepKind::SetVariables { columns, defaults } => {
                     table(&mut o, columns);
                     if !defaults.is_empty() {
@@ -4286,6 +4373,12 @@ impl PipelineDef {
                     if d.execute {
                         let _ = writeln!(o, "execute = true");
                     }
+                    if d.single_statement {
+                        let _ = writeln!(o, "single-statement = true");
+                    }
+                    if d.literal_sql {
+                        let _ = writeln!(o, "literal-sql = true");
+                    }
                     if d.drop_input {
                         let _ = writeln!(o, "keep-input = false");
                     }
@@ -4803,6 +4896,14 @@ impl PipelineDef {
 /// Replaces `${NAME}` (and `${NAME:-default}`) with values; errors list
 /// every unknown name.
 pub fn substitute(s: &str, lookup: &dyn Fn(&str) -> Option<String>) -> Result<String, Vec<String>> {
+    substitute_only(s, lookup, |_| true)
+}
+
+pub(crate) fn substitute_only(
+    s: &str,
+    lookup: &dyn Fn(&str) -> Option<String>,
+    selected: impl Fn(&str) -> bool,
+) -> Result<String, Vec<String>> {
     let mut out = String::new();
     let mut rest = s;
     let mut missing = Vec::new();
@@ -4818,6 +4919,11 @@ pub fn substitute(s: &str, lookup: &dyn Fn(&str) -> Option<String>) -> Result<St
                     Some((n, d)) => (n.trim(), Some(d)),
                     None => (inner, None),
                 };
+                if !selected(name) {
+                    out.push_str(&rest[i..i + j + 3]);
+                    rest = &after[j + 1..];
+                    continue;
+                }
                 match (lookup(name), default) {
                     (Some(v), Some(d)) if v.is_empty() => out.push_str(d),
                     (Some(v), _) => out.push_str(&v),

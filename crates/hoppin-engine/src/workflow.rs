@@ -20,12 +20,17 @@ use crate::definition::{self, substitute};
 use crate::runner::{self, RunOptions};
 use crate::suggest::closest;
 
+#[path = "snowflake_staged_replace.rs"]
+mod snowflake_staged_replace;
+
 /// Action types, as written in the file.
 pub const ACTION_TYPES: &[&str] = &[
     "pipeline",
     "workflow",
     "sql",
     "snowflake-warehouse",
+    "snowflake-replace-staged",
+    "publish-s3",
     "file-exists",
     "folder-empty",
     "file-metrics",
@@ -230,6 +235,8 @@ impl IfExists {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum When {
     Success,
+    Missing,
+    DataFailure,
     Failure,
     Always,
 }
@@ -239,6 +246,8 @@ impl When {
         match self {
             When::Success => "success",
             When::Failure => "failure",
+            When::Missing => "missing",
+            When::DataFailure => "data-failure",
             When::Always => "always",
         }
     }
@@ -265,6 +274,12 @@ pub enum ActionKind {
     Pipeline {
         file: String,
         params: Vec<(String, String)>,
+        fail_on_rejected: bool,
+    },
+    /// Publish one already validated local file at a new S3 key.
+    PublishS3 {
+        file: String,
+        to: String,
     },
     /// Runs another workflow.
     Workflow {
@@ -278,6 +293,12 @@ pub enum ActionKind {
         sql: String,
         /// A file holding the statements, read when the action runs.
         file: Option<String>,
+        /// Only these placeholder names are expanded. None uses the legacy rule.
+        variables: Option<Vec<String>>,
+    },
+    /// Replace exact tuples from a manifest of staged CSV files.
+    SnowflakeReplaceStaged {
+        file: String,
     },
     /// Inspect or change the state and size of a Snowflake warehouse.
     SnowflakeWarehouse {
@@ -288,6 +309,8 @@ pub enum ActionKind {
     /// Succeeds when the file or folder exists.
     FileExists {
         file: String,
+        nonempty: bool,
+        allow_missing: bool,
     },
     /// Succeeds if the folder contains no matching regular files.
     FolderEmpty {
@@ -431,6 +454,8 @@ impl ActionKind {
             ActionKind::Pipeline { .. } => "pipeline",
             ActionKind::Workflow { .. } => "workflow",
             ActionKind::Sql { .. } => "sql",
+            ActionKind::PublishS3 { .. } => "publish-s3",
+            ActionKind::SnowflakeReplaceStaged { .. } => "snowflake-replace-staged",
             ActionKind::SnowflakeWarehouse { .. } => "snowflake-warehouse",
             ActionKind::FileExists { .. } => "file-exists",
             ActionKind::FolderEmpty { .. } => "folder-empty",
@@ -488,6 +513,7 @@ pub struct WorkflowHop {
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct WorkflowDef {
     pub name: String,
+    pub keep_failures: bool,
     pub parameters: Vec<(String, String)>,
     pub actions: Vec<ActionDef>,
     pub hops: Vec<WorkflowHop>,
@@ -546,6 +572,7 @@ pub fn parse(src: &str) -> Result<WorkflowDef, String> {
         "canvas_notes",
         "setting_notes",
         "source_comments",
+        "keep-failures",
     ];
     for k in root.keys() {
         if !TOP.contains(&k.as_str()) {
@@ -562,6 +589,11 @@ pub fn parse(src: &str) -> Result<WorkflowDef, String> {
             Some(v) => text(v, "name")?,
             None => String::new(),
         },
+        keep_failures: root
+            .get("keep-failures")
+            .map(|v| v.as_bool().ok_or("keep-failures must be true or false"))
+            .transpose()?
+            .unwrap_or(false),
         ..WorkflowDef::default()
     };
     if let Some(p) = root.get("parameters") {
@@ -613,10 +645,12 @@ pub fn parse(src: &str) -> Result<WorkflowDef, String> {
             {
                 None | Some("success") => When::Success,
                 Some("failure") => When::Failure,
+                Some("missing") => When::Missing,
+                Some("data-failure") => When::DataFailure,
                 Some("always") => When::Always,
                 Some(other) => {
                     return Err(format!(
-                        "{what}: when = \"{other}\": write \"success\", \"failure\" or \"always\""
+                        "{what}: when = \"{other}\": write \"success\", \"failure\", \"missing\", \"data-failure\" or \"always\""
                     ));
                 }
             };
@@ -647,10 +681,13 @@ pub fn parse(src: &str) -> Result<WorkflowDef, String> {
 /// `retries`, `retry-wait` and `parallel`; `None` for an unknown type.
 pub fn action_keys(ty: &str) -> Option<&'static [&'static str]> {
     Some(match ty {
-        "pipeline" | "workflow" => &["file", "params"],
-        "sql" => &["url", "sql", "file"],
+        "pipeline" => &["file", "params", "fail-on-rejected"],
+        "workflow" => &["file", "params"],
+        "sql" => &["url", "sql", "file", "variables"],
+        "publish-s3" => &["file", "to"],
+        "snowflake-replace-staged" => &["file"],
         "snowflake-warehouse" => &["warehouse", "operation", "size"],
-        "file-exists" => &["file"],
+        "file-exists" => &["file", "nonempty", "allow-missing"],
         "folder-empty" => &["folder", "regex", "subfolders"],
         "file-metrics" => &[
             "source",
@@ -783,10 +820,15 @@ fn action(t: &Table, i: usize) -> Result<ActionDef, String> {
         "pipeline" => ActionKind::Pipeline {
             file: req("file")?,
             params: params()?,
+            fail_on_rejected: flag("fail-on-rejected")?,
         },
         "workflow" => ActionKind::Workflow {
             file: req("file")?,
             params: params()?,
+        },
+        "publish-s3" => ActionKind::PublishS3 {
+            file: req("file")?,
+            to: req("to")?,
         },
         "sql" => {
             let file = opt("file")?;
@@ -806,8 +848,12 @@ fn action(t: &Table, i: usize) -> Result<ActionDef, String> {
                 url: req("url")?,
                 sql,
                 file,
+                variables: get("variables")
+                    .map(|v| definition::list(v, "variables"))
+                    .transpose()?,
             }
         }
+        "snowflake-replace-staged" => ActionKind::SnowflakeReplaceStaged { file: req("file")? },
         "snowflake-warehouse" => {
             let operation = req("operation")?;
             let warehouse = req("warehouse")?;
@@ -829,7 +875,11 @@ fn action(t: &Table, i: usize) -> Result<ActionDef, String> {
                 size,
             }
         }
-        "file-exists" => ActionKind::FileExists { file: req("file")? },
+        "file-exists" => ActionKind::FileExists {
+            file: req("file")?,
+            nonempty: flag("nonempty")?,
+            allow_missing: flag("allow-missing")?,
+        },
         "folder-empty" => {
             let regex = opt("regex")?;
             if let Some(pattern) = &regex
@@ -1273,6 +1323,9 @@ impl WorkflowDef {
         if !self.name.is_empty() {
             let _ = writeln!(o, "name = {}", q(&self.name));
         }
+        if self.keep_failures {
+            let _ = writeln!(o, "keep-failures = true");
+        }
         if !self.parameters.is_empty() {
             let _ = writeln!(o, "\n[parameters]");
             for (k, v) in &self.parameters {
@@ -1296,13 +1349,35 @@ impl WorkflowDef {
                 }
             };
             match &a.kind {
-                ActionKind::Pipeline { file, params: p }
-                | ActionKind::Workflow { file, params: p } => {
+                ActionKind::Pipeline {
+                    file,
+                    params: p,
+                    fail_on_rejected,
+                } => {
+                    let _ = writeln!(o, "file = {}", q(file));
+                    params(&mut o, p);
+                    if *fail_on_rejected {
+                        let _ = writeln!(o, "fail-on-rejected = true");
+                    }
+                }
+                ActionKind::PublishS3 { file, to } => {
+                    let _ = writeln!(o, "file = {}\nto = {}", q(file), q(to));
+                }
+                ActionKind::Workflow { file, params: p } => {
                     let _ = writeln!(o, "file = {}", q(file));
                     params(&mut o, p);
                 }
-                ActionKind::Sql { url, sql, file } => {
+                ActionKind::Sql {
+                    url,
+                    sql,
+                    file,
+                    variables,
+                } => {
                     let _ = writeln!(o, "url = {}", q(url));
+                    if let Some(names) = variables {
+                        let values = names.iter().map(|s| q(s)).collect::<Vec<_>>().join(", ");
+                        let _ = writeln!(o, "variables = [{values}]");
+                    }
                     match file {
                         Some(f) => {
                             let _ = writeln!(o, "file = {}", q(f));
@@ -1311,6 +1386,9 @@ impl WorkflowDef {
                             let _ = writeln!(o, "sql = {}", q(sql));
                         }
                     }
+                }
+                ActionKind::SnowflakeReplaceStaged { file } => {
+                    let _ = writeln!(o, "file = {}", q(file));
                 }
                 ActionKind::SnowflakeWarehouse {
                     warehouse,
@@ -1327,8 +1405,18 @@ impl WorkflowDef {
                         let _ = writeln!(o, "size = {}", q(size));
                     }
                 }
-                ActionKind::FileExists { file } => {
+                ActionKind::FileExists {
+                    file,
+                    nonempty,
+                    allow_missing,
+                } => {
                     let _ = writeln!(o, "file = {}", q(file));
+                    if *nonempty {
+                        let _ = writeln!(o, "nonempty = true");
+                    }
+                    if *allow_missing {
+                        let _ = writeln!(o, "allow-missing = true");
+                    }
                 }
                 ActionKind::FolderEmpty {
                     folder,
@@ -1616,11 +1704,23 @@ pub struct ActionReport {
     pub elapsed: Duration,
     /// Child workflows: depth below the top workflow.
     pub depth: usize,
+    pub missing: bool,
+    pub data_failure: bool,
+    pub counts: Option<PipelineCounts>,
+}
+
+#[derive(Debug, Clone, Default, serde::Serialize)]
+pub struct PipelineCounts {
+    pub read: u64,
+    pub output_rows: u64,
+    pub excluded: u64,
+    pub rejected: u64,
 }
 
 #[derive(Debug, Clone)]
 pub struct WorkflowResult {
     pub ok: bool,
+    pub run_id: String,
     pub actions: Vec<ActionReport>,
     pub elapsed: Duration,
     /// The values at the end (parameters and `set-variables`).
@@ -1644,6 +1744,7 @@ struct Ctx<'a> {
     reports: Vec<ActionReport>,
     runs: usize,
     depth: usize,
+    run_id: &'a str,
     /// `success` / `fail` actions end the workflow.
     stop: Option<bool>,
     /// Rows the last pipeline handed on (`to-result`), for the next one's
@@ -1660,6 +1761,9 @@ struct Ctx<'a> {
     end_repeat: bool,
     /// What the last child workflow ended with (for `repeat`).
     child: Option<(bool, Vec<(String, String)>)>,
+    counts: Option<PipelineCounts>,
+    missing: bool,
+    data_failure: bool,
 }
 
 /// Build SQL from validated operations, with identifier and literal quoting.
@@ -1720,10 +1824,16 @@ fn snowflake_warehouse_sql(
 /// Runs a workflow. Parameters: `opts.params`, then the environment (with
 /// `use_env`), then the defaults under `[parameters]`.
 pub fn run(def: &WorkflowDef, opts: &RunOptions) -> Result<WorkflowResult, String> {
-    run_at(def, opts, 0)
+    let run_id = crate::db_step::load_id();
+    run_at(def, opts, 0, &run_id)
 }
 
-fn run_at(def: &WorkflowDef, opts: &RunOptions, depth: usize) -> Result<WorkflowResult, String> {
+fn run_at(
+    def: &WorkflowDef,
+    opts: &RunOptions,
+    depth: usize,
+    run_id: &str,
+) -> Result<WorkflowResult, String> {
     let started = Instant::now();
     for (k, _) in &opts.params {
         if !def.parameters.iter().any(|(p, _)| p == k) {
@@ -1744,7 +1854,7 @@ fn run_at(def: &WorkflowDef, opts: &RunOptions, depth: usize) -> Result<Workflow
             ));
         }
     }
-    let values = resolve(def, opts)?;
+    let values = resolve(def, opts, run_id)?;
     let mut ctx = Ctx {
         def,
         base: &opts.base_dir,
@@ -1753,6 +1863,7 @@ fn run_at(def: &WorkflowDef, opts: &RunOptions, depth: usize) -> Result<Workflow
         reports: Vec::new(),
         runs: 0,
         depth,
+        run_id,
         stop: None,
         rows: opts.result_rows.clone(),
         arrivals: Default::default(),
@@ -1760,6 +1871,9 @@ fn run_at(def: &WorkflowDef, opts: &RunOptions, depth: usize) -> Result<Workflow
         resolving: None,
         end_repeat: false,
         child: None,
+        counts: None,
+        missing: false,
+        data_failure: false,
     };
     let entry = match &opts.resume_from {
         None => starts(def),
@@ -1780,9 +1894,11 @@ fn run_at(def: &WorkflowDef, opts: &RunOptions, depth: usize) -> Result<Workflow
             break;
         }
     }
-    let ok = ctx.stop.unwrap_or(last);
+    let ok = ctx.stop.unwrap_or(last)
+        && (!def.keep_failures || ctx.reports.iter().all(|report| report.ok));
     Ok(WorkflowResult {
         ok,
+        run_id: run_id.into(),
         actions: ctx.reports,
         elapsed: started.elapsed(),
         values: ctx.values,
@@ -1792,7 +1908,11 @@ fn run_at(def: &WorkflowDef, opts: &RunOptions, depth: usize) -> Result<Workflow
 }
 
 /// Parameter values, defaults resolved (they may use other values).
-fn resolve(def: &WorkflowDef, opts: &RunOptions) -> Result<Vec<(String, String)>, String> {
+fn resolve(
+    def: &WorkflowDef,
+    opts: &RunOptions,
+    run_id: &str,
+) -> Result<Vec<(String, String)>, String> {
     let mut out = Vec::new();
     for (k, default) in &def.parameters {
         let v = match opts.given(k) {
@@ -1804,7 +1924,7 @@ fn resolve(def: &WorkflowDef, opts: &RunOptions) -> Result<Vec<(String, String)>
     // Defaults may refer to other parameters.
     for _ in 0..8 {
         let snapshot = out.clone();
-        let lookup = |n: &str| lookup(&snapshot, opts, n);
+        let lookup = |n: &str| lookup(&snapshot, opts, run_id, n);
         for (_, v) in &mut out {
             if v.contains("${") {
                 *v = substitute(v, &lookup).unwrap_or_else(|_| v.clone());
@@ -1814,7 +1934,15 @@ fn resolve(def: &WorkflowDef, opts: &RunOptions) -> Result<Vec<(String, String)>
     Ok(out)
 }
 
-fn lookup(values: &[(String, String)], opts: &RunOptions, name: &str) -> Option<String> {
+fn lookup(
+    values: &[(String, String)],
+    opts: &RunOptions,
+    run_id: &str,
+    name: &str,
+) -> Option<String> {
+    if name == "HOPPIN_WORKFLOW_RUN_ID" {
+        return Some(run_id.into());
+    }
     values
         .iter()
         .find(|(k, _)| k == name)
@@ -1824,7 +1952,7 @@ fn lookup(values: &[(String, String)], opts: &RunOptions, name: &str) -> Option<
 
 impl Ctx<'_> {
     fn sub(&self, s: &str) -> Result<String, String> {
-        substitute(s, &|n| lookup(&self.values, self.opts, n)).map_err(|missing| {
+        substitute(s, &|n| lookup(&self.values, self.opts, self.run_id, n)).map_err(|missing| {
             format!(
                 "no value for {}; add it under [parameters] or set the environment variable",
                 missing.join(", ")
@@ -1874,6 +2002,9 @@ impl Ctx<'_> {
         }
         let started = Instant::now();
         let at = self.reports.len();
+        self.counts = None;
+        self.missing = false;
+        self.data_failure = false;
         let mut tries = 0;
         let arrived = self.arrivals.get(&i).copied().unwrap_or(0);
         let (ok, mut message) = if join {
@@ -1889,6 +2020,9 @@ impl Ctx<'_> {
             }
         } else {
             loop {
+                self.counts = None;
+                self.missing = false;
+                self.data_failure = false;
                 tries += 1;
                 match self.act(&a.kind) {
                     Ok(m) => break (true, m),
@@ -1909,6 +2043,7 @@ impl Ctx<'_> {
                 format!("{message} ({note})")
             };
         }
+        let missing = self.missing;
         self.reports.insert(
             at,
             ActionReport {
@@ -1918,6 +2053,9 @@ impl Ctx<'_> {
                 message,
                 elapsed: started.elapsed(),
                 depth: self.depth,
+                missing,
+                data_failure: self.data_failure,
+                counts: self.counts.take(),
             },
         );
         match a.kind {
@@ -1938,8 +2076,10 @@ impl Ctx<'_> {
             .filter(|h| h.from == a.name)
             .filter(|h| match h.when {
                 When::Always => true,
-                When::Success => ok,
+                When::Success => ok && !missing,
                 When::Failure => !ok,
+                When::Missing => missing,
+                When::DataFailure => !ok && self.data_failure,
             })
             .filter_map(|h| def.actions.iter().position(|x| x.name == h.to))
             .collect();
@@ -1971,6 +2111,7 @@ impl Ctx<'_> {
                         reports: Vec::new(),
                         runs: self.runs,
                         depth: self.depth,
+                        run_id: self.run_id,
                         stop: None,
                         rows: self.rows.clone(),
                         arrivals: Default::default(),
@@ -1978,6 +2119,9 @@ impl Ctx<'_> {
                         resolving: None,
                         end_repeat: false,
                         child: None,
+                        counts: None,
+                        missing: false,
+                        data_failure: false,
                     };
                     scope.spawn(move || c.visit(j).map(|ok| (ok, c)))
                 })
@@ -2028,7 +2172,11 @@ impl Ctx<'_> {
 
     fn act(&mut self, k: &ActionKind) -> Result<String, String> {
         match k {
-            ActionKind::Pipeline { file, params } => {
+            ActionKind::Pipeline {
+                file,
+                params,
+                fail_on_rejected,
+            } => {
                 let path = self.path(file)?;
                 let def = definition::read(&path)?;
                 // A pipeline gets this workflow's values for the parameters
@@ -2040,8 +2188,36 @@ impl Ctx<'_> {
                         wanted.push((n, String::new()));
                     }
                 }
-                let opts = self.child_opts(&path, params, &wanted)?;
-                let r = runner::run(&def, &opts)?;
+                let mut opts = self.child_opts(&path, params, &wanted)?;
+                opts.fail_on_rejected |= *fail_on_rejected;
+                let progress = std::sync::Arc::new(runner::Progress::new());
+                opts.progress = Some(progress.clone());
+                let result = runner::run(&def, &opts);
+                self.data_failure = progress.data_failed();
+                let steps = match &result {
+                    Ok(result) => result.steps.clone(),
+                    Err(_) => progress.snapshot(),
+                };
+                let output_states = progress.outputs();
+                let mut counts = PipelineCounts::default();
+                for report in &steps {
+                    if let Some(step) = def.steps.iter().find(|step| step.name == report.name) {
+                        if step.kind.is_input() {
+                            counts.read += report.rows_in;
+                        }
+                        if step.kind.is_output()
+                            && (result.is_ok()
+                                || output_states
+                                    .contains(&(report.name.clone(), runner::OutputState::Written)))
+                        {
+                            counts.output_rows += report.rows_out;
+                        }
+                    }
+                    counts.excluded += report.skipped + report.to_false;
+                    counts.rejected += report.rejected + report.to_error;
+                }
+                self.counts = Some(counts);
+                let r = result?;
                 // The rows it handed on replace the ones before (none when
                 // it has no `to-result` step), as Hop's result rows.
                 self.rows = r.rows.clone();
@@ -2072,7 +2248,7 @@ impl Ctx<'_> {
                 let path = self.path(file)?;
                 let def = read(&path)?;
                 let opts = self.child_opts(&path, params, &def.parameters)?;
-                let r = run_at(&def, &opts, self.depth + 1)?;
+                let r = run_at(&def, &opts, self.depth + 1, self.run_id)?;
                 let n = r.actions.len();
                 self.reports.extend(r.actions);
                 self.child = Some((r.end_repeat, r.values));
@@ -2082,15 +2258,30 @@ impl Ctx<'_> {
                     Err(format!("the workflow failed ({n} actions)"))
                 }
             }
-            ActionKind::Sql { url, sql, file } => {
+            ActionKind::Sql {
+                url,
+                sql,
+                file,
+                variables,
+            } => {
                 let sql = match file {
                     Some(f) => {
                         let p = self.path(f)?;
                         let text = std::fs::read_to_string(&p)
                             .map_err(|e| format!("cannot read {}: {e}", p.display()))?;
-                        self.sub(&text)?
+                        text
                     }
-                    None => self.sub(sql)?,
+                    None => sql.clone(),
+                };
+                let sql = if let Some(names) = variables {
+                    definition::substitute_only(
+                        &sql,
+                        &|n| lookup(&self.values, self.opts, self.run_id, n),
+                        |n| names.iter().any(|name| name == n),
+                    )
+                    .map_err(|missing| format!("no value for {}", missing.join(", ")))?
+                } else {
+                    self.sub(&sql)?
                 };
                 let url = self.sub(url)?;
                 std::thread::spawn(move || -> Result<(), String> {
@@ -2112,6 +2303,17 @@ impl Ctx<'_> {
                 .join()
                 .map_err(|_| "the database side crashed".to_string())??;
                 Ok(String::new())
+            }
+            ActionKind::SnowflakeReplaceStaged { file } => {
+                let path = self.path(file)?;
+                let source = std::fs::read_to_string(&path)
+                    .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+                let mut manifest: snowflake_staged_replace::Manifest =
+                    toml::from_str(&source).map_err(|e| format!("{}: {e}", path.display()))?;
+                manifest.resolve(|value| self.sub(value))?;
+                std::thread::spawn(move || crate::db_step::runtime()?.block_on(manifest.execute()))
+                    .join()
+                    .map_err(|_| "the Snowflake side crashed".to_string())?
             }
             ActionKind::SnowflakeWarehouse {
                 warehouse,
@@ -2151,12 +2353,27 @@ impl Ctx<'_> {
                 .join()
                 .map_err(|_| "the Snowflake side crashed".to_string())?
             }
-            ActionKind::FileExists { file } => {
-                let p = self.path(file)?;
-                if p.exists() {
-                    Ok(format!("{} exists", p.display()))
+            ActionKind::PublishS3 { file, to } => {
+                let path = self.path(file)?;
+                let location = self.sub(to)?;
+                let remote = crate::remote::Remote::parse(&location)
+                    .ok_or("publish-s3 needs an s3:// object URL")??;
+                remote.upload_new(&path)?;
+                Ok(format!("published {location}"))
+            }
+            ActionKind::FileExists {
+                file,
+                nonempty,
+                allow_missing,
+            } => {
+                let path = self.path(file)?;
+                if checked_files(&path, *nonempty)? {
+                    Ok(format!("{} exists", path.display()))
+                } else if *allow_missing {
+                    self.missing = true;
+                    Ok(format!("{} did not arrive", path.display()))
                 } else {
-                    Err(format!("{} does not exist", p.display()))
+                    Err(format!("{} does not exist", path.display()))
                 }
             }
             ActionKind::FolderEmpty {
@@ -2446,6 +2663,7 @@ impl Ctx<'_> {
                     ActionKind::Pipeline {
                         file: r.file.clone(),
                         params: r.params.clone(),
+                        fail_on_rejected: false,
                     }
                 };
                 let max = r.max.unwrap_or(MAX_RUNS as u64);
@@ -2628,7 +2846,8 @@ impl Ctx<'_> {
                 // Known values are filled in; other `${...}` are the
                 // shell's own variables and stay as they are.
                 let command = substitute(command, &|n| {
-                    lookup(&self.values, self.opts, n).or_else(|| Some(format!("${{{n}}}")))
+                    lookup(&self.values, self.opts, self.run_id, n)
+                        .or_else(|| Some(format!("${{{n}}}")))
                 })
                 .unwrap_or_else(|_| command.clone());
                 let dir = match folder {
@@ -2711,6 +2930,7 @@ impl Ctx<'_> {
             resume_from: None,
             result_rows: self.rows.clone(),
             capture: None,
+            fail_on_rejected: self.opts.fail_on_rejected,
         })
     }
 }
@@ -3071,7 +3291,13 @@ mod tests {
 name = "query"
 type = "sql"
 url = "snowflake://"
-sql = "SELECT 1"
+sql = """
+EXECUTE IMMEDIATE $$
+BEGIN
+  RETURN 1;
+END;
+$$
+"""
 "#,
         )
         .unwrap();
@@ -3083,12 +3309,24 @@ sql = "SELECT 1"
 name = "query"
 type = "sql"
 url = "snowflake://"
-sql = "SELECT * FROM HOPPIN_NONEXISTENT_TEST_TABLE"
+sql = """
+EXECUTE IMMEDIATE $$
+DECLARE
+  expected_failure EXCEPTION (-20001, 'hoppin test');
+BEGIN
+  RAISE expected_failure;
+EXCEPTION
+  WHEN OTHER THEN
+    RAISE;
+END;
+$$
+"""
 "#,
         )
         .unwrap();
         let result = run(&invalid, &RunOptions::default()).unwrap();
         assert!(!result.ok);
+        assert!(result.actions[0].message.contains("hoppin test"));
     }
 
     #[test]
@@ -3441,5 +3679,57 @@ mod file_tests {
         );
         assert!(dir.join("del/sub/c.txt").exists() && !dir.join("del/sub/b.csv").exists());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+/// Only an absent entry in a readable directory is treated as missing.
+fn checked_files(path: &Path, nonempty: bool) -> Result<bool, String> {
+    let error =
+        |path: &Path, message: &dyn std::fmt::Display| format!("{}: {message}", path.display());
+    let check = |path: &Path, metadata: std::fs::Metadata| {
+        if nonempty && (!metadata.is_file() || metadata.len() == 0) {
+            Err(error(path, &"expected a nonempty regular file"))
+        } else {
+            Ok(())
+        }
+    };
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let name = path.file_name().and_then(|name| name.to_str());
+    if let Some(pattern) = name.filter(|name| name.contains(['*', '?'])) {
+        let mut found = false;
+        for entry in std::fs::read_dir(parent).map_err(|e| error(parent, &e))? {
+            let entry = entry.map_err(|e| error(parent, &e))?;
+            if entry
+                .file_name()
+                .to_str()
+                .is_some_and(|name| wildcard(pattern, name))
+            {
+                let path = entry.path();
+                check(
+                    &path,
+                    std::fs::metadata(&path).map_err(|e| error(&path, &e))?,
+                )?;
+                found = true;
+            }
+        }
+        return Ok(found);
+    }
+    match std::fs::metadata(path) {
+        Ok(metadata) => {
+            check(path, metadata)?;
+            Ok(true)
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            if std::fs::symlink_metadata(path).is_ok() {
+                return Err(error(path, &e));
+            }
+            // A missing or inaccessible directory/share is an operational error.
+            std::fs::read_dir(parent).map_err(|e| error(parent, &e))?;
+            Ok(false)
+        }
+        Err(e) => Err(error(path, &e)),
     }
 }

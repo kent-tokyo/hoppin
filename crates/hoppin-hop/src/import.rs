@@ -107,6 +107,7 @@ pub fn convert(
     let mut db = DbCtx {
         project,
         folder,
+        connection_variables: env_values.iter().chain(&config).cloned().collect(),
         urls: Vec::new(),
         fed: file.enabled_hops().map(|h| h.to.clone()).collect(),
         incoming: {
@@ -119,6 +120,27 @@ pub fn convert(
             }
             m
         },
+        once_triggers: file
+            .steps
+            .iter()
+            .filter_map(|step| {
+                let mut incoming = file.enabled_hops().filter(|hop| hop.to == step.name);
+                let source = file.step(&incoming.next()?.from)?;
+                (incoming.next().is_none()
+                    && file.enabled_hops().all(|hop| hop.to != source.name)
+                    && source.type_id == "RowGenerator"
+                    && yes(&source.element, "never_ending") != Some(true)
+                    && source
+                        .element
+                        .text_of("limit")
+                        .is_some_and(|v| v.trim() == "1")
+                    && source
+                        .element
+                        .child("fields")
+                        .is_none_or(|fields| fields.children_named("field").next().is_none()))
+                .then(|| step.name.clone())
+            })
+            .collect(),
         integer_fields: integer_fields(file),
         mapping_paths: Vec::new(),
     };
@@ -923,12 +945,16 @@ fn data_set_output(s: &Step, db: &DbCtx) -> Result<Vec<StepDef>, String> {
             name: named(&s.name, "columns"),
             kind: StepKind::Select {
                 columns: fields.into_iter().map(|f| f.0).collect(),
+                keep_unspecified: false,
             },
             note: None,
         },
         StepDef {
             name: s.name.clone(),
             kind: StepKind::CsvOutput {
+                quote_all: false,
+                null_token: None,
+                min_rows: 0,
                 file: rel.to_string_lossy().replace('\\', "/"),
                 encoding: Some("utf-8".into()),
                 delimiter: Some(",".into()),
@@ -944,6 +970,7 @@ fn data_set_input(s: &Step, db: &DbCtx) -> Result<Vec<StepDef>, String> {
     let mut out = vec![StepDef {
         name: s.name.clone(),
         kind: StepKind::CsvInput {
+            null_values: None,
             file: rel.to_string_lossy().replace('\\', "/"),
             encoding: Some("utf-8".into()),
             delimiter: Some(",".into()),
@@ -1002,8 +1029,10 @@ pub(crate) struct DbCtx<'a> {
     pub(crate) folder: &'a Path,
     /// (parameter, default URL) in the order met.
     pub(crate) urls: Vec<(String, String)>,
+    pub(crate) connection_variables: Vec<(String, String)>,
     /// Transforms with an incoming hop.
     pub(crate) fed: std::collections::HashSet<String>,
+    pub(crate) once_triggers: std::collections::HashSet<String>,
     /// The transforms each transform reads from, in hop order.
     pub(crate) incoming: std::collections::HashMap<String, Vec<String>>,
     /// Fields an input of the pipeline declares as Integer (Hop's group
@@ -1038,7 +1067,14 @@ impl DbCtx<'_> {
         if self.urls.iter().any(|(p, _)| *p == param) {
             return Ok(format!("${{{param}}}"));
         }
-        let conn = self.project.connections.iter().find(|c| c.name == name);
+        let resolved = hoppin_engine::definition::substitute(name, &|key| {
+            self.connection_variables
+                .iter()
+                .find(|(k, _)| k == key)
+                .map(|(_, value)| value.clone())
+        })
+        .unwrap_or_else(|_| name.to_string());
+        let conn = self.project.connections.iter().find(|c| c.name == resolved);
         let Some(conn) = conn else {
             notes.push(format!(
                 "connection `{name}` was not found under metadata/rdbms; set {param} (for example postgres://user:password@host:5432/db)"
@@ -1046,6 +1082,10 @@ impl DbCtx<'_> {
             self.urls.push((param.clone(), String::new()));
             return Ok(format!("${{{param}}}"));
         };
+        if conn.database.eq_ignore_ascii_case("snowflake") {
+            self.urls.push((param.clone(), "snowflake://".into()));
+            return Ok(format!("${{{param}}}"));
+        }
         let json: serde_json::Value = std::fs::read_to_string(&conn.file)
             .ok()
             .and_then(|t| serde_json::from_str(&t).ok())
@@ -1631,6 +1671,7 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
             let mut steps = with_field_names(
                 s,
                 StepKind::CsvInput {
+                    null_values: None,
                     headers: Vec::new(),
                     file,
                     encoding: e.text_of("encoding").map(str::to_string),
@@ -1705,6 +1746,7 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
             with_field_names(
                 s,
                 StepKind::CsvInput {
+                    null_values: None,
                     headers: Vec::new(),
                     file: file.clone(),
                     encoding: e.text_of("encoding").map(str::to_string),
@@ -2003,8 +2045,10 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
             if yes(e, "header") == Some(false) {
                 note("Hoppin always writes a header row".into());
             }
-            if yes(e, "enclosure_forced") == Some(true) {
-                note("quotes are only written where needed".into());
+            let quote_all =
+                yes(e, "enclosure_forced") == Some(true) || yes(e, "force_enclosure") == Some(true);
+            if e.raw_text_of("enclosure").is_some_and(|v| v != "\"") {
+                note("TextFileOutput enclosure differs from Hoppin’s double quotes; check the CSV format".into());
             }
             let mut out = Vec::new();
             let fields: Vec<String> = e
@@ -2019,13 +2063,19 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
                 note("number and date formats of the output fields are not applied (values are written as read or cast)".into());
                 out.push(StepDef {
                     name: named(&s.name, "columns"),
-                    kind: StepKind::Select { columns: fields },
+                    kind: StepKind::Select {
+                        columns: fields,
+                        keep_unspecified: false,
+                    },
                     note: None,
                 });
             }
             out.push(StepDef {
                 name: s.name.clone(),
                 kind: StepKind::CsvOutput {
+                    quote_all,
+                    null_token: None,
+                    min_rows: 0,
                     file,
                     encoding: e.text_of("encoding").map(str::to_string),
                     delimiter: e.text_of("separator").map(str::to_string),
@@ -2126,7 +2176,10 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
                 note("Parquet column types follow Hoppin's types (decimal, integer, date, ...); add a cast step to change one".into());
                 out.push(StepDef {
                     name: named(&s.name, "columns"),
-                    kind: StepKind::Select { columns: keep },
+                    kind: StepKind::Select {
+                        columns: keep,
+                        keep_unspecified: false,
+                    },
                     note: None,
                 });
             }
@@ -2423,7 +2476,7 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
                 },
             )))
         }
-        "ExecSql" => {
+        "ExecSql" | "ExecSQL" => {
             let each = yes(e, "execute_each_row") == Some(true);
             let conn = s
                 .connection
@@ -2446,10 +2499,9 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
                     ));
                     text
                 }
-                None => e.text_of("sql").unwrap_or("").to_string(),
+                None => e.raw_text_of("sql").unwrap_or("").to_string(),
             };
-            let sql = sql.trim().to_string();
-            if sql.is_empty() {
+            if sql.trim().is_empty() {
                 return Err("the SQL is empty".into());
             }
             let params: Vec<String> = e
@@ -2471,11 +2523,29 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
                     .map(str::to_string)
             };
             let url = db.url(conn, notes)?;
+            let snowflake = db
+                .urls
+                .iter()
+                .any(|(key, value)| value == "snowflake://" && url == format!("${{{key}}}"));
+            let single_statement = yes(e, "single_statement") == Some(true);
+            if single_statement && !snowflake && sql.contains("$$") {
+                return Err("dollar-quoted ExecSQL needs a resolved Snowflake connection".into());
+            }
+            if snowflake
+                && (!params.is_empty() && single_statement
+                    || ["insert_field", "update_field", "delete_field", "read_field"]
+                        .iter()
+                        .any(|key| count(key).is_some()))
+            {
+                return Err("Snowflake ExecSQL cannot import bound arguments in single-statement mode or row-count columns".into());
+            }
             let mut o = hoppin_engine::db_query::DbQueryOptions {
                 url,
                 query: sql,
                 params,
                 execute: true,
+                single_statement: snowflake && single_statement,
+                literal_sql: yes(e, "replace_variables") == Some(false),
                 inserted: count("insert_field"),
                 updated: count("update_field"),
                 deleted: count("delete_field"),
@@ -2486,16 +2556,16 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
                 return one(StepKind::DbQuery(Box::new(o)));
             }
             // Once, before any row: Hop sends one row with the counts.
-            if db.fed.contains(&s.name) {
-                return Err(
-                    "runs once while rows come in; not supported yet (tick “execute for each row” or remove the incoming hop)"
-                        .into(),
-                );
-            }
             if !o.params.is_empty() {
                 return Err("arguments need “execute for each row”".into());
             }
             o.drop_input = true;
+            if db.fed.contains(&s.name) {
+                if !db.once_triggers.contains(&s.name) {
+                    return Err("one-time ExecSQL needs a single un-fed RowGenerator with no fields and limit = 1".into());
+                }
+                return one(StepKind::DbQuery(Box::new(o)));
+            }
             Ok(vec![
                 StepDef {
                     name: named(&s.name, "start"),
@@ -2788,7 +2858,10 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
                 if !keep.is_empty() {
                     out.push(StepDef {
                         name: named(&s.name, "fields"),
-                        kind: StepKind::Select { columns: keep },
+                        kind: StepKind::Select {
+                            columns: keep,
+                            keep_unspecified: false,
+                        },
                         note: None,
                     });
                 }
@@ -2807,6 +2880,8 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
                     stage_url: None,
                     url: db.url(conn, notes)?,
                     table,
+                    min_rows: 0,
+                    work_table: None,
                     truncate: yes(e, "truncate") == Some(true),
                     mode: None,
                     keys: Vec::new(),
@@ -2902,7 +2977,10 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
             if !keep.is_empty() {
                 out.push(StepDef {
                     name: named(&s.name, "fields"),
-                    kind: StepKind::Select { columns: keep },
+                    kind: StepKind::Select {
+                        columns: keep,
+                        keep_unspecified: false,
+                    },
                     note: None,
                 });
             }
@@ -2920,6 +2998,8 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
                     stage_url: None,
                     url: db.url(conn, notes)?,
                     table,
+                    min_rows: 0,
+                    work_table: None,
                     truncate,
                     mode,
                     keys: Vec::new(),
@@ -3065,7 +3145,10 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
             }
             let mut out = vec![StepDef {
                 name: named(&s.name, "fields"),
-                kind: StepKind::Select { columns: keep },
+                kind: StepKind::Select {
+                    columns: keep,
+                    keep_unspecified: false,
+                },
                 note: None,
             }];
             if !rename.is_empty() {
@@ -3111,6 +3194,8 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
                     stage_url: None,
                     url: db.url(conn, notes)?,
                     table,
+                    min_rows: 0,
+                    work_table: None,
                     truncate: false,
                     mode: Some(mode),
                     keys: keys.into_iter().map(|(_, c)| c).collect(),
@@ -3417,9 +3502,21 @@ fn select_values(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>, Stri
             }
         }
         push("copies", StepKind::Calc { columns: calc });
-        push("select", StepKind::Select { columns: targets });
-    } else if !select.is_empty() && !unspecified {
-        push("", StepKind::Select { columns: select });
+        push(
+            "select",
+            StepKind::Select {
+                columns: targets,
+                keep_unspecified: false,
+            },
+        );
+    } else if !select.is_empty() {
+        push(
+            "",
+            StepKind::Select {
+                columns: select,
+                keep_unspecified: unspecified,
+            },
+        );
     }
     if !remove.is_empty() {
         push("remove", StepKind::Remove { columns: remove });
@@ -4208,7 +4305,9 @@ fn simple_mapping(
         project: db.project,
         folder: &folder,
         urls: std::mem::take(&mut db.urls),
+        connection_variables: db.connection_variables.clone(),
         fed: hops.iter().map(|h| h.to.clone()).collect(),
+        once_triggers: Default::default(),
         incoming: Default::default(),
         integer_fields: db.integer_fields.clone(),
         mapping_paths: {
@@ -4781,7 +4880,10 @@ fn property_input(s: &Step) -> Result<Vec<StepDef>, String> {
         } else {
             named(&s.name, "columns")
         },
-        kind: StepKind::Select { columns: cols },
+        kind: StepKind::Select {
+            columns: cols,
+            keep_unspecified: false,
+        },
         note: None,
     });
     if !renames.is_empty() {
@@ -4946,7 +5048,10 @@ fn load_file_input(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>, St
         } else {
             named(&s.name, "columns")
         },
-        kind: StepKind::Select { columns: cols },
+        kind: StepKind::Select {
+            columns: cols,
+            keep_unspecified: false,
+        },
         note: None,
     });
     if !renames.is_empty() {
@@ -6853,6 +6958,48 @@ mod tests {
     }
 
     #[test]
+    fn execsql_imports_one_trigger_with_a_variable_snowflake_connection() {
+        let sql = "EXECUTE IMMEDIATE $$ BEGIN RETURN 1; END; $$";
+        let xml = format!(
+            r#"<pipeline>
+<info><name>execute_once</name></info>
+<order><hop><from>trigger</from><to>sql</to><enabled>Y</enabled></hop></order>
+<transform><name>trigger</name><type>RowGenerator</type><fields/><limit>1</limit></transform>
+<transform><name>sql</name><type>ExecSQL</type><connection>${{CONN}}</connection>
+<sql>{sql}</sql><execute_each_row>N</execute_each_row>
+<single_statement>Y</single_statement><replace_variables>Y</replace_variables>
+</transform></pipeline>"#
+        );
+        let parsed = HopFile::parse(xml.as_bytes()).unwrap();
+        let project = Project {
+            connections: vec![crate::project::Connection {
+                name: "finance".into(),
+                database: "SNOWFLAKE".into(),
+                file: "unused.json".into(),
+            }],
+            ..Project::default()
+        };
+        let vars = [("CONN".into(), "finance".into())];
+        let def = convert(&parsed, &project, Path::new(""), &vars)
+            .unwrap()
+            .definition;
+        let def = hoppin_engine::definition::parse(&def.to_toml()).unwrap();
+        assert!(
+            def.parameters
+                .contains(&("CONN_URL".into(), "snowflake://".into()))
+        );
+        assert_eq!(def.steps.len(), 2);
+        assert!(matches!(&def.steps[1].kind, StepKind::DbQuery(opts)
+            if opts.execute && opts.single_statement && opts.query == sql));
+        let unsupported = HopFile::parse(xml.replace("<limit>1", "<limit>2").as_bytes()).unwrap();
+        assert!(
+            convert(&unsupported, &project, Path::new(""), &vars)
+                .unwrap_err()
+                .contains("limit = 1")
+        );
+    }
+
+    #[test]
     fn oracle_connections_use_the_service_name() {
         let dir = std::env::temp_dir().join(format!("hoppin-ora-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -6875,7 +7022,9 @@ mod tests {
             project: &project,
             folder: Path::new(""),
             urls: vec![],
+            connection_variables: Vec::new(),
             fed: Default::default(),
+            once_triggers: Default::default(),
             incoming: Default::default(),
             integer_fields: Default::default(),
             mapping_paths: Vec::new(),

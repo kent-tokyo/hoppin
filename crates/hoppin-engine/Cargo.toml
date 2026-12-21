@@ -24,6 +24,7 @@ hoppin-excel.workspace = true
 hoppin-db.workspace = true
 hoppin-snowflake.workspace = true
 chrono.workspace = true
+chrono-tz.workspace = true
 fastrand = "2"
 tokio = { version = "1", features = ["rt", "net", "time", "io-util"] }
 toml = { version = "1", features = ["preserve_order"] }
