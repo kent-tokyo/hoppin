@@ -11,7 +11,7 @@ English | [Japanese](README_ja.md) | [Simplified Chinese](README_zh-Hans.md)
 
 **Lightweight, fast ETL in a single binary.** Hoppin is an ETL tool written in Rust and a migration target for Apache Hop: it loads CSV, Excel, JSON, Parquet, databases and REST APIs into Snowflake, PostgreSQL, MySQL, SQL Server, Oracle and more, runs pipelines and workflows imported from Hop, and reloads a chosen period of data safely. It reads business files in any encoding, with first-class support for Chinese, Japanese and Korean data.
 
-> Hoppin is in development (0.x; the current release is 0.8.8). Everything below works today unless it is marked as a preview; see [ROADMAP.md](ROADMAP.md) for what comes next and [CHANGELOG.md](CHANGELOG.md) for what changed in each release.
+> Hoppin is in development (0.x; the current release is 0.8.9). Everything below works today unless it is marked as a preview; see [ROADMAP.md](ROADMAP.md) for what comes next and [CHANGELOG.md](CHANGELOG.md) for what changed in each release.
 
 ## Why Hoppin
 
@@ -184,6 +184,8 @@ For an initial Pentaho Data Integration migration, `hoppin kettle analyze --json
 
 
 Check a whole project with `hoppin hop import --dry-run --json ./hop-project` before writing converted files. See the [project import guide](docs/hop-project-compatibility.ja.md) and [Snowflake migration guide](docs/hop-snowflake-migration-safety.ja.md) (Japanese).
+
+For production migration, review the [Hop import policies](docs/hop-migration.md#reviewed-import-policies) and compare the [CSV results](docs/compare-csv.md) and [saved execution reports](docs/compare-runs.md). The [Snowflake migration guide](docs/hop-snowflake-migration-safety.ja.md) covers staged replacements and post-failure checks (Japanese).
 
 ## Web UI (preview)
 

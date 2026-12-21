@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.8.9] - 2026-12-22
+
+### Added
+
+- Compare saved pipeline and workflow execution reports with `hoppin compare-runs`. It checks execution order, statuses, and available row counts without rerunning either job. CSV comparison adds explicit encodings, per-column NULL rules, required columns, and report limits. [Execution report comparison](https://github.com/kent-tokyo/hoppin/blob/v0.8.9/docs/compare-runs.md) · [CSV comparison](https://github.com/kent-tokyo/hoppin/blob/v0.8.9/docs/compare-csv.md) ([#371], [#377], [#378]).
+- Apply reviewed Hop import policies for guarded CSV inputs, selected fallback workflows, strict date/year checks, and replacement of designated SQL calls with staged Snowflake loads. A CSV manifest can require named files and per-file input counts. [Project import guide (Japanese)](https://github.com/kent-tokyo/hoppin/blob/v0.8.9/docs/hop-project-compatibility.ja.md) ([#368], [#384], [#385], [#391]).
+- Validate staged Snowflake COPY results by file, including expected row counts, before committing supported loads. The staged replacement action validates the declared update and carries out the designated changes in one transaction. Confirm uncertain commits before retrying. [Snowflake connector](https://github.com/kent-tokyo/hoppin/blob/v0.8.9/docs/snowflake.md) · [Migration safeguards (Japanese)](https://github.com/kent-tokyo/hoppin/blob/v0.8.9/docs/hop-snowflake-migration-safety.ja.md) ([#386], [#387], [#388], [#389], [#390], [#391]).
+
+### Changed
+
+- Preserve more Apache Hop input and output settings, including CSV quoting, NULL and formatting options, and separate XLSX readers for POI and SAX_POI configurations. Import supported JavaScript string operations, literal regular expressions, and row-status conditions. Unsupported or unverified settings still produce diagnostics. [Hop migration reference](https://github.com/kent-tokyo/hoppin/blob/v0.8.9/docs/hop-migration.md) ([#368], [#369], [#370], [#372], [#373], [#374], [#375], [#376], [#383]).
+- Update the packaged CLI guide with examples for the general ETL workflow and links to migration and comparison guides ([#367]).
+
+### Hop compatibility check
+
+On the pinned public Hop corpus, 1,008 of 2,522 definitions were importable. Compared with the v0.8.3 and v0.8.4 baselines, 82 previously importable definitions became partial. The stricter checks reject configurations such as typed Text File Input fields or output formatting that the importer cannot preserve. In the fixed output cohort, 80 of 89 cases matched and nine could not be run. Four of those nine previously matched and now stop at Text File Input validation. See [the compatibility report](https://github.com/kent-tokyo/hoppin/blob/v0.8.9/docs/compatibility-reports.md#v089-hop-corpus-results).
+
 ## [0.8.8] - 2026-12-21
 
 ### Added
@@ -870,6 +887,7 @@ First published release (`hoppin` (CLI, `cargo install hoppin`), `hoppin-core`, 
 - `--on-missing delete`: months with no file are now deleted without being required in the stage checks, so the run no longer aborts; a run where every month is cleared skips the stage entirely. Cleared months are recorded in the new `cleared_periods` history column ([#7])
 
 [Unreleased]: https://github.com/kent-tokyo/hoppin/compare/v0.8.7...HEAD
+[0.8.9]: https://github.com/kent-tokyo/hoppin/compare/v0.8.8...v0.8.9
 [0.8.8]: https://github.com/kent-tokyo/hoppin/compare/v0.8.7...v0.8.8
 [0.8.7]: https://github.com/kent-tokyo/hoppin/compare/v0.8.6...v0.8.7
 [0.8.4]: https://github.com/kent-tokyo/hoppin/compare/v0.8.3...v0.8.4
@@ -1114,3 +1132,24 @@ First published release (`hoppin` (CLI, `cargo install hoppin`), `hoppin-core`, 
 [#363]: https://github.com/kent-tokyo/hoppin/pull/363
 [#364]: https://github.com/kent-tokyo/hoppin/pull/364
 [#365]: https://github.com/kent-tokyo/hoppin/pull/365
+[#367]: https://github.com/kent-tokyo/hoppin/pull/367
+[#368]: https://github.com/kent-tokyo/hoppin/pull/368
+[#369]: https://github.com/kent-tokyo/hoppin/pull/369
+[#370]: https://github.com/kent-tokyo/hoppin/pull/370
+[#371]: https://github.com/kent-tokyo/hoppin/pull/371
+[#372]: https://github.com/kent-tokyo/hoppin/pull/372
+[#373]: https://github.com/kent-tokyo/hoppin/pull/373
+[#374]: https://github.com/kent-tokyo/hoppin/pull/374
+[#375]: https://github.com/kent-tokyo/hoppin/pull/375
+[#376]: https://github.com/kent-tokyo/hoppin/pull/376
+[#377]: https://github.com/kent-tokyo/hoppin/pull/377
+[#378]: https://github.com/kent-tokyo/hoppin/pull/378
+[#383]: https://github.com/kent-tokyo/hoppin/pull/383
+[#384]: https://github.com/kent-tokyo/hoppin/pull/384
+[#385]: https://github.com/kent-tokyo/hoppin/pull/385
+[#386]: https://github.com/kent-tokyo/hoppin/pull/386
+[#387]: https://github.com/kent-tokyo/hoppin/pull/387
+[#388]: https://github.com/kent-tokyo/hoppin/pull/388
+[#389]: https://github.com/kent-tokyo/hoppin/pull/389
+[#390]: https://github.com/kent-tokyo/hoppin/pull/390
+[#391]: https://github.com/kent-tokyo/hoppin/pull/391
