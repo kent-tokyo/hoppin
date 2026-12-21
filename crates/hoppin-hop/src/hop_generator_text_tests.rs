@@ -64,6 +64,18 @@ fn legacy_generator_values_require_opt_in_and_reject_conflicts() {
     assert!(!legacy.notes.join("\n").contains("test"));
     std::fs::write(
         &file,
+        xml.replace("<nullif/>", r#"<nullif> {"text":"test"} </nullif>"#),
+    )
+    .unwrap();
+    let equal = import::import(&file, &[]).unwrap();
+    assert!(
+        !equal
+            .notes
+            .iter()
+            .any(|note| note.contains("value element"))
+    );
+    std::fs::write(
+        &file,
         xml.replace("<nullif/>", "<nullif>different</nullif>"),
     )
     .unwrap();

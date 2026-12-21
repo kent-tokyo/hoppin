@@ -14,9 +14,39 @@ hoppin hop import --json --env environment.json ./project
 
 RowGeneratorの文字列が標準の `nullif` ではなく `value` にある場合、解析とインポートは列名を報告する。生成元の互換形式であることを確認した場合は `hop import --generator-value` を指定すると、その値を読み込む。両方に異なる値がある場合、明示的な空文字指定がある場合、文字列以外の型で `value` を使う場合は変換を停止する。
 
-`hop import --guard-csv` はCSV出力に `min-rows = 1`、対象パイプラインとワークフロー内の子パイプラインに `fail-on-rejected = true` を設定する。適用内容は `--dry-run --json` で確認できる。CSV出力と即時の外部更新が混在する場合や複数の出力がある場合は変換を停止する。予備の切替とS3キーの実行ID別分離はこのオプションでは設定されない。
+`hop import --guard-csv` はCSV出力に `min-rows = 1`、対象パイプラインと、そのパイプラインを呼び出すワークフローのアクションに `fail-on-rejected = true` を設定する。適用内容は `--dry-run --json` で確認できる。CSV出力と即時の外部更新が混在する場合や複数の出力がある場合は変換を停止する。予備の切替とS3キーの実行ID別分離はこのオプションでは設定されない。
 
 安全設定付きの一括変換で一つでも変換できない定義があれば、TOMLの書込みを行わない。JSONの `not_written` は、変換はできたが別の定義が失敗したため書き出さなかったことを示す。既存のTOMLを安全設定付きの変換結果として再利用する場合は、`--force` で全対象を再変換する。
+
+単独COPYの予備処理は、対象の組をJSONで指定して変換できる。ファイル名はプロジェクトフォルダーからの相対パスとする。
+
+```json
+{
+  "pairs": [{
+    "workflow": "workflows/load.hwf",
+    "primary": "主変換",
+    "fallback": "予備変換",
+    "primary_pipeline": "pipelines/main.hpl",
+    "fallback_pipeline": "pipelines/backup.hpl",
+    "sql_action": "取込",
+    "sql_pipeline": "pipelines/copy.hpl",
+    "published_uri": "s3://example-bucket/runs/${HOPPIN_WORKFLOW_RUN_ID}/data.csv"
+  }]
+}
+```
+
+```text
+hoppin hop import --fallback-policy fallback.json --dry-run --json ./project
+hoppin hop import --fallback-policy fallback.json --json ./project
+```
+
+主と予備はそれぞれ実行ID付きの別の一時CSVに書き、最低1行と不良行なしを確認する。成功した候補だけを、実行ID付きS3キーに条件付きで公開する。公開に成功した場合だけ取込を実行する。元のCOPYが引用したS3 URIを参照している場合は、公開したURIを渡すように変換する。公開が失敗した場合と両方の候補が失敗した場合は取込へ進まない。
+
+単独COPYはSnowflakeのトランザクションで実行する。COPY直後にクエリIDとファイル別結果を取得し、対象が公開した1ファイルで、読取・取込件数が候補の出力件数と一致し、エラーが0件である場合だけコミットする。0件、部分取込、別ファイル、件数不一致はロールバックする。コミット応答を確認できなかった場合は、結果が不明として失敗を返す。
+
+予備の失敗後に通知を行う場合、同じ組に `"notification_action": "通知"` と `"notification_pipeline": "pipelines/notify.hpl"` を追加する。通知の成功時と失敗時が同じABORTへ進む接続を確認し、通信エラーとHTTP非2xx応答を通知の失敗として記録する。通知先や本文は診断に出さない。
+
+現在の自動構成は、主の失敗先が予備、両方の成功先が同じSQLである接続と、単独COPYのSQLを対象とする。複数COPY、DELETEやUPDATEを含むスクリプト、判断できない複数分岐は変換を停止して報告する。公開URIのS3オブジェクトキーには `HOPPIN_WORKFLOW_RUN_ID` を含める。年月などの変数も指定でき、実行時に展開したURIを公開前に検査し、公開した同一URIをCOPYに渡す。実行に成功した候補のローカル一時CSVは残るため、運用側で不要になった実行IDの一時フォルダーを削除する。
 
 接続メタデータがない場合、インポートの環境ファイルに明示割当を指定できる。
 

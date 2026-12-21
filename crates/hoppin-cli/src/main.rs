@@ -20,6 +20,7 @@ mod excel_convert;
 mod format_opts;
 mod git_cmd;
 mod hop_cmd;
+mod hop_fallback;
 mod kettle_cmd;
 mod load_columns;
 mod mcp;

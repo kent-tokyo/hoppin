@@ -2210,6 +2210,7 @@ fn map_text(k: &StepKind, f: &mut impl FnMut(&str) -> String) -> StepKind {
         }
         StepKind::DbQuery(d) => StepKind::DbQuery(Box::new(crate::db_query::DbQueryOptions {
             url: f(&d.url),
+            copy_expected_rows: o(&d.copy_expected_rows, f),
             query: if d.literal_sql {
                 d.query.clone()
             } else {

@@ -7,7 +7,7 @@ hoppin hop: Apache Hop projects (.hpl pipelines, .hwf workflows)
 
 Usage:
   hoppin hop analyze [--env FILE]... [--json] <project folder | file.hpl | file.hwf>
-  hoppin hop import  [--env FILE]... [-o FILE] [--force] [--json] [--dry-run] [--generator-value] [--guard-csv]
+  hoppin hop import  [--env FILE]... [-o FILE] [--force] [--json] [--dry-run] [--generator-value] [--guard-csv] [--fallback-policy FILE]
                      <project folder | file.hpl | file.hwf | unit-test.json>
   hoppin hop compare [--env FILE]... [--param NAME=VALUE]... [--ignore-order]
                      (--hop HOP_FOLDER | --hop-output FILE) <file.hpl> [-- HOP_ARGS...]
@@ -50,6 +50,7 @@ Options:
                Conflicting nullif or set_empty_string settings stop import.
   --guard-csv  require at least one row in CSV outputs and fail child
                pipelines on rejected rows.
+  --fallback-policy FILE  stage and publish explicitly selected fallback pairs.
   --json       the report as JSON
   --param NAME=VALUE  a pipeline parameter, for both runs
   --ignore-order      sort both outputs before comparing (Hop may change the
@@ -124,6 +125,7 @@ fn import(args: &[String]) -> Result<u8, String> {
     let mut dry_run = false;
     let mut generator_value = false;
     let mut guard_csv = false;
+    let mut fallback_config: Option<PathBuf> = None;
     let mut json = false;
     let mut path: Option<PathBuf> = None;
     let mut it = args.iter();
@@ -137,6 +139,12 @@ fn import(args: &[String]) -> Result<u8, String> {
             "--dry-run" => dry_run = true,
             "--generator-value" => generator_value = true,
             "--guard-csv" => guard_csv = true,
+            "--fallback-policy" => {
+                fallback_config = Some(PathBuf::from(
+                    it.next().ok_or("--fallback-policy needs a JSON file")?,
+                ));
+                guard_csv = true;
+            }
             "--json" => json = true,
             "-o" | "--output" => {
                 out = Some(PathBuf::from(it.next().ok_or("-o needs a file name")?))
@@ -164,6 +172,26 @@ fn import(args: &[String]) -> Result<u8, String> {
         Some(hoppin_core::paths::canonicalize(&path).map_err(|e| e.to_string())?)
     } else {
         None
+    };
+    let fallback_policy = fallback_config
+        .as_ref()
+        .map(|config| {
+            let root = root
+                .as_ref()
+                .ok_or("--fallback-policy requires a project folder")?;
+            crate::hop_fallback::Policy::load(root, config, &env, generator_value)
+        })
+        .transpose();
+    let fallback_policy = match fallback_policy {
+        Ok(policy) => policy,
+        Err(error) if json => {
+            println!(
+                "{}",
+                serde_json::json!({ "ok": false, "dry_run": dry_run, "error": error })
+            );
+            return Ok(1);
+        }
+        Err(error) => return Err(error),
     };
     let mut queue = Vec::new();
     if let Some(root) = &root {
@@ -223,8 +251,13 @@ fn import(args: &[String]) -> Result<u8, String> {
                 }
                 return Ok(("kept", Vec::new(), Vec::new()));
             }
-            let (text, notes, count, runs) =
-                import_definition(&src, &env, generator_value, guard_csv)?;
+            let (text, notes, count, runs) = import_definition(
+                &src,
+                &env,
+                generator_value,
+                guard_csv,
+                fallback_policy.as_ref(),
+            )?;
             if !dry_run {
                 if guard_csv {
                     pending_writes.push((src.clone(), dst.clone(), text, notes.clone(), count));
@@ -328,6 +361,7 @@ fn import_definition(
     env: &[PathBuf],
     generator_value: bool,
     guard_csv: bool,
+    fallback_policy: Option<&crate::hop_fallback::Policy>,
 ) -> Result<(String, Vec<String>, String, Vec<PathBuf>), String> {
     if hoppin_hop::import_test::is_unit_test(src) {
         let i = hoppin_hop::import_test::import_test(src)?;
@@ -381,6 +415,9 @@ fn import_definition(
                     }
                 }
             }
+            if let Some(policy) = fallback_policy {
+                policy.pipeline(src, &mut i.definition, &mut i.notes)?;
+            }
             let count = format!("{} steps", i.definition.steps.len());
             Ok((i.definition.to_toml(), i.notes, count, Vec::new()))
         }
@@ -395,12 +432,68 @@ fn import_definition(
                         "guarded import requires every child definition to be resolved".into(),
                     );
                 }
+                let folder = src
+                    .canonicalize()
+                    .map_err(|e| e.to_string())?
+                    .parent()
+                    .ok_or("workflow has no parent directory")?
+                    .to_owned();
+                let mut child_csv_cache = std::collections::HashMap::new();
+                let mut sources = std::collections::HashMap::new();
+                for source in &i.runs {
+                    if source
+                        .extension()
+                        .is_some_and(|ext| ext.eq_ignore_ascii_case("hpl"))
+                    {
+                        sources.insert(crate::hop_fallback::source_output_path(source)?, source);
+                    }
+                }
+                let mut guarded = Vec::new();
+                for action in &i.definition.actions {
+                    if matches!(
+                        action.kind,
+                        hoppin_engine::workflow::ActionKind::Pipeline { .. }
+                    ) {
+                        let output = crate::hop_fallback::action_output_path(
+                            &i.definition,
+                            &folder,
+                            &action.name,
+                        )?;
+                        let source = sources.get(&output).ok_or_else(|| {
+                            format!(
+                                "{}: guarded import cannot resolve the child pipeline",
+                                action.name
+                            )
+                        })?;
+                        let has_csv = if let Some(cached) = child_csv_cache.get(*source) {
+                            *cached
+                        } else {
+                            let child = hoppin_hop::import::import_with_generator_values(
+                                source,
+                                env,
+                                generator_value,
+                            )?;
+                            let has_csv = child.definition.steps.iter().any(|step| {
+                                matches!(
+                                    step.kind,
+                                    hoppin_engine::definition::StepKind::CsvOutput { .. }
+                                )
+                            });
+                            child_csv_cache.insert((*source).clone(), has_csv);
+                            has_csv
+                        };
+                        if has_csv {
+                            guarded.push(action.name.clone());
+                        }
+                    }
+                }
                 for action in &mut i.definition.actions {
-                    if let hoppin_engine::workflow::ActionKind::Pipeline {
-                        fail_on_rejected,
-                        wait,
-                        ..
-                    } = &mut action.kind
+                    if guarded.contains(&action.name)
+                        && let hoppin_engine::workflow::ActionKind::Pipeline {
+                            fail_on_rejected,
+                            wait,
+                            ..
+                        } = &mut action.kind
                     {
                         if *wait != hoppin_engine::workflow::ChildWait::UntilFinished {
                             return Err(format!(
@@ -415,6 +508,9 @@ fn import_definition(
                         ));
                     }
                 }
+            }
+            if let Some(policy) = fallback_policy {
+                policy.workflow(src, &mut i.definition, &mut i.notes)?;
             }
             let count = format!("{} actions", i.definition.actions.len());
             Ok((i.definition.to_toml(), i.notes, count, i.runs))

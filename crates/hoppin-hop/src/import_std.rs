@@ -732,8 +732,9 @@ fn grid(s: &Step, notes: &mut Vec<String>) -> Result<Vec<StepDef>, String> {
             ));
         }
         if s.type_id == "RowGenerator"
-            && f.raw_text_of("value")
-                .is_some_and(|value| !value.is_empty())
+            && f.raw_text_of("value").is_some_and(|value| {
+                f.raw_text_of("nullif") != Some(value) || flag(f, "set_empty_string")
+            })
         {
             notes.push(format!(
                 "{}: field `{name}` has a value element that RowGenerator does not import; review nullif and set_empty_string",

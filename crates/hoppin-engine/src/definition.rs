@@ -1689,6 +1689,7 @@ pub fn step_keys(ty: &str) -> Option<&'static [&'static str]> {
         "db-query" => &[
             "single-statement",
             "literal-sql",
+            "copy-expected-rows",
             "url",
             "query",
             "query-column",
@@ -1759,6 +1760,7 @@ pub fn step_keys(ty: &str) -> Option<&'static [&'static str]> {
             "read-timeout-ms",
             "no-retry",
             "hide-endpoint",
+            "fail-on-error",
         ],
         "properties-input" => &["file", "required"],
         "file-list" => &[
@@ -2978,6 +2980,7 @@ fn parse_step(t: &Table, n: usize) -> Result<StepDef, String> {
                 execute,
                 single_statement: flag("single-statement")?,
                 literal_sql: flag("literal-sql")?,
+                copy_expected_rows: opt("copy-expected-rows")?,
                 drop_input: match get("keep-input") {
                     None => false,
                     Some(Value::Boolean(b)) => !*b,
@@ -3335,6 +3338,7 @@ fn parse_step(t: &Table, n: usize) -> Result<StepDef, String> {
                 read_timeout_ms: timeout("read-timeout-ms")?,
                 no_retry: flag("no-retry")?,
                 hide_endpoint: flag("hide-endpoint")?,
+                fail_on_error: flag("fail-on-error")?,
                 url: opt("url")?,
                 url_column: opt("url-column")?,
                 method: opt("method")?,
@@ -4446,6 +4450,7 @@ impl PipelineDef {
                     if d.literal_sql {
                         let _ = writeln!(o, "literal-sql = true");
                     }
+                    opt(&mut o, "copy-expected-rows", &d.copy_expected_rows);
                     if d.drop_input {
                         let _ = writeln!(o, "keep-input = false");
                     }
@@ -4669,6 +4674,9 @@ impl PipelineDef {
                     }
                     if h.hide_endpoint {
                         let _ = writeln!(o, "hide-endpoint = true");
+                    }
+                    if h.fail_on_error {
+                        let _ = writeln!(o, "fail-on-error = true");
                     }
                     opt(&mut o, "response-headers", &h.response_headers);
                 }

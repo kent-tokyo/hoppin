@@ -40,6 +40,8 @@ pub struct HttpOptions {
     pub read_timeout_ms: Option<u64>,
     pub no_retry: bool,
     pub hide_endpoint: bool,
+    /// Fail the pipeline on request errors or non-success HTTP responses.
+    pub fail_on_error: bool,
 }
 
 pub const METHODS: &[&str] = &["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"];
@@ -317,6 +319,12 @@ impl Transform for Http {
 
     fn apply(&mut self, mut row: Row) -> Result<Outcome, DataError> {
         let reject = |row: Row, reason: String, column: Option<String>| {
+            if self.o.fail_on_error {
+                return Err(DataError::new(
+                    Location::default().with_row(row.row),
+                    reason,
+                ));
+            }
             Ok(Outcome::Reject {
                 row,
                 reason,
@@ -361,6 +369,12 @@ impl Transform for Http {
         let started = Instant::now();
         match self.send(&method, &url, body.as_deref(), &row_headers) {
             Ok((status, text, headers)) => {
+                if self.o.fail_on_error && !(200..300).contains(&status) {
+                    return Err(DataError::new(
+                        Location::default().with_row(row.row),
+                        format!("HTTP request returned status {status}"),
+                    ));
+                }
                 row.values.push(Value::Text(text));
                 if self.o.status.is_some() {
                     row.values.push(Value::Int(i64::from(status)));

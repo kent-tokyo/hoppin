@@ -128,6 +128,40 @@ fn incomplete_child_never_publishes_candidate_or_reaches_update() {
 }
 
 #[test]
+fn successful_child_exposes_committed_output_count() {
+    let fixture = Fixture::new();
+    fixture.write(
+        "child.toml",
+        r#"
+[[steps]]
+name = "source"
+type = "data-grid"
+columns = ["value"]
+rows = [["999"]]
+[[steps]]
+name = "variables"
+type = "set-variables"
+columns = { value = "COUNT" }
+[[steps]]
+name = "output"
+type = "csv-output"
+file = "candidate.csv"
+min-rows = 1
+"#,
+    );
+    let source = WORKFLOW
+        .replace(
+            "fail-on-rejected = true",
+            "fail-on-rejected = true\noutput-count-variable = \"COUNT\"",
+        )
+        .replace("text = \"ran\"", "text = \"${COUNT}\"");
+    let result = fixture.run(&source);
+    assert!(result.ok, "{:?}", result.actions);
+    assert_eq!(fixture.read("updated.flag"), "1");
+    assert_eq!(result.actions[0].counts.as_ref().unwrap().output_rows, 1);
+}
+
+#[test]
 fn failure_hops_and_independent_work_do_not_erase_failure() {
     let fixture = Fixture::new();
     let result = fixture.run(

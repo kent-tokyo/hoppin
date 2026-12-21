@@ -732,6 +732,8 @@ fn action(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<Actio
                     params,
                     wait,
                     fail_on_rejected: false,
+                    output_count_variable: None,
+                    fallback_check: None,
                 }
             } else {
                 ActionKind::Workflow { file, params, wait }
@@ -1501,7 +1503,7 @@ fn each_text(k: &mut ActionKind, f: &dyn Fn(&str) -> String) {
                 g(v);
             }
         }
-        ActionKind::PublishS3 { file, to } => {
+        ActionKind::PublishS3 { file, to, .. } => {
             g(file);
             g(to);
         }
