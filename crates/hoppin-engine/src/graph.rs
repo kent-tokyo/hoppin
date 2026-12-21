@@ -754,6 +754,10 @@ impl Segment {
                 ending_line,
                 enclosure,
                 trim_columns,
+                null_tokens,
+                hop_compat,
+                hop_enclosure_fix_disabled,
+                validate_csv,
                 null_token,
                 encoding: enc,
                 delimiter: del,
@@ -761,15 +765,46 @@ impl Segment {
             } => {
                 let options = ConvertOptions {
                     quote_all: *quote_all,
-                    line_ending: line_ending.clone(),
+                    line_ending: line_ending.as_ref().map(|ending| {
+                        if ending == "native" {
+                            if cfg!(windows) {
+                                "crlf".to_string()
+                            } else {
+                                "lf".to_string()
+                            }
+                        } else {
+                            ending.clone()
+                        }
+                    }),
                     quote: crate::definition::csv_enclosure(enclosure.as_deref())
                         .map_err(|e| real(format!("step `{}`: {e}", step.name)))?,
                     null_token: null_token.clone(),
                     encoding: encoding(enc, step).map_err(Fail::Real)?,
-                    delimiter: delimiter(del, step).map_err(Fail::Real)?,
+                    delimiter: if *hop_compat && del.as_deref() == Some("") {
+                        0
+                    } else {
+                        delimiter(del, step).map_err(Fail::Real)?
+                    },
                     ..ConvertOptions::default()
                 };
-                if options.quote == options.delimiter
+                if *hop_compat
+                    && matches!(
+                        options.encoding,
+                        TextEncoding::Utf16Le | TextEncoding::Utf16Be
+                    )
+                {
+                    return Err(real(format!(
+                        "step `{}`: Hop UTF-16 output BOM handling is not supported",
+                        step.name
+                    )));
+                }
+                if !hop_compat && (*validate_csv || *hop_enclosure_fix_disabled) {
+                    return Err(real(format!(
+                        "step `{}`: validate-csv and hop-enclosure-fix-disabled require hop-compat",
+                        step.name
+                    )));
+                }
+                if (options.quote != 0 && options.quote == options.delimiter)
                     || options.quote == b'\n'
                     || options.quote == b'\r'
                 {
@@ -778,7 +813,7 @@ impl Segment {
                         step.name
                     )));
                 }
-                if options.quote == 0 && *quote_all {
+                if options.quote == 0 && *quote_all && !hop_compat {
                     return Err(real(format!(
                         "step `{}`: quote-all requires an enclosure",
                         step.name
@@ -788,7 +823,9 @@ impl Segment {
                 let mut sink = CsvSink::new(file, &options, path.to_string_lossy())
                     .with_footer(*footer)
                     .with_trailer(ending_line.clone())
-                    .with_trim_columns(trim_columns.clone());
+                    .with_trim_columns(trim_columns.clone())
+                    .with_null_tokens(null_tokens.clone())
+                    .with_hop_format(*hop_compat, *hop_enclosure_fix_disabled, *validate_csv);
                 if !header {
                     sink = sink.without_header();
                 }

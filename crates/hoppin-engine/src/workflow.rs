@@ -2139,8 +2139,8 @@ fn validate_fallback_pipeline(def: &definition::PipelineDef, role: &str) -> Resu
                 .collect();
             if !def.fail_on_rejected
                 || outputs.len() != 1
-                || !matches!(&outputs[0].kind, StepKind::CsvOutput { file, min_rows, header, footer, ending_line, line_ending, enclosure, .. }
-                    if file == "${HOPPIN_FALLBACK_OUTPUT}" && *min_rows >= 1 && *header && !footer && ending_line.is_none() && line_ending.as_deref() != Some("none") && enclosure.as_deref().is_none_or(|value| !value.is_empty() && !value.contains("${")))
+                || !matches!(&outputs[0].kind, StepKind::CsvOutput { file, min_rows, header, footer, ending_line, line_ending, enclosure, delimiter, hop_compat, validate_csv, .. }
+                    if file == "${HOPPIN_FALLBACK_OUTPUT}" && *min_rows >= 1 && *header && !footer && ending_line.is_none() && line_ending.as_deref() != Some("none") && enclosure.as_deref().is_none_or(|value| !value.is_empty() && !value.contains("${")) && delimiter.as_deref().is_none_or(|value| !value.is_empty() && !value.contains("${")) && (!hop_compat || *validate_csv))
                 || def.steps.iter().any(|step| {
                     step.kind.writes()
                         || matches!(step.kind, StepKind::Http(_) | StepKind::DbQuery(_))

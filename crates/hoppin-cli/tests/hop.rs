@@ -474,7 +474,7 @@ fn import_database_steps() {
     assert!(ok, "{out}{err}");
     assert_eq!(
         std::fs::read_to_string(dir.join("out/抽出.csv")).unwrap(),
-        "sales_no,amount\n"
+        ""
     );
 
     let (ok, _, err) = hoppin(&["hop", "import", &p("旧システム.hpl")]);
@@ -1736,7 +1736,7 @@ fn import_yaml_field_with_array_path_and_preserve_input() {
 <data><line><item>7</item><item>items: [{name: Tokyo}, {name: Osaka}]</item></line></data></transform>
 <transform><name>yaml</name><type>YamlInput</type><IsInFields>Y</IsInFields><IsAFile>N</IsAFile><YamlField>doc</YamlField><fields>
 <field><name>city</name><path>$.items[*].name</path><type>String</type></field></fields></transform>
-<transform><name>out</name><type>TextFileOutput</type><file><name>result</name><extention>csv</extention></file><separator>,</separator><header>Y</header></transform>
+<transform><name>out</name><type>TextFileOutput</type><file><name>result</name><extention>csv</extention></file><separator>,</separator><enclosure>"</enclosure><enclosure_fix_disabled>N</enclosure_fix_disabled><header>Y</header></transform>
 </pipeline>"#;
     std::fs::write(&path, xml).unwrap();
     let (ok, stdout, stderr) = hoppin(&["hop", "import", path.to_str().unwrap()]);
@@ -2189,7 +2189,7 @@ fn fallback_policy_stages_candidates_and_stops_before_copy_on_failure() {
       <hop><from>input</from><to>output</to><enabled>Y</enabled></hop></order>
       <transform><name>input</name><type>TextFileInput2</type><header>Y</header><separator>,</separator>
       <file><name>{name}.csv</name></file><fields><field><name>code</name><type>String</type></field></fields></transform>
-      <transform><name>output</name><type>TextFileOutput</type><separator>,</separator><header>Y</header>
+      <transform><name>output</name><type>TextFileOutput</type><separator>,</separator><enclosure>"</enclosure><header>Y</header>
       <file><name>s3://example-bucket/old.csv</name><extention/></file></transform></pipeline>"#
         )
     };
@@ -2321,7 +2321,7 @@ fn fallback_policy_stages_candidates_and_stops_before_copy_on_failure() {
                 match server.accept() {
                     Ok((mut stream, _)) => {
                         stream
-                            .set_read_timeout(Some(Duration::from_secs(5)))
+                            .set_read_timeout(Some(Duration::from_secs(15)))
                             .unwrap();
                         let mut request = Vec::new();
                         let mut bytes = [0u8; 4096];
@@ -2428,6 +2428,24 @@ fn fallback_policy_stages_candidates_and_stops_before_copy_on_failure() {
     assert!(
         !response.contains("__hoppin_publish_0_primary"),
         "{response}"
+    );
+    // A valid input row that Hop would write with an unquoted comma must not
+    // be published; the backup's checked output is selected instead.
+    std::fs::write(dir.join("primary.csv"), "code\n\"a,b\"\n").unwrap();
+    let (unsafe_result, unsafe_request) = run_with_mock("200 OK");
+    assert!(!unsafe_result.status.success()); // Snowflake is deliberately unavailable.
+    let unsafe_response = String::from_utf8(unsafe_result.stdout).unwrap();
+    assert!(
+        unsafe_response.contains("__hoppin_publish_0_fallback"),
+        "{unsafe_response}"
+    );
+    assert!(
+        !unsafe_response.contains("__hoppin_publish_0_primary"),
+        "{unsafe_response}"
+    );
+    assert!(
+        unsafe_request.contains("00123") && !unsafe_request.contains("a,b"),
+        "{unsafe_request}"
     );
     std::fs::remove_file(dir.join("primary.csv")).unwrap();
     let (missing_result, missing_request) = run_with_mock("200 OK");

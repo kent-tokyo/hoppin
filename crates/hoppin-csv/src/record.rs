@@ -117,6 +117,13 @@ pub struct CsvSink<W: Write> {
     trim_columns: Vec<(String, String)>,
     trim_modes: Vec<Option<String>>,
     wrote_row: bool,
+    hop_format: bool,
+    hop_fix_disabled: bool,
+    safe_csv: bool,
+    string_types: Vec<bool>,
+    header_written: bool,
+    null_tokens: Vec<(String, String)>,
+    resolved_nulls: Vec<Option<String>>,
     null_token: Option<String>,
     name: String,
     /// The text of each value, reused from row to row.
@@ -136,6 +143,13 @@ impl<W: Write> CsvSink<W> {
             trim_columns: Vec::new(),
             trim_modes: Vec::new(),
             wrote_row: false,
+            hop_format: false,
+            hop_fix_disabled: false,
+            safe_csv: false,
+            string_types: Vec::new(),
+            header_written: false,
+            null_tokens: Vec::new(),
+            resolved_nulls: Vec::new(),
             null_token: options.null_token.clone(),
             name: name.into(),
             fields: Vec::new(),
@@ -163,6 +177,23 @@ impl<W: Write> CsvSink<W> {
         self
     }
 
+    pub fn with_hop_format(
+        mut self,
+        enabled: bool,
+        fix_disabled: bool,
+        safe_csv: bool,
+    ) -> CsvSink<W> {
+        self.hop_format = enabled;
+        self.hop_fix_disabled = fix_disabled;
+        self.safe_csv = safe_csv;
+        self
+    }
+
+    pub fn with_null_tokens(mut self, tokens: Vec<(String, String)>) -> CsvSink<W> {
+        self.null_tokens = tokens;
+        self
+    }
+
     pub fn into_inner(self) -> W {
         self.out
     }
@@ -176,6 +207,30 @@ impl<W: Write> RecordSink for CsvSink<W> {
     fn begin(&mut self, schema: &Schema) -> Result<(), DataError> {
         self.out.write_all(self.bom).map_err(|e| self.io(e))?;
         self.header_fields = schema.names().map(str::to_owned).collect();
+        self.string_types = schema
+            .fields
+            .iter()
+            .map(|field| field.ty == DataType::String)
+            .collect();
+        self.resolved_nulls = vec![None; schema.fields.len()];
+        for (column, token) in &self.null_tokens {
+            let positions: Vec<_> = schema
+                .fields
+                .iter()
+                .enumerate()
+                .filter_map(|(i, field)| (&field.name == column).then_some(i))
+                .collect();
+            if positions.len() != 1 || token.is_empty() {
+                return Err(DataError::new(
+                    Location::file(&self.name),
+                    format!(
+                        "null token column {column:?} must exist exactly once and have a valid token"
+                    ),
+                ));
+            }
+            self.resolved_nulls[positions[0]] = Some(token.clone());
+        }
+
         self.trim_modes = vec![None; schema.fields.len()];
         for (column, mode) in &self.trim_columns {
             let matches: Vec<usize> = schema
@@ -194,7 +249,7 @@ impl<W: Write> RecordSink for CsvSink<W> {
         }
         // No columns (an empty input file): an empty file, not a line
         // holding one empty field (`""`).
-        if self.header && !schema.fields.is_empty() {
+        if self.header && !self.hop_format && !schema.fields.is_empty() {
             let names: Vec<&str> = schema.names().collect();
             match self
                 .encoder
@@ -218,9 +273,14 @@ impl<W: Write> RecordSink for CsvSink<W> {
         self.fields.resize_with(row.values.len(), String::new);
         for (index, (f, v)) in self.fields.iter_mut().zip(&row.values).enumerate() {
             f.clear();
+            let null_token = self
+                .resolved_nulls
+                .get(index)
+                .and_then(Option::as_deref)
+                .or(self.null_token.as_deref());
             match v {
-                Value::Null if self.null_token.is_some() => {
-                    f.push_str(self.null_token.as_deref().unwrap_or_default());
+                Value::Null if null_token.is_some() => {
+                    f.push_str(null_token.unwrap_or_default());
                 }
                 Value::Text(t) => {
                     let trimmed = match self.trim_modes.get(index).and_then(Option::as_deref) {
@@ -231,7 +291,7 @@ impl<W: Write> RecordSink for CsvSink<W> {
                     };
                     // CSV's single empty field is quoted; Hop writes an empty field.
                     // Avoid silently changing that representation for trimmed values.
-                    if trimmed.is_empty() && !t.is_empty() {
+                    if !self.hop_format && trimmed.is_empty() && !t.is_empty() {
                         return Ok(Some(
                             "trimming produced an empty field whose quoting may differ from Hop"
                                 .into(),
@@ -244,15 +304,52 @@ impl<W: Write> RecordSink for CsvSink<W> {
                 }
             }
             if !v.is_null()
-                && self
-                    .null_token
-                    .as_deref()
-                    .is_some_and(|token| token == f.trim())
+                && null_token.is_some_and(|token| {
+                    token == f.as_str() || (token.trim() == token && token == f.trim())
+                })
             {
                 return Ok(Some(format!(
                     "field value collides with CSV NULL token: {f:?}"
                 )));
             }
+        }
+        if self.hop_format {
+            let mut encoded = Vec::new();
+            match self
+                .encoder
+                .write_hop_line(
+                    &self.fields[..row.values.len()],
+                    &self.string_types,
+                    false,
+                    self.hop_fix_disabled,
+                    self.safe_csv,
+                    &mut encoded,
+                )
+                .map_err(|e| self.io(e))?
+            {
+                Err(reason) => return Ok(Some(reason)),
+                Ok(()) => {}
+            }
+            if self.header && !self.header_written && !self.header_fields.is_empty() {
+                match self
+                    .encoder
+                    .write_hop_line(
+                        &self.header_fields,
+                        &self.string_types,
+                        true,
+                        self.hop_fix_disabled,
+                        self.safe_csv,
+                        &mut self.out,
+                    )
+                    .map_err(|e| self.io(e))?
+                {
+                    Ok(()) => self.header_written = true,
+                    Err(reason) => return Err(DataError::new(Location::file(&self.name), reason)),
+                }
+            }
+            self.out.write_all(&encoded).map_err(|e| self.io(e))?;
+            self.wrote_row = true;
+            return Ok(None);
         }
         match self
             .encoder
@@ -269,11 +366,19 @@ impl<W: Write> RecordSink for CsvSink<W> {
 
     fn finish(&mut self) -> Result<(), DataError> {
         if self.footer && self.wrote_row && !self.header_fields.is_empty() {
-            match self
-                .encoder
-                .write_line(&self.header_fields, &mut self.out)
-                .map_err(|e| self.io(e))?
-            {
+            let result = if self.hop_format {
+                self.encoder.write_hop_line(
+                    &self.header_fields,
+                    &self.string_types,
+                    true,
+                    self.hop_fix_disabled,
+                    self.safe_csv,
+                    &mut self.out,
+                )
+            } else {
+                self.encoder.write_line(&self.header_fields, &mut self.out)
+            };
+            match result.map_err(|e| self.io(e))? {
                 Ok(()) => {}
                 Err(reason) => return Err(DataError::new(Location::file(&self.name), reason)),
             }
@@ -306,6 +411,308 @@ mod tests {
     use super::*;
     use hoppin_encoding::TextEncoding;
     use std::io::Cursor;
+
+    #[test]
+    fn hop_format_preserves_field_types_empty_values_and_markers() {
+        let options = ConvertOptions {
+            quote_all: true,
+            ..Default::default()
+        };
+        let schema = Schema::new(vec![
+            Field::new("s", DataType::String),
+            Field::new("n", DataType::Integer),
+            Field::new("empty", DataType::String),
+            Field::new("null", DataType::String),
+            Field::new("mark", DataType::String),
+        ]);
+        let mut sink = CsvSink::new(Vec::new(), &options, "out")
+            .with_hop_format(true, true, false)
+            .with_null_tokens(vec![("mark".into(), "NULL".into())]);
+        sink.begin(&schema).unwrap();
+        sink.write(&DataRow {
+            row: 1,
+            values: vec![
+                Value::Text("a,b".into()),
+                Value::Int(42),
+                Value::Text("".into()),
+                Value::Null,
+                Value::Null,
+            ],
+        })
+        .unwrap()
+        .unwrap_or_default();
+        sink.finish().unwrap();
+        assert_eq!(
+            sink.into_inner(),
+            b"\"s\",n,\"empty\",\"null\",\"mark\"\n\"a,b\",42,,,\"NULL\"\n"
+        );
+    }
+
+    #[test]
+    fn hop_format_preserves_fix_flag_newlines_and_escaping() {
+        let schema = Schema::new(vec![Field::new("name", DataType::String)]);
+        let values = [
+            ("a,b", "\"a,b\"\n"),
+            ("a\"b", "\"a\"\"b\"\n"),
+            ("a\nb", "a\nb\n"),
+            ("", "\n"),
+        ];
+        for (input, expected) in values {
+            let mut sink = CsvSink::new(Vec::new(), &ConvertOptions::default(), "out")
+                .without_header()
+                .with_hop_format(true, false, false);
+            sink.begin(&schema).unwrap();
+            assert!(
+                sink.write(&DataRow {
+                    row: 1,
+                    values: vec![Value::Text(input.into())]
+                })
+                .unwrap()
+                .is_none()
+            );
+            sink.finish().unwrap();
+            assert_eq!(sink.into_inner(), expected.as_bytes(), "{input:?}");
+        }
+        let mut disabled = CsvSink::new(Vec::new(), &ConvertOptions::default(), "out")
+            .without_header()
+            .with_hop_format(true, true, false);
+        disabled.begin(&schema).unwrap();
+        disabled
+            .write(&DataRow {
+                row: 1,
+                values: vec![Value::Text("a,b".into())],
+            })
+            .unwrap();
+        disabled.finish().unwrap();
+        assert_eq!(disabled.into_inner(), b"a,b\n");
+    }
+
+    #[test]
+    fn hop_format_delays_header_and_supports_empty_trim_and_no_terminator() {
+        let options = ConvertOptions {
+            line_ending: Some("none".into()),
+            ..Default::default()
+        };
+        let schema = Schema::new(vec![Field::new("code", DataType::String)]);
+        let mut empty = CsvSink::new(Vec::new(), &options, "out")
+            .with_hop_format(true, true, false)
+            .with_footer(true)
+            .with_trailer(Some("END".into()));
+        empty.begin(&schema).unwrap();
+        empty.finish().unwrap();
+        assert_eq!(empty.into_inner(), b"END");
+        let mut data = CsvSink::new(Vec::new(), &options, "out")
+            .without_header()
+            .with_hop_format(true, true, false)
+            .with_trim_columns(vec![("code".into(), "both".into())]);
+        data.begin(&schema).unwrap();
+        assert!(
+            data.write(&DataRow {
+                row: 1,
+                values: vec![Value::Text("   ".into())]
+            })
+            .unwrap()
+            .is_none()
+        );
+        data.finish().unwrap();
+        assert_eq!(data.into_inner(), b"");
+        let mut nul = CsvSink::new(Vec::new(), &options, "out")
+            .without_header()
+            .with_hop_format(true, true, false);
+        nul.begin(&schema).unwrap();
+        nul.write(&DataRow {
+            row: 1,
+            values: vec![Value::Text("a\0b".into())],
+        })
+        .unwrap();
+        nul.finish().unwrap();
+        assert_eq!(nul.into_inner(), b"a\0b");
+    }
+
+    #[test]
+    fn hop_safe_csv_rejects_ambiguous_rows_without_writing_them() {
+        let schema = Schema::new(vec![Field::new("code", DataType::String)]);
+        for input in ["a,b", "a\nb", "a\"b", ""] {
+            let mut sink = CsvSink::new(Vec::new(), &ConvertOptions::default(), "out")
+                .with_hop_format(true, true, true);
+            sink.begin(&schema).unwrap();
+            assert!(
+                sink.write(&DataRow {
+                    row: 1,
+                    values: vec![Value::Text(input.into())]
+                })
+                .unwrap()
+                .is_some(),
+                "{input:?}"
+            );
+            sink.finish().unwrap();
+            assert!(sink.into_inner().is_empty(), "{input:?}");
+        }
+    }
+
+    #[test]
+    fn hop_supports_distinct_null_tokens_and_refuses_literal_collisions() {
+        let schema = Schema::new(vec![
+            Field::new("first", DataType::String),
+            Field::new("second", DataType::String),
+        ]);
+        let opts = ConvertOptions {
+            quote_all: true,
+            ..Default::default()
+        };
+        let markers = vec![
+            ("first".into(), "NULL-A".into()),
+            ("second".into(), " B ".into()),
+        ];
+        let mut sink = CsvSink::new(Vec::new(), &opts, "out")
+            .with_hop_format(true, false, false)
+            .with_null_tokens(markers.clone());
+        sink.begin(&schema).unwrap();
+        assert!(
+            sink.write(&DataRow {
+                row: 1,
+                values: vec![Value::Null, Value::Null]
+            })
+            .unwrap()
+            .is_none()
+        );
+        sink.finish().unwrap();
+        assert_eq!(
+            sink.into_inner(),
+            b"\"first\",\"second\"\n\"NULL-A\",\" B \"\n"
+        );
+        let mut collision = CsvSink::new(Vec::new(), &opts, "out")
+            .with_hop_format(true, false, false)
+            .with_null_tokens(markers);
+        collision.begin(&schema).unwrap();
+        assert!(
+            collision
+                .write(&DataRow {
+                    row: 1,
+                    values: vec![Value::Text("ok".into()), Value::Text(" B ".into())]
+                })
+                .unwrap()
+                .is_some()
+        );
+        collision.finish().unwrap();
+        assert!(collision.into_inner().is_empty());
+    }
+
+    #[test]
+    fn hop_no_separator_concatenates_fields_but_safe_mode_refuses_it() {
+        let schema = Schema::new(vec![
+            Field::new("a", DataType::String),
+            Field::new("b", DataType::String),
+        ]);
+        let opts = ConvertOptions {
+            delimiter: 0,
+            quote: 0,
+            ..Default::default()
+        };
+        let row = DataRow {
+            row: 1,
+            values: vec![Value::Text("x".into()), Value::Text("y".into())],
+        };
+        let mut sink = CsvSink::new(Vec::new(), &opts, "out").with_hop_format(true, true, false);
+        sink.begin(&schema).unwrap();
+        sink.write(&row).unwrap();
+        sink.finish().unwrap();
+        assert_eq!(sink.into_inner(), b"ab\nxy\n");
+        let mut safe = CsvSink::new(Vec::new(), &opts, "out").with_hop_format(true, true, true);
+        safe.begin(&schema).unwrap();
+        assert!(safe.write(&row).unwrap().is_some());
+        safe.finish().unwrap();
+        assert!(safe.into_inner().is_empty());
+    }
+
+    #[test]
+    fn hop_safe_csv_accepts_quoted_newlines_and_rejects_unsafe_headers() {
+        let options = ConvertOptions {
+            quote_all: true,
+            ..Default::default()
+        };
+        let schema = Schema::new(vec![Field::new("code", DataType::String)]);
+        let mut sink = CsvSink::new(Vec::new(), &options, "out").with_hop_format(true, true, true);
+        sink.begin(&schema).unwrap();
+        assert!(
+            sink.write(&DataRow {
+                row: 1,
+                values: vec![Value::Text("a\nb".into())]
+            })
+            .unwrap()
+            .is_none()
+        );
+        sink.finish().unwrap();
+        assert_eq!(sink.into_inner(), b"\"code\"\n\"a\nb\"\n");
+        let schema = Schema::new(vec![Field::new("a\"b", DataType::String)]);
+        let mut bad = CsvSink::new(Vec::new(), &options, "out").with_hop_format(true, true, true);
+        bad.begin(&schema).unwrap();
+        assert!(
+            bad.write(&DataRow {
+                row: 1,
+                values: vec![Value::Text("x".into())]
+            })
+            .is_err()
+        );
+        assert!(bad.into_inner().is_empty());
+    }
+
+    #[test]
+    fn hop_safe_csv_rejects_utf16_byte_level_quoting() {
+        for encoding in [TextEncoding::Utf16Le, TextEncoding::Utf16Be] {
+            let options = ConvertOptions {
+                encoding,
+                ..Default::default()
+            };
+            let schema = Schema::new(vec![Field::new("code", DataType::String)]);
+            let mut sink =
+                CsvSink::new(Vec::new(), &options, "out").with_hop_format(true, false, true);
+            sink.begin(&schema).unwrap();
+            assert!(
+                sink.write(&DataRow {
+                    row: 1,
+                    values: vec![Value::Text("A".into())]
+                })
+                .unwrap()
+                .is_some()
+            );
+        }
+    }
+
+    #[test]
+    fn hop_multibyte_enclosure_uses_encoded_bytes_and_safe_mode_refuses_ambiguity() {
+        let options = ConvertOptions {
+            encoding: TextEncoding::ShiftJis,
+            quote: b'@',
+            ..Default::default()
+        };
+        let schema = Schema::new(vec![Field::new("code", DataType::String)]);
+        let mut sink = CsvSink::new(Vec::new(), &options, "out")
+            .without_header()
+            .with_hop_format(true, false, false);
+        sink.begin(&schema).unwrap();
+        sink.write(&DataRow {
+            row: 1,
+            values: vec![Value::Text("僉".into())],
+        })
+        .unwrap();
+        sink.finish().unwrap();
+        assert_eq!(sink.into_inner(), [0x40, 0x99, 0x40, 0x40, 0x40, 0x0a]);
+        let mut safe = CsvSink::new(Vec::new(), &options, "out")
+            .without_header()
+            .with_hop_format(true, false, true);
+        safe.begin(&schema).unwrap();
+        assert!(
+            safe.write(&DataRow {
+                row: 1,
+                values: vec![Value::Text("僉".into())]
+            })
+            .unwrap()
+            .is_some()
+        );
+        safe.finish().unwrap();
+        assert!(safe.into_inner().is_empty());
+    }
 
     #[test]
     fn footer_requires_a_data_row_and_trailer_is_literal() {

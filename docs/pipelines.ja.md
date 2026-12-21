@@ -478,4 +478,6 @@ Hop や Pentaho の XML コメントは、出現順に `[[source_comments]]` と
 Web UI では [2 つの UTF-8 テキスト出力を比較](output-comparison.ja.md) できます。
 
 
-`csv-output` には `header = false`、`footer = true`、`line-ending = "lf" | "crlf" | "cr" | "none"`、`enclosure`、`ending-line`、`trim-columns = { 列名 = "left" | "right" | "both" }` を指定できる。フッターはデータが1行以上ある場合に見出しを再出力し、末尾行はその後に文字列をそのまま追加する。区切りなしの場合、空またはNULを含むフィールドは不良行とする。トリムはファイル出力時だけ適用し、トリムによって空になる値はHopとの引用方法の差を避けるため不良行とする。`min-rows` に数えるのはデータ行だけ。
+`csv-output` には `header = false`、`footer = true`、`line-ending = "lf" | "crlf" | "cr" | "none"`、`enclosure`、`ending-line`、`trim-columns = { 列名 = "left" | "right" | "both" }` を指定できる。フッターはデータが1行以上ある場合に見出しを再出力し、末尾行はその後に文字列をそのまま追加する。区切りなしの場合、空またはNULを含むフィールドは不良行とする。トリムはファイル出力時だけ適用する。通常のCSVモードでは、トリムによって空になる値をHopとの引用方法の差を避けるため不良行とする。`hop-compat = true` ではHopの空欄の書き方を使用する。`min-rows` に数えるのはデータ行だけ。
+
+`hop-compat = true` では列の型を考慮したHopの引用方法を使用し、ヘッダーは最初のデータ行で書く。`hop-enclosure-fix-disabled` はHopの囲み修正の有無、`null-tokens = { 列名 = "TOKEN" }` は列別のNULL文字列を指定する。`validate-csv = true` はCSVとして安全に読めないHop形式の行を不良行とし、`hop-compat` と併用する。

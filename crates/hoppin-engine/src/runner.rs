@@ -1635,6 +1635,10 @@ fn map_text(k: &StepKind, f: &mut impl FnMut(&str) -> String) -> StepKind {
             ending_line,
             enclosure,
             trim_columns,
+            null_tokens,
+            hop_compat,
+            hop_enclosure_fix_disabled,
+            validate_csv,
             quote_all,
             min_rows,
             null_token,
@@ -1648,6 +1652,10 @@ fn map_text(k: &StepKind, f: &mut impl FnMut(&str) -> String) -> StepKind {
             ending_line: o(ending_line, f),
             enclosure: o(enclosure, f),
             trim_columns: trim_columns.clone(),
+            null_tokens: null_tokens.clone(),
+            hop_compat: *hop_compat,
+            hop_enclosure_fix_disabled: *hop_enclosure_fix_disabled,
+            validate_csv: *validate_csv,
             quote_all: *quote_all,
             min_rows: *min_rows,
             null_token: null_token.clone(),
@@ -3031,7 +3039,8 @@ impl Transform for Chain {
 /// Opens a file that an output step wrote, for reading back (`hoppin hop
 /// compare`): the same encoding and delimiter, a header row.
 pub fn read_output(step: &StepDef, path: &Path) -> Result<Box<dyn RecordSource>, String> {
-    if matches!(&step.kind, StepKind::CsvOutput { line_ending: Some(ending), .. } if ending == "none")
+    if matches!(&step.kind, StepKind::CsvOutput { null_tokens, .. } if !null_tokens.is_empty())
+        || matches!(&step.kind, StepKind::CsvOutput { line_ending: Some(ending), .. } if ending == "none")
         || matches!(
             &step.kind,
             StepKind::CsvOutput { header: false, .. }
@@ -3043,7 +3052,7 @@ pub fn read_output(step: &StepDef, path: &Path) -> Result<Box<dyn RecordSource>,
         )
     {
         return Err(format!(
-            "step `{}`: automatic output comparison requires a CSV header and no footer or ending line",
+            "step `{}`: automatic output comparison requires a CSV header, record terminator and no footer, ending line or per-field null tokens",
             step.name
         ));
     }

@@ -406,12 +406,34 @@ fn import_definition(
                     return Err("cannot guard multiple outputs as one atomic publication".into());
                 }
                 for step in &mut i.definition.steps {
-                    if let hoppin_engine::definition::StepKind::CsvOutput { min_rows, .. } =
-                        &mut step.kind
+                    if let hoppin_engine::definition::StepKind::CsvOutput {
+                        min_rows,
+                        hop_compat,
+                        validate_csv,
+                        footer,
+                        ending_line,
+                        line_ending,
+                        ..
+                    } = &mut step.kind
                     {
+                        if *hop_compat
+                            && (*footer
+                                || ending_line.is_some()
+                                || line_ending.as_deref() == Some("none"))
+                        {
+                            return Err(format!(
+                                "{}: guarded Hop CSV output requires record terminators and no footer or ending line",
+                                step.name
+                            ));
+                        }
                         *min_rows = (*min_rows).max(1);
-                        i.notes
-                            .push(format!("{}: require at least one output row", step.name));
+                        if *hop_compat {
+                            *validate_csv = true;
+                        }
+                        i.notes.push(format!(
+                            "{}: require at least one output row and validate Hop CSV records",
+                            step.name
+                        ));
                     }
                 }
             }

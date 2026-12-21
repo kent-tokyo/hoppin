@@ -280,6 +280,10 @@ pub enum StepKind {
         ending_line: Option<String>,
         enclosure: Option<String>,
         trim_columns: Vec<(String, String)>,
+        null_tokens: Vec<(String, String)>,
+        hop_compat: bool,
+        hop_enclosure_fix_disabled: bool,
+        validate_csv: bool,
         quote_all: bool,
         min_rows: u64,
         null_token: Option<String>,
@@ -1582,6 +1586,10 @@ pub fn step_keys(ty: &str) -> Option<&'static [&'static str]> {
             "ending-line",
             "enclosure",
             "trim-columns",
+            "null-tokens",
+            "hop-compat",
+            "hop-enclosure-fix-disabled",
+            "validate-csv",
             "null-token",
             "min-rows",
         ],
@@ -1956,7 +1964,7 @@ fn parse_step(t: &Table, n: usize) -> Result<StepDef, String> {
             file: file()?,
             header: match get("header") { None => true, Some(Value::Boolean(b)) => *b, Some(_) => return Err(format!("{what}: `header` must be true or false")) },
             footer: match get("footer") { None => false, Some(Value::Boolean(b)) => *b, Some(_) => return Err(format!("{what}: `footer` must be true or false")) },
-            line_ending: opt("line-ending")?.map(|v| { if matches!(v.as_str(), "lf" | "crlf" | "cr" | "none") { Ok(v) } else { Err(format!("{what}: `line-ending` must be lf, crlf, cr or none")) } }).transpose()?,
+            line_ending: opt("line-ending")?.map(|v| { if matches!(v.as_str(), "lf" | "crlf" | "cr" | "none" | "native") { Ok(v) } else { Err(format!("{what}: `line-ending` must be lf, crlf, cr, none or native")) } }).transpose()?,
             ending_line: opt("ending-line")?,
             enclosure: { let value = opt("enclosure")?; if !value.as_deref().is_some_and(|s| s.contains("${")) { let quote = csv_enclosure(value.as_deref()).map_err(|e| format!("{what}: {e}"))?; if quote == b'\r' || quote == b'\n' { return Err(format!("{what}: enclosure cannot be a newline")); } } value },
             trim_columns: match get("trim-columns") {
@@ -1969,6 +1977,18 @@ fn parse_step(t: &Table, n: usize) -> Result<StepDef, String> {
                     entries
                 }
             },
+            null_tokens: match get("null-tokens") {
+                None => Vec::new(),
+                Some(value) => {
+                    if get("null-token").is_some() { return Err(format!("{what}: use null-token or null-tokens, not both")); }
+                    let entries = pairs(value, "null-tokens").map_err(|e| format!("{what}: {e}"))?;
+                    if entries.iter().any(|(column, token)| column.is_empty() || token.is_empty()) { return Err(format!("{what}: null-tokens needs named columns and nonempty tokens")); }
+                    entries
+                }
+            },
+            hop_compat: match get("hop-compat") { None => false, Some(Value::Boolean(b)) => *b, Some(_) => return Err(format!("{what}: `hop-compat` must be true or false")) },
+            hop_enclosure_fix_disabled: match get("hop-enclosure-fix-disabled") { None => false, Some(Value::Boolean(b)) => *b, Some(_) => return Err(format!("{what}: `hop-enclosure-fix-disabled` must be true or false")) },
+            validate_csv: match get("validate-csv") { None => false, Some(Value::Boolean(b)) => *b, Some(_) => return Err(format!("{what}: `validate-csv` must be true or false")) },
             min_rows: match get("min-rows") {
                 None => 0,
                 Some(v) => v.as_integer().and_then(|n| u64::try_from(n).ok())
@@ -3676,6 +3696,10 @@ impl PipelineDef {
                     ending_line,
                     enclosure,
                     trim_columns,
+                    null_tokens,
+                    hop_compat,
+                    hop_enclosure_fix_disabled,
+                    validate_csv,
                     quote_all,
                     min_rows,
                     null_token,
@@ -3700,6 +3724,22 @@ impl PipelineDef {
                             .map(|(column, mode)| format!("{} = {}", key(column), q(mode)))
                             .collect();
                         let _ = writeln!(o, "trim-columns = {{ {} }}", items.join(", "));
+                    }
+                    if !null_tokens.is_empty() {
+                        let items: Vec<String> = null_tokens
+                            .iter()
+                            .map(|(column, token)| format!("{} = {}", key(column), q(token)))
+                            .collect();
+                        let _ = writeln!(o, "null-tokens = {{ {} }}", items.join(", "));
+                    }
+                    if *hop_compat {
+                        let _ = writeln!(o, "hop-compat = true");
+                    }
+                    if *hop_enclosure_fix_disabled {
+                        let _ = writeln!(o, "hop-enclosure-fix-disabled = true");
+                    }
+                    if *validate_csv {
+                        let _ = writeln!(o, "validate-csv = true");
                     }
                     opt(&mut o, "null-token", null_token);
                     if *min_rows > 0 {

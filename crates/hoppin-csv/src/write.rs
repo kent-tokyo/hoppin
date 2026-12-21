@@ -66,6 +66,10 @@ pub struct LineEncoder {
     encoding: TextEncoding,
     compat: bool,
     no_terminator: bool,
+    delimiter: u8,
+    quote: u8,
+    quote_all: bool,
+    ending: String,
 }
 
 impl LineEncoder {
@@ -102,6 +106,140 @@ impl LineEncoder {
             encoding: options.encoding,
             compat: options.cp932_compat && options.encoding == TextEncoding::ShiftJis,
             no_terminator: options.line_ending.as_deref() == Some("none"),
+            delimiter: options.delimiter,
+            quote: options.quote,
+            quote_all: options.quote_all,
+            ending: match options.line_ending.as_deref() {
+                Some("crlf") => "\r\n",
+                Some("cr") => "\r",
+                Some("none") => "",
+                Some("lf") => "\n",
+                _ if options.crlf => "\r\n",
+                _ => "\n",
+            }
+            .into(),
+        }
+    }
+
+    fn encode_piece(&self, text: &str) -> Result<Vec<u8>, String> {
+        let text = if self.compat {
+            cp932_compat(text)
+        } else {
+            Cow::Borrowed(text)
+        };
+        encode_strict(&text, self.encoding)
+            .map(|bytes| bytes[self.encoding.bom().len()..].to_vec())
+            .map_err(|e| {
+                format!(
+                    "character U+{:04X} cannot be written in {}",
+                    e.ch as u32, self.encoding
+                )
+            })
+    }
+
+    /// Emit a Hop TextFileOutput record, using field types and encoded bytes.
+    /// The entire record is prepared before writing so rejected rows leave no bytes.
+    pub fn write_hop_line(
+        &self,
+        fields: &[String],
+        is_string: &[bool],
+        header: bool,
+        fix_disabled: bool,
+        safe_csv: bool,
+        out: &mut dyn Write,
+    ) -> io::Result<Result<(), String>> {
+        if fields.len() != is_string.len() {
+            return Ok(Err("field types do not match output schema".into()));
+        }
+        let prepare = || -> Result<Vec<u8>, String> {
+            if safe_csv && self.ending.is_empty() {
+                return Err(
+                    "Hop output without record terminators cannot be validated as CSV".into(),
+                );
+            }
+            if safe_csv && matches!(self.encoding, TextEncoding::Utf16Le | TextEncoding::Utf16Be) {
+                return Err(
+                    "Hop CSV validation does not support byte-level quoting with UTF-16".into(),
+                );
+            }
+            if safe_csv
+                && !matches!(self.encoding, TextEncoding::Utf8 | TextEncoding::Utf8Bom)
+                && (self.delimiter >= 0x30 || self.quote >= 0x30)
+            {
+                return Err("Hop output cannot safely validate these delimiter or enclosure bytes in a multibyte encoding".into());
+            }
+            let delimiter = if self.delimiter == 0 {
+                Vec::new()
+            } else {
+                self.encode_piece(&(self.delimiter as char).to_string())?
+            };
+            let quote = if self.quote == 0 {
+                Vec::new()
+            } else {
+                self.encode_piece(&(self.quote as char).to_string())?
+            };
+            let cr = self.encode_piece("\r")?;
+            let lf = self.encode_piece("\n")?;
+            let ending = self.encode_piece(&self.ending)?;
+            if safe_csv && delimiter.is_empty() && fields.len() > 1 {
+                return Err(
+                    "Hop output without a separator cannot safely represent multiple columns"
+                        .into(),
+                );
+            }
+            let mut line = Vec::new();
+            let contains = |data: &[u8], pattern: &[u8]| {
+                !pattern.is_empty() && data.windows(pattern.len()).any(|window| window == pattern)
+            };
+            for (index, (text, string_type)) in fields.iter().zip(is_string).enumerate() {
+                if index > 0 {
+                    line.extend_from_slice(&delimiter);
+                }
+                let value = self.encode_piece(text)?;
+                let special = contains(&value, &delimiter) || contains(&value, &quote);
+                let quoted = !quote.is_empty()
+                    && if header {
+                        (self.quote_all && *string_type) || (!fix_disabled && special)
+                    } else {
+                        !value.is_empty()
+                            && *string_type
+                            && (self.quote_all || (!fix_disabled && special))
+                    };
+                if safe_csv
+                    && ((!quoted && (special || contains(&value, &cr) || contains(&value, &lf)))
+                        || (header && quoted && contains(&value, &quote))
+                        || (fields.len() == 1 && value.is_empty()))
+                {
+                    return Err("Hop output cannot be safely read as one CSV record".into());
+                }
+                if quoted {
+                    line.extend_from_slice(&quote);
+                }
+                if quoted && !header {
+                    let mut pos = 0;
+                    while pos < value.len() {
+                        if value[pos..].starts_with(&quote) {
+                            line.extend_from_slice(&quote);
+                        }
+                        line.push(value[pos]);
+                        pos += 1;
+                    }
+                } else {
+                    line.extend_from_slice(&value);
+                }
+                if quoted {
+                    line.extend_from_slice(&quote);
+                }
+            }
+            line.extend_from_slice(&ending);
+            Ok(line)
+        };
+        match prepare() {
+            Ok(line) => {
+                out.write_all(&line)?;
+                Ok(Ok(()))
+            }
+            Err(reason) => Ok(Err(reason)),
         }
     }
 

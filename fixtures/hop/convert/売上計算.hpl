@@ -154,6 +154,7 @@
     <copies>1</copies>
     <separator>,</separator>
     <enclosure>"</enclosure>
+    <enclosure_fix_disabled>N</enclosure_fix_disabled>
     <header>Y</header>
     <encoding>UTF-8</encoding>
     <file>
