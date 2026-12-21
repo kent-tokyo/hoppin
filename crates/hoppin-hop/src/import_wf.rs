@@ -98,12 +98,6 @@ pub fn convert(
             }
         }
     }
-    if !conflicts.is_empty() {
-        return Err(format!(
-            "ambiguous enabled workflow hops:\n  {}",
-            conflicts.join("\n  ")
-        ));
-    }
     let mut notes = Vec::new();
     for step in &file.steps {
         let targets: Vec<_> = file
@@ -117,6 +111,13 @@ pub fn convert(
                 step.name, targets.join(", ")
             ));
         }
+    }
+    if !conflicts.is_empty() {
+        conflicts.extend(notes);
+        return Err(format!(
+            "ambiguous enabled workflow hops:\n  {}",
+            conflicts.join("\n  ")
+        ));
     }
     let mut problems = Vec::new();
     let mut db = DbCtx {
@@ -1653,6 +1654,26 @@ mod tests {
 #[cfg(test)]
 mod import_tests {
     use super::*;
+
+    #[test]
+    fn reports_failure_fanout_even_when_hops_overlap() {
+        let xml = r#"<workflow><name>w</name><actions>
+          <action><name>input</name><type>PIPELINE</type></action>
+          <action><name>fallback</name><type>PIPELINE</type></action>
+          <action><name>notify</name><type>PIPELINE</type></action>
+          </actions><hops>
+          <hop><from>input</from><to>fallback</to><enabled>Y</enabled><evaluation>Y</evaluation></hop>
+          <hop><from>input</from><to>fallback</to><enabled>Y</enabled><evaluation>Y</evaluation></hop>
+          <hop><from>input</from><to>fallback</to><enabled>Y</enabled><evaluation>N</evaluation></hop>
+          <hop><from>input</from><to>notify</to><enabled>Y</enabled><evaluation>N</evaluation></hop>
+          </hops></workflow>"#;
+        let file = HopFile::parse(xml.as_bytes()).unwrap();
+        let folder = std::env::temp_dir();
+        let err = convert(&file, &Project::find(&folder), &folder, &[]).unwrap_err();
+        assert!(err.contains("hops 1 and 2 overlap"));
+        assert!(err.contains("multiple failure hops"));
+        assert!(err.contains("fallback, notify"));
+    }
 
     const HWF: &str = r#"<workflow><name>w</name>
 <actions>

@@ -113,6 +113,145 @@ fn temp_copy(name: &str) -> PathBuf {
 }
 
 #[test]
+fn import_guard_csv_applies_to_child_and_preserves_existing_output_on_empty() {
+    let dir = std::env::temp_dir().join(format!("hoppin-guard-import-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("source.csv"), "code\n").unwrap();
+    std::fs::write(dir.join("out.csv"), "old\n").unwrap();
+    std::fs::write(dir.join("child.hpl"), r#"<pipeline><info><name>child</name></info>
+      <order><hop><from>input</from><to>output</to><enabled>Y</enabled></hop></order>
+      <transform><name>input</name><type>TextFileInput2</type><header>Y</header><separator>,</separator>
+        <file><name>source.csv</name></file>
+        <fields><field><name>code</name><type>String</type></field></fields></transform>
+      <transform><name>output</name><type>TextFileOutput</type><separator>,</separator><header>Y</header>
+        <file><name>out.csv</name><extention/></file></transform></pipeline>"#).unwrap();
+    std::fs::write(dir.join("main.hwf"), r#"<workflow><name>main</name><actions>
+      <action><name>Start</name><type>SPECIAL</type><start>Y</start></action>
+      <action><name>child</name><type>PIPELINE</type><filename>child.hpl</filename>
+        <run_configuration>local</run_configuration><wait_until_finished>Y</wait_until_finished></action>
+      </actions><hops><hop><from>Start</from><to>child</to><enabled>Y</enabled><unconditional>Y</unconditional></hop>
+      </hops></workflow>"#).unwrap();
+    let (ok, out, err) = hoppin(&[
+        "hop",
+        "import",
+        "--guard-csv",
+        "--json",
+        dir.to_str().unwrap(),
+    ]);
+    assert!(ok, "{out} {err}");
+    let pipeline = std::fs::read_to_string(dir.join("child.hoppin.toml")).unwrap();
+    let workflow = std::fs::read_to_string(dir.join("main.hoppin.toml")).unwrap();
+    assert!(pipeline.contains("min-rows = 1"), "{pipeline}");
+    assert!(workflow.contains("fail-on-rejected = true"), "{workflow}");
+    let (ok, _, _) = hoppin(&["run", dir.join("main.hoppin.toml").to_str().unwrap()]);
+    assert!(!ok);
+    assert_eq!(
+        std::fs::read_to_string(dir.join("out.csv")).unwrap(),
+        "old\n"
+    );
+    let child = dir.join("child.hpl");
+    let input = std::fs::read_to_string(&child).unwrap()
+        .replace("<to>output</to>", "<to>cast</to>")
+        .replace("</order>", r#"<hop><from>cast</from><to>output</to><enabled>Y</enabled></hop></order>"#)
+        .replace("<transform><name>output</name>", r#"<transform><name>cast</name><type>ScriptValueMod</type>
+          <jsScripts><jsScript><jsScript_type>0</jsScript_type><jsScript_script>code = code;</jsScript_script></jsScript></jsScripts>
+          <fields><field><name>code</name><rename>code</rename><type>Integer</type><replace>Y</replace></field></fields></transform>
+          <transform><name>output</name>"#);
+    std::fs::write(&child, input).unwrap();
+    std::fs::write(
+        dir.join("source.csv"),
+        format!("code\n{}bad\n", "1\n".repeat(99)),
+    )
+    .unwrap();
+    let (ok, out, err) = hoppin(&[
+        "hop",
+        "import",
+        "--force",
+        "--guard-csv",
+        "--json",
+        dir.to_str().unwrap(),
+    ]);
+    assert!(ok, "{out} {err}");
+    let (ok, _, _) = hoppin(&["run", dir.join("main.hoppin.toml").to_str().unwrap()]);
+    assert!(!ok);
+    assert_eq!(
+        std::fs::read_to_string(dir.join("out.csv")).unwrap(),
+        "old\n"
+    );
+    let (ok, _, _) = hoppin(&["run", dir.join("child.hoppin.toml").to_str().unwrap()]);
+    assert!(!ok);
+    assert_eq!(
+        std::fs::read_to_string(dir.join("out.csv")).unwrap(),
+        "old\n"
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn guarded_import_does_not_write_any_files_when_one_definition_fails() {
+    let dir = std::env::temp_dir().join(format!("hoppin-guard-preflight-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("a.hpl"),
+        r#"<pipeline><info><name>good</name></info>
+      <transform><name>source</name><type>RowGenerator</type><limit>1</limit>
+      <fields><field><name>code</name><type>String</type><nullif>old</nullif></field></fields>
+      </transform></pipeline>"#,
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("z.hpl"),
+        r#"<pipeline><info><name>bad</name></info>
+      <transform><name>unsupported</name><type>UnsupportedTransform</type></transform></pipeline>"#,
+    )
+    .unwrap();
+    std::fs::write(dir.join("a.hoppin.toml"), "previous definition").unwrap();
+    let (ok, out, err) = hoppin(&[
+        "hop",
+        "import",
+        "--guard-csv",
+        "--force",
+        "--json",
+        dir.to_str().unwrap(),
+    ]);
+    assert!(!ok, "{out} {err}");
+    let report: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(report["files"][0]["status"], "not_written");
+    assert_eq!(
+        std::fs::read_to_string(dir.join("a.hoppin.toml")).unwrap(),
+        "previous definition"
+    );
+    assert!(!dir.join("z.hoppin.toml").exists());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn guarded_import_rejects_unresolved_child() {
+    let dir = std::env::temp_dir().join(format!("hoppin-guard-unresolved-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let workflow = dir.join("main.hwf");
+    std::fs::write(&workflow, r#"<workflow><name>main</name><actions>
+      <action><name>Start</name><type>SPECIAL</type><start>Y</start></action>
+      <action><name>child</name><type>PIPELINE</type><filename>${UNKNOWN_FOLDER}/child.hpl</filename>
+      <run_configuration>local</run_configuration><wait_until_finished>Y</wait_until_finished></action>
+      </actions><hops><hop><from>Start</from><to>child</to><enabled>Y</enabled><unconditional>Y</unconditional></hop></hops></workflow>"#).unwrap();
+    let (ok, out, err) = hoppin(&[
+        "hop",
+        "import",
+        "--guard-csv",
+        "--json",
+        workflow.to_str().unwrap(),
+    ]);
+    assert!(!ok, "{out} {err}");
+    assert!(
+        out.contains("requires every child definition to be resolved"),
+        "{out}"
+    );
+    assert!(!dir.join("main.hoppin.toml").exists());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn import_then_run() {
     let dir = temp_copy("import");
     let hpl = dir.join("売上変換.hpl");

@@ -1383,7 +1383,7 @@ fn run_cached_inner(
         return Err("a bounded capture can only be used for one run".into());
     }
     let plan = prepare(def, opts, cached, local_preview)?;
-    if opts.fail_on_rejected
+    if (opts.fail_on_rejected || def.fail_on_rejected)
         && let Some(step) = plan
             .steps
             .iter()
@@ -1433,7 +1433,7 @@ fn run_cached_inner(
     }
     if cached.is_empty()
         && capture.is_none()
-        && !opts.fail_on_rejected
+        && !(opts.fail_on_rejected || def.fail_on_rejected)
         && breakpoint.is_none()
         && let Some(result) = crate::snowflake_pushdown::try_run(&plan, opts)?
     {
@@ -1455,7 +1455,7 @@ fn run_cached_inner(
             progress: opts.progress.clone(),
             cancel: opts.cancel.clone(),
             reject_file: opts.reject_file.clone(),
-            fail_on_rejected: opts.fail_on_rejected,
+            fail_on_rejected: opts.fail_on_rejected || def.fail_on_rejected,
             capture: opts.capture.clone(),
             bounded_capture: capture.clone(),
             breakpoint: breakpoint.clone(),

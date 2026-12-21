@@ -44,6 +44,8 @@ use crate::suggest::closest;
 pub struct PipelineDef {
     pub name: String,
     pub description: Option<String>,
+    /// Roll back outputs if any row is rejected.
+    pub fail_on_rejected: bool,
     /// Parameters and their default values, in file order.
     pub parameters: Vec<(String, String)>,
     pub steps: Vec<StepDef>,
@@ -1240,6 +1242,7 @@ pub fn parse(src: &str) -> Result<PipelineDef, String> {
         "format",
         "name",
         "description",
+        "fail-on-rejected",
         "parameters",
         "steps",
         "hops",
@@ -1374,6 +1377,11 @@ pub fn parse(src: &str) -> Result<PipelineDef, String> {
     Ok(PipelineDef {
         name,
         description,
+        fail_on_rejected: root
+            .get("fail-on-rejected")
+            .map(|v| v.as_bool().ok_or("fail-on-rejected must be true or false"))
+            .transpose()?
+            .unwrap_or(false),
         parameters,
         steps,
         hops,
@@ -3525,6 +3533,9 @@ impl PipelineDef {
         );
         let _ = writeln!(o, "format = 1");
         let _ = writeln!(o, "name = {}", q(&self.name));
+        if self.fail_on_rejected {
+            let _ = writeln!(o, "fail-on-rejected = true");
+        }
         if let Some(d) = &self.description {
             let _ = writeln!(o, "description = {}", q(d));
         }
