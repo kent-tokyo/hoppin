@@ -10,7 +10,7 @@ use hoppin_core::data::{
 };
 
 use crate::write::{ConvertOptions, LineEncoder};
-use crate::{BadReason, CsvOptions, CsvReader, Row};
+use crate::{BadReason, CsvOptions, CsvReader, RecordWindow, Row};
 
 /// Reads a CSV file as records. Every column is `string`; values matching
 /// the NULL rule are [`Value::Null`]. Use a `Cast` transform for types.
@@ -22,8 +22,16 @@ pub struct CsvSource {
 
 impl CsvSource {
     pub fn open(path: &Path, options: CsvOptions) -> Result<CsvSource, DataError> {
+        Self::open_window(path, options, RecordWindow::default())
+    }
+
+    pub fn open_window(
+        path: &Path,
+        options: CsvOptions,
+        window: RecordWindow,
+    ) -> Result<CsvSource, DataError> {
         let name = path.to_string_lossy().into_owned();
-        let reader = CsvReader::open(path, options)
+        let reader = CsvReader::open_window(path, options, window)
             .map_err(|e| DataError::new(Location::file(&name), e.to_string()))?;
         Ok(CsvSource::from_reader(reader, name))
     }

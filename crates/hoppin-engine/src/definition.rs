@@ -34,6 +34,7 @@ use std::path::{Path, PathBuf};
 
 use hoppin_core::data::DataType;
 pub use hoppin_core::sql::MergeMode;
+pub use hoppin_csv::RecordWindow;
 use toml::{Table, Value};
 
 use crate::suggest::closest;
@@ -252,6 +253,7 @@ pub enum StepKind {
         null_values: Option<Vec<String>>,
         /// `None`: detect.
         header: Option<bool>,
+        window: RecordWindow,
         /// Request headers when `file` is an https:// URL.
         headers: Vec<(String, String)>,
     },
@@ -1541,6 +1543,8 @@ pub fn step_keys(ty: &str) -> Option<&'static [&'static str]> {
             "enclosure",
             "null-values",
             "header",
+            "skip-leading",
+            "skip-trailing",
             "headers",
         ],
         "excel-input" => &["file", "sheet", "header-row", "range", "headers"],
@@ -1871,7 +1875,19 @@ fn parse_step(t: &Table, n: usize) -> Result<StepDef, String> {
             if !enclosure.as_deref().is_some_and(|s| s.contains("${")) {
                 csv_enclosure(enclosure.as_deref()).map_err(|e| format!("{what}: {e}"))?;
             }
+            let skip_records = |key: &str| -> Result<usize, String> {
+                match get(key) {
+                    None => Ok(0),
+                    Some(Value::Integer(n)) => usize::try_from(*n)
+                        .map_err(|_| format!("{what}: `{key}` must be a nonnegative integer")),
+                    Some(_) => Err(format!("{what}: `{key}` must be a nonnegative integer")),
+                }
+            };
             StepKind::CsvInput {
+                window: RecordWindow {
+                    skip_leading: skip_records("skip-leading")?,
+                    skip_trailing: skip_records("skip-trailing")?,
+                },
                 file: file()?,
                 encoding: opt("encoding")?,
                 delimiter: opt("delimiter")?,
@@ -3555,6 +3571,7 @@ impl PipelineDef {
                     enclosure,
                     null_values,
                     header,
+                    window,
                     headers,
                 } => {
                     let _ = writeln!(o, "file = {}", q(file));
@@ -3567,6 +3584,12 @@ impl PipelineDef {
                     }
                     if let Some(h) = header {
                         let _ = writeln!(o, "header = {h}");
+                    }
+                    if window.skip_leading != 0 {
+                        let _ = writeln!(o, "skip-leading = {}", window.skip_leading);
+                    }
+                    if window.skip_trailing != 0 {
+                        let _ = writeln!(o, "skip-trailing = {}", window.skip_trailing);
                     }
                     hdrs(&mut o, headers);
                 }

@@ -1600,8 +1600,10 @@ fn map_text(k: &StepKind, f: &mut impl FnMut(&str) -> String) -> StepKind {
             enclosure,
             null_values,
             header,
+            window,
             headers,
         } => StepKind::CsvInput {
+            window: *window,
             file: f(file),
             encoding: o(encoding, f),
             delimiter: o(delimiter, f),
@@ -2502,6 +2504,7 @@ fn open_file(step: &StepDef, path: &Path) -> Result<Box<dyn RecordSource>, Strin
             enclosure,
             null_values,
             header,
+            window,
             ..
         } => {
             let quote = crate::definition::csv_enclosure(enclosure.as_deref()).map_err(err)?;
@@ -2519,7 +2522,7 @@ fn open_file(step: &StepDef, path: &Path) -> Result<Box<dyn RecordSource>, Strin
             if let Some(values) = null_values {
                 options.null_values.clone_from(values);
             }
-            Box::new(CsvSource::open(path, options).map_err(|e| err(e.message))?)
+            Box::new(CsvSource::open_window(path, options, *window).map_err(|e| err(e.message))?)
         }
         StepKind::ExcelInput {
             sheet,
@@ -3018,6 +3021,7 @@ pub fn read_output(step: &StepDef, path: &Path) -> Result<Box<dyn RecordSource>,
             delimiter,
             ..
         } => StepKind::CsvInput {
+            window: Default::default(),
             headers: Vec::new(),
             file: String::new(),
             encoding: encoding.clone(),

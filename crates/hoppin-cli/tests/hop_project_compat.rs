@@ -259,3 +259,38 @@ fn sql_import_preserves_script_and_supports_explicit_snowflake_connection() {
     assert!(!text.contains("single-statement = true"), "{text}");
     assert_eq!(text.matches("type = \"db-query\"").count(), 1);
 }
+
+#[test]
+fn text_file_input_keeps_data_between_headers_and_footers() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    std::fs::write(
+        dir.join("input.csv"),
+        "\u{feff}Report title\r\nid;value\r\n1;\"first\r\nsecond\"\r\n2;last\r\ntotal;2\r\nEnd of report\r\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("report.hpl"),
+        r#"
+<pipeline><info><name>report</name></info>
+<order><hop><from>input</from><to>output</to><enabled>Y</enabled></hop></order>
+<transform><name>input</name><type>TextFileInput2</type>
+<file_type>CSV</file_type><enclosure>"</enclosure><encoding>UTF-8</encoding>
+<header>Y</header><nr_headerlines>2</nr_headerlines><footer>Y</footer><nr_footerlines>2</nr_footerlines>
+<file><name>input.csv</name></file><fields/></transform>
+<transform><name>output</name><type>TextFileOutput</type>
+<separator>,</separator><enclosure>"</enclosure><header>Y</header><format>Unix</format>
+<file><name>output.csv</name><extention/><append>N</append><split>N</split></file>
+<fields/></transform></pipeline>"#,
+    )
+    .unwrap();
+
+    let import = cli(dir, &["hop", "import", "report.hpl"]);
+    assert!(import.status.success(), "{import:?}");
+    let run = cli(dir, &["run", "report.hoppin.toml"]);
+    assert!(run.status.success(), "{run:?}");
+    let actual = std::fs::read_to_string(dir.join("output.csv"))
+        .unwrap()
+        .replace("\r\n", "\n");
+    assert_eq!(actual, "id,value\n1,\"first\nsecond\"\n2,last\n");
+}

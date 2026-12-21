@@ -14,6 +14,7 @@ pub mod record;
 pub mod sniff;
 pub mod write;
 
+use std::collections::VecDeque;
 use std::fmt;
 use std::fs::File;
 use std::io::{self, Cursor, Read};
@@ -141,6 +142,15 @@ pub enum Row {
     Bad(BadRow),
 }
 
+/// Records to discard at the start and end of a CSV input.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct RecordWindow {
+    /// Discarded before the header or first data record.
+    pub skip_leading: usize,
+    /// Discarded after the last data record.
+    pub skip_trailing: usize,
+}
+
 /// Streaming CSV reader. Iterate it to get [`Row`]s; an `Err` is an I/O error
 /// that ends the iteration.
 ///
@@ -175,20 +185,29 @@ struct Prepared<S: TextSource> {
 impl CsvReader {
     /// Opens a file (plain or gzip) and reads it on a background thread.
     pub fn open(path: impl AsRef<Path>, options: CsvOptions) -> io::Result<CsvReader> {
+        Self::open_window(path, options, RecordWindow::default())
+    }
+
+    pub(crate) fn open_window(
+        path: impl AsRef<Path>,
+        options: CsvOptions,
+        window: RecordWindow,
+    ) -> io::Result<CsvReader> {
         let mut file = io::BufReader::with_capacity(READ_BUF, File::open(path)?);
         // gzip input (`.csv.gz`), recognized by its magic bytes.
         if io::BufRead::fill_buf(&mut file)?.starts_with(&[0x1F, 0x8B]) {
-            return CsvReader::from_reader_threaded(
+            return CsvReader::from_reader_threaded_window(
                 flate2::bufread::MultiGzDecoder::new(file),
                 options,
+                window,
             );
         }
-        CsvReader::from_reader_threaded(file, options)
+        CsvReader::from_reader_threaded_window(file, options, window)
     }
 
     /// Reads `input` on the calling thread.
     pub fn from_reader<R: Read + 'static>(input: R, options: CsvOptions) -> io::Result<CsvReader> {
-        let p = prepare(input, &options, Ok)?;
+        let p = prepare(input, &options, RecordWindow::default(), Ok)?;
         Ok(CsvReader::assemble(
             p.detection,
             p.delimiter,
@@ -207,8 +226,16 @@ impl CsvReader {
         input: R,
         options: CsvOptions,
     ) -> io::Result<CsvReader> {
+        Self::from_reader_threaded_window(input, options, RecordWindow::default())
+    }
+
+    fn from_reader_threaded_window<R: Read + Send + 'static>(
+        input: R,
+        options: CsvOptions,
+        window: RecordWindow,
+    ) -> io::Result<CsvReader> {
         // Three threads: decoding, parsing, and the caller's.
-        let p = prepare(input, &options, DecodedChunks::spawn)?;
+        let p = prepare(input, &options, window, DecodedChunks::spawn)?;
         let stream = RowStream::spawn(p.parser)?;
         Ok(CsvReader::assemble(
             p.detection,
@@ -287,6 +314,7 @@ impl CsvReader {
 fn prepare<R: Read, S: TextSource>(
     mut input: R,
     options: &CsvOptions,
+    window: RecordWindow,
     source: impl FnOnce(DecodeReader<Input<R>>) -> io::Result<S>,
 ) -> io::Result<Prepared<S>> {
     let (detection, sample) = match options.encoding {
@@ -319,12 +347,19 @@ fn prepare<R: Read, S: TextSource>(
     }
     let delimiter = options
         .delimiter
-        .unwrap_or_else(|| sniff::delimiter(&text, options.quote));
-    let sample_rows = sniff::parse(&text, delimiter, options.quote, 200);
+        .unwrap_or_else(|| sniff::delimiter_after(&text, options.quote, window.skip_leading));
+    let limit = 200usize.saturating_add(window.skip_leading);
+    let sample_rows = sniff::parse(&text, delimiter, options.quote, limit);
+    let sample_end = if complete && sample_rows.len() < limit {
+        sample_rows.len().saturating_sub(window.skip_trailing)
+    } else {
+        sample_rows.len()
+    };
+    let sample_rows = &sample_rows[window.skip_leading.min(sample_end)..sample_end];
     let has_header = match options.header {
         HeaderMode::Yes => true,
         HeaderMode::No => false,
-        HeaderMode::Auto => sniff::has_header(&sample_rows, options),
+        HeaderMode::Auto => sniff::has_header(sample_rows, options),
     };
     let stream = Cursor::new(sample).chain(input);
     let decoder = DecodeReader::new(stream, encoding, ErrorMode::Replace);
@@ -337,6 +372,11 @@ fn prepare<R: Read, S: TextSource>(
         .buffer_capacity(READ_BUF)
         .from_reader(source(decoder)?);
     let mut record = csv::StringRecord::new();
+    for _ in 0..window.skip_leading {
+        if !inner.read_record(&mut record).map_err(csv_err)? {
+            break;
+        }
+    }
 
     let width = sample_rows.first().map_or(0, Vec::len);
     let (headers, renamed) = if has_header {
@@ -365,6 +405,8 @@ fn prepare<R: Read, S: TextSource>(
         expected: (!headers.is_empty()).then_some(headers.len()),
         encoding,
         normalize_width: options.normalize_width,
+        skip_trailing: window.skip_trailing,
+        trailing: VecDeque::new(),
     };
     Ok(Prepared {
         detection,
@@ -395,6 +437,8 @@ struct Parser<S: TextSource> {
     expected: Option<usize>,
     encoding: TextEncoding,
     normalize_width: bool,
+    skip_trailing: usize,
+    trailing: VecDeque<csv::ByteRecord>,
 }
 
 /// What kind of row a [`RawRow`] is.
@@ -518,6 +562,16 @@ impl<S: TextSource> Parser<S> {
                     return false;
                 }
                 Ok(true) => {}
+            }
+            if self.skip_trailing > 0 {
+                if self.trailing.len() < self.skip_trailing {
+                    self.trailing.push_back(std::mem::take(&mut self.record));
+                    continue;
+                }
+                // Reuse the oldest record's buffer on the next read.
+                let oldest = self.trailing.pop_front().unwrap();
+                self.trailing
+                    .push_back(std::mem::replace(&mut self.record, oldest));
             }
             let line = self.record.position().map_or(0, |p| p.line());
             let first_field = batch.ends.len();

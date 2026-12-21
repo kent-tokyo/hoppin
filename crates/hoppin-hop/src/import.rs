@@ -10,7 +10,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::Path;
 
 use hoppin_engine::definition::{
-    HopDef, MergeMode, PipelineDef, Route, StepDef, StepKind, parse_type,
+    HopDef, MergeMode, PipelineDef, RecordWindow, Route, StepDef, StepKind, parse_type,
 };
 
 use crate::model::{HopFile, Kind, Step};
@@ -1011,6 +1011,7 @@ fn data_set_input(s: &Step, db: &DbCtx) -> Result<Vec<StepDef>, String> {
     let mut out = vec![StepDef {
         name: s.name.clone(),
         kind: StepKind::CsvInput {
+            window: Default::default(),
             null_values: None,
             file: rel.to_string_lossy().replace('\\', "/"),
             encoding: Some("utf-8".into()),
@@ -1729,6 +1730,7 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
             let mut steps = with_field_names(
                 s,
                 StepKind::CsvInput {
+                    window: Default::default(),
                     null_values: None,
                     headers: Vec::new(),
                     file,
@@ -1806,11 +1808,29 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
             {
                 return Err("TextFileInput escapechar is not carried over; verify the escape character and quoted records".into());
             }
-            if yes(e, "header") == Some(true)
-                && e.text_of("nr_headerlines")
-                    .is_some_and(|value| value != "1")
-            {
-                return Err("TextFileInput with several header lines is not supported".into());
+            let record_count = |key: &str| -> Result<usize, String> {
+                e.text_of(key).map_or(Ok(1), |value| {
+                    value
+                        .trim()
+                        .parse()
+                        .map_err(|_| format!("TextFileInput {key} must be a nonnegative integer"))
+                })
+            };
+            let mut header = yes(e, "header");
+            let skip_leading = if header == Some(true) {
+                let count = record_count("nr_headerlines")?;
+                header = Some(count != 0);
+                count.saturating_sub(1)
+            } else {
+                0
+            };
+            let skip_trailing = if yes(e, "footer") == Some(true) {
+                record_count("nr_footerlines")?
+            } else {
+                0
+            };
+            if skip_leading != 0 || skip_trailing != 0 {
+                note("header and footer counts apply to parsed CSV records; check multiline metadata".into());
             }
             let enclosure = e.raw_text_of("enclosure").map(str::to_string);
             if !enclosure.as_deref().is_some_and(|s| s.contains("${")) {
@@ -1827,13 +1847,17 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
             with_field_names(
                 s,
                 StepKind::CsvInput {
+                    window: RecordWindow {
+                        skip_leading,
+                        skip_trailing,
+                    },
                     null_values: None,
                     headers: Vec::new(),
                     file: file.clone(),
                     encoding: e.text_of("encoding").map(str::to_string),
                     delimiter: e.text_of("separator").map(str::to_string),
                     enclosure,
-                    header: yes(e, "header"),
+                    header,
                 },
                 false,
             )
