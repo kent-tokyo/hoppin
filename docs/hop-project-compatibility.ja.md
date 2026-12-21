@@ -80,6 +80,8 @@ hoppin hop import --fallback-policy fallback.json --json ./project
 
 主と予備はそれぞれ実行ID付きの別の一時CSVに書き、最低1行と不良行なしを確認する。成功した候補だけを、実行ID付きS3キーに条件付きで公開する。公開に成功した場合だけ取込を実行する。元のCOPYが引用したS3 URIを参照している場合は、公開したURIを渡すように変換する。公開が失敗した場合と両方の候補が失敗した場合は取込へ進まない。
 
+この安全構成では、COPYによる公開済みファイルの削除を防ぐため、元のSQLに指定がなければ `PURGE = FALSE` を追加する。明示的な `PURGE = FALSE` は保持し、`PURGE = TRUE` や設定を一意に判定できないSQLは変換を停止する。これはテーブル側のCOPY既定値にも対応するためである（[Snowflake COPY INTO の説明](https://docs.snowflake.com/en/sql-reference/sql/copy-into-table)）。予定行数は実行時に1以上の整数でなければならず、空文字や0ではCOPY前に失敗する。以前生成した安全構成のTOMLで `PURGE = FALSE` がない場合は、このバージョンで再変換する。
+
 単独COPYはSnowflakeのトランザクションで実行する。COPY直後にクエリIDとファイル別結果を取得し、対象が公開した1ファイルで、読取・取込件数が候補の出力件数と一致し、エラーが0件である場合だけコミットする。0件、部分取込、別ファイル、件数不一致はロールバックする。コミット応答を確認できなかった場合は、結果が不明として失敗を返す。
 
 予備の失敗後に通知を行う場合、同じ組に `"notification_action": "通知"` と `"notification_pipeline": "pipelines/notify.hpl"` を追加する。通知の成功時と失敗時が同じABORTへ進む接続を確認し、通信エラーとHTTP非2xx応答を通知の失敗として記録する。通知先や本文は診断に出さない。
