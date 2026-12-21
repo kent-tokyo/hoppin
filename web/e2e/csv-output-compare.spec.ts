@@ -80,3 +80,23 @@ test('compares large CSV files on the server and reports temporary storage', asy
   await expect(difference).toContainText('new');
   await expect(difference).toContainText('2');
 });
+
+test('compares ten million rows through the server', async ({page}) => {
+  const beforePath = process.env.HOPPIN_CSV_LARGE_BEFORE;
+  const afterPath = process.env.HOPPIN_CSV_LARGE_AFTER;
+  test.skip(!beforePath || !afterPath, 'large comparison fixtures are supplied separately');
+  test.setTimeout(300_000);
+  await page.goto('/#/output-compare');
+  await page.evaluate(() => localStorage.setItem('hoppin.locale', 'en'));
+  await page.reload();
+  await page.getByLabel('Comparison mode').selectOption('csv');
+  await page.getByLabel('Match records').selectOption('key');
+  await page.getByLabel('Key column name').fill('id');
+  await page.getByLabel('Before', {exact:true}).setInputFiles(beforePath!);
+  await page.getByLabel('After', {exact:true}).setInputFiles(afterPath!);
+  await page.getByRole('button', {name:'Compare', exact:true}).click();
+  await expect(page.getByRole('status')).toHaveText('Different items: 3. Showing 3.', {timeout: 240_000});
+  await expect(page.getByRole('row').filter({hasText:'2222222'})).toContainText('Record present');
+  await expect(page.getByRole('row').filter({hasText:'5555555'})).toContainText('changed');
+  await expect(page.getByRole('row').filter({hasText:'10000000'})).toContainText('Record present');
+});
