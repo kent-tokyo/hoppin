@@ -2661,7 +2661,7 @@ impl Ctx<'_> {
                         .chars()
                         .any(|c| c == '\'' || c == '\\' || c.is_control())
                         || crate::db_query::checked_copy_source(&format!(
-                            "COPY INTO T FROM '{location}'"
+                            "COPY INTO T FROM '{location}' PURGE = FALSE"
                         ))
                         .is_err())
                 {
@@ -3702,11 +3702,20 @@ rows = [["1"]]
 name = "sql"
 type = "db-query"
 url = "snowflake://"
-query = "COPY INTO T FROM '${HOPPIN_FALLBACK_URI}'"
+query = "COPY INTO T FROM '${HOPPIN_FALLBACK_URI}' PURGE = FALSE"
 execute = true
 copy-expected-rows = "${HOPPIN_FALLBACK_EXPECTED_ROWS}"
 "#;
         assert!(validate_fallback_pipeline(&definition::parse(copy).unwrap(), "copy").is_ok());
+        let unguarded_purge = copy.replace(" PURGE = FALSE", "");
+        assert!(
+            validate_fallback_pipeline(&definition::parse(&unguarded_purge).unwrap(), "copy")
+                .is_err()
+        );
+        let purge_true = copy.replace("PURGE = FALSE", "PURGE = TRUE");
+        assert!(
+            validate_fallback_pipeline(&definition::parse(&purge_true).unwrap(), "copy").is_err()
+        );
         let changed = copy.replace("${HOPPIN_FALLBACK_URI}", "s3://bucket/old.csv");
         assert!(validate_fallback_pipeline(&definition::parse(&changed).unwrap(), "copy").is_err());
         let changed = copy.replace(

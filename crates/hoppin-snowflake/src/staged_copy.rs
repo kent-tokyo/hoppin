@@ -429,6 +429,31 @@ impl hoppin_core::data::RecordSink for CopyReport {
         schema: &hoppin_core::data::Schema,
     ) -> Result<(), hoppin_core::data::DataError> {
         self.fields = schema.names().map(str::to_ascii_lowercase).collect();
+        self.files.clear();
+        self.message = None;
+        let unique: std::collections::BTreeSet<_> = self.fields.iter().collect();
+        if unique.len() != self.fields.len() {
+            return Err(hoppin_core::data::DataError::new(
+                hoppin_core::data::Location::default(),
+                "Snowflake COPY returned duplicate result columns",
+            ));
+        }
+        if self.fields.as_slice() != ["status"]
+            && [
+                "file",
+                "status",
+                "rows_parsed",
+                "rows_loaded",
+                "errors_seen",
+            ]
+            .iter()
+            .any(|name| !self.fields.iter().any(|field| field == name))
+        {
+            return Err(hoppin_core::data::DataError::new(
+                hoppin_core::data::Location::default(),
+                "Snowflake COPY did not return required result columns",
+            ));
+        }
         Ok(())
     }
 
@@ -480,6 +505,51 @@ impl hoppin_core::data::RecordSink for CopyReport {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn copy_report_rejects_duplicate_or_missing_result_columns() {
+        use hoppin_core::data::{DataType, Field, RecordSink, Schema};
+        let schema = |names: &[&str]| {
+            Schema::new(
+                names
+                    .iter()
+                    .map(|name| Field::new(*name, DataType::String))
+                    .collect(),
+            )
+        };
+        let mut report = CopyReport::default();
+        assert!(report.begin(&schema(&["status"])).is_ok());
+        assert!(
+            report
+                .begin(&schema(&[
+                    "FILE",
+                    "STATUS",
+                    "ROWS_PARSED",
+                    "ROWS_LOADED",
+                    "ERRORS_SEEN",
+                    "FIRST_ERROR"
+                ]))
+                .is_ok()
+        );
+        assert!(
+            report
+                .begin(&schema(&["FILE", "STATUS", "ROWS_PARSED", "ROWS_LOADED"]))
+                .is_err()
+        );
+        assert!(
+            report
+                .begin(&schema(&[
+                    "FILE",
+                    "file",
+                    "STATUS",
+                    "ROWS_PARSED",
+                    "ROWS_LOADED",
+                    "ERRORS_SEEN"
+                ]))
+                .is_err()
+        );
+        assert!(report.begin(&schema(&["STATUS", "status"])).is_err());
+    }
+
     #[test]
     fn copy_error_options_are_checked() {
         assert_eq!(

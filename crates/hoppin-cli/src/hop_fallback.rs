@@ -103,12 +103,18 @@ fn rewrite_copy(def: &mut PipelineDef, old: &str) -> Result<(), String> {
             if query.literal_sql
                 || !query.execute
                 || !query.params.is_empty()
-                || hoppin_engine::db_query::checked_copy_source(&query.query).ok() != Some(old)
                 || query.query.matches(&quoted).count() != 1
             {
                 return Err("fallback SQL must be a single COPY with a directly quoted source URI and variable substitution enabled".into());
             }
-            query.query = query.query.replacen(&quoted, &format!("'${{{URI}}}'"), 1);
+            let protected =
+                hoppin_engine::db_query::protect_copy_no_purge(&query.query).map_err(|e| {
+                    format!("fallback SQL must be a single COPY with safe PURGE settings: {e}")
+                })?;
+            if hoppin_engine::db_query::checked_copy_source(&protected).ok() != Some(old) {
+                return Err("fallback SQL must be a single COPY with a directly quoted source URI and variable substitution enabled".into());
+            }
+            query.query = protected.replacen(&quoted, &format!("'${{{URI}}}'"), 1);
             query.copy_expected_rows = Some(format!("${{{EXPECTED}}}"));
             matches += 1;
         }
@@ -240,7 +246,7 @@ impl Policy {
             })
             .map_err(|_| "invalid published_uri variables")?;
             if hoppin_engine::db_query::checked_copy_source(&format!(
-                "COPY INTO T FROM '{sample_uri}'"
+                "COPY INTO T FROM '{sample_uri}' PURGE = FALSE"
             ))
             .is_err()
             {
@@ -370,7 +376,10 @@ impl Policy {
         }
         if let Some(pair) = self.pairs.iter().find(|p| p.spec.sql_pipeline == path) {
             rewrite_copy(def, &pair.old_uri)?;
-            notes.push("fallback COPY uses the URI published by its workflow".into());
+            notes.push(
+                "fallback COPY uses the published URI and explicitly disables source-file PURGE"
+                    .into(),
+            );
         }
         if self
             .pairs
@@ -782,4 +791,48 @@ fn configure_pair(def: &mut WorkflowDef, pair: &Pair, index: usize) -> Result<()
         });
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod checked_copy_tests {
+    use super::*;
+
+    fn definition(sql: &str) -> PipelineDef {
+        hoppin_engine::definition::parse(&format!(
+            r#"name = "copy"
+[[steps]]
+name = "source"
+type = "data-grid"
+columns = ["trigger"]
+rows = [["1"]]
+[[steps]]
+name = "sql"
+type = "db-query"
+url = "snowflake://"
+execute = true
+query = """{sql}"""
+"#
+        ))
+        .unwrap()
+    }
+
+    #[test]
+    fn fallback_copy_disables_purge_without_overriding_explicit_true() {
+        let uri = "s3://bucket/data.csv";
+        let mut omitted = definition(&format!("COPY INTO T FROM '{uri}' FILE_FORMAT=(TYPE=CSV);"));
+        rewrite_copy(&mut omitted, uri).unwrap();
+        let toml = omitted.to_toml();
+        assert!(toml.contains("PURGE = FALSE"), "{toml}");
+        assert!(
+            toml.contains("${HOPPIN_FALLBACK_URI}")
+                && toml.contains("${HOPPIN_FALLBACK_EXPECTED_ROWS}")
+        );
+        let mut safe = definition(&format!("COPY INTO T FROM '{uri}' purge=false"));
+        rewrite_copy(&mut safe, uri).unwrap();
+        assert!(safe.to_toml().contains("purge=false"));
+        for option in ["PURGE=TRUE", "PURGE='FALSE'", "PURGE=FALSE PURGE=TRUE"] {
+            let mut bad = definition(&format!("COPY INTO T FROM '{uri}' {option}"));
+            assert!(rewrite_copy(&mut bad, uri).is_err(), "{option}");
+        }
+    }
 }
