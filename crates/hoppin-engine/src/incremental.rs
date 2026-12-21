@@ -599,7 +599,7 @@ pub fn run(
         }
         let length_positions = text_lengths
             .iter()
-            .filter_map(|(name, length)| schema.index_of(name).map(|index| (index, name, *length)))
+            .filter_map(|(name, length)| output_index(name).map(|index| (index, name, *length)))
             .collect::<Vec<_>>();
         let timestamp_positions = timestamp_precisions
             .iter()

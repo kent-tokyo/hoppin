@@ -27,6 +27,21 @@ fn sql(url: &str, statements: &[&str]) {
         });
 }
 
+/// Remove only this test job's ledger records after its destination is verified.
+fn cleanup_atomic_job(url: &str, job: &str) {
+    use sha2::{Digest, Sha256};
+    let digest = Sha256::digest(job.as_bytes())
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect::<String>();
+    sql(
+        url,
+        &[&format!(
+            "DELETE FROM hoppin_recovery_commits WHERE marker LIKE 'incremental:{digest}:%'"
+        )],
+    );
+}
+
 #[test]
 fn recoverable_run_can_resume_without_input_file() {
     let dir = std::env::temp_dir().join(format!("hoppin-cli-recovery-{}", std::process::id()));
@@ -3520,6 +3535,7 @@ keys = ['id']
         export(&format!("SELECT id FROM {target} ORDER BY id")),
         "id\n0\n1\n5\n10\n20\n30\n40\n"
     );
+    cleanup_atomic_job(&url, &job);
     sql(
         &url,
         &[
@@ -3996,6 +4012,7 @@ keys = ['id']
     ]);
     assert_eq!(code, Some(0), "{out}{err}");
     assert_eq!(out.replace("\r\n", "\n"), "id,payload\n1,new\n2,two\n");
+    cleanup_atomic_job(url, &job);
     sql(
         url,
         &[
@@ -4045,11 +4062,11 @@ fn sqlite_atomic_lookback_updates_only_changed_values() {
     sql(
         &url,
         &[
-            "CREATE TABLE source (id INTEGER PRIMARY KEY, stamp TEXT NOT NULL, payload TEXT COLLATE NOCASE)",
-            "CREATE TABLE target (id INTEGER PRIMARY KEY, stamp TEXT NOT NULL, payload TEXT COLLATE NOCASE)",
+            "CREATE TABLE source (id INTEGER PRIMARY KEY, stamp TEXT NOT NULL, payload TEXT COLLATE NOCASE, magnitude REAL)",
+            "CREATE TABLE target (id INTEGER PRIMARY KEY, stamp TEXT NOT NULL, payload TEXT COLLATE NOCASE, magnitude REAL)",
             "CREATE TABLE audit (id INTEGER)",
             "CREATE TRIGGER target_update AFTER UPDATE ON target BEGIN INSERT INTO audit VALUES (NEW.id); END",
-            "INSERT INTO source VALUES (1,'2026-12-21 12:00:00','a')",
+            "INSERT INTO source VALUES (1,'2026-12-21 12:00:00','a',1.0000000000000002)",
         ],
     );
     let def = dir.join("pipeline.toml");
@@ -4102,13 +4119,29 @@ keys = ['id']
     run();
     run();
     assert_eq!(count(), "n\n0\n");
-    sql(&url, &["UPDATE source SET payload = 'A' WHERE id = 1"]);
+    sql(
+        &url,
+        &["UPDATE source SET magnitude = 1.0000000000000004 WHERE id = 1"],
+    );
     run();
     assert_eq!(count(), "n\n1\n");
+    let (code, out, err) = hoppin(&[
+        "db",
+        "export",
+        "--url",
+        &url,
+        "--query",
+        "SELECT source.magnitude = target.magnitude AS same FROM source JOIN target USING (id)",
+    ]);
+    assert_eq!(code, Some(0), "{out}{err}");
+    assert_eq!(out.replace("\r\n", "\n"), "same\n1\n");
+    sql(&url, &["UPDATE source SET payload = 'A' WHERE id = 1"]);
+    run();
+    assert_eq!(count(), "n\n2\n");
     sql(&url, &["UPDATE source SET payload = NULL WHERE id = 1"]);
     run();
     run();
-    assert_eq!(count(), "n\n2\n");
+    assert_eq!(count(), "n\n3\n");
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -4142,14 +4175,15 @@ fn live_atomic_lookback_updates_only_changed_values(url: &str, label: &str) {
             " ENGINE=InnoDB",
         )
     };
+    let number_type = if is_pg { "DOUBLE PRECISION" } else { "DOUBLE" };
     sql(
         url,
         &[
             &format!(
-                "CREATE TABLE {source} (id INTEGER PRIMARY KEY, stamp {time_type} NOT NULL, payload {payload_type}){suffix}"
+                "CREATE TABLE {source} (id INTEGER PRIMARY KEY, stamp {time_type} NOT NULL, payload {payload_type}, magnitude {number_type}){suffix}"
             ),
             &format!(
-                "CREATE TABLE {target} (id INTEGER PRIMARY KEY, stamp {time_type} NOT NULL, payload {payload_type}){suffix}"
+                "CREATE TABLE {target} (id INTEGER PRIMARY KEY, stamp {time_type} NOT NULL, payload {payload_type}, magnitude {number_type}){suffix}"
             ),
             &format!("CREATE TABLE {audit} (id INTEGER){suffix}"),
         ],
@@ -4177,7 +4211,7 @@ fn live_atomic_lookback_updates_only_changed_values(url: &str, label: &str) {
     sql(
         url,
         &[&format!(
-            "INSERT INTO {source} VALUES (1,'2026-12-21 12:00:00','a')"
+            "INSERT INTO {source} VALUES (1,'2026-12-21 12:00:00','a',1.0000000000000002)"
         )],
     );
     let def = dir.join("pipeline.toml");
@@ -4233,17 +4267,38 @@ keys = ['id']
     assert_eq!(count(), "n\n0\n");
     sql(
         url,
-        &[&format!("UPDATE {source} SET payload = 'A' WHERE id = 1")],
+        &[&format!(
+            "UPDATE {source} SET magnitude = 1.0000000000000004 WHERE id = 1"
+        )],
     );
     run();
     assert_eq!(count(), "n\n1\n");
+    let (code, out, err) = hoppin(&[
+        "db",
+        "export",
+        "--url",
+        url,
+        "--query",
+        &format!(
+            "SELECT CASE WHEN s.magnitude = t.magnitude THEN 1 ELSE 0 END AS same FROM {source} s JOIN {target} t ON s.id = t.id"
+        ),
+    ]);
+    assert_eq!(code, Some(0), "{out}{err}");
+    assert_eq!(out.replace("\r\n", "\n"), "same\n1\n");
+    sql(
+        url,
+        &[&format!("UPDATE {source} SET payload = 'A' WHERE id = 1")],
+    );
+    run();
+    assert_eq!(count(), "n\n2\n");
     sql(
         url,
         &[&format!("UPDATE {source} SET payload = NULL WHERE id = 1")],
     );
     run();
     run();
-    assert_eq!(count(), "n\n2\n");
+    assert_eq!(count(), "n\n3\n");
+    cleanup_atomic_job(url, &job);
     sql(
         url,
         &[
@@ -4384,6 +4439,7 @@ keys = ['id']
                 "id\n1\n3\n10\n20\n30\n",
                 "{label}"
             );
+            cleanup_atomic_job(out_url, &job);
             sql(out_url, &[&format!("DROP TABLE {target}")]);
             sql(in_url, &[&format!("DROP TABLE {source}")]);
         }
@@ -4514,6 +4570,9 @@ keys = ['id']
     assert_eq!(code, Some(1), "{label}: {out}{err}");
     assert!(err.contains("exceed its text length"), "{label}: {err}");
     assert_eq!(count(), "n\n0\n");
+    cleanup_atomic_job(url, &job);
+    cleanup_atomic_job(url, &zone_job);
+    cleanup_atomic_job(url, &text_job);
     sql(url, &[&format!("DROP TABLE {target}")]);
     std::fs::remove_dir_all(dir).unwrap();
 }
@@ -4539,4 +4598,63 @@ fn mysql_atomic_lookback_rejects_timestamp_precision_loss() {
     } else {
         eprintln!("skipping: HOPPIN_TEST_MYSQL_URL is not set");
     }
+}
+
+#[test]
+fn sqlite_atomic_lookback_checks_text_width_for_case_variant_column_names() {
+    let dir =
+        std::env::temp_dir().join(format!("hoppin-window-column-case-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let url = format!("sqlite://{}?mode=rwc", dir.join("db.sqlite").display());
+    sql(
+        &url,
+        &[
+            "CREATE TABLE source (id INTEGER PRIMARY KEY, stamp TEXT NOT NULL)",
+            "CREATE TABLE target (id INTEGER PRIMARY KEY, STAMP VARCHAR(19) NOT NULL)",
+            "INSERT INTO source VALUES (1,'2026-12-21 12:00:00.123')",
+        ],
+    );
+    let def = dir.join("pipeline.toml");
+    std::fs::write(
+        &def,
+        format!(
+            r#"
+[[steps]]
+name = 'input'
+type = 'db-input'
+url = '{url}'
+table = 'source'
+incremental = 'stamp'
+lookback = '2h'
+[[steps]]
+name = 'output'
+type = 'db-output'
+url = '{url}'
+table = 'target'
+mode = 'upsert'
+keys = ['id']
+"#
+        ),
+    )
+    .unwrap();
+    let (code, out, err) = hoppin(&[
+        "run",
+        "--atomic-incremental",
+        "column-case",
+        def.to_str().unwrap(),
+    ]);
+    assert_eq!(code, Some(1), "{out}{err}");
+    assert!(err.contains("exceed its text length"), "{err}");
+    let (code, out, err) = hoppin(&[
+        "db",
+        "export",
+        "--url",
+        &url,
+        "--query",
+        "SELECT COUNT(*) AS n FROM target",
+    ]);
+    assert_eq!(code, Some(0), "{out}{err}");
+    assert_eq!(out.replace("\r\n", "\n"), "n\n0\n");
+    std::fs::remove_dir_all(dir).unwrap();
 }

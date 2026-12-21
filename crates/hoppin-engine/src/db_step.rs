@@ -802,7 +802,31 @@ async fn load(
             how.keys.clone()
         };
         if how.skip_unchanged {
-            plan_merge_changed(d, &target, &meta, mode, &keys, &how.update)?
+            let numeric_columns = target
+                .columns
+                .iter()
+                .filter(|column| {
+                    types.iter().any(|(name, ty)| {
+                        name.eq_ignore_ascii_case(column)
+                            && matches!(
+                                ty,
+                                ColumnType::Integer
+                                    | ColumnType::Decimal { .. }
+                                    | ColumnType::Float
+                            )
+                    })
+                })
+                .cloned()
+                .collect::<Vec<_>>();
+            plan_merge_changed(
+                d,
+                &target,
+                &meta,
+                mode,
+                &keys,
+                &how.update,
+                &numeric_columns,
+            )?
         } else {
             plan_merge(d, &target, &meta, mode, &keys, &how.update).map_err(|e| e.to_string())?
         }

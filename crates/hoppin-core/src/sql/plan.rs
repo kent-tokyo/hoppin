@@ -738,7 +738,7 @@ pub fn plan_merge(
     keys: &[String],
     update: &[String],
 ) -> Result<Plan, PlanError> {
-    plan_merge_inner(dialect, target, meta, mode, keys, update, false)
+    plan_merge_inner(dialect, target, meta, mode, keys, update, None)
 }
 
 /// Like `plan_merge`, but avoid UPDATE when every loaded non-key value is
@@ -750,6 +750,7 @@ pub fn plan_merge_changed(
     mode: MergeMode,
     keys: &[String],
     update: &[String],
+    numeric_columns: &[String],
 ) -> Result<Plan, String> {
     if !matches!(
         dialect,
@@ -757,7 +758,16 @@ pub fn plan_merge_changed(
     ) {
         return Err("change-only upsert is not supported by this database".into());
     }
-    plan_merge_inner(dialect, target, meta, mode, keys, update, true).map_err(|e| e.to_string())
+    plan_merge_inner(
+        dialect,
+        target,
+        meta,
+        mode,
+        keys,
+        update,
+        Some(numeric_columns),
+    )
+    .map_err(|e| e.to_string())
 }
 
 fn plan_merge_inner(
@@ -767,8 +777,9 @@ fn plan_merge_inner(
     mode: MergeMode,
     keys: &[String],
     update: &[String],
-    skip_unchanged: bool,
+    numeric_columns: Option<&[String]>,
 ) -> Result<Plan, PlanError> {
+    let skip_unchanged = numeric_columns.is_some();
     if keys.is_empty() {
         return Err(PlanError::NoKeys);
     }
@@ -800,9 +811,12 @@ fn plan_merge_inner(
     let difference = if skip_unchanged {
         set_cols.iter().map(|column| {
             let name = q(column);
+            let numeric = numeric_columns.is_some_and(|columns| columns.contains(column));
             match d {
-                Dialect::Sqlite => format!("(typeof(t.{name}) <> typeof(s.{name}) OR CAST(t.{name} AS BLOB) IS NOT CAST(s.{name} AS BLOB))"),
+                Dialect::Sqlite => format!("(typeof(t.{name}) <> typeof(s.{name}) OR CASE WHEN typeof(t.{name}) IN ('integer','real') THEN t.{name} IS NOT s.{name} ELSE CAST(t.{name} AS BLOB) IS NOT CAST(s.{name} AS BLOB) END)"),
+                Dialect::Postgres if numeric => format!("t.{name} IS DISTINCT FROM s.{name}"),
                 Dialect::Postgres => format!("CAST(t.{name} AS TEXT) COLLATE \"C\" IS DISTINCT FROM CAST(s.{name} AS TEXT) COLLATE \"C\""),
+                Dialect::MySql if numeric => format!("NOT (t.{name} <=> s.{name})"),
                 Dialect::MySql => format!("NOT (CAST(t.{name} AS BINARY) <=> CAST(s.{name} AS BINARY))"),
                 _ => unreachable!("checked change detection dialect"),
             }
@@ -1040,6 +1054,7 @@ mod tests {
                 MergeMode::Upsert,
                 &keys,
                 &[],
+                &["金額".to_string()],
             )
             .unwrap();
             let ordinary = plan_merge(
@@ -1061,7 +1076,8 @@ mod tests {
                 &meta(),
                 MergeMode::Upsert,
                 &keys,
-                &[]
+                &[],
+                &["金額".to_string()]
             )
             .is_err()
         );
