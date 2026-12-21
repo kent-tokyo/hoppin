@@ -1157,6 +1157,11 @@ fn import_file_mask() {
     .unwrap();
     let hpl = dir.join("まとめ読込.hpl");
     let (ok, out, err) = hoppin(&["hop", "import", hpl.to_str().unwrap()]);
+    assert!(!ok && format!("{out}{err}").contains("declared fields"));
+    let source = std::fs::read_to_string(&hpl).unwrap()
+        .replacen("</transform>", "<fields><field><name>伝票番号</name><type>String</type></field><field><name>区分</name><type>String</type></field><field><name>金額</name><type>String</type></field><field><name>備考</name><type>String</type></field></fields></transform>", 1);
+    std::fs::write(&hpl, source).unwrap();
+    let (ok, out, err) = hoppin(&["hop", "import", hpl.to_str().unwrap()]);
     assert!(ok, "{out}{err}");
     let toml = std::fs::read_to_string(dir.join("まとめ読込.hoppin.toml")).unwrap();
     assert!(toml.contains("file = \"売上_2026*.csv\""), "{toml}");
@@ -2178,6 +2183,7 @@ fn hop_timed_parent_cancels_cooperative_detached_grandchild() {
 
 #[test]
 fn fallback_policy_stages_candidates_and_stops_before_copy_on_failure() {
+    use sha2::{Digest, Sha256};
     use std::io::{Read, Write};
     use std::net::TcpListener;
     use std::time::{Duration, Instant};
@@ -2222,6 +2228,16 @@ fn fallback_policy_stages_candidates_and_stops_before_copy_on_failure() {
     .unwrap();
     std::fs::write(dir.join("policy.json"), r#"{"pairs":[{"workflow":"main.hwf","primary":"primary","fallback":"fallback","primary_pipeline":"primary.hpl","fallback_pipeline":"fallback.hpl","sql_action":"copy","sql_pipeline":"copy.hpl","published_uri":"s3://example-bucket/runs/${YYYYMM}/${HOPPIN_WORKFLOW_RUN_ID}/data.csv"}]}"#).unwrap();
     let policy = dir.join("policy.json");
+    let manifest = dir.join("manifest.json");
+    let hash: String = Sha256::digest(b"code\n00123\n")
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    let manifest_data = serde_json::json!({"inputs":[
+        {"pipeline":"primary.hpl","step":"input","files":{"primary.csv":{"rows":1,"sha256":hash}}},
+        {"pipeline":"fallback.hpl","step":"input","files":{"fallback.csv":{"rows":1,"sha256":hash}}}
+    ]});
+    std::fs::write(&manifest, manifest_data.to_string()).unwrap();
     let env = dir.join("env.json");
     let (ok, out, err) = hoppin(&[
         "hop",
@@ -2229,11 +2245,20 @@ fn fallback_policy_stages_candidates_and_stops_before_copy_on_failure() {
         "--json",
         "--fallback-policy",
         policy.to_str().unwrap(),
+        "--csv-manifest",
+        manifest.to_str().unwrap(),
         "--env",
         env.to_str().unwrap(),
         dir.to_str().unwrap(),
     ]);
     assert!(ok, "{out} {err}");
+    for name in ["primary", "fallback"] {
+        assert!(
+            std::fs::read_to_string(dir.join(format!("{name}.hoppin.toml")))
+                .unwrap()
+                .contains("expected-files")
+        );
+    }
     let flow = std::fs::read_to_string(dir.join("main.hoppin.toml")).unwrap();
     assert_eq!(flow.matches("type = \"publish-s3\"").count(), 2, "{flow}");
     assert!(flow.contains("HOPPIN_FALLBACK_OUTPUT"), "{flow}");
@@ -2290,6 +2315,8 @@ fn fallback_policy_stages_candidates_and_stops_before_copy_on_failure() {
         "{out}"
     );
     std::fs::write(dir.join("fallback.csv"), "code\n00123\n").unwrap();
+    // Same row count as expected, but different bytes: only the verified fallback may publish.
+    std::fs::write(dir.join("primary.csv"), "code\n99999\n").unwrap();
     let unsafe_uri = Command::new(env!("CARGO_BIN_EXE_hoppin"))
         .args([
             "run",
