@@ -95,3 +95,84 @@ fn duplicate_files_are_rejected_before_connecting() {
     assert!(!output.status.success());
     assert!(String::from_utf8_lossy(&output.stderr).contains("duplicate file"));
 }
+
+#[test]
+fn expected_rows_require_valid_complete_configuration_before_connecting() {
+    let run = |extra: &[&str]| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_hoppin"));
+        command.args([
+            "snowflake-copy",
+            "--table",
+            "T",
+            "--stage",
+            "@S/p/",
+            "--format",
+            "csv",
+        ]);
+        command.args(extra).output().unwrap()
+    };
+    let valid = run(&[
+        "--file",
+        "a.csv",
+        "--file",
+        "b.csv",
+        "--expected-rows",
+        "a.csv=2",
+        "--expected-rows",
+        "b.csv=3",
+    ]);
+    assert!(
+        valid.status.success(),
+        "{}",
+        String::from_utf8_lossy(&valid.stderr)
+    );
+    let cases: &[&[&str]] = &[
+        &["--expected-rows", "a.csv=1", "--execute"],
+        &["--file", "a.csv", "--expected-rows", "a.csv=0", "--execute"],
+        &[
+            "--file",
+            "a.csv",
+            "--file",
+            "b.csv",
+            "--expected-rows",
+            "a.csv=1",
+            "--execute",
+        ],
+        &["--file", "a.csv", "--expected-rows", "b.csv=1", "--execute"],
+        &[
+            "--file",
+            "a.csv",
+            "--expected-rows",
+            "a.csv=1",
+            "--expected-rows",
+            "a.csv=1",
+            "--execute",
+        ],
+        &[
+            "--file",
+            "a.csv",
+            "--expected-rows",
+            "a.csv=1",
+            "--min-rows",
+            "2",
+            "--execute",
+        ],
+        &[
+            "--file",
+            "a.csv",
+            "--expected-rows",
+            "a.csv=1",
+            "--validate",
+            "--execute",
+        ],
+    ];
+    for args in cases {
+        let output = run(args);
+        assert!(!output.status.success(), "{args:?}");
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains("--expected-rows"),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+}
