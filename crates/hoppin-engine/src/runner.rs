@@ -1614,12 +1614,14 @@ fn map_text(k: &StepKind, f: &mut impl FnMut(&str) -> String) -> StepKind {
         },
         StepKind::ExcelInput {
             file,
+            xlsx_calamine,
             sheet,
             header_row,
             range,
             headers,
         } => StepKind::ExcelInput {
             file: f(file),
+            xlsx_calamine: *xlsx_calamine,
             sheet: o(sheet, f),
             header_row: *header_row,
             range: o(range, f),
@@ -2526,6 +2528,7 @@ fn open_file(step: &StepDef, path: &Path) -> Result<Box<dyn RecordSource>, Strin
         }
         StepKind::ExcelInput {
             sheet,
+            xlsx_calamine,
             header_row,
             range,
             ..
@@ -2537,6 +2540,7 @@ fn open_file(step: &StepDef, path: &Path) -> Result<Box<dyn RecordSource>, Strin
                 .map_err(|e: String| err(format!("`range`: {e}")))?;
             let options = ExcelOptions {
                 range,
+                xlsx_calamine: *xlsx_calamine,
                 sheet: sheet.clone().map(SheetRef::Name),
                 header: match header_row {
                     None => HeaderRow::Auto,
@@ -3033,6 +3037,7 @@ pub fn read_output(step: &StepDef, path: &Path) -> Result<Box<dyn RecordSource>,
         StepKind::ExcelOutput { .. } => StepKind::ExcelInput {
             headers: Vec::new(),
             file: String::new(),
+            xlsx_calamine: false,
             sheet: None,
             header_row: Some(1),
             range: None,

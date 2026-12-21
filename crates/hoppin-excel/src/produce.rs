@@ -320,7 +320,7 @@ fn format_kind(nf: Option<&calamine::NumberFormat>) -> FormatKind {
 pub(crate) fn run_decrypted(bytes: Vec<u8>, format: FileFormat, options: &ExcelOptions, tx: &Tx) {
     let cursor = Cursor::new(bytes.as_slice());
     let result = match format {
-        FileFormat::Xlsx => xlsx_bytes(&bytes, options, tx, Engine::Rows),
+        FileFormat::Xlsx => xlsx_bytes(&bytes, options, tx, xlsx_engine(options)),
         FileFormat::Xlsb => Xlsb::new(cursor)
             .map_err(read_err)
             .and_then(|wb| xlsb_from(wb, options, tx)),
@@ -336,12 +336,19 @@ pub(crate) fn run_decrypted(bytes: Vec<u8>, format: FileFormat, options: &ExcelO
 #[derive(Clone, Copy, PartialEq)]
 enum Engine {
     Rows,
-    #[cfg_attr(not(test), allow(dead_code))]
     Calamine,
 }
 
+fn xlsx_engine(options: &ExcelOptions) -> Engine {
+    if options.xlsx_calamine {
+        Engine::Calamine
+    } else {
+        Engine::Rows
+    }
+}
+
 fn xlsx(path: &Path, options: &ExcelOptions, tx: &Tx) -> Result<(), ExcelError> {
-    xlsx_with(path, options, tx, Engine::Rows)
+    xlsx_with(path, options, tx, xlsx_engine(options))
 }
 
 fn xlsx_with(

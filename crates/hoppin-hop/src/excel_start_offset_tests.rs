@@ -61,6 +61,44 @@ fn excel_offsets_skip_titles_and_leading_columns_with_and_without_header() {
 }
 
 #[test]
+fn hop_excel_modes_use_distinct_xlsx_readers_and_keep_values() {
+    let dir = std::env::temp_dir().join(format!("hoppin-excel-modes-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let fixture = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/excel/report_layout.xlsx");
+    std::fs::copy(fixture, dir.join("report.xlsx")).unwrap();
+    let mut outputs = Vec::new();
+    for (mode, expected_calamine) in [("SAX_POI", false), ("POI", true)] {
+        let source = xml("Y", "3", "1").replace(
+            "<type>ExcelInput</type>",
+            &format!("<type>ExcelInput</type><spreadsheet_type>{mode}</spreadsheet_type>"),
+        );
+        let file = HopFile::parse(source.as_bytes()).unwrap();
+        let imported = import::convert(&file, &Project::find(&dir), &dir, &[]).unwrap();
+        let toml = imported.definition.to_toml();
+        assert_eq!(
+            toml.contains("xlsx-reader = \"calamine\""),
+            expected_calamine
+        );
+        let definition = hoppin_engine::definition::parse(&toml).unwrap();
+        let capture = Arc::new(Capture::new("output"));
+        runner::run(
+            &definition,
+            &RunOptions {
+                base_dir: dir.clone(),
+                capture: Some(capture.clone()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        outputs.push(capture.rows.lock().unwrap().clone());
+    }
+    assert_eq!(outputs[0], outputs[1]);
+    assert_eq!(outputs[0].len(), 4);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn excel_invalid_offsets_are_not_silently_defaulted() {
     let dir = std::env::temp_dir();
     for (row, col, expected) in [

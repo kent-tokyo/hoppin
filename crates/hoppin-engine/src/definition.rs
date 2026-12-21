@@ -261,6 +261,8 @@ pub enum StepKind {
     },
     ExcelInput {
         file: String,
+        /// Select Calamine for XLSX; false uses the default row reader.
+        xlsx_calamine: bool,
         /// Sheet name (`None`: the first sheet).
         sheet: Option<String>,
         /// 1-based header row (`None`: detect; 0: no header).
@@ -1555,7 +1557,14 @@ pub fn step_keys(ty: &str) -> Option<&'static [&'static str]> {
             "skip-trailing",
             "headers",
         ],
-        "excel-input" => &["file", "sheet", "header-row", "range", "headers"],
+        "excel-input" => &[
+            "file",
+            "sheet",
+            "header-row",
+            "range",
+            "headers",
+            "xlsx-reader",
+        ],
         "csv-output" => &[
             "file",
             "encoding",
@@ -1911,6 +1920,11 @@ fn parse_step(t: &Table, n: usize) -> Result<StepDef, String> {
         }
         "excel-input" => StepKind::ExcelInput {
             file: file()?,
+            xlsx_calamine: match opt("xlsx-reader")?.as_deref() {
+                None | Some("auto") => false,
+                Some("calamine") => true,
+                Some(_) => return Err(format!("{what}: xlsx-reader must be auto or calamine")),
+            },
             sheet: opt("sheet")?,
             header_row: match get("header-row") {
                 None => None,
@@ -3606,12 +3620,16 @@ impl PipelineDef {
                 }
                 StepKind::ExcelInput {
                     file,
+                    xlsx_calamine,
                     sheet,
                     header_row,
                     range,
                     headers,
                 } => {
                     let _ = writeln!(o, "file = {}", q(file));
+                    if *xlsx_calamine {
+                        let _ = writeln!(o, "xlsx-reader = \"calamine\"");
+                    }
                     opt(&mut o, "sheet", sheet);
                     if let Some(h) = header_row {
                         let _ = writeln!(o, "header-row = {h}");

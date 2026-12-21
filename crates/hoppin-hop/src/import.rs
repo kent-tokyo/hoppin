@@ -2168,12 +2168,18 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
             if file.contains("/**/") {
                 note("recursive input is local and sorted by path; symbolic links are skipped, no matches are an error, and Hop's ordering may differ".into());
             }
-            if let Some(engine) = e
+            let engine = e
                 .text_of("spreadsheet_type")
-                .or_else(|| e.text_of("excel_type"))
-            {
+                .or_else(|| e.text_of("excel_type"));
+            let xlsx_calamine = engine == Some("POI");
+            if let Some(engine) = engine {
                 note(format!(
-                    "Excel reader {engine}: POI and SAX_POI both use Hoppin's Excel reader; review fallback behavior"
+                    "Excel reader {engine}: XLSX uses {}; other Excel formats use Hoppin's format-specific reader; compare results with Hop",
+                    if xlsx_calamine {
+                        "Calamine"
+                    } else {
+                        "the default row reader with Calamine fallback"
+                    }
                 ));
             }
             if yes(e, "stop_on_empty") == Some(true) {
@@ -2223,6 +2229,7 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
             one(StepKind::ExcelInput {
                 headers: Vec::new(),
                 file,
+                xlsx_calamine,
                 sheet,
                 header_row: Some(if header { row } else { 0 }),
                 range,
