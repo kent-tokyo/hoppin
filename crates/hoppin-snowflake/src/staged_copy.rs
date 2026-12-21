@@ -168,6 +168,9 @@ pub fn build_copy_sql(
     {
         return Err("file names must not be empty or contain control characters".into());
     }
+    if files.iter().collect::<std::collections::HashSet<_>>().len() != files.len() {
+        return Err("duplicate file names are not allowed".into());
+    }
     let file_clause = if files.is_empty() {
         String::new()
     } else {
@@ -419,7 +422,10 @@ pub struct FileResult {
 
 impl FileResult {
     pub fn loaded(&self) -> bool {
-        self.status.eq_ignore_ascii_case("LOADED") && self.errors_seen == 0
+        self.status.eq_ignore_ascii_case("LOADED")
+            && self.errors_seen == 0
+            && self.rows_parsed == self.rows_loaded
+            && self.first_error.as_deref().is_none_or(str::is_empty)
     }
 }
 
@@ -429,6 +435,31 @@ impl hoppin_core::data::RecordSink for CopyReport {
         schema: &hoppin_core::data::Schema,
     ) -> Result<(), hoppin_core::data::DataError> {
         self.fields = schema.names().map(str::to_ascii_lowercase).collect();
+        self.files.clear();
+        self.message = None;
+        let unique: std::collections::BTreeSet<_> = self.fields.iter().collect();
+        if unique.len() != self.fields.len() {
+            return Err(hoppin_core::data::DataError::new(
+                hoppin_core::data::Location::default(),
+                "Snowflake COPY returned duplicate result columns",
+            ));
+        }
+        if self.fields.as_slice() != ["status"]
+            && [
+                "file",
+                "status",
+                "rows_parsed",
+                "rows_loaded",
+                "errors_seen",
+            ]
+            .iter()
+            .any(|name| !self.fields.iter().any(|field| field == name))
+        {
+            return Err(hoppin_core::data::DataError::new(
+                hoppin_core::data::Location::default(),
+                "Snowflake COPY did not return required result columns",
+            ));
+        }
         Ok(())
     }
 
@@ -451,6 +482,11 @@ impl hoppin_core::data::RecordSink for CopyReport {
             }
             return Ok(Some("unexpected Snowflake COPY result columns".into()));
         };
+        if file.is_empty() || status.trim().is_empty() {
+            return Ok(Some(
+                "Snowflake COPY returned an empty file or status".into(),
+            ));
+        }
         let number = |name| field(name).and_then(|value| value.parse().ok());
         let (Some(rows_parsed), Some(rows_loaded), Some(errors_seen)) = (
             number("rows_parsed"),
@@ -480,6 +516,110 @@ impl hoppin_core::data::RecordSink for CopyReport {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn copy_report_rejects_duplicate_or_missing_result_columns() {
+        use hoppin_core::data::{DataType, Field, RecordSink, Schema};
+        let schema = |names: &[&str]| {
+            Schema::new(
+                names
+                    .iter()
+                    .map(|name| Field::new(*name, DataType::String))
+                    .collect(),
+            )
+        };
+        let mut report = CopyReport::default();
+        assert!(report.begin(&schema(&["status"])).is_ok());
+        assert!(
+            report
+                .begin(&schema(&[
+                    "FILE",
+                    "STATUS",
+                    "ROWS_PARSED",
+                    "ROWS_LOADED",
+                    "ERRORS_SEEN",
+                    "FIRST_ERROR"
+                ]))
+                .is_ok()
+        );
+        assert!(
+            report
+                .begin(&schema(&["FILE", "STATUS", "ROWS_PARSED", "ROWS_LOADED"]))
+                .is_err()
+        );
+        assert!(
+            report
+                .begin(&schema(&[
+                    "FILE",
+                    "file",
+                    "STATUS",
+                    "ROWS_PARSED",
+                    "ROWS_LOADED",
+                    "ERRORS_SEEN"
+                ]))
+                .is_err()
+        );
+        assert!(report.begin(&schema(&["STATUS", "status"])).is_err());
+    }
+
+    #[test]
+    fn copy_report_rejects_invalid_rows_and_partial_success() {
+        use hoppin_core::data::{DataType, Field, RecordSink, Row, Schema, Value};
+        let mut report = CopyReport::default();
+        let fields = [
+            "file",
+            "status",
+            "rows_parsed",
+            "rows_loaded",
+            "errors_seen",
+            "first_error",
+        ];
+        report
+            .begin(&Schema::new(
+                fields
+                    .iter()
+                    .map(|name| Field::new(*name, DataType::String))
+                    .collect(),
+            ))
+            .unwrap();
+        let row = |values: [&str; 6]| Row {
+            row: 1,
+            values: values
+                .into_iter()
+                .map(|value| Value::Text(value.into()))
+                .collect(),
+        };
+        assert!(
+            report
+                .write(&row(["", "LOADED", "1", "1", "0", ""]))
+                .unwrap()
+                .is_some()
+        );
+        assert!(
+            report
+                .write(&row(["a", " ", "1", "1", "0", ""]))
+                .unwrap()
+                .is_some()
+        );
+        assert!(
+            report
+                .write(&row(["a", "LOADED", "1", "x", "0", ""]))
+                .unwrap()
+                .is_some()
+        );
+        report
+            .write(&row(["a", "LOADED", "2", "1", "0", ""]))
+            .unwrap();
+        report
+            .write(&row(["b", "LOADED", "1", "1", "0", "error"]))
+            .unwrap();
+        report
+            .write(&row(["c", "LOADED", "1", "1", "0", ""]))
+            .unwrap();
+        assert!(!report.files[0].loaded());
+        assert!(!report.files[1].loaded());
+        assert!(report.files[2].loaded());
+    }
+
     #[test]
     fn copy_error_options_are_checked() {
         assert_eq!(

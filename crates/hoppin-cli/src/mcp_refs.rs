@@ -238,7 +238,7 @@ impl Refs {
                     }
                 }
                 ActionKind::Sql { file: Some(f), .. }
-                | ActionKind::SnowflakeReplaceStaged { file: f } => {
+                | ActionKind::SnowflakeReplaceStaged { file: f, .. } => {
                     self.path(f, &base, &scope, file);
                 }
                 ActionKind::PublishS3 { file: f, .. }

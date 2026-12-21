@@ -12,6 +12,7 @@ pub mod infer;
 pub mod inspect;
 pub mod record;
 pub mod sniff;
+mod verified;
 pub mod write;
 
 use std::collections::VecDeque;
@@ -201,6 +202,26 @@ impl CsvReader {
                 options,
                 window,
             );
+        }
+        CsvReader::from_reader_threaded_window(file, options, window)
+    }
+
+    /// Verify the exact source bytes as they are read. A mismatch is an I/O
+    /// error, including when it is detected after rows have been emitted.
+    pub(crate) fn open_verified_window(
+        path: impl AsRef<Path>,
+        options: CsvOptions,
+        window: RecordWindow,
+        digest: [u8; 32],
+        bytes: Option<u64>,
+    ) -> io::Result<CsvReader> {
+        let source = verified::VerifiedReader::new(File::open(path)?, digest, bytes);
+        let mut file = io::BufReader::with_capacity(READ_BUF, source);
+        if io::BufRead::fill_buf(&mut file)?.starts_with(&[0x1F, 0x8B]) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "verified CSV input does not support gzip",
+            ));
         }
         CsvReader::from_reader_threaded_window(file, options, window)
     }

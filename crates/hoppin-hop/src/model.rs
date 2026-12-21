@@ -105,6 +105,50 @@ impl HopFile {
 
     pub fn parse(bytes: &[u8]) -> Result<HopFile, String> {
         let (root, comments) = xml::parse_with_comments(bytes)?;
+        if root.name == "workflow" {
+            let mut problems = Vec::new();
+            if let Some(actions) = root.child("actions") {
+                for (index, action) in actions.children_named("action").enumerate() {
+                    if action
+                        .text_of("name")
+                        .is_none_or(|name| name.trim().is_empty())
+                    {
+                        problems.push(format!("action {} has no name", index + 1));
+                    }
+                }
+            }
+            if let Some(hops) = root.child("hops") {
+                for (index, hop) in hops.children_named("hop").enumerate() {
+                    for field in ["enabled", "evaluation", "unconditional"] {
+                        if field != "enabled" && !yes(hop, "enabled", true) {
+                            continue;
+                        }
+                        if hop.child(field).is_some()
+                            && hop.text_of(field).is_none_or(|v| {
+                                !matches!(v, "Y" | "y" | "N" | "n" | "T" | "F" | "true" | "false")
+                            })
+                        {
+                            problems
+                                .push(format!("hop {} has unsupported {field} value", index + 1));
+                        }
+                    }
+                    if !yes(hop, "enabled", true) {
+                        continue;
+                    }
+                    for field in ["from", "to"] {
+                        if hop
+                            .text_of(field)
+                            .is_none_or(|value| value.trim().is_empty())
+                        {
+                            problems.push(format!("hop {} has no {field}", index + 1));
+                        }
+                    }
+                }
+            }
+            if !problems.is_empty() {
+                return Err(format!("invalid workflow XML: {}", problems.join("; ")));
+            }
+        }
         let mut file = match root.name.as_str() {
             "pipeline" => pipeline(&root),
             "workflow" => workflow(&root),
