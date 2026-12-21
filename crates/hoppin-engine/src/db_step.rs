@@ -10,7 +10,7 @@ use hoppin_core::data::{
 };
 use hoppin_core::sql::{
     ColumnType, Dialect, LoadMeta, MergeMode, RunOptions, Step, Target, check_columns, coerce,
-    plan_append, plan_append_direct, plan_merge, run_plan,
+    plan_append, plan_append_direct, plan_merge, plan_merge_changed, run_plan,
 };
 use hoppin_db::{Db, redact_url};
 
@@ -561,6 +561,7 @@ pub struct Write {
     pub mode: Option<MergeMode>,
     pub keys: Vec<String>,
     pub update: Vec<String>,
+    pub skip_unchanged: bool,
     pub stage: Option<String>,
     pub stage_url: Option<String>,
 }
@@ -800,7 +801,36 @@ async fn load(
         } else {
             how.keys.clone()
         };
-        plan_merge(d, &target, &meta, mode, &keys, &how.update).map_err(|e| e.to_string())?
+        if how.skip_unchanged {
+            let numeric_columns = target
+                .columns
+                .iter()
+                .filter(|column| {
+                    types.iter().any(|(name, ty)| {
+                        (name == *column
+                            || (d != Dialect::Postgres && name.eq_ignore_ascii_case(column)))
+                            && matches!(
+                                ty,
+                                ColumnType::Integer
+                                    | ColumnType::Decimal { .. }
+                                    | ColumnType::Float
+                            )
+                    })
+                })
+                .cloned()
+                .collect::<Vec<_>>();
+            plan_merge_changed(
+                d,
+                &target,
+                &meta,
+                mode,
+                &keys,
+                &how.update,
+                &numeric_columns,
+            )?
+        } else {
+            plan_merge(d, &target, &meta, mode, &keys, &how.update).map_err(|e| e.to_string())?
+        }
     } else if how.truncate {
         let mut plan = plan_append(d, &target, &meta).map_err(|e| e.to_string())?;
         let at = plan
