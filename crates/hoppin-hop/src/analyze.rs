@@ -139,6 +139,10 @@ fn classify_warning(message: &str) -> WarningDetail {
         ("type_conversion", "data")
     } else if message.ends_with(": JDBC timestamps with ordinary one- or two-digit fields are accepted before the mask; Java overflow normalization, unusual numeric fields and time-zone behavior may differ") {
         ("timestamp_jdbc_subset", "data")
+    } else if message.ends_with(crate::import_wf::ASYNC_CHILD_NOTE) {
+        ("child_async_mismatch", "data")
+    } else if message.ends_with(crate::import_wf::CHILD_TIMEOUT_NOTE) {
+        ("child_timeout_mismatch", "data")
     } else if message.ends_with(crate::import::UNDECLARED_CSV_FIELDS) {
         ("csv_undeclared_fields", "data")
     } else if message.ends_with(": CSV NULL markers, duplicate headers, invalid rows and locale-specific conversions may differ from Hop; verify the input") {
@@ -565,8 +569,7 @@ fn build(
             .iter()
             .filter(|note| {
                 status == Status::ReadyWithWarnings
-                    || (status == Status::Partial
-                        && note.ends_with(crate::import::UNDECLARED_CSV_FIELDS))
+                    || (status == Status::Partial && semantic_mismatch(note))
             })
             .chain(warnings.iter())
             .map(|w| classify_warning(w))
@@ -617,9 +620,6 @@ fn build(
     loop {
         let mut changed = false;
         for (i, children) in &runs {
-            if files[*i].status > Status::ReadyWithWarnings {
-                continue;
-            }
             let notes: Vec<String> = children
                 .iter()
                 .filter(|(c, _)| files[*c].status > Status::ReadyWithWarnings)
@@ -631,10 +631,14 @@ fn build(
                     )
                 })
                 .collect();
-            if !notes.is_empty() {
+            if !notes.is_empty() && files[*i].status <= Status::ReadyWithWarnings {
                 files[*i].status = Status::Partial;
-                files[*i].status_notes.extend(notes);
                 changed = true;
+            }
+            for note in notes {
+                if !files[*i].status_notes.contains(&note) {
+                    files[*i].status_notes.push(note);
+                }
             }
         }
         if !changed {
@@ -733,6 +737,12 @@ fn normalize(p: &Path) -> PathBuf {
     hoppin_core::paths::canonicalize(p).unwrap_or_else(|_| p.to_path_buf())
 }
 
+fn semantic_mismatch(note: &str) -> bool {
+    note.ends_with(crate::import::UNDECLARED_CSV_FIELDS)
+        || note.ends_with(crate::import_wf::ASYNC_CHILD_NOTE)
+        || note.ends_with(crate::import_wf::CHILD_TIMEOUT_NOTE)
+}
+
 /// Converts the file as `hoppin hop import` would, without writing
 /// anything: ready (nothing left out), ready with warnings (notes from
 /// the import or the analysis), or partial (import stops or a known execution difference remains).
@@ -750,13 +760,7 @@ fn trial_import(
         }
     };
     match result {
-        Ok(notes)
-            if notes
-                .iter()
-                .any(|note| note.ends_with(crate::import::UNDECLARED_CSV_FIELDS)) =>
-        {
-            (Status::Partial, notes)
-        }
+        Ok(notes) if notes.iter().any(|note| semantic_mismatch(note)) => (Status::Partial, notes),
         Ok(notes) if notes.is_empty() && warnings.is_empty() => (Status::Ready, notes),
         Ok(notes) => (Status::ReadyWithWarnings, notes),
         Err(e) => (
@@ -1152,7 +1156,7 @@ mod tests {
         );
         for (kind, file) in runs {
             s += &format!(
-                "<action><name>{file}</name><type>{kind}</type><filename>${{PROJECT_HOME}}/{file}</filename></action>"
+                "<action><name>{file}</name><type>{kind}</type><filename>${{PROJECT_HOME}}/{file}</filename><wait_until_finished>Y</wait_until_finished></action>"
             );
         }
         s += "</actions><hops>";
@@ -1164,6 +1168,79 @@ mod tests {
             from = file;
         }
         s + "</hops></workflow>"
+    }
+
+    #[test]
+    fn child_wait_modes_and_timeouts_are_not_reported_equivalent() {
+        let dir =
+            std::env::temp_dir().join(format!("hoppin-hop-child-wait-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        write(
+            &dir,
+            "project-config.json",
+            r#"{"config":{"variables":[]}}"#,
+        );
+        write(
+            &dir,
+            "child.hpl",
+            &pipeline(
+                &[("in", "CSVInput"), ("out", "TextFileOutput")],
+                &[("in", "out")],
+                "<filename>input.csv</filename><fields><field><name>value</name><type>String</type></field></fields><file><name>output</name><extention>csv</extention></file>",
+            ),
+        );
+        let base = workflow(&[("PIPELINE", "child.hpl")]);
+        for (setting, partial, code) in [
+            ("", true, Some("child_async_mismatch")),
+            (
+                "<wait_until_finished>N</wait_until_finished>",
+                true,
+                Some("child_async_mismatch"),
+            ),
+            ("<wait_until_finished>Y</wait_until_finished>", false, None),
+            (
+                "<wait_until_finished>Y</wait_until_finished><wait_timeout>0</wait_timeout>",
+                false,
+                None,
+            ),
+            (
+                "<wait_until_finished>Y</wait_until_finished><wait_timeout>500</wait_timeout>",
+                true,
+                Some("child_timeout_mismatch"),
+            ),
+            (
+                "<wait_until_finished>Y</wait_until_finished><wait_timeout>${TIMEOUT}</wait_timeout>",
+                true,
+                Some("child_timeout_mismatch"),
+            ),
+        ] {
+            write(
+                &dir,
+                "parent.hwf",
+                &base.replace("<wait_until_finished>Y</wait_until_finished>", setting),
+            );
+            let report = analyze(&dir, &[]).unwrap();
+            let parent = report
+                .files
+                .iter()
+                .find(|f| f.path == Path::new("parent.hwf"))
+                .unwrap();
+            assert_eq!(
+                parent.status == Status::Partial,
+                partial,
+                "{setting}: {parent:?}"
+            );
+            if let Some(code) = code {
+                assert!(
+                    parent
+                        .warning_details
+                        .iter()
+                        .any(|w| w.code == code && w.impact == "data"),
+                    "{parent:?}"
+                );
+            }
+        }
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
@@ -1187,7 +1264,9 @@ mod tests {
                 "<filename>input.csv</filename><file><name>output</name><extention>csv</extention></file>",
             ),
         );
-        write(&dir, "parent.hwf", &workflow(&[("PIPELINE", "child.hpl")]));
+        let parent_workflow = workflow(&[("PIPELINE", "child.hpl")])
+            .replace("<wait_until_finished>Y</wait_until_finished>", "");
+        write(&dir, "parent.hwf", &parent_workflow);
         let report = analyze(&dir, &[]).unwrap();
         let child = report
             .files
@@ -1207,6 +1286,18 @@ mod tests {
                 .any(|w| w.code == "csv_undeclared_fields" && w.impact == "data")
         );
         assert_eq!(parent.status, Status::Partial);
+        assert!(
+            parent
+                .status_notes
+                .iter()
+                .any(|note| note.ends_with(crate::import_wf::ASYNC_CHILD_NOTE))
+        );
+        assert!(
+            parent
+                .status_notes
+                .iter()
+                .any(|note| note.contains("child.hpl") && note.contains("partial"))
+        );
         assert_eq!(report.coverage.ready, 0);
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -1303,14 +1394,13 @@ mod tests {
         for name in ["p.hwf", "q.hwf"] {
             let f = file(name);
             assert_eq!(f.status, Status::Partial, "{f:?}");
-            assert_eq!(
-                f.status_notes
-                    .iter()
-                    .filter(|n| n.starts_with("runs "))
-                    .count(),
-                1,
-                "notes are not repeated: {f:?}"
-            );
+            let notes: Vec<_> = f
+                .status_notes
+                .iter()
+                .filter(|n| n.starts_with("runs "))
+                .collect();
+            let unique: BTreeSet<_> = notes.iter().collect();
+            assert_eq!(notes.len(), unique.len(), "notes are not repeated: {f:?}");
         }
         let _ = std::fs::remove_dir_all(&dir);
     }
