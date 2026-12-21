@@ -211,3 +211,89 @@ fn javascript_numeric_cleanup_executes_on_imported_pipeline() {
     }
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn javascript_string_operations_execute_after_import() {
+    let dir = std::env::temp_dir().join(format!("hoppin-js-string-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let xml = r#"<pipeline><info><name>strings</name></info><order>
+      <hop><from>source</from><to>script</to><enabled>Y</enabled></hop>
+      <hop><from>script</from><to>output</to><enabled>Y</enabled></hop></order>
+      <transform><name>source</name><type>RowGenerator</type><limit>1</limit><fields>
+        <field><name>value</name><type>String</type><nullif>A😀B😀</nullif></field>
+      </fields></transform>
+      <transform><name>script</name><type>ScriptValueMod</type><jsScripts><jsScript>
+        <jsScript_type>0</jsScript_type><jsScript_script><![CDATA[
+          var n = value.length;
+          var first = value.indexOf("😀");
+          var last = value.lastIndexOf("😀");
+          var part = value.substring(3, 1);
+          var tail = value.slice(-2);
+          var c = value.charAt(3);
+          var found = value.includes("B");
+          var begin = value.startsWith("A");
+          var end = value.endsWith("😀");
+          var replaced = value.replace("😀", "X");
+        ]]></jsScript_script></jsScript></jsScripts><fields>
+        <field><name>n</name><type>Integer</type></field><field><name>first</name><type>Integer</type></field>
+        <field><name>last</name><type>Integer</type></field><field><name>part</name><type>String</type></field>
+        <field><name>tail</name><type>String</type></field><field><name>c</name><type>String</type></field>
+        <field><name>found</name><type>Boolean</type></field><field><name>begin</name><type>Boolean</type></field>
+        <field><name>end</name><type>Boolean</type></field><field><name>replaced</name><type>String</type></field>
+      </fields></transform>
+      <transform><name>output</name><type>TextFileOutput</type><separator>,</separator><header>Y</header>
+        <file><name>out.csv</name><extention/></file></transform></pipeline>"#;
+    let file = HopFile::parse(xml.as_bytes()).unwrap();
+    let imported = import::convert(&file, &Project::find(&dir), &dir, &[]).unwrap();
+    let definition = hoppin_engine::definition::parse(&imported.definition.to_toml()).unwrap();
+    let capture = Arc::new(Capture::new("output"));
+    runner::run(
+        &definition,
+        &RunOptions {
+            base_dir: dir.clone(),
+            capture: Some(capture.clone()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        *capture.rows.lock().unwrap(),
+        vec![vec![
+            Value::Text("A😀B😀".into()),
+            Value::Int(6),
+            Value::Int(1),
+            Value::Int(4),
+            Value::Text("😀".into()),
+            Value::Text("😀".into()),
+            Value::Text("B".into()),
+            Value::Bool(true),
+            Value::Bool(true),
+            Value::Bool(true),
+            Value::Text("AXB😀".into()),
+        ]]
+    );
+    // An unpaired surrogate cannot be represented in the output type. With
+    // strict rejection enabled it must not replace the previous output.
+    std::fs::write(dir.join("out.csv"), "old\n").unwrap();
+    let unsafe_xml = xml.replace("value.charAt(3)", "value.charAt(1)");
+    let unsafe_file = HopFile::parse(unsafe_xml.as_bytes()).unwrap();
+    let unsafe_import = import::convert(&unsafe_file, &Project::find(&dir), &dir, &[]).unwrap();
+    let unsafe_definition =
+        hoppin_engine::definition::parse(&unsafe_import.definition.to_toml()).unwrap();
+    assert!(
+        runner::run(
+            &unsafe_definition,
+            &RunOptions {
+                base_dir: dir.clone(),
+                fail_on_rejected: true,
+                ..Default::default()
+            }
+        )
+        .is_err()
+    );
+    assert_eq!(
+        std::fs::read_to_string(dir.join("out.csv")).unwrap(),
+        "old\n"
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}

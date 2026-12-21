@@ -1,8 +1,7 @@
 //! Turns simple Hop JavaScript (Modified JavaScript value) into Hoppin
-//! expressions: scripts that only assign values (`var c = a + " " + b;`)
-//! become `calc` columns. Anything else (if, loops, functions, Java calls,
-//! variables set from the script) is reported with its line so that it can
-//! be rewritten by hand.
+//! expressions: scripts that assign values (`var c = a + " " + b;`)
+//! become `calc` columns. Supported JavaScript string operations use dedicated
+//! UTF-16-aware functions; other constructs are reported with their line.
 
 /// One script statement, translated: the variable and its expression.
 #[derive(Debug, Clone, PartialEq)]
@@ -503,7 +502,9 @@ impl Parser {
                 };
                 (format!("{x} {op} {y}"), op == "||")
             }
-            E::Prop(x, p) if p == "length" => (format!("length({})", self.emit(x)?.0), false),
+            E::Prop(x, p) if p == "length" => {
+                (format!("hop_js_length({})", self.emit(x)?.0), false)
+            }
             E::Method(x, m, args) => {
                 let (s, _) = self.emit(x)?;
                 if m == "replace"
@@ -523,18 +524,41 @@ impl Parser {
                     ("trim", []) => (format!("trim({s})"), true),
                     ("toString", []) => (format!("to_text({s})"), true),
                     ("replace", [from, to]) if matches!(args[0], E::Str(_)) => {
-                        self.notes.push(format!(
-                            "{s}.replace(...) replaces the first match in JavaScript; Hoppin's replace replaces every match"
-                        ));
-                        (format!("replace({s}, {from}, {to})"), true)
+                        (format!("hop_js_replace({s}, {from}, {to})"), true)
                     }
-                    ("substring", [from]) => (format!("substr({s}, ({from}) + 1)"), true),
-                    ("substring", [from, to]) => (
-                        format!("substr({s}, ({from}) + 1, ({to}) - ({from}))"),
-                        true,
-                    ),
-                    ("indexOf", _) | ("charAt", _) | ("split", _) => {
-                        return Err(format!("`.{m}()` is not translated; rewrite it"));
+                    ("substring" | "slice" | "charAt", _)
+                        if a.len() <= if m == "charAt" { 1 } else { 2 } =>
+                    {
+                        let f = match m.as_str() {
+                            "substring" => "hop_js_substring",
+                            "slice" => "hop_js_slice",
+                            _ => "hop_js_char_at",
+                        };
+                        (
+                            format!(
+                                "{f}({s}{})",
+                                a.iter().map(|x| format!(", {x}")).collect::<String>()
+                            ),
+                            true,
+                        )
+                    }
+                    ("indexOf" | "lastIndexOf" | "includes" | "startsWith" | "endsWith", _)
+                        if (1..=2).contains(&a.len()) =>
+                    {
+                        let f = match m.as_str() {
+                            "indexOf" => "hop_js_index_of",
+                            "lastIndexOf" => "hop_js_last_index_of",
+                            "includes" => "hop_js_includes",
+                            "startsWith" => "hop_js_starts_with",
+                            _ => "hop_js_ends_with",
+                        };
+                        (
+                            format!(
+                                "{f}({s}{})",
+                                a.iter().map(|x| format!(", {x}")).collect::<String>()
+                            ),
+                            false,
+                        )
                     }
                     _ => {
                         if let E::Word(obj) = &**x
@@ -687,7 +711,7 @@ ym = fmt.format(new java.util.Date());"#;
         assert_eq!(one("var v = getVariable('YM', '');"), "'${YM:-}'");
         assert_eq!(
             one("var s = s.substring(0, 3);"),
-            "substr(s, (0) + 1, (3) - (0))"
+            "hop_js_substring(s, 0, 3)"
         );
         assert_eq!(
             one("// note\nvar f = a == 1 && !(b != 2);"),
