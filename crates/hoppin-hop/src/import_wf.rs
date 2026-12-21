@@ -126,6 +126,7 @@ pub fn convert(
             conflicts.join("\n  ")
         ));
     }
+    validate_workflow_graph(file)?;
     let mut problems = Vec::new();
     let mut db = DbCtx {
         project,
@@ -164,12 +165,6 @@ pub fn convert(
                     s.name
                 ));
             }
-            if yes(&s.element, "repeat") {
-                notes.push(format!(
-                    "{}: the repeat schedule is not carried over; schedule `hoppin run` with cron or the Task Scheduler",
-                    s.name
-                ));
-            }
             continue;
         }
         match action(s, &mut notes, &mut db) {
@@ -182,6 +177,18 @@ pub fn convert(
                     } else {
                         format!("{} ({})", s.name, i + 1)
                     };
+                    if i > 0 && file.steps.iter().any(|step| step.name == name) {
+                        return Err(format!(
+                            "{}: generated action name {name:?} conflicts with an existing Hop action",
+                            s.name
+                        ));
+                    }
+                    if actions.iter().any(|action: &ActionDef| action.name == name) {
+                        return Err(format!(
+                            "{}: generated action name {name:?} conflicts with another generated action",
+                            s.name
+                        ));
+                    }
                     names.push(name.clone());
                     actions.push(ActionDef {
                         name,
@@ -466,6 +473,89 @@ pub fn convert(
         notes,
         runs,
     })
+}
+
+/// Do not produce a runnable graph after silently dropping malformed hops or
+/// treating a scheduling/dummy SPECIAL action as a single start.
+fn validate_workflow_graph(file: &HopFile) -> Result<(), String> {
+    let mut problems = Vec::new();
+    let mut names = std::collections::HashSet::new();
+    for step in &file.steps {
+        if step.name.trim().is_empty() {
+            problems.push("an action has an empty name".to_string());
+        } else if !names.insert(step.name.as_str()) {
+            problems.push(format!("duplicate action name {:?}", step.name));
+        }
+    }
+    let starts: Vec<_> = file
+        .steps
+        .iter()
+        .filter(|step| step.type_id == "SPECIAL")
+        .collect();
+    if starts.len() != 1 {
+        problems.push(format!(
+            "expected exactly one SPECIAL start action, found {}",
+            starts.len()
+        ));
+    }
+    for start in &starts {
+        if start.element.text_of("start").is_some_and(|value| {
+            !matches!(
+                value.trim().to_ascii_uppercase().as_str(),
+                "Y" | "T" | "TRUE" | "1"
+            )
+        }) {
+            problems.push(format!(
+                "SPECIAL action {:?} is not a start action",
+                start.name
+            ));
+        }
+        if start.element.text_of("repeat").is_some_and(|value| {
+            !matches!(
+                value.trim().to_ascii_uppercase().as_str(),
+                "N" | "F" | "FALSE" | "0" | ""
+            )
+        }) {
+            problems.push(format!(
+                "start action {:?} has a repeating schedule; Hoppin cannot preserve it",
+                start.name
+            ));
+        }
+    }
+    for (index, hop) in file.hops.iter().enumerate().filter(|(_, hop)| hop.enabled) {
+        let number = index + 1;
+        if hop.from.trim().is_empty() {
+            problems.push(format!("hop {number} has an empty source"));
+        } else if !names.contains(hop.from.as_str()) {
+            problems.push(format!("hop {number} has unknown source {:?}", hop.from));
+        }
+        if hop.to.trim().is_empty() {
+            problems.push(format!("hop {number} has an empty destination"));
+        } else if !names.contains(hop.to.as_str()) {
+            problems.push(format!("hop {number} has unknown destination {:?}", hop.to));
+        }
+        if !hop.from.is_empty() && hop.from == hop.to {
+            problems.push(format!(
+                "hop {number} connects action {:?} to itself",
+                hop.from
+            ));
+        }
+        if starts.iter().any(|start| start.name == hop.to) {
+            problems.push(format!("hop {number} enters start action {:?}", hop.to));
+        }
+        if starts.iter().any(|start| start.name == hop.from) && hop.condition == Condition::Failure
+        {
+            problems.push(format!("hop {number} leaves start action {:?} on failure; this condition cannot be preserved", hop.from));
+        }
+    }
+    if problems.is_empty() {
+        Ok(())
+    } else {
+        Err(format!(
+            "invalid workflow graph:\n  {}",
+            problems.join("\n  ")
+        ))
+    }
 }
 
 fn yes(e: &Element, name: &str) -> bool {
@@ -1643,6 +1733,171 @@ fn each_text(k: &mut ActionKind, f: &dyn Fn(&str) -> String) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rejects_malformed_workflow_graphs_before_conversion() {
+        let start = "<action><name>Start</name><type>SPECIAL</type><start>Y</start></action>";
+        let end = "<action><name>end</name><type>SUCCESS</type></action>";
+        let hop = "<hop><from>Start</from><to>end</to><enabled>Y</enabled><unconditional>Y</unconditional></hop>";
+        let xml = |actions: &str, hops: &str| {
+            format!(
+                "<workflow><name>w</name><actions>{actions}</actions><hops>{hops}</hops></workflow>"
+            )
+        };
+        let convert_xml = |xml: String| {
+            let file = HopFile::parse(xml.as_bytes())?;
+            let folder = std::env::temp_dir();
+            convert(&file, &Project::find(&folder), &folder, &[]).map(|_| ())
+        };
+        assert!(convert_xml(xml(&format!("{start}{end}"), hop)).is_ok());
+        let cases = [
+            (xml(end, ""), "exactly one SPECIAL"),
+            (
+                xml(&format!("{start}{start}{end}"), hop),
+                "duplicate action name",
+            ),
+            (
+                xml(
+                    &format!("{start}<action><name>Other</name><type>SPECIAL</type></action>{end}"),
+                    hop,
+                ),
+                "exactly one SPECIAL",
+            ),
+            (
+                xml(
+                    &format!(
+                        "{}{end}",
+                        start.replace("<start>Y</start>", "<start>N</start>")
+                    ),
+                    hop,
+                ),
+                "not a start action",
+            ),
+            (
+                xml(
+                    &format!(
+                        "{}{end}",
+                        start.replace("<start>Y</start>", "<start>Y</start><repeat>Y</repeat>")
+                    ),
+                    hop,
+                ),
+                "repeating schedule",
+            ),
+            (
+                xml(
+                    &format!("{start}{end}"),
+                    "<hop><from>ghost</from><to>end</to></hop>",
+                ),
+                "unknown source",
+            ),
+            (
+                xml(
+                    &format!("{start}{end}"),
+                    "<hop><from>Start</from><to>ghost</to></hop>",
+                ),
+                "unknown destination",
+            ),
+            (
+                xml(
+                    &format!("{start}{end}"),
+                    "<hop><from>end</from><to>Start</to></hop>",
+                ),
+                "enters start action",
+            ),
+            (
+                xml(
+                    &format!("{start}{end}"),
+                    "<hop><from>Start</from><to>end</to><evaluation>N</evaluation></hop>",
+                ),
+                "leaves start action",
+            ),
+            (
+                xml(
+                    &format!("{start}{end}"),
+                    "<hop><from>end</from><to>end</to></hop>",
+                ),
+                "to itself",
+            ),
+            (
+                xml(
+                    &format!("{start}<action><type>SUCCESS</type></action>{end}"),
+                    hop,
+                ),
+                "has no name",
+            ),
+            (
+                xml(&format!("{start}{end}"), "<hop><from>Start</from></hop>"),
+                "has no to",
+            ),
+            (
+                xml(&format!("{start}{end}"), "<hop><to>end</to></hop>"),
+                "has no from",
+            ),
+            (
+                xml(
+                    &format!("{start}{end}"),
+                    "<hop><from>Start</from><to>end</to><enabled>maybe</enabled></hop>",
+                ),
+                "unsupported enabled value",
+            ),
+            (
+                xml(
+                    &format!("{start}{end}"),
+                    "<hop><from>Start</from><to>end</to><enabled/></hop>",
+                ),
+                "unsupported enabled value",
+            ),
+            (
+                xml(
+                    &format!("{start}{end}"),
+                    "<hop><from>Start</from><to>end</to><evaluation>maybe</evaluation></hop>",
+                ),
+                "unsupported evaluation value",
+            ),
+            (
+                xml(
+                    &format!("{start}{end}"),
+                    "<hop><from>Start</from><to>end</to><unconditional>maybe</unconditional></hop>",
+                ),
+                "unsupported unconditional value",
+            ),
+        ];
+        for (xml, expected) in cases {
+            let error = convert_xml(xml).unwrap_err();
+            assert!(error.contains(expected), "expected {expected:?}: {error}");
+        }
+        let multiple = xml(
+            &format!("{start}{end}"),
+            "<hop><from>missing-a</from><to>missing-b</to></hop><hop><from>end</from><to>missing-c</to></hop>",
+        );
+        let error = convert_xml(multiple).unwrap_err();
+        for expected in [
+            "hop 1 has unknown source",
+            "hop 1 has unknown destination",
+            "hop 2 has unknown destination",
+        ] {
+            assert!(error.contains(expected), "{error}");
+        }
+        let disabled =
+            format!("{hop}<hop><from>ghost</from><to>other</to><enabled>N</enabled></hop>");
+        assert!(convert_xml(xml(&format!("{start}{end}"), &disabled)).is_ok());
+    }
+
+    #[test]
+    fn rejects_collisions_with_generated_split_action_names() {
+        let xml = r#"<workflow><name>w</name><actions>
+        <action><name>Start</name><type>SPECIAL</type></action>
+        <action><name>check</name><type>FILES_EXIST</type><fields><field><name>a</name></field><field><name>b</name></field></fields></action>
+        <action><name>check (2)</name><type>SUCCESS</type></action>
+        </actions><hops><hop><from>Start</from><to>check</to><unconditional>Y</unconditional></hop></hops></workflow>"#;
+        let file = HopFile::parse(xml.as_bytes()).unwrap();
+        let folder = std::env::temp_dir();
+        let error = convert(&file, &Project::find(&folder), &folder, &[]).unwrap_err();
+        assert!(
+            error.contains("generated action name") && error.contains("check (2)"),
+            "{error}"
+        );
+    }
 
     #[test]
     fn overlapping_hops_keep_original_pair_order() {
