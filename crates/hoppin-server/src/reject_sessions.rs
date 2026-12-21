@@ -562,6 +562,19 @@ table = "result"
             db.query_text("SELECT COUNT(*) FROM result").await.unwrap()[0][0].as_deref(),
             Some("2")
         );
+        let (status, resolved) =
+            request(app.clone(), "GET", &format!("{path}?status=resolved"), None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(resolved["items"].as_array().unwrap().len(), 1);
+        let (status, unresolved) = request(
+            app.clone(),
+            "GET",
+            &format!("{path}?status=unresolved"),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(unresolved["items"].as_array().unwrap().len(), 0);
         let (status, _) = request(
             app.clone(),
             "POST",
