@@ -259,17 +259,28 @@ pub struct SftpAction {
     pub fail_if_empty: bool,
 }
 
+/// How a parent waits for a child pipeline or workflow.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum ChildWait {
+    #[default]
+    UntilFinished,
+    Detached,
+    Timeout(String),
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum ActionKind {
     /// Runs a pipeline definition; `params` are passed to it.
     Pipeline {
         file: String,
         params: Vec<(String, String)>,
+        wait: ChildWait,
     },
     /// Runs another workflow.
     Workflow {
         file: String,
         params: Vec<(String, String)>,
+        wait: ChildWait,
     },
     /// Runs statements (separated by `;`) in one connection.
     Sql {
@@ -647,7 +658,7 @@ pub fn parse(src: &str) -> Result<WorkflowDef, String> {
 /// `retries`, `retry-wait` and `parallel`; `None` for an unknown type.
 pub fn action_keys(ty: &str) -> Option<&'static [&'static str]> {
     Some(match ty {
-        "pipeline" | "workflow" => &["file", "params"],
+        "pipeline" | "workflow" => &["file", "params", "wait", "timeout-ms"],
         "sql" => &["url", "sql", "file"],
         "snowflake-warehouse" => &["warehouse", "operation", "size"],
         "file-exists" => &["file"],
@@ -779,14 +790,30 @@ fn action(t: &Table, i: usize) -> Result<ActionDef, String> {
             )),
         }
     };
+    let child_wait = || -> Result<ChildWait, String> {
+        let wait = match get("wait") {
+            None => true,
+            Some(Value::Boolean(b)) => *b,
+            Some(_) => return Err(format!("{what}: `wait` is true or false")),
+        };
+        let timeout = opt("timeout-ms")?;
+        match (wait, timeout) {
+            (false, Some(_)) => Err(format!("{what}: `timeout-ms` requires `wait = true`")),
+            (false, None) => Ok(ChildWait::Detached),
+            (true, None) => Ok(ChildWait::UntilFinished),
+            (true, Some(value)) => Ok(ChildWait::Timeout(value)),
+        }
+    };
     let kind = match ty.as_str() {
         "pipeline" => ActionKind::Pipeline {
             file: req("file")?,
             params: params()?,
+            wait: child_wait()?,
         },
         "workflow" => ActionKind::Workflow {
             file: req("file")?,
             params: params()?,
+            wait: child_wait()?,
         },
         "sql" => {
             let file = opt("file")?;
@@ -1296,10 +1323,27 @@ impl WorkflowDef {
                 }
             };
             match &a.kind {
-                ActionKind::Pipeline { file, params: p }
-                | ActionKind::Workflow { file, params: p } => {
+                ActionKind::Pipeline {
+                    file,
+                    params: p,
+                    wait,
+                }
+                | ActionKind::Workflow {
+                    file,
+                    params: p,
+                    wait,
+                } => {
                     let _ = writeln!(o, "file = {}", q(file));
                     params(&mut o, p);
+                    match wait {
+                        ChildWait::UntilFinished => {}
+                        ChildWait::Detached => {
+                            let _ = writeln!(o, "wait = false");
+                        }
+                        ChildWait::Timeout(ms) => {
+                            let _ = writeln!(o, "timeout-ms = {}", q(ms));
+                        }
+                    }
                 }
                 ActionKind::Sql { url, sql, file } => {
                     let _ = writeln!(o, "url = {}", q(url));
@@ -1791,6 +1835,54 @@ fn run_at(def: &WorkflowDef, opts: &RunOptions, depth: usize) -> Result<Workflow
     })
 }
 
+// Timed children get their own cancellation flag. The parent waits for the
+// child to stop before following a failure branch, as Hop does.
+fn child_task<T: Send + 'static>(
+    wait: Option<Option<Duration>>,
+    child_cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+    parent_cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+    task: impl FnOnce() -> Result<T, String> + Send + 'static,
+) -> Result<Option<T>, String> {
+    let Some(timeout) = wait else {
+        return task().map(Some);
+    };
+    let (sender, receiver) = std::sync::mpsc::sync_channel(1);
+    std::thread::Builder::new()
+        .name("hoppin-child".into())
+        .spawn(move || {
+            let _ = sender.send(task());
+        })
+        .map_err(|e| format!("cannot start child: {e}"))?;
+    let Some(timeout) = timeout else {
+        return Ok(None);
+    };
+    let child_cancel = child_cancel.ok_or("timed child has no cancellation flag")?;
+    let started = Instant::now();
+    loop {
+        let parent_stopped = parent_cancel
+            .as_ref()
+            .is_some_and(|c| c.load(std::sync::atomic::Ordering::Relaxed));
+        let remaining = timeout.saturating_sub(started.elapsed());
+        if parent_stopped || remaining.is_zero() {
+            child_cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+            // Do not let a timed-out child write after the failure branch starts.
+            let _ = receiver.recv();
+            return Err(if parent_stopped {
+                "parent workflow was cancelled".into()
+            } else {
+                format!("child did not finish within {} ms", timeout.as_millis())
+            });
+        }
+        match receiver.recv_timeout(remaining.min(Duration::from_millis(50))) {
+            Ok(result) => return result.map(Some),
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                return Err("child execution terminated unexpectedly".into());
+            }
+        }
+    }
+}
+
 /// Parameter values, defaults resolved (they may use other values).
 fn resolve(def: &WorkflowDef, opts: &RunOptions) -> Result<Vec<(String, String)>, String> {
     let mut out = Vec::new();
@@ -2028,7 +2120,7 @@ impl Ctx<'_> {
 
     fn act(&mut self, k: &ActionKind) -> Result<String, String> {
         match k {
-            ActionKind::Pipeline { file, params } => {
+            ActionKind::Pipeline { file, params, wait } => {
                 let path = self.path(file)?;
                 let def = definition::read(&path)?;
                 // A pipeline gets this workflow's values for the parameters
@@ -2040,8 +2132,20 @@ impl Ctx<'_> {
                         wanted.push((n, String::new()));
                     }
                 }
-                let opts = self.child_opts(&path, params, &wanted)?;
-                let r = runner::run(&def, &opts)?;
+                let mut opts = self.child_opts(&path, params, &wanted)?;
+                let wait = self.child_wait(wait)?;
+                let parent_cancel = opts.cancel.clone();
+                let child_cancel = matches!(wait, Some(Some(_)))
+                    .then(|| std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)));
+                if let Some(token) = &child_cancel {
+                    opts.cancel = Some(token.clone());
+                }
+                let Some(r) = child_task(wait, child_cancel, parent_cancel, move || {
+                    runner::run(&def, &opts)
+                })?
+                else {
+                    return Ok("child pipeline started without waiting".into());
+                };
                 // The rows it handed on replace the ones before (none when
                 // it has no `to-result` step), as Hop's result rows.
                 self.rows = r.rows.clone();
@@ -2063,7 +2167,7 @@ impl Ctx<'_> {
                 }
                 Ok(m)
             }
-            ActionKind::Workflow { file, params } => {
+            ActionKind::Workflow { file, params, wait } => {
                 if self.depth + 1 >= MAX_DEPTH {
                     return Err(format!(
                         "workflows nested more than {MAX_DEPTH} deep; does a workflow run itself?"
@@ -2071,8 +2175,21 @@ impl Ctx<'_> {
                 }
                 let path = self.path(file)?;
                 let def = read(&path)?;
-                let opts = self.child_opts(&path, params, &def.parameters)?;
-                let r = run_at(&def, &opts, self.depth + 1)?;
+                let mut opts = self.child_opts(&path, params, &def.parameters)?;
+                let wait = self.child_wait(wait)?;
+                let parent_cancel = opts.cancel.clone();
+                let child_cancel = matches!(wait, Some(Some(_)))
+                    .then(|| std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)));
+                if let Some(token) = &child_cancel {
+                    opts.cancel = Some(token.clone());
+                }
+                let depth = self.depth + 1;
+                let Some(r) = child_task(wait, child_cancel, parent_cancel, move || {
+                    run_at(&def, &opts, depth)
+                })?
+                else {
+                    return Ok("child workflow started without waiting".into());
+                };
                 let n = r.actions.len();
                 self.reports.extend(r.actions);
                 self.child = Some((r.end_repeat, r.values));
@@ -2379,7 +2496,23 @@ impl Ctx<'_> {
                 notify(&url, &text, &self.def.name)
             }
             ActionKind::Wait { seconds } => {
-                std::thread::sleep(Duration::from_secs(*seconds));
+                let duration = Duration::from_secs(*seconds);
+                let started = Instant::now();
+                while started.elapsed() < duration {
+                    if self
+                        .opts
+                        .cancel
+                        .as_ref()
+                        .is_some_and(|c| c.load(std::sync::atomic::Ordering::Relaxed))
+                    {
+                        return Err("the wait was cancelled".into());
+                    }
+                    std::thread::sleep(
+                        duration
+                            .saturating_sub(started.elapsed())
+                            .min(Duration::from_millis(50)),
+                    );
+                }
                 Ok(String::new())
             }
             ActionKind::Success | ActionKind::Join => Ok(String::new()),
@@ -2441,11 +2574,13 @@ impl Ctx<'_> {
                     ActionKind::Workflow {
                         file: r.file.clone(),
                         params: r.params.clone(),
+                        wait: ChildWait::UntilFinished,
                     }
                 } else {
                     ActionKind::Pipeline {
                         file: r.file.clone(),
                         params: r.params.clone(),
+                        wait: ChildWait::UntilFinished,
                     }
                 };
                 let max = r.max.unwrap_or(MAX_RUNS as u64);
@@ -2672,6 +2807,25 @@ impl Ctx<'_> {
                             format!(": {se}")
                         }
                     ))
+                }
+            }
+        }
+    }
+
+    fn child_wait(&self, wait: &ChildWait) -> Result<Option<Option<Duration>>, String> {
+        match wait {
+            ChildWait::UntilFinished => Ok(None),
+            ChildWait::Detached => Ok(Some(None)),
+            ChildWait::Timeout(raw) => {
+                let value = self.sub(raw)?;
+                let millis = value
+                    .trim()
+                    .parse::<u64>()
+                    .map_err(|_| format!("invalid child timeout `{value}`"))?;
+                if millis == 0 {
+                    Ok(None)
+                } else {
+                    Ok(Some(Some(Duration::from_millis(millis))))
                 }
             }
         }
@@ -3441,5 +3595,238 @@ mod file_tests {
         );
         assert!(dir.join("del/sub/c.txt").exists() && !dir.join("del/sub/b.csv").exists());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod child_wait_tests {
+    use super::*;
+    use std::sync::mpsc;
+
+    #[test]
+    fn detached_returns_before_child_and_child_continues() {
+        let (release, released) = mpsc::channel();
+        let (done, finished) = mpsc::channel();
+        let result = child_task(Some(None), None, None, move || {
+            released.recv().unwrap();
+            done.send(()).unwrap();
+            Ok(())
+        })
+        .unwrap();
+        assert!(result.is_none());
+        assert!(finished.try_recv().is_err());
+        release.send(()).unwrap();
+        finished.recv_timeout(Duration::from_secs(2)).unwrap();
+    }
+
+    #[test]
+    fn timeout_stops_child_before_reporting_failure() {
+        let token = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let child_token = token.clone();
+        let (done, finished) = mpsc::channel();
+        let result = child_task(
+            Some(Some(Duration::from_millis(30))),
+            Some(token),
+            None,
+            move || {
+                while !child_token.load(std::sync::atomic::Ordering::Relaxed) {
+                    std::thread::yield_now();
+                }
+                done.send(()).unwrap();
+                Ok(())
+            },
+        );
+        assert!(result.unwrap_err().contains("did not finish"));
+        finished.try_recv().unwrap();
+    }
+
+    #[test]
+    fn parent_cancel_stops_timed_child_without_cancelling_other_runs() {
+        let parent = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let child = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let child_flag = child.clone();
+        let result = child_task(
+            Some(Some(Duration::from_secs(2))),
+            Some(child.clone()),
+            Some(parent),
+            move || {
+                while !child_flag.load(std::sync::atomic::Ordering::Relaxed) {
+                    std::thread::yield_now();
+                }
+                Ok(())
+            },
+        );
+        assert!(result.unwrap_err().contains("cancelled"));
+        assert!(child.load(std::sync::atomic::Ordering::Relaxed));
+    }
+
+    #[test]
+    fn waited_children_propagate_results_and_errors() {
+        assert_eq!(child_task(None, None, None, || Ok(42)).unwrap(), Some(42));
+        assert_eq!(
+            child_task(
+                Some(Some(Duration::from_secs(2))),
+                Some(std::sync::Arc::new(std::sync::atomic::AtomicBool::new(
+                    false
+                ))),
+                None,
+                || Ok(42)
+            )
+            .unwrap(),
+            Some(42)
+        );
+        assert_eq!(
+            child_task(
+                Some(Some(Duration::from_secs(2))),
+                Some(std::sync::Arc::new(std::sync::atomic::AtomicBool::new(
+                    false
+                ))),
+                None,
+                || Err::<(), _>("failure".into())
+            )
+            .unwrap_err(),
+            "failure"
+        );
+    }
+
+    #[test]
+    fn timed_out_child_cannot_write_after_failure_branch() {
+        let dir = std::env::temp_dir().join(format!("hoppin-child-timeout-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("child.toml"),
+            r#"
+[[actions]]
+name = "delay"
+type = "wait"
+seconds = 1
+[[actions]]
+name = "late"
+type = "create-file"
+file = "late.txt"
+[[hops]]
+from = "delay"
+to = "late"
+"#,
+        )
+        .unwrap();
+        let parent = parse(
+            r#"
+[[actions]]
+name = "child"
+type = "workflow"
+file = "child.toml"
+timeout-ms = 30
+[[actions]]
+name = "failed"
+type = "create-file"
+file = "failure.txt"
+[[hops]]
+from = "child"
+to = "failed"
+when = "failure"
+"#,
+        )
+        .unwrap();
+        let opts = RunOptions {
+            base_dir: dir.clone(),
+            ..Default::default()
+        };
+        let result = run(&parent, &opts).unwrap();
+        assert!(result.ok, "{:?}", result.actions);
+        assert!(dir.join("failure.txt").exists());
+        assert!(!dir.join("late.txt").exists());
+        std::thread::sleep(Duration::from_millis(1100));
+        assert!(!dir.join("late.txt").exists());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn timed_out_pipeline_does_not_publish_output() {
+        let dir =
+            std::env::temp_dir().join(format!("hoppin-pipeline-timeout-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("input.csv"), "value\n1\n").unwrap();
+        std::fs::write(
+            dir.join("pipeline.toml"),
+            r#"
+[[steps]]
+name = "input"
+type = "csv-input"
+file = "input.csv"
+[[steps]]
+name = "delay"
+type = "delay"
+millis = 1000
+[[steps]]
+name = "output"
+type = "csv-output"
+file = "output.csv"
+"#,
+        )
+        .unwrap();
+        let parent = parse(
+            r#"
+[[actions]]
+name = "child"
+type = "pipeline"
+file = "pipeline.toml"
+timeout-ms = 30
+[[actions]]
+name = "failed"
+type = "create-file"
+file = "failure.txt"
+[[hops]]
+from = "child"
+to = "failed"
+when = "failure"
+"#,
+        )
+        .unwrap();
+        let opts = RunOptions {
+            base_dir: dir.clone(),
+            ..Default::default()
+        };
+        let result = run(&parent, &opts).unwrap();
+        assert!(result.ok, "{:?}", result.actions);
+        assert!(dir.join("failure.txt").exists());
+        assert!(!dir.join("output.csv").exists());
+        std::thread::sleep(Duration::from_millis(1100));
+        assert!(!dir.join("output.csv").exists());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn workflow_wait_settings_round_trip() {
+        let input = r#"name = "wait"
+[[actions]]
+name = "child"
+type = "pipeline"
+file = "child.toml"
+timeout-ms = "${TIMEOUT}"
+"#;
+        let parsed = parse(input).unwrap();
+        assert!(
+            matches!(&parsed.actions[0].kind, ActionKind::Pipeline { wait: ChildWait::Timeout(v), .. } if v == "${TIMEOUT}")
+        );
+        let encoded = parsed.to_toml();
+        assert_eq!(parse(&encoded).unwrap(), parsed);
+        let detached = input.replace("timeout-ms = \"${TIMEOUT}\"", "wait = false");
+        let parsed = parse(&detached).unwrap();
+        assert!(matches!(
+            &parsed.actions[0].kind,
+            ActionKind::Pipeline {
+                wait: ChildWait::Detached,
+                ..
+            }
+        ));
+        assert_eq!(parse(&parsed.to_toml()).unwrap(), parsed);
+        let invalid = input.replace(
+            "timeout-ms = \"${TIMEOUT}\"",
+            "wait = false\ntimeout-ms = 20",
+        );
+        assert!(parse(&invalid).is_err());
     }
 }

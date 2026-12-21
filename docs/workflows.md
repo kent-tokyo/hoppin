@@ -121,6 +121,8 @@ Every action has a `name`, a `type` and an optional `note`. Any action can also 
 
 `${NAME}` in any value is replaced, as in [pipelines](pipelines.md#parameters): `--param NAME=VALUE`, then the environment variable `NAME`, then `--env-file`, then the default under `[parameters]`; `${NAME:-text}` gives a fallback. An unknown `--param` is an error that suggests the closest name. `hoppin vars monthly.toml` shows every value and where it came from.
 
+A pipeline or workflow action waits for its child by default. Set `wait = false` to continue after starting it, or `timeout-ms = "500"` to request cancellation after 500 ms and follow the failure branch once the child has stopped. A timeout may use a parameter, such as `"${TIMEOUT}"`. Cancellation is cooperative: an action or connector that does not check the cancellation flag may finish before stopping. A detached child can keep running while the host process remains alive; its result and errors are not returned to the parent. A detached descendant is not joined when its enclosing workflow times out and may outlive it.
+
 A child pipeline or workflow gets the values of the parameters it declares that the parent also has (a pipeline also those it uses as `${NAME}` without declaring them, as Hop variables reach child pipelines), plus anything listed in `params`. Values in `params` can use the parent's parameters.
 
 ## Layout
