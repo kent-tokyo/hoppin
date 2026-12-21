@@ -253,6 +253,18 @@ pub enum StepKind {
         /// `None`: double quote; empty: quoting disabled; otherwise one ASCII byte.
         enclosure: Option<String>,
         null_values: Option<Vec<String>>,
+        /// Empty source schema when an optional local file is absent.
+        missing_columns: Option<Vec<String>>,
+        /// Minimum parsed data rows required in each input file.
+        min_file_rows: u64,
+        /// Exact parsed data row count for each required basename.
+        expected_files: Option<Vec<(String, u64)>>,
+        /// SHA-256 digests of the exact file bytes, keyed by expected basename.
+        expected_sha256: Option<Vec<(String, String)>>,
+        /// Optional exact byte counts of file bytes.
+        expected_bytes: Option<Vec<(String, u64)>>,
+        /// Earliest acceptable modification time as Unix seconds.
+        min_modified_unix: Option<String>,
         /// `None`: detect.
         header: Option<bool>,
         window: RecordWindow,
@@ -1444,6 +1456,28 @@ pub(crate) fn parse_layout(v: &Value) -> Result<Layout, String> {
         .collect()
 }
 
+/// Expected file names are literal basenames, resolved within the input directory.
+pub fn validate_expected_file_name(name: &str) -> Result<(), String> {
+    if name.is_empty() || name == "." || name == ".." || name.contains(['/', '\\', '*', '?', '\0'])
+    {
+        return Err("expected file name must be a literal basename".into());
+    }
+    Ok(())
+}
+
+/// Parse a SHA-256 digest without including its value in diagnostics.
+pub fn parse_sha256(value: &str) -> Result<[u8; 32], String> {
+    if value.len() != 64 || !value.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err("expected SHA-256 digest must be 64 hexadecimal characters".into());
+    }
+    let mut bytes = [0u8; 32];
+    for (i, pair) in value.as_bytes().as_chunks::<2>().0.iter().enumerate() {
+        let digit = |b: u8| (b as char).to_digit(16).unwrap_or_default() as u8;
+        bytes[i] = digit(pair[0]) * 16 + digit(pair[1]);
+    }
+    Ok(bytes)
+}
+
 /// CSV quote byte; zero disables quoting. Input is decoded as UTF-8 first.
 pub fn csv_enclosure(value: Option<&str>) -> Result<u8, String> {
     match value {
@@ -1568,6 +1602,12 @@ pub fn step_keys(ty: &str) -> Option<&'static [&'static str]> {
             "delimiter",
             "enclosure",
             "null-values",
+            "missing-columns",
+            "min-file-rows",
+            "expected-files",
+            "expected-sha256",
+            "expected-bytes",
+            "min-modified-unix",
             "header",
             "skip-leading",
             "skip-trailing",
@@ -1920,6 +1960,13 @@ fn parse_step(t: &Table, n: usize) -> Result<StepDef, String> {
                     Some(_) => Err(format!("{what}: `{key}` must be a nonnegative integer")),
                 }
             };
+            let missing_columns = get("missing-columns").map(|v| list(v, "missing-columns")).transpose()?;
+            if let Some(columns) = &missing_columns {
+                let unique: std::collections::BTreeSet<_> = columns.iter().collect();
+                if columns.is_empty() || columns.iter().any(String::is_empty) || unique.len() != columns.len() {
+                    return Err(format!("{what}: `missing-columns` must contain distinct nonempty names"));
+                }
+            }
             StepKind::CsvInput {
                 window: RecordWindow {
                     skip_leading: skip_records("skip-leading")?,
@@ -1930,6 +1977,41 @@ fn parse_step(t: &Table, n: usize) -> Result<StepDef, String> {
                 delimiter: opt("delimiter")?,
                 enclosure,
                 null_values: get("null-values").map(|v| list(v, "null-values")).transpose()?,
+                missing_columns,
+                min_modified_unix: opt("min-modified-unix")?,
+                expected_sha256: get("expected-sha256").map(|v| {
+                    let table = v.as_table().ok_or("`expected-sha256` must be a table")?;
+                    table.iter().map(|(name, value)| {
+                        validate_expected_file_name(name)?;
+                        let digest = value.as_str().ok_or("expected-sha256 values must be strings")?;
+                        if !digest.contains("${") { parse_sha256(digest)?; }
+                        Ok((name.clone(), digest.to_string()))
+                    }).collect::<Result<Vec<_>, String>>()
+                }).transpose()?,
+                expected_bytes: get("expected-bytes").map(|v| {
+                    let table = v.as_table().ok_or("`expected-bytes` must be a table")?;
+                    table.iter().map(|(name, value)| {
+                        validate_expected_file_name(name)?;
+                        let n = value.as_integer().filter(|n| *n >= 0).ok_or("expected-bytes values must be nonnegative integers")?;
+                        Ok((name.clone(), n as u64))
+                    }).collect::<Result<Vec<_>, String>>()
+                }).transpose()?,
+                expected_files: get("expected-files").map(|v| {
+                    let table = v.as_table().ok_or("`expected-files` must be a table of file names and positive row counts")?;
+                    if table.is_empty() { return Err("`expected-files` must not be empty".to_string()); }
+                    table.iter().map(|(name, value)| {
+                        validate_expected_file_name(name)?;
+                        match value.as_integer() {
+                            Some(n) if n > 0 => Ok((name.clone(), n as u64)),
+                            _ => Err(format!("`expected-files` count for {name:?} must be a positive integer")),
+                        }
+                    }).collect::<Result<Vec<_>, String>>()
+                }).transpose()?,
+                min_file_rows: match get("min-file-rows") {
+                    None => 0,
+                    Some(Value::Integer(n)) if *n >= 0 => *n as u64,
+                    _ => return Err(format!("{what}: `min-file-rows` must be a nonnegative integer")),
+                },
                 header: match get("header") {
                     None => None,
                     Some(Value::Boolean(b)) => Some(*b),
@@ -3650,6 +3732,12 @@ impl PipelineDef {
                     delimiter,
                     enclosure,
                     null_values,
+                    missing_columns,
+                    min_file_rows,
+                    expected_files,
+                    expected_sha256,
+                    expected_bytes,
+                    min_modified_unix,
                     header,
                     window,
                     headers,
@@ -3661,6 +3749,38 @@ impl PipelineDef {
                     if let Some(values) = null_values {
                         let listed = values.iter().map(|s| q(s)).collect::<Vec<_>>().join(", ");
                         let _ = writeln!(o, "null-values = [{listed}]");
+                    }
+                    if let Some(columns) = missing_columns {
+                        let listed = columns.iter().map(|s| q(s)).collect::<Vec<_>>().join(", ");
+                        let _ = writeln!(o, "missing-columns = [{listed}]");
+                    }
+                    opt(&mut o, "min-modified-unix", min_modified_unix);
+                    if let Some(files) = expected_sha256 {
+                        let entries = files
+                            .iter()
+                            .map(|(name, value)| format!("{} = {}", key(name), q(value)))
+                            .collect::<Vec<_>>()
+                            .join(", ");
+                        let _ = writeln!(o, "expected-sha256 = {{ {entries} }}");
+                    }
+                    if let Some(files) = expected_bytes {
+                        let entries = files
+                            .iter()
+                            .map(|(name, value)| format!("{} = {value}", key(name)))
+                            .collect::<Vec<_>>()
+                            .join(", ");
+                        let _ = writeln!(o, "expected-bytes = {{ {entries} }}");
+                    }
+                    if let Some(files) = expected_files {
+                        let entries = files
+                            .iter()
+                            .map(|(name, count)| format!("{} = {}", key(name), count))
+                            .collect::<Vec<_>>()
+                            .join(", ");
+                        let _ = writeln!(o, "expected-files = {{ {entries} }}");
+                    }
+                    if *min_file_rows > 0 {
+                        let _ = writeln!(o, "min-file-rows = {min_file_rows}");
                     }
                     if let Some(h) = header {
                         let _ = writeln!(o, "header = {h}");

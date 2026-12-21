@@ -8,7 +8,7 @@ hoppin hop: Apache Hop projects (.hpl pipelines, .hwf workflows)
 Usage:
   hoppin hop analyze [--env FILE]... [--json] <project folder | file.hpl | file.hwf>
   hoppin hop script-fingerprint --step NAME [--json] <file.hpl>
-  hoppin hop import  [--env FILE]... [-o FILE] [--force] [--json] [--dry-run] [--generator-value] [--guard-csv] [--fallback-policy FILE] [--year-guard-policy FILE]
+  hoppin hop import  [--env FILE]... [-o FILE] [--force] [--json] [--dry-run] [--generator-value] [--guard-csv] [--fallback-policy FILE] [--year-guard-policy FILE] [--csv-manifest FILE]
                      <project folder | file.hpl | file.hwf | unit-test.json>
   hoppin hop compare [--env FILE]... [--param NAME=VALUE]... [--ignore-order]
                      (--hop HOP_FOLDER | --hop-output FILE) <file.hpl> [-- HOP_ARGS...]
@@ -49,10 +49,12 @@ Options:
                variables count as defined. Can be given more than once.
   --generator-value  read legacy RowGenerator string values from <value>.
                Conflicting nullif or set_empty_string settings stop import.
-  --guard-csv  require at least one row in CSV outputs and fail child
-               pipelines on rejected rows.
+  --guard-csv  require at least one row in each matched CSV input file
+               and CSV output, and fail child pipelines on rejected rows.
   --fallback-policy FILE  stage and publish explicitly selected fallback pairs.
   --year-guard-policy FILE  replace explicitly reviewed scripts with strict year guards.
+  --csv-manifest FILE     require named CSV files and exact input row counts;
+                          optionally verify SHA-256 and byte counts.
   --json       the report as JSON
   --param NAME=VALUE  a pipeline parameter, for both runs
   --ignore-order      sort both outputs before comparing (Hop may change the
@@ -169,6 +171,7 @@ fn import(args: &[String]) -> Result<u8, String> {
     let mut guard_csv = false;
     let mut fallback_config: Option<PathBuf> = None;
     let mut year_config: Option<PathBuf> = None;
+    let mut manifest_config: Option<PathBuf> = None;
     let mut json = false;
     let mut path: Option<PathBuf> = None;
     let mut it = args.iter();
@@ -182,6 +185,15 @@ fn import(args: &[String]) -> Result<u8, String> {
             "--dry-run" => dry_run = true,
             "--generator-value" => generator_value = true,
             "--guard-csv" => guard_csv = true,
+            "--csv-manifest" => {
+                if manifest_config.is_some() {
+                    return Err("--csv-manifest can be specified once".into());
+                }
+                manifest_config = Some(PathBuf::from(
+                    it.next().ok_or("--csv-manifest needs a JSON file")?,
+                ));
+                guard_csv = true;
+            }
             "--year-guard-policy" => {
                 if year_config.is_some() {
                     return Err("--year-guard-policy can be specified once".into());
@@ -224,6 +236,26 @@ fn import(args: &[String]) -> Result<u8, String> {
         Some(hoppin_core::paths::canonicalize(&path).map_err(|e| e.to_string())?)
     } else {
         None
+    };
+    let manifest_policy = manifest_config
+        .as_ref()
+        .map(|config| {
+            let root = root
+                .as_ref()
+                .ok_or("--csv-manifest requires a project folder")?;
+            crate::hop_csv_manifest::Policy::load(root, config)
+        })
+        .transpose();
+    let manifest_policy = match manifest_policy {
+        Ok(policy) => policy,
+        Err(error) if json => {
+            println!(
+                "{}",
+                serde_json::json!({ "ok": false, "dry_run": dry_run, "error": error })
+            );
+            return Ok(1);
+        }
+        Err(error) => return Err(error),
     };
     let year_policy = year_config
         .as_ref()
@@ -283,6 +315,18 @@ fn import(args: &[String]) -> Result<u8, String> {
     } else {
         let out = out.unwrap_or_else(|| default_output(&path));
         queue.push((out, path.clone()));
+    }
+    if let Some(policy) = &manifest_policy
+        && let Err(error) = policy.verify_collected(&queue)
+    {
+        if json {
+            println!(
+                "{}",
+                serde_json::json!({ "ok": false, "dry_run": dry_run, "error": error })
+            );
+            return Ok(1);
+        }
+        return Err(error);
     }
     if let Some(policy) = &year_policy
         && let Err(error) = policy.verify_collected(&queue)
@@ -348,6 +392,7 @@ fn import(args: &[String]) -> Result<u8, String> {
                 guard_csv,
                 fallback_policy.as_ref(),
                 year_policy.as_ref(),
+                manifest_policy.as_ref(),
             )?;
             if !dry_run {
                 if guard_csv {
@@ -467,6 +512,7 @@ fn import_definition(
     guard_csv: bool,
     fallback_policy: Option<&crate::hop_fallback::Policy>,
     year_policy: Option<&crate::hop_year_policy::Policy>,
+    manifest_policy: Option<&crate::hop_csv_manifest::Policy>,
 ) -> Result<(String, Vec<String>, String, Vec<PathBuf>), String> {
     if hoppin_hop::import_test::is_unit_test(src) {
         let i = hoppin_hop::import_test::import_test(src)?;
@@ -510,6 +556,15 @@ fn import_definition(
                     return Err("cannot guard multiple outputs as one atomic publication".into());
                 }
                 for step in &mut i.definition.steps {
+                    if let hoppin_engine::definition::StepKind::CsvInput { min_file_rows, .. } =
+                        &mut step.kind
+                    {
+                        *min_file_rows = (*min_file_rows).max(1);
+                        i.notes.push(format!(
+                            "{}: require at least one parsed row per input CSV file",
+                            step.name
+                        ));
+                    }
                     if let hoppin_engine::definition::StepKind::CsvOutput { min_rows, .. } =
                         &mut step.kind
                     {
@@ -551,6 +606,9 @@ fn import_definition(
                     }))
             {
                 return Err("year guard policy needs one guarded CSV output and no immediate external side effects".into());
+            }
+            if let Some(policy) = manifest_policy {
+                policy.pipeline(src, &mut i.definition, &mut i.notes)?;
             }
             if let Some(policy) = fallback_policy {
                 policy.pipeline(src, &mut i.definition, &mut i.notes)?;

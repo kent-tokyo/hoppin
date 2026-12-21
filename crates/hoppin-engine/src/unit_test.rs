@@ -868,6 +868,12 @@ fn prepare(
         step.kind = StepKind::CsvInput {
             window: Default::default(),
             null_values: None,
+            missing_columns: None,
+            min_file_rows: 0,
+            expected_files: None,
+            expected_sha256: None,
+            expected_bytes: None,
+            min_modified_unix: None,
             headers: Vec::new(),
             file: tmp.display().to_string(),
             encoding: Some("UTF-8".into()),
