@@ -98,3 +98,46 @@ fn guarded_hop_output_rejects_unquoted_delimiters_before_replacing_file() {
     assert!(String::from_utf8_lossy(&dry.stdout).contains("record terminators"));
     assert_eq!(std::fs::read_to_string(output).unwrap(), "previous-data\n");
 }
+
+#[test]
+fn javascript_import_diagnostics_do_not_expose_notification_content() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("hook.hpl");
+    let xml = r#"<pipeline><info><name>hook</name></info><order>
+      <hop><from>source</from><to>script</to><enabled>Y</enabled></hop></order>
+      <transform><name>source</name><type>RowGenerator</type><limit>1</limit>
+        <fields><field><name>payload</name><type>String</type><nullif>safe</nullif></field></fields></transform>
+      <transform><name>script</name><type>ScriptValueMod</type><jsScripts><jsScript>
+        <jsScript_type>0</jsScript_type><jsScript_script><![CDATA[
+          payload = "secret-notification-body";
+          if (payload) { payload = "https://secret.example/hook"; }
+        ]]></jsScript_script></jsScript></jsScripts>
+        <fields><field><name>payload</name><type>String</type><replace>Y</replace></field></fields>
+      </transform></pipeline>"#;
+    std::fs::write(&source, xml).unwrap();
+    let result = Command::new(env!("CARGO_BIN_EXE_hoppin"))
+        .args([
+            "hop",
+            "import",
+            "--dry-run",
+            "--json",
+            source.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(!result.status.success());
+    let report = format!(
+        "{}{}",
+        String::from_utf8_lossy(&result.stdout),
+        String::from_utf8_lossy(&result.stderr)
+    );
+    assert!(
+        report.contains("not_imported") && report.contains("line"),
+        "{report}"
+    );
+    assert!(
+        !report.contains("secret-notification-body") && !report.contains("secret.example"),
+        "{report}"
+    );
+    assert!(!dir.path().join("hook.hoppin.toml").exists());
+}
