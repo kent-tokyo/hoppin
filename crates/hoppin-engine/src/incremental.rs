@@ -1,6 +1,6 @@
 //! Destination-backed checkpoints for ordered database batches.
 
-use hoppin_core::data::{Item, Value};
+use hoppin_core::data::{Item, Row, Value};
 use hoppin_core::sql::{Dialect, MergeMode};
 
 use crate::checkpoint::{Kind, Lookback, Mark, Point, Saved, Settings};
@@ -699,58 +699,13 @@ pub fn run(
                 return Err("source cursor did not advance".into());
             }
             position = Some(mark);
-            let original_keys: Vec<_> = key_positions
-                .iter()
-                .map(|(input, _)| row.values[*input].clone())
-                .collect();
-            for transform in &mut transforms {
-                row = match transform.apply(row).map_err(|e| e.to_string())? {
-                    Outcome::Keep(row) => row,
-                    Outcome::Reject { reason, .. } => {
-                        return Err(format!(
-                            "incremental batch contains a rejected row: {reason}"
-                        ));
-                    }
-                    _ => return Err("incremental transform must produce one row".into()),
-                };
-            }
-            if key_positions
-                .iter()
-                .zip(&original_keys)
-                .any(|((_, output), original)| row.values.get(*output) != Some(original))
-            {
-                return Err("atomic lookback transforms must preserve primary key values".into());
-            }
-            for (index, name, length) in &length_positions {
-                let Some(value) = row.values.get(*index) else {
-                    return Err(format!("output column `{name}` is missing"));
-                };
-                if !value.is_null() && value.to_string().chars().count() > *length as usize {
-                    return Err(format!(
-                        "output column `{name}` would exceed its text length"
-                    ));
-                }
-            }
-            for (index, name, precision) in &timestamp_positions {
-                let Some(value) = row.values.get(*index) else {
-                    return Err(format!("output timestamp `{name}` is missing"));
-                };
-                if value.is_null() {
-                    continue;
-                }
-                let converted = hoppin_core::sql::coerce(
-                    hoppin_core::sql::ColumnType::Timestamp,
-                    &value.to_string(),
-                )?;
-                let Value::Timestamp(timestamp) = converted else {
-                    return Err(format!("invalid output timestamp `{name}`"));
-                };
-                if timestamp.nanos % 10_u32.pow(9 - precision) != 0 {
-                    return Err(format!(
-                        "output timestamp `{name}` would lose fractional precision"
-                    ));
-                }
-            }
+            row = transform_checked_row(
+                row,
+                &mut transforms,
+                &key_positions,
+                &length_positions,
+                &timestamp_positions,
+            )?;
             rows.push(row);
         }
         drop(source);
@@ -814,6 +769,69 @@ pub fn run(
         }
         since = Some(mark);
     }
+}
+
+/// Apply the row-local path and check that output keys and constrained values
+/// are preserved. Reconciliation must use exactly the same rules as incremental
+/// batches before comparing or writing a transformed snapshot.
+fn transform_checked_row(
+    mut row: Row,
+    transforms: &mut [Box<dyn crate::Transform + Send>],
+    key_positions: &[(usize, usize)],
+    length_positions: &[(usize, &String, u32)],
+    timestamp_positions: &[(usize, &String, u32)],
+) -> Result<Row, String> {
+    let original_keys: Vec<_> = key_positions
+        .iter()
+        .map(|(input, _)| row.values[*input].clone())
+        .collect();
+    for transform in transforms.iter_mut() {
+        row = match transform.apply(row).map_err(|e| e.to_string())? {
+            Outcome::Keep(row) => row,
+            Outcome::Reject { reason, .. } => {
+                return Err(format!(
+                    "incremental batch contains a rejected row: {reason}"
+                ));
+            }
+            _ => return Err("incremental transform must produce one row".into()),
+        };
+    }
+    if key_positions
+        .iter()
+        .zip(&original_keys)
+        .any(|((_, output), original)| row.values.get(*output) != Some(original))
+    {
+        return Err("atomic lookback transforms must preserve primary key values".into());
+    }
+    for (index, name, length) in length_positions {
+        let Some(value) = row.values.get(*index) else {
+            return Err(format!("output column `{name}` is missing"));
+        };
+        if !value.is_null() && value.to_string().chars().count() > *length as usize {
+            return Err(format!(
+                "output column `{name}` would exceed its text length"
+            ));
+        }
+    }
+    for (index, name, precision) in timestamp_positions {
+        let Some(value) = row.values.get(*index) else {
+            return Err(format!("output timestamp `{name}` is missing"));
+        };
+        if value.is_null() {
+            continue;
+        }
+        let converted =
+            hoppin_core::sql::coerce(hoppin_core::sql::ColumnType::Timestamp, &value.to_string())?;
+        let Value::Timestamp(timestamp) = converted else {
+            return Err(format!("invalid output timestamp `{name}`"));
+        };
+        if timestamp.nanos % 10_u32.pow(9 - precision) != 0 {
+            return Err(format!(
+                "output timestamp `{name}` would lose fractional precision"
+            ));
+        }
+    }
+    Ok(row)
 }
 
 fn names_match(dialect: Dialect, left: &str, right: &str) -> bool {
