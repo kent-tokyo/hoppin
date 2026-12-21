@@ -155,7 +155,12 @@ column before commit. A timestamp cannot be written to a date column unless
 its time is midnight. Decimal values must survive any binary-float conversion
 without changing their decimal round-trip; a 32-bit float must also preserve the
 value when narrowed. Values that would be rounded are rejected rather than
-silently stored differently. This check also applies to atomic lookback upserts.
+silently stored differently. Atomic upserts also reject implicit conversions
+between numeric and date/time value families; use an explicit cast when such a
+conversion is intended. PostgreSQL and MySQL fixed-length `CHAR(n)` output
+accepts only text with exactly `n` characters and no trailing ASCII space, to
+avoid padding or trimming changing the stored value. These checks also apply
+to atomic lookback upserts.
 
 Only differing rows are updated. Rows present only in the destination are not
 deleted: all their keys in the selected output timestamp range are written to

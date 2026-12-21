@@ -219,6 +219,7 @@ struct RecvSource {
     sqlite_lossless: bool,
     float32_columns: Vec<bool>,
     integer_bounds: Vec<Option<(i128, i128)>>,
+    fixed_char_lengths: Vec<Option<u32>>,
     done: bool,
 }
 
@@ -235,6 +236,7 @@ impl RecvSource {
                 sqlite_lossless: false,
                 float32_columns: Vec::new(),
                 integer_bounds: Vec::new(),
+                fixed_char_lengths: Vec::new(),
                 done: false,
             }),
             Ok(Msg::Error(e)) => Err(e),
@@ -272,6 +274,34 @@ impl RecordSource for RecvSource {
         match next {
             Some(mut row) => {
                 for (i, ty) in self.types.iter().enumerate() {
+                    if let (Some(Some(length)), Some(value)) =
+                        (self.fixed_char_lengths.get(i), row.values.get(i))
+                        && !fixed_char_compatible(value, *length)
+                    {
+                        let mut location = Location::file(&self.name).with_row(row.row);
+                        location.column = Some(self.schema.fields[i].name.clone());
+                        return Ok(Some(Item::Rejected(Rejected {
+                            location,
+                            reason: format!(
+                                "value would be padded, trimmed, or truncated by fixed-length CHAR({length})"
+                            ),
+                            raw: row.values.iter().map(ToString::to_string).collect(),
+                        })));
+                    }
+                    if self.strict_values
+                        && let Some(value) = row.values.get(i)
+                        && !strict_input_compatible(*ty, value)
+                    {
+                        let mut location = Location::file(&self.name).with_row(row.row);
+                        location.column = Some(self.schema.fields[i].name.clone());
+                        return Ok(Some(Item::Rejected(Rejected {
+                            location,
+                            reason: format!(
+                                "incompatible typed value for {ty}; cast explicitly before loading"
+                            ),
+                            raw: row.values.iter().map(ToString::to_string).collect(),
+                        })));
+                    }
                     let raw = match row.values.get(i) {
                         Some(Value::Text(text)) => Some(text.clone()),
                         Some(value @ (Value::Int(_) | Value::Decimal(_) | Value::Float(_)))
@@ -341,6 +371,32 @@ impl RecordSource for RecvSource {
 
     fn name(&self) -> String {
         self.name.clone()
+    }
+}
+
+/// Atomic upserts may convert text and compatible numeric/temporal values,
+/// but must not rely on database-specific implicit cross-family casts.
+fn strict_input_compatible(ty: ColumnType, value: &Value) -> bool {
+    match ty {
+        ColumnType::Integer | ColumnType::Decimal { .. } | ColumnType::Float => matches!(
+            value,
+            Value::Null | Value::Text(_) | Value::Int(_) | Value::Decimal(_) | Value::Float(_)
+        ),
+        ColumnType::Date | ColumnType::Timestamp => matches!(
+            value,
+            Value::Null | Value::Text(_) | Value::Date(_) | Value::Timestamp(_)
+        ),
+        ColumnType::Other => true,
+    }
+}
+
+/// Fixed-width CHAR may pad short values or trim trailing spaces on read.
+/// Restrict atomic writes to strings that survive either behavior unchanged.
+fn fixed_char_compatible(value: &Value, length: u32) -> bool {
+    match value {
+        Value::Null => true,
+        Value::Text(text) => text.chars().count() == length as usize && !text.ends_with(' '),
+        _ => false,
     }
 }
 
@@ -844,6 +900,29 @@ async fn load(
             .column_defs(&table)
             .await
             .map_err(|e| format!("cannot read output column definitions: {e}"))?;
+        source.fixed_char_lengths = columns
+            .iter()
+            .map(|column| {
+                let def = defs
+                    .iter()
+                    .find(|def| {
+                        def.name == *column
+                            || (d != Dialect::Postgres && def.name.eq_ignore_ascii_case(column))
+                    })
+                    .ok_or_else(|| format!("cannot determine output type for `{column}`"))?;
+                let declared = def.declared.trim().to_ascii_lowercase();
+                let base = declared.split([' ', '(']).next().unwrap_or("");
+                if matches!(
+                    (d, base),
+                    (Dialect::Postgres, "character" | "char" | "bpchar") | (Dialect::MySql, "char")
+                ) {
+                    return def.length.map(Some).ok_or_else(|| {
+                        format!("cannot determine fixed character length for `{column}`")
+                    });
+                }
+                Ok(None)
+            })
+            .collect::<Result<Vec<_>, String>>()?;
         source.integer_bounds = columns
             .iter()
             .zip(&source.types)
@@ -2686,8 +2765,49 @@ file = {:?}
 
 #[cfg(test)]
 mod integer_bound_tests {
-    use super::integer_bounds;
-    use hoppin_core::sql::Dialect;
+    use super::{fixed_char_compatible, integer_bounds, strict_input_compatible};
+    use hoppin_core::data::Value;
+    use hoppin_core::date::Date;
+    use hoppin_core::sql::{ColumnType, Dialect};
+
+    #[test]
+    fn atomic_fixed_char_requires_exact_width_without_trailing_space() {
+        assert!(fixed_char_compatible(&Value::Null, 2));
+        assert!(fixed_char_compatible(&Value::Text("東京".into()), 2));
+        assert!(!fixed_char_compatible(&Value::Text("東".into()), 2));
+        assert!(!fixed_char_compatible(&Value::Text("東 ".into()), 2));
+        assert!(!fixed_char_compatible(&Value::Text("東京都".into()), 2));
+        assert!(!fixed_char_compatible(&Value::Int(12), 2));
+    }
+
+    #[test]
+    fn atomic_typed_values_require_compatible_families() {
+        let date = Value::Date(Date::new(2026, 12, 20).unwrap());
+        for numeric in [
+            ColumnType::Integer,
+            ColumnType::Decimal {
+                precision: None,
+                scale: None,
+            },
+            ColumnType::Float,
+        ] {
+            assert!(!strict_input_compatible(numeric, &date));
+            assert!(!strict_input_compatible(numeric, &Value::Bool(true)));
+            assert!(strict_input_compatible(numeric, &Value::Int(1)));
+            assert!(strict_input_compatible(numeric, &Value::Text("1".into())));
+            assert!(strict_input_compatible(numeric, &Value::Null));
+        }
+        for temporal in [ColumnType::Date, ColumnType::Timestamp] {
+            assert!(!strict_input_compatible(temporal, &Value::Int(20261220)));
+            assert!(!strict_input_compatible(temporal, &Value::Bool(true)));
+            assert!(strict_input_compatible(temporal, &date));
+            assert!(strict_input_compatible(
+                temporal,
+                &Value::Text("2026-12-20".into())
+            ));
+            assert!(strict_input_compatible(temporal, &Value::Null));
+        }
+    }
 
     #[test]
     fn atomic_integer_bounds_cover_signed_unsigned_and_sqlite_affinity() {

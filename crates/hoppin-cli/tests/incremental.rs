@@ -7678,3 +7678,277 @@ fn mysql_reconciliation_rejects_integer_range_loss() {
         eprintln!("skipping: HOPPIN_TEST_MYSQL_URL is not set");
     }
 }
+
+fn server_reconciliation_rejects_implicit_numeric_date(
+    url: &str,
+    label: &str,
+    time_type: &str,
+    engine: &str,
+) {
+    let dir = std::env::temp_dir().join(format!("hoppin-rec-cast-{label}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let source = format!("hoppin_cast_src_{label}_{}", std::process::id());
+    let target = format!("hoppin_cast_dst_{label}_{}", std::process::id());
+    let job = format!("reconcile-cast-{label}-{}", std::process::id());
+    sql(
+        url,
+        &[
+            &format!(
+                "CREATE TABLE {source} (id INTEGER PRIMARY KEY, stamp {time_type} NOT NULL, event_day BIGINT){engine}"
+            ),
+            &format!(
+                "CREATE TABLE {target} (id INTEGER PRIMARY KEY, stamp {time_type} NOT NULL, event_day DATE){engine}"
+            ),
+            &format!(
+                "INSERT INTO {source} VALUES (1,'2026-12-21 08:00:00',NULL),(2,'2026-12-21 12:00:00',NULL)"
+            ),
+        ],
+    );
+    let def = dir.join("pipeline.toml");
+    std::fs::write(
+        &def,
+        format!(
+            r#"
+[[steps]]
+name = 'input'
+type = 'db-input'
+url = '{url}'
+table = '{source}'
+incremental = 'stamp'
+lookback = '2h'
+[[steps]]
+name = 'output'
+type = 'db-output'
+url = '{url}'
+table = '{target}'
+mode = 'upsert'
+keys = ['id']
+"#
+        ),
+    )
+    .unwrap();
+    let def = def.to_str().unwrap();
+    let (code, out, err) = hoppin(&["run", "--atomic-incremental", &job, def]);
+    assert_eq!(code, Some(0), "{out}{err}");
+    sql(
+        url,
+        &[&format!(
+            "UPDATE {source} SET event_day=20261220 WHERE id=1"
+        )],
+    );
+    let report = dir.join("missing.csv");
+    let (code, out, err) = hoppin(&[
+        "run",
+        "--atomic-incremental",
+        &job,
+        "--reconcile",
+        "--missing-keys",
+        report.to_str().unwrap(),
+        def,
+    ]);
+    assert_eq!(
+        code,
+        Some(1),
+        "implicit numeric-to-date conversion must fail: {out}{err}"
+    );
+    assert!(err.contains("incompatible typed value"), "{out}{err}");
+    assert!(!report.exists());
+    let (code, out, err) = hoppin(&[
+        "db",
+        "export",
+        "--url",
+        url,
+        "--query",
+        &format!("SELECT event_day FROM {target} WHERE id=1"),
+    ]);
+    assert_eq!(code, Some(0), "{out}{err}");
+    assert_eq!(out.replace("\r\n", "\n"), "event_day\n\"\"\n");
+    cleanup_atomic_job(url, &job);
+    sql(
+        url,
+        &[
+            &format!("DROP TABLE {target}"),
+            &format!("DROP TABLE {source}"),
+        ],
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn postgres_reconciliation_rejects_implicit_numeric_date() {
+    if let Ok(url) = std::env::var("HOPPIN_TEST_POSTGRES_URL") {
+        server_reconciliation_rejects_implicit_numeric_date(&url, "pg", "TIMESTAMP", "");
+    } else {
+        eprintln!("skipping: HOPPIN_TEST_POSTGRES_URL is not set");
+    }
+}
+
+#[test]
+fn mysql_reconciliation_rejects_implicit_numeric_date() {
+    if let Ok(url) = std::env::var("HOPPIN_TEST_MYSQL_URL") {
+        server_reconciliation_rejects_implicit_numeric_date(
+            &url,
+            "mysql",
+            "DATETIME",
+            " ENGINE=InnoDB",
+        );
+    } else {
+        eprintln!("skipping: HOPPIN_TEST_MYSQL_URL is not set");
+    }
+}
+
+fn server_reconciliation_rejects_fixed_char_padding(
+    url: &str,
+    label: &str,
+    time_type: &str,
+    engine: &str,
+) {
+    let dir = std::env::temp_dir().join(format!("hoppin-rec-char-{label}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let source = format!("hoppin_rc_src_{label}_{}", std::process::id());
+    let target = format!("hoppin_rc_dst_{label}_{}", std::process::id());
+    let job = format!("reconcile-char-{label}-{}", std::process::id());
+    sql(
+        url,
+        &[
+            &format!(
+                "CREATE TABLE {source} (id INTEGER PRIMARY KEY, stamp {time_type} NOT NULL, payload TEXT NOT NULL){engine}"
+            ),
+            &format!(
+                "CREATE TABLE {target} (id INTEGER PRIMARY KEY, stamp {time_type} NOT NULL, payload CHAR(4) NOT NULL){engine}"
+            ),
+            &format!(
+                "INSERT INTO {source} VALUES (1,'2026-12-21 08:00:00','ABCD'),(2,'2026-12-21 12:00:00','EFGH')"
+            ),
+        ],
+    );
+    let def = dir.join("pipeline.toml");
+    std::fs::write(
+        &def,
+        format!(
+            r#"
+[[steps]]
+name = 'input'
+type = 'db-input'
+url = '{url}'
+table = '{source}'
+incremental = 'stamp'
+lookback = '2h'
+[[steps]]
+name = 'output'
+type = 'db-output'
+url = '{url}'
+table = '{target}'
+mode = 'upsert'
+keys = ['id']
+"#
+        ),
+    )
+    .unwrap();
+    let def = def.to_str().unwrap();
+    let (code, out, err) = hoppin(&["run", "--atomic-incremental", &job, def]);
+    assert_eq!(code, Some(0), "{out}{err}");
+    sql(
+        url,
+        &[&format!("UPDATE {source} SET payload='x' WHERE id=1")],
+    );
+    let report = dir.join("missing.csv");
+    let (code, out, err) = hoppin(&[
+        "run",
+        "--atomic-incremental",
+        &job,
+        "--reconcile",
+        "--missing-keys",
+        report.to_str().unwrap(),
+        def,
+    ]);
+    assert_eq!(code, Some(1), "fixed-width padding must fail: {out}{err}");
+    assert!(!report.exists());
+    let (code, out, err) = hoppin(&[
+        "db",
+        "export",
+        "--url",
+        url,
+        "--query",
+        &format!("SELECT payload FROM {target} WHERE id=1"),
+    ]);
+    assert_eq!(code, Some(0), "{out}{err}");
+    assert_eq!(out.replace("\r\n", "\n"), "payload\nABCD\n");
+    sql(
+        url,
+        &[&format!("UPDATE {source} SET payload='ABC ' WHERE id=1")],
+    );
+    let (code, out, err) = hoppin(&[
+        "run",
+        "--atomic-incremental",
+        &job,
+        "--reconcile",
+        "--missing-keys",
+        report.to_str().unwrap(),
+        def,
+    ]);
+    assert_eq!(
+        code,
+        Some(1),
+        "trailing spaces must fail closed: {out}{err}"
+    );
+    assert!(!report.exists());
+    sql(
+        url,
+        &[&format!("UPDATE {source} SET payload='WXYZ' WHERE id=1")],
+    );
+    let (code, out, err) = hoppin(&[
+        "run",
+        "--atomic-incremental",
+        &job,
+        "--reconcile",
+        "--missing-keys",
+        report.to_str().unwrap(),
+        def,
+    ]);
+    assert_eq!(code, Some(0), "fixed-width value should load: {out}{err}");
+    let (code, out, err) = hoppin(&[
+        "db",
+        "export",
+        "--url",
+        url,
+        "--query",
+        &format!("SELECT payload FROM {target} WHERE id=1"),
+    ]);
+    assert_eq!(code, Some(0), "{out}{err}");
+    assert_eq!(out.replace("\r\n", "\n"), "payload\nWXYZ\n");
+    cleanup_atomic_job(url, &job);
+    sql(
+        url,
+        &[
+            &format!("DROP TABLE {target}"),
+            &format!("DROP TABLE {source}"),
+        ],
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn postgres_reconciliation_rejects_fixed_char_padding() {
+    if let Ok(url) = std::env::var("HOPPIN_TEST_POSTGRES_URL") {
+        server_reconciliation_rejects_fixed_char_padding(&url, "pg", "TIMESTAMP", "");
+    } else {
+        eprintln!("skipping: HOPPIN_TEST_POSTGRES_URL is not set");
+    }
+}
+
+#[test]
+fn mysql_reconciliation_rejects_fixed_char_padding() {
+    if let Ok(url) = std::env::var("HOPPIN_TEST_MYSQL_URL") {
+        server_reconciliation_rejects_fixed_char_padding(
+            &url,
+            "mysql",
+            "DATETIME",
+            " ENGINE=InnoDB",
+        );
+    } else {
+        eprintln!("skipping: HOPPIN_TEST_MYSQL_URL is not set");
+    }
+}
