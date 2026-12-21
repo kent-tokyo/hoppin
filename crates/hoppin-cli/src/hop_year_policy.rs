@@ -1,4 +1,6 @@
 //! Explicit opt-in mappings from reviewed Hop row scripts to year guards.
+
+use hoppin_core::paths::canonicalize;
 use hoppin_hop::import::YearGuardOverride;
 use serde::Deserialize;
 use std::collections::BTreeSet;
@@ -41,9 +43,7 @@ impl Policy {
             if !spec.confirm_behavior_change {
                 return Err("year guard replacement requires confirm_behavior_change=true".into());
             }
-            spec.pipeline = root
-                .join(&spec.pipeline)
-                .canonicalize()
+            spec.pipeline = canonicalize(&root.join(&spec.pipeline))
                 .map_err(|e| format!("year guard pipeline cannot be resolved: {e}"))?;
             if !spec.pipeline.starts_with(root) {
                 return Err("year guard pipeline must be inside the project".into());
@@ -94,7 +94,7 @@ impl Policy {
     pub fn verify_collected(&self, files: &[(PathBuf, PathBuf)]) -> Result<(), String> {
         let sources: BTreeSet<_> = files
             .iter()
-            .filter_map(|(_, source)| source.canonicalize().ok())
+            .filter_map(|(_, source)| canonicalize(source).ok())
             .collect();
         for spec in &self.specs {
             if !sources.contains(&spec.pipeline) {
@@ -108,8 +108,7 @@ impl Policy {
     }
 
     pub fn for_path(&self, path: &Path) -> Result<Vec<YearGuardOverride>, String> {
-        let path = path
-            .canonicalize()
+        let path = canonicalize(path)
             .map_err(|e| format!("year guard pipeline cannot be resolved: {e}"))?;
         Ok(self
             .specs
@@ -132,7 +131,7 @@ mod tests {
     #[test]
     fn rejects_unconfirmed_ambiguous_or_invalid_policy() {
         let temp = tempfile::tempdir().unwrap();
-        let root = temp.path().canonicalize().unwrap();
+        let root = canonicalize(temp.path()).unwrap();
         std::fs::write(root.join("input.hpl"), r#"<pipeline><info><name>x</name></info><transform><name>check</name><type>ScriptValueMod</type></transform></pipeline>"#).unwrap();
         let digest = "a".repeat(64);
         let base = serde_json::json!({"pipeline":"input.hpl","step":"check","script_sha256":digest,"field":"date","year":"2024","footer_values":["合計"],"confirm_behavior_change":true});

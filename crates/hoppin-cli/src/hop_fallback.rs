@@ -1,4 +1,6 @@
 //! Explicit, fail-closed fallback configuration for Hop project imports.
+
+use hoppin_core::paths::canonicalize;
 use hoppin_engine::definition::{self, PipelineDef, StepKind};
 use hoppin_engine::workflow::{ActionDef, ActionKind, ChildWait, When, WorkflowDef, WorkflowHop};
 use serde::Deserialize;
@@ -44,10 +46,7 @@ pub struct Policy {
 }
 
 fn canonical_under(root: &Path, path: &Path) -> Result<PathBuf, String> {
-    let path = root
-        .join(path)
-        .canonicalize()
-        .map_err(|e| format!("{}: {e}", path.display()))?;
+    let path = canonicalize(&root.join(path)).map_err(|e| format!("{}: {e}", path.display()))?;
     if !path.starts_with(root) {
         return Err("fallback policy references a file outside the project".into());
     }
@@ -346,7 +345,7 @@ impl Policy {
         def: &mut PipelineDef,
         notes: &mut Vec<String>,
     ) -> Result<(), String> {
-        let path = src.canonicalize().map_err(|e| e.to_string())?;
+        let path = canonicalize(src).map_err(|e| e.to_string())?;
         if let Some(pair) = self
             .pairs
             .iter()
@@ -411,7 +410,7 @@ impl Policy {
         def: &mut WorkflowDef,
         notes: &mut Vec<String>,
     ) -> Result<(), String> {
-        let path = src.canonicalize().map_err(|e| e.to_string())?;
+        let path = canonicalize(src).map_err(|e| e.to_string())?;
         let folder = path.parent().ok_or("workflow has no parent folder")?;
         let mut protected: std::collections::HashMap<PathBuf, Vec<(&Path, &str)>> =
             std::collections::HashMap::new();
@@ -561,20 +560,14 @@ pub(crate) fn action_output_path(
         return Err(format!("{name}: fallback pipeline path is unresolved"));
     }
     let path = definition::resolve_path(&resolved, folder);
-    let parent = path
-        .parent()
-        .ok_or("pipeline path has no parent")?
-        .canonicalize()
+    let parent = canonicalize(path.parent().ok_or("pipeline path has no parent")?)
         .map_err(|e| e.to_string())?;
     Ok(parent.join(path.file_name().ok_or("pipeline path has no filename")?))
 }
 
 pub(crate) fn source_output_path(source: &Path) -> Result<PathBuf, String> {
     let expected = super::hop_cmd::default_output(source);
-    let expected_parent = expected
-        .parent()
-        .ok_or("source path has no parent")?
-        .canonicalize()
+    let expected_parent = canonicalize(expected.parent().ok_or("source path has no parent")?)
         .map_err(|e| e.to_string())?;
     let expected_name = expected.file_name().ok_or("source path has no filename")?;
     Ok(expected_parent.join(expected_name))

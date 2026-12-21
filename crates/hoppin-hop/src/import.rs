@@ -7255,7 +7255,7 @@ mod tests {
 <order><hop><from>input</from><to>output</to><enabled>Y</enabled></hop></order>
 <step><name>input</name><type>CsvInput</type><filename>${Internal.Transformation.Filename.Directory}/files/input.csv</filename><separator>;</separator><enclosure>"</enclosure><header>Y</header>
 <fields><field><name>name</name><type>String</type></field><field><name>id</name><type>Integer</type></field></fields></step>
-<step><name>output</name><type>TextFileOutput</type><file><name>${Internal.Transformation.Filename.Directory}/result</name><extention>csv</extention></file><separator>,</separator><header>Y</header></step></transformation>"#;
+<step><name>output</name><type>TextFileOutput</type><format>Unix</format><file><name>${Internal.Transformation.Filename.Directory}/result</name><extention>csv</extention></file><separator>,</separator><header>Y</header></step></transformation>"#;
         std::fs::write(&path, xml).unwrap();
         let source = HopFile::parse_kettle(xml.as_bytes()).unwrap();
         let project = Project::find(&path);

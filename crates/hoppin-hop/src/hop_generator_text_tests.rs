@@ -107,7 +107,7 @@ fn windows31j_unrepresentable_escape_keeps_first_record_and_multiline_field() {
       <file><name>input.csv</name></file>
       <fields><field><name>code</name><type>String</type></field><field><name>memo</name><type>String</type></field></fields>
     </transform>
-    <transform><name>output</name><type>TextFileOutput</type><separator>,</separator><enclosure>"</enclosure><enclosure_forced>Y</enclosure_forced><header>Y</header><file><name>result.csv</name><extention/></file></transform>
+    <transform><name>output</name><type>TextFileOutput</type><format>Unix</format><separator>,</separator><enclosure>"</enclosure><enclosure_forced>Y</enclosure_forced><header>Y</header><file><name>result.csv</name><extention/></file></transform>
     </pipeline>"#;
     let file = HopFile::parse(xml.as_bytes()).unwrap();
     let imported = import::convert(&file, &Project::find(&dir), &dir, &[]).unwrap();
@@ -142,7 +142,7 @@ fn rowmeta_null_error_aborts_and_keeps_previous_output() {
       var i = rowMeta.indexOfValue("ym");
       if (row[i] == null) { pipeline_Status = ERROR_PIPELINE; }
       ]]></jsScript_script></jsScript></jsScripts><fields/></transform>
-    <transform><name>output</name><type>TextFileOutput</type><separator>,</separator><header>Y</header>
+    <transform><name>output</name><type>TextFileOutput</type><format>Unix</format><separator>,</separator><header>Y</header>
       <file><name>out.csv</name><extention/></file></transform></pipeline>"#;
     let path = dir.join("out.csv");
     std::fs::write(&path, "old\n").unwrap();
@@ -186,7 +186,7 @@ fn javascript_numeric_cleanup_executes_on_imported_pipeline() {
       ym = String(ym).replace(/,/g,"").replace(/\.0$/,"");
     ]]></jsScript_script></jsScript></jsScripts>
     <fields><field><name>ym</name><rename>ym</rename><type>String</type><replace>Y</replace></field></fields></transform>
-    <transform><name>output</name><type>TextFileOutput</type><separator>,</separator><header>Y</header>
+    <transform><name>output</name><type>TextFileOutput</type><format>Unix</format><separator>,</separator><header>Y</header>
     <file><name>out.csv</name><extention/></file></transform></pipeline>"#;
     for (source, expected) in [
         ("1,234,567.0", "1234567"),

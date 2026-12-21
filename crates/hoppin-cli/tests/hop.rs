@@ -3,6 +3,11 @@
 use std::path::PathBuf;
 use std::process::Command;
 
+// These transform checks compare records independently of the platform separator.
+fn read_csv(path: impl AsRef<std::path::Path>) -> String {
+    std::fs::read_to_string(path).unwrap().replace("\r\n", "\n")
+}
+
 fn fixture() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/hop/sales-project")
 }
@@ -413,7 +418,7 @@ fn import_database_steps() {
     assert!(ok, "{out}{err}");
     // OLD was removed by the truncate; ▲300 was loaded as -300.
     assert_eq!(
-        std::fs::read_to_string(dir.join("out/抽出.csv")).unwrap(),
+        read_csv(dir.join("out/抽出.csv")),
         "sales_no,amount\nS-0001,12000\nS-0003,1980\n"
     );
 
@@ -436,7 +441,7 @@ fn import_database_steps() {
     let (ok, out, err) = hoppin(&["run", &p("売上照会.hoppin.toml")]);
     assert!(ok, "{out}{err}");
     assert_eq!(
-        std::fs::read_to_string(dir.join("out/照会.csv")).unwrap(),
+        read_csv(dir.join("out/照会.csv")),
         "伝票番号,区分,金額,登録金額\nS-0001,通常,\"12,000\",12000\nS-0002,返品,▲300,-300\nS-0003,通常,1980,1980\n"
     );
 
@@ -449,7 +454,7 @@ fn import_database_steps() {
         let (ok, out, err) = hoppin(&["run", &p("区分ディメンション.hoppin.toml")]);
         assert!(ok, "{out}{err}");
         assert_eq!(
-            std::fs::read_to_string(dir.join("out/区分.csv")).unwrap(),
+            read_csv(dir.join("out/区分.csv")),
             "伝票番号,区分,金額,区分キー\nS-0001,通常,\"12,000\",1\nS-0002,返品,▲300,2\nS-0003,通常,1980,1\n"
         );
     }
@@ -472,10 +477,7 @@ fn import_database_steps() {
     assert!(ok, "{out}{err}");
     let (ok, out, err) = hoppin(&["run", "--param", "MIN=1", &p("売上抽出.hoppin.toml")]);
     assert!(ok, "{out}{err}");
-    assert_eq!(
-        std::fs::read_to_string(dir.join("out/抽出.csv")).unwrap(),
-        ""
-    );
+    assert_eq!(read_csv(dir.join("out/抽出.csv")), "");
 
     let (ok, _, err) = hoppin(&["hop", "import", &p("旧システム.hpl")]);
     assert!(
@@ -614,7 +616,7 @@ fn import_branches_and_routes() {
         out.contains("金額チェック (filter): 6 in, 3 out, 2 to false route, 1 to error route"),
         "{out}"
     );
-    let read = |f: &str| std::fs::read_to_string(dir.join("out").join(f)).unwrap();
+    let read = |f: &str| read_csv(dir.join("out").join(f));
     assert_eq!(read("通常.csv").lines().count(), 4);
     assert_eq!(read("マイナス.csv").lines().count(), 3);
     assert_eq!(read("控え.csv").lines().count(), 7);
@@ -644,7 +646,7 @@ fn import_value_transforms() {
     let (ok, out, err) = hoppin(&["run", toml.to_str().unwrap()]);
     assert!(ok, "{out}{err}");
     assert_eq!(
-        std::fs::read_to_string(dir.join("out/計算_202611.csv")).unwrap(),
+        read_csv(dir.join("out/計算_202611.csv")),
         "伝票番号,区分,数量,単価,売上日,備考,金額,税込,月末,区分CD,番号\n\
          S-0001,通常,3,\"1,200\",2026/11/04,なし,3600,3960,2026-11-30,01,1\n\
          S-0002,返品,1,-500,2026/11/15,至急,-500,-550,2026-11-30,02,2\n\
@@ -673,7 +675,7 @@ fn import_join_and_lookup() {
     let (ok, out, err) = hoppin(&["run", toml.to_str().unwrap()]);
     assert!(ok, "{out}{err}");
     assert_eq!(
-        std::fs::read_to_string(dir.join("out/照合_202611.csv")).unwrap(),
+        read_csv(dir.join("out/照合_202611.csv")),
         "伝票番号,区分,数量,単価,売上日,備考,伝票番号_1,担当,部署名\n\
          S-0001, 通常 ,3,\"1,200\",2026/11/04,,S-0001,佐藤,営業1課\n\
          S-0002,返品,1,-500,2026/11/15,至急,,,未設定\n\
@@ -697,13 +699,13 @@ fn import_switch_and_append() {
     let (ok, out, err) = hoppin(&["run", toml.to_str().unwrap()]);
     assert!(ok, "{out}{err}");
     assert_eq!(
-        std::fs::read_to_string(dir.join("out/売上返品_202611.csv")).unwrap(),
+        read_csv(dir.join("out/売上返品_202611.csv")),
         "伝票番号,区分,数量,単価,売上日,備考\n\
          S-0002,返品,1,-500,2026/11/15,至急\n\
          S-0001,通常,3,\"1,200\",2026/11/04,\n"
     );
     assert_eq!(
-        std::fs::read_to_string(dir.join("out/その他_202611.csv")).unwrap(),
+        read_csv(dir.join("out/その他_202611.csv")),
         "伝票番号,区分,数量,単価,売上日,備考\nS-0003,サンプル,2,0,2026/11/30,\n"
     );
     let _ = std::fs::remove_dir_all(&dir);
@@ -719,12 +721,12 @@ fn import_validator() {
     let (ok, out, err) = hoppin(&["run", toml.to_str().unwrap()]);
     assert!(ok, "{out}{err}");
     assert_eq!(
-        std::fs::read_to_string(dir.join("out/検証済_202611.csv")).unwrap(),
+        read_csv(dir.join("out/検証済_202611.csv")),
         "伝票番号,区分,数量,単価,売上日,備考\n\
          S-0002,返品,1,-500,2026/11/15,至急\n\
          S-0003,サンプル,2,0,2026/11/30,\n"
     );
-    let errors = std::fs::read_to_string(dir.join("out/検証エラー_202611.csv")).unwrap();
+    let errors = read_csv(dir.join("out/検証エラー_202611.csv"));
     assert!(
         errors.contains("S-0001, 通常 ,3,\"1,200\",2026/11/04,,1,数量は 1〜2,数量,QTY_RANGE"),
         "{errors}"
@@ -750,7 +752,7 @@ fn import_split_and_sequence() {
     let (ok, out, err) = hoppin(&["run", toml.to_str().unwrap()]);
     assert!(ok, "{out}{err}");
     assert_eq!(
-        std::fs::read_to_string(dir.join("out/顧客分割.csv")).unwrap(),
+        read_csv(dir.join("out/顧客分割.csv")),
         "顧客,都道府県,市区町村,タグ名,タグ番号,行番号,顧客内\n\
          C1,東京都,千代田区,法人,1,1,1\n\
          C1,東京都,千代田区,優良,2,2,2\n\
@@ -769,11 +771,11 @@ fn import_pivot_and_unpivot() {
     let (ok, out, err) = hoppin(&["run", toml.to_str().unwrap()]);
     assert!(ok, "{out}{err}");
     assert_eq!(
-        std::fs::read_to_string(dir.join("out/月別売上横持ち.csv")).unwrap(),
+        read_csv(dir.join("out/月別売上横持ち.csv")),
         "顧客,支店,4月,5月\nA,新宿,150,70\nB,大阪,30,\n"
     );
     assert_eq!(
-        std::fs::read_to_string(dir.join("out/月別売上縦持ち.csv")).unwrap(),
+        read_csv(dir.join("out/月別売上縦持ち.csv")),
         "顧客,支店,月,金額\nA,新宿,4月,150\nA,新宿,5月,70\nB,大阪,4月,30\nB,大阪,5月,\n"
     );
     let _ = std::fs::remove_dir_all(&dir);
@@ -789,7 +791,7 @@ fn import_lag_and_lead() {
     let (ok, out, err) = hoppin(&["run", toml.to_str().unwrap()]);
     assert!(ok, "{out}{err}");
     assert_eq!(
-        std::fs::read_to_string(dir.join("out/売上推移.csv")).unwrap(),
+        read_csv(dir.join("out/売上推移.csv")),
         "顧客,支店,月,金額,前回金額,次の月\n\
          A,東京,4月,100,,4月\n\
          A,東京,4月,50,100,5月\n\
@@ -809,7 +811,7 @@ fn import_merge_rows_diff() {
     let (ok, out, err) = hoppin(&["run", toml.to_str().unwrap()]);
     assert!(ok, "{out}{err}");
     assert_eq!(
-        std::fs::read_to_string(dir.join("out/商品差分.csv")).unwrap(),
+        read_csv(dir.join("out/商品差分.csv")),
         "コード,商品名,単価,区分\n\
          P1,りんご,100,identical\n\
          P2,みかん,80,deleted\n\
@@ -947,11 +949,11 @@ fn import_test_data_and_abort() {
     assert!(ok, "{out}{err}");
     // An empty amount is NULL: not below 0, so it is kept.
     assert_eq!(
-        std::fs::read_to_string(dir.join("out/店舗.csv")).unwrap(),
+        read_csv(dir.join("out/店舗.csv")),
         "店舗,金額\n東京,1200\n大阪,800\n🧪名古屋,\n"
     );
     assert_eq!(
-        std::fs::read_to_string(dir.join("out/生成.csv")).unwrap(),
+        read_csv(dir.join("out/生成.csv")),
         "区分,件数\nテスト,5\nテスト,5\nテスト,5\n"
     );
     assert!(
@@ -988,13 +990,10 @@ fn import_file_names_and_variables() {
     let (ok, out, err) = hoppin(&["run", toml.to_str().unwrap(), "--param", "区分=臨時"]);
     assert!(ok, "{out}{err}");
     assert_eq!(
-        std::fs::read_to_string(dir.join("out/一覧.csv")).unwrap(),
+        read_csv(dir.join("out/一覧.csv")),
         "ファイル,区分\n商品_新.csv,臨時\n商品_旧.csv,臨時\n"
     );
-    assert_eq!(
-        std::fs::read_to_string(dir.join("out/変数.csv")).unwrap(),
-        "区分,件数\n臨時,3\n"
-    );
+    assert_eq!(read_csv(dir.join("out/変数.csv")), "区分,件数\n臨時,3\n");
     // No match and fail-if-none: a clear error.
     std::fs::write(&toml, text.replace("商品_*.csv", "無い_*.csv")).unwrap();
     let (ok, out, err) = hoppin(&["run", toml.to_str().unwrap()]);
@@ -1017,7 +1016,7 @@ fn import_simple_javascript() {
     let (ok, out, err) = hoppin(&["run", toml.to_str().unwrap()]);
     assert!(ok, "{out}{err}");
     assert_eq!(
-        std::fs::read_to_string(dir.join("out/スクリプト.csv")).unwrap(),
+        read_csv(dir.join("out/スクリプト.csv")),
         "姓,名,数量,単価,氏名,金額,区分\n山田,太郎,3,500,山田 太郎,1500,大口\n李,小龍,1,800,李 小龍,800,通常\n"
     );
     let _ = std::fs::remove_dir_all(&dir);
@@ -1038,7 +1037,7 @@ fn import_xml_data() {
     let (ok, out, err) = hoppin(&["run", toml.to_str().unwrap()]);
     assert!(ok, "{out}{err}");
     assert_eq!(
-        std::fs::read_to_string(dir.join("out/注文.csv")).unwrap(),
+        read_csv(dir.join("out/注文.csv")),
         "番号,状態,顧客,都市,金額\n1001,出荷済,山田 & 李,東京,1500\n1002,受付,<株式会社>,,800\n"
     );
     // A path the step cannot follow: the message says what is supported.
@@ -1064,12 +1063,12 @@ fn import_pipeline_executor() {
     assert!(ok, "{out}{err}");
     for ym in ["202611", "202612"] {
         assert_eq!(
-            std::fs::read_to_string(dir.join(format!("out/月別_{ym}.csv"))).unwrap(),
+            read_csv(dir.join(format!("out/月別_{ym}.csv"))),
             format!("年月,部門\n{ym},営業\n")
         );
     }
     assert_eq!(
-        std::fs::read_to_string(dir.join("out/結果.csv")).unwrap(),
+        read_csv(dir.join("out/結果.csv")),
         "月,ExecutionResult,ExecutionNrErrors\n202611,true,0\n202612,true,0\n"
     );
     let _ = std::fs::remove_dir_all(&dir);
@@ -1135,11 +1134,11 @@ fn import_details_from_hop_tests() {
     let (ok, out, err) = hoppin(&["run", toml.to_str().unwrap()]);
     assert!(ok, "{out}{err}");
     assert_eq!(
-        std::fs::read_to_string(dir.join("out/補正.csv")).unwrap(),
+        read_csv(dir.join("out/補正.csv")),
         "コード,日付1,日付2\nB-1,2026/11/04,2026/11/04\nB-2,2026/11/05,2026/11/05\n"
     );
     assert_eq!(
-        std::fs::read_to_string(dir.join("out/日付.csv")).unwrap(),
+        read_csv(dir.join("out/日付.csv")),
         "日,日時\n2021-05-13,2021-05-10 17:38:07\n"
     );
     let _ = std::fs::remove_dir_all(&dir);
@@ -1167,8 +1166,8 @@ fn import_file_mask() {
     assert!(toml.contains("file = \"売上_2026*.csv\""), "{toml}");
     let (ok, out, err) = hoppin(&["run", dir.join("まとめ読込.hoppin.toml").to_str().unwrap()]);
     assert!(ok, "{out}{err}");
-    let got = std::fs::read_to_string(dir.join("out/まとめ.csv")).unwrap();
-    let first = std::fs::read_to_string(dir.join("売上_202611.csv")).unwrap();
+    let got = read_csv(dir.join("out/まとめ.csv"));
+    let first = read_csv(dir.join("売上_202611.csv"));
     assert_eq!(got.lines().count(), first.lines().count() + 1, "{got}");
     assert!(got.ends_with("S-0101,通常,800,\n"), "{got}");
     let _ = std::fs::remove_dir_all(&dir);
@@ -1191,7 +1190,7 @@ fn import_json_in_field() {
     );
     let (ok, out, err) = hoppin(&["run", toml.to_str().unwrap()]);
     assert!(ok, "{out}{err}");
-    let got = std::fs::read_to_string(dir.join("out/JSON項目.csv")).unwrap();
+    let got = read_csv(dir.join("out/JSON項目.csv"));
     assert_eq!(got, "番号,状態,店舗,最終売上\n1,ok,東京店,800\n2,error,,\n");
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -1289,7 +1288,7 @@ fn data_set_input_and_portable_project_home() {
     std::fs::rename(&dir, &moved).unwrap();
     let (ok, out, err) = hoppin(&["run", moved.join("sub/読込.hoppin.toml").to_str().unwrap()]);
     assert!(ok, "{out}{err}");
-    let csv = std::fs::read_to_string(moved.join("out/結果.csv")).unwrap();
+    let csv = read_csv(moved.join("out/結果.csv"));
     assert!(csv.starts_with("店舗,売上金額,会員,区分\n"), "{csv}");
     assert!(csv.contains("800.5"), "{csv}");
     let _ = std::fs::remove_dir_all(&moved);
@@ -2195,7 +2194,7 @@ fn fallback_policy_stages_candidates_and_stops_before_copy_on_failure() {
       <hop><from>input</from><to>output</to><enabled>Y</enabled></hop></order>
       <transform><name>input</name><type>TextFileInput2</type><header>Y</header><separator>,</separator>
       <file><name>{name}.csv</name></file><fields><field><name>code</name><type>String</type></field></fields></transform>
-      <transform><name>output</name><type>TextFileOutput</type><separator>,</separator><enclosure>"</enclosure><header>Y</header>
+      <transform><name>output</name><type>TextFileOutput</type><format>Unix</format><separator>,</separator><enclosure>"</enclosure><header>Y</header>
       <file><name>s3://example-bucket/old.csv</name><extention/></file></transform></pipeline>"#
         )
     };
@@ -2940,7 +2939,7 @@ fn guarded_import_resolves_children_from_project_home() {
       <hop><from>source</from><to>output</to><enabled>Y</enabled></hop></order>
       <transform><name>source</name><type>RowGenerator</type><limit>1</limit><fields>
       <field><name>code</name><type>String</type><nullif>00123</nullif></field></fields></transform>
-      <transform><name>output</name><type>TextFileOutput</type><separator>,</separator><header>Y</header>
+      <transform><name>output</name><type>TextFileOutput</type><format>Unix</format><separator>,</separator><header>Y</header>
       <file><name>out.csv</name><extention/></file></transform></pipeline>"#).unwrap();
     std::fs::write(dir.join("workflows/main.hwf"), r#"<workflow><name>main</name><actions>
       <action><name>Start</name><type>SPECIAL</type><start>Y</start></action>
