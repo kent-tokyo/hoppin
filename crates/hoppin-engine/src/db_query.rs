@@ -285,16 +285,14 @@ impl Transform for DbQuery {
             .copy_expected_rows
             .as_deref()
             .filter(|value| !value.is_empty())
-        {
-            if self.o.url != "snowflake://"
+            && (self.o.url != "snowflake://"
                 || !self.o.execute
                 || self.o.query_column.is_some()
                 || !self.o.params.is_empty()
                 || expected.parse::<u64>().ok().filter(|n| *n > 0).is_none()
-                || checked_copy_source(&self.o.query).is_err()
-            {
-                return Err(self.err(None, "copy-expected-rows requires one direct Snowflake COPY and a positive expected row count".into()));
-            }
+                || checked_copy_source(&self.o.query).is_err())
+        {
+            return Err(self.err(None, "copy-expected-rows requires one direct Snowflake COPY and a positive expected row count".into()));
         }
         if self.o.single_statement
             && (self.o.url != "snowflake://" || !self.o.execute || !self.o.params.is_empty())
@@ -651,10 +649,10 @@ pub fn checked_copy_source(sql: &str) -> Result<&str, String> {
                 {
                     index += 1;
                 }
-                if statement[start..index].eq_ignore_ascii_case("FROM") {
-                    if from.replace(index).is_some() {
-                        return Err("COPY has multiple FROM clauses".into());
-                    }
+                if statement[start..index].eq_ignore_ascii_case("FROM")
+                    && from.replace(index).is_some()
+                {
+                    return Err("COPY has multiple FROM clauses".into());
                 }
             }
             _ => index += 1,
