@@ -33,3 +33,22 @@ hoppin compare-csv --key region --key id --sorted before.csv after.csv
 未整列の入力には通常のディスク索引方式を使ってください。
 
 `--sorted` は `--numeric` または `--null-token` と併用できません。
+
+
+## 移行前後で文字コードや NULL の表記が違うとき
+
+Hop が Windows-31J、Hoppin が UTF-8 で出力する例です。伝票番号と明細番号を組にして比較し、金額だけを数値として扱います。
+
+```sh
+hoppin compare-csv --before-encoding Windows-31J --after-encoding utf-8 \
+  --key 伝票番号 --key 明細番号 --numeric 金額 --strict-numeric \
+  --null-token '\N' --required-column 伝票番号 --min-rows 1 --json hop.csv hoppin.csv
+```
+
+- 文字コードの既定値は UTF-8 です。明示した文字コードで変換できないバイトがあるとエラーになります。
+- `--numeric` を付けた列では、桁区切りや小数点以下の末尾のゼロを考慮します。先頭にゼロが付くコードは文字列として比較します。
+- `--null-column 列名 変更前の表記 変更後の表記` で、列ごとに NULL の表記を上書きできます。片側だけなら `--null-before-column` または `--null-after-column`、両側を文字列として扱う列には `--literal-column` を使います。
+- `--required-column` は空欄や NULL をエラーにします。`--ignore-column` は指定した列を値の照合から外します。両ファイルのヘッダーの名前と順序はそろえてください。
+- `--min-rows` は両方の最低行数を指定します。`--summary-only` で差分値の出力を省けます。一時 SQLite ファイルを避ける場合は、キー順に並べた入力に `--sorted --no-temp-data` を指定します。
+
+[全オプション（英語）](compare-csv.md#migration-comparison-policies) · [保存した実行記録の比較](compare-runs.ja.md)

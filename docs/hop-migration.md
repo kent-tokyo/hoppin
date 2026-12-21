@@ -117,6 +117,12 @@ Hop File exists becomes `file-exists`: local paths are resolved relative to the 
 
 Hop Calculator `WEEK_OF_YEAR` uses the Java runtime's locale-dependent week rules, which a Hop file does not record. Imported definitions default to Sunday as the first day and one minimum day in week 1. Set `HOPPIN_HOP_WEEK_FIRST_DAY` (Monday = 1 through Sunday = 7) and `HOPPIN_HOP_WEEK_MIN_DAYS` (1 through 7) with `--param`, an environment file or environment variables to match the source runtime. For ISO rules use `1` and `4`. The calculation uses a proleptic Gregorian calendar and the Hoppin date/time value; historical Java calendar cutovers and time-zone conversions may differ. `WEEK_OF_YEAR_ISO8601` remains independent of these settings.
 
+## Reviewed import policies
+
+Try the project with `hoppin hop import --dry-run --json ./hop-project`. Add `--csv-manifest FILE` to require named local CSV files and per-file row counts. The importer also accepts reviewed policies for selected fallback branches, date/year checks, and staged Snowflake replacement. Use `--fallback-policy`, `--year-guard-policy`, or `--staged-replace-policy` with the JSON configuration described in the [project import guide](hop-project-compatibility.ja.md) (Japanese).
+
+After importing, compare the resulting [CSV data](compare-csv.md) and [saved execution reports](compare-runs.md). Check Snowflake commits, rollback, and per-file results using the [migration safeguards guide](hop-snowflake-migration-safety.ja.md) (Japanese).
+
 ## `hoppin hop compare`
 
 ```sh

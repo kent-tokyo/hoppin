@@ -1,5 +1,7 @@
 # 保存した実行記録の比較
 
+[English](compare-runs.md)
+
 `hoppin compare-runs` は、保存済みの `hoppin run --json` の記録を読み、パイプラインやワークフローを再実行せずに比較する。SQL、通知、外部コマンド、S3への書込みも実行しない。
 
 WindowsのPowerShellで、実際の終了コードと記録を一緒に保存する例：

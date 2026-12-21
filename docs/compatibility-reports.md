@@ -23,6 +23,12 @@ failures, multiple blockers, missing or variable-dependent references, cycles,
 unanalyzed pipeline-executor edges and later failures may prevent recovery.
 Review the reasons and rerun the full analysis after implementing a change.
 
+## v0.8.9 Hop corpus results
+
+The corpus is pinned at Apache Hop revision `f7b464dbf123de6832f79dc0e53a0673066c9d51`. The v0.8.9 source imported 1,008 of 2,522 definitions. Against each of the v0.8.3 and v0.8.4 baselines, 82 previously importable definitions moved to Partial. Reasons include unsupported Text File Input types and formatting, unsupported Text File Output masks, and workflows that call those pipelines. The report keeps the old statuses and records the transitions.
+
+In the fixed output cohort, 80 of 89 cases matched, and nine could not be run. Four cases that previously matched now stop at Text File Input validation. They are `0040-text-file-input-utf-bom` and the three `0074-select-values` cases for metadata, removal, and select/alter. Use a trial import and compare the results before migrating definitions that use these settings. These figures apply to the pinned public corpus.
+
 ## Pentaho trial-conversion coverage
 
 ```sh
