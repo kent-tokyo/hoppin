@@ -22,6 +22,7 @@ use crate::suggest::closest;
 
 #[path = "snowflake_staged_replace.rs"]
 mod snowflake_staged_replace;
+pub use snowflake_staged_replace::validate_template as validate_staged_replacement_template;
 
 /// Action types, as written in the file.
 pub const ACTION_TYPES: &[&str] = &[
@@ -316,6 +317,10 @@ pub enum ActionKind {
     /// Replace exact tuples from a manifest of staged CSV files.
     SnowflakeReplaceStaged {
         file: String,
+        /// Keep this action's failure in the parent result after failure hops.
+        retain_failure: bool,
+        /// Fail before connecting if the reviewed manifest has changed.
+        manifest_sha256: Option<String>,
     },
     /// Inspect or change the state and size of a Snowflake warehouse.
     SnowflakeWarehouse {
@@ -712,7 +717,7 @@ pub fn action_keys(ty: &str) -> Option<&'static [&'static str]> {
         "workflow" => &["file", "params", "wait", "timeout-ms"],
         "sql" => &["url", "sql", "file", "variables"],
         "publish-s3" => &["file", "to", "result-variable"],
-        "snowflake-replace-staged" => &["file"],
+        "snowflake-replace-staged" => &["file", "retain-failure", "manifest-sha256"],
         "snowflake-warehouse" => &["warehouse", "operation", "size"],
         "file-exists" => &["file", "nonempty", "allow-missing"],
         "folder-empty" => &["folder", "regex", "subfolders"],
@@ -864,9 +869,11 @@ fn action(t: &Table, i: usize) -> Result<ActionDef, String> {
             let fallback_check = opt("fallback-check")?;
             if fallback_check
                 .as_deref()
-                .is_some_and(|value| !matches!(value, "candidate" | "copy"))
+                .is_some_and(|value| !matches!(value, "candidate" | "copy" | "notification"))
             {
-                return Err(format!("{what}: fallback-check must be candidate or copy"));
+                return Err(format!(
+                    "{what}: fallback-check must be candidate, copy or notification"
+                ));
             }
             if wait == ChildWait::Detached && output_count_variable.is_some() {
                 return Err(format!(
@@ -915,7 +922,13 @@ fn action(t: &Table, i: usize) -> Result<ActionDef, String> {
                     .transpose()?,
             }
         }
-        "snowflake-replace-staged" => ActionKind::SnowflakeReplaceStaged { file: req("file")? },
+        "snowflake-replace-staged" => ActionKind::SnowflakeReplaceStaged {
+            file: req("file")?,
+            retain_failure: flag("retain-failure")?,
+            manifest_sha256: opt("manifest-sha256")?
+                .map(|value| definition::parse_sha256(&value).map(|_| value))
+                .transpose()?,
+        },
         "snowflake-warehouse" => {
             let operation = req("operation")?;
             let warehouse = req("warehouse")?;
@@ -1348,6 +1361,19 @@ fn check(def: &WorkflowDef) -> Result<(), String> {
         if !seen.insert(a.name.as_str()) {
             return Err(format!("two actions have the same name `{}`", a.name));
         }
+        if let ActionKind::Pipeline {
+            fallback_check: Some(role),
+            wait,
+            ..
+        } = &a.kind
+            && role == "notification"
+            && (*wait != ChildWait::UntilFinished || a.retries != 0 || a.parallel)
+        {
+            return Err(format!(
+                "{}: checked notification must wait without retries or parallel execution",
+                a.name
+            ));
+        }
     }
     let names = || def.actions.iter().map(|a| a.name.as_str());
     for h in &def.hops {
@@ -1502,8 +1528,18 @@ impl WorkflowDef {
                         }
                     }
                 }
-                ActionKind::SnowflakeReplaceStaged { file } => {
+                ActionKind::SnowflakeReplaceStaged {
+                    file,
+                    retain_failure,
+                    manifest_sha256,
+                } => {
                     let _ = writeln!(o, "file = {}", q(file));
+                    if *retain_failure {
+                        let _ = writeln!(o, "retain-failure = true");
+                    }
+                    if let Some(hash) = manifest_sha256 {
+                        let _ = writeln!(o, "manifest-sha256 = {}", q(hash));
+                    }
                 }
                 ActionKind::SnowflakeWarehouse {
                     warehouse,
@@ -2024,8 +2060,23 @@ fn run_at(
             break;
         }
     }
+    let retained_failure = ctx.reports.iter().any(|report| {
+        report.depth == depth
+            && !report.ok
+            && def.actions.iter().any(|action| {
+                action.name == report.name
+                    && matches!(
+                        action.kind,
+                        ActionKind::SnowflakeReplaceStaged {
+                            retain_failure: true,
+                            ..
+                        }
+                    )
+            })
+    });
     let ok = ctx.stop.unwrap_or(last)
-        && (!def.keep_failures || ctx.reports.iter().all(|report| report.ok));
+        && (!def.keep_failures || ctx.reports.iter().all(|report| report.ok))
+        && !retained_failure;
     Ok(WorkflowResult {
         ok,
         run_id: run_id.into(),
@@ -2202,6 +2253,69 @@ fn validate_fallback_pipeline(def: &definition::PipelineDef, role: &str) -> Resu
         }
         _ => return Err("unknown fallback check".into()),
     }
+    Ok(())
+}
+
+/// Apply strict HTTP failure handling to a single reviewed notification call.
+/// Validation is repeated at execution so edits to the child cannot introduce
+/// other effects or a second request.
+pub fn protect_notification_pipeline(def: &mut definition::PipelineDef) -> Result<(), String> {
+    use definition::{Route, StepKind};
+    if def.steps.len() != 2 || def.fail_on_rejected {
+        return Err("notification must contain one generated row and one HTTP request".into());
+    }
+    let grid = def
+        .steps
+        .iter()
+        .position(|step| matches!(step.kind, StepKind::DataGrid { .. }))
+        .ok_or("notification requires a generated row")?;
+    let http = def
+        .steps
+        .iter()
+        .position(|step| matches!(step.kind, StepKind::Http(_)))
+        .ok_or("notification requires an HTTP request")?;
+    if (def.hops.is_empty() && grid > http)
+        || (!def.hops.is_empty()
+            && (def.hops.len() != 1
+                || def.hops[0].from != def.steps[grid].name
+                || def.hops[0].to != def.steps[http].name
+                || def.hops[0].when != Route::Rows))
+    {
+        return Err("notification must have one generated-row-to-HTTP hop".into());
+    }
+    let (columns, rows, repeat) = match &def.steps[grid].kind {
+        StepKind::DataGrid {
+            columns,
+            rows,
+            repeat,
+        } => (columns.clone(), rows.clone(), *repeat),
+        _ => unreachable!(),
+    };
+    let StepKind::Http(options) = &mut def.steps[http].kind else {
+        unreachable!()
+    };
+    let body = options.body_column.as_ref().and_then(|name| {
+        let mut matches = columns
+            .iter()
+            .enumerate()
+            .filter(|(_, column)| *column == name);
+        let first = matches.next()?.0;
+        matches.next().is_none().then_some(first)
+    });
+    if repeat != 1
+        || rows.len() != 1
+        || rows[0].len() != columns.len()
+        || body.is_none_or(|index| rows[0][index].is_empty())
+        || options.method.as_deref() != Some("POST")
+        || !options.no_retry
+        || !options.hide_endpoint
+    {
+        return Err(
+            "notification needs one nonempty body row, a redacted POST and no retries".into(),
+        );
+    }
+    options.fail_on_error = true;
+    options.require_body = true;
     Ok(())
 }
 
@@ -2436,9 +2550,13 @@ impl Ctx<'_> {
                 fallback_check,
             } => {
                 let path = self.path(file)?;
-                let def = definition::read(&path)?;
+                let mut def = definition::read(&path)?;
                 if let Some(role) = fallback_check {
-                    validate_fallback_pipeline(&def, role)?;
+                    if role == "notification" {
+                        protect_notification_pipeline(&mut def)?;
+                    } else {
+                        validate_fallback_pipeline(&def, role)?;
+                    }
                 }
                 // A pipeline gets this workflow's values for the parameters
                 // it declares and for the `${NAME}`s it uses without
@@ -2600,10 +2718,21 @@ impl Ctx<'_> {
                 .map_err(|_| "the database side crashed".to_string())??;
                 Ok(String::new())
             }
-            ActionKind::SnowflakeReplaceStaged { file } => {
+            ActionKind::SnowflakeReplaceStaged {
+                file,
+                manifest_sha256,
+                ..
+            } => {
                 let path = self.path(file)?;
                 let source = std::fs::read_to_string(&path)
                     .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+                if let Some(hash) = manifest_sha256 {
+                    use sha2::Digest;
+                    let expected = definition::parse_sha256(hash)?;
+                    if sha2::Sha256::digest(source.as_bytes()).as_slice() != expected {
+                        return Err("staged replacement manifest fingerprint changed; review and import again".into());
+                    }
+                }
                 let mut manifest: snowflake_staged_replace::Manifest =
                     toml::from_str(&source).map_err(|e| format!("{}: {e}", path.display()))?;
                 manifest.resolve(|value| self.sub(value))?;

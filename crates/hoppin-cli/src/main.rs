@@ -22,6 +22,7 @@ mod git_cmd;
 mod hop_cmd;
 mod hop_csv_manifest;
 mod hop_fallback;
+mod hop_staged_policy;
 mod hop_year_policy;
 mod kettle_cmd;
 mod load_columns;

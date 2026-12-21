@@ -1819,6 +1819,7 @@ pub fn step_keys(ty: &str) -> Option<&'static [&'static str]> {
             "no-retry",
             "hide-endpoint",
             "fail-on-error",
+            "require-body",
         ],
         "properties-input" => &["file", "required"],
         "file-list" => &[
@@ -3472,6 +3473,7 @@ fn parse_step(t: &Table, n: usize) -> Result<StepDef, String> {
                 no_retry: flag("no-retry")?,
                 hide_endpoint: flag("hide-endpoint")?,
                 fail_on_error: flag("fail-on-error")?,
+                require_body: flag("require-body")?,
                 url: opt("url")?,
                 url_column: opt("url-column")?,
                 method: opt("method")?,
@@ -4887,6 +4889,9 @@ impl PipelineDef {
                     }
                     if h.fail_on_error {
                         let _ = writeln!(o, "fail-on-error = true");
+                    }
+                    if h.require_body {
+                        let _ = writeln!(o, "require-body = true");
                     }
                     opt(&mut o, "response-headers", &h.response_headers);
                 }

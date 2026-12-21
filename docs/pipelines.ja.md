@@ -149,6 +149,8 @@ template = '''
 
 Hop の Field Splitter を `keep_split_field` 有効で取り込むと、`split` の `append = true` を使い、分割後の列を末尾に追加します。`append = true` には `keep = true` が必要です。
 
+`http` に `require-body = true` を指定すると `body-column` が必須になり、実行時の値がNULLまたは空文字なら送信前に停止します。`fail-on-error = true` は通信エラーと非2xx応答をパイプラインの失敗にします。どちらも明示的に指定した場合に有効です。
+
 ## グラフ
 
 ```toml

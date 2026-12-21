@@ -5939,6 +5939,7 @@ fn rest(s: &Step, note: &mut dyn FnMut(String)) -> Result<Vec<StepDef>, String> 
             no_retry: true,
             hide_endpoint: true,
             fail_on_error: false,
+            require_body: false,
         })),
         note: None,
     }])
