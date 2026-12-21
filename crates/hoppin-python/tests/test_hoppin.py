@@ -441,9 +441,11 @@ def test_analyze_hop_project(tmp_path):
     shutil.copytree(HOP.parent / "sales-project", d)
     a = hoppin.analyze_hop(d)
     by_path = {f["path"]: f for f in a.files}
-    assert by_path["pipelines/01-load-sales.hpl"]["status"] == "ready"
+    load_sales = by_path["pipelines/01-load-sales.hpl"]
+    assert load_sales["status"] == "ready_with_warnings"
+    assert any("Excel reader SAX_POI" in note for note in load_sales["notes"])
     assert by_path["pipelines/02-monthly-summary.hpl"]["status"] == "partial"
-    assert a.counts() == {"unsupported": 1, "ready": 1, "partial": 1}
+    assert a.counts() == {"unsupported": 1, "ready_with_warnings": 1, "partial": 1}
     assert abs(a.rate - 1 / 3) < 1e-9
     assert a.ready() == ["pipelines/01-load-sales.hpl"]
     causes = {c: n for c, n, _ in a.blockers()}
