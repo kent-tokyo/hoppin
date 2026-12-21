@@ -15,6 +15,15 @@ fn hoppin(args: &[&str]) -> (Option<i32>, String, String) {
     )
 }
 
+fn csv_records(text: &str) -> Vec<csv::StringRecord> {
+    csv::ReaderBuilder::new()
+        .has_headers(false)
+        .from_reader(text.as_bytes())
+        .records()
+        .collect::<Result<_, _>>()
+        .unwrap()
+}
+
 fn temp(name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("hoppin-json-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
@@ -297,7 +306,7 @@ fn yaml_documents_lists_and_hop_import() {
 <order><hop><from>yaml</from><to>out</to><enabled>Y</enabled></hop></order>
 <transform><name>yaml</name><type>YamlInput</type><IsInFields>N</IsInFields>
 <file><name>${{Internal.Entry.Current.Folder}}/{file}</name></file><fields>{fields}</fields></transform>
-<transform><name>out</name><type>TextFileOutput</type><separator>,</separator><enclosure>"</enclosure><header>Y</header><file><name>${{Internal.Entry.Current.Folder}}/{file}.out</name><extention>csv</extention></file>
+<transform><name>out</name><type>TextFileOutput</type><separator>,</separator><enclosure>"</enclosure><enclosure_forced>Y</enclosure_forced><header>Y</header><format>Unix</format><file><name>${{Internal.Entry.Current.Folder}}/{file}.out</name><extention>csv</extention></file>
 <fields/></transform>
 </pipeline>"#
         )
@@ -329,8 +338,8 @@ fn yaml_documents_lists_and_hop_import() {
         let (code, out, err) = hoppin(&["run", def.to_str().unwrap()]);
         assert_eq!(code, Some(0), "{out}{err}");
         assert_eq!(
-            std::fs::read_to_string(dir.join(format!("{file}.out.csv"))).unwrap(),
-            want,
+            csv_records(&std::fs::read_to_string(dir.join(format!("{file}.out.csv"))).unwrap()),
+            csv_records(want),
             "{file}"
         );
     }
@@ -352,7 +361,7 @@ fn import_hop_json_normalize() {
 <transform><name>json</name><type>JsonNormalizeInput</type><IsInFields>N</IsInFields>
 <recordPath>$.events[*]</recordPath><fieldSeparator>.</fieldSeparator><maxFlattenDepth>-1</maxFlattenDepth><arrayHandling>STRINGIFY</arrayHandling>
 <files><file><name>${{Internal.Entry.Current.Folder}}/in.json</name></file></files><fields>{}{}{}</fields></transform>
-<transform><name>out</name><type>TextFileOutput</type><separator>,</separator><enclosure>"</enclosure><header>Y</header><file><name>${{Internal.Entry.Current.Folder}}/out</name><extention>csv</extention></file>
+<transform><name>out</name><type>TextFileOutput</type><separator>,</separator><enclosure>"</enclosure><enclosure_forced>Y</enclosure_forced><header>Y</header><format>Unix</format><file><name>${{Internal.Entry.Current.Folder}}/out</name><extention>csv</extention></file>
 <fields/></transform>
 </pipeline>"#,
         field("id", "id"),
@@ -365,8 +374,8 @@ fn import_hop_json_normalize() {
     let (code, out, err) = hoppin(&["run", dir.join("p.hoppin.toml").to_str().unwrap()]);
     assert_eq!(code, Some(0), "{out}{err}");
     assert_eq!(
-        std::fs::read_to_string(dir.join("out.csv")).unwrap(),
-        "id,meta_ip,tags\n1,10.0.0.1,\"[\"\"a\"\",\"\"b\"\"]\"\n2,10.0.0.2,\n"
+        csv_records(&std::fs::read_to_string(dir.join("out.csv")).unwrap()),
+        csv_records("id,meta_ip,tags\n1,10.0.0.1,\"[\"\"a\"\",\"\"b\"\"]\"\n2,10.0.0.2,\n")
     );
     let _ = std::fs::remove_dir_all(&dir);
 }

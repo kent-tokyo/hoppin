@@ -128,7 +128,7 @@ fn imports_and_runs_a_pentaho_transformation() {
     );
     assert_eq!(
         std::fs::read_to_string(dir.join("result.csv")).unwrap(),
-        "name\n東京\n大阪\n"
+        "name\n東京\n大阪\n".replace("\n", if cfg!(windows) { "\r\n" } else { "\n" })
     );
     let repeated = Command::new(&binary)
         .args(["kettle", "import"])
@@ -222,7 +222,7 @@ fn imports_job_and_its_child_or_leaves_no_files_on_failure() {
     );
     assert_eq!(
         std::fs::read_to_string(dir.join("job-result.csv")).unwrap(),
-        "name\nTokyo\n"
+        "name\nTokyo\n".replace("\n", if cfg!(windows) { "\r\n" } else { "\n" })
     );
     // Never overwrite an existing child definition; roll back the parent.
     std::fs::remove_file(dir.join("main.hoppin.toml")).unwrap();
@@ -303,6 +303,7 @@ fn pentaho_and_hop_keep_duplicate_selected_columns_in_order() {
         assert_eq!(
             std::fs::read_to_string(dir.join(format!("{dialect}-result.csv"))).unwrap(),
             "original,copy1,copy2\nTokyo,Tokyo,Tokyo\nOsaka,Osaka,Osaka\n"
+                .replace("\n", if cfg!(windows) { "\r\n" } else { "\n" })
         );
     }
     // Kettle metadata options are not silently treated as simple selection.
@@ -373,11 +374,11 @@ fn pentaho_filter_routes_true_and_false_and_rejects_unmatched_hops() {
     );
     assert_eq!(
         std::fs::read_to_string(dir.join("yes.csv")).unwrap(),
-        "city\nTokyo\n"
+        "city\nTokyo\n".replace("\n", if cfg!(windows) { "\r\n" } else { "\n" })
     );
     assert_eq!(
         std::fs::read_to_string(dir.join("no.csv")).unwrap(),
-        "city\nOsaka\n"
+        "city\nOsaka\n".replace("\n", if cfg!(windows) { "\r\n" } else { "\n" })
     );
     // When only the false target is configured, true rows are discarded.
     let false_only = dir.join("false-only.ktr");
@@ -410,7 +411,7 @@ fn pentaho_filter_routes_true_and_false_and_rejects_unmatched_hops() {
     );
     assert_eq!(
         std::fs::read_to_string(dir.join("no.csv")).unwrap(),
-        "city\nOsaka\n"
+        "city\nOsaka\n".replace("\n", if cfg!(windows) { "\r\n" } else { "\n" })
     );
     let bad = dir.join("unmatched.ktr");
     std::fs::write(
@@ -681,7 +682,7 @@ fn pentaho_shared_sqlite_connection_defaults_are_explicit_and_safe() {
     );
     assert_eq!(
         std::fs::read_to_string(dir.join("out.csv")).unwrap(),
-        "city\n東京\n"
+        "city\n東京\n".replace("\n", if cfg!(windows) { "\r\n" } else { "\n" })
     );
 
     // No implicit access to shared.xml, and ambiguous or credential-bearing
@@ -742,7 +743,7 @@ fn pentaho_shared_sqlite_connection_defaults_are_explicit_and_safe() {
     );
     assert_eq!(
         std::fs::read_to_string(dir.join("nested-result.csv")).unwrap(),
-        "city\n東京\n"
+        "city\n東京\n".replace("\n", if cfg!(windows) { "\r\n" } else { "\n" })
     );
 
     std::fs::remove_dir_all(dir).unwrap();
@@ -799,7 +800,7 @@ fn pentaho_csv_analyzes_imports_and_runs() {
     );
     assert_eq!(
         std::fs::read_to_string(dir.join("result.csv")).unwrap(),
-        "name,id\n東京,12\n"
+        "name,id\n東京,12\n".replace("\n", if cfg!(windows) { "\r\n" } else { "\n" })
     );
     let unsupported = dir.join("unsupported.ktr");
     std::fs::write(
