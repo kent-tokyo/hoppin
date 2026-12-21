@@ -2137,6 +2137,19 @@ fn validate_fallback_pipeline(def: &definition::PipelineDef, role: &str) -> Resu
                 .iter()
                 .filter(|step| step.kind.is_output())
                 .collect();
+            if def.steps.iter().any(|step| {
+                matches!(
+                    step.kind,
+                    StepKind::CsvInput {
+                        min_file_rows: 0,
+                        ..
+                    }
+                )
+            }) {
+                return Err(
+                    "fallback candidate requires min-file-rows >= 1 on every CSV input".into(),
+                );
+            }
             if !def.fail_on_rejected
                 || outputs.len() != 1
                 || !matches!(&outputs[0].kind, StepKind::CsvOutput { file, min_rows, .. }
@@ -3662,6 +3675,19 @@ min-rows = 1
         assert!(
             validate_fallback_pipeline(&definition::parse(candidate).unwrap(), "candidate").is_ok()
         );
+        let csv_candidate = candidate.replace(
+            "type = \"data-grid\"\ncolumns = [\"code\"]\nrows = [[\"1\"]]",
+            "type = \"csv-input\"\nfile = \"input.csv\"\nmin-file-rows = 1",
+        );
+        assert!(
+            validate_fallback_pipeline(&definition::parse(&csv_candidate).unwrap(), "candidate")
+                .is_ok()
+        );
+        let unguarded = csv_candidate.replace("min-file-rows = 1", "min-file-rows = 0");
+        assert!(
+            validate_fallback_pipeline(&definition::parse(&unguarded).unwrap(), "candidate")
+                .is_err()
+        );
         let changed = candidate.replace("${HOPPIN_FALLBACK_OUTPUT}", "s3://bucket/old.csv");
         assert!(
             validate_fallback_pipeline(&definition::parse(&changed).unwrap(), "candidate").is_err()
@@ -4406,7 +4432,7 @@ timeout-ms = "${TIMEOUT}"
 }
 
 /// Only an absent entry in a readable directory is treated as missing.
-fn checked_files(path: &Path, nonempty: bool) -> Result<bool, String> {
+pub(crate) fn checked_files(path: &Path, nonempty: bool) -> Result<bool, String> {
     let error =
         |path: &Path, message: &dyn std::fmt::Display| format!("{}: {message}", path.display());
     let check = |path: &Path, metadata: std::fs::Metadata| {

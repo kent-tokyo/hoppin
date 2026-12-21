@@ -20,6 +20,7 @@ mod excel_convert;
 mod format_opts;
 mod git_cmd;
 mod hop_cmd;
+mod hop_csv_manifest;
 mod hop_fallback;
 mod hop_year_policy;
 mod kettle_cmd;
