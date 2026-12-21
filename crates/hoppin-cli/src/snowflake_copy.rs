@@ -167,7 +167,7 @@ pub fn run(args: &[String]) -> Result<u8, String> {
             }
         }
         if min_rows.is_some() || json {
-            return run_reported(&mut session, &sql, &files, min_rows, json).await;
+            return run_reported(&mut session, &sql, &stage, &files, min_rows, json).await;
         }
         let mut report = CsvReport {
             writer: csv::Writer::from_writer(std::io::stdout()),
@@ -183,29 +183,71 @@ pub fn run(args: &[String]) -> Result<u8, String> {
     })
 }
 
+trait ReportedCopySession {
+    async fn statement(&mut self, sql: &str) -> Result<(), String>;
+    async fn copy(
+        &mut self,
+        sql: &str,
+        report: &mut CopyReport,
+    ) -> Result<String, hoppin_snowflake::QueryReportError>;
+}
+
+impl ReportedCopySession for hoppin_snowflake::SnowflakeSession {
+    async fn statement(&mut self, sql: &str) -> Result<(), String> {
+        self.execute(sql).await.map_err(|error| error.to_string())
+    }
+    async fn copy(
+        &mut self,
+        sql: &str,
+        report: &mut CopyReport,
+    ) -> Result<String, hoppin_snowflake::QueryReportError> {
+        self.copy_query_with_id(sql, report).await.map(|(_, id)| id)
+    }
+}
+
 async fn run_reported(
-    session: &mut hoppin_snowflake::SnowflakeSession,
+    session: &mut impl ReportedCopySession,
     sql: &str,
+    stage: &str,
     files: &[String],
     min_rows: Option<u64>,
     json: bool,
 ) -> Result<u8, String> {
-    if min_rows.is_some() {
-        session
-            .execute("BEGIN TRANSACTION")
-            .await
-            .map_err(|e| e.to_string())?;
+    if min_rows.is_some()
+        && let Err(error) = session.statement("BEGIN TRANSACTION").await
+    {
+        if json {
+            println!(
+                "{}",
+                serde_json::json!({
+                    "ok": false, "status": "begin_failed", "query_id": null,
+                    "error": error, "committed": false,
+                })
+            );
+            return Ok(1);
+        }
+        return Err(error);
     }
     let mut report = CopyReport::default();
-    let result = session.copy_query_with_id(sql, &mut report).await;
+    let result = session.copy(sql, &mut report).await;
     let query_id = match result {
-        Ok((_, id)) => id,
+        Ok(id) => id,
         Err(error) => {
-            if min_rows.is_some() {
-                session
-                    .execute("ROLLBACK")
-                    .await
-                    .map_err(|rollback| format!("{error}; rollback failed: {rollback}"))?;
+            if min_rows.is_some()
+                && let Err(rollback) = session.statement("ROLLBACK").await
+            {
+                if json {
+                    println!(
+                        "{}",
+                        serde_json::json!({
+                            "ok": false, "status": "rollback_failed", "query_id": error.query_id,
+                            "error": error.error.to_string(), "rollback_error": rollback.to_string(),
+                            "committed": null,
+                        })
+                    );
+                    return Ok(1);
+                }
+                return Err(format!("{error}; rollback failed: {rollback}"));
             }
             if json {
                 println!(
@@ -217,31 +259,29 @@ async fn run_reported(
             return Err(error.to_string());
         }
     };
-    let status = if report.files.is_empty() {
-        if files.is_empty() {
-            "no_files_processed"
-        } else {
-            "files_unprocessed"
-        }
-    } else if report.files.iter().any(|file| !file.loaded()) {
-        "file_failed"
-    } else if !files.is_empty() && report.files.len() != files.len() {
-        "files_unprocessed"
-    } else if report
-        .files
-        .iter()
-        .any(|file| file.rows_loaded < min_rows.unwrap_or(1))
-    {
-        "insufficient_rows"
-    } else {
-        "loaded"
-    };
+    let status = classify_report(&report, &query_id, stage, files, min_rows);
     let ok = status == "loaded";
     if min_rows.is_some() {
-        session
-            .execute(if ok { "COMMIT" } else { "ROLLBACK" })
-            .await
-            .map_err(|e| e.to_string())?;
+        let command = if ok { "COMMIT" } else { "ROLLBACK" };
+        if let Err(error) = session.statement(command).await {
+            let status = if ok {
+                "commit_unknown"
+            } else {
+                "rollback_failed"
+            };
+            if json {
+                println!(
+                    "{}",
+                    serde_json::json!({
+                        "ok": false, "status": status, "query_id": query_id,
+                        "copy_status": classify_report(&report, &query_id, stage, files, min_rows),
+                        "error": error.to_string(), "committed": null,
+                    })
+                );
+                return Ok(1);
+            }
+            return Err(format!("{status} after COPY {query_id}: {error}"));
+        }
     }
     if json {
         let files = report
@@ -271,4 +311,295 @@ async fn run_reported(
         }
     }
     Ok(u8::from(!ok))
+}
+
+fn classify_report(
+    report: &CopyReport,
+    query_id: &str,
+    stage: &str,
+    files: &[String],
+    min_rows: Option<u64>,
+) -> &'static str {
+    if query_id.trim().is_empty() {
+        return "missing_query_id";
+    }
+    if report.files.is_empty() {
+        if files.is_empty() {
+            "no_files_processed"
+        } else {
+            "files_unprocessed"
+        }
+    } else if report.files.iter().any(|file| !file.loaded()) {
+        "file_failed"
+    } else if report
+        .files
+        .iter()
+        .map(|file| &file.file)
+        .collect::<std::collections::HashSet<_>>()
+        .len()
+        != report.files.len()
+    {
+        "duplicate_result_files"
+    } else if !files.is_empty() && !report_matches_files(report, stage, files) {
+        "files_unprocessed"
+    } else if report
+        .files
+        .iter()
+        .any(|file| file.rows_loaded < min_rows.unwrap_or(1))
+    {
+        "insufficient_rows"
+    } else {
+        "loaded"
+    }
+}
+
+fn report_matches_files(report: &CopyReport, stage: &str, files: &[String]) -> bool {
+    if report.files.len() != files.len() {
+        return false;
+    }
+    let stage_path = stage.split_once('/').map_or("", |(_, path)| path);
+    let expected: Vec<_> = files
+        .iter()
+        .map(|file| format!("{stage_path}{file}"))
+        .collect();
+    let mut matched = vec![false; files.len()];
+    for result in &report.files {
+        let matches: Vec<_> = expected
+            .iter()
+            .enumerate()
+            .filter(|(_, name)| {
+                result.file == **name
+                    || result
+                        .file
+                        .strip_suffix(name.as_str())
+                        .is_some_and(|prefix| prefix.ends_with('/'))
+            })
+            .map(|(index, _)| index)
+            .collect();
+        let [index] = matches.as_slice() else {
+            return false;
+        };
+        if std::mem::replace(&mut matched[*index], true) {
+            return false;
+        }
+    }
+    matched.into_iter().all(|value| value)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use hoppin_snowflake::staged_copy::FileResult;
+
+    fn result(file: &str) -> FileResult {
+        FileResult {
+            file: file.into(),
+            status: "LOADED".into(),
+            rows_parsed: 2,
+            rows_loaded: 2,
+            errors_seen: 0,
+            first_error: None,
+        }
+    }
+
+    #[derive(Default)]
+    struct FakeSession {
+        calls: Vec<String>,
+        report: CopyReport,
+        fail_copy: bool,
+        fail_statement: Option<&'static str>,
+        id: String,
+    }
+
+    impl ReportedCopySession for FakeSession {
+        async fn statement(&mut self, sql: &str) -> Result<(), String> {
+            self.calls.push(sql.into());
+            if self.fail_statement == Some(sql) {
+                Err("statement failed".into())
+            } else {
+                Ok(())
+            }
+        }
+        async fn copy(
+            &mut self,
+            _sql: &str,
+            report: &mut CopyReport,
+        ) -> Result<String, hoppin_snowflake::QueryReportError> {
+            self.calls.push("COPY".into());
+            if self.fail_copy {
+                return Err(hoppin_snowflake::QueryReportError {
+                    query_id: Some("copy-id".into()),
+                    error: hoppin_snowflake::exec::ExecError("copy failed".into()),
+                });
+            }
+            *report = std::mem::take(&mut self.report);
+            Ok(self.id.clone())
+        }
+    }
+
+    #[tokio::test]
+    async fn guarded_copy_commits_only_a_valid_report_and_reports_failures() {
+        let files = vec!["a.csv".into()];
+        for (name, fail_copy, fail_statement, id, file, expected_calls, expected_status) in [
+            (
+                "success",
+                false,
+                None,
+                "id",
+                "a.csv",
+                vec!["BEGIN TRANSACTION", "COPY", "COMMIT"],
+                0,
+            ),
+            (
+                "wrong file",
+                false,
+                None,
+                "id",
+                "b.csv",
+                vec!["BEGIN TRANSACTION", "COPY", "ROLLBACK"],
+                1,
+            ),
+            (
+                "missing query id",
+                false,
+                None,
+                "",
+                "a.csv",
+                vec!["BEGIN TRANSACTION", "COPY", "ROLLBACK"],
+                1,
+            ),
+            (
+                "copy fails",
+                true,
+                None,
+                "id",
+                "a.csv",
+                vec!["BEGIN TRANSACTION", "COPY", "ROLLBACK"],
+                1,
+            ),
+            (
+                "rollback fails",
+                true,
+                Some("ROLLBACK"),
+                "id",
+                "a.csv",
+                vec!["BEGIN TRANSACTION", "COPY", "ROLLBACK"],
+                1,
+            ),
+            (
+                "commit unknown",
+                false,
+                Some("COMMIT"),
+                "id",
+                "a.csv",
+                vec!["BEGIN TRANSACTION", "COPY", "COMMIT"],
+                1,
+            ),
+            (
+                "begin fails",
+                false,
+                Some("BEGIN TRANSACTION"),
+                "id",
+                "a.csv",
+                vec!["BEGIN TRANSACTION"],
+                2,
+            ),
+        ] {
+            let mut session = FakeSession {
+                fail_copy,
+                fail_statement,
+                id: id.into(),
+                ..Default::default()
+            };
+            session.report.files.push(result(file));
+            let status = run_reported(&mut session, "COPY", "@S", &files, Some(1), true).await;
+            assert_eq!(
+                status.unwrap(),
+                if expected_status == 2 {
+                    1
+                } else {
+                    expected_status
+                },
+                "{name}"
+            );
+            assert_eq!(session.calls, expected_calls, "{name}");
+        }
+    }
+
+    #[test]
+    fn report_requires_each_requested_object_once() {
+        let files = vec!["a.csv".into(), "nested/b.csv".into()];
+        let mut report = CopyReport::default();
+        report.files = vec![
+            result("s3://bucket/incoming/a.csv"),
+            result("s3://bucket/incoming/nested/b.csv"),
+        ];
+        let classify = |report: &CopyReport| {
+            classify_report(report, "query-id", "@STAGE/incoming/", &files, Some(1))
+        };
+        assert_eq!(classify(&report), "loaded");
+        report.files[1].file = "s3://bucket/incoming/other.csv".into();
+        assert_eq!(classify(&report), "files_unprocessed");
+        report.files[1].file = report.files[0].file.clone();
+        assert_eq!(classify(&report), "duplicate_result_files");
+        report.files[1].file = "s3://bucket/other/nested/b.csv".into();
+        assert_eq!(classify(&report), "files_unprocessed");
+        report.files.pop();
+        assert_eq!(classify(&report), "files_unprocessed");
+    }
+
+    #[test]
+    fn report_rejects_ambiguous_suffixes_and_bad_outcomes() {
+        let mut report = CopyReport::default();
+        report.files = vec![result("s3://bucket/x/a.csv"), result("s3://bucket/a.csv")];
+        let names = vec!["a.csv".into(), "x/a.csv".into()];
+        assert_eq!(
+            classify_report(&report, "id", "@S", &names, Some(1)),
+            "files_unprocessed"
+        );
+        let names = vec!["x/a.csv".into(), "a.csv".into()];
+        report.files[0].file = "s3://bucket/x/a.csv".into();
+        report.files[1].file = "s3://bucket/a.csv".into();
+        assert_eq!(
+            classify_report(&report, "", "@S", &names, Some(1)),
+            "missing_query_id"
+        );
+        report.files[0].rows_parsed = 3;
+        assert_eq!(
+            classify_report(&report, "id", "@S", &names, Some(1)),
+            "file_failed"
+        );
+        report.files[0].rows_parsed = 2;
+        report.files[0].first_error = Some("bad row".into());
+        assert_eq!(
+            classify_report(&report, "id", "@S", &names, Some(1)),
+            "file_failed"
+        );
+        report.files[0].first_error = None;
+        report.files[0].errors_seen = 1;
+        assert_eq!(
+            classify_report(&report, "id", "@S", &names, Some(1)),
+            "file_failed"
+        );
+        report.files[0].errors_seen = 0;
+        report.files[0].status = "PARTIALLY_LOADED".into();
+        assert_eq!(
+            classify_report(&report, "id", "@S", &names, Some(1)),
+            "file_failed"
+        );
+        report.files.clear();
+        assert_eq!(
+            classify_report(&report, "id", "@S", &names, Some(1)),
+            "files_unprocessed"
+        );
+        assert_eq!(
+            classify_report(&report, "id", "@S", &[], Some(1)),
+            "no_files_processed"
+        );
+        report.files.push(result("a.csv"));
+        assert_eq!(
+            classify_report(&report, "id", "@S", &[], Some(3)),
+            "insufficient_rows"
+        );
+    }
 }

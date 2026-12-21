@@ -306,6 +306,22 @@ some rows were loaded. Inspect its per-file CSV report before retrying. COPY
 reports at most one error message per file with `continue`; use validation for
 more detail. The original stage files remain available for investigation.
 
+For transactional checks, use `--min-rows N --json` with explicit `--file`
+entries. Duplicate requested files are rejected before connecting. Before
+committing, the command requires a query ID, an unambiguous result for each
+requested file, no duplicate results, a fully loaded status, equal parsed and
+loaded counts, no reported error and at least N rows per file. Result paths
+are matched by the stage path and file-name suffix because Snowflake reports
+storage locations; ambiguous suffixes fail. This does not prove file freshness
+or an expected per-file row count. Without explicit `--file` entries, the
+command cannot detect an expected file that is missing from the stage.
+
+JSON reports `begin_failed`, `rollback_failed`, or `commit_unknown` if the
+corresponding transaction statement fails. `commit_unknown` means the server
+may have committed: inspect the destination and query history before retrying.
+If a COPY and its rollback both fail, JSON includes both errors and the COPY
+query ID when available.
+
 ## Inspecting and extending a table schema
 
 `snowflake-schema` compares a declared set of columns with a live Snowflake
