@@ -126,6 +126,171 @@ pub fn compare(before: &Path, after: &Path, delimiter: u8) -> Result<Report, Str
     Ok(report)
 }
 
+/// Compare inputs already sorted by the exact UTF-8 values of their key
+/// columns, using bounded memory and no temporary index. Each input is fully
+/// checked for strict key order, duplicate keys, and empty key components.
+pub fn compare_keyed_sorted(
+    before: &Path,
+    after: &Path,
+    delimiter: u8,
+    keys: &[String],
+) -> Result<Report, String> {
+    let mut a = reader(before, delimiter)?;
+    let mut b = reader(after, delimiter)?;
+    let headers = a
+        .headers()
+        .map_err(|e| format!("{}: {e}", before.display()))?
+        .clone();
+    let other = b
+        .headers()
+        .map_err(|e| format!("{}: {e}", after.display()))?
+        .clone();
+    if headers.is_empty() || other.is_empty() {
+        return Err("both CSV files need a header row".into());
+    }
+    if headers != other {
+        return compare(before, after, delimiter);
+    }
+    let indices = key_indices(&headers, keys)?;
+    let mut left = SortedReader::new(a, before, &indices);
+    let mut right = SortedReader::new(b, after, &indices);
+    let mut x = left.next()?;
+    let mut y = right.next()?;
+    let mut report = Report::new();
+    while x.is_some() || y.is_some() {
+        let ordering = match (&x, &y) {
+            (Some(a), Some(b)) => a.0.cmp(&b.0),
+            (Some(_), None) => std::cmp::Ordering::Less,
+            (None, Some(_)) => std::cmp::Ordering::Greater,
+            (None, None) => break,
+        };
+        match ordering {
+            std::cmp::Ordering::Less => {
+                let (key, _) = x.as_ref().expect("left row");
+                report.difference(|| missing("missing_after", key));
+                x = left.next()?;
+            }
+            std::cmp::Ordering::Greater => {
+                let (key, _) = y.as_ref().expect("right row");
+                report.difference(|| missing("missing_before", key));
+                y = right.next()?;
+            }
+            std::cmp::Ordering::Equal => {
+                let (key, a) = x.as_ref().expect("left row");
+                let (_, b) = y.as_ref().expect("right row");
+                report.compared_rows += 1;
+                for (i, (before, after)) in a.iter().zip(b.iter()).enumerate() {
+                    if before != after {
+                        report.difference(|| {
+                            let (column, ct) = shown(headers.get(i).unwrap_or(""));
+                            let (before, bt) = shown(before);
+                            let (after, at) = shown(after);
+                            serde_json::json!({"kind":"value", "key":key.iter().map(|v| shown(v).0).collect::<Vec<_>>(), "key_truncated":key.iter().map(|v| shown(v).1).collect::<Vec<_>>(), "column":i+1, "column_name":column, "column_name_truncated":ct, "before":before, "after":after, "before_truncated":bt, "after_truncated":at})
+                        });
+                    }
+                }
+                x = left.next()?;
+                y = right.next()?;
+            }
+        }
+    }
+    Ok(report)
+}
+
+fn missing(kind: &str, key: &[String]) -> serde_json::Value {
+    serde_json::json!({"kind":kind, "key":key.iter().map(|v| shown(v).0).collect::<Vec<_>>(), "key_truncated":key.iter().map(|v| shown(v).1).collect::<Vec<_>>()})
+}
+
+struct SortedReader<'a> {
+    reader: csv::Reader<std::fs::File>,
+    path: &'a Path,
+    indices: &'a [usize],
+    previous: Option<Vec<String>>,
+    number: u64,
+}
+
+impl<'a> SortedReader<'a> {
+    fn new(reader: csv::Reader<std::fs::File>, path: &'a Path, indices: &'a [usize]) -> Self {
+        Self {
+            reader,
+            path,
+            indices,
+            previous: None,
+            number: 0,
+        }
+    }
+
+    fn next(&mut self) -> Result<Option<(Vec<String>, csv::StringRecord)>, String> {
+        let mut record = csv::StringRecord::new();
+        if !self
+            .reader
+            .read_record(&mut record)
+            .map_err(|e| format!("{}: {e}", self.path.display()))?
+        {
+            return Ok(None);
+        }
+        self.number += 1;
+        let key: Vec<String> = self
+            .indices
+            .iter()
+            .map(|&i| record.get(i).unwrap_or("").to_owned())
+            .collect();
+        if key.iter().any(String::is_empty) {
+            return Err(format!(
+                "{}: empty key on data row {}",
+                self.path.display(),
+                self.number
+            ));
+        }
+        if let Some(previous) = &self.previous {
+            match key.cmp(previous) {
+                std::cmp::Ordering::Equal => {
+                    return Err(format!(
+                        "{}: duplicate key on data row {}",
+                        self.path.display(),
+                        self.number
+                    ));
+                }
+                std::cmp::Ordering::Less => {
+                    return Err(format!(
+                        "{}: key out of order on data row {}",
+                        self.path.display(),
+                        self.number
+                    ));
+                }
+                std::cmp::Ordering::Greater => {}
+            }
+        }
+        self.previous = Some(key.clone());
+        Ok(Some((key, record)))
+    }
+}
+
+fn key_indices(headers: &csv::StringRecord, keys: &[String]) -> Result<Vec<usize>, String> {
+    if keys.is_empty() {
+        return Err("at least one key column is required".into());
+    }
+    let mut indices = Vec::new();
+    for key in keys {
+        let matches: Vec<_> = headers
+            .iter()
+            .enumerate()
+            .filter(|(_, name)| *name == key)
+            .map(|(i, _)| i)
+            .collect();
+        if matches.len() != 1 {
+            return Err(format!(
+                "key column `{key}` must occur exactly once in the header"
+            ));
+        }
+        if indices.contains(&matches[0]) {
+            return Err(format!("key column `{key}` was specified more than once"));
+        }
+        indices.push(matches[0]);
+    }
+    Ok(indices)
+}
+
 /// Index parsed records on disk so memory does not grow with input row count.
 pub fn compare_keyed(
     before: &Path,
@@ -149,24 +314,7 @@ pub fn compare_keyed(
     if headers != other {
         return compare(before, after, delimiter);
     }
-    let mut indices = Vec::new();
-    for key in keys {
-        let matches: Vec<_> = headers
-            .iter()
-            .enumerate()
-            .filter(|(_, name)| *name == key)
-            .map(|(i, _)| i)
-            .collect();
-        if matches.len() != 1 {
-            return Err(format!(
-                "key column `{key}` must occur exactly once in the header"
-            ));
-        }
-        if indices.contains(&matches[0]) {
-            return Err(format!("key column `{key}` was specified more than once"));
-        }
-        indices.push(matches[0]);
-    }
+    let indices = key_indices(&headers, keys)?;
     let temp = tempfile::Builder::new()
         .prefix("hoppin-compare-csv-")
         .tempdir()

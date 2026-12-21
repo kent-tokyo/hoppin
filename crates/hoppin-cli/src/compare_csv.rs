@@ -2,19 +2,20 @@
 
 #[cfg(test)]
 use hoppin_csv::compare::MAX_DETAILS;
-use hoppin_csv::compare::{compare, compare_keyed};
+use hoppin_csv::compare::{compare, compare_keyed, compare_keyed_sorted};
 use std::path::PathBuf;
 
 const HELP: &str = "\
 hoppin compare-csv: compare two UTF-8 CSV outputs by parsed field values
 
 Usage:
-  hoppin compare-csv [--delimiter CHAR|tab] [--key COLUMN]... [--json] BEFORE AFTER
+  hoppin compare-csv [--delimiter CHAR|tab] [--key COLUMN]... [--sorted] [--json] BEFORE AFTER
 
 Both files must have a header and the same header names in the same order.
 Rows and fields are compared as text in order, without type inference or
 sorting. With --key, rows are matched by one or more named columns using a
-disk-backed index. Duplicate or empty keys are errors. CSV quoting and embedded newlines are parsed. Empty quoted and
+disk-backed index; --sorted uses a streaming merge for already sorted keys.
+Duplicate, empty or out-of-order keys (with --sorted) are errors. CSV quoting and embedded newlines are parsed. Empty quoted and
 unquoted fields are equal. Output shows at most 20 differences; comparison
 continues through both files. Values in reports may contain sensitive data.
 Exit status: 0 equal, 2 different, 1 invalid input or I/O error.";
@@ -35,6 +36,7 @@ pub fn run(args: &[String]) -> Result<u8, String> {
     let mut delim = b',';
     let mut json = false;
     let mut keys = Vec::new();
+    let mut sorted = false;
     let mut files = Vec::<PathBuf>::new();
     let mut i = 0;
     while i < args.len() {
@@ -44,6 +46,7 @@ pub fn run(args: &[String]) -> Result<u8, String> {
                 return Ok(0);
             }
             "--json" => json = true,
+            "--sorted" => sorted = true,
             "--key" => {
                 i += 1;
                 let key = args.get(i).ok_or("--key needs a column name")?;
@@ -68,7 +71,12 @@ pub fn run(args: &[String]) -> Result<u8, String> {
     if files.len() != 2 {
         return Err("give exactly two CSV files; see hoppin compare-csv --help".into());
     }
-    let report = if keys.is_empty() {
+    if sorted && keys.is_empty() {
+        return Err("--sorted requires at least one --key".into());
+    }
+    let report = if sorted {
+        compare_keyed_sorted(&files[0], &files[1], delim, &keys)?
+    } else if keys.is_empty() {
         compare(&files[0], &files[1], delim)?
     } else {
         compare_keyed(&files[0], &files[1], delim, &keys)?
@@ -116,6 +124,65 @@ mod tests {
         std::fs::write(&a_path, a).unwrap();
         std::fs::write(&b_path, b).unwrap();
         (dir, a_path, b_path)
+    }
+
+    #[test]
+    fn sorted_comparison_merges_composite_keys_and_detects_all_invalid_order() {
+        let (_dir, a, b) = temp_files(
+            "id,region,value\n1,大阪,\"a,b\n二行\"\n2,東京,old\n4,東京,last\n".as_bytes(),
+            "id,region,value\n1,大阪,\"a,b\n二行\"\n2,東京,new\n3,東京,added\n".as_bytes(),
+        );
+        let keys = vec!["id".into(), "region".into()];
+        let report = compare_keyed_sorted(&a, &b, b',', &keys).unwrap();
+        assert_eq!((report.compared_rows, report.differences), (2, 3));
+        assert_eq!(
+            report
+                .details
+                .iter()
+                .map(|x| x["kind"].as_str().unwrap())
+                .collect::<Vec<_>>(),
+            ["value", "missing_before", "missing_after"]
+        );
+        let indexed = compare_keyed(&a, &b, b',', &keys).unwrap();
+        assert_eq!(
+            (indexed.compared_rows, indexed.differences),
+            (report.compared_rows, report.differences)
+        );
+        std::fs::write(&a, b"id,region,value\n1,a,x\n1,a,y\n").unwrap();
+        assert!(
+            compare_keyed_sorted(&a, &b, b',', &keys)
+                .unwrap_err()
+                .contains("duplicate key")
+        );
+        std::fs::write(&a, b"id,region,value\n2,a,x\n1,a,y\n").unwrap();
+        assert!(
+            compare_keyed_sorted(&a, &b, b',', &keys)
+                .unwrap_err()
+                .contains("out of order")
+        );
+        // Validate the remaining stream even after the other side reaches EOF.
+        std::fs::write(&a, b"id,region,value\n1,a,x\n").unwrap();
+        std::fs::write(&b, b"id,region,value\n1,a,x\n3,a,x\n2,a,x\n").unwrap();
+        assert!(
+            compare_keyed_sorted(&a, &b, b',', &keys)
+                .unwrap_err()
+                .contains("out of order")
+        );
+        std::fs::write(&a, b"id,region,value\n1,,x\n").unwrap();
+        assert!(
+            compare_keyed_sorted(&a, &b, b',', &keys)
+                .unwrap_err()
+                .contains("empty key")
+        );
+        assert!(
+            run(&[
+                "--sorted".into(),
+                a.display().to_string(),
+                b.display().to_string()
+            ])
+            .unwrap_err()
+            .contains("--key")
+        );
     }
 
     #[test]
