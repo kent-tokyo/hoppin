@@ -3384,13 +3384,18 @@ fn live_atomic_lookback_recovers_across_a_window(
     label: &str,
     timestamp_type: &str,
     engine: &str,
+    prepared: bool,
 ) {
-    let dir = std::env::temp_dir().join(format!("hoppin-window-{label}-{}", std::process::id()));
+    let stage = if prepared { "p" } else { "c" };
+    let dir = std::env::temp_dir().join(format!(
+        "hoppin-window-{label}-{stage}-{}",
+        std::process::id()
+    ));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
-    let source = format!("hoppin_win_src_{}", std::process::id());
-    let target = format!("hoppin_win_dst_{}", std::process::id());
-    let job = format!("hoppin_win_job_{}", std::process::id());
+    let source = format!("hoppin_win_src_{stage}_{}", std::process::id());
+    let target = format!("hoppin_win_dst_{stage}_{}", std::process::id());
+    let job = format!("hoppin_win_job_{stage}_{}", std::process::id());
     sql(
         &url,
         &[
@@ -3464,7 +3469,14 @@ keys = ['id']
     let barrier = dir.join("committed.barrier");
     let mut child = Command::new(env!("CARGO_BIN_EXE_hoppin"))
         .args(args)
-        .env("HOPPIN_TEST_INCREMENTAL_COMMITTED", &barrier)
+        .env(
+            if prepared {
+                "HOPPIN_TEST_INCREMENTAL_PREPARED"
+            } else {
+                "HOPPIN_TEST_INCREMENTAL_COMMITTED"
+            },
+            &barrier,
+        )
         .env("HOPPIN_TEST_INCREMENTAL_SEQUENCE", sequence.to_string())
         .spawn()
         .unwrap();
@@ -3492,7 +3504,11 @@ keys = ['id']
     run();
     assert_eq!(
         export(&format!("SELECT id FROM {target} ORDER BY id")),
-        "id\n1\n5\n10\n20\n30\n"
+        if prepared {
+            "id\n0\n1\n5\n10\n20\n30\n"
+        } else {
+            "id\n1\n5\n10\n20\n30\n"
+        }
     );
     run();
     assert_eq!(
@@ -3518,7 +3534,15 @@ keys = ['id']
 #[test]
 fn postgres_atomic_lookback_recovers_across_a_window() {
     if let Ok(url) = std::env::var("HOPPIN_TEST_POSTGRES_URL") {
-        live_atomic_lookback_recovers_across_a_window(url, "postgres", "TIMESTAMP", "");
+        for prepared in [true, false] {
+            live_atomic_lookback_recovers_across_a_window(
+                url.clone(),
+                "postgres",
+                "TIMESTAMP",
+                "",
+                prepared,
+            );
+        }
     } else {
         eprintln!("skipping: HOPPIN_TEST_POSTGRES_URL is not set");
     }
@@ -3528,7 +3552,15 @@ fn postgres_atomic_lookback_recovers_across_a_window() {
 #[test]
 fn mysql_atomic_lookback_recovers_across_a_window() {
     if let Ok(url) = std::env::var("HOPPIN_TEST_MYSQL_URL") {
-        live_atomic_lookback_recovers_across_a_window(url, "mysql", "DATETIME", " ENGINE=InnoDB");
+        for prepared in [true, false] {
+            live_atomic_lookback_recovers_across_a_window(
+                url.clone(),
+                "mysql",
+                "DATETIME",
+                " ENGINE=InnoDB",
+                prepared,
+            );
+        }
     } else {
         eprintln!("skipping: HOPPIN_TEST_MYSQL_URL is not set");
     }
