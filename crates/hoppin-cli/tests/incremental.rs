@@ -3864,3 +3864,174 @@ keys = ['id','part']
     assert_eq!(out.replace("\r\n", "\n"), "n\n0\n");
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[cfg(feature = "fault-injection")]
+fn atomic_lookback_rejects_a_stale_writer(
+    url: &str,
+    label: &str,
+    timestamp_type: &str,
+    engine: &str,
+) {
+    let dir = std::env::temp_dir().join(format!(
+        "hoppin-window-writers-{label}-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let source = format!("hoppin_writer_src_{}", std::process::id());
+    let target = format!("hoppin_writer_dst_{}", std::process::id());
+    let job = format!("hoppin_writer_job_{label}_{}", std::process::id());
+    sql(
+        url,
+        &[
+            &format!(
+                "CREATE TABLE {source} (id INTEGER PRIMARY KEY, stamp {timestamp_type} NOT NULL, payload TEXT NOT NULL){engine}"
+            ),
+            &format!(
+                "CREATE TABLE {target} (id INTEGER PRIMARY KEY, stamp {timestamp_type} NOT NULL, payload TEXT NOT NULL){engine}"
+            ),
+            &format!(
+                "INSERT INTO {source} VALUES (1,'2026-12-21 12:00:00','old'),(2,'2026-12-21 12:00:00','two')"
+            ),
+        ],
+    );
+    let def = dir.join("pipeline.toml");
+    std::fs::write(
+        &def,
+        format!(
+            r#"
+[[steps]]
+name = 'input'
+type = 'db-input'
+url = '{url}'
+table = '{source}'
+incremental = 'stamp'
+lookback = '2h'
+[[steps]]
+name = 'output'
+type = 'db-output'
+url = '{url}'
+table = '{target}'
+mode = 'upsert'
+keys = ['id']
+"#
+        ),
+    )
+    .unwrap();
+    let args = [
+        "run",
+        "--atomic-incremental",
+        &job,
+        "--batch-size",
+        "1",
+        def.to_str().unwrap(),
+    ];
+    let barrier = dir.join("committed.barrier");
+    let release = dir.join("release");
+    struct KillOnDrop(std::process::Child);
+    impl Drop for KillOnDrop {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+    let mut stale = KillOnDrop(
+        Command::new(env!("CARGO_BIN_EXE_hoppin"))
+            .args(args)
+            .env("HOPPIN_TEST_INCREMENTAL_COMMITTED", &barrier)
+            .env("HOPPIN_TEST_INCREMENTAL_SEQUENCE", "1")
+            .env("HOPPIN_TEST_INCREMENTAL_RELEASE", &release)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while !barrier.exists() {
+        assert!(
+            stale.0.try_wait().unwrap().is_none(),
+            "stale writer stopped before barrier"
+        );
+        if std::time::Instant::now() >= deadline {
+            stale.0.kill().unwrap();
+            stale.0.wait().unwrap();
+            panic!("no barrier");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let run = || {
+        let (code, out, err) = hoppin(&args);
+        assert_eq!(code, Some(0), "{out}{err}");
+    };
+    run();
+    sql(
+        url,
+        &[&format!("UPDATE {source} SET payload = 'new' WHERE id = 1")],
+    );
+    run();
+    std::fs::write(&release, b"go").unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    let status = loop {
+        if let Some(status) = stale.0.try_wait().unwrap() {
+            break status;
+        }
+        if std::time::Instant::now() >= deadline {
+            stale.0.kill().unwrap();
+            stale.0.wait().unwrap();
+            panic!("stale writer did not stop");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    };
+    assert!(
+        !status.success(),
+        "stale writer must fail on the committed sequence"
+    );
+    let (code, out, err) = hoppin(&[
+        "db",
+        "export",
+        "--url",
+        url,
+        "--query",
+        &format!("SELECT id,payload FROM {target} ORDER BY id"),
+    ]);
+    assert_eq!(code, Some(0), "{out}{err}");
+    assert_eq!(out.replace("\r\n", "\n"), "id,payload\n1,new\n2,two\n");
+    sql(
+        url,
+        &[
+            &format!("DROP TABLE {target}"),
+            &format!("DROP TABLE {source}"),
+        ],
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[cfg(feature = "fault-injection")]
+#[test]
+fn sqlite_atomic_lookback_rejects_stale_writer() {
+    let path = std::env::temp_dir().join(format!("hoppin-writers-{}.sqlite", std::process::id()));
+    let _ = std::fs::remove_file(&path);
+    let url = format!("sqlite://{}?mode=rwc", path.display());
+    atomic_lookback_rejects_a_stale_writer(&url, "sqlite", "TEXT", "");
+    std::fs::remove_file(path).unwrap();
+}
+
+#[cfg(feature = "fault-injection")]
+#[test]
+fn postgres_atomic_lookback_rejects_stale_writer() {
+    if let Ok(url) = std::env::var("HOPPIN_TEST_POSTGRES_URL") {
+        atomic_lookback_rejects_a_stale_writer(&url, "postgres", "TIMESTAMP", "");
+    } else {
+        eprintln!("skipping: HOPPIN_TEST_POSTGRES_URL is not set");
+    }
+}
+
+#[cfg(feature = "fault-injection")]
+#[test]
+fn mysql_atomic_lookback_rejects_stale_writer() {
+    if let Ok(url) = std::env::var("HOPPIN_TEST_MYSQL_URL") {
+        atomic_lookback_rejects_a_stale_writer(&url, "mysql", "DATETIME", " ENGINE=InnoDB");
+    } else {
+        eprintln!("skipping: HOPPIN_TEST_MYSQL_URL is not set");
+    }
+}

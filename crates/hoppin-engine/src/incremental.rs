@@ -771,8 +771,14 @@ fn pause(variable: &str, sequence: u64) -> Result<(), String> {
     }
     if let Some(path) = std::env::var_os(variable) {
         std::fs::write(path, b"ready").map_err(|error| error.to_string())?;
-        loop {
-            std::thread::park();
+        if let Some(release) = std::env::var_os("HOPPIN_TEST_INCREMENTAL_RELEASE") {
+            while !std::path::Path::new(&release).exists() {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+        } else {
+            loop {
+                std::thread::park();
+            }
         }
     }
     Ok(())
