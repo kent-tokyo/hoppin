@@ -26,20 +26,25 @@
     if (!response.ok) throw new HttpError(response.status, await response.text());
     return response.status === 204 ? null : response.json();
   }
+  function showError(e: unknown) {
+    if (session && e instanceof HttpError && e.status === 404) {
+      session = ''; job = null; validation = null; clearTimeout(timer); error = t(35);
+    } else error = String(e);
+  }
   async function open() {
     busy = true; error = '';
     try { const parsed: unknown = JSON.parse(params);
       if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed) || Object.values(parsed).some(v => typeof v !== 'string')) throw new Error(t(32));
       const result = await api('/api/recovery/sessions', 'POST', {run_dir: runDir, pipeline, params: Object.entries(parsed)});
       session = result.id; total = result.total; await page(0);
-    } catch (e) { error = String(e); } finally { busy = false; }
+    } catch (e) { showError(e); } finally { busy = false; }
   }
   async function page(after: number) {
     error = '';
     try { const q = new URLSearchParams({after: String(after), limit:'100'});
       for (const [k,v] of Object.entries({step,column,reason,status})) if (v) q.set(k,v);
       const result = await api(`${base()}?${q}`); items = result.items; next = result.next_after; total = result.total; cursor = after;
-    } catch(e) { error = String(e); }
+    } catch(e) { showError(e); }
   }
   function setEdit(id: number, name: string, value: string) { edits = {...edits, [id]: {...edits[id], [name]: value}}; validation = null; }
   async function importFile(event: Event) {
@@ -51,29 +56,28 @@
         seen.add(row.id); result[row.id] = {...result[row.id], ...row.set};
       }
       edits = result; validation = null; error = '';
-    } catch(e) { error = String(e); } finally { input.value = ''; }
+    } catch(e) { showError(e); } finally { input.value = ''; }
   }
   async function validate() {
     busy = true; error = ''; validation = null;
     try { const corrections = Object.entries(edits).map(([id, changes]) => ({id:Number(id), changes:Object.entries(changes)})); validation = await api(`${base()}/validate`, 'POST', {corrections}); }
-    catch(e) { error = String(e); } finally { busy = false; }
+    catch(e) { showError(e); } finally { busy = false; }
   }
   async function poll() {
     try { job = (await api(`${base()}/status`)).job; error = ''; } catch(e) {
-      if (e instanceof HttpError && e.status === 404) { session = ''; job = null; validation = null; error = t(35); }
-      else error = String(e);
+      showError(e);
     }
     if (!destroyed && session && (job?.running || !job)) timer = setTimeout(poll, 1000);
   }
   async function execute() {
     if (!validation) return; busy = true; error = '';
     try { await api(`${base()}/execute`, 'POST', {stage_id: validation.stage_id}); validation = null; job = null; await poll(); }
-    catch(e) { error = String(e); } finally { busy = false; }
+    catch(e) { showError(e); } finally { busy = false; }
   }
   async function close() {
     busy = true; error = '';
     try { await api(base(), 'DELETE'); session = ''; items = []; edits = {}; validation = null; job = null; history = []; }
-    catch(e) { error = String(e); } finally { busy = false; }
+    catch(e) { showError(e); } finally { busy = false; }
   }
   onDestroy(() => { destroyed = true; clearTimeout(timer); if (session && !job?.running) void fetch(base(), {method:'DELETE'}); });
 </script>

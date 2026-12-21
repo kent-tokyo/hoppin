@@ -183,3 +183,25 @@ test('recovers a GUI replay after killing the server process', async ({ page }) 
     await page.getByRole('button', {name:'Close',exact:true}).click();
   } finally { await stop(); rmSync(dir, {recursive:true, force:true}); }
 });
+
+test('keeps edits when an idle recovery session expires', async ({ page }) => {
+  let opened = 0; let expired = false;
+  await page.route('**/api/recovery/sessions**', async route => {
+    const request = route.request(); const url = new URL(request.url());
+    if (url.pathname.endsWith('/sessions') && request.method() === 'POST') return route.fulfill({json:{id:`session${++opened}`,total:1}});
+    if (expired && opened === 1) return route.fulfill({status:404,body:'recovery session not found'});
+    if (request.method() === 'DELETE') return route.fulfill({status:204});
+    return route.fulfill({json:{items:[{id:1,step:'cast',reason:'invalid integer',fields:[{name:'id',type:'String',value:'bad'}]}],next_after:1,total:1}});
+  });
+  await page.goto('/#/recovery');
+  await page.getByLabel('Run directory').fill('/run');
+  await page.getByLabel('Pipeline path').fill('/pipeline.toml');
+  await page.getByRole('button', {name:'Open',exact:true}).click();
+  await page.getByLabel('id (String)').fill('2');
+  expired = true;
+  await page.getByRole('button', {name:'Filter',exact:true}).click();
+  await expect(page.getByRole('alert')).toContainText('The session is no longer available.');
+  await page.getByRole('button', {name:'Open',exact:true}).click();
+  await expect(page.getByLabel('id (String)')).toHaveValue('2');
+  await expect(page.getByText('Edited rows: 1', {exact:false})).toBeVisible();
+});
