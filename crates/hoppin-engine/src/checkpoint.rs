@@ -195,7 +195,7 @@ impl Lookback {
         if n < 0 {
             return Err(bad());
         }
-        Ok(Lookback::Seconds(n.saturating_mul(unit)))
+        Ok(Lookback::Seconds(n.checked_mul(unit).ok_or_else(bad)?))
     }
 
     /// The value `self` before `mark`.
@@ -212,17 +212,28 @@ impl Lookback {
                              for a timestamp or date column write a time such as \"30m\" or \"2d\""
                         )
                     })?;
-                Ok(((v - n).normalize().to_string(), Kind::Number))
+                Ok((
+                    v.checked_sub(*n)
+                        .ok_or("lookback value out of range")?
+                        .normalize()
+                        .to_string(),
+                    Kind::Number,
+                ))
             }
             Lookback::Seconds(secs) => {
                 if let Some(t) = parse_timestamp(mark) {
                     let day = days_from_civil(t.date.year, t.date.month, t.date.day);
-                    let total = day * 86_400
+                    let total = (day * 86_400
                         + i64::from(t.hour) * 3600
                         + i64::from(t.minute) * 60
-                        + i64::from(t.second)
-                        - secs;
-                    let (y, m, d) = date_of_days(total.div_euclid(86_400));
+                        + i64::from(t.second))
+                    .checked_sub(*secs)
+                    .ok_or("lookback date out of range")?;
+                    let day = total.div_euclid(86_400);
+                    if day < days_from_civil(1, 1, 1) {
+                        return Err("lookback date out of range".into());
+                    }
+                    let (y, m, d) = date_of_days(day);
                     let rest = total.rem_euclid(86_400);
                     let t = Timestamp {
                         date: Date::new(y, m, d).ok_or("date out of range")?,
@@ -235,8 +246,14 @@ impl Lookback {
                 }
                 if let Some(d) = parse_date(mark) {
                     // Whole days, rounded up so the window is never shorter.
-                    let days = (secs + 86_399) / 86_400;
-                    let (y, m, d) = date_of_days(days_from_civil(d.year, d.month, d.day) - days);
+                    let days = secs / 86_400 + i64::from(secs % 86_400 != 0);
+                    let day = days_from_civil(d.year, d.month, d.day)
+                        .checked_sub(days)
+                        .ok_or("lookback date out of range")?;
+                    if day < days_from_civil(1, 1, 1) {
+                        return Err("lookback date out of range".into());
+                    }
+                    let (y, m, d) = date_of_days(day);
                     let d = Date::new(y, m, d).ok_or("date out of range")?;
                     return Ok((d.to_string(), Kind::Date));
                 }
@@ -951,6 +968,10 @@ mod tests {
         );
         assert!(Lookback::parse("2 weeks").unwrap_err().contains("\"3d\""));
         assert!(Lookback::parse("-5").is_err());
+        assert!(Lookback::parse("9223372036854775807d").is_err());
+        assert!(with("1d", mark("0001-01-01", false), false).is_err());
+        assert!(with("1s", mark("0001-01-01 00:00:00", false), false).is_err());
+        assert!(with("9223372036854775807s", mark("2026-12-17", false), false).is_err());
 
         // With lookback the mark never moves back.
         let s = Settings {
