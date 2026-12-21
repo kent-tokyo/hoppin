@@ -211,3 +211,60 @@ fn javascript_numeric_cleanup_executes_on_imported_pipeline() {
     }
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn javascript_string_operations_survive_hop_import_and_execution() {
+    let dir = std::env::temp_dir().join(format!("hoppin-js-methods-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let xml = r#"<pipeline><info><name>methods</name></info><order>
+      <hop><from>source</from><to>script</to><enabled>Y</enabled></hop>
+      <hop><from>script</from><to>output</to><enabled>Y</enabled></hop>
+    </order><transform><name>source</name><type>RowGenerator</type><limit>1</limit>
+      <fields><field><name>ym</name><type>String</type><nullif>A😀B😀</nullif></field></fields></transform>
+    <transform><name>script</name><type>ScriptValueMod</type><jsScripts><jsScript>
+      <jsScript_type>0</jsScript_type><jsScript_script><![CDATA[SCRIPT]]></jsScript_script>
+    </jsScript></jsScripts><fields><field><name>ym</name><rename>ym</rename><type>String</type><replace>Y</replace></field></fields></transform>
+    <transform><name>output</name><type>TextFileOutput</type><separator>,</separator><header>Y</header>
+      <file><name>out.csv</name><extention/></file></transform></pipeline>"#;
+    for (script, expected) in [
+        ("ym = ym.length;", Value::Int(6)),
+        ("ym = ym.substring(3, 1);", Value::Text("😀".into())),
+        ("ym = ym.charAt(3);", Value::Text("B".into())),
+        ("ym = ym.indexOf('B');", Value::Int(3)),
+        (
+            "ym = ym.includes('B') ? 'yes' : 'no';",
+            Value::Text("yes".into()),
+        ),
+        (
+            "ym = ym.startsWith('A') ? 'yes' : 'no';",
+            Value::Text("yes".into()),
+        ),
+        (
+            "ym = ym.endsWith('😀') ? 'yes' : 'no';",
+            Value::Text("yes".into()),
+        ),
+        ("ym = ym.replace('😀', 'X');", Value::Text("AXB😀".into())),
+        (r#"ym = "\u0041\u0042";"#, Value::Text("AB".into())),
+        (r#"ym = "'and\"";"#, Value::Text("'and\"".into())),
+    ] {
+        let file = HopFile::parse(xml.replace("SCRIPT", script).as_bytes()).unwrap();
+        let imported = import::convert(&file, &Project::find(&dir), &dir, &[]).unwrap();
+        let definition = hoppin_engine::definition::parse(&imported.definition.to_toml()).unwrap();
+        let capture = Arc::new(Capture::new("output"));
+        runner::run(
+            &definition,
+            &RunOptions {
+                base_dir: dir.clone(),
+                capture: Some(capture.clone()),
+                ..Default::default()
+            },
+        )
+        .unwrap_or_else(|err| panic!("{script}: {err}"));
+        assert_eq!(
+            *capture.rows.lock().unwrap(),
+            vec![vec![expected]],
+            "{script}"
+        );
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
