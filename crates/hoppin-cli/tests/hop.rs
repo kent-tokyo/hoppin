@@ -1157,9 +1157,8 @@ fn import_file_mask() {
     .unwrap();
     let hpl = dir.join("まとめ読込.hpl");
     let (ok, out, err) = hoppin(&["hop", "import", hpl.to_str().unwrap()]);
-    assert!(!ok && format!("{out}{err}").contains("file_required"));
+    assert!(!ok && format!("{out}{err}").contains("declared fields"));
     let source = std::fs::read_to_string(&hpl).unwrap()
-        .replace("<file_required>N</file_required>", "<file_required>Y</file_required>")
         .replacen("</transform>", "<fields><field><name>伝票番号</name><type>String</type></field><field><name>区分</name><type>String</type></field><field><name>金額</name><type>String</type></field><field><name>備考</name><type>String</type></field></fields></transform>", 1);
     std::fs::write(&hpl, source).unwrap();
     let (ok, out, err) = hoppin(&["hop", "import", hpl.to_str().unwrap()]);

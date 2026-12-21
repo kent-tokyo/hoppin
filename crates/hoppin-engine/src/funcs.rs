@@ -2,6 +2,7 @@
 //! NULL handling and conversions.
 
 mod hop_number_range;
+mod hop_text_file;
 
 use hoppin_core::data::{DataType, Value};
 use hoppin_core::date::{Date, Timestamp, parse_date, parse_timestamp};
@@ -17,6 +18,7 @@ enum F {
     WorkdaysBetween,
     Coalesce,
     HopEmptyToNull,
+    HopTextInputString,
     NullIf,
     If,
     Trim,
@@ -108,6 +110,11 @@ enum F {
     HopNumberRange,
 }
 
+/// Whether a Text File Input NULL marker can be compared without ambiguous Unicode case conversion.
+pub fn supports_hop_text_null_marker(marker: &str) -> bool {
+    hop_text_file::supported_marker(marker)
+}
+
 /// Name, other accepted names, function, fewest and most arguments.
 const FUNCS: &[(&str, &[&str], F, usize, usize)] = &[
     (
@@ -118,6 +125,7 @@ const FUNCS: &[(&str, &[&str], F, usize, usize)] = &[
         64,
     ),
     ("hop_empty_to_null", &[], F::HopEmptyToNull, 1, 1),
+    ("hop_text_input_string", &[], F::HopTextInputString, 4, 4),
     ("null_if", &["nullif"], F::NullIf, 2, 2),
     ("if", &["iif"], F::If, 3, 3),
     ("trim", &[], F::Trim, 1, 1),
@@ -257,6 +265,7 @@ pub struct Func {
     pattern: Option<Vec<Pat>>,
     ranges: Option<Vec<hop_number_range::Rule>>,
     timezone: Option<chrono_tz::Tz>,
+    text_input: Option<(String, String, String)>,
     /// [`Func::data_type`] of the resolved arguments, so that it isn't
     /// worked out again for every row.
     ty: Option<DataType>,
@@ -307,6 +316,7 @@ impl Func {
             pattern: None,
             ranges: None,
             timezone: None,
+            text_input: None,
             ty: None,
         };
         match f {
@@ -314,6 +324,20 @@ impl Func {
                 if let Some(Expr::Lit(Value::Text(zone))) = args.first() {
                     func.timezone = zone.parse().ok();
                 }
+            }
+            F::HopTextInputString => {
+                let marker = lit(1, "NULL marker")?;
+                let default = lit(2, "default value")?;
+                let trim = lit(3, "trim mode")?;
+                if !hop_text_file::supported_marker(&marker) {
+                    return Err(
+                        "TextFileInput NULL marker has unsupported Unicode case behavior".into(),
+                    );
+                }
+                if !matches!(trim.as_str(), "none" | "left" | "right" | "both") {
+                    return Err("TextFileInput has an invalid trim setting".into());
+                }
+                func.text_input = Some((marker, default, trim));
             }
             F::HopNumberRange => func.ranges = Some(hop_number_range::compile(args)?),
             F::RegexReplace | F::RegexMatch | F::RegexExtract => {
@@ -356,7 +380,8 @@ impl Func {
             F::Coalesce => unify(&args.iter().collect::<Vec<_>>()),
             F::If => unify(&[&args[1], &args[2]]),
             F::NullIf | F::HopEmptyToNull => a(),
-            F::Trim
+            F::HopTextInputString
+            | F::Trim
             | F::Ltrim
             | F::Rtrim
             | F::Upper
@@ -533,6 +558,13 @@ impl Func {
                 Value::Text(s) if s.is_empty() => Value::Null,
                 value => value,
             },
+            F::HopTextInputString => {
+                let (marker, default, trim) = self
+                    .text_input
+                    .as_ref()
+                    .expect("prepared TextFileInput settings");
+                hop_text_file::convert(arg(0)?, marker, default, trim)?
+            }
             F::NullIf => {
                 let v = arg(0)?;
                 let same = crate::expr::Expr::Compare(

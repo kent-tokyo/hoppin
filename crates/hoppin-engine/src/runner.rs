@@ -1041,6 +1041,15 @@ fn prepare(
                 }
                 None => Endpoint::File(resolve_path(file, &opts.base_dir)),
                 Some(remote) => {
+                    if matches!(
+                        k,
+                        StepKind::CsvInput {
+                            missing_columns: Some(_),
+                            ..
+                        }
+                    ) {
+                        return Err("optional CSV input supports local paths only".into());
+                    }
                     let mut remote = remote?;
                     match &mut remote {
                         crate::remote::Remote::Web(w) => {
@@ -1599,6 +1608,8 @@ fn map_text(k: &StepKind, f: &mut impl FnMut(&str) -> String) -> StepKind {
             delimiter,
             enclosure,
             null_values,
+            missing_columns,
+            min_file_rows,
             header,
             window,
             headers,
@@ -1609,6 +1620,8 @@ fn map_text(k: &StepKind, f: &mut impl FnMut(&str) -> String) -> StepKind {
             delimiter: o(delimiter, f),
             enclosure: o(enclosure, f),
             null_values: null_values.clone(),
+            missing_columns: missing_columns.clone(),
+            min_file_rows: *min_file_rows,
             header: *header,
             headers: map_pairs(headers, f),
         },
@@ -2478,20 +2491,69 @@ pub(crate) fn open_source(
         ));
     }
     let path = input.path().expect("a file input");
+    let (missing_columns, minimum) = match &step.kind {
+        StepKind::CsvInput {
+            missing_columns,
+            min_file_rows,
+            ..
+        } => (missing_columns.as_ref(), *min_file_rows),
+        _ => (None, 0),
+    };
+    let empty = || -> Result<Box<dyn RecordSource>, String> {
+        if minimum > 0 {
+            return Err(format!(
+                "step `{}`: no input file arrived; at least {minimum} data rows per file required",
+                step.name
+            ));
+        }
+        Ok(Box::new(crate::flow::GridSource::new(
+            &step.name,
+            missing_columns.expect("optional schema"),
+            Vec::new(),
+            0,
+        )))
+    };
+    let wrap = |source: Box<dyn RecordSource>| -> Box<dyn RecordSource> {
+        if minimum == 0 {
+            source
+        } else {
+            Box::new(crate::multi::MinimumRowsSource::new(source, minimum))
+        }
+    };
     if !path.is_file() && crate::multi::is_pattern(path) {
-        // `売上_*.csv`: every matching file, in name order.
-        let files =
-            crate::multi::matching(path).map_err(|e| format!("step `{}`: {e}", step.name))?;
-        let sources = files
-            .iter()
-            .map(|f| open_file(step, f))
-            .collect::<Result<Vec<_>, _>>()?;
+        let files = if missing_columns.is_some() {
+            crate::multi::matching_optional(path)
+        } else {
+            crate::multi::matching(path)
+        }
+        .map_err(|e| format!("step `{}`: {e}", step.name))?;
+        if files.is_empty() {
+            return empty();
+        }
+        let mut sources = Vec::new();
+        for file in &files {
+            let source = open_file(step, file)?;
+            if minimum > 0 && source.schema().fields.is_empty() {
+                return Err(format!(
+                    "step `{}`: {} has no columns or data rows",
+                    step.name,
+                    file.display()
+                ));
+            }
+            sources.push(wrap(source));
+        }
         return Ok(Box::new(
             crate::multi::MultiSource::new(sources)
                 .map_err(|e| format!("step `{}`: {e}", step.name))?,
         ));
     }
-    open_file(step, path)
+    if missing_columns.is_some()
+        && !crate::workflow::checked_files(path, false)
+            .map_err(|e| format!("step `{}`: {e}", step.name))?
+    {
+        return empty();
+    }
+    open_file(step, path).map(wrap)
 }
 
 /// A file input step reading `path`.
@@ -3027,6 +3089,8 @@ pub fn read_output(step: &StepDef, path: &Path) -> Result<Box<dyn RecordSource>,
             ..
         } => StepKind::CsvInput {
             window: Default::default(),
+            missing_columns: None,
+            min_file_rows: 0,
             headers: Vec::new(),
             file: String::new(),
             encoding: encoding.clone(),

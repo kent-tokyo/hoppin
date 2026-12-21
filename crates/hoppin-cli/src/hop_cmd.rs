@@ -48,8 +48,8 @@ Options:
                variables count as defined. Can be given more than once.
   --generator-value  read legacy RowGenerator string values from <value>.
                Conflicting nullif or set_empty_string settings stop import.
-  --guard-csv  require at least one row in CSV outputs and fail child
-               pipelines on rejected rows.
+  --guard-csv  require at least one row in each matched CSV input file
+               and CSV output, and fail child pipelines on rejected rows.
   --fallback-policy FILE  stage and publish explicitly selected fallback pairs.
   --json       the report as JSON
   --param NAME=VALUE  a pipeline parameter, for both runs
@@ -406,6 +406,15 @@ fn import_definition(
                     return Err("cannot guard multiple outputs as one atomic publication".into());
                 }
                 for step in &mut i.definition.steps {
+                    if let hoppin_engine::definition::StepKind::CsvInput { min_file_rows, .. } =
+                        &mut step.kind
+                    {
+                        *min_file_rows = (*min_file_rows).max(1);
+                        i.notes.push(format!(
+                            "{}: require at least one parsed row per input CSV file",
+                            step.name
+                        ));
+                    }
                     if let hoppin_engine::definition::StepKind::CsvOutput { min_rows, .. } =
                         &mut step.kind
                     {

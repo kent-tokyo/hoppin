@@ -22,6 +22,15 @@ pub fn is_pattern(path: &Path) -> bool {
 /// The files matching `pattern` (`*` and `?` in the file name; the folder
 /// is taken as it is), sorted by name.
 pub fn matching(pattern: &Path) -> Result<Vec<PathBuf>, String> {
+    matching_impl(pattern, false)
+}
+
+/// Return an empty list for a missing match, but never suppress I/O errors.
+pub fn matching_optional(pattern: &Path) -> Result<Vec<PathBuf>, String> {
+    matching_impl(pattern, true)
+}
+
+fn matching_impl(pattern: &Path, allow_empty: bool) -> Result<Vec<PathBuf>, String> {
     let dir = match pattern.parent() {
         Some(d) if !d.as_os_str().is_empty() => d.to_path_buf(),
         _ => PathBuf::from("."),
@@ -35,29 +44,46 @@ pub fn matching(pattern: &Path) -> Result<Vec<PathBuf>, String> {
             .parent()
             .filter(|p| !p.as_os_str().is_empty())
             .unwrap_or_else(|| Path::new("."));
-        return matching_recursive(root, mask);
+        return matching_recursive(root, mask, allow_empty);
     }
     let entries = std::fs::read_dir(&dir)
         .map_err(|e| format!("cannot list the folder {}: {e}", dir.display()))?;
-    let mut files: Vec<PathBuf> = entries
-        .filter_map(|e| e.ok())
-        .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
-        .filter(|e| {
-            e.file_name()
-                .to_str()
-                .is_some_and(|n| crate::workflow::wildcard(mask, n))
-        })
-        .map(|e| e.path())
-        .collect();
+    let mut files = Vec::new();
+    for entry in entries {
+        let entry = entry.map_err(|e| format!("cannot read an entry in {}: {e}", dir.display()))?;
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else {
+            return Err(format!(
+                "cannot represent a filename in {} as UTF-8",
+                dir.display()
+            ));
+        };
+        if !crate::workflow::wildcard(mask, name) {
+            continue;
+        }
+        let kind = entry
+            .file_type()
+            .map_err(|e| format!("cannot inspect {}: {e}", entry.path().display()))?;
+        if kind.is_file() {
+            files.push(entry.path());
+        } else if kind.is_symlink() {
+            // An unreadable or dangling matched link is a fault, not a missing file.
+            let metadata = std::fs::metadata(entry.path())
+                .map_err(|e| format!("cannot inspect {}: {e}", entry.path().display()))?;
+            if metadata.is_file() {
+                files.push(entry.path());
+            }
+        }
+    }
     files.sort();
-    if files.is_empty() {
+    if files.is_empty() && !allow_empty {
         return Err(format!("no file in {} matches `{mask}`", dir.display()));
     }
     Ok(files)
 }
 
 /// Descend real directories only; do not follow symlinks or hide I/O errors.
-fn matching_recursive(root: &Path, mask: &str) -> Result<Vec<PathBuf>, String> {
+fn matching_recursive(root: &Path, mask: &str, allow_empty: bool) -> Result<Vec<PathBuf>, String> {
     // Hop reads a directly named file regardless of the folder mask.
     if root.is_file() {
         return Ok(vec![root.to_path_buf()]);
@@ -86,7 +112,7 @@ fn matching_recursive(root: &Path, mask: &str) -> Result<Vec<PathBuf>, String> {
         }
     }
     files.sort();
-    if files.is_empty() {
+    if files.is_empty() && !allow_empty {
         return Err(format!(
             "no file in {} or its subfolders matches `{mask}`",
             root.display()
@@ -233,6 +259,38 @@ impl RecordSource for MultiSource {
 mod tests {
     use super::*;
 
+    #[cfg(unix)]
+    #[test]
+    fn optional_masks_report_dangling_links_and_unrepresentable_names() {
+        let dir = std::env::temp_dir().join(format!("hoppin-multi-fault-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        assert!(matching_optional(&dir.join("*.csv")).unwrap().is_empty());
+        std::os::unix::fs::symlink("missing", dir.join("bad.csv")).unwrap();
+        assert!(
+            matching_optional(&dir.join("*.csv"))
+                .unwrap_err()
+                .contains("cannot inspect")
+        );
+        std::fs::remove_file(dir.join("bad.csv")).unwrap();
+        #[cfg(target_os = "linux")]
+        {
+            use std::os::unix::ffi::OsStringExt;
+            std::fs::write(
+                dir.join(std::ffi::OsString::from_vec(vec![
+                    0xff, b'.', b'c', b's', b'v',
+                ])),
+                "x",
+            )
+            .unwrap();
+            assert!(
+                matching_optional(&dir.join("*.csv"))
+                    .unwrap_err()
+                    .contains("UTF-8")
+            );
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     #[test]
     fn types_and_files() {
         use DataType::*;
@@ -311,5 +369,48 @@ mod recursive_tests {
                 .contains("cannot list")
         );
         std::fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+/// Enforces a minimum number of successfully parsed rows for one input file.
+pub struct MinimumRowsSource {
+    inner: Box<dyn RecordSource>,
+    minimum: u64,
+    rows: u64,
+}
+
+impl MinimumRowsSource {
+    pub fn new(inner: Box<dyn RecordSource>, minimum: u64) -> Self {
+        Self {
+            inner,
+            minimum,
+            rows: 0,
+        }
+    }
+}
+
+impl RecordSource for MinimumRowsSource {
+    fn schema(&self) -> &Schema {
+        self.inner.schema()
+    }
+    fn name(&self) -> String {
+        self.inner.name()
+    }
+    fn next_item(&mut self) -> Result<Option<Item>, DataError> {
+        match self.inner.next_item()? {
+            Some(item @ Item::Row(_)) => {
+                self.rows += 1;
+                Ok(Some(item))
+            }
+            Some(item) => Ok(Some(item)),
+            None if self.rows < self.minimum => Err(DataError::new(
+                Location::file(self.inner.name()),
+                format!(
+                    "input has {} parsed rows; at least {} required",
+                    self.rows, self.minimum
+                ),
+            )),
+            None => Ok(None),
+        }
     }
 }

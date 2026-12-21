@@ -253,6 +253,10 @@ pub enum StepKind {
         /// `None`: double quote; empty: quoting disabled; otherwise one ASCII byte.
         enclosure: Option<String>,
         null_values: Option<Vec<String>>,
+        /// Empty source schema when an optional local file is absent.
+        missing_columns: Option<Vec<String>>,
+        /// Minimum parsed data rows required in each input file.
+        min_file_rows: u64,
         /// `None`: detect.
         header: Option<bool>,
         window: RecordWindow,
@@ -1552,6 +1556,8 @@ pub fn step_keys(ty: &str) -> Option<&'static [&'static str]> {
             "delimiter",
             "enclosure",
             "null-values",
+            "missing-columns",
+            "min-file-rows",
             "header",
             "skip-leading",
             "skip-trailing",
@@ -1902,6 +1908,13 @@ fn parse_step(t: &Table, n: usize) -> Result<StepDef, String> {
                     Some(_) => Err(format!("{what}: `{key}` must be a nonnegative integer")),
                 }
             };
+            let missing_columns = get("missing-columns").map(|v| list(v, "missing-columns")).transpose()?;
+            if let Some(columns) = &missing_columns {
+                let unique: std::collections::BTreeSet<_> = columns.iter().collect();
+                if columns.is_empty() || columns.iter().any(String::is_empty) || unique.len() != columns.len() {
+                    return Err(format!("{what}: `missing-columns` must contain distinct nonempty names"));
+                }
+            }
             StepKind::CsvInput {
                 window: RecordWindow {
                     skip_leading: skip_records("skip-leading")?,
@@ -1912,6 +1925,12 @@ fn parse_step(t: &Table, n: usize) -> Result<StepDef, String> {
                 delimiter: opt("delimiter")?,
                 enclosure,
                 null_values: get("null-values").map(|v| list(v, "null-values")).transpose()?,
+                missing_columns,
+                min_file_rows: match get("min-file-rows") {
+                    None => 0,
+                    Some(Value::Integer(n)) if *n >= 0 => *n as u64,
+                    _ => return Err(format!("{what}: `min-file-rows` must be a nonnegative integer")),
+                },
                 header: match get("header") {
                     None => None,
                     Some(Value::Boolean(b)) => Some(*b),
@@ -3599,6 +3618,8 @@ impl PipelineDef {
                     delimiter,
                     enclosure,
                     null_values,
+                    missing_columns,
+                    min_file_rows,
                     header,
                     window,
                     headers,
@@ -3610,6 +3631,13 @@ impl PipelineDef {
                     if let Some(values) = null_values {
                         let listed = values.iter().map(|s| q(s)).collect::<Vec<_>>().join(", ");
                         let _ = writeln!(o, "null-values = [{listed}]");
+                    }
+                    if let Some(columns) = missing_columns {
+                        let listed = columns.iter().map(|s| q(s)).collect::<Vec<_>>().join(", ");
+                        let _ = writeln!(o, "missing-columns = [{listed}]");
+                    }
+                    if *min_file_rows > 0 {
+                        let _ = writeln!(o, "min-file-rows = {min_file_rows}");
                     }
                     if let Some(h) = header {
                         let _ = writeln!(o, "header = {h}");

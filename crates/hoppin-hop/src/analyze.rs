@@ -157,7 +157,7 @@ fn classify_warning(message: &str) -> WarningDetail {
         ("child_async_mismatch", "data")
     } else if message.ends_with(crate::import_wf::CHILD_TIMEOUT_NOTE) {
         ("child_timeout_mismatch", "data")
-    } else if message.ends_with(": TextFileInput uses declared field positions; empty fields become NULL, and literal NULL markers remain text. Short or long rows are rejected; verify whitespace-only values against Hop") {
+    } else if message.ends_with(": TextFileInput applies declared String fields in order using Hop's default empty-string setting. Short or long rows are rejected; verify other Hop settings and Unicode NULL marker case behavior") {
         ("text_input_semantics", "data")
     } else if message.ends_with(": TextFileInput encoding was not specified; Hoppin detects it while Hop uses its runtime default, so verify the file encoding") {
         ("text_input_encoding", "data")
@@ -1119,7 +1119,7 @@ mod tests {
             "review"
         );
         let text = classify_warning(
-            "read: TextFileInput uses declared field positions; empty fields become NULL, and literal NULL markers remain text. Short or long rows are rejected; verify whitespace-only values against Hop",
+            "read: TextFileInput applies declared String fields in order using Hop's default empty-string setting. Short or long rows are rejected; verify other Hop settings and Unicode NULL marker case behavior",
         );
         assert_eq!((text.code, text.impact), ("text_input_semantics", "data"));
         let encoding = classify_warning(

@@ -1094,6 +1094,8 @@ fn data_set_input(s: &Step, db: &DbCtx) -> Result<Vec<StepDef>, String> {
         kind: StepKind::CsvInput {
             window: Default::default(),
             null_values: None,
+            missing_columns: None,
+            min_file_rows: 0,
             file: rel.to_string_lossy().replace('\\', "/"),
             encoding: Some("utf-8".into()),
             delimiter: Some(",".into()),
@@ -1813,6 +1815,8 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
                 StepKind::CsvInput {
                     window: Default::default(),
                     null_values: None,
+                    missing_columns: None,
+                    min_file_rows: 0,
                     headers: Vec::new(),
                     file,
                     encoding: e.text_of("encoding").map(str::to_string),
@@ -1928,13 +1932,6 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
             if e.text_of("encoding").is_none() {
                 note("TextFileInput encoding was not specified; Hoppin detects it while Hop uses its runtime default, so verify the file encoding".into());
             }
-            if e.child("fields")
-                .into_iter()
-                .flat_map(|f| f.children_named("field"))
-                .any(|f| f.text_of("trim_type").is_some_and(|t| t != "none"))
-            {
-                note("TextFileInput trim uses Hoppin whitespace rules; compare non-ASCII whitespace with Hop".into());
-            }
             let mut steps = with_field_names(
                 s,
                 StepKind::CsvInput {
@@ -1943,6 +1940,15 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
                         skip_trailing,
                     },
                     null_values: Some(Vec::new()),
+                    missing_columns: if text_input_optional(e) {
+                        let count = e
+                            .child("fields")
+                            .map_or(0, |f| f.children_named("field").count());
+                        Some((1..=count).map(|i| format!("column_{i}")).collect())
+                    } else {
+                        None
+                    },
+                    min_file_rows: 0,
                     headers: Vec::new(),
                     file: file.clone(),
                     encoding: e.text_of("encoding").map(str::to_string),
@@ -1965,8 +1971,6 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
                 .child("fields")
                 .into_iter()
                 .flat_map(|f| f.children_named("field"))
-                .filter_map(|f| f.text_of("name"))
-                .map(|name| name.trim().trim_start_matches('\u{feff}').to_string())
                 .collect();
             if fields.is_empty() {
                 return Err(
@@ -1974,19 +1978,58 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
                         .into(),
                 );
             }
-            let columns = fields
-                .iter()
-                .map(|name| (name.clone(), format!("hop_empty_to_null({})", column(name))))
-                .collect();
-            steps.insert(
-                2,
-                StepDef {
-                    name: named(&s.name, "empty values"),
-                    kind: StepKind::Calc { columns },
+            // The dedicated function follows Hop's String NULL/default/trim
+            // order. Remove the generic trim emitted by with_field_names.
+            let trim_step = named(&s.name, "trim");
+            steps.retain(|step| step.name != trim_step);
+            let mut columns = Vec::new();
+            let mut repeated = Vec::new();
+            for field in fields {
+                let name = field
+                    .text_of("name")
+                    .ok_or("TextFileInput field has no name")?
+                    .trim()
+                    .trim_start_matches('\u{feff}');
+                let nullif = field.raw_text_of("nullif").unwrap_or("");
+                let ifnull = field.raw_text_of("ifnull").unwrap_or("");
+                let trim = field.text_of("trim_type").unwrap_or("none");
+                columns.push((
+                    name.to_string(),
+                    format!(
+                        "hop_text_input_string({}, {}, {}, {})",
+                        column(name),
+                        literal(nullif, "String"),
+                        literal(ifnull, "String"),
+                        literal(trim, "String")
+                    ),
+                ));
+                if yes(field, "repeat") == Some(true) {
+                    repeated.push(hoppin_engine::repeat::RepeatColumn {
+                        to: name.to_string(),
+                        from: name.to_string(),
+                        take: hoppin_engine::repeat::Take::NotNull,
+                    });
+                }
+            }
+            steps.push(StepDef {
+                name: named(&s.name, "string values"),
+                kind: StepKind::Calc { columns },
+                note: None,
+            });
+            if !repeated.is_empty() {
+                steps.push(StepDef {
+                    name: named(&s.name, "repeat fields"),
+                    kind: StepKind::Repeat {
+                        group: Vec::new(),
+                        columns: repeated,
+                    },
                     note: None,
-                },
-            );
-            note("TextFileInput uses declared field positions; empty fields become NULL, and literal NULL markers remain text. Short or long rows are rejected; verify whitespace-only values against Hop".into());
+                });
+            }
+            if text_input_optional(e) {
+                note("TextFileInput optional local paths produce zero rows when absent; without guarded output a downstream output may replace earlier data".into());
+            }
+            note("TextFileInput applies declared String fields in order using Hop's default empty-string setting. Short or long rows are rejected; verify other Hop settings and Unicode NULL marker case behavior".into());
             Ok(steps)
         }
         "JsonInput" | "YamlInput" => {
@@ -3536,6 +3579,17 @@ fn excel_column_name(mut column: u32) -> String {
 #[path = "text_input_safety_tests.rs"]
 mod text_input_safety_tests;
 
+fn text_input_optional(e: &Element) -> bool {
+    let files: Vec<_> = match e.child("files") {
+        Some(fs) => fs.children_named("file").collect(),
+        None => e.child("file").into_iter().collect(),
+    };
+    files
+        .iter()
+        .flat_map(|file| file.children_named("file_required"))
+        .any(|node| node.text.trim().eq_ignore_ascii_case("N"))
+}
+
 fn validate_text_file_input(e: &Element) -> Result<(), String> {
     let enabled = |name| yes(e, name) == Some(true);
     let nonempty = |node: &Element, name| node.text_of(name).is_some();
@@ -3649,10 +3703,12 @@ fn validate_text_file_input(e: &Element) -> Result<(), String> {
         {
             return Err("TextFileInput exclusion masks are not supported".into());
         }
-        if f.children_named("file_required")
-            .any(|n| !n.text.trim().is_empty() && !n.text.trim().eq_ignore_ascii_case("Y"))
-        {
-            return Err("TextFileInput optional or dynamic file_required is not supported".into());
+        if f.children_named("file_required").any(|n| {
+            !n.text.trim().is_empty()
+                && !n.text.trim().eq_ignore_ascii_case("Y")
+                && !n.text.trim().eq_ignore_ascii_case("N")
+        }) {
+            return Err("TextFileInput dynamic or unknown file_required is not supported".into());
         }
         if f.text_of("compression")
             .is_some_and(|c| !c.eq_ignore_ascii_case("None"))
@@ -3685,12 +3741,20 @@ fn validate_text_file_input(e: &Element) -> Result<(), String> {
                 "TextFileInput field {name:?}: formatted string conversion is not supported"
             ));
         }
-        if field.raw_text_of("nullif").is_some()
-            || field.raw_text_of("ifnull").is_some()
-            || yes(field, "repeat") == Some(true)
+        if let Some(marker) = field.raw_text_of("nullif")
+            && (!hoppin_engine::funcs::supports_hop_text_null_marker(marker)
+                || marker.contains("${"))
         {
             return Err(format!(
-                "TextFileInput field {name:?}: NULL markers, defaults or repeat are not supported"
+                "TextFileInput field {name:?}: NULL marker must be fixed and have supported case behavior"
+            ));
+        }
+        if field
+            .raw_text_of("ifnull")
+            .is_some_and(|value| value.contains("${"))
+        {
+            return Err(format!(
+                "TextFileInput field {name:?}: variable default is not supported"
             ));
         }
         if field

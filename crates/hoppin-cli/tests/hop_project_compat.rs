@@ -322,3 +322,69 @@ fn text_input_unsupported_filter_blocks_dry_run_without_writing() {
     );
     assert!(!dir.join("input.hoppin.toml").exists());
 }
+
+#[test]
+fn guarded_multifile_input_requires_each_file_to_have_a_data_row() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    std::fs::create_dir(dir.join("arrivals")).unwrap();
+    std::fs::write(dir.join("arrivals/a.csv"), "code\n00123\n").unwrap();
+    std::fs::write(dir.join("arrivals/b.csv"), "code\n").unwrap();
+    std::fs::write(dir.join("output.csv"), "old\n").unwrap();
+    std::fs::write(dir.join("input.hpl"), r#"<pipeline><info><name>check</name></info><order>
+    <hop><from>source</from><to>output</to><enabled>Y</enabled></hop></order>
+    <transform><name>source</name><type>TextFileInput2</type><separator>,</separator><header>Y</header><encoding>UTF-8</encoding>
+    <file><name>arrivals</name><filemask>.*\.csv</filemask><file_required>Y</file_required></file>
+    <fields><field><name>code</name><type>String</type></field></fields></transform>
+    <transform><name>output</name><type>TextFileOutput</type><separator>,</separator><header>Y</header>
+    <file><name>output.csv</name><extention/></file></transform></pipeline>"#).unwrap();
+    let dry = cli(
+        dir,
+        &[
+            "hop",
+            "import",
+            "--guard-csv",
+            "--dry-run",
+            "--json",
+            "input.hpl",
+        ],
+    );
+    assert!(dry.status.success(), "{:?}", read_json(&dry));
+    assert!(read_json(&dry).to_string().contains("per input CSV file"));
+    assert!(!dir.join("input.hoppin.toml").exists());
+    let imported = cli(dir, &["hop", "import", "--guard-csv", "input.hpl"]);
+    assert!(
+        imported.status.success(),
+        "{}",
+        String::from_utf8_lossy(&imported.stderr)
+    );
+    assert!(
+        std::fs::read_to_string(dir.join("input.hoppin.toml"))
+            .unwrap()
+            .contains("min-file-rows = 1")
+    );
+    for contents in ["code\n", ""] {
+        std::fs::write(dir.join("arrivals/b.csv"), contents).unwrap();
+        let failed = cli(dir, &["run", "input.hoppin.toml"]);
+        assert!(
+            !failed.status.success(),
+            "{}",
+            String::from_utf8_lossy(&failed.stdout)
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.join("output.csv")).unwrap(),
+            "old\n"
+        );
+    }
+    std::fs::write(dir.join("arrivals/b.csv"), "code\n00456\n").unwrap();
+    let success = cli(dir, &["run", "input.hoppin.toml"]);
+    assert!(
+        success.status.success(),
+        "{}",
+        String::from_utf8_lossy(&success.stderr)
+    );
+    assert_eq!(
+        std::fs::read_to_string(dir.join("output.csv")).unwrap(),
+        "code\n00123\n00456\n"
+    );
+}

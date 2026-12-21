@@ -352,6 +352,13 @@ impl Policy {
                 return Err("fallback output URI changed during import".into());
             }
             for step in &mut def.steps {
+                if let StepKind::CsvInput { min_file_rows, .. } = &mut step.kind {
+                    *min_file_rows = (*min_file_rows).max(1);
+                    notes.push(format!(
+                        "{}: require at least one parsed row per input CSV file",
+                        step.name
+                    ));
+                }
                 if let StepKind::CsvOutput { file, min_rows, .. } = &mut step.kind {
                     *file = format!("${{{OUTPUT}}}");
                     *min_rows = (*min_rows).max(1);
