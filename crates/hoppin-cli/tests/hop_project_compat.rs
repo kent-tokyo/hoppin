@@ -64,6 +64,46 @@ fn read_json(output: &Output) -> serde_json::Value {
 }
 
 #[test]
+fn ordered_row_status_failure_stops_parent_workflow_and_preserves_output() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    std::fs::write(dir.join("project-config.json"), "{}").unwrap();
+    std::fs::write(dir.join("ready.flag"), "").unwrap();
+    std::fs::write(dir.join("sample_workflow.hwf"), FLOW).unwrap();
+    std::fs::write(dir.join("sample.hpl"), r#"<pipeline><info><name>sample</name></info><order>
+    <hop><from>source</from><to>check</to><enabled>Y</enabled></hop>
+    <hop><from>check</from><to>output</to><enabled>Y</enabled></hop></order>
+    <transform><name>source</name><type>CSVInput</type><filename>input.csv</filename><header>Y</header><separator>,</separator><encoding>UTF-8</encoding>
+      <fields><field><name>ym</name><type>String</type></field><field><name>code</name><type>String</type></field></fields></transform>
+    <transform><name>check</name><type>ScriptValueMod</type><jsScripts><jsScript><jsScript_type>0</jsScript_type><jsScript_script><![CDATA[
+      var i = rowMeta.indexOfValue('ym');
+      if (row[i] == null || row[i] == '') pipeline_Status = ERROR_PIPELINE;
+      else if (row[i] == 'footer') pipeline_Status = SKIP_PIPELINE;
+      else pipeline_Status = CONTINUE_PIPELINE;
+    ]]></jsScript_script></jsScript></jsScripts><fields/></transform>
+    <transform><name>output</name><type>TextFileOutput</type><separator>,</separator><header>Y</header>
+      <file><name>sample-output.csv</name><extention/></file></transform></pipeline>"#).unwrap();
+    let imported = cli(dir, &["hop", "import", "--guard-csv", "--json", "."]);
+    assert!(imported.status.success(), "{}", read_json(&imported));
+    let good = format!("ym,code\n{}footer,last\n", "2024/02/29,00123\n".repeat(99));
+    std::fs::write(dir.join("input.csv"), &good).unwrap();
+    let passed = cli(dir, &["run", "--json", "sample_workflow.hoppin.toml"]);
+    assert!(passed.status.success(), "{}", read_json(&passed));
+    assert!(read_json(&passed).to_string().contains("done"));
+    std::fs::write(dir.join("sample-output.csv"), "old\n").unwrap();
+    std::fs::write(dir.join("input.csv"), format!("{good},bad\n")).unwrap();
+    let failed = cli(dir, &["run", "--json", "sample_workflow.hoppin.toml"]);
+    assert!(!failed.status.success(), "{}", read_json(&failed));
+    let report = read_json(&failed).to_string();
+    assert!(report.contains("failed"), "{report}");
+    assert!(!report.contains("\"name\":\"done\""), "{report}");
+    assert_eq!(
+        std::fs::read_to_string(dir.join("sample-output.csv")).unwrap(),
+        "old\n"
+    );
+}
+
+#[test]
 fn appendix_imports_and_runs_both_selection_modes_and_workflow_outcomes() {
     let temp = tempfile::tempdir().unwrap();
     let dir = temp.path();

@@ -254,27 +254,12 @@ pub fn convert(
                         _ => description.to_string(),
                     });
                 }
-                if s.type_id == "ScriptValueMod"
-                    && v.len() == 3
-                    && matches!(v[0].kind, StepKind::Filter { .. })
-                    && matches!(v[1].kind, StepKind::Abort { .. })
-                    && matches!(v[2].kind, StepKind::Pass)
-                {
-                    for (target, route) in [(&v[1], Route::True), (&v[2], Route::False)] {
-                        hops.push(HopDef {
-                            from: v[0].name.clone(),
-                            to: target.name.clone(),
-                            when: route,
-                        });
-                    }
-                } else {
-                    for w in v.windows(2) {
-                        hops.push(HopDef {
-                            from: w[0].name.clone(),
-                            to: w[1].name.clone(),
-                            when: Route::Rows,
-                        });
-                    }
+                for w in v.windows(2) {
+                    hops.push(HopDef {
+                        from: w[0].name.clone(),
+                        to: w[1].name.clone(),
+                        when: Route::Rows,
+                    });
                 }
                 spans.insert(s.name.as_str(), (first, main, last));
                 steps.append(&mut v);
@@ -5654,37 +5639,15 @@ fn script_values(s: &Step, note: &mut dyn FnMut(String)) -> Result<Vec<StepDef>,
                 "row status script with field additions, renames or casts is not translated".into(),
             );
         }
-        let selected = if control.error_when_true {
-            control.condition
-        } else {
-            format!("not ({})", control.condition)
-        };
-        let condition = if control.skip {
-            format!("not ({selected})")
-        } else {
-            selected
-        };
-        let mut steps = vec![StepDef {
-            name: named(&s.name, "status check"),
-            kind: StepKind::Filter { condition },
-            note: None,
-        }];
-        if !control.skip {
-            steps.push(StepDef {
-                name: named(&s.name, "error"),
-                kind: StepKind::Abort {
-                    threshold: 0,
-                    message: Some("ScriptValueMod set ERROR_PIPELINE".into()),
-                },
-                note: None,
-            });
-        }
-        steps.push(StepDef {
+        return Ok(vec![StepDef {
             name: s.name.clone(),
-            kind: StepKind::Pass,
+            kind: StepKind::HopRowStatus {
+                cases: control.cases,
+                otherwise: control.otherwise,
+                string_fields: control.string_fields,
+            },
             note: None,
-        });
-        return Ok(steps);
+        }]);
     }
     let (assignments, notes) = crate::js::translate(&script)?;
     for n in notes {

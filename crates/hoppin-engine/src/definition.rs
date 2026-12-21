@@ -467,6 +467,12 @@ pub enum StepKind {
     Filter {
         condition: String,
     },
+    /// Ordered Apache Hop JavaScript status decisions.
+    HopRowStatus {
+        cases: Vec<(String, String)>,
+        otherwise: String,
+        string_fields: Vec<String>,
+    },
     /// Set columns from expressions (see [`crate::expr`]); new columns are
     /// added at the end.
     Calc {
@@ -966,6 +972,7 @@ impl StepKind {
             StepKind::Constant { .. } => "constant",
             StepKind::Cast { .. } => "cast",
             StepKind::Filter { .. } => "filter",
+            StepKind::HopRowStatus { .. } => "hop-row-status",
             StepKind::Calc { .. } => "calc",
             StepKind::Map { .. } => "map",
             StepKind::IfNull { .. } => "if-null",
@@ -1109,6 +1116,7 @@ impl StepKind {
                 | StepKind::SetVariables { .. }
                 | StepKind::ToResult
                 | StepKind::Filter { .. }
+                | StepKind::HopRowStatus { .. }
                 | StepKind::Http(_)
                 | StepKind::RunEach(_)
                 | StepKind::KafkaOutput(_)
@@ -1644,6 +1652,7 @@ pub fn step_keys(ty: &str) -> Option<&'static [&'static str]> {
         "csv-fields" => &["columns", "header"],
         "hop-field-split" => &["column", "separator", "enclosure", "escape", "into", "keep"],
         "filter" => &["condition"],
+        "hop-row-status" => &["cases", "otherwise", "string-fields"],
         "calc" => &["columns"],
         "map" => &["column", "to", "values", "default"],
         "if-null" => &["columns", "all"],
@@ -2340,6 +2349,27 @@ fn parse_step(t: &Table, n: usize) -> Result<StepDef, String> {
                 text(req("condition")?, "condition").map_err(|e| format!("{what}: {e}"))?;
             crate::expr::parse(&condition).map_err(|e| format!("{what}: condition: {e}"))?;
             StepKind::Filter { condition }
+        }
+        "hop-row-status" => {
+            let allowed = |value: &str| matches!(value, "continue" | "skip" | "error");
+            let otherwise = text(req("otherwise")?, "otherwise")?;
+            if !allowed(&otherwise) { return Err(format!("{what}: otherwise must be continue, skip, or error")); }
+            let rows = req("cases")?.as_array().ok_or_else(|| format!("{what}: cases must be an array"))?;
+            if rows.is_empty() || rows.len() > 64 { return Err(format!("{what}: cases must contain 1 to 64 decisions")); }
+            let mut cases = Vec::new();
+            for row in rows {
+                let table = row.as_table().ok_or_else(|| format!("{what}: each case must be a table"))?;
+                if table.keys().any(|k| !matches!(k.as_str(), "condition" | "status")) { return Err(format!("{what}: unknown case field")); }
+                let condition = text(table.get("condition").ok_or("case needs condition")?, "condition")?;
+                let status = text(table.get("status").ok_or("case needs status")?, "status")?;
+                if !allowed(&status) { return Err(format!("{what}: invalid case status")); }
+                crate::expr::parse(&condition).map_err(|e| format!("{what}: condition: {e}"))?;
+                cases.push((condition, status));
+            }
+            let string_fields = get("string-fields").map(|v| list(v, "string-fields")).transpose()?.unwrap_or_default();
+            let unique: std::collections::BTreeSet<_> = string_fields.iter().collect();
+            if unique.len() != string_fields.len() || string_fields.iter().any(String::is_empty) { return Err(format!("{what}: string-fields must have distinct nonempty names")); }
+            StepKind::HopRowStatus { cases, otherwise, string_fields }
         }
         "calc" => {
             let columns = columns_pairs()?;
@@ -3929,6 +3959,29 @@ impl PipelineDef {
                 }
                 StepKind::Filter { condition } => {
                     let _ = writeln!(o, "condition = {}", q(condition));
+                }
+                StepKind::HopRowStatus {
+                    cases,
+                    otherwise,
+                    string_fields,
+                } => {
+                    let entries = cases
+                        .iter()
+                        .map(|(condition, status)| {
+                            format!("{{ condition = {}, status = {} }}", q(condition), q(status))
+                        })
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    let _ = writeln!(o, "cases = [{entries}]");
+                    let _ = writeln!(o, "otherwise = {}", q(otherwise));
+                    if !string_fields.is_empty() {
+                        let entries = string_fields
+                            .iter()
+                            .map(|name| q(name))
+                            .collect::<Vec<_>>()
+                            .join(", ");
+                        let _ = writeln!(o, "string-fields = [{entries}]");
+                    }
                 }
                 StepKind::Calc { columns } => table(&mut o, columns),
                 StepKind::Map {

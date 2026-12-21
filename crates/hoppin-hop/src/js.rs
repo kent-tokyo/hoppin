@@ -82,9 +82,9 @@ pub fn translate(script: &str) -> Result<(Vec<Assignment>, Vec<String>), String>
 /// A restricted row-status script. Unknown operations are never discarded.
 #[derive(Debug, PartialEq, Eq)]
 pub struct RowStatus {
-    pub condition: String,
-    pub error_when_true: bool,
-    pub skip: bool,
+    pub cases: Vec<(String, String)>,
+    pub otherwise: String,
+    pub string_fields: Vec<String>,
 }
 
 /// Parse a complete rowMeta lookup and conditional status script. Predicates
@@ -194,45 +194,69 @@ pub fn row_status(script: &str) -> Result<Option<RowStatus>, String> {
     {
         return Err("row status: undefined comparisons are not supported".into());
     }
-    let expression = p.expr().map_err(|_| "row status: unsupported condition")?;
-    if !p.eat_op(")") {
-        return Err("row status: condition is not closed".into());
-    }
-    fn null_condition(e: &E, fields: &[(String, String)]) -> Result<String, String> {
+    fn condition(
+        e: &E,
+        fields: &[(String, String)],
+        string_fields: &mut Vec<String>,
+    ) -> Result<String, String> {
         match e {
             E::Bin(op, a, b) if op == "&&" || op == "||" => Ok(format!(
                 "({}) {} ({})",
-                null_condition(a, fields)?,
+                condition(a, fields, string_fields)?,
                 if op == "&&" { "and" } else { "or" },
-                null_condition(b, fields)?
+                condition(b, fields, string_fields)?
             )),
-            E::Not(value) => Ok(format!("not ({})", null_condition(value, fields)?)),
+            E::Not(value) => Ok(format!(
+                "not ({})",
+                condition(value, fields, string_fields)?
+            )),
             E::Bin(op, a, b) if matches!(op.as_str(), "==" | "!=" | "===" | "!==") => {
-                let field = match (&**a, &**b) {
-                    (E::Word(field), E::Lit("null")) | (E::Lit("null"), E::Word(field)) => field,
-                    _ => {
-                        return Err("row status: only column/null comparisons are supported".into());
-                    }
+                let (field, constant) = match (&**a, &**b) {
+                    (E::Word(field), value @ (E::Lit("null") | E::Str(_))) => (field, value),
+                    (value @ (E::Lit("null") | E::Str(_)), E::Word(field)) => (field, value),
+                    _ => return Err(
+                        "row status: only column/null or column/string comparisons are supported"
+                            .into(),
+                    ),
                 };
                 let field_index = field
                     .strip_prefix("__hoppin_row_field_")
                     .and_then(|value| value.parse::<usize>().ok())
                     .filter(|index| *index < fields.len())
                     .ok_or("row status: condition must use row[lookup]")?;
-                Ok(format!(
-                    "{} is {}null",
-                    column(&fields[field_index].1),
-                    if op == "!=" || op == "!==" {
-                        "not "
-                    } else {
-                        ""
+                let field = &fields[field_index].1;
+                // Column names were checked for backticks above. Always quote
+                // them, including numeric or keyword-only names.
+                let col = format!("`{field}`");
+                let negative = op == "!=" || op == "!==";
+                match constant {
+                    E::Lit("null") => Ok(format!(
+                        "{col} is {}null",
+                        if negative { "not " } else { "" }
+                    )),
+                    E::Str(value) => {
+                        if value.contains("${") {
+                            return Err(
+                                "row status: variables inside text literals are not supported"
+                                    .into(),
+                            );
+                        }
+                        if !string_fields.contains(field) {
+                            string_fields.push(field.clone());
+                        }
+                        let eq = format!("({col} is not null and {col} = {})", quote(value)?);
+                        if negative {
+                            Ok(format!("not {eq}"))
+                        } else {
+                            Ok(eq)
+                        }
                     }
-                ))
+                    _ => unreachable!(),
+                }
             }
             _ => Err("row status: unsupported condition".into()),
         }
     }
-    let condition = null_condition(&expression, &fields)?;
     fn status(p: &mut Parser) -> Result<String, String> {
         p.skip_separators();
         let braced = p.eat_op("{");
@@ -240,42 +264,53 @@ pub fn row_status(script: &str) -> Result<Option<RowStatus>, String> {
         if !p.eat_word("pipeline_Status") || !p.eat_op("=") {
             return Err("row status: expected a status assignment".into());
         }
-        let Some(Tok::Word(value)) = p.next() else {
-            return Err("row status: expected a status value".into());
+        let value = match p.next() {
+            Some(Tok::Word(value)) => match value.as_str() {
+                "CONTINUE_PIPELINE" => "continue",
+                "SKIP_PIPELINE" => "skip",
+                "ERROR_PIPELINE" => "error",
+                _ => return Err("row status: unsupported status".into()),
+            },
+            _ => return Err("row status: expected a status value".into()),
         };
-        if !matches!(
-            value.as_str(),
-            "CONTINUE_PIPELINE" | "SKIP_PIPELINE" | "ERROR_PIPELINE"
-        ) {
-            return Err("row status: unsupported status".into());
-        }
         p.skip_separators();
         if braced && !p.eat_op("}") {
             return Err("row status: expected the end of the status block".into());
         }
         p.skip_separators();
-        Ok(value)
+        Ok(value.into())
     }
-    let yes = status(&mut p)?;
-    let no = if p.eat_word("else") {
-        status(&mut p)?
-    } else {
-        "CONTINUE_PIPELINE".into()
+    let mut cases = Vec::new();
+    let mut string_fields = Vec::new();
+    let otherwise = loop {
+        let expression = p.expr().map_err(|_| "row status: unsupported condition")?;
+        if !p.eat_op(")") {
+            return Err("row status: condition is not closed".into());
+        }
+        let condition = condition(&expression, &fields, &mut string_fields)?;
+        cases.push((condition, status(&mut p)?));
+        if cases.len() > 64 {
+            return Err("row status: at most 64 conditions are supported".into());
+        }
+        if !p.eat_word("else") {
+            break "continue".to_string();
+        }
+        p.skip_separators();
+        if p.eat_word("if") {
+            if !p.eat_op("(") {
+                return Err("row status: expected ( after else if".into());
+            }
+        } else {
+            break status(&mut p)?;
+        }
     };
     if p.peek().is_some() {
         return Err("row status: additional script statements are not translated".into());
     }
-    let (action, when_true) = if no == "CONTINUE_PIPELINE" && yes != "CONTINUE_PIPELINE" {
-        (yes, true)
-    } else if yes == "CONTINUE_PIPELINE" && no != "CONTINUE_PIPELINE" {
-        (no, false)
-    } else {
-        return Err("row status: one branch must continue and the other must skip or fail".into());
-    };
     Ok(Some(RowStatus {
-        condition,
-        error_when_true: when_true,
-        skip: action == "SKIP_PIPELINE",
+        cases,
+        otherwise,
+        string_fields,
     }))
 }
 
@@ -965,12 +1000,40 @@ mod tests {
     }
 
     #[test]
+    fn row_status_supports_ordered_text_and_null_decisions() {
+        let script = "var i = rowMeta.indexOfValue('1'); if (row[i] == null) pipeline_Status = ERROR_PIPELINE; else if (row[i] === '') pipeline_Status = SKIP_PIPELINE; else if ('footer' != row[i]) pipeline_Status = CONTINUE_PIPELINE; else pipeline_Status = SKIP_PIPELINE;";
+        let parsed = row_status(script).unwrap().unwrap();
+        assert_eq!(parsed.cases.len(), 3);
+        assert_eq!(parsed.string_fields, ["1"]);
+        assert_eq!(parsed.otherwise, "skip");
+        assert!(parsed.cases[0].0.contains("`1` is null"));
+        assert!(parsed.cases[1].0.contains("`1` = ''"));
+        assert!(parsed.cases[2].0.starts_with("not "));
+        let both_noncontinue = row_status("var i = rowMeta.indexOfValue('ym'); if (row[i] == null) pipeline_Status = SKIP_PIPELINE; else pipeline_Status = ERROR_PIPELINE;").unwrap().unwrap();
+        assert_eq!(both_noncontinue.cases[0].1, "skip");
+        assert_eq!(both_noncontinue.otherwise, "error");
+        let no_op = row_status("var i = rowMeta.indexOfValue('ym'); if (row[i] == null) pipeline_Status = CONTINUE_PIPELINE;").unwrap().unwrap();
+        assert_eq!(no_op.cases[0].1, "continue");
+        assert_eq!(no_op.otherwise, "continue");
+        let mut too_many = "var i = rowMeta.indexOfValue('ym'); if (row[i] == null) pipeline_Status = SKIP_PIPELINE;".to_string();
+        for _ in 0..64 {
+            too_many.push_str(" else if (row[i] == null) pipeline_Status = SKIP_PIPELINE;");
+        }
+        assert!(row_status(&too_many).unwrap_err().contains("64"));
+        for bad in [
+            "var i = rowMeta.indexOfValue('ym'); if (row[i] == 0) pipeline_Status = SKIP_PIPELINE;",
+            "var i = rowMeta.indexOfValue('ym'); if (row[i] == '${SECRET}') pipeline_Status = SKIP_PIPELINE;",
+            "var i = rowMeta.indexOfValue('ym'); if (row[i] == 'x') pipeline_Status = SKIP_PIPELINE; else if (row[i] == 'y') pipeline_Status = ERROR_PIPELINE; notify();",
+        ] {
+            assert!(row_status(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
     fn row_status_rejects_unrecognized_or_effectful_scripts() {
         for script in [
             "var i = rowMeta.indexOfValue('ym'); if (row[i] == undefined) pipeline_Status = ERROR_PIPELINE;",
-            "var i = rowMeta.indexOfValue('ym'); if (row[i] == '') pipeline_Status = SKIP_PIPELINE;",
             "var i = rowMeta.indexOfValue('ym'); if (row[i] == null) { pipeline_Status = ERROR_PIPELINE; } ym = 'changed';",
-            "var i = rowMeta.indexOfValue('ym'); if (row[i] == null) { pipeline_Status = SKIP_PIPELINE; } else { pipeline_Status = ERROR_PIPELINE; }",
             "var i = rowMeta.indexOfValue('ym'); if (row[j] == null) pipeline_Status = ERROR_PIPELINE;",
             "var ym = rowMeta.indexOfValue('ym'); if (ym == null) pipeline_Status = ERROR_PIPELINE;",
             "var pipeline_Status = rowMeta.indexOfValue('ym'); if (row[pipeline_Status] == null) pipeline_Status = ERROR_PIPELINE;",
@@ -978,7 +1041,6 @@ mod tests {
             "var i = rowMeta.indexOfValue('ym'); if (__hoppin_row_field_0 == null) pipeline_Status = ERROR_PIPELINE;",
             "var i = rowMeta.indexOfValue('ym'); var i = rowMeta.indexOfValue('other'); if (row[i] == null) pipeline_Status = ERROR_PIPELINE;",
             "var i = rowMeta.indexOfValue('ym'); if (row[i] == null) pipeline_Status = OTHER_STATUS;",
-            "var i = rowMeta.indexOfValue('ym'); if (row[i] == null) pipeline_Status = CONTINUE_PIPELINE;",
             "var i = rowMeta.indexOfValue('a`b'); if (row[i] == null) pipeline_Status = ERROR_PIPELINE;",
             r"var i = rowMeta.indexOfValue('\u0079m'); if (row[i] == null) pipeline_Status = ERROR_PIPELINE;",
             "var i = rowMeta.indexOfValue('ym'); if (row[i] == null) pipeline_Status = ERROR_PIPELINE; /*",

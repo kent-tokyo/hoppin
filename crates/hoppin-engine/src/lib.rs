@@ -22,6 +22,7 @@ pub mod flow;
 pub mod funcs;
 mod graph;
 pub mod hop_field_split;
+pub mod hop_row_status;
 pub mod http;
 pub mod if_null_type;
 pub mod incremental;
