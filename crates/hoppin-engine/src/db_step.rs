@@ -214,8 +214,8 @@ struct RecvSource {
     name: String,
     /// `db-output`: convert text to the target's column types.
     types: Vec<ColumnType>,
-    /// Check already-typed numbers when a recoverable upsert requires exact values.
-    strict_numeric: bool,
+    /// Check already-typed values when a recoverable upsert requires exact values.
+    strict_values: bool,
     sqlite_lossless: bool,
     float32_columns: Vec<bool>,
     done: bool,
@@ -230,7 +230,7 @@ impl RecvSource {
                 schema,
                 name,
                 types: Vec::new(),
-                strict_numeric: false,
+                strict_values: false,
                 sqlite_lossless: false,
                 float32_columns: Vec::new(),
                 done: false,
@@ -273,7 +273,7 @@ impl RecordSource for RecvSource {
                     let raw = match row.values.get(i) {
                         Some(Value::Text(text)) => Some(text.clone()),
                         Some(value @ (Value::Int(_) | Value::Decimal(_) | Value::Float(_)))
-                            if self.strict_numeric
+                            if self.strict_values
                                 && matches!(
                                     ty,
                                     ColumnType::Integer
@@ -283,11 +283,17 @@ impl RecordSource for RecvSource {
                         {
                             Some(value.to_string())
                         }
+                        Some(value @ (Value::Date(_) | Value::Timestamp(_)))
+                            if self.strict_values
+                                && matches!(ty, ColumnType::Date | ColumnType::Timestamp) =>
+                        {
+                            Some(value.to_string())
+                        }
                         _ => None,
                     };
                     if let Some(raw) = raw {
                         let converted = coerce(*ty, &raw).and_then(|value| {
-                            if self.strict_numeric
+                            if self.strict_values
                                 && (matches!(ty, ColumnType::Float)
                                     || (self.sqlite_lossless && matches!(ty, ColumnType::Decimal { .. })))
                                 && let Value::Decimal(number) = &value
@@ -822,7 +828,7 @@ async fn load(
                 .map_or(ColumnType::Other, |(_, t)| *t)
         })
         .collect();
-    source.strict_numeric = how.skip_unchanged;
+    source.strict_values = how.skip_unchanged;
     source.sqlite_lossless = how.skip_unchanged && d == Dialect::Sqlite;
     if how.skip_unchanged {
         let defs = db

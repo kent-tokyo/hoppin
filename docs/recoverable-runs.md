@@ -151,7 +151,8 @@ This may require disk space proportional to the input and a large database
 transaction. Ensure the source database provides a consistent statement view.
 
 Typed numeric values are checked against the destination integer or decimal
-column before commit. Decimal values must survive any binary-float conversion
+column before commit. A timestamp cannot be written to a date column unless
+its time is midnight. Decimal values must survive any binary-float conversion
 without changing their decimal round-trip; a 32-bit float must also preserve the
 value when narrowed. Values that would be rounded are rejected rather than
 silently stored differently. This check also applies to atomic lookback upserts.
