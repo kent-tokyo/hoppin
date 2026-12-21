@@ -7,6 +7,7 @@
 //!
 //! The API is a thin layer over the other crates:
 //!
+//! - `POST /api/compare-csv`: stream two CSV files for field or key comparison
 //! - `GET  /api/health`: version
 //! - `GET  /metrics`: process-local Prometheus run metrics
 //! - `POST /api/inspect?name=<file name>[&encoding=..][&lang=..][&delimiter=..]`
@@ -61,6 +62,7 @@
 //! content type, so other web sites cannot use the API.
 
 mod column_lineage;
+mod compare_csv;
 pub mod connections;
 pub mod db;
 pub mod excel;
@@ -143,6 +145,10 @@ fn router_with_history(options: Options, history_required: bool) -> Router {
         .route("/api/replace/plan", post(replace_plan))
         .route("/api/health", get(health))
         .route("/metrics", get(metrics::scrape))
+        .route(
+            "/api/compare-csv",
+            post(compare_csv::compare).layer(axum::extract::DefaultBodyLimit::disable()),
+        )
         .route("/api/inspect", post(inspect))
         .route("/api/excel", post(excel_preview))
         .route("/api/pipeline/steps", get(pipeline_steps))

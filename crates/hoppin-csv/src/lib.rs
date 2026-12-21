@@ -1236,3 +1236,6 @@ mod tests {
         drop(r);
     }
 }
+
+/// Field-by-field CSV output comparison.
+pub mod compare;
