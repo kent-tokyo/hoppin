@@ -9,6 +9,8 @@ const MAX_DISPLAY_CHARS: usize = 200;
 pub struct Report {
     pub headers_match: bool,
     pub compared_rows: u64,
+    pub before_rows: u64,
+    pub after_rows: u64,
     pub differences: u64,
     pub details: Vec<serde_json::Value>,
     pub missing_before: u64,
@@ -23,6 +25,8 @@ impl Report {
         Self {
             headers_match: true,
             compared_rows: 0,
+            before_rows: 0,
+            after_rows: 0,
             differences: 0,
             details: Vec::new(),
             missing_before: 0,
@@ -43,7 +47,7 @@ impl Report {
     pub fn json(&self) -> serde_json::Value {
         serde_json::json!({
             "equal": self.differences == 0, "headers_match": self.headers_match,
-            "compared_rows": self.compared_rows, "differences": self.differences,
+            "compared_rows": self.compared_rows, "before_rows": self.headers_match.then_some(self.before_rows), "after_rows": self.headers_match.then_some(self.after_rows), "differences": self.differences,
             "missing_before": self.missing_before, "missing_after": self.missing_after,
             "duplicate_before": self.duplicate_before, "duplicate_after": self.duplicate_after,
             "null_counts": self.null_counts,
@@ -79,11 +83,16 @@ pub struct Options<'a> {
 struct Rules<'a> {
     numeric: Vec<bool>,
     token: Option<&'a str>,
+    strict_numeric: bool,
     nulls: Vec<[u64; 2]>,
 }
 
 impl<'a> Rules<'a> {
-    fn new(headers: &csv::StringRecord, options: &Options<'a>) -> Result<Self, String> {
+    fn new(
+        headers: &csv::StringRecord,
+        options: &Options<'a>,
+        strict_numeric: bool,
+    ) -> Result<Self, String> {
         let mut numeric = vec![false; headers.len()];
         for name in options.numeric {
             let matches = headers
@@ -100,8 +109,27 @@ impl<'a> Rules<'a> {
         Ok(Self {
             numeric,
             token: options.null_token,
+            strict_numeric,
             nulls: vec![[0; 2]; headers.len()],
         })
+    }
+
+    fn validate(&self, path: &Path, number: u64, row: &csv::StringRecord) -> Result<(), String> {
+        if self.strict_numeric {
+            for (i, (is_numeric, value)) in self.numeric.iter().zip(row).enumerate() {
+                if *is_numeric
+                    && self.token != Some(value)
+                    && hoppin_core::number::parse_number(value).is_none()
+                {
+                    return Err(format!(
+                        "{}: invalid numeric value in column {} on data row {number}",
+                        path.display(),
+                        i + 1
+                    ));
+                }
+            }
+        }
+        Ok(())
     }
 
     fn count(&mut self, side: usize, row: &csv::StringRecord) {
@@ -124,6 +152,9 @@ impl<'a> Rules<'a> {
             if n.contains('.') {
                 n.truncate(n.trim_end_matches('0').trim_end_matches('.').len());
             }
+            if n == "-0" {
+                n = "0".into();
+            }
             Some(n)
         };
         matches!((normalize(x), normalize(y)), (Some(a), Some(b)) if a == b)
@@ -137,6 +168,7 @@ impl<'a> Rules<'a> {
                 .map(|(name, [before, after])| {
                     serde_json::json!({
                         "column": name, "before": before, "after": after,
+                        "delta": i64::try_from(i128::from(after) - i128::from(before)).ok(),
                     })
                 })
                 .collect();
@@ -153,6 +185,16 @@ pub fn compare_with_options(
     after: &Path,
     delimiter: u8,
     options: &Options<'_>,
+) -> Result<Report, String> {
+    compare_with_options_validated(before, after, delimiter, options, false)
+}
+
+pub fn compare_with_options_validated(
+    before: &Path,
+    after: &Path,
+    delimiter: u8,
+    options: &Options<'_>,
+    strict_numeric: bool,
 ) -> Result<Report, String> {
     let mut a = reader(before, delimiter)?;
     let mut b = reader(after, delimiter)?;
@@ -183,7 +225,7 @@ pub fn compare_with_options(
         }
         return Ok(report);
     }
-    let mut rules = Rules::new(&headers_a, options)?;
+    let mut rules = Rules::new(&headers_a, options, strict_numeric)?;
     let mut row = 0u64;
     let mut left = csv::StringRecord::new();
     let mut right = csv::StringRecord::new();
@@ -199,9 +241,13 @@ pub fn compare_with_options(
         }
         row += 1;
         if has_a {
+            rules.validate(before, row, &left)?;
+            report.before_rows += 1;
             rules.count(0, &left);
         }
         if has_b {
+            rules.validate(after, row, &right)?;
+            report.after_rows += 1;
             rules.count(1, &right);
         }
         match (has_a, has_b) {
@@ -242,6 +288,28 @@ pub fn compare_keyed_sorted(
     delimiter: u8,
     keys: &[String],
 ) -> Result<Report, String> {
+    compare_keyed_sorted_with_options(before, after, delimiter, keys, &Options::default())
+}
+
+/// Compare sorted keys with the same numeric and NULL rules as indexed comparison.
+pub fn compare_keyed_sorted_with_options(
+    before: &Path,
+    after: &Path,
+    delimiter: u8,
+    keys: &[String],
+    options: &Options<'_>,
+) -> Result<Report, String> {
+    compare_keyed_sorted_with_options_validated(before, after, delimiter, keys, options, false)
+}
+
+pub fn compare_keyed_sorted_with_options_validated(
+    before: &Path,
+    after: &Path,
+    delimiter: u8,
+    keys: &[String],
+    options: &Options<'_>,
+    strict_numeric: bool,
+) -> Result<Report, String> {
     let mut a = reader(before, delimiter)?;
     let mut b = reader(after, delimiter)?;
     let headers = a
@@ -256,14 +324,15 @@ pub fn compare_keyed_sorted(
         return Err("both CSV files need a header row".into());
     }
     if headers != other {
-        return compare(before, after, delimiter);
+        return compare_with_options_validated(before, after, delimiter, options, strict_numeric);
     }
     let indices = key_indices(&headers, keys)?;
-    let mut left = SortedReader::new(a, before, &indices);
-    let mut right = SortedReader::new(b, after, &indices);
-    let mut x = left.next()?;
-    let mut y = right.next()?;
+    let mut rules = Rules::new(&headers, options, strict_numeric)?;
+    let mut left = SortedReader::new(a, before, &indices, options.null_token);
+    let mut right = SortedReader::new(b, after, &indices, options.null_token);
     let mut report = Report::new();
+    let mut x = left.next_group(&mut rules, &mut report, 0, options.report_duplicates)?;
+    let mut y = right.next_group(&mut rules, &mut report, 1, options.report_duplicates)?;
     while x.is_some() || y.is_some() {
         let ordering = match (&x, &y) {
             (Some(a), Some(b)) => a.0.cmp(&b.0),
@@ -273,34 +342,39 @@ pub fn compare_keyed_sorted(
         };
         match ordering {
             std::cmp::Ordering::Less => {
-                let (key, _) = x.as_ref().expect("left row");
+                let (key, _, _) = x.as_ref().expect("left row");
+                report.missing_after += 1;
                 report.difference(|| missing("missing_after", key));
-                x = left.next()?;
+                x = left.next_group(&mut rules, &mut report, 0, options.report_duplicates)?;
             }
             std::cmp::Ordering::Greater => {
-                let (key, _) = y.as_ref().expect("right row");
+                let (key, _, _) = y.as_ref().expect("right row");
+                report.missing_before += 1;
                 report.difference(|| missing("missing_before", key));
-                y = right.next()?;
+                y = right.next_group(&mut rules, &mut report, 1, options.report_duplicates)?;
             }
             std::cmp::Ordering::Equal => {
-                let (key, a) = x.as_ref().expect("left row");
-                let (_, b) = y.as_ref().expect("right row");
-                report.compared_rows += 1;
-                for (i, (before, after)) in a.iter().zip(b.iter()).enumerate() {
-                    if before != after {
-                        report.difference(|| {
+                let (key, a, left_duplicate) = x.as_ref().expect("left row");
+                let (_, b, right_duplicate) = y.as_ref().expect("right row");
+                if !left_duplicate && !right_duplicate {
+                    report.compared_rows += 1;
+                    for (i, (before, after)) in a.iter().zip(b.iter()).enumerate() {
+                        if !rules.equal(i, before, after) {
+                            report.difference(|| {
                             let (column, ct) = shown(headers.get(i).unwrap_or(""));
                             let (before, bt) = shown(before);
                             let (after, at) = shown(after);
                             serde_json::json!({"kind":"value", "key":key.iter().map(|v| shown(v).0).collect::<Vec<_>>(), "key_truncated":key.iter().map(|v| shown(v).1).collect::<Vec<_>>(), "column":i+1, "column_name":column, "column_name_truncated":ct, "before":before, "after":after, "before_truncated":bt, "after_truncated":at})
                         });
+                        }
                     }
                 }
-                x = left.next()?;
-                y = right.next()?;
+                x = left.next_group(&mut rules, &mut report, 0, options.report_duplicates)?;
+                y = right.next_group(&mut rules, &mut report, 1, options.report_duplicates)?;
             }
         }
     }
+    rules.finish(&mut report, &headers);
     Ok(report)
 }
 
@@ -312,22 +386,31 @@ struct SortedReader<'a> {
     reader: csv::Reader<std::fs::File>,
     path: &'a Path,
     indices: &'a [usize],
+    null_token: Option<&'a str>,
     previous: Option<Vec<String>>,
     number: u64,
+    pending: Option<(Vec<String>, csv::StringRecord, u64)>,
 }
 
 impl<'a> SortedReader<'a> {
-    fn new(reader: csv::Reader<std::fs::File>, path: &'a Path, indices: &'a [usize]) -> Self {
+    fn new(
+        reader: csv::Reader<std::fs::File>,
+        path: &'a Path,
+        indices: &'a [usize],
+        null_token: Option<&'a str>,
+    ) -> Self {
         Self {
             reader,
             path,
             indices,
+            null_token,
             previous: None,
             number: 0,
+            pending: None,
         }
     }
 
-    fn next(&mut self) -> Result<Option<(Vec<String>, csv::StringRecord)>, String> {
+    fn next(&mut self) -> Result<Option<(Vec<String>, csv::StringRecord, u64)>, String> {
         let mut record = csv::StringRecord::new();
         if !self
             .reader
@@ -342,7 +425,10 @@ impl<'a> SortedReader<'a> {
             .iter()
             .map(|&i| record.get(i).unwrap_or("").to_owned())
             .collect();
-        if key.iter().any(String::is_empty) {
+        if key
+            .iter()
+            .any(|part| part.is_empty() || self.null_token == Some(part.as_str()))
+        {
             return Err(format!(
                 "{}: empty key on data row {}",
                 self.path.display(),
@@ -351,13 +437,7 @@ impl<'a> SortedReader<'a> {
         }
         if let Some(previous) = &self.previous {
             match key.cmp(previous) {
-                std::cmp::Ordering::Equal => {
-                    return Err(format!(
-                        "{}: duplicate key on data row {}",
-                        self.path.display(),
-                        self.number
-                    ));
-                }
+                std::cmp::Ordering::Equal => {}
                 std::cmp::Ordering::Less => {
                     return Err(format!(
                         "{}: key out of order on data row {}",
@@ -369,7 +449,66 @@ impl<'a> SortedReader<'a> {
             }
         }
         self.previous = Some(key.clone());
-        Ok(Some((key, record)))
+        Ok(Some((key, record, self.number)))
+    }
+
+    fn next_group(
+        &mut self,
+        rules: &mut Rules<'_>,
+        report: &mut Report,
+        side: usize,
+        report_duplicates: bool,
+    ) -> Result<Option<(Vec<String>, csv::StringRecord, bool)>, String> {
+        let first = match self.pending.take() {
+            Some(row) => Some(row),
+            None => self.next()?,
+        };
+        let Some((key, record, number)) = first else {
+            return Ok(None);
+        };
+        rules.validate(self.path, number, &record)?;
+        if side == 0 {
+            report.before_rows += 1;
+        } else {
+            report.after_rows += 1;
+        }
+        rules.count(side, &record);
+        let mut duplicated = false;
+        while let Some((next_key, next_record, number)) = self.next()? {
+            if next_key != key {
+                self.pending = Some((next_key, next_record, number));
+                break;
+            }
+            if !report_duplicates {
+                return Err(format!(
+                    "{}: duplicate key on data row {number}",
+                    self.path.display()
+                ));
+            }
+            rules.validate(self.path, number, &next_record)?;
+            duplicated = true;
+            if side == 0 {
+                report.before_rows += 1;
+                report.duplicate_before += 1;
+            } else {
+                report.after_rows += 1;
+                report.duplicate_after += 1;
+            }
+            rules.count(side, &next_record);
+            let kind = if side == 0 {
+                "duplicate_before"
+            } else {
+                "duplicate_after"
+            };
+            report.difference(|| {
+                serde_json::json!({
+                    "kind": kind, "row": number,
+                    "key": key.iter().map(|value| shown(value).0).collect::<Vec<_>>(),
+                    "key_truncated": key.iter().map(|value| shown(value).1).collect::<Vec<_>>(),
+                })
+            });
+        }
+        Ok(Some((key, record, duplicated)))
     }
 }
 
@@ -415,6 +554,17 @@ pub fn compare_keyed_with_options(
     keys: &[String],
     options: &Options<'_>,
 ) -> Result<Report, String> {
+    compare_keyed_with_options_validated(before, after, delimiter, keys, options, false)
+}
+
+pub fn compare_keyed_with_options_validated(
+    before: &Path,
+    after: &Path,
+    delimiter: u8,
+    keys: &[String],
+    options: &Options<'_>,
+    strict_numeric: bool,
+) -> Result<Report, String> {
     let mut a = reader(before, delimiter)?;
     let mut b = reader(after, delimiter)?;
     let headers = a
@@ -429,10 +579,10 @@ pub fn compare_keyed_with_options(
         return Err("both CSV files need a header row".into());
     }
     if headers != other {
-        return compare_with_options(before, after, delimiter, options);
+        return compare_with_options_validated(before, after, delimiter, options, strict_numeric);
     }
     let indices = key_indices(&headers, keys)?;
-    let mut rules = Rules::new(&headers, options)?;
+    let mut rules = Rules::new(&headers, options, strict_numeric)?;
     let temp = tempfile::Builder::new()
         .prefix("hoppin-compare-csv-")
         .tempdir()
@@ -462,6 +612,12 @@ pub fn compare_keyed_with_options(
                 .map_err(|e| format!("{}: {e}", file.display()))?
             {
                 number += 1;
+                rules.validate(file, number, &record)?;
+                if side == 0 {
+                    report.before_rows += 1;
+                } else {
+                    report.after_rows += 1;
+                }
                 rules.count(side, &record);
                 let key: Vec<_> = indices
                     .iter()
@@ -552,6 +708,118 @@ pub fn compare_keyed_with_options(
 #[cfg(test)]
 mod migration_tests {
     use super::*;
+
+    #[test]
+    fn sorted_rules_match_indexed_comparison_and_count_all_rows() {
+        let temp = tempfile::tempdir().unwrap();
+        let a = temp.path().join("before.csv");
+        let b = temp.path().join("after.csv");
+        std::fs::write(&a, "id,code,amount,memo\n1,00123,\"1,000\",NULL\n2,x,-0.00,\\N\n3,a,1,\\N\n3,b,2,\\N\n4,c,8,\\N\n").unwrap();
+        std::fs::write(
+            &b,
+            "id,code,amount,memo\n1,123,1000.00,NULL\n2,x,0,\\N\n3,a,1,\\N\n3,b,2,\\N\n5,z,9,\\N\n",
+        )
+        .unwrap();
+        let options = Options {
+            numeric: &["amount".into()],
+            null_token: Some("\\N"),
+            report_duplicates: true,
+        };
+        let keys = vec!["id".into()];
+        let indexed =
+            compare_keyed_with_options_validated(&a, &b, b',', &keys, &options, true).unwrap();
+        let sorted =
+            compare_keyed_sorted_with_options_validated(&a, &b, b',', &keys, &options, true)
+                .unwrap();
+        assert_eq!((sorted.before_rows, sorted.after_rows), (5, 5));
+        assert_eq!((sorted.missing_before, sorted.missing_after), (1, 1));
+        assert_eq!((sorted.duplicate_before, sorted.duplicate_after), (1, 1));
+        assert_eq!(sorted.compared_rows, 2);
+        assert_eq!(sorted.differences, indexed.differences);
+        assert_eq!(sorted.null_counts, indexed.null_counts);
+        assert_eq!(sorted.null_counts[3]["before"], 4);
+        assert_eq!(sorted.null_counts[3]["after"], 4);
+        assert_eq!(sorted.null_counts[3]["delta"], 0);
+        assert!(
+            sorted
+                .details
+                .iter()
+                .any(|item| item["column_name"] == "code")
+        );
+        let mut strict_duplicates = options;
+        strict_duplicates.report_duplicates = false;
+        assert!(
+            compare_keyed_sorted_with_options(&a, &b, b',', &keys, &strict_duplicates)
+                .unwrap_err()
+                .contains("duplicate")
+        );
+    }
+
+    #[test]
+    fn null_deltas_and_row_counts_cover_unmatched_records_and_different_headers() {
+        let temp = tempfile::tempdir().unwrap();
+        let a = temp.path().join("before.csv");
+        let b = temp.path().join("after.csv");
+        std::fs::write(&a, "id,memo\n1,NULL\n2,NULL\n").unwrap();
+        std::fs::write(&b, "id,memo\n1,NULL\n").unwrap();
+        let options = Options {
+            null_token: Some("NULL"),
+            ..Default::default()
+        };
+        for result in [
+            compare_with_options(&a, &b, b',', &options),
+            compare_keyed_with_options(&a, &b, b',', &["id".into()], &options),
+            compare_keyed_sorted_with_options(&a, &b, b',', &["id".into()], &options),
+        ] {
+            let report = result.unwrap();
+            assert_eq!((report.before_rows, report.after_rows), (2, 1));
+            assert_eq!(report.null_counts[1]["delta"], -1);
+            assert_eq!(report.missing_after, 1);
+        }
+        std::fs::write(&b, "id,other\n1,x\n").unwrap();
+        let report = compare_with_options(&a, &b, b',', &options).unwrap().json();
+        assert_eq!(report["before_rows"], serde_json::Value::Null);
+        assert_eq!(report["after_rows"], serde_json::Value::Null);
+    }
+
+    #[test]
+    fn sorted_rejects_null_keys_and_strict_numeric_rejects_invalid_equal_values() {
+        let temp = tempfile::tempdir().unwrap();
+        let a = temp.path().join("before.csv");
+        let b = temp.path().join("after.csv");
+        let keys = vec!["id".into()];
+        let options = Options {
+            numeric: &["amount".into()],
+            null_token: Some("NULL"),
+            report_duplicates: true,
+        };
+        std::fs::write(&a, "id,amount\nNULL,1\n").unwrap();
+        std::fs::write(&b, "id,amount\n1,1\n").unwrap();
+        assert!(
+            compare_keyed_sorted_with_options(&a, &b, b',', &keys, &options)
+                .unwrap_err()
+                .contains("empty key")
+        );
+        std::fs::write(&a, "id,amount\n1,secret-invalid\n").unwrap();
+        std::fs::write(&b, "id,amount\n1,secret-invalid\n").unwrap();
+        for result in [
+            compare_with_options_validated(&a, &b, b',', &options, true),
+            compare_keyed_with_options_validated(&a, &b, b',', &keys, &options, true),
+            compare_keyed_sorted_with_options_validated(&a, &b, b',', &keys, &options, true),
+        ] {
+            let error = result.unwrap_err();
+            assert!(error.contains("invalid numeric value"));
+            assert!(!error.contains("secret-invalid"));
+        }
+        std::fs::write(&a, "id,amount\n1,NULL\n").unwrap();
+        std::fs::write(&b, "id,amount\n1,NULL\n").unwrap();
+        assert_eq!(
+            compare_keyed_sorted_with_options_validated(&a, &b, b',', &keys, &options, true)
+                .unwrap()
+                .differences,
+            0
+        );
+    }
 
     #[test]
     fn keyed_numeric_columns_keep_codes_exact_and_report_nulls_and_duplicates() {

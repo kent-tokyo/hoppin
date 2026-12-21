@@ -3,27 +3,29 @@
 #[cfg(test)]
 use hoppin_csv::compare::MAX_DETAILS;
 use hoppin_csv::compare::{
-    Options, compare_keyed_sorted, compare_keyed_with_options, compare_with_options,
+    Options, compare_keyed_sorted_with_options_validated, compare_keyed_with_options_validated,
+    compare_with_options_validated,
 };
 #[cfg(test)]
-use hoppin_csv::compare::{compare, compare_keyed};
+use hoppin_csv::compare::{compare, compare_keyed, compare_keyed_sorted};
 use std::path::PathBuf;
 
 const HELP: &str = "\
 hoppin compare-csv: compare two UTF-8 CSV outputs by parsed field values
 
 Usage:
-  hoppin compare-csv [--delimiter CHAR|tab] [--key COLUMN]... [--sorted] [--numeric COLUMN]... [--null-token VALUE] [--json] BEFORE AFTER
+  hoppin compare-csv [--delimiter CHAR|tab] [--key COLUMN]... [--sorted] [--numeric COLUMN]... [--null-token VALUE] [--strict-numeric] [--summary-only] [--json] BEFORE AFTER
 
 Both files must have a header and the same header names in the same order.
 Rows and fields are compared as text in order, without type inference or
 sorting. With --key, rows are matched by one or more named columns using a
 disk-backed index; --sorted uses a streaming merge for sorted keys. Empty keys
-are errors. JSON reports duplicate keys in the default keyed mode. CSV quoting
+are errors. JSON reports duplicate keys in keyed modes. CSV quoting
 and embedded newlines are parsed. Empty quoted and
 unquoted fields are equal. Output shows at most 20 differences; comparison
-continues through both files. --sorted cannot be combined with --numeric or
---null-token. Values in reports may contain sensitive data.
+continues through both files. Values in reports may contain sensitive data;
+--summary-only omits difference details and their keys and values.
+--strict-numeric rejects invalid values in columns named with --numeric.
 Exit status: 0 equal, 2 different, 1 invalid input or I/O error.";
 
 fn delimiter(value: &str) -> Result<u8, String> {
@@ -45,6 +47,8 @@ pub fn run(args: &[String]) -> Result<u8, String> {
     let mut numeric = Vec::new();
     let mut null_token = None;
     let mut sorted = false;
+    let mut summary_only = false;
+    let mut strict_numeric = false;
     let mut files = Vec::<PathBuf>::new();
     let mut i = 0;
     while i < args.len() {
@@ -63,6 +67,8 @@ pub fn run(args: &[String]) -> Result<u8, String> {
                 null_token = Some(args.get(i).ok_or("--null-token needs a value")?.as_str());
             }
             "--sorted" => sorted = true,
+            "--summary-only" => summary_only = true,
+            "--strict-numeric" => strict_numeric = true,
             "--key" => {
                 i += 1;
                 let key = args.get(i).ok_or("--key needs a column name")?;
@@ -87,24 +93,41 @@ pub fn run(args: &[String]) -> Result<u8, String> {
     if files.len() != 2 {
         return Err("give exactly two CSV files; see hoppin compare-csv --help".into());
     }
+    if strict_numeric && numeric.is_empty() {
+        return Err("--strict-numeric requires at least one --numeric column".into());
+    }
     if sorted && keys.is_empty() {
         return Err("--sorted requires at least one --key".into());
-    }
-    if sorted && (!numeric.is_empty() || null_token.is_some()) {
-        return Err("--sorted cannot be combined with --numeric or --null-token".into());
     }
     let options = Options {
         numeric: &numeric,
         null_token,
         report_duplicates: json,
     };
-    let report = if sorted {
-        compare_keyed_sorted(&files[0], &files[1], delim, &keys)?
+    let mut report = if sorted {
+        compare_keyed_sorted_with_options_validated(
+            &files[0],
+            &files[1],
+            delim,
+            &keys,
+            &options,
+            strict_numeric,
+        )?
     } else if keys.is_empty() {
-        compare_with_options(&files[0], &files[1], delim, &options)?
+        compare_with_options_validated(&files[0], &files[1], delim, &options, strict_numeric)?
     } else {
-        compare_keyed_with_options(&files[0], &files[1], delim, &keys, &options)?
+        compare_keyed_with_options_validated(
+            &files[0],
+            &files[1],
+            delim,
+            &keys,
+            &options,
+            strict_numeric,
+        )?
     };
+    if summary_only {
+        report.details.clear();
+    }
     if json {
         println!(
             "{}",
@@ -148,27 +171,6 @@ mod tests {
         std::fs::write(&a_path, a).unwrap();
         std::fs::write(&b_path, b).unwrap();
         (dir, a_path, b_path)
-    }
-
-    #[test]
-    fn sorted_rejects_numeric_and_null_options() {
-        for option in ["--numeric", "--null-token"] {
-            let args = [
-                "--key",
-                "id",
-                "--sorted",
-                option,
-                "value",
-                "before.csv",
-                "after.csv",
-            ]
-            .map(str::to_string);
-            assert!(
-                super::run(&args)
-                    .unwrap_err()
-                    .contains("cannot be combined")
-            );
-        }
     }
 
     #[test]
