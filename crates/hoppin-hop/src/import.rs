@@ -1876,13 +1876,10 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
             Ok(steps)
         }
         "TextFileInput" | "TextFileInput2" => {
+            validate_text_file_input(e)?;
             let file = input_file(e)?;
             if file.contains("/**/") {
                 note("recursive input is local and sorted by path; symbolic links are skipped, no matches are an error, and Hop's ordering may differ".into());
-            }
-            let ty = e.text_of("file_type").unwrap_or("CSV");
-            if ty != "CSV" {
-                return Err(format!("file type {ty} (fixed width) is not supported yet"));
             }
             if let Some(escape) = e.raw_text_of("escapechar") {
                 let encoding = e.text_of("encoding").unwrap_or("");
@@ -1900,7 +1897,7 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
                         .map_err(|_| format!("TextFileInput {key} must be a nonnegative integer"))
                 })
             };
-            let mut header = yes(e, "header");
+            let mut header = Some(yes(e, "header").unwrap_or(false));
             let skip_leading = if header == Some(true) {
                 let count = record_count("nr_headerlines")?;
                 header = Some(count != 0);
@@ -1916,7 +1913,7 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
             if skip_leading != 0 || skip_trailing != 0 {
                 note("header and footer counts apply to parsed CSV records; check multiline metadata".into());
             }
-            let enclosure = e.raw_text_of("enclosure").map(str::to_string);
+            let enclosure = Some(e.raw_text_of("enclosure").unwrap_or("").to_string());
             if !enclosure.as_deref().is_some_and(|s| s.contains("${")) {
                 hoppin_engine::definition::csv_enclosure(enclosure.as_deref())?;
             }
@@ -1928,23 +1925,69 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
             if file.contains('*') || file.contains('?') {
                 note("file masks are expanded locally in sorted path order; check matching files and order".into());
             }
-            with_field_names(
+            if e.text_of("encoding").is_none() {
+                note("TextFileInput encoding was not specified; Hoppin detects it while Hop uses its runtime default, so verify the file encoding".into());
+            }
+            if e.child("fields")
+                .into_iter()
+                .flat_map(|f| f.children_named("field"))
+                .any(|f| f.text_of("trim_type").is_some_and(|t| t != "none"))
+            {
+                note("TextFileInput trim uses Hoppin whitespace rules; compare non-ASCII whitespace with Hop".into());
+            }
+            let mut steps = with_field_names(
                 s,
                 StepKind::CsvInput {
                     window: RecordWindow {
                         skip_leading,
                         skip_trailing,
                     },
-                    null_values: None,
+                    null_values: Some(Vec::new()),
                     headers: Vec::new(),
                     file: file.clone(),
                     encoding: e.text_of("encoding").map(str::to_string),
-                    delimiter: e.text_of("separator").map(str::to_string),
+                    delimiter: e.raw_text_of("separator").map(str::to_string),
                     enclosure,
                     header,
                 },
-                false,
-            )
+                true,
+            )?;
+            // Text File Input uses the fields in their XML order, independent
+            // of the header names. CSV File Input uses different matching rules.
+            if let Some(StepDef {
+                kind: StepKind::CsvFields { header, .. },
+                ..
+            }) = steps.get_mut(1)
+            {
+                *header = false;
+            }
+            let fields: Vec<_> = e
+                .child("fields")
+                .into_iter()
+                .flat_map(|f| f.children_named("field"))
+                .filter_map(|f| f.text_of("name"))
+                .map(|name| name.trim().trim_start_matches('\u{feff}').to_string())
+                .collect();
+            if fields.is_empty() {
+                return Err(
+                    "TextFileInput has no declared fields; an explicit field list is required"
+                        .into(),
+                );
+            }
+            let columns = fields
+                .iter()
+                .map(|name| (name.clone(), format!("hop_empty_to_null({})", column(name))))
+                .collect();
+            steps.insert(
+                2,
+                StepDef {
+                    name: named(&s.name, "empty values"),
+                    kind: StepKind::Calc { columns },
+                    note: None,
+                },
+            );
+            note("TextFileInput uses declared field positions; empty fields become NULL, and literal NULL markers remain text. Short or long rows are rejected; verify whitespace-only values against Hop".into());
+            Ok(steps)
         }
         "JsonInput" | "YamlInput" => {
             let yaml = s.type_id == "YamlInput";
@@ -3486,6 +3529,180 @@ fn excel_column_name(mut column: u32) -> String {
         column = column / 26 - 1;
     }
     letters.into_iter().rev().collect()
+}
+
+/// Refuse Text File Input options whose omission could change rows or failures.
+#[cfg(test)]
+#[path = "text_input_safety_tests.rs"]
+mod text_input_safety_tests;
+
+fn validate_text_file_input(e: &Element) -> Result<(), String> {
+    let enabled = |name| yes(e, name) == Some(true);
+    let nonempty = |node: &Element, name| node.text_of(name).is_some();
+    let separator = e
+        .raw_text_of("separator")
+        .ok_or("TextFileInput requires an explicit separator")?;
+    if separator.contains("${")
+        || separator.len() != 1
+        || !separator.is_ascii()
+        || matches!(separator.as_bytes()[0], 0 | b'\r' | b'\n')
+    {
+        return Err("TextFileInput separator must be a fixed single ASCII character".into());
+    }
+    if e.raw_text_of("enclosure") == Some(separator) {
+        return Err("TextFileInput separator and enclosure cannot be the same character".into());
+    }
+    let files: Vec<_> = match e.child("files") {
+        Some(fs) => fs.children_named("file").collect(),
+        None => e.child("file").into_iter().collect(),
+    };
+    if enabled("accept_filenames") || enabled("passing_through_fields") {
+        return Err(
+            "TextFileInput filenames or fields from previous rows are not supported".into(),
+        );
+    }
+    if e.child("filters")
+        .is_some_and(|f| f.children_named("filter").next().is_some())
+        || nonempty(e, "filter")
+    {
+        return Err("TextFileInput row filters are not supported".into());
+    }
+    if enabled("line_wrapped") || enabled("layout_paged") {
+        return Err("TextFileInput wrapped or paged layouts are not supported".into());
+    }
+    if yes(e, "noempty") == Some(false) {
+        return Err("TextFileInput noempty=N keeps blank lines, which is not supported".into());
+    }
+    if enabled("include")
+        || enabled("rownum")
+        || enabled("prependFileName")
+        || [
+            "shortFileFieldName",
+            "pathFieldName",
+            "hiddenFieldName",
+            "lastModificationTimeFieldName",
+            "uriNameFieldName",
+            "rootUriNameFieldName",
+            "extensionFieldName",
+            "sizeFieldName",
+        ]
+        .iter()
+        .any(|name| nonempty(e, name))
+    {
+        return Err("TextFileInput filename, row-number or filename-prefixed output fields are not supported".into());
+    }
+    if ["error_ignored", "skip_bad_files", "error_line_skipped"]
+        .iter()
+        .any(|flag| enabled(flag))
+        || [
+            "file_error_field",
+            "file_error_message_field",
+            "error_count_field",
+            "error_fields_field",
+            "error_text_field",
+        ]
+        .iter()
+        .any(|name| nonempty(e, name))
+    {
+        return Err(
+            "TextFileInput error suppression or error output fields are not supported".into(),
+        );
+    }
+    if ["schema_definition", "ignore_fields"]
+        .iter()
+        .any(|name| nonempty(e, name) && (*name != "ignore_fields" || enabled(name)))
+    {
+        return Err("TextFileInput external schema definitions are not supported".into());
+    }
+    if let Some(limit) = e.text_of("limit") {
+        let n = limit
+            .parse::<i64>()
+            .map_err(|_| "TextFileInput row limit must be a fixed integer")?;
+        if n > 0 {
+            return Err("TextFileInput row limit is not supported".into());
+        }
+    }
+    if let (Some(a), Some(b)) = (
+        e.text_of("file_type"),
+        e.child("file").and_then(|f| f.text_of("type")),
+    ) && !a.eq_ignore_ascii_case(b)
+    {
+        return Err("TextFileInput has conflicting file types".into());
+    }
+    if let Some(ty) = e
+        .text_of("file_type")
+        .or_else(|| e.child("file").and_then(|f| f.text_of("type")))
+        && !ty.eq_ignore_ascii_case("CSV")
+    {
+        return Err("TextFileInput non-CSV file type is not supported".into());
+    }
+    for f in files {
+        if let Some(ty) = f.text_of("type")
+            && (!ty.eq_ignore_ascii_case("CSV")
+                || e.text_of("file_type")
+                    .is_some_and(|root| !root.eq_ignore_ascii_case(ty)))
+        {
+            return Err("TextFileInput non-CSV or conflicting file type is not supported".into());
+        }
+        if f.children_named("exclude_filemask")
+            .any(|n| !n.text.trim().is_empty())
+        {
+            return Err("TextFileInput exclusion masks are not supported".into());
+        }
+        if f.children_named("file_required")
+            .any(|n| !n.text.trim().is_empty() && !n.text.trim().eq_ignore_ascii_case("Y"))
+        {
+            return Err("TextFileInput optional or dynamic file_required is not supported".into());
+        }
+        if f.text_of("compression")
+            .is_some_and(|c| !c.eq_ignore_ascii_case("None"))
+            || yes(f, "zipped") == Some(true)
+        {
+            return Err("TextFileInput explicit compression is not supported".into());
+        }
+    }
+    for field in e
+        .child("fields")
+        .into_iter()
+        .flat_map(|f| f.children_named("field"))
+    {
+        let name = field
+            .text_of("name")
+            .ok_or("TextFileInput field has no name")?;
+        if field
+            .text_of("type")
+            .is_some_and(|t| !t.eq_ignore_ascii_case("String"))
+        {
+            return Err(format!(
+                "TextFileInput field {name:?}: only String type is supported"
+            ));
+        }
+        if ["format", "currency", "decimal", "group"]
+            .iter()
+            .any(|key| field.text_of(key).is_some())
+        {
+            return Err(format!(
+                "TextFileInput field {name:?}: formatted string conversion is not supported"
+            ));
+        }
+        if field.raw_text_of("nullif").is_some()
+            || field.raw_text_of("ifnull").is_some()
+            || yes(field, "repeat") == Some(true)
+        {
+            return Err(format!(
+                "TextFileInput field {name:?}: NULL markers, defaults or repeat are not supported"
+            ));
+        }
+        if field
+            .text_of("trim_type")
+            .is_some_and(|v| !matches!(v, "none" | "left" | "right" | "both"))
+        {
+            return Err(format!(
+                "TextFileInput field {name:?}: trim type is not supported"
+            ));
+        }
+    }
+    Ok(())
 }
 
 fn input_file(e: &Element) -> Result<String, String> {

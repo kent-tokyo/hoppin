@@ -275,9 +275,9 @@ fn text_file_input_keeps_data_between_headers_and_footers() {
 <pipeline><info><name>report</name></info>
 <order><hop><from>input</from><to>output</to><enabled>Y</enabled></hop></order>
 <transform><name>input</name><type>TextFileInput2</type>
-<file_type>CSV</file_type><enclosure>"</enclosure><encoding>UTF-8</encoding>
+<file_type>CSV</file_type><separator>;</separator><enclosure>"</enclosure><encoding>UTF-8</encoding>
 <header>Y</header><nr_headerlines>2</nr_headerlines><footer>Y</footer><nr_footerlines>2</nr_footerlines>
-<file><name>input.csv</name></file><fields/></transform>
+<file><name>input.csv</name></file><fields><field><name>id</name><type>String</type></field><field><name>value</name><type>String</type></field></fields></transform>
 <transform><name>output</name><type>TextFileOutput</type>
 <separator>,</separator><enclosure>"</enclosure><header>Y</header><format>Unix</format>
 <file><name>output.csv</name><extention/><append>N</append><split>N</split></file>
@@ -293,4 +293,32 @@ fn text_file_input_keeps_data_between_headers_and_footers() {
         .unwrap()
         .replace("\r\n", "\n");
     assert_eq!(actual, "id,value\n1,\"first\nsecond\"\n2,last\n");
+}
+
+#[test]
+fn text_input_unsupported_filter_blocks_dry_run_without_writing() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    std::fs::write(dir.join("output.csv"), "old-data\n").unwrap();
+    std::fs::write(dir.join("input.hpl"), r#"<pipeline><info><name>check</name></info>
+      <order><hop><from>source</from><to>output</to><enabled>Y</enabled></hop></order>
+      <transform><name>source</name><type>TextFileInput2</type><separator>,</separator><header>Y</header>
+        <file><name>unavailable.csv</name><file_required>Y</file_required></file>
+        <filters><filter><filter_string>secret-filter</filter_string></filter></filters>
+        <fields><field><name>code</name><type>String</type></field></fields></transform>
+      <transform><name>output</name><type>TextFileOutput</type><separator>,</separator><header>Y</header>
+        <file><name>output.csv</name><extention/></file></transform></pipeline>"#).unwrap();
+    let result = cli(dir, &["hop", "import", "--dry-run", "--json", "input.hpl"]);
+    assert!(!result.status.success());
+    let text = String::from_utf8_lossy(&result.stdout);
+    assert!(
+        text.contains("not_imported") && text.contains("filters"),
+        "{text}"
+    );
+    assert!(!text.contains("secret-filter"));
+    assert_eq!(
+        std::fs::read_to_string(dir.join("output.csv")).unwrap(),
+        "old-data\n"
+    );
+    assert!(!dir.join("input.hoppin.toml").exists());
 }
