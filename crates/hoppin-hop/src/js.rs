@@ -1,8 +1,7 @@
 //! Turns simple Hop JavaScript (Modified JavaScript value) into Hoppin
-//! expressions: scripts that only assign values (`var c = a + " " + b;`)
-//! become `calc` columns. Anything else (if, loops, functions, Java calls,
-//! variables set from the script) is reported with its line so that it can
-//! be rewritten by hand.
+//! expressions: scripts that assign values (`var c = a + " " + b;`)
+//! become `calc` columns. Supported JavaScript string operations use dedicated
+//! UTF-16-aware functions; other constructs are reported with their line.
 
 /// One script statement, translated: the variable and its expression.
 #[derive(Debug, Clone, PartialEq)]
@@ -830,7 +829,9 @@ impl Parser {
                 };
                 (format!("{x} {op} {y}"), op == "||")
             }
-            E::Prop(x, p) if p == "length" => (format!("js_length({})", self.emit(x)?.0), false),
+            E::Prop(x, p) if p == "length" => {
+                (format!("hop_js_length({})", self.emit(x)?.0), false)
+            }
             E::Method(x, m, args) => {
                 let (s, _) = self.emit(x)?;
                 if m == "replace"
@@ -850,19 +851,42 @@ impl Parser {
                     ("trim", []) => (format!("trim({s})"), true),
                     ("toString", []) => (format!("to_text({s})"), true),
                     ("replace", [from, to]) if matches!(args[0], E::Str(_)) => {
-                        (format!("js_replace({s}, {from}, {to})"), true)
+                        (format!("hop_js_replace({s}, {from}, {to})"), true)
                     }
-                    ("substring", [from]) => (format!("js_substring({s}, {from})"), true),
-                    ("substring", [from, to]) => (format!("js_substring({s}, {from}, {to})"), true),
-                    ("charAt", []) => (format!("js_char_at({s})"), true),
-                    ("charAt", [index]) => (format!("js_char_at({s}, {index})"), true),
-                    ("indexOf", [search]) => (format!("js_index_of({s}, {search})"), false),
-                    ("indexOf", [search, start]) => {
-                        (format!("js_index_of({s}, {search}, {start})"), false)
+                    ("substring" | "slice" | "charAt", _)
+                        if a.len() <= if m == "charAt" { 1 } else { 2 } =>
+                    {
+                        let f = match m.as_str() {
+                            "substring" => "hop_js_substring",
+                            "slice" => "hop_js_slice",
+                            _ => "hop_js_char_at",
+                        };
+                        (
+                            format!(
+                                "{f}({s}{})",
+                                a.iter().map(|x| format!(", {x}")).collect::<String>()
+                            ),
+                            true,
+                        )
                     }
-                    ("includes", [search]) => (format!("js_includes({s}, {search})"), false),
-                    ("startsWith", [search]) => (format!("js_starts_with({s}, {search})"), false),
-                    ("endsWith", [search]) => (format!("js_ends_with({s}, {search})"), false),
+                    ("indexOf" | "lastIndexOf" | "includes" | "startsWith" | "endsWith", _)
+                        if (1..=2).contains(&a.len()) =>
+                    {
+                        let f = match m.as_str() {
+                            "indexOf" => "hop_js_index_of",
+                            "lastIndexOf" => "hop_js_last_index_of",
+                            "includes" => "hop_js_includes",
+                            "startsWith" => "hop_js_starts_with",
+                            _ => "hop_js_ends_with",
+                        };
+                        (
+                            format!(
+                                "{f}({s}{})",
+                                a.iter().map(|x| format!(", {x}")).collect::<String>()
+                            ),
+                            false,
+                        )
+                    }
                     _ => {
                         if let E::Word(obj) = &**x
                             && obj == "Math"
@@ -970,16 +994,25 @@ mod tests {
     #[test]
     fn javascript_string_methods_translate_and_bad_literals_fail_closed() {
         for (source, expected) in [
-            ("out = text.length;", "js_length(text)"),
-            ("out = text.substring(4, 1);", "js_substring(text, 4, 1)"),
-            ("out = text.charAt(2);", "js_char_at(text, 2)"),
-            ("out = text.indexOf('x', 2);", "js_index_of(text, 'x', 2)"),
-            ("out = text.includes('x');", "js_includes(text, 'x')"),
-            ("out = text.startsWith('x');", "js_starts_with(text, 'x')"),
-            ("out = text.endsWith('x');", "js_ends_with(text, 'x')"),
+            ("out = text.length;", "hop_js_length(text)"),
+            (
+                "out = text.substring(4, 1);",
+                "hop_js_substring(text, 4, 1)",
+            ),
+            ("out = text.charAt(2);", "hop_js_char_at(text, 2)"),
+            (
+                "out = text.indexOf('x', 2);",
+                "hop_js_index_of(text, 'x', 2)",
+            ),
+            ("out = text.includes('x');", "hop_js_includes(text, 'x')"),
+            (
+                "out = text.startsWith('x');",
+                "hop_js_starts_with(text, 'x')",
+            ),
+            ("out = text.endsWith('x');", "hop_js_ends_with(text, 'x')"),
             (
                 "out = text.replace('x', 'y');",
-                "js_replace(text, 'x', 'y')",
+                "hop_js_replace(text, 'x', 'y')",
             ),
             (r#"out = "\uD83D\uDE00";"#, "'😀'"),
             (r#"out = "\x41\n";"#, "'A\n'"),
@@ -1096,7 +1129,10 @@ ym = fmt.format(new java.util.Date());"#;
             "trim(upper(name))"
         );
         assert_eq!(one("var v = getVariable('YM', '');"), "'${YM:-}'");
-        assert_eq!(one("var s = s.substring(0, 3);"), "js_substring(s, 0, 3)");
+        assert_eq!(
+            one("var s = s.substring(0, 3);"),
+            "hop_js_substring(s, 0, 3)"
+        );
         assert_eq!(
             one("// note\nvar f = a == 1 && !(b != 2);"),
             "a = 1 and not (b <> 2)"

@@ -1,6 +1,7 @@
 //! Functions for expressions ([`crate::expr`]): text, numbers, dates,
 //! NULL handling and conversions.
 
+mod hop_js_string;
 mod hop_number_range;
 mod hop_text_file;
 
@@ -13,6 +14,16 @@ use crate::expr::{Expr, Num, conform_into, dec_value, num, numeric, truth, unify
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum F {
+    HopJsLength,
+    HopJsCharAt,
+    HopJsSubstring,
+    HopJsSlice,
+    HopJsReplace,
+    HopJsIndexOf,
+    HopJsLastIndexOf,
+    HopJsIncludes,
+    HopJsStartsWith,
+    HopJsEndsWith,
     Base64Encode,
     Base64Decode,
     WorkdaysBetween,
@@ -143,6 +154,16 @@ const FUNCS: &[(&str, &[&str], F, usize, usize)] = &[
     ("lower", &["lcase"], F::Lower, 1, 1),
     ("initcap", &["init_cap", "proper"], F::InitCap, 1, 1),
     ("length", &["len", "char_length"], F::Length, 1, 1),
+    ("hop_js_length", &[], F::HopJsLength, 1, 1),
+    ("hop_js_char_at", &[], F::HopJsCharAt, 1, 2),
+    ("hop_js_substring", &[], F::HopJsSubstring, 1, 3),
+    ("hop_js_slice", &[], F::HopJsSlice, 1, 3),
+    ("hop_js_replace", &[], F::HopJsReplace, 3, 3),
+    ("hop_js_index_of", &[], F::HopJsIndexOf, 2, 3),
+    ("hop_js_last_index_of", &[], F::HopJsLastIndexOf, 2, 3),
+    ("hop_js_includes", &[], F::HopJsIncludes, 2, 3),
+    ("hop_js_starts_with", &[], F::HopJsStartsWith, 2, 3),
+    ("hop_js_ends_with", &[], F::HopJsEndsWith, 2, 3),
     ("left", &[], F::Left, 2, 2),
     ("right", &[], F::Right, 2, 2),
     ("substr", &["substring", "mid"], F::Substr, 2, 3),
@@ -396,7 +417,11 @@ impl Func {
             F::Coalesce => unify(&args.iter().collect::<Vec<_>>()),
             F::If => unify(&[&args[1], &args[2]]),
             F::NullIf | F::HopEmptyToNull => a(),
-            F::HopTextInputString
+            F::HopJsCharAt
+            | F::HopJsSubstring
+            | F::HopJsSlice
+            | F::HopJsReplace
+            | F::HopTextInputString
             | F::Trim
             | F::Ltrim
             | F::Rtrim
@@ -436,11 +461,19 @@ impl Func {
             | F::NormalizeWidth
             | F::FormatDate
             | F::ToText => DataType::String,
-            F::RegexMatch | F::ToBoolean | F::JsIncludes | F::JsStartsWith | F::JsEndsWith => {
-                DataType::Boolean
-            }
+            F::HopJsIncludes
+            | F::HopJsStartsWith
+            | F::HopJsEndsWith
+            | F::RegexMatch
+            | F::JsIncludes
+            | F::JsStartsWith
+            | F::JsEndsWith
+            | F::ToBoolean => DataType::Boolean,
             F::ToFloat => DataType::Float,
-            F::Length
+            F::HopJsLength
+            | F::HopJsIndexOf
+            | F::HopJsLastIndexOf
+            | F::Length
             | F::JsLength
             | F::JsIndexOf
             | F::Crc32
@@ -574,6 +607,22 @@ impl Func {
             }
         };
         Ok(match self.f {
+            F::HopJsLength
+            | F::HopJsCharAt
+            | F::HopJsSubstring
+            | F::HopJsSlice
+            | F::HopJsReplace
+            | F::HopJsIndexOf
+            | F::HopJsLastIndexOf
+            | F::HopJsIncludes
+            | F::HopJsStartsWith
+            | F::HopJsEndsWith => {
+                let values = args
+                    .iter()
+                    .map(|a| a.value(row).map(|v| v.into_owned()))
+                    .collect::<Result<Vec<_>, _>>()?;
+                hop_js_string::eval(self.name, &values)?
+            }
             F::Coalesce => {
                 for a in args {
                     let v = a.value(row)?;

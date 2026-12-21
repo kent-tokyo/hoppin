@@ -212,6 +212,12 @@ hoppin hop import --year-guard-policy year-policy.json --json ./project
 
 本番SQLやWebhookを調べるときは解析かインポートの試行モードを使う。新旧の値を照合する場合は、別途取得したCSVを比較する。実機の受け入れでは、Snowflakeの別セッションから更新前後の全列を確認し、旧データ保持、ファイル別COPY件数、トランザクションの境界、実行したワークフロー経路を照合する。
 
+### JavaScriptの文字列操作
+
+`ScriptValueMod` の文字列操作では、`length`、`indexOf`、`lastIndexOf`、`includes`、`startsWith`、`endsWith`、`substring`、`slice`、`charAt`、文字列検索の `replace` を変換できます。位置はJavaScriptと同じUTF-16コード単位です。文字列検索の `replace` は最初の一致だけを置換し、`$$`、`$&`、`` $` ``、`$'` の置換指定を解釈します。正規表現を使った置換は、別途対応済みの限定されたパターンだけを変換します。
+
+実行時の受け手・検索文字列・置換文字列は文字列、位置は整数である必要があります。JavaScriptの暗黙的な型変換には対応せず、NULLや別の型は行エラーになります。またUTF-16サロゲートペアの片方だけを切り出す結果はHoppinのUTF-8文字列で表現できないため、エラーになります。部分出力を公開しない運用では、子処理の不良行を許容しない設定を併用してください。全JavaScript構文や、実際のHop実行との同値性を保証するものではありません。
+
 保存済みの新旧実行記録は、[実行記録の比較](compare-runs.ja.md)を参照。Hopの生ログの直接読込みは未対応。
 
 
