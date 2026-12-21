@@ -188,6 +188,7 @@ pub fn run(
     let mut timezone_columns: Vec<String> = Vec::new();
     let mut text_lengths: Vec<(String, u32)> = Vec::new();
     let mut case_insensitive_output = false;
+    let mut text_primary_keys: Vec<String> = Vec::new();
     if lookback.is_some() {
         let column_def = mysql_types
             .iter()
@@ -272,22 +273,35 @@ pub fn run(
                 "atomic lookback requires matching source and destination primary keys".into(),
             );
         }
-        // Different text collations can make distinct source keys collide at
-        // the target. Until collation compatibility can be established,
-        // accept integer keys only and reject potential lossy conversions.
+        // A text key is safe only when the target's primary index cannot
+        // collapse distinct values. The merge itself uses binary key equality.
         for key in &pk {
-            let kind = |defs: &[hoppin_db::ColumnDef]| {
-                defs.iter()
-                    .find(|field| field.name.eq_ignore_ascii_case(key))
-                    .map(|field| field.ty)
-            };
-            if kind(&mysql_types) != Some(hoppin_core::sql::ColumnType::Integer)
-                || kind(&target_types) != Some(hoppin_core::sql::ColumnType::Integer)
+            let input = mysql_types
+                .iter()
+                .find(|field| field.name.eq_ignore_ascii_case(key))
+                .ok_or_else(|| format!("source primary key `{key}` is missing"))?;
+            let target = target_types
+                .iter()
+                .find(|field| field.name.eq_ignore_ascii_case(key))
+                .ok_or_else(|| format!("destination primary key `{key}` is missing"))?;
+            if input.ty == hoppin_core::sql::ColumnType::Integer
+                && target.ty == hoppin_core::sql::ColumnType::Integer
             {
-                return Err(
-                    "atomic lookback currently requires integer primary keys at both ends".into(),
-                );
+                continue;
             }
+            if text_key_type(dialect, input) && text_key_type(output_dialect, target) {
+                let safe = runtime.block_on(async {
+                    let mut output = db_step::connect(output_url).await?;
+                    safe_text_primary_key(&mut output, output_table, &target.name).await
+                })?;
+                if safe {
+                    text_primary_keys.push(key.clone());
+                    continue;
+                }
+            }
+            return Err(format!(
+                "atomic lookback cannot preserve primary key `{key}` across these types or collations"
+            ));
         }
     }
     if dialect == Dialect::MySql {
@@ -408,10 +422,17 @@ pub fn run(
         if dialect == Dialect::Sqlite {
             // SQLite integer affinity permits text in a composite primary key.
             // Do not let target coercion collapse distinct source keys.
-            invalid.extend(
-                pk.iter()
-                    .map(|name| format!("typeof({}) <> 'integer'", source_column(name))),
-            );
+            invalid.extend(pk.iter().map(|name| {
+                let storage = if text_primary_keys
+                    .iter()
+                    .any(|key| key.eq_ignore_ascii_case(name))
+                {
+                    "text"
+                } else {
+                    "integer"
+                };
+                format!("typeof({}) <> '{storage}'", source_column(name))
+            }));
         }
         let invalid = invalid.join(" OR ");
         let query = format!(
@@ -421,7 +442,7 @@ pub fn run(
         let mut check = db_step::open_source(input_url, Some(&query), None, None)?;
         if check.next_item().map_err(|e| e.to_string())?.is_some() {
             return Err(
-                "atomic lookback requires non-NULL timestamps and non-NULL integer primary key values".into(),
+                "atomic lookback requires non-NULL timestamps and primary key values with the declared storage type".into(),
             );
         }
         drop(check);
@@ -771,6 +792,73 @@ pub fn run(
         }
         since = Some(mark);
     }
+}
+
+fn text_key_type(dialect: Dialect, field: &hoppin_db::ColumnDef) -> bool {
+    if field.ty != hoppin_core::sql::ColumnType::Other {
+        return false;
+    }
+    let declared = field.declared.trim().to_ascii_lowercase();
+    match dialect {
+        Dialect::Sqlite => declared == "text" || declared.starts_with("varchar"),
+        Dialect::Postgres => matches!(declared.as_str(), "text" | "character varying"),
+        Dialect::MySql => declared.starts_with("varchar("),
+        _ => false,
+    }
+}
+
+/// Check the target's actual primary index, rather than its displayed column
+/// type: a case-insensitive unique index can collapse different input keys.
+async fn safe_text_primary_key(
+    db: &mut hoppin_db::Db,
+    table: &str,
+    key: &str,
+) -> Result<bool, String> {
+    let dialect = db.dialect();
+    let (schema, name) = table
+        .rsplit_once('.')
+        .map_or((None, table), |(schema, name)| (Some(schema), name));
+    let rows = match dialect {
+        Dialect::Sqlite => {
+            let extra = schema.map_or(String::new(), |schema| {
+                format!(", {}", dialect.quote_str(schema))
+            });
+            let indexes = db
+                .query_text(&format!(
+                    "SELECT name FROM pragma_index_list({}{extra}) WHERE origin = 'pk'",
+                    dialect.quote_str(name)
+                ))
+                .await
+                .map_err(|e| e.to_string())?;
+            let [index] = indexes.as_slice() else {
+                return Ok(false);
+            };
+            let [Some(index)] = index.as_slice() else {
+                return Ok(false);
+            };
+            db.query_text(&format!(
+                "SELECT coll FROM pragma_index_xinfo({}{extra}) WHERE key = 1 AND name = {}",
+                dialect.quote_str(index),
+                dialect.quote_str(key)
+            ))
+            .await
+            .map_err(|e| e.to_string())?
+        }
+        Dialect::Postgres => {
+            let schema = schema.map_or("current_schema()".to_string(), |value| {
+                dialect.quote_str(value)
+            });
+            db.query_text(&format!("SELECT CASE WHEN co.collisdeterministic THEN 'BINARY' ELSE 'UNSAFE' END FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace JOIN pg_catalog.pg_index i ON i.indrelid = c.oid AND i.indisprimary JOIN LATERAL unnest(i.indkey::smallint[], i.indcollation::oid[]) WITH ORDINALITY AS k(attnum, collid, ord) ON k.ord <= i.indnkeyatts JOIN pg_catalog.pg_attribute a ON a.attrelid = c.oid AND a.attnum = k.attnum JOIN pg_catalog.pg_collation co ON co.oid = k.collid WHERE n.nspname = {schema} AND c.relname = {} AND a.attname = {} AND a.attnum > 0 AND NOT a.attisdropped", dialect.quote_str(name), dialect.quote_str(key))).await.map_err(|e| e.to_string())?
+        }
+        Dialect::MySql => {
+            let schema = schema.map_or("DATABASE()".to_string(), |value| dialect.quote_str(value));
+            db.query_text(&format!("SELECT CASE WHEN c.character_set_name = 'utf8mb4' AND RIGHT(c.collation_name, 4) = '_bin' AND co.PAD_ATTRIBUTE = 'NO PAD' AND s.SUB_PART IS NULL THEN 'BINARY' ELSE 'UNSAFE' END FROM information_schema.columns c JOIN information_schema.collations co ON co.collation_name = c.collation_name JOIN information_schema.statistics s ON s.table_schema = c.table_schema AND s.table_name = c.table_name AND s.column_name = c.column_name AND s.index_name = 'PRIMARY' WHERE c.table_schema = {schema} AND c.table_name = {} AND c.column_name = {}", dialect.quote_str(name), dialect.quote_str(key))).await.map_err(|e| e.to_string())?
+        }
+        _ => return Ok(false),
+    };
+    Ok(
+        matches!(rows.as_slice(), [row] if matches!(row.as_slice(), [Some(value)] if value.eq_ignore_ascii_case("BINARY"))),
+    )
 }
 
 /// Only representations whose lexical order is the timestamp order are

@@ -70,18 +70,23 @@ cursor rows are outside this mode.
 
 To reread a bounded interval, add `lookback = "2h"` to the input and use a
 `db-output` with `mode = "upsert"`. Atomic lookback currently requires the
-same integer primary-key columns on both tables, preserves those keys through
+same primary-key columns on both tables, preserves those keys through
 all transforms, and updates all non-key columns only when their stored values
 change. NULL and textual case differences are considered. Its incremental column must
 be a timestamp without a time zone: PostgreSQL `timestamp without time zone`,
 MySQL `datetime`, or a SQLite TEXT column containing consistently formatted
 `YYYY-MM-DD HH:MM:SS[.fraction]` values (one to nine fractional digits).
 SQLite validates all timestamp values before each run; this scan can be costly
-on large tables. If a loaded timestamp would lose fractional precision in a
+on large tables. Integer keys are supported. Text keys require a full primary
+index with byte-distinct equality: SQLite `BINARY`, a deterministic PostgreSQL
+primary-index collation, or a MySQL `utf8mb4` binary, `NO PAD` collation.
+Text key columns must be TEXT/VARCHAR on SQLite, text/varchar on PostgreSQL,
+and VARCHAR on MySQL. Incompatible collations and prefix indexes are rejected.
+If a loaded timestamp would lose fractional precision in a
 PostgreSQL or MySQL output, or a value exceeds a declared text length, the page
 is rejected before it commits. Loaded timezone-dependent output timestamp
-columns are rejected. Text keys, secondary unique keys, and MySQL `timestamp` are
-not yet supported in atomic lookback mode. Existing atomic upsert jobs can add
+columns are rejected. Secondary unique keys and MySQL `timestamp` are not yet supported in atomic
+lookback mode. Existing atomic upsert jobs can add
 lookback while retaining their destination cursor when no other pipeline
 setting changes.
 

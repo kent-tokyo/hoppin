@@ -795,10 +795,36 @@ fn plan_merge_inner(
     let q = |x: &String| d.quote_ident(x);
     let on = keys
         .iter()
-        .map(|k| format!("t.{} = s.{}", q(k), q(k)))
+        .map(|k| {
+            let name = q(k);
+            if numeric_columns.is_some_and(|columns| !columns.contains(k)) {
+                match d {
+                    Dialect::Sqlite => format!("CAST(t.{name} AS BLOB) = CAST(s.{name} AS BLOB)"),
+                    Dialect::Postgres => format!("CAST(t.{name} AS TEXT) COLLATE \"C\" = CAST(s.{name} AS TEXT) COLLATE \"C\""),
+                    Dialect::MySql => format!("CAST(t.{name} AS BINARY) = CAST(s.{name} AS BINARY)"),
+                    _ => unreachable!("checked change detection dialect"),
+                }
+            } else { format!("t.{name} = s.{name}") }
+        })
         .collect::<Vec<_>>()
         .join(" AND ");
-    let key_list = keys.iter().map(q).collect::<Vec<_>>().join(", ");
+    let key_list = keys
+        .iter()
+        .map(|key| {
+            let name = q(key);
+            if numeric_columns.is_some_and(|columns| !columns.contains(key)) {
+                match d {
+                    Dialect::Sqlite => format!("CAST({name} AS BLOB)"),
+                    Dialect::Postgres => format!("CAST({name} AS TEXT) COLLATE \"C\""),
+                    Dialect::MySql => format!("CAST({name} AS BINARY)"),
+                    _ => unreachable!("checked change detection dialect"),
+                }
+            } else {
+                name
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
     let set_cols: Vec<&String> = if update.is_empty() {
         target
             .columns
