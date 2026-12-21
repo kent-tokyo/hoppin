@@ -41,6 +41,10 @@ Options:
   --atomic-incremental NAME
                       commit each DB batch with its destination checkpoint
   --batch-size N      rows per atomic incremental batch (default 10000)
+  --reconcile --missing-keys FILE
+                      reconcile an atomic lookback job and write absent keys
+  --reconcile-from TIMESTAMP --reconcile-until TIMESTAMP
+                      optional half-open timestamp bounds
   --recoverable DIR   save local CSV/Excel pipeline outputs in a new directory
                       before appending to SQLite, PostgreSQL or MySQL
   --resume-from NAME  start a workflow at the named action and follow its hops
@@ -82,6 +86,10 @@ fn execute(args: &[String], json: bool) -> Result<u8, String> {
     let mut recoverable = None;
     let mut atomic_incremental = None;
     let mut batch_size = None;
+    let mut reconcile = false;
+    let mut reconcile_from = None;
+    let mut reconcile_until = None;
+    let mut missing_keys = None;
     let mut resume = None;
     let mut resume_from = None;
     let mut connections = std::collections::HashMap::new();
@@ -98,6 +106,26 @@ fn execute(args: &[String], json: bool) -> Result<u8, String> {
             "--atomic-incremental" => {
                 atomic_incremental =
                     Some(it.next().ok_or("--atomic-incremental needs a job name")?);
+            }
+            "--reconcile" => reconcile = true,
+            "--reconcile-from" => {
+                reconcile_from = Some(
+                    it.next()
+                        .ok_or("--reconcile-from needs a timestamp")?
+                        .to_string(),
+                )
+            }
+            "--reconcile-until" => {
+                reconcile_until = Some(
+                    it.next()
+                        .ok_or("--reconcile-until needs a timestamp")?
+                        .to_string(),
+                )
+            }
+            "--missing-keys" => {
+                missing_keys = Some(PathBuf::from(
+                    it.next().ok_or("--missing-keys needs a new file")?,
+                ))
             }
             "--batch-size" => {
                 batch_size = Some(
@@ -160,6 +188,18 @@ fn execute(args: &[String], json: bool) -> Result<u8, String> {
             && (check || full || recoverable.is_some() || resume.is_some()))
     {
         return Err("--batch-size requires --atomic-incremental; atomic runs cannot use --check, --full, --recoverable or --resume".into());
+    }
+    if reconcile && (atomic_incremental.is_none() || missing_keys.is_none() || batch_size.is_some())
+    {
+        return Err(
+            "--reconcile requires --atomic-incremental and --missing-keys, without --batch-size"
+                .into(),
+        );
+    }
+    if !reconcile
+        && (reconcile_from.is_some() || reconcile_until.is_some() || missing_keys.is_some())
+    {
+        return Err("reconciliation bounds and --missing-keys require --reconcile".into());
     }
     if let Some(dir) = resume {
         if file.is_some()
@@ -253,18 +293,39 @@ fn execute(args: &[String], json: bool) -> Result<u8, String> {
         fail_on_rejected: false,
     };
     if let Some(name) = atomic_incremental {
-        let report =
-            hoppin_engine::incremental::run(&def, &opts, name, batch_size.unwrap_or(10_000))?;
-        if json {
-            println!(
-                "{}",
-                serde_json::json!({"ok": true, "rows": report.rows, "batches": report.batches})
-            );
+        let report = if reconcile {
+            hoppin_engine::incremental::reconcile(
+                &def,
+                &opts,
+                name,
+                &hoppin_engine::incremental::ReconcileRequest {
+                    from: reconcile_from,
+                    until: reconcile_until,
+                    missing_keys: missing_keys.expect("validated report path"),
+                },
+            )?
         } else {
-            println!(
-                "committed {} rows in {} incremental batches",
-                report.rows, report.batches
-            );
+            hoppin_engine::incremental::run(&def, &opts, name, batch_size.unwrap_or(10_000))?
+        };
+        if json {
+            let value = if reconcile {
+                serde_json::json!({"ok": true, "rows": report.rows, "batches": report.batches, "missing": report.missing})
+            } else {
+                serde_json::json!({"ok": true, "rows": report.rows, "batches": report.batches})
+            };
+            println!("{value}");
+        } else {
+            if reconcile {
+                println!(
+                    "reconciled {} rows; {} destination-only keys reported",
+                    report.rows, report.missing
+                );
+            } else {
+                println!(
+                    "committed {} rows in {} incremental batches",
+                    report.rows, report.batches
+                );
+            }
         }
         return Ok(0);
     }

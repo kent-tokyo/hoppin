@@ -17,6 +17,8 @@ use crate::model::{HopFile, Kind, Step};
 use crate::project::Project;
 use crate::xml::Element;
 
+pub(crate) const UNDECLARED_CSV_FIELDS: &str = "CSV input declares no fields: Hop emits no input columns, but Hoppin infers them; declare fields and verify the output before migration";
+
 /// The result of an import.
 #[derive(Debug, Clone)]
 pub struct Imported {
@@ -1742,7 +1744,7 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
             if e.child("fields")
                 .is_none_or(|fields| fields.children_named("field").next().is_none())
             {
-                note("no CSV fields were declared; Hoppin keeps the input columns".into());
+                note(UNDECLARED_CSV_FIELDS.into());
             }
             if let Some(fields) = e.child("fields") {
                 for field in fields.children_named("field") {
@@ -6393,6 +6395,30 @@ mod tests {
         let csv = std::fs::read_to_string(dir.join("out.csv")).unwrap();
         assert!(csv.contains("Osaka,6,2"), "{csv}");
         assert!(csv.contains("Tokyo,3,1"), "{csv}");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn hop_csv_without_declared_fields_is_partial() {
+        let dir =
+            std::env::temp_dir().join(format!("hoppin-hop-csv-no-fields-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("csv.hpl");
+        for fields in ["", "<fields/>", "<fields></fields>"] {
+            std::fs::write(&path, format!(r#"<pipeline><info><name>csv</name></info>
+<order><hop><from>in</from><to>out</to><enabled>Y</enabled></hop></order>
+<transform><name>in</name><type>CSVInput</type><filename>input.csv</filename>{fields}</transform>
+<transform><name>out</name><type>TextFileOutput</type><file><name>out</name><extention>csv</extention></file></transform></pipeline>"#)).unwrap();
+            let imported = import(&path, &[]).unwrap();
+            assert!(
+                imported
+                    .notes
+                    .iter()
+                    .any(|note| note.contains(UNDECLARED_CSV_FIELDS))
+            );
+            let report = crate::analyze::analyze(&path, &[]).unwrap();
+            assert_eq!(report.files[0].status, crate::analyze::Status::Partial);
+        }
         std::fs::remove_dir_all(dir).unwrap();
     }
 

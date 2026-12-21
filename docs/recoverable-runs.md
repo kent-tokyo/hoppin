@@ -63,10 +63,44 @@ Use a PostgreSQL, SQLite or MySQL table as a `db-input` with `incremental` set.
 The source primary key breaks ties in the incremental column. If you set
 `incremental-key`, include the full source primary key. Cursor columns must
 be non-null. SQLite cursor values must be stored as integers or text.
-The source must expose new rows in increasing cursor order. Changes to rows
-behind the cursor, including late inserts, require a separate reconciliation.
-Use distinct source and destination tables. A query input, lookback, and
-re-reading null cursor rows are outside this mode.
+Without `lookback`, the source must expose new rows in increasing cursor order;
+late inserts and changes behind the cursor require a separate reconciliation.
+Use distinct source and destination tables. Query input and re-reading null
+cursor rows are outside this mode.
+
+To reread a bounded interval, add `lookback = "2h"` to the input and use a
+`db-output` with `mode = "upsert"`. Atomic lookback requires output keys that
+match the complete source primary key and remain unchanged through every
+transform. It updates non-key columns only when their stored values change,
+including NULL and textual case differences. Its incremental column must
+be a timestamp without a time zone: PostgreSQL `timestamp without time zone`,
+MySQL `datetime`, or a SQLite TEXT column containing consistently formatted
+`YYYY-MM-DD HH:MM:SS[.fraction]` values (one to nine fractional digits).
+SQLite validates all timestamp values before each run; this scan can be costly
+on large tables. Integer keys are supported. Text keys require a full unique
+index with byte-distinct equality: SQLite `BINARY`, a deterministic
+PostgreSQL index collation, or a MySQL `utf8mb4` binary, `NO PAD` collation.
+Text key columns must be TEXT/VARCHAR on SQLite, text/varchar on PostgreSQL,
+and VARCHAR on MySQL. Incompatible collations and prefix indexes are rejected.
+If a loaded timestamp would lose fractional precision in a
+PostgreSQL or MySQL output, or a value exceeds a declared text length, the page
+is rejected before it commits. Loaded timezone-dependent output timestamp
+columns are rejected. When the matching unique index is not the primary key,
+specify `keys` explicitly. Partial, expression and prefix indexes do not establish a usable
+key. MySQL `timestamp` is not supported in atomic lookback mode. Existing
+atomic upsert jobs can add lookback while retaining their destination cursor when no other pipeline
+setting changes.
+
+Each lookback run persists its previous watermark and an upper cursor before
+reading a page. Page positions and output commit together. A restart completes
+the same window, then a subsequent run starts a new one. Rows arriving behind
+the page position are picked up on a later run only if they are still inside
+that run's lookback interval. Changes older than the interval, or concurrent
+changes to the source while it is being read, require reconciliation; physical
+deletes are not propagated. Keep the source cursor and key values non-NULL and
+ensure the source and destination preserve the same key values. Do not run
+independent jobs that modify the same destination rows concurrently; the
+ledger coordinates competing runs of the same named job, not different jobs.
 
 The path can contain select, remove, rename, cast, validate, map, if-null
 and pass steps, then one PostgreSQL, SQLite or MySQL database output. A rejected
@@ -88,3 +122,62 @@ ledgers are rejected. MySQL cursor columns must use text, date, timestamp or
 signed 64-bit integer values. Decimal and floating-point cursor columns are
 rejected. MariaDB is not included in this recovery mode. Database triggers and
 external effects must themselves be transactional to participate in recovery.
+
+The atomic lookback implementation is a separate mode from the ordinary
+sidecar checkpoint. It does not automatically detect corrections older than
+the window or capture a historical sequence of intermediate changes.
+
+### Reconcile older corrections
+
+After a named atomic lookback upsert job has completed, reconcile a fixed
+source view without advancing its normal watermark:
+
+```sh
+hoppin run --atomic-incremental orders --reconcile \
+  --missing-keys missing-orders.csv orders.toml
+hoppin run --atomic-incremental orders --reconcile \
+  --reconcile-from '2026-12-01 00:00:00' \
+  --reconcile-until '2026-12-02 00:00:00' \
+  --missing-keys missing-orders-dec01.csv orders.toml
+```
+
+Bounds are optional canonical timestamps without a time zone, in a half-open
+interval `[from, until)`. The same pipeline, source primary keys, safe target
+unique index and output restrictions as atomic lookback apply. The output must
+also retain the incremental timestamp unchanged. Reconciliation reads the
+source in one statement, captures transformed rows on private temporary disk,
+and checks and loads the selected rows in a single destination transaction.
+This may require disk space proportional to the input and a large database
+transaction. Ensure the source database provides a consistent statement view.
+
+Typed numeric values are checked against the destination integer or decimal
+column before commit. A timestamp cannot be written to a date column unless
+its time is midnight. Decimal values must survive any binary-float conversion
+without changing their decimal round-trip; a 32-bit float must also preserve the
+value when narrowed. Values that would be rounded are rejected rather than
+silently stored differently. Atomic upserts also reject implicit conversions
+between numeric and date/time value families; use an explicit cast when such a
+conversion is intended. PostgreSQL and MySQL fixed-length `CHAR(n)` output
+accepts only text with exactly `n` characters and no trailing ASCII space, to
+avoid padding or trimming changing the stored value. These checks also apply
+to atomic lookback upserts.
+
+Only differing rows are updated. Rows present only in the destination are not
+deleted: all their keys in the selected output timestamp range are written to
+the required new UTF-8 CSV report. To avoid reporting a key as missing merely
+because its source timestamp moved outside the selected range, membership is
+checked against the full source snapshot. The report can contain sensitive
+keys. An existing report file is never overwritten. Output rows and the same
+unchanged watermark are committed together; competing runs of the same named
+job conflict and one must be retried. Independent jobs and external writers
+are not fenced and must not modify the same target concurrently.
+
+If the process stops before commit, its output transaction rolls back. If it
+stops after commit but before the report is published, rerun with a new or
+still-unused report path; unchanged rows are not updated again. If report
+publication fails after commit, the command says so explicitly. Abrupt
+termination may leave private `hoppin-reconcile-*` directories in the system
+temporary directory or a temporary report in the report's parent directory.
+After confirming the process is no longer running, remove those files safely.
+This operation compares current state; it does not reconstruct historical
+changes or propagate source deletes.

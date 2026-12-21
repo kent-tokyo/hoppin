@@ -17,6 +17,10 @@ use crate::model::{Condition, HopFile, Kind, Step};
 use crate::project::Project;
 use crate::xml::Element;
 
+pub(crate) const ASYNC_CHILD_NOTE: &str = "Hop starts this child without waiting, but Hoppin waits for it; execution order, failure branches and outputs can differ";
+pub(crate) const CHILD_TIMEOUT_NOTE: &str =
+    "Hop limits the child wait time, but Hoppin does not; failure branches and outputs can differ";
+
 /// The result of a workflow import.
 #[derive(Debug, Clone)]
 pub struct ImportedWorkflow {
@@ -667,6 +671,17 @@ fn action(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<Actio
     Ok(vec![match s.type_id.as_str() {
         "PIPELINE" | "WORKFLOW" => {
             let file = required(e, "filename")?;
+            // Pentaho child jobs are normalized to these action types after their
+            // own wait checks; Hop serializes absent wait flags as non-waiting.
+            let kettle_child = file.ends_with(".ktr") || file.ends_with(".kjb");
+            if !kettle_child && !yes(e, "wait_until_finished") {
+                notes.push(format!("{name}: {ASYNC_CHILD_NOTE}"));
+            }
+            if e.text_of("wait_timeout").is_some_and(|timeout| {
+                !timeout.trim().is_empty() && timeout.trim().parse::<u64>() != Ok(0)
+            }) {
+                notes.push(format!("{name}: {CHILD_TIMEOUT_NOTE}"));
+            }
             if yes(e, "exec_per_row") || yes(e, "params_from_previous") {
                 return Err("runs once per result row; not supported yet".into());
             }

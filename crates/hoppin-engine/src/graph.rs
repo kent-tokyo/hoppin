@@ -727,6 +727,7 @@ impl Segment {
                 mode: *mode,
                 keys: keys.clone(),
                 update: update.clone(),
+                skip_unchanged: false,
                 stage: stage.clone(),
                 stage_url: stage_url.clone(),
             };

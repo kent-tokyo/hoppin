@@ -66,11 +66,11 @@ jobs:
     name: Databases (PostgreSQL / MySQL / MariaDB / SQL Server / Oracle)
     runs-on: ubuntu-latest
     timeout-minutes: 25
-    # Official images from the ECR Public mirror: anonymous Docker Hub pulls
-    # on GitHub runners hit "429 Too Many Requests" (2026-12-17).
+    # Official images through the Google mirror. ECR Public returned
+    # "Data limit exceeded" on GitHub runners (2026-12-21).
     services:
       postgres:
-        image: public.ecr.aws/docker/library/postgres:17
+        image: mirror.gcr.io/library/postgres:17
         env:
           POSTGRES_PASSWORD: hoppin
           POSTGRES_DB: hoppin
@@ -79,7 +79,7 @@ jobs:
           --health-cmd "pg_isready -U postgres" --health-interval 5s
           --health-timeout 5s --health-retries 20
       mysql:
-        image: public.ecr.aws/docker/library/mysql:8.4
+        image: mirror.gcr.io/library/mysql:8.4
         env:
           MYSQL_ROOT_PASSWORD: hoppin
           MYSQL_DATABASE: hoppin
@@ -88,7 +88,7 @@ jobs:
           --health-cmd "mysqladmin ping -h 127.0.0.1 -phoppin" --health-interval 5s
           --health-timeout 5s --health-retries 30
       mariadb:
-        image: public.ecr.aws/docker/library/mariadb:11
+        image: mirror.gcr.io/library/mariadb:11
         env:
           MARIADB_ROOT_PASSWORD: hoppin
           MARIADB_DATABASE: hoppin
@@ -136,6 +136,7 @@ jobs:
           -C -S localhost -U sa -P Hoppin_pw1 -Q "CREATE DATABASE hoppin"
       - run: cargo test -p hoppin-db --locked
       - run: cargo test -p hoppin-engine --test db_steps --locked
+      - run: cargo test -p hoppin-engine --lib reconcile_snapshot::tests --locked
       - run: cargo test -p hoppin --test incremental --features fault-injection --locked
       - uses: actions/setup-python@v5
         with:

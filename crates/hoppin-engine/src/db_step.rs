@@ -10,7 +10,7 @@ use hoppin_core::data::{
 };
 use hoppin_core::sql::{
     ColumnType, Dialect, LoadMeta, MergeMode, RunOptions, Step, Target, check_columns, coerce,
-    plan_append, plan_append_direct, plan_merge, run_plan,
+    plan_append, plan_append_direct, plan_merge, plan_merge_changed, run_plan,
 };
 use hoppin_db::{Db, redact_url};
 
@@ -214,6 +214,12 @@ struct RecvSource {
     name: String,
     /// `db-output`: convert text to the target's column types.
     types: Vec<ColumnType>,
+    /// Check already-typed values when a recoverable upsert requires exact values.
+    strict_values: bool,
+    sqlite_lossless: bool,
+    float32_columns: Vec<bool>,
+    integer_bounds: Vec<Option<(i128, i128)>>,
+    fixed_char_lengths: Vec<Option<u32>>,
     done: bool,
 }
 
@@ -226,6 +232,11 @@ impl RecvSource {
                 schema,
                 name,
                 types: Vec::new(),
+                strict_values: false,
+                sqlite_lossless: false,
+                float32_columns: Vec::new(),
+                integer_bounds: Vec::new(),
+                fixed_char_lengths: Vec::new(),
                 done: false,
             }),
             Ok(Msg::Error(e)) => Err(e),
@@ -263,9 +274,83 @@ impl RecordSource for RecvSource {
         match next {
             Some(mut row) => {
                 for (i, ty) in self.types.iter().enumerate() {
-                    if let Some(Value::Text(t)) = row.values.get(i) {
-                        match coerce(*ty, t) {
-                            Ok(v) => row.values[i] = v,
+                    if let (Some(Some(length)), Some(value)) =
+                        (self.fixed_char_lengths.get(i), row.values.get(i))
+                        && !fixed_char_compatible(value, *length)
+                    {
+                        let mut location = Location::file(&self.name).with_row(row.row);
+                        location.column = Some(self.schema.fields[i].name.clone());
+                        return Ok(Some(Item::Rejected(Rejected {
+                            location,
+                            reason: format!(
+                                "value would be padded, trimmed, or truncated by fixed-length CHAR({length})"
+                            ),
+                            raw: row.values.iter().map(ToString::to_string).collect(),
+                        })));
+                    }
+                    if self.strict_values
+                        && let Some(value) = row.values.get(i)
+                        && !strict_input_compatible(*ty, value)
+                    {
+                        let mut location = Location::file(&self.name).with_row(row.row);
+                        location.column = Some(self.schema.fields[i].name.clone());
+                        return Ok(Some(Item::Rejected(Rejected {
+                            location,
+                            reason: format!(
+                                "incompatible typed value for {ty}; cast explicitly before loading"
+                            ),
+                            raw: row.values.iter().map(ToString::to_string).collect(),
+                        })));
+                    }
+                    let raw = match row.values.get(i) {
+                        Some(Value::Text(text)) => Some(text.clone()),
+                        Some(value @ (Value::Int(_) | Value::Decimal(_) | Value::Float(_)))
+                            if self.strict_values
+                                && matches!(
+                                    ty,
+                                    ColumnType::Integer
+                                        | ColumnType::Decimal { .. }
+                                        | ColumnType::Float
+                                ) =>
+                        {
+                            Some(value.to_string())
+                        }
+                        Some(value @ (Value::Date(_) | Value::Timestamp(_)))
+                            if self.strict_values
+                                && matches!(ty, ColumnType::Date | ColumnType::Timestamp) =>
+                        {
+                            Some(value.to_string())
+                        }
+                        _ => None,
+                    };
+                    if let Some(raw) = raw {
+                        let converted = coerce(*ty, &raw).and_then(|value| {
+                            if self.strict_values
+                                && (matches!(ty, ColumnType::Float)
+                                    || (self.sqlite_lossless && matches!(ty, ColumnType::Decimal { .. })))
+                                && let Value::Decimal(number) = &value
+                            {
+                                hoppin_core::sql::check_binary_float(number)?;
+                            }
+                            if let Some(Some((min, max))) = self.integer_bounds.get(i) {
+                                let number = value.to_string().parse::<i128>()
+                                    .map_err(|_| "integer value is out of range".to_string())?;
+                                if number < *min || number > *max {
+                                    return Err("integer value is out of range for the destination column".into());
+                                }
+                            }
+                            if self.float32_columns.get(i).copied().unwrap_or(false) {
+                                let number = value.to_string().parse::<f64>()
+                                    .ok().filter(|v| v.is_finite())
+                                    .ok_or_else(|| "invalid floating-point value".to_string())?;
+                                if (number as f32) as f64 != number {
+                                    return Err("floating-point value would lose precision in a 32-bit column".into());
+                                }
+                            }
+                            Ok(value)
+                        });
+                        match converted {
+                            Ok(value) => row.values[i] = value,
                             Err(reason) => {
                                 let mut location = Location::file(&self.name).with_row(row.row);
                                 location.column = Some(self.schema.fields[i].name.clone());
@@ -286,6 +371,32 @@ impl RecordSource for RecvSource {
 
     fn name(&self) -> String {
         self.name.clone()
+    }
+}
+
+/// Atomic upserts may convert text and compatible numeric/temporal values,
+/// but must not rely on database-specific implicit cross-family casts.
+fn strict_input_compatible(ty: ColumnType, value: &Value) -> bool {
+    match ty {
+        ColumnType::Integer | ColumnType::Decimal { .. } | ColumnType::Float => matches!(
+            value,
+            Value::Null | Value::Text(_) | Value::Int(_) | Value::Decimal(_) | Value::Float(_)
+        ),
+        ColumnType::Date | ColumnType::Timestamp => matches!(
+            value,
+            Value::Null | Value::Text(_) | Value::Date(_) | Value::Timestamp(_)
+        ),
+        ColumnType::Other => true,
+    }
+}
+
+/// Fixed-width CHAR may pad short values or trim trailing spaces on read.
+/// Restrict atomic writes to strings that survive either behavior unchanged.
+fn fixed_char_compatible(value: &Value, length: u32) -> bool {
+    match value {
+        Value::Null => true,
+        Value::Text(text) => text.chars().count() == length as usize && !text.ends_with(' '),
+        _ => false,
     }
 }
 
@@ -563,6 +674,7 @@ pub struct Write {
     pub mode: Option<MergeMode>,
     pub keys: Vec<String>,
     pub update: Vec<String>,
+    pub skip_unchanged: bool,
     pub stage: Option<String>,
     pub stage_url: Option<String>,
 }
@@ -786,6 +898,88 @@ async fn load(
                 .map_or(ColumnType::Other, |(_, t)| *t)
         })
         .collect();
+    source.strict_values = how.skip_unchanged;
+    source.sqlite_lossless = how.skip_unchanged && d == Dialect::Sqlite;
+    if how.skip_unchanged {
+        let defs = db
+            .column_defs(&table)
+            .await
+            .map_err(|e| format!("cannot read output column definitions: {e}"))?;
+        source.fixed_char_lengths = columns
+            .iter()
+            .map(|column| {
+                let def = defs
+                    .iter()
+                    .find(|def| {
+                        def.name == *column
+                            || (d != Dialect::Postgres && def.name.eq_ignore_ascii_case(column))
+                    })
+                    .ok_or_else(|| format!("cannot determine output type for `{column}`"))?;
+                let declared = def.declared.trim().to_ascii_lowercase();
+                let base = declared.split([' ', '(']).next().unwrap_or("");
+                if (d == Dialect::Postgres
+                    && matches!(declared.as_str(), "character" | "char" | "bpchar"))
+                    || (d == Dialect::MySql && base == "char")
+                {
+                    return def.length.map(Some).ok_or_else(|| {
+                        format!("cannot determine fixed character length for `{column}`")
+                    });
+                }
+                Ok(None)
+            })
+            .collect::<Result<Vec<_>, String>>()?;
+        source.integer_bounds = columns
+            .iter()
+            .zip(&source.types)
+            .map(|(column, ty)| {
+                if *ty != ColumnType::Integer {
+                    return Ok(None);
+                }
+                let def = defs
+                    .iter()
+                    .find(|def| {
+                        def.name == *column
+                            || (d != Dialect::Postgres && def.name.eq_ignore_ascii_case(column))
+                    })
+                    .ok_or_else(|| format!("cannot determine integer type for `{column}`"))?;
+                integer_bounds(d, &def.declared)
+                    .map(Some)
+                    .ok_or_else(|| format!("unsupported integer output type for `{column}`"))
+            })
+            .collect::<Result<Vec<_>, String>>()?;
+        source.float32_columns = columns
+            .iter()
+            .zip(&source.types)
+            .map(|(column, ty)| {
+                if *ty != ColumnType::Float {
+                    return Ok(false);
+                }
+                if d == Dialect::Sqlite {
+                    return Ok(false);
+                }
+                let def = defs
+                    .iter()
+                    .find(|def| {
+                        def.name == *column
+                            || (d != Dialect::Postgres && def.name.eq_ignore_ascii_case(column))
+                    })
+                    .ok_or_else(|| {
+                        format!("cannot determine floating-point type for `{column}`")
+                    })?;
+                let declared = def.declared.trim().to_ascii_lowercase();
+                let base = declared.split([' ', '(']).next().unwrap_or("");
+                match (d, base) {
+                    (Dialect::Postgres, "real" | "float4") | (Dialect::MySql, "float") => Ok(true),
+                    (Dialect::Postgres, "double" | "float8") | (Dialect::MySql, "double") => {
+                        Ok(false)
+                    }
+                    _ => Err(format!(
+                        "unsupported floating-point output type for `{column}`"
+                    )),
+                }
+            })
+            .collect::<Result<Vec<_>, String>>()?;
+    }
     let target = Target {
         table: table.clone(),
         columns,
@@ -805,7 +999,36 @@ async fn load(
         } else {
             how.keys.clone()
         };
-        plan_merge(d, &target, &meta, mode, &keys, &how.update).map_err(|e| e.to_string())?
+        if how.skip_unchanged {
+            let numeric_columns = target
+                .columns
+                .iter()
+                .filter(|column| {
+                    types.iter().any(|(name, ty)| {
+                        (name == *column
+                            || (d != Dialect::Postgres && name.eq_ignore_ascii_case(column)))
+                            && matches!(
+                                ty,
+                                ColumnType::Integer
+                                    | ColumnType::Decimal { .. }
+                                    | ColumnType::Float
+                            )
+                    })
+                })
+                .cloned()
+                .collect::<Vec<_>>();
+            plan_merge_changed(
+                d,
+                &target,
+                &meta,
+                mode,
+                &keys,
+                &how.update,
+                &numeric_columns,
+            )?
+        } else {
+            plan_merge(d, &target, &meta, mode, &keys, &how.update).map_err(|e| e.to_string())?
+        }
     } else if how.truncate {
         let mut plan = plan_append(d, &target, &meta).map_err(|e| e.to_string())?;
         let at = plan
@@ -859,6 +1082,33 @@ async fn load(
         .await
         .map_err(|e| e.to_string())?;
     Ok(rows)
+}
+
+/// Bounds of a database integer column. SQLite stores INTEGER-affinity values
+/// in signed 64-bit slots even when the declaration says SMALLINT.
+fn integer_bounds(dialect: Dialect, declared: &str) -> Option<(i128, i128)> {
+    if dialect == Dialect::Sqlite {
+        return Some((i64::MIN as i128, i64::MAX as i128));
+    }
+    let text = declared.trim().to_ascii_lowercase();
+    let base = text.split([' ', '(']).next()?;
+    let bits = match (dialect, base) {
+        (Dialect::Postgres, "smallint" | "int2") | (Dialect::MySql, "smallint") => 16,
+        (Dialect::Postgres, "integer" | "int" | "int4") | (Dialect::MySql, "int" | "integer") => 32,
+        (Dialect::Postgres, "bigint" | "int8") | (Dialect::MySql, "bigint") => 64,
+        (Dialect::MySql, "tinyint") => 8,
+        (Dialect::MySql, "mediumint") => 24,
+        _ => return None,
+    };
+    let unsigned = dialect == Dialect::MySql
+        && text
+            .split_whitespace()
+            .any(|part| part == "unsigned" || part == "zerofill");
+    if unsigned {
+        Some((0, (1_i128 << bits) - 1))
+    } else {
+        Some((-(1_i128 << (bits - 1)), (1_i128 << (bits - 1)) - 1))
+    }
 }
 
 /// Read column types together with their names, preserving quoted names.
@@ -2554,5 +2804,89 @@ file = {:?}
         .unwrap();
         assert_eq!(empty.schema().names().collect::<Vec<_>>(), ["N"]);
         assert!(empty.next_item().unwrap().is_none());
+    }
+}
+
+#[cfg(test)]
+mod integer_bound_tests {
+    use super::{fixed_char_compatible, integer_bounds, strict_input_compatible};
+    use hoppin_core::data::Value;
+    use hoppin_core::date::Date;
+    use hoppin_core::sql::{ColumnType, Dialect};
+
+    #[test]
+    fn atomic_fixed_char_requires_exact_width_without_trailing_space() {
+        assert!(fixed_char_compatible(&Value::Null, 2));
+        assert!(fixed_char_compatible(&Value::Text("東京".into()), 2));
+        assert!(!fixed_char_compatible(&Value::Text("東".into()), 2));
+        assert!(!fixed_char_compatible(&Value::Text("東 ".into()), 2));
+        assert!(!fixed_char_compatible(&Value::Text("東京都".into()), 2));
+        assert!(!fixed_char_compatible(&Value::Int(12), 2));
+    }
+
+    #[test]
+    fn atomic_typed_values_require_compatible_families() {
+        let date = Value::Date(Date::new(2026, 12, 20).unwrap());
+        for numeric in [
+            ColumnType::Integer,
+            ColumnType::Decimal {
+                precision: None,
+                scale: None,
+            },
+            ColumnType::Float,
+        ] {
+            assert!(!strict_input_compatible(numeric, &date));
+            assert!(!strict_input_compatible(numeric, &Value::Bool(true)));
+            assert!(strict_input_compatible(numeric, &Value::Int(1)));
+            assert!(strict_input_compatible(numeric, &Value::Text("1".into())));
+            assert!(strict_input_compatible(numeric, &Value::Null));
+        }
+        for temporal in [ColumnType::Date, ColumnType::Timestamp] {
+            assert!(!strict_input_compatible(temporal, &Value::Int(20261220)));
+            assert!(!strict_input_compatible(temporal, &Value::Bool(true)));
+            assert!(strict_input_compatible(temporal, &date));
+            assert!(strict_input_compatible(
+                temporal,
+                &Value::Text("2026-12-20".into())
+            ));
+            assert!(strict_input_compatible(temporal, &Value::Null));
+        }
+    }
+
+    #[test]
+    fn atomic_integer_bounds_cover_signed_unsigned_and_sqlite_affinity() {
+        assert_eq!(
+            integer_bounds(Dialect::Postgres, "smallint"),
+            Some((-32768, 32767))
+        );
+        assert_eq!(
+            integer_bounds(Dialect::Postgres, "integer"),
+            Some((i32::MIN as i128, i32::MAX as i128))
+        );
+        assert_eq!(
+            integer_bounds(Dialect::Postgres, "bigint"),
+            Some((i64::MIN as i128, i64::MAX as i128))
+        );
+        assert_eq!(
+            integer_bounds(Dialect::MySql, "tinyint unsigned"),
+            Some((0, 255))
+        );
+        assert_eq!(
+            integer_bounds(Dialect::MySql, "mediumint(8) unsigned"),
+            Some((0, 16_777_215))
+        );
+        assert_eq!(
+            integer_bounds(Dialect::MySql, "int unsigned"),
+            Some((0, u32::MAX as i128))
+        );
+        assert_eq!(
+            integer_bounds(Dialect::MySql, "bigint unsigned"),
+            Some((0, u64::MAX as i128))
+        );
+        assert_eq!(
+            integer_bounds(Dialect::Sqlite, "SMALLINT"),
+            Some((i64::MIN as i128, i64::MAX as i128))
+        );
+        assert_eq!(integer_bounds(Dialect::MySql, "unknown"), None);
     }
 }

@@ -6,6 +6,8 @@
 
 Hoppin の最初の目標は、いま Apache Hop で動いている業務を Hoppin で動かせるようにすること（[ロードマップ](../ROADMAP_ja.md)、[追従計画](hop-parity.ja.md)）。その第一歩として、Hop プロジェクトに何が必要かを調べる。Hop 自身のサンプルプロジェクトをいまどれだけ引き継げるかは [互換性レポート](hop-compat-report.ja.md) にまとめている。
 
+Hop の Workflow から呼ぶ Pipeline・Workflow は、子の終了を待たずに進めたり、待機時間を制限したりできる。現在の Hoppin は時間制限なしで終了を待つ。解析はこれらの設定を *Partial* とし、実行順序・失敗分岐・出力への影響を報告する。取り込み自体は可能なので、生成した定義を手動で調整できる。終了を明示的に待ち、タイムアウトを設定しない場合は、この差異を避けられる。
+
 ## `hoppin hop analyze`
 
 ```sh
@@ -19,7 +21,7 @@ hoppin hop analyze --env ./environments/dev.json --json ./hop-project > report.j
 フォルダー以下のすべての `.hpl`（パイプライン）と `.hwf`（ワークフロー）、およびプロジェクト設定を読み込み、次を表示する。
 
 - **件数**: パイプライン、ワークフロー、Transform（うち現在 Hoppin に同等機能があるもの）、ワークフローのアクション。
-- **このバージョンの Hoppin での状態**: パイプライン・ワークフローを次に分けて数える。*Ready*（`hoppin hop import` で変換でき、引き継がない設定がない）、*Ready with warnings*（変換できるが、引き継がない設定があるか、変数・ファイルの確認が必要。理由はメモに示す）、*Partial*（どの部分にも対応しているが、設定のために取り込みが止まるか、ワークフローが実行するファイルが Ready でない。先に手直しが必要）、*Planned*（後の Phase が必要）、*Unsupported*（書き直しが必要）。Ready・Ready with warnings・Partial は、各ファイルを `hoppin hop import` と同じように変換して（何も書き出さずに）判定する。
+- **このバージョンの Hoppin での状態**: パイプライン・ワークフローを次に分けて数える。*Ready*（`hoppin hop import` で変換でき、引き継がない設定がない）、*Ready with warnings*（変換できるが、引き継がない設定があるか、変数・ファイルの確認が必要。理由はメモに示す）、*Partial*（どの部分にも対応しているが、設定のために取り込みが止まるか、ワークフローが実行するファイルが Ready でないか、既知の実行結果の差がある。先に手直しが必要）、*Planned*（後の Phase が必要）、*Unsupported*（書き直しが必要）。Ready・Ready with warnings・Partial は、各ファイルを `hoppin hop import` と同じように変換して（何も書き出さずに）判定する。
 - **ロードマップの各 Phase 完了後に対応できる数（予定の機能を含む）**: 各 Phase が終わった時点で、すべての部分に対応できるパイプライン・ワークフローの数（累計）。ファイルは、その中で最も後の Phase を必要とする部分に合わせて数える。*rewrite/other* は、書き直しが必要な部分（JavaScript、Java、シェルスクリプト、メタデータインジェクション）か、ロードマップにないプラグインを含むファイル。
 - **Transform・アクションの種類**: 使用数、ファイル数、Hoppin の対応状況。*equivalent*（現在 Hoppin に同等機能があり、`hoppin hop import` で変換する）、*planned: Phase N*、*needs a rewrite*、*not planned* のいずれか。
 - **接続**: 名前、使用数、データベースの種類、Hoppin の対応状況（現在は PostgreSQL・MySQL・MariaDB・SQL Server・Oracle・SQLite・Snowflake。BigQuery は Phase 5）。

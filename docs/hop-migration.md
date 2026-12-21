@@ -6,6 +6,8 @@ For a hands-on example, start with the [Apache Hop migration tutorial](hop-migra
 
 Hoppin's first goal is to run the jobs people run on Apache Hop today ([roadmap](../ROADMAP.md), [parity plan](hop-parity.md)). The first step is knowing what a Hop project needs. The [compatibility report](hop-compat-report.md) shows how much of Hop's own sample projects Hoppin covers today.
 
+Hop Workflow Pipeline and Workflow actions can run a child without waiting or stop waiting after a timeout. Hoppin currently waits without a timeout. Analysis marks those configurations as *Partial* and reports their effect on execution order, failure branches and output; the importer still produces a definition for manual adjustment. Explicitly waiting without a timeout avoids this particular difference.
+
 ## `hoppin hop analyze`
 
 ```sh
@@ -19,7 +21,7 @@ The **Hop migration** screen can open this JSON locally in the browser. It shows
 It reads every `.hpl` (pipeline) and `.hwf` (workflow) below the folder, and the project settings, and prints:
 
 - **Counts**: pipelines, workflows, transforms (and how many have a Hoppin equivalent today), workflow actions.
-- **With this version of Hoppin**: how many pipelines and workflows are *Ready* (`hoppin hop import` converts them and leaves nothing out), *Ready with warnings* (they convert, but some settings are not carried over or a variable or file needs checking; the notes say which), *Partial* (every part is supported, but the import stops on a setting or a file the workflow runs is not ready, so a manual change is needed first), *Planned* (a later roadmap phase) or *Unsupported* (needs a rewrite). Ready, ready with warnings and partial come from converting each file as `hoppin hop import` would, without writing anything.
+- **With this version of Hoppin**: how many pipelines and workflows are *Ready* (`hoppin hop import` converts them and leaves nothing out), *Ready with warnings* (they convert, but some settings are not carried over or a variable or file needs checking; the notes say which), *Partial* (every part is supported, but the import stops on a setting a file the workflow runs is not ready, or a known execution difference needs a manual change), *Planned* (a later roadmap phase) or *Unsupported* (needs a rewrite). Ready, ready with warnings and partial come from converting each file as `hoppin hop import` would, without writing anything.
 - **Covered after each roadmap phase, including planned work**: how many pipelines and workflows Hoppin covers completely once each phase is done, cumulative. A file is covered after the latest phase any of its parts needs. *rewrite/other* counts files with a part that needs a rewrite (JavaScript, Java, shell scripts, metadata injection) or a plugin that is not on the roadmap.
 - **Transform and action types**: uses, files, and Hoppin's support: *equivalent* (Hoppin has it today and `hoppin hop import` maps it), *planned: Phase N*, *needs a rewrite*, or *not planned*.
 - **Connections**: name, uses, database type and Hoppin's support (PostgreSQL, MySQL, MariaDB, SQL Server, Oracle, SQLite and Snowflake today; BigQuery in Phase 5).
