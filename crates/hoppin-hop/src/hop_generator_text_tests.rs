@@ -107,7 +107,7 @@ fn windows31j_unrepresentable_escape_keeps_first_record_and_multiline_field() {
       <file><name>input.csv</name></file>
       <fields><field><name>code</name><type>String</type></field><field><name>memo</name><type>String</type></field></fields>
     </transform>
-    <transform><name>output</name><type>TextFileOutput</type><separator>,</separator><header>Y</header><file><name>result.csv</name><extention/></file></transform>
+    <transform><name>output</name><type>TextFileOutput</type><separator>,</separator><enclosure>"</enclosure><enclosure_forced>Y</enclosure_forced><header>Y</header><file><name>result.csv</name><extention/></file></transform>
     </pipeline>"#;
     let file = HopFile::parse(xml.as_bytes()).unwrap();
     let imported = import::convert(&file, &Project::find(&dir), &dir, &[]).unwrap();
@@ -122,7 +122,7 @@ fn windows31j_unrepresentable_escape_keeps_first_record_and_multiline_field() {
     .unwrap();
     assert_eq!(
         std::fs::read_to_string(dir.join("result.csv")).unwrap(),
-        "code,memo\n00123,\"first\nsecond\"\n"
+        "\"code\",\"memo\"\n\"00123\",\"first\nsecond\"\n"
     );
     std::fs::remove_dir_all(dir).unwrap();
 }

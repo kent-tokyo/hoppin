@@ -483,7 +483,9 @@ This metadata does not affect execution and is retained when the editor saves TO
 The web UI can also [compare two UTF-8 text outputs](output-comparison.md).
 
 
-`csv-output` also supports `header = false`, `footer = true`, `line-ending = "lf" | "crlf" | "cr" | "none"`, `enclosure`, `ending-line`, and `trim-columns = { column = "left" | "right" | "both" }`. A footer repeats the header after at least one output row; an ending line is written literally after it. With no record terminator, empty or NUL-containing fields are rejected. Trimming applies only to the file output; a value trimmed to empty is rejected to avoid a Hop quoting mismatch. `min-rows` counts data rows only.
+`csv-output` also supports `header = false`, `footer = true`, `line-ending = "lf" | "crlf" | "cr" | "none"`, `enclosure`, `ending-line`, and `trim-columns = { column = "left" | "right" | "both" }`. A footer repeats the header after at least one output row; an ending line is written literally after it. With no record terminator, empty or NUL-containing fields are rejected. Trimming applies only to the file output. In ordinary CSV mode a value trimmed to empty is rejected to avoid a Hop quoting mismatch; `hop-compat = true` writes Hop-style empty fields. `min-rows` counts data rows only.
+
+`hop-compat = true` uses Hop-style field-type-aware quoting and delays the header until the first output row. `hop-enclosure-fix-disabled` controls Hop’s optional enclosure correction. `null-tokens = { column = "TOKEN" }` sets per-column NULL strings. `validate-csv = true` rejects Hop-formatted records that cannot be safely interpreted as CSV; it requires `hop-compat`.
 
 For guarded local CSV input, `expected-files` maps literal basenames to positive exact parsed row counts; extra, missing, or duplicate basenames fail. `min-modified-unix` optionally supplies a Unix-seconds string, including a runtime variable. These checks do not lock input files or verify output/COPY counts.
 

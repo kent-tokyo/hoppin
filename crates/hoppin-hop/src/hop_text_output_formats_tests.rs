@@ -254,3 +254,66 @@ fn uniform_hop_null_marker_is_written_and_literal_collision_is_rejected() {
     }
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn hop_output_preserves_distinct_null_markers_and_forced_quoting() {
+    let dir = std::env::temp_dir().join(format!(
+        "hoppin-output-distinct-null-{}",
+        std::process::id()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let xml = r#"<pipeline><info><name>markers</name></info><order><hop><from>source</from><to>output</to><enabled>Y</enabled></hop></order>
+      <transform><name>source</name><type>RowGenerator</type><limit>1</limit><fields>
+      <field><name>a</name><type>String</type><nullif/></field><field><name>b</name><type>String</type><nullif/></field></fields></transform>
+      <transform><name>output</name><type>TextFileOutput</type><separator>,</separator><enclosure>"</enclosure><enclosure_forced>Y</enclosure_forced><header>Y</header><format>UNIX</format>
+      <file><name>out.csv</name><extention/></file><fields>
+      <field><name>a</name><type>String</type><nullif>NULL-A</nullif></field>
+      <field><name>b</name><type>String</type><nullif> B </nullif></field></fields></transform></pipeline>"#;
+    let file = HopFile::parse(xml.as_bytes()).unwrap();
+    let imported = import::convert(&file, &Project::find(&dir), &dir, &[]).unwrap();
+    let toml = imported.definition.to_toml();
+    let definition = hoppin_engine::definition::parse(&toml).unwrap();
+    runner::run(
+        &definition,
+        &RunOptions {
+            base_dir: dir.clone(),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        std::fs::read(dir.join("out.csv")).unwrap(),
+        b"\"a\",\"b\"\n\"NULL-A\",\" B \"\n"
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn hop_output_missing_settings_use_hop_defaults() {
+    let dir = std::env::temp_dir().join(format!("hoppin-output-defaults-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let xml = r#"<pipeline><info><name>defaults</name></info><order><hop><from>source</from><to>output</to><enabled>Y</enabled></hop></order>
+      <transform><name>source</name><type>RowGenerator</type><limit>1</limit><fields>
+      <field><name>a</name><type>String</type><nullif>A</nullif></field><field><name>b</name><type>String</type><nullif>B</nullif></field></fields></transform>
+      <transform><name>output</name><type>TextFileOutput</type><file><name>out.csv</name><extention/></file></transform></pipeline>"#;
+    let file = HopFile::parse(xml.as_bytes()).unwrap();
+    let imported = import::convert(&file, &Project::find(&dir), &dir, &[]).unwrap();
+    let definition = hoppin_engine::definition::parse(&imported.definition.to_toml()).unwrap();
+    runner::run(
+        &definition,
+        &RunOptions {
+            base_dir: dir.clone(),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        std::fs::read(dir.join("out.csv")).unwrap(),
+        if cfg!(windows) {
+            b"AB\r\n".as_slice()
+        } else {
+            b"AB\n".as_slice()
+        }
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}

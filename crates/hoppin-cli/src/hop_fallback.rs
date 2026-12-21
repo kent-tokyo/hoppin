@@ -55,8 +55,8 @@ fn canonical_under(root: &Path, path: &Path) -> Result<PathBuf, String> {
 }
 
 fn csv_target(def: &PipelineDef) -> Result<String, String> {
-    if def.steps.iter().any(|step| matches!(&step.kind, StepKind::CsvOutput { header, footer, ending_line, line_ending, enclosure, .. } if !header || *footer || ending_line.is_some() || line_ending.as_deref() == Some("none") || enclosure.as_deref().is_some_and(|value| value.is_empty() || value.contains("${")))) {
-        return Err("fallback candidate requires a header, record separator and enclosure, and no footer or ending line".into());
+    if def.steps.iter().any(|step| matches!(&step.kind, StepKind::CsvOutput { header, footer, ending_line, line_ending, enclosure, delimiter, .. } if delimiter.as_deref().is_some_and(|value| value.is_empty() || value.contains("${")) || !header || *footer || ending_line.is_some() || line_ending.as_deref() == Some("none") || enclosure.as_deref().is_some_and(|value| value.is_empty() || value.contains("${")))) {
+        return Err("fallback candidate requires a header, field and record separators, and enclosure, and no footer or ending line".into());
     }
     let mut outputs = def.steps.iter().filter_map(|s| match &s.kind {
         StepKind::CsvOutput { file, .. } => Some(file.clone()),
@@ -368,9 +368,19 @@ impl Policy {
                         step.name
                     ));
                 }
-                if let StepKind::CsvOutput { file, min_rows, .. } = &mut step.kind {
+                if let StepKind::CsvOutput {
+                    file,
+                    min_rows,
+                    hop_compat,
+                    validate_csv,
+                    ..
+                } = &mut step.kind
+                {
                     *file = format!("${{{OUTPUT}}}");
                     *min_rows = (*min_rows).max(1);
+                    if *hop_compat {
+                        *validate_csv = true;
+                    }
                 }
             }
             def.parameters.push((OUTPUT.into(), pair.old_uri.clone()));

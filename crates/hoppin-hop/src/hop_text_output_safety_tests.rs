@@ -42,23 +42,18 @@ fn text_output_rejects_unpreserved_settings_before_execution() {
             "<fileNameInField>Y</fileNameInField>",
             "fileNameInField",
         ),
+        (
+            "<encoding>UTF-8</encoding>",
+            "<encoding>UTF-16LE</encoding>",
+            "UTF-16",
+        ),
         ("<fileopts/>", "<pad>Y</pad>", "padded"),
         ("<fileopts/>", "<fast_dump>Y</fast_dump>", "fast_dump"),
-        (
-            "<outputopts/>",
-            "<enclosure_fix_disabled>Y</enclosure_fix_disabled>",
-            "enclosure_fix_disabled",
-        ),
         ("<fileopts/>", "<splitevery>100</splitevery>", "splitevery"),
         (
             "<outputopts/>",
             "<ignore_fields>Y</ignore_fields>",
             "schema_definition",
-        ),
-        (
-            "<fieldopts/>",
-            "<nullif>private-null-marker</nullif></field><field><name>other</name><type>String</type>",
-            "nullif",
         ),
         (
             "<fieldopts/>",
@@ -87,13 +82,6 @@ fn text_output_rejects_unpreserved_settings_before_execution() {
         assert!(!error.contains("private-null-marker"));
         assert!(!dir.join("out.csv").exists());
     }
-    // Null markers with forced quoting are not claimed to preserve Hop semantics.
-    let forced = xml
-        .replace("<outputopts/>", "<enclosure_forced>Y</enclosure_forced>")
-        .replace("<fieldopts/>", "<nullif>private-null-marker</nullif>");
-    let file = HopFile::parse(forced.as_bytes()).unwrap();
-    let error = import::convert(&file, &Project::find(&dir), &dir, &[]).unwrap_err();
-    assert!(error.contains("nullif") && !error.contains("private-null-marker"));
     // Hop's explicit None compression takes precedence over the old zipped flag.
     let safe = xml.replace("<fileopts/>", "<zipped>Y</zipped>");
     let file = HopFile::parse(safe.as_bytes()).unwrap();

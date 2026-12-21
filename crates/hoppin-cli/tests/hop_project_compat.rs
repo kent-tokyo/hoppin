@@ -298,10 +298,10 @@ fn year_policy_and_fallback_policy_import_together_and_stop_when_both_fail() {
     <hop><from>input</from><to>check</to><enabled>Y</enabled></hop><hop><from>check</from><to>output</to><enabled>Y</enabled></hop></order>
     <transform><name>input</name><type>CSVInput</type><filename>primary.csv</filename><header>Y</header><separator>,</separator><encoding>UTF-8</encoding><fields><field><name>ymd</name><type>String</type></field></fields></transform>
     <transform><name>check</name><type>ScriptValueMod</type><jsScripts><jsScript><jsScript_type>0</jsScript_type><jsScript_script><![CDATA[SCRIPT]]></jsScript_script></jsScript></jsScripts><fields/></transform>
-    <transform><name>output</name><type>TextFileOutput</type><separator>,</separator><header>Y</header><file><name>s3://example-bucket/old.csv</name><extention/></file></transform></pipeline>"#.replace("SCRIPT", script);
+    <transform><name>output</name><type>TextFileOutput</type><separator>,</separator><enclosure>"</enclosure><header>Y</header><file><name>s3://example-bucket/old.csv</name><extention/></file></transform></pipeline>"#.replace("SCRIPT", script);
     let fallback = r#"<pipeline><info><name>fallback</name></info><order><hop><from>input</from><to>output</to><enabled>Y</enabled></hop></order>
     <transform><name>input</name><type>CSVInput</type><filename>fallback.csv</filename><header>Y</header><separator>,</separator><encoding>UTF-8</encoding><fields><field><name>ymd</name><type>String</type></field></fields></transform>
-    <transform><name>output</name><type>TextFileOutput</type><separator>,</separator><header>Y</header><file><name>s3://example-bucket/old.csv</name><extention/></file></transform></pipeline>"#;
+    <transform><name>output</name><type>TextFileOutput</type><separator>,</separator><enclosure>"</enclosure><header>Y</header><file><name>s3://example-bucket/old.csv</name><extention/></file></transform></pipeline>"#;
     std::fs::write(dir.join("primary.hpl"), primary).unwrap();
     std::fs::write(dir.join("fallback.hpl"), fallback).unwrap();
     std::fs::write(dir.join("copy.hpl"), r#"<pipeline><info><name>copy</name></info><order><hop><from>trigger</from><to>sql</to><enabled>Y</enabled></hop></order>
@@ -726,7 +726,7 @@ fn text_file_input_keeps_data_between_headers_and_footers() {
 <header>Y</header><nr_headerlines>2</nr_headerlines><footer>Y</footer><nr_footerlines>2</nr_footerlines>
 <file><name>input.csv</name></file><fields><field><name>id</name><type>String</type></field><field><name>value</name><type>String</type></field></fields></transform>
 <transform><name>output</name><type>TextFileOutput</type>
-<separator>,</separator><enclosure>"</enclosure><header>Y</header><format>Unix</format>
+<separator>,</separator><enclosure>"</enclosure><enclosure_forced>Y</enclosure_forced><header>Y</header><format>Unix</format>
 <file><name>output.csv</name><extention/><append>N</append><split>N</split></file>
 <fields/></transform></pipeline>"#,
     )
@@ -739,7 +739,10 @@ fn text_file_input_keeps_data_between_headers_and_footers() {
     let actual = std::fs::read_to_string(dir.join("output.csv"))
         .unwrap()
         .replace("\r\n", "\n");
-    assert_eq!(actual, "id,value\n1,\"first\nsecond\"\n2,last\n");
+    assert_eq!(
+        actual,
+        "\"id\",\"value\"\n\"1\",\"first\nsecond\"\n\"2\",\"last\"\n"
+    );
 }
 
 #[test]

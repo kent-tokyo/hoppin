@@ -1241,6 +1241,10 @@ fn data_set_output(s: &Step, db: &DbCtx) -> Result<Vec<StepDef>, String> {
                 ending_line: None,
                 enclosure: None,
                 trim_columns: Vec::new(),
+                null_tokens: Vec::new(),
+                hop_compat: false,
+                hop_enclosure_fix_disabled: false,
+                validate_csv: false,
                 quote_all: false,
                 null_token: None,
                 min_rows: 0,
@@ -2522,17 +2526,28 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
             }
             let quote_all =
                 yes(e, "enclosure_forced") == Some(true) || yes(e, "force_enclosure") == Some(true);
-            if !quote_all && yes(e, "enclosure_fix_disabled") == Some(true) {
-                return Err("TextFileOutput enclosure_fix_disabled=Y without forced enclosure cannot be reproduced by csv-output".into());
-            }
+            let hop_enclosure_fix_disabled = yes(e, "enclosure_fix_disabled").unwrap_or(true);
             if yes(f, "fast_dump") == Some(true) {
                 return Err(
                     "TextFileOutput fast_dump formatting cannot be reproduced by csv-output".into(),
                 );
             }
-            let header = yes(e, "header").unwrap_or(true);
+            let header = yes(e, "header").unwrap_or(false);
             let footer = yes(e, "footer") == Some(true);
-            let enclosure = e.child("enclosure").map(|value| value.text.clone());
+            if e.text_of("encoding").is_some_and(|value| {
+                let normalized = value.replace(['-', '_'], "").to_ascii_lowercase();
+                matches!(
+                    normalized.as_str(),
+                    "utf16" | "utf16le" | "utf16be" | "unicode"
+                )
+            }) {
+                return Err("TextFileOutput UTF-16 BOM handling is not supported".into());
+            }
+
+            let enclosure = Some(
+                e.child("enclosure")
+                    .map_or_else(String::new, |value| value.text.clone()),
+            );
             if !enclosure
                 .as_deref()
                 .is_some_and(|value| value.contains("${"))
@@ -2542,11 +2557,9 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
                     return Err("TextFileOutput enclosure cannot be a newline".into());
                 }
             }
-            // Hop writes no enclosure when the configured enclosure is empty,
-            // even when force-enclosure is selected.
-            let quote_all = quote_all && enclosure.as_deref() != Some("");
             let line_ending = match e.text_of("format").map(str::to_ascii_uppercase).as_deref() {
-                None | Some("UNIX") => None,
+                None => Some("native".to_string()),
+                Some("UNIX") => None,
                 Some("DOS") => Some("crlf".to_string()),
                 Some("CR") => Some("cr".to_string()),
                 Some("NONE") => Some("none".to_string()),
@@ -2570,7 +2583,7 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
             {
                 return Err("TextFileOutput splitevery cannot be reproduced by csv-output".into());
             }
-            let mut null_marker: Option<Option<String>> = None;
+            let mut null_tokens = Vec::new();
             let mut trim_columns = Vec::new();
             for field in e
                 .child("fields")
@@ -2578,26 +2591,20 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
                 .flat_map(|fields| fields.children_named("field"))
             {
                 let name = field.text_of("name").unwrap_or("(unnamed)");
-                let marker = field.raw_text_of("nullif").map(str::to_string);
-                if marker.as_ref().is_some_and(|value| value.trim() != value) {
-                    return Err(format!(
-                        "TextFileOutput field {name:?}: nullif with surrounding whitespace is not supported"
-                    ));
-                }
-                match &null_marker {
-                    None => null_marker = Some(marker),
-                    Some(first) if *first == marker => {}
-                    Some(_) => {
-                        return Err(format!(
-                            "TextFileOutput field {name:?}: differing per-field nullif values are not supported"
-                        ));
+                if let Some(marker) = field.raw_text_of("nullif") {
+                    if field.text_of("name").is_none()
+                        || null_tokens.iter().any(|(column, _)| column == name)
+                    {
+                        return Err("TextFileOutput nullif needs a unique named field".into());
                     }
+                    null_tokens.push((name.to_string(), marker.to_string()));
                 }
                 if let Some(trim) = field.text_of("trim_type") {
                     let mode = trim.to_ascii_lowercase();
                     if mode != "none" {
                         if !matches!(mode.as_str(), "left" | "right" | "both")
                             || field.text_of("name").is_none()
+                            || trim_columns.iter().any(|(column, _)| column == name)
                         {
                             return Err(format!(
                                 "TextFileOutput field {name:?}: trim_type is not supported"
@@ -2622,21 +2629,11 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
                     }
                 }
             }
-            if let Some(Some(marker)) = &null_marker {
-                let delimiter = e.raw_text_of("separator").unwrap_or(",");
-                let enclosure_char = enclosure.as_deref().unwrap_or("\"");
-                if quote_all
-                    || delimiter.contains("${")
-                    || enclosure_char.contains("${")
-                    || marker.contains(['\r', '\n'])
-                    || (!delimiter.is_empty() && marker.contains(delimiter))
-                    || (!enclosure_char.is_empty() && marker.contains(enclosure_char))
-                {
-                    return Err(
-                        "TextFileOutput nullif cannot be reproduced with these quoting settings"
-                            .into(),
-                    );
-                }
+            if !quote_all || enclosure.as_deref() == Some("") {
+                note("Hop output may leave delimiters, quotes or line breaks unquoted; use --guard-csv to reject ambiguous records".into());
+            }
+            if !null_tokens.is_empty() {
+                note("a non-NULL value colliding with a configured NULL token is rejected".into());
             }
             let mut out = Vec::new();
             let fields: Vec<String> = e
@@ -2667,12 +2664,19 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
                     ending_line,
                     enclosure,
                     trim_columns,
+                    null_tokens,
+                    hop_compat: true,
+                    hop_enclosure_fix_disabled,
+                    validate_csv: false,
                     quote_all,
-                    null_token: null_marker.flatten(),
+                    null_token: None,
                     min_rows: 0,
                     file,
                     encoding: e.text_of("encoding").map(str::to_string),
-                    delimiter: e.text_of("separator").map(str::to_string),
+                    delimiter: Some(
+                        e.child("separator")
+                            .map_or_else(String::new, |value| value.text.clone()),
+                    ),
                 },
                 note: None,
             });
@@ -7050,7 +7054,7 @@ mod tests {
 <use_single_item_per_group>N</use_single_item_per_group><json_prittified>N</json_prittified>
 <key_fields><key_field><key_field_name>group</key_field_name></key_field></key_fields>
 <fields><field><name>value</name><element>value</element><json_fragment>N</json_fragment><remove_if_blank>N</remove_if_blank></field></fields></transform>
-<transform><name>output</name><type>TextFileOutput</type><file><name>out</name><extention>csv</extention></file><separator>,</separator><header>Y</header></transform>
+<transform><name>output</name><type>TextFileOutput</type><file><name>out</name><extention>csv</extention></file><separator>,</separator><enclosure>"</enclosure><enclosure_fix_disabled>N</enclosure_fix_disabled><header>Y</header></transform>
 </pipeline>"#;
         std::fs::write(&path, xml).unwrap();
         let imported = import(&path, &[]).unwrap();
@@ -7311,7 +7315,7 @@ mod tests {
             "${Internal.Transformation.Filename.Directory}"
         );
         // Missing header is false in Pentaho's XML loader.
-        let no_header = xml.replace("<header>Y</header>", "");
+        let no_header = xml.replacen("<header>Y</header>", "", 1);
         std::fs::write(dir.join("files/input.csv"), "東京;12\n").unwrap();
         let source = HopFile::parse_kettle(no_header.as_bytes()).unwrap();
         let imported = convert(&source, &project, &dir, &[]).unwrap();
