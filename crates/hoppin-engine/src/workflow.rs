@@ -2301,9 +2301,8 @@ impl Ctx<'_> {
                 let sql = match file {
                     Some(f) => {
                         let p = self.path(f)?;
-                        let text = std::fs::read_to_string(&p)
-                            .map_err(|e| format!("cannot read {}: {e}", p.display()))?;
-                        text
+                        std::fs::read_to_string(&p)
+                            .map_err(|e| format!("cannot read {}: {e}", p.display()))?
                     }
                     None => sql.clone(),
                 };
