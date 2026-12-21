@@ -139,7 +139,7 @@ def run_process(argv, cwd, env, timeout):
         return {'status': 'executed', 'exit_code': code, 'log_tail': log.read().decode('utf-8', errors='replace')}
 
 
-def run_case(case, fixture_root, hop, hoppin, work_root, java_home=None):
+def run_case(case, fixture_root, hop, hoppin, work_root, java_home=None, artifact_root=None):
     fixture = local_path(fixture_root, case['fixture'])
     if not fixture.is_dir():
         raise ValueError('fixture is not a directory')
@@ -219,10 +219,26 @@ def run_case(case, fixture_root, hop, hoppin, work_root, java_home=None):
         if difference:
             result['differences'].append(f'{spec["path"]}: {difference}')
     result['status'] = 'failed' if result['differences'] else 'matched'
+    if result['status'] == 'failed' and artifact_root is not None:
+        try:
+            artifact_root.mkdir(parents=True, exist_ok=False)
+            shutil.copytree(fixture, artifact_root / 'input')
+            for name, side in sides.items():
+                for spec in outputs:
+                    path = local_path(side['root'], spec['path'], exists=False)
+                    if path.is_file():
+                        if path.stat().st_size > MAX_OUTPUT_BYTES:
+                            raise ValueError('output exceeds artifact limit')
+                        destination = artifact_root / name / spec['path']
+                        destination.parent.mkdir(parents=True, exist_ok=True)
+                        shutil.copy2(path, destination)
+            result['artifacts'] = str(artifact_root)
+        except (OSError, ValueError) as error:
+            result['artifact_error'] = str(error)
     return result
 
 
-def run_manifest(manifest, fixture_root, hop, hoppin, java_home=None):
+def run_manifest(manifest, fixture_root, hop, hoppin, java_home=None, artifact_root=None):
     ids = [case['id'] for case in manifest['cases']]
     if not ids or not all(isinstance(item, str) and item for item in ids) or len(ids) != len(set(ids)):
         raise ValueError('case ids must be nonempty and unique')
@@ -231,7 +247,7 @@ def run_manifest(manifest, fixture_root, hop, hoppin, java_home=None):
         for number, case in enumerate(manifest['cases']):
             work = Path(temp) / str(number); work.mkdir()
             try:
-                results.append(run_case(case, fixture_root, hop, hoppin, work, java_home))
+                results.append(run_case(case, fixture_root, hop, hoppin, work, java_home, artifact_root / str(number) if artifact_root is not None else None))
             except (OSError, ValueError, KeyError, TypeError, csv.Error, json.JSONDecodeError) as error:
                 results.append({'id': case['id'], 'status': 'not_run', 'error': str(error)})
     return {'scope': 'explicit case outputs only; not an overall compatibility rate', 'results': results}
@@ -245,9 +261,12 @@ def main():
     parser.add_argument('--hoppin', type=Path, required=True)
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--java-home', type=Path)
+    parser.add_argument('--artifacts', type=Path, help='new directory for failed-case inputs and outputs')
     args = parser.parse_args()
     manifest = json.loads(args.manifest.read_text(encoding='utf-8'))
-    result = run_manifest(manifest, args.fixtures.resolve(strict=True), args.hop.resolve(strict=True), args.hoppin.resolve(strict=True), args.java_home.resolve(strict=True) if args.java_home else None)
+    if args.artifacts is not None:
+        args.artifacts.mkdir(parents=True, exist_ok=False)
+    result = run_manifest(manifest, args.fixtures.resolve(strict=True), args.hop.resolve(strict=True), args.hoppin.resolve(strict=True), args.java_home.resolve(strict=True) if args.java_home else None, args.artifacts.resolve() if args.artifacts else None)
     args.output.write_text(json.dumps(result, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
     return 0 if all(case['status'] == 'matched' for case in result['results']) else 1
 

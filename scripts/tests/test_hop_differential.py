@@ -62,6 +62,17 @@ class DifferentialTests(unittest.TestCase):
         self.case['outputs'][0]['expected_records'] = 2
         self.assertEqual(self.outputs('header\nrow\n', 'header\nrow\n')['status'], 'matched')
 
+    def test_failed_case_preserves_input_and_outputs(self):
+        self.case['hop'] = ['{runner}', '-c', 'open("out", "w").write("one\\n")']
+        self.case['hoppin'] = ['{runner}', '-c', 'open("out", "w").write("two\\n")']
+        artifacts = self.root / 'artifacts'
+        artifacts.mkdir()
+        result = diff.run_manifest({'cases': [self.case]}, self.root, Path(sys.executable), Path(sys.executable), artifact_root=artifacts)['results'][0]
+        self.assertEqual(result['status'], 'failed')
+        self.assertEqual((artifacts / '0' / 'hop' / 'out').read_text(), 'one\n')
+        self.assertEqual((artifacts / '0' / 'hoppin' / 'out').read_text(), 'two\n')
+        self.assertEqual((artifacts / '0' / 'input' / 'input').read_text(), 'original')
+
     def test_missing_output(self):
         self.assertEqual(self.run_case()['status'], 'failed')
 
