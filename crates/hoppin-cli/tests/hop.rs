@@ -1965,3 +1965,73 @@ fn hop_regex_eval_official_golden_tests() {
     run_checked_official(&dir, "0089-regex-eval UNIT");
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+#[ignore = "requires HOPPIN_HOP_ACTIONS pointing to the pinned Hop actions project"]
+fn hop_official_child_wait_timeout_branches() {
+    let source =
+        PathBuf::from(std::env::var_os("HOPPIN_HOP_ACTIONS").expect("set HOPPIN_HOP_ACTIONS"));
+    let dir = std::env::temp_dir().join(format!("hoppin-hop-child-timeout-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    for name in [
+        "main-0022-wait-timeout.hwf",
+        "0022-slow-pipeline.hpl",
+        "0022-fast-pipeline.hpl",
+        "0022-slow-workflow.hwf",
+        "0022-fast-workflow.hwf",
+    ] {
+        let text = std::fs::read_to_string(source.join(name)).unwrap();
+        std::fs::write(
+            dir.join(name),
+            text.replace("${PROJECT_HOME}", "${Internal.Entry.Current.Folder}"),
+        )
+        .unwrap();
+    }
+    let path = dir.join("main-0022-wait-timeout.hwf");
+    let (ok, _, err) = hoppin(&["hop", "import", path.to_str().unwrap()]);
+    assert!(ok, "{err}");
+    let imported = dir.join("main-0022-wait-timeout.hoppin.toml");
+    let (ok, out, err) = hoppin(&["run", imported.to_str().unwrap()]);
+    assert!(ok, "{out}\n{err}");
+    for expected in [
+        "pipeline times out (pipeline) FAILED",
+        "workflow times out (workflow) FAILED",
+    ] {
+        assert!(err.contains(expected), "{expected}\n{out}\n{err}");
+    }
+    for expected in [
+        "pipeline completes in time (pipeline) ok",
+        "workflow completes in time (workflow) ok",
+        "Success (success) ok",
+    ] {
+        assert!(out.contains(expected), "{expected}\n{out}\n{err}");
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn hop_timed_parent_cancels_cooperative_detached_grandchild() {
+    let source =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/hop/nested-timeout");
+    let dir = std::env::temp_dir().join(format!("hoppin-hop-grandchild-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    for name in ["parent.hwf", "middle.hwf", "grand.hwf"] {
+        std::fs::copy(source.join(name), dir.join(name)).unwrap();
+    }
+    let (ok, out, err) = hoppin(&["hop", "import", dir.join("parent.hwf").to_str().unwrap()]);
+    assert!(ok, "{out}\n{err}");
+    let (ok, out, err) = hoppin(&["run", dir.join("parent.hoppin.toml").to_str().unwrap()]);
+    assert!(ok, "{out}\n{err}");
+    assert!(err.contains("timed (workflow) FAILED"), "{out}\n{err}");
+    assert!(
+        dir.join("started.txt").is_file(),
+        "grandchild never started"
+    );
+    assert!(
+        !dir.join("late.txt").exists(),
+        "cancelled grandchild wrote late output"
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}

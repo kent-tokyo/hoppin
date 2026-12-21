@@ -6,7 +6,7 @@ For a hands-on example, start with the [Apache Hop migration tutorial](hop-migra
 
 Hoppin's first goal is to run the jobs people run on Apache Hop today ([roadmap](../ROADMAP.md), [parity plan](hop-parity.md)). The first step is knowing what a Hop project needs. The [compatibility report](hop-compat-report.md) shows how much of Hop's own sample projects Hoppin covers today.
 
-Hop Workflow Pipeline and Workflow actions can run a child without waiting or stop waiting after a timeout. Hoppin currently waits without a timeout. Analysis marks those configurations as *Partial* and reports their effect on execution order, failure branches and output; the importer still produces a definition for manual adjustment. Explicitly waiting without a timeout avoids this particular difference.
+Hop Workflow Pipeline and Workflow actions can run a child without waiting or stop a child after a timeout. Hoppin imports these settings; timeout cancellation is cooperative, and background side effects and partially produced results can differ. Analysis retains *Partial* status for these configurations until those boundaries are verified.
 
 ## `hoppin hop analyze`
 

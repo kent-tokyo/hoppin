@@ -79,6 +79,11 @@ jobs:
         run: |
           set -o pipefail
           cargo test --locked -p hoppin --test hop official_golden_tests -- --ignored 2>&1 | tee hop-coverage/golden-tests.log
+      - name: Test Hop child wait and timeout branches
+        if: ${{ !cancelled() }}
+        env:
+          HOPPIN_HOP_ACTIONS: ${{ runner.temp }}/hop/integration-tests/actions
+        run: cargo test --locked -p hoppin --test hop hop_official_child_wait_timeout_branches -- --ignored
       - name: Compare fixed unit-test import inventory
         if: ${{ !cancelled() }}
         run: python3 scripts/hop_golden_inventory.py --hoppin target/debug/hoppin --transforms "$RUNNER_TEMP/hop/integration-tests/transforms" --baseline fixtures/hop/coverage/0.8.3-golden-inventory.json --output hop-coverage/golden-inventory.json
