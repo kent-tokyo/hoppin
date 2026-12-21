@@ -212,6 +212,8 @@ hoppin hop import --year-guard-policy year-policy.json --json ./project
 
 本番SQLやWebhookを調べるときは解析かインポートの試行モードを使う。新旧の値を照合する場合は、別途取得したCSVを比較する。実機の受け入れでは、Snowflakeの別セッションから更新前後の全列を確認し、旧データ保持、ファイル別COPY件数、トランザクションの境界、実行したワークフロー経路を照合する。
 
+保存済みの新旧実行記録は、[実行記録の比較](compare-runs.ja.md)を参照。Hopの生ログの直接読込みは未対応。
+
 
 ### Text File Inputの変換範囲
 
