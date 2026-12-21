@@ -557,3 +557,133 @@ fn copy_existing_json_and_parquet_files() {
         2
     );
 }
+
+/// Uses a disposable table, format and S3 prefix. Each assertion opens a new
+/// Snowflake session, so rolled-back rows are checked from outside the writer.
+#[test]
+fn staged_multi_file_replace_preserves_target_on_failure() {
+    let Some(config) = enabled() else { return };
+    let (Ok(stage), Ok(stage_url)) = (
+        std::env::var("HOPPIN_TEST_SNOWFLAKE_STAGE"),
+        std::env::var("HOPPIN_TEST_SNOWFLAKE_STAGE_URL"),
+    ) else {
+        eprintln!("skipping: staged replacement requires the test stage and S3 URL");
+        return;
+    };
+    let table = Table::create(config, "atomic-multifile");
+    let unique = table.plain.rsplit('.').next().unwrap();
+    let run_id = format!("run-{unique}");
+    let stage_folder = format!("{}/{run_id}", stage.trim_end_matches('/'));
+    let s3_folder = format!("{}/{run_id}", stage_url.trim_end_matches('/'));
+    let format_plain = format!(
+        "{}.{}.{}_HEADER",
+        table.config.database.as_deref().unwrap(),
+        table.config.schema.as_deref().unwrap(),
+        unique
+    );
+    let format_quoted = format!(
+        "\"{}\".\"{}\".\"{}_HEADER\"",
+        table.config.database.as_deref().unwrap(),
+        table.config.schema.as_deref().unwrap(),
+        unique
+    );
+    struct Cleanup {
+        config: SnowflakeConfig,
+        format: String,
+        prefix: String,
+    }
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            let _ = Command::new("aws")
+                .args(["s3", "rm", &self.prefix, "--recursive"])
+                .output();
+            if let Ok(mut session) = block_on(hoppin_snowflake::connect(&self.config)) {
+                let _ = block_on(
+                    session.execute(&format!("DROP FILE FORMAT IF EXISTS {}", self.format)),
+                );
+            }
+        }
+    }
+    let _cleanup = Cleanup {
+        config: table.config.clone(),
+        format: format_quoted.clone(),
+        prefix: s3_folder.clone(),
+    };
+    table.sql(&[
+        &format!("CREATE FILE FORMAT {format_quoted} TYPE = CSV PARSE_HEADER = FALSE SKIP_HEADER = 0 FIELD_OPTIONALLY_ENCLOSED_BY = '\"' ESCAPE_UNENCLOSED_FIELD = NONE EMPTY_FIELD_AS_NULL = FALSE NULL_IF = () ERROR_ON_COLUMN_COUNT_MISMATCH = TRUE"),
+        &format!("INSERT INTO {} VALUES ('202612', '2026-12-01', 'old-a', 10), ('202612', '2026-12-02', 'old-b', 20)", table.quoted),
+    ]);
+    let header = "TARGET_MONTH,SALE_DATE,CUSTOMER,AMOUNT\n";
+    let first = format!("{header}202612,2026-12-03,new-a,1\n");
+    let second = format!("{header}202612,2026-12-04,new-b,2\n");
+    let bad = format!("{header}202612,not-a-date,new-b,2\n");
+    let upload = |name: &str, contents: &str| {
+        let local = table.file(name, contents);
+        let object = format!("{s3_folder}/{name}");
+        let result = Command::new("aws")
+            .args(["s3", "cp", &local, &object])
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+    };
+    upload("first.csv", &first);
+    let manifest_path = table.dir.join("manifest.toml");
+    let workflow_path = table.dir.join("workflow.toml");
+    std::fs::write(&workflow_path, "[[actions]]\nname = 'replace'\ntype = 'snowflake-replace-staged'\nfile = 'manifest.toml'\n").unwrap();
+    let write_manifest = |normalization: &str| {
+        std::fs::write(
+            &manifest_path,
+            format!(
+                r#"
+target = {:?}
+stage = {:?}
+run-id = {:?}
+header-format = {:?}
+columns = ["TARGET_MONTH", "SALE_DATE", "CUSTOMER", "AMOUNT"]
+scope-columns = ["TARGET_MONTH"]
+scopes = [["202612"]]
+normalize-set = {:?}
+[[files]]
+name = "first.csv"
+rows = 1
+[[files]]
+name = "second.csv"
+rows = 1
+"#,
+                table.plain, stage_folder, run_id, format_plain, normalization
+            ),
+        )
+        .unwrap();
+    };
+    let run = || hoppin(&["run", "--json", workflow_path.to_str().unwrap()]);
+    let old = || {
+        assert_eq!(table.rows("202612"), 2);
+        assert_eq!(table.cents(), 3000);
+    };
+    write_manifest("\"CUSTOMER\" = TRIM(\"CUSTOMER\")");
+    let (code, out, err) = run();
+    assert_ne!(code, Some(0), "missing file: {out}{err}");
+    old();
+    upload("second.csv", header);
+    let (code, out, err) = run();
+    assert_ne!(code, Some(0), "empty data: {out}{err}");
+    old();
+    upload("second.csv", &bad);
+    let (code, out, err) = run();
+    assert_ne!(code, Some(0), "second COPY: {out}{err}");
+    old();
+    upload("second.csv", &second);
+    write_manifest("\"AMOUNT\" = 1 / 0");
+    let (code, out, err) = run();
+    assert_ne!(code, Some(0), "normalization: {out}{err}");
+    old();
+    write_manifest("\"CUSTOMER\" = TRIM(\"CUSTOMER\")");
+    let (code, out, err) = run();
+    assert_eq!(code, Some(0), "success: {out}{err}");
+    assert_eq!(table.rows("202612"), 2);
+    assert_eq!(table.cents(), 300);
+}

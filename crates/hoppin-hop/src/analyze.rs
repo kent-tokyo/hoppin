@@ -157,6 +157,12 @@ fn classify_warning(message: &str) -> WarningDetail {
         ("child_async_mismatch", "data")
     } else if message.ends_with(crate::import_wf::CHILD_TIMEOUT_NOTE) {
         ("child_timeout_mismatch", "data")
+    } else if message.ends_with(": TextFileInput applies declared String fields in order using Hop's default empty-string setting. Short or long rows are rejected; verify other Hop settings and Unicode NULL marker case behavior") {
+        ("text_input_semantics", "data")
+    } else if message.ends_with(": TextFileInput encoding was not specified; Hoppin detects it while Hop uses its runtime default, so verify the file encoding") {
+        ("text_input_encoding", "data")
+    } else if message.ends_with(": TextFileInput trim uses Hoppin whitespace rules; compare non-ASCII whitespace with Hop") {
+        ("text_input_trim", "data")
     } else if message.ends_with(crate::import::UNDECLARED_CSV_FIELDS) {
         ("csv_undeclared_fields", "data")
     } else if message.ends_with("has a value element that RowGenerator does not import; review nullif and set_empty_string") {
@@ -1112,6 +1118,21 @@ mod tests {
             classify_warning("potential data conversion difference").impact,
             "review"
         );
+        let text = classify_warning(
+            "read: TextFileInput applies declared String fields in order using Hop's default empty-string setting. Short or long rows are rejected; verify other Hop settings and Unicode NULL marker case behavior",
+        );
+        assert_eq!((text.code, text.impact), ("text_input_semantics", "data"));
+        let encoding = classify_warning(
+            "read: TextFileInput encoding was not specified; Hoppin detects it while Hop uses its runtime default, so verify the file encoding",
+        );
+        assert_eq!(
+            (encoding.code, encoding.impact),
+            ("text_input_encoding", "data")
+        );
+        let trim = classify_warning(
+            "read: TextFileInput trim uses Hoppin whitespace rules; compare non-ASCII whitespace with Hop",
+        );
+        assert_eq!((trim.code, trim.impact), ("text_input_trim", "data"));
         let csv = classify_warning(
             "input: CSV NULL markers, duplicate headers, invalid rows and locale-specific conversions may differ from Hop; verify the input",
         );

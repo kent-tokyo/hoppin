@@ -211,3 +211,300 @@ fn javascript_numeric_cleanup_executes_on_imported_pipeline() {
     }
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn javascript_string_operations_survive_hop_import_and_execution() {
+    let dir = std::env::temp_dir().join(format!("hoppin-js-methods-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let xml = r#"<pipeline><info><name>methods</name></info><order>
+      <hop><from>source</from><to>script</to><enabled>Y</enabled></hop>
+      <hop><from>script</from><to>output</to><enabled>Y</enabled></hop>
+    </order><transform><name>source</name><type>RowGenerator</type><limit>1</limit>
+      <fields><field><name>ym</name><type>String</type><nullif>A😀B😀</nullif></field></fields></transform>
+    <transform><name>script</name><type>ScriptValueMod</type><jsScripts><jsScript>
+      <jsScript_type>0</jsScript_type><jsScript_script><![CDATA[SCRIPT]]></jsScript_script>
+    </jsScript></jsScripts><fields><field><name>ym</name><rename>ym</rename><type>String</type><replace>Y</replace></field></fields></transform>
+    <transform><name>output</name><type>TextFileOutput</type><separator>,</separator><header>Y</header>
+      <file><name>out.csv</name><extention/></file></transform></pipeline>"#;
+    for (script, expected) in [
+        ("ym = ym.length;", Value::Int(6)),
+        ("ym = ym.substring(3, 1);", Value::Text("😀".into())),
+        ("ym = ym.charAt(3);", Value::Text("B".into())),
+        ("ym = ym.indexOf('B');", Value::Int(3)),
+        (
+            "ym = ym.includes('B') ? 'yes' : 'no';",
+            Value::Text("yes".into()),
+        ),
+        (
+            "ym = ym.startsWith('A') ? 'yes' : 'no';",
+            Value::Text("yes".into()),
+        ),
+        (
+            "ym = ym.endsWith('😀') ? 'yes' : 'no';",
+            Value::Text("yes".into()),
+        ),
+        ("ym = ym.replace('😀', 'X');", Value::Text("AXB😀".into())),
+        (r#"ym = "\u0041\u0042";"#, Value::Text("AB".into())),
+        (r#"ym = "'and\"";"#, Value::Text("'and\"".into())),
+    ] {
+        let file = HopFile::parse(xml.replace("SCRIPT", script).as_bytes()).unwrap();
+        let imported = import::convert(&file, &Project::find(&dir), &dir, &[]).unwrap();
+        let definition = hoppin_engine::definition::parse(&imported.definition.to_toml()).unwrap();
+        let capture = Arc::new(Capture::new("output"));
+        runner::run(
+            &definition,
+            &RunOptions {
+                base_dir: dir.clone(),
+                capture: Some(capture.clone()),
+                ..Default::default()
+            },
+        )
+        .unwrap_or_else(|err| panic!("{script}: {err}"));
+        assert_eq!(
+            *capture.rows.lock().unwrap(),
+            vec![vec![expected]],
+            "{script}"
+        );
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn row_status_null_conditions_preserve_continue_skip_and_error_routes() {
+    let dir = std::env::temp_dir().join(format!("hoppin-js-row-control-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let xml = r#"<pipeline><info><name>row-status</name></info><order>
+      <hop><from>source</from><to>check</to><enabled>Y</enabled></hop>
+      <hop><from>check</from><to>output</to><enabled>Y</enabled></hop>
+    </order><transform><name>source</name><type>RowGenerator</type><limit>1</limit><fields>
+      <field><name>年月</name><type>String</type><nullif>INPUT</nullif></field>
+      <field><name>other</name><type>String</type><nullif>present</nullif></field>
+    </fields></transform><transform><name>check</name><type>ScriptValueMod</type>
+      <jsScripts><jsScript><jsScript_type>0</jsScript_type><jsScript_script><![CDATA[SCRIPT]]>
+      </jsScript_script></jsScript></jsScripts><fields/></transform>
+    <transform><name>output</name><type>TextFileOutput</type><separator>,</separator><header>Y</header>
+      <file><name>out.csv</name><extention/></file></transform></pipeline>"#;
+    // Each case exercises both the selected and the continue path.
+    let cases = [
+        (
+            "var i = rowMeta.indexOfValue('年月'); if (row[i] == null) { pipeline_Status = ERROR_PIPELINE; }",
+            true,
+            false,
+        ),
+        (
+            "let i = rowMeta.indexOfValue('年月'); if (null === row[i]) pipeline_Status = SKIP_PIPELINE;",
+            true,
+            true,
+        ),
+        (
+            "const i = rowMeta.indexOfValue('年月'); if (row[i] !== null) { pipeline_Status = CONTINUE_PIPELINE; } else { pipeline_Status = ERROR_PIPELINE; }",
+            true,
+            false,
+        ),
+        (
+            "var i = rowMeta.indexOfValue('年月'); if (!(row[i] != null)) { pipeline_Status = SKIP_PIPELINE; }",
+            true,
+            true,
+        ),
+        (
+            "var i = rowMeta.indexOfValue('年月'); var j = rowMeta.indexOfValue('other'); if (row[i] == null && row[j] != null) { pipeline_Status = ERROR_PIPELINE; }",
+            true,
+            false,
+        ),
+        (
+            "var i = rowMeta.indexOfValue('年月'); var j = rowMeta.indexOfValue('other'); if (row[i] === null || row[j] == null) { pipeline_Status = SKIP_PIPELINE; }",
+            true,
+            true,
+        ),
+        (
+            "// comment\nvar i = rowMeta.indexOfValue('年月'); if (null != row[i]) { pipeline_Status = CONTINUE_PIPELINE; } else { pipeline_Status = SKIP_PIPELINE; }",
+            true,
+            true,
+        ),
+        (
+            "var i = rowMeta.indexOfValue('年月'); if (row[i] !== null) { pipeline_Status = ERROR_PIPELINE; }",
+            false,
+            false,
+        ),
+        (
+            "var i = rowMeta.indexOfValue('年月'); if (row[i] != null) { pipeline_Status = SKIP_PIPELINE; }",
+            false,
+            true,
+        ),
+        (
+            "var i = rowMeta.indexOfValue('年月'); if (!(null == row[i])) { pipeline_Status = CONTINUE_PIPELINE; } else { pipeline_Status = ERROR_PIPELINE; }",
+            true,
+            false,
+        ),
+    ];
+    for (script, selected_when_null, skip) in cases {
+        for is_null in [true, false] {
+            let source = if is_null { "" } else { "2024/02/29" };
+            let file = HopFile::parse(
+                xml.replace("INPUT", source)
+                    .replace("SCRIPT", script)
+                    .as_bytes(),
+            )
+            .unwrap();
+            let imported = import::convert(&file, &Project::find(&dir), &dir, &[])
+                .unwrap_or_else(|e| panic!("{script}: {e}"));
+            let definition =
+                hoppin_engine::definition::parse(&imported.definition.to_toml()).unwrap();
+            let path = dir.join("out.csv");
+            std::fs::write(&path, "old\n").unwrap();
+            let result = runner::run(
+                &definition,
+                &RunOptions {
+                    base_dir: dir.clone(),
+                    ..Default::default()
+                },
+            );
+            let selected = is_null == selected_when_null;
+            if selected && !skip {
+                assert!(result.is_err(), "{script} {source}");
+                assert_eq!(std::fs::read_to_string(&path).unwrap(), "old\n");
+            } else {
+                let result = result.unwrap_or_else(|e| panic!("{script} {source}: {e}"));
+                assert_eq!(
+                    result.report.written,
+                    u64::from(!selected),
+                    "{script} {source}"
+                );
+                assert_eq!(
+                    result.report.skipped,
+                    u64::from(selected),
+                    "{script} {source}"
+                );
+                assert_eq!(result.report.rejected, 0, "{script} {source}");
+            }
+        }
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn row_status_ordered_else_if_handles_null_empty_footer_and_three_outcomes() {
+    let dir = std::env::temp_dir().join(format!("hoppin-row-status-multi-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let xml = r#"<pipeline><info><name>status</name></info><order>
+    <hop><from>source</from><to>check</to><enabled>Y</enabled></hop>
+    <hop><from>check</from><to>output</to><enabled>Y</enabled></hop></order>
+    <transform><name>source</name><type>RowGenerator</type><limit>1</limit><fields>
+      <field><name>年月</name><type>String</type><nullif>INPUT</nullif></field></fields></transform>
+    <transform><name>check</name><type>ScriptValueMod</type><jsScripts><jsScript>
+      <jsScript_type>0</jsScript_type><jsScript_script><![CDATA[SCRIPT]]></jsScript_script></jsScript></jsScripts><fields/></transform>
+    <transform><name>output</name><type>TextFileOutput</type><separator>,</separator><header>Y</header>
+      <file><name>out.csv</name><extention/></file></transform></pipeline>"#;
+    let script = r#"var i = rowMeta.indexOfValue('年月');
+      if (row[i] == null || row[i] === '') { pipeline_Status = ERROR_PIPELINE; }
+      else if ('フッター' === row[i]) { pipeline_Status = SKIP_PIPELINE; }
+      else { pipeline_Status = CONTINUE_PIPELINE; }"#;
+    for (input, expected) in [
+        ("", "error"),
+        ("フッター", "skip"),
+        ("2024/02/29", "continue"),
+        (" フッター ", "continue"),
+        ("NULL", "continue"),
+    ] {
+        let source = xml.replace("INPUT", input).replace("SCRIPT", script);
+        let file = HopFile::parse(source.as_bytes()).unwrap();
+        let imported = import::convert(&file, &Project::find(&dir), &dir, &[]).unwrap();
+        let toml = imported.definition.to_toml();
+        assert!(
+            toml.contains("hop-row-status") && toml.contains("string-fields"),
+            "{toml}"
+        );
+        let def = hoppin_engine::definition::parse(&toml).unwrap();
+        std::fs::write(dir.join("out.csv"), "old\n").unwrap();
+        let result = runner::run(
+            &def,
+            &RunOptions {
+                base_dir: dir.clone(),
+                ..Default::default()
+            },
+        );
+        if expected == "error" {
+            assert!(result.is_err(), "{input}");
+            assert_eq!(
+                std::fs::read_to_string(dir.join("out.csv")).unwrap(),
+                "old\n"
+            );
+        } else {
+            let report = result.unwrap().report;
+            assert_eq!(report.written, u64::from(expected == "continue"), "{input}");
+            assert_eq!(report.skipped, u64::from(expected == "skip"), "{input}");
+            assert_eq!(report.rejected, 0);
+        }
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn row_status_mixed_file_preserves_old_output_on_late_error() {
+    let dir = std::env::temp_dir().join(format!("hoppin-row-status-mixed-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let xml = r#"<pipeline><info><name>status</name></info><order>
+    <hop><from>source</from><to>check</to><enabled>Y</enabled></hop>
+    <hop><from>check</from><to>output</to><enabled>Y</enabled></hop></order>
+    <transform><name>source</name><type>CSVInput</type><filename>input.csv</filename><header>Y</header><separator>,</separator><encoding>UTF-8</encoding>
+    <fields><field><name>ym</name><type>String</type></field><field><name>value</name><type>String</type></field></fields></transform>
+    <transform><name>check</name><type>ScriptValueMod</type><jsScripts><jsScript><jsScript_type>0</jsScript_type><jsScript_script><![CDATA[
+      var i = rowMeta.indexOfValue('ym');
+      if (row[i] == null || row[i] == '') pipeline_Status = ERROR_PIPELINE;
+      else if (row[i] == 'footer') pipeline_Status = SKIP_PIPELINE;
+      else pipeline_Status = CONTINUE_PIPELINE;
+    ]]></jsScript_script></jsScript></jsScripts><fields/></transform>
+    <transform><name>output</name><type>TextFileOutput</type><separator>,</separator><header>Y</header>
+      <file><name>out.csv</name><extention/></file></transform></pipeline>"#;
+    let file = HopFile::parse(xml.as_bytes()).unwrap();
+    let imported = import::convert(&file, &Project::find(&dir), &dir, &[]).unwrap();
+    let def = hoppin_engine::definition::parse(&imported.definition.to_toml()).unwrap();
+    let good = format!("ym,value\n{}footer,last\n", "2024/02/29,00123\n".repeat(99));
+    std::fs::write(dir.join("input.csv"), &good).unwrap();
+    let opts = RunOptions {
+        base_dir: dir.clone(),
+        ..Default::default()
+    };
+    let report = runner::run(&def, &opts).unwrap().report;
+    assert_eq!(
+        (report.written, report.skipped, report.rejected),
+        (99, 1, 0)
+    );
+    std::fs::write(dir.join("out.csv"), "old\n").unwrap();
+    std::fs::write(dir.join("input.csv"), format!("{good},missing\n")).unwrap();
+    assert!(runner::run(&def, &opts).is_err());
+    assert_eq!(
+        std::fs::read_to_string(dir.join("out.csv")).unwrap(),
+        "old\n"
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn reviewed_script_fingerprint_rejects_unreviewed_extra_scripts_and_fields() {
+    let xml = r#"<pipeline><info><name>p</name></info><order><hop><from>source</from><to>check</to><enabled>Y</enabled></hop></order>
+      <transform><name>source</name><type>RowGenerator</type><limit>1</limit></transform>
+      <transform><name>check</name><type>ScriptValueMod</type><jsScripts><jsScript><jsScript_type>0</jsScript_type><jsScript_script>private row script</jsScript_script></jsScript>EXTRA</jsScripts>FIELDS</transform></pipeline>"#;
+    let fingerprint = |xml: String| {
+        let file = HopFile::parse(xml.as_bytes()).unwrap();
+        import::year_guard_fingerprint(&file, "check")
+    };
+    let clean = xml.replace("EXTRA", "").replace("FIELDS", "<fields/>");
+    let digest = fingerprint(clean.clone()).unwrap();
+    assert_eq!(digest.len(), 64);
+    assert!(!digest.contains("private"));
+    for changed in [
+        xml.replace("EXTRA", "<jsScript><jsScript_type>1</jsScript_type><jsScript_script>private init</jsScript_script></jsScript>").replace("FIELDS", "<fields/>"),
+        xml.replace("EXTRA", "<jsScript><jsScript_type>0</jsScript_type><jsScript_script>private second</jsScript_script></jsScript>").replace("FIELDS", "<fields/>"),
+        xml.replace("EXTRA", "").replace("FIELDS", "<fields><field><name>new</name><type>String</type><replace>N</replace></field></fields>"),
+        xml.replace("EXTRA", "").replace("FIELDS", "<fields><field><name>ymd</name><type>String</type><length>10</length><replace>Y</replace></field></fields>"),
+        xml.replace("EXTRA", "").replace("FIELDS", "<fields><field><replace>Y</replace></field></fields>"),
+        clean.replace("</jsScripts>", "</jsScripts><jsScripts><jsScript><jsScript_type>1</jsScript_type><jsScript_script>private</jsScript_script></jsScript></jsScripts>"),
+        clean.replace("<jsScript_type>0</jsScript_type>", "<jsScript_type>0</jsScript_type><jsScript_type>1</jsScript_type>"),
+        clean.replace("<fields/>", "<fields/><fields/>"),
+        clean.replace("<enabled>Y</enabled>", "<enabled>N</enabled>"),
+    ] {
+        let error = fingerprint(changed).unwrap_err();
+        assert!(!error.contains("private"), "{error}");
+    }
+}
