@@ -6819,3 +6819,473 @@ keys = ['id']
     }
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn sqlite_reconciliation_handles_ten_thousand_rows_and_repeat_runs() {
+    let dir = std::env::temp_dir().join(format!("hoppin-rec-large-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let url = format!("sqlite://{}?mode=rwc", dir.join("db.sqlite").display());
+    sql(
+        &url,
+        &[
+            "CREATE TABLE source (id INTEGER PRIMARY KEY, stamp TEXT NOT NULL, payload TEXT)",
+            "CREATE TABLE target (id INTEGER PRIMARY KEY, stamp TEXT NOT NULL, payload TEXT)",
+            "CREATE TABLE changes (operation TEXT NOT NULL)",
+            "CREATE TRIGGER target_insert AFTER INSERT ON target BEGIN INSERT INTO changes VALUES ('insert'); END",
+            "CREATE TRIGGER target_update AFTER UPDATE ON target BEGIN INSERT INTO changes VALUES ('update'); END",
+            "WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n WHERE x<10003) INSERT INTO source SELECT x, CASE WHEN x=10003 THEN '2026-12-21 12:00:00' ELSE '2026-12-21 08:00:00' END, 'old' FROM n",
+        ],
+    );
+    let def = dir.join("pipeline.toml");
+    std::fs::write(
+        &def,
+        format!(
+            r#"
+[[steps]]
+name = 'input'
+type = 'db-input'
+url = '{url}'
+table = 'source'
+incremental = 'stamp'
+lookback = '2h'
+[[steps]]
+name = 'output'
+type = 'db-output'
+url = '{url}'
+table = 'target'
+mode = 'upsert'
+keys = ['id']
+"#
+        ),
+    )
+    .unwrap();
+    let def = def.to_str().unwrap();
+    let (code, out, err) = hoppin(&[
+        "run",
+        "--atomic-incremental",
+        "large-reconcile",
+        "--batch-size",
+        "127",
+        def,
+    ]);
+    assert_eq!(code, Some(0), "{out}{err}");
+    sql(
+        &url,
+        &[
+            "DELETE FROM changes",
+            "UPDATE source SET payload='fixed' WHERE id BETWEEN 1 AND 10",
+            "INSERT INTO source VALUES (10004,'2026-12-21 07:00:00',NULL)",
+            "DELETE FROM source WHERE id=50",
+        ],
+    );
+    for attempt in 0..2 {
+        let report = dir.join(format!("missing-{attempt}.csv"));
+        let (code, out, err) = hoppin(&[
+            "run",
+            "--atomic-incremental",
+            "large-reconcile",
+            "--reconcile",
+            "--missing-keys",
+            report.to_str().unwrap(),
+            "--json",
+            def,
+        ]);
+        assert_eq!(code, Some(0), "{out}{err}");
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&out).unwrap()["missing"],
+            1
+        );
+        assert_eq!(
+            std::fs::read_to_string(report)
+                .unwrap()
+                .replace("\r\n", "\n"),
+            "id\n50\n"
+        );
+    }
+    let query = "SELECT (SELECT COUNT(*) FROM target) AS total, (SELECT COUNT(*) FROM target WHERE payload='fixed') AS fixed, (SELECT COUNT(*) FROM target WHERE id=10004 AND payload IS NULL) AS inserted, (SELECT COUNT(*) FROM changes WHERE operation='update') AS updates, (SELECT COUNT(*) FROM changes WHERE operation='insert') AS inserts";
+    let (code, out, err) = hoppin(&["db", "export", "--url", &url, "--query", query]);
+    assert_eq!(code, Some(0), "{out}{err}");
+    assert_eq!(
+        out.replace("\r\n", "\n"),
+        "total,fixed,inserted,updates,inserts\n10004,10,1,10,1\n"
+    );
+    let (code, out, err) = hoppin(&[
+        "db",
+        "export",
+        "--url",
+        &url,
+        "--query",
+        "SELECT COUNT(*) AS mismatch FROM source s LEFT JOIN target t ON s.id=t.id WHERE t.id IS NULL OR s.stamp IS NOT t.stamp OR s.payload IS NOT t.payload",
+    ]);
+    assert_eq!(code, Some(0), "{out}{err}");
+    assert_eq!(out.replace("\r\n", "\n"), "mismatch\n0\n");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+fn server_reconciliation_rejects_decimal_precision_loss(
+    url: &str,
+    label: &str,
+    time_type: &str,
+    engine: &str,
+) {
+    let dir =
+        std::env::temp_dir().join(format!("hoppin-rec-decimal-{label}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let source = format!("hoppin_rec_dec_src_{label}_{}", std::process::id());
+    let target = format!("hoppin_rec_dec_dst_{label}_{}", std::process::id());
+    let job = format!("reconcile-decimal-{label}-{}", std::process::id());
+    sql(
+        url,
+        &[
+            &format!(
+                "CREATE TABLE {source} (id INTEGER PRIMARY KEY, stamp {time_type} NOT NULL, amount DECIMAL(12,3) NOT NULL){engine}"
+            ),
+            &format!(
+                "CREATE TABLE {target} (id INTEGER PRIMARY KEY, stamp {time_type} NOT NULL, amount DECIMAL(12,2) NOT NULL){engine}"
+            ),
+            &format!(
+                "INSERT INTO {source} VALUES (1,'2026-12-21 08:00:00',1.230),(2,'2026-12-21 12:00:00',2.000)"
+            ),
+        ],
+    );
+    let def = dir.join("pipeline.toml");
+    std::fs::write(
+        &def,
+        format!(
+            r#"
+[[steps]]
+name = 'input'
+type = 'db-input'
+url = '{url}'
+table = '{source}'
+incremental = 'stamp'
+lookback = '2h'
+[[steps]]
+name = 'output'
+type = 'db-output'
+url = '{url}'
+table = '{target}'
+mode = 'upsert'
+keys = ['id']
+"#
+        ),
+    )
+    .unwrap();
+    let def = def.to_str().unwrap();
+    let (code, out, err) = hoppin(&["run", "--atomic-incremental", &job, def]);
+    assert_eq!(code, Some(0), "{out}{err}");
+    sql(
+        url,
+        &[&format!(
+            "INSERT INTO {source} VALUES (3,'2026-12-21 12:15:00',1.234)"
+        )],
+    );
+    let (code, out, err) = hoppin(&["run", "--atomic-incremental", &job, def]);
+    assert_eq!(
+        code,
+        Some(1),
+        "lossy incremental decimal must fail: {out}{err}"
+    );
+    let (code, out, err) = hoppin(&[
+        "db",
+        "export",
+        "--url",
+        url,
+        "--query",
+        &format!("SELECT COUNT(*) AS n FROM {target} WHERE id=3"),
+    ]);
+    assert_eq!(code, Some(0), "{out}{err}");
+    assert_eq!(out.replace("\r\n", "\n"), "n\n0\n");
+    sql(
+        url,
+        &[&format!("UPDATE {source} SET amount=1.230 WHERE id=3")],
+    );
+    let (code, out, err) = hoppin(&["run", "--atomic-incremental", &job, def]);
+    assert_eq!(code, Some(0), "{out}{err}");
+    sql(
+        url,
+        &[&format!("UPDATE {source} SET amount=1.234 WHERE id=1")],
+    );
+    let report = dir.join("missing.csv");
+    let (code, out, err) = hoppin(&[
+        "run",
+        "--atomic-incremental",
+        &job,
+        "--reconcile",
+        "--missing-keys",
+        report.to_str().unwrap(),
+        def,
+    ]);
+    assert_eq!(
+        code,
+        Some(1),
+        "lossy decimal must fail before commit: {out}{err}"
+    );
+    assert!(!report.exists());
+    let (code, out, err) = hoppin(&[
+        "db",
+        "export",
+        "--url",
+        url,
+        "--query",
+        &format!("SELECT amount FROM {target} WHERE id=1"),
+    ]);
+    assert_eq!(code, Some(0), "{out}{err}");
+    assert_eq!(out.replace("\r\n", "\n"), "amount\n1.23\n");
+    cleanup_atomic_job(url, &job);
+    sql(
+        url,
+        &[
+            &format!("DROP TABLE {target}"),
+            &format!("DROP TABLE {source}"),
+        ],
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn postgres_reconciliation_rejects_decimal_precision_loss() {
+    if let Ok(url) = std::env::var("HOPPIN_TEST_POSTGRES_URL") {
+        server_reconciliation_rejects_decimal_precision_loss(&url, "pg", "TIMESTAMP", "");
+    } else {
+        eprintln!("skipping: HOPPIN_TEST_POSTGRES_URL is not set");
+    }
+}
+
+#[test]
+fn mysql_reconciliation_rejects_decimal_precision_loss() {
+    if let Ok(url) = std::env::var("HOPPIN_TEST_MYSQL_URL") {
+        server_reconciliation_rejects_decimal_precision_loss(
+            &url,
+            "mysql",
+            "DATETIME",
+            " ENGINE=InnoDB",
+        );
+    } else {
+        eprintln!("skipping: HOPPIN_TEST_MYSQL_URL is not set");
+    }
+}
+
+#[test]
+fn postgres_to_sqlite_reconciliation_rejects_binary_precision_loss() {
+    let Ok(url) = std::env::var("HOPPIN_TEST_POSTGRES_URL") else {
+        eprintln!("skipping: HOPPIN_TEST_POSTGRES_URL is not set");
+        return;
+    };
+    let dir = std::env::temp_dir().join(format!("hoppin-rec-binary-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let sqlite = format!("sqlite://{}?mode=rwc", dir.join("target.sqlite").display());
+    let source = format!("hoppin_rec_bin_src_{}", std::process::id());
+    sql(
+        &url,
+        &[
+            &format!(
+                "CREATE TABLE {source} (id INTEGER PRIMARY KEY, stamp TIMESTAMP NOT NULL, amount DECIMAL(20,4) NOT NULL)"
+            ),
+            &format!(
+                "INSERT INTO {source} VALUES (1,'2026-12-21 08:00:00',1.2500),(2,'2026-12-21 12:00:00',2.0000)"
+            ),
+        ],
+    );
+    sql(
+        &sqlite,
+        &[
+            "CREATE TABLE target (id INTEGER PRIMARY KEY, stamp TEXT NOT NULL, amount NUMERIC(20,4) NOT NULL)",
+        ],
+    );
+    let def = dir.join("pipeline.toml");
+    std::fs::write(
+        &def,
+        format!(
+            r#"
+[[steps]]
+name = 'input'
+type = 'db-input'
+url = '{url}'
+table = '{source}'
+incremental = 'stamp'
+lookback = '2h'
+[[steps]]
+name = 'output'
+type = 'db-output'
+url = '{sqlite}'
+table = 'target'
+mode = 'upsert'
+keys = ['id']
+"#
+        ),
+    )
+    .unwrap();
+    let def = def.to_str().unwrap();
+    let (code, out, err) = hoppin(&["run", "--atomic-incremental", "binary-loss", def]);
+    assert_eq!(code, Some(0), "{out}{err}");
+    sql(
+        &url,
+        &[&format!(
+            "UPDATE {source} SET amount=12345678901234.5678 WHERE id=1"
+        )],
+    );
+    let report = dir.join("missing.csv");
+    let (code, out, err) = hoppin(&[
+        "run",
+        "--atomic-incremental",
+        "binary-loss",
+        "--reconcile",
+        "--missing-keys",
+        report.to_str().unwrap(),
+        def,
+    ]);
+    assert_eq!(code, Some(1), "SQLite binary loss must fail: {out}{err}");
+    assert!(!report.exists());
+    let (code, out, err) = hoppin(&[
+        "db",
+        "export",
+        "--url",
+        &sqlite,
+        "--query",
+        "SELECT amount FROM target WHERE id=1",
+    ]);
+    assert_eq!(code, Some(0), "{out}{err}");
+    assert_eq!(out.replace("\r\n", "\n"), "amount\n1.25\n");
+    sql(&url, &[&format!("DROP TABLE {source}")]);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+fn server_reconciliation_rejects_float_loss(
+    url: &str,
+    label: &str,
+    time_type: &str,
+    float_type: &str,
+    lossy: &str,
+    engine: &str,
+) {
+    let dir = std::env::temp_dir().join(format!("hoppin-rec-float-{label}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let source = format!("hoppin_rf_src_{label}_{}", std::process::id());
+    let target = format!("hoppin_rf_dst_{label}_{}", std::process::id());
+    let job = format!("reconcile-float-{label}-{}", std::process::id());
+    sql(
+        url,
+        &[
+            &format!(
+                "CREATE TABLE {source} (id INTEGER PRIMARY KEY, stamp {time_type} NOT NULL, amount DECIMAL(20,4) NOT NULL){engine}"
+            ),
+            &format!(
+                "CREATE TABLE {target} (id INTEGER PRIMARY KEY, stamp {time_type} NOT NULL, amount {float_type} NOT NULL){engine}"
+            ),
+            &format!(
+                "INSERT INTO {source} VALUES (1,'2026-12-21 08:00:00',1.5000),(2,'2026-12-21 12:00:00',2.0000)"
+            ),
+        ],
+    );
+    let def = dir.join("pipeline.toml");
+    std::fs::write(
+        &def,
+        format!(
+            r#"
+[[steps]]
+name = 'input'
+type = 'db-input'
+url = '{url}'
+table = '{source}'
+incremental = 'stamp'
+lookback = '2h'
+[[steps]]
+name = 'output'
+type = 'db-output'
+url = '{url}'
+table = '{target}'
+mode = 'upsert'
+keys = ['id']
+"#
+        ),
+    )
+    .unwrap();
+    let def = def.to_str().unwrap();
+    let (code, out, err) = hoppin(&["run", "--atomic-incremental", &job, def]);
+    assert_eq!(code, Some(0), "{out}{err}");
+    sql(
+        url,
+        &[&format!("UPDATE {source} SET amount={lossy} WHERE id=1")],
+    );
+    let report = dir.join("missing.csv");
+    let (code, out, err) = hoppin(&[
+        "run",
+        "--atomic-incremental",
+        &job,
+        "--reconcile",
+        "--missing-keys",
+        report.to_str().unwrap(),
+        def,
+    ]);
+    assert_eq!(
+        code,
+        Some(1),
+        "lossy floating-point output must fail: {out}{err}"
+    );
+    assert!(!report.exists());
+    let (code, out, err) = hoppin(&[
+        "db",
+        "export",
+        "--url",
+        url,
+        "--query",
+        &format!("SELECT amount FROM {target} WHERE id=1"),
+    ]);
+    assert_eq!(code, Some(0), "{out}{err}");
+    assert_eq!(out.replace("\r\n", "\n"), "amount\n1.5\n");
+    cleanup_atomic_job(url, &job);
+    sql(
+        url,
+        &[
+            &format!("DROP TABLE {target}"),
+            &format!("DROP TABLE {source}"),
+        ],
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn postgres_reconciliation_rejects_float32_and_float64_loss() {
+    if let Ok(url) = std::env::var("HOPPIN_TEST_POSTGRES_URL") {
+        server_reconciliation_rejects_float_loss(&url, "pg32", "TIMESTAMP", "REAL", "1.1000", "");
+        server_reconciliation_rejects_float_loss(
+            &url,
+            "pg64",
+            "TIMESTAMP",
+            "DOUBLE PRECISION",
+            "12345678901234.5678",
+            "",
+        );
+    } else {
+        eprintln!("skipping: HOPPIN_TEST_POSTGRES_URL is not set");
+    }
+}
+
+#[test]
+fn mysql_reconciliation_rejects_float32_and_float64_loss() {
+    if let Ok(url) = std::env::var("HOPPIN_TEST_MYSQL_URL") {
+        server_reconciliation_rejects_float_loss(
+            &url,
+            "my32",
+            "DATETIME",
+            "FLOAT",
+            "1.1000",
+            " ENGINE=InnoDB",
+        );
+        server_reconciliation_rejects_float_loss(
+            &url,
+            "my64",
+            "DATETIME",
+            "DOUBLE",
+            "12345678901234.5678",
+            " ENGINE=InnoDB",
+        );
+    } else {
+        eprintln!("skipping: HOPPIN_TEST_MYSQL_URL is not set");
+    }
+}

@@ -150,6 +150,12 @@ and checks and loads the selected rows in a single destination transaction.
 This may require disk space proportional to the input and a large database
 transaction. Ensure the source database provides a consistent statement view.
 
+Typed numeric values are checked against the destination integer or decimal
+column before commit. Decimal values must survive any binary-float conversion
+without changing their decimal round-trip; a 32-bit float must also preserve the
+value when narrowed. Values that would be rounded are rejected rather than
+silently stored differently. This check also applies to atomic lookback upserts.
+
 Only differing rows are updated. Rows present only in the destination are not
 deleted: all their keys in the selected output timestamp range are written to
 the required new UTF-8 CSV report. To avoid reporting a key as missing merely

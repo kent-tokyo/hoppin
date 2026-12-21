@@ -214,6 +214,10 @@ struct RecvSource {
     name: String,
     /// `db-output`: convert text to the target's column types.
     types: Vec<ColumnType>,
+    /// Check already-typed numbers when a recoverable upsert requires exact values.
+    strict_numeric: bool,
+    sqlite_lossless: bool,
+    float32_columns: Vec<bool>,
     done: bool,
 }
 
@@ -226,6 +230,9 @@ impl RecvSource {
                 schema,
                 name,
                 types: Vec::new(),
+                strict_numeric: false,
+                sqlite_lossless: false,
+                float32_columns: Vec::new(),
                 done: false,
             }),
             Ok(Msg::Error(e)) => Err(e),
@@ -263,9 +270,42 @@ impl RecordSource for RecvSource {
         match next {
             Some(mut row) => {
                 for (i, ty) in self.types.iter().enumerate() {
-                    if let Some(Value::Text(t)) = row.values.get(i) {
-                        match coerce(*ty, t) {
-                            Ok(v) => row.values[i] = v,
+                    let raw = match row.values.get(i) {
+                        Some(Value::Text(text)) => Some(text.clone()),
+                        Some(value @ (Value::Int(_) | Value::Decimal(_) | Value::Float(_)))
+                            if self.strict_numeric
+                                && matches!(
+                                    ty,
+                                    ColumnType::Integer
+                                        | ColumnType::Decimal { .. }
+                                        | ColumnType::Float
+                                ) =>
+                        {
+                            Some(value.to_string())
+                        }
+                        _ => None,
+                    };
+                    if let Some(raw) = raw {
+                        let converted = coerce(*ty, &raw).and_then(|value| {
+                            if self.strict_numeric
+                                && (matches!(ty, ColumnType::Float)
+                                    || (self.sqlite_lossless && matches!(ty, ColumnType::Decimal { .. })))
+                                && let Value::Decimal(number) = &value
+                            {
+                                hoppin_core::sql::check_binary_float(number)?;
+                            }
+                            if self.float32_columns.get(i).copied().unwrap_or(false) {
+                                let number = value.to_string().parse::<f64>()
+                                    .ok().filter(|v| v.is_finite())
+                                    .ok_or_else(|| "invalid floating-point value".to_string())?;
+                                if (number as f32) as f64 != number {
+                                    return Err("floating-point value would lose precision in a 32-bit column".into());
+                                }
+                            }
+                            Ok(value)
+                        });
+                        match converted {
+                            Ok(value) => row.values[i] = value,
                             Err(reason) => {
                                 let mut location = Location::file(&self.name).with_row(row.row);
                                 location.column = Some(self.schema.fields[i].name.clone());
@@ -782,6 +822,46 @@ async fn load(
                 .map_or(ColumnType::Other, |(_, t)| *t)
         })
         .collect();
+    source.strict_numeric = how.skip_unchanged;
+    source.sqlite_lossless = how.skip_unchanged && d == Dialect::Sqlite;
+    if how.skip_unchanged {
+        let defs = db
+            .column_defs(&table)
+            .await
+            .map_err(|e| format!("cannot read output column definitions: {e}"))?;
+        source.float32_columns = columns
+            .iter()
+            .zip(&source.types)
+            .map(|(column, ty)| {
+                if *ty != ColumnType::Float {
+                    return Ok(false);
+                }
+                if d == Dialect::Sqlite {
+                    return Ok(false);
+                }
+                let def = defs
+                    .iter()
+                    .find(|def| {
+                        def.name == *column
+                            || (d != Dialect::Postgres && def.name.eq_ignore_ascii_case(column))
+                    })
+                    .ok_or_else(|| {
+                        format!("cannot determine floating-point type for `{column}`")
+                    })?;
+                let declared = def.declared.trim().to_ascii_lowercase();
+                let base = declared.split([' ', '(']).next().unwrap_or("");
+                match (d, base) {
+                    (Dialect::Postgres, "real" | "float4") | (Dialect::MySql, "float") => Ok(true),
+                    (Dialect::Postgres, "double" | "float8") | (Dialect::MySql, "double") => {
+                        Ok(false)
+                    }
+                    _ => Err(format!(
+                        "unsupported floating-point output type for `{column}`"
+                    )),
+                }
+            })
+            .collect::<Result<Vec<_>, String>>()?;
+    }
     let target = Target {
         table: table.clone(),
         columns,
