@@ -184,6 +184,10 @@ pub fn run(
     if pk.is_empty() || !pk.iter().all(|part| keys.contains(part)) {
         return Err("incremental-key must include the source table's full primary key".into());
     }
+    let mut timestamp_precisions: Vec<(String, u32)> = Vec::new();
+    let mut timezone_columns: Vec<String> = Vec::new();
+    let mut text_lengths: Vec<(String, u32)> = Vec::new();
+    let mut case_insensitive_output = false;
     if lookback.is_some() {
         let column_def = mysql_types
             .iter()
@@ -199,18 +203,56 @@ pub fn run(
         if !is_timestamp {
             return Err("atomic lookback requires a timestamp column without a time zone".into());
         }
-        let (target_pk, target_types) = runtime.block_on(async {
+        let (target_pk, target_types, output_dialect, precision_rows) = runtime.block_on(async {
             let mut output = db_step::connect(output_url).await?;
-            let keys = output
-                .primary_key(output_table)
-                .await
-                .map_err(|e| e.to_string())?;
-            let types = output
-                .column_defs(output_table)
-                .await
-                .map_err(|e| e.to_string())?;
-            Ok::<_, String>((keys, types))
+            let keys = output.primary_key(output_table).await.map_err(|e| e.to_string())?;
+            let types = output.column_defs(output_table).await.map_err(|e| e.to_string())?;
+            let output_dialect = output.dialect();
+            let precision_rows = if matches!(output_dialect, Dialect::Postgres | Dialect::MySql) {
+                let (schema, table) = output_table.rsplit_once('.').map_or((None, output_table.as_str()), |(schema, table)| (Some(schema), table));
+                let default_schema = if output_dialect == Dialect::Postgres { "current_schema()" } else { "DATABASE()" };
+                let schema = schema.map_or(default_schema.to_string(), |schema| output_dialect.quote_str(schema));
+                let cast = if output_dialect == Dialect::Postgres { "TEXT" } else { "CHAR" };
+                let query = format!("SELECT column_name, CAST(datetime_precision AS {cast}) FROM information_schema.columns WHERE table_schema = {schema} AND table_name = {}", output_dialect.quote_str(table));
+                output.query_text(&query).await.map_err(|e| e.to_string())?
+            } else { Vec::new() };
+            Ok::<_, String>((keys, types, output_dialect, precision_rows))
         })?;
+        case_insensitive_output = output_dialect != Dialect::Postgres;
+        for field in &target_types {
+            if field.ty == hoppin_core::sql::ColumnType::Other
+                && let Some(length) = field.length
+            {
+                text_lengths.push((field.name.clone(), length));
+            }
+            let declared = field.declared.to_ascii_lowercase();
+            if (output_dialect == Dialect::Postgres && declared == "timestamp with time zone")
+                || (output_dialect == Dialect::MySql && declared.starts_with("timestamp"))
+            {
+                timezone_columns.push(field.name.clone());
+                continue;
+            }
+            if field.ty != hoppin_core::sql::ColumnType::Timestamp {
+                continue;
+            }
+            let precision = if output_dialect == Dialect::Sqlite {
+                9
+            } else {
+                precision_rows
+                    .iter()
+                    .find_map(|row| match row.as_slice() {
+                        [Some(name), Some(precision)] if name.eq_ignore_ascii_case(&field.name) => {
+                            precision.trim().parse::<u32>().ok()
+                        }
+                        _ => None,
+                    })
+                    .filter(|precision| *precision <= 9)
+                    .ok_or_else(|| {
+                        format!("cannot determine timestamp precision for `{}`", field.name)
+                    })?
+            };
+            timestamp_precisions.push((field.name.clone(), precision));
+        }
         let output_keys = if write.keys.is_empty() {
             &target_pk
         } else {
@@ -541,6 +583,30 @@ pub fn run(
         } else {
             Vec::new()
         };
+        let output_index = |name: &str| {
+            schema.fields.iter().position(|field| {
+                field.name == name
+                    || (case_insensitive_output && field.name.eq_ignore_ascii_case(name))
+            })
+        };
+        if let Some(name) = timezone_columns
+            .iter()
+            .find(|name| output_index(name).is_some())
+        {
+            return Err(format!(
+                "atomic lookback requires a timezone-independent output timestamp column `{name}`"
+            ));
+        }
+        let length_positions = text_lengths
+            .iter()
+            .filter_map(|(name, length)| schema.index_of(name).map(|index| (index, name, *length)))
+            .collect::<Vec<_>>();
+        let timestamp_positions = timestamp_precisions
+            .iter()
+            .filter_map(|(name, precision)| {
+                output_index(name).map(|index| (index, name, *precision))
+            })
+            .collect::<Vec<_>>();
         if start_pending {
             // Persist H and U before the first page. This marker commits no
             // output rows, but reserves the sequence and fixes the window if
@@ -616,6 +682,36 @@ pub fn run(
                 .any(|((_, output), original)| row.values.get(*output) != Some(original))
             {
                 return Err("atomic lookback transforms must preserve primary key values".into());
+            }
+            for (index, name, length) in &length_positions {
+                let Some(value) = row.values.get(*index) else {
+                    return Err(format!("output column `{name}` is missing"));
+                };
+                if !value.is_null() && value.to_string().chars().count() > *length as usize {
+                    return Err(format!(
+                        "output column `{name}` would exceed its text length"
+                    ));
+                }
+            }
+            for (index, name, precision) in &timestamp_positions {
+                let Some(value) = row.values.get(*index) else {
+                    return Err(format!("output timestamp `{name}` is missing"));
+                };
+                if value.is_null() {
+                    continue;
+                }
+                let converted = hoppin_core::sql::coerce(
+                    hoppin_core::sql::ColumnType::Timestamp,
+                    &value.to_string(),
+                )?;
+                let Value::Timestamp(timestamp) = converted else {
+                    return Err(format!("invalid output timestamp `{name}`"));
+                };
+                if timestamp.nanos % 10_u32.pow(9 - precision) != 0 {
+                    return Err(format!(
+                        "output timestamp `{name}` would lose fractional precision"
+                    ));
+                }
             }
             rows.push(row);
         }

@@ -77,7 +77,10 @@ be a timestamp without a time zone: PostgreSQL `timestamp without time zone`,
 MySQL `datetime`, or a SQLite TEXT column containing consistently formatted
 `YYYY-MM-DD HH:MM:SS[.fraction]` values (one to nine fractional digits).
 SQLite validates all timestamp values before each run; this scan can be costly
-on large tables. Text keys, secondary unique keys, and MySQL `timestamp` are
+on large tables. If a loaded timestamp would lose fractional precision in a
+PostgreSQL or MySQL output, or a value exceeds a declared text length, the page
+is rejected before it commits. Loaded timezone-dependent output timestamp
+columns are rejected. Text keys, secondary unique keys, and MySQL `timestamp` are
 not yet supported in atomic lookback mode. Existing atomic upsert jobs can add
 lookback while retaining their destination cursor when no other pipeline
 setting changes.

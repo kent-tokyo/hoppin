@@ -4283,3 +4283,260 @@ fn mysql_atomic_lookback_updates_only_changed_values() {
         eprintln!("skipping: HOPPIN_TEST_MYSQL_URL is not set");
     }
 }
+
+#[test]
+fn atomic_lookback_works_between_supported_databases() {
+    let dir = std::env::temp_dir().join(format!("hoppin-window-matrix-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let sqlite_input = format!("sqlite://{}?mode=rwc", dir.join("input.sqlite").display());
+    let sqlite_output = format!("sqlite://{}?mode=rwc", dir.join("output.sqlite").display());
+    let postgres = std::env::var("HOPPIN_TEST_POSTGRES_URL").ok();
+    let mysql = std::env::var("HOPPIN_TEST_MYSQL_URL").ok();
+    let mut inputs = vec![("sqlite", sqlite_input.as_str(), "TEXT", "")];
+    let mut outputs = vec![("sqlite", sqlite_output.as_str(), "TEXT", "")];
+    if let Some(url) = postgres.as_deref() {
+        inputs.push(("postgres", url, "TIMESTAMP", ""));
+        outputs.push(("postgres", url, "TIMESTAMP", ""));
+    }
+    if let Some(url) = mysql.as_deref() {
+        inputs.push(("mysql", url, "DATETIME", " ENGINE=InnoDB"));
+        outputs.push(("mysql", url, "DATETIME", " ENGINE=InnoDB"));
+    }
+    for (in_name, in_url, in_type, in_engine) in &inputs {
+        for (out_name, out_url, out_type, out_engine) in &outputs {
+            let label = format!("{in_name}_{out_name}_{}", std::process::id());
+            let source = format!("hoppin_mat_src_{label}");
+            let target = format!("hoppin_mat_dst_{label}");
+            let job = format!("hoppin_mat_job_{label}");
+            sql(
+                in_url,
+                &[
+                    &format!(
+                        "CREATE TABLE {source} (id INTEGER PRIMARY KEY, stamp {in_type} NOT NULL, payload TEXT NOT NULL){in_engine}"
+                    ),
+                    &format!(
+                        "INSERT INTO {source} VALUES (10,'2026-12-21 12:00:00','a'),(20,'2026-12-21 12:00:00','b')"
+                    ),
+                ],
+            );
+            sql(
+                out_url,
+                &[&format!(
+                    "CREATE TABLE {target} (id INTEGER PRIMARY KEY, stamp {out_type} NOT NULL, payload TEXT NOT NULL){out_engine}"
+                )],
+            );
+            let def = dir.join(format!("{label}.toml"));
+            std::fs::write(
+                &def,
+                format!(
+                    r#"
+[[steps]]
+name = 'input'
+type = 'db-input'
+url = '{in_url}'
+table = '{source}'
+incremental = 'stamp'
+lookback = '2h'
+[[steps]]
+name = 'output'
+type = 'db-output'
+url = '{out_url}'
+table = '{target}'
+mode = 'upsert'
+keys = ['id']
+"#
+                ),
+            )
+            .unwrap();
+            let args = [
+                "run",
+                "--atomic-incremental",
+                &job,
+                "--batch-size",
+                "1",
+                def.to_str().unwrap(),
+            ];
+            let run = || {
+                let (code, out, err) = hoppin(&args);
+                assert_eq!(code, Some(0), "{label}: {out}{err}");
+            };
+            run();
+            sql(
+                in_url,
+                &[&format!(
+                    "INSERT INTO {source} VALUES (1,'2026-12-21 10:00:00','boundary'),(2,'2026-12-21 09:59:59','outside'),(3,'2026-12-21 12:00:00','same'),(30,'2026-12-21 12:30:00','new')"
+                )],
+            );
+            run();
+            run();
+            let (code, out, err) = hoppin(&[
+                "db",
+                "export",
+                "--url",
+                out_url,
+                "--query",
+                &format!("SELECT id FROM {target} ORDER BY id"),
+            ]);
+            assert_eq!(code, Some(0), "{label}: {out}{err}");
+            assert_eq!(
+                out.replace("\r\n", "\n"),
+                "id\n1\n3\n10\n20\n30\n",
+                "{label}"
+            );
+            sql(out_url, &[&format!("DROP TABLE {target}")]);
+            sql(in_url, &[&format!("DROP TABLE {source}")]);
+        }
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+fn live_atomic_lookback_rejects_timestamp_precision_loss(
+    url: &str,
+    label: &str,
+    type_name: &str,
+    engine: &str,
+) {
+    let dir = std::env::temp_dir().join(format!(
+        "hoppin-window-precision-{label}-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let input_url = format!("sqlite://{}?mode=rwc", dir.join("source.sqlite").display());
+    let target = format!("hoppin_precision_dst_{}", std::process::id());
+    let job = format!("hoppin_precision_{label}_{}", std::process::id());
+    sql(
+        &input_url,
+        &[
+            "CREATE TABLE source (id INTEGER PRIMARY KEY, stamp TEXT NOT NULL)",
+            "INSERT INTO source VALUES (1,'2026-12-21 12:00:00.123456789')",
+        ],
+    );
+    sql(
+        url,
+        &[&format!(
+            "CREATE TABLE {target} (id INTEGER PRIMARY KEY, stamp {type_name} NOT NULL){engine}"
+        )],
+    );
+    let def = dir.join("pipeline.toml");
+    std::fs::write(
+        &def,
+        format!(
+            r#"
+[[steps]]
+name = 'input'
+type = 'db-input'
+url = '{input_url}'
+table = 'source'
+incremental = 'stamp'
+lookback = '2h'
+[[steps]]
+name = 'output'
+type = 'db-output'
+url = '{url}'
+table = '{target}'
+mode = 'upsert'
+keys = ['id']
+"#
+        ),
+    )
+    .unwrap();
+    let args = [
+        "run",
+        "--atomic-incremental",
+        &job,
+        "--batch-size",
+        "2",
+        def.to_str().unwrap(),
+    ];
+    let (code, out, err) = hoppin(&args);
+    assert_eq!(code, Some(1), "{label}: {out}{err}");
+    assert!(err.contains("lose fractional precision"), "{label}: {err}");
+    let count = || {
+        let (code, out, err) = hoppin(&[
+            "db",
+            "export",
+            "--url",
+            url,
+            "--query",
+            &format!("SELECT COUNT(*) AS n FROM {target}"),
+        ]);
+        assert_eq!(code, Some(0), "{out}{err}");
+        out.replace("\r\n", "\n")
+    };
+    assert_eq!(count(), "n\n0\n");
+    sql(
+        &input_url,
+        &["UPDATE source SET stamp = '2026-12-21 12:00:00.123' WHERE id = 1"],
+    );
+    let (code, out, err) = hoppin(&args);
+    assert_eq!(code, Some(0), "{label}: {out}{err}");
+    assert_eq!(count(), "n\n1\n");
+    sql(url, &[&format!("DROP TABLE {target}")]);
+    let zone_type = if label == "postgres" {
+        "TIMESTAMP WITH TIME ZONE"
+    } else {
+        "TIMESTAMP(3)"
+    };
+    sql(
+        url,
+        &[&format!(
+            "CREATE TABLE {target} (id INTEGER PRIMARY KEY, stamp {zone_type} NOT NULL){engine}"
+        )],
+    );
+    let zone_job = format!("{job}_zone");
+    let zone_args = [
+        "run",
+        "--atomic-incremental",
+        &zone_job,
+        def.to_str().unwrap(),
+    ];
+    let (code, out, err) = hoppin(&zone_args);
+    assert_eq!(code, Some(1), "{label}: {out}{err}");
+    assert!(err.contains("timezone-independent"), "{label}: {err}");
+    assert_eq!(count(), "n\n0\n");
+    sql(url, &[&format!("DROP TABLE {target}")]);
+    sql(
+        url,
+        &[&format!(
+            "CREATE TABLE {target} (id INTEGER PRIMARY KEY, stamp VARCHAR(19) NOT NULL){engine}"
+        )],
+    );
+    let text_job = format!("{job}_text");
+    let text_args = [
+        "run",
+        "--atomic-incremental",
+        &text_job,
+        def.to_str().unwrap(),
+    ];
+    let (code, out, err) = hoppin(&text_args);
+    assert_eq!(code, Some(1), "{label}: {out}{err}");
+    assert!(err.contains("exceed its text length"), "{label}: {err}");
+    assert_eq!(count(), "n\n0\n");
+    sql(url, &[&format!("DROP TABLE {target}")]);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn postgres_atomic_lookback_rejects_timestamp_precision_loss() {
+    if let Ok(url) = std::env::var("HOPPIN_TEST_POSTGRES_URL") {
+        live_atomic_lookback_rejects_timestamp_precision_loss(&url, "postgres", "TIMESTAMP(3)", "");
+    } else {
+        eprintln!("skipping: HOPPIN_TEST_POSTGRES_URL is not set");
+    }
+}
+
+#[test]
+fn mysql_atomic_lookback_rejects_timestamp_precision_loss() {
+    if let Ok(url) = std::env::var("HOPPIN_TEST_MYSQL_URL") {
+        live_atomic_lookback_rejects_timestamp_precision_loss(
+            &url,
+            "mysql",
+            "DATETIME(3)",
+            " ENGINE=InnoDB",
+        );
+    } else {
+        eprintln!("skipping: HOPPIN_TEST_MYSQL_URL is not set");
+    }
+}
