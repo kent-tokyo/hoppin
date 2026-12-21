@@ -388,3 +388,299 @@ fn guarded_multifile_input_requires_each_file_to_have_a_data_row() {
         "code\n00123\n00456\n"
     );
 }
+
+#[test]
+fn manifest_import_checks_file_set_and_each_exact_count_before_publication() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    std::fs::create_dir(dir.join("arrivals")).unwrap();
+    std::fs::write(dir.join("project-config.json"), "{}").unwrap();
+    std::fs::write(dir.join("output.csv"), "old\n").unwrap();
+    std::fs::write(dir.join("input.hpl"), r#"<pipeline><info><name>check</name></info><order>
+    <hop><from>source</from><to>output</to><enabled>Y</enabled></hop></order>
+    <transform><name>source</name><type>TextFileInput2</type><separator>,</separator><header>Y</header><encoding>UTF-8</encoding>
+    <file><name>arrivals</name><filemask>.*\.csv</filemask><file_required>Y</file_required></file>
+    <fields><field><name>code</name><type>String</type></field></fields></transform>
+    <transform><name>output</name><type>TextFileOutput</type><separator>,</separator><header>Y</header>
+    <file><name>output.csv</name><extention/></file></transform></pipeline>"#).unwrap();
+    std::fs::write(
+        dir.join("manifest.json"),
+        r#"{"inputs":[{"pipeline":"input.hpl","step":"source","files":{"a.csv":1,"b.csv":2}}]}"#,
+    )
+    .unwrap();
+    let dry = cli(
+        dir,
+        &[
+            "hop",
+            "import",
+            "--csv-manifest",
+            "manifest.json",
+            "--dry-run",
+            "--json",
+            ".",
+        ],
+    );
+    assert!(dry.status.success(), "{}", read_json(&dry));
+    assert!(
+        read_json(&dry)
+            .to_string()
+            .contains("exact input row counts")
+    );
+    assert!(!dir.join("input.hoppin.toml").exists());
+    let imported = cli(
+        dir,
+        &[
+            "hop",
+            "import",
+            "--csv-manifest",
+            "manifest.json",
+            "--json",
+            ".",
+        ],
+    );
+    assert!(imported.status.success(), "{}", read_json(&imported));
+    assert!(
+        std::fs::read_to_string(dir.join("input.hoppin.toml"))
+            .unwrap()
+            .contains("expected-files")
+    );
+    let a = dir.join("arrivals/a.csv");
+    let b = dir.join("arrivals/b.csv");
+    let extra = dir.join("arrivals/c.csv");
+    std::fs::write(&a, "code\n00123\n").unwrap();
+    for (a_text, b_text, extra_text) in [
+        ("code\n00123\n", None, None),
+        ("code\n00123\n", Some("code\n"), None),
+        ("code\n00123\n", Some(""), None),
+        ("code\n00123\n", Some("code\n1\n"), None),
+        ("code\n1\n2\n", Some("code\n3\n"), None), // same total, wrong file counts
+        ("code\n00123\n", Some("code\n1\n2\n3\n"), None),
+        ("code\n00123\n", Some("code\n1\n2\n"), Some("code\n3\n")),
+        ("code\n00123\n", Some("code\n1\n2,extra\n"), None),
+    ] {
+        std::fs::write(&a, a_text).unwrap();
+        if let Some(text) = b_text {
+            std::fs::write(&b, text).unwrap();
+        } else {
+            let _ = std::fs::remove_file(&b);
+        }
+        if let Some(text) = extra_text {
+            std::fs::write(&extra, text).unwrap();
+        } else {
+            let _ = std::fs::remove_file(&extra);
+        }
+        let failed = cli(dir, &["run", "input.hoppin.toml"]);
+        assert!(
+            !failed.status.success(),
+            "{}",
+            String::from_utf8_lossy(&failed.stdout)
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.join("output.csv")).unwrap(),
+            "old\n"
+        );
+    }
+    std::fs::write(&a, "code\n00123\n").unwrap();
+    std::fs::write(&b, "code\n00456\n00789\n").unwrap();
+    let ok = cli(dir, &["run", "input.hoppin.toml"]);
+    assert!(
+        ok.status.success(),
+        "{}",
+        String::from_utf8_lossy(&ok.stderr)
+    );
+    assert_eq!(
+        std::fs::read_to_string(dir.join("output.csv")).unwrap(),
+        "code\n00123\n00456\n00789\n"
+    );
+    let source = std::fs::read_to_string(dir.join("input.hpl"))
+        .unwrap()
+        .replace(
+            "<name>arrivals</name>",
+            "<name>s3://example-bucket/arrivals</name>",
+        );
+    std::fs::write(dir.join("input.hpl"), source).unwrap();
+    let remote = cli(
+        dir,
+        &[
+            "hop",
+            "import",
+            "--csv-manifest",
+            "manifest.json",
+            "--dry-run",
+            "--json",
+            ".",
+        ],
+    );
+    assert!(!remote.status.success(), "{}", read_json(&remote));
+    assert!(read_json(&remote).to_string().contains("local inputs only"));
+}
+
+#[test]
+fn manifest_policy_rejects_invalid_targets_and_counts_without_writing() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    std::fs::write(dir.join("input.hpl"), SAMPLE).unwrap();
+    for spec in [
+        r#"{"inputs":[]}"#,
+        r#"{"inputs":[{"pipeline":"input.hpl","step":"source","files":{"a.csv":1,"a.csv":2}}]}"#,
+        r#"{"inputs":[{"pipeline":"missing.hpl","step":"source","files":{"a.csv":1}}]}"#,
+        r#"{"inputs":[{"pipeline":"input.hpl","step":"source","files":{}}]}"#,
+        r#"{"inputs":[{"pipeline":"input.hpl","step":"source","files":{"a.csv":0}}]}"#,
+        r#"{"inputs":[{"pipeline":"input.hpl","step":"source","files":{"../a.csv":1}}]}"#,
+        r#"{"inputs":[{"pipeline":"input.hpl","step":"source","files":{"a.csv":1}}]}"#,
+    ] {
+        std::fs::write(dir.join("manifest.json"), spec).unwrap();
+        let failed = cli(
+            dir,
+            &[
+                "hop",
+                "import",
+                "--csv-manifest",
+                "manifest.json",
+                "--json",
+                ".",
+            ],
+        );
+        assert!(!failed.status.success(), "{}", read_json(&failed));
+        assert!(!dir.join("input.hoppin.toml").exists());
+    }
+}
+
+#[test]
+fn manifest_expands_file_names_and_rejects_stale_files_before_output() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    std::fs::create_dir(dir.join("arrivals")).unwrap();
+    std::fs::write(dir.join("output.csv"), "old\n").unwrap();
+    std::fs::write(dir.join("arrivals/a_202612.csv"), "code\n00123\n").unwrap();
+    std::fs::write(dir.join("input.hpl"), r#"<pipeline><info><name>check</name></info><order>
+    <hop><from>source</from><to>output</to><enabled>Y</enabled></hop></order>
+    <transform><name>source</name><type>TextFileInput2</type><separator>,</separator><header>Y</header><encoding>UTF-8</encoding>
+    <file><name>arrivals</name><filemask>.*\.csv</filemask><file_required>Y</file_required></file>
+    <fields><field><name>code</name><type>String</type></field></fields></transform>
+    <transform><name>output</name><type>TextFileOutput</type><separator>,</separator><header>Y</header>
+    <file><name>output.csv</name><extention/></file></transform></pipeline>"#).unwrap();
+    std::fs::write(dir.join("manifest.json"), r#"{"inputs":[{"pipeline":"input.hpl","step":"source","files":{"a_${BATCH}.csv":1},"modified_after_unix":"${CUTOFF}"}]}"#).unwrap();
+    let imported = cli(
+        dir,
+        &[
+            "hop",
+            "import",
+            "--csv-manifest",
+            "manifest.json",
+            "--json",
+            ".",
+        ],
+    );
+    assert!(imported.status.success(), "{}", read_json(&imported));
+    for args in [
+        vec!["--param", "BATCH=202612", "--param", "CUTOFF=4102444800"],
+        vec!["--param", "BATCH=202612", "--param", "CUTOFF=bad"],
+        vec!["--param", "BATCH=../bad", "--param", "CUTOFF=1"],
+        vec!["--param", "BATCH=202611", "--param", "CUTOFF=1"],
+        vec!["--param", "BATCH=202612"],
+    ] {
+        let mut command = vec!["run"];
+        command.extend(args);
+        command.push("input.hoppin.toml");
+        let failed = cli(dir, &command);
+        assert!(
+            !failed.status.success(),
+            "{}",
+            String::from_utf8_lossy(&failed.stdout)
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.join("output.csv")).unwrap(),
+            "old\n"
+        );
+    }
+    let ok = cli(
+        dir,
+        &[
+            "run",
+            "--param",
+            "BATCH=202612",
+            "--param",
+            "CUTOFF=1",
+            "input.hoppin.toml",
+        ],
+    );
+    assert!(
+        ok.status.success(),
+        "{}",
+        String::from_utf8_lossy(&ok.stderr)
+    );
+    assert_eq!(
+        std::fs::read_to_string(dir.join("output.csv")).unwrap(),
+        "code\n00123\n"
+    );
+}
+
+#[test]
+fn exact_file_set_rejects_recursive_duplicate_names_and_empty_files() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    std::fs::create_dir_all(dir.join("inputs/one")).unwrap();
+    std::fs::create_dir_all(dir.join("inputs/two")).unwrap();
+    std::fs::write(dir.join("inputs/one/a.csv"), "code\n1\n").unwrap();
+    std::fs::write(dir.join("inputs/two/a.csv"), "code\n2\n").unwrap();
+    std::fs::write(dir.join("out.csv"), "old\n").unwrap();
+    let pipeline = r#"name = "manifest"
+fail-on-rejected = true
+[[steps]]
+name = "input"
+type = "csv-input"
+file = "inputs/**/*.csv"
+header = true
+expected-files = { "a.csv" = 1 }
+[[steps]]
+name = "output"
+type = "csv-output"
+file = "out.csv"
+min-rows = 1
+"#;
+    std::fs::write(dir.join("run.toml"), pipeline).unwrap();
+    let duplicate = cli(dir, &["run", "run.toml"]);
+    assert!(!duplicate.status.success());
+    assert!(String::from_utf8_lossy(&duplicate.stderr).contains("duplicate basenames"));
+    assert_eq!(
+        std::fs::read_to_string(dir.join("out.csv")).unwrap(),
+        "old\n"
+    );
+    std::fs::remove_file(dir.join("inputs/two/a.csv")).unwrap();
+    std::fs::write(dir.join("inputs/one/a.csv"), "").unwrap();
+    let empty = cli(dir, &["run", "run.toml"]);
+    assert!(!empty.status.success());
+    assert_eq!(
+        std::fs::read_to_string(dir.join("out.csv")).unwrap(),
+        "old\n"
+    );
+}
+
+#[test]
+fn manifest_does_not_silently_skip_an_excluded_project_directory() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    std::fs::create_dir(dir.join(".archive")).unwrap();
+    std::fs::write(dir.join("other.hpl"), SAMPLE).unwrap();
+    std::fs::write(dir.join(".archive/input.hpl"), r#"<pipeline><info><name>hidden</name></info><transform><name>source</name><type>TextFileInput2</type></transform></pipeline>"#).unwrap();
+    std::fs::write(
+        dir.join("manifest.json"),
+        r#"{"inputs":[{"pipeline":".archive/input.hpl","step":"source","files":{"a.csv":1}}]}"#,
+    )
+    .unwrap();
+    let failed = cli(
+        dir,
+        &[
+            "hop",
+            "import",
+            "--csv-manifest",
+            "manifest.json",
+            "--json",
+            ".",
+        ],
+    );
+    assert!(!failed.status.success(), "{}", read_json(&failed));
+    assert!(read_json(&failed).to_string().contains("not selected"));
+    assert!(!dir.join("other.hoppin.toml").exists());
+}

@@ -477,3 +477,5 @@ This metadata does not affect execution and is retained when the editor saves TO
 ## Comparing outputs
 
 The web UI can also [compare two UTF-8 text outputs](output-comparison.md).
+
+For guarded local CSV input, `expected-files` maps literal basenames to positive exact parsed row counts; extra, missing, or duplicate basenames fail. `min-modified-unix` optionally supplies a Unix-seconds string, including a runtime variable. These checks do not lock input files or verify output/COPY counts.

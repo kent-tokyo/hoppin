@@ -16,6 +16,27 @@ RowGeneratorの文字列が標準の `nullif` ではなく `value` にある場�
 
 `hop import --guard-csv` はCSV出力に `min-rows = 1`、各CSV入力に `min-file-rows = 1`、対象パイプラインと、そのパイプラインを呼び出すワークフローのアクションに `fail-on-rejected = true` を設定する。各CSV入力の最低行数は発見されたファイルごとの加工前のデータ行を数える。ワイルドカードで発見できなかった予定ファイル、ファイルの鮮度、加工後のファイル別行数は確認しない。適用内容は `--dry-run --json` で確認できる。CSV出力と即時の外部更新が混在する場合や複数の出力がある場合は変換を停止する。予備の切替とS3キーの実行ID別分離はこのオプションでは設定されない。
 
+必要なCSVファイル名とファイルごとの予定件数が分かる場合は、共通JSONを `--csv-manifest` で指定できる。次は `pipelines/input.hpl` の `read` に2ファイルを要求する例で、件数はヘッダーとフッターを除く加工前の読取行数。`modified_after_unix` は任意で、Unix秒の文字列または実行時変数を指定する。
+
+```json
+{
+  "inputs": [{
+    "pipeline": "pipelines/input.hpl",
+    "step": "read",
+    "files": {"sales_${YYYYMM}.csv": 100, "returns_${YYYYMM}.csv": 10},
+    "modified_after_unix": "${BATCH_START_UNIX}"
+  }]
+}
+```
+
+```text
+hoppin hop import --csv-manifest manifest.json --dry-run --json ./project
+hoppin hop import --csv-manifest manifest.json --json ./project
+hoppin run --param YYYYMM=202612 --param BATCH_START_UNIX=1798761600 ./project/pipelines/input.hoppin.toml
+```
+
+変換時に `--guard-csv` も適用し、対象のCSV出力は保留する。必要なファイルの欠落、余分な一致ファイル、同名ファイル、ファイル別の件数不一致、基準より古い更新時刻を失敗とする。変数展開後のファイル名はパス区切りやワイルドカードを含まない一意な名前でなければならない。対象はローカルCSVで、ファイル名の比較は大文字小文字を区別する。更新時刻はファイルシステムが返す値を読取前に確認するだけで、取得後のファイル変更や同時書込みを防がず、今回分であることの証明にもならない。加工後やCOPY後のファイル別件数も検査しないため、安定した入力の用意と更新先での照合は別途必要である。`--fallback-policy` と同時に指定する場合は、主処理と予備処理それぞれに必要な入力を設定する。
+
 安全設定付きの一括変換で一つでも変換できない定義があれば、TOMLの書込みを行わない。JSONの `not_written` は、変換はできたが別の定義が失敗したため書き出さなかったことを示す。既存のTOMLを安全設定付きの変換結果として再利用する場合は、`--force` で全対象を再変換する。
 
 単独COPYの予備処理は、対象の組をJSONで指定して変換できる。ファイル名はプロジェクトフォルダーからの相対パスとする。

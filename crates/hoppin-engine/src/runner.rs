@@ -1050,6 +1050,24 @@ fn prepare(
                     ) {
                         return Err("optional CSV input supports local paths only".into());
                     }
+                    if matches!(
+                        k,
+                        StepKind::CsvInput {
+                            expected_files: Some(_),
+                            ..
+                        }
+                    ) {
+                        return Err("CSV expected-files supports local paths only".into());
+                    }
+                    if matches!(
+                        k,
+                        StepKind::CsvInput {
+                            min_modified_unix: Some(_),
+                            ..
+                        }
+                    ) {
+                        return Err("CSV min-modified-unix supports local paths only".into());
+                    }
                     let mut remote = remote?;
                     match &mut remote {
                         crate::remote::Remote::Web(w) => {
@@ -1610,6 +1628,8 @@ fn map_text(k: &StepKind, f: &mut impl FnMut(&str) -> String) -> StepKind {
             null_values,
             missing_columns,
             min_file_rows,
+            expected_files,
+            min_modified_unix,
             header,
             window,
             headers,
@@ -1622,6 +1642,13 @@ fn map_text(k: &StepKind, f: &mut impl FnMut(&str) -> String) -> StepKind {
             null_values: null_values.clone(),
             missing_columns: missing_columns.clone(),
             min_file_rows: *min_file_rows,
+            min_modified_unix: o(min_modified_unix, f),
+            expected_files: expected_files.as_ref().map(|items| {
+                items
+                    .iter()
+                    .map(|(name, count)| (f(name), *count))
+                    .collect()
+            }),
             header: *header,
             headers: map_pairs(headers, f),
         },
@@ -2491,14 +2518,82 @@ pub(crate) fn open_source(
         ));
     }
     let path = input.path().expect("a file input");
-    let (missing_columns, minimum) = match &step.kind {
+    let (missing_columns, minimum, expected_files, min_modified) = match &step.kind {
         StepKind::CsvInput {
             missing_columns,
             min_file_rows,
+            expected_files,
+            min_modified_unix,
             ..
-        } => (missing_columns.as_ref(), *min_file_rows),
-        _ => (None, 0),
+        } => (
+            missing_columns.as_ref(),
+            *min_file_rows,
+            expected_files.as_ref(),
+            min_modified_unix.as_ref(),
+        ),
+        _ => (None, 0, None, None),
     };
+    let cutoff = min_modified
+        .map(|value| -> Result<_, String> {
+            if expected_files.is_none() {
+                return Err("min-modified-unix requires expected-files".into());
+            }
+            let seconds = value
+                .parse::<u64>()
+                .map_err(|_| "min-modified-unix must resolve to positive Unix seconds")?;
+            if seconds == 0 {
+                return Err("min-modified-unix must resolve to positive Unix seconds".into());
+            }
+            std::time::UNIX_EPOCH
+                .checked_add(std::time::Duration::from_secs(seconds))
+                .ok_or_else(|| "min-modified-unix is out of range".into())
+        })
+        .transpose()?;
+    let check_modified = |file: &Path| -> Result<(), String> {
+        if let Some(cutoff) = cutoff {
+            let modified = std::fs::metadata(file)
+                .and_then(|m| m.modified())
+                .map_err(|e| {
+                    format!(
+                        "step `{}`: cannot inspect modification time of {}: {e}",
+                        step.name,
+                        file.display()
+                    )
+                })?;
+            if modified < cutoff {
+                return Err(format!(
+                    "step `{}`: {} is older than min-modified-unix",
+                    step.name,
+                    file.display()
+                ));
+            }
+        }
+        Ok(())
+    };
+    if let Some(expected) = expected_files {
+        let mut names = std::collections::BTreeSet::new();
+        for (name, count) in expected {
+            crate::definition::validate_expected_file_name(name)?;
+            if name.contains("${") || !names.insert(name) {
+                return Err(format!(
+                    "step `{}`: expected file names must resolve to distinct basenames",
+                    step.name
+                ));
+            }
+            if *count < minimum {
+                return Err(format!(
+                    "step `{}`: expected count is below min-file-rows",
+                    step.name
+                ));
+            }
+        }
+        if expected.is_empty() {
+            return Err(format!(
+                "step `{}`: expected-files cannot be empty",
+                step.name
+            ));
+        }
+    }
     let empty = || -> Result<Box<dyn RecordSource>, String> {
         if minimum > 0 {
             return Err(format!(
@@ -2513,39 +2608,102 @@ pub(crate) fn open_source(
             0,
         )))
     };
-    let wrap = |source: Box<dyn RecordSource>| -> Box<dyn RecordSource> {
-        if minimum == 0 {
+    let wrap = |source: Box<dyn RecordSource>, expected: Option<u64>| -> Box<dyn RecordSource> {
+        if let Some(count) = expected {
+            Box::new(crate::multi::MinimumRowsSource::exact(
+                source, minimum, count,
+            ))
+        } else if minimum == 0 {
             source
         } else {
             Box::new(crate::multi::MinimumRowsSource::new(source, minimum))
         }
     };
     if !path.is_file() && crate::multi::is_pattern(path) {
-        let files = if missing_columns.is_some() {
+        let files = if missing_columns.is_some() || expected_files.is_some() {
             crate::multi::matching_optional(path)
         } else {
             crate::multi::matching(path)
         }
         .map_err(|e| format!("step `{}`: {e}", step.name))?;
+        if let Some(expected) = expected_files {
+            let actual: std::collections::BTreeSet<_> = files
+                .iter()
+                .map(|file| {
+                    file.file_name()
+                        .and_then(|name| name.to_str())
+                        .ok_or("CSV file name must be UTF-8")
+                })
+                .collect::<Result<_, _>>()?;
+            let required: std::collections::BTreeSet<_> =
+                expected.iter().map(|(name, _)| name.as_str()).collect();
+            if actual.len() != files.len() {
+                return Err(format!(
+                    "step `{}`: CSV files have duplicate basenames",
+                    step.name
+                ));
+            }
+            if actual != required {
+                let missing = required.difference(&actual).copied().collect::<Vec<_>>();
+                let unexpected = actual.difference(&required).copied().collect::<Vec<_>>();
+                return Err(format!(
+                    "step `{}`: CSV file set differs; missing: {}; unexpected: {}",
+                    step.name,
+                    missing.join(", "),
+                    unexpected.join(", ")
+                ));
+            }
+        }
         if files.is_empty() {
             return empty();
         }
         let mut sources = Vec::new();
         for file in &files {
+            check_modified(file)?;
             let source = open_file(step, file)?;
-            if minimum > 0 && source.schema().fields.is_empty() {
+            if (minimum > 0 || expected_files.is_some()) && source.schema().fields.is_empty() {
                 return Err(format!(
                     "step `{}`: {} has no columns or data rows",
                     step.name,
                     file.display()
                 ));
             }
-            sources.push(wrap(source));
+            let expected = expected_files.and_then(|items| {
+                file.file_name()
+                    .and_then(|name| name.to_str())
+                    .and_then(|name| {
+                        items
+                            .iter()
+                            .find(|(item, _)| item == name)
+                            .map(|(_, count)| *count)
+                    })
+            });
+            sources.push(wrap(source, expected));
         }
         return Ok(Box::new(
             crate::multi::MultiSource::new(sources)
                 .map_err(|e| format!("step `{}`: {e}", step.name))?,
         ));
+    }
+    if let Some(expected) = expected_files {
+        let name = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .ok_or("CSV file name must be UTF-8")?;
+        if expected.len() != 1 || expected[0].0 != name {
+            return Err(format!(
+                "step `{}`: CSV input file does not match expected-files",
+                step.name
+            ));
+        }
+        if !crate::workflow::checked_files(path, false)
+            .map_err(|e| format!("step `{}`: {e}", step.name))?
+        {
+            return Err(format!(
+                "step `{}`: required CSV file is missing: {name}",
+                step.name
+            ));
+        }
     }
     if missing_columns.is_some()
         && !crate::workflow::checked_files(path, false)
@@ -2553,7 +2711,16 @@ pub(crate) fn open_source(
     {
         return empty();
     }
-    open_file(step, path).map(wrap)
+    check_modified(path)?;
+    let source = open_file(step, path)?;
+    if expected_files.is_some() && source.schema().fields.is_empty() {
+        return Err(format!(
+            "step `{}`: {} has no columns or data rows",
+            step.name,
+            path.display()
+        ));
+    }
+    Ok(wrap(source, expected_files.map(|files| files[0].1)))
 }
 
 /// A file input step reading `path`.
@@ -3091,6 +3258,8 @@ pub fn read_output(step: &StepDef, path: &Path) -> Result<Box<dyn RecordSource>,
             window: Default::default(),
             missing_columns: None,
             min_file_rows: 0,
+            expected_files: None,
+            min_modified_unix: None,
             headers: Vec::new(),
             file: String::new(),
             encoding: encoding.clone(),

@@ -376,6 +376,7 @@ mod recursive_tests {
 pub struct MinimumRowsSource {
     inner: Box<dyn RecordSource>,
     minimum: u64,
+    expected: Option<u64>,
     rows: u64,
 }
 
@@ -384,6 +385,16 @@ impl MinimumRowsSource {
         Self {
             inner,
             minimum,
+            expected: None,
+            rows: 0,
+        }
+    }
+
+    pub fn exact(inner: Box<dyn RecordSource>, minimum: u64, expected: u64) -> Self {
+        Self {
+            inner,
+            minimum,
+            expected: Some(expected),
             rows: 0,
         }
     }
@@ -403,6 +414,16 @@ impl RecordSource for MinimumRowsSource {
                 Ok(Some(item))
             }
             Some(item) => Ok(Some(item)),
+            None if self.expected.is_some_and(|expected| self.rows != expected) => {
+                Err(DataError::new(
+                    Location::file(self.inner.name()),
+                    format!(
+                        "input has {} parsed rows; exactly {} expected",
+                        self.rows,
+                        self.expected.unwrap_or_default()
+                    ),
+                ))
+            }
             None if self.rows < self.minimum => Err(DataError::new(
                 Location::file(self.inner.name()),
                 format!(

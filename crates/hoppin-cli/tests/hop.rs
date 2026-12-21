@@ -2227,6 +2227,8 @@ fn fallback_policy_stages_candidates_and_stops_before_copy_on_failure() {
     .unwrap();
     std::fs::write(dir.join("policy.json"), r#"{"pairs":[{"workflow":"main.hwf","primary":"primary","fallback":"fallback","primary_pipeline":"primary.hpl","fallback_pipeline":"fallback.hpl","sql_action":"copy","sql_pipeline":"copy.hpl","published_uri":"s3://example-bucket/runs/${YYYYMM}/${HOPPIN_WORKFLOW_RUN_ID}/data.csv"}]}"#).unwrap();
     let policy = dir.join("policy.json");
+    let manifest = dir.join("manifest.json");
+    std::fs::write(&manifest, r#"{"inputs":[{"pipeline":"primary.hpl","step":"input","files":{"primary.csv":1}},{"pipeline":"fallback.hpl","step":"input","files":{"fallback.csv":1}}]}"#).unwrap();
     let env = dir.join("env.json");
     let (ok, out, err) = hoppin(&[
         "hop",
@@ -2234,11 +2236,20 @@ fn fallback_policy_stages_candidates_and_stops_before_copy_on_failure() {
         "--json",
         "--fallback-policy",
         policy.to_str().unwrap(),
+        "--csv-manifest",
+        manifest.to_str().unwrap(),
         "--env",
         env.to_str().unwrap(),
         dir.to_str().unwrap(),
     ]);
     assert!(ok, "{out} {err}");
+    for name in ["primary", "fallback"] {
+        assert!(
+            std::fs::read_to_string(dir.join(format!("{name}.hoppin.toml")))
+                .unwrap()
+                .contains("expected-files")
+        );
+    }
     let flow = std::fs::read_to_string(dir.join("main.hoppin.toml")).unwrap();
     assert_eq!(flow.matches("type = \"publish-s3\"").count(), 2, "{flow}");
     assert!(flow.contains("HOPPIN_FALLBACK_OUTPUT"), "{flow}");

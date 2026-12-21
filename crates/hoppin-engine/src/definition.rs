@@ -257,6 +257,10 @@ pub enum StepKind {
         missing_columns: Option<Vec<String>>,
         /// Minimum parsed data rows required in each input file.
         min_file_rows: u64,
+        /// Exact parsed data row count for each required basename.
+        expected_files: Option<Vec<(String, u64)>>,
+        /// Earliest acceptable modification time as Unix seconds.
+        min_modified_unix: Option<String>,
         /// `None`: detect.
         header: Option<bool>,
         window: RecordWindow,
@@ -1432,6 +1436,15 @@ pub(crate) fn parse_layout(v: &Value) -> Result<Layout, String> {
         .collect()
 }
 
+/// Expected file names are literal basenames, resolved within the input directory.
+pub fn validate_expected_file_name(name: &str) -> Result<(), String> {
+    if name.is_empty() || name == "." || name == ".." || name.contains(['/', '\\', '*', '?', '\0'])
+    {
+        return Err("expected file name must be a literal basename".into());
+    }
+    Ok(())
+}
+
 /// CSV quote byte; zero disables quoting. Input is decoded as UTF-8 first.
 pub fn csv_enclosure(value: Option<&str>) -> Result<u8, String> {
     match value {
@@ -1558,6 +1571,8 @@ pub fn step_keys(ty: &str) -> Option<&'static [&'static str]> {
             "null-values",
             "missing-columns",
             "min-file-rows",
+            "expected-files",
+            "min-modified-unix",
             "header",
             "skip-leading",
             "skip-trailing",
@@ -1926,6 +1941,18 @@ fn parse_step(t: &Table, n: usize) -> Result<StepDef, String> {
                 enclosure,
                 null_values: get("null-values").map(|v| list(v, "null-values")).transpose()?,
                 missing_columns,
+                min_modified_unix: opt("min-modified-unix")?,
+                expected_files: get("expected-files").map(|v| {
+                    let table = v.as_table().ok_or("`expected-files` must be a table of file names and positive row counts")?;
+                    if table.is_empty() { return Err("`expected-files` must not be empty".to_string()); }
+                    table.iter().map(|(name, value)| {
+                        validate_expected_file_name(name)?;
+                        match value.as_integer() {
+                            Some(n) if n > 0 => Ok((name.clone(), n as u64)),
+                            _ => Err(format!("`expected-files` count for {name:?} must be a positive integer")),
+                        }
+                    }).collect::<Result<Vec<_>, String>>()
+                }).transpose()?,
                 min_file_rows: match get("min-file-rows") {
                     None => 0,
                     Some(Value::Integer(n)) if *n >= 0 => *n as u64,
@@ -3620,6 +3647,8 @@ impl PipelineDef {
                     null_values,
                     missing_columns,
                     min_file_rows,
+                    expected_files,
+                    min_modified_unix,
                     header,
                     window,
                     headers,
@@ -3635,6 +3664,15 @@ impl PipelineDef {
                     if let Some(columns) = missing_columns {
                         let listed = columns.iter().map(|s| q(s)).collect::<Vec<_>>().join(", ");
                         let _ = writeln!(o, "missing-columns = [{listed}]");
+                    }
+                    opt(&mut o, "min-modified-unix", min_modified_unix);
+                    if let Some(files) = expected_files {
+                        let entries = files
+                            .iter()
+                            .map(|(name, count)| format!("{} = {}", key(name), count))
+                            .collect::<Vec<_>>()
+                            .join(", ");
+                        let _ = writeln!(o, "expected-files = {{ {entries} }}");
                     }
                     if *min_file_rows > 0 {
                         let _ = writeln!(o, "min-file-rows = {min_file_rows}");
