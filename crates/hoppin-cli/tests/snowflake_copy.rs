@@ -72,3 +72,26 @@ fn validation_and_error_handling_options_are_checked() {
     );
     assert!(!run(&["--on-error", "skip-file-101%"]).status.success());
 }
+
+#[test]
+fn duplicate_files_are_rejected_before_connecting() {
+    let output = Command::new(env!("CARGO_BIN_EXE_hoppin"))
+        .args([
+            "snowflake-copy",
+            "--table",
+            "T",
+            "--stage",
+            "@S",
+            "--format",
+            "csv",
+            "--file",
+            "one.csv",
+            "--file",
+            "one.csv",
+            "--execute",
+        ])
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("duplicate file"));
+}
