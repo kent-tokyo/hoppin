@@ -2236,6 +2236,12 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
             })
         }
         "TextFileOutput" => {
+            if yes(e, "fileNameInField") == Some(true) {
+                return Err(
+                    "TextFileOutput fileNameInField: output paths from rows are not supported"
+                        .into(),
+                );
+            }
             let file = file_name(e).ok_or("no file name")?;
             let f = e.child("file").expect("file_name found it");
             for (flag, what) in [
@@ -2249,13 +2255,93 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
                     return Err(format!("{what} is not supported yet"));
                 }
             }
-            if yes(e, "header") == Some(false) {
-                note("Hoppin always writes a header row".into());
-            }
             let quote_all =
                 yes(e, "enclosure_forced") == Some(true) || yes(e, "force_enclosure") == Some(true);
-            if e.raw_text_of("enclosure").is_some_and(|v| v != "\"") {
-                note("TextFileOutput enclosure differs from Hoppin’s double quotes; check the CSV format".into());
+            if !quote_all && yes(e, "enclosure_fix_disabled") == Some(true) {
+                return Err("TextFileOutput enclosure_fix_disabled=Y without forced enclosure cannot be reproduced by csv-output".into());
+            }
+            if yes(f, "fast_dump") == Some(true) {
+                return Err(
+                    "TextFileOutput fast_dump formatting cannot be reproduced by csv-output".into(),
+                );
+            }
+            if yes(e, "header") == Some(false) {
+                return Err(
+                    "TextFileOutput header=N is not supported; csv-output writes a header".into(),
+                );
+            }
+            if yes(e, "footer") == Some(true) {
+                return Err(
+                    "TextFileOutput footer=Y is not supported; csv-output has no footer".into(),
+                );
+            }
+            if e.child("enclosure").is_some_and(|value| value.text != "\"") {
+                return Err(
+                    "TextFileOutput enclosure is not a double quote; csv-output uses double quotes"
+                        .into(),
+                );
+            }
+            if e.text_of("format")
+                .is_some_and(|value| !value.eq_ignore_ascii_case("UNIX"))
+            {
+                return Err(
+                    "TextFileOutput format is not UNIX; csv-output writes LF line endings".into(),
+                );
+            }
+            let compression = e.text_of("compression");
+            if compression.is_some_and(|value| !value.eq_ignore_ascii_case("None"))
+                || (compression.is_none() && yes(f, "zipped") == Some(true))
+            {
+                return Err("TextFileOutput compression is not supported by csv-output".into());
+            }
+            if e.raw_text_of("endedLine").is_some() {
+                return Err("TextFileOutput endedLine is not supported by csv-output".into());
+            }
+            if yes(f, "pad") == Some(true) {
+                return Err("TextFileOutput padded output is not supported by csv-output".into());
+            }
+            if yes(e, "ignore_fields") == Some(true) {
+                return Err("TextFileOutput schema_definition fields are not supported".into());
+            }
+            if f.text_of("splitevery")
+                .is_some_and(|v| v.parse::<i64>().map_or(true, |n| n > 0))
+            {
+                return Err("TextFileOutput splitevery cannot be reproduced by csv-output".into());
+            }
+            for field in e
+                .child("fields")
+                .into_iter()
+                .flat_map(|fields| fields.children_named("field"))
+            {
+                let name = field.text_of("name").unwrap_or("(unnamed)");
+                if field.raw_text_of("nullif").is_some() {
+                    return Err(format!(
+                        "TextFileOutput field {name:?}: per-field nullif is not supported"
+                    ));
+                }
+                if field
+                    .text_of("trim_type")
+                    .is_some_and(|value| !value.eq_ignore_ascii_case("none"))
+                {
+                    return Err(format!(
+                        "TextFileOutput field {name:?}: trim_type is not supported"
+                    ));
+                }
+                if field.raw_text_of("format").is_some() {
+                    return Err(format!(
+                        "TextFileOutput field {name:?}: format mask is not supported"
+                    ));
+                }
+                for option in ["length", "precision"] {
+                    if field
+                        .text_of(option)
+                        .is_some_and(|value| value.parse::<i64>().map_or(true, |n| n >= 0))
+                    {
+                        return Err(format!(
+                            "TextFileOutput field {name:?}: {option} is not supported"
+                        ));
+                    }
+                }
             }
             let mut out = Vec::new();
             let fields: Vec<String> = e
@@ -5849,6 +5935,10 @@ fn error_codes(s: &Step) -> Vec<(String, String)> {
 }
 
 #[cfg(test)]
+#[path = "hop_text_output_safety_tests.rs"]
+mod hop_text_output_safety_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::xml;
@@ -6621,7 +6711,7 @@ mod tests {
         let original = std::fs::read_to_string(&path).unwrap();
         std::fs::write(
             &path,
-            original.replace("<header>Y</header>", "<header>N</header>"),
+            original.replacen("<header>Y</header>", "<header>N</header>", 1),
         )
         .unwrap();
         std::fs::write(dir.join("input.csv"), "Tokyo,12,x\n").unwrap();
