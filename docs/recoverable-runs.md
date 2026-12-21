@@ -126,3 +126,46 @@ external effects must themselves be transactional to participate in recovery.
 The atomic lookback implementation is a separate mode from the ordinary
 sidecar checkpoint. It does not automatically detect corrections older than
 the window or capture a historical sequence of intermediate changes.
+
+### Reconcile older corrections
+
+After a named atomic lookback upsert job has completed, reconcile a fixed
+source view without advancing its normal watermark:
+
+```sh
+hoppin run --atomic-incremental orders --reconcile \
+  --missing-keys missing-orders.csv orders.toml
+hoppin run --atomic-incremental orders --reconcile \
+  --reconcile-from '2026-12-01 00:00:00' \
+  --reconcile-until '2026-12-02 00:00:00' \
+  --missing-keys missing-orders-dec01.csv orders.toml
+```
+
+Bounds are optional canonical timestamps without a time zone, in a half-open
+interval `[from, until)`. The same pipeline, source primary keys, safe target
+unique index and output restrictions as atomic lookback apply. The output must
+also retain the incremental timestamp unchanged. Reconciliation reads the
+source in one statement, captures transformed rows on private temporary disk,
+and checks and loads the selected rows in a single destination transaction.
+This may require disk space proportional to the input and a large database
+transaction. Ensure the source database provides a consistent statement view.
+
+Only differing rows are updated. Rows present only in the destination are not
+deleted: all their keys in the selected output timestamp range are written to
+the required new UTF-8 CSV report. To avoid reporting a key as missing merely
+because its source timestamp moved outside the selected range, membership is
+checked against the full source snapshot. The report can contain sensitive
+keys. An existing report file is never overwritten. Output rows and the same
+unchanged watermark are committed together; competing runs of the same named
+job conflict and one must be retried. Independent jobs and external writers
+are not fenced and must not modify the same target concurrently.
+
+If the process stops before commit, its output transaction rolls back. If it
+stops after commit but before the report is published, rerun with a new or
+still-unused report path; unchanged rows are not updated again. If report
+publication fails after commit, the command says so explicitly. Abrupt
+termination may leave private `hoppin-reconcile-*` directories in the system
+temporary directory or a temporary report in the report's parent directory.
+After confirming the process is no longer running, remove those files safely.
+This operation compares current state; it does not reconstruct historical
+changes or propagate source deletes.

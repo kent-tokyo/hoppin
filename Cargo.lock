@@ -1942,6 +1942,7 @@ dependencies = [
  "arrow-schema",
  "chrono",
  "crc32fast",
+ "csv",
  "fastrand",
  "hoppin-core",
  "hoppin-csv",
