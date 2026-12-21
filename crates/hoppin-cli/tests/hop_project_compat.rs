@@ -279,7 +279,7 @@ fn text_file_input_keeps_data_between_headers_and_footers() {
 <header>Y</header><nr_headerlines>2</nr_headerlines><footer>Y</footer><nr_footerlines>2</nr_footerlines>
 <file><name>input.csv</name></file><fields/></transform>
 <transform><name>output</name><type>TextFileOutput</type>
-<separator>,</separator><enclosure>"</enclosure><header>Y</header><format>Unix</format>
+<separator>,</separator><enclosure>"</enclosure><enclosure_forced>Y</enclosure_forced><header>Y</header><format>Unix</format>
 <file><name>output.csv</name><extention/><append>N</append><split>N</split></file>
 <fields/></transform></pipeline>"#,
     )
@@ -292,5 +292,8 @@ fn text_file_input_keeps_data_between_headers_and_footers() {
     let actual = std::fs::read_to_string(dir.join("output.csv"))
         .unwrap()
         .replace("\r\n", "\n");
-    assert_eq!(actual, "id,value\n1,\"first\nsecond\"\n2,last\n");
+    assert_eq!(
+        actual,
+        "\"id\",\"value\"\n\"1\",\"first\nsecond\"\n\"2\",\"last\"\n"
+    );
 }
