@@ -1074,6 +1074,12 @@ fn data_set_output(s: &Step, db: &DbCtx) -> Result<Vec<StepDef>, String> {
         StepDef {
             name: s.name.clone(),
             kind: StepKind::CsvOutput {
+                header: true,
+                footer: false,
+                line_ending: None,
+                ending_line: None,
+                enclosure: None,
+                trim_columns: Vec::new(),
                 quote_all: false,
                 null_token: None,
                 min_rows: 0,
@@ -2265,38 +2271,35 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
                     "TextFileOutput fast_dump formatting cannot be reproduced by csv-output".into(),
                 );
             }
-            if yes(e, "header") == Some(false) {
-                return Err(
-                    "TextFileOutput header=N is not supported; csv-output writes a header".into(),
-                );
-            }
-            if yes(e, "footer") == Some(true) {
-                return Err(
-                    "TextFileOutput footer=Y is not supported; csv-output has no footer".into(),
-                );
-            }
-            if e.child("enclosure").is_some_and(|value| value.text != "\"") {
-                return Err(
-                    "TextFileOutput enclosure is not a double quote; csv-output uses double quotes"
-                        .into(),
-                );
-            }
-            if e.text_of("format")
-                .is_some_and(|value| !value.eq_ignore_ascii_case("UNIX"))
+            let header = yes(e, "header").unwrap_or(true);
+            let footer = yes(e, "footer") == Some(true);
+            let enclosure = e.child("enclosure").map(|value| value.text.clone());
+            if !enclosure
+                .as_deref()
+                .is_some_and(|value| value.contains("${"))
             {
-                return Err(
-                    "TextFileOutput format is not UNIX; csv-output writes LF line endings".into(),
-                );
+                let quote = hoppin_engine::definition::csv_enclosure(enclosure.as_deref())?;
+                if quote == b'\r' || quote == b'\n' {
+                    return Err("TextFileOutput enclosure cannot be a newline".into());
+                }
             }
+            // Hop writes no enclosure when the configured enclosure is empty,
+            // even when force-enclosure is selected.
+            let quote_all = quote_all && enclosure.as_deref() != Some("");
+            let line_ending = match e.text_of("format").map(str::to_ascii_uppercase).as_deref() {
+                None | Some("UNIX") => None,
+                Some("DOS") => Some("crlf".to_string()),
+                Some("CR") => Some("cr".to_string()),
+                Some("NONE") => Some("none".to_string()),
+                _ => return Err("TextFileOutput format is not UNIX, DOS, CR or None".into()),
+            };
             let compression = e.text_of("compression");
             if compression.is_some_and(|value| !value.eq_ignore_ascii_case("None"))
                 || (compression.is_none() && yes(f, "zipped") == Some(true))
             {
                 return Err("TextFileOutput compression is not supported by csv-output".into());
             }
-            if e.raw_text_of("endedLine").is_some() {
-                return Err("TextFileOutput endedLine is not supported by csv-output".into());
-            }
+            let ending_line = e.raw_text_of("endedLine").map(str::to_string);
             if yes(f, "pad") == Some(true) {
                 return Err("TextFileOutput padded output is not supported by csv-output".into());
             }
@@ -2308,24 +2311,41 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
             {
                 return Err("TextFileOutput splitevery cannot be reproduced by csv-output".into());
             }
+            let mut null_marker: Option<Option<String>> = None;
+            let mut trim_columns = Vec::new();
             for field in e
                 .child("fields")
                 .into_iter()
                 .flat_map(|fields| fields.children_named("field"))
             {
                 let name = field.text_of("name").unwrap_or("(unnamed)");
-                if field.raw_text_of("nullif").is_some() {
+                let marker = field.raw_text_of("nullif").map(str::to_string);
+                if marker.as_ref().is_some_and(|value| value.trim() != value) {
                     return Err(format!(
-                        "TextFileOutput field {name:?}: per-field nullif is not supported"
+                        "TextFileOutput field {name:?}: nullif with surrounding whitespace is not supported"
                     ));
                 }
-                if field
-                    .text_of("trim_type")
-                    .is_some_and(|value| !value.eq_ignore_ascii_case("none"))
-                {
-                    return Err(format!(
-                        "TextFileOutput field {name:?}: trim_type is not supported"
-                    ));
+                match &null_marker {
+                    None => null_marker = Some(marker),
+                    Some(first) if *first == marker => {}
+                    Some(_) => {
+                        return Err(format!(
+                            "TextFileOutput field {name:?}: differing per-field nullif values are not supported"
+                        ));
+                    }
+                }
+                if let Some(trim) = field.text_of("trim_type") {
+                    let mode = trim.to_ascii_lowercase();
+                    if mode != "none" {
+                        if !matches!(mode.as_str(), "left" | "right" | "both")
+                            || field.text_of("name").is_none()
+                        {
+                            return Err(format!(
+                                "TextFileOutput field {name:?}: trim_type is not supported"
+                            ));
+                        }
+                        trim_columns.push((name.to_string(), mode));
+                    }
                 }
                 if field.raw_text_of("format").is_some() {
                     return Err(format!(
@@ -2341,6 +2361,22 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
                             "TextFileOutput field {name:?}: {option} is not supported"
                         ));
                     }
+                }
+            }
+            if let Some(Some(marker)) = &null_marker {
+                let delimiter = e.raw_text_of("separator").unwrap_or(",");
+                let enclosure_char = enclosure.as_deref().unwrap_or("\"");
+                if quote_all
+                    || delimiter.contains("${")
+                    || enclosure_char.contains("${")
+                    || marker.contains(['\r', '\n'])
+                    || (!delimiter.is_empty() && marker.contains(delimiter))
+                    || (!enclosure_char.is_empty() && marker.contains(enclosure_char))
+                {
+                    return Err(
+                        "TextFileOutput nullif cannot be reproduced with these quoting settings"
+                            .into(),
+                    );
                 }
             }
             let mut out = Vec::new();
@@ -2366,8 +2402,14 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
             out.push(StepDef {
                 name: s.name.clone(),
                 kind: StepKind::CsvOutput {
+                    header,
+                    footer,
+                    line_ending,
+                    ending_line,
+                    enclosure,
+                    trim_columns,
                     quote_all,
-                    null_token: None,
+                    null_token: null_marker.flatten(),
                     min_rows: 0,
                     file,
                     encoding: e.text_of("encoding").map(str::to_string),
@@ -5933,6 +5975,10 @@ fn error_codes(s: &Step) -> Vec<(String, String)> {
     }
     out
 }
+
+#[cfg(test)]
+#[path = "hop_text_output_formats_tests.rs"]
+mod hop_text_output_formats_tests;
 
 #[cfg(test)]
 #[path = "hop_text_output_safety_tests.rs"]

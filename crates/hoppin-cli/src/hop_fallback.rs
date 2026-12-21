@@ -55,6 +55,9 @@ fn canonical_under(root: &Path, path: &Path) -> Result<PathBuf, String> {
 }
 
 fn csv_target(def: &PipelineDef) -> Result<String, String> {
+    if def.steps.iter().any(|step| matches!(&step.kind, StepKind::CsvOutput { header, footer, ending_line, line_ending, enclosure, .. } if !header || *footer || ending_line.is_some() || line_ending.as_deref() == Some("none") || enclosure.as_deref().is_some_and(|value| value.is_empty() || value.contains("${")))) {
+        return Err("fallback candidate requires a header, record separator and enclosure, and no footer or ending line".into());
+    }
     let mut outputs = def.steps.iter().filter_map(|s| match &s.kind {
         StepKind::CsvOutput { file, .. } => Some(file.clone()),
         _ => None,
@@ -775,4 +778,39 @@ fn configure_pair(def: &mut WorkflowDef, pair: &Pair, index: usize) -> Result<()
         });
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod output_format_tests {
+    use super::*;
+
+    #[test]
+    fn fallback_rejects_formats_that_cannot_be_safely_counted() {
+        let source = r#"
+[[steps]]
+name = "source"
+type = "data-grid"
+columns = ["code"]
+rows = [["1"]]
+[[steps]]
+name = "out"
+type = "csv-output"
+file = "s3://bucket/output.csv"
+"#;
+        assert!(csv_target(&definition::parse(source).unwrap()).is_ok());
+        for option in [
+            "header = false",
+            "footer = true",
+            "ending-line = 'END'",
+            "line-ending = 'none'",
+            "enclosure = ''",
+            "enclosure = '${QUOTE}'",
+        ] {
+            let input = format!("{source}\n{option}\n");
+            assert!(
+                csv_target(&definition::parse(&input).unwrap()).is_err(),
+                "{option}"
+            );
+        }
+    }
 }

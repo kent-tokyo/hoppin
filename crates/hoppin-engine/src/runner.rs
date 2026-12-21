@@ -1629,6 +1629,12 @@ fn map_text(k: &StepKind, f: &mut impl FnMut(&str) -> String) -> StepKind {
         },
         StepKind::CsvOutput {
             file,
+            header,
+            footer,
+            line_ending,
+            ending_line,
+            enclosure,
+            trim_columns,
             quote_all,
             min_rows,
             null_token,
@@ -1636,6 +1642,12 @@ fn map_text(k: &StepKind, f: &mut impl FnMut(&str) -> String) -> StepKind {
             delimiter,
         } => StepKind::CsvOutput {
             file: f(file),
+            header: *header,
+            footer: *footer,
+            line_ending: line_ending.clone(),
+            ending_line: o(ending_line, f),
+            enclosure: o(enclosure, f),
+            trim_columns: trim_columns.clone(),
             quote_all: *quote_all,
             min_rows: *min_rows,
             null_token: null_token.clone(),
@@ -3019,11 +3031,29 @@ impl Transform for Chain {
 /// Opens a file that an output step wrote, for reading back (`hoppin hop
 /// compare`): the same encoding and delimiter, a header row.
 pub fn read_output(step: &StepDef, path: &Path) -> Result<Box<dyn RecordSource>, String> {
+    if matches!(&step.kind, StepKind::CsvOutput { line_ending: Some(ending), .. } if ending == "none")
+        || matches!(
+            &step.kind,
+            StepKind::CsvOutput { header: false, .. }
+                | StepKind::CsvOutput { footer: true, .. }
+                | StepKind::CsvOutput {
+                    ending_line: Some(_),
+                    ..
+                }
+        )
+    {
+        return Err(format!(
+            "step `{}`: automatic output comparison requires a CSV header and no footer or ending line",
+            step.name
+        ));
+    }
     let kind = match &step.kind {
         StepKind::CsvOutput {
             null_token,
             encoding,
             delimiter,
+            enclosure,
+            header,
             ..
         } => StepKind::CsvInput {
             window: Default::default(),
@@ -3031,9 +3061,9 @@ pub fn read_output(step: &StepDef, path: &Path) -> Result<Box<dyn RecordSource>,
             file: String::new(),
             encoding: encoding.clone(),
             delimiter: delimiter.clone().or_else(|| Some(",".into())),
-            enclosure: None,
+            enclosure: enclosure.clone(),
             null_values: null_token.as_ref().map(|token| vec![token.clone()]),
-            header: Some(true),
+            header: Some(*header),
         },
         StepKind::ExcelOutput { .. } => StepKind::ExcelInput {
             headers: Vec::new(),

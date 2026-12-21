@@ -2139,8 +2139,8 @@ fn validate_fallback_pipeline(def: &definition::PipelineDef, role: &str) -> Resu
                 .collect();
             if !def.fail_on_rejected
                 || outputs.len() != 1
-                || !matches!(&outputs[0].kind, StepKind::CsvOutput { file, min_rows, .. }
-                    if file == "${HOPPIN_FALLBACK_OUTPUT}" && *min_rows >= 1)
+                || !matches!(&outputs[0].kind, StepKind::CsvOutput { file, min_rows, header, footer, ending_line, line_ending, enclosure, .. }
+                    if file == "${HOPPIN_FALLBACK_OUTPUT}" && *min_rows >= 1 && *header && !footer && ending_line.is_none() && line_ending.as_deref() != Some("none") && enclosure.as_deref().is_none_or(|value| !value.is_empty() && !value.contains("${")))
                 || def.steps.iter().any(|step| {
                     step.kind.writes()
                         || matches!(step.kind, StepKind::Http(_) | StepKind::DbQuery(_))
@@ -3665,6 +3665,21 @@ min-rows = 1
         assert!(
             validate_fallback_pipeline(&definition::parse(candidate).unwrap(), "candidate").is_ok()
         );
+        for option in [
+            "header = false",
+            "footer = true",
+            "ending-line = 'END'",
+            "line-ending = 'none'",
+            "enclosure = ''",
+            "enclosure = '${CSV_ENCLOSURE}'",
+        ] {
+            let changed = format!("{candidate}\n{option}\n");
+            assert!(
+                validate_fallback_pipeline(&definition::parse(&changed).unwrap(), "candidate")
+                    .is_err(),
+                "{option}"
+            );
+        }
         let changed = candidate.replace("${HOPPIN_FALLBACK_OUTPUT}", "s3://bucket/old.csv");
         assert!(
             validate_fallback_pipeline(&definition::parse(&changed).unwrap(), "candidate").is_err()

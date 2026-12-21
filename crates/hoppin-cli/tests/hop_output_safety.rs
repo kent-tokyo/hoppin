@@ -11,7 +11,7 @@ fn incompatible_csv_output_is_reported_before_files_are_written() {
       <transform><name>source</name><type>RowGenerator</type><limit>1</limit>
         <fields><field><name>code</name><type>String</type><nullif>00123</nullif></field></fields></transform>
       <transform><name>output</name><type>TextFileOutput</type><separator>,</separator><enclosure>"</enclosure>
-        <header>Y</header><footer>N</footer><format>DOS</format><compression>None</compression>
+        <header>Y</header><footer>N</footer><format>unknown</format><compression>None</compression>
         <file><name>output.csv</name><extention/></file></transform></pipeline>"#;
     std::fs::write(&source, xml).unwrap();
     let result = Command::new(env!("CARGO_BIN_EXE_hoppin"))
