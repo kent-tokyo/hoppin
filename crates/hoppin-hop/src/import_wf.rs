@@ -77,26 +77,33 @@ pub fn convert(
         .enumerate()
         .filter(|(_, hop)| hop.enabled)
         .collect();
-    let mut conflicts = Vec::new();
-    for (i, (first_index, first)) in links.iter().enumerate() {
-        for (second_index, second) in &links[i + 1..] {
-            if first.from == second.from
-                && first.to == second.to
-                && (first.condition == second.condition
-                    || first.condition == Condition::Always
-                    || second.condition == Condition::Always)
+    let mut groups = std::collections::HashMap::new();
+    let mut overlaps = Vec::new();
+    for (index, hop) in links {
+        let previous: &mut Vec<(usize, &crate::model::Hop)> =
+            groups.entry((&hop.from, &hop.to)).or_default();
+        for (first_index, first) in previous.iter() {
+            if first.condition == hop.condition
+                || first.condition == Condition::Always
+                || hop.condition == Condition::Always
             {
-                conflicts.push(format!(
-                    "hops {} and {} overlap: {:?} -> {:?} ({:?} / {:?}); choose which hop to keep",
-                    first_index + 1,
-                    second_index + 1,
-                    first.from,
-                    first.to,
-                    first.condition,
-                    second.condition
-                ));
+                overlaps.push((*first_index, index, *first, hop));
             }
         }
+        previous.push((index, hop));
+    }
+    overlaps.sort_by_key(|(first, second, _, _)| (*first, *second));
+    let mut conflicts = Vec::new();
+    for (first_index, second_index, first, second) in overlaps {
+        conflicts.push(format!(
+            "hops {} and {} overlap: {:?} -> {:?} ({:?} / {:?}); choose which hop to keep",
+            first_index + 1,
+            second_index + 1,
+            first.from,
+            first.to,
+            first.condition,
+            second.condition
+        ));
     }
     let mut notes = Vec::new();
     for step in &file.steps {
@@ -1634,6 +1641,35 @@ fn each_text(k: &mut ActionKind, f: &dyn Fn(&str) -> String) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn overlapping_hops_keep_original_pair_order() {
+        let xml = r#"<workflow><name>w</name><actions>
+          <action><name>a</name><type>SUCCESS</type></action>
+          <action><name>b</name><type>SUCCESS</type></action>
+          <action><name>x</name><type>SUCCESS</type></action>
+          <action><name>y</name><type>SUCCESS</type></action></actions><hops>
+          <hop><from>a</from><to>b</to><enabled>Y</enabled><evaluation>Y</evaluation></hop>
+          <hop><from>x</from><to>y</to><enabled>Y</enabled><evaluation>N</evaluation></hop>
+          <hop><from>x</from><to>y</to><enabled>Y</enabled><evaluation>N</evaluation></hop>
+          <hop><from>a</from><to>b</to><enabled>Y</enabled><evaluation>Y</evaluation></hop>
+          <hop><from>a</from><to>b</to><enabled>Y</enabled><unconditional>Y</unconditional></hop>
+          </hops></workflow>"#;
+        let file = HopFile::parse(xml.as_bytes()).unwrap();
+        let folder = std::env::temp_dir();
+        let error = convert(&file, &Project::find(&folder), &folder, &[]).unwrap_err();
+        let pairs: Vec<_> = error
+            .lines()
+            .filter(|line| line.contains("overlap"))
+            .collect();
+        assert_eq!(pairs.len(), 4, "{error}");
+        for (line, expected) in pairs
+            .iter()
+            .zip(["1 and 4", "1 and 5", "2 and 3", "4 and 5"])
+        {
+            assert!(line.contains(expected), "{error}");
+        }
+    }
 
     #[test]
     fn wildcards_from_regexes() {
