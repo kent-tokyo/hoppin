@@ -83,3 +83,146 @@ fn strict_numeric_rejects_equal_invalid_values_without_printing_them() {
         assert!(!text.contains("secret-not-a-number"), "{text}");
     }
 }
+
+#[test]
+fn migration_policy_handles_encoding_nulls_required_and_ignored_fields() {
+    let dir = tempfile::tempdir().unwrap();
+    let before = dir.path().join("before.csv");
+    let after = dir.path().join("after.csv");
+    let old = "id,名前,memo,stamp\n00123,東京,NULL,old\n";
+    let new = "id,名前,memo,stamp\n00123,東京,\\N,new\n";
+    std::fs::write(
+        &before,
+        hoppin_encoding::encode_strict(old, hoppin_encoding::TextEncoding::ShiftJis).unwrap(),
+    )
+    .unwrap();
+    std::fs::write(&after, new).unwrap();
+    let bin = env!("CARGO_BIN_EXE_hoppin");
+    let args = [
+        "compare-csv",
+        "--key",
+        "id",
+        "--sorted",
+        "--no-temp-data",
+        "--before-encoding",
+        "windows-31j",
+        "--null-column",
+        "memo",
+        "NULL",
+        "\\N",
+        "--required-column",
+        "名前",
+        "--ignore-column",
+        "stamp",
+        "--min-rows",
+        "1",
+        "--json",
+        before.to_str().unwrap(),
+        after.to_str().unwrap(),
+    ];
+    let out = Command::new(bin).args(args).output().unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let result: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(result["equal"], true);
+    assert_eq!(result["ignored_columns"], serde_json::json!(["stamp"]));
+    assert_eq!(result["null_counts"][2]["before"], 1);
+    assert_eq!(result["null_counts"][2]["after"], 1);
+    let no_temp = Command::new(bin)
+        .args([
+            "compare-csv",
+            "--key",
+            "id",
+            "--no-temp-data",
+            before.to_str().unwrap(),
+            after.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(no_temp.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&no_temp.stderr).contains("requires --sorted"));
+    std::fs::write(&after, "id,名前,memo,stamp\n").unwrap();
+    let empty = Command::new(bin).args(args).output().unwrap();
+    assert_eq!(empty.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&empty.stderr).contains("minimum 1 rows"));
+}
+
+#[test]
+fn max_details_and_required_columns_are_enforced() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = dir.path().join("a.csv");
+    let b = dir.path().join("b.csv");
+    std::fs::write(&a, "id,date,value\n1,2024/02/29,a\n2,2024/03/01,b\n").unwrap();
+    std::fs::write(&b, "id,date,value\n1,2024/02/29,x\n2,2024/03/01,y\n").unwrap();
+    let bin = env!("CARGO_BIN_EXE_hoppin");
+    let out = Command::new(bin)
+        .args([
+            "compare-csv",
+            "--max-details",
+            "1",
+            "--json",
+            a.to_str().unwrap(),
+            b.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2));
+    let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(report["differences"], 2);
+    assert_eq!(report["details"].as_array().unwrap().len(), 1);
+    assert_eq!(report["details_truncated"], true);
+    std::fs::write(&b, "id,date,value\n1,,x\n2,2024/03/01,y\n").unwrap();
+    let bad = Command::new(bin)
+        .args([
+            "compare-csv",
+            "--required-column",
+            "date",
+            a.to_str().unwrap(),
+            b.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(bad.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&bad.stderr).contains("required value"));
+}
+
+#[test]
+fn literal_and_single_sided_null_rules_do_not_conflate_values() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = dir.path().join("a.csv");
+    let b = dir.path().join("b.csv");
+    std::fs::write(&a, "id,code,memo\n1,NULL,NULL\n").unwrap();
+    std::fs::write(&b, "id,code,memo\n1,NULL,NULL\n").unwrap();
+    let bin = env!("CARGO_BIN_EXE_hoppin");
+    let out = Command::new(bin)
+        .args([
+            "compare-csv",
+            "--null-token",
+            "NULL",
+            "--literal-column",
+            "code",
+            "--null-before-column",
+            "memo",
+            "NULL",
+            "--json",
+            a.to_str().unwrap(),
+            b.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(2),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(report["differences"], 1);
+    assert_eq!(report["details"][0]["column_name"], "memo");
+    assert_eq!(report["null_counts"][1]["before"], 0);
+    assert_eq!(report["null_counts"][2]["before"], 1);
+    assert_eq!(report["null_counts"][2]["after"], 0);
+}
