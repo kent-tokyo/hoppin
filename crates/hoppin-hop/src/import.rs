@@ -27,6 +27,16 @@ pub struct Imported {
     pub notes: Vec<String>,
 }
 
+/// Explicit, fingerprinted replacement of one reviewed row script.
+#[derive(Debug, Clone)]
+pub struct YearGuardOverride {
+    pub step: String,
+    pub script_sha256: String,
+    pub field: String,
+    pub year: String,
+    pub footer_values: Vec<String>,
+}
+
 /// Imports `path`. `env_files`: Hop environment files whose variables
 /// become parameters (like the project's own variables).
 pub fn import(path: &Path, env_files: &[std::path::PathBuf]) -> Result<Imported, String> {
@@ -38,6 +48,15 @@ pub fn import_with_generator_values(
     path: &Path,
     env_files: &[std::path::PathBuf],
     generator_values: bool,
+) -> Result<Imported, String> {
+    import_with_year_guards(path, env_files, generator_values, &[])
+}
+
+pub fn import_with_year_guards(
+    path: &Path,
+    env_files: &[std::path::PathBuf],
+    generator_values: bool,
+    guards: &[YearGuardOverride],
 ) -> Result<Imported, String> {
     let mut file = HopFile::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
     if file.kind != Kind::Pipeline {
@@ -110,9 +129,142 @@ pub fn import_with_generator_values(
             }
         }
     }
-    let mut imported = convert(&file, &project, &folder, &env_vars)?;
+    validate_year_guards(&file, guards)?;
+    let mut imported = convert_with_year_guards(&file, &project, &folder, &env_vars, guards)?;
     imported.notes.extend(notes);
     Ok(imported)
+}
+
+/// Return only the fingerprint of the reviewed row script; never its contents.
+pub fn year_guard_fingerprint(file: &HopFile, step_name: &str) -> Result<String, String> {
+    use sha2::{Digest, Sha256};
+    let steps: Vec<_> = file
+        .steps
+        .iter()
+        .filter(|step| step.name == step_name)
+        .collect();
+    if steps.len() != 1 || steps[0].type_id != "ScriptValueMod" {
+        return Err(format!(
+            "{}: year guard needs exactly one ScriptValueMod",
+            step_name
+        ));
+    }
+    if file.steps.len() > 1
+        && !file
+            .enabled_hops()
+            .any(|hop| hop.from == step_name || hop.to == step_name)
+    {
+        return Err(format!(
+            "{}: year guard targets an unconnected step",
+            step_name
+        ));
+    }
+    let step = steps[0];
+    if step.element.children_named("jsScripts").count() != 1
+        || step.element.children_named("fields").count() > 1
+    {
+        return Err(format!(
+            "{}: year guard needs unique script and field sections",
+            step_name
+        ));
+    }
+    if !step.element.child("fields").is_none_or(|fields| {
+        fields.children_named("field").all(|field| {
+            let name = field.text_of("name");
+            ["name", "type", "replace", "rename", "length", "precision"]
+                .iter()
+                .all(|key| field.children_named(key).count() <= 1)
+                && name.is_some()
+                && ["length", "precision"]
+                    .iter()
+                    .all(|key| field.text_of(key).is_none_or(|value| value == "-1"))
+                && yes(field, "replace") == Some(true)
+                && field
+                    .text_of("rename")
+                    .is_none_or(|rename| Some(rename) == name)
+                && matches!(field.text_of("type"), None | Some("String") | Some("None"))
+        })
+    }) {
+        return Err(format!(
+            "{}: year guard does not support field additions, renames or casts",
+            step_name
+        ));
+    }
+    if step
+        .element
+        .child("jsScripts")
+        .is_some_and(|group| group.children.iter().any(|child| child.name != "jsScript"))
+    {
+        return Err(format!(
+            "{}: year guard has an unknown script entry",
+            step_name
+        ));
+    }
+    let scripts: Vec<_> = step
+        .element
+        .child("jsScripts")
+        .into_iter()
+        .flat_map(|group| group.children_named("jsScript"))
+        .collect();
+    let rows: Vec<_> = scripts
+        .iter()
+        .filter(|script| script.text_of("jsScript_type") == Some("0"))
+        .collect();
+    if rows.len() != 1
+        || scripts.iter().any(|script| {
+            script.children_named("jsScript_type").count() != 1
+                || script.children_named("jsScript_script").count() > 1
+                || script
+                    .child("jsScript_script")
+                    .is_some_and(|node| !node.children.is_empty())
+                || !matches!(script.text_of("jsScript_type"), Some("0" | "1" | "2"))
+                || (matches!(script.text_of("jsScript_type"), Some("1" | "2"))
+                    && script
+                        .raw_text_of("jsScript_script")
+                        .is_some_and(|text| !text.trim().is_empty()))
+        })
+    {
+        return Err(format!(
+            "{}: year guard needs one row script and no start/end scripts",
+            step_name
+        ));
+    }
+    let script = rows[0]
+        .raw_text_of("jsScript_script")
+        .ok_or_else(|| format!("{}: year guard row script is empty", step_name))?;
+    let digest = Sha256::digest(script.as_bytes());
+    let digest: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
+    Ok(digest)
+}
+
+fn validate_year_guards(file: &HopFile, guards: &[YearGuardOverride]) -> Result<(), String> {
+    let mut names = std::collections::BTreeSet::new();
+    for guard in guards {
+        if !names.insert(&guard.step) {
+            return Err("duplicate year guard step".into());
+        }
+        let digest = year_guard_fingerprint(file, &guard.step)?;
+        if !digest.eq_ignore_ascii_case(&guard.script_sha256) {
+            return Err(format!(
+                "{}: year guard script fingerprint does not match",
+                guard.step
+            ));
+        }
+        if guard.field.is_empty() || guard.field.contains("${") {
+            return Err("year guard field must be a fixed column name".into());
+        }
+        hoppin_engine::hop_year_guard::validate_year_spec(&guard.year)?;
+        let unique: std::collections::BTreeSet<_> = guard.footer_values.iter().collect();
+        if unique.len() != guard.footer_values.len()
+            || guard
+                .footer_values
+                .iter()
+                .any(|v| v.is_empty() || v.contains("${"))
+        {
+            return Err("year guard footer values must be distinct nonempty literals".into());
+        }
+    }
+    Ok(())
 }
 
 pub(crate) fn environment_values(path: &Path) -> Result<Vec<(String, String)>, String> {
@@ -145,6 +297,16 @@ pub fn convert(
     project: &Project,
     folder: &Path,
     env_values: &[(String, String)],
+) -> Result<Imported, String> {
+    convert_with_year_guards(file, project, folder, env_values, &[])
+}
+
+fn convert_with_year_guards(
+    file: &HopFile,
+    project: &Project,
+    folder: &Path,
+    env_values: &[(String, String)],
+    guards: &[YearGuardOverride],
 ) -> Result<Imported, String> {
     let mut notes = Vec::new();
     let folded = fold_file_names(file, &mut notes);
@@ -214,7 +376,21 @@ pub fn convert(
     let mut hops: Vec<HopDef> = Vec::new();
     let mut layout = Vec::new();
     for s in order {
-        match step(s, &mut notes, &mut db).map(split_repeated) {
+        let converted = if let Some(guard) = guards.iter().find(|guard| guard.step == s.name) {
+            notes.push(format!("{}: reviewed JavaScript is replaced by the selected strict year guard; field `{}`, year `{}`, {} footer markers; valid other years and listed footer rows are skipped, missing or invalid dates fail; verify changed behavior", s.name, guard.field, guard.year, guard.footer_values.len()));
+            Ok(vec![StepDef {
+                name: s.name.clone(),
+                kind: StepKind::HopYearGuard {
+                    field: guard.field.clone(),
+                    year: guard.year.clone(),
+                    footer_values: guard.footer_values.clone(),
+                },
+                note: None,
+            }])
+        } else {
+            step(s, &mut notes, &mut db)
+        };
+        match converted.map(split_repeated) {
             Ok(mut v) => {
                 let replaces_empty_row = s.type_id == "SystemInfo"
                     && s.element.child("fields").is_some_and(|fields| {
@@ -254,27 +430,12 @@ pub fn convert(
                         _ => description.to_string(),
                     });
                 }
-                if s.type_id == "ScriptValueMod"
-                    && v.len() == 3
-                    && matches!(v[0].kind, StepKind::Filter { .. })
-                    && matches!(v[1].kind, StepKind::Abort { .. })
-                    && matches!(v[2].kind, StepKind::Pass)
-                {
-                    for (target, route) in [(&v[1], Route::True), (&v[2], Route::False)] {
-                        hops.push(HopDef {
-                            from: v[0].name.clone(),
-                            to: target.name.clone(),
-                            when: route,
-                        });
-                    }
-                } else {
-                    for w in v.windows(2) {
-                        hops.push(HopDef {
-                            from: w[0].name.clone(),
-                            to: w[1].name.clone(),
-                            when: Route::Rows,
-                        });
-                    }
+                for w in v.windows(2) {
+                    hops.push(HopDef {
+                        from: w[0].name.clone(),
+                        to: w[1].name.clone(),
+                        when: Route::Rows,
+                    });
                 }
                 spans.insert(s.name.as_str(), (first, main, last));
                 steps.append(&mut v);
@@ -1104,6 +1265,12 @@ fn data_set_input(s: &Step, db: &DbCtx) -> Result<Vec<StepDef>, String> {
         kind: StepKind::CsvInput {
             window: Default::default(),
             null_values: None,
+            missing_columns: None,
+            min_file_rows: 0,
+            expected_files: None,
+            expected_sha256: None,
+            expected_bytes: None,
+            min_modified_unix: None,
             file: rel.to_string_lossy().replace('\\', "/"),
             encoding: Some("utf-8".into()),
             delimiter: Some(",".into()),
@@ -1823,6 +1990,12 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
                 StepKind::CsvInput {
                     window: Default::default(),
                     null_values: None,
+                    missing_columns: None,
+                    min_file_rows: 0,
+                    expected_files: None,
+                    expected_sha256: None,
+                    expected_bytes: None,
+                    min_modified_unix: None,
                     headers: Vec::new(),
                     file,
                     encoding: e.text_of("encoding").map(str::to_string),
@@ -1886,13 +2059,10 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
             Ok(steps)
         }
         "TextFileInput" | "TextFileInput2" => {
+            validate_text_file_input(e)?;
             let file = input_file(e)?;
             if file.contains("/**/") {
                 note("recursive input is local and sorted by path; symbolic links are skipped, no matches are an error, and Hop's ordering may differ".into());
-            }
-            let ty = e.text_of("file_type").unwrap_or("CSV");
-            if ty != "CSV" {
-                return Err(format!("file type {ty} (fixed width) is not supported yet"));
             }
             if let Some(escape) = e.raw_text_of("escapechar") {
                 let encoding = e.text_of("encoding").unwrap_or("");
@@ -1910,7 +2080,7 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
                         .map_err(|_| format!("TextFileInput {key} must be a nonnegative integer"))
                 })
             };
-            let mut header = yes(e, "header");
+            let mut header = Some(yes(e, "header").unwrap_or(false));
             let skip_leading = if header == Some(true) {
                 let count = record_count("nr_headerlines")?;
                 header = Some(count != 0);
@@ -1926,7 +2096,7 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
             if skip_leading != 0 || skip_trailing != 0 {
                 note("header and footer counts apply to parsed CSV records; check multiline metadata".into());
             }
-            let enclosure = e.raw_text_of("enclosure").map(str::to_string);
+            let enclosure = Some(e.raw_text_of("enclosure").unwrap_or("").to_string());
             if !enclosure.as_deref().is_some_and(|s| s.contains("${")) {
                 hoppin_engine::definition::csv_enclosure(enclosure.as_deref())?;
             }
@@ -1938,23 +2108,112 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
             if file.contains('*') || file.contains('?') {
                 note("file masks are expanded locally in sorted path order; check matching files and order".into());
             }
-            with_field_names(
+            if e.text_of("encoding").is_none() {
+                note("TextFileInput encoding was not specified; Hoppin detects it while Hop uses its runtime default, so verify the file encoding".into());
+            }
+            let mut steps = with_field_names(
                 s,
                 StepKind::CsvInput {
                     window: RecordWindow {
                         skip_leading,
                         skip_trailing,
                     },
-                    null_values: None,
+                    null_values: Some(Vec::new()),
+                    missing_columns: if text_input_optional(e) {
+                        let count = e
+                            .child("fields")
+                            .map_or(0, |f| f.children_named("field").count());
+                        Some((1..=count).map(|i| format!("column_{i}")).collect())
+                    } else {
+                        None
+                    },
+                    min_file_rows: 0,
+                    expected_files: None,
+                    expected_sha256: None,
+                    expected_bytes: None,
+                    min_modified_unix: None,
                     headers: Vec::new(),
                     file: file.clone(),
                     encoding: e.text_of("encoding").map(str::to_string),
-                    delimiter: e.text_of("separator").map(str::to_string),
+                    delimiter: e.raw_text_of("separator").map(str::to_string),
                     enclosure,
                     header,
                 },
-                false,
-            )
+                true,
+            )?;
+            // Text File Input uses the fields in their XML order, independent
+            // of the header names. CSV File Input uses different matching rules.
+            if let Some(StepDef {
+                kind: StepKind::CsvFields { header, .. },
+                ..
+            }) = steps.get_mut(1)
+            {
+                *header = false;
+            }
+            let fields: Vec<_> = e
+                .child("fields")
+                .into_iter()
+                .flat_map(|f| f.children_named("field"))
+                .collect();
+            if fields.is_empty() {
+                return Err(
+                    "TextFileInput has no declared fields; an explicit field list is required"
+                        .into(),
+                );
+            }
+            // The dedicated function follows Hop's String NULL/default/trim
+            // order. Remove the generic trim emitted by with_field_names.
+            let trim_step = named(&s.name, "trim");
+            steps.retain(|step| step.name != trim_step);
+            let mut columns = Vec::new();
+            let mut repeated = Vec::new();
+            for field in fields {
+                let name = field
+                    .text_of("name")
+                    .ok_or("TextFileInput field has no name")?
+                    .trim()
+                    .trim_start_matches('\u{feff}');
+                let nullif = field.raw_text_of("nullif").unwrap_or("");
+                let ifnull = field.raw_text_of("ifnull").unwrap_or("");
+                let trim = field.text_of("trim_type").unwrap_or("none");
+                columns.push((
+                    name.to_string(),
+                    format!(
+                        "hop_text_input_string({}, {}, {}, {})",
+                        column(name),
+                        literal(nullif, "String"),
+                        literal(ifnull, "String"),
+                        literal(trim, "String")
+                    ),
+                ));
+                if yes(field, "repeat") == Some(true) {
+                    repeated.push(hoppin_engine::repeat::RepeatColumn {
+                        to: name.to_string(),
+                        from: name.to_string(),
+                        take: hoppin_engine::repeat::Take::NotNull,
+                    });
+                }
+            }
+            steps.push(StepDef {
+                name: named(&s.name, "string values"),
+                kind: StepKind::Calc { columns },
+                note: None,
+            });
+            if !repeated.is_empty() {
+                steps.push(StepDef {
+                    name: named(&s.name, "repeat fields"),
+                    kind: StepKind::Repeat {
+                        group: Vec::new(),
+                        columns: repeated,
+                    },
+                    note: None,
+                });
+            }
+            if text_input_optional(e) {
+                note("TextFileInput optional local paths produce zero rows when absent; without guarded output a downstream output may replace earlier data".into());
+            }
+            note("TextFileInput applies declared String fields in order using Hop's default empty-string setting. Short or long rows are rejected; verify other Hop settings and Unicode NULL marker case behavior".into());
+            Ok(steps)
         }
         "JsonInput" | "YamlInput" => {
             let yaml = s.type_id == "YamlInput";
@@ -3618,6 +3877,201 @@ fn excel_column_name(mut column: u32) -> String {
         column = column / 26 - 1;
     }
     letters.into_iter().rev().collect()
+}
+
+/// Refuse Text File Input options whose omission could change rows or failures.
+#[cfg(test)]
+#[path = "text_input_safety_tests.rs"]
+mod text_input_safety_tests;
+
+fn text_input_optional(e: &Element) -> bool {
+    let files: Vec<_> = match e.child("files") {
+        Some(fs) => fs.children_named("file").collect(),
+        None => e.child("file").into_iter().collect(),
+    };
+    files
+        .iter()
+        .flat_map(|file| file.children_named("file_required"))
+        .any(|node| node.text.trim().eq_ignore_ascii_case("N"))
+}
+
+fn validate_text_file_input(e: &Element) -> Result<(), String> {
+    let enabled = |name| yes(e, name) == Some(true);
+    let nonempty = |node: &Element, name| node.text_of(name).is_some();
+    let separator = e
+        .raw_text_of("separator")
+        .ok_or("TextFileInput requires an explicit separator")?;
+    if separator.contains("${")
+        || separator.len() != 1
+        || !separator.is_ascii()
+        || matches!(separator.as_bytes()[0], 0 | b'\r' | b'\n')
+    {
+        return Err("TextFileInput separator must be a fixed single ASCII character".into());
+    }
+    if e.raw_text_of("enclosure") == Some(separator) {
+        return Err("TextFileInput separator and enclosure cannot be the same character".into());
+    }
+    let files: Vec<_> = match e.child("files") {
+        Some(fs) => fs.children_named("file").collect(),
+        None => e.child("file").into_iter().collect(),
+    };
+    if enabled("accept_filenames") || enabled("passing_through_fields") {
+        return Err(
+            "TextFileInput filenames or fields from previous rows are not supported".into(),
+        );
+    }
+    if e.child("filters")
+        .is_some_and(|f| f.children_named("filter").next().is_some())
+        || nonempty(e, "filter")
+    {
+        return Err("TextFileInput row filters are not supported".into());
+    }
+    if enabled("line_wrapped") || enabled("layout_paged") {
+        return Err("TextFileInput wrapped or paged layouts are not supported".into());
+    }
+    if yes(e, "noempty") == Some(false) {
+        return Err("TextFileInput noempty=N keeps blank lines, which is not supported".into());
+    }
+    if enabled("include")
+        || enabled("rownum")
+        || enabled("prependFileName")
+        || [
+            "shortFileFieldName",
+            "pathFieldName",
+            "hiddenFieldName",
+            "lastModificationTimeFieldName",
+            "uriNameFieldName",
+            "rootUriNameFieldName",
+            "extensionFieldName",
+            "sizeFieldName",
+        ]
+        .iter()
+        .any(|name| nonempty(e, name))
+    {
+        return Err("TextFileInput filename, row-number or filename-prefixed output fields are not supported".into());
+    }
+    if ["error_ignored", "skip_bad_files", "error_line_skipped"]
+        .iter()
+        .any(|flag| enabled(flag))
+        || [
+            "file_error_field",
+            "file_error_message_field",
+            "error_count_field",
+            "error_fields_field",
+            "error_text_field",
+        ]
+        .iter()
+        .any(|name| nonempty(e, name))
+    {
+        return Err(
+            "TextFileInput error suppression or error output fields are not supported".into(),
+        );
+    }
+    if ["schema_definition", "ignore_fields"]
+        .iter()
+        .any(|name| nonempty(e, name) && (*name != "ignore_fields" || enabled(name)))
+    {
+        return Err("TextFileInput external schema definitions are not supported".into());
+    }
+    if let Some(limit) = e.text_of("limit") {
+        let n = limit
+            .parse::<i64>()
+            .map_err(|_| "TextFileInput row limit must be a fixed integer")?;
+        if n > 0 {
+            return Err("TextFileInput row limit is not supported".into());
+        }
+    }
+    if let (Some(a), Some(b)) = (
+        e.text_of("file_type"),
+        e.child("file").and_then(|f| f.text_of("type")),
+    ) && !a.eq_ignore_ascii_case(b)
+    {
+        return Err("TextFileInput has conflicting file types".into());
+    }
+    if let Some(ty) = e
+        .text_of("file_type")
+        .or_else(|| e.child("file").and_then(|f| f.text_of("type")))
+        && !ty.eq_ignore_ascii_case("CSV")
+    {
+        return Err("TextFileInput non-CSV file type is not supported".into());
+    }
+    for f in files {
+        if let Some(ty) = f.text_of("type")
+            && (!ty.eq_ignore_ascii_case("CSV")
+                || e.text_of("file_type")
+                    .is_some_and(|root| !root.eq_ignore_ascii_case(ty)))
+        {
+            return Err("TextFileInput non-CSV or conflicting file type is not supported".into());
+        }
+        if f.children_named("exclude_filemask")
+            .any(|n| !n.text.trim().is_empty())
+        {
+            return Err("TextFileInput exclusion masks are not supported".into());
+        }
+        if f.children_named("file_required").any(|n| {
+            !n.text.trim().is_empty()
+                && !n.text.trim().eq_ignore_ascii_case("Y")
+                && !n.text.trim().eq_ignore_ascii_case("N")
+        }) {
+            return Err("TextFileInput dynamic or unknown file_required is not supported".into());
+        }
+        if f.text_of("compression")
+            .is_some_and(|c| !c.eq_ignore_ascii_case("None"))
+            || yes(f, "zipped") == Some(true)
+        {
+            return Err("TextFileInput explicit compression is not supported".into());
+        }
+    }
+    for field in e
+        .child("fields")
+        .into_iter()
+        .flat_map(|f| f.children_named("field"))
+    {
+        let name = field
+            .text_of("name")
+            .ok_or("TextFileInput field has no name")?;
+        if field
+            .text_of("type")
+            .is_some_and(|t| !t.eq_ignore_ascii_case("String"))
+        {
+            return Err(format!(
+                "TextFileInput field {name:?}: only String type is supported"
+            ));
+        }
+        if ["format", "currency", "decimal", "group"]
+            .iter()
+            .any(|key| field.text_of(key).is_some())
+        {
+            return Err(format!(
+                "TextFileInput field {name:?}: formatted string conversion is not supported"
+            ));
+        }
+        if let Some(marker) = field.raw_text_of("nullif")
+            && (!hoppin_engine::funcs::supports_hop_text_null_marker(marker)
+                || marker.contains("${"))
+        {
+            return Err(format!(
+                "TextFileInput field {name:?}: NULL marker must be fixed and have supported case behavior"
+            ));
+        }
+        if field
+            .raw_text_of("ifnull")
+            .is_some_and(|value| value.contains("${"))
+        {
+            return Err(format!(
+                "TextFileInput field {name:?}: variable default is not supported"
+            ));
+        }
+        if field
+            .text_of("trim_type")
+            .is_some_and(|v| !matches!(v, "none" | "left" | "right" | "both"))
+        {
+            return Err(format!(
+                "TextFileInput field {name:?}: trim type is not supported"
+            ));
+        }
+    }
+    Ok(())
 }
 
 fn input_file(e: &Element) -> Result<String, String> {
@@ -5617,6 +6071,7 @@ fn rest(s: &Step, note: &mut dyn FnMut(String)) -> Result<Vec<StepDef>, String> 
             no_retry: true,
             hide_endpoint: true,
             fail_on_error: false,
+            require_body: false,
         })),
         note: None,
     }])
@@ -5771,13 +6226,8 @@ fn script_values(s: &Step, note: &mut dyn FnMut(String)) -> Result<Vec<StepDef>,
         }
     }
     let script = script.ok_or("no script is set")?;
-    static NULL_CHECK: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
-    let null_check = NULL_CHECK.get_or_init(|| regex::Regex::new(
-        r#"(?s)^\s*var\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*=\s*rowMeta\.indexOfValue\(\s*["']([^"']+)["']\s*\)\s*;\s*if\s*\(\s*row\[\s*([A-Za-z_$][A-Za-z0-9_$]*)\s*\]\s*==\s*null\s*\)\s*\{\s*pipeline_Status\s*=\s*ERROR_PIPELINE\s*;?\s*\}\s*;?\s*$"#,
-    ).expect("static row check pattern"));
-    if let Some(c) = null_check.captures(&script)
-        && c[1] == c[3]
-        && e.child("fields").is_none_or(|fields| {
+    if let Some(control) = crate::js::row_status(&script)? {
+        if !e.child("fields").is_none_or(|fields| {
             fields.children_named("field").all(|field| {
                 let name = field.text_of("name");
                 yes(field, "replace") == Some(true)
@@ -5786,30 +6236,20 @@ fn script_values(s: &Step, note: &mut dyn FnMut(String)) -> Result<Vec<StepDef>,
                         .is_none_or(|rename| Some(rename) == name)
                     && matches!(field.text_of("type"), None | Some("String") | Some("None"))
             })
-        })
-    {
-        return Ok(vec![
-            StepDef {
-                name: named(&s.name, "null check"),
-                kind: StepKind::Filter {
-                    condition: format!("{} is null", column(&c[2])),
-                },
-                note: None,
+        }) {
+            return Err(
+                "row status script with field additions, renames or casts is not translated".into(),
+            );
+        }
+        return Ok(vec![StepDef {
+            name: s.name.clone(),
+            kind: StepKind::HopRowStatus {
+                cases: control.cases,
+                otherwise: control.otherwise,
+                string_fields: control.string_fields,
             },
-            StepDef {
-                name: named(&s.name, "error"),
-                kind: StepKind::Abort {
-                    threshold: 0,
-                    message: Some("ScriptValueMod set ERROR_PIPELINE".into()),
-                },
-                note: None,
-            },
-            StepDef {
-                name: s.name.clone(),
-                kind: StepKind::Pass,
-                note: None,
-            },
-        ]);
+            note: None,
+        }]);
     }
     let (assignments, notes) = crate::js::translate(&script)?;
     for n in notes {

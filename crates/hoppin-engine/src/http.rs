@@ -42,12 +42,17 @@ pub struct HttpOptions {
     pub hide_endpoint: bool,
     /// Fail the pipeline on request errors or non-success HTTP responses.
     pub fail_on_error: bool,
+    /// Refuse to send a missing or empty body.
+    pub require_body: bool,
 }
 
 pub const METHODS: &[&str] = &["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"];
 
 /// Checks the settings that do not depend on the rows.
 pub fn check(o: &HttpOptions) -> Result<(), String> {
+    if o.require_body && o.body_column.is_none() {
+        return Err("require-body needs a body-column".into());
+    }
     match (&o.url, &o.url_column) {
         (None, None) => {
             return Err(
@@ -360,6 +365,12 @@ impl Transform for Http {
             .map(|i| row.values[i].clone())
             .filter(|v| !v.is_null())
             .map(|v| v.to_string());
+        if self.o.require_body && body.as_deref().is_none_or(str::is_empty) {
+            return Err(DataError::new(
+                Location::default().with_row(row.row),
+                "HTTP request body is empty",
+            ));
+        }
         let row_headers: Vec<(String, String)> = self
             .headers_at
             .iter()
@@ -426,5 +437,30 @@ mod tests {
             ..Default::default()
         };
         assert!(check(&o).is_ok());
+    }
+
+    #[test]
+    fn required_body_stops_before_any_http_request() {
+        let options = HttpOptions {
+            url: Some("http://127.0.0.1:1/private".into()),
+            method: Some("POST".into()),
+            body_column: Some("payload".into()),
+            require_body: true,
+            hide_endpoint: true,
+            ..Default::default()
+        };
+        let mut http = Http::new("notify", options).unwrap();
+        http.output_schema(&Schema::new(vec![Field::new("payload", DataType::String)]))
+            .unwrap();
+        for value in [Value::Null, Value::Text(String::new())] {
+            let error = http
+                .apply(Row {
+                    row: 1,
+                    values: vec![value],
+                })
+                .unwrap_err();
+            assert!(error.to_string().contains("body is empty"));
+            assert!(!error.to_string().contains("private"));
+        }
     }
 }

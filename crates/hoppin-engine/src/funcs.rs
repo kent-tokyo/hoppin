@@ -3,6 +3,7 @@
 
 mod hop_js_string;
 mod hop_number_range;
+mod hop_text_file;
 
 use hoppin_core::data::{DataType, Value};
 use hoppin_core::date::{Date, Timestamp, parse_date, parse_timestamp};
@@ -28,6 +29,7 @@ enum F {
     WorkdaysBetween,
     Coalesce,
     HopEmptyToNull,
+    HopTextInputString,
     NullIf,
     If,
     Trim,
@@ -41,6 +43,14 @@ enum F {
     Right,
     Substr,
     HopStringCut,
+    JsLength,
+    JsSubstring,
+    JsCharAt,
+    JsIndexOf,
+    JsIncludes,
+    JsStartsWith,
+    JsEndsWith,
+    JsReplace,
     HopEscapeXml10,
     HopXmlCdata,
     Replace,
@@ -119,6 +129,11 @@ enum F {
     HopNumberRange,
 }
 
+/// Whether a Text File Input NULL marker can be compared without ambiguous Unicode case conversion.
+pub fn supports_hop_text_null_marker(marker: &str) -> bool {
+    hop_text_file::supported_marker(marker)
+}
+
 /// Name, other accepted names, function, fewest and most arguments.
 const FUNCS: &[(&str, &[&str], F, usize, usize)] = &[
     (
@@ -129,6 +144,7 @@ const FUNCS: &[(&str, &[&str], F, usize, usize)] = &[
         64,
     ),
     ("hop_empty_to_null", &[], F::HopEmptyToNull, 1, 1),
+    ("hop_text_input_string", &[], F::HopTextInputString, 4, 4),
     ("null_if", &["nullif"], F::NullIf, 2, 2),
     ("if", &["iif"], F::If, 3, 3),
     ("trim", &[], F::Trim, 1, 1),
@@ -152,6 +168,14 @@ const FUNCS: &[(&str, &[&str], F, usize, usize)] = &[
     ("right", &[], F::Right, 2, 2),
     ("substr", &["substring", "mid"], F::Substr, 2, 3),
     ("hop_string_cut", &[], F::HopStringCut, 3, 3),
+    ("js_length", &[], F::JsLength, 1, 1),
+    ("js_substring", &[], F::JsSubstring, 2, 3),
+    ("js_char_at", &[], F::JsCharAt, 1, 2),
+    ("js_index_of", &[], F::JsIndexOf, 2, 3),
+    ("js_includes", &[], F::JsIncludes, 2, 2),
+    ("js_starts_with", &[], F::JsStartsWith, 2, 2),
+    ("js_ends_with", &[], F::JsEndsWith, 2, 2),
+    ("js_replace", &[], F::JsReplace, 3, 3),
     ("hop_escape_xml10", &[], F::HopEscapeXml10, 1, 1),
     ("hop_xml_cdata", &[], F::HopXmlCdata, 1, 1),
     ("replace", &[], F::Replace, 3, 3),
@@ -278,6 +302,7 @@ pub struct Func {
     pattern: Option<Vec<Pat>>,
     ranges: Option<Vec<hop_number_range::Rule>>,
     timezone: Option<chrono_tz::Tz>,
+    text_input: Option<(String, String, String)>,
     /// [`Func::data_type`] of the resolved arguments, so that it isn't
     /// worked out again for every row.
     ty: Option<DataType>,
@@ -328,6 +353,7 @@ impl Func {
             pattern: None,
             ranges: None,
             timezone: None,
+            text_input: None,
             ty: None,
         };
         match f {
@@ -335,6 +361,20 @@ impl Func {
                 if let Some(Expr::Lit(Value::Text(zone))) = args.first() {
                     func.timezone = zone.parse().ok();
                 }
+            }
+            F::HopTextInputString => {
+                let marker = lit(1, "NULL marker")?;
+                let default = lit(2, "default value")?;
+                let trim = lit(3, "trim mode")?;
+                if !hop_text_file::supported_marker(&marker) {
+                    return Err(
+                        "TextFileInput NULL marker has unsupported Unicode case behavior".into(),
+                    );
+                }
+                if !matches!(trim.as_str(), "none" | "left" | "right" | "both") {
+                    return Err("TextFileInput has an invalid trim setting".into());
+                }
+                func.text_input = Some((marker, default, trim));
             }
             F::HopNumberRange => func.ranges = Some(hop_number_range::compile(args)?),
             F::RegexReplace | F::RegexMatch | F::RegexExtract => {
@@ -381,6 +421,7 @@ impl Func {
             | F::HopJsSubstring
             | F::HopJsSlice
             | F::HopJsReplace
+            | F::HopTextInputString
             | F::Trim
             | F::Ltrim
             | F::Rtrim
@@ -391,6 +432,9 @@ impl Func {
             | F::Right
             | F::Substr
             | F::HopStringCut
+            | F::JsSubstring
+            | F::JsCharAt
+            | F::JsReplace
             | F::HopEscapeXml10
             | F::HopXmlCdata
             | F::Replace
@@ -421,12 +465,17 @@ impl Func {
             | F::HopJsStartsWith
             | F::HopJsEndsWith
             | F::RegexMatch
+            | F::JsIncludes
+            | F::JsStartsWith
+            | F::JsEndsWith
             | F::ToBoolean => DataType::Boolean,
             F::ToFloat => DataType::Float,
             F::HopJsLength
             | F::HopJsIndexOf
             | F::HopJsLastIndexOf
             | F::Length
+            | F::JsLength
+            | F::JsIndexOf
             | F::Crc32
             | F::Adler32
             | F::Year
@@ -510,6 +559,12 @@ impl Func {
             let v = args[i].value(row)?;
             Ok((!v.is_null()).then(|| v.to_string()))
         };
+        let js_source = || -> Result<String, String> {
+            match arg(0)? {
+                Value::Text(value) => Ok(value),
+                _ => Err("JavaScript string method requires a text value".into()),
+            }
+        };
         let int = |i: usize| -> Result<Option<i64>, String> {
             let v = args[i].value(row)?;
             match num(&args[i], &v)? {
@@ -581,6 +636,13 @@ impl Func {
                 Value::Text(s) if s.is_empty() => Value::Null,
                 value => value,
             },
+            F::HopTextInputString => {
+                let (marker, default, trim) = self
+                    .text_input
+                    .as_ref()
+                    .expect("prepared TextFileInput settings");
+                hop_text_file::convert(arg(0)?, marker, default, trim)?
+            }
             F::NullIf => {
                 let v = arg(0)?;
                 let same = crate::expr::Expr::Compare(
@@ -633,6 +695,71 @@ impl Func {
                     },
                     None => it.collect(),
                 })
+            }
+            F::JsLength => Value::Int(js_source()?.encode_utf16().count() as i64),
+            F::JsSubstring | F::JsCharAt | F::JsIndexOf => {
+                let source = js_source()?;
+                let units: Vec<u16> = source.encode_utf16().collect();
+                let clamp = |n: i64| n.max(0).min(units.len() as i64) as usize;
+                match self.f {
+                    F::JsSubstring => {
+                        let start = clamp(int(1)?.unwrap_or(0));
+                        let end = if args.len() == 3 {
+                            clamp(int(2)?.unwrap_or(0))
+                        } else {
+                            units.len()
+                        };
+                        let (start, end) = (start.min(end), start.max(end));
+                        Value::Text(String::from_utf16(&units[start..end]).map_err(
+                            |_| "JavaScript substring produced an unpaired UTF-16 surrogate",
+                        )?)
+                    }
+                    F::JsCharAt => {
+                        let index = if args.len() == 2 {
+                            int(1)?.unwrap_or(0)
+                        } else {
+                            0
+                        };
+                        if index < 0 || index as usize >= units.len() {
+                            Value::Text(String::new())
+                        } else {
+                            Value::Text(String::from_utf16(&units[index as usize..index as usize + 1]).map_err(|_| "JavaScript charAt produced an unpaired UTF-16 surrogate")?)
+                        }
+                    }
+                    _ => {
+                        let search = text(1)?.unwrap_or_else(|| "null".into());
+                        let needle: Vec<u16> = search.encode_utf16().collect();
+                        let start = if args.len() == 3 {
+                            clamp(int(2)?.unwrap_or(0))
+                        } else {
+                            0
+                        };
+                        let pos = if needle.is_empty() {
+                            Some(start)
+                        } else {
+                            units[start..]
+                                .windows(needle.len())
+                                .position(|w| w == needle)
+                                .map(|p| p + start)
+                        };
+                        Value::Int(pos.map_or(-1, |p| p as i64))
+                    }
+                }
+            }
+            F::JsIncludes | F::JsStartsWith | F::JsEndsWith => {
+                let source = js_source()?;
+                let search = text(1)?.unwrap_or_else(|| "null".into());
+                Value::Bool(match self.f {
+                    F::JsIncludes => source.contains(&search),
+                    F::JsStartsWith => source.starts_with(&search),
+                    _ => source.ends_with(&search),
+                })
+            }
+            F::JsReplace => {
+                let source = js_source()?;
+                let search = text(1)?.unwrap_or_else(|| "null".into());
+                let replacement = text(2)?.unwrap_or_else(|| "null".into());
+                Value::Text(js_replace_first(&source, &search, &replacement))
             }
             F::HopStringCut => {
                 let (Some(t), Some(from), Some(to)) = (text(0)?, int(1)?, int(2)?) else {
@@ -1358,6 +1485,46 @@ impl Func {
     }
 }
 
+/// JavaScript String.replace with a string search: only the first match is replaced.
+fn js_replace_first(source: &str, search: &str, replacement: &str) -> String {
+    let Some(at) = source.find(search) else {
+        return source.into();
+    };
+    let after = at + search.len();
+    let mut out = String::from(&source[..at]);
+    let mut chars = replacement.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '$' {
+            match chars.peek().copied() {
+                Some('$') => {
+                    out.push('$');
+                    chars.next();
+                    continue;
+                }
+                Some('&') => {
+                    out.push_str(search);
+                    chars.next();
+                    continue;
+                }
+                Some('`') => {
+                    out.push_str(&source[..at]);
+                    chars.next();
+                    continue;
+                }
+                Some('\'') => {
+                    out.push_str(&source[after..]);
+                    chars.next();
+                    continue;
+                }
+                _ => {}
+            }
+        }
+        out.push(c);
+    }
+    out.push_str(&source[after..]);
+    out
+}
+
 fn usage(f: F) -> Option<&'static str> {
     Some(match f {
         F::Coalesce => "coalesce(備考, '')",
@@ -2068,6 +2235,39 @@ mod tests {
 
     fn t(s: &str) -> Value {
         Value::Text(s.into())
+    }
+
+    #[test]
+    fn javascript_string_operations_preserve_hop_semantics() {
+        let cases = [
+            ("js_length('A😀B')", Value::Int(4)),
+            ("js_substring('abcdef', 4, 1)", Value::Text("bcd".into())),
+            ("js_substring('A😀B', 1, 3)", Value::Text("😀".into())),
+            ("js_char_at('abc', 9)", Value::Text("".into())),
+            ("js_char_at('abc')", Value::Text("a".into())),
+            ("js_index_of('A😀B😀', 'B')", Value::Int(3)),
+            ("js_index_of('abcabc', 'a', 2)", Value::Int(3)),
+            ("js_index_of('abc', '', 99)", Value::Int(3)),
+            ("js_includes('abc', 'bc')", Value::Bool(true)),
+            ("js_starts_with('abc', 'ab')", Value::Bool(true)),
+            ("js_ends_with('abc', 'bc')", Value::Bool(true)),
+            ("js_replace('a-a-a', '-', 'X')", Value::Text("aXa-a".into())),
+            ("js_replace('abc', '', 'X')", Value::Text("Xabc".into())),
+            ("js_replace('abc', 'b', '$&$$')", Value::Text("ab$c".into())),
+            ("js_replace('abc', 'b', '$`')", Value::Text("aac".into())),
+        ];
+        for (expression, expected) in cases {
+            assert_eq!(calc(expression), expected, "{expression}");
+        }
+        for expression in [
+            "js_substring('😀', 0, 1)",
+            "js_char_at('😀', 0)",
+            "js_length(null)",
+        ] {
+            let mut parsed = parse(expression).unwrap();
+            parsed.resolve(&schema()).unwrap();
+            assert!(parsed.value(&row()).is_err(), "{expression}");
+        }
     }
 
     #[test]
