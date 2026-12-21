@@ -8,7 +8,7 @@ use hoppin_snowflake::staged_copy::{
 use hoppin_snowflake::{Executor, SnowflakeConfig};
 use serde::Deserialize;
 
-#[derive(Deserialize)]
+#[derive(Debug, Deserialize)]
 #[serde(rename_all = "kebab-case", deny_unknown_fields)]
 pub(crate) struct Manifest {
     target: String,
@@ -23,7 +23,7 @@ pub(crate) struct Manifest {
     normalize_set: Option<String>,
 }
 
-#[derive(Deserialize)]
+#[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct File {
     name: String,
@@ -35,15 +35,25 @@ impl Manifest {
         &mut self,
         expand: impl Fn(&str) -> Result<String, String>,
     ) -> Result<(), String> {
+        self.target = expand(&self.target)?;
         self.stage = expand(&self.stage)?;
         self.run_id = expand(&self.run_id)?;
+        self.header_format = expand(&self.header_format)?;
+        for file in &mut self.files {
+            file.name = expand(&file.name)?;
+        }
+        for scope in &mut self.scopes {
+            for value in scope {
+                *value = expand(value)?;
+            }
+        }
         if let Some(work_table) = &mut self.work_table {
             *work_table = expand(work_table)?;
         }
         Ok(())
     }
 
-    pub(crate) async fn execute(&self) -> Result<String, String> {
+    fn prepare(&self) -> Result<Plan, String> {
         if self.run_id.is_empty()
             || !self
                 .run_id
@@ -180,92 +190,585 @@ impl Manifest {
                 .collect::<Vec<_>>()
                 .join(" OR ")
         );
-        let config = SnowflakeConfig::from_env().map_err(|e| e.to_string())?;
-        let mut session = hoppin_snowflake::connect(&config)
-            .await
-            .map_err(|e| e.to_string())?;
-        for file in &self.files {
-            check_csv_header(
-                &mut session,
-                &stage,
-                &file.name,
-                &self.header_format,
-                &self.columns,
-            )
-            .await
-            .map_err(|e| e.to_string())?;
-        }
-        if temporary {
-            session
-                .execute(&format!("CREATE TEMPORARY TABLE {work} LIKE {target}"))
-                .await
-                .map_err(|e| e.to_string())?;
-        }
-        session
-            .execute("BEGIN TRANSACTION")
-            .await
-            .map_err(|e| e.to_string())?;
         let expected = self
             .files
             .iter()
             .try_fold(0u64, |total, file| total.checked_add(file.rows))
-            .and_then(|total| i64::try_from(total).ok());
-        let result = async {
-            let expected = expected.ok_or("total row count exceeds supported range")?;
-            // Validate column availability on both tables before the first COPY.
-            session.execute(&format!("SELECT {columns} FROM {target} LIMIT 0")).await.map_err(|e| e.to_string())?;
-            session.execute(&format!("SELECT {columns} FROM {work} LIMIT 0")).await.map_err(|e| e.to_string())?;
-            if session.query_i64(&format!("SELECT COUNT(*) FROM {work}")).await.map_err(|e| e.to_string())? != 0 {
-                return Err("work table must be empty before the run".into());
-            }
-            let mut diagnostics = Vec::with_capacity(self.files.len());
-            for (file, sql) in self.files.iter().zip(&statements) {
-                let mut report = CopyReport::default();
-                let (_, query_id) = session.copy_query_with_id(sql, &mut report).await
-                    .map_err(|e| format!("COPY of {} failed: {e}", file.name))?;
-                if !matches!(report.files.as_slice(), [row] if row.loaded() && row.rows_loaded == file.rows && row.rows_parsed == file.rows) {
-                    return Err(format!("COPY of {} ({query_id}) must load exactly {} rows: {:?}", file.name, file.rows, report.files));
-                }
-                diagnostics.push(format!("{}: {} rows ({query_id})", file.name, file.rows));
-            }
-            if let Some(set) = &self.normalize_set {
-                session.execute(&format!("UPDATE {work} SET {set}")).await.map_err(|e| e.to_string())?;
-            }
-            let actual = session.query_i64(&format!("SELECT COUNT(*) FROM {work} WHERE {scope}")).await.map_err(|e| e.to_string())?;
-            let total = session.query_i64(&format!("SELECT COUNT(*) FROM {work}")).await.map_err(|e| e.to_string())?;
-            if total != expected || actual != total {
-                return Err("work table row count differs from the manifest or contains an out-of-scope row".into());
-            }
-            let mut counts = Vec::with_capacity(predicates.len());
-            for predicate in &predicates {
-                let count = session.query_i64(&format!("SELECT COUNT(*) FROM {work} WHERE {predicate}"))
-                    .await.map_err(|e| e.to_string())?;
-                if count == 0 {
-                    return Err(format!("no rows for requested scope {predicate}"));
-                }
-                counts.push(count);
-            }
-            session.execute(&format!("DELETE FROM {target} WHERE {scope}")).await.map_err(|e| e.to_string())?;
-            session.execute(&format!("INSERT INTO {target} ({columns}) SELECT {columns} FROM {work}"))
-                .await.map_err(|e| e.to_string())?;
-            for (predicate, count) in predicates.iter().zip(counts) {
-                let actual = session.query_i64(&format!("SELECT COUNT(*) FROM {target} WHERE {predicate}")).await.map_err(|e| e.to_string())?;
-                if actual != count {
-                    return Err(format!("replacement row count mismatch for {predicate}: expected {count}, got {actual}"));
-                }
-            }
-            if !temporary {
-                session.execute(&format!("DELETE FROM {work}")).await.map_err(|e| e.to_string())?;
-            }
-            session.execute("COMMIT").await.map_err(|e| format!("commit outcome may need to be checked in Snowflake: {e}"))?;
-            Ok(diagnostics.join(", "))
-        }.await;
-        if let Err(error) = result {
-            return match session.execute("ROLLBACK").await {
-                Ok(()) => Err(error),
-                Err(rollback) => Err(format!("{error}; rollback failed: {rollback}")),
-            };
+            .and_then(|total| i64::try_from(total).ok())
+            .ok_or("total row count exceeds supported range")?;
+        Ok(Plan {
+            stage,
+            target,
+            work,
+            temporary,
+            columns,
+            predicates,
+            scope,
+            statements,
+            expected,
+        })
+    }
+
+    pub(crate) async fn execute(&self) -> Result<String, String> {
+        let plan = self.prepare()?;
+        let config = SnowflakeConfig::from_env().map_err(|e| e.to_string())?;
+        let mut session = hoppin_snowflake::connect(&config)
+            .await
+            .map_err(|e| e.to_string())?;
+        self.run_plan(&plan, &mut session).await
+    }
+
+    async fn run_plan(
+        &self,
+        plan: &Plan,
+        session: &mut impl StagedSession,
+    ) -> Result<String, String> {
+        for file in &self.files {
+            session
+                .check_header(&plan.stage, &file.name, &self.header_format, &self.columns)
+                .await?;
         }
-        result
+        if plan.temporary {
+            session
+                .statement(&format!(
+                    "CREATE TEMPORARY TABLE {} LIKE {}",
+                    plan.work, plan.target
+                ))
+                .await?;
+        }
+        session.statement("BEGIN TRANSACTION").await?;
+        let result = async {
+            let transaction = session
+                .count("SELECT CURRENT_TRANSACTION()")
+                .await
+                .map_err(|error| format!("cannot identify active transaction: {error}"))?;
+            let diagnostics = self.load_and_replace(plan, session, transaction).await?;
+            check_transaction(session, transaction).await?;
+            Ok::<_, String>((diagnostics, transaction))
+        }
+        .await;
+        let (diagnostics, transaction) = match result {
+            Ok(result) => result,
+            Err(error) => {
+                return match session.statement("ROLLBACK").await {
+                    Ok(()) => Err(error),
+                    Err(rollback) => Err(format!("{error}; rollback failed: {rollback}")),
+                };
+            }
+        };
+        // A lost COMMIT response can mean success. A subsequent ROLLBACK cannot
+        // prove otherwise, so never describe it as an aborted transaction.
+        session.statement("COMMIT").await.map_err(|error| {
+            format!("commit outcome unknown for transaction {transaction}; inspect Snowflake before retrying: {error}")
+        })?;
+        Ok(diagnostics)
+    }
+
+    async fn load_and_replace(
+        &self,
+        plan: &Plan,
+        session: &mut impl StagedSession,
+        transaction: i64,
+    ) -> Result<String, String> {
+        session
+            .statement(&format!(
+                "SELECT {} FROM {} LIMIT 0",
+                plan.columns, plan.target
+            ))
+            .await?;
+        session
+            .statement(&format!(
+                "SELECT {} FROM {} LIMIT 0",
+                plan.columns, plan.work
+            ))
+            .await?;
+        if session
+            .count(&format!("SELECT COUNT(*) FROM {}", plan.work))
+            .await?
+            != 0
+        {
+            return Err("work table must be empty before the run".into());
+        }
+        let mut diagnostics = Vec::with_capacity(self.files.len());
+        for (file, sql) in self.files.iter().zip(&plan.statements) {
+            let (report, query_id) = session
+                .copy(sql)
+                .await
+                .map_err(|error| format!("COPY of {} failed: {error}", file.name))?;
+            if query_id.trim().is_empty() {
+                return Err(format!("COPY of {} did not return a query ID", file.name));
+            }
+            let expected_suffix = format!("/{}/{}", self.run_id, file.name);
+            if !matches!(report.files.as_slice(), [row] if row.loaded()
+                && row.rows_loaded == file.rows && row.rows_parsed == file.rows
+                && (row.file == file.name || row.file.ends_with(&expected_suffix)))
+            {
+                return Err(format!(
+                    "COPY of {} ({query_id}) must load exactly {} rows from that file: {:?}",
+                    file.name, file.rows, report.files
+                ));
+            }
+            diagnostics.push(format!("{}: {} rows ({query_id})", file.name, file.rows));
+        }
+        if let Some(set) = &self.normalize_set {
+            session
+                .statement(&format!("UPDATE {} SET {set}", plan.work))
+                .await?;
+        }
+        let actual = session
+            .count(&format!(
+                "SELECT COUNT(*) FROM {} WHERE {}",
+                plan.work, plan.scope
+            ))
+            .await?;
+        let total = session
+            .count(&format!("SELECT COUNT(*) FROM {}", plan.work))
+            .await?;
+        if total != plan.expected || actual != total {
+            return Err(
+                "work table row count differs from the manifest or contains an out-of-scope row"
+                    .into(),
+            );
+        }
+        let mut counts = Vec::with_capacity(plan.predicates.len());
+        for predicate in &plan.predicates {
+            let count = session
+                .count(&format!(
+                    "SELECT COUNT(*) FROM {} WHERE {predicate}",
+                    plan.work
+                ))
+                .await?;
+            if count == 0 {
+                return Err(format!("no rows for requested scope {predicate}"));
+            }
+            counts.push(count);
+        }
+        check_transaction(session, transaction).await?;
+        session
+            .statement(&format!("DELETE FROM {} WHERE {}", plan.target, plan.scope))
+            .await?;
+        session
+            .statement(&format!(
+                "INSERT INTO {} ({}) SELECT {} FROM {}",
+                plan.target, plan.columns, plan.columns, plan.work
+            ))
+            .await?;
+        for (predicate, count) in plan.predicates.iter().zip(counts) {
+            let actual = session
+                .count(&format!(
+                    "SELECT COUNT(*) FROM {} WHERE {predicate}",
+                    plan.target
+                ))
+                .await?;
+            if actual != count {
+                return Err(format!(
+                    "replacement row count mismatch for {predicate}: expected {count}, got {actual}"
+                ));
+            }
+        }
+        if !plan.temporary {
+            session
+                .statement(&format!("DELETE FROM {}", plan.work))
+                .await?;
+        }
+        Ok(diagnostics.join(", "))
+    }
+}
+
+async fn check_transaction(session: &mut impl StagedSession, expected: i64) -> Result<(), String> {
+    let actual = session
+        .count("SELECT CURRENT_TRANSACTION()")
+        .await
+        .map_err(|error| {
+            format!("cannot confirm transaction {expected}; inspect Snowflake: {error}")
+        })?;
+    if actual != expected {
+        return Err(format!(
+            "transaction {expected} changed or ended (current {actual}); update outcome may be unknown, inspect Snowflake"
+        ));
+    }
+    Ok(())
+}
+
+struct Plan {
+    stage: String,
+    target: String,
+    work: String,
+    temporary: bool,
+    columns: String,
+    predicates: Vec<String>,
+    scope: String,
+    statements: Vec<String>,
+    expected: i64,
+}
+
+trait StagedSession {
+    async fn check_header(
+        &mut self,
+        stage: &str,
+        file: &str,
+        format: &str,
+        columns: &[String],
+    ) -> Result<(), String>;
+    async fn statement(&mut self, sql: &str) -> Result<(), String>;
+    async fn count(&mut self, sql: &str) -> Result<i64, String>;
+    async fn copy(&mut self, sql: &str) -> Result<(CopyReport, String), String>;
+}
+
+impl StagedSession for hoppin_snowflake::SnowflakeSession {
+    async fn check_header(
+        &mut self,
+        stage: &str,
+        file: &str,
+        format: &str,
+        columns: &[String],
+    ) -> Result<(), String> {
+        check_csv_header(self, stage, file, format, columns)
+            .await
+            .map_err(|error| error.to_string())
+    }
+    async fn statement(&mut self, sql: &str) -> Result<(), String> {
+        self.execute(sql).await.map_err(|error| error.to_string())
+    }
+    async fn count(&mut self, sql: &str) -> Result<i64, String> {
+        self.query_i64(sql).await.map_err(|error| error.to_string())
+    }
+    async fn copy(&mut self, sql: &str) -> Result<(CopyReport, String), String> {
+        let mut report = CopyReport::default();
+        let (_, id) = self
+            .copy_query_with_id(sql, &mut report)
+            .await
+            .map_err(|error| format!("query ID {:?}: {}", error.query_id, error.error))?;
+        Ok((report, id))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use hoppin_snowflake::staged_copy::FileResult;
+
+    fn manifest() -> Manifest {
+        toml::from_str(
+            r#"
+target = "DB.PUBLIC.TARGET"
+stage = "@DB.PUBLIC.STAGE/runs/run123"
+run-id = "run123"
+work-table = "DB.PUBLIC.WORK"
+header-format = "DB.PUBLIC.HEADER"
+columns = ["MONTH", "VALUE"]
+scope-columns = ["MONTH"]
+scopes = [["2026-04"]]
+normalize-set = '"VALUE" = TRIM("VALUE")'
+[[files]]
+name = "first.csv"
+rows = 1
+[[files]]
+name = "second.csv"
+rows = 2
+"#,
+        )
+        .unwrap()
+    }
+
+    #[derive(Default)]
+    struct Fake {
+        calls: Vec<String>,
+        failure: &'static str,
+        target_rows: i64,
+        work_rows: i64,
+        old_target: Option<i64>,
+        copy_count: usize,
+        rollback_fails: bool,
+        transaction_checks: usize,
+        target_values: Vec<String>,
+        old_values: Option<Vec<String>>,
+        work_values: Vec<String>,
+    }
+
+    impl Fake {
+        fn new(failure: &'static str) -> Self {
+            Self {
+                target_rows: 2,
+                failure,
+                target_values: vec!["old-A".into(), "old-B".into()],
+                ..Self::default()
+            }
+        }
+    }
+
+    impl StagedSession for Fake {
+        async fn check_header(
+            &mut self,
+            _: &str,
+            file: &str,
+            _: &str,
+            _: &[String],
+        ) -> Result<(), String> {
+            self.calls.push(format!("HEADER {file}"));
+            if file == "second.csv" && matches!(self.failure, "missing" | "empty" | "bad-header") {
+                return Err(format!("{}: {}", file, self.failure));
+            }
+            Ok(())
+        }
+        async fn statement(&mut self, sql: &str) -> Result<(), String> {
+            self.calls.push(sql.into());
+            let operation = if sql == "BEGIN TRANSACTION" {
+                "begin"
+            } else if sql == "COMMIT" {
+                "commit"
+            } else if sql == "ROLLBACK" {
+                "rollback"
+            } else if sql.starts_with("UPDATE ") {
+                "update"
+            } else if sql.starts_with("DELETE FROM \"DB\".\"PUBLIC\".\"TARGET\"") {
+                "delete"
+            } else if sql.starts_with("INSERT INTO ") {
+                "insert"
+            } else if sql.starts_with("DELETE FROM \"DB\".\"PUBLIC\".\"WORK\"") {
+                "cleanup"
+            } else {
+                "other"
+            };
+            if operation == "rollback" && self.rollback_fails {
+                return Err("rollback failed".into());
+            }
+            if self.failure == operation {
+                return Err(format!("{operation} failed"));
+            }
+            match operation {
+                "begin" => {
+                    self.old_target = Some(self.target_rows);
+                    self.old_values = Some(self.target_values.clone());
+                }
+                "delete" => {
+                    self.target_rows = 0;
+                    self.target_values.clear();
+                }
+                "insert" => {
+                    self.target_rows = self.work_rows;
+                    self.target_values = self.work_values.clone();
+                }
+                "rollback" => {
+                    self.target_rows = self.old_target.take().unwrap();
+                    self.work_rows = 0;
+                    self.target_values = self.old_values.take().unwrap();
+                    self.work_values.clear();
+                }
+                "commit" => {
+                    self.old_target = None;
+                    self.old_values = None;
+                }
+                "cleanup" => {
+                    self.work_rows = 0;
+                    self.work_values.clear();
+                }
+                _ => (),
+            }
+            Ok(())
+        }
+        async fn count(&mut self, sql: &str) -> Result<i64, String> {
+            self.calls.push(sql.into());
+            if sql == "SELECT CURRENT_TRANSACTION()" {
+                self.transaction_checks += 1;
+                if (self.failure == "transaction-before-delete" && self.transaction_checks == 2)
+                    || (self.failure == "transaction-before-commit" && self.transaction_checks == 3)
+                {
+                    return Ok(456);
+                }
+                return Ok(123);
+            }
+            if sql.contains("\"TARGET\"") {
+                Ok(if self.failure == "reconcile" {
+                    self.target_rows + 1
+                } else {
+                    self.target_rows
+                })
+            } else if self.failure == "out-of-scope" && sql.contains(" WHERE ") {
+                Ok(0)
+            } else {
+                Ok(self.work_rows)
+            }
+        }
+        async fn copy(&mut self, sql: &str) -> Result<(CopyReport, String), String> {
+            self.copy_count += 1;
+            self.calls.push(format!("COPY {} {sql}", self.copy_count));
+            assert!(sql.contains("PURGE = FALSE"));
+            let (file, expected) = if self.copy_count == 1 {
+                ("first.csv", 1)
+            } else {
+                ("second.csv", 2)
+            };
+            if (self.copy_count == 1 && self.failure == "first-copy-error")
+                || (self.copy_count == 2 && self.failure == "copy-error")
+            {
+                return Err("copy failed".into());
+            }
+            let loaded = if self.copy_count == 2 && self.failure == "zero" {
+                0
+            } else {
+                expected
+            };
+            self.work_rows += loaded as i64;
+            self.work_values
+                .extend((0..loaded).map(|index| format!("{file}-{index}")));
+            let reported = if self.copy_count == 2 && self.failure == "wrong-file" {
+                "wrong.csv"
+            } else {
+                file
+            };
+            let mut report = CopyReport::default();
+            report.files.push(FileResult {
+                file: format!("s3://bucket/runs/run123/{reported}"),
+                status: if self.copy_count == 2 && self.failure == "partial" {
+                    "PARTIALLY_LOADED"
+                } else {
+                    "LOADED"
+                }
+                .into(),
+                rows_parsed: loaded,
+                rows_loaded: loaded,
+                errors_seen: u64::from(self.copy_count == 2 && self.failure == "rejected"),
+                first_error: (self.copy_count == 2 && self.failure == "first-error")
+                    .then(|| "bad row".into()),
+            });
+            Ok((
+                report,
+                if self.copy_count == 2 && self.failure == "missing-id" {
+                    "".into()
+                } else {
+                    format!("query{}", self.copy_count)
+                },
+            ))
+        }
+    }
+
+    #[tokio::test]
+    async fn preflight_fails_before_begin_or_target_change() {
+        let manifest = manifest();
+        let plan = manifest.prepare().unwrap();
+        for fault in ["missing", "empty", "bad-header"] {
+            let mut db = Fake::new(fault);
+            assert!(manifest.run_plan(&plan, &mut db).await.is_err(), "{fault}");
+            assert_eq!(db.target_rows, 2);
+            assert_eq!(db.target_values, ["old-A", "old-B"]);
+            assert_eq!(db.calls, ["HEADER first.csv", "HEADER second.csv"]);
+        }
+    }
+
+    #[tokio::test]
+    async fn failures_in_any_copy_or_update_leave_old_target() {
+        let manifest = manifest();
+        let plan = manifest.prepare().unwrap();
+        for fault in [
+            "first-copy-error",
+            "copy-error",
+            "zero",
+            "wrong-file",
+            "missing-id",
+            "partial",
+            "rejected",
+            "first-error",
+            "update",
+            "out-of-scope",
+            "transaction-before-delete",
+            "transaction-before-commit",
+            "delete",
+            "insert",
+            "reconcile",
+            "cleanup",
+        ] {
+            let mut db = Fake::new(fault);
+            let err = manifest.run_plan(&plan, &mut db).await.unwrap_err();
+            assert_eq!(db.target_rows, 2, "{fault}: {err}");
+            assert_eq!(db.target_values, ["old-A", "old-B"], "{fault}: {err}");
+            assert_eq!(db.work_rows, 0, "{fault}: {err}");
+            assert_eq!(db.calls.last().unwrap(), "ROLLBACK", "{fault}: {err}");
+            if matches!(
+                fault,
+                "first-copy-error"
+                    | "copy-error"
+                    | "zero"
+                    | "wrong-file"
+                    | "missing-id"
+                    | "partial"
+                    | "rejected"
+                    | "first-error"
+                    | "update"
+                    | "out-of-scope"
+                    | "transaction-before-delete"
+            ) {
+                assert!(
+                    !db.calls
+                        .iter()
+                        .any(|sql| sql.starts_with("DELETE FROM \"DB\".\"PUBLIC\".\"TARGET\"")),
+                    "{fault}"
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn successful_run_commits_once_and_failed_commit_is_unknown() {
+        let manifest = manifest();
+        let plan = manifest.prepare().unwrap();
+        let mut db = Fake::new("");
+        let output = manifest.run_plan(&plan, &mut db).await.unwrap();
+        assert_eq!(db.target_rows, 3);
+        assert_eq!(
+            db.target_values,
+            ["first.csv-0", "second.csv-0", "second.csv-1"]
+        );
+        assert_eq!(db.work_rows, 0);
+        assert_eq!(db.calls.last().unwrap(), "COMMIT");
+        assert!(output.contains("first.csv: 1 rows (query1)"));
+        assert!(output.contains("second.csv: 2 rows (query2)"));
+        let mut db = Fake::new("commit");
+        let error = manifest.run_plan(&plan, &mut db).await.unwrap_err();
+        assert!(error.contains("commit outcome unknown"));
+        assert_eq!(db.calls.last().unwrap(), "COMMIT");
+        assert!(!db.calls.iter().any(|call| call == "ROLLBACK"));
+    }
+
+    #[tokio::test]
+    async fn rollback_failure_preserves_original_error_and_does_not_claim_success() {
+        let manifest = manifest();
+        let plan = manifest.prepare().unwrap();
+        let mut db = Fake::new("copy-error");
+        db.rollback_fails = true;
+        let error = manifest.run_plan(&plan, &mut db).await.unwrap_err();
+        assert!(
+            error.contains("COPY of second.csv failed") && error.contains("rollback failed"),
+            "{error}"
+        );
+        assert!(!db.calls.iter().any(|sql| sql == "COMMIT"));
+    }
+
+    #[test]
+    fn invalid_manifest_is_rejected_before_connecting() {
+        let mut manifest = manifest();
+        manifest.files[1].rows = 0;
+        assert!(manifest.prepare().is_err());
+        manifest.files[1].rows = 2;
+        manifest.files[1].name = manifest.files[0].name.clone();
+        assert!(manifest.prepare().is_err());
+        manifest.files[1].name = "second.csv".into();
+        manifest.run_id = "old".into();
+        assert!(manifest.prepare().is_err());
+    }
+
+    #[test]
+    fn resolves_manifest_values_before_validation_and_quotes_scope() {
+        let mut manifest = manifest();
+        manifest.files[0].name = "sales_${MONTH}.csv".into();
+        manifest.scopes[0][0] = "${MONTH}".into();
+        manifest
+            .resolve(|value| Ok(value.replace("${MONTH}", "202604")))
+            .unwrap();
+        let plan = manifest.prepare().unwrap();
+        assert!(plan.scope.contains("'202604'"));
+        assert!(plan.statements[0].contains("sales_202604.csv"));
+        manifest.files[0].name = "sales_${MONTH}.csv".into();
+        assert!(manifest.resolve(|_| Err("missing MONTH".into())).is_err());
     }
 }
