@@ -253,6 +253,18 @@ pub enum StepKind {
         /// `None`: double quote; empty: quoting disabled; otherwise one ASCII byte.
         enclosure: Option<String>,
         null_values: Option<Vec<String>>,
+        /// Empty source schema when an optional local file is absent.
+        missing_columns: Option<Vec<String>>,
+        /// Minimum parsed data rows required in each input file.
+        min_file_rows: u64,
+        /// Exact parsed data row count for each required basename.
+        expected_files: Option<Vec<(String, u64)>>,
+        /// SHA-256 digests of the exact file bytes, keyed by expected basename.
+        expected_sha256: Option<Vec<(String, String)>>,
+        /// Optional exact byte counts of file bytes.
+        expected_bytes: Option<Vec<(String, u64)>>,
+        /// Earliest acceptable modification time as Unix seconds.
+        min_modified_unix: Option<String>,
         /// `None`: detect.
         header: Option<bool>,
         window: RecordWindow,
@@ -472,6 +484,18 @@ pub enum StepKind {
     /// Keep the rows matching the condition (see [`crate::expr`]).
     Filter {
         condition: String,
+    },
+    /// Ordered Apache Hop JavaScript status decisions.
+    HopRowStatus {
+        cases: Vec<(String, String)>,
+        otherwise: String,
+        string_fields: Vec<String>,
+    },
+    /// Validate a required ISO-style date and retain only the configured year.
+    HopYearGuard {
+        field: String,
+        year: String,
+        footer_values: Vec<String>,
     },
     /// Set columns from expressions (see [`crate::expr`]); new columns are
     /// added at the end.
@@ -972,6 +996,8 @@ impl StepKind {
             StepKind::Constant { .. } => "constant",
             StepKind::Cast { .. } => "cast",
             StepKind::Filter { .. } => "filter",
+            StepKind::HopRowStatus { .. } => "hop-row-status",
+            StepKind::HopYearGuard { .. } => "hop-year-guard",
             StepKind::Calc { .. } => "calc",
             StepKind::Map { .. } => "map",
             StepKind::IfNull { .. } => "if-null",
@@ -1115,6 +1141,8 @@ impl StepKind {
                 | StepKind::SetVariables { .. }
                 | StepKind::ToResult
                 | StepKind::Filter { .. }
+                | StepKind::HopRowStatus { .. }
+                | StepKind::HopYearGuard { .. }
                 | StepKind::Http(_)
                 | StepKind::RunEach(_)
                 | StepKind::KafkaOutput(_)
@@ -1434,6 +1462,28 @@ pub(crate) fn parse_layout(v: &Value) -> Result<Layout, String> {
         .collect()
 }
 
+/// Expected file names are literal basenames, resolved within the input directory.
+pub fn validate_expected_file_name(name: &str) -> Result<(), String> {
+    if name.is_empty() || name == "." || name == ".." || name.contains(['/', '\\', '*', '?', '\0'])
+    {
+        return Err("expected file name must be a literal basename".into());
+    }
+    Ok(())
+}
+
+/// Parse a SHA-256 digest without including its value in diagnostics.
+pub fn parse_sha256(value: &str) -> Result<[u8; 32], String> {
+    if value.len() != 64 || !value.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err("expected SHA-256 digest must be 64 hexadecimal characters".into());
+    }
+    let mut bytes = [0u8; 32];
+    for (i, pair) in value.as_bytes().as_chunks::<2>().0.iter().enumerate() {
+        let digit = |b: u8| (b as char).to_digit(16).unwrap_or_default() as u8;
+        bytes[i] = digit(pair[0]) * 16 + digit(pair[1]);
+    }
+    Ok(bytes)
+}
+
 /// CSV quote byte; zero disables quoting. Input is decoded as UTF-8 first.
 pub fn csv_enclosure(value: Option<&str>) -> Result<u8, String> {
     match value {
@@ -1558,6 +1608,12 @@ pub fn step_keys(ty: &str) -> Option<&'static [&'static str]> {
             "delimiter",
             "enclosure",
             "null-values",
+            "missing-columns",
+            "min-file-rows",
+            "expected-files",
+            "expected-sha256",
+            "expected-bytes",
+            "min-modified-unix",
             "header",
             "skip-leading",
             "skip-trailing",
@@ -1656,6 +1712,8 @@ pub fn step_keys(ty: &str) -> Option<&'static [&'static str]> {
         "csv-fields" => &["columns", "header"],
         "hop-field-split" => &["column", "separator", "enclosure", "escape", "into", "keep"],
         "filter" => &["condition"],
+        "hop-row-status" => &["cases", "otherwise", "string-fields"],
+        "hop-year-guard" => &["field", "year", "footer-values"],
         "calc" => &["columns"],
         "map" => &["column", "to", "values", "default"],
         "if-null" => &["columns", "all"],
@@ -1773,6 +1831,7 @@ pub fn step_keys(ty: &str) -> Option<&'static [&'static str]> {
             "no-retry",
             "hide-endpoint",
             "fail-on-error",
+            "require-body",
         ],
         "properties-input" => &["file", "required"],
         "file-list" => &[
@@ -1914,6 +1973,13 @@ fn parse_step(t: &Table, n: usize) -> Result<StepDef, String> {
                     Some(_) => Err(format!("{what}: `{key}` must be a nonnegative integer")),
                 }
             };
+            let missing_columns = get("missing-columns").map(|v| list(v, "missing-columns")).transpose()?;
+            if let Some(columns) = &missing_columns {
+                let unique: std::collections::BTreeSet<_> = columns.iter().collect();
+                if columns.is_empty() || columns.iter().any(String::is_empty) || unique.len() != columns.len() {
+                    return Err(format!("{what}: `missing-columns` must contain distinct nonempty names"));
+                }
+            }
             StepKind::CsvInput {
                 window: RecordWindow {
                     skip_leading: skip_records("skip-leading")?,
@@ -1924,6 +1990,41 @@ fn parse_step(t: &Table, n: usize) -> Result<StepDef, String> {
                 delimiter: opt("delimiter")?,
                 enclosure,
                 null_values: get("null-values").map(|v| list(v, "null-values")).transpose()?,
+                missing_columns,
+                min_modified_unix: opt("min-modified-unix")?,
+                expected_sha256: get("expected-sha256").map(|v| {
+                    let table = v.as_table().ok_or("`expected-sha256` must be a table")?;
+                    table.iter().map(|(name, value)| {
+                        validate_expected_file_name(name)?;
+                        let digest = value.as_str().ok_or("expected-sha256 values must be strings")?;
+                        if !digest.contains("${") { parse_sha256(digest)?; }
+                        Ok((name.clone(), digest.to_string()))
+                    }).collect::<Result<Vec<_>, String>>()
+                }).transpose()?,
+                expected_bytes: get("expected-bytes").map(|v| {
+                    let table = v.as_table().ok_or("`expected-bytes` must be a table")?;
+                    table.iter().map(|(name, value)| {
+                        validate_expected_file_name(name)?;
+                        let n = value.as_integer().filter(|n| *n >= 0).ok_or("expected-bytes values must be nonnegative integers")?;
+                        Ok((name.clone(), n as u64))
+                    }).collect::<Result<Vec<_>, String>>()
+                }).transpose()?,
+                expected_files: get("expected-files").map(|v| {
+                    let table = v.as_table().ok_or("`expected-files` must be a table of file names and positive row counts")?;
+                    if table.is_empty() { return Err("`expected-files` must not be empty".to_string()); }
+                    table.iter().map(|(name, value)| {
+                        validate_expected_file_name(name)?;
+                        match value.as_integer() {
+                            Some(n) if n > 0 => Ok((name.clone(), n as u64)),
+                            _ => Err(format!("`expected-files` count for {name:?} must be a positive integer")),
+                        }
+                    }).collect::<Result<Vec<_>, String>>()
+                }).transpose()?,
+                min_file_rows: match get("min-file-rows") {
+                    None => 0,
+                    Some(Value::Integer(n)) if *n >= 0 => *n as u64,
+                    _ => return Err(format!("{what}: `min-file-rows` must be a nonnegative integer")),
+                },
                 header: match get("header") {
                     None => None,
                     Some(Value::Boolean(b)) => Some(*b),
@@ -2367,6 +2468,39 @@ fn parse_step(t: &Table, n: usize) -> Result<StepDef, String> {
                 text(req("condition")?, "condition").map_err(|e| format!("{what}: {e}"))?;
             crate::expr::parse(&condition).map_err(|e| format!("{what}: condition: {e}"))?;
             StepKind::Filter { condition }
+        }
+        "hop-row-status" => {
+            let allowed = |value: &str| matches!(value, "continue" | "skip" | "error");
+            let otherwise = text(req("otherwise")?, "otherwise")?;
+            if !allowed(&otherwise) { return Err(format!("{what}: otherwise must be continue, skip, or error")); }
+            let rows = req("cases")?.as_array().ok_or_else(|| format!("{what}: cases must be an array"))?;
+            if rows.is_empty() || rows.len() > 64 { return Err(format!("{what}: cases must contain 1 to 64 decisions")); }
+            let mut cases = Vec::new();
+            for row in rows {
+                let table = row.as_table().ok_or_else(|| format!("{what}: each case must be a table"))?;
+                if table.keys().any(|k| !matches!(k.as_str(), "condition" | "status")) { return Err(format!("{what}: unknown case field")); }
+                let condition = text(table.get("condition").ok_or("case needs condition")?, "condition")?;
+                let status = text(table.get("status").ok_or("case needs status")?, "status")?;
+                if !allowed(&status) { return Err(format!("{what}: invalid case status")); }
+                crate::expr::parse(&condition).map_err(|e| format!("{what}: condition: {e}"))?;
+                cases.push((condition, status));
+            }
+            let string_fields = get("string-fields").map(|v| list(v, "string-fields")).transpose()?.unwrap_or_default();
+            let unique: std::collections::BTreeSet<_> = string_fields.iter().collect();
+            if unique.len() != string_fields.len() || string_fields.iter().any(String::is_empty) { return Err(format!("{what}: string-fields must have distinct nonempty names")); }
+            StepKind::HopRowStatus { cases, otherwise, string_fields }
+        }
+        "hop-year-guard" => {
+            let field = text(req("field")?, "field")?;
+            let year = text(req("year")?, "year")?;
+            if field.is_empty() { return Err(format!("{what}: field must not be empty")); }
+            if !year.contains("${") { crate::hop_year_guard::parse_year(&year)?; }
+            let footer_values = get("footer-values").map(|v| list(v, "footer-values")).transpose()?.unwrap_or_default();
+            let unique: std::collections::BTreeSet<_> = footer_values.iter().collect();
+            if unique.len() != footer_values.len() || footer_values.iter().any(String::is_empty) {
+                return Err(format!("{what}: footer-values must be distinct nonempty strings"));
+            }
+            StepKind::HopYearGuard { field, year, footer_values }
         }
         "calc" => {
             let columns = columns_pairs()?;
@@ -3366,6 +3500,7 @@ fn parse_step(t: &Table, n: usize) -> Result<StepDef, String> {
                 no_retry: flag("no-retry")?,
                 hide_endpoint: flag("hide-endpoint")?,
                 fail_on_error: flag("fail-on-error")?,
+                require_body: flag("require-body")?,
                 url: opt("url")?,
                 url_column: opt("url-column")?,
                 method: opt("method")?,
@@ -3626,6 +3761,12 @@ impl PipelineDef {
                     delimiter,
                     enclosure,
                     null_values,
+                    missing_columns,
+                    min_file_rows,
+                    expected_files,
+                    expected_sha256,
+                    expected_bytes,
+                    min_modified_unix,
                     header,
                     window,
                     headers,
@@ -3637,6 +3778,38 @@ impl PipelineDef {
                     if let Some(values) = null_values {
                         let listed = values.iter().map(|s| q(s)).collect::<Vec<_>>().join(", ");
                         let _ = writeln!(o, "null-values = [{listed}]");
+                    }
+                    if let Some(columns) = missing_columns {
+                        let listed = columns.iter().map(|s| q(s)).collect::<Vec<_>>().join(", ");
+                        let _ = writeln!(o, "missing-columns = [{listed}]");
+                    }
+                    opt(&mut o, "min-modified-unix", min_modified_unix);
+                    if let Some(files) = expected_sha256 {
+                        let entries = files
+                            .iter()
+                            .map(|(name, value)| format!("{} = {}", key(name), q(value)))
+                            .collect::<Vec<_>>()
+                            .join(", ");
+                        let _ = writeln!(o, "expected-sha256 = {{ {entries} }}");
+                    }
+                    if let Some(files) = expected_bytes {
+                        let entries = files
+                            .iter()
+                            .map(|(name, value)| format!("{} = {value}", key(name)))
+                            .collect::<Vec<_>>()
+                            .join(", ");
+                        let _ = writeln!(o, "expected-bytes = {{ {entries} }}");
+                    }
+                    if let Some(files) = expected_files {
+                        let entries = files
+                            .iter()
+                            .map(|(name, count)| format!("{} = {}", key(name), count))
+                            .collect::<Vec<_>>()
+                            .join(", ");
+                        let _ = writeln!(o, "expected-files = {{ {entries} }}");
+                    }
+                    if *min_file_rows > 0 {
+                        let _ = writeln!(o, "min-file-rows = {min_file_rows}");
                     }
                     if let Some(h) = header {
                         let _ = writeln!(o, "header = {h}");
@@ -3978,6 +4151,45 @@ impl PipelineDef {
                 }
                 StepKind::Filter { condition } => {
                     let _ = writeln!(o, "condition = {}", q(condition));
+                }
+                StepKind::HopRowStatus {
+                    cases,
+                    otherwise,
+                    string_fields,
+                } => {
+                    let entries = cases
+                        .iter()
+                        .map(|(condition, status)| {
+                            format!("{{ condition = {}, status = {} }}", q(condition), q(status))
+                        })
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    let _ = writeln!(o, "cases = [{entries}]");
+                    let _ = writeln!(o, "otherwise = {}", q(otherwise));
+                    if !string_fields.is_empty() {
+                        let entries = string_fields
+                            .iter()
+                            .map(|name| q(name))
+                            .collect::<Vec<_>>()
+                            .join(", ");
+                        let _ = writeln!(o, "string-fields = [{entries}]");
+                    }
+                }
+                StepKind::HopYearGuard {
+                    field,
+                    year,
+                    footer_values,
+                } => {
+                    let _ = writeln!(o, "field = {}", q(field));
+                    let _ = writeln!(o, "year = {}", q(year));
+                    if !footer_values.is_empty() {
+                        let entries = footer_values
+                            .iter()
+                            .map(|value| q(value))
+                            .collect::<Vec<_>>()
+                            .join(", ");
+                        let _ = writeln!(o, "footer-values = [{entries}]");
+                    }
                 }
                 StepKind::Calc { columns } => table(&mut o, columns),
                 StepKind::Map {
@@ -4726,6 +4938,9 @@ impl PipelineDef {
                     }
                     if h.fail_on_error {
                         let _ = writeln!(o, "fail-on-error = true");
+                    }
+                    if h.require_body {
+                        let _ = writeln!(o, "require-body = true");
                     }
                     opt(&mut o, "response-headers", &h.response_headers);
                 }

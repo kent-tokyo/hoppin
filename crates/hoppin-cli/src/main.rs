@@ -10,6 +10,7 @@
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 mod compare_csv;
+mod compare_runs;
 mod csv_cmd;
 mod db_cmd;
 mod db_copy;
@@ -20,7 +21,10 @@ mod excel_convert;
 mod format_opts;
 mod git_cmd;
 mod hop_cmd;
+mod hop_csv_manifest;
 mod hop_fallback;
+mod hop_staged_policy;
+mod hop_year_policy;
 mod kettle_cmd;
 mod load_columns;
 mod mcp;
@@ -63,6 +67,7 @@ Usage:
   hoppin run [--param K=V] <file.toml>       run a pipeline or workflow definition (see `hoppin run --help`)
   hoppin vars [--param K=V] <file.toml>      values a definition would run with (see `hoppin vars --help`)
   hoppin compare-csv [options] BEFORE AFTER  compare CSV outputs by field
+  hoppin compare-runs [--json] BEFORE AFTER compare saved execution reports
   hoppin test <file.test.toml | folder>      run pipeline tests (see `hoppin test --help`)";
 
 fn main() -> ExitCode {
@@ -167,6 +172,13 @@ fn main() -> ExitCode {
             }
         },
         Some("rejects") => match rejects_cmd::run(&args[1..]) {
+            Ok(code) => ExitCode::from(code),
+            Err(e) => {
+                eprintln!("error: {e}");
+                ExitCode::FAILURE
+            }
+        },
+        Some("compare-runs") => match compare_runs::run(&args[1..]) {
             Ok(code) => ExitCode::from(code),
             Err(e) => {
                 eprintln!("error: {e}");

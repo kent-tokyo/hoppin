@@ -53,7 +53,7 @@ file = "out/売上_${YM}.csv"
 
 | 種類 | 設定 |
 |---|---|
-| `csv-input` | `file`。`encoding`（省略時は自動判定）、`delimiter`（自動判定。タブは `\t`）、`header`（`true` / `false`。自動判定） `skip-leading` はヘッダーまたはデータの前、`skip-trailing` はファイル末尾から除外するレコード数。既定値はどちらも 0。引用符内の改行はレコードの区切りに数えない。 |
+| `csv-input` | `file`。`encoding`（省略時は自動判定）、`delimiter`（自動判定。タブは `\t`）、`header`（`true` / `false`。自動判定） `skip-leading` はヘッダーまたはデータの前、`skip-trailing` はファイル末尾から除外するレコード数。既定値はどちらも 0。引用符内の改行はレコードの区切りに数えない。`min-file-rows` は一致した各ファイルの読取データ行数の下限（既定 0）。`missing-columns` は任意のローカルファイルやマスクに一致がない場合の出力列。ディレクトリのアクセス障害や壊れたリンクはエラー。下限は予定ファイルの不足、鮮度、加工後の行数を検査せず、即時更新を取り消さない。 |
 | `json-input` | `file`。`format`（`lines`: 1 行に 1 オブジェクト、`array`、`yaml`: リスト、1 つのマッピング、`---` で区切った複数の文書で、それぞれ 1 行。自動判定し、`.yaml` / `.yml` は YAML として読む）、`path`（行の配列の位置 `data.items`。`"$"` は 1 つのオブジェクトだけの文書を 1 行として読む）、`columns`（既定は先頭 1,000 行に出てくる全キー）。入れ子のオブジェクトはドット区切りの列（`customer.name`）、配列は JSON テキストのまま。数値は書かれた桁のまま（`0.10`、`12345678901234.567`）。`explode` で各レコード内の配列を行に展開する（[配列を行に展開](#配列を行に展開)） |
 | `xml-input` | `file`、`loop`（1 行になる要素: `/orders/order`。先頭の `/` がなければ任意の深さ）、`fields`（列名 = その要素からのパス: `{ id = "@id", customer = "customer", city = "address/city" }`）。列はすべてテキスト（他の型は `cast` ステップで）。要素や属性がなければ NULL。パスは `/` 区切りの要素名、要素自身の `.`、末尾の `@属性` が使える。`ns:name` は `name` にも一致する。ファイルはストリームで読むので大きなファイルも扱える |
 | `parquet-input` | `file`。`columns`（既定はすべて、ファイルの順）。Parquet の `DECIMAL(p,s)` は正確な小数、整数は整数、`DATE` は日付、タイムスタンプはタイムスタンプとして読む（タイムゾーン付きで保存された値は UTC として読む）。その他の型（リスト・構造体・バイナリ）はテキストとして読む |
@@ -66,6 +66,8 @@ file = "out/売上_${YM}.csv"
 | `constant` | `columns = { "列名" = "値" }`: 固定の文字列の列を追加 |
 | `cast` | `columns = { "金額" = "decimal(12,2)" }`: `string`、`integer`、`decimal(p,s)`、`float`、`boolean`、`date`、`timestamp`。変換できない値の行はリジェクト。`integer` と `decimal` は指数表記（`1.5E+05`）も正確に変換する |
 | `filter` | `condition`: 条件に合う行を残す |
+| `hop-row-status` | `cases` を順に評価し、一致がなければ `otherwise` を適用する。状態は `continue`、`skip`、`error`。`string-fields` は文字列比較に必要なString型の列。 |
+| `hop-year-guard` | `field`、`year`、任意の `footer-values`。実在する `YYYY/MM/DD` または `YYYY-MM-DD` を検査し、指定年を通過、別年と指定フッターを除外、不正・欠落日付で停止する。 |
 | `calc` | `columns = { "税込" = "round(金額 * 1.1)" }`: [計算式](#計算式)で列を設定。既存の列は置き換え、新しい列は末尾に追加。後の列は前の列を使える |
 | `map` | `column`、`values = { "A" = "法人", "B" = "個人" }`。`to`（この列に書く）、`default`（表にない値の置き換え先。省略時は元の値のまま、`to` を指定したときは空）。キー `""` は空の値に一致 |
 | `if-null` | `columns = { "備考" = "なし", "数量" = "0" }` または `all = "0"`（両方も可）: 空の値を埋める。値は列の型に変換する（合わない値なら実行前に停止） |
@@ -146,6 +148,8 @@ template = '''
 
 
 Hop の Field Splitter を `keep_split_field` 有効で取り込むと、`split` の `append = true` を使い、分割後の列を末尾に追加します。`append = true` には `keep = true` が必要です。
+
+`http` に `require-body = true` を指定すると `body-column` が必須になり、実行時の値がNULLまたは空文字なら送信前に停止します。`fail-on-error = true` は通信エラーと非2xx応答をパイプラインの失敗にします。どちらも明示的に指定した場合に有効です。
 
 ## グラフ
 
@@ -479,3 +483,7 @@ Web UI では [2 つの UTF-8 テキスト出力を比較](output-comparison.ja.
 
 
 `csv-output` には `header = false`、`footer = true`、`line-ending = "lf" | "crlf" | "cr" | "none"`、`enclosure`、`ending-line`、`trim-columns = { 列名 = "left" | "right" | "both" }` を指定できる。フッターはデータが1行以上ある場合に見出しを再出力し、末尾行はその後に文字列をそのまま追加する。区切りなしの場合、空またはNULを含むフィールドは不良行とする。トリムはファイル出力時だけ適用し、トリムによって空になる値はHopとの引用方法の差を避けるため不良行とする。`min-rows` に数えるのはデータ行だけ。
+
+保護するローカルCSV入力では `expected-files` にファイル名と正の予定読取行数を指定できる。不足・余分・同名ファイルや件数不一致は失敗する。`min-modified-unix` にはUnix秒の文字列または実行時変数を指定できる。ファイルのロックや出力・COPY件数の照合は行わない。
+
+非圧縮のローカルCSVでは `expected-sha256` に全対象ファイルの生データに対する64桁の16進値を指定でき、`expected-bytes` に一部または全件のバイト数を指定できる。読取中に検査し、EOFで完了するため、出力の確定保留と不良行の保護を併用する。`run --check` は全内容を照合しない。

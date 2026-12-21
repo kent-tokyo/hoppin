@@ -1,6 +1,6 @@
 [package]
 name = "hoppin"
-description = "Multilingual ETL CLI for CSV and Excel, database and Snowflake loads, and Apache Hop migration"
+description = "Lightweight, fast Rust ETL CLI for files, APIs, and databases, with Snowflake loading and Apache Hop migration"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

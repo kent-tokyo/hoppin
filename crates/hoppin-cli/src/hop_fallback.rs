@@ -106,12 +106,18 @@ fn rewrite_copy(def: &mut PipelineDef, old: &str) -> Result<(), String> {
             if query.literal_sql
                 || !query.execute
                 || !query.params.is_empty()
-                || hoppin_engine::db_query::checked_copy_source(&query.query).ok() != Some(old)
                 || query.query.matches(&quoted).count() != 1
             {
                 return Err("fallback SQL must be a single COPY with a directly quoted source URI and variable substitution enabled".into());
             }
-            query.query = query.query.replacen(&quoted, &format!("'${{{URI}}}'"), 1);
+            let protected =
+                hoppin_engine::db_query::protect_copy_no_purge(&query.query).map_err(|e| {
+                    format!("fallback SQL must be a single COPY with safe PURGE settings: {e}")
+                })?;
+            if hoppin_engine::db_query::checked_copy_source(&protected).ok() != Some(old) {
+                return Err("fallback SQL must be a single COPY with a directly quoted source URI and variable substitution enabled".into());
+            }
+            query.query = protected.replacen(&quoted, &format!("'${{{URI}}}'"), 1);
             query.copy_expected_rows = Some(format!("${{{EXPECTED}}}"));
             matches += 1;
         }
@@ -140,6 +146,7 @@ impl Policy {
         config: &Path,
         env: &[PathBuf],
         generator: bool,
+        year_policy: Option<&crate::hop_year_policy::Policy>,
     ) -> Result<Self, String> {
         let data =
             std::fs::read_to_string(config).map_err(|e| format!("{}: {e}", config.display()))?;
@@ -206,7 +213,7 @@ impl Policy {
                     return Err("fallback notification must call Rest exactly once".into());
                 }
                 let mut pipeline =
-                    hoppin_hop::import::import_with_generator_values(notification, env, generator)?
+                    crate::hop_cmd::import_pipeline(notification, env, generator, year_policy)?
                         .definition;
                 configure_notification(&mut pipeline)?;
             }
@@ -242,21 +249,23 @@ impl Policy {
             })
             .map_err(|_| "invalid published_uri variables")?;
             if hoppin_engine::db_query::checked_copy_source(&format!(
-                "COPY INTO T FROM '{sample_uri}'"
+                "COPY INTO T FROM '{sample_uri}' PURGE = FALSE"
             ))
             .is_err()
             {
                 return Err("published_uri cannot be represented by a checked direct COPY".into());
             }
-            let primary = hoppin_hop::import::import_with_generator_values(
+            let primary = crate::hop_cmd::import_pipeline(
                 &spec.primary_pipeline,
                 env,
                 generator,
+                year_policy,
             )?;
-            let backup = hoppin_hop::import::import_with_generator_values(
+            let backup = crate::hop_cmd::import_pipeline(
                 &spec.fallback_pipeline,
                 env,
                 generator,
+                year_policy,
             )?;
             let old_uri = csv_target(&primary.definition)
                 .map_err(|error| format!("{}: {error}", spec.primary_pipeline.display()))?;
@@ -268,12 +277,9 @@ impl Policy {
                     spec.primary, spec.fallback
                 ));
             }
-            let mut sql = hoppin_hop::import::import_with_generator_values(
-                &spec.sql_pipeline,
-                env,
-                generator,
-            )?
-            .definition;
+            let mut sql =
+                crate::hop_cmd::import_pipeline(&spec.sql_pipeline, env, generator, year_policy)?
+                    .definition;
             rewrite_copy(&mut sql, &old_uri)
                 .map_err(|error| format!("{}: {error}", spec.sql_pipeline.display()))?;
             let prefix =
@@ -355,6 +361,13 @@ impl Policy {
                 return Err("fallback output URI changed during import".into());
             }
             for step in &mut def.steps {
+                if let StepKind::CsvInput { min_file_rows, .. } = &mut step.kind {
+                    *min_file_rows = (*min_file_rows).max(1);
+                    notes.push(format!(
+                        "{}: require at least one parsed row per input CSV file",
+                        step.name
+                    ));
+                }
                 if let StepKind::CsvOutput { file, min_rows, .. } = &mut step.kind {
                     *file = format!("${{{OUTPUT}}}");
                     *min_rows = (*min_rows).max(1);
@@ -366,7 +379,10 @@ impl Policy {
         }
         if let Some(pair) = self.pairs.iter().find(|p| p.spec.sql_pipeline == path) {
             rewrite_copy(def, &pair.old_uri)?;
-            notes.push("fallback COPY uses the URI published by its workflow".into());
+            notes.push(
+                "fallback COPY uses the published URI and explicitly disables source-file PURGE"
+                    .into(),
+            );
         }
         if self
             .pairs
@@ -811,6 +827,50 @@ file = "s3://bucket/output.csv"
                 csv_target(&definition::parse(&input).unwrap()).is_err(),
                 "{option}"
             );
+        }
+    }
+}
+
+#[cfg(test)]
+mod checked_copy_tests {
+    use super::*;
+
+    fn definition(sql: &str) -> PipelineDef {
+        hoppin_engine::definition::parse(&format!(
+            r#"name = "copy"
+[[steps]]
+name = "source"
+type = "data-grid"
+columns = ["trigger"]
+rows = [["1"]]
+[[steps]]
+name = "sql"
+type = "db-query"
+url = "snowflake://"
+execute = true
+query = """{sql}"""
+"#
+        ))
+        .unwrap()
+    }
+
+    #[test]
+    fn fallback_copy_disables_purge_without_overriding_explicit_true() {
+        let uri = "s3://bucket/data.csv";
+        let mut omitted = definition(&format!("COPY INTO T FROM '{uri}' FILE_FORMAT=(TYPE=CSV);"));
+        rewrite_copy(&mut omitted, uri).unwrap();
+        let toml = omitted.to_toml();
+        assert!(toml.contains("PURGE = FALSE"), "{toml}");
+        assert!(
+            toml.contains("${HOPPIN_FALLBACK_URI}")
+                && toml.contains("${HOPPIN_FALLBACK_EXPECTED_ROWS}")
+        );
+        let mut safe = definition(&format!("COPY INTO T FROM '{uri}' purge=false"));
+        rewrite_copy(&mut safe, uri).unwrap();
+        assert!(safe.to_toml().contains("purge=false"));
+        for option in ["PURGE=TRUE", "PURGE='FALSE'", "PURGE=FALSE PURGE=TRUE"] {
+            let mut bad = definition(&format!("COPY INTO T FROM '{uri}' {option}"));
+            assert!(rewrite_copy(&mut bad, uri).is_err(), "{option}");
         }
     }
 }

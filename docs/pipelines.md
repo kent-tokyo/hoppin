@@ -55,7 +55,7 @@ In the editor, select a step and open **Data flow → Column lineage** to trace 
 
 | Type | Settings |
 |---|---|
-| `csv-input` | `file`; `encoding` (detected if left out), `delimiter` (detected; `\t` for tab), `header` (`true` / `false`, detected) `skip-leading` drops records before the header or data, and `skip-trailing` drops records at the end. Both default to 0 and count parsed CSV records. |
+| `csv-input` | `file`; `encoding` (detected if left out), `delimiter` (detected; `\t` for tab), `header` (`true` / `false`, detected) `skip-leading` drops records before the header or data, and `skip-trailing` drops records at the end. Both default to 0 and count parsed CSV records. `min-file-rows` requires at least that many parsed data rows in each matched file (default 0). `missing-columns` lists the output columns when an optional local file or mask has no match; inaccessible directories and broken links remain errors. A minimum does not check expected filenames, freshness, or rows after transformations, and does not undo immediate side effects. |
 | `json-input` | `file`; `format` (`lines`: one object per line, `array`, `yaml`: a list, one mapping or several `---` documents, each one row; detected, `.yaml` / `.yml` files are YAML; `hop-yaml` is used for imported Hop YAML inputs, where selected lists are aligned by position and scalar values are repeated; nested list values are not supported), `path` (where the array of rows is, `data.items`; `"$"` reads a document that is one object as one row), `columns` (default: every key of the first 1,000 rows). Nested objects become columns with dots (`customer.name`), arrays stay JSON text; numbers keep their digits (`0.10`, `12345678901234.567`). `explode` makes an array inside each record into rows: see [Arrays into rows](#arrays-into-rows) |
 | `yaml-fields` | `column` contains YAML text; `fields` maps new column names to dotted paths and `[*]` array wildcards. Original columns are kept; selected lists are aligned by position and singleton values repeat. Empty input adds no rows; invalid YAML is rejected. Nested list values and filters are not supported. |
 | `xml-input` | `file`, `loop` (the element that makes one row: `/orders/order`; without the leading `/`, at any depth), `fields` (column = path inside that element: `{ id = "@id", customer = "customer", city = "address/city" }`). Every column is text (add a `cast` step for other types); a missing element or attribute is NULL. Paths are element names separated by `/`, `.` for the element itself and a final `@attribute`; `ns:name` also matches `name`. The file is read as a stream, so large files are fine |
@@ -69,6 +69,8 @@ In the editor, select a step and open **Data flow → Column lineage** to trace 
 | `constant` | `columns = { "name" = "value" }`: add columns with a fixed text |
 | `cast` | `columns = { "amount" = "decimal(12,2)" }`: `string`, `integer`, `decimal(p,s)`, `float`, `boolean`, `date`, `timestamp`; a value that does not fit rejects the row. `integer` and `decimal` also take scientific notation (`1.5E+05`), exactly |
 | `filter` | `condition`: keep matching rows |
+| `hop-row-status` | Ordered `cases` and `otherwise` set `continue`, `skip`, or `error`. `string-fields` requires String schema for JavaScript text comparisons. |
+| `hop-year-guard` | `field`, `year`, optional `footer-values`: require a real `YYYY/MM/DD` or `YYYY-MM-DD`, keep the configured year, skip other years and named footer rows, and stop on missing or invalid dates. |
 | `calc` | `columns = { "税込" = "round(金額 * 1.1)" }`: set columns from [expressions](#expressions); an existing column is replaced, a new one is added at the end; later columns can use earlier ones |
 | `map` | `column`, `values = { "A" = "法人", "B" = "個人" }`; `to` (write to this column instead), `default` (for values not in the table; without it the value is kept, or empty with `to`). The key `""` matches empty values |
 | `if-null` | `columns = { "備考" = "なし", "数量" = "0" }` and / or `all = "0"`: fill empty values; the value is converted to the column's type (a value that does not fit stops the run before it starts) |
@@ -147,6 +149,8 @@ template = '''
 
 **Files at a web address.** `csv-input`, `excel-input`, `json-input`, `parquet-input` and `xml-input` also take `file = "https://example.com/export/sales.csv"` (or `http://`), for an API or a site that hands out a whole file. The file is downloaded to a temporary folder before the run, as for S3. `headers` adds request headers, usually a token from a parameter or environment variable: `headers = { Authorization = "Bearer ${API_TOKEN}" }`. HTTP 429 and 5xx answers and time-outs are tried again 3 times (`Retry-After` is honored). Messages show the URL without its query (it often holds a key); headers are never shown. Web addresses are read only: an output with an `https://` file stops before the run (send rows to an API with an `http` step). For a JSON API that returns rows page by page, use `rest-input`.
 
+
+For `http`, `require-body = true` requires `body-column` and stops before the request if its resolved value is NULL or empty. `fail-on-error = true` makes transport errors and non-2xx responses fail the pipeline. These settings are opt-in.
 
 ## Graphs
 
@@ -480,3 +484,7 @@ The web UI can also [compare two UTF-8 text outputs](output-comparison.md).
 
 
 `csv-output` also supports `header = false`, `footer = true`, `line-ending = "lf" | "crlf" | "cr" | "none"`, `enclosure`, `ending-line`, and `trim-columns = { column = "left" | "right" | "both" }`. A footer repeats the header after at least one output row; an ending line is written literally after it. With no record terminator, empty or NUL-containing fields are rejected. Trimming applies only to the file output; a value trimmed to empty is rejected to avoid a Hop quoting mismatch. `min-rows` counts data rows only.
+
+For guarded local CSV input, `expected-files` maps literal basenames to positive exact parsed row counts; extra, missing, or duplicate basenames fail. `min-modified-unix` optionally supplies a Unix-seconds string, including a runtime variable. These checks do not lock input files or verify output/COPY counts.
+
+For uncompressed local CSV, `expected-sha256` maps every expected basename to a 64-hex digest of its exact input bytes. `expected-bytes` optionally maps a subset to exact byte counts. Verification happens while reading and only completes at EOF; use deferred output and rejected-row protection. `run --check` does not verify the full file.

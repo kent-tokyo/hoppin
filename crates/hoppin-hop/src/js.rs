@@ -79,6 +79,241 @@ pub fn translate(script: &str) -> Result<(Vec<Assignment>, Vec<String>), String>
     Ok((out, p.notes))
 }
 
+/// A restricted row-status script. Unknown operations are never discarded.
+#[derive(Debug, PartialEq, Eq)]
+pub struct RowStatus {
+    pub cases: Vec<(String, String)>,
+    pub otherwise: String,
+    pub string_fields: Vec<String>,
+}
+
+/// Parse a complete rowMeta lookup and conditional status script. Predicates
+/// intentionally cover only null checks so JavaScript coercion cannot change
+/// the meaning of mixed-type business data.
+pub fn row_status(script: &str) -> Result<Option<RowStatus>, String> {
+    let tokens = lex(script)?;
+    if !tokens
+        .iter()
+        .any(|(t, _)| matches!(t, Tok::Word(w) if w == "pipeline_Status"))
+    {
+        return Ok(None);
+    }
+    // The general lexer has not decoded every JavaScript escape or validated
+    // block comments. Reject them here rather than infer a different column or
+    // hide additional code after an unterminated comment.
+    if script.contains('\\') || script.contains("/*") {
+        return Err("row status: escapes and block comments are not supported".into());
+    }
+    let mut p = Parser {
+        t: tokens,
+        i: 0,
+        vars: Vec::new(),
+        notes: Vec::new(),
+    };
+    let mut fields: Vec<(String, String)> = Vec::new();
+    p.skip_separators();
+    while p.eat_word("var") || p.eat_word("let") || p.eat_word("const") {
+        let Some(Tok::Word(variable)) = p.next() else {
+            return Err("row status: expected a lookup variable".into());
+        };
+        if !is_name(&variable)
+            || matches!(
+                variable.as_str(),
+                "row"
+                    | "rowMeta"
+                    | "pipeline_Status"
+                    | "CONTINUE_PIPELINE"
+                    | "SKIP_PIPELINE"
+                    | "ERROR_PIPELINE"
+            )
+            || variable.starts_with("__hoppin_row_field_")
+            || fields.iter().any(|(name, _)| name == &variable)
+            || !p.eat_op("=")
+            || !p.eat_word("rowMeta")
+            || !p.eat_op(".")
+            || !p.eat_word("indexOfValue")
+            || !p.eat_op("(")
+        {
+            return Err("row status: expected a distinct rowMeta.indexOfValue lookup".into());
+        }
+        let Some(Tok::Str(field)) = p.next() else {
+            return Err("row status: column name must be a fixed string".into());
+        };
+        if field.is_empty()
+            || field.contains('`')
+            || field.contains("${")
+            || !p.eat_op(")")
+            || !p.at_separator()
+        {
+            return Err("row status: invalid or unsupported column name".into());
+        }
+        fields.push((variable, field));
+        p.skip_separators();
+    }
+    if fields.is_empty() || !p.eat_word("if") || !p.eat_op("(") {
+        return Err("row status: expected rowMeta lookups followed by if".into());
+    }
+    // Map row[lookup] to a column token before parsing the boolean expression.
+    let mut rewritten = Vec::new();
+    while let Some((tok, line)) = p.t.get(p.i).cloned() {
+        if tok == Tok::Word("row".into()) {
+            let slice =
+                p.t.get(p.i..p.i + 4)
+                    .ok_or("row status: incomplete row reference")?;
+            let [
+                (_, _),
+                (Tok::Op(open), _),
+                (Tok::Word(index), _),
+                (Tok::Op(close), _),
+            ] = slice
+            else {
+                return Err("row status: expected row[lookup]".into());
+            };
+            let field_index = fields
+                .iter()
+                .position(|(name, _)| name == index)
+                .ok_or("row status: unknown row lookup")?;
+            if open != "[" || close != "]" {
+                return Err("row status: expected row[lookup]".into());
+            }
+            rewritten.push((Tok::Word(format!("__hoppin_row_field_{field_index}")), line));
+            p.i += 4;
+        } else {
+            if matches!(&tok, Tok::Word(name) if name.starts_with("__hoppin_row_field_")) {
+                return Err("row status: reserved internal variable name".into());
+            }
+            rewritten.push((tok, line));
+            p.i += 1;
+        }
+    }
+    p.t = rewritten;
+    p.i = 0;
+    if p.t
+        .iter()
+        .any(|(t, _)| matches!(t, Tok::Word(w) if w == "undefined"))
+    {
+        return Err("row status: undefined comparisons are not supported".into());
+    }
+    fn condition(
+        e: &E,
+        fields: &[(String, String)],
+        string_fields: &mut Vec<String>,
+    ) -> Result<String, String> {
+        match e {
+            E::Bin(op, a, b) if op == "&&" || op == "||" => Ok(format!(
+                "({}) {} ({})",
+                condition(a, fields, string_fields)?,
+                if op == "&&" { "and" } else { "or" },
+                condition(b, fields, string_fields)?
+            )),
+            E::Not(value) => Ok(format!(
+                "not ({})",
+                condition(value, fields, string_fields)?
+            )),
+            E::Bin(op, a, b) if matches!(op.as_str(), "==" | "!=" | "===" | "!==") => {
+                let (field, constant) = match (&**a, &**b) {
+                    (E::Word(field), value @ (E::Lit("null") | E::Str(_))) => (field, value),
+                    (value @ (E::Lit("null") | E::Str(_)), E::Word(field)) => (field, value),
+                    _ => return Err(
+                        "row status: only column/null or column/string comparisons are supported"
+                            .into(),
+                    ),
+                };
+                let field_index = field
+                    .strip_prefix("__hoppin_row_field_")
+                    .and_then(|value| value.parse::<usize>().ok())
+                    .filter(|index| *index < fields.len())
+                    .ok_or("row status: condition must use row[lookup]")?;
+                let field = &fields[field_index].1;
+                // Column names were checked for backticks above. Always quote
+                // them, including numeric or keyword-only names.
+                let col = format!("`{field}`");
+                let negative = op == "!=" || op == "!==";
+                match constant {
+                    E::Lit("null") => Ok(format!(
+                        "{col} is {}null",
+                        if negative { "not " } else { "" }
+                    )),
+                    E::Str(value) => {
+                        if value.contains("${") {
+                            return Err(
+                                "row status: variables inside text literals are not supported"
+                                    .into(),
+                            );
+                        }
+                        if !string_fields.contains(field) {
+                            string_fields.push(field.clone());
+                        }
+                        let eq = format!("({col} is not null and {col} = {})", quote(value)?);
+                        if negative {
+                            Ok(format!("not {eq}"))
+                        } else {
+                            Ok(eq)
+                        }
+                    }
+                    _ => unreachable!(),
+                }
+            }
+            _ => Err("row status: unsupported condition".into()),
+        }
+    }
+    fn status(p: &mut Parser) -> Result<String, String> {
+        p.skip_separators();
+        let braced = p.eat_op("{");
+        p.skip_separators();
+        if !p.eat_word("pipeline_Status") || !p.eat_op("=") {
+            return Err("row status: expected a status assignment".into());
+        }
+        let value = match p.next() {
+            Some(Tok::Word(value)) => match value.as_str() {
+                "CONTINUE_PIPELINE" => "continue",
+                "SKIP_PIPELINE" => "skip",
+                "ERROR_PIPELINE" => "error",
+                _ => return Err("row status: unsupported status".into()),
+            },
+            _ => return Err("row status: expected a status value".into()),
+        };
+        p.skip_separators();
+        if braced && !p.eat_op("}") {
+            return Err("row status: expected the end of the status block".into());
+        }
+        p.skip_separators();
+        Ok(value.into())
+    }
+    let mut cases = Vec::new();
+    let mut string_fields = Vec::new();
+    let otherwise = loop {
+        let expression = p.expr().map_err(|_| "row status: unsupported condition")?;
+        if !p.eat_op(")") {
+            return Err("row status: condition is not closed".into());
+        }
+        let condition = condition(&expression, &fields, &mut string_fields)?;
+        cases.push((condition, status(&mut p)?));
+        if cases.len() > 64 {
+            return Err("row status: at most 64 conditions are supported".into());
+        }
+        if !p.eat_word("else") {
+            break "continue".to_string();
+        }
+        p.skip_separators();
+        if p.eat_word("if") {
+            if !p.eat_op("(") {
+                return Err("row status: expected ( after else if".into());
+            }
+        } else {
+            break status(&mut p)?;
+        }
+    };
+    if p.peek().is_some() {
+        return Err("row status: additional script statements are not translated".into());
+    }
+    Ok(Some(RowStatus {
+        cases,
+        otherwise,
+        string_fields,
+    }))
+}
+
 fn unsupported(line: usize, script: &str) -> String {
     let text = script.lines().nth(line - 1).unwrap_or("").trim();
     format!(
@@ -147,6 +382,9 @@ fn lex(s: &str) -> Result<Vec<(Tok, usize)>, String> {
                 }
                 i += 1;
             }
+            if i >= c.len() {
+                return Err(format!("line {line}: block comment is not closed"));
+            }
             i += 2;
         } else if ch == '/'
             && matches!(out.last(), Some((Tok::Op(op), _)) if op == "(" || op == ",")
@@ -201,25 +439,114 @@ fn lex(s: &str) -> Result<Vec<(Tok, usize)>, String> {
                 .map_err(|e| format!("line {line}: unsupported regex: {e}"))?;
             out.push((Tok::Regex(pattern, global), line));
         } else if ch == '"' || ch == '\'' {
-            let mut v = String::new();
+            let start_line = line;
+            let mut value = String::new();
+            let mut closed = false;
             i += 1;
-            while i < c.len() && c[i] != ch {
-                if c[i] == '\\' && i + 1 < c.len() {
+            while i < c.len() {
+                if c[i] == ch {
                     i += 1;
-                    v.push(match c[i] {
-                        'n' => '\n',
-                        't' => '\t',
-                        o => o,
-                    });
-                } else if c[i] == '\n' {
-                    return Err(format!("line {line}: a text value is not closed"));
-                } else {
-                    v.push(c[i]);
+                    closed = true;
+                    break;
+                }
+                if matches!(c[i], '\n' | '\r') {
+                    return Err(format!("line {start_line}: a text value is not closed"));
+                }
+                if c[i] != '\\' {
+                    value.push(c[i]);
+                    i += 1;
+                    continue;
                 }
                 i += 1;
+                if i == c.len() {
+                    break;
+                }
+                match c[i] {
+                    '\n' => {
+                        line += 1;
+                        i += 1;
+                    }
+                    '\r' => {
+                        i += 1;
+                        if c.get(i) == Some(&'\n') {
+                            i += 1;
+                        }
+                        line += 1;
+                    }
+                    'n' => {
+                        value.push('\n');
+                        i += 1;
+                    }
+                    'r' => {
+                        value.push('\r');
+                        i += 1;
+                    }
+                    't' => {
+                        value.push('\t');
+                        i += 1;
+                    }
+                    'b' => {
+                        value.push('\u{0008}');
+                        i += 1;
+                    }
+                    'f' => {
+                        value.push('\u{000c}');
+                        i += 1;
+                    }
+                    'v' => {
+                        value.push('\u{000b}');
+                        i += 1;
+                    }
+                    '0' if !c.get(i + 1).is_some_and(char::is_ascii_digit) => {
+                        value.push('\0');
+                        i += 1;
+                    }
+                    'x' | 'u' => {
+                        let width = if c[i] == 'x' { 2 } else { 4 };
+                        let parse = |start: usize, width: usize| -> Option<u32> {
+                            c.get(start..start + width)?
+                                .iter()
+                                .try_fold(0, |n, digit| digit.to_digit(16).map(|d| n * 16 + d))
+                        };
+                        let first = parse(i + 1, width).ok_or_else(|| {
+                            format!("line {start_line}: invalid JavaScript character escape")
+                        })?;
+                        i += width + 1;
+                        let codepoint = if (0xd800..=0xdbff).contains(&first) {
+                            if c.get(i) != Some(&'\\') || c.get(i + 1) != Some(&'u') {
+                                return Err(format!(
+                                    "line {start_line}: unpaired UTF-16 surrogate"
+                                ));
+                            }
+                            let low = parse(i + 2, 4)
+                                .filter(|n| (0xdc00..=0xdfff).contains(n))
+                                .ok_or_else(|| {
+                                    format!("line {start_line}: unpaired UTF-16 surrogate")
+                                })?;
+                            i += 6;
+                            0x10000 + ((first - 0xd800) << 10) + low - 0xdc00
+                        } else {
+                            first
+                        };
+                        value.push(char::from_u32(codepoint).ok_or_else(|| {
+                            format!("line {start_line}: unpaired UTF-16 surrogate")
+                        })?);
+                    }
+                    d if d.is_ascii_digit() => {
+                        return Err(format!(
+                            "line {start_line}: legacy octal escapes are not supported"
+                        ));
+                    }
+                    d => {
+                        value.push(d);
+                        i += 1;
+                    }
+                }
             }
-            i += 1;
-            out.push((Tok::Str(v), line));
+            if !closed {
+                return Err(format!("line {start_line}: a text value is not closed"));
+            }
+            out.push((Tok::Str(value), start_line));
         } else if ch.is_ascii_digit()
             || (ch == '.' && c.get(i + 1).is_some_and(char::is_ascii_digit))
         {
@@ -503,7 +830,7 @@ impl Parser {
                 };
                 (format!("{x} {op} {y}"), op == "||")
             }
-            E::Prop(x, p) if p == "length" => (format!("length({})", self.emit(x)?.0), false),
+            E::Prop(x, p) if p == "length" => (format!("js_length({})", self.emit(x)?.0), false),
             E::Method(x, m, args) => {
                 let (s, _) = self.emit(x)?;
                 if m == "replace"
@@ -523,19 +850,19 @@ impl Parser {
                     ("trim", []) => (format!("trim({s})"), true),
                     ("toString", []) => (format!("to_text({s})"), true),
                     ("replace", [from, to]) if matches!(args[0], E::Str(_)) => {
-                        self.notes.push(format!(
-                            "{s}.replace(...) replaces the first match in JavaScript; Hoppin's replace replaces every match"
-                        ));
-                        (format!("replace({s}, {from}, {to})"), true)
+                        (format!("js_replace({s}, {from}, {to})"), true)
                     }
-                    ("substring", [from]) => (format!("substr({s}, ({from}) + 1)"), true),
-                    ("substring", [from, to]) => (
-                        format!("substr({s}, ({from}) + 1, ({to}) - ({from}))"),
-                        true,
-                    ),
-                    ("indexOf", _) | ("charAt", _) | ("split", _) => {
-                        return Err(format!("`.{m}()` is not translated; rewrite it"));
+                    ("substring", [from]) => (format!("js_substring({s}, {from})"), true),
+                    ("substring", [from, to]) => (format!("js_substring({s}, {from}, {to})"), true),
+                    ("charAt", []) => (format!("js_char_at({s})"), true),
+                    ("charAt", [index]) => (format!("js_char_at({s}, {index})"), true),
+                    ("indexOf", [search]) => (format!("js_index_of({s}, {search})"), false),
+                    ("indexOf", [search, start]) => {
+                        (format!("js_index_of({s}, {search}, {start})"), false)
                     }
+                    ("includes", [search]) => (format!("js_includes({s}, {search})"), false),
+                    ("startsWith", [search]) => (format!("js_starts_with({s}, {search})"), false),
+                    ("endsWith", [search]) => (format!("js_ends_with({s}, {search})"), false),
                     _ => {
                         if let E::Word(obj) = &**x
                             && obj == "Math"
@@ -625,7 +952,7 @@ fn quote(s: &str) -> Result<String, String> {
     } else if !s.contains('"') {
         Ok(format!("\"{s}\""))
     } else {
-        Err("a text value with both ' and \" is not translated".into())
+        Ok(format!("'{}'", s.replace('\'', "''")))
     }
 }
 
@@ -640,6 +967,90 @@ fn column(w: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn javascript_string_methods_translate_and_bad_literals_fail_closed() {
+        for (source, expected) in [
+            ("out = text.length;", "js_length(text)"),
+            ("out = text.substring(4, 1);", "js_substring(text, 4, 1)"),
+            ("out = text.charAt(2);", "js_char_at(text, 2)"),
+            ("out = text.indexOf('x', 2);", "js_index_of(text, 'x', 2)"),
+            ("out = text.includes('x');", "js_includes(text, 'x')"),
+            ("out = text.startsWith('x');", "js_starts_with(text, 'x')"),
+            ("out = text.endsWith('x');", "js_ends_with(text, 'x')"),
+            (
+                "out = text.replace('x', 'y');",
+                "js_replace(text, 'x', 'y')",
+            ),
+            (r#"out = "\uD83D\uDE00";"#, "'😀'"),
+            (r#"out = "\x41\n";"#, "'A\n'"),
+        ] {
+            assert_eq!(one(source), expected, "{source}");
+        }
+        for source in [
+            "out = 'unterminated",
+            "/* unterminated",
+            r#"out = "\uD83D";"#,
+            r#"out = "\xQQ";"#,
+            r#"out = "\123";"#,
+        ] {
+            assert!(translate(source).is_err(), "{source}");
+        }
+        let both = translate(r#"out = "say \"hello\" and 'bye'";"#).unwrap();
+        assert!(both.0[0].expr.contains("''bye''"));
+    }
+
+    #[test]
+    fn row_status_supports_ordered_text_and_null_decisions() {
+        let script = "var i = rowMeta.indexOfValue('1'); if (row[i] == null) pipeline_Status = ERROR_PIPELINE; else if (row[i] === '') pipeline_Status = SKIP_PIPELINE; else if ('footer' != row[i]) pipeline_Status = CONTINUE_PIPELINE; else pipeline_Status = SKIP_PIPELINE;";
+        let parsed = row_status(script).unwrap().unwrap();
+        assert_eq!(parsed.cases.len(), 3);
+        assert_eq!(parsed.string_fields, ["1"]);
+        assert_eq!(parsed.otherwise, "skip");
+        assert!(parsed.cases[0].0.contains("`1` is null"));
+        assert!(parsed.cases[1].0.contains("`1` = ''"));
+        assert!(parsed.cases[2].0.starts_with("not "));
+        let both_noncontinue = row_status("var i = rowMeta.indexOfValue('ym'); if (row[i] == null) pipeline_Status = SKIP_PIPELINE; else pipeline_Status = ERROR_PIPELINE;").unwrap().unwrap();
+        assert_eq!(both_noncontinue.cases[0].1, "skip");
+        assert_eq!(both_noncontinue.otherwise, "error");
+        let no_op = row_status("var i = rowMeta.indexOfValue('ym'); if (row[i] == null) pipeline_Status = CONTINUE_PIPELINE;").unwrap().unwrap();
+        assert_eq!(no_op.cases[0].1, "continue");
+        assert_eq!(no_op.otherwise, "continue");
+        let mut too_many = "var i = rowMeta.indexOfValue('ym'); if (row[i] == null) pipeline_Status = SKIP_PIPELINE;".to_string();
+        for _ in 0..64 {
+            too_many.push_str(" else if (row[i] == null) pipeline_Status = SKIP_PIPELINE;");
+        }
+        assert!(row_status(&too_many).unwrap_err().contains("64"));
+        for bad in [
+            "var i = rowMeta.indexOfValue('ym'); if (row[i] == 0) pipeline_Status = SKIP_PIPELINE;",
+            "var i = rowMeta.indexOfValue('ym'); if (row[i] == '${SECRET}') pipeline_Status = SKIP_PIPELINE;",
+            "var i = rowMeta.indexOfValue('ym'); if (row[i] == 'x') pipeline_Status = SKIP_PIPELINE; else if (row[i] == 'y') pipeline_Status = ERROR_PIPELINE; notify();",
+        ] {
+            assert!(row_status(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn row_status_rejects_unrecognized_or_effectful_scripts() {
+        for script in [
+            "var i = rowMeta.indexOfValue('ym'); if (row[i] == undefined) pipeline_Status = ERROR_PIPELINE;",
+            "var i = rowMeta.indexOfValue('ym'); if (row[i] == null) { pipeline_Status = ERROR_PIPELINE; } ym = 'changed';",
+            "var i = rowMeta.indexOfValue('ym'); if (row[j] == null) pipeline_Status = ERROR_PIPELINE;",
+            "var ym = rowMeta.indexOfValue('ym'); if (ym == null) pipeline_Status = ERROR_PIPELINE;",
+            "var pipeline_Status = rowMeta.indexOfValue('ym'); if (row[pipeline_Status] == null) pipeline_Status = ERROR_PIPELINE;",
+            "var row = rowMeta.indexOfValue('ym'); if (row[row] == null) pipeline_Status = ERROR_PIPELINE;",
+            "var i = rowMeta.indexOfValue('ym'); if (__hoppin_row_field_0 == null) pipeline_Status = ERROR_PIPELINE;",
+            "var i = rowMeta.indexOfValue('ym'); var i = rowMeta.indexOfValue('other'); if (row[i] == null) pipeline_Status = ERROR_PIPELINE;",
+            "var i = rowMeta.indexOfValue('ym'); if (row[i] == null) pipeline_Status = OTHER_STATUS;",
+            "var i = rowMeta.indexOfValue('a`b'); if (row[i] == null) pipeline_Status = ERROR_PIPELINE;",
+            r"var i = rowMeta.indexOfValue('\u0079m'); if (row[i] == null) pipeline_Status = ERROR_PIPELINE;",
+            "var i = rowMeta.indexOfValue('ym'); if (row[i] == null) pipeline_Status = ERROR_PIPELINE; /*",
+            "var i = rowMeta.indexOfValue('ym'); if (row[i] == null) { pipeline_Status = ERROR_PIPELINE; notify(); }",
+        ] {
+            assert!(row_status(script).is_err(), "{script}");
+        }
+        assert!(row_status("ym = 'ok';").unwrap().is_none());
+    }
+
     #[test]
     fn imports_requested_timestamp_and_numeric_idioms() {
         let script = r#"var tz = java.util.TimeZone.getTimeZone("Asia/Tokyo");
@@ -685,10 +1096,7 @@ ym = fmt.format(new java.util.Date());"#;
             "trim(upper(name))"
         );
         assert_eq!(one("var v = getVariable('YM', '');"), "'${YM:-}'");
-        assert_eq!(
-            one("var s = s.substring(0, 3);"),
-            "substr(s, (0) + 1, (3) - (0))"
-        );
+        assert_eq!(one("var s = s.substring(0, 3);"), "js_substring(s, 0, 3)");
         assert_eq!(
             one("// note\nvar f = a == 1 && !(b != 2);"),
             "a = 1 and not (b <> 2)"

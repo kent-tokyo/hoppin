@@ -36,6 +36,19 @@ impl CsvSource {
         Ok(CsvSource::from_reader(reader, name))
     }
 
+    pub fn open_verified_window(
+        path: &Path,
+        options: CsvOptions,
+        window: RecordWindow,
+        digest: [u8; 32],
+        bytes: Option<u64>,
+    ) -> Result<CsvSource, DataError> {
+        let name = path.to_string_lossy().into_owned();
+        let reader = CsvReader::open_verified_window(path, options, window, digest, bytes)
+            .map_err(|e| DataError::new(Location::file(&name), e.to_string()))?;
+        Ok(CsvSource::from_reader(reader, name))
+    }
+
     pub fn from_reader(reader: CsvReader, name: impl Into<String>) -> CsvSource {
         let schema = Schema::new(
             reader
