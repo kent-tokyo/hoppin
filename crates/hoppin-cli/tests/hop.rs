@@ -113,6 +113,145 @@ fn temp_copy(name: &str) -> PathBuf {
 }
 
 #[test]
+fn import_guard_csv_applies_to_child_and_preserves_existing_output_on_empty() {
+    let dir = std::env::temp_dir().join(format!("hoppin-guard-import-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("source.csv"), "code\n").unwrap();
+    std::fs::write(dir.join("out.csv"), "old\n").unwrap();
+    std::fs::write(dir.join("child.hpl"), r#"<pipeline><info><name>child</name></info>
+      <order><hop><from>input</from><to>output</to><enabled>Y</enabled></hop></order>
+      <transform><name>input</name><type>TextFileInput2</type><header>Y</header><separator>,</separator>
+        <file><name>source.csv</name></file>
+        <fields><field><name>code</name><type>String</type></field></fields></transform>
+      <transform><name>output</name><type>TextFileOutput</type><separator>,</separator><header>Y</header>
+        <file><name>out.csv</name><extention/></file></transform></pipeline>"#).unwrap();
+    std::fs::write(dir.join("main.hwf"), r#"<workflow><name>main</name><actions>
+      <action><name>Start</name><type>SPECIAL</type><start>Y</start></action>
+      <action><name>child</name><type>PIPELINE</type><filename>child.hpl</filename>
+        <run_configuration>local</run_configuration><wait_until_finished>Y</wait_until_finished></action>
+      </actions><hops><hop><from>Start</from><to>child</to><enabled>Y</enabled><unconditional>Y</unconditional></hop>
+      </hops></workflow>"#).unwrap();
+    let (ok, out, err) = hoppin(&[
+        "hop",
+        "import",
+        "--guard-csv",
+        "--json",
+        dir.to_str().unwrap(),
+    ]);
+    assert!(ok, "{out} {err}");
+    let pipeline = std::fs::read_to_string(dir.join("child.hoppin.toml")).unwrap();
+    let workflow = std::fs::read_to_string(dir.join("main.hoppin.toml")).unwrap();
+    assert!(pipeline.contains("min-rows = 1"), "{pipeline}");
+    assert!(workflow.contains("fail-on-rejected = true"), "{workflow}");
+    let (ok, _, _) = hoppin(&["run", dir.join("main.hoppin.toml").to_str().unwrap()]);
+    assert!(!ok);
+    assert_eq!(
+        std::fs::read_to_string(dir.join("out.csv")).unwrap(),
+        "old\n"
+    );
+    let child = dir.join("child.hpl");
+    let input = std::fs::read_to_string(&child).unwrap()
+        .replace("<to>output</to>", "<to>cast</to>")
+        .replace("</order>", r#"<hop><from>cast</from><to>output</to><enabled>Y</enabled></hop></order>"#)
+        .replace("<transform><name>output</name>", r#"<transform><name>cast</name><type>ScriptValueMod</type>
+          <jsScripts><jsScript><jsScript_type>0</jsScript_type><jsScript_script>code = code;</jsScript_script></jsScript></jsScripts>
+          <fields><field><name>code</name><rename>code</rename><type>Integer</type><replace>Y</replace></field></fields></transform>
+          <transform><name>output</name>"#);
+    std::fs::write(&child, input).unwrap();
+    std::fs::write(
+        dir.join("source.csv"),
+        format!("code\n{}bad\n", "1\n".repeat(99)),
+    )
+    .unwrap();
+    let (ok, out, err) = hoppin(&[
+        "hop",
+        "import",
+        "--force",
+        "--guard-csv",
+        "--json",
+        dir.to_str().unwrap(),
+    ]);
+    assert!(ok, "{out} {err}");
+    let (ok, _, _) = hoppin(&["run", dir.join("main.hoppin.toml").to_str().unwrap()]);
+    assert!(!ok);
+    assert_eq!(
+        std::fs::read_to_string(dir.join("out.csv")).unwrap(),
+        "old\n"
+    );
+    let (ok, _, _) = hoppin(&["run", dir.join("child.hoppin.toml").to_str().unwrap()]);
+    assert!(!ok);
+    assert_eq!(
+        std::fs::read_to_string(dir.join("out.csv")).unwrap(),
+        "old\n"
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn guarded_import_does_not_write_any_files_when_one_definition_fails() {
+    let dir = std::env::temp_dir().join(format!("hoppin-guard-preflight-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("a.hpl"),
+        r#"<pipeline><info><name>good</name></info>
+      <transform><name>source</name><type>RowGenerator</type><limit>1</limit>
+      <fields><field><name>code</name><type>String</type><nullif>old</nullif></field></fields>
+      </transform></pipeline>"#,
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("z.hpl"),
+        r#"<pipeline><info><name>bad</name></info>
+      <transform><name>unsupported</name><type>UnsupportedTransform</type></transform></pipeline>"#,
+    )
+    .unwrap();
+    std::fs::write(dir.join("a.hoppin.toml"), "previous definition").unwrap();
+    let (ok, out, err) = hoppin(&[
+        "hop",
+        "import",
+        "--guard-csv",
+        "--force",
+        "--json",
+        dir.to_str().unwrap(),
+    ]);
+    assert!(!ok, "{out} {err}");
+    let report: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(report["files"][0]["status"], "not_written");
+    assert_eq!(
+        std::fs::read_to_string(dir.join("a.hoppin.toml")).unwrap(),
+        "previous definition"
+    );
+    assert!(!dir.join("z.hoppin.toml").exists());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn guarded_import_rejects_unresolved_child() {
+    let dir = std::env::temp_dir().join(format!("hoppin-guard-unresolved-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let workflow = dir.join("main.hwf");
+    std::fs::write(&workflow, r#"<workflow><name>main</name><actions>
+      <action><name>Start</name><type>SPECIAL</type><start>Y</start></action>
+      <action><name>child</name><type>PIPELINE</type><filename>${UNKNOWN_FOLDER}/child.hpl</filename>
+      <run_configuration>local</run_configuration><wait_until_finished>Y</wait_until_finished></action>
+      </actions><hops><hop><from>Start</from><to>child</to><enabled>Y</enabled><unconditional>Y</unconditional></hop></hops></workflow>"#).unwrap();
+    let (ok, out, err) = hoppin(&[
+        "hop",
+        "import",
+        "--guard-csv",
+        "--json",
+        workflow.to_str().unwrap(),
+    ]);
+    assert!(!ok, "{out} {err}");
+    assert!(
+        out.contains("requires every child definition to be resolved"),
+        "{out}"
+    );
+    assert!(!dir.join("main.hoppin.toml").exists());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn import_then_run() {
     let dir = temp_copy("import");
     let hpl = dir.join("売上変換.hpl");
@@ -2035,4 +2174,757 @@ fn hop_timed_parent_cancels_cooperative_detached_grandchild() {
         "cancelled grandchild wrote late output"
     );
     let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn fallback_policy_stages_candidates_and_stops_before_copy_on_failure() {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::time::{Duration, Instant};
+    let dir = std::env::temp_dir().join(format!("hoppin-fallback-policy-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let input = |name: &str| {
+        format!(
+            r#"<pipeline><info><name>{name}</name></info><order>
+      <hop><from>input</from><to>output</to><enabled>Y</enabled></hop></order>
+      <transform><name>input</name><type>TextFileInput2</type><header>Y</header><separator>,</separator>
+      <file><name>{name}.csv</name></file><fields><field><name>code</name><type>String</type></field></fields></transform>
+      <transform><name>output</name><type>TextFileOutput</type><separator>,</separator><header>Y</header>
+      <file><name>s3://example-bucket/old.csv</name><extention/></file></transform></pipeline>"#
+        )
+    };
+    std::fs::write(dir.join("primary.hpl"), input("primary")).unwrap();
+    std::fs::write(dir.join("fallback.hpl"), input("fallback")).unwrap();
+    std::fs::write(dir.join("primary.csv"), "code\n").unwrap();
+    std::fs::write(dir.join("fallback.csv"), "code\n").unwrap();
+    std::fs::write(dir.join("copy.hpl"), r#"<pipeline><info><name>copy</name></info><order>
+      <hop><from>trigger</from><to>sql</to><enabled>Y</enabled></hop></order>
+      <transform><name>trigger</name><type>RowGenerator</type><fields/><limit>1</limit></transform>
+      <transform><name>sql</name><type>ExecSQL</type><connection>DEMO</connection>
+      <sql>COPY INTO T FROM 's3://example-bucket/old.csv'</sql><execute_each_row>N</execute_each_row>
+      <single_statement>Y</single_statement><replace_variables>Y</replace_variables></transform></pipeline>"#).unwrap();
+    std::fs::write(dir.join("main.hwf"), r#"<workflow><name>main</name><actions>
+      <action><name>Start</name><type>SPECIAL</type><start>Y</start></action>
+      <action><name>primary</name><type>PIPELINE</type><filename>primary.hpl</filename><wait_until_finished>Y</wait_until_finished></action>
+      <action><name>fallback</name><type>PIPELINE</type><filename>fallback.hpl</filename><wait_until_finished>Y</wait_until_finished></action>
+      <action><name>copy</name><type>PIPELINE</type><filename>copy.hpl</filename><wait_until_finished>Y</wait_until_finished></action>
+      <action><name>failed</name><type>ABORT</type></action></actions><hops>
+      <hop><from>Start</from><to>primary</to><enabled>Y</enabled><unconditional>Y</unconditional></hop>
+      <hop><from>primary</from><to>copy</to><enabled>Y</enabled><evaluation>Y</evaluation></hop>
+      <hop><from>primary</from><to>fallback</to><enabled>Y</enabled><evaluation>N</evaluation></hop>
+      <hop><from>fallback</from><to>copy</to><enabled>Y</enabled><evaluation>Y</evaluation></hop>
+      <hop><from>fallback</from><to>failed</to><enabled>Y</enabled><evaluation>N</evaluation></hop>
+      </hops></workflow>"#).unwrap();
+    std::fs::write(
+        dir.join("env.json"),
+        r#"{"variables":[{"name":"DEMO_URL","value":"snowflake://"}]}"#,
+    )
+    .unwrap();
+    std::fs::write(dir.join("policy.json"), r#"{"pairs":[{"workflow":"main.hwf","primary":"primary","fallback":"fallback","primary_pipeline":"primary.hpl","fallback_pipeline":"fallback.hpl","sql_action":"copy","sql_pipeline":"copy.hpl","published_uri":"s3://example-bucket/runs/${YYYYMM}/${HOPPIN_WORKFLOW_RUN_ID}/data.csv"}]}"#).unwrap();
+    let policy = dir.join("policy.json");
+    let env = dir.join("env.json");
+    let (ok, out, err) = hoppin(&[
+        "hop",
+        "import",
+        "--json",
+        "--fallback-policy",
+        policy.to_str().unwrap(),
+        "--env",
+        env.to_str().unwrap(),
+        dir.to_str().unwrap(),
+    ]);
+    assert!(ok, "{out} {err}");
+    let flow = std::fs::read_to_string(dir.join("main.hoppin.toml")).unwrap();
+    assert_eq!(flow.matches("type = \"publish-s3\"").count(), 2, "{flow}");
+    assert!(flow.contains("HOPPIN_FALLBACK_OUTPUT"), "{flow}");
+    let parsed_flow = hoppin_engine::workflow::read(&dir.join("main.hoppin.toml")).unwrap();
+    for (name, expected) in [("primary", true), ("fallback", true), ("copy", false)] {
+        let action = parsed_flow
+            .actions
+            .iter()
+            .find(|action| action.name == name)
+            .unwrap();
+        match &action.kind {
+            hoppin_engine::workflow::ActionKind::Pipeline {
+                fail_on_rejected, ..
+            } => assert_eq!(*fail_on_rejected, expected),
+            other => panic!("unexpected action {other:?}"),
+        }
+    }
+    let copy = std::fs::read_to_string(dir.join("copy.hoppin.toml")).unwrap();
+    assert!(copy.contains("HOPPIN_FALLBACK_URI"), "{copy}");
+    assert!(
+        copy.contains("copy-expected-rows") && copy.contains("HOPPIN_FALLBACK_EXPECTED_ROWS"),
+        "{copy}"
+    );
+    assert!(
+        flow.contains("output-count-variable") && flow.contains("HOPPIN_FALLBACK_EXPECTED_ROWS"),
+        "{flow}"
+    );
+    let first_run = Command::new(env!("CARGO_BIN_EXE_hoppin"))
+        .args([
+            "run",
+            "--json",
+            dir.join("main.hoppin.toml").to_str().unwrap(),
+        ])
+        .env("AWS_ENDPOINT_URL", "http://127.0.0.1:0")
+        .env_remove("AWS_ENDPOINT_URL_S3")
+        .env("AWS_ACCESS_KEY_ID", "test")
+        .env("AWS_SECRET_ACCESS_KEY", "test")
+        .env("AWS_REGION", "us-east-1")
+        .env_remove("HOPPIN_SNOWFLAKE_ACCOUNT")
+        .env_remove("HOPPIN_SNOWFLAKE_PRIVATE_KEY_PATH")
+        .env_remove("HOPPIN_SNOWFLAKE_OAUTH_TOKEN")
+        .env_remove("HOPPIN_SNOWFLAKE_PASSWORD")
+        .output()
+        .unwrap();
+    let out = String::from_utf8(first_run.stdout).unwrap();
+    let err = String::from_utf8(first_run.stderr).unwrap();
+    assert!(!first_run.status.success(), "{out} {err}");
+    assert!(
+        out.contains("primary") && out.contains("fallback") && out.contains("failed"),
+        "{out} {err}"
+    );
+    assert!(
+        !out.contains("__hoppin_publish_0_primary") && !out.contains("__hoppin_publish_0_fallback"),
+        "{out}"
+    );
+    std::fs::write(dir.join("fallback.csv"), "code\n00123\n").unwrap();
+    let unsafe_uri = Command::new(env!("CARGO_BIN_EXE_hoppin"))
+        .args([
+            "run",
+            "--json",
+            dir.join("main.hoppin.toml").to_str().unwrap(),
+        ])
+        .env("YYYYMM", "2026'bad")
+        .env("AWS_ENDPOINT_URL", "http://127.0.0.1:0")
+        .env_remove("AWS_ENDPOINT_URL_S3")
+        .env("AWS_ACCESS_KEY_ID", "test")
+        .env("AWS_SECRET_ACCESS_KEY", "test")
+        .env("AWS_REGION", "us-east-1")
+        .output()
+        .unwrap();
+    let unsafe_report = String::from_utf8(unsafe_uri.stdout).unwrap();
+    assert!(!unsafe_uri.status.success(), "{unsafe_report}");
+    assert!(
+        unsafe_report.contains("cannot be used as a checked COPY source"),
+        "{unsafe_report}"
+    );
+    assert!(!unsafe_report.contains("\"copy\""), "{unsafe_report}");
+    let run_with_mock = |status: &'static str| {
+        let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        let endpoint = format!("http://{}", server.local_addr().unwrap());
+        server.set_nonblocking(true).unwrap();
+        let receive = std::thread::spawn(move || {
+            let deadline = Instant::now() + Duration::from_secs(15);
+            loop {
+                match server.accept() {
+                    Ok((mut stream, _)) => {
+                        stream
+                            .set_read_timeout(Some(Duration::from_secs(5)))
+                            .unwrap();
+                        let mut request = Vec::new();
+                        let mut bytes = [0u8; 4096];
+                        loop {
+                            let n = stream.read(&mut bytes).unwrap();
+                            if n == 0 {
+                                break;
+                            }
+                            request.extend_from_slice(&bytes[..n]);
+                            if let Some(end) = request.windows(4).position(|w| w == b"\r\n\r\n") {
+                                let headers = String::from_utf8_lossy(&request[..end]);
+                                let length = headers
+                                    .lines()
+                                    .find_map(|line| {
+                                        let (name, value) = line.split_once(':')?;
+                                        name.eq_ignore_ascii_case("content-length")
+                                            .then(|| value.trim().parse::<usize>().ok())
+                                            .flatten()
+                                    })
+                                    .unwrap_or(0);
+                                if request.len() >= end + 4 + length {
+                                    break;
+                                }
+                            }
+                        }
+                        let reply = format!(
+                            "HTTP/1.1 {status}\r\nContent-Length: 0\r\nETag: \"test\"\r\nConnection: close\r\n\r\n"
+                        );
+                        stream.write_all(reply.as_bytes()).unwrap();
+                        return request;
+                    }
+                    Err(error)
+                        if error.kind() == std::io::ErrorKind::WouldBlock
+                            && Instant::now() < deadline =>
+                    {
+                        std::thread::sleep(Duration::from_millis(10));
+                    }
+                    Err(error) => panic!("S3 mock did not receive a request: {error}"),
+                }
+            }
+        });
+        let result = Command::new(env!("CARGO_BIN_EXE_hoppin"))
+            .args([
+                "run",
+                "--json",
+                dir.join("main.hoppin.toml").to_str().unwrap(),
+            ])
+            .env("YYYYMM", "202604")
+            .env("AWS_ENDPOINT_URL", endpoint)
+            .env_remove("AWS_ENDPOINT_URL_S3")
+            .env("AWS_ACCESS_KEY_ID", "test")
+            .env("AWS_SECRET_ACCESS_KEY", "test")
+            .env("AWS_REGION", "us-east-1")
+            .env("NO_PROXY", "127.0.0.1,localhost")
+            .env("no_proxy", "127.0.0.1,localhost")
+            .env_remove("HOPPIN_SNOWFLAKE_ACCOUNT")
+            .env_remove("HOPPIN_SNOWFLAKE_PRIVATE_KEY_PATH")
+            .env_remove("HOPPIN_SNOWFLAKE_OAUTH_TOKEN")
+            .env_remove("HOPPIN_SNOWFLAKE_PASSWORD")
+            .output()
+            .unwrap();
+        let request = String::from_utf8(receive.join().unwrap()).unwrap();
+        if let Ok(report) = serde_json::from_slice::<serde_json::Value>(&result.stdout)
+            && let Some(run_id) = report["run_id"].as_str()
+        {
+            let _ =
+                std::fs::remove_dir_all(std::env::temp_dir().join("hoppin-fallback").join(run_id));
+        }
+        (result, request)
+    };
+    std::fs::write(
+        dir.join("copy.hoppin.toml"),
+        copy.replace("${HOPPIN_FALLBACK_URI}", "s3://example-bucket/old.csv"),
+    )
+    .unwrap();
+    let (tampered_result, _) = run_with_mock("200 OK");
+    let tampered_response = String::from_utf8(tampered_result.stdout).unwrap();
+    assert!(!tampered_result.status.success(), "{tampered_response}");
+    assert!(
+        tampered_response.contains("required URI and row-count checks"),
+        "{tampered_response}"
+    );
+    std::fs::write(dir.join("copy.hoppin.toml"), &copy).unwrap();
+    let (result, request) = run_with_mock("200 OK");
+    let response = String::from_utf8(result.stdout).unwrap();
+    assert!(!result.status.success(), "{response}");
+    assert!(
+        request.starts_with("PUT /example-bucket/runs/202604/"),
+        "{request}"
+    );
+    assert!(
+        request.to_ascii_lowercase().contains("if-none-match: *"),
+        "{request}"
+    );
+    assert!(request.contains("00123"), "{request}");
+    assert!(
+        response.contains("__hoppin_publish_0_fallback") && response.contains("\"copy\""),
+        "{response}"
+    );
+    assert!(
+        !response.contains("requires deferred outputs"),
+        "{response}"
+    );
+    assert!(
+        !response.contains("__hoppin_publish_0_primary"),
+        "{response}"
+    );
+    std::fs::remove_file(dir.join("primary.csv")).unwrap();
+    let (missing_result, missing_request) = run_with_mock("200 OK");
+    assert!(!missing_result.status.success());
+    let missing_response = String::from_utf8(missing_result.stdout).unwrap();
+    assert!(missing_request.contains("00123"), "{missing_request}");
+    assert!(
+        missing_response.contains("__hoppin_publish_0_fallback"),
+        "{missing_response}"
+    );
+    assert!(
+        !missing_response.contains("__hoppin_publish_0_primary"),
+        "{missing_response}"
+    );
+    let primary_source = dir.join("primary.hpl");
+    let original_primary = std::fs::read_to_string(&primary_source).unwrap();
+    let rejecting_primary = original_primary
+        .replace("<to>output</to>", "<to>cast</to>")
+        .replace("</order>", r#"<hop><from>cast</from><to>output</to><enabled>Y</enabled></hop></order>"#)
+        .replace("<transform><name>output</name>", r#"<transform><name>cast</name><type>ScriptValueMod</type>
+          <jsScripts><jsScript><jsScript_type>0</jsScript_type><jsScript_script>code = code;</jsScript_script></jsScript></jsScripts>
+          <fields><field><name>code</name><rename>code</rename><type>Integer</type><replace>Y</replace></field></fields></transform>
+          <transform><name>output</name>"#);
+    std::fs::write(&primary_source, rejecting_primary).unwrap();
+    std::fs::write(
+        dir.join("primary.csv"),
+        format!("code\n{}bad\n", "1\n".repeat(99)),
+    )
+    .unwrap();
+    let (ok, out, err) = hoppin(&[
+        "hop",
+        "import",
+        "--force",
+        "--json",
+        "--fallback-policy",
+        policy.to_str().unwrap(),
+        "--env",
+        env.to_str().unwrap(),
+        dir.to_str().unwrap(),
+    ]);
+    assert!(ok, "{out} {err}");
+    let (rejected_result, rejected_request) = run_with_mock("200 OK");
+    let rejected_response = String::from_utf8(rejected_result.stdout).unwrap();
+    assert!(rejected_request.contains("00123"), "{rejected_request}");
+    let rejected_json: serde_json::Value = serde_json::from_str(&rejected_response).unwrap();
+    let primary_report = rejected_json["actions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|action| action["name"] == "primary")
+        .unwrap();
+    assert_eq!(primary_report["ok"], false, "{rejected_response}");
+    assert_eq!(
+        primary_report["counts"]["rejected"], 1,
+        "{rejected_response}"
+    );
+    assert!(
+        !rejected_response.contains("__hoppin_publish_0_primary"),
+        "{rejected_response}"
+    );
+    std::fs::write(&primary_source, original_primary).unwrap();
+    let (ok, out, err) = hoppin(&[
+        "hop",
+        "import",
+        "--force",
+        "--json",
+        "--fallback-policy",
+        policy.to_str().unwrap(),
+        "--env",
+        env.to_str().unwrap(),
+        dir.to_str().unwrap(),
+    ]);
+    assert!(ok, "{out} {err}");
+    std::fs::write(dir.join("primary.csv"), "code\n00456\n").unwrap();
+    let (primary_result, primary_request) = run_with_mock("200 OK");
+    let primary_response = String::from_utf8(primary_result.stdout).unwrap();
+    assert!(primary_request.contains("00456"), "{primary_request}");
+    assert!(
+        primary_response.contains("__hoppin_publish_0_primary"),
+        "{primary_response}"
+    );
+    assert!(
+        !primary_response.contains("__hoppin_publish_0_fallback"),
+        "{primary_response}"
+    );
+    let (failed_result, _) = run_with_mock("403 Forbidden");
+    let failed_response = String::from_utf8(failed_result.stdout).unwrap();
+    assert!(!failed_result.status.success(), "{failed_response}");
+    assert!(
+        failed_response.contains("__hoppin_publish_0_primary"),
+        "{failed_response}"
+    );
+    assert!(!failed_response.contains("\"copy\""), "{failed_response}");
+    // Replace only the test's external SQL endpoint with a local recorder.
+    // The imported COPY and its runtime role check are restored afterwards.
+    let workflow_file = dir.join("main.hoppin.toml");
+    let checked_workflow = std::fs::read_to_string(&workflow_file).unwrap();
+    std::fs::write(
+        &workflow_file,
+        checked_workflow.replace("fallback-check = \"copy\"\n", ""),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("copy.hoppin.toml"),
+        r#"format = 1
+name = "copy recorder"
+[parameters]
+HOPPIN_FALLBACK_URI = "unset"
+HOPPIN_FALLBACK_EXPECTED_ROWS = ""
+[[steps]]
+name = "source"
+type = "data-grid"
+columns = ["uri", "expected"]
+rows = [["${HOPPIN_FALLBACK_URI}", "${HOPPIN_FALLBACK_EXPECTED_ROWS}"]]
+[[steps]]
+name = "record"
+type = "csv-output"
+file = "copied.csv"
+"#,
+    )
+    .unwrap();
+    let (recorded_primary, primary_upload) = run_with_mock("200 OK");
+    assert!(
+        recorded_primary.status.success(),
+        "{}",
+        String::from_utf8_lossy(&recorded_primary.stdout)
+    );
+    let primary_key = primary_upload
+        .lines()
+        .next()
+        .unwrap()
+        .split_whitespace()
+        .nth(1)
+        .unwrap();
+    assert_eq!(
+        std::fs::read_to_string(dir.join("copied.csv")).unwrap(),
+        format!("uri,expected\ns3:/{primary_key},1\n")
+    );
+    std::fs::write(dir.join("primary.csv"), "code\n").unwrap();
+    let (recorded_backup, backup_upload) = run_with_mock("200 OK");
+    assert!(
+        recorded_backup.status.success(),
+        "{}",
+        String::from_utf8_lossy(&recorded_backup.stdout)
+    );
+    let backup_key = backup_upload
+        .lines()
+        .next()
+        .unwrap()
+        .split_whitespace()
+        .nth(1)
+        .unwrap();
+    assert_ne!(primary_key, backup_key);
+    assert_eq!(
+        std::fs::read_to_string(dir.join("copied.csv")).unwrap(),
+        format!("uri,expected\ns3:/{backup_key},1\n")
+    );
+    std::fs::write(dir.join("copy.hoppin.toml"), &copy).unwrap();
+    std::fs::write(&workflow_file, checked_workflow).unwrap();
+    let copy_source = dir.join("copy.hpl");
+    let original_copy = std::fs::read_to_string(&copy_source).unwrap();
+    std::fs::write(
+        &copy_source,
+        original_copy.replace("COPY INTO T", "DELETE FROM T; COPY INTO T"),
+    )
+    .unwrap();
+    let (ok, out, err) = hoppin(&[
+        "hop",
+        "import",
+        "--dry-run",
+        "--json",
+        "--fallback-policy",
+        policy.to_str().unwrap(),
+        "--env",
+        env.to_str().unwrap(),
+        dir.to_str().unwrap(),
+    ]);
+    assert!(!ok, "{out} {err}");
+    let diagnostic: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(diagnostic["ok"], false);
+    assert!(
+        diagnostic["error"]
+            .as_str()
+            .unwrap()
+            .contains("single COPY"),
+        "{out}"
+    );
+    std::fs::write(&copy_source, original_copy).unwrap();
+
+    let workflow_source = dir.join("main.hwf");
+    let workflow_xml = std::fs::read_to_string(&workflow_source).unwrap();
+    let duplicate = "<hop><from>primary</from><to>copy</to><enabled>Y</enabled><evaluation>Y</evaluation></hop>";
+    std::fs::write(
+        &workflow_source,
+        workflow_xml.replace(duplicate, &format!("{duplicate}{duplicate}")),
+    )
+    .unwrap();
+    let previous = std::fs::read_to_string(dir.join("main.hoppin.toml")).unwrap();
+    let (ok, out, err) = hoppin(&[
+        "hop",
+        "import",
+        "--force",
+        "--json",
+        "--fallback-policy",
+        policy.to_str().unwrap(),
+        "--env",
+        env.to_str().unwrap(),
+        dir.to_str().unwrap(),
+    ]);
+    assert!(!ok, "{out} {err}");
+    assert!(out.contains("overlap"), "{out}");
+    assert_eq!(
+        std::fs::read_to_string(dir.join("main.hoppin.toml")).unwrap(),
+        previous
+    );
+    let shared_action = r#"<action><name>unselected</name><type>PIPELINE</type><filename>primary.hpl</filename><wait_until_finished>Y</wait_until_finished></action></actions>"#;
+    let shared_hop = r#"<hop><from>Start</from><to>unselected</to><enabled>Y</enabled><unconditional>Y</unconditional></hop></hops>"#;
+    std::fs::write(
+        &workflow_source,
+        workflow_xml
+            .replace("</actions>", shared_action)
+            .replace("</hops>", shared_hop),
+    )
+    .unwrap();
+    let (ok, out, err) = hoppin(&[
+        "hop",
+        "import",
+        "--force",
+        "--json",
+        "--fallback-policy",
+        policy.to_str().unwrap(),
+        "--env",
+        env.to_str().unwrap(),
+        dir.to_str().unwrap(),
+    ]);
+    assert!(!ok, "{out} {err}");
+    assert!(out.contains("outside the selected pairs"), "{out}");
+    assert_eq!(
+        std::fs::read_to_string(dir.join("main.hoppin.toml")).unwrap(),
+        previous
+    );
+    std::fs::write(dir.join("notify.hpl"), r#"<pipeline><info><name>notify</name></info><order>
+      <hop><from>source</from><to>call</to><enabled>Y</enabled></hop></order>
+      <transform><name>source</name><type>RowGenerator</type><limit>1</limit><fields>
+      <field><name>payload</name><type>String</type><nullif>{"text":"test"}</nullif></field></fields></transform>
+      <transform><name>call</name><type>Rest</type><method>POST</method><applicationType>JSON</applicationType>
+      <url>${HOOK_URL}</url><bodyField>payload</bodyField><result><code>status</code></result></transform></pipeline>"#).unwrap();
+    let notification = r#"<action><name>notify</name><type>PIPELINE</type><filename>notify.hpl</filename><wait_until_finished>Y</wait_until_finished></action></actions>"#;
+    let notify_hops = r#"<hop><from>notify</from><to>failed</to><enabled>Y</enabled><evaluation>Y</evaluation></hop>
+      <hop><from>notify</from><to>failed</to><enabled>Y</enabled><evaluation>N</evaluation></hop></hops>"#;
+    let notified_workflow = workflow_xml
+        .replace("</actions>", notification)
+        .replace(
+            "<from>fallback</from><to>failed</to>",
+            "<from>fallback</from><to>notify</to>",
+        )
+        .replace("</hops>", notify_hops);
+    std::fs::write(&workflow_source, notified_workflow).unwrap();
+    let mut policy_json: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&policy).unwrap()).unwrap();
+    policy_json["pairs"][0]["notification_action"] = "notify".into();
+    policy_json["pairs"][0]["notification_pipeline"] = "notify.hpl".into();
+    std::fs::write(&policy, serde_json::to_string(&policy_json).unwrap()).unwrap();
+    std::fs::write(dir.join("primary.csv"), "code\n").unwrap();
+    std::fs::write(dir.join("fallback.csv"), "code\n").unwrap();
+    let (ok, out, err) = hoppin(&[
+        "hop",
+        "import",
+        "--force",
+        "--json",
+        "--fallback-policy",
+        policy.to_str().unwrap(),
+        "--env",
+        env.to_str().unwrap(),
+        dir.to_str().unwrap(),
+    ]);
+    assert!(ok, "{out} {err}");
+    let notify = std::fs::read_to_string(dir.join("notify.hoppin.toml")).unwrap();
+    assert!(notify.contains("fail-on-error = true"), "{notify}");
+    for (status, expected_notify) in [("200 OK", true), ("500 Internal Server Error", false)] {
+        let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        let endpoint = format!(
+            "http://{}/hook?token=private-token",
+            server.local_addr().unwrap()
+        );
+        server.set_nonblocking(true).unwrap();
+        let receive = std::thread::spawn(move || {
+            let deadline = Instant::now() + Duration::from_secs(15);
+            let (mut stream, _) = loop {
+                match server.accept() {
+                    Ok(client) => break client,
+                    Err(error)
+                        if error.kind() == std::io::ErrorKind::WouldBlock
+                            && Instant::now() < deadline =>
+                    {
+                        std::thread::sleep(Duration::from_millis(10))
+                    }
+                    Err(error) => panic!("notification mock did not receive a request: {error}"),
+                }
+            };
+            stream
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            let mut bytes = [0u8; 4096];
+            let mut request = Vec::new();
+            loop {
+                let n = stream.read(&mut bytes).unwrap();
+                if n == 0 {
+                    break;
+                }
+                request.extend_from_slice(&bytes[..n]);
+                if let Some(end) = request.windows(4).position(|window| window == b"\r\n\r\n") {
+                    let headers = String::from_utf8_lossy(&request[..end]);
+                    let length = headers
+                        .lines()
+                        .find_map(|line| {
+                            let (name, value) = line.split_once(':')?;
+                            name.eq_ignore_ascii_case("content-length")
+                                .then(|| value.trim().parse::<usize>().ok())
+                                .flatten()
+                        })
+                        .unwrap_or(0);
+                    if request.len() >= end + 4 + length {
+                        break;
+                    }
+                }
+            }
+            let response =
+                format!("HTTP/1.1 {status}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+            stream.write_all(response.as_bytes()).unwrap();
+            request
+        });
+        let output = Command::new(env!("CARGO_BIN_EXE_hoppin"))
+            .args([
+                "run",
+                "--json",
+                dir.join("main.hoppin.toml").to_str().unwrap(),
+            ])
+            .env("HOOK_URL", endpoint)
+            .env("NO_PROXY", "127.0.0.1,localhost")
+            .env("no_proxy", "127.0.0.1,localhost")
+            .env("AWS_ENDPOINT_URL", "http://127.0.0.1:0")
+            .env_remove("AWS_ENDPOINT_URL_S3")
+            .env("AWS_ACCESS_KEY_ID", "test")
+            .env("AWS_SECRET_ACCESS_KEY", "test")
+            .env("AWS_REGION", "us-east-1")
+            .env_remove("HOPPIN_SNOWFLAKE_ACCOUNT")
+            .env_remove("HOPPIN_SNOWFLAKE_PRIVATE_KEY_PATH")
+            .env_remove("HOPPIN_SNOWFLAKE_OAUTH_TOKEN")
+            .env_remove("HOPPIN_SNOWFLAKE_PASSWORD")
+            .output()
+            .unwrap();
+        let request = String::from_utf8(receive.join().unwrap()).unwrap();
+        let text = String::from_utf8(output.stdout).unwrap();
+        assert!(!output.status.success(), "{text}");
+        assert!(request.contains(r#"{"text":"test"}"#), "{request}");
+        assert!(
+            !text.contains("private-token") && !text.contains(r#"{"text":"test"}"#),
+            "{text}"
+        );
+        let result: serde_json::Value = serde_json::from_str(&text).unwrap();
+        let actions = result["actions"].as_array().unwrap();
+        for name in ["primary", "fallback", "failed"] {
+            assert_eq!(
+                actions.iter().find(|a| a["name"] == name).unwrap()["ok"],
+                false,
+                "{text}"
+            );
+        }
+        assert_eq!(
+            actions.iter().find(|a| a["name"] == "notify").unwrap()["ok"],
+            expected_notify,
+            "{text}"
+        );
+        assert!(!actions.iter().any(|a| a["name"] == "copy"), "{text}");
+    }
+    let output = Command::new(env!("CARGO_BIN_EXE_hoppin"))
+        .args([
+            "run",
+            "--json",
+            dir.join("main.hoppin.toml").to_str().unwrap(),
+        ])
+        .env("HOOK_URL", "http://127.0.0.1:0/private-token")
+        .env("NO_PROXY", "127.0.0.1,localhost")
+        .env("no_proxy", "127.0.0.1,localhost")
+        .env("AWS_ENDPOINT_URL", "http://127.0.0.1:0")
+        .env_remove("AWS_ENDPOINT_URL_S3")
+        .env("AWS_ACCESS_KEY_ID", "test")
+        .env("AWS_SECRET_ACCESS_KEY", "test")
+        .env("AWS_REGION", "us-east-1")
+        .env_remove("HOPPIN_SNOWFLAKE_ACCOUNT")
+        .env_remove("HOPPIN_SNOWFLAKE_PRIVATE_KEY_PATH")
+        .env_remove("HOPPIN_SNOWFLAKE_OAUTH_TOKEN")
+        .env_remove("HOPPIN_SNOWFLAKE_PASSWORD")
+        .output()
+        .unwrap();
+    let text = String::from_utf8(output.stdout).unwrap();
+    assert!(!output.status.success(), "{text}");
+    assert!(!text.contains("private-token"), "{text}");
+    let result: serde_json::Value = serde_json::from_str(&text).unwrap();
+    let actions = result["actions"].as_array().unwrap();
+    assert_eq!(
+        actions.iter().find(|a| a["name"] == "notify").unwrap()["ok"],
+        false,
+        "{text}"
+    );
+    assert_eq!(
+        actions.iter().find(|a| a["name"] == "failed").unwrap()["ok"],
+        false,
+        "{text}"
+    );
+    assert!(!actions.iter().any(|a| a["name"] == "copy"), "{text}");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn guarded_import_does_not_block_notification_pipelines() {
+    let dir = std::env::temp_dir().join(format!("hoppin-guard-notify-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("notify.hpl"), r#"<pipeline><info><name>notify</name></info><order>
+      <hop><from>source</from><to>call</to><enabled>Y</enabled></hop></order>
+      <transform><name>source</name><type>RowGenerator</type><limit>1</limit><fields>
+      <field><name>payload</name><type>String</type><nullif>{"text":"test"}</nullif></field></fields></transform>
+      <transform><name>call</name><type>Rest</type><method>POST</method><applicationType>JSON</applicationType>
+      <url>${HOOK_URL}</url><bodyField>payload</bodyField><result><code>status</code></result></transform></pipeline>"#).unwrap();
+    std::fs::write(dir.join("main.hwf"), r#"<workflow><name>main</name><actions>
+      <action><name>Start</name><type>SPECIAL</type><start>Y</start></action>
+      <action><name>notify</name><type>PIPELINE</type><filename>notify.hpl</filename><wait_until_finished>Y</wait_until_finished></action>
+      <action><name>failed</name><type>ABORT</type></action></actions><hops>
+      <hop><from>Start</from><to>notify</to><enabled>Y</enabled><unconditional>Y</unconditional></hop>
+      <hop><from>notify</from><to>failed</to><enabled>Y</enabled><unconditional>Y</unconditional></hop>
+      </hops></workflow>"#).unwrap();
+    let (ok, out, err) = hoppin(&[
+        "hop",
+        "import",
+        "--guard-csv",
+        "--json",
+        dir.to_str().unwrap(),
+    ]);
+    assert!(ok, "{out} {err}");
+    let workflow = hoppin_engine::workflow::read(&dir.join("main.hoppin.toml")).unwrap();
+    let action = workflow
+        .actions
+        .iter()
+        .find(|action| action.name == "notify")
+        .unwrap();
+    assert!(matches!(
+        action.kind,
+        hoppin_engine::workflow::ActionKind::Pipeline {
+            fail_on_rejected: false,
+            ..
+        }
+    ));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn guarded_import_resolves_children_from_project_home() {
+    let dir =
+        std::env::temp_dir().join(format!("hoppin-guard-project-home-{}", std::process::id()));
+    std::fs::create_dir_all(dir.join("pipelines")).unwrap();
+    std::fs::create_dir_all(dir.join("workflows")).unwrap();
+    std::fs::write(dir.join("project-config.json"), "{}").unwrap();
+    std::fs::write(dir.join("pipelines/input.hpl"), r#"<pipeline><info><name>input</name></info><order>
+      <hop><from>source</from><to>output</to><enabled>Y</enabled></hop></order>
+      <transform><name>source</name><type>RowGenerator</type><limit>1</limit><fields>
+      <field><name>code</name><type>String</type><nullif>00123</nullif></field></fields></transform>
+      <transform><name>output</name><type>TextFileOutput</type><separator>,</separator><header>Y</header>
+      <file><name>out.csv</name><extention/></file></transform></pipeline>"#).unwrap();
+    std::fs::write(dir.join("workflows/main.hwf"), r#"<workflow><name>main</name><actions>
+      <action><name>Start</name><type>SPECIAL</type><start>Y</start></action>
+      <action><name>input</name><type>PIPELINE</type><filename>${PROJECT_HOME}/pipelines/input.hpl</filename><wait_until_finished>Y</wait_until_finished></action>
+      </actions><hops><hop><from>Start</from><to>input</to><enabled>Y</enabled><unconditional>Y</unconditional></hop></hops></workflow>"#).unwrap();
+    let (ok, out, err) = hoppin(&[
+        "hop",
+        "import",
+        "--guard-csv",
+        "--json",
+        dir.to_str().unwrap(),
+    ]);
+    assert!(ok, "{out} {err}");
+    let flow = hoppin_engine::workflow::read(&dir.join("workflows/main.hoppin.toml")).unwrap();
+    assert!(matches!(
+        &flow.actions[0].kind,
+        hoppin_engine::workflow::ActionKind::Pipeline {
+            fail_on_rejected: true,
+            ..
+        }
+    ));
+    let (ok, out, err) = hoppin(&[
+        "run",
+        dir.join("workflows/main.hoppin.toml").to_str().unwrap(),
+    ]);
+    assert!(ok, "{out} {err}");
+    assert_eq!(
+        std::fs::read_to_string(dir.join("pipelines/out.csv")).unwrap(),
+        "code\n00123\n"
+    );
+    std::fs::remove_dir_all(dir).unwrap();
 }

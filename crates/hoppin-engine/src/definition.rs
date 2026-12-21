@@ -44,6 +44,8 @@ use crate::suggest::closest;
 pub struct PipelineDef {
     pub name: String,
     pub description: Option<String>,
+    /// Roll back outputs if any row is rejected.
+    pub fail_on_rejected: bool,
     /// Parameters and their default values, in file order.
     pub parameters: Vec<(String, String)>,
     pub steps: Vec<StepDef>,
@@ -259,6 +261,8 @@ pub enum StepKind {
     },
     ExcelInput {
         file: String,
+        /// Select Calamine for XLSX; false uses the default row reader.
+        xlsx_calamine: bool,
         /// Sheet name (`None`: the first sheet).
         sheet: Option<String>,
         /// 1-based header row (`None`: detect; 0: no header).
@@ -1240,6 +1244,7 @@ pub fn parse(src: &str) -> Result<PipelineDef, String> {
         "format",
         "name",
         "description",
+        "fail-on-rejected",
         "parameters",
         "steps",
         "hops",
@@ -1374,6 +1379,11 @@ pub fn parse(src: &str) -> Result<PipelineDef, String> {
     Ok(PipelineDef {
         name,
         description,
+        fail_on_rejected: root
+            .get("fail-on-rejected")
+            .map(|v| v.as_bool().ok_or("fail-on-rejected must be true or false"))
+            .transpose()?
+            .unwrap_or(false),
         parameters,
         steps,
         hops,
@@ -1547,7 +1557,14 @@ pub fn step_keys(ty: &str) -> Option<&'static [&'static str]> {
             "skip-trailing",
             "headers",
         ],
-        "excel-input" => &["file", "sheet", "header-row", "range", "headers"],
+        "excel-input" => &[
+            "file",
+            "sheet",
+            "header-row",
+            "range",
+            "headers",
+            "xlsx-reader",
+        ],
         "csv-output" => &[
             "file",
             "encoding",
@@ -1672,6 +1689,7 @@ pub fn step_keys(ty: &str) -> Option<&'static [&'static str]> {
         "db-query" => &[
             "single-statement",
             "literal-sql",
+            "copy-expected-rows",
             "url",
             "query",
             "query-column",
@@ -1742,6 +1760,7 @@ pub fn step_keys(ty: &str) -> Option<&'static [&'static str]> {
             "read-timeout-ms",
             "no-retry",
             "hide-endpoint",
+            "fail-on-error",
         ],
         "properties-input" => &["file", "required"],
         "file-list" => &[
@@ -1903,6 +1922,11 @@ fn parse_step(t: &Table, n: usize) -> Result<StepDef, String> {
         }
         "excel-input" => StepKind::ExcelInput {
             file: file()?,
+            xlsx_calamine: match opt("xlsx-reader")?.as_deref() {
+                None | Some("auto") => false,
+                Some("calamine") => true,
+                Some(_) => return Err(format!("{what}: xlsx-reader must be auto or calamine")),
+            },
             sheet: opt("sheet")?,
             header_row: match get("header-row") {
                 None => None,
@@ -2956,6 +2980,7 @@ fn parse_step(t: &Table, n: usize) -> Result<StepDef, String> {
                 execute,
                 single_statement: flag("single-statement")?,
                 literal_sql: flag("literal-sql")?,
+                copy_expected_rows: opt("copy-expected-rows")?,
                 drop_input: match get("keep-input") {
                     None => false,
                     Some(Value::Boolean(b)) => !*b,
@@ -3313,6 +3338,7 @@ fn parse_step(t: &Table, n: usize) -> Result<StepDef, String> {
                 read_timeout_ms: timeout("read-timeout-ms")?,
                 no_retry: flag("no-retry")?,
                 hide_endpoint: flag("hide-endpoint")?,
+                fail_on_error: flag("fail-on-error")?,
                 url: opt("url")?,
                 url_column: opt("url-column")?,
                 method: opt("method")?,
@@ -3525,6 +3551,9 @@ impl PipelineDef {
         );
         let _ = writeln!(o, "format = 1");
         let _ = writeln!(o, "name = {}", q(&self.name));
+        if self.fail_on_rejected {
+            let _ = writeln!(o, "fail-on-rejected = true");
+        }
         if let Some(d) = &self.description {
             let _ = writeln!(o, "description = {}", q(d));
         }
@@ -3595,12 +3624,16 @@ impl PipelineDef {
                 }
                 StepKind::ExcelInput {
                     file,
+                    xlsx_calamine,
                     sheet,
                     header_row,
                     range,
                     headers,
                 } => {
                     let _ = writeln!(o, "file = {}", q(file));
+                    if *xlsx_calamine {
+                        let _ = writeln!(o, "xlsx-reader = \"calamine\"");
+                    }
                     opt(&mut o, "sheet", sheet);
                     if let Some(h) = header_row {
                         let _ = writeln!(o, "header-row = {h}");
@@ -4417,6 +4450,7 @@ impl PipelineDef {
                     if d.literal_sql {
                         let _ = writeln!(o, "literal-sql = true");
                     }
+                    opt(&mut o, "copy-expected-rows", &d.copy_expected_rows);
                     if d.drop_input {
                         let _ = writeln!(o, "keep-input = false");
                     }
@@ -4640,6 +4674,9 @@ impl PipelineDef {
                     }
                     if h.hide_endpoint {
                         let _ = writeln!(o, "hide-endpoint = true");
+                    }
+                    if h.fail_on_error {
+                        let _ = writeln!(o, "fail-on-error = true");
                     }
                     opt(&mut o, "response-headers", &h.response_headers);
                 }

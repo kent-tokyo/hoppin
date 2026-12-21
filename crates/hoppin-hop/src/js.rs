@@ -15,6 +15,31 @@ pub struct Assignment {
 /// notes for translations to check. An error names the line it cannot
 /// translate.
 pub fn translate(script: &str) -> Result<(Vec<Assignment>, Vec<String>), String> {
+    // This Java idiom obtains the time for each row. Restrict the translation
+    // to the complete idiom so that unrelated Java statements are never lost.
+    static TIMESTAMP: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let timestamp = TIMESTAMP.get_or_init(|| regex::Regex::new(
+        r#"(?s)^\s*var\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*=\s*java\.util\.TimeZone\.getTimeZone\(\s*["'](Asia/Tokyo|Asia/Shanghai)["']\s*\)\s*;\s*var\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*=\s*new\s+java\.text\.SimpleDateFormat\(\s*["']yyyy/MM/dd HH:mm:ss\.SSS["']\s*\)\s*;\s*([A-Za-z_$][A-Za-z0-9_$]*)\.setTimeZone\(\s*([A-Za-z_$][A-Za-z0-9_$]*)\s*\)\s*;\s*([A-Za-z_$][A-Za-z0-9_$]*)\s*=\s*([A-Za-z_$][A-Za-z0-9_$]*)\.format\(\s*new\s+java\.util\.Date\(\s*\)\s*\)\s*;?\s*$"#,
+    )
+    .expect("static timestamp pattern"));
+    if let Some(c) = timestamp.captures(script)
+        && c[1] == c[5]
+        && c[3] == c[4]
+        && c[3] == c[7]
+        && c[1] != c[3]
+        && lex(script).is_ok()
+    {
+        return Ok((
+            vec![Assignment {
+                name: c[6].to_owned(),
+                expr: format!(
+                    "format_date(zoned_time('{}'), 'yyyy/MM/dd HH:mm:ss.SSS')",
+                    &c[2]
+                ),
+            }],
+            Vec::new(),
+        ));
+    }
     let tokens = lex(script)?;
     let mut p = Parser {
         t: tokens,
@@ -91,7 +116,7 @@ enum Tok {
     Word(String),
     Num(String),
     Str(String),
-    Regex(String),
+    Regex(String, bool),
     Op(String),
     /// `;` or a line break.
     Sep,
@@ -163,6 +188,10 @@ fn lex(s: &str) -> Result<Vec<(Tok, usize)>, String> {
                 return Err(format!("line {line}: regex literal is not closed"));
             }
             i += 1;
+            let global = c.get(i) == Some(&'g');
+            if global {
+                i += 1;
+            }
             if c.get(i).is_some_and(char::is_ascii_alphabetic) || pattern.contains("(?") {
                 return Err(format!(
                     "line {line}: regex flags or special groups are not translated"
@@ -170,7 +199,7 @@ fn lex(s: &str) -> Result<Vec<(Tok, usize)>, String> {
             }
             regex::Regex::new(&pattern)
                 .map_err(|e| format!("line {line}: unsupported regex: {e}"))?;
-            out.push((Tok::Regex(pattern), line));
+            out.push((Tok::Regex(pattern, global), line));
         } else if ch == '"' || ch == '\'' {
             let mut v = String::new();
             i += 1;
@@ -245,7 +274,7 @@ fn lex(s: &str) -> Result<Vec<(Tok, usize)>, String> {
 enum E {
     Num(String),
     Str(String),
-    Regex(String),
+    Regex(String, bool),
     Word(String),
     Lit(&'static str),
     Call(String, Vec<E>),
@@ -374,7 +403,7 @@ impl Parser {
         match self.next() {
             Some(Tok::Num(n)) => Ok(E::Num(n)),
             Some(Tok::Str(s)) => Ok(E::Str(s)),
-            Some(Tok::Regex(pattern)) => Ok(E::Regex(pattern)),
+            Some(Tok::Regex(pattern, global)) => Ok(E::Regex(pattern, global)),
             Some(Tok::Op(o)) if o == "(" => {
                 let e = self.expr()?;
                 if self.eat_op(")") { Ok(e) } else { Err(()) }
@@ -394,7 +423,7 @@ impl Parser {
     fn emit_condition(&mut self, e: &E) -> Result<String, String> {
         match e {
             E::Method(value, name, args) if name == "match" => {
-                let [E::Regex(pattern)] = args.as_slice() else {
+                let [E::Regex(pattern, false)] = args.as_slice() else {
                     return Err("a match condition needs a supported regex literal".into());
                 };
                 Ok(format!(
@@ -419,7 +448,7 @@ impl Parser {
         Ok(match e {
             E::Num(n) => (n.clone(), false),
             E::Str(s) => (quote(s)?, true),
-            E::Regex(_) => {
+            E::Regex(_, _) => {
                 return Err("a regex literal is supported only in a match condition".into());
             }
             E::Lit(l) => (l.to_string(), false),
@@ -477,6 +506,13 @@ impl Parser {
             E::Prop(x, p) if p == "length" => (format!("length({})", self.emit(x)?.0), false),
             E::Method(x, m, args) => {
                 let (s, _) = self.emit(x)?;
+                if m == "replace"
+                    && let [E::Regex(pattern, global), E::Str(replacement)] = args.as_slice()
+                    && replacement.is_empty()
+                    && ((*global && pattern == ",") || (!global && pattern == r"\.0$"))
+                {
+                    return Ok((format!("regex_replace({s}, {}, '')", quote(pattern)?), true));
+                }
                 let a = args
                     .iter()
                     .map(|a| self.emit(a).map(|r| r.0))
@@ -529,7 +565,14 @@ impl Parser {
                     "lower" => (one("lower")?, true),
                     "trim" => (one("trim")?, true),
                     "ltrim" | "rtrim" => (one(f)?, true),
-                    "num2str" | "String" => match a.as_slice() {
+                    "String" => match a.as_slice() {
+                        [x] => (
+                            format!("case when {x} is null then 'null' else to_text({x}) end"),
+                            true,
+                        ),
+                        _ => return Err("String needs one argument".into()),
+                    },
+                    "num2str" => match a.as_slice() {
                         [x] => (format!("to_text({x})"), true),
                         _ => return Err(
                             "num2str with a format is not translated; use to_text or format_date"
@@ -597,6 +640,23 @@ fn column(w: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn imports_requested_timestamp_and_numeric_idioms() {
+        let script = r#"var tz = java.util.TimeZone.getTimeZone("Asia/Tokyo");
+var fmt = new java.text.SimpleDateFormat("yyyy/MM/dd HH:mm:ss.SSS");
+fmt.setTimeZone(tz);
+ym = fmt.format(new java.util.Date());"#;
+        let (assignments, _) = super::translate(script).unwrap();
+        assert_eq!(assignments[0].name, "ym");
+        assert_eq!(
+            assignments[0].expr,
+            "format_date(zoned_time('Asia/Tokyo'), 'yyyy/MM/dd HH:mm:ss.SSS')"
+        );
+        let (assignments, _) =
+            super::translate(r#"ym = String(ym).replace(/,/g,"").replace(/\.0$/,"");"#).unwrap();
+        assert!(assignments[0].expr.contains("regex_replace"));
+        assert!(super::translate(r#"ym = String(ym).replace(/a/,"");"#).is_err());
+    }
     use super::*;
 
     fn one(s: &str) -> String {

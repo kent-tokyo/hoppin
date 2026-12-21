@@ -256,6 +256,7 @@ pub struct Func {
     re: Option<Regex>,
     pattern: Option<Vec<Pat>>,
     ranges: Option<Vec<hop_number_range::Rule>>,
+    timezone: Option<chrono_tz::Tz>,
     /// [`Func::data_type`] of the resolved arguments, so that it isn't
     /// worked out again for every row.
     ty: Option<DataType>,
@@ -305,9 +306,15 @@ impl Func {
             re: None,
             pattern: None,
             ranges: None,
+            timezone: None,
             ty: None,
         };
         match f {
+            F::ZonedTime => {
+                if let Some(Expr::Lit(Value::Text(zone))) = args.first() {
+                    func.timezone = zone.parse().ok();
+                }
+            }
             F::HopNumberRange => func.ranges = Some(hop_number_range::compile(args)?),
             F::RegexReplace | F::RegexMatch | F::RegexExtract => {
                 let p = lit(1, "pattern")?;
@@ -962,12 +969,16 @@ impl Func {
             F::Today | F::Now | F::ZonedTime => {
                 use chrono::{Datelike, Timelike};
                 let n = if self.f == F::ZonedTime {
-                    let Some(zone) = text(0)? else {
-                        return Ok(Value::Null);
+                    let zone = match self.timezone {
+                        Some(zone) => zone,
+                        None => {
+                            let Some(zone) = text(0)? else {
+                                return Ok(Value::Null);
+                            };
+                            zone.parse::<chrono_tz::Tz>()
+                                .map_err(|_| format!("zoned_time(): unknown time zone {zone:?}"))?
+                        }
                     };
-                    let zone: chrono_tz::Tz = zone
-                        .parse()
-                        .map_err(|_| format!("zoned_time(): unknown time zone {zone:?}"))?;
                     let instant = if args.len() == 2 {
                         let Some(input) = text(1)? else {
                             return Ok(Value::Null);
@@ -2009,6 +2020,40 @@ mod tests {
 
     fn t(s: &str) -> Value {
         Value::Text(s.into())
+    }
+
+    #[test]
+    fn zoned_time_preserves_constant_and_per_row_timezones() {
+        let instant = "2026-12-20T15:00:00.012Z";
+        assert_eq!(
+            calc(&format!(
+                "format_date(zoned_time('Asia/Tokyo', '{instant}'), 'yyyy/MM/dd HH:mm:ss.SSS')"
+            )),
+            t("2026/12/21 00:00:00.012")
+        );
+        let mut expr = parse(&format!(
+            "format_date(zoned_time(名, '{instant}'), 'yyyy/MM/dd HH:mm:ss.SSS')"
+        ))
+        .unwrap();
+        expr.resolve(&schema()).unwrap();
+        let mut values = row();
+        values[0] = t("Asia/Tokyo");
+        assert_eq!(
+            expr.value(&values).unwrap().into_owned(),
+            t("2026/12/21 00:00:00.012")
+        );
+        values[0] = t("Asia/Shanghai");
+        assert_eq!(
+            expr.value(&values).unwrap().into_owned(),
+            t("2026/12/20 23:00:00.012")
+        );
+        values[0] = t("Invalid/Zone");
+        assert!(
+            expr.value(&values)
+                .unwrap_err()
+                .to_string()
+                .contains("unknown time zone")
+        );
     }
 
     #[test]

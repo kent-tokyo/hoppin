@@ -285,11 +285,17 @@ pub enum ActionKind {
         params: Vec<(String, String)>,
         wait: ChildWait,
         fail_on_rejected: bool,
+        /// Store the successful child's total output row count in this variable.
+        output_count_variable: Option<String>,
+        /// Check that a selected fallback child retains its safety settings.
+        fallback_check: Option<String>,
     },
     /// Publish one already validated local file at a new S3 key.
     PublishS3 {
         file: String,
         to: String,
+        /// Set only after publication succeeds.
+        result_variable: Option<String>,
     },
     /// Runs another workflow.
     Workflow {
@@ -694,10 +700,18 @@ pub fn parse(src: &str) -> Result<WorkflowDef, String> {
 /// `retries`, `retry-wait` and `parallel`; `None` for an unknown type.
 pub fn action_keys(ty: &str) -> Option<&'static [&'static str]> {
     Some(match ty {
-        "pipeline" => &["file", "params", "wait", "timeout-ms", "fail-on-rejected"],
+        "pipeline" => &[
+            "file",
+            "params",
+            "wait",
+            "timeout-ms",
+            "fail-on-rejected",
+            "output-count-variable",
+            "fallback-check",
+        ],
         "workflow" => &["file", "params", "wait", "timeout-ms"],
         "sql" => &["url", "sql", "file", "variables"],
-        "publish-s3" => &["file", "to"],
+        "publish-s3" => &["file", "to", "result-variable"],
         "snowflake-replace-staged" => &["file"],
         "snowflake-warehouse" => &["warehouse", "operation", "size"],
         "file-exists" => &["file", "nonempty", "allow-missing"],
@@ -844,12 +858,30 @@ fn action(t: &Table, i: usize) -> Result<ActionDef, String> {
         }
     };
     let kind = match ty.as_str() {
-        "pipeline" => ActionKind::Pipeline {
-            file: req("file")?,
-            params: params()?,
-            wait: child_wait()?,
-            fail_on_rejected: flag("fail-on-rejected")?,
-        },
+        "pipeline" => {
+            let wait = child_wait()?;
+            let output_count_variable = opt("output-count-variable")?;
+            let fallback_check = opt("fallback-check")?;
+            if fallback_check
+                .as_deref()
+                .is_some_and(|value| !matches!(value, "candidate" | "copy"))
+            {
+                return Err(format!("{what}: fallback-check must be candidate or copy"));
+            }
+            if wait == ChildWait::Detached && output_count_variable.is_some() {
+                return Err(format!(
+                    "{what}: output-count-variable requires waiting for the child"
+                ));
+            }
+            ActionKind::Pipeline {
+                file: req("file")?,
+                params: params()?,
+                wait,
+                fail_on_rejected: flag("fail-on-rejected")?,
+                output_count_variable,
+                fallback_check,
+            }
+        }
         "workflow" => ActionKind::Workflow {
             file: req("file")?,
             params: params()?,
@@ -858,6 +890,7 @@ fn action(t: &Table, i: usize) -> Result<ActionDef, String> {
         "publish-s3" => ActionKind::PublishS3 {
             file: req("file")?,
             to: req("to")?,
+            result_variable: opt("result-variable")?,
         },
         "sql" => {
             let file = opt("file")?;
@@ -1415,6 +1448,20 @@ impl WorkflowDef {
                     {
                         let _ = writeln!(o, "fail-on-rejected = true");
                     }
+                    if let ActionKind::Pipeline {
+                        output_count_variable: Some(name),
+                        ..
+                    } = &a.kind
+                    {
+                        let _ = writeln!(o, "output-count-variable = {}", q(name));
+                    }
+                    if let ActionKind::Pipeline {
+                        fallback_check: Some(role),
+                        ..
+                    } = &a.kind
+                    {
+                        let _ = writeln!(o, "fallback-check = {}", q(role));
+                    }
                     match wait {
                         ChildWait::UntilFinished => {}
                         ChildWait::Detached => {
@@ -1425,8 +1472,15 @@ impl WorkflowDef {
                         }
                     }
                 }
-                ActionKind::PublishS3 { file, to } => {
+                ActionKind::PublishS3 {
+                    file,
+                    to,
+                    result_variable,
+                } => {
                     let _ = writeln!(o, "file = {}\nto = {}", q(file), q(to));
+                    if let Some(name) = result_variable {
+                        let _ = writeln!(o, "result-variable = {}", q(name));
+                    }
                 }
                 ActionKind::Sql {
                     url,
@@ -2074,6 +2128,70 @@ fn lookup(
         .or_else(|| opts.given(name).map(|(v, _)| v))
 }
 
+fn validate_fallback_pipeline(def: &definition::PipelineDef, role: &str) -> Result<(), String> {
+    use definition::StepKind;
+    match role {
+        "candidate" => {
+            let outputs: Vec<_> = def
+                .steps
+                .iter()
+                .filter(|step| step.kind.is_output())
+                .collect();
+            if !def.fail_on_rejected
+                || outputs.len() != 1
+                || !matches!(&outputs[0].kind, StepKind::CsvOutput { file, min_rows, .. }
+                    if file == "${HOPPIN_FALLBACK_OUTPUT}" && *min_rows >= 1)
+                || def.steps.iter().any(|step| {
+                    step.kind.writes()
+                        || matches!(step.kind, StepKind::Http(_) | StepKind::DbQuery(_))
+                })
+            {
+                return Err("fallback candidate does not have the required staged, nonempty and strict CSV output".into());
+            }
+        }
+        "copy" => {
+            let queries: Vec<_> = def
+                .steps
+                .iter()
+                .filter_map(|step| match &step.kind {
+                    StepKind::DbQuery(query) => Some(query),
+                    _ => None,
+                })
+                .collect();
+            if queries.len() != 1
+                || def.steps.iter().any(|step| {
+                    step.kind.is_output()
+                        || matches!(step.kind, StepKind::Http(_))
+                        || (step.kind.writes() && !matches!(step.kind, StepKind::DbQuery(_)))
+                })
+            {
+                return Err(
+                    "fallback COPY pipeline has unexpected output or external actions".into(),
+                );
+            }
+            let query = queries[0];
+            let placeholder = "${HOPPIN_FALLBACK_URI}";
+            let example = "s3://hoppin-fallback-check/run/data.csv";
+            let sql = query.query.replace(placeholder, example);
+            if !query.execute
+                || query.literal_sql
+                || query.query_column.is_some()
+                || !query.params.is_empty()
+                || query.copy_expected_rows.as_deref() != Some("${HOPPIN_FALLBACK_EXPECTED_ROWS}")
+                || query.query.matches(placeholder).count() != 1
+                || crate::db_query::checked_copy_source(&sql).ok() != Some(example)
+            {
+                return Err(
+                    "fallback COPY pipeline does not have the required URI and row-count checks"
+                        .into(),
+                );
+            }
+        }
+        _ => return Err("unknown fallback check".into()),
+    }
+    Ok(())
+}
+
 impl Ctx<'_> {
     fn sub(&self, s: &str) -> Result<String, String> {
         substitute(s, &|n| lookup(&self.values, self.opts, self.run_id, n)).map_err(|missing| {
@@ -2301,9 +2419,14 @@ impl Ctx<'_> {
                 params,
                 wait,
                 fail_on_rejected,
+                output_count_variable,
+                fallback_check,
             } => {
                 let path = self.path(file)?;
                 let def = definition::read(&path)?;
+                if let Some(role) = fallback_check {
+                    validate_fallback_pipeline(&def, role)?;
+                }
                 // A pipeline gets this workflow's values for the parameters
                 // it declares and for the `${NAME}`s it uses without
                 // declaring them (as Hop's variables reach child pipelines).
@@ -2355,6 +2478,7 @@ impl Ctx<'_> {
                     counts.excluded += report.skipped + report.to_false;
                     counts.rejected += report.rejected + report.to_error;
                 }
+                let output_rows = counts.output_rows;
                 self.counts = Some(counts);
                 let r = result?;
                 // The rows it handed on replace the ones before (none when
@@ -2365,6 +2489,13 @@ impl Ctx<'_> {
                     match self.values.iter_mut().find(|(n, _)| n == k) {
                         Some(slot) => slot.1 = v.clone(),
                         None => self.values.push((k.clone(), v.clone())),
+                    }
+                }
+                if let Some(name) = output_count_variable {
+                    let value = output_rows.to_string();
+                    match self.values.iter_mut().find(|(key, _)| key == name) {
+                        Some((_, current)) => *current = value,
+                        None => self.values.push((name.clone(), value)),
                     }
                 }
                 let n = hoppin_core::sql::thousands;
@@ -2505,12 +2636,33 @@ impl Ctx<'_> {
                 .join()
                 .map_err(|_| "the Snowflake side crashed".to_string())?
             }
-            ActionKind::PublishS3 { file, to } => {
+            ActionKind::PublishS3 {
+                file,
+                to,
+                result_variable,
+            } => {
                 let path = self.path(file)?;
                 let location = self.sub(to)?;
+                if result_variable.is_some()
+                    && (location
+                        .chars()
+                        .any(|c| c == '\'' || c == '\\' || c.is_control())
+                        || crate::db_query::checked_copy_source(&format!(
+                            "COPY INTO T FROM '{location}'"
+                        ))
+                        .is_err())
+                {
+                    return Err("published S3 URI cannot be used as a checked COPY source".into());
+                }
                 let remote = crate::remote::Remote::parse(&location)
                     .ok_or("publish-s3 needs an s3:// object URL")??;
                 remote.upload_new(&path)?;
+                if let Some(name) = result_variable {
+                    match self.values.iter_mut().find(|(key, _)| key == name) {
+                        Some((_, value)) => *value = location.clone(),
+                        None => self.values.push((name.clone(), location.clone())),
+                    }
+                }
                 Ok(format!("published {location}"))
             }
             ActionKind::FileExists {
@@ -2834,6 +2986,8 @@ impl Ctx<'_> {
                         params: r.params.clone(),
                         wait: ChildWait::UntilFinished,
                         fail_on_rejected: false,
+                        output_count_variable: None,
+                        fallback_check: None,
                     }
                 };
                 let max = r.max.unwrap_or(MAX_RUNS as u64);
@@ -3489,6 +3643,52 @@ fn notify(url: &str, text: &str, workflow: &str) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fallback_child_checks_reject_changed_output_or_copy() {
+        let candidate = r#"name = "candidate"
+fail-on-rejected = true
+[[steps]]
+name = "source"
+type = "data-grid"
+columns = ["code"]
+rows = [["1"]]
+[[steps]]
+name = "output"
+type = "csv-output"
+file = '${HOPPIN_FALLBACK_OUTPUT}'
+min-rows = 1
+"#;
+        assert!(
+            validate_fallback_pipeline(&definition::parse(candidate).unwrap(), "candidate").is_ok()
+        );
+        let changed = candidate.replace("${HOPPIN_FALLBACK_OUTPUT}", "s3://bucket/old.csv");
+        assert!(
+            validate_fallback_pipeline(&definition::parse(&changed).unwrap(), "candidate").is_err()
+        );
+        let copy = r#"name = "copy"
+[[steps]]
+name = "source"
+type = "data-grid"
+columns = ["trigger"]
+rows = [["1"]]
+[[steps]]
+name = "sql"
+type = "db-query"
+url = "snowflake://"
+query = "COPY INTO T FROM '${HOPPIN_FALLBACK_URI}'"
+execute = true
+copy-expected-rows = "${HOPPIN_FALLBACK_EXPECTED_ROWS}"
+"#;
+        assert!(validate_fallback_pipeline(&definition::parse(copy).unwrap(), "copy").is_ok());
+        let changed = copy.replace("${HOPPIN_FALLBACK_URI}", "s3://bucket/old.csv");
+        assert!(validate_fallback_pipeline(&definition::parse(&changed).unwrap(), "copy").is_err());
+        let changed = copy.replace(
+            "copy-expected-rows = \"${HOPPIN_FALLBACK_EXPECTED_ROWS}\"\n",
+            "",
+        );
+        assert!(validate_fallback_pipeline(&definition::parse(&changed).unwrap(), "copy").is_err());
+    }
 
     #[test]
     fn live_snowflake_sql_action_reports_success_and_failure() {

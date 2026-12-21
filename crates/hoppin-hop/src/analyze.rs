@@ -159,6 +159,8 @@ fn classify_warning(message: &str) -> WarningDetail {
         ("child_timeout_mismatch", "data")
     } else if message.ends_with(crate::import::UNDECLARED_CSV_FIELDS) {
         ("csv_undeclared_fields", "data")
+    } else if message.ends_with("has a value element that RowGenerator does not import; review nullif and set_empty_string") {
+        ("row_generator_value_ignored", "data")
     } else if message.ends_with(": CSV NULL markers, duplicate headers, invalid rows and locale-specific conversions may differ from Hop; verify the input") {
         ("csv_semantics", "data")
     } else if message.contains(": field types or formats for ") && message.ends_with(" are not applied; verify them and add conversions") {
@@ -827,6 +829,7 @@ fn semantic_mismatch(note: &str) -> bool {
     note.ends_with(crate::import::UNDECLARED_CSV_FIELDS)
         || note.ends_with(crate::import_wf::ASYNC_CHILD_NOTE)
         || note.ends_with(crate::import_wf::CHILD_TIMEOUT_NOTE)
+        || note.ends_with("has a value element that RowGenerator does not import; review nullif and set_empty_string")
 }
 
 /// Converts the file as `hoppin hop import` would, without writing

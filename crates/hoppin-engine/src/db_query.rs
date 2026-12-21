@@ -31,6 +31,8 @@ pub struct DbQueryOptions {
     pub single_statement: bool,
     /// Keep Hoppin parameter syntax in the SQL as literal text.
     pub literal_sql: bool,
+    /// If nonempty, load one Snowflake COPY file in a transaction and require this many rows.
+    pub copy_expected_rows: Option<String>,
     /// Output only the query's columns (Hop Table input fed by a step).
     pub drop_input: bool,
     /// With `execute`: columns for the number of rows the statements
@@ -278,6 +280,20 @@ impl DbQuery {
 
 impl Transform for DbQuery {
     fn output_schema(&mut self, input: &Schema) -> Result<Schema, DataError> {
+        if let Some(expected) = self
+            .o
+            .copy_expected_rows
+            .as_deref()
+            .filter(|value| !value.is_empty())
+            && (self.o.url != "snowflake://"
+                || !self.o.execute
+                || self.o.query_column.is_some()
+                || !self.o.params.is_empty()
+                || expected.parse::<u64>().ok().filter(|n| *n > 0).is_none()
+                || checked_copy_source(&self.o.query).is_err())
+        {
+            return Err(self.err(None, "copy-expected-rows requires one direct Snowflake COPY and a positive expected row count".into()));
+        }
         if self.o.single_statement
             && (self.o.url != "snowflake://" || !self.o.execute || !self.o.params.is_empty())
         {
@@ -401,6 +417,31 @@ impl Transform for DbQuery {
                 },
                 None => self.o.query.clone(),
             };
+            if let Some(expected) = self
+                .o
+                .copy_expected_rows
+                .as_deref()
+                .filter(|value| !value.is_empty())
+            {
+                let expected = expected.parse::<u64>().map_err(|_| {
+                    self.err(Some(row.row), "invalid COPY expected row count".into())
+                })?;
+                let (Some(rt), Some(session)) = (&self.rt, &mut self.snowflake) else {
+                    return Err(self.err(Some(row.row), "not connected".into()));
+                };
+                rt.block_on(checked_snowflake_copy(session, &script, expected))
+                    .map_err(|error| {
+                        DataError::new(
+                            Location::default().with_row(row.row),
+                            format!("step `{}` (db-query): {error}", self.step),
+                        )
+                    })?;
+                let mut result = row;
+                if self.o.drop_input {
+                    result.values.clear();
+                }
+                return Ok(Outcome::Keep(result));
+            }
             if self.o.single_statement {
                 let (Some(rt), Some(session)) = (&self.rt, &mut self.snowflake) else {
                     return Err(self.err(Some(row.row), "not connected".into()));
@@ -550,6 +591,176 @@ impl Transform for DbQuery {
     }
 }
 
+/// Return the direct S3 source of a single COPY statement.
+pub fn checked_copy_source(sql: &str) -> Result<&str, String> {
+    let parts = snowflake_statements(sql)?;
+    if parts.len() != 1 || parts[0].1 != 0 {
+        return Err("expected one COPY without bound parameters".into());
+    }
+    let statement = parts[0].0.trim();
+    let upper = statement.to_ascii_uppercase();
+    static PREFIX: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let prefix = PREFIX
+        .get_or_init(|| regex::Regex::new(r"(?i)^COPY\s+INTO\s+").expect("static COPY prefix"));
+    let Some(prefix) = prefix.find(statement) else {
+        return Err("expected a direct COPY from one quoted S3 object".into());
+    };
+    let target = statement[prefix.end()..].trim_start();
+    if statement.contains("--")
+        || statement.contains("/*")
+        || upper.contains("VALIDATION_MODE")
+        || target.starts_with(['@', '\''])
+    {
+        return Err("expected a direct COPY from one quoted S3 object".into());
+    }
+    let bytes = statement.as_bytes();
+    let mut index = 0;
+    let mut from = None;
+    while index < bytes.len() {
+        match bytes[index] {
+            b'\'' | b'"' => {
+                let quote = bytes[index];
+                index += 1;
+                let mut closed = false;
+                while index < bytes.len() {
+                    if bytes[index] == b'\\' && quote == b'\'' {
+                        index += 2;
+                    } else if bytes[index] == quote {
+                        index += 1;
+                        if bytes.get(index) == Some(&quote) {
+                            index += 1;
+                        } else {
+                            closed = true;
+                            break;
+                        }
+                    } else {
+                        index += 1;
+                    }
+                }
+                if !closed {
+                    return Err("COPY contains an unterminated quote".into());
+                }
+            }
+            byte if byte.is_ascii_alphabetic() || byte == b'_' => {
+                let start = index;
+                index += 1;
+                while index < bytes.len()
+                    && (bytes[index].is_ascii_alphanumeric() || bytes[index] == b'_')
+                {
+                    index += 1;
+                }
+                if statement[start..index].eq_ignore_ascii_case("FROM")
+                    && from.replace(index).is_some()
+                {
+                    return Err("COPY has multiple FROM clauses".into());
+                }
+            }
+            _ => index += 1,
+        }
+    }
+    let from = from.ok_or("COPY has no FROM clause")?;
+    let tail = statement[from..].trim_start();
+    let tail = tail
+        .strip_prefix('\'')
+        .ok_or("COPY source must be a quoted S3 URI")?;
+    let end = tail.find('\'').ok_or("COPY source quote is not closed")?;
+    let source = &tail[..end];
+    let object = source
+        .strip_prefix("s3://")
+        .and_then(|uri| uri.split_once('/'))
+        .is_some_and(|(bucket, key)| !bucket.is_empty() && !key.is_empty() && !key.ends_with('/'));
+    if tail.as_bytes().get(end + 1) == Some(&b'\'') || !object || source.contains('\\') {
+        return Err("COPY source must be a direct S3 URI".into());
+    }
+    Ok(source)
+}
+
+fn validate_copy_report(
+    report: &hoppin_snowflake::staged_copy::CopyReport,
+    source: &str,
+    expected: u64,
+) -> Result<(), String> {
+    let [file] = report.files.as_slice() else {
+        return Err(format!(
+            "COPY returned {} files; expected exactly one",
+            report.files.len()
+        ));
+    };
+    let location = source.strip_prefix("s3://").ok_or("invalid COPY source")?;
+    let (_, key) = location.split_once('/').ok_or("invalid COPY source")?;
+    if file.file != source && file.file != location && file.file != key {
+        return Err("COPY result does not identify the published object".into());
+    }
+    if !file.loaded() || file.rows_parsed != file.rows_loaded || file.rows_loaded != expected {
+        return Err(format!(
+            "COPY did not load the expected {expected} rows (parsed {}, loaded {}, errors {}, status {})",
+            file.rows_parsed, file.rows_loaded, file.errors_seen, file.status
+        ));
+    }
+    Ok(())
+}
+
+trait CheckedCopySession {
+    async fn statement(&mut self, sql: &str) -> Result<(), String>;
+    async fn copy_report(
+        &mut self,
+        sql: &str,
+    ) -> Result<(hoppin_snowflake::staged_copy::CopyReport, String), String>;
+}
+
+impl CheckedCopySession for hoppin_snowflake::SnowflakeSession {
+    async fn statement(&mut self, sql: &str) -> Result<(), String> {
+        use hoppin_snowflake::Executor;
+        self.execute(sql).await.map_err(|error| error.to_string())
+    }
+
+    async fn copy_report(
+        &mut self,
+        sql: &str,
+    ) -> Result<(hoppin_snowflake::staged_copy::CopyReport, String), String> {
+        let mut report = hoppin_snowflake::staged_copy::CopyReport::default();
+        let (_, id) = self
+            .copy_query_with_id(sql, &mut report)
+            .await
+            .map_err(|error| {
+                format!(
+                    "COPY failed (query ID {:?}): {}",
+                    error.query_id, error.error
+                )
+            })?;
+        Ok((report, id))
+    }
+}
+
+async fn checked_snowflake_copy(
+    session: &mut impl CheckedCopySession,
+    sql: &str,
+    expected: u64,
+) -> Result<(), String> {
+    let source = checked_copy_source(sql)?;
+    session.statement("BEGIN TRANSACTION").await?;
+    let outcome = match session.copy_report(sql).await {
+        Ok((report, id)) => validate_copy_report(&report, source, expected)
+            .map(|()| id.clone())
+            .map_err(|error| format!("COPY {id}: {error}")),
+        Err(error) => Err(error),
+    };
+    let id = match outcome {
+        Ok(id) => id,
+        Err(error) => {
+            return match session.statement("ROLLBACK").await {
+                Ok(()) => Err(error),
+                Err(rollback) => Err(format!("{error}; rollback failed: {rollback}")),
+            };
+        }
+    };
+    session
+        .statement("COMMIT")
+        .await
+        .map_err(|error| format!("COPY {id}: commit failed; outcome may be unknown: {error}"))?;
+    Ok(())
+}
+
 /// The statements of a script: split on `;` outside quotes and comments,
 /// blanks left out.
 fn statements(sql: &str) -> Vec<&str> {
@@ -603,6 +814,144 @@ fn snowflake_statements(sql: &str) -> Result<Vec<(&str, usize)>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn checked_copy_requires_the_published_file_and_exact_count() {
+        let source = "s3://bucket/runs/123/data.csv";
+        let sql = format!("COPY INTO T FROM '{source}' FILE_FORMAT = (TYPE = CSV)");
+        assert_eq!(checked_copy_source(&sql).unwrap(), source);
+        assert_eq!(
+            checked_copy_source(&format!("COPY INTO \"DB\".\"T\"\nFROM\n'{source}'")).unwrap(),
+            source
+        );
+        assert!(checked_copy_source(&format!("DELETE FROM T; {sql}")).is_err());
+        assert!(
+            checked_copy_source(&format!("COPY INTO \"x FROM '{source}'\" FROM @other")).is_err()
+        );
+        assert!(
+            checked_copy_source(&format!("COPY INTO T FROM @other -- FROM '{source}'")).is_err()
+        );
+        let mut report = hoppin_snowflake::staged_copy::CopyReport::default();
+        assert!(validate_copy_report(&report, source, 2).is_err());
+        report
+            .files
+            .push(hoppin_snowflake::staged_copy::FileResult {
+                file: source.into(),
+                status: "LOADED".into(),
+                rows_parsed: 2,
+                rows_loaded: 2,
+                errors_seen: 0,
+                first_error: None,
+            });
+        assert!(validate_copy_report(&report, source, 2).is_ok());
+        assert!(validate_copy_report(&report, source, 3).is_err());
+        report.files[0].rows_parsed = 3;
+        assert!(validate_copy_report(&report, source, 2).is_err());
+        report.files[0].rows_parsed = 2;
+        report.files[0].errors_seen = 1;
+        assert!(validate_copy_report(&report, source, 2).is_err());
+        report.files[0].errors_seen = 0;
+        report.files[0].file = "s3://other/runs/123/data.csv".into();
+        assert!(validate_copy_report(&report, source, 2).is_err());
+        report.files[0].file = "runs/123/data.csv".into();
+        assert!(validate_copy_report(&report, source, 2).is_ok());
+        report.files[0].status = "SKIPPED".into();
+        assert!(validate_copy_report(&report, source, 2).is_err());
+        report.files[0].status = "PARTIALLY_LOADED".into();
+        assert!(validate_copy_report(&report, source, 2).is_err());
+        report.files[0].status = "LOADED".into();
+        report
+            .files
+            .push(hoppin_snowflake::staged_copy::FileResult {
+                file: "runs/123/extra.csv".into(),
+                status: "LOADED".into(),
+                rows_parsed: 1,
+                rows_loaded: 1,
+                errors_seen: 0,
+                first_error: None,
+            });
+        assert!(validate_copy_report(&report, source, 2).is_err());
+    }
+
+    #[test]
+    fn checked_copy_commits_only_the_matching_complete_file() {
+        struct Mock {
+            calls: Vec<String>,
+            rows: Option<u64>,
+            copy_error: bool,
+            commit_error: bool,
+        }
+        impl CheckedCopySession for Mock {
+            async fn statement(&mut self, sql: &str) -> Result<(), String> {
+                self.calls.push(sql.into());
+                if sql == "COMMIT" && self.commit_error {
+                    Err("commit error".into())
+                } else {
+                    Ok(())
+                }
+            }
+            async fn copy_report(
+                &mut self,
+                _sql: &str,
+            ) -> Result<(hoppin_snowflake::staged_copy::CopyReport, String), String> {
+                self.calls.push("COPY".into());
+                if self.copy_error {
+                    return Err("COPY failed (query ID q1)".into());
+                }
+                let mut report = hoppin_snowflake::staged_copy::CopyReport::default();
+                if let Some(rows) = self.rows {
+                    report
+                        .files
+                        .push(hoppin_snowflake::staged_copy::FileResult {
+                            file: "s3://bucket/runs/123/data.csv".into(),
+                            status: "LOADED".into(),
+                            rows_parsed: rows,
+                            rows_loaded: rows,
+                            errors_seen: 0,
+                            first_error: None,
+                        });
+                }
+                Ok((report, "q1".into()))
+            }
+        }
+        let sql = "COPY INTO T FROM 's3://bucket/runs/123/data.csv'";
+        let rt = crate::db_step::runtime().unwrap();
+        for (rows, copy_error, expected, success) in [
+            (Some(2), false, 2, true),
+            (Some(0), false, 2, false),
+            (Some(1), false, 2, false),
+            (None, false, 2, false),
+            (Some(2), true, 2, false),
+        ] {
+            let mut mock = Mock {
+                calls: Vec::new(),
+                rows,
+                copy_error,
+                commit_error: false,
+            };
+            let result = rt.block_on(checked_snowflake_copy(&mut mock, sql, expected));
+            assert_eq!(result.is_ok(), success, "{result:?}");
+            assert_eq!(
+                mock.calls,
+                [
+                    "BEGIN TRANSACTION",
+                    "COPY",
+                    if success { "COMMIT" } else { "ROLLBACK" }
+                ]
+            );
+        }
+        let mut mock = Mock {
+            calls: Vec::new(),
+            rows: Some(2),
+            copy_error: false,
+            commit_error: true,
+        };
+        let error = rt
+            .block_on(checked_snowflake_copy(&mut mock, sql, 2))
+            .unwrap_err();
+        assert!(error.contains("outcome may be unknown"), "{error}");
+        assert_eq!(mock.calls, ["BEGIN TRANSACTION", "COPY", "COMMIT"]);
+    }
 
     #[test]
     fn snowflake_script_splits_between_statements_only() {

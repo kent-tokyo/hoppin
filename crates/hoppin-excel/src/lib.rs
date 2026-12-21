@@ -107,6 +107,8 @@ impl FromStr for HeaderRow {
 /// Options for [`ExcelReader`].
 #[derive(Clone, Default)]
 pub struct ExcelOptions {
+    /// Use Calamine directly for XLSX files instead of the default row reader.
+    pub xlsx_calamine: bool,
     /// `None`: the first sheet.
     pub sheet: Option<SheetRef>,
     pub header: HeaderRow,
@@ -157,6 +159,9 @@ impl fmt::Debug for ExcelOptions {
             .field("merged", &self.merged)
             .field("skip_hidden", &self.skip_hidden)
             .field("max_memory", &self.max_memory);
+        if self.xlsx_calamine {
+            d.field("xlsx_calamine", &true);
+        }
         if let Some(r) = &self.range {
             d.field("range", r);
         }

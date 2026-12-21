@@ -30,7 +30,16 @@ pub struct Imported {
 /// Imports `path`. `env_files`: Hop environment files whose variables
 /// become parameters (like the project's own variables).
 pub fn import(path: &Path, env_files: &[std::path::PathBuf]) -> Result<Imported, String> {
-    let file = HopFile::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    import_with_generator_values(path, env_files, false)
+}
+
+/// Import legacy generators whose string constants are stored in `value`.
+pub fn import_with_generator_values(
+    path: &Path,
+    env_files: &[std::path::PathBuf],
+    generator_values: bool,
+) -> Result<Imported, String> {
+    let mut file = HopFile::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
     if file.kind != Kind::Pipeline {
         return Err(format!(
             "{} is a workflow; workflows come with the workflow engine (roadmap Phase 4). Import its pipelines one by one",
@@ -47,7 +56,63 @@ pub fn import(path: &Path, env_files: &[std::path::PathBuf]) -> Result<Imported,
         .ok()
         .and_then(|p| p.parent().map(Path::to_path_buf))
         .unwrap_or_default();
-    convert(&file, &project, &folder, &env_vars)
+    let mut notes = Vec::new();
+    if generator_values {
+        for step in &mut file.steps {
+            if step.type_id != "RowGenerator" {
+                continue;
+            }
+            let Some(fields) = step
+                .element
+                .children
+                .iter_mut()
+                .find(|e| e.name == "fields")
+            else {
+                continue;
+            };
+            for field in fields.children.iter_mut().filter(|e| e.name == "field") {
+                let Some(value) = field.raw_text_of("value").map(str::to_owned) else {
+                    continue;
+                };
+                let name = field.text_of("name").unwrap_or("(unnamed)").to_owned();
+                if !matches!(field.text_of("type"), None | Some("String") | Some("None")) {
+                    return Err(format!(
+                        "{}: field `{name}` uses value with a non-string type; review the source",
+                        step.name
+                    ));
+                }
+                let explicit_empty = field.text_of("set_empty_string").is_some_and(|v| {
+                    matches!(v.to_ascii_lowercase().as_str(), "y" | "yes" | "true")
+                });
+                let existing = field.raw_text_of("nullif");
+                if explicit_empty || existing.is_some_and(|v| v != value) {
+                    return Err(format!(
+                        "{}: field `{name}` has conflicting value, nullif or set_empty_string settings; review the source",
+                        step.name
+                    ));
+                }
+                if existing.is_none() {
+                    if let Some(nullif) = field.children.iter_mut().find(|e| e.name == "nullif") {
+                        nullif.text = value;
+                    } else {
+                        field.children.push(Element {
+                            name: "nullif".into(),
+                            text: value,
+                            ..Default::default()
+                        });
+                    }
+                    notes.push(format!(
+                        "{}: field `{name}` uses the legacy value element",
+                        step.name
+                    ));
+                }
+                field.children.retain(|e| e.name != "value");
+            }
+        }
+    }
+    let mut imported = convert(&file, &project, &folder, &env_vars)?;
+    imported.notes.extend(notes);
+    Ok(imported)
 }
 
 pub(crate) fn environment_values(path: &Path) -> Result<Vec<(String, String)>, String> {
@@ -189,12 +254,27 @@ pub fn convert(
                         _ => description.to_string(),
                     });
                 }
-                for w in v.windows(2) {
-                    hops.push(HopDef {
-                        from: w[0].name.clone(),
-                        to: w[1].name.clone(),
-                        when: Route::Rows,
-                    });
+                if s.type_id == "ScriptValueMod"
+                    && v.len() == 3
+                    && matches!(v[0].kind, StepKind::Filter { .. })
+                    && matches!(v[1].kind, StepKind::Abort { .. })
+                    && matches!(v[2].kind, StepKind::Pass)
+                {
+                    for (target, route) in [(&v[1], Route::True), (&v[2], Route::False)] {
+                        hops.push(HopDef {
+                            from: v[0].name.clone(),
+                            to: target.name.clone(),
+                            when: route,
+                        });
+                    }
+                } else {
+                    for w in v.windows(2) {
+                        hops.push(HopDef {
+                            from: w[0].name.clone(),
+                            to: w[1].name.clone(),
+                            when: Route::Rows,
+                        });
+                    }
                 }
                 spans.insert(s.name.as_str(), (first, main, last));
                 steps.append(&mut v);
@@ -475,6 +555,7 @@ pub fn convert(
         definition: PipelineDef {
             name: file.name.clone(),
             description: None,
+            fail_on_rejected: false,
             parameters,
             steps,
             hops,
@@ -1803,10 +1884,13 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
             if ty != "CSV" {
                 return Err(format!("file type {ty} (fixed width) is not supported yet"));
             }
-            if e.raw_text_of("escapechar")
-                .is_some_and(|value| !value.is_empty())
-            {
-                return Err("TextFileInput escapechar is not carried over; verify the escape character and quoted records".into());
+            if let Some(escape) = e.raw_text_of("escapechar") {
+                let encoding = e.text_of("encoding").unwrap_or("");
+                if escape == "␛" && encoding.eq_ignore_ascii_case("Windows-31J") {
+                    note("the configured escape character U+241B cannot occur in Windows-31J input; quoted records use the standard CSV rules".into());
+                } else {
+                    return Err("TextFileInput escapechar is not carried over; verify the escape character and quoted records".into());
+                }
             }
             let record_count = |key: &str| -> Result<usize, String> {
                 e.text_of(key).map_or(Ok(1), |value| {
@@ -2084,12 +2168,18 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
             if file.contains("/**/") {
                 note("recursive input is local and sorted by path; symbolic links are skipped, no matches are an error, and Hop's ordering may differ".into());
             }
-            if let Some(engine) = e
+            let engine = e
                 .text_of("spreadsheet_type")
-                .or_else(|| e.text_of("excel_type"))
-            {
+                .or_else(|| e.text_of("excel_type"));
+            let xlsx_calamine = engine == Some("POI");
+            if let Some(engine) = engine {
                 note(format!(
-                    "Excel reader {engine}: POI and SAX_POI both use Hoppin's Excel reader; review fallback behavior"
+                    "Excel reader {engine}: XLSX uses {}; other Excel formats use Hoppin's format-specific reader; compare results with Hop",
+                    if xlsx_calamine {
+                        "Calamine"
+                    } else {
+                        "the default row reader with Calamine fallback"
+                    }
                 ));
             }
             if yes(e, "stop_on_empty") == Some(true) {
@@ -2139,6 +2229,7 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
             one(StepKind::ExcelInput {
                 headers: Vec::new(),
                 file,
+                xlsx_calamine,
                 sheet,
                 header_row: Some(if header { row } else { 0 }),
                 range,
@@ -5393,6 +5484,7 @@ fn rest(s: &Step, note: &mut dyn FnMut(String)) -> Result<Vec<StepDef>, String> 
             read_timeout_ms: timeout("readTimeout")?,
             no_retry: true,
             hide_endpoint: true,
+            fail_on_error: false,
         })),
         note: None,
     }])
@@ -5547,6 +5639,46 @@ fn script_values(s: &Step, note: &mut dyn FnMut(String)) -> Result<Vec<StepDef>,
         }
     }
     let script = script.ok_or("no script is set")?;
+    static NULL_CHECK: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let null_check = NULL_CHECK.get_or_init(|| regex::Regex::new(
+        r#"(?s)^\s*var\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*=\s*rowMeta\.indexOfValue\(\s*["']([^"']+)["']\s*\)\s*;\s*if\s*\(\s*row\[\s*([A-Za-z_$][A-Za-z0-9_$]*)\s*\]\s*==\s*null\s*\)\s*\{\s*pipeline_Status\s*=\s*ERROR_PIPELINE\s*;?\s*\}\s*;?\s*$"#,
+    ).expect("static row check pattern"));
+    if let Some(c) = null_check.captures(&script)
+        && c[1] == c[3]
+        && e.child("fields").is_none_or(|fields| {
+            fields.children_named("field").all(|field| {
+                let name = field.text_of("name");
+                yes(field, "replace") == Some(true)
+                    && field
+                        .text_of("rename")
+                        .is_none_or(|rename| Some(rename) == name)
+                    && matches!(field.text_of("type"), None | Some("String") | Some("None"))
+            })
+        })
+    {
+        return Ok(vec![
+            StepDef {
+                name: named(&s.name, "null check"),
+                kind: StepKind::Filter {
+                    condition: format!("{} is null", column(&c[2])),
+                },
+                note: None,
+            },
+            StepDef {
+                name: named(&s.name, "error"),
+                kind: StepKind::Abort {
+                    threshold: 0,
+                    message: Some("ScriptValueMod set ERROR_PIPELINE".into()),
+                },
+                note: None,
+            },
+            StepDef {
+                name: s.name.clone(),
+                kind: StepKind::Pass,
+                note: None,
+            },
+        ]);
+    }
     let (assignments, notes) = crate::js::translate(&script)?;
     for n in notes {
         note(n);
