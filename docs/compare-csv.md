@@ -1,6 +1,6 @@
 # Comparing CSV outputs
 
-`hoppin compare-csv` compares two UTF-8 CSV files by parsed field values. It does not modify either file:
+`hoppin compare-csv` compares two CSV files by parsed field values, using UTF-8 by default. It does not modify either file:
 
 ```sh
 hoppin compare-csv before.csv after.csv
@@ -29,3 +29,13 @@ hoppin compare-csv --key region --key id --sorted before.csv after.csv
 Both files must be in ascending lexicographic order by the selected key fields, compared as exact UTF-8 strings (not as numbers or using a locale). Empty and NULL keys and out-of-order keys are errors, including after the other file has ended. Duplicate keys are reported in JSON mode and are errors in text mode. Memory is bounded by the largest records, keys and the capped report; it does not depend on the number of rows. Use the indexed mode for unsorted inputs.
 
 `--numeric amount` compares only the named column as a formatted number; other columns, including keys, remain exact text. Repeat the option for additional numeric columns. `--null-token NULL` counts the token per column and treats it as NULL; it does not make an empty value or the string `NULL` special unless configured. `--strict-numeric` requires at least one numeric column and fails if a non-NULL value cannot be parsed, even when the same invalid value appears on both sides. These options work in ordered, indexed and sorted modes. Negative and positive zero compare equally in numeric columns. The numeric parser rejects leading-zero integers such as `00123`; use exact text for codes and validate numeric input formats before enabling strict mode.
+
+## Migration comparison policies
+
+`--before-encoding Windows-31J --after-encoding utf-8` selects each input encoding explicitly. UTF-16LE/BE and other Hoppin encodings are also accepted. Legacy input is decoded incrementally and malformed byte sequences cause an error; no characters are replaced. Input encoding is not guessed. A BOM for the selected Unicode encoding is removed; a Unicode BOM that conflicts with a declared UTF-16 byte order is rejected.
+
+By default `--null-token VALUE` uses one marker for every column on both sides. Repeat `--null-column COLUMN BEFORE AFTER` to override a column with different markers on each side; quote an empty marker as `''` in the shell. `--null-before-column COLUMN TOKEN` and `--null-after-column COLUMN TOKEN` assign a marker to just one side, leaving the other with no NULL marker. `--literal-column COLUMN` makes both sides literal for that column, even when a global marker is set. These options override the global marker for the entire column; repeated or unknown column rules are errors. A NULL on one side never equals a literal on the other, even if their text is identical. A configured NULL key is an error.
+
+`--required-column COLUMN` rejects an empty field or a configured NULL in either input, including rows that lack a matching key; whitespace by itself is not empty. Repeat it for multiple fields. `--ignore-column COLUMN` excludes only that column's values from equality and lists it in `ignored_columns` in JSON and in text output. NULL counts still include ignored fields. Key and numeric columns cannot also be ignored; headers still have to match in order. Repeated, missing or ambiguous column names are errors.
+
+`--min-rows N` fails when either input has fewer than N data rows. If headers differ, the command reports the header difference without reading row counts. `--no-temp-data` prevents the disk-backed keyed mode: use `--sorted` for a streaming keyed comparison, or compare in input order. It avoids Hoppin's temporary SQLite index, not operating-system file caches. `--max-details N` limits reported differences to 0–20 without changing the difference count or exit status. It is an output limit; at most 20 details are still retained internally. `--summary-only` takes precedence and removes all details.
