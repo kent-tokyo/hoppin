@@ -12,3 +12,9 @@ The files need headers with the same names in the same order. Header differences
 The command reads records incrementally and retains at most one record from each file plus the report; memory use still depends on the largest record and headers. It counts differing fields and missing records, reporting at most 20 details. Values and column names in details are shortened to 200 Unicode characters, but full values are compared. Text output includes a summary followed by JSON detail lines; `--json` returns one JSON object with counts, details, and truncation flags. Reports can contain data from the files: handle them accordingly.
 
 The default delimiter is comma; `--delimiter tab` selects tab, or supply one ASCII character other than a quote, newline, or NUL. Both files use the same delimiter. Use `--` before file names that start with `-`. Exit status is 0 for equal files, 2 for differences, and 1 for invalid arguments, unreadable files, invalid UTF-8 or incompatible record widths. Errors are written to stderr even with `--json`.
+
+## Compare by key
+
+Use `hoppin compare-csv --key id before.csv after.csv` when row order may differ. Repeat `--key` for a composite key. Every selected header must be unique, and every key component must be nonempty. Duplicate keys in either file are errors. Values are compared exactly as text, and unmatched keys count as missing rows.
+
+The command builds a temporary disk-backed SQLite index and removes it on normal completion or a reported error. An abrupt process termination can leave a directory named `hoppin-compare-csv-*` in the system temporary directory. Remove it after confirming the comparison is no longer running. Allow temporary disk space proportional to the inputs. The temporary index and the difference report can contain sensitive data. This is a local CLI operation.
