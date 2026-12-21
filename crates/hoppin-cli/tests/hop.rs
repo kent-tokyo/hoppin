@@ -30,7 +30,8 @@ fn analyze_text() {
         "{out}"
     );
     assert!(
-        out.contains("pipelines/01-load-sales.hpl  [Ready]"),
+        out.contains("pipelines/01-load-sales.hpl  [Ready with warnings]")
+            && out.contains("Excel reader SAX_POI"),
         "{out}"
     );
     assert!(
