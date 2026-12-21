@@ -27,6 +27,16 @@ pub struct Imported {
     pub notes: Vec<String>,
 }
 
+/// Explicit, fingerprinted replacement of one reviewed row script.
+#[derive(Debug, Clone)]
+pub struct YearGuardOverride {
+    pub step: String,
+    pub script_sha256: String,
+    pub field: String,
+    pub year: String,
+    pub footer_values: Vec<String>,
+}
+
 /// Imports `path`. `env_files`: Hop environment files whose variables
 /// become parameters (like the project's own variables).
 pub fn import(path: &Path, env_files: &[std::path::PathBuf]) -> Result<Imported, String> {
@@ -38,6 +48,15 @@ pub fn import_with_generator_values(
     path: &Path,
     env_files: &[std::path::PathBuf],
     generator_values: bool,
+) -> Result<Imported, String> {
+    import_with_year_guards(path, env_files, generator_values, &[])
+}
+
+pub fn import_with_year_guards(
+    path: &Path,
+    env_files: &[std::path::PathBuf],
+    generator_values: bool,
+    guards: &[YearGuardOverride],
 ) -> Result<Imported, String> {
     let mut file = HopFile::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
     if file.kind != Kind::Pipeline {
@@ -110,9 +129,142 @@ pub fn import_with_generator_values(
             }
         }
     }
-    let mut imported = convert(&file, &project, &folder, &env_vars)?;
+    validate_year_guards(&file, guards)?;
+    let mut imported = convert_with_year_guards(&file, &project, &folder, &env_vars, guards)?;
     imported.notes.extend(notes);
     Ok(imported)
+}
+
+/// Return only the fingerprint of the reviewed row script; never its contents.
+pub fn year_guard_fingerprint(file: &HopFile, step_name: &str) -> Result<String, String> {
+    use sha2::{Digest, Sha256};
+    let steps: Vec<_> = file
+        .steps
+        .iter()
+        .filter(|step| step.name == step_name)
+        .collect();
+    if steps.len() != 1 || steps[0].type_id != "ScriptValueMod" {
+        return Err(format!(
+            "{}: year guard needs exactly one ScriptValueMod",
+            step_name
+        ));
+    }
+    if file.steps.len() > 1
+        && !file
+            .enabled_hops()
+            .any(|hop| hop.from == step_name || hop.to == step_name)
+    {
+        return Err(format!(
+            "{}: year guard targets an unconnected step",
+            step_name
+        ));
+    }
+    let step = steps[0];
+    if step.element.children_named("jsScripts").count() != 1
+        || step.element.children_named("fields").count() > 1
+    {
+        return Err(format!(
+            "{}: year guard needs unique script and field sections",
+            step_name
+        ));
+    }
+    if !step.element.child("fields").is_none_or(|fields| {
+        fields.children_named("field").all(|field| {
+            let name = field.text_of("name");
+            ["name", "type", "replace", "rename", "length", "precision"]
+                .iter()
+                .all(|key| field.children_named(key).count() <= 1)
+                && name.is_some()
+                && ["length", "precision"]
+                    .iter()
+                    .all(|key| field.text_of(key).is_none_or(|value| value == "-1"))
+                && yes(field, "replace") == Some(true)
+                && field
+                    .text_of("rename")
+                    .is_none_or(|rename| Some(rename) == name)
+                && matches!(field.text_of("type"), None | Some("String") | Some("None"))
+        })
+    }) {
+        return Err(format!(
+            "{}: year guard does not support field additions, renames or casts",
+            step_name
+        ));
+    }
+    if step
+        .element
+        .child("jsScripts")
+        .is_some_and(|group| group.children.iter().any(|child| child.name != "jsScript"))
+    {
+        return Err(format!(
+            "{}: year guard has an unknown script entry",
+            step_name
+        ));
+    }
+    let scripts: Vec<_> = step
+        .element
+        .child("jsScripts")
+        .into_iter()
+        .flat_map(|group| group.children_named("jsScript"))
+        .collect();
+    let rows: Vec<_> = scripts
+        .iter()
+        .filter(|script| script.text_of("jsScript_type") == Some("0"))
+        .collect();
+    if rows.len() != 1
+        || scripts.iter().any(|script| {
+            script.children_named("jsScript_type").count() != 1
+                || script.children_named("jsScript_script").count() > 1
+                || script
+                    .child("jsScript_script")
+                    .is_some_and(|node| !node.children.is_empty())
+                || !matches!(script.text_of("jsScript_type"), Some("0" | "1" | "2"))
+                || (matches!(script.text_of("jsScript_type"), Some("1" | "2"))
+                    && script
+                        .raw_text_of("jsScript_script")
+                        .is_some_and(|text| !text.trim().is_empty()))
+        })
+    {
+        return Err(format!(
+            "{}: year guard needs one row script and no start/end scripts",
+            step_name
+        ));
+    }
+    let script = rows[0]
+        .raw_text_of("jsScript_script")
+        .ok_or_else(|| format!("{}: year guard row script is empty", step_name))?;
+    let digest = Sha256::digest(script.as_bytes());
+    let digest: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
+    Ok(digest)
+}
+
+fn validate_year_guards(file: &HopFile, guards: &[YearGuardOverride]) -> Result<(), String> {
+    let mut names = std::collections::BTreeSet::new();
+    for guard in guards {
+        if !names.insert(&guard.step) {
+            return Err("duplicate year guard step".into());
+        }
+        let digest = year_guard_fingerprint(file, &guard.step)?;
+        if !digest.eq_ignore_ascii_case(&guard.script_sha256) {
+            return Err(format!(
+                "{}: year guard script fingerprint does not match",
+                guard.step
+            ));
+        }
+        if guard.field.is_empty() || guard.field.contains("${") {
+            return Err("year guard field must be a fixed column name".into());
+        }
+        hoppin_engine::hop_year_guard::validate_year_spec(&guard.year)?;
+        let unique: std::collections::BTreeSet<_> = guard.footer_values.iter().collect();
+        if unique.len() != guard.footer_values.len()
+            || guard
+                .footer_values
+                .iter()
+                .any(|v| v.is_empty() || v.contains("${"))
+        {
+            return Err("year guard footer values must be distinct nonempty literals".into());
+        }
+    }
+    Ok(())
 }
 
 pub(crate) fn environment_values(path: &Path) -> Result<Vec<(String, String)>, String> {
@@ -145,6 +297,16 @@ pub fn convert(
     project: &Project,
     folder: &Path,
     env_values: &[(String, String)],
+) -> Result<Imported, String> {
+    convert_with_year_guards(file, project, folder, env_values, &[])
+}
+
+fn convert_with_year_guards(
+    file: &HopFile,
+    project: &Project,
+    folder: &Path,
+    env_values: &[(String, String)],
+    guards: &[YearGuardOverride],
 ) -> Result<Imported, String> {
     let mut notes = Vec::new();
     let folded = fold_file_names(file, &mut notes);
@@ -214,7 +376,21 @@ pub fn convert(
     let mut hops: Vec<HopDef> = Vec::new();
     let mut layout = Vec::new();
     for s in order {
-        match step(s, &mut notes, &mut db).map(split_repeated) {
+        let converted = if let Some(guard) = guards.iter().find(|guard| guard.step == s.name) {
+            notes.push(format!("{}: reviewed JavaScript is replaced by the selected strict year guard; field `{}`, year `{}`, {} footer markers; valid other years and listed footer rows are skipped, missing or invalid dates fail; verify changed behavior", s.name, guard.field, guard.year, guard.footer_values.len()));
+            Ok(vec![StepDef {
+                name: s.name.clone(),
+                kind: StepKind::HopYearGuard {
+                    field: guard.field.clone(),
+                    year: guard.year.clone(),
+                    footer_values: guard.footer_values.clone(),
+                },
+                note: None,
+            }])
+        } else {
+            step(s, &mut notes, &mut db)
+        };
+        match converted.map(split_repeated) {
             Ok(mut v) => {
                 let replaces_empty_row = s.type_id == "SystemInfo"
                     && s.element.child("fields").is_some_and(|fields| {

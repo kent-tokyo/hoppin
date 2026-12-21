@@ -21,6 +21,7 @@ mod format_opts;
 mod git_cmd;
 mod hop_cmd;
 mod hop_fallback;
+mod hop_year_policy;
 mod kettle_cmd;
 mod load_columns;
 mod mcp;

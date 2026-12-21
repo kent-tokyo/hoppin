@@ -479,3 +479,32 @@ fn row_status_mixed_file_preserves_old_output_on_late_error() {
     );
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn reviewed_script_fingerprint_rejects_unreviewed_extra_scripts_and_fields() {
+    let xml = r#"<pipeline><info><name>p</name></info><order><hop><from>source</from><to>check</to><enabled>Y</enabled></hop></order>
+      <transform><name>source</name><type>RowGenerator</type><limit>1</limit></transform>
+      <transform><name>check</name><type>ScriptValueMod</type><jsScripts><jsScript><jsScript_type>0</jsScript_type><jsScript_script>private row script</jsScript_script></jsScript>EXTRA</jsScripts>FIELDS</transform></pipeline>"#;
+    let fingerprint = |xml: String| {
+        let file = HopFile::parse(xml.as_bytes()).unwrap();
+        import::year_guard_fingerprint(&file, "check")
+    };
+    let clean = xml.replace("EXTRA", "").replace("FIELDS", "<fields/>");
+    let digest = fingerprint(clean.clone()).unwrap();
+    assert_eq!(digest.len(), 64);
+    assert!(!digest.contains("private"));
+    for changed in [
+        xml.replace("EXTRA", "<jsScript><jsScript_type>1</jsScript_type><jsScript_script>private init</jsScript_script></jsScript>").replace("FIELDS", "<fields/>"),
+        xml.replace("EXTRA", "<jsScript><jsScript_type>0</jsScript_type><jsScript_script>private second</jsScript_script></jsScript>").replace("FIELDS", "<fields/>"),
+        xml.replace("EXTRA", "").replace("FIELDS", "<fields><field><name>new</name><type>String</type><replace>N</replace></field></fields>"),
+        xml.replace("EXTRA", "").replace("FIELDS", "<fields><field><name>ymd</name><type>String</type><length>10</length><replace>Y</replace></field></fields>"),
+        xml.replace("EXTRA", "").replace("FIELDS", "<fields><field><replace>Y</replace></field></fields>"),
+        clean.replace("</jsScripts>", "</jsScripts><jsScripts><jsScript><jsScript_type>1</jsScript_type><jsScript_script>private</jsScript_script></jsScript></jsScripts>"),
+        clean.replace("<jsScript_type>0</jsScript_type>", "<jsScript_type>0</jsScript_type><jsScript_type>1</jsScript_type>"),
+        clean.replace("<fields/>", "<fields/><fields/>"),
+        clean.replace("<enabled>Y</enabled>", "<enabled>N</enabled>"),
+    ] {
+        let error = fingerprint(changed).unwrap_err();
+        assert!(!error.contains("private"), "{error}");
+    }
+}

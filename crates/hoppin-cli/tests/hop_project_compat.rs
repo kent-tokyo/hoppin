@@ -64,6 +64,369 @@ fn read_json(output: &Output) -> serde_json::Value {
 }
 
 #[test]
+fn reviewed_year_policy_checks_dates_and_propagates_failures() {
+    use sha2::{Digest, Sha256};
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    std::fs::write(dir.join("project-config.json"), "{}").unwrap();
+    std::fs::write(dir.join("ready.flag"), "").unwrap();
+    std::fs::write(dir.join("sample_workflow.hwf"), FLOW).unwrap();
+    // The reviewed source may contain unsupported Java calls. It is replaced
+    // only because the user selected this exact row script and behavior.
+    let script = "  var old = java.lang.System.currentTimeMillis();\n";
+    let xml = r#"<pipeline><info><name>sample</name></info><order>
+    <hop><from>source</from><to>check</to><enabled>Y</enabled></hop><hop><from>check</from><to>output</to><enabled>Y</enabled></hop></order>
+    <transform><name>source</name><type>CSVInput</type><filename>input.csv</filename><header>Y</header><separator>,</separator><encoding>UTF-8</encoding>
+      <fields><field><name>label</name><type>String</type></field><field><name>ymd</name><type>String</type></field></fields></transform>
+    <transform><name>check</name><type>ScriptValueMod</type><jsScripts><jsScript><jsScript_type>0</jsScript_type><jsScript_script><![CDATA[SCRIPT]]></jsScript_script></jsScript></jsScripts><fields/></transform>
+    <transform><name>output</name><type>TextFileOutput</type><separator>,</separator><header>Y</header><file><name>sample-output.csv</name><extention/></file></transform></pipeline>"#.replace("SCRIPT", script);
+    std::fs::write(dir.join("sample.hpl"), &xml).unwrap();
+    let hash: String = Sha256::digest(script.as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    let fingerprint = cli(
+        dir,
+        &[
+            "hop",
+            "script-fingerprint",
+            "--step",
+            "check",
+            "--json",
+            "sample.hpl",
+        ],
+    );
+    assert!(
+        fingerprint.status.success(),
+        "{}",
+        String::from_utf8_lossy(&fingerprint.stderr)
+    );
+    let fingerprint = read_json(&fingerprint);
+    assert_eq!(fingerprint["script_sha256"], hash);
+    assert!(!fingerprint.to_string().contains(script));
+    let policy = serde_json::json!({"overrides":[{"pipeline":"sample.hpl","step":"check","script_sha256":hash,"field":"ymd","year":"${TARGET_YEAR}","footer_values":["合計"],"confirm_behavior_change":true}]});
+    std::fs::write(dir.join("year-policy.json"), policy.to_string()).unwrap();
+    let dry = cli(
+        dir,
+        &[
+            "hop",
+            "import",
+            "--year-guard-policy",
+            "year-policy.json",
+            "--dry-run",
+            "--json",
+            ".",
+        ],
+    );
+    let dry_json = read_json(&dry);
+    assert!(dry.status.success(), "{dry_json}");
+    assert!(dry_json.to_string().contains("selected strict year guard"));
+    assert!(dry_json.to_string().contains("field `ymd`"));
+    assert!(dry_json.to_string().contains("1 footer markers"));
+    assert!(!dry_json.to_string().contains("合計"));
+    assert!(!dry_json.to_string().contains(script));
+    assert!(!dir.join("sample.hoppin.toml").exists());
+    let imported = cli(
+        dir,
+        &[
+            "hop",
+            "import",
+            "--year-guard-policy",
+            "year-policy.json",
+            "--json",
+            ".",
+        ],
+    );
+    assert!(imported.status.success(), "{}", read_json(&imported));
+    let text = std::fs::read_to_string(dir.join("sample.hoppin.toml")).unwrap();
+    assert!(
+        text.contains("hop-year-guard") && text.contains("${TARGET_YEAR}"),
+        "{text}"
+    );
+    let run = || {
+        Command::new(env!("CARGO_BIN_EXE_hoppin"))
+            .current_dir(dir)
+            .args(["run", "--json", "sample_workflow.hoppin.toml"])
+            .env("TARGET_YEAR", "2024")
+            .output()
+            .unwrap()
+    };
+    std::fs::write(
+        dir.join("input.csv"),
+        "label,ymd\n正常,2024/02/29\n前年,2023-12-31\n合計,\n",
+    )
+    .unwrap();
+    let ok = run();
+    assert!(ok.status.success(), "{}", read_json(&ok));
+    let report = read_json(&ok);
+    let convert = report["actions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|action| action["name"] == "convert")
+        .unwrap();
+    assert_eq!(convert["counts"]["excluded"], 2);
+    assert_eq!(convert["counts"]["rejected"], 0);
+    assert_eq!(
+        std::fs::read_to_string(dir.join("sample-output.csv")).unwrap(),
+        "label,ymd\n正常,2024/02/29\n"
+    );
+    let other_year = Command::new(env!("CARGO_BIN_EXE_hoppin"))
+        .current_dir(dir)
+        .args(["run", "--json", "sample_workflow.hoppin.toml"])
+        .env("TARGET_YEAR", "2023")
+        .output()
+        .unwrap();
+    assert!(other_year.status.success(), "{}", read_json(&other_year));
+    assert_eq!(
+        std::fs::read_to_string(dir.join("sample-output.csv")).unwrap(),
+        "label,ymd\n前年,2023-12-31\n"
+    );
+    std::fs::write(dir.join("sample-output.csv"), "old\n").unwrap();
+    let invalid_year = Command::new(env!("CARGO_BIN_EXE_hoppin"))
+        .current_dir(dir)
+        .args(["run", "--json", "sample_workflow.hoppin.toml"])
+        .env("TARGET_YEAR", "2024x")
+        .output()
+        .unwrap();
+    assert!(!invalid_year.status.success());
+    assert_eq!(
+        std::fs::read_to_string(dir.join("sample-output.csv")).unwrap(),
+        "old\n"
+    );
+    for bad in [
+        "明細,2024/02/30",
+        "明細,",
+        "別のフッター,",
+        "合計,2024/02/30",
+        "明細,2024/2/29",
+    ] {
+        std::fs::write(dir.join("sample-output.csv"), "old\n").unwrap();
+        std::fs::write(
+            dir.join("input.csv"),
+            format!("label,ymd\n{}\n{bad}\n", "正常,2024/02/29\n".repeat(99)),
+        )
+        .unwrap();
+        let failed = run();
+        let report = read_json(&failed).to_string();
+        assert!(!failed.status.success(), "{bad}: {report}");
+        assert!(report.contains("failed"), "{report}");
+        assert!(!report.contains("\"name\":\"done\""), "{report}");
+        assert_eq!(
+            std::fs::read_to_string(dir.join("sample-output.csv")).unwrap(),
+            "old\n"
+        );
+    }
+    std::fs::write(dir.join("sample-output.csv"), "old\n").unwrap();
+    for empty in ["label,ymd\n", "label,ymd\n前年,2023-12-31\n合計,\n"] {
+        std::fs::write(dir.join("input.csv"), empty).unwrap();
+        assert!(!run().status.success());
+        assert_eq!(
+            std::fs::read_to_string(dir.join("sample-output.csv")).unwrap(),
+            "old\n"
+        );
+    }
+    // A changed script no longer matches the reviewed fingerprint; the
+    // guarded project import must not rewrite any definitions.
+    std::fs::write(
+        dir.join("sample.hpl"),
+        xml.replace("currentTimeMillis", "nanoTime"),
+    )
+    .unwrap();
+    let before = std::fs::read_to_string(dir.join("sample.hoppin.toml")).unwrap();
+    let changed = cli(
+        dir,
+        &[
+            "hop",
+            "import",
+            "--force",
+            "--year-guard-policy",
+            "year-policy.json",
+            "--json",
+            ".",
+        ],
+    );
+    assert!(!changed.status.success(), "{}", read_json(&changed));
+    assert!(
+        read_json(&changed)
+            .to_string()
+            .contains("fingerprint does not match")
+    );
+    assert_eq!(
+        std::fs::read_to_string(dir.join("sample.hoppin.toml")).unwrap(),
+        before
+    );
+}
+
+#[test]
+fn year_policy_and_fallback_policy_import_together_and_stop_when_both_fail() {
+    use sha2::{Digest, Sha256};
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let script = "var t = java.lang.System.currentTimeMillis();";
+    let primary = r#"<pipeline><info><name>primary</name></info><order>
+    <hop><from>input</from><to>check</to><enabled>Y</enabled></hop><hop><from>check</from><to>output</to><enabled>Y</enabled></hop></order>
+    <transform><name>input</name><type>CSVInput</type><filename>primary.csv</filename><header>Y</header><separator>,</separator><encoding>UTF-8</encoding><fields><field><name>ymd</name><type>String</type></field></fields></transform>
+    <transform><name>check</name><type>ScriptValueMod</type><jsScripts><jsScript><jsScript_type>0</jsScript_type><jsScript_script><![CDATA[SCRIPT]]></jsScript_script></jsScript></jsScripts><fields/></transform>
+    <transform><name>output</name><type>TextFileOutput</type><separator>,</separator><header>Y</header><file><name>s3://example-bucket/old.csv</name><extention/></file></transform></pipeline>"#.replace("SCRIPT", script);
+    let fallback = r#"<pipeline><info><name>fallback</name></info><order><hop><from>input</from><to>output</to><enabled>Y</enabled></hop></order>
+    <transform><name>input</name><type>CSVInput</type><filename>fallback.csv</filename><header>Y</header><separator>,</separator><encoding>UTF-8</encoding><fields><field><name>ymd</name><type>String</type></field></fields></transform>
+    <transform><name>output</name><type>TextFileOutput</type><separator>,</separator><header>Y</header><file><name>s3://example-bucket/old.csv</name><extention/></file></transform></pipeline>"#;
+    std::fs::write(dir.join("primary.hpl"), primary).unwrap();
+    std::fs::write(dir.join("fallback.hpl"), fallback).unwrap();
+    std::fs::write(dir.join("copy.hpl"), r#"<pipeline><info><name>copy</name></info><order><hop><from>trigger</from><to>sql</to><enabled>Y</enabled></hop></order>
+    <transform><name>trigger</name><type>RowGenerator</type><fields/><limit>1</limit></transform>
+    <transform><name>sql</name><type>ExecSQL</type><connection>DEMO</connection><sql>COPY INTO T FROM 's3://example-bucket/old.csv'</sql><execute_each_row>N</execute_each_row><single_statement>Y</single_statement><replace_variables>Y</replace_variables></transform></pipeline>"#).unwrap();
+    std::fs::write(dir.join("main.hwf"), r#"<workflow><name>main</name><actions>
+    <action><name>Start</name><type>SPECIAL</type><start>Y</start></action>
+    <action><name>primary</name><type>PIPELINE</type><filename>primary.hpl</filename><wait_until_finished>Y</wait_until_finished></action>
+    <action><name>fallback</name><type>PIPELINE</type><filename>fallback.hpl</filename><wait_until_finished>Y</wait_until_finished></action>
+    <action><name>copy</name><type>PIPELINE</type><filename>copy.hpl</filename><wait_until_finished>Y</wait_until_finished></action>
+    <action><name>failed</name><type>ABORT</type></action></actions><hops>
+    <hop><from>Start</from><to>primary</to><enabled>Y</enabled><unconditional>Y</unconditional></hop>
+    <hop><from>primary</from><to>copy</to><enabled>Y</enabled><evaluation>Y</evaluation></hop><hop><from>primary</from><to>fallback</to><enabled>Y</enabled><evaluation>N</evaluation></hop>
+    <hop><from>fallback</from><to>copy</to><enabled>Y</enabled><evaluation>Y</evaluation></hop><hop><from>fallback</from><to>failed</to><enabled>Y</enabled><evaluation>N</evaluation></hop></hops></workflow>"#).unwrap();
+    std::fs::write(
+        dir.join("env.json"),
+        r#"{"variables":[{"name":"DEMO_URL","value":"snowflake://"}]}"#,
+    )
+    .unwrap();
+    std::fs::write(dir.join("fallback-policy.json"), r#"{"pairs":[{"workflow":"main.hwf","primary":"primary","fallback":"fallback","primary_pipeline":"primary.hpl","fallback_pipeline":"fallback.hpl","sql_action":"copy","sql_pipeline":"copy.hpl","published_uri":"s3://example-bucket/runs/${HOPPIN_WORKFLOW_RUN_ID}/data.csv"}]}"#).unwrap();
+    let hash: String = Sha256::digest(script.as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    let year = serde_json::json!({"overrides":[{"pipeline":"primary.hpl","step":"check","script_sha256":hash,"field":"ymd","year":"2024","confirm_behavior_change":true}]});
+    std::fs::write(dir.join("year-policy.json"), year.to_string()).unwrap();
+    let args = [
+        "hop",
+        "import",
+        "--year-guard-policy",
+        "year-policy.json",
+        "--fallback-policy",
+        "fallback-policy.json",
+        "--env",
+        "env.json",
+        "--json",
+        ".",
+    ];
+    let imported = cli(dir, &args);
+    assert!(imported.status.success(), "{}", read_json(&imported));
+    assert!(
+        std::fs::read_to_string(dir.join("primary.hoppin.toml"))
+            .unwrap()
+            .contains("hop-year-guard")
+    );
+    std::fs::write(dir.join("primary.csv"), "ymd\n2024/02/30\n").unwrap();
+    std::fs::write(dir.join("fallback.csv"), "ymd\n").unwrap();
+    let result = Command::new(env!("CARGO_BIN_EXE_hoppin"))
+        .current_dir(dir)
+        .args(["run", "--json", "main.hoppin.toml"])
+        .env("AWS_ENDPOINT_URL", "http://127.0.0.1:0")
+        .env("AWS_ACCESS_KEY_ID", "test")
+        .env("AWS_SECRET_ACCESS_KEY", "test")
+        .env("AWS_REGION", "us-east-1")
+        .output()
+        .unwrap();
+    let report = read_json(&result).to_string();
+    assert!(!result.status.success(), "{report}");
+    assert!(
+        report.contains("primary") && report.contains("fallback") && report.contains("failed"),
+        "{report}"
+    );
+    assert!(
+        !report.contains("__hoppin_publish_0_primary")
+            && !report.contains("__hoppin_publish_0_fallback"),
+        "{report}"
+    );
+
+    // A valid fallback may publish once after the primary date error.
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let endpoint = format!("http://{}", listener.local_addr().unwrap());
+    listener.set_nonblocking(true).unwrap();
+    let receiver = std::thread::spawn(move || {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+        loop {
+            match listener.accept() {
+                Ok((mut stream, _)) => {
+                    stream
+                        .set_read_timeout(Some(std::time::Duration::from_secs(5)))
+                        .unwrap();
+                    let mut request = Vec::new();
+                    let mut buffer = [0u8; 4096];
+                    loop {
+                        let n = stream.read(&mut buffer).unwrap();
+                        if n == 0 {
+                            break;
+                        }
+                        request.extend_from_slice(&buffer[..n]);
+                        if let Some(end) =
+                            request.windows(4).position(|window| window == b"\r\n\r\n")
+                        {
+                            let headers = String::from_utf8_lossy(&request[..end]);
+                            let len = headers
+                                .lines()
+                                .find_map(|line| {
+                                    let (name, value) = line.split_once(':')?;
+                                    name.eq_ignore_ascii_case("content-length")
+                                        .then(|| value.trim().parse::<usize>().ok())
+                                        .flatten()
+                                })
+                                .unwrap_or(0);
+                            if request.len() >= end + 4 + len {
+                                break;
+                            }
+                        }
+                    }
+                    stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nETag: \"test\"\r\nConnection: close\r\n\r\n").unwrap();
+                    return String::from_utf8(request).unwrap();
+                }
+                Err(error)
+                    if error.kind() == std::io::ErrorKind::WouldBlock
+                        && std::time::Instant::now() < deadline =>
+                {
+                    std::thread::sleep(std::time::Duration::from_millis(10))
+                }
+                Err(error) => panic!("fallback S3 mock did not receive a request: {error}"),
+            }
+        }
+    });
+    std::fs::write(dir.join("fallback.csv"), "ymd\n2024/02/29\n").unwrap();
+    let fallback_run = Command::new(env!("CARGO_BIN_EXE_hoppin"))
+        .current_dir(dir)
+        .args(["run", "--json", "main.hoppin.toml"])
+        .env("AWS_ENDPOINT_URL", endpoint)
+        .env_remove("AWS_ENDPOINT_URL_S3")
+        .env("AWS_ACCESS_KEY_ID", "test")
+        .env("AWS_SECRET_ACCESS_KEY", "test")
+        .env("AWS_REGION", "us-east-1")
+        .env("NO_PROXY", "127.0.0.1,localhost")
+        .env("no_proxy", "127.0.0.1,localhost")
+        .env_remove("HOPPIN_SNOWFLAKE_ACCOUNT")
+        .env_remove("HOPPIN_SNOWFLAKE_PRIVATE_KEY_PATH")
+        .env_remove("HOPPIN_SNOWFLAKE_OAUTH_TOKEN")
+        .env_remove("HOPPIN_SNOWFLAKE_PASSWORD")
+        .output()
+        .unwrap();
+    let request = receiver.join().unwrap();
+    let fallback_report = read_json(&fallback_run);
+    let text = fallback_report.to_string();
+    assert!(
+        request.starts_with("PUT /example-bucket/runs/") && request.contains("2024/02/29"),
+        "{request}"
+    );
+    assert!(
+        text.contains("__hoppin_publish_0_fallback") && text.contains("copy"),
+        "{text}"
+    );
+    assert!(!text.contains("__hoppin_publish_0_primary"), "{text}");
+    if let Some(id) = fallback_report["run_id"].as_str() {
+        let _ = std::fs::remove_dir_all(std::env::temp_dir().join("hoppin-fallback").join(id));
+    }
+}
+
+#[test]
 fn ordered_row_status_failure_stops_parent_workflow_and_preserves_output() {
     let temp = tempfile::tempdir().unwrap();
     let dir = temp.path();
