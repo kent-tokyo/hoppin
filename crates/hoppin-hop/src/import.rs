@@ -2648,7 +2648,7 @@ fn step(s: &Step, notes: &mut Vec<String>, db: &mut DbCtx) -> Result<Vec<StepDef
                 single_statement: snowflake && single_statement,
                 literal_sql: yes(e, "replace_variables")
                     .or_else(|| yes(e, "variable_substitution"))
-                    .map_or(false, |replace| !replace),
+                    .is_some_and(|replace| !replace),
                 inserted: count("insert_field"),
                 updated: count("update_field"),
                 deleted: count("delete_field"),
