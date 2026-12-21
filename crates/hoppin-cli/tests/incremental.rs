@@ -6037,6 +6037,11 @@ fn server_reconciliation_repairs_old_rows(url: &str, label: &str, time_type: &st
     std::fs::create_dir_all(&dir).unwrap();
     let source = format!("hoppin_rec_src_{label}_{}", std::process::id());
     let target = format!("hoppin_rec_dst_{label}_{}", std::process::id());
+    let target_payload = if label == "pg" {
+        "VARCHAR(128)"
+    } else {
+        "TEXT"
+    };
     let job = format!("reconcile-{label}-{}", std::process::id());
     sql(
         url,
@@ -6045,7 +6050,7 @@ fn server_reconciliation_repairs_old_rows(url: &str, label: &str, time_type: &st
                 "CREATE TABLE {source} (id INTEGER PRIMARY KEY, stamp {time_type} NOT NULL, payload TEXT){engine}"
             ),
             &format!(
-                "CREATE TABLE {target} (id INTEGER PRIMARY KEY, stamp {time_type} NOT NULL, payload TEXT){engine}"
+                "CREATE TABLE {target} (id INTEGER PRIMARY KEY, stamp {time_type} NOT NULL, payload {target_payload}){engine}"
             ),
             &format!(
                 "INSERT INTO {source} VALUES (1,'2026-12-21 08:00:00','old'),(2,'2026-12-21 12:00:00','latest'),(3,'2026-12-21 10:00:00','deleted')"

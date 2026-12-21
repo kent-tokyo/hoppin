@@ -912,10 +912,10 @@ async fn load(
                     .ok_or_else(|| format!("cannot determine output type for `{column}`"))?;
                 let declared = def.declared.trim().to_ascii_lowercase();
                 let base = declared.split([' ', '(']).next().unwrap_or("");
-                if matches!(
-                    (d, base),
-                    (Dialect::Postgres, "character" | "char" | "bpchar") | (Dialect::MySql, "char")
-                ) {
+                if (d == Dialect::Postgres
+                    && matches!(declared.as_str(), "character" | "char" | "bpchar"))
+                    || (d == Dialect::MySql && base == "char")
+                {
                     return def.length.map(Some).ok_or_else(|| {
                         format!("cannot determine fixed character length for `{column}`")
                     });
