@@ -2643,19 +2643,16 @@ impl Ctx<'_> {
             } => {
                 let path = self.path(file)?;
                 let location = self.sub(to)?;
-                if result_variable.is_some() {
-                    if location
+                if result_variable.is_some()
+                    && (location
                         .chars()
                         .any(|c| c == '\'' || c == '\\' || c.is_control())
                         || crate::db_query::checked_copy_source(&format!(
                             "COPY INTO T FROM '{location}'"
                         ))
-                        .is_err()
-                    {
-                        return Err(
-                            "published S3 URI cannot be used as a checked COPY source".into()
-                        );
-                    }
+                        .is_err())
+                {
+                    return Err("published S3 URI cannot be used as a checked COPY source".into());
                 }
                 let remote = crate::remote::Remote::parse(&location)
                     .ok_or("publish-s3 needs an s3:// object URL")??;
